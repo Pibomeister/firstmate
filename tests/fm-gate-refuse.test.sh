@@ -374,7 +374,7 @@ test_lab_tmux_cleanup_spares_the_operator_server() {
 }
 
 test_lab_home_helper() {
-  local lab populated unlistable newline out rc
+  local lab populated unlistable newline raw spelling out rc
   # create on an absent path mints the marker and the stock layout.
   lab=$("$LABHOME" create "$TMP/lab-new"); rc=$?
   expect_code 0 "$rc" "lab-home: create must succeed on a fresh path"
@@ -400,7 +400,25 @@ test_lab_home_helper() {
   out=$("$LABHOME" create "$newline" 2>&1); rc=$?
   [ "$rc" -ne 0 ] || fail "lab-home: create on a dir holding a newline-named entry must refuse"
   assert_absent "$newline/.fm-lab-home" "lab-home: newline-entry create must not write the marker"
-  pass "fm-lab-home: create mints marked stock homes only on fresh empty dirs; anything else is refused"
+  # create prints the canonical path, the only spelling the gate admits. A
+  # temp dir reached through a symlinked parent and a doubled slash (a macOS
+  # TMPDIR) is the caller spelling that the gate must keep refusing.
+  mkdir -p "$TMP/real-tmp"
+  ln -s "$TMP/real-tmp" "$TMP/tmp-alias"
+  raw="$TMP/tmp-alias//lab-recipe"
+  lab=$("$LABHOME" create "$raw"); rc=$?
+  expect_code 0 "$rc" "lab-home: create must succeed through a symlinked parent and a doubled slash"
+  [ "$lab" = "$TMP/real-tmp/lab-recipe" ] \
+    || fail "lab-home: create must print the canonical path, got '$lab'"
+  out=$(run_guard_lib_home "$NORMAL_CWD" "$lab" NO_MISTAKES_GATE=1); rc=$?
+  expect_code 0 "$rc" "lab-home: the gate must admit the path create printed"
+  assert_contains "$out" "lab home $lab" "lab-home: the permit should name the printed path"
+  for spelling in "$raw" "$TMP/tmp-alias/lab-recipe" "$TMP/real-tmp//lab-recipe"; do
+    out=$(run_guard_lib_home "$NORMAL_CWD" "$spelling" NO_MISTAKES_GATE=1); rc=$?
+    expect_code 3 "$rc" "lab-home: the gate must still refuse the noncanonical spelling $spelling"
+    assert_contains "$out" "$ENV_MSG" "lab-home: noncanonical-spelling refusal message"
+  done
+  pass "fm-lab-home: create mints marked stock homes only on fresh empty dirs and prints the canonical path the gate admits; anything else is refused"
 }
 
 # --- fm-spawn ---------------------------------------------------------------

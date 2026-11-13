@@ -8,14 +8,16 @@
 # this script is the supported writer).
 #
 # Usage:
-#   fm-lab-home.sh create <dir>       make a marked lab home and print it
+#   fm-lab-home.sh create <dir>       make a marked lab home and print its canonical path
 #   fm-lab-home.sh tmux-dir <dir>     create or print its private tmux socket dir
 #   fm-lab-home.sh tmux <dir> <args>  run tmux <args> against only its private server
 #   fm-lab-home.sh teardown <dir>     remove its private tmux socket dir
 #
 # A lab home is the stock layout only - state/, data/, config/, projects/ - and
 # callers remove it with ordinary rm -rf when done. Drive it with plain
-# FM_HOME=<dir>; bin/fm-gate-refuse-lib.sh owns permitted supervision overrides.
+# FM_HOME=<the path create printed>: bin/fm-gate-refuse-lib.sh admits a lab home
+# only under its canonical path, which a temp-dir path often is not, and owns
+# permitted supervision overrides.
 # tmux-dir is the single owner of the short private socket directory, and the
 # tmux runner addresses that directory's server with -S and TMUX/TMUX_PANE
 # unset, refuses a caller -S or -L, and starts the server without the
@@ -79,12 +81,14 @@ case "${1:-}" in
       exit 1
     fi
     mkdir -p "$dir" || exit 1
+    # Resolve before marking, so a path that cannot be resolved leaves no marker.
+    canonical=$(CDPATH='' cd -P -- "$dir" >/dev/null && pwd -P) || exit 1
     fm_gate_lab_mark "$dir" || {
       fm_lab_home_error "refusing '$dir': a lab marker is only ever stamped on a fresh empty dir"
       exit 1
     }
     mkdir -p "$dir/state" "$dir/data" "$dir/config" "$dir/projects" || exit 1
-    printf '%s\n' "$dir"
+    printf '%s\n' "$canonical"
     ;;
   tmux-dir)
     fm_lab_home_socket_dir "${2:-}" tmux-dir create || exit
