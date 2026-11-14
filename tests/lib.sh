@@ -990,12 +990,14 @@ fm_git_fixture_ensure_template() {
       rm -rf "$base/work" "$repo"
       mkdir -p "$base/work" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
       if ! (
-        export GIT_AUTHOR_NAME='Firstmate Tests' \
+        # Prefixes apply only to this command, inside the subshell. An export
+        # here is invisible to the caller, and ShellCheck then flags later reads.
+        unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
+        GIT_AUTHOR_NAME='Firstmate Tests' \
           GIT_AUTHOR_EMAIL='tests@example.invalid' \
           GIT_COMMITTER_NAME='Firstmate Tests' \
-          GIT_COMMITTER_EMAIL='tests@example.invalid'
-        unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
-        fm_git_init_commit_direct "$base/work/fixture"
+          GIT_COMMITTER_EMAIL='tests@example.invalid' \
+          fm_git_init_commit_direct "$base/work/fixture"
       ); then
         rm -rf "$base/work"
         rmdir "$base/lock" 2>/dev/null || true
