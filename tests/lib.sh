@@ -917,12 +917,17 @@ fm_git_identity() {
 # An empty destination is cloned from a lazy template outside every checkout:
 # APFS clonefile when that copy works, and a plain archive copy otherwise (or
 # when FM_GIT_FIXTURE_COPY=portable). That clone's committed README heading is
-# the stable line "# fixture", which is what lets the copy reuse one tree. A
-# caller identity in GIT_AUTHOR_* or GIT_COMMITTER_* still wins, by rewriting
-# only the commit. A destination that already holds files takes the direct init
-# path instead, and its README heading stays the directory name, because a
-# template copy would delete those files. The template, sibling fixtures, and
-# any live checkout are never written by the copy.
+# the stable line "# fixture", which is what lets the copy reuse one tree. The
+# template commit stays Firstmate Tests <tests@example.invalid> even when the
+# seeder has GIT_AUTHOR_* or GIT_COMMITTER_* set, and a cache whose author or
+# committer name or email is not that identity is rebuilt. A caller whose name
+# or email differs still wins on its own clone, by rewriting only the commit,
+# and that commit records the caller's dates. A matching name and email keeps
+# the template commit, including its dates. A destination that already holds
+# files takes the direct init path instead, and its README heading stays the
+# directory name, because a template copy would delete those files. The
+# template, sibling fixtures, and any live checkout are never written by the
+# copy.
 FM_GIT_FIXTURE_RECIPE=v2
 
 fm_git_init_commit_direct() {
@@ -1052,9 +1057,9 @@ fm_git_fixture_needs_porcelain_commit() {  # <repo>
   return 1
 }
 
-# True when a fresh commit would record the same author and committer the
-# template was built with. Anything else needs a new commit object; the tree
-# stays the template's.
+# True when a fresh commit would record the same author and committer name and
+# email the template was built with. A different name or email needs a new
+# commit object; the tree stays the template's. Dates alone do not.
 fm_git_fixture_identity_is_template() {
   local author_name author_email committer_name committer_email
   author_name=${GIT_AUTHOR_NAME-Firstmate Tests}

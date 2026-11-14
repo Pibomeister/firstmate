@@ -339,8 +339,8 @@ harness_ancestry() {  # [<pid>]
 # <root> itself, deepest first. Optional <eligible-leaf-pid> values restrict which
 # descendants may be chosen as that deepest one; with none given every descendant
 # is eligible. Bounded to the same eight levels harness_ancestry climbs, so a deep
-# or pathological tree cannot make this walk unbounded. The process table is read
-# once; this walk never signals a process.
+# or pathological tree cannot make this walk unbounded. Parent and child ids come
+# from one snapshot of the process table; this walk never signals a process.
 process_descent_path() {  # <root> [<eligible-leaf-pid>...]
   local root=${1:-$$} eligible any hit pairs tree depth child parent verdict
   local parents='' best best_depth=0 best_strength='' hops=0 pid

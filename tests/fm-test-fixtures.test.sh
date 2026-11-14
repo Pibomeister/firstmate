@@ -392,9 +392,10 @@ SH
   pass "shared helpers and runner keep fixture Git off an inherited repository location"
 )
 
-# A cloned fixture must keep the direct init contract (branch, message, identity,
-# README text) while a write in one clone leaves the template, a sibling, and an
-# unrelated repository untouched. The portable archive copy is the non-APFS path.
+# A cloned empty fixture reuses the shared template. tests/lib.sh owns the copy,
+# README, and identity contract. A write in one clone leaves the template, a
+# sibling, and an unrelated repository untouched. The portable archive copy is
+# the non-APFS path.
 test_fixture_template_cache_isolates_mutations() (
   local dir cache before_root after_root before_sha before_readme
   local ident sibling mutated ambient
