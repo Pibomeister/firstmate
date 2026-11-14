@@ -392,8 +392,182 @@ SH
   pass "shared helpers and runner keep fixture Git off an inherited repository location"
 )
 
+# A cloned fixture must keep the direct init contract (branch, message, identity,
+# README text) while a write in one clone leaves the template, a sibling, and an
+# unrelated repository untouched. The portable archive copy is the non-APFS path.
+test_fixture_template_cache_isolates_mutations() (
+  local dir cache before_root after_root before_sha before_readme
+  local ident sibling mutated ambient
+  dir="$TMP_ROOT/fixture-cache"
+  mkdir -p "$dir"
+  fm_git_init_commit "$dir/ambient"
+  before_root=$(git -C "$ROOT" status --porcelain)
+  ambient=$(git -C "$dir/ambient" rev-parse HEAD)
+  fm_git_init_commit "$dir/plain"
+  cache=
+  for candidate in "$FM_TEST_TMPDIR/fm-git-fixture-template" /tmp/fm-git-fixture-template; do
+    if [ -f "$candidate/ready" ]; then
+      cache=$candidate
+      break
+    fi
+  done
+  [ -n "$cache" ] || fail "fixture template cache was not published"
+  before_sha=$(tr -d '[:space:]' < "$cache/ready")
+  before_readme=$(cat "$cache/readme")
+  [ "$(git -C "$dir/plain" rev-parse --abbrev-ref HEAD)" = main ] \
+    || fail "cached fixture did not pin branch main"
+  [ "$(git -C "$dir/plain" log -1 --format='%an|%ae|%cn|%ce|%s')" \
+    = 'Firstmate Tests|tests@example.invalid|Firstmate Tests|tests@example.invalid|initial' ] \
+    || fail "cached fixture identity or message drifted: $(git -C "$dir/plain" log -1 --format='%an|%ae|%cn|%ce|%s')"
+  [ "$(git -C "$dir/plain" rev-parse HEAD)" = "$before_sha" ] \
+    || fail "default-identity fixture did not reuse the template commit"
+  [ "$(cat "$dir/plain/README.md")" = '# fixture' ] \
+    || fail "cached fixture README was '$(cat "$dir/plain/README.md")', expected '# fixture'"
+  [ "$(git -C "$dir/plain" show HEAD:README.md)" = '# fixture' ] \
+    || fail "cached fixture commit does not contain the README heading"
+  [ -z "$(git -C "$dir/plain" status --porcelain)" ] || fail "cached fixture is dirty"
+  GIT_AUTHOR_NAME=fmtest GIT_AUTHOR_EMAIL=fmtest@example.invalid \
+    GIT_COMMITTER_NAME=fmtest GIT_COMMITTER_EMAIL=fmtest@example.invalid \
+    fm_git_init_commit "$dir/ident"
+  ident=$(git -C "$dir/ident" log -1 --format='%an|%ae|%cn|%ce|%s')
+  [ "$ident" = 'fmtest|fmtest@example.invalid|fmtest|fmtest@example.invalid|initial' ] \
+    || fail "caller identity did not win on a cached fixture, got '$ident'"
+  [ "$(git -C "$dir/ident" rev-parse 'HEAD^{tree}')" = "$(git -C "$dir/plain" rev-parse 'HEAD^{tree}')" ] \
+    || fail "identity rewrite changed the fixture tree"
+  [ "$(cat "$dir/ident/README.md")" = '# fixture' ] \
+    || fail "identity rewrite changed the README"
+  FM_GIT_FIXTURE_COPY=portable fm_git_init_commit "$dir/portable"
+  [ "$(git -C "$dir/portable" rev-parse HEAD)" = "$before_sha" ] \
+    || fail "portable archive copy did not reuse the template commit"
+  [ "$(cat "$dir/portable/README.md")" = '# fixture' ] \
+    || fail "portable archive copy changed the README"
+  [ "$(git -C "$dir/portable" rev-parse --abbrev-ref HEAD)" = main ] \
+    || fail "portable archive copy did not pin branch main"
+  fm_git_init_commit "$dir/sibling"
+  sibling=$(git -C "$dir/sibling" rev-parse HEAD)
+  printf 'mutated\n' >> "$dir/plain/README.md"
+  git -C "$dir/plain" add README.md
+  git -C "$dir/plain" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
+    commit -qm mutated
+  mutated=$(git -C "$dir/plain" log -1 --format=%s)
+  [ "$mutated" = mutated ] || fail "the mutated fixture did not record its own commit"
+  [ "$(git -C "$dir/sibling" rev-parse HEAD)" = "$sibling" ] \
+    || fail "mutating one fixture changed its sibling"
+  [ "$(cat "$dir/sibling/README.md")" = '# fixture' ] \
+    || fail "mutating one fixture rewrote the sibling README"
+  [ "$(tr -d '[:space:]' < "$cache/ready")" = "$before_sha" ] \
+    || fail "mutating a fixture moved the template HEAD"
+  [ "$(cat "$cache/readme")" = "$before_readme" ] \
+    || fail "mutating a fixture rewrote the template README"
+  fm_git_init_commit "$dir/after"
+  [ "$(cat "$dir/after/README.md")" = '# fixture' ] \
+    || fail "a fixture created after a mutation inherited that mutation"
+  [ "$(git -C "$dir/after" rev-parse HEAD)" = "$before_sha" ] \
+    || fail "a fixture created after a mutation did not match the template commit"
+  [ "$(git -C "$dir/after" log --oneline | wc -l | tr -d ' ')" = 1 ] \
+    || fail "a fixture created after a mutation has extra commits"
+  [ "$(git -C "$dir/ambient" rev-parse HEAD)" = "$ambient" ] \
+    || fail "fixture setup moved an unrelated repository"
+  after_root=$(git -C "$ROOT" status --porcelain)
+  [ "$before_root" = "$after_root" ] \
+    || fail "fixture setup changed the live checkout"
+  pass "fixture template clones stay isolated from the template, siblings, and live trees"
+)
+
+# The descent walk is bounded to eight levels and only reads the process table.
+# The chain is this test's own processes; they must still be alive after the walk.
+test_descent_path_is_bounded_and_does_not_reap() (
+  local dir pids rootpid i lines out depth8 depth9 leaf alive
+  local short_pids short_root short_out eligible
+  dir="$TMP_ROOT/descent-bound"
+  mkdir -p "$dir"
+  pids="$dir/pids"
+  cat > "$dir/chain.sh" <<'SH'
+#!/usr/bin/env bash
+echo $$ >> "$PIDS"
+if [ "${1:-0}" -gt 0 ]; then
+  bash "$0" $(( $1 - 1 )) &
+  wait
+else
+  exec sleep 30
+fi
+SH
+  PIDS=$pids bash "$dir/chain.sh" 9 &
+  rootpid=$!
+  i=0
+  lines=0
+  while [ "$lines" -lt 10 ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    lines=$(wc -l < "$pids" 2>/dev/null || printf 0)
+    lines=${lines//[[:space:]]/}
+    i=$((i + 1))
+  done
+  [ "$lines" -ge 10 ] || { kill "$rootpid" 2>/dev/null || true; fail "descent chain did not reach ten processes"; }
+  depth8=$(sed -n '9p' "$pids")
+  depth9=$(sed -n '10p' "$pids")
+  out=$(FM_HARNESS_LIBRARY=1 bash -c '. "$1"; process_descent_path "$2"' _ \
+    "$ROOT/bin/fm-harness.sh" "$rootpid")
+  alive=0
+  while IFS= read -r leaf; do
+    [ -n "$leaf" ] || continue
+    kill -0 "$leaf" 2>/dev/null || { alive=1; break; }
+  done < "$pids"
+  while IFS= read -r leaf; do
+    [ -n "$leaf" ] || continue
+    kill "$leaf" 2>/dev/null || true
+  done < "$pids"
+  kill "$rootpid" 2>/dev/null || true
+  wait "$rootpid" 2>/dev/null || true
+  [ "$alive" = 0 ] || fail "descent walk reaped a process in its own chain"
+  [ "$(printf '%s\n' "$out" | head -n 1)" = "$depth8" ] \
+    || fail "deepest selected pid was not the eighth level, got '$(printf '%s\n' "$out" | head -n 1)'"
+  [ "$(printf '%s\n' "$out" | tail -n 1)" = "$rootpid" ] \
+    || fail "descent path did not end at the root"
+  if printf '%s\n' "$out" | grep -qx "$depth9"; then
+    fail "descent walk included the ninth level"
+  fi
+
+  short_pids="$dir/short-pids"
+  : > "$short_pids"
+  PIDS=$short_pids bash "$dir/chain.sh" 4 &
+  short_root=$!
+  i=0
+  lines=0
+  while [ "$lines" -lt 5 ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    lines=$(wc -l < "$short_pids" 2>/dev/null || printf 0)
+    lines=${lines//[[:space:]]/}
+    i=$((i + 1))
+  done
+  eligible=$(sed -n '3p' "$short_pids")
+  [ "$lines" -ge 5 ] && [ -n "$eligible" ] \
+    || { kill "$short_root" 2>/dev/null || true; fail "eligible-leaf chain did not start"; }
+  short_out=$(FM_HARNESS_LIBRARY=1 bash -c '. "$1"; process_descent_path "$2" "$3"' _ \
+    "$ROOT/bin/fm-harness.sh" "$short_root" "$eligible")
+  alive=0
+  while IFS= read -r leaf; do
+    [ -n "$leaf" ] || continue
+    kill -0 "$leaf" 2>/dev/null || { alive=1; break; }
+  done < "$short_pids"
+  while IFS= read -r leaf; do
+    [ -n "$leaf" ] || continue
+    kill "$leaf" 2>/dev/null || true
+  done < "$short_pids"
+  kill "$short_root" 2>/dev/null || true
+  wait "$short_root" 2>/dev/null || true
+  [ "$alive" = 0 ] || fail "eligible descent walk reaped a process"
+  [ "$(printf '%s\n' "$short_out" | head -n 1)" = "$eligible" ] \
+    || fail "eligible-leaf filter did not keep the requested pid, got '$(printf '%s\n' "$short_out" | head -n 1)'"
+  if printf '%s\n' "$short_out" | grep -qx "$(sed -n '5p' "$short_pids")"; then
+    fail "eligible-leaf filter followed a deeper ineligible descendant"
+  fi
+  pass "descent walk stays inside eight levels, honors eligible leaves, and does not reap"
+)
+
 test_git_config_isolation || fail "Git fixture config isolation"
 test_inherited_git_location_isolation || fail "Git fixture location isolation"
+test_fixture_template_cache_isolates_mutations || fail "fixture template cache isolation"
+test_descent_path_is_bounded_and_does_not_reap || fail "bounded descent walk"
 test_agent_standin_survives_a_multicall_sleep || fail "agent stand-in multicall case"
 test_touch_epoch_preserves_repeated_dst_hour
 test_no_mistakes_version_constant
