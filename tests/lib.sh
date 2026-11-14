@@ -944,7 +944,7 @@ fm_git_fixture_cache_base() {
 }
 
 fm_git_fixture_template_ok() {  # <repo>
-  local repo=$1 base ready sha ready_sha
+  local repo=$1 base ready sha ready_sha ident
   base=$(dirname -- "$repo")
   ready=$base/ready
   [ -f "$ready" ] && [ -f "$base/recipe" ] && [ -f "$base/readme" ] || return 1
@@ -955,7 +955,9 @@ fm_git_fixture_template_ok() {  # <repo>
   sha=${sha//[[:space:]]/}
   ready_sha=${ready_sha//[[:space:]]/}
   [ -n "$sha" ] && [ "$sha" = "$ready_sha" ] || return 1
-  cmp -s "$repo/README.md" "$base/readme"
+  cmp -s "$repo/README.md" "$base/readme" || return 1
+  ident=$(git -C "$repo" log -1 --format='%an|%ae|%cn|%ce') || return 1
+  [ "$ident" = 'Firstmate Tests|tests@example.invalid|Firstmate Tests|tests@example.invalid' ]
 }
 
 fm_git_fixture_ensure_template() {
@@ -982,7 +984,14 @@ fm_git_fixture_ensure_template() {
     if ! fm_git_fixture_template_ok "$repo"; then
       rm -rf "$base/work" "$repo"
       mkdir -p "$base/work" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
-      if ! fm_git_init_commit_direct "$base/work/fixture"; then
+      if ! (
+        export GIT_AUTHOR_NAME='Firstmate Tests' \
+          GIT_AUTHOR_EMAIL='tests@example.invalid' \
+          GIT_COMMITTER_NAME='Firstmate Tests' \
+          GIT_COMMITTER_EMAIL='tests@example.invalid'
+        unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
+        fm_git_init_commit_direct "$base/work/fixture"
+      ); then
         rm -rf "$base/work"
         rmdir "$base/lock" 2>/dev/null || true
         return 1

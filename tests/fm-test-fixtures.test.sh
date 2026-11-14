@@ -474,6 +474,67 @@ test_fixture_template_cache_isolates_mutations() (
   pass "fixture template clones stay isolated from the template, siblings, and live trees"
 )
 
+# A caller identity must not be published into the shared template. Seeding
+# while GIT_AUTHOR_* and GIT_COMMITTER_* are set still rewrites only that
+# clone. A cache whose commit names someone else is not reusable: the next
+# default fixture rebuilds it and records Firstmate Tests.
+test_fixture_template_identity_stays_canonical() (
+  local dir cache tree seeded_ident template_ident poisoned plain_sha rebuilt
+  dir=$(mktemp -d /tmp/fm-fixture-ident.XXXXXX) || fail "could not create a private fixture cache dir"
+  trap 'rm -rf "$dir"' EXIT
+  FM_TEST_TMPDIR=$dir
+  unset FM_GIT_FIXTURE_TEMPLATE
+  export GIT_AUTHOR_NAME=fmtest GIT_AUTHOR_EMAIL=fmtest@example.invalid \
+    GIT_COMMITTER_NAME=fmtest GIT_COMMITTER_EMAIL=fmtest@example.invalid \
+    GIT_AUTHOR_DATE='2020-01-01T00:00:00Z' GIT_COMMITTER_DATE='2020-01-01T00:00:00Z'
+  fm_git_init_commit "$dir/seeded" || fail "seeding under a caller identity failed"
+  cache=$dir/fm-git-fixture-template
+  [ -f "$cache/ready" ] || fail "caller-identity seed did not publish a private template"
+  [ "$(cat "$dir/seeded/README.md")" = '# fixture' ] \
+    || fail "caller-identity seed did not use the template"
+  seeded_ident=$(git -C "$dir/seeded" log -1 --format='%an|%ae|%cn|%ce|%at|%ct')
+  [ "$seeded_ident" = 'fmtest|fmtest@example.invalid|fmtest|fmtest@example.invalid|1577836800|1577836800' ] \
+    || fail "caller identity did not win on the seeded clone, got '$seeded_ident'"
+  template_ident=$(git -C "$cache/repo" log -1 --format='%an|%ae|%cn|%ce')
+  [ "$template_ident" = 'Firstmate Tests|tests@example.invalid|Firstmate Tests|tests@example.invalid' ] \
+    || fail "shared template recorded the caller identity '$template_ident'"
+  [ "$(git -C "$cache/repo" log -1 --format=%at)" != 1577836800 ] \
+    || fail "shared template recorded the caller author date"
+  [ "$(git -C "$cache/repo" log -1 --format=%ct)" != 1577836800 ] \
+    || fail "shared template recorded the caller committer date"
+  tree=$(git -C "$cache/repo" rev-parse 'HEAD^{tree}')
+  [ "$(git -C "$dir/seeded" rev-parse 'HEAD^{tree}')" = "$tree" ] \
+    || fail "caller-identity rewrite changed the fixture tree"
+  poisoned=$(
+    GIT_AUTHOR_NAME=fmtest GIT_AUTHOR_EMAIL=fmtest@example.invalid \
+      GIT_AUTHOR_DATE='2020-01-01T00:00:00Z' \
+      GIT_COMMITTER_NAME=fmtest GIT_COMMITTER_EMAIL=fmtest@example.invalid \
+      GIT_COMMITTER_DATE='2020-01-01T00:00:00Z' \
+      git -C "$cache/repo" commit-tree "$tree" -m initial
+  ) || fail "could not plant a poisoned template commit"
+  git -C "$cache/repo" update-ref refs/heads/main "$poisoned" \
+    || fail "could not point the template at the poisoned commit"
+  printf '%s\n' "$poisoned" > "$cache/ready" || fail "could not publish the poisoned template sha"
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL \
+    GIT_AUTHOR_DATE GIT_COMMITTER_DATE FM_GIT_FIXTURE_TEMPLATE
+  fm_git_init_commit "$dir/plain" || fail "fixture init after a poisoned cache failed"
+  [ "$(cat "$dir/plain/README.md")" = '# fixture' ] \
+    || fail "rebuild fell back to a direct init"
+  [ "$(git -C "$dir/plain" log -1 --format='%an|%ae|%cn|%ce|%s')" \
+    = 'Firstmate Tests|tests@example.invalid|Firstmate Tests|tests@example.invalid|initial' ] \
+    || fail "poisoned template was reused: $(git -C "$dir/plain" log -1 --format='%an|%ae|%cn|%ce|%s')"
+  plain_sha=$(git -C "$dir/plain" rev-parse HEAD)
+  [ "$plain_sha" != "$poisoned" ] || fail "poisoned template commit was reused"
+  rebuilt=$(tr -d '[:space:]' < "$cache/ready")
+  [ "$plain_sha" = "$rebuilt" ] || fail "rebuilt fixture did not reuse the replacement template commit"
+  [ "$(git -C "$cache/repo" log -1 --format='%an|%ae|%cn|%ce')" \
+    = 'Firstmate Tests|tests@example.invalid|Firstmate Tests|tests@example.invalid' ] \
+    || fail "poisoned template was left in the cache"
+  [ "$(git -C "$cache/repo" rev-parse 'HEAD^{tree}')" = "$tree" ] \
+    || fail "rebuilding the template changed its tree"
+  pass "fixture template keeps the canonical identity and rebuilds a poisoned cache"
+)
+
 # The descent walk is bounded to eight levels and only reads the process table.
 # The chain is this test's own processes; they must still be alive after the walk.
 test_descent_path_is_bounded_and_does_not_reap() (
@@ -567,6 +628,7 @@ SH
 test_git_config_isolation || fail "Git fixture config isolation"
 test_inherited_git_location_isolation || fail "Git fixture location isolation"
 test_fixture_template_cache_isolates_mutations || fail "fixture template cache isolation"
+test_fixture_template_identity_stays_canonical || fail "fixture template identity"
 test_descent_path_is_bounded_and_does_not_reap || fail "bounded descent walk"
 test_agent_standin_survives_a_multicall_sleep || fail "agent stand-in multicall case"
 test_touch_epoch_preserves_repeated_dst_hour
