@@ -356,6 +356,17 @@ test_dialog_detection() {
     assert_equals usage-limit "$(lib fm_wd_pane_dialog "$limit"$'\n ❯ 1. Wait\n   2. Stop\n\nEnter to confirm · Esc to cancel')" "limit picker: $limit"
   done
   assert_equals model-switch "$(lib fm_wd_pane_dialog $'Switch to another model?\n ❯ 1. Wait\n   2. Stop\n\nEnter to confirm · Esc to cancel')" "same-account model switch"
+  # Claude Code 2.1.323 states the limit in the transcript, above a rule the
+  # dialog reader does not know, so the picker's own rows carry no limit
+  # sentence. Either limit-only option row carries the verdict by itself.
+  local limit_323 limit_323_head
+  limit_323_head=$'❯ : earlier prompt\n  ⎿  You\'ve hit your weekly limit · resets Nov 15 at 4pm (America/Mexico_City)\n\n✻ Cogitated for 21s\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n   What do you want to do?\n\n'
+  limit_323="$limit_323_head"$'   ❯ 1. Stop and wait for limit to reset\n     2. Wait here, then continue automatically at Nov 15 at 4pm\n     3. Add funds to continue with usage credits\n\n   Enter to confirm · Esc to cancel'
+  assert_equals usage-limit "$(lib fm_wd_pane_dialog "$limit_323")" "Claude Code 2.1.323 limit picker with the limit text above the rule"
+  assert_equals usage-limit "$(lib fm_wd_pane_dialog "$limit_323_head"$'   ❯ 1. Stop and wait for limit to reset\n     2. Add funds to continue with usage credits\n\n   Enter to confirm · Esc to cancel')" "the wait-for-reset option row alone names a limit picker"
+  assert_equals usage-limit "$(lib fm_wd_pane_dialog "$limit_323_head"$'   ❯ 1. Stop\n     2. Wait here, then continue automatically at Nov 15 at 4pm\n\n   Enter to confirm · Esc to cancel')" "the continue-automatically option row alone names a limit picker"
+  assert_equals question "$(lib fm_wd_pane_dialog "$limit_323_head"$'   ❯ 1. Stop\n     2. Add funds to continue with usage credits\n\n   Enter to confirm · Esc to cancel')" "limit text above the picker with no limit-only option row stays a question"
+  assert_equals question "$(lib fm_wd_pane_dialog $'I will wait for the limit to reset and continue automatically at noon.\n\n   Pick one\n\n   ❯ 1. Yes\n     2. No\n\n   Enter to confirm · Esc to cancel')" "limit-option words in conversation above a picker do not label it"
   lib fm_wd_quota_status_line "paused: You have hit your weekly limit" \
     || fail "status line 'You have hit your weekly limit' should match"
   lib fm_wd_quota_status_line "paused: waiting on a rate-limit reset" \

@@ -233,6 +233,11 @@ FM_WD_TIMER_BASH_RE='(^|[^a-z])(sleep|fm-watch|fm-wake|wake|timer|until)([^a-z]|
 # detector for these phrases.
 FM_WD_USAGE_LIMIT_RE='^[^a-z]*(you( have|.{1,3}ve)? (hit your ([a-z0-9-]+ ){0,2}limit|reached your ([a-z0-9-]+ ){0,5}usage limit)|([a-z0-9-]+ )?(usage|rate)[- ]?limit (hit|reached|reset)|(you( are|.{1,3}re) )?out of credits|waiting on a rate[- ]limit)'
 FM_WD_MODEL_SWITCH_RE='^[^a-z]*(switch (to )?((a|another) )?model|switch to another account)'
+# An option row only a limit picker offers. Claude Code 2.1.323 states the
+# limit in the transcript above its picker, so the picker's own rows carry no
+# limit sentence and its option rows are the evidence. Two independent rows,
+# either of which carries the verdict; neither is a row a spend prompt has.
+FM_WD_LIMIT_OPTION_RE='(^|[^a-z])wait for (the |your )?([a-z0-9-]+ ){0,2}limit to reset|(^|[^a-z])continue automatically at '
 FM_WD_QUOTA_STATUS_RE='quota (floor|exhausted|is exhausted|at 0|limit|wall)|(hit|reached|at) (the |a |its )?quota|rate.?limited|rate limit (hit|reached)|usage limit (hit|reached)|out of (credits|quota)|credits (are )?(exhausted|at 0|empty)'
 # Rows that open by reporting a provider refusal the agent cannot work through:
 # an HTTP 429 or rate-limit error, or a billing, credit, past-due, subscription,
@@ -680,7 +685,8 @@ fm_wd_pane_dialog() {  # <screen> [<harness>]
   ' || return 1
   if _fm_wd_picker_rows "$1" | LC_ALL=C grep -Eiq "do you want to (proceed|make this edit|create|allow|run|overwrite|delete)|allow (this|once|always)|yes, and don.t ask again|background work is running|trust (this|the files)"; then
     printf 'permission\n'
-  elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_USAGE_LIMIT_RE"; then
+  elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_USAGE_LIMIT_RE" \
+      || _fm_wd_dialog_rows "$1" options | LC_ALL=C grep -Eiq "$FM_WD_LIMIT_OPTION_RE"; then
     printf 'usage-limit\n'
   elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_MODEL_SWITCH_RE"; then
     printf 'model-switch\n'
