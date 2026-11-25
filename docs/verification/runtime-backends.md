@@ -887,6 +887,35 @@ The lab home was deleted and the test entry was removed from the store and verif
 That automated spawn case runs against a fake claude, so it asserts the store entry and the launch command and nothing more; the live arms above are what establish that the entry actually suppresses the dialog.
 The composer-classification record below observes the same gate from the other side, where an untrusted worktree left Claude, Grok, and Muse unverified because the guard reads a first-launch trust dialog as an unreadable composer.
 
+### Channel directories
+
+Verified 2026-11-25 on Claude Code 2.1.332 with tmux 3.6a on macOS arm64.
+Every Claude launch is granted its task-channel directories with `--add-dir`, and those directories live in the firstmate home and its code root rather than in the directory the launch starts in.
+Claude Code stops such a launch on a separate prompt, `Adding a new directory`, when the selected store has never trusted the repository that holds a granted directory.
+A launch on another signed-in account meets exactly that store.
+
+```sh
+bash tests/fm-claude-channel-trust-live-e2e.test.sh
+```
+
+```
+ok - claude 2.1.332 (Claude Code) (primary-checkout home): the add-directory prompt renders for an untrusted repository and reads as a waiting prompt (question, hardstop	reserved)
+ok - claude 2.1.332 (Claude Code) (primary-checkout home): a launch granted a directory in a registered home reaches its composer with no add-directory prompt
+ok - claude 2.1.332 (Claude Code) (linked-worktree home): the add-directory prompt renders for an untrusted repository and reads as a waiting prompt (question, hardstop	reserved)
+ok - claude 2.1.332 (Claude Code) (linked-worktree home): a launch granted a directory in a registered home reaches its composer with no add-directory prompt
+# checked the channel-home registration against 2.1.332 (Claude Code)
+```
+
+The control arm starts real Claude in an already trusted worktree with one granted directory inside a home the store has no entry for, and the prompt renders.
+The two values in parentheses are what `fm_wd_pane_dialog` and `bin/fm-permission-prompt.sh classify` return for that screen, which is how provider failover's launch check reports the session as waiting rather than switched.
+The treatment arm registers the home's top level through `bin/fm-claude-trust.sh --channel-home` and repeats the launch, which reaches an empty composer with no prompt.
+Both arms hold for a home that is a primary checkout and for one that is a linked worktree registered under its own top level.
+
+The guard runs against a disposable config directory with a fake key and an unreachable API URL, submits no prompt, and reads or writes no real Claude config.
+It is the command that refreshes this record after a Claude Code upgrade.
+`tests/fm-claude-trust.test.sh` pins the scope test and the spawn-time registration against a fake claude, and `tests/fm-handoff-launch-runtime.test.sh` pins the registration before a handoff onto a chosen account.
+One limit belongs beside this result: the guard grants one directory per launch, so it does not show how Claude orders several prompts when more than one granted repository is untrusted.
+
 ## Pi seeded-secondmate project trust
 
 [`fm-spawn.sh --help`](../../bin/fm-spawn.sh) owns the seeded-secondmate project-trust approval contract and compatibility fallback.

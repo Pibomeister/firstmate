@@ -28,6 +28,8 @@
 # do, so its tool shells keep TMUX_PANE for the acknowledgement; on Orca, Orca
 # owns the agent's posture, so a non-bypass setting refuses.
 # agy launches on tmux only, and only into a home agy already trusts.
+# With --account, a home that is the top level of a git checkout is first
+# registered as trusted in that account's Claude store, or the launch refuses.
 # A tmux pane does not inherit this session's environment, so without
 # --account a claude successor gets this session's CLAUDE_CONFIG_DIR when set,
 # and a codex successor gets its CODEX_HOME, or has it cleared when unset.
@@ -239,6 +241,22 @@ if [ "$quota_rc" -eq 1 ]; then
 fi
 fm_failover_log "event=successor_preflight $SUCC_RECORD"
 printf 'successor: %s\n' "$SUCC_RECORD" >&2
+# A claude successor on a chosen account starts in this home under that
+# account's store. A store that never saw the home would park it on Claude's
+# trust prompt, so the home is registered there first
+# (bin/fm-claude-trust.sh --channel-home owns the scope test). A home that is
+# not the top level of a git checkout has nothing that mode registers.
+if [ -n "$SUCC_ACCOUNT" ]; then
+  home_real=$(cd "$FM_HOME" && pwd -P) || die "cannot resolve $FM_HOME"
+  home_top=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$home_real" rev-parse --show-toplevel 2>/dev/null) || home_top=
+  [ -z "$home_top" ] || home_top=$(cd "$home_top" 2>/dev/null && pwd -P) || home_top=
+  if [ -n "$home_top" ] && [ "$home_top" = "$home_real" ]; then
+    trust_env=(env -u CLAUDE_CONFIG_DIR)
+    [ "$SUCC_ACCOUNT" = ordinary ] || trust_env=(env "CLAUDE_CONFIG_DIR=$SUCC_ACCOUNT")
+    "${trust_env[@]}" "FM_HOME=$FM_HOME" "$SCRIPT_DIR/fm-claude-trust.sh" --channel-home "$home_real" >/dev/null \
+      || die "could not record Claude trust for this home in the chosen account's store, so the successor would stop on Claude's trust prompt"
+  fi
+fi
 TIMEOUT=600
 if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   case "${FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS:-}" in

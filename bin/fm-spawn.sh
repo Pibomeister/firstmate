@@ -800,7 +800,9 @@
 # because Claude's interactive workspace-trust dialog gates a folder it has never
 # seen and firstmate cannot answer it. That helper's header owns the structural
 # scope test for both shapes and every refusal; a failed registration stops this
-# spawn rather than launching a worker that would wedge on the dialog.
+# spawn rather than launching a worker that would wedge on the dialog. The same
+# step registers this home and its code root when they hold the --add-dir
+# directories (claude_channel_homes below), under the same refusal.
 # polytoken (the captain-approved TUI-pane-plus-REST hybrid) is the one harness
 # whose worker's unattended permission posture cannot ride a launch flag: a
 # per-task config dir is generated under state/ mirroring the operator's global
@@ -4779,6 +4781,28 @@ claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
   printf '%s' "$out"
 }
 
+# claude_channel_homes <kind>: the git top levels, one per line, that hold the
+# directories claude_add_dirs_flag grants, kept only when a top level is this
+# home or this code root. The launch pre-registers each in the selected Claude
+# store; bin/fm-claude-trust.sh --channel-home owns the scope test and the
+# reason. A channel directory outside both, or outside any git checkout, is
+# left alone rather than refused, so no layout that launches today stops here.
+claude_channel_homes() {  # <kind>
+  local kind=$1 d top home_real root_real seen=$'\n'
+  home_real=$(cd "$FM_HOME" 2>/dev/null && pwd -P) || home_real=
+  root_real=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || root_real=
+  set -- "$STATE"
+  [ "$kind" = secondmate ] || set -- "$STATE" "$DATA" "$FM_ROOT/.agents/skills"
+  for d in "$@"; do
+    top=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$d" rev-parse --show-toplevel 2>/dev/null) || continue
+    top=$(cd "$top" 2>/dev/null && pwd -P) || continue
+    [ "$top" = "$home_real" ] || [ "$top" = "$root_real" ] || continue
+    case "$seen" in *$'\n'"$top"$'\n'*) continue ;; esac
+    seen="$seen$top"$'\n'
+    printf '%s\n' "$top"
+  done
+}
+
 resolved_existing_dir() {
   local path=$1
   [ -d "$path" ] || {
@@ -7658,6 +7682,18 @@ claude*)
     echo "error: could not pre-register Claude workspace trust for $WT; refusing to launch a claude worker that would wedge on the trust dialog; $(spawn_endpoint_hint)" >&2
     exit 1
   fi
+  # The --add-dir directories live in this home and its code root, and Claude
+  # asks about their repository once per directory in a store that never saw
+  # it, which is what a failover onto another signed-in account meets.
+  while IFS= read -r spawn_channel_home; do
+    [ -n "$spawn_channel_home" ] || continue
+    if ! FM_HOME="$FM_HOME" "$FM_ROOT/bin/fm-claude-trust.sh" --channel-home "$spawn_channel_home" >/dev/null; then
+      echo "error: could not pre-register Claude trust for $spawn_channel_home, which holds this launch's --add-dir directories; refusing to launch a claude worker that would stop on Claude's add-directory prompt; $(spawn_endpoint_hint)" >&2
+      exit 1
+    fi
+  done <<EOF
+$(claude_channel_homes "$KIND")
+EOF
   ;;
 agy)
   if [ "$KIND" = secondmate ]; then
