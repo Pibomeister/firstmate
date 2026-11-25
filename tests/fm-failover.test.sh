@@ -63,6 +63,16 @@ rc=$(printf '%s' "${FM_TEST_CONTROL_RCS:-0}" | cut -d, -f"$n")
 [ "${rc:-0}" = 0 ] || { echo "error: ${FM_TEST_CONTROL_MSG:-relaunch refused for the test}" >&2; exit "$rc"; }
 echo "relaunched $1"
 SH
+# The supervisor failover a second mate is handed to: it logs its arguments and
+# answers with the lines and exit status the test set.
+cat > "$DELEGATES/fm-supervisor-failover.sh" <<'SH'
+#!/usr/bin/env bash
+n=$(( $(cat "$FM_HOME/supervisor.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$FM_HOME/supervisor.n"
+printf '%s\n' "$*" > "$FM_HOME/supervisor.argv.$n"
+cat "$FM_HOME/supervisor.out" 2>/dev/null
+exit "$(cat "$FM_HOME/supervisor.rc" 2>/dev/null || echo 0)"
+SH
 cat > "$DELEGATES/fm-handoff-launch.sh" <<'SH'
 #!/usr/bin/env bash
 if [ "${FM_TEST_HANDOFF_VERIFY_ACTOR:-}" = 1 ]; then
@@ -91,6 +101,11 @@ export FM_FAILOVER_TEST_BIN="$DELEGATES" FM_TEST_QUOTA="$QUOTA" FM_TEST_SCRIPT_R
 export PATH="$FAKEBIN:$PATH"
 unset FM_BACKEND QUOTA_AXI_SNAPSHOT CLAUDE_CONFIG_DIR FM_CONTROL_BIN FM_TEST_CONTROL_RCS FM_TEST_CONTROL_MSG
 unset FM_TEST_HANDOFF_RC FM_FAILOVER_TEST_HARNESS FM_FAILOVER_TEST_LOCK_OWNER
+# The new session's screen comes from this directory; the launch check is off
+# unless a test turns it on.
+SCREENS="$TMP_ROOT/screens"
+mkdir -p "$SCREENS"
+export FM_FAILOVER_TEST_SCREENS="$SCREENS" FM_FAILOVER_SETTLE_SECS=0 FM_FAILOVER_SETTLE_POLL=1
 
 # quota_fixture <provider> <five-hour-left> <weekly-left> [runway]: one
 # snapshot both readers accept, the verdict reader and the preflight's
@@ -457,9 +472,6 @@ test_worker_candidates_and_skips() {
   printf 'remote_host=hz1\n' >> "$LAB/state/w6.meta"
   fo worker w6
   expect_code 6 "$RC" "a remote task"
-  fm_write_secondmate_meta "$LAB/state/mate.meta" "$LAB"
-  fo worker mate
-  expect_code 6 "$RC" "a secondmate"
   expect_code 0 "$(control_calls)" "relaunches for skipped targets"
   make_worker w7 claude
   now=$(date +%s)
@@ -476,13 +488,136 @@ test_worker_candidates_and_skips() {
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
   expect_code 5 "$RC" "a failover already holding the lock"
   expect_code 0 "$(control_calls)" "relaunches under a bound or a held lock"
-  pass 'candidates and skips: quota, night plan, sign-in, accounts, finished, stopped, remote, secondmate, bound, lock'
+  pass 'candidates and skips: quota, night plan, sign-in, accounts, finished, stopped, remote, bound, lock'
 }
 
 captain_world() {
   reset_lab
   fm_write_meta "$LAB/state/live.meta" window=fm:fm-live kind=ship harness=codex
   export FM_FAILOVER_TEST_LOCK_OWNER=1 FM_FAILOVER_TEST_HARNESS=claude
+}
+
+supervisor_calls() { cat "$LAB/supervisor.n" 2>/dev/null || echo 0; }
+supervisor_answers() {  # <exit> <line>...
+  printf '%s\n' "$1" > "$LAB/supervisor.rc"
+  shift
+  printf '%s\n' "$@" > "$LAB/supervisor.out"
+}
+
+# The screen Claude Code 2.1.332 draws when a session is launched with a
+# directory its account has never trusted (paths shortened).
+add_dir_screen() {
+  cat <<'SCREEN'
+────────────────────────────────────────────────────────────────────────────────
+ Adding a new directory:
+ /lab/home/state/operational-inbox
+
+ This directory is part of the repository at /lab/home. Trusting it trusts that whole repository, so Claude Code
+ will be able to read, edit, and execute files anywhere in it.
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+
+ Security guide
+
+ ❯ No, exit
+   Yes, add it
+
+ Enter to confirm · Esc to cancel
+SCREEN
+}
+COMPOSER_SCREEN=$'Read the brief and started on the parser.\n\n❯ \n  ? for shortcuts'
+
+test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w7 claude
+  lab_dispatch g-w7 w7
+  add_dir_screen > "$SCREENS/w7.screen"
+  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session on a prompt is a completed runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=question' 'the result names the prompt it waits on'
+  assert_not_contains "$OUT" 'switched task=w7' 'a session on a prompt is not reported as switched'
+  expect_code 1 "$(control_calls)" 'no second runtime is tried for a session that waits on a prompt'
+  assert_contains "$(cat "$LAB/state/.failover-w7")" $'switched\tclaude\tcodex' 'the runtime change is in the ledger'
+  assert_contains "$(cat "$LAB/state/dispatch-log.tsv")" 'task=w7 from=claude to=codex reason=rate_limit' 'the runtime change is in the dispatch log'
+  no_lost_work w7 'a relaunch that waits on a prompt'
+
+  reset_lab
+  make_worker w7 claude
+  printf '%s\n' "$COMPOSER_SCREEN" > "$SCREENS/w7.screen"
+  FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session at its composer: $OUT"
+  assert_equals 'switched task=w7 from=claude to=codex reason=rate_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" 'a session past its launch prompts is switched'
+
+  reset_lab
+  make_worker w7 claude
+  rm -f "$SCREENS"/*
+  FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session whose screen cannot be read: $OUT"
+  assert_equals 'switched task=w7 from=claude to=codex reason=rate_limit launch=unverified' "$(printf '%s\n' "$OUT" | tail -n 1)" 'an unread screen is said to be unverified'
+
+  reset_lab
+  make_worker w7 claude
+  touch "$SCREENS/w7.gone"
+  FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 1 "$RC" "a new session that ended at launch is a failure: $OUT"
+  assert_contains "$OUT" 'failed task=w7 to=codex rc=launch_gone' 'the failure names the runtime that ended'
+  assert_contains "$OUT" 'none task=w7 from=claude reason=rate_limit why=replacement_ended_at_launch' 'no switch is reported'
+  assert_not_contains "$OUT" 'switched task=w7' 'a dead launch is never switched'
+  assert_not_contains "$(cat "$LAB/state/dispatch-log.tsv" 2>/dev/null)" 'to=codex reason=rate_limit' 'a dead launch is not in the dispatch log as a switch'
+  no_lost_work w7 'a launch that ended'
+  rm -f "$SCREENS"/*
+  pass 'worker relaunch: waiting on a prompt is relaunched not switched, a composer is switched, an unread screen is unverified, a dead launch fails'
+}
+
+test_worker_hands_a_secondmate_to_supervisor_failover() {
+  reset_lab
+  fm_write_secondmate_meta "$LAB/state/mate.meta" "$LAB" '' alpha claude
+  printf 'done: answered one routed request\n' > "$LAB/state/mate.status"
+  # A second mate's runtimes are not this order's, so a broken order file
+  # cannot stop it.
+  printf 'not a runtime line !!\n' > "$LAB/config/failover-order"
+  supervisor_answers 0 'candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin' \
+    'replaced scope=secondmate:mate from=claude:default:pin harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=usage_limit verdict=ok scope=all_models'
+  fo worker mate --reason usage_limit
+  expect_code 0 "$RC" "a second mate with a replacement: $OUT"
+  assert_equals 'switched task=mate from=claude to=codex:gpt-5.5 reason=usage_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" "the replacement is reported in this command's own words"
+  assert_equals 'secondmate mate --reason usage_limit' "$(cat "$LAB/supervisor.argv.1")" 'supervisor failover is asked for that second mate with the refusal class'
+  expect_code 0 "$(control_calls)" "direct relaunches of a second mate"
+  assert_contains "$(cat "$LAB/state/dispatch-log.tsv")" 'task=mate from=claude to=codex:gpt-5.5 reason=usage_limit' 'the switch is in the dispatch log'
+  rm -f "$LAB/config/failover-order"
+
+  supervisor_answers 1 'candidate harness=codex model=gpt-5.5 account=ambient verdict=exhausted' 'none scope=secondmate:mate from=claude:default:pin reason=no_eligible_runtime'
+  fo worker mate
+  expect_code 1 "$RC" "a second mate with no eligible runtime: $OUT"
+  assert_contains "$OUT" 'none task=mate from=claude reason=rate_limit why=no_eligible_runtime' 'no eligible runtime is reported plainly'
+
+  supervisor_answers 5 'busy scope=secondmate:mate from=claude:default:pin reason=another_failover_holds_the_lock'
+  fo worker mate
+  expect_code 5 "$RC" "a second mate whose supervisor failover is already running: $OUT"
+
+  supervisor_answers 3 'failed rc=3 scope=secondmate:mate harness=codex model=gpt-5.5 via=runtime_switch'
+  fo worker mate
+  expect_code 1 "$RC" "a second mate whose relaunch failed: $OUT"
+  assert_contains "$OUT" 'failed task=mate to=supervisor-failover rc=3' 'the failed relaunch is reported'
+  assert_contains "$OUT" 'why=every_relaunch_failed' 'a failed relaunch ends as no switch'
+  expect_code 4 "$(supervisor_calls)" "supervisor failover calls so far"
+  fo worker mate
+  expect_code 3 "$RC" "the attempt bound for a second mate: $OUT"
+  expect_code 4 "$(supervisor_calls)" "supervisor failover calls under the attempt bound"
+
+  reset_lab
+  fm_write_secondmate_meta "$LAB/state/mate.meta" "$LAB" '' alpha claude
+  supervisor_answers 0 'replaced scope=secondmate:mate harness=codex model=gpt-5.5 via=runtime_switch'
+  touch "$LAB/state/.crew-stopped-mate"
+  fo worker mate
+  expect_code 6 "$RC" "a second mate stopped on purpose"
+  rm -f "$LAB/state/.crew-stopped-mate"
+  printf 'remote_host=hz1\n' >> "$LAB/state/mate.meta"
+  fo worker mate
+  expect_code 6 "$RC" "a remote second mate"
+  expect_code 0 "$(supervisor_calls)" "supervisor failover calls for skipped second mates"
+  pass "a second mate is handed to supervisor failover under this command's lock, bound, and result lines"
 }
 
 test_captain_429_and_billing_start_a_successor() {
@@ -699,6 +834,17 @@ test_watcher_moves_an_idle_refused_ship_in_one_poll() {
   assert_equals 'fo relaunch --harness codex --provider-failover --note' "$(cat "$dir/control.calls")" 'one relaunch on codex'
   assert_contains "$(cat "$dir/state/dispatch-log.tsv")" 'task=fo from=claude to=codex reason=rate_limit' 'the watcher switch is in the dispatch log'
   assert_contains "$(awk -F '\t' '$3 == "check"' "$dir/state/.wake-queue")" 'failover-fo-' 'the check wake is queued'
+
+  # A replacement that stops on a launch prompt is a different wake: the worker
+  # moved, and its new session needs an answer rather than another relaunch.
+  dir=$(watch_case watch-prompt $'⏺ API Error: Request rejected (429)\n\n❯ Resend your message to try again\n  ⏵⏵ auto mode on')
+  add_dir_screen > "$SCREENS/fo.screen"
+  watch_once "$dir" FM_FAILOVER_SETTLE_SECS=2
+  rm -f "$SCREENS/fo.screen"
+  assert_contains "$(cat "$dir/watch.out")" 'check: fo was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is waiting on a prompt (task=fo from=claude to=codex reason=rate_limit waiting=question)' \
+    'a replacement stopped on a launch prompt wakes with the prompt, not as a finished move'
+  assert_not_contains "$(cat "$dir/watch.out")" 'fo moved to the next runtime' 'a waiting replacement is not reported as moved'
+  assert_equals 'fo relaunch --harness codex --provider-failover --note' "$(cat "$dir/control.calls")" 'the waiting replacement was relaunched once'
 
   dir=$(watch_case watch-billing $'All done for now.\n\n❯ \n  ⏵⏵ auto mode on')
   local gen
@@ -920,6 +1066,8 @@ fm_test_run \
   test_worker_stall_check_classes \
   test_worker_walks_the_order \
   test_worker_candidates_and_skips \
+  test_worker_relaunch_reports_the_new_session_past_its_launch_prompts \
+  test_worker_hands_a_secondmate_to_supervisor_failover \
   test_captain_429_and_billing_start_a_successor \
   test_captain_hook_429_and_billing_start_a_successor \
   test_preflight_night_plan \

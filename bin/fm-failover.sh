@@ -54,6 +54,11 @@
 #              next runtime.
 #              Records each switch with bin/fm-dispatch-log.sh failover and in
 #              state/.failover-<task-id>, and removes the task's record.
+#              For a second mate it instead runs
+#              bin/fm-supervisor-failover.sh secondmate <id> --reason <class>,
+#              which owns the candidates and the relaunch, and reports that
+#              result under this command's lock, attempt bound, result lines,
+#              and exit codes. config/failover-order is not read for it.
 #   captain    Writes a handoff with bin/fm-ledger.sh handoff and starts a
 #              successor on the first eligible primary runtime (claude, codex,
 #              or agy; a Claude account switch on tmux only) through
@@ -65,13 +70,21 @@
 #
 # Output: one `candidate runtime=<label> ...` line per evaluated runtime, then
 # `switched task=<id> from=<label> to=<label> reason=<class>`, or `none ...`.
+# After a worker relaunch the new screen is read for up to
+# FM_FAILOVER_SETTLE_SECS (45s, every FM_FAILOVER_SETTLE_POLL 3s; 0 skips it):
+# a session still on a prompt is reported as
+# `relaunched task=<id> from=<label> to=<label> reason=<class> waiting=<kind>`
+# instead of `switched`, with exit 0, because the runtime did change and a
+# person must answer the prompt; a screen that could not be read adds
+# `launch=unverified` to `switched`; a new session proven gone is
+# `failed ... rc=launch_gone` and no switch. No key is pressed.
 # Exit 0 on a switch, 1 when no runtime took over,
 # 2 for a usage or configuration error, 3 when the attempt bound holds
 # (FM_FAILOVER_MAX_ATTEMPTS, default 3, captain 2, inside
 # FM_FAILOVER_WINDOW_SECS, default 3600), 5 when
 # another failover of the same target holds its lock, 6 when the target needs
-# none (a finished, stopped, or not ship/scout task, or a captain with no
-# lock or no open work).
+# none (a finished or stopped task, a target that is not a ship, scout, or
+# second mate, or a captain with no lock or no open work).
 # Bounds: each relaunch FM_FAILOVER_RELAUNCH_TIMEOUT (300s), each handoff
 # FM_FAILOVER_HANDOFF_TIMEOUT (900s), each preflight call
 # FM_FAILOVER_CALL_TIMEOUT (90s). FM_FAILOVER_DEADLINE (an epoch, set by the
@@ -79,7 +92,10 @@
 # FM_FAILOVER_MIN_RELAUNCH_SECS (up to 30s) left, so the whole walk ends on time.
 # FM_CONTROL_BIN overrides the fm-control.sh it calls, as for the watcher.
 # Test-only: FM_TEST_SEAM=1 enables FM_FAILOVER_TEST_BIN (a directory holding
-# the fm-control.sh, fm-handoff-launch.sh, and fm-ledger.sh to call),
+# the fm-control.sh, fm-handoff-launch.sh, fm-ledger.sh, and
+# fm-supervisor-failover.sh to call), FM_FAILOVER_TEST_SCREENS (a directory
+# whose <task>.screen is the new session's screen and whose <task>.gone marks
+# its endpoint gone),
 # FM_FAILOVER_TEST_HARNESS (the captain's current harness), and
 # FM_FAILOVER_TEST_LOCK_OWNER=1 (treat this process as the lock owner), and
 set -eu
@@ -552,24 +568,184 @@ cmd_hook() {
 }
 
 # --- worker --------------------------------------------------------------------
+# launch_screen <task>: the task's current screen, from its recorded endpoint.
+launch_screen() {
+  local t b label
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_FAILOVER_TEST_SCREENS:-}" ]; then
+    cat "$FM_FAILOVER_TEST_SCREENS/$1.screen" 2>/dev/null
+    return
+  fi
+  t=$(fm_backend_resolve_selector "$1" "$STATE") || return 1
+  b=$(fm_backend_of_selector "$1" "$t" "$STATE") || return 1
+  label=$(fm_backend_expected_label_of_selector "$1" "$STATE" 2>/dev/null || true)
+  fm_backend_capture "$b" "$t" 60 "$label"
+}
+
+# launch_gone <task>: 0 only when the task's endpoint is proven gone.
+launch_gone() {
+  local meta="$STATE/$1.meta" b t
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_FAILOVER_TEST_SCREENS:-}" ]; then
+    [ -e "$FM_FAILOVER_TEST_SCREENS/$1.gone" ]
+    return
+  fi
+  b=$(fm_backend_of_meta "$meta" 2>/dev/null) || return 1
+  t=$(fm_backend_target_of_meta "$meta" 2>/dev/null) || return 1
+  [ -n "$b" ] && [ -n "$t" ] || return 1
+  [ "$(fm_backend_agent_alive "$b" "$t" 2>/dev/null)" = dead ]
+}
+
+# A relaunch that returned success proved a running agent, not a session past
+# its launch prompts. launch_settle <task> <harness> reads the new screen every
+# FM_FAILOVER_SETTLE_POLL seconds (3) for up to FM_FAILOVER_SETTLE_SECS (45; 0
+# skips the check), never past FM_FAILOVER_DEADLINE. It sets LAUNCH to:
+#   waiting=<kind>  a prompt showed on the last read. A prompt is any dialog
+#                   fm_wd_pane_dialog names or any screen
+#                   bin/fm-permission-prompt.sh gives a verdict.
+#   ok              no prompt showed. Two reads in a row with a composer row
+#                   and no prompt end the window early.
+#   gone            the new endpoint is proven gone.
+#   unverified      no screen could be read; three failed reads in a row end
+#                   the window early.
+# Nothing is typed.
+LAUNCH=ok
+launch_settle() {  # <task> <harness>
+  local id=$1 h=$2 settle poll end left screen dialog verdict clear=0 miss=0
+  LAUNCH=ok
+  settle=$(int_or "${FM_FAILOVER_SETTLE_SECS:-}" 45)
+  poll=$(int_or "${FM_FAILOVER_SETTLE_POLL:-}" 3)
+  [ "$settle" -gt 0 ] || return 0
+  [ "$poll" -gt 0 ] || poll=1
+  end=$(( $(now) + settle ))
+  [ -z "$DEADLINE" ] || [ "$end" -le "$DEADLINE" ] || end=$DEADLINE
+  LAUNCH=unverified
+  while :; do
+    left=$(( end - $(now) ))
+    [ "$left" -ge 1 ] || left=1
+    [ "$left" -le 10 ] || left=10
+    if screen=$(fm_run_timed_fn "$left" launch_screen "$id" 2>/dev/null </dev/null); then
+      miss=0
+      dialog=$(fm_wd_pane_dialog "$screen" "$h" 2>/dev/null) || dialog=
+      verdict=$(printf '%s\n' "$screen" | bash "$SCRIPT_DIR/fm-permission-prompt.sh" classify --harness "$h" 2>/dev/null) || verdict=
+      if [ -n "$dialog$verdict" ]; then
+        clear=0
+        LAUNCH="waiting=$(tok "${dialog:-$(printf '%s' "$verdict" | tr '\t' '-')}")"
+      else
+        LAUNCH=ok
+        if printf '%s\n' "$screen" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eq "$FM_WD_PROMPT_RE"; then
+          clear=$((clear + 1))
+          [ "$clear" -lt 2 ] || return 0
+        else
+          clear=0
+        fi
+      fi
+    elif launch_gone "$id"; then
+      LAUNCH=gone
+      return 0
+    else
+      miss=$((miss + 1))
+      [ "$miss" -lt 3 ] || return 0
+    fi
+    [ $(( $(now) + poll )) -le "$end" ] || return 0
+    sleep "$poll"
+  done
+}
+
+# launch_result <task> <from> <to> <reason>: the line and exit status for a
+# relaunch that returned success, by what launch_settle found. A new session
+# still on a prompt is a completed runtime change that a person must unblock,
+# so it exits 0 under its own first word and no other runtime is tried.
+launch_result() {
+  case "$LAUNCH" in
+    ok) printf 'switched task=%s from=%s to=%s reason=%s\n' "$1" "$2" "$3" "$4" ;;
+    waiting=*) printf 'relaunched task=%s from=%s to=%s reason=%s %s\n' "$1" "$2" "$3" "$4" "$LAUNCH" ;;
+    *) printf 'switched task=%s from=%s to=%s reason=%s launch=unverified\n' "$1" "$2" "$3" "$4" ;;
+  esac
+}
+
+# A second mate is a supervisor, so bin/fm-supervisor-failover.sh owns its
+# candidates, quota verdicts, and relaunch. This command keeps its own lock,
+# attempt bound, ledger, and result lines around that one call. Never returns.
+worker_secondmate() {  # <meta>
+  local meta=$1 from reason ledger max attempts rto left out rc=0 line to detail
+  from=$(fm_failover_label "$(fm_meta_get "$meta" harness)" "$(fm_meta_get "$meta" model)" "$(fm_meta_get "$meta" account)")
+  reason=$(reason_or_record "$TARGET")
+  take_lock "$STATE/.failover-$TARGET.lock" || { printf 'busy task=%s reason=another_failover_holds_the_lock\n' "$TARGET"; exit 5; }
+  ledger="$STATE/.failover-$TARGET"
+  max=$(int_or "${FM_FAILOVER_MAX_ATTEMPTS:-}" 3)
+  attempts=$(ledger_attempts "$ledger")
+  if [ "$attempts" -ge "$max" ]; then
+    printf 'bound task=%s from=%s attempts=%s window=%ss\n' "$TARGET" "$from" "$attempts" "$WINDOW_SECS"
+    exit 3
+  fi
+  rto=$RELAUNCH_TIMEOUT
+  if [ -n "$DEADLINE" ]; then
+    left=$(( DEADLINE - $(now) ))
+    if [ "$left" -lt "$MIN_RELAUNCH_SECS" ]; then
+      printf 'none task=%s from=%s reason=%s why=deadline_before_supervisor_failover\n' "$TARGET" "$from" "$reason"
+      exit 1
+    fi
+    [ "$left" -ge "$rto" ] || rto=$left
+  fi
+  ledger_add "$ledger" attempt "$from" supervisor-failover "$reason"
+  out=$(FM_HOME=$FM_HOME fm_run_timed "$rto" bash "$DELEGATE_BIN/fm-supervisor-failover.sh" secondmate "$TARGET" --reason "$reason" </dev/null 2>&1) || rc=$?
+  line=$(printf '%s\n' "$out" | grep -E '^(replaced|none|busy|failed) ' | tail -n 1)
+  case "$rc:$line" in
+    0:replaced\ *)
+      to=$(printf '%s\n' "$line" | tr ' ' '\n' | awk -F= '$1 == "harness" { h = $2 } $1 == "model" { m = $2 } END { print h (m != "" && m != "default" ? ":" m : "") }')
+      launch_settle "$TARGET" "${to%%:*}"
+      if [ "$LAUNCH" = gone ]; then
+        ledger_add "$ledger" failed "$from" "$to" launch_gone
+        printf 'failed task=%s to=%s rc=launch_gone detail=the_new_session_ended_at_launch\n' "$TARGET" "$to"
+        printf 'none task=%s from=%s reason=%s why=replacement_ended_at_launch\n' "$TARGET" "$from" "$reason"
+        exit 1
+      fi
+      ledger_add "$ledger" switched "$from" "$to" "$reason"
+      rm -f "$(fm_failover_record_path "$STATE" "$TARGET")"
+      dispatch_record "$TARGET" "$from" "$to" "$reason"
+      launch_result "$TARGET" "$from" "$to" "$reason"
+      exit 0 ;;
+    1:none\ *)
+      ledger_add "$ledger" none "$from" - "$reason"
+      printf 'none task=%s from=%s reason=%s why=no_eligible_runtime\n' "$TARGET" "$from" "$reason"
+      exit 1 ;;
+    5:busy\ *)
+      # Another failover holds the supervisor's own lock, so nothing was tried:
+      # the attempt recorded above, still the ledger's last line under this
+      # command's lock, is taken back.
+      if sed '$d' "$ledger" > "$ledger.tmp.$$" 2>/dev/null; then
+        mv -f "$ledger.tmp.$$" "$ledger"
+      else
+        rm -f "$ledger.tmp.$$"
+      fi
+      printf 'busy task=%s reason=another_failover_holds_the_lock\n' "$TARGET"
+      exit 5 ;;
+  esac
+  detail=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk 'NF { line = $0 } END { print substr(line, 1, 200) }')
+  ledger_add "$ledger" failed "$from" supervisor-failover "rc=$rc"
+  printf 'failed task=%s to=supervisor-failover rc=%s detail=%s\n' "$TARGET" "$rc" "$(tok "$detail")"
+  printf 'none task=%s from=%s reason=%s why=every_relaunch_failed\n' "$TARGET" "$from" "$reason"
+  exit 1
+}
+
 cmd_worker() {
   local meta kind wt from_h from_m from_a run_a backend from gen published_gen published_h reason ledger max attempts statusf last branch note row h m a label quota out rc detail rto left why
   valid_target "$TARGET" && [ "$TARGET" != captain ] || die "invalid task id: $TARGET"
-  load_order
   meta="$STATE/$TARGET.meta"
   [ -f "$meta" ] && [ ! -L "$meta" ] || die "no regular record for $TARGET in $STATE"
   kind=$(fm_meta_get "$meta" kind)
+  # A second mate's runtimes come from supervisor failover, not this order.
+  [ "$kind" = secondmate ] || load_order
   case "$kind" in
-    ship|scout) ;;
-    secondmate) printf 'skip task=%s reason=secondmate_uses_fm-supervisor-failover\n' "$TARGET"; exit 6 ;;
-    *) printf 'skip task=%s reason=not_a_ship_or_scout\n' "$TARGET"; exit 6 ;;
+    ship|scout|secondmate) ;;
+    *) printf 'skip task=%s reason=not_a_ship_scout_or_secondmate\n' "$TARGET"; exit 6 ;;
   esac
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || { printf 'skip task=%s reason=remote_task\n' "$TARGET"; exit 6; }
   # shellcheck source=bin/fm-classify-lib.sh
   . "$SCRIPT_DIR/fm-classify-lib.sh"
   statusf="$STATE/$TARGET.status"
   last=$(last_status_line "$statusf")
-  if status_is_terminal_verb "$last"; then
+  # A second mate's status line closes one routed request, not the supervisor.
+  if [ "$kind" != secondmate ] && status_is_terminal_verb "$last"; then
     printf 'skip task=%s reason=task_reported_terminal_status\n' "$TARGET"
     exit 6
   fi
@@ -577,6 +753,7 @@ cmd_worker() {
     printf 'skip task=%s reason=stopped_on_purpose\n' "$TARGET"
     exit 6
   fi
+  [ "$kind" != secondmate ] || worker_secondmate "$meta"
   wt=$(fm_meta_get "$meta" worktree)
   from_h=$(fm_meta_get "$meta" harness)
   from_m=$(fm_meta_get "$meta" model)
@@ -635,10 +812,19 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
     published_gen=$(fm_meta_get "$meta" spawn_gen)
     published_h=$(fm_meta_get "$meta" harness)
     if [ "$rc" -eq 0 ] || { [ -n "$published_gen" ] && [ "$published_gen" != "$gen" ] && [ "$published_h" = "$h" ]; }; then
+      # The record now names the new runtime, so a session that ended at
+      # launch ends the walk: the next failover starts from that record.
+      launch_settle "$TARGET" "$h"
+      if [ "$LAUNCH" = gone ]; then
+        ledger_add "$ledger" failed "$from" "$label" launch_gone
+        printf 'failed task=%s to=%s rc=launch_gone detail=the_new_session_ended_at_launch\n' "$TARGET" "$label"
+        printf 'none task=%s from=%s reason=%s why=replacement_ended_at_launch\n' "$TARGET" "$from" "$reason"
+        exit 1
+      fi
       ledger_add "$ledger" switched "$from" "$label" "$reason"
       rm -f "$(fm_failover_record_path "$STATE" "$TARGET")"
       dispatch_record "$TARGET" "$from" "$label" "$reason"
-      printf 'switched task=%s from=%s to=%s reason=%s\n' "$TARGET" "$from" "$label" "$reason"
+      launch_result "$TARGET" "$from" "$label" "$reason"
       exit 0
     fi
     if [ -n "$published_gen" ] && [ "$published_gen" != "$gen" ]; then
