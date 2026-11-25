@@ -6682,6 +6682,12 @@ exit $rc
 SH
   chmod +x "$H/failover.sh"
 }
+# failover_home <screen> [config]: make_home with the owner page kept in the home,
+# so the page that still goes out for a limit-stopped primary reaches no notifier.
+failover_home() {
+  make_home "$@"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+}
 run_wd_failover() {  # <offset-secs>
   FM_WD_TEST_FAILOVER="$H/failover.sh" FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd "$1" once >/dev/null 2>&1
 }
@@ -6691,13 +6697,13 @@ failover_rows() {  # <phase>
 AUTOWAIT_SCREEN=$'work output\nUsage limit reached. Continuing automatically at 4:00 AM\n❯ \n  ? for shortcuts'
 
 test_supervisor_failover_is_off_by_default_and_dry_run_starts_nothing() {
-  make_home "$AUTOWAIT_SCREEN"
+  failover_home "$AUTOWAIT_SCREEN"
   transcript 100 "Working."
   failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
   run_wd_failover 0 || fail "default-off auto-wait pass failed"
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "failover"' | wc -l | tr -d ' ')" "supervisor failover ran without its key: $(ledger | cut -f4-8)"
   [ ! -e "$H/failover.log" ] || fail "supervisor failover started without its key: $(cat "$H/failover.log")"
-  make_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  failover_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
   sed -i.bak 's/^mode=act$/mode=dry-run/' "$H/config/watchdog"
   transcript 100 "Working."
   failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
@@ -6711,7 +6717,7 @@ test_supervisor_failover_is_off_by_default_and_dry_run_starts_nothing() {
 }
 
 test_supervisor_failover_replaces_a_limit_stopped_primary_once() {
-  make_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  failover_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
   transcript 100 "Working."
   failover_seam 0 'candidate harness=claude model=default account=/private/store skip=current_account' \
     "replaced scope=primary from=claude:default:$H/claude harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=60 runway=through_reset"
@@ -6729,6 +6735,7 @@ test_supervisor_failover_replaces_a_limit_stopped_primary_once() {
   assert_not_contains "$(ledger)" "$H/claude" "the ledger must not carry an account store path"
   assert_not_contains "$(cat "$H/data/watchdog/status.md")" "$H/claude" "the status file must not carry an account store path"
   assert_grep 'supervisor failover replaced the primary' "$H/data/watchdog/status.md" "the status file states the outcome"
+  assert_equals 1 "$(grep -c 'usage-limit auto-wait' "$H/paged.log" 2>/dev/null)" "the owner is still paged about the limit, once: $(cat "$H/paged.log" 2>&1)"
   wd_pid_alive_check "$LOCKPID" || fail "the earlier primary was killed"
   [ ! -s "$H/typed.log" ] || fail "the watchdog typed into the limit-stopped pane: $(cat "$H/typed.log")"
   run_wd_failover 300 || fail "second primary failover pass failed"
@@ -6741,7 +6748,7 @@ test_supervisor_failover_replaces_a_limit_stopped_primary_once() {
 }
 
 test_supervisor_failover_reports_no_path_and_a_failure_without_looping() {
-  make_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  failover_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
   transcript 100 "Working."
   failover_seam 1 'candidate harness=codex model=gpt-5.5 account=ambient verdict=exhausted' 'none scope=primary from=claude:default:x reason=no_eligible_runtime'
   run_wd_failover 0 || fail "no-path failover pass failed"
@@ -6752,7 +6759,7 @@ test_supervisor_failover_reports_no_path_and_a_failure_without_looping() {
   assert_equals 1 "$(failover_rows refused)" "no supported path is recorded as refused: $(ledger | cut -f4-8)"
   assert_equals 1 "$(grep -c '^argv:' "$H/failover.log")" "supervisor failover started once after a refusal"
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "self-heal"' | wc -l | tr -d ' ')" "finding no path is not a failure to report: $(ledger | cut -f4-8)"
-  make_home "$AUTOWAIT_SCREEN" $'supervisor-failover=on\nissue-repo=example.invalid/owner/repo'
+  failover_home "$AUTOWAIT_SCREEN" $'supervisor-failover=on\nissue-repo=example.invalid/owner/repo'
   transcript 100 "Working."
   failover_seam 3 'choice scope=primary harness=codex model=gpt-5.5 via=runtime_switch' 'failed rc=3 scope=primary harness=codex model=gpt-5.5 via=runtime_switch'
   run_wd_failover 0 || fail "failed failover pass failed"
@@ -6767,13 +6774,13 @@ test_supervisor_failover_reports_no_path_and_a_failure_without_looping() {
 }
 
 test_supervisor_failover_ignores_a_quoted_footer_and_do_not_touch() {
-  make_home $'Reading docs/watchdog.md\nIt pages on `Continuing automatically at <reset>` in the footer.\n❯ \n  ? for shortcuts' 'supervisor-failover=on'
+  failover_home $'Reading docs/watchdog.md\nIt pages on `Continuing automatically at <reset>` in the footer.\n❯ \n  ? for shortcuts' 'supervisor-failover=on'
   transcript 100 "Working."
   failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
   run_wd_failover 0 || fail "quoted footer pass failed"
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "failover"' | wc -l | tr -d ' ')" "a quoted footer started a failover: $(ledger | cut -f4-8)"
   [ ! -e "$H/failover.log" ] || fail "a quoted footer started supervisor failover"
-  make_home "$AUTOWAIT_SCREEN" "supervisor-failover=on"
+  failover_home "$AUTOWAIT_SCREEN" "supervisor-failover=on"
   printf 'do-not-touch=%s\n' "$T" >> "$H/config/watchdog"
   transcript 100 "Working."
   failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
@@ -6829,7 +6836,7 @@ test_supervisor_failover_starts_for_a_primary_on_the_limit_picker() {
 # about has a real, harness-named lock owner, as a live primary does.
 test_supervisor_failover_handoff_authority_needs_the_watchdog_and_the_observed_owner() {
   local owner start
-  make_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  failover_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
   transcript 100 "Working."
   mkdir -p "$H/auth/state" "$H/harness"
   ln -s "$(command -v sleep)" "$H/harness/claude"
