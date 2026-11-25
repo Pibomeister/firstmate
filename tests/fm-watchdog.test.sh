@@ -6661,6 +6661,222 @@ test_primary_quoted_autowait_is_not_paged() {
   pass "usage-limit auto-wait: a phrase quoted in conversation above the composer is not paged"
 }
 
+# failover_seam <exit> <result-line>...: FM_WD_TEST_FAILOVER stands in for
+# bin/fm-supervisor-failover.sh. It logs its arguments and the environment the
+# watchdog gave it, keeps the handoff document it was handed, and answers with
+# the given lines and exit status.
+failover_seam() {
+  local rc=$1
+  shift
+  printf '%s\n' "$@" > "$H/failover.out"
+  cat > "$H/failover.sh" <<SH
+#!/usr/bin/env bash
+{
+  printf 'argv:'; printf ' %s' "\$@"; printf '\n'
+  printf 'env: home=%s backend=%s flag=%s lock=%s store=%s\n' "\$FM_HOME" "\${FM_BACKEND:-}" \
+    "\${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" "\${FM_CAPTAIN_WATCHDOG_LOCK_PID:-}" "\${CLAUDE_CONFIG_DIR:-unset}"
+} >> "$H/failover.log"
+if [ "\$1" = primary ]; then cp "\$2" "$H/handoff.seen"; fi
+cat "$H/failover.out"
+exit $rc
+SH
+  chmod +x "$H/failover.sh"
+}
+run_wd_failover() {  # <offset-secs>
+  FM_WD_TEST_FAILOVER="$H/failover.sh" FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd "$1" once >/dev/null 2>&1
+}
+failover_rows() {  # <phase>
+  ledger | awk -F'\t' -v p="$1" '$6 == "failover" && $7 == p' | wc -l | tr -d ' '
+}
+AUTOWAIT_SCREEN=$'work output\nUsage limit reached. Continuing automatically at 4:00 AM\n❯ \n  ? for shortcuts'
+
+test_supervisor_failover_is_off_by_default_and_dry_run_starts_nothing() {
+  make_home "$AUTOWAIT_SCREEN"
+  transcript 100 "Working."
+  failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
+  run_wd_failover 0 || fail "default-off auto-wait pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$6 == "failover"' | wc -l | tr -d ' ')" "supervisor failover ran without its key: $(ledger | cut -f4-8)"
+  [ ! -e "$H/failover.log" ] || fail "supervisor failover started without its key: $(cat "$H/failover.log")"
+  make_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  sed -i.bak 's/^mode=act$/mode=dry-run/' "$H/config/watchdog"
+  transcript 100 "Working."
+  failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
+  run_wd_failover 0 || fail "dry-run auto-wait pass failed"
+  run_wd_failover 300 || fail "second dry-run auto-wait pass failed"
+  assert_equals 1 "$(failover_rows dry-run)" "dry-run records what it would start, once per window: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(failover_rows pending)" "dry-run started a failover: $(ledger | cut -f4-8)"
+  [ ! -e "$H/failover.log" ] || fail "dry-run started supervisor failover: $(cat "$H/failover.log")"
+  [ ! -d "$H/data/watchdog/handoffs" ] || [ -z "$(ls -A "$H/data/watchdog/handoffs")" ] || fail "dry-run wrote a handoff document"
+  pass "supervisor failover: off without its key, and dry-run records one row and starts nothing"
+}
+
+test_supervisor_failover_replaces_a_limit_stopped_primary_once() {
+  make_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  transcript 100 "Working."
+  failover_seam 0 'candidate harness=claude model=default account=/private/store skip=current_account' \
+    "replaced scope=primary from=claude:default:$H/claude harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=60 runway=through_reset"
+  run_wd_failover 0 || fail "primary failover pass failed"
+  assert_equals 1 "$(failover_rows pending)" "one failover start is recorded: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(failover_rows "done")" "the replacement is recorded: $(ledger | cut -f4-8)"
+  assert_grep "argv: primary $H/data/watchdog/handoffs/" "$H/failover.log" "the primary scope and a handoff document are passed: $(cat "$H/failover.log" 2>&1)"
+  assert_equals "argv: primary $(ls "$H/data/watchdog/handoffs/"*.md) --from-harness claude --from-account $H/claude" "$(grep '^argv:' "$H/failover.log")" "the observed runtime and account are passed: $(cat "$H/failover.log")"
+  assert_grep "env: home=$H backend=tmux flag=1 lock=$LOCKPID store=unset" "$H/failover.log" \
+    "the home, backend, watchdog flag, and observed lock pid are passed: $(cat "$H/failover.log")"
+  assert_grep 'CAPTAIN ORDERS at handoff' "$H/handoff.seen" "the handoff document carries the open captain orders block"
+  assert_grep 'stays open in its own terminal' "$H/handoff.seen" "the handoff document says the earlier session was left open"
+  assert_grep 'replaced: harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=60 runway=through_reset' "$H/state/watchdog/actions.tsv" \
+    "the ledger names the replacement runtime: $(ledger | cut -f4-8)"
+  assert_not_contains "$(ledger)" "$H/claude" "the ledger must not carry an account store path"
+  assert_not_contains "$(cat "$H/data/watchdog/status.md")" "$H/claude" "the status file must not carry an account store path"
+  assert_grep 'supervisor failover replaced the primary' "$H/data/watchdog/status.md" "the status file states the outcome"
+  wd_pid_alive_check "$LOCKPID" || fail "the earlier primary was killed"
+  [ ! -s "$H/typed.log" ] || fail "the watchdog typed into the limit-stopped pane: $(cat "$H/typed.log")"
+  run_wd_failover 300 || fail "second primary failover pass failed"
+  run_wd_failover 1800 || fail "third primary failover pass failed"
+  assert_equals 1 "$(failover_rows pending)" "one start per failover-secs: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(grep -c '^argv:' "$H/failover.log")" "supervisor failover started once inside the window"
+  run_wd_failover 3700 || fail "primary failover pass after the window failed"
+  assert_equals 2 "$(grep -c '^argv:' "$H/failover.log")" "a new window allows one more start"
+  pass "supervisor failover: a limit-stopped primary is handed to the failover script once per window, with what the watchdog observed"
+}
+
+test_supervisor_failover_reports_no_path_and_a_failure_without_looping() {
+  make_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  transcript 100 "Working."
+  failover_seam 1 'candidate harness=codex model=gpt-5.5 account=ambient verdict=exhausted' 'none scope=primary from=claude:default:x reason=no_eligible_runtime'
+  run_wd_failover 0 || fail "no-path failover pass failed"
+  assert_grep 'found no supported path for the primary' "$H/data/watchdog/status.md" \
+    "the status file says plainly that no path exists: $(cat "$H/data/watchdog/status.md")"
+  run_wd_failover 600 || fail "second no-path failover pass failed"
+  assert_equals 1 "$(failover_rows pending)" "a refused failover is not started again inside the window: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(failover_rows refused)" "no supported path is recorded as refused: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(grep -c '^argv:' "$H/failover.log")" "supervisor failover started once after a refusal"
+  assert_equals 0 "$(ledger | awk -F'\t' '$6 == "self-heal"' | wc -l | tr -d ' ')" "finding no path is not a failure to report: $(ledger | cut -f4-8)"
+  make_home "$AUTOWAIT_SCREEN" $'supervisor-failover=on\nissue-repo=example.invalid/owner/repo'
+  transcript 100 "Working."
+  failover_seam 3 'choice scope=primary harness=codex model=gpt-5.5 via=runtime_switch' 'failed rc=3 scope=primary harness=codex model=gpt-5.5 via=runtime_switch'
+  run_wd_failover 0 || fail "failed failover pass failed"
+  run_wd_failover 600 || fail "second failed failover pass failed"
+  assert_equals 1 "$(failover_rows pending)" "a failed failover is not started again inside the window: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(failover_rows failed)" "the failure is recorded: $(ledger | cut -f4-8)"
+  assert_grep 'exit 3: harness=codex model=gpt-5.5 via=runtime_switch' "$H/state/watchdog/actions.tsv" "the failure row names the exit status: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger | awk -F'\t' '$5 == "watchdog-failover" && $6 == "self-heal" && $7 == "pending"' | wc -l | tr -d ' ')" \
+    "a failed start is reported once: $(ledger | cut -f4-8)"
+  wd_pid_alive_check "$LOCKPID" || fail "the primary was killed after a failed failover"
+  pass "supervisor failover: no supported path and a failed start are each recorded once and not repeated"
+}
+
+test_supervisor_failover_ignores_a_quoted_footer_and_do_not_touch() {
+  make_home $'Reading docs/watchdog.md\nIt pages on `Continuing automatically at <reset>` in the footer.\n❯ \n  ? for shortcuts' 'supervisor-failover=on'
+  transcript 100 "Working."
+  failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
+  run_wd_failover 0 || fail "quoted footer pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$6 == "failover"' | wc -l | tr -d ' ')" "a quoted footer started a failover: $(ledger | cut -f4-8)"
+  [ ! -e "$H/failover.log" ] || fail "a quoted footer started supervisor failover"
+  make_home "$AUTOWAIT_SCREEN" "supervisor-failover=on"
+  printf 'do-not-touch=%s\n' "$T" >> "$H/config/watchdog"
+  transcript 100 "Working."
+  failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
+  run_wd_failover 0 || fail "do-not-touch pass failed"
+  [ ! -e "$H/failover.log" ] || fail "a do-not-touch primary was failed over: $(cat "$H/failover.log")"
+  assert_equals 0 "$(failover_rows pending)" "a do-not-touch primary got a failover start: $(ledger | cut -f4-8)"
+  pass "supervisor failover: a footer quoted in conversation and a do-not-touch endpoint start nothing"
+}
+
+test_supervisor_failover_relaunches_a_second_mate_through_its_parent() {
+  local parent mate
+  make_home $'Captain session\n> ' 'supervisor-failover=on'
+  parent=$H
+  transcript 100 "Working."
+  make_home "$AUTOWAIT_SCREEN"
+  mate=$H
+  transcript 100 "Working."
+  H=$parent
+  printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\nkind=secondmate\nhome=%s\nworktree=%s\nmodel=default\n' "$mate" "$mate" > "$parent/state/ghost-mate.meta"
+  failover_seam 0 'candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin' \
+    'replaced scope=secondmate:ghost-mate from=claude:default:pin harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok'
+  sleep 0.5
+  run_wd_failover 0 || fail "second mate failover pass failed"
+  assert_equals 'argv: secondmate ghost-mate' "$(grep '^argv:' "$parent/failover.log")" "the second mate is named to the failover script: $(cat "$parent/failover.log" 2>&1)"
+  assert_grep "env: home=$parent " "$parent/failover.log" "the parent home owns the relaunch: $(cat "$parent/failover.log")"
+  assert_equals 1 "$(failover_rows pending)" "one second mate failover start is recorded: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(failover_rows "done")" "the second mate replacement is recorded: $(ledger | cut -f4-8)"
+  [ ! -s "$mate/typed.log" ] || fail "the watchdog typed into the second mate's pane: $(cat "$mate/typed.log")"
+  run_wd_failover 600 || fail "second pass of second mate failover failed"
+  assert_equals 1 "$(grep -c '^argv:' "$parent/failover.log")" "the second mate failover started once inside the window"
+  failover_seam 5 'busy scope=secondmate:ghost-mate from=claude:default:pin reason=another_failover_holds_the_lock'
+  run_wd_failover 3700 || fail "busy second mate failover pass failed"
+  assert_equals 1 "$(failover_rows refused)" "a failover already running is recorded as held: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(ledger | awk -F'\t' '$6 == "self-heal"' | wc -l | tr -d ' ')" "a failover already running is not a failure to report: $(ledger | cut -f4-8)"
+  pass "supervisor failover: a limit-stopped second mate is relaunched through its parent home, once per window"
+}
+
+test_supervisor_failover_starts_for_a_primary_on_the_limit_picker() {
+  make_home $'❯ : earlier prompt\n  ⎿  You\'ve hit your weekly limit · resets Nov 15 at 4pm (America/Mexico_City)\n\n✻ Cogitated for 21s\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n   What do you want to do?\n\n ❯ 1. Stop and wait for limit to reset\n   2. Wait here, then continue automatically at Nov 15 at 4pm\n   3. Add funds to continue with usage credits\n\n   Enter to confirm · Esc to cancel' 'supervisor-failover=on'
+  transcript 100 "Working."
+  failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
+  run_wd_failover 0 || fail "limit picker failover pass failed"
+  assert_equals 1 "$(ledger_rows usage-limit failover pending)" "the limit picker starts one failover: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger_rows usage-limit failover "done")" "the replacement is recorded: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(grep -c '^argv: primary ' "$H/failover.log")" "supervisor failover started once for the primary"
+  [ ! -s "$H/typed.log" ] || fail "the watchdog typed into the limit picker: $(cat "$H/typed.log")"
+  pass "supervisor failover: a primary on the 2.1.323 limit picker is handed to the failover script, and the picker gets no key"
+}
+
+# The handoff launcher's actor check, asked from where the failover script
+# runs: a real descendant of this code root's watchdog pass. The home it asks
+# about has a real, harness-named lock owner, as a live primary does.
+test_supervisor_failover_handoff_authority_needs_the_watchdog_and_the_observed_owner() {
+  local owner start
+  make_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  transcript 100 "Working."
+  mkdir -p "$H/auth/state" "$H/harness"
+  ln -s "$(command -v sleep)" "$H/harness/claude"
+  "$H/harness/claude" "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 &
+  owner=$!
+  LOCK_PIDS="$LOCK_PIDS $owner"
+  start=$(bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$owner") || fail 'the owner process has no identity'
+  printf '%s\n' "$owner" > "$H/auth/state/.lock"
+  printf 'test-session\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=test:auth\nworktree=%s\n' "$owner" "$start" "$H/auth" > "$H/auth/state/.lock-session"
+  cat > "$H/ask.sh" <<SH
+#!/usr/bin/env bash
+. "$ROOT/bin/fm-wake-lib.sh"
+. "$ROOT/bin/fm-session-lock-lib.sh"
+ask() {  # <label>: is this process an authorized handoff actor for the home?
+  if fm_session_lock_handoff_actor_authorized "$H/auth/state" "$H/auth" "$ROOT/bin/fm-watch.sh"; then echo "\$1=yes"; else echo "\$1=no"; fi
+}
+export FM_CAPTAIN_WATCHDOG_LOCK_PID=$owner
+{
+  ask observed
+  ( FM_CAPTAIN_WATCHDOG_LOCK_PID=\$\$; ask another-owner )
+  ( unset FM_CAPTAIN_WATCHDOG_FAILOVER; ask no-flag )
+  ( unset FM_CAPTAIN_WATCHDOG_LOCK_PID; ask no-observed-owner )
+  if [ "\${ASK_KILLS_OWNER:-}" = 1 ]; then
+    kill $owner 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do kill -0 $owner 2>/dev/null || break; sleep 0.25; done
+    ask dead-owner
+  fi
+} >> "$H/ask.log" 2>&1
+echo 'none scope=primary reason=no_eligible_runtime'
+exit 1
+SH
+  chmod +x "$H/ask.sh"
+  FM_CAPTAIN_WATCHDOG_FAILOVER=1 bash "$H/ask.sh" >/dev/null 2>&1 || true
+  assert_equals 'observed=no' "$(head -n 1 "$H/ask.log")" "the flag and the lock pid without a watchdog ancestor grant nothing"
+  # A script that only carries the watchdog's name, from another directory.
+  mkdir -p "$H/elsewhere/bin"
+  printf '#!/usr/bin/env bash\nFM_CAPTAIN_WATCHDOG_FAILOVER=1 bash "%s" >/dev/null 2>&1\ntrue\n' "$H/ask.sh" > "$H/elsewhere/bin/fm-watchdog.sh"
+  : > "$H/ask.log"
+  bash "$H/elsewhere/bin/fm-watchdog.sh" once
+  assert_equals 'observed=no' "$(head -n 1 "$H/ask.log")" "a same-named script outside this code root grants nothing"
+  : > "$H/ask.log"
+  ASK_KILLS_OWNER=1 FM_WD_TEST_FAILOVER="$H/ask.sh" FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 0 once >/dev/null 2>&1 || fail "authority pass failed"
+  assert_equals 'observed=yes another-owner=no no-flag=no no-observed-owner=no dead-owner=no' "$(tr '\n' ' ' < "$H/ask.log" | sed 's/ $//')" \
+    "under the watchdog only the flag with the observed live owner is authorized"
+  pass "supervisor failover: the handoff accepts the watchdog only from this code root, with its flag, for the live owner it observed"
+}
+
 test_primary_ordinary_idle_is_not_paged() {
   make_home $'Captain session\n❯ \n  ? for shortcuts'
   transcript 100 "Working."
@@ -8206,6 +8422,13 @@ fm_test_run \
   test_primary_usage_limit_autowait_pages_once \
   test_primary_autowait_side_checks_type_nothing_and_file_no_issue \
   test_primary_quoted_autowait_is_not_paged \
+  test_supervisor_failover_is_off_by_default_and_dry_run_starts_nothing \
+  test_supervisor_failover_replaces_a_limit_stopped_primary_once \
+  test_supervisor_failover_reports_no_path_and_a_failure_without_looping \
+  test_supervisor_failover_ignores_a_quoted_footer_and_do_not_touch \
+  test_supervisor_failover_relaunches_a_second_mate_through_its_parent \
+  test_supervisor_failover_starts_for_a_primary_on_the_limit_picker \
+  test_supervisor_failover_handoff_authority_needs_the_watchdog_and_the_observed_owner \
   test_primary_ordinary_idle_is_not_paged \
   test_human_step_detection \
   test_codex_approval_on_a_worker_is_a_hard_stop_not_a_human_step \

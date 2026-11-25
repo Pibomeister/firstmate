@@ -12,6 +12,14 @@
 #                                (docs/configuration.md "Supervisor failover").
 #   --reason <token>             why the supervisor needs replacing
 #                                (default: <current harness>_pool_exhausted)
+#   --from-harness <harness>     primary only, and only from the machine
+#   --from-account <entry>       watchdog (FM_CAPTAIN_WATCHDOG_FAILOVER=1):
+#                                the runtime and the Claude account of the
+#                                primary it observed, because a caller outside
+#                                the primary's session cannot read them from
+#                                its own process. The account is ordinary, a
+#                                config/claude-accounts path, or unknown; the
+#                                vendor default store reads as ordinary.
 #
 # The captain declares which models are comparable: a candidate must keep the
 # supervisor's reasoning class, so this script never invents one, and an empty
@@ -21,9 +29,12 @@
 #   1. primary only: each other config/claude-accounts entry that is already
 #      signed in (claude auth status), on a claude successor. Orca agent launch
 #      cannot select an account, so on Orca this step is skipped. The current
-#      account is CLAUDE_CONFIG_DIR, or ordinary when it is unset.
+#      account is CLAUDE_CONFIG_DIR, or ordinary when it is unset. When the
+#      watchdog could not name the account of a Claude primary, the whole step
+#      is skipped, so the exhausted account is never chosen again.
 #      A secondmate runs on its own account pin, which only the captain
-#      changes, so it has no account step.
+#      changes, so it has no account step; a Claude secondmate's report says
+#      so in one `candidate ... skip=secondmate_account_is_a_captain_pin` line.
 #   2. each candidate whose harness is claude, codex, or agy and differs from
 #      the current one. Muse and every other adapter are refused. For a
 #      primary, agy needs the tmux backend and a home agy already trusts, as
@@ -40,8 +51,9 @@
 # transfer, so the home, state/<id>.meta records, backlog, and checks carry
 # over unchanged. Run it in the background like the launcher.
 # A secondmate is relaunched in its own home through bin/fm-control.sh <id>
-# relaunch --harness --model --note, which owns the stop, the checkpoint, and
-# every pre-stop refusal. Its harness pin is left unchanged, so a later
+# relaunch --harness --model --provider-failover --note, which owns the stop,
+# the checkpoint, and every pre-stop refusal, and closes a usage-limit screen
+# without typing into it. Its harness pin is left unchanged, so a later
 # relaunch without --harness, such as the watcher's automatic one, returns the
 # secondmate to its configured runtime.
 #
@@ -49,9 +61,12 @@
 # `choice ...`, then the delegate's own output and `replaced ...` or
 # `failed rc=<n> ...`. The choice and result are also appended to
 # state/supervisor-failover.log.
+# One failover of a secondmate runs at a time: a second one prints
+# `busy scope=secondmate:<id> ...` and exits 5 without reading quota.
 # Exit 0 on a replacement, 1 when no candidate is eligible,
 # 2 for a usage or configuration error, otherwise the delegate's exit status,
-# which can also be 1; the final `none` or `failed` line tells them apart.
+# which can also be 1 or 5; the final `none`, `busy`, or `failed` line tells
+# them apart.
 # Test-only: FM_TEST_SEAM=1 enables FM_HANDOFF_TEST_HARNESS (the primary's
 # current harness) and FM_SUPERVISOR_FAILOVER_TEST_BIN (a directory holding
 # the fm-handoff-launch.sh and fm-control.sh to delegate to).
@@ -70,14 +85,26 @@ TARGET=$2
 shift 2
 CANDIDATES=()
 REASON=''
+GIVEN_HARNESS='' GIVEN_ACCOUNT=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --candidate) [ -n "${2:-}" ] || die '--candidate needs <harness:model>'; CANDIDATES+=("$2"); shift 2 ;;
     --reason) [ -n "${2:-}" ] || die '--reason needs a token'; REASON=$2; shift 2 ;;
+    --from-harness) [ -n "${2:-}" ] || die '--from-harness needs a harness'; GIVEN_HARNESS=$2; shift 2 ;;
+    --from-account) [ -n "${2:-}" ] || die '--from-account needs ordinary, a declared path, or unknown'; GIVEN_ACCOUNT=$2; shift 2 ;;
     *) die "unexpected argument: $1" ;;
   esac
 done
 case "$REASON" in *[!A-Za-z0-9_.:-]*) die '--reason must be one token of letters, digits, _ . : -' ;; esac
+if [ -n "$GIVEN_HARNESS$GIVEN_ACCOUNT" ]; then
+  [ "$SCOPE" = primary ] || die '--from-harness and --from-account describe a primary'
+  [ "${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" = 1 ] \
+    || die '--from-harness and --from-account are for the machine watchdog; a session reads its own runtime'
+  [ -n "$GIVEN_HARNESS" ] && [ -n "$GIVEN_ACCOUNT" ] || die '--from-harness and --from-account go together'
+  case "$GIVEN_HARNESS" in *[!a-z0-9-]*) die '--from-harness must be one harness name' ;; esac
+  case "$GIVEN_ACCOUNT" in ordinary|unknown|/*) ;; *) die '--from-account must be ordinary, an absolute path, or unknown' ;; esac
+  case "$GIVEN_ACCOUNT" in *[[:cntrl:]]*) die '--from-account must be one line' ;; esac
+fi
 
 if [ "$SCOPE" = secondmate ]; then
   [ -n "${FM_HOME:-}" ] || die 'FM_HOME must explicitly name the home that owns the secondmate'
@@ -129,6 +156,11 @@ if [ "$SCOPE" = primary ]; then
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_HANDOFF_TEST_HARNESS:-}" ]; then FROM_HARNESS=$FM_HANDOFF_TEST_HARNESS; fi
   FROM_MODEL=default
   FROM_ACCOUNT=${CLAUDE_CONFIG_DIR:-ordinary}
+  if [ -n "$GIVEN_HARNESS" ]; then
+    FROM_HARNESS=$GIVEN_HARNESS
+    FROM_ACCOUNT=$GIVEN_ACCOUNT
+    [ "$FROM_ACCOUNT" != "${HOME:-}/.claude" ] || FROM_ACCOUNT=ordinary
+  fi
 else
   # shellcheck source=bin/fm-pr-lib.sh
   . "$SCRIPT_DIR/fm-pr-lib.sh"
@@ -148,6 +180,17 @@ fi
 FROM="$(fm_failover_token "$FROM_HARNESS"):$(fm_failover_token "$FROM_MODEL"):$(fm_failover_token "$FROM_ACCOUNT")"
 LOG_SCOPE=$SCOPE
 [ "$SCOPE" = primary ] || LOG_SCOPE="secondmate:$TARGET"
+# A primary's replacement is serialized by the handoff launcher's own lock.
+if [ "$SCOPE" = secondmate ]; then
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  FAILOVER_LOCK="$STATE/.supervisor-failover-$TARGET.lock"
+  if ! fm_lock_try_acquire "$FAILOVER_LOCK"; then
+    printf 'busy scope=%s from=%s reason=another_failover_holds_the_lock\n' "$LOG_SCOPE" "$FROM"
+    exit 5
+  fi
+  trap 'fm_lock_release "$FAILOVER_LOCK" 2>/dev/null || true' EXIT
+fi
 
 CHOICE_HARNESS='' CHOICE_MODEL='' CHOICE_ACCOUNT='' CHOICE_REPORT_ACCOUNT='' CHOICE_VIA='' CHOICE_QUOTA=''
 report() { # <harness> <model> <account> <result>
@@ -158,7 +201,11 @@ take() { # <harness> <model> <launch-account> <report-account> <via> <quota>
 }
 
 # Step 1: another signed-in Claude account (primary only).
-if [ "$SCOPE" = primary ]; then
+if [ "$SCOPE" = secondmate ] && [ "$FROM_HARNESS" = claude ]; then
+  report claude "$FROM_MODEL" pin 'skip=secondmate_account_is_a_captain_pin'
+elif [ "$SCOPE" = primary ] && [ "$FROM_HARNESS" = claude ] && [ "$FROM_ACCOUNT" = unknown ]; then
+  report claude default unknown 'skip=current_account_unknown'
+elif [ "$SCOPE" = primary ]; then
   listed=$(fm_worker_account_list claude "$CONFIG") || exit 2
   claude_bin=$(command -v claude 2>/dev/null) || claude_bin=''
   while IFS= read -r entry; do
@@ -258,7 +305,7 @@ if [ "$SCOPE" = primary ]; then
   [ -z "$CHOICE_ACCOUNT" ] || args+=(--account "$CHOICE_ACCOUNT")
   bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$TARGET" || rc=$?
 else
-  args=(--harness "$CHOICE_HARNESS")
+  args=(--harness "$CHOICE_HARNESS" --provider-failover)
   [ "$CHOICE_MODEL" = default ] || args+=(--model "$CHOICE_MODEL")
   note="Supervisor failover: $FROM_HARNESS pool ran out ($REASON); relaunched on $CHOICE_HARNESS $CHOICE_MODEL ($CHOICE_QUOTA)."
   bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?

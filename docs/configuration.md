@@ -588,7 +588,8 @@ A new context (startup, resume, clear, or compact) clears the recorded handoff, 
 ### Supervisor failover
 
 When a supervisor's pool runs short or out, `bin/fm-supervisor-failover.sh primary <handoff file>` or `FM_HOME=<home> bin/fm-supervisor-failover.sh secondmate <id>` replaces it while keeping its home, task records, and checks.
-The watchdog's quota guard nudge names these commands to the primary when a check finds a supervisor pool short or exhausted ([quota guard](watchdog.md)); the primary runs them, and nothing else does.
+The watchdog's quota guard nudge names these commands to the primary when a check finds a supervisor pool short or exhausted ([quota guard](watchdog.md)), and the primary runs them.
+The watchdog starts them itself only for a supervisor already stopped at a usage limit, and only with `supervisor-failover=on` ([watchdog supervisor failover](watchdog.md#supervisor-failover)).
 It first tries another signed-in Claude account with headroom, for a primary on tmux only, and then a comparable model on another verified runtime with measured headroom.
 Stale quota data or an applicable scope that is not measured is never headroom, as the quota guard judges it.
 For a one-snapshot supervisor pool check with bounded history, use [`bin/fm-quota-guard.sh check`](../bin/fm-quota-guard.sh); its header owns the TOON interface and the separate watchdog interface.

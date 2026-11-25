@@ -250,6 +250,38 @@ assert_contains "$OUT" 'unexpected argument: --dry-run' 'an unknown mode is a us
 no_delegate 'refused dry-run'
 pass 'dry-run is refused and nothing launches'
 
+# The machine watchdog names the primary it observed. No other caller may, and
+# an account it could not name leaves the whole account step out.
+quota_fixture codex 60 through_reset > "$QUOTA/codex.json"
+failover tmux primary "$LAB/data/handoff.md" --from-harness claude --from-account "$TMP_ROOT/acctA" --candidate codex:gpt-5.5
+[ "$RC" = 2 ] || fail "an ordinary caller must not name the primary's runtime, got $RC: $OUT"
+no_delegate 'observed runtime from an ordinary caller'
+FM_CAPTAIN_WATCHDOG_FAILOVER=1 failover tmux primary "$LAB/data/handoff.md" --from-harness claude --candidate codex:gpt-5.5
+[ "$RC" = 2 ] || fail "the observed runtime and account go together, got $RC: $OUT"
+FM_CAPTAIN_WATCHDOG_FAILOVER=1 failover tmux primary "$LAB/data/handoff.md" --from-harness claude --from-account relative/store
+[ "$RC" = 2 ] || fail "a relative observed account must be refused, got $RC: $OUT"
+FM_CAPTAIN_WATCHDOG_FAILOVER=1 failover tmux secondmate mate-x --from-harness claude --from-account unknown
+[ "$RC" = 2 ] || fail "an observed runtime is for a primary only, got $RC: $OUT"
+no_delegate 'refused observed runtime'
+# The caller here is on codex with no account of its own; the observed primary
+# is on Claude account B, so B is the one left out and codex is not skipped.
+CLAUDE_CONFIG_DIR='' FM_HANDOFF_TEST_HARNESS=codex FM_CAPTAIN_WATCHDOG_FAILOVER=1 \
+  failover tmux primary "$LAB/data/handoff.md" --from-harness claude --from-account "$TMP_ROOT/acctB" --candidate codex:gpt-5.5
+[ "$RC" = 0 ] || fail "the watchdog's observed primary must be replaced: $OUT"
+assert_contains "$OUT" "candidate harness=claude model=default account=$TMP_ROOT/acctB skip=current_account" 'the observed account is the current one'
+assert_contains "$OUT" "replaced scope=primary from=claude:default:$TMP_ROOT/acctB harness=codex model=gpt-5.5" 'the observed runtime is the one replaced'
+FM_CAPTAIN_WATCHDOG_FAILOVER=1 failover tmux primary "$LAB/data/handoff.md" --from-harness claude --from-account unknown --candidate codex:gpt-5.5
+[ "$RC" = 0 ] || fail "an unknown account must still reach the comparable runtime: $OUT"
+assert_contains "$OUT" 'candidate harness=claude model=default account=unknown skip=current_account_unknown' 'an unknown account skips the account step'
+assert_not_contains "$OUT" 'via=account_switch' 'no account is chosen when the current one is unknown'
+delegate_is 'unknown account' fm-handoff-launch.sh --harness codex --reason claude_pool_exhausted --model gpt-5.5 "$LAB/data/handoff.md"
+mkdir -p "$HOME/.claude"
+printf 'ordinary\n%s\n' "$TMP_ROOT/acctA" > "$LAB/config/claude-accounts"
+FM_CAPTAIN_WATCHDOG_FAILOVER=1 failover tmux primary "$LAB/data/handoff.md" --from-harness claude --from-account "$HOME/.claude" --candidate codex:gpt-5.5
+assert_contains "$OUT" 'candidate harness=claude model=default account=ordinary skip=current_account' 'the vendor default store is the ordinary account'
+printf '%s\n' "$TMP_ROOT/acctA" "$TMP_ROOT/acctC" "$TMP_ROOT/acctB" > "$LAB/config/claude-accounts"
+pass 'observed primary: only the watchdog may name it, and an unknown account skips the account step'
+
 # A secondmate relaunches in its own home through fm-control, with no account step.
 printf 'kind=secondmate\nharness=claude\nmodel=opus\nworktree=%s\n' "$TMP_ROOT/mate" > "$LAB/state/mate-a.meta"
 quota_fixture codex 45 through_reset > "$QUOTA/codex.json"
@@ -257,8 +289,9 @@ failover tmux secondmate mate-a --candidate muse:muse-large --candidate codex:gp
 [ "$RC" = 0 ] || fail "secondmate failover must succeed: $OUT"
 assert_contains "$OUT" 'skip=refused why=muse_is_unverified_as_a_secondmate_and_refused' 'muse is refused for a secondmate'
 assert_not_contains "$OUT" 'account_switch' 'a secondmate keeps its account pin'
+assert_contains "$OUT" 'candidate harness=claude model=opus account=pin skip=secondmate_account_is_a_captain_pin' 'the report says why a secondmate has no account step'
 assert_contains "$OUT" 'replaced scope=secondmate:mate-a from=claude:opus:pin harness=codex model=gpt-5.5' 'the secondmate replacement is reported'
-delegate_is 'secondmate' fm-control.sh mate-a relaunch --harness codex --model gpt-5.5 \
+delegate_is 'secondmate' fm-control.sh mate-a relaunch --harness codex --provider-failover --model gpt-5.5 \
   --note 'Supervisor failover: claude pool ran out (claude_pool_exhausted); relaunched on codex gpt-5.5 (verdict=ok scope=all_models remaining=45 runway=through_reset).'
 failover tmux secondmate missing-mate --candidate codex:gpt-5.5
 [ "$RC" = 2 ] || fail "an unknown secondmate must refuse: $OUT"
@@ -268,18 +301,37 @@ OUT=$(env -u FM_HOME bash "$ROOT/bin/fm-supervisor-failover.sh" secondmate mate-
 [ "$RC" = 2 ] || fail "a secondmate failover without an explicit home must refuse: $OUT"
 pass 'secondmate: relaunched onto codex through fm-control in its own home'
 
+# One failover of a secondmate at a time: while another holds its lock, this
+# one reads no quota and relaunches nothing.
+mkdir "$LAB/state/.supervisor-failover-mate-a.lock"
+sleep 300 &
+holder=$!
+printf '%s\n' "$holder" > "$LAB/state/.supervisor-failover-mate-a.lock/pid"
+failover tmux secondmate mate-a --candidate codex:gpt-5.5
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+rm -rf "$LAB/state/.supervisor-failover-mate-a.lock"
+[ "$RC" = 5 ] || fail "a second failover of the same secondmate must exit 5, got $RC: $OUT"
+assert_contains "$OUT" 'busy scope=secondmate:mate-a from=claude:opus:pin reason=another_failover_holds_the_lock' 'the held lock is reported'
+no_delegate 'busy secondmate'
+[ ! -e "$QUOTA/reads" ] || fail "a busy failover must not read quota: $(cat "$QUOTA/reads")"
+failover tmux secondmate mate-a --candidate codex:gpt-5.5
+[ "$RC" = 0 ] || fail "the lock must be free after the holder is gone: $OUT"
+[ ! -e "$LAB/state/.supervisor-failover-mate-a.lock" ] || fail 'a finished failover must release its lock'
+pass 'secondmate lock: a second failover of the same secondmate reports busy and changes nothing'
+
 # A secondmate is judged on its own recorded backend, not this home's.
 quota_fixture agy 50 through_reset model:gemini > "$QUOTA/agy.json"
 printf 'kind=secondmate\nharness=claude\nmodel=opus\nbackend=tmux\nworktree=%s\n' "$TMP_ROOT/mate" > "$LAB/state/mate-t.meta"
 failover orca secondmate mate-t --candidate agy:gemini-3-pro --candidate codex:gpt-5.5
 [ "$RC" = 0 ] || fail "a tmux secondmate under an orca home must reach agy: $OUT"
-delegate_is 'tmux secondmate under orca' fm-control.sh mate-t relaunch --harness agy --model gemini-3-pro \
+delegate_is 'tmux secondmate under orca' fm-control.sh mate-t relaunch --harness agy --provider-failover --model gemini-3-pro \
   --note 'Supervisor failover: claude pool ran out (claude_pool_exhausted); relaunched on agy gemini-3-pro (verdict=ok scope=model:gemini remaining=50 runway=through_reset).'
 printf 'kind=secondmate\nharness=claude\nmodel=opus\nbackend=orca\nworktree=%s\n' "$TMP_ROOT/mate" > "$LAB/state/mate-o.meta"
 failover tmux secondmate mate-o --candidate agy:gemini-3-pro --candidate codex:gpt-5.5
 [ "$RC" = 0 ] || fail "an orca secondmate must fall through to codex: $OUT"
 assert_contains "$OUT" 'candidate harness=agy model=gemini-3-pro account=none skip=agy_unverified_on_orca' 'agy is skipped on the secondmate orca backend'
-delegate_is 'orca secondmate under tmux' fm-control.sh mate-o relaunch --harness codex --model gpt-5.5 \
+delegate_is 'orca secondmate under tmux' fm-control.sh mate-o relaunch --harness codex --provider-failover --model gpt-5.5 \
   --note 'Supervisor failover: claude pool ran out (claude_pool_exhausted); relaunched on codex gpt-5.5 (verdict=ok scope=all_models remaining=45 runway=through_reset).'
 printf 'kind=secondmate\nharness=claude\nmodel=opus\nbackend=herdr\nworktree=%s\n' "$TMP_ROOT/mate" > "$LAB/state/mate-h.meta"
 saved_path=$PATH noagy_path=''
@@ -294,7 +346,7 @@ mv "$TMP_ROOT/agy.hidden" "$FAKEBIN/agy"
 PATH=$saved_path
 [ "$RC" = 0 ] || fail "a herdr secondmate without agy must fall through to codex: $OUT"
 assert_contains "$OUT" 'candidate harness=agy model=gemini-3-pro account=none skip=executable_missing' 'a missing agy is skipped on herdr'
-delegate_is 'herdr secondmate without agy' fm-control.sh mate-h relaunch --harness codex --model gpt-5.5 \
+delegate_is 'herdr secondmate without agy' fm-control.sh mate-h relaunch --harness codex --provider-failover --model gpt-5.5 \
   --note 'Supervisor failover: claude pool ran out (claude_pool_exhausted); relaunched on codex gpt-5.5 (verdict=ok scope=all_models remaining=45 runway=through_reset).'
 pass 'secondmate backend: agy eligibility follows the secondmate record, not the parent home'
 
@@ -316,7 +368,7 @@ assert_contains "$OUT" 'no/such/claude-root' 'the skip names the pin that failed
 assert_not_contains "$(cat "$QUOTA/reads")" 'claude ' 'a broken pin must not be measured as the ambient account'
 assert_contains "$OUT" 'replaced scope=secondmate:mate-b from=codex:gpt-5.5:pin harness=agy model=gemini-3-pro account=ambient' \
   'the next runtime takes over'
-delegate_is 'broken pin falls through' fm-control.sh mate-b relaunch --harness agy --model gemini-3-pro \
+delegate_is 'broken pin falls through' fm-control.sh mate-b relaunch --harness agy --provider-failover --model gemini-3-pro \
   --note 'Supervisor failover: codex pool ran out (codex_pool_exhausted); relaunched on agy gemini-3-pro (verdict=ok scope=model:gemini remaining=40 runway=through_reset).'
 pass 'secondmate claude: an unresolvable pin is skipped and does not win on the ambient account'
 
@@ -326,7 +378,7 @@ failover tmux secondmate mate-b --candidate claude:opus --candidate agy:gemini-3
 [ "$RC" = 0 ] || fail "a signed-out pin must fall through: $OUT"
 assert_contains "$OUT" 'candidate harness=claude model=opus account=pin skip=pin_unresolved' 'a signed-out pin is skipped'
 assert_contains "$OUT" 'not_signed_in' 'the skip names the missing sign-in'
-delegate_is 'signed-out pin falls through' fm-control.sh mate-b relaunch --harness agy --model gemini-3-pro \
+delegate_is 'signed-out pin falls through' fm-control.sh mate-b relaunch --harness agy --provider-failover --model gemini-3-pro \
   --note 'Supervisor failover: codex pool ran out (codex_pool_exhausted); relaunched on agy gemini-3-pro (verdict=ok scope=model:gemini remaining=40 runway=through_reset).'
 touch "$pin_root/signed-in"
 failover tmux secondmate mate-b --candidate claude:opus --candidate codex:gpt-5.5
@@ -334,7 +386,7 @@ failover tmux secondmate mate-b --candidate claude:opus --candidate codex:gpt-5.
 assert_contains "$OUT" 'replaced scope=secondmate:mate-b from=codex:gpt-5.5:pin harness=claude model=opus account=pin via=runtime_switch' \
   'the replacement names the pin, not the ambient account'
 assert_contains "$(cat "$QUOTA/reads")" "claude profile=1 root=$pin_root" 'quota is read for the resolved pin'
-delegate_is 'resolved pin' fm-control.sh mate-b relaunch --harness claude --model opus \
+delegate_is 'resolved pin' fm-control.sh mate-b relaunch --harness claude --provider-failover --model opus \
   --note 'Supervisor failover: codex pool ran out (codex_pool_exhausted); relaunched on claude opus (verdict=ok scope=all_models remaining=70 runway=through_reset).'
 rm -rf "$LAB/config/secondmate-accounts"
 pass 'secondmate claude: a resolved pin is reported as pin and relaunch does not pass --account'
@@ -346,7 +398,7 @@ failover tmux secondmate mate-b --candidate claude:opus --candidate agy:gemini-3
 assert_contains "$OUT" 'candidate harness=claude model=opus account=pin skip=pin_unresolved' 'a missing required pin is skipped'
 assert_contains "$OUT" 'needs_its_own_pin' 'the skip names the missing secondmate pin'
 assert_not_contains "$(cat "$QUOTA/reads")" 'claude ' 'a missing pin is never measured as the ambient account'
-delegate_is 'missing pin falls through' fm-control.sh mate-b relaunch --harness agy --model gemini-3-pro \
+delegate_is 'missing pin falls through' fm-control.sh mate-b relaunch --harness agy --provider-failover --model gemini-3-pro \
   --note 'Supervisor failover: codex pool ran out (codex_pool_exhausted); relaunched on agy gemini-3-pro (verdict=ok scope=model:gemini remaining=40 runway=through_reset).'
 pass 'secondmate claude: a missing required pin is skipped and the next runtime takes over'
 
