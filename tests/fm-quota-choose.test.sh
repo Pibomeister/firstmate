@@ -346,6 +346,43 @@ out=$(call_choose --snapshot "$TOON" --candidate claude:default)
 [ "$out" = "claude default" ] || fail "default TOON snapshot returned '$out'"
 ok "default TOON snapshot is accepted"
 
+# quota-axi 0.1.69 prints a modelPools table between the quota rows and the
+# exhaustion block. The choice reads the same quota rows with it present.
+cat > "$LAB/model-pools.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[2]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  codex,all_models,20,-1,through_reset,high,weekly,2030-01-02T00:00:00Z
+  claude,all_models,0.5,-1,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[2]{provider,scope,models,observed}:
+  cursor,"pool:auto",composer-*,2030-01-01
+  cursor,"pool:api",claude-* + gpt-*,2030-01-01
+exhaustion[0]:
+attention[0]:
+TOON
+out=$(call_choose --snapshot "$LAB/model-pools.toon" --candidate claude:default)
+[ "$out" = "claude default" ] || fail "TOON snapshot with a modelPools table returned '$out'"
+sed 's/^modelPools\[2\].*/modelPools[0]:/; /pool:/d' "$LAB/model-pools.toon" > "$LAB/model-pools-empty.toon"
+out=$(call_choose --snapshot "$LAB/model-pools-empty.toon" --candidate claude:default)
+[ "$out" = "claude default" ] || fail "TOON snapshot with an empty modelPools table returned '$out'"
+ok "a modelPools table in the default TOON is skipped"
+
+# A modelPools block whose row count, columns, or repetition is wrong still
+# fails the whole snapshot rather than being read around.
+sed 's/^modelPools\[2\]/modelPools[3]/' "$LAB/model-pools.toon" > "$LAB/model-pools-short.toon"
+sed 's/^modelPools\[2\]{provider,scope,models,observed}/modelPools[2]{provider,scope,models}/' \
+  "$LAB/model-pools.toon" > "$LAB/model-pools-columns.toon"
+{ sed -n '1,8p' "$LAB/model-pools.toon"; echo 'modelPools[0]:'; sed -n '9,$p' "$LAB/model-pools.toon"; } \
+  > "$LAB/model-pools-twice.toon"
+for malformed_pools in short columns twice; do
+  if err=$(call_choose --snapshot "$LAB/model-pools-$malformed_pools.toon" --candidate claude:default 2>&1); then
+    fail "malformed modelPools table ($malformed_pools) unexpectedly dispatched"
+  fi
+  [ "$err" = "error: invalid quota-axi snapshot" ] \
+    || fail "malformed modelPools table ($malformed_pools) returned: $err"
+done
+ok "a malformed modelPools table fails closed"
+
 cat > "$RENDERER_TOON" <<'TOON'
 bin: ~/.local/bin/quota-axi
 description: Report local agent-provider quota windows for routing-aware agents
