@@ -24,12 +24,20 @@ cat > "$FAKEBIN/auth" <<'EOF'
 EOF
 cat > "$FAKEBIN/quota-axi" <<'EOF'
 #!/usr/bin/env bash
-provider='' profile=0
+provider='' profile=0 flags=''
 while [ $# -gt 0 ]; do
-  case "$1" in --provider) provider=$2; shift 2 ;; --profile-only) profile=1; shift ;; *) shift ;; esac
+  case "$1" in
+    --provider) provider=$2; shift 2 ;;
+    --profile-only) profile=1; shift ;;
+    --full|--no-credential-refresh) flags="$flags $1"; shift ;;
+    *) shift ;;
+  esac
 done
-echo "$provider profile=$profile root=${CLAUDE_CONFIG_DIR:-}" >> "$FM_TEST_QUOTA/reads"
+echo "$provider profile=$profile root=${CLAUDE_CONFIG_DIR:-}$flags" >> "$FM_TEST_QUOTA/reads"
 if [ "$profile" = 1 ]; then cat "$CLAUDE_CONFIG_DIR/quota.json" 2>/dev/null || exit 1; exit 0; fi
+# The selected-profile read of one store: what quota-axi reports for the
+# profile CLAUDE_CONFIG_DIR names, kept beside that store's file-only reading.
+if [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -f "$CLAUDE_CONFIG_DIR/selected.json" ]; then cat "$CLAUDE_CONFIG_DIR/selected.json"; exit 0; fi
 cat "$FM_TEST_QUOTA/$provider.json" 2>/dev/null || exit 1
 EOF
 for d in fm-handoff-launch.sh fm-control.sh; do
@@ -102,6 +110,49 @@ delegate_is 'account switch' fm-handoff-launch.sh --harness claude --reason clau
 assert_not_contains "$(cat "$QUOTA/reads")" 'codex' 'a signed-in account with headroom wins before another runtime is measured'
 assert_not_contains "$(cat "$QUOTA/reads")" "root=$TMP_ROOT/acctC" 'a signed-out account is never measured'
 pass 'account switch: another signed-in Claude account with headroom takes over first'
+
+# A store whose login is in the Keychain: the file-only read finds no
+# credentials, so the store is read once more as the profile it selects, with
+# no credential refresh, and that measured reading carries the choice.
+no_credentials() { jq -n '{schemaVersion:5,providers:[{provider:"claude",state:{status:"unavailable",stale:false,error:"Claude profile credentials missing"}}]}'; }
+selected_fixture() { # <percent> <winning-source>...
+  local pct=$1
+  shift
+  quota_fixture claude "$pct" through_reset | jq --args '.providers[0] += {
+    state: {status: "fresh", stale: false},
+    account: {identityStatus: "verified", email: "someone@example.test"},
+    attempts: ([{source: "oauth-file", status: "skipped", error: "credentials_missing"}] + [$ARGS.positional[] | {source: ., status: "success"}])}' "$@"
+}
+no_credentials > "$TMP_ROOT/acctB/quota.json"
+selected_fixture 35 keychain oauth-profile > "$TMP_ROOT/acctB/selected.json"
+failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+[ "$RC" = 0 ] || fail "a Keychain-held account with headroom must take over: $OUT"
+assert_contains "$OUT" "harness=claude model=default account=$TMP_ROOT/acctB via=account_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=35" \
+  'a Keychain-held account is measured, not unknown'
+reads=$(cat "$QUOTA/reads")
+assert_contains "$reads" "claude profile=1 root=$TMP_ROOT/acctB" 'the store credential file is read first'
+assert_contains "$reads" "claude profile=0 root=$TMP_ROOT/acctB --full --no-credential-refresh" 'the second read selects that store and never renews a login'
+assert_not_contains "$reads" 'codex' 'the measured account wins before another runtime is read'
+pass 'account quota: a store whose login is in the Keychain is measured through its own profile'
+
+# A second reading that some source outside the store answered, or one with no
+# attempt list at all, cannot speak for that store: it stays unknown.
+selected_fixture 35 keychain pi > "$TMP_ROOT/acctB/selected.json"
+failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+assert_contains "$OUT" "account=$TMP_ROOT/acctB verdict=unknown why=no_valid_claude_snapshot" 'a reading another source answered is not this store headroom'
+delegate_is 'foreign source' fm-handoff-launch.sh --harness codex --reason claude_pool_exhausted --model gpt-5.5 "$LAB/data/handoff.md"
+quota_fixture claude 35 through_reset > "$TMP_ROOT/acctB/selected.json"
+failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+assert_contains "$OUT" "account=$TMP_ROOT/acctB verdict=unknown why=no_valid_claude_snapshot" 'a reading with no attempt list is not this store headroom'
+selected_fixture 35 keychain | jq '.providers[0].account.identityStatus = "unverified"' > "$TMP_ROOT/acctB/selected.json"
+failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+assert_contains "$OUT" "account=$TMP_ROOT/acctB verdict=unknown why=no_valid_claude_snapshot" 'a reading whose account identity is unverified is not this store headroom'
+rm "$TMP_ROOT/acctB/selected.json"
+quota_fixture claude 90 through_reset > "$QUOTA/claude.json"
+failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+assert_contains "$OUT" "account=$TMP_ROOT/acctB verdict=unknown why=no_valid_claude_snapshot" 'the ambient account never answers for an unreadable store'
+rm "$QUOTA/claude.json"
+pass 'account quota: a reading not bound to the store stays unknown'
 
 # Every signed-in Claude account is out: a comparable model on Codex.
 quota_fixture claude 0 exhausted_now > "$TMP_ROOT/acctB/quota.json"

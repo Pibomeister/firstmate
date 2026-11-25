@@ -470,7 +470,7 @@ probe_quota() {
   cmd+=(--provider "$provider" --json)
   [ "$provider" != claude ] || cmd+=(--allow-claude-inference)
   if [ "$provider" = claude ] && [ -n "$a" ]; then
-    fm_run_timed "$CALL_TIMEOUT" env -u QUOTA_AXI_SNAPSHOT CLAUDE_CONFIG_DIR="$(claude_root "$a")" "${cmd[@]}" --profile-only > "$snap" 2>/dev/null </dev/null || true
+    fm_failover_claude_store_read "$(claude_root "$a")" "$snap" "$CALL_TIMEOUT" --allow-claude-inference
   else
     fm_run_timed "$CALL_TIMEOUT" "${cmd[@]}" > "$snap" 2>/dev/null </dev/null || true
   fi

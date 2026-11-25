@@ -25,6 +25,13 @@
 # A Claude read with an explicit account root runs quota-axi --profile-only
 # against that root alone, exactly as bin/fm-claude-account-quota.sh does, so
 # one account's reading never answers for another.
+# --profile-only reads the root's credential file and nothing else, and macOS
+# keeps a Claude login in the Keychain, so there that read finds no credentials.
+# When it yields no fresh claude row, fm_failover_claude_store_read reads once
+# more as the profile that root selects and keeps the result only when
+# quota-axi's own attempt list shows every successful source was bound to that
+# store (its credential file, its Keychain entry, or its profile endpoint).
+# Any other source, or a quota-axi that prints no attempt list, stays unknown.
 # Without a root it measures the account this process selects.
 # Every field value is a safe token, so the line can ride logs and records.
 # Data only: nothing here signs in, refreshes a login, or edits a pin.
@@ -61,6 +68,42 @@ fm_failover_token() {
   printf '%s\n' "${t:-none}"
 }
 
+# fm_failover_claude_store_read <root> <out-file> <seconds> [<quota-axi arg>...]
+# Writes quota-axi's JSON for one Claude store, by the two reads the header
+# describes. The second read passes --no-credential-refresh, so a reading
+# never renews a login, and drops QUOTA_AXI_CLAUDE_PROFILES, so it reports the
+# one lane this root selects. The vendor default store is selected by an unset
+# CLAUDE_CONFIG_DIR, because Claude keys its Keychain entry differently for a
+# set one, even $HOME/.claude (bin/fm-worker-account-lib.sh). The kept
+# snapshot carries no account identity fields.
+fm_failover_claude_store_read() {
+  local root=$1 out=$2 seconds=$3 again
+  shift 3
+  fm_run_timed "$seconds" env -u QUOTA_AXI_SNAPSHOT CLAUDE_CONFIG_DIR="$root" \
+    quota-axi --provider claude --json "$@" --profile-only > "$out" 2>/dev/null </dev/null || true
+  jq -e '[.providers[]? | select(.provider == "claude")
+          | select((.state.status // "fresh") == "fresh" and (.state.stale // false) != true)] | length > 0' \
+    "$out" >/dev/null 2>&1 && return 0
+  again=$(mktemp "${TMPDIR:-/tmp}/fm-failover-quota.XXXXXX") || return 0
+  if [ "$root" = "${HOME:-}/.claude" ]; then
+    fm_run_timed "$seconds" env -u QUOTA_AXI_SNAPSHOT -u QUOTA_AXI_CLAUDE_PROFILES -u CLAUDE_CONFIG_DIR \
+      quota-axi --provider claude --json "$@" --full --no-credential-refresh > "$again" 2>/dev/null </dev/null || true
+  else
+    fm_run_timed "$seconds" env -u QUOTA_AXI_SNAPSHOT -u QUOTA_AXI_CLAUDE_PROFILES CLAUDE_CONFIG_DIR="$root" \
+      quota-axi --provider claude --json "$@" --full --no-credential-refresh > "$again" 2>/dev/null </dev/null || true
+  fi
+  if fm_quota_json_valid < "$again" && jq -e '
+      [.providers[]? | select(.provider == "claude")] as $rows |
+      ($rows | length) == 1 and
+      ($rows[0].account.identityStatus // "") == "verified" and
+      ([$rows[0].attempts[]? | select(.status == "success") | .source] as $won |
+        ($won | length) > 0 and
+        all($won[]; . == "oauth-file" or . == "keychain" or . == "oauth-profile"))' "$again" >/dev/null 2>&1; then
+    jq '.providers |= map(del(.account, .accountKeys, .label))' "$again" > "$out" 2>/dev/null || : > "$out"
+  fi
+  rm -f "$again"
+}
+
 # fm_failover_quota_read <harness> <out-file> [<claude-root>]
 # Writes a validated quota-axi JSON snapshot. On failure prints why, returns 1.
 fm_failover_quota_read() {
@@ -68,8 +111,7 @@ fm_failover_quota_read() {
   provider=$(fm_quota_single_provider_for_harness "$harness") || { printf '%s\n' "no_quota_provider_for_$harness"; return 1; }
   command -v quota-axi >/dev/null 2>&1 || { printf '%s\n' quota-axi_not_installed; return 1; }
   if [ "$harness" = claude ] && [ -n "$root" ]; then
-    fm_run_timed "$FM_FAILOVER_QUOTA_SECONDS" env -u QUOTA_AXI_SNAPSHOT CLAUDE_CONFIG_DIR="$root" \
-      quota-axi --provider claude --profile-only --json > "$out" 2>/dev/null </dev/null || true
+    fm_failover_claude_store_read "$root" "$out" "$FM_FAILOVER_QUOTA_SECONDS"
   else
     fm_run_timed "$FM_FAILOVER_QUOTA_SECONDS" quota-axi --provider "$provider" --json > "$out" 2>/dev/null </dev/null || true
   fi
