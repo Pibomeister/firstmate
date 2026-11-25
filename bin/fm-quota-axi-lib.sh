@@ -426,7 +426,9 @@ fm_quota_toon_to_json() {
       });
     # quota-axi 0.1.69 added a modelPools table to the default TOON. Nothing
     # here consumes it, so one well-formed block is removed before the strict
-    # envelope parse; a malformed or repeated block fails the whole snapshot.
+    # envelope parse, whatever columns it declares: each row must hold exactly
+    # one cell per declared column. A malformed or repeated block fails the
+    # whole snapshot.
     def without_model_pools:
       . as $all |
       [range(0; length) | select($all[.] | test("^modelPools[\\[:]"))] as $at |
@@ -435,15 +437,15 @@ fm_quota_toon_to_json() {
       else
         $at[0] as $i |
         ($all[$i] |
-          if . == "modelPools[0]:" or . == "modelPools: []" then {count: 0, k: 0}
+          if . == "modelPools[0]:" or . == "modelPools: []" then {count: 0, cells: 0}
           else
-            (capture("^modelPools\\[(?<count>[1-9][0-9]*)\\]\\{provider,(?<key>accountKey,)?scope,models,observed\\}:$")
+            (capture("^modelPools\\[(?<count>0|[1-9][0-9]*)\\]\\{(?<cols>[A-Za-z][A-Za-z0-9_]*(,[A-Za-z][A-Za-z0-9_]*)*)\\}:$")
               // error("invalid modelPools section")) |
-            {count: (.count | tonumber), k: (if .key == null then 0 else 1 end)}
+            {count: (.count | tonumber), cells: (.cols | split(",") | length)}
           end) as $pools |
         ($all[($i + 1):($i + 1 + $pools.count)]) as $rows |
         if ($rows | length) == $pools.count and
-           all($rows[]; startswith("  ") and ((decoded_row | length) == 4 + $pools.k)) then
+           all($rows[]; startswith("  ") and ((decoded_row | length) == $pools.cells)) then
           $all[:$i] + $all[($i + 1 + $pools.count):]
         else error("invalid modelPools section")
         end

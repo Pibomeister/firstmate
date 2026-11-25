@@ -365,6 +365,15 @@ out=$(call_choose --snapshot "$LAB/model-pools.toon" --candidate claude:default)
 sed 's/^modelPools\[2\].*/modelPools[0]:/; /pool:/d' "$LAB/model-pools.toon" > "$LAB/model-pools-empty.toon"
 out=$(call_choose --snapshot "$LAB/model-pools-empty.toon" --candidate claude:default)
 [ "$out" = "claude default" ] || fail "TOON snapshot with an empty modelPools table returned '$out'"
+# A later quota-axi may add a column, or print the column list on an empty
+# table; neither changes the quota rows this reads.
+sed 's/^modelPools\[2\]{provider,scope,models,observed}/modelPools[2]{provider,accountKey,scope,models,observed,note}/; s/^  cursor,/  cursor,key-1,/; s/,2030-01-01$/,2030-01-01,ok/' \
+  "$LAB/model-pools.toon" > "$LAB/model-pools-wider.toon"
+out=$(call_choose --snapshot "$LAB/model-pools-wider.toon" --candidate claude:default)
+[ "$out" = "claude default" ] || fail "TOON snapshot with a wider modelPools table returned '$out'"
+sed 's/^modelPools\[2\]/modelPools[0]/; /pool:/d' "$LAB/model-pools.toon" > "$LAB/model-pools-empty-columns.toon"
+out=$(call_choose --snapshot "$LAB/model-pools-empty-columns.toon" --candidate claude:default)
+[ "$out" = "claude default" ] || fail "TOON snapshot with an empty modelPools table that lists columns returned '$out'"
 ok "a modelPools table in the default TOON is skipped"
 
 # A modelPools block whose row count, columns, or repetition is wrong still

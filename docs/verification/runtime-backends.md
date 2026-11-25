@@ -1299,6 +1299,7 @@ It passes only against that supplied artifact.
 The verb header in [`bin/fm-control.sh`](../../bin/fm-control.sh) owns close policy.
 Portable regressions in `tests/fm-watchdog.test.sh` and `tests/fm-control-relaunch.test.sh` pin both paths.
 A dated Claude or Codex picker capture is still pending.
+On 2026-11-25 the Claude Code 2.1.323 picker, which draws its limit text above the rule and only the option rows below it, was added to `tests/fm-watchdog.test.sh` from a masked recorded screen; the live guard was not rerun against a limited pane for it.
 The 2026-10-19 Grok weekly-limit composer evidence above is unchanged and does not cover this pane-picker classifier.
 
 On 2026-10-20 a 120-column Orca capture of an idle Grok 1.0.62 (Grok 4.7, high effort) composer drew its `Shift+Tab:mode  │  Ctrl+x:shortcuts` key-hint row directly under the bottom border, with no blank row between them.
