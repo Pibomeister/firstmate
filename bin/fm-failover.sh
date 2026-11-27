@@ -59,6 +59,9 @@
 #              which owns the candidates and the relaunch, and reports that
 #              result under this command's lock, attempt bound, result lines,
 #              and exit codes. config/failover-order is not read for it.
+#              This is a manual entry point: the watcher and stall-watch
+#              never call it for a second mate, and the watchdog calls
+#              bin/fm-supervisor-failover.sh directly.
 #   captain    Writes a handoff with bin/fm-ledger.sh handoff and starts a
 #              successor on the first eligible primary runtime (claude, codex,
 #              or agy; a Claude account switch on tmux only) through
