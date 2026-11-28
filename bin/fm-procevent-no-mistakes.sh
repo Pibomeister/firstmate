@@ -18,12 +18,12 @@
 # The CLI refuses a bare reattach (exit 2, intent required) when the branch has
 # no active run, or when the local HEAD is neither that run's submitted head nor
 # its current head. On that refusal listen reads `axi status`: while the
-# checked-out branch's run is executing and its ci monitor does not read green
-# or no-checks, it retries the same attach every FM_NM_LISTEN_RETRY_SECONDS
-# (default 60). Otherwise it captures the refusal with a local-checkout line, a
-# ci-checks line when that verdict ended the wait, and the status output; the
-# capture still classifies as error because the attach was refused. These reads
-# are read-only, and listen never moves the worktree.
+# checked-out branch's run is executing, its ci monitor does not read green or
+# no-checks, and `daemon status` does not answer down, it retries the same
+# attach every 60 seconds. Otherwise it captures the refusal with a
+# local-checkout line, a ci-checks line when that verdict ended the wait, and the
+# status output; the capture still classifies as error because the attach was
+# refused. These reads are read-only, and listen never moves the worktree.
 #
 # This wake is advisory for the task worktree's CURRENT BRANCH, not pinned to a
 # run id. bin/fm-dod-lib.sh owns the generated worker completion-handling
@@ -100,8 +100,7 @@ ci_ready_state() {  # <worktree> <axi-status>
 }
 
 listen() {
-  local wt=$1 out rc branch head status status_rc ci retry=${FM_NM_LISTEN_RETRY_SECONDS:-60}
-  case "$retry" in ''|*[!0-9]*) retry=60 ;; esac
+  local wt=$1 out rc branch head status status_rc ci
   while :; do
     rc=0
     out=$( ( cd "$wt" && no-mistakes axi run --wait 24h ) 2>&1) || rc=$?
@@ -129,8 +128,8 @@ listen() {
         && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$status" branch)")" = "$branch" ] \
         && fm_nm_run_is_executing "$status"; then
         ci=$(ci_ready_state "$wt" "$status")
-        if [ -z "$ci" ]; then
-          sleep "$retry"
+        if [ -z "$ci" ] && [ "$(fm_nm_daemon_answer "$wt" "$NM_READ_TIMEOUT")" != down ]; then
+          sleep 60
           continue
         fi
       fi

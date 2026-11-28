@@ -17,6 +17,7 @@ case "$*" in
   'axi run --wait 24h') ;;
   'axi status') cat "$NM_FIXTURE_ROOT/status"; exit 0 ;;
   'axi logs --step ci --run RUN1 --full') cat "$NM_FIXTURE_ROOT/ci-log"; exit 0 ;;
+  'daemon status') cat "$NM_FIXTURE_ROOT/daemon" 2>/dev/null || printf '● daemon running\n'; exit 0 ;;
   *) exit 90 ;;
 esac
 # The CLI's bare reattach outside the run's submitted or current head.
@@ -166,7 +167,13 @@ pass 'a watcher-captured result confirms readiness without starting another atta
 rm -f "$FAKE/bash"
 
 # A refused bare reattach is quiet only while this branch's run keeps working.
-export FM_NM_LISTEN_RETRY_SECONDS=1
+REAL_SLEEP=$(command -v sleep)
+cat > "$FAKE/sleep" <<SH
+#!/usr/bin/env bash
+[ "\$1" != 60 ] || set -- 1
+exec "$REAL_SLEEP" "\$@"
+SH
+chmod +x "$FAKE/sleep"
 REFUSAL='error: "--intent or --intent-file is required to start a run"'
 status_running() {  # <ci-step-status>
   cat <<EOF
@@ -236,6 +243,16 @@ await_result
 [ "$(adapter classify "$RESULT")" = checks-passed ] || fail 'drive return after a refused attach was not captured'
 read_only_calls
 pass 'a later accepted attach captures the drive return'
+
+prepare_refused refused-daemon-down
+status_running pending > "$HOME_FIXTURE/status"
+arm_refused
+still_waiting
+printf '○ daemon not running\n' > "$HOME_FIXTURE/daemon"
+await_result
+captured_refusal
+read_only_calls
+pass 'refused attach stops waiting once the daemon is down, though the run record still says running'
 
 for shape in none other-branch terminal; do
   prepare_refused "refused-$shape"
