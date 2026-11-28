@@ -5,7 +5,7 @@
 # it, once, after it records the committed transfer in state/.handoff-successor.
 # The successor never runs it: a caller whose own terminal is the successor's
 # is refused (successor_caller), and bin/fm-handoff-ack.sh closes nothing.
-# The launcher starts it detached, with hangup ignored, so it
+# The launcher starts it in its own session, hangup ignored, so it
 # outlives the terminal it closes and still records the result.
 # FM_HOME must name the handoff home.
 #

@@ -44,7 +44,7 @@
 # Each claim records the predecessor's own endpoint from state/.lock-session.
 # The predecessor exits itself: once this launcher has recorded a committed
 # verified transfer in state/.handoff-successor and released its locks, it
-# starts bin/fm-handoff-close.sh detached, with hangup ignored,
+# starts bin/fm-handoff-close.sh in its own session, hangup ignored,
 # and exits 0; a predecessor already dead, as after a stale takeover, starts
 # none. That close ends this predecessor's session by closing only its
 # recorded endpoint, once it proves the endpoint still hosts this predecessor;
@@ -306,9 +306,14 @@ cleanup() {
   # this still-live predecessor; a stale takeover of a dead one ends nothing.
   if [ "$HANDOFF_COMPLETE" = 1 ] && [ "$rc" = 0 ] && fm_harness_pid_alive "$PRED_PID" \
     && [ "$(fm_session_process_start "$PRED_PID" 2>/dev/null)" = "$PRED_START" ]; then
-    # Detached from this terminal's hangup, which the close itself delivers.
+    # In its own session, so neither this terminal's hangup, which the close
+    # itself delivers, nor a reap of this process group can reach it.
+    local close_cmd=(bash "$SCRIPT_DIR/fm-handoff-close.sh" "$NONCE")
+    if command -v perl >/dev/null 2>&1; then
+      close_cmd=(perl -MPOSIX=setsid -e 'setsid(); exec @ARGV or exit 127' "${close_cmd[@]}")
+    fi
     (trap - INT TERM; trap '' HUP
-      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" exec bash "$SCRIPT_DIR/fm-handoff-close.sh" "$NONCE" \
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" exec "${close_cmd[@]}" \
         </dev/null >/dev/null 2>&1) &
   fi
   exit "$rc"
