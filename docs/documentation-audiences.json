@@ -630,6 +630,18 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/rsi/loop-1-readings-2026-11-27.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/rsi/loop-1.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/rsi/loop-2.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/secondmate-parent-channel.md",
       "audience": "maintainer-architecture"
     },
@@ -783,6 +795,10 @@
     },
     {
       "path": "docs/verification/secondmate-parent-channel.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/verification/stall-watch.md",
       "audience": "maintainer-verification"
     },
     {
