@@ -1,0 +1,36 @@
+$ fm-merge-review.sh run <pr> (round 1, gemini seat blocks)
+rc=1
+seat anthropic.claude.claude-test-1: APPROVE
+seat google.agy.gemini-test-high: BLOCK
+merge-review: blocked head=22c1328c6ec9f7aaee048fcd9fca2e1154051fe4 approvals=anthropic.claude.claude-test-1:APPROVE blocks=google.agy.gemini-test-high round=1 url=https://github.com/example/repo/pull/7
+--- round-1 claude receipt (round/scope/tokens/digests):
+diff_sha256=488fa36b782a7be43073927666640fd19f0ce05de1c7250ba7bdb4208e840b92
+round=1
+delta_sha256=
+scope=full
+tokens_in=1200
+tokens_out=50
+$ fm-merge-review.sh run <pr> (round 2 at new head)
+rc=0
+seat anthropic.claude.claude-test-1: APPROVE
+seat google.agy.gemini-test-high: APPROVE
+merge-review: approved head=c8a21bc9adfe30001b5ea090c85e4966242f98ea approvals=anthropic.claude.claude-test-1:APPROVE,google.agy.gemini-test-high:APPROVE blocks=none round=2 url=https://github.com/example/repo/pull/7
+--- round-2 claude receipt:
+diff_sha256=a91f8db6d2e10c6b6441ea50678cd0cb72a943440691600a57547cc5a63501da
+round=2
+delta_sha256=9c3a2fbbc44261f0bf02f88948830c74b10374378bb22eec6f889214cc030469
+scope=delta
+tokens_in=1200
+tokens_out=50
+--- sha256 of stored delta.patch files:
+--- rounds ledger:
+22c1328c6ec9f7aaee048fcd9fca2e1154051fe4	1795907237
+c8a21bc9adfe30001b5ea090c85e4966242f98ea	1795907240
+$ fm-merge-review.sh metrics (supervisor session)
+rc=0
+merge-review-metrics: pr url=https://github.com/example/repo/pull/7 rounds=2 seat_calls=4 failed_calls=0 blocks=1 tokens_in=2400 tokens_out=100 tokens_unreported=2 first=1795907237 last=1795907241
+merge-review-metrics: summary prs=1 rounds_median=2 rounds_max=2 seat_calls=4 tokens_in=2400 tokens_out=100 tokens_unreported=2
+reviewer calls after metrics: claude=2 agy=2
+$ fm-merge-review.sh metrics --since bogus
+rc=2
+error: --since requires a whole-second epoch
