@@ -1779,14 +1779,14 @@ test_security_destructive_and_data_loss_findings_always_block() {
   assert_grep "merge-review: blocked" "$CASE/stdout" "classed-council: a finding one seat calls a security hole was deferred"
 
   # A classed note blocks in any round.
-  make_case classed-note "${TWO_SEATS[@]}"
+  make_case classed-new-note "${TWO_SEATS[@]}"
   set_review claude \
     'FINDING NEW | NON-BLOCKING | destructive | feature.txt:1 | The cleanup removes the whole directory.' \
     'VERDICT: APPROVE-WITH-NONBLOCKING @HEAD@'
   rc=0
   run_at_head || rc=$?
-  expect_code 1 "$rc" "classed-note: round 1"
-  assert_grep "merge-review: blocked" "$CASE/stdout" "classed-note: a destructive finding passed as a note"
+  expect_code 1 "$rc" "classed-new-note: round 1"
+  assert_grep "merge-review: blocked" "$CASE/stdout" "classed-new-note: a destructive finding passed as a note"
   pass "a security, destructive, or data-loss finding is never deferred or noted, and keeps its class"
 }
 
