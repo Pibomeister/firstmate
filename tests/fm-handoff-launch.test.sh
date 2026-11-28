@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Executable handoff regression and failure drill. All state and processes
 # belong to a temporary home. The Orca transport is fake; lock, ack, and the
-# predecessor close are real.
+# predecessor's self-exit are real.
 set -eu
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -104,7 +104,19 @@ if [ "$FM_HANDOFF_LAB_MODE" = close ]; then
       exit 0 ;;
     'terminal close term_predecessor')
       touch "$FM_HOME/state/pred-terminal-closed"
-      kill -HUP "$(cat "$FM_HOME/pred.pid")"
+      # Closing a terminal hangs up everything in it, the caller included,
+      # after this CLI returns: hang up its ancestry up to the predecessor,
+      # then the predecessor, from a helper in its own session.
+      pred=$(cat "$FM_HOME/pred.pid") p=$PPID chain=
+      while [ "$p" -gt 1 ] && [ "$p" != "$pred" ] && [ "$p" != "$FM_TEST_SUITE_PID" ]; do
+        chain="$chain $p"
+        p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || break
+        [ -n "$p" ] || break
+      done
+      # shellcheck disable=SC2016,SC2086 # The helper expands its own arguments.
+      perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' bash -c \
+        'sleep 0.5; for p in $2; do kill -HUP "$p" 2>/dev/null || true; done; sleep 0.5; kill -HUP "$1"' \
+        hangup "$pred" "$chain" </dev/null >/dev/null 2>&1 &
       exit 0 ;;
   esac
 fi
@@ -322,6 +334,9 @@ run_hook_fixture() {
 run_case() {
   local mode=$1 limit
   test_cleanup_processes
+  # An earlier case's detached self-exit must record its row in that case.
+  limit=$((SECONDS + 30))
+  while pgrep -f "$ROOT/bin/fm-handoff-close.sh" >/dev/null 2>&1 && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
   rm -f "$LAB/state/".* "$LAB/state/attempts" "$LAB/state/handoff-events.log" "$LAB/state/"successor-*.out "$LAB/rc" "$LAB/ack.out" \
     "$LAB/state/tmux-target" "$LAB/state/tmux-setup-nonce" "$LAB/state/polling" "$LAB/state/session.keep" "$LAB/state/lock.keep" "$LAB/state/claim-held" \
     "$LAB/state/claim-wait" "$LAB/state/no-claim-wait" "$LAB/state/premature" "$LAB/state/retire-delayed" "$LAB/state/claim-busy" "$LAB/state/claim-released" "$LAB/state/second-signal-killed" "$LAB/state/pred-terminal-closed" \
@@ -754,8 +769,10 @@ jq '.sha256="wrong"' "$LAB/ack.backup" > "$ack"
 run_hook_fixture Stop >/dev/null 2>&1 && fail 'tampered ack must not clear the Stop gate'
 mv "$LAB/ack.backup" "$ack"
 [ "$(cat "$LAB/state/.lock")" != "$(cat "$LAB/pred.pid")" ] || fail 'lock did not transfer'
-# This fake Orca cannot describe the predecessor's terminal, so the close is
-# refused and recorded, and the predecessor keeps running.
+# This fake Orca cannot describe the predecessor's terminal, so the
+# predecessor's self-exit is refused and recorded, and it keeps running.
+limit=$((SECONDS + LAB_SLACK + 20))
+while ! grep -q ' event=predecessor_close' "$LAB/state/handoff-events.log" && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
 kill -0 "$(cat "$LAB/pred.pid")" || fail 'an unprovable predecessor endpoint must not be closed'
 grep -q " event=predecessor_close_refused nonce=$nonce attempt=0 pid=$(cat "$LAB/pred.pid") handle=orca:term_predecessor reason=endpoint_unproven\$" "$LAB/state/handoff-events.log" \
   || fail "an unprovable endpoint must be recorded as a refusal: $(cat "$LAB/state/handoff-events.log")"
@@ -929,11 +946,11 @@ failed_nonce=$(printf '%s\n' "$failed_line" | sed -n 's/.* nonce=\([0-9a-f]*\) .
 assert_contains "$ack_line" " nonce=${failed_nonce:-missing} " 'the settling ack must name the unresolved nonce'
 [ "$(cat "$LAB/state/.lock")" != "$(cat "$LAB/pred.pid")" ] || fail 'the delayed transfer must commit'
 [ ! -e "$LAB/state/.lease-task-a" ] || fail 'the committed transfer must retire the predecessor lease'
-# The launcher reported this handoff unresolved, so the late commit closes nothing.
-limit=$((SECONDS + LAB_SLACK + 20))
-while ! grep -q ' event=predecessor_close' "$LAB/state/handoff-events.log" && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
-grep -Eq " event=predecessor_close_refused nonce=$failed_nonce .* reason=(launch_failed|not_completed)\$" "$LAB/state/handoff-events.log" \
-  || fail "an unresolved handoff must record a refused close: $(cat "$LAB/state/handoff-events.log")"
+# The launcher reported this handoff unresolved, so no self-exit starts, and
+# the successor's late commit ends nothing either.
+sleep 3
+grep -q ' event=predecessor_' "$LAB/state/handoff-events.log" \
+  && fail "an unresolved handoff must end nothing: $(cat "$LAB/state/handoff-events.log")"
 kill -0 "$(cat "$LAB/pred.pid")" || fail 'an unresolved handoff must leave the predecessor running'
 cat "$LAB/state/handoff-events.log"
 pass 'DRILL delayed-successor: a busy claim at the deadline is unresolved, then settled by the ack'
@@ -946,13 +963,15 @@ ack_pid=$(jq -r .harness_pid "$LAB/data/handoff-ack-$(sed -n 's/^nonce=//p' "$LA
 [ "$(grep -c ' event=handoff_ack .* reason=stale_takeover$' "$LAB/state/handoff-events.log")" = 1 ] \
   || fail "the stale takeover must be named in the log: $(cat "$LAB/state/handoff-events.log")"
 grep -q 'reason=lock_held$' "$LAB/state/handoff-events.log" && fail 'a dead predecessor must not log lock_held'
+sleep 3
 grep -q ' event=predecessor_close' "$LAB/state/handoff-events.log" && fail 'a stale takeover must not attempt a close'
 assert_not_contains "$(cat "$LAB/ack.out")" 'another live firstmate session' 'a dead predecessor is not reported live'
 [ "$(grep -c ' event=handoff_failed ' "$LAB/state/handoff-events.log" || true)" = 0 ] || fail 'a stale takeover is not a failed handoff'
 cat "$LAB/state/handoff-events.log"
 pass 'DRILL pred-dies: the successor takes the stale lock and the log names that path'
 
-# A committed transfer closes the predecessor's recorded terminal at once.
+# After a committed transfer the predecessor exits itself: its own launcher
+# closes its recorded terminal, and the close survives that terminal's hangup.
 run_case close
 pred=$(cat "$LAB/pred.pid")
 limit=$((SECONDS + LAB_SLACK + 20))
@@ -962,13 +981,15 @@ nonce=$(sed -n 's/^nonce=//p' "$LAB/state/.handoff-successor")
 ack_pid=$(jq -r .harness_pid "$LAB/data/handoff-ack-$nonce.json")
 [ "$(cat "$LAB/state/.lock")" = "$ack_pid" ] || fail 'the lock must name the acknowledged successor'
 grep -q " event=handoff_ack nonce=$nonce .* reason=lock_transferred\$" "$LAB/state/handoff-events.log" || fail 'the close follows a verified transfer'
-grep -q " event=predecessor_closed nonce=$nonce attempt=0 pid=$pred handle=orca:term_predecessor reason=closed\$" "$LAB/state/handoff-events.log" \
+grep -q " event=predecessor_closed nonce=$nonce attempt=0 pid=$pred handle=orca:term_predecessor reason=self_exit\$" "$LAB/state/handoff-events.log" \
   || fail "the close row must name the handoff, endpoint, and result: $(cat "$LAB/state/handoff-events.log") $(cat "$LAB/ack.out" 2>/dev/null)"
 [ -e "$LAB/state/pred-terminal-closed" ] || fail 'the recorded predecessor terminal must be closed'
 ! kill -0 "$pred" 2>/dev/null || fail 'the predecessor must be gone'
 kill -0 "$ack_pid" || fail 'the successor must keep running'
+[ "$(grep -c ' event=predecessor_' "$LAB/state/handoff-events.log")" = 1 ] || fail 'one close row per handoff'
+grep -q ' event=predecessor_' "$LAB/ack.out" && fail "the successor's ack must end nothing: $(cat "$LAB/ack.out")"
 cat "$LAB/state/handoff-events.log"
-pass 'DRILL close: a committed transfer closes the predecessor terminal and records one row'
+pass 'DRILL close: a committed transfer leads the predecessor to exit itself and records one row'
 
 run_case success unsupported-backend
 [ "$(cat "$LAB/rc")" != 0 ] || fail 'unsupported backend must refuse'

@@ -520,10 +520,12 @@ A document longer than 60 lines warns, and the launch still passes only the path
 The predecessor remains alive until the acknowledgement is validated and the lock transfers under the existing claim and task-lease locks.
 It must not continue fleet mutations after the transfer.
 Each claim records the predecessor's own terminal from the lock sidecar.
-Right after a committed transfer, the successor's acknowledgement closes that exact tmux pane or Orca terminal through `bin/fm-handoff-close.sh`, without waiting for the hourly idle-shell reap.
+Right after a committed transfer, the predecessor exits itself: its own launcher closes that exact tmux pane or Orca terminal through `bin/fm-handoff-close.sh`, without waiting for the hourly idle-shell reap.
+The successor's acknowledgement never closes or signals the predecessor.
 The close happens only when it can prove that the recorded terminal still hosts the same predecessor process and not the successor.
 Every close attempt writes one `handoff-events.log` row that names the handoff nonce, the terminal, and the result, or the reason nothing was closed; the script's header owns the proof and the reasons.
 A terminal on another backend, or one that cannot be proven, is reported in that row and left open.
+A failed, expired, or unresolved handoff starts no close, and the predecessor keeps running.
 Two fresh terminal attempts share one ten-minute budget; the launcher emits a parseable failure if neither completes.
 Every such failure, and any unfinished exit of a later launch, writes `state/.handoff-launch-failed`, which names the predecessor that still holds the lock.
 A later launch removes that record when it starts.

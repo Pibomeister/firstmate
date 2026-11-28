@@ -6,10 +6,10 @@
 # A predecessor proven dead yields the ordinary stale takeover, recorded as
 # handoff_ack reason=stale_takeover rather than lock_transferred.
 # The ack also keeps the claim's handoff path and predecessor pid, start, and
-# endpoint, so the close stays bound to this nonce after the claim is retired.
-# After handoff_ack reason=lock_transferred it runs bin/fm-handoff-close.sh,
-# which closes the predecessor's terminal or records why it did not; a close
-# result never changes this script's exit status. A stale takeover closes nothing.
+# endpoint, so the predecessor's self-exit stays bound to this nonce after the
+# claim is retired. The ack never closes or signals the predecessor: after the
+# committed transfer the predecessor's own bin/fm-handoff-launch.sh ends its
+# session through bin/fm-handoff-close.sh. A stale takeover closes nothing.
 set -eu
 umask 077
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,5 +54,3 @@ lock_out=$(FM_HANDOFF_NONCE="$nonce" bash "$SCRIPT_DIR/fm-lock.sh") || reject lo
 reason=lock_transferred
 case "$lock_out" in *handoff_takeover=stale_takeover*) reason=stale_takeover ;; esac
 fm_handoff_event handoff_ack "$nonce" 0 "$pid" "$handle" "$reason"
-[ "$reason" = lock_transferred ] || exit 0
-bash "$SCRIPT_DIR/fm-handoff-close.sh" "$nonce" || true
