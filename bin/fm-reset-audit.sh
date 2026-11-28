@@ -652,6 +652,12 @@ try {
   }
   function validate(value) {
     if (value?.version !== 1 || value.home !== home) fail('manifest version/home mismatch');
+    // A version 1 manifest written before captain orders were inventoried has
+    // neither orders list; it has no order inventory to compare, so both read as empty.
+    if (value.orders === undefined && value.evidence && value.evidence.orders === undefined) {
+      value.orders = [];
+      value.evidence.orders = [];
+    }
     for (const name of ['goals', 'holds', 'tasks', 'backlog', 'orders']) {
       if (!Array.isArray(value[name]) || value[name].some(row => !slug(row?.id)) || new Set(value[name].map(row => row.id)).size !== value[name].length)
         fail(`invalid manifest ${name}`);

@@ -375,6 +375,24 @@ out=$(node -e 'const m = require(process.argv[1]); console.log(JSON.stringify(m.
 [ "$out" = '[{"id":"1700000000-0123abcd","state":"acked"}]' ] || fail "an order seen in two states was not kept once in its later state: $out"
 pass 'an order renamed between two directory reads is kept once, in its later state'
 
+new_home pre-orders
+seed
+snapshot current
+# A snapshot written before captain orders were inventoried has neither key.
+jq 'del(.orders, .evidence.orders)' "$TEST_HOME/current.json" > "$TEST_HOME/before.json" || fail 'build the earlier snapshot form'
+out=$(audit compare --before "$TEST_HOME/before.json" --kind handoff 2>&1); rc=$?
+expect_code 0 "$rc" "a snapshot written before orders were inventoried: $out"
+[ "$out" = 'PASS kind=handoff' ] || fail "unexpected verdict for a snapshot without orders: $out"
+assert_contains "$(tail -1 "$TEST_HOME/state/reset-audit.tsv")" PASS 'the comparison is logged'
+tasks rm queued-one >/dev/null || fail 'remove queued record'
+out=$(audit compare --before "$TEST_HOME/before.json" 2>&1); rc=$?
+expect_code 1 "$rc" 'a loss is still found against a snapshot without orders'
+assert_contains "$out" 'backlog:queued-one' 'the lost item is named'
+jq 'del(.evidence.orders)' "$TEST_HOME/current.json" > "$TEST_HOME/half.json" || fail 'build a half manifest'
+audit compare --before "$TEST_HOME/half.json" >/dev/null 2>&1; rc=$?
+expect_code 2 "$rc" 'a snapshot with only one orders inventory is refused'
+pass 'a snapshot written before orders were inventoried still compares, and a half-written one does not'
+
 new_home at-epoch
 snapshot before
 audit compare --before "$TEST_HOME/before.json" --kind handoff --at 12345 >/dev/null || fail 'compare --at'
