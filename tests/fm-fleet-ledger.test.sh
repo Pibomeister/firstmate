@@ -176,6 +176,7 @@ test_flag_on_records_the_task_lifecycle() {
 ["task.status","$TASK","needs-decision","pick-one"," choose \"a\"\\\\b or c"]
 ["task.blocked","$TASK","decision","needs-decision","pick-one"," choose \"a\"\\\\b or c"]
 ["task.status","$TASK","resolved","pick-one"," [key=pick-one]  chose a"]
+["task.heartbeat","$TASK","pane",null]
 ["task.status","$TASK",null,null,"partial line without its newline finished"]
 ["task.status","$TASK","done",null," ready in branch"]
 ["task.finished","$TASK","done",null," ready in branch"]
@@ -188,7 +189,7 @@ EOF
   assert_contains "$LEDGER_AFTER_POLL" '"state":"needs-decision"' "the watcher poll did not record the status lines"
   assert_absent "$HOME_DIR/state/.$TASK.fleet-ledger-offset" "cleanup left the task's ledger offset behind"
   assert_absent "$HOME_DIR/state/.$TASK.fleet-ledger-started" "cleanup left the task's started marker behind"
-  pass "flag on: dispatch, polled status lines with their derived start, heartbeat, wait, and finish, the verified local merge, and cleanup are recorded in order"
+  pass "flag on: dispatch, polled status lines with their derived start, status and screen heartbeats, wait, and finish, the verified local merge, and cleanup are recorded in order"
 }
 
 test_flag_on_records_a_pr_merge_once() {
