@@ -374,7 +374,7 @@ test_lab_tmux_cleanup_spares_the_operator_server() {
 }
 
 test_lab_home_helper() {
-  local lab populated linked before unlistable newline raw spelling out rc
+  local lab populated linked before unlistable newline raw spelling named out rc
   # create on an absent path mints the marker and the stock layout.
   lab=$("$LABHOME" create "$TMP/lab-new"); rc=$?
   expect_code 0 "$rc" "lab-home: create must succeed on a fresh path"
@@ -441,6 +441,32 @@ test_lab_home_helper() {
   expect_code 0 "$rc" "lab-home: create must succeed through a symlink to an empty dir"
   [ "$lab" = "$TMP/linked-empty" ] \
     || fail "lab-home: create through a symlink must print the target's canonical path, got '$lab'"
+  out=$(run_guard_lib_home "$NORMAL_CWD" "$lab" NO_MISTAKES_GATE=1); rc=$?
+  expect_code 0 "$rc" "lab-home: the gate must admit the target that create marked through a symlink"
+  # refuses a path that resolves to another directory than the one it names.
+  # A trailing newline is lost when the path is resolved, so the resolved path
+  # here is a sibling symlink to a populated home.
+  named="$TMP/renamed/home"$'\n'
+  mkdir -p "$TMP/renamed-populated/state" "$TMP/renamed-populated/config" \
+    "$TMP/renamed-populated/data" "$TMP/renamed-populated/projects" "$named"
+  echo x > "$TMP/renamed-populated/state/x.meta"
+  ln -s "$TMP/renamed-populated" "$TMP/renamed/home"
+  before=$(find "$TMP/renamed-populated" -mindepth 1 -maxdepth 1 | sort)
+  out=$("$LABHOME" create "$named" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create must refuse a path that resolves to another directory"
+  [ -z "$out" ] || fail "lab-home: a refused create must print no path, got '$out'"
+  [ "$(find "$TMP/renamed-populated" -mindepth 1 -maxdepth 1 | sort)" = "$before" ] \
+    || fail "lab-home: a refused create must leave the directory it did not name unchanged"
+  assert_absent "$named/.fm-lab-home" "lab-home: a refused create must not mark the named directory"
+  out=$(run_guard_lib_home "$NORMAL_CWD" "$TMP/renamed-populated" NO_MISTAKES_GATE=1); rc=$?
+  expect_code 3 "$rc" "lab-home: the gate must refuse a populated dir that create did not mark"
+  # "-" names a directory called "-", never the previous working directory.
+  mkdir -p "$TMP/dash-cwd" "$TMP/dash-previous"
+  out=$(cd "$TMP/dash-cwd" && OLDPWD="$TMP/dash-previous" "$LABHOME" create - 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create - must refuse rather than mark the previous working directory"
+  [ -z "$out" ] || fail "lab-home: a refused create - must print no path, got '$out'"
+  [ -z "$(find "$TMP/dash-previous" -mindepth 1 -maxdepth 1)" ] \
+    || fail "lab-home: create - must leave the previous working directory empty"
   pass "fm-lab-home: create mints marked stock homes only on fresh empty dirs and prints the canonical path the gate admits; anything else is refused"
 }
 

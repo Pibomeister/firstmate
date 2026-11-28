@@ -81,8 +81,12 @@ case "${1:-}" in
     fi
     mkdir -p "$dir" || exit 1
     # Resolve first: the marker, the stock dirs and the printed path all use the
-    # resolved path, so a symlink is never read in place of the dir it names.
+    # resolved path. Refuse when that path is not the directory the caller named.
     canonical=$(CDPATH='' cd -P -- "$dir" >/dev/null && pwd -P) || exit 1
+    [ "$canonical" -ef "$dir" ] || {
+      fm_lab_home_error "refusing '$dir': it does not resolve to the directory it names"
+      exit 1
+    }
     fm_gate_lab_mark "$canonical" || {
       fm_lab_home_error "refusing '$dir': a lab marker is only ever stamped on a fresh empty dir"
       exit 1
