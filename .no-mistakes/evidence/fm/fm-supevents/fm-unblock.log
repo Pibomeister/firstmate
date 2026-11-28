@@ -6,4 +6,6 @@ ok - unblock: a later message's ring without pickup holds the older stalled stee
 ok - unblock: observe is opt-in, claims each stall once per epoch for one owner, never repeats it, and starts a new epoch on relaunch
 ok - unblock: dispatch names only the ledger's next ready item, once, and holds when it is live or the backlog is unreadable
 ok - unblock: enforce is refused under every configuration and writes nothing
+ok - unblock: --probe-composer takes a fresh input-line reading and can clear a stale pending hold
+ok - unblock: --probe-composer holds when the input line still holds a draft
 ok - snapshot: binding keeps the native incarnation apart from the spawn generation, with ownership, state, gates, queue, and progress

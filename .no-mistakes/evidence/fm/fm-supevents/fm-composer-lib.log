@@ -8,4 +8,10 @@ ok - fm_composer_classify_content: idle matching is limited to proven placeholde
 ok - fm_composer_classify_content: idle matching preserves the caller's case mode
 ok - fm_composer_classify_content: real unsubmitted text reads pending (including a popup argument-hint fill)
 ok - matrix: claude's ❯+NBSP row reads empty on every profile in both locales (#1988)
-not ok - multiword named claude idle on herdr: expected empty, got 'unknown'
+ok - matrix: a named claude session's titled top rule proves its composer; pi stays unchanged
+ok - matrix: claude's arrow statusline is footer furniture, not a composer holding text
+ok - fm_composer_classify_screen: footer demotion needs a contiguous, glyph-proven pair
+ok - fm_composer_classify_screen: the footer zone holds for boxes, not only separator pairs
+ok - fm_composer_classify_screen: the footer zone only ever refuses, never allows
+cat: /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01M8HPCJK21ESE32Z0D2Q1A0GK/tests/captures/claude-2.1.291-slash-popup/exit-typed.ansi: No such file or directory
+not ok - exit-typed: the composer content must be '/exit', not the popup list, got ''

@@ -1,0 +1,109 @@
+$ fm-task-snapshot.sh --all   (empty lab home)
+rc=0
+$ fm-unblock.sh plan
+rc=0
+$ fm-unblock.sh observe  (no config/auto-unblock)
+fm-unblock: refused: config/auto-unblock is not 'observe'; run 'plan' for a read-only view
+rc=3
+$ fm-unblock.sh enforce
+fm-unblock: refused: this version runs in dry run only; nothing is enforced
+rc=3
+$ fm-unblock.sh observe  (config/auto-unblock=observe)
+rc=0
+$ cat state/producer-identity.json
+{"v":1,"scope_id":"21b3a345-4da2-42d1-9e3c-8616f55c764d","host_digest":"0b431a53bc40c902a9c88e9d75a5577cc8324df86a5634c44975ce5cb5478d45","created_at":1795892126}
+
+$ fm-task-snapshot.sh t1
+{
+  "v": 1,
+  "ts": 1795892168,
+  "task": "t1",
+  "source": {
+    "machine_id": "c0456b8f-bcca-dd7e-4a55-2d58fa24363b",
+    "scope_id": "21b3a345-4da2-42d1-9e3c-8616f55c764d",
+    "assurance": "host-match",
+    "actor": "main",
+    "session_pid": null,
+    "producer": "fm-task-snapshot"
+  },
+  "binding": {
+    "spawn_gen": "s1.1.1",
+    "backend": "orca",
+    "endpoint": "fm-t1",
+    "native": {
+      "terminal": "term_t1",
+      "worktree_id": "wt-t1"
+    }
+  },
+  "ownership": {
+    "scope_id": "21b3a345-4da2-42d1-9e3c-8616f55c764d",
+    "lease": null
+  },
+  "authorization": {
+    "kind": "ship",
+    "project": "demo",
+    "mode": "no-mistakes",
+    "yolo": "off",
+    "approval_mode": null
+  },
+  "queue": {
+    "queued": 1,
+    "oldest": "004.msg",
+    "oldest_queued_at": 1795888567,
+    "oldest_delivery": "ordinary",
+    "oldest_ordinary": "004.msg",
+    "oldest_ordinary_queued_at": 1795888567,
+    "last_delivery": {
+      "msg": "004.msg",
+      "result": "composer-pending",
+      "at": 1795891167
+    },
+    "composer": {
+      "state": "empty",
+      "at": 1795892137,
+      "probed": false
+    },
+    "draft_guard": "advisory"
+  },
+  "state": {
+    "state": "working",
+    "key": null,
+    "text": " under way"
+  },
+  "progress": {
+    "last_working_at": 1795888167,
+    "last_status_state": "working",
+    "last_status_at": 1795888167,
+    "status_log_mtime": 1795892167,
+    "screen_beat_at": null,
+    "last_receipt": null,
+    "live_ts": null
+  },
+  "waits": {
+    "dependency": null,
+    "human_gates": [],
+    "dialog": null
+  },
+  "capabilities": {
+    "composer_readable": true,
+    "dialog_readable": null,
+    "endpoint_recorded": true,
+    "backend": "orca",
+    "strict_draft_guard": false
+  }
+}
+rc=
+$ fm-unblock.sh plan
+{"v":1,"ts":1795892168,"event":"unblock.decision","mode":"dry-run","source":{"machine_id":"c0456b8f-bcca-dd7e-4a55-2d58fa24363b","scope_id":"21b3a345-4da2-42d1-9e3c-8616f55c764d","assurance":"host-match","actor":"main","session_pid":null,"producer":"fm-unblock"},"action":"resume","task":"t1","msg":"004.msg","item":null,"epoch":"s1.1.1","stall_key":"resume:t1:004.msg@s1.1.1","waited_secs":3601,"verdict":"candidate","reason":"stalled-on-unacknowledged-message","would":{"ring":"004.msg","draft_guard":"strict"}}
+rc=0
+0
+$ fm-unblock.sh observe (1st)
+{"action":"resume","verdict":"candidate","reason":"stalled-on-unacknowledged-message","stall_key":"resume:t1:004.msg@s1.1.1","mode":"dry-run"}
+--- unblock.jsonl lines:        1
+$ fm-unblock.sh observe (2nd, same stall)
+{"action":"resume","verdict":"claimed","reason":"already-claimed-this-epoch","stall_key":"resume:t1:004.msg@s1.1.1"}
+--- unblock.jsonl lines:        1
+# adversarial: input line holds a draft -> must not be a resume candidate
+{"action":"resume","verdict":"hold","reason":"input-line-not-proven-empty"}
+# adversarial: message delivered fire-and-forget -> excluded
+(empty above = no decision)

@@ -1,3 +1,9 @@
-not ok - the watcher poll did not record the status lines (missing: '"state":"needs-decision"')
---- output ---
-{"v":1,"ts":1794972915,"event":"task.dispatched","task":"on-lifecycle-t1","event_id":"679aeabc-45ec-47ce-ae8c-8f4692e65911:1","seq":1,"task_rev":1,"source":{"machine_id":"95f3e5ac-c3dd-e56f-4d5a-d5a7d416f116","scope_id":"679aeabc-45ec-47ce-ae8c-8f4692e65911","assurance":"host-match","actor":"main","session_pid":32119,"producer":"fm-fleet-ledger"},"binding":{"spawn_gen":"s1794972905.34062.7306","backend":null,"endpoint":"firstmate:fm-on-lifecycle-t1","native":null},"kind":"ship","project":"sample","harness":"claude","model":null}
+not ok - spawn failed: warning: /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-fleet-ledger.9zpG1w/on-lifecycle/home/data/on-lifecycle-t1/launch-brief.md records no ship branch; defaulting to legacy branch fm/on-lifecycle-t1
+warning: /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-fleet-ledger.9zpG1w/on-lifecycle/home/data/on-lifecycle-t1/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+notice: on-lifecycle-t1 ships mode=local-only while the standing posture for sample is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+mise ERROR error parsing config file: /Users/eduardopicazo/.config/mise/config.toml
+mise ERROR Config files in /Users/eduardopicazo/.config/mise/config.toml are not trusted.
+Trust them with `mise trust`. See https://mise.en.dev/cli/trust.html for more information.
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information
+error: refusing to pre-register Claude trust: could not record trust for '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-fleet-ledger.9zpG1w/on-lifecycle/wt' and project '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-fleet-ledger.9zpG1w/on-lifecycle/sample' in '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-fleet-ledger.9zpG1w/on-lifecycle/home/user-home/.claude.json'
+error: could not pre-register Claude workspace trust for /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-fleet-ledger.9zpG1w/on-lifecycle/wt; refusing to launch a claude worker that would wedge on the trust dialog; inspect window firstmate:fm-on-lifecycle-t1
