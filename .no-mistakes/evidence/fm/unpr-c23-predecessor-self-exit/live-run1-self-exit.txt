@@ -1,0 +1,38 @@
+# Run 1: real claude predecessor (%0 pid 25119) hands off to real claude successor
+--- launcher output
+successor: harness=claude model=sonnet account=ambient reason=handoff verdict=ok scope=all_models remaining=58 runway=through_reset
+HANDOFF v1 ts=1795891692 event=handoff_started nonce=53fc59e26c73ffce6309dac1f1819eb0 attempt=1 pid=25119 handle=%0 reason=awaiting_ack
+--- state/handoff-events.log
+HANDOFF v1 ts=1795891692 event=handoff_started nonce=53fc59e26c73ffce6309dac1f1819eb0 attempt=1 pid=25119 handle=%0 reason=awaiting_ack
+HANDOFF v1 ts=1795891753 event=handoff_ack nonce=53fc59e26c73ffce6309dac1f1819eb0 attempt=0 pid=15442 handle=%1 reason=lock_transferred
+HANDOFF v1 ts=1795891768 event=predecessor_closed nonce=53fc59e26c73ffce6309dac1f1819eb0 attempt=0 pid=25119 handle=tmux:%0 reason=self_exit
+--- state/.lock: 15442
+--- predecessor pid 25119: gone
+--- lab tmux panes after
+%1 primary:1 pid=15442 2.1.332
+--- successor pane
+│ Completed: Step 1 is complete: the lock was acquired in the lab home. Step 2 has been started: the handoff launch is running in the background as task b4adzul95.                                    │
+│                                                                                                                                                                                                      │
+│ Next Steps: Waiting on background task b4adzul95 to finish. No further actions are planned, per the user's instruction to stop and wait after the launch.                                            │
+│                                                                                                                                                                                                      │
+│ Notes: The launch result is not yet known. Its outcome should be read from launch1.out and the task status. The drill is confined to the disposable lab home.                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+❯ Firstmate handoff successor. Read the entire document at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TumGLh/data/handoff.md. Its sha256 must be
+  de51ec9a5a903635aa4bef99592af395cc1bfa0db737fffa90871759bc2593e1. Before doing any project work or starting a read-only session, run this exact acknowledgement command:
+  FM_HOME=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TumGLh bash ~/.no-mistakes/worktrees/075d7f40c28a/01M8HPVP7EXPNPB07CBSXRWYHW/bin/fm-handoff-ack.sh
+  53fc59e26c73ffce6309dac1f1819eb0 de51ec9a5a903635aa4bef99592af395cc1bfa0db737fffa90871759bc2593e1 . It writes your harness pid, lock pid, terminal handle and document hash, and transfers the
+  predecessor lock only after validation. If it refuses, emit no claim of readiness and exit; it records handoff_reject. After success run
+  FM_HOME=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TumGLh bash ~/.no-mistakes/worktrees/075d7f40c28a/01M8HPVP7EXPNPB07CBSXRWYHW/bin/fm-session-start.sh and
+  continue the document. nonce=53fc59e26c73ffce6309dac1f1819eb0
+⏺ I'll read the handoff document and check its hash first.
+  Ran 1 shell command
+⏺ The hash matches. Running the acknowledgement next.
+  Ran 2 shell commands
+⏺ READY
+✻ Cooked for 2m 9s · done 12:50 PM
+  #1 Firstmate handoff successor. Read the entire document at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TumGLh/data/handoff.md. Its sha256 must be de51ec9a5a903635aa4bef9…   [-]
+  ┃
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

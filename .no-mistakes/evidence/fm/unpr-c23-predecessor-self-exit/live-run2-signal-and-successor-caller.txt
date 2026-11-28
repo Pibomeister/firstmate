@@ -1,0 +1,22 @@
+# Run 2: claude predecessor (%1 pid 15442) -> claude successor (%2 pid 6244); launcher 97675 held right after it recorded completion (failover log is a FIFO)
+--- launcher alive: 97675 S   
+--- close run from the SUCCESSOR terminal (TMUX_PANE=%2)
+HANDOFF v1 ts=1795891902 event=predecessor_close_refused nonce=87fe58cadd2b5462f28ddc5ec40d8212 attempt=0 pid=15442 handle=tmux:%1 reason=successor_caller
+exit=1
+predecessor after refusal: 15442 claude
+--- SIGTERM to launcher after the completion record
+--- events
+HANDOFF v1 ts=1795891863 event=handoff_started nonce=87fe58cadd2b5462f28ddc5ec40d8212 attempt=1 pid=15442 handle=%1 reason=awaiting_ack
+HANDOFF v1 ts=1795891884 event=handoff_ack nonce=87fe58cadd2b5462f28ddc5ec40d8212 attempt=0 pid=6244 handle=%2 reason=lock_transferred
+HANDOFF v1 ts=1795891902 event=predecessor_close_refused nonce=87fe58cadd2b5462f28ddc5ec40d8212 attempt=0 pid=15442 handle=tmux:%1 reason=successor_caller
+HANDOFF v1 ts=1795891905 event=predecessor_closed nonce=87fe58cadd2b5462f28ddc5ec40d8212 attempt=0 pid=15442 handle=tmux:%1 reason=self_exit
+--- .handoff-launch-failed: absent
+--- launcher alive: no
+--- predecessor pid 15442: gone
+--- lock: 6244
+--- panes
+%2 pid=6244 2.1.332
+--- launcher output
+successor: harness=claude model=sonnet account=ambient reason=handoff verdict=ok scope=all_models remaining=57 runway=through_reset
+HANDOFF v1 ts=1795891863 event=handoff_started nonce=87fe58cadd2b5462f28ddc5ec40d8212 attempt=1 pid=15442 handle=%1 reason=awaiting_ack
+~/.no-mistakes/worktrees/075d7f40c28a/01M8HPVP7EXPNPB07CBSXRWYHW/bin/fm-supervisor-failover-lib.sh: line 54: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TumGLh/state/supervisor-failover.log: Interrupted system call

@@ -1,0 +1,16 @@
+# Run 3: claude predecessor (%2 pid 6244); successors launch but cannot acknowledge within a 10s budget
+--- launcher output
+successor: harness=claude model=sonnet account=ambient reason=handoff verdict=ok scope=all_models remaining=57 runway=through_reset
+HANDOFF v1 ts=1795891990 event=handoff_started nonce=59c245ce4c98e99905ae6b697f663de7 attempt=1 pid=6244 handle=%2 reason=awaiting_ack
+HANDOFF v1 ts=1795891999 event=handoff_failed nonce=7ba91c1899f68b6560f50b3a15359d26 attempt=2 pid=6244 handle=none reason=deadline
+exit=1
+--- events 40s later
+HANDOFF v1 ts=1795891990 event=handoff_started nonce=59c245ce4c98e99905ae6b697f663de7 attempt=1 pid=6244 handle=%2 reason=awaiting_ack
+HANDOFF v1 ts=1795891999 event=handoff_failed nonce=7ba91c1899f68b6560f50b3a15359d26 attempt=2 pid=6244 handle=none reason=deadline
+HANDOFF v1 ts=1795892009 event=handoff_reject nonce=59c245ce4c98e99905ae6b697f663de7 attempt=0 pid=0 handle=%3 reason=missing_claim
+--- predecessor pid 6244:  6244 claude
+--- lock: 6244
+--- panes
+%2 pid=6244 2.1.332
+%3 pid=5618 2.1.332
+--- launch-failed record: at=1795891999 pid=6244 nonce=7ba91c1899f68b6560f50b3a15359d26 attempt=2 reason=deadline
