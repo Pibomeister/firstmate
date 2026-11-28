@@ -944,9 +944,10 @@ inbox_steer_check() {  # <window> <task>
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
   # shellcheck disable=SC2016 # The inner shell expands its own arguments.
-  fm_run_timed "$WATCH_HELPER_BUDGET" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-    bash -c '. "$1/fm-classify-lib.sh" && . "$1/fm-task-inbox-lib.sh" && fm_task_inbox_receipts_sync "$2" "$3"' \
-    _ "$SCRIPT_DIR" "$STATE" "$task" 2>/dev/null || true
+  [ ! -s "$STATE/$task.inbox/.receipt-open" ] ||
+    fm_run_timed "$WATCH_HELPER_BUDGET" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      bash -c '. "$1/fm-classify-lib.sh" && . "$1/fm-task-inbox-lib.sh" && fm_task_inbox_receipts_sync "$2" "$3"' \
+      _ "$SCRIPT_DIR" "$STATE" "$task" 2>/dev/null || true
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
