@@ -27,6 +27,9 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-captain-inbox-lib.sh` | Compute the unread captain inbox note age shared by the heartbeat ledger and `fm-inbox.sh ready` |
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
+| `fm-producer-identity-lib.sh` | Name who produced a supervision record: the machine, the home, and the actor and session ([contract](supervision-events.md)) |
+| `fm-task-snapshot.sh`    | Print one read-only JSON snapshot of a task's binding, ownership, queue, state, waits, and capabilities ([contract](supervision-events.md)) |
+| `fm-unblock.sh`          | Decide, in dry run only, which stalled steering message or ready backlog item one owner may resume or dispatch ([contract](supervision-events.md)) |
 | `fm-fleet-view.sh`       | Render the fleet snapshot, plus discovered ready PRs, as a human Markdown view       |
 | `fm-fleet-learnings.sh`  | Print the labeled tracked fleet learnings section for AFK preflight                   |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |
@@ -106,7 +109,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-project-mode.sh`     | Resolve a project's registered delivery posture, forge binding, PR-text binding, or ship-branch prefix from `data/projects.md` for fleet sync, home seeding, and the forge and PR-text agreements a ship spawn or scout promotion applies |
 | `fm-forge-detect.sh`     | Propose a clone's forge binding from its origin remote for project-add intake, never recording it |
 | [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` project's local default branch to the approved recorded commit |
-| `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base          |
+| `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base, or with `--since` only the change after an already reviewed head |
 | `fm-marker-lib.sh`       | Compatibility entry point for the from-firstmate carrier owned by `fm-operational-input.sh` |
 | `fm-task-inbox-lib.sh`   | Single owner of durable steering-inbox records, acknowledgement, doorbells, and the delivery-attempt ladder |
 | `fm-pending-reply-lib.sh` | Parent-owned secondmate pending-reply expectations, recovery, and keyed escalation lifecycle |
@@ -204,6 +207,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-handoff-launch.sh` | Launch a handing-off primary's successor in a fresh terminal on the home's Orca or tmux backend, optionally on Codex, agy, or another signed-in Claude account, after checking the successor's quota; wait for its verified acknowledgement and lock transfer, and record the completed successor for the restart gate |
 | `fm-supervisor-failover.sh` | Replace a primary or secondmate supervisor whose pool ran out with another signed-in Claude account, or a declared comparable model on another verified runtime, that still has quota headroom, and report the replacement and reason |
 | `fm-supervisor-failover-lib.sh` | Successor quota preflight, supported failover runtimes, agy trust check, and the `SUPERVISOR v1` failover log shared by the handoff launcher and supervisor failover |
+| `fm-handoff-relaunch.sh` | A second mate's planned-fresh-start relaunch request: publish it once on the parent channel as an open keyed blocker, answer the mate's restart gate from the local request record, and close it in the parent home when a relaunch completes |
 | `fm-failover.sh` | Preflight configured provider runtimes and move a refused worker or primary to an eligible successor ([configuration](configuration.md#provider-failover-configfailover-order)) |
 | `fm-failover-lib.sh` | Shared provider failover order parsing and refusal records |
 | `fm-stall-watch.sh` | Opt-in built-in stall check: read and redact a worker's or the captain's screen, judge it by rule first and by Jev only when ambiguous, and fail over, nudge, or notify ([configuration](configuration.md#stall-watch-configstall-watch)) |
@@ -221,7 +225,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-review-check.sh`    | Record a forge=external task's validated `review=` and `review_head=` without arming a merge watch ([design](external-review-forge.md)) |
 | `fm-external-review-lib.sh` | Shared readers for the forge=external review tool adapter, ready-URL pattern, backup remote, and remote URLs |
 | `fm-pr-merge.sh`         | Record PR metadata, merge a task's canonical full GitHub, GitLab, or Forgejo URL, refuse a Gerrit change because firstmate never submits one, then refuse an outcome it cannot prove landed or queued |
-| `fm-merge-review.sh`     | Run the two-model merge review at one exact head in a background worker, and print the one verdict line a supervisor and `fm-pr-merge.sh` read; `metrics` reads per-PR review rounds, seat calls, and token counts without deciding a merge |
+| `fm-merge-review.sh`     | Run the two-model merge review at one exact head in a background worker, carry its findings across review rounds, and print the one verdict line a supervisor and `fm-pr-merge.sh` read; `metrics` reads per-PR review rounds, seat calls, and token counts without deciding a merge |
 | `fm-self-land.sh`        | Opt-in: let a lane owner land its own approved pull request through `fm-pr-merge.sh`, only for a repository `config/self-land` names, with no waiver option (see [configuration.md](configuration.md#self-landing-configself-land)) |
 | `fm-pr-state.sh`         | Read-only: print one line per GitHub pull-request blocker it can see, reporting on checks that have reported rather than verdicting merge-readiness |
 | `fm-rsi-conflicts.sh`    | Read-only: per pull-request head, the paths that conflict with a base commit, and how many conflicted heads each path blocks, from a trial combine in a scratch object directory; the script header owns the output |
