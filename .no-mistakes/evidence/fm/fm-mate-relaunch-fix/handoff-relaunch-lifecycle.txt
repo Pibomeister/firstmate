@@ -1,0 +1,40 @@
+lab homes created
+## S1 primary (non-secondmate) home refused
+$ env FM_HOME=$LAB/parent bash bin/fm-handoff-relaunch.sh request $LAB/mate/data/handoff.md
+error: only a second mate asks its parent for a relaunch; a primary launches its successor with bin/fm-handoff-launch.sh
+[exit=1]
+## S2 gate before request
+$ env FM_HOME=$LAB/mate bash bin/fm-handoff-relaunch.sh requested 1795892086
+[exit=1]
+## S3 mate requests relaunch
+$ env FM_HOME=$LAB/mate bash bin/fm-handoff-relaunch.sh request $LAB/mate/data/handoff.md
+relaunch requested: the parent is asked to relaunch second mate sm-test once from $LAB/mate/data/handoff.md; end this turn and wait
+[exit=0]
+parent status:
+blocked [key=handoff-relaunch] [at=1795892087]: second mate sm-test wrote its handoff for a planned fresh start and waits to be relaunched once; handoff=$LAB/mate/data/handoff.md sha256=be8b915fccdc03478e6e3d1b3e8b0e643d2e9b8f7a06bad2c43517d2bcfe882e
+local record:
+at=1795892087 handoff=$LAB/mate/data/handoff.md sha256=be8b915fccdc03478e6e3d1b3e8b0e643d2e9b8f7a06bad2c43517d2bcfe882e
+## S4 repeat request does not duplicate
+$ env FM_HOME=$LAB/mate bash bin/fm-handoff-relaunch.sh request $LAB/mate/data/handoff.md
+relaunch requested: the parent is asked to relaunch second mate sm-test once from $LAB/mate/data/handoff.md; end this turn and wait
+[exit=0]
+1
+## S5 gate after request
+$ env FM_HOME=$LAB/mate bash bin/fm-handoff-relaunch.sh requested 1795892086
+[exit=0]
+## S6 parent open decisions
+handoff-relaunch	blocked	second mate sm-test wrote its handoff for a planned fresh start and waits to be relaunched once; handoff=$LAB/mate/data/handoff.md sha256=be8b915fccdc03478e6e3d1b3e8b0e643d2e9b8f7a06bad2c43517d2bcfe882e## S7 parent closes after relaunch
+$ env FM_HOME=$LAB/parent bash bin/fm-handoff-relaunch.sh close sm-test bin/fm-control.sh relaunch
+[exit=0]
+blocked [key=handoff-relaunch] [at=1795892087]: second mate sm-test wrote its handoff for a planned fresh start and waits to be relaunched once; handoff=$LAB/mate/data/handoff.md sha256=be8b915fccdc03478e6e3d1b3e8b0e643d2e9b8f7a06bad2c43517d2bcfe882e
+resolved [key=handoff-relaunch] [at=1795892087]: second mate sm-test was relaunched (bin/fm-control.sh relaunch)
+open after close:
+(end)
+## S8 second close is a no-op
+$ env FM_HOME=$LAB/parent bash bin/fm-handoff-relaunch.sh close sm-test again
+[exit=0]
+1
+## S9 bad id refused
+$ env FM_HOME=$LAB/parent bash bin/fm-handoff-relaunch.sh close ../x how
+error: invalid second mate id: ../x
+[exit=1]

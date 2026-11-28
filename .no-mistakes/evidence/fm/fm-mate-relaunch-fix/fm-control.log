@@ -46,3 +46,27 @@ ok - fm-control exit: a connected owned Droid shell proves the agent stopped wit
 ok - fm-control exit: a connected Orca terminal whose session root exited reports endpoint-gone without a Droid idle record, refuses a live Droid in the worktree, and sends nothing
 ok - fm-control exit: the connected-shell proof refuses a wrong-generation marker and a live worktree process
 ok - fm-control exit: a stale Orca handle recorded before the host reboot reports endpoint-gone and sends nothing
+ok - fm-control exit: a reboot-stale Orca handle refuses while an agent survives in the recorded worktree
+ok - fm-control exit: a stale Orca handle refuses when the host boot does not postdate its recorded evidence
+ok - fm-control interrupt: an unreadable pane sends no keys
+ok - fm-control exit: an unreadable pane sends no keys even when the agent is busy
+ok - fm-control interrupt: refuses when no agent is running rather than keying a shell
+ok - fm-control exit: an endpoint whose process cannot be attributed refuses
+ok - fm-control exit: a busy agent receives interrupt delivery before the exit command
+ok - fm-control exit: a busy agent whose composer is empty after interrupt still exits
+ok - fm-control exit: text that comes back after the interrupt still refuses
+ok - fm-control exit: a usage-limit pane that appears after interrupt still refuses
+ok - fm-control exit: an idle agent goes straight to its exit command
+ok - fm-control exit: retiring a codex incarnation drops busy_gen with the sidecar
+ok - fm-control exit: an already-open background-task picker is not typed into
+ok - fm-control exit: the Enter that opens the background-task picker is not followed by a confirming Enter
+ok - fm-control exit: a picker that renders after the submit returned is named when the stop wait times out
+ok - fm-control interrupt: unconfirmed delivery preserves observed busy state
+ok - fm-control interrupt: muse confirms cancellation from its session log
+ok - fm-control interrupt: postconditions are revalidated after acknowledgement polling
+ok - fm-control exit: an interrupt-stopped agent satisfies the gone-state postcondition
+ok - fm-control exit: a stubborn agent reports delivered input and an unconfirmed exit
+ok - fm-control interrupt: grok reports delivery without claiming cancellation
+ok - fm-control interrupt: grok's idle footer does not confirm cancellation
+ok - fm-control: a lifecycle command to a secondmate is unmarked and opens no reply expectation
+ok - fm-control's arrival leaves fm-send's from-firstmate marking untouched

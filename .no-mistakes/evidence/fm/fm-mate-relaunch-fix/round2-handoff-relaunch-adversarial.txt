@@ -1,0 +1,6 @@
+$ fm-handoff-relaunch.sh requested 0  (no request yet)
+exit=1
+$ fm-handoff-relaunch.sh request handoff.md  (home is not a second mate)
+error: only a second mate asks its parent for a relaunch; a primary launches its successor with bin/fm-handoff-launch.sh
+exit=1
+ls: <LAB>/state/.handoff-relaunch-request: No such file or directory
