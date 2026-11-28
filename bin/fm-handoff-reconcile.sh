@@ -27,6 +27,9 @@
 #
 # The command does nothing at all while a handoff claim or a lock change is
 # in progress (state/.handoff-pending, state/.lock.acquire).
+# It takes the claim lock (state/.lock.acquire, under which bin/fm-lock.sh
+# changes the session lock) from its last look before a close until the close
+# returns, so no session can become the lock owner in between.
 #
 # A terminal is never ended, and is recorded as kept, when its handle is:
 #   - the session lock owner's terminal (terminal= in state/.lock-session),
@@ -68,8 +71,8 @@
 # an error, an unreadable screen) gets no row and is tried again by a later
 # run.
 #
-# The session lock, the claim, the acknowledgement and the HANDOFF v1 event
-# log are read and never written. Standard output carries only report lines;
+# The session lock, the handoff claim, the acknowledgement and the HANDOFF v1
+# event log are read and never written. Standard output carries only report lines;
 # the command exits 0 unless its arguments are wrong.
 set -u
 umask 077
@@ -94,6 +97,7 @@ EVENTS="$STATE/handoff-events.log"
 OUTCOMES="$STATE/handoff-reconcile.tsv"
 REPORTED="$STATE/handoff-reconcile.reported"
 LOCK="$STATE/.handoff-reconcile.lock"
+CLAIM_LOCK="$STATE/.lock.acquire"
 LATE_DIR="$DATA/handoff-late"
 LATE_MAX_AGE=86400   # a reject older than this is no longer acted on
 LATE_KEEP=20         # saved terminal reads kept
@@ -132,10 +136,13 @@ handle_valid() {
   return 0
 }
 
+handoff_pending() {
+  [ -e "$STATE/.handoff-pending" ] || [ -L "$STATE/.handoff-pending" ]
+}
+
 # A handoff or a lock change is in progress: this is not the time to act.
 handoff_busy() {
-  [ -e "$STATE/.handoff-pending" ] || [ -L "$STATE/.handoff-pending" ] \
-    || [ -e "$STATE/.lock.acquire" ] || [ -L "$STATE/.lock.acquire" ]
+  handoff_pending || [ -e "$CLAIM_LOCK" ] || [ -L "$CLAIM_LOCK" ]
 }
 
 owner_terminal() {
@@ -312,6 +319,20 @@ prune_saved() {
   done
 }
 
+# close_if_still_late <handle> <read> <saved>: the last look, the saved screen
+# and the close. The caller holds the claim lock, so the owner cannot change
+# while this runs. Returns 75 without closing when a guard no longer allows it.
+close_if_still_late() {
+  local handle=$1 read=$2 saved=$3
+  if handoff_pending || protected_reason "$handle" >/dev/null || ! owner_terminal >/dev/null \
+    || ! mkdir -p "$LATE_DIR" || ! mv -f -- "$read" "$saved"; then
+    rm -f "$read"
+    return 75
+  fi
+  prune_saved
+  orca_close "$handle"
+}
+
 # reconcile_one <nonce> <handle> <pid> <ident>: one candidate. Prints a dry-run
 # line when not applying. Returns 75 when the candidate must be tried again
 # later.
@@ -372,17 +393,15 @@ reconcile_one() {
     printf 'retire %s (nonce %s on its screen, successor pid %s in its session)\n' "$handle" "$nonce" "$pid"
     return 0
   fi
-  # Last look before the close: the guards may have changed during the read.
-  if handoff_busy || protected_reason "$handle" >/dev/null || ! owner_terminal >/dev/null; then
+  # A busy claim lock is a lock change in progress: a later run tries again.
+  if ! fm_lock_try_acquire "$CLAIM_LOCK"; then
     rm -f "$read"
     return 75
   fi
-  if ! mkdir -p "$LATE_DIR" || ! mv -f -- "$read" "$saved"; then
-    rm -f "$read"
-    return 75
-  fi
-  prune_saved
-  orca_close "$handle"
+  close_if_still_late "$handle" "$read" "$saved"
+  rc=$?
+  fm_lock_release "$CLAIM_LOCK"
+  [ "$rc" = 0 ] || return "$rc"
   state=$(terminal_state "$handle") || return 75
   case "$state" in
     open) record "$nonce" "$handle" left close_not_verified ;;
@@ -445,7 +464,8 @@ if [ "$APPLY" = 1 ]; then
   [ -d "$STATE" ] || exit 0
   # One run at a time; a busy lock means another run is doing this work.
   fm_lock_acquire_wait_max "$LOCK" 2 2>/dev/null || exit 0
-  trap 'fm_lock_release "$LOCK" 2>/dev/null || true' EXIT
+  # Releasing is a no-op for a lock this process does not hold.
+  trap 'fm_lock_release "$CLAIM_LOCK" 2>/dev/null || true; fm_lock_release "$LOCK" 2>/dev/null || true' EXIT
 fi
 main
 exit 0

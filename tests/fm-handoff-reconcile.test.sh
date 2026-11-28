@@ -84,6 +84,12 @@ case "$action" in
     exit 1
     ;;
   read)
+    if [ -e "$marks.claim-on-read" ]; then
+      bash -c '. "$CLAIM_LIB" && fm_lock_try_acquire "$FM_HOME/state/.lock.acquire" && : > "$1" && exec sleep 600' \
+        _ "$marks.claimed" </dev/null >/dev/null 2>&1 &
+      printf '%s\n' "$!" >> "$LIVE_PIDS"
+      for _ in $(seq 1 50); do [ -e "$marks.claimed" ] && break; sleep 0.1; done
+    fi
     if [ -f "$marks.screen" ] && [ ! -e "$marks.noread" ]; then
       jq -Rs '{ok: true, result: {terminal: {tail: split("\n")}}}' "$marks.screen"
       exit 0
@@ -92,6 +98,7 @@ case "$action" in
     exit 1
     ;;
   close)
+    sed -n 's/^terminal=//p' "$FM_HOME/state/.lock-session" > "$marks.owner-at-close"
     printf '%s\n' "$handle" >> "$FAKE_ORCA/closed"
     if [ ! -e "$marks.sticky" ]; then
       rm -f "${marks:?}.screen"
@@ -446,6 +453,71 @@ test_a_refused_successor_arms_the_check_that_ends_it() {
   pass "refusing a late successor arms the check that ends it, and no other refusal does"
 }
 
+# The owner is gone and the late successor, still running, takes the session
+# lock with the real fm-lock.sh just after the reconciler saved its screen,
+# which is past the reconciler's last look and before the close.
+test_a_takeover_cannot_slip_in_before_the_close() {
+  local shim pid
+  new_home takeover
+  printf '999999\n' > "$HOME_DIR/state/.lock"
+  printf 'sess\nanchor_pid=999999\nbackend=orca\nterminal=term_owner\n' > "$HOME_DIR/state/.lock-session"
+  printf 'backend=orca\nterminal=term_late\nworktree=%s\n' "$HOME_DIR" > "$HOME_DIR/late.endpoint"
+  # shellcheck disable=SC2016 # expanded by the inner shell, not here
+  env -u ORCA_TERMINAL_HANDLE -u TMUX -u TMUX_PANE -u ZELLIJ -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION \
+    -u FM_SUPERVISOR_TARGET -u FM_SUPERVISOR_BACKEND -u FM_STATE_OVERRIDE -u FM_HANDOFF_NONCE \
+    -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
+    PATH="$FAKEBIN:$PATH" FAKE_ORCA="$FAKE_ORCA" FM_HOME="$HOME_DIR" \
+    FM_SESSION_ENDPOINT_META="$HOME_DIR/late.endpoint" LOCKSH="$ROOT/bin/fm-lock.sh" \
+    claude -c 'while [ ! -e "$FAKE_ORCA/go" ]; do sleep 0.1; done
+      "$LOCKSH" > "$FAKE_ORCA/lock.out" 2>&1; echo "$?" > "$FAKE_ORCA/lock.rc"
+      exec sleep 600' >/dev/null 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" >> "$LIVE_PIDS"
+  printf '%s\n' "$pid" > "$FAKE_ORCA/term_late.session"
+  sleep 0.3
+  event 300 handoff_started "$N1" term_owner awaiting_ack
+  event 50 handoff_reject "$N1" term_late missing_claim "$pid"
+  screen term_late "$N1"
+  # The takeover is given 5 seconds to finish before the reconciler goes on.
+  shim=$(fm_fakebin "$HOME_DIR/shim")
+  cat > "$shim/mv" <<'EOF'
+#!/usr/bin/env bash
+/bin/mv "$@" || exit
+case "${*: -1}" in
+  */handoff-late/*.txt)
+    : > "$FAKE_ORCA/go"
+    for _ in $(seq 1 50); do [ -s "$FAKE_ORCA/lock.rc" ] && break; sleep 0.1; done
+    ;;
+esac
+EOF
+  chmod +x "$shim/mv"
+  apply PATH="$shim:$FAKEBIN:$PATH" >/dev/null || fail "apply failed"
+  assert_present "$FAKE_ORCA/go" "the takeover was never attempted, so nothing was tested"
+  [ "$(cat "$FAKE_ORCA/term_late.owner-at-close" 2>/dev/null)" != term_late ] \
+    || fail "Orca was asked to close the terminal that held the session lock"
+  for _ in $(seq 1 300); do [ -s "$FAKE_ORCA/lock.rc" ] && break; sleep 0.1; done
+  assert_equals 0 "$(cat "$FAKE_ORCA/lock.rc" 2>/dev/null)" "the lock change goes on once the close returned"
+  kill "$pid" 2>/dev/null || true
+  pass "no session can become the lock owner between the reconciler's last look and its close"
+}
+
+# A live process takes the claim lock while the terminal's screen is read.
+test_a_claim_taken_during_the_read_stops_the_close() {
+  local holder
+  new_home claimed
+  event 300 handoff_started "$N1" term_owner awaiting_ack
+  event 50 handoff_reject "$N1" term_late missing_claim "$(live term_late)"
+  screen term_late "$N1"
+  : > "$FAKE_ORCA/term_late.claim-on-read"
+  apply CLAIM_LIB="$ROOT/bin/fm-wake-lib.sh" LIVE_PIDS="$LIVE_PIDS" >/dev/null || fail "apply failed"
+  assert_present "$HOME_DIR/state/.lock.acquire" "the claim was never taken, so nothing was tested"
+  assert_equals "" "$(closed)$(outcomes)" "nothing is closed or decided while another process holds the claim"
+  holder=$(cat "$HOME_DIR/state/.lock.acquire/pid")
+  kill -0 "$holder" 2>/dev/null || fail "the claim holder is gone"
+  kill "$holder" 2>/dev/null || true
+  pass "a claim taken after the first guard stops the close and leaves the terminal for a later run"
+}
+
 test_ignores_rejects_that_are_not_late_successors() {
   new_home ignore
   event 500 handoff_started "$N1" term_owner awaiting_ack
@@ -488,6 +560,8 @@ fm_test_run \
   test_retires_a_proven_late_successor_once \
   test_never_ends_a_protected_terminal \
   test_does_nothing_while_a_handoff_is_in_progress \
+  test_a_takeover_cannot_slip_in_before_the_close \
+  test_a_claim_taken_during_the_read_stops_the_close \
   test_unproven_and_foreign_terminals_are_left_and_reported_once \
   test_gone_and_unreachable_are_told_apart \
   test_a_close_cut_off_before_its_record_is_still_reported \
