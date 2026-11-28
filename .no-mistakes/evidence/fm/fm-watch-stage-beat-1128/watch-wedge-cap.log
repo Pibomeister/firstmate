@@ -1,0 +1,10 @@
+ok - FM_WEDGE_MAX_ESCALATIONS=0 keeps the cap inert and never writes a cap marker
+ok - wedge cap fires PERMANENTLY-WEDGED at FM_WEDGE_MAX_ESCALATIONS and writes the window-scoped cap marker
+ok - subsequent polls on the same hash stay silent while the window-scoped cap marker stands
+ok - the window-scoped cap marker silences a hash-churning pane across all post-cap polls
+ok - the cap is bound by FM_CAP_HORIZON_SECS and re-fires after the horizon elapses
+ok - operator rm of the cap marker lifts the cap and the next wedge re-accumulates from 1
+ok - non-integer FM_WEDGE_MAX_ESCALATIONS falls back to 0 and the cap stays inert
+ok - an escalation counter the shell cannot compare is read as a fresh count of 1, never as a count the arithmetic wrapped around
+Terminated: 15
+timeout 540 bash tests/fm-watch-wedge-cap.test.sh  102.62s user 194.56s system 54% cpu 9:03.27 total

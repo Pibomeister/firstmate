@@ -1,0 +1,4 @@
+1..1
+ok - an unchanged home collects once per idle interval while the watcher beat keeps the poll period
+FM_TEST_COMPLETE
+bash tests/fm-heartbeat.test.sh   5.24s user 11.97s system 32% cpu 53.093 total

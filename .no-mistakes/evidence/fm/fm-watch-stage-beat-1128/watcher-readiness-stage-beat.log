@@ -1,0 +1,11 @@
+1..4
+stage-beat mode=returning grace=8 step=4 max_beacon_age=4 elapsed=20
+ok - returning stages stay inside grace while their sum crosses it
+stage-beat mode=hung grace=8 step=12 max_beacon_age=12 elapsed=20
+ok - a stage that outlasts grace still ages the beacon
+counterfactual-progress revision=e9bcfefb2e7fe45b209aa60111369e2c5014c46e records=20 sleep=0.4 captures=20 ends=20 preamble_ms=238 max_start_age_ms=1205 earliest_stale_seq=0 earliest_stale_age_ms=0 min_capture_ms=571 max_capture_ms=833 sum_capture_ms=13218 max_record_gap_ms=2851 grace_ms=8000
+ok - completed records stay inside grace while their sum crosses it
+counterfactual-stuck revision=e9bcfefb2e7fe45b209aa60111369e2c5014c46e grace=8 beacon_age=8 health_rc=1
+ok - a capture that stays blocked past grace is not ready
+FM_TEST_COMPLETE
+bash tests/fm-watcher-readiness.test.sh  test_hung_stage_still_ages_past_grac  10.56s user 20.72s system 26% cpu 1:58.51 total

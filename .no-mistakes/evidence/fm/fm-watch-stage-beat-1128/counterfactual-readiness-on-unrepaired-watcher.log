@@ -1,0 +1,2 @@
+1..2
+not ok - returning stages reached beacon age 15s against grace 8s (step 4s, elapsed 19s)
