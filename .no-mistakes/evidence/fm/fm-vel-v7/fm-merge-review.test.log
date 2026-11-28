@@ -1,4 +1,4 @@
-1..69
+1..86
 ok - two approving reviews from two model families approve, and check prints one line
 ok - run refuses outside a spawned worker and calls no reviewer
 ok - each reviewer gets the diff and head snapshot in a temporary directory with read-only flags
@@ -55,3 +55,6 @@ ok - from round three an edge case is deferred only when both seats agree, and a
 ok - in round three the other seat rules on a new edge case, and the finding waits until it does
 ok - a seat that calls a new edge case a regression keeps it blocking, and an open finding takes no follow-up
 ok - a finding every seat calls unsupported, with evidence, is dropped; one seat alone cannot drop it
+ok - a security, destructive, or data-loss finding is never deferred or noted, and keeps its class
+ok - one seat alone never defers, drops, or resolves a finding, and no follow-up is recorded before a second model family rules
+ok - a rerun after the merge base moved keeps a review that holds a finding, so the finding is never lost

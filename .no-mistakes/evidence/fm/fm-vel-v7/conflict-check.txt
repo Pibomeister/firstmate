@@ -1,0 +1,15 @@
+origin/main: 4eb52107561b84b1e083ec048e24eeaab9d80ea1
+head: 26d69df3b932a3bdeb4981dbbc305b41a788093d
+merge-tree: clean (exit 0)
+fm-rsi-conflicts.sh - read-only conflict report for pull-request heads.
+
+Usage:
+  fm-rsi-conflicts.sh --repo <dir> --base <commit> <number>=<sha>...
+  fm-rsi-conflicts.sh --help
+pr number=279 state=clean paths=0
+summary conflicted=0 heads=1
+--- pre-fix head (before merge commit) ---
+pr number=279 state=conflict paths=1
+path number=279 path=docs/scripts.md
+tally path=docs/scripts.md blocked=1
+summary conflicted=1 heads=1
