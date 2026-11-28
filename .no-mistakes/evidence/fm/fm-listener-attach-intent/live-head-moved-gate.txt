@@ -1,0 +1,68 @@
+=== head-moved-gate  17:48:03
+registered: nm-9b43e4e479f114dae2fa8398ee75f594 (no-mistakes, task=ship)
+armed: nm-9b43e4e479f114dae2fa8398ee75f594
+after 135s: results=0 attaches=3
+--- results: 1
+classify: error
+--- capture:
+attachment-exit: 2
+error: "--intent or --intent-file is required to start a run"
+help[1]: "Pass --intent"
+local-checkout: branch=fm/task head=82b107b5d527e79df0f08a850daa535117b2432d
+run:
+  id: "RUN1"
+  branch: fm/task
+  status: running
+  head: "574271b5"
+  findings: none
+  steps[2]{step,status,findings,duration_ms}:
+    review,completed,0,0
+    ci,pending,0,0
+gate:
+  step: review
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+17:48:05 axi status
+17:48:05 daemon status
+17:49:05 axi run --wait 24h
+17:49:05 axi status
+17:49:05 daemon status
+17:50:05 axi run --wait 24h
+17:50:05 axi status
+17:50:06 daemon status
+17:51:06 axi run --wait 24h
+17:51:06 axi status
+--- pane:
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'ship.inbox
+' steering inbox, read and act on each in numeric order, then mv each into its h
+andled/.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+--- inbox:
+schema=fm-task-inbox.v1
+at=2026-11-28T23:51:06Z
+body-terminator=1
+--
+No-mistakes advisory completion for task ship is captured at /tmp/fm-drive.GRSPYw/run2/head-moved-gate/state/procevent-inbox/nm-9b43e4e479f114dae2fa8398ee75f594.1.result (source nm-9b43e4e479f114dae2fa8398ee75f594 sequence 1). Read the capture and follow the completion-handling contract in your Definition of done. Check live run evidence before side effects. Source acknowledgement command: FM_HOME=/tmp/fm-drive.GRSPYw/run2/head-moved-gate {run-worktree}/bin/fm-procevent.sh handled nm-9b43e4e479f114dae2fa8398ee75f594 1.
+HEAD after: 82b107b moved
+end 17:51:07

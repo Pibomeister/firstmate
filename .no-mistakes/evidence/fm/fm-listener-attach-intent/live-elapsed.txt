@@ -1,0 +1,17 @@
+=== elapsed  17:48:03
+registered: nm-5624f7cedca2a2ada1020c923002255b (no-mistakes, task=ship)
+armed: nm-5624f7cedca2a2ada1020c923002255b
+after 3s: results=0 attaches=1
+after 4s: results=0 attaches=2
+after 4s: results=0 attaches=3
+--- results: 1
+classify: checks-passed
+--- capture:
+attachment-exit: 0
+outcome: checks-passed
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+17:48:08 axi run --wait 24h
+17:48:12 axi run --wait 24h
+end 17:48:18

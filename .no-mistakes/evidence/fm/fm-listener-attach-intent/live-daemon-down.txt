@@ -1,0 +1,29 @@
+=== daemon-down  17:48:03
+registered: nm-edb1deb44bc261d1eef04240730f364b (no-mistakes, task=ship)
+armed: nm-edb1deb44bc261d1eef04240730f364b
+after 20s: results=0 attaches=1
+--- results: 1
+classify: error
+--- capture:
+attachment-exit: 2
+error: "--intent or --intent-file is required to start a run"
+help[1]: "Pass --intent"
+local-checkout: branch=fm/task head=82b107b5d527e79df0f08a850daa535117b2432d
+run:
+  id: "RUN1"
+  branch: fm/task
+  status: running
+  head: "574271b5"
+  findings: none
+  steps[2]{step,status,findings,duration_ms}:
+    review,completed,0,0
+    ci,pending,0,0
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+17:48:05 axi status
+17:48:05 daemon status
+17:49:05 axi run --wait 24h
+17:49:05 axi status
+17:49:05 daemon status
+end 17:49:07

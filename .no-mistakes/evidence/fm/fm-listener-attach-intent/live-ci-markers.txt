@@ -1,0 +1,35 @@
+=== ci-markers  17:48:03
+registered: nm-63737577c5ffe36428b5ad230e1854f2 (no-mistakes, task=ship)
+armed: nm-63737577c5ffe36428b5ad230e1854f2
+after 75s: results=0 attaches=2
+--- results: 1
+classify: error
+--- capture:
+attachment-exit: 2
+error: "--intent or --intent-file is required to start a run"
+help[1]: "Pass --intent"
+local-checkout: branch=fm/task head=82b107b5d527e79df0f08a850daa535117b2432d
+ci-checks: green
+run:
+  id: "RUN1"
+  branch: fm/task
+  status: running
+  head: "574271b5"
+  findings: none
+  steps[2]{step,status,findings,duration_ms}:
+    review,completed,0,0
+    ci,running,0,0
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+17:48:05 axi status
+17:48:05 axi logs --step ci --run RUN1 --full
+17:48:05 daemon status
+17:49:05 axi run --wait 24h
+17:49:05 axi status
+17:49:06 axi logs --step ci --run RUN1 --full
+17:49:06 daemon status
+17:50:06 axi run --wait 24h
+17:50:06 axi status
+17:50:06 axi logs --step ci --run RUN1 --full
+end 17:50:07

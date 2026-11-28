@@ -1,0 +1,24 @@
+=== detached  17:48:03
+registered: nm-eaa7fe1a0177c6d07919fa4524e0d0dc (no-mistakes, task=ship)
+armed: nm-eaa7fe1a0177c6d07919fa4524e0d0dc
+--- results: 1
+classify: error
+--- capture:
+attachment-exit: 2
+error: "--intent or --intent-file is required to start a run"
+help[1]: "Pass --intent"
+local-checkout: branch=none head=82b107b5d527e79df0f08a850daa535117b2432d
+run:
+  id: "RUN1"
+  branch: fm/task
+  status: running
+  head: "574271b5"
+  findings: none
+  steps[2]{step,status,findings,duration_ms}:
+    review,completed,0,0
+    ci,pending,0,0
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+17:48:05 axi status
+end 17:48:08

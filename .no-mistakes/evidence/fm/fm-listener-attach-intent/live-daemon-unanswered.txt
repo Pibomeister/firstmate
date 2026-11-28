@@ -1,0 +1,13 @@
+=== daemon-unanswered  17:48:03
+registered: nm-1ef4f81a68bd949e2ffafcb92c05c690 (no-mistakes, task=ship)
+armed: nm-1ef4f81a68bd949e2ffafcb92c05c690
+after 125s: results=0 attaches=2
+--- results: 0
+--- CLI calls:
+17:48:05 axi run --wait 24h
+17:48:05 axi status
+17:48:05 daemon status
+17:49:35 axi run --wait 24h
+17:49:35 axi status
+17:49:35 daemon status
+end 17:50:10

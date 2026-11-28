@@ -1,0 +1,12 @@
+=== other-error  17:48:03
+registered: nm-7f1dadca24dbb9a3988a7d6b21d2ed08 (no-mistakes, task=ship)
+armed: nm-7f1dadca24dbb9a3988a7d6b21d2ed08
+--- results: 1
+classify: error
+--- capture:
+attachment-exit: 1
+error: wait of daemon lock elapsed while driving the run: io failure
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+end 17:48:11

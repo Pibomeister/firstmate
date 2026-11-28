@@ -1,0 +1,16 @@
+=== status-fails  17:48:03
+registered: nm-ef203ce5380fce74ec942e582e3952e6 (no-mistakes, task=ship)
+armed: nm-ef203ce5380fce74ec942e582e3952e6
+--- results: 1
+classify: error
+--- capture:
+attachment-exit: 2
+error: "--intent or --intent-file is required to start a run"
+help[1]: "Pass --intent"
+local-checkout: branch=fm/task head=82b107b5d527e79df0f08a850daa535117b2432d
+error: io
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+17:48:05 axi status
+end 17:48:07

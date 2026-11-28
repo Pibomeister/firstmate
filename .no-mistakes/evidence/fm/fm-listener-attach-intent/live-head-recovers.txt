@@ -1,0 +1,16 @@
+=== head-recovers  17:48:03
+registered: nm-573cd9b95d53d94d214e9e74971ad0bb (no-mistakes, task=ship)
+armed: nm-573cd9b95d53d94d214e9e74971ad0bb
+after 20s: results=0 attaches=1
+--- results: 1
+classify: checks-passed
+--- capture:
+attachment-exit: 0
+outcome: checks-passed
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+17:48:05 axi status
+17:48:05 daemon status
+17:49:05 axi run --wait 24h
+end 17:49:07

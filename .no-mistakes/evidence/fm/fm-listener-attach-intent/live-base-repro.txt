@@ -1,0 +1,13 @@
+=== base-repro  17:48:03
+registered: nm-8e878fa877e51af48075d2cb582684ab (no-mistakes, task=ship)
+armed: nm-8e878fa877e51af48075d2cb582684ab
+--- results: 1
+classify: error
+--- capture:
+attachment-exit: 2
+error: "--intent or --intent-file is required to start a run"
+help[1]: "Pass --intent"
+--- task inbox records: 1
+--- CLI calls:
+17:48:05 axi run --wait 24h
+end 17:48:07
