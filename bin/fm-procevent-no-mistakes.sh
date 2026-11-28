@@ -11,9 +11,11 @@
 # listen is the runner's blocking child, never a conversational command. It
 # attaches with axi run --wait 24h, without intent or gate responses. A normal
 # elapsed hold (exit 1, `error: wait of ... elapsed while driving the run`)
-# reattaches here without a worker turn; other returns are captured verbatim
-# with their CLI exit status. The existing runner owns leases, durable capture,
-# recovery, inbox delivery, and acknowledgement.
+# reattaches here without a worker turn, as does a successful return that shows
+# an executing run with no gate, outcome, or error; apart from the refusal below,
+# other returns are captured verbatim with their CLI exit status. The existing
+# runner owns leases, durable capture, recovery, inbox delivery, and
+# acknowledgement.
 #
 # The CLI refuses a bare reattach (exit 2, intent required) when the branch has
 # no active run, or when the local HEAD is neither that run's submitted head nor
