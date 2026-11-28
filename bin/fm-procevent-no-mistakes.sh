@@ -10,9 +10,20 @@
 # completion readiness. Declare paused only after success, then end the turn.
 # listen is the runner's blocking child, never a conversational command. It
 # attaches with axi run --wait 24h, without intent or gate responses. A normal
-# elapsed hold reattaches here without a worker turn; other returns are captured
-# verbatim with their CLI exit status. The existing runner owns leases, durable
-# capture, recovery, inbox delivery, and acknowledgement.
+# elapsed hold (exit 1, `error: wait of ... elapsed while driving the run`)
+# reattaches here without a worker turn; other returns are captured verbatim
+# with their CLI exit status. The existing runner owns leases, durable capture,
+# recovery, inbox delivery, and acknowledgement.
+#
+# The CLI refuses a bare reattach (exit 2, intent required) when the branch has
+# no active run, or when the local HEAD is neither that run's submitted head nor
+# its current head. On that refusal listen reads `axi status`: while the
+# checked-out branch's run is executing and its ci monitor does not read green
+# or no-checks, it retries the same attach every FM_NM_LISTEN_RETRY_SECONDS
+# (default 60). Otherwise it captures the refusal with a local-checkout line, a
+# ci-checks line when that verdict ended the wait, and the status output; the
+# capture still classifies as error because the attach was refused. These reads
+# are read-only, and listen never moves the worktree.
 #
 # This wake is advisory for the task worktree's CURRENT BRANCH, not pinned to a
 # run id. bin/fm-dod-lib.sh owns the generated worker completion-handling
@@ -34,6 +45,7 @@ STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-procevent-lib.sh
 . "$SCRIPT_DIR/fm-procevent-lib.sh"
+NM_READ_TIMEOUT=30
 
 usage() { sed -n '2,/^set -u/{ /^#/s/^# \{0,1\}//p; }' "${BASH_SOURCE[0]}"; exit 2; }
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
@@ -74,17 +86,57 @@ arm() {
   printf 'armed: %s\n' "$id"
 }
 
+# The ci monitor's green or no-checks verdict for the run in `axi status`
+# output $2, or nothing while that monitor still has checks to wait for.
+ci_ready_state() {  # <worktree> <axi-status>
+  local run_status run_id log state
+  run_status=$(fm_nm_strip_quotes "$(fm_nm_field "$2" status)")
+  [ "$(fm_nm_ci_step_status "$2" "$run_status")" = running ] || return 0
+  run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$2" id)")
+  [ -n "$run_id" ] || return 0
+  log=$(fm_nm_run_checked "$1" "$NM_READ_TIMEOUT" axi logs --step ci --run "$run_id" --full) || return 0
+  state=$(fm_nm_ci_log_state "$log")
+  case "$state" in green|no-checks) printf '%s' "$state" ;; esac
+}
+
 listen() {
-  local wt=$1 out rc
+  local wt=$1 out rc branch head status status_rc ci retry=${FM_NM_LISTEN_RETRY_SECONDS:-60}
+  case "$retry" in ''|*[!0-9]*) retry=60 ;; esac
   while :; do
     rc=0
     out=$( ( cd "$wt" && no-mistakes axi run --wait 24h ) 2>&1) || rc=$?
+    if [ "$rc" -eq 1 ] && printf '%s\n' "$out" \
+      | grep -Eq '^error: wait of [0-9hms.]+ elapsed while driving the run$'; then
+      continue
+    fi
     # Reuse the shared positive executing/parked predicates. An unknown or
     # failed return is news, never a reason for an unbounded quiet retry.
     if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -Eq '^(gate|outcome|error):' \
       && printf '%s\n' "$out" | grep -q '^run:' \
       && fm_nm_run_is_executing "$out"; then
       continue
+    fi
+    # The one quiet retry of a failure: a refused attach while this branch's own
+    # run is positively executing.
+    if [ "$rc" -eq 2 ] && printf '%s\n' "$out" \
+      | grep -Fxq 'error: "--intent or --intent-file is required to start a run"'; then
+      branch=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=''
+      head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=''
+      status_rc=0
+      status=$(fm_nm_run_bounded "$wt" "$NM_READ_TIMEOUT" axi status 2>&1) || status_rc=$?
+      ci=''
+      if [ "$status_rc" -eq 0 ] && [ -n "$branch" ] \
+        && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$status" branch)")" = "$branch" ] \
+        && fm_nm_run_is_executing "$status"; then
+        ci=$(ci_ready_state "$wt" "$status")
+        if [ -z "$ci" ]; then
+          sleep "$retry"
+          continue
+        fi
+      fi
+      [ -z "$ci" ] || ci="ci-checks: $ci"$'\n'
+      out=$(printf '%s\nlocal-checkout: branch=%s head=%s\n%s%s' "$out" \
+        "${branch:-none}" "${head:-unknown}" "$ci" "$status")
     fi
     printf 'attachment-exit: %s\n%s\n' "$rc" "$out"
     return 0
