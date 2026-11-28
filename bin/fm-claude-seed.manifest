@@ -1,12 +1,12 @@
 fm-claude-seed.v1
 a577f193c567d232a26c1031598b6fc3d14cff65	.agents/skills/afk/SKILL.md
-1ce48bcda7910d182920babcdb8ad06197ec79ae	.agents/skills/agent-skill-trigger-index/SKILL.md
+00918a4bb074b1304218bd57902563d21871e659	.agents/skills/agent-skill-trigger-index/SKILL.md
 0d9bd0c86ca74d8e430f0f1d132c8f4d307d69ea	.agents/skills/ahoy/SKILL.md
-088ab88b867a328a4e9083f72758706d42b78643	.agents/skills/ask-user-authority/SKILL.md
+47a6d1c9212449b560418350e60d0ce5061b4a2c	.agents/skills/ask-user-authority/SKILL.md
 b9f72a3460c61bdc6c509396f032fd2214087258	.agents/skills/away-quiet-supervision/SKILL.md
 b11f1256bb420df81868e88ac6ee1b51fbc3380e	.agents/skills/bearings/SKILL.md
 987db2d8c03d822f333e30b6176bcbd0049acf82	.agents/skills/bearings/assets/board-template.html
-882d0153f69e43e8fd51528cf218dbeddf67d934	.agents/skills/bootstrap-diagnostics/SKILL.md
+23e681c48fcbaf0daee46c478f3bd991127b7419	.agents/skills/bootstrap-diagnostics/SKILL.md
 1c4c4329637ac8c07ff523fae2eda11932832f27	.agents/skills/captain-hold-lifecycle/SKILL.md
 d2950993e7c3577f58d2120f748fd0a838030b78	.agents/skills/diagnostic-reasoning/SKILL.md
 de224f571d3cdfb96e5b13fc208fdacfe56a1096	.agents/skills/firstmate-calm
@@ -40,7 +40,7 @@ b73bb8d9eb5c0cbb0cf17040e56664cac01eb4aa	.agents/skills/harness-adapters/referen
 3a84c2f8b441117b531af599808f45f03a48a80a	.agents/skills/harness-adapters/references/harness/pi.md
 a7bfed42381539fe59ce8ad2b5b2b45878578025	.agents/skills/harness-adapters/references/harness/polytoken.md
 58602fc3d31146859c96acc94eb9faa3a02d6e26	.agents/skills/harness-adapters/references/harness/rovo.md
-59419895ddf59dcc9f560d807e52dde21991e372	.agents/skills/operational-home-layout/SKILL.md
+2d059ecc0a473e3bf10b79f417f453ce20bb873b	.agents/skills/operational-home-layout/SKILL.md
 5ee25b02e701ca3e304122248a412d2372ab097c	.agents/skills/principle-attack-the-premise/SKILL.md
 0e1d6fb3ac98844227eec3e4d9ca1b33c26a7997	.agents/skills/principle-explain-the-number/SKILL.md
 1c293b3c3ad0f7cb021858b17e7588d30a0a1acb	.agents/skills/principle-prove-it-works/SKILL.md
