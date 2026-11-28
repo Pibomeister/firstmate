@@ -1,0 +1,25 @@
+=== BASE 75aa7dd recipe + helper
+TMPDIR=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/
+recipe: LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-lab.XXXXXX") && bin/fm-lab-home.sh create "$LAB" && mkdir -p "$LAB/tmux"
+/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.oiADBu
+recipe exit=0
+LAB=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.oiADBu
+physical=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.oiADBu
+--- NO_MISTAKES_GATE=1 FM_HOME=$LAB bin/fm-send.sh no-such-task
+error: no-mistakes gate agent must not drive the fleet (NO_MISTAKES_GATE set)
+exit=3
+=== HEAD 84d6dbb recipe + helper
+TMPDIR=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/
+recipe: LAB=$(bin/fm-lab-home.sh create "$(mktemp -d "${TMPDIR:-/tmp}/fm-lab.XXXXXX")") && mkdir -p "$LAB/tmux"
+recipe exit=0
+LAB=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.Lui4X1
+physical=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.Lui4X1
+--- NO_MISTAKES_GATE=1 FM_HOME=$LAB bin/fm-send.sh no-such-task
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.Lui4X1
+error: target 'no-such-task' is not resolvable (tried meta=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.Lui4X1/state/no-such-task.meta; metadata window/terminal lookup; backend=none). Use fm-no-such-task for a recorded task/lane, or pass a well-formed explicit backend target such as session:window.
+exit=1
+=== HEAD helper, raw mktemp spelling still used as FM_HOME
+raw=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.Pe7M63
+printed=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.Pe7M63
+error: no-mistakes gate agent must not drive the fleet (NO_MISTAKES_GATE set)
+exit=3

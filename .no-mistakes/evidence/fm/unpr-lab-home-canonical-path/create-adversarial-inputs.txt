@@ -1,0 +1,31 @@
+## symlink to populated home
+exit=1 stdout=''
+stderr: fm-lab-home: refusing '/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nmdrv.qBI5ui/adv/link': a lab marker is only ever stamped on a fresh empty dir
+target entries: . ./config ./state ./state/x.meta 
+## symlink to populated home, trailing slash
+exit=1 stdout=''
+stderr: fm-lab-home: refusing '/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nmdrv.qBI5ui/adv/link/': a lab marker is only ever stamped on a fresh empty dir
+## newline-ending name beside a symlink
+exit=1 stdout=''
+stderr: fm-lab-home: refusing '/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nmdrv.qBI5ui/adv/n/home
+stderr: ': its resolved path ends in a newline
+entries in other: keep 
+## dangling symlink
+exit=1 stdout=''
+stderr: mkdir: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nmdrv.qBI5ui/adv/dangling: No such file or directory
+## empty argument (failed mktemp inside the recipe)
+exit=2 stdout=''
+stderr: fm-lab-home: create requires a directory path
+## relative path with a space
+exit=0 stdout=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nmdrv.qBI5ui/adv/cwd/rel\ lab
+## dash
+exit=1 stdout=''
+stderr: ~/.no-mistakes/worktrees/075d7f40c28a/01M8HZEW998JNE6CNZ15DJG8EM/bin/fm-lab-home.sh: line 87: cd: OLDPWD not set
+cwd entries: - rel lab 
+## relative path with CDPATH set
+exit=0 stdout=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nmdrv.qBI5ui/adv/here/inner
+## dot-dot spelling
+exit=0 stdout=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nmdrv.qBI5ui/adv/dotdot
+## tmux-dir + teardown on the printed path
+tmux-dir rc=0 dir=/tmp/fml.m36OTE
+teardown rc=0 dir-left=no
