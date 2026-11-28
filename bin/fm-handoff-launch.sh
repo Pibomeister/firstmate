@@ -45,9 +45,10 @@
 # The predecessor exits itself: once this launcher has recorded a committed
 # verified transfer in state/.handoff-successor and released its locks, it
 # starts bin/fm-handoff-close.sh in its own session, hangup ignored,
-# and exits 0; a predecessor already dead, as after a stale takeover, starts
-# none. That close ends this predecessor's session by closing only its
-# recorded endpoint, once it proves the endpoint still hosts this predecessor;
+# and exits 0, also when a signal arrives after that record; a predecessor
+# already dead, as after a stale takeover, starts none. That close ends this
+# predecessor's session by closing only its recorded endpoint, once it proves
+# the endpoint still hosts this predecessor;
 # its header owns the proof and the one event it records. The successor never
 # closes or signals the predecessor. A failed, expired, or unresolved handoff
 # starts no close: the predecessor and, on Orca, failed attempts' panes stay
@@ -284,6 +285,9 @@ cleanup() {
     && transfer_committed && record_completion; then
     rc=0
   fi
+  # A recorded completion is a success even when a signal ended this launch
+  # after the record, so the self-exit below still starts.
+  [ "$HANDOFF_COMPLETE" != 1 ] || rc=0
   if [ "$HANDOFF_COMPLETE" -eq 0 ] \
     && { [ "$HANDOFF_STARTED" -eq 1 ] || [ "$HANDOFF_FAIL_REQUESTED" -eq 1 ]; }; then
     fm_handoff_event handoff_failed "$NONCE" "$attempt" "$PRED_PID" none "$HANDOFF_FAILURE_REASON" >&9

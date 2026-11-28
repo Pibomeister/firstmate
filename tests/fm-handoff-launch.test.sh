@@ -67,6 +67,21 @@ fi
 exec "$FM_HANDOFF_REAL_SLEEP" "$@"
 EOF
 chmod +x "$FAKEBIN/sleep"
+FM_HANDOFF_REAL_DATE=$(command -v date)
+export FM_HANDOFF_REAL_DATE
+cat > "$FAKEBIN/date" <<'EOF'
+#!/usr/bin/env bash
+# Deliver one signal to the launcher from inside the readiness log that
+# follows its recorded completion, the window a late hangup or stop hits.
+if [ -n "${FM_HANDOFF_LAB_SIGNAL:-}" ] && [ -e "$FM_HOME/state/.handoff-successor" ] \
+  && [ ! -e "$FM_HOME/state/signal-after-complete" ] \
+  && [ "$PPID" = "$(cat "$FM_HOME/launcher.pid" 2>/dev/null)" ]; then
+  touch "$FM_HOME/state/signal-after-complete"
+  kill -"$FM_HANDOFF_LAB_SIGNAL" "$PPID"
+fi
+exec "$FM_HANDOFF_REAL_DATE" "$@"
+EOF
+chmod +x "$FAKEBIN/date"
 FM_HANDOFF_REAL_RM=$(command -v rm) FM_HANDOFF_DELAY_BIN="$TMP_ROOT/delaybin"
 export FM_HANDOFF_REAL_RM FM_HANDOFF_DELAY_BIN
 mkdir -p "$FM_HANDOFF_DELAY_BIN"
@@ -88,9 +103,9 @@ chmod +x "$FM_HANDOFF_DELAY_BIN/rm"
 cat > "$FAKEBIN/orca" <<'EOF'
 #!/usr/bin/env bash
 set -eu
-# In close mode the predecessor's own terminal exists: a connected local
-# terminal of this home whose pty session is the predecessor process.
-if [ "$FM_HANDOFF_LAB_MODE" = close ]; then
+# In close mode, or on request, the predecessor's own terminal exists: a
+# connected local terminal of this home whose pty session is the predecessor.
+if [ "$FM_HANDOFF_LAB_MODE" = close ] || [ "${FM_HANDOFF_LAB_TERMINAL:-}" = 1 ]; then
   case "$1 $2 ${4:-}" in
     'terminal show term_predecessor')
       if [ -e "$FM_HOME/state/pred-terminal-closed" ]; then
@@ -315,7 +330,12 @@ fi
 launch_path=$PATH
 # Interrupt the launcher while it removes the earlier failure record.
 [ "$FM_HANDOFF_LAB_MODE" != interrupt-at-record-clear ] || launch_path="$FM_HOME/record-clear-bin:$PATH"
-PATH="$launch_path" bash "$ROOT/bin/fm-handoff-launch.sh" "$FM_HOME/data/handoff ) '.md" > "$FM_HOME/launch.out" 2>&1 &
+# A background job of a non-interactive shell starts with INT ignored, which
+# no trap can undo, so the signal drill restores it as a foreground launch has.
+launch_wrap=()
+# shellcheck disable=SC2016 # Perl expands its own variables.
+[ -z "${FM_HANDOFF_LAB_SIGNAL:-}" ] || launch_wrap=(perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or exit 127')
+PATH="$launch_path" ${launch_wrap[@]+"${launch_wrap[@]}"} bash "$ROOT/bin/fm-handoff-launch.sh" "$FM_HOME/data/handoff ) '.md" > "$FM_HOME/launch.out" 2>&1 &
 launcher=$!
 echo "$launcher" > "$FM_HOME/launcher.pid"
 echo "$launcher" >> "$FM_HANDOFF_TEST_PIDS"
@@ -339,7 +359,7 @@ run_case() {
   while pgrep -f "$ROOT/bin/fm-handoff-close.sh" >/dev/null 2>&1 && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
   rm -f "$LAB/state/".* "$LAB/state/attempts" "$LAB/state/handoff-events.log" "$LAB/state/"successor-*.out "$LAB/rc" "$LAB/ack.out" \
     "$LAB/state/tmux-target" "$LAB/state/tmux-setup-nonce" "$LAB/state/polling" "$LAB/state/session.keep" "$LAB/state/lock.keep" "$LAB/state/claim-held" \
-    "$LAB/state/claim-wait" "$LAB/state/no-claim-wait" "$LAB/state/premature" "$LAB/state/retire-delayed" "$LAB/state/claim-busy" "$LAB/state/claim-released" "$LAB/state/second-signal-killed" "$LAB/state/pred-terminal-closed" \
+    "$LAB/state/claim-wait" "$LAB/state/no-claim-wait" "$LAB/state/premature" "$LAB/state/retire-delayed" "$LAB/state/claim-busy" "$LAB/state/claim-released" "$LAB/state/second-signal-killed" "$LAB/state/pred-terminal-closed" "$LAB/state/signal-after-complete" \
     "$LAB/launcher.pid" "$LAB/pred.pid" 2>/dev/null || true
   printf '%s\n' "${2:-orca}" > "$LAB/config/backend"
   printf '# Quoting-hostile handoff\nRead this document.\n' > "$LAB/data/handoff ) '.md"
@@ -990,6 +1010,47 @@ kill -0 "$ack_pid" || fail 'the successor must keep running'
 grep -q ' event=predecessor_' "$LAB/ack.out" && fail "the successor's ack must end nothing: $(cat "$LAB/ack.out")"
 cat "$LAB/state/handoff-events.log"
 pass 'DRILL close: a committed transfer leads the predecessor to exit itself and records one row'
+
+# A hangup, interrupt or stop that reaches the launcher after it records
+# completion still ends in exactly one self-exit, reported as a success.
+for sig in HUP INT TERM; do
+  export FM_HANDOFF_LAB_SIGNAL=$sig
+  run_case close
+  pred=$(cat "$LAB/pred.pid")
+  limit=$((SECONDS + LAB_SLACK + 20))
+  while ! grep -q ' event=predecessor_close' "$LAB/state/handoff-events.log" && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
+  sleep 3
+  [ -e "$LAB/state/signal-after-complete" ] || fail "$sig must reach the launcher after it records completion"
+  nonce=$(sed -n 's/^nonce=//p' "$LAB/state/.handoff-successor")
+  [ -n "$nonce" ] || fail "$sig after completion must keep the completion record"
+  ack_pid=$(jq -r .harness_pid "$LAB/data/handoff-ack-$nonce.json")
+  [ "$(grep -c " event=predecessor_closed nonce=$nonce attempt=0 pid=$pred handle=orca:term_predecessor reason=self_exit\$" "$LAB/state/handoff-events.log" || true)" = 1 ] \
+    || fail "$sig after completion must close the predecessor exactly once: $(cat "$LAB/state/handoff-events.log") $(cat "$LAB/launch.out" 2>/dev/null)"
+  [ "$(grep -c ' event=predecessor_' "$LAB/state/handoff-events.log")" = 1 ] || fail "$sig after completion: one close row per handoff"
+  [ "$(grep -c ' event=handoff_failed ' "$LAB/state/handoff-events.log" || true)" = 0 ] || fail "$sig after completion is not a failed handoff"
+  [ ! -e "$LAB/state/.handoff-launch-failed" ] || fail "$sig after completion must not record a failed launch"
+  [ ! -f "$LAB/rc" ] || [ "$(cat "$LAB/rc")" = 0 ] || fail "$sig after completion must not report failure: $(cat "$LAB/rc")"
+  ! kill -0 "$pred" 2>/dev/null || fail "$sig after completion: the predecessor must be gone"
+  kill -0 "$ack_pid" || fail "$sig after completion: the successor must keep running"
+  pass "DRILL close-after-$sig: a signal after completion still leads to one self-exit"
+done
+unset FM_HANDOFF_LAB_SIGNAL
+
+# With the predecessor's terminal present, a stop before completion and an
+# invalid successor still end nothing.
+export FM_HANDOFF_LAB_TERMINAL=1
+for mode in interrupt wrong-sha; do
+  run_case "$mode"
+  [ "$(cat "$LAB/rc")" != 0 ] || fail "$mode with a closable terminal must fail"
+  [ ! -e "$LAB/state/.handoff-successor" ] || fail "$mode with a closable terminal must not record completion"
+  sleep 3
+  grep -q ' event=predecessor_' "$LAB/state/handoff-events.log" && fail "$mode must end nothing: $(cat "$LAB/state/handoff-events.log")"
+  [ ! -e "$LAB/state/pred-terminal-closed" ] || fail "$mode must leave the predecessor terminal open"
+  kill -0 "$(cat "$LAB/pred.pid")" || fail "$mode must leave the predecessor running"
+  [ "$(cat "$LAB/state/.lock")" = "$(cat "$LAB/pred.pid")" ] || fail "$mode moved the predecessor lock"
+  pass "DRILL terminal-$mode: no close before completion or for an invalid successor"
+done
+unset FM_HANDOFF_LAB_TERMINAL
 
 run_case success unsupported-backend
 [ "$(cat "$LAB/rc")" != 0 ] || fail 'unsupported backend must refuse'
