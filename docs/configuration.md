@@ -503,7 +503,7 @@ A fresh start asks the session to file its open asks, proposals, and orders as l
 Anything learned after the document is recorded goes into durable records, never into an addendum file, because the successor reads only the hashed document and re-checks live records at pickup.
 A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca or tmux backend.
 The launcher and `bin/fm-handoff-ack.sh` implement the acknowledgement and lock-transfer contract owned by `bin/fm-handoff-lib.sh`; its header defines the records and watchdog events.
-The launcher refuses rather than guess when the backend or harness cannot be determined, and it never kills or interrupts the current session itself.
+The launcher refuses rather than guess when the backend or harness cannot be determined, and it does not end the current session before a committed transfer.
 Its `--help` owns background-launch and unfinished-exit behavior.
 Orca uses `orca agent launch` with a prompt argument; tmux executes direct argv.
 A tmux pane does not inherit the session's environment, so a tmux successor launched without an account choice is given the session's own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
@@ -525,7 +525,6 @@ The successor's acknowledgement never closes or signals the predecessor.
 The close happens only when it can prove that the recorded terminal still hosts the same predecessor process and not the successor.
 Every close attempt writes one `handoff-events.log` row that names the handoff nonce, the terminal, and the result, or the reason nothing was closed; the script's header owns the proof and the reasons.
 A terminal on another backend, or one that cannot be proven, is reported in that row and left open.
-A failed, expired, or unresolved handoff starts no close, and the predecessor keeps running.
 Two fresh terminal attempts share one ten-minute budget; the launcher emits a parseable failure if neither completes.
 Every such failure, and any unfinished exit of a later launch, writes `state/.handoff-launch-failed`, which names the predecessor that still holds the lock.
 A later launch removes that record when it starts.
