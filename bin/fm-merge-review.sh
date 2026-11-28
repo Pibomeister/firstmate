@@ -292,7 +292,6 @@ MR_SEAT_FAMILY=()
 MR_SEAT_HARNESS=()
 MR_SEAT_MODEL=()
 MR_SEAT_EFFORT=()
-MR_ROUND=
 
 mr_die() {  # <message>
   printf 'error: %s\n' "$1" >&2
@@ -1588,7 +1587,7 @@ mr_metrics_rounds() {  # <pr-dir>
 # Print one metrics line per pull request with review records in this home,
 # then one summary line. Reads only; validates nothing.
 mr_metrics() {  # <since-epoch-or-empty>
-  local since=$1 root="$FM_HOME/data/merge-review" pr_dir head_dir receipt failed url
+  local since=$1 root="$FM_HOME/data/merge-review" pr_dir head_dir receipt url
   local rounds calls failed_calls blocks t_in t_out unreported first last value stamp
   local prs=0 all_calls=0 all_in=0 all_out=0 all_unreported=0 rounds_list=''
   local median max
@@ -1601,7 +1600,8 @@ mr_metrics() {  # <since-epoch-or-empty>
         fm_pr_head_valid "$(basename "$head_dir")" || continue
         for receipt in "$head_dir"/*.receipt "$head_dir"/*.failed.*; do
           [ -f "$receipt" ] || continue
-          case "$receipt" in *.raw.json | *.stderr) continue ;; esac
+          case "${receipt##*/}" in tie.* | *.council.*) continue ;; esac
+          case "$receipt" in *.failed.*) case "${receipt##*.failed.}" in '' | *[!0-9]*) continue ;; esac ;; esac
           calls=$((calls + 1))
           case "$receipt" in
             *.receipt)

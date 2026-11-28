@@ -1335,6 +1335,13 @@ test_metrics_count_rounds_calls_and_tokens_per_pull_request() {
   echo approve > "$STUB/agy.mode"
   run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "metrics: the second head did not approve"
 
+  printf 'at=1\n' > "$(store_dir)/tie.f1.failed.1"
+  printf '{}\n' > "$(store_dir)/tie.f1.failed.1.json"
+  printf 'log\n' > "$(store_dir)/tie.f1.failed.1.log"
+  printf 'at=1\n' > "$(store_dir)/anthropic.claude.claude-test-1.council.failed.1"
+  printf 'at=1\n' > "$(store_dir)/anthropic.claude.claude-test-1.failed.1"
+  printf '{}\n' > "$(store_dir)/anthropic.claude.claude-test-1.failed.1.raw.json"
+  printf 'err\n' > "$(store_dir)/anthropic.claude.claude-test-1.failed.1.stderr"
   rc=0
   run_supervisor metrics || rc=$?
   expect_code 0 "$rc" "metrics: a supervisor reads the metrics"
@@ -1344,13 +1351,13 @@ test_metrics_count_rounds_calls_and_tokens_per_pull_request() {
     *" url=$PR_URL "*) ;;
     *) fail "metrics: the line does not name the pull request: $line" ;;
   esac
-  for field in rounds=2 seat_calls=4 blocks=1 tokens_in=2000 tokens_out=100 tokens_unreported=2; do
+  for field in rounds=2 seat_calls=5 failed_calls=1 blocks=1 tokens_in=2000 tokens_out=100 tokens_unreported=2; do
     case " $line " in
       *" $field "*) ;;
       *) fail "metrics: expected $field in: $line" ;;
     esac
   done
-  assert_grep 'merge-review-metrics: summary prs=1 rounds_median=2 rounds_max=2 seat_calls=4 ' "$CASE/stdout" \
+  assert_grep 'merge-review-metrics: summary prs=1 rounds_median=2 rounds_max=2 seat_calls=5 ' "$CASE/stdout" \
     "metrics: the summary does not total the pull requests"
   assert_equals 4 "$(( $(calls claude) + $(calls agy) ))" "metrics: reading metrics called a reviewer"
 
