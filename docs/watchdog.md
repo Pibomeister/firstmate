@@ -102,7 +102,8 @@ A home whose restart awaits pickup gets no action at all until that restart clos
 | Unread input | Input has waited `owed-input-secs` with no running turn | Nudge. |
 | Heartbeat frozen | A live lock owner has a heartbeat older than `heartbeat-frozen-secs`, after the existing ladder checks | Record the stale heartbeat and nudge an empty idle composer; wait `heartbeat-restart-secs` before using the configured restart path when no verified session activity follows, repeat the rate-limited nudge after a response if the heartbeat stays stale, and hold during a pending handoff, active work, draft, or known quota condition without changing account pins. |
 
-Heartbeat recovery requires a successful delivery receipt for the current lock owner and process instance, so dry runs, interrupted delivery, and previous sessions cannot authorize its restart.
+Heartbeat recovery requires a delivery receipt for the current lock owner and process instance, so dry runs, interrupted delivery, empty submit verdicts, the verdicts `send-failed`, `pending`, and `pending-unproven`, and receipts from previous sessions cannot authorize its restart.
+A successful submit with verdict `unknown` still counts for the same live owner, because an unreadable pane after submit does not prove a failed delivery.
 It uses the existing activity sources and holds the existing handoff launch lock through its final checks and restart.
 
 The frozen, agent-gone, and restart paths need an activity source, the newest of these stamps that is not later than the watchdog clock:
@@ -188,7 +189,7 @@ Under the worker's lock the pane is read again, and only that fresh verdict is a
 A credential or sign-in reason from either read is kept for the page, so a pane text that named a credential is never recorded even when the fresh read finds another hard stop.
 The prompt rows are the rows below the nearest full-width rule above the last row.
 A rule with an odd number of dashed command-box rows below it sits inside the command preview, such as a heredoc, so the search goes on to the rule above it.
-The chosen rule may have at most the box's two dashed rows below it, and no rule above it may enclose a dashed row.
+The chosen rule may have at most the box's two dashed rows below it, and any dashed row above it within the search window makes the boundary unproven.
 A tool-approval prompt whose boundary cannot be proven this way is held, so the whole command is always read.
 Before that hold, the last 60 rows are checked for a hard stop, because a rule inside the command can end the prompt rows below a visible destructive command.
 Those rows can include conversation above the box, so its blocked line can name a category from that conversation; it presses no key either way.
@@ -249,7 +250,11 @@ It acts when `decisions=act`, and an unset `decisions` follows `mode`, so a home
 Any other `decisions` value is a dry run, which records `would convene council`, calls no seat, and returns no actionable answer even when a prior ruling exists.
 
 A council is a set of blind seats that each answer `PROCEED <label>` or `HOLD` to one decision record.
+For a known unreachable timing flake, a `PROCEED` answer must also identify approval now or deferral, and the seats must agree on both the option and that meaning.
 The complete record is checked for reserved conditions; a record beyond the council context limit is refused rather than shortened.
+For a native gate escalation, the watchdog verifies the current parked run, step and finding IDs, then combines the visible gate evidence with the task's findings snapshot before applying these checks.
+Live finding descriptions remain unless they exactly match a snapshot description, so a stale snapshot cannot hide a changed failure.
+An unverifiable pointer stays held.
 The seats must span at least two model families, read from each seat's model name and then its harness.
 A seat whose family is unknown does not count, and seats of one family are refused with no model call and a gap.
 A council seat uses `council-call-max-usd` and `council-timeout-secs`, which default to the judge's own limits, and it counts against `daily-max-usd` like every other call.
@@ -264,11 +269,18 @@ Each decision gets one council, for its task and key.
 - A council in which no seat answered records nothing final, so a later pass may convene it again after `council-secs`.
 
 A valid ruling or no-ruling record is final: no later pass and no repeated command convenes that task and key again.
-Removing the record file is the only way to allow a new council, and that is the owner's or the supervisor's act.
+Apart from the revisit below, removing the record file is the only way to allow a new council, and that is the owner's or the supervisor's act.
+The one documented exception is that revisit: `fm-watchdog.sh council --revisit` with a `--record-file` carrying a later standing order or supervisor nudge that contradicts the recorded outcome convenes once more on the new record, and archives that outcome under `data/watchdog/revisits/` only when the new council publishes a ruling or no-ruling record; a failed, refused, or busy revisit leaves the prior outcome in place.
+A revisit whose record matches the stored evidence after whitespace normalization and exclusion of native parked age replays the prior outcome without calling any seat.
+Re-asking on contradicting evidence is a revisit, never a silent re-roll, and an automatic pass never revisits on its own.
 A council records agreement as evidence for the supervisor; it is never the owner's approval.
+A record that establishes a known unreachable timing flake as the sole remaining failure after the once-rerun is put to the seats with a default: approve the park, labeled approved, not clean, on whichever option approves it.
+When all seats choose the same option and explicitly identify it as approving the park now, the ruling retains that qualification in the persisted ruling, command output, ledger, status and ruling nudge, including replay and revisits.
+A rerun or hold option carries no approval qualification.
+[`ask-user-authority`](../.agents/skills/ask-user-authority/SKILL.md) owns when that default applies to a parked test step.
 
 `fm-watchdog.sh council` convenes the same council on demand, for a supervisor that needs a ruling now rather than after the age windows.
-It applies the same holds, the same seats, the same spend cap and call log, and the same one-council rule.
+It applies the same holds, the same seats, the same spend cap and call log, and the same one-council rule, with `--revisit` as the one documented exception above.
 In active decision mode, a repeated call returns the recorded outcome and reaches no seat.
 It types nothing into any pane.
 [`ask-user-authority`](../.agents/skills/ask-user-authority/SKILL.md) owns when a supervisor calls it for a repeated review finding.
@@ -277,8 +289,18 @@ It types nothing into any pane.
 
 The watchdog never merges, never deploys, never spends beyond existing caps, never messages the owner except the pages below, never accepts a `merge #...` autosuggestion, never tears down work, never types into panes on the `do-not-touch` list, and owner-reserved holds stay held.
 
-- No typed text or pressed Enter can carry a merge, deploy, release, publish, or force-push word. A letter before the word does not change this, so `redeploy`, `automerge`, `prerelease`, and `republish` are refused; `emerge` and `submerge` are not merge words. Text with `push` followed later, on one row or across joined rows, by `--force`, `--force-with-lease`, a `-f` flag, or a `+` refspec such as `+main` is a force-push. The guard also reads a multi-row text joined with spaces and joined with nothing, so a continued command, a soft wrap, or a split word is refused; a handoff keeps the original rows.
+- No typed text or pressed Enter can carry a merge, deploy, release, publish, or force-push word. A letter before the word does not change this, so `redeploy`, `automerge`, `prerelease`, and `republish` are refused; `emerge` and `submerge` are not merge words. Text with `push` followed later, on one row or across joined rows, by `--force`, `--force-with-lease`, a `-f` flag, or a `+` refspec such as `+main` is a force-push.
+  `forced push` is a force-push word, including `forced-push` and `forcedpush`.
+  The guard also reads a multi-row text joined with spaces and joined with nothing, so a continued command, a soft wrap, or a split word is refused; a handoff keeps the original rows.
 - A decision keyed `captain-hold-*` or `human-step-*`, listed in `reserved-keys`, or naming money, merges, releases, deploys, credentials, security, production data, or deletion in its task, key, or summary is never nudged, put to council, or answered; it appears as a held gap. The `council` command holds it the same way.
+  One carve-out: a decision naming a no-mistakes `awaiting_approval` step reaches the council despite the merge or release it would unblock, because that step is a council or captain decision by default.
+  It stays held only when it also names a human-only category - a deploy, a publish, a force-push or a forced push, spend, secrets or credentials, a sign-in, security, production or shared-database writes, PII, messages to people, deletion, or a failure in the PR's own changed behavior, including code this PR modified, added, or introduced - or it looks like a secret, or its key is reserved above.
+  A prod, production or shared-database mention that names no mutation does not name that category.
+  Neither a negated phrase such as not on changed behavior nor a statement that changed behavior or code this PR modified, added or introduced passed names a failure in the PR's own changed behavior.
+  Either form split across lines is read the same way.
+  A real failure that remains after the negation still does.
+  A plain merge decision that names no `awaiting_approval` step stays held exactly as before.
+- The rolled-up decision nudge, the ruling nudge, and the decision status gaps name a decision's PR by number when its record carries one, so work is never identified only by a goal alias.
 - A decision whose task, key, or summary looks like a secret is held the same way, with no council and no ruling file. The gap omits a task or key name that looks like a secret.
 - A nudge whose text names a merge, deploy, or release word is not sent and appears as a held gap.
 - A nudge goes out only onto a composer read as empty. An unknown composer, an Orca draft, or a failed draft read holds the nudge as a gap. A held nudge counts toward `max-nudges`, so a frozen session still reaches the restart proof with nothing typed. A stable clean draft gets Enter once before that ladder.
@@ -377,6 +399,7 @@ The heartbeat is read only when it is a regular file, and not a symbolic link, t
 Its top-level key `published_epoch`, spelled with no escape, must hold a positive integer written as plain decimal digits, 15 at most.
 A document that holds a second key named `published_epoch` at any depth is not read.
 An age of exactly 600 seconds is not a gap, and the limit follows no `config/watchdog` key.
+This publication-gap metric is independent of the heartbeat's freshness bound and recovery thresholds.
 A gap row and its observation row share one epoch, and the gap row is appended first.
 Each append starts with one line of three TABs, which is not a row, and the rows follow it.
 That line closes a piece that a cut append left, so the rows start on their own line.
@@ -480,8 +503,8 @@ An absent file means dry-run on the owner home alone.
 | `council-per-pass` | `1` | Councils per home per pass |
 | `quota-secs` | `600` | Quota park age before a reroute nudge |
 | `restart-secs` | `7200` | Minimum time between restarts of one home |
-| `watcher-stale-secs` | `900` | Heartbeat age reported as a stale watcher |
-| `heartbeat-frozen-secs` | `600` | Heartbeat age with a live lock owner that enables heartbeat recovery; `0` disables it |
+| `watcher-stale-secs` | Derived; legacy floor `900` | Generated heartbeat age reported as a stale watcher and used to qualify heartbeat context; the default follows [default heartbeat freshness](#default-heartbeat-freshness), while an explicit value overrides it |
+| `heartbeat-frozen-secs` | Derived; legacy floor `900` | Generated heartbeat age with a live lock owner that enables recovery; the default follows [default heartbeat freshness](#default-heartbeat-freshness), while an explicit positive value overrides it and explicit `0` disables recovery |
 | `heartbeat-restart-secs` | `240` | Wait after a delivered heartbeat recovery nudge before considering a restart |
 | `relaunch-timeout-secs` | `900` | Bound on a second mate relaunch and on a worker trust-dialog relaunch |
 | `permission-route` | the `mode` value | `act` lets the watchdog decline, relaunch, and write status lines for worker permission prompts; `off` runs no classifier and keeps the report-only gap for the dialogs the watchdog's own detector reads; any other value records them as `dry-run`. An explicit `act` acts even when `mode` is `dry-run` |
@@ -489,6 +512,18 @@ An absent file means dry-run on the owner home alone.
 | `permission-relaunch-secs` | `3600` | Minimum time between trust-dialog relaunches of one worker |
 | `call-timeout-secs` | `20` | Bound on each pane capture |
 | `key-settle-secs` | `2` | Wait after a key before checking its effect |
+
+### Default heartbeat freshness
+
+The default stale-watcher and heartbeat-recovery thresholds use the observed home's published heartbeat freshness bound.
+The generated-age threshold is the greater of 900 seconds and `published_epoch - generated_epoch + stale_after_secs + 1`.
+The collection-duration offset keeps these generated-age readers aligned with the publisher's publication-age bound.
+The final second preserves freshness at the inclusive bound and permits detection immediately after it expires.
+The fields must be positive integers in one `fm-heartbeat.v1` document, with `generated_epoch <= published_epoch <=` the watchdog clock.
+Missing or unusable freshness metadata retains the legacy 900-second default.
+An explicit positive `heartbeat-frozen-secs` remains an independent operator override, even when shorter than the published bound, and `0` still disables recovery.
+The watchdog never rewrites those settings.
+The independent [supervisor-gap record](#supervisor-gap-record) keeps its fixed publication-age metric.
 
 ## Verification
 
