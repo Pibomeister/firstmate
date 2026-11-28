@@ -8,10 +8,10 @@
 # data/projects.md, data/secondmates.md, data/captain.md,
 # data/captain-shared.md, data/learnings.md, then run
 # fm-lock.sh, fm-wake-drain.sh, then read data/backlog.md, every state/*.meta,
-# and every state/*.status. The digest now prints one line per live task and
+# and every state/*.status. The digest now prints one line per observed task and
 # points at bin/fm-crew-state.sh for full detail.
-# Every one of those reads is UNCONDITIONAL at every session start, so they
-# belong in a script, not in N agent turns.
+# These startup reads belong in a script, not in N agent turns; optional task
+# observations follow the RUNTIME BOUND contract below.
 #
 # COMPOSITION, NOT DUPLICATION: this script calls fm-lock.sh, fm-bootstrap.sh,
 # fm-wake-drain.sh, and fm-startup-network.sh as real subprocesses and prints
@@ -41,7 +41,23 @@
 #                      watchdog unit is not enabled (docs/watchdog.md).
 #   2. bootstrap      - home-local stale Herdr projection cleanup runs only
 #                       when this session actually holds the lock. Detect-only
-#                       diagnostics always run. Bootstrap's seven MUTATING sweeps
+#                       diagnostics always run, including
+#                       `SHARED_STATE: global git config changed since the last
+#                       session start (<detail>) - ...` and
+#                       `SHARED_STATE: shared no-mistakes database schema
+#                       changed since the last session start (<detail>) - ...`
+#                       against state/.session-start-shared-baseline for global
+#                       git config and the shared no-mistakes state database
+#                       schema (sqlite_master excluding sqlite_* internal
+#                       objects, plus PRAGMA user_version) since the last
+#                       locked session start. Only a full locked start whose
+#                       git and database snapshots both succeed updates the
+#                       baseline; system git config and per-clone .git/config
+#                       files are not watched, although the brief rule forbids
+#                       all four git config locations. Without python3 on
+#                       PATH it prints a SHARED_STATE line saying so and
+#                       leaves the baseline unchanged. Bootstrap's seven
+#                       MUTATING sweeps
 #                       (same-home backlog reconciliation, home code drift,
 #                       secondmate convergence, secondmate liveness, pending remote
 #                       handoff retry, X-mode artifact writes, fleet sync) also run only when
@@ -62,7 +78,7 @@
 #   5. read-once contract - the do-not-re-read contract covering every source
 #                       represented by the two digests below.
 #   6. fleet digest   - a compact data/backlog.md identity/metadata listing,
-#                       one line per live task (id, project, last recorded
+#                       one line per observed task (id, project, last recorded
 #                       state, recorded PR URL, age, and a bounded per-task
 #                       endpoint-liveness read folded into that same line),
 #                       one line per orphan status log, the away posture
@@ -71,11 +87,13 @@
 #                       stays on demand (bin/fm-crew-state.sh <id> for the
 #                       reconciled state; the raw state/<id>.meta and
 #                       state/<id>.status files for the records). The
-#                       per-task endpoint reads run serially, so with a
-#                       wedged backend the stage's ceiling is tasks x the
-#                       per-read bound (FM_SESSION_START_ENDPOINT_TIMEOUT,
-#                       default 10s) and can itself reach the digest's
-#                       runtime bound. It ends with the dispatch ledger's
+#                       optional task and orphan-status observation runs under
+#                       half the remaining startup budget, reserving the tail
+#                       for recovery/context. The per-read endpoint bound
+#                       (FM_SESSION_START_ENDPOINT_TIMEOUT, default 10s) stays
+#                       unchanged. Unfinished observations are disclosed as
+#                       deferred/unverified, never alive or dead by inference.
+#                       It ends with the dispatch ledger's
 #                       `overdue` lines, when any (bin/fm-dispatch-log.sh).
 #   7. network checks - the result of the deferred network stage started back at
 #                       step 1, harvested WITHOUT waiting for it.
@@ -176,7 +194,8 @@
 #   - An in-flight row is listed once: one the held group already lists, or a
 #     plain one (no hold, no blocked_by) whose state/<id>.meta exists, is left
 #     out of the in-flight group, and its id is named in a disclosure line,
-#     because the held group or Work under way prints it.
+#     because the held group prints it or Work under way observes it subject
+#     to the RUNTIME BOUND contract below.
 #   - Only the plain queued (dispatchable-now) listing is bounded, by
 #     FM_SESSION_START_QUEUED_LIMIT, default 5. Anything it omits is disclosed
 #     with an exact remainder count and the command that shows the rest, so a
@@ -200,8 +219,8 @@
 # compatible tasks-axi is available, or `data/backlog.md` when the file body is
 # truly needed.
 #
-# WORK-UNDER-WAY LINES: the fleet digest prints exactly one line per live
-# task - id, project, last recorded state word, recorded PR URL, age, and the
+# WORK-UNDER-WAY LINES: within the RUNTIME BOUND below, the fleet digest prints
+# one line per observed task - id, project, last recorded state word, recorded PR URL, age, and the
 # endpoint verdict - instead of the full meta body plus a status tail it used
 # to re-print. A status line is a wake EVENT rather than current state
 # (AGENTS.md section 8), so the state word is only the last recorded event;
@@ -217,8 +236,9 @@
 # stays under 30 KB (tests/fm-session-start.test.sh pins that on a fixture
 # home). Nothing safety-relevant is cut to get there: the lock verdict, CAPTAIN
 # ORDERS, every wake record, OPEN DECISIONS, UNREAD STATUS, the
-# WAKE_ACK_REQUIRED line, actionable diagnostics, and every live task id print
-# in every case. Long, stable material is summarized or pointed at instead:
+# WAKE_ACK_REQUIRED line, and actionable diagnostics stay visible. Optional task
+# observations follow the RUNTIME BOUND below. Long, stable material is
+# summarized or pointed at instead:
 #   - A CONTEXT file over FM_SESSION_START_CONTEXT_INLINE_MAX bytes (default
 #     2048) is INDEXED: its absolute path, size, and a line-numbered outline of
 #     its headings, or of its list items when it has at most a title heading,
@@ -243,7 +263,16 @@
 # listing are unbounded subprocesses, while each per-task endpoint read runs
 # in its own crash-isolated child under FM_SESSION_START_ENDPOINT_TIMEOUT
 # (default 10s). So the whole digest still runs as ONE bounded child of this
-# script (FM_SESSION_START_TIMEOUT, default 120s). The deferred network stage
+# script (FM_SESSION_START_TIMEOUT, default 120s).
+# Optional task observation uses the existing function timeout owner and half
+# the remaining body budget. An endpoint read is deferred without starting
+# when its configured window exceeds that initial observation budget; the
+# aggregate deadline can still interrupt a later read. Observations needing no
+# endpoint read can still complete. A deferred observation leaves
+# its input records intact, prints a targeted reconciliation cue, and does not
+# publish a fresh full-startup completion or AGENTS baseline receipt.
+#
+# The deferred network stage
 # deliberately sits OUTSIDE that bound,
 # in its own process group under its own aggregate deadline, so a truncated
 # digest neither waits for it nor orphans it unbounded. The
@@ -302,6 +331,8 @@
 #             full re-emit.
 set -u
 
+SESSION_START_BODY_SECONDS=${SECONDS:-0}
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
@@ -310,6 +341,7 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 COMPLETION_FILE="$STATE/.session-start-complete"
 AGENTS_BASELINE_FILE="$STATE/.session-start-agents-baseline"
+SHARED_BASELINE_FILE="$STATE/.session-start-shared-baseline"
 
 REEMIT=0
 SESSION_SOURCE=
@@ -355,13 +387,15 @@ stage() {  # <stage-name>: breadcrumb for the parent's truncation banner
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
+SESSION_START_BUDGET=${FM_SESSION_START_TIMEOUT:-120}
+# A non-positive or non-numeric budget is not a budget (`timeout 0` disables
+# the deadline outright), so an unusable value falls back to the default
+# rather than silently removing the bound.
+case "$SESSION_START_BUDGET" in ''|*[!0-9]*) SESSION_START_BUDGET=120 ;; esac
+[ "$SESSION_START_BUDGET" -gt 0 ] 2>/dev/null || SESSION_START_BUDGET=120
+SESSION_START_FLEET_DEFERRED=0
+
 if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
-  SESSION_START_BUDGET=${FM_SESSION_START_TIMEOUT:-120}
-  # A non-positive or non-numeric budget is not a budget (`timeout 0` disables
-  # the deadline outright), so an unusable value falls back to the default
-  # rather than silently removing the bound.
-  case "$SESSION_START_BUDGET" in ''|*[!0-9]*) SESSION_START_BUDGET=120 ;; esac
-  [ "$SESSION_START_BUDGET" -gt 0 ] 2>/dev/null || SESSION_START_BUDGET=120
   SESSION_START_STAGE_FILE=$(mktemp "${TMPDIR:-/tmp}/fm-session-start-stage.XXXXXX" 2>/dev/null) || SESSION_START_STAGE_FILE=
   if [ -z "$SESSION_START_STAGE_FILE" ]; then
     # Without a breadcrumb the bound still holds; only the banner's precision
@@ -443,6 +477,8 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 # shellcheck source=bin/fm-line-cap-lib.sh
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
+# shellcheck source=bin/fm-nm-run-lib.sh
+. "$SCRIPT_DIR/fm-nm-run-lib.sh"
 
 # One tasks-axi compatibility verdict per session start. The probe costs three
 # tasks-axi subprocesses and this digest needs the same answer twice - here for
@@ -966,21 +1002,322 @@ fm_session_start_endpoint_read() {  # <backend> <target> [expected-label]
 }
 
 hash_file_sha256() {
-  local file=$1 digest
+  local file=$1 raw digest
   [ -f "$file" ] || return 1
   if command -v shasum >/dev/null 2>&1; then
-    digest=$(shasum -a 256 "$file" 2>/dev/null | awk '
-      length($1) == 64 && $1 !~ /[^[:xdigit:]]/ { print "sha256:" $1; found=1; exit }
-      END { if (!found) exit 1 }
-    ') && [ -n "$digest" ] && { printf '%s\n' "$digest"; return 0; }
+    if raw=$(shasum -a 256 "$file" 2>/dev/null) \
+      && digest=$(printf '%s\n' "$raw" | awk '
+        length($1) == 64 && $1 !~ /[^[:xdigit:]]/ { print "sha256:" $1; found=1; exit }
+        END { if (!found) exit 1 }
+      ') && [ -n "$digest" ]; then
+      printf '%s\n' "$digest"
+      return 0
+    fi
   fi
   if command -v sha256sum >/dev/null 2>&1; then
-    digest=$(sha256sum "$file" 2>/dev/null | awk '
-      length($1) == 64 && $1 !~ /[^[:xdigit:]]/ { print "sha256:" $1; found=1; exit }
-      END { if (!found) exit 1 }
-    ') && [ -n "$digest" ] && { printf '%s\n' "$digest"; return 0; }
+    if raw=$(sha256sum "$file" 2>/dev/null) \
+      && digest=$(printf '%s\n' "$raw" | awk '
+        length($1) == 64 && $1 !~ /[^[:xdigit:]]/ { print "sha256:" $1; found=1; exit }
+        END { if (!found) exit 1 }
+      ') && [ -n "$digest" ]; then
+      printf '%s\n' "$digest"
+      return 0
+    fi
   fi
   return 1
+}
+
+# Called only when [ ! -e "$path" ] && [ ! -L "$path" ].
+# Distinguishes confirmed absence (ENOENT -> 0) from permission or traversal blocks
+# (EACCES/EPERM/ENOTDIR/ELOOP -> 2, non-recordable unreadable) and transient or
+# unclassified lookup errors (any other errno, timeout, or missing python3 -> 1,
+# skip without alarming or updating baseline).
+classify_missing_path() {
+  local path=$1 verdict=''
+  command -v python3 >/dev/null 2>&1 || return 1
+  # shellcheck disable=SC2016  # Python code uses its own sys.argv, not shell expansion.
+  verdict=$(fm_run_timed 10 python3 -c '
+import errno, os, sys
+try:
+    os.lstat(sys.argv[1])
+    print("transient")
+except FileNotFoundError:
+    print("absent")
+except PermissionError:
+    print("unreadable")
+except OSError as exc:
+    print("unreadable" if exc.errno in (errno.ENOTDIR, errno.ELOOP) else "transient")
+' "$path" 2>/dev/null) || verdict=''
+  case "$verdict" in
+    absent) return 0 ;;
+    unreadable) return 2 ;;
+  esac
+  return 1
+}
+
+git_config_slot_state() {  # <path> -> absent | sha256:<hex> (rc 0), unreadable (rc 2), or lookup/hash failure (rc 1)
+  local path=$1 digest miss_rc=0
+  if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+    classify_missing_path "$path" || miss_rc=$?
+    if [ "$miss_rc" -eq 0 ]; then
+      printf 'absent\n'
+      return 0
+    fi
+    if [ "$miss_rc" -eq 2 ]; then
+      printf 'unreadable\n'
+      return 2
+    fi
+    return 1
+  fi
+  if [ -f "$path" ] && [ -r "$path" ]; then
+    digest=$(hash_file_sha256 "$path" 2>/dev/null) || return 1
+    [ -n "$digest" ] || return 1
+    printf '%s\n' "$digest"
+    return 0
+  fi
+  printf 'unreadable\n'
+  return 2
+}
+
+# Prints two lines: <slots-key>, <state-value>.
+# Returns 0 when every watched slot is absent, devnull, or hashed cleanly;
+# returns 2 when at least one slot is unreadable (so drift can still alarm without
+# overwriting the baseline); returns 1 when lookup or hashing fails transiently.
+global_git_config_snapshot() {
+  local slot_state slot_rc=0 xdg_file home_file home_dir xdg_state xdg_rc=0 home_state home_rc=0
+  if [ "${GIT_CONFIG_GLOBAL+x}" = x ]; then
+    if [ -z "$GIT_CONFIG_GLOBAL" ] || [ "$GIT_CONFIG_GLOBAL" = /dev/null ]; then
+      printf 'env:%s\ndevnull\n' "$GIT_CONFIG_GLOBAL"
+      return 0
+    fi
+    slot_state=$(git_config_slot_state "$GIT_CONFIG_GLOBAL") || slot_rc=$?
+    [ "$slot_rc" -eq 0 ] || [ "$slot_rc" -eq 2 ] || return 1
+    printf 'env:%s\n%s\n' "$GIT_CONFIG_GLOBAL" "$slot_state"
+    return "$slot_rc"
+  fi
+  home_dir=${HOME:-}
+  [ -n "$home_dir" ] || home_dir=~
+  xdg_file="${XDG_CONFIG_HOME:-$home_dir/.config}/git/config"
+  home_file="$home_dir/.gitconfig"
+  xdg_state=$(git_config_slot_state "$xdg_file") || xdg_rc=$?
+  [ "$xdg_rc" -eq 0 ] || [ "$xdg_rc" -eq 2 ] || return 1
+  home_state=$(git_config_slot_state "$home_file") || home_rc=$?
+  [ "$home_rc" -eq 0 ] || [ "$home_rc" -eq 2 ] || return 1
+  printf 'xdg:%s|home:%s\n%s|%s\n' "$xdg_file" "$home_file" "$xdg_state" "$home_state"
+  if [ "$xdg_rc" -eq 2 ] || [ "$home_rc" -eq 2 ]; then
+    return 2
+  fi
+  return 0
+}
+
+# Prints two lines: <db-path>, <schema-state>.
+# Returns 0 on recordable states (absent | sha256:<hex>), 2 on actionable non-recordable
+# states (corrupt | unreadable) so they alarm without overwriting the baseline, and 1 on
+# transient OperationalError/OSError, lookup error, timeout, or missing python3 so no
+# false alarm or baseline mutation occurs.
+nm_db_schema_snapshot() {
+  local db_path out rc miss_rc=0
+  db_path=$(fm_nm_state_db "$FM_HOME")
+  [ -n "$db_path" ] || return 1
+  if [ ! -e "$db_path" ] && [ ! -L "$db_path" ]; then
+    classify_missing_path "$db_path" || miss_rc=$?
+    if [ "$miss_rc" -eq 0 ]; then
+      printf '%s\nabsent\n' "$db_path"
+      return 0
+    fi
+    if [ "$miss_rc" -eq 2 ]; then
+      printf '%s\nunreadable\n' "$db_path"
+      return 2
+    fi
+    return 1
+  fi
+  if [ ! -f "$db_path" ] || [ ! -r "$db_path" ]; then
+    printf '%s\nunreadable\n' "$db_path"
+    return 2
+  fi
+  command -v python3 >/dev/null 2>&1 || return 1
+  rc=0
+  # shellcheck disable=SC2016  # Python code uses its own sys.argv, not shell expansion.
+  out=$(fm_run_timed 10 python3 -c '
+import hashlib, sqlite3, sys
+from contextlib import closing
+from pathlib import Path
+p = Path(sys.argv[1])
+try:
+    with closing(sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+        uv = db.execute("PRAGMA user_version").fetchone()
+        rows = db.execute(
+            "SELECT type, name, tbl_name, COALESCE(sql, ?) "
+            "FROM sqlite_master WHERE substr(name, 1, 7) != ? "
+            "ORDER BY type, name, tbl_name",
+            ("", "sqlite_"),
+        ).fetchall()
+except sqlite3.OperationalError:
+    sys.exit(3)
+except sqlite3.DatabaseError:
+    print("corrupt")
+    sys.exit(2)
+except OSError:
+    sys.exit(3)
+h = hashlib.sha256()
+h.update(("user_version=%s\n" % (uv[0] if uv else 0)).encode("utf-8"))
+for row in rows:
+    h.update(("%s\x1f%s\x1f%s\x1f%s\x1e" % row).encode("utf-8"))
+print("sha256:" + h.hexdigest())
+' "$db_path" 2>/dev/null) || rc=$?
+  case "$out" in
+    sha256:*)
+      if [ "$rc" -eq 0 ]; then
+        printf '%s\n%s\n' "$db_path" "$out"
+        return 0
+      fi
+      ;;
+  esac
+  if [ "$rc" -eq 2 ] && [ "$out" = corrupt ]; then
+    printf '%s\ncorrupt\n' "$db_path"
+    return 2
+  fi
+  return 1
+}
+
+# Scope and line-format contract: see step 2 of the file header above.
+check_shared_state_since_last_start() {
+  local prev_git_slots='' prev_git_state='' prev_nm_path='' prev_nm_schema='' baseline_raw='' baseline_ok=0 baseline_miss_rc=0
+  local git_snap='' git_rc=0 git_ok=0 curr_git_slots='' curr_git_state=''
+  local nm_snap='' nm_rc=0 nm_ok=0 curr_nm_path='' curr_nm_schema=''
+  local git_alarm=0 nm_alarm=0
+  local report_label xdg_path home_path xdg_label home_label prev_xdg prev_home curr_xdg curr_home xdg_bad home_bad nm_detail tmp
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'SHARED_STATE: python3 not found on PATH - the shared-state check cannot inspect the shared no-mistakes database schema or classify missing git config files, so the baseline was left unchanged; install python3 or fix PATH\n'
+  fi
+  if [ ! -e "$SHARED_BASELINE_FILE" ] && [ ! -L "$SHARED_BASELINE_FILE" ]; then
+    classify_missing_path "$SHARED_BASELINE_FILE" || baseline_miss_rc=$?
+    [ "$baseline_miss_rc" -eq 0 ] && baseline_ok=1
+  elif [ -f "$SHARED_BASELINE_FILE" ] && [ ! -L "$SHARED_BASELINE_FILE" ] && [ -r "$SHARED_BASELINE_FILE" ]; then
+    if baseline_raw=$(cat "$SHARED_BASELINE_FILE" 2>/dev/null && printf '.') \
+      && printf '%s\n' "$baseline_raw" | awk '
+        NR <= 4 && length($0) == 0 { bad = 1 }
+        NR == 5 && $0 != "." { bad = 1 }
+        NR > 5 { bad = 1 }
+        END { if (bad || NR != 5) exit 1 }
+      ' \
+      && prev_git_slots=$(printf '%s\n' "$baseline_raw" | sed -n '1p') \
+      && prev_git_state=$(printf '%s\n' "$baseline_raw" | sed -n '2p') \
+      && prev_nm_path=$(printf '%s\n' "$baseline_raw" | sed -n '3p') \
+      && prev_nm_schema=$(printf '%s\n' "$baseline_raw" | sed -n '4p') \
+      && [ -n "$prev_git_slots" ] && [ -n "$prev_git_state" ] \
+      && [ -n "$prev_nm_path" ] && [ -n "$prev_nm_schema" ]; then
+      baseline_ok=1
+    else
+      prev_git_slots=''
+      prev_git_state=''
+      prev_nm_path=''
+      prev_nm_schema=''
+    fi
+  fi
+  git_snap=$(global_git_config_snapshot) || git_rc=$?
+  if [ "$git_rc" -eq 0 ] || [ "$git_rc" -eq 2 ]; then
+    if curr_git_slots=$(printf '%s\n' "$git_snap" | sed -n '1p') \
+      && curr_git_state=$(printf '%s\n' "$git_snap" | sed -n '2p') \
+      && [ -n "$curr_git_slots" ] && [ -n "$curr_git_state" ]; then
+      [ "$git_rc" -eq 0 ] && git_ok=1
+    else
+      curr_git_slots=''
+      curr_git_state=''
+      git_rc=1
+    fi
+  fi
+  nm_snap=$(nm_db_schema_snapshot) || nm_rc=$?
+  if [ "$nm_rc" -eq 0 ] || [ "$nm_rc" -eq 2 ]; then
+    if curr_nm_path=$(printf '%s\n' "$nm_snap" | sed -n '1p') \
+      && curr_nm_schema=$(printf '%s\n' "$nm_snap" | sed -n '2p') \
+      && [ -n "$curr_nm_path" ] && [ -n "$curr_nm_schema" ]; then
+      [ "$nm_rc" -eq 0 ] && nm_ok=1
+    else
+      curr_nm_path=''
+      curr_nm_schema=''
+      nm_rc=1
+    fi
+  fi
+  if [ -n "$prev_git_slots" ] && [ -n "$prev_git_state" ] \
+    && [ "$curr_git_slots" = "$prev_git_slots" ] && [ -n "$curr_git_state" ] \
+    && [ "$curr_git_state" != "$prev_git_state" ]; then
+    git_alarm=1
+  elif [ "$git_rc" -eq 2 ] && [ -n "$curr_git_slots" ]; then
+    git_alarm=1
+  fi
+  if [ "$git_alarm" -eq 1 ]; then
+    case "$curr_git_slots" in
+      env:*)
+        report_label=${curr_git_slots#env:}
+        [ -n "$report_label" ] || report_label='<empty>'
+        [ "$curr_git_state" = unreadable ] && report_label="$report_label: unreadable"
+        ;;
+      xdg:*'|home:'*)
+        xdg_path=${curr_git_slots#xdg:}
+        xdg_path=${xdg_path%%|home:*}
+        home_path=${curr_git_slots#*|home:}
+        curr_xdg=${curr_git_state%%|*}
+        curr_home=${curr_git_state#*|}
+        xdg_label=$xdg_path
+        home_label=$home_path
+        [ "$curr_xdg" = unreadable ] && xdg_label="$xdg_path: unreadable"
+        [ "$curr_home" = unreadable ] && home_label="$home_path: unreadable"
+        if [ -n "$prev_git_state" ] && [ "$curr_git_slots" = "$prev_git_slots" ]; then
+          prev_xdg=${prev_git_state%%|*}
+          prev_home=${prev_git_state#*|}
+          xdg_bad=0
+          home_bad=0
+          { [ "$curr_xdg" != "$prev_xdg" ] || [ "$curr_xdg" = unreadable ]; } && xdg_bad=1
+          { [ "$curr_home" != "$prev_home" ] || [ "$curr_home" = unreadable ]; } && home_bad=1
+          if [ "$xdg_bad" -eq 1 ] && [ "$home_bad" -eq 1 ]; then
+            report_label="$xdg_label, $home_label"
+          elif [ "$xdg_bad" -eq 1 ]; then
+            report_label="$xdg_label"
+          else
+            report_label="$home_label"
+          fi
+        elif [ "$curr_xdg" = unreadable ] && [ "$curr_home" = unreadable ]; then
+          report_label="$xdg_label, $home_label"
+        elif [ "$curr_xdg" = unreadable ]; then
+          report_label="$xdg_label"
+        else
+          report_label="$home_label"
+        fi
+        ;;
+      *)
+        report_label="$curr_git_slots"
+        ;;
+    esac
+    printf 'SHARED_STATE: global git config changed since the last session start (%s) - workers must never edit shared git config; inspect recent changes and restore any unintended setting\n' "$report_label"
+  fi
+  if [ "$nm_rc" -eq 2 ] && [ -n "$curr_nm_path" ]; then
+    nm_alarm=1
+  elif [ -n "$prev_nm_path" ] && [ -n "$prev_nm_schema" ] && [ "$prev_nm_schema" != absent ] \
+    && [ "$curr_nm_path" = "$prev_nm_path" ] && [ -n "$curr_nm_schema" ] \
+    && [ "$curr_nm_schema" != "$prev_nm_schema" ]; then
+    nm_alarm=1
+  fi
+  if [ "$nm_alarm" -eq 1 ]; then
+    nm_detail="$curr_nm_path"
+    case "$curr_nm_schema" in
+      absent) nm_detail="$curr_nm_path: removed" ;;
+      corrupt) nm_detail="$curr_nm_path: corrupt or unreadable SQLite schema" ;;
+      unreadable) nm_detail="$curr_nm_path: unreadable" ;;
+    esac
+    printf 'SHARED_STATE: shared no-mistakes database schema changed since the last session start (%s) - workers must never alter shared databases; inspect no-mistakes version and state database before dispatching pipeline runs\n' "$nm_detail"
+  fi
+  if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ] && [ "$baseline_ok" -eq 1 ] \
+    && [ "$git_ok" -eq 1 ] && [ "$nm_ok" -eq 1 ]; then
+    tmp=$(mktemp "$STATE/.session-start-shared-baseline.XXXXXX" 2>/dev/null || true)
+    if [ -n "$tmp" ]; then
+      if ! { printf '%s\n%s\n%s\n%s\n' \
+        "$curr_git_slots" "$curr_git_state" "$curr_nm_path" "$curr_nm_schema" > "$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$SHARED_BASELINE_FILE" 2>/dev/null; }; then
+        rm -f "$tmp" 2>/dev/null || true
+      fi
+    fi
+  fi
 }
 
 # The baseline describes instructions this true session started with, not the
@@ -1326,6 +1663,14 @@ else
       "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1
   )
 fi
+SHARED_STATE_OUT=$(check_shared_state_since_last_start)
+if [ -n "$SHARED_STATE_OUT" ]; then
+  if [ -n "$BOOT_OUT" ]; then
+    BOOT_OUT="$BOOT_OUT"$'\n'"$SHARED_STATE_OUT"
+  else
+    BOOT_OUT="$SHARED_STATE_OUT"
+  fi
+fi
 if [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"
 else
@@ -1466,7 +1811,7 @@ stage read-once
 section "READ-ONCE CONTRACT"
 cat <<'EOF'
 Everything below prints once for this session start: a compact
-data/backlog.md listing, one line per live task and per orphan status log,
+data/backlog.md listing, optional task and orphan-status observations,
 and the CONTEXT files (data/projects.md, data/secondmates.md, data/captain.md,
 data/captain-shared.md, data/learnings.md, and the tracked
 docs/learnings/overnight-learnings.md under the code root), each in full when
@@ -1488,6 +1833,8 @@ Go to a source directly only when:
     data/backlog.md),
   - NETWORK CHECKS reported checks still IN PROGRESS and this turn needs their
     verdict (bin/fm-startup-network.sh report),
+  - a FLEET OBSERVATION DEFERRED notice left that task's observation unverified
+    (use the targeted per-task reader before acting),
   - or a STARTUP TRUNCATED banner named the stage that would have printed it,
     or a context re-emit opened with a read cue because the harness cut the
     digest short: that stage's sources were never emitted and must be
@@ -1501,64 +1848,102 @@ stage fleet-state
 section "FLEET STATE"
 print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
 
-subsection "Work under way (state/*.meta)"
-printf 'One line per live task: id, project, last recorded state, PR URL, age, endpoint.\n'
-printf 'Full detail: bin/fm-crew-state.sh <id> (reconciled state); raw records: state/<id>.meta and state/<id>.status.\n'
-META_FOUND=0
-STALE_COUNT=0
-STALE_ENTRIES=
-for meta in "$STATE"/*.meta; do
-  [ -f "$meta" ] || continue
-  META_FOUND=1
-  id=$(basename "$meta" .meta)
-  status="$STATE/$id.status"
-  window=$(fm_meta_get "$meta" window)
-  target=$(fm_backend_target_of_meta "$meta")
-  if [ -n "$window" ]; then
-    backend=$(fm_backend_of_meta "$meta")
-    endpoint_rc=0
-    fm_session_start_endpoint_read "$backend" "${target:-$window}" "fm-$id" || endpoint_rc=$?
-    # Only the timeout owner's own statuses mean the read itself failed: 124 is
-    # the bound firing and >=128 is a signal death. Every other nonzero status
-    # is the probe's own verdict that the endpoint is gone.
-    if [ "$endpoint_rc" -eq 0 ]; then
-      endpoint='alive'
-    elif [ "$endpoint_rc" -eq 124 ] || [ "$endpoint_rc" -ge 128 ]; then
-      endpoint='error'
+# Task/endpoint observation is optional; it must not consume the recovery tail.
+print_startup_task_observations() {
+  local observation_budget=$1
+  local meta id status window target backend endpoint_rc endpoint
+  local task_state task_pr task_age
+  local META_FOUND STALE_COUNT STALE_ENTRIES ORPHAN_STATUS_FOUND
+  subsection "Work under way (state/*.meta)"
+  printf 'One line per live task: id, project, last recorded state, PR URL, age, endpoint.\n'
+  printf 'Full detail: bin/fm-crew-state.sh <id> (reconciled state); raw records: state/<id>.meta and state/<id>.status.\n'
+  META_FOUND=0
+  STALE_COUNT=0
+  STALE_ENTRIES=
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] || continue
+    META_FOUND=1
+    id=$(basename "$meta" .meta)
+    status="$STATE/$id.status"
+    window=$(fm_meta_get "$meta" window)
+    target=$(fm_backend_target_of_meta "$meta")
+    if [ -n "$window" ]; then
+      # Check at the read boundary, including records created during observation.
+      # 75 is an internal deferred verdict, never a failed endpoint read.
+      [ "$observation_budget" -ge "$ENDPOINT_TIMEOUT" ] || return 75
+      backend=$(fm_backend_of_meta "$meta")
+      endpoint_rc=0
+      fm_session_start_endpoint_read "$backend" "${target:-$window}" "fm-$id" || endpoint_rc=$?
+      # Only the timeout owner's own statuses mean the read itself failed: 124 is
+      # the bound firing and >=128 is a signal death. Every other nonzero status
+      # is the probe's own verdict that the endpoint is gone.
+      if [ "$endpoint_rc" -eq 0 ]; then
+        endpoint='alive'
+      elif [ "$endpoint_rc" -eq 124 ] || [ "$endpoint_rc" -ge 128 ]; then
+        endpoint='error'
+      else
+        endpoint='dead'
+      fi
     else
-      endpoint='dead'
+      endpoint='unknown'
     fi
-  else
-    endpoint='unknown'
+    task_state=$(fm_task_state_word "$status")
+    task_pr=$(fm_task_pr_url "$meta" "$status")
+    task_age=$(fm_task_age "$meta")
+    if is_stale_task "$endpoint" "$task_pr" "$task_age"; then
+      STALE_COUNT=$((STALE_COUNT + 1))
+      STALE_ENTRIES="$STALE_ENTRIES $id:$task_state:$task_age:$endpoint"
+      continue
+    fi
+    printf '%s project=%s state=%s pr=%s age=%s endpoint=%s\n' \
+      "$id" "$(fm_task_project_label "$meta")" "$task_state" "$task_pr" "$task_age" "$endpoint"
+  done
+  [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
+  if [ "$STALE_COUNT" -gt 0 ]; then
+    printf '%d stale task(s) (endpoint dead or unknown, at least %d days old, no recorded PR), condensed to id:state:age:endpoint:%s\n' \
+      "$STALE_COUNT" "$STALE_TASK_DAYS" "$STALE_ENTRIES"
   fi
-  task_state=$(fm_task_state_word "$status")
-  task_pr=$(fm_task_pr_url "$meta" "$status")
-  task_age=$(fm_task_age "$meta")
-  if is_stale_task "$endpoint" "$task_pr" "$task_age"; then
-    STALE_COUNT=$((STALE_COUNT + 1))
-    STALE_ENTRIES="$STALE_ENTRIES $id:$task_state:$task_age:$endpoint"
-    continue
-  fi
-  printf '%s project=%s state=%s pr=%s age=%s endpoint=%s\n' \
-    "$id" "$(fm_task_project_label "$meta")" "$task_state" "$task_pr" "$task_age" "$endpoint"
-done
-[ "$META_FOUND" -eq 1 ] || printf '(none)\n'
-if [ "$STALE_COUNT" -gt 0 ]; then
-  printf '%d stale task(s) (endpoint dead or unknown, at least %d days old, no recorded PR), condensed to id:state:age:endpoint:%s\n' \
-    "$STALE_COUNT" "$STALE_TASK_DAYS" "$STALE_ENTRIES"
-fi
 
-subsection "Orphan status logs (state/*.status without matching .meta)"
-printf 'One line per orphan log: id and last recorded state. Full log: state/<id>.status.\n'
-ORPHAN_STATUS_FOUND=0
-for status in "$STATE"/*.status; do
-  [ -f "$status" ] || continue
-  id=$(basename "$status" .status)
-  [ -f "$STATE/$id.meta" ] && continue
-  ORPHAN_STATUS_FOUND=1
-  printf '%s state=%s\n' "$id" "$(fm_task_state_word "$status")"
-done
-[ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
+  subsection "Orphan status logs (state/*.status without matching .meta)"
+  printf 'One line per orphan log: id and last recorded state. Full log: state/<id>.status.\n'
+  ORPHAN_STATUS_FOUND=0
+  for status in "$STATE"/*.status; do
+    [ -f "$status" ] || continue
+    id=$(basename "$status" .status)
+    [ -f "$STATE/$id.meta" ] && continue
+    ORPHAN_STATUS_FOUND=1
+    printf '%s state=%s\n' "$id" "$(fm_task_state_word "$status")"
+  done
+  [ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
+}
+
+print_startup_task_observations_bounded() {
+  local elapsed remaining observation_budget observer_rc reason
+  elapsed=$(( ${SECONDS:-0} - SESSION_START_BODY_SECONDS ))
+  [ "$elapsed" -ge 0 ] || elapsed=0
+  remaining=$((10#$SESSION_START_BUDGET - elapsed))
+  observation_budget=$((remaining / 2))
+  if [ "$observation_budget" -lt 1 ]; then
+    reason='the remaining startup budget is reserved for recovery context'
+  elif fm_run_timed_fn "$observation_budget" print_startup_task_observations "$observation_budget"; then
+    return 0
+  else
+    observer_rc=$?
+    if [ "$observer_rc" -eq 75 ]; then
+      reason='the remaining budget cannot safely verify the task sources'
+    elif [ "$observer_rc" -eq 124 ]; then
+      reason='the optional task observation reached its aggregate deadline'
+    else
+      reason="the optional task observation failed (exit $observer_rc)"
+    fi
+  fi
+  SESSION_START_FLEET_DEFERRED=1
+  printf '\nFLEET OBSERVATION DEFERRED: %s.\n' "$reason"
+  printf 'Deferred endpoint observations are unverified; no verdict is available for records not printed above.\n'
+  printf 'Task and orphan-status sources remain intact. Read one task with bin/fm-crew-state.sh <id> before acting on it.\n'
+}
+
+print_startup_task_observations_bounded
 
 subsection "AFK"
 # The away posture is the record (bin/fm-afk-contract.sh); the legacy flag
@@ -1702,12 +2087,17 @@ This script never starts supervision itself.
 
 EOF
 fi
-cat <<'EOF'
+if [ "$SESSION_START_FLEET_DEFERRED" -eq 1 ]; then
+  printf 'Startup context was emitted, but task observations remain deferred and unverified.\n'
+  printf 'The READ-ONCE CONTRACT applies to emitted sources; unprinted task observations still need targeted reconciliation.\n'
+else
+  cat <<'EOF'
 The digest above is complete for this session start. The READ-ONCE CONTRACT
 section near the top of it governs what may still be read from disk.
 EOF
+fi
 
-if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
+if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ] && [ "$SESSION_START_FLEET_DEFERRED" -eq 0 ]; then
   COMPLETION_RECORDED=0
   COMPLETION_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$COMPLETION_PID" || COMPLETION_PID=
@@ -1725,6 +2115,8 @@ if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
       printf '\nSESSION_START_AGENTS_BASELINE: not recorded - a later supported rebuild will re-emit AGENTS.md.\n'
     fi
   fi
+elif [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ] && [ "$SESSION_START_FLEET_DEFERRED" -eq 1 ]; then
+  printf '\nSESSION_START_COMPLETION: not recorded - optional task observations were deferred.\n'
 fi
 
 exit 0
