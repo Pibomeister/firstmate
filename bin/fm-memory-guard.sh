@@ -88,7 +88,8 @@
 # leave it time inside a caller's 30 s bound; a process left over is named
 # stop-deferred and waits for the next pass. Right before each signal the
 # guard reads that one pid again: it must still have the same start time,
-# user, executable name, and command line, and no child process (pgrep -P);
+# user, executable name, and command line, and no child process (pgrep -P),
+# and on Linux /proc/<pid>/exe must still name a shell or interpreter;
 # before the first signal it must also still be at or over proc_rss_mb.
 # A process that fails the first check has changed since the sample: nothing
 # is signalled, and it stays watched. The guard then sends TERM to that pid
@@ -681,9 +682,9 @@ wait_gone() {
 }
 
 # recheck <pid> <start> <read-secs> <uid> <comm> <args> <strict|childless|identity>:
-# read that one pid again. 0: the same process (and, for childless, without a
-# child; for strict, also still at or over the limit and still an
-# interpreter). 1: gone or changed; RECHECK_SAME_START is 1 when the pid still
+# read that one pid again. 0: the same process (and, for childless, still an
+# interpreter and without a child; for strict, also still at or over the
+# limit). 1: gone or changed; RECHECK_SAME_START is 1 when the pid still
 # holds a process with that start, and RECHECK_CHILD is 1 when that same
 # process has a child. 2: it could not be checked.
 RECHECK_SAME_START=0
@@ -706,8 +707,8 @@ EOF
   [ "$7" != identity ] || return 0
   if [ "$7" = strict ]; then
     [ $((r_rss / 1024)) -ge "$proc_rss_mb" ] || return 1
-    real_interpreter "$1" || return 1
   fi
+  real_interpreter "$1" || return 1
   command -v pgrep >/dev/null 2>&1 || return 2
   pgrep -P "$1" >/dev/null 2>&1 || rc=$?
   case "$rc" in

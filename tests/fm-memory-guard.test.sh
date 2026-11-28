@@ -76,7 +76,16 @@ cat > "$FAKE/sysctl" <<'SH'
 [ "${FM_FAKE_SWAP_MODE:-ok}" = ok ] || exit 1
 printf 'total = 32768.00M  used = %s  free = 1.00M  (encrypted)\n' "$FM_FAKE_SWAP_USED"
 SH
-chmod +x "$FAKE/ps" "$FAKE/sysctl"
+# /proc/<pid>/exe as FM_FAKE_EXE_FILE names it, when a case sets one; every
+# other readlink is the system one.
+cat > "$FAKE/readlink" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  /proc/*/exe) [ -z "${FM_FAKE_EXE_FILE:-}" ] || exec cat "$FM_FAKE_EXE_FILE" ;;
+esac
+PATH=$FM_FAKE_BASE_PATH exec readlink "$@"
+SH
+chmod +x "$FAKE/ps" "$FAKE/sysctl" "$FAKE/readlink"
 
 # hold_identity <pid>: that pid's start time and command line, read with the
 # system ps so the fake ps on PATH cannot answer; empty once the pid is gone.
@@ -906,6 +915,31 @@ stop-failed it started a child after TERM and was not signalled again" "$(stop_r
   pass "stop-scratch never sends KILL to a process that started a child after TERM"
 }
 
+test_stop_scratch_does_not_kill_after_an_executable_change() {
+  local job
+  new_home "$LIVE_CONF
+proc_sustained_secs=1
+scratch_stop_secs=1"
+  # On Linux a job can answer TERM by exec-ing a native binary through a link
+  # named like its shell, keeping its pid, start time, name, and command line.
+  # Only /proc/<pid>/exe then differs; the fake readlink changes that alone.
+  printf '/usr/bin/bash\n' > "$H/exe"
+  start_hold "$TMP_ROOT/stopme/execs.sh" "trap 'echo /usr/bin/tail > \"$H/exe\"' TERM" "$TRAP_WAIT"; job=$HOLD_PID
+  printf '%s\n' "$job" > "$H/ps/allow"
+  FM_TEST_SEAM=1 FM_MEMORY_GUARD_OS=Linux FM_FAKE_EXE_FILE="$H/exe" guard_live
+  assert_equals 0 "$RC" "first sight is watch: $OUT"
+  sleep 2
+  FM_TEST_SEAM=1 FM_MEMORY_GUARD_OS=Linux FM_FAKE_EXE_FILE="$H/exe" guard_live_stop
+  assert_equals /usr/bin/tail "$(cat "$H/exe")" "the scratch job received TERM: $OUT"
+  alive "$job" || fail "a process that was no longer an interpreter after TERM was killed: $OUT"
+  assert_equals 3 "$RC" "a failed stop is an alarm: $OUT"
+  action_has "stop-failed:$job" || fail "the stop is not named as failed: $OUT"
+  assert_contains "$OUT" "the stop failed (it changed after TERM and was not signalled again)" "the alarm says why KILL was not sent"
+  assert_equals "signal TERM
+stop-failed it changed after TERM and was not signalled again" "$(stop_rows "$job")" "the stop record holds TERM and no KILL"
+  pass "stop-scratch never sends KILL to a process whose executable stopped being an interpreter after TERM"
+}
+
 test_cleanup_kills_only_its_own_holders() {
   local rec victim held
   rec="$TMP_ROOT/holds-check.tsv"
@@ -1029,6 +1063,7 @@ fm_test_run \
   test_stop_scratch_stops_only_real_scratch \
   test_stop_scratch_escalates_to_kill \
   test_stop_scratch_does_not_kill_after_a_new_child \
+  test_stop_scratch_does_not_kill_after_an_executable_change \
   test_cleanup_kills_only_its_own_holders \
   test_cleanup_terms_only_its_own_kids \
   test_doubled_slash_script_path
