@@ -82,7 +82,16 @@ case "${1:-}" in
     mkdir -p "$dir" || exit 1
     # Resolve first: the marker, the stock dirs and the printed path all use the
     # resolved path. Refuse when that path is not the directory the caller named.
-    canonical=$(CDPATH='' cd -P -- "$dir" >/dev/null && pwd -P) || exit 1
+    # The "." keeps $(...) from trimming a newline that belongs to the name, and
+    # a path ending in one is refused because a caller's $(...) would trim it.
+    canonical=$(CDPATH='' cd -P -- "$dir" >/dev/null && pwd -P && printf .) || exit 1
+    canonical=${canonical%$'\n.'}
+    case "$canonical" in
+      *$'\n')
+        fm_lab_home_error "refusing '$dir': its resolved path ends in a newline"
+        exit 1
+        ;;
+    esac
     [ "$canonical" -ef "$dir" ] || {
       fm_lab_home_error "refusing '$dir': it does not resolve to the directory it names"
       exit 1

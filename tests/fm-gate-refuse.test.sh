@@ -443,9 +443,8 @@ test_lab_home_helper() {
     || fail "lab-home: create through a symlink must print the target's canonical path, got '$lab'"
   out=$(run_guard_lib_home "$NORMAL_CWD" "$lab" NO_MISTAKES_GATE=1); rc=$?
   expect_code 0 "$rc" "lab-home: the gate must admit the target that create marked through a symlink"
-  # refuses a path that resolves to another directory than the one it names.
-  # A trailing newline is lost when the path is resolved, so the resolved path
-  # here is a sibling symlink to a populated home.
+  # refuses a newline-ending name whose sibling without the newline is a
+  # symlink to a populated home.
   named="$TMP/renamed/home"$'\n'
   mkdir -p "$TMP/renamed-populated/state" "$TMP/renamed-populated/config" \
     "$TMP/renamed-populated/data" "$TMP/renamed-populated/projects" "$named"
@@ -460,6 +459,19 @@ test_lab_home_helper() {
   assert_absent "$named/.fm-lab-home" "lab-home: a refused create must not mark the named directory"
   out=$(run_guard_lib_home "$NORMAL_CWD" "$TMP/renamed-populated" NO_MISTAKES_GATE=1); rc=$?
   expect_code 3 "$rc" "lab-home: the gate must refuse a populated dir that create did not mark"
+  # refuses when that sibling symlink points back at the newline-ending directory
+  # itself, which is populated: no marker may land inside it.
+  named="$TMP/same-dir/home"$'\n'
+  mkdir -p "$named/state" "$named/config" "$named/data" "$named/projects"
+  echo x > "$named/state/x.meta"
+  ln -s home$'\n' "$TMP/same-dir/home"
+  before=$(find "$named/" | sort)
+  out=$("$LABHOME" create "$named" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create must refuse a newline-ending directory that a sibling symlink names"
+  [ -z "$out" ] || fail "lab-home: a refused create must print no path, got '$out'"
+  assert_absent "$named/.fm-lab-home" "lab-home: a refused create must not mark the populated directory"
+  [ "$(find "$named/" | sort)" = "$before" ] \
+    || fail "lab-home: a refused create must leave the populated directory unchanged"
   # "-" names a directory called "-", never the previous working directory.
   mkdir -p "$TMP/dash-cwd" "$TMP/dash-previous"
   out=$(cd "$TMP/dash-cwd" && OLDPWD="$TMP/dash-previous" "$LABHOME" create - 2>/dev/null); rc=$?
