@@ -15,9 +15,8 @@
 #
 # A lab home is the stock layout only - state/, data/, config/, projects/ - and
 # callers remove it with ordinary rm -rf when done. Drive it with plain
-# FM_HOME=<the path create printed>: bin/fm-gate-refuse-lib.sh admits a lab home
-# only under its canonical path, which a temp-dir path often is not, and owns
-# permitted supervision overrides.
+# FM_HOME=<the path create printed>; bin/fm-gate-refuse-lib.sh owns lab-home
+# admission and permitted supervision overrides.
 # tmux-dir is the single owner of the short private socket directory, and the
 # tmux runner addresses that directory's server with -S and TMUX/TMUX_PANE
 # unset, refuses a caller -S or -L, and starts the server without the
@@ -81,13 +80,14 @@ case "${1:-}" in
       exit 1
     fi
     mkdir -p "$dir" || exit 1
-    # Resolve before marking, so a path that cannot be resolved leaves no marker.
+    # Resolve first: the marker, the stock dirs and the printed path all use the
+    # resolved path, so a symlink is never read in place of the dir it names.
     canonical=$(CDPATH='' cd -P -- "$dir" >/dev/null && pwd -P) || exit 1
-    fm_gate_lab_mark "$dir" || {
+    fm_gate_lab_mark "$canonical" || {
       fm_lab_home_error "refusing '$dir': a lab marker is only ever stamped on a fresh empty dir"
       exit 1
     }
-    mkdir -p "$dir/state" "$dir/data" "$dir/config" "$dir/projects" || exit 1
+    mkdir -p "$canonical/state" "$canonical/data" "$canonical/config" "$canonical/projects" || exit 1
     printf '%s\n' "$canonical"
     ;;
   tmux-dir)

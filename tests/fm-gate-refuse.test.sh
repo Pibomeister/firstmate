@@ -374,10 +374,12 @@ test_lab_tmux_cleanup_spares_the_operator_server() {
 }
 
 test_lab_home_helper() {
-  local lab populated unlistable newline raw spelling out rc
+  local lab populated linked before unlistable newline raw spelling out rc
   # create on an absent path mints the marker and the stock layout.
   lab=$("$LABHOME" create "$TMP/lab-new"); rc=$?
   expect_code 0 "$rc" "lab-home: create must succeed on a fresh path"
+  [ "$lab" = "$TMP/lab-new" ] \
+    || fail "lab-home: create must print a canonical argument unchanged, got '$lab'"
   assert_present "$lab/.fm-lab-home" "lab-home: create must write the marker"
   for d in state data config projects; do
     [ -d "$lab/$d" ] || fail "lab-home: missing stock dir $d"
@@ -418,6 +420,27 @@ test_lab_home_helper() {
     expect_code 3 "$rc" "lab-home: the gate must still refuse the noncanonical spelling $spelling"
     assert_contains "$out" "$ENV_MSG" "lab-home: noncanonical-spelling refusal message"
   done
+  # refuses a populated dir reached through a symlink, rather than reading the
+  # link as empty: nothing is printed, the target is untouched, the gate refuses it.
+  linked="$TMP/linked-populated"
+  mkdir -p "$linked/state" "$linked/config" "$linked/data" "$linked/projects"
+  echo x > "$linked/state/x.meta"
+  ln -s "$linked" "$TMP/populated-link"
+  before=$(find "$linked" -mindepth 1 -maxdepth 1 | sort)
+  out=$("$LABHOME" create "$TMP/populated-link" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create through a symlink to a populated dir must refuse"
+  [ -z "$out" ] || fail "lab-home: a refused create must print no path, got '$out'"
+  [ "$(find "$linked" -mindepth 1 -maxdepth 1 | sort)" = "$before" ] \
+    || fail "lab-home: a refused create must leave the symlink target unchanged"
+  out=$(run_guard_lib_home "$NORMAL_CWD" "$linked" NO_MISTAKES_GATE=1); rc=$?
+  expect_code 3 "$rc" "lab-home: the gate must refuse a populated dir that create refused through a symlink"
+  # a symlink to a fresh empty dir is still a lab, printed as its target.
+  mkdir -p "$TMP/linked-empty"
+  ln -s "$TMP/linked-empty" "$TMP/empty-link"
+  lab=$("$LABHOME" create "$TMP/empty-link"); rc=$?
+  expect_code 0 "$rc" "lab-home: create must succeed through a symlink to an empty dir"
+  [ "$lab" = "$TMP/linked-empty" ] \
+    || fail "lab-home: create through a symlink must print the target's canonical path, got '$lab'"
   pass "fm-lab-home: create mints marked stock homes only on fresh empty dirs and prints the canonical path the gate admits; anything else is refused"
 }
 
