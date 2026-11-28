@@ -1,0 +1,21 @@
+# Live herdr lab fm-lab-nudgepin-7912-3130: captain config pins dead pane w1:p99; home captain-handle names live fm-lab-nudgepin-7912-3130:w1:p1; home lock pid alive
+## config captain
+{"backend":"herdr","pane":"w1:p99","session":"fm-lab-nudgepin-7912-3130"}
+## state/captain-handle
+backend=herdr
+target=fm-lab-nudgepin-7912-3130:w1:p1
+at=1
+## herdr calls made by fm-captain-nudge.sh once (two passes, +25m)
+pane read w1:p99 --source visible --session fm-lab-nudgepin-7912-3130
+pane read w1:p1 --source visible --session fm-lab-nudgepin-7912-3130
+pane read w1:p99 --source visible --session fm-lab-nudgepin-7912-3130
+pane read w1:p1 --source visible --session fm-lab-nudgepin-7912-3130
+pane send-text w1:p1 Continue open work: pick next item, reroute quota if exhausted, never park self-servable work --session fm-lab-nudgepin-7912-3130
+pane send-keys w1:p1 Enter --session fm-lab-nudgepin-7912-3130
+## nudge.jsonl
+{"event":"skip_not_idle","reason":"idle 0m below threshold 20m"}
+{"event":"nudge","reason":"idle with open work, composer empty, no modal"}
+## lab pane w1:p1 after the pass
+GOT:Continue open work: pick next item, reroute quota if exhausted, never park self-servable
+work
+eduardopicazo@Eduardos-MacBook-Pro tmp %

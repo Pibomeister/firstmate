@@ -1,0 +1,12 @@
+# C) BEFORE: base main 4eb52107 bin/fm-captain-nudge.sh, same dead pin, lock alive and handle fresh
+## herdr calls
+pane read w1:p99 --source visible --session fm-lab-nudgepin-7912-3130
+## last event
+{"event":"skip_read_failed","reason":"pane read failed"}
+
+# C') AFTER: this branch, same state
+## herdr calls
+pane read w1:p99 --source visible --session fm-lab-nudgepin-7912-3130
+pane read w1:p1 --source visible --session fm-lab-nudgepin-7912-3130
+## last event
+{"event":"nudge","reason":"idle with open work, composer empty, no modal"}

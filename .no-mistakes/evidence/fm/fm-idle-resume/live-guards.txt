@@ -1,0 +1,17 @@
+# A) forced pane: test-nudge --captain factory --pane w1:p99 (lock alive, live handle present)
+{"ts":"2026-11-28T11:46:23-06:00","epoch":1795887983,"host":"labhost","captain":"factory","owner":"lab","event":"skip_read_failed","severity":"medium","reason":"pane read failed","idle_min":0,"open_work":"none","should_send":false,"dry_run":false}
+rc=0
+## herdr calls
+pane read w1:p99 --source visible --session fm-lab-nudgepin-7912-3130
+## last event
+{"event":"skip_read_failed","reason":"pane read failed"}
+
+# B) home lock holder gone: handle no longer trusted
+rc=0
+## herdr calls
+pane read w1:p99 --source visible --session fm-lab-nudgepin-7912-3130
+## last event
+{"event":"skip_read_failed","reason":"pane read failed"}
+## lab pane (must still be waiting, nothing typed)
+───────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt
