@@ -38,6 +38,9 @@ The provisional `tests/fm-memory-guard.test.sh` hint is 12464 ms from a successf
 The provisional `tests/fm-handoff-launch-runtime.test.sh` and `tests/fm-supervisor-failover.test.sh` hints are 82167 ms and 39563 ms from one successful macOS arm64 run on 2026-11-15 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --json <timing-json>` on both scripts; every case passed without a capability skip.
 The provisional `tests/fm-afk-preallow.test.sh`, `tests/fm-tmux-relaunch-input.test.sh`, and `tests/fm-unpushed-reconcile.test.sh` hints are 2487700 ms, 8356 ms, and 1043032 ms from successful macOS arm64 runs on 2026-11-20 UTC with Bash 3.2.57 at a one-minute load average between about 70 and 180, using `bash bin/fm-test-run.sh --json <timing-json>` on the scripts as committed in `c72af946bc693dd13b5ca690a43791d5835ee7f0`; every case passed without a capability skip.
 That load inflates these samples well above Ubuntu CI time, so the two large hints each take a whole shard and over-reserve rather than under-reserve; replace all three with CI timing-artifact maxima at the next refresh.
+On 2026-11-28, the serial matrix grew from twenty-seven to twenty-eight shards because the other scripts packed to 797114 ms at `75aa7dd84aa4`, above the 780000 ms budget; the extra shard and new measured hints pack them to 762034 ms without changing that budget.
+The two single-script shards remain above that budget and are reported as oversized, so their hosted duration still requires a successful Ubuntu timing artifact or a test split to evaluate.
+The eleven formerly unhinted serial scripts added by the failover and task-inbox work received provisional weights from one successful macOS arm64 run on 2026-11-28 using `bash bin/fm-test-run.sh --json <timing-json> <eleven script paths>`; every script exited zero without a gate skip, and Ubuntu timing artifacts should replace these local samples.
 Former provisional local hints for polytoken, approval-failover, Kimi live-guard skip, tap-verify, read-repetition, Antigravity primary, worktree-cleanup, order, and watchdog-live now use Ubuntu timing-artifact maxima from the 2026-11-03 refresh.
 `tests/fm-watchdog.test.sh` is 527813 ms from that refresh.
 The `tests/fm-merge-review.test.sh` hint is a provisional 8500 ms: on 2026-11-12 it ran locally in the same time as `tests/fm-merge-local.test.sh` (58 s against 61 s and 78 s on a loaded host), so it takes that script's Ubuntu weight class until a CI timing artifact replaces it.
@@ -65,7 +68,7 @@ Its fifteen serial jobs took 16m56s to 19m50s, its parallel jobs took 16m58s and
 Herdr took 12m02s and stock macOS Bash took 9m21s.
 These are observed job durations, not queue delay or a percentile estimate.
 
-The serial layout now packs twenty-seven separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
+The serial layout at that refresh packed twenty-seven separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
 The former 29-case host suite took 896663 ms in that green run.
 Its five dialog-mirror cases now live in `tests/fm-supervision-host-mirror.test.sh`; every case and assertion is retained.
 The per-case log timestamps attribute about 414 seconds to those cases and 483 seconds to the remainder, including final cleanup.
