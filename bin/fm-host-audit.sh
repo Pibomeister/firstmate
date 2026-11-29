@@ -40,9 +40,13 @@
 #                   session cannot be read.
 #   working_copies  every directory holding .git one or two levels under
 #                   worktree_roots, plus recorded task worktrees: landed (clean
-#                   with HEAD on the default branch, or within the recorded head
-#                   of a merged PR), dirty, local_only (HEAD on no remote ref),
-#                   pushed, unknown, from local refs only (no fetch).
+#                   with HEAD on the default branch, the local one too for a
+#                   mode=local-only record, or within the recorded head of the
+#                   record's current PR once merged), dirty, local_only (HEAD on
+#                   no remote ref), pushed, unknown (also a merged PR head that
+#                   cannot be compared), from local refs only (no fetch). An
+#                   unreadable root, directory or size leaves the measure
+#                   incomplete; the overload size skip does not.
 #                   landed_unreleased is an owned landed copy with a recorded
 #                   merged PR, or whose session is proved gone, and never a
 #                   secondmate home; wake above landed_unreleased_wake.
@@ -50,7 +54,9 @@
 #                   status log declares no wait (secondmate records excluded).
 #                   note when any, wake over claim_wake_hours, page over
 #                   claim_page_hours; age is since the newest change to the
-#                   record or its status log. The report lists each.
+#                   record or its status log. The report lists each. An
+#                   unreadable status log, or a tmux record naming another
+#                   server than this process addresses, is unknown.
 #
 # Owners are the task records of FM_HOME and of every local secondmate home its
 # data/secondmates.md reaches. When any of them cannot be read, ownership and
@@ -145,6 +151,8 @@ fi
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$SCRIPT_DIR/fm-agent-process-lib.sh"
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 
@@ -543,6 +551,16 @@ session_state() {
     printf 'gone'
     return 0
   fi
+  if [ "$backend" = tmux ]; then
+    state=$(fm_meta_get "$meta" tmux_socket)
+    if [ -n "$state" ]; then
+      fm_backend_source tmux || { printf 'unknown'; return 0; }
+      if [ "$(fm_backend_tmux_canonical_socket "$state")" != "$(fm_backend_tmux_addressed_socket)" ]; then
+        printf 'unknown'
+        return 0
+      fi
+    fi
+  fi
   if [ "$backend" = orca ]; then
     fm_backend_source orca || { printf 'unknown'; return 0; }
     state=$(fm_backend_orca_agent_state "$target")
@@ -557,7 +575,7 @@ session_state() {
 }
 
 # OWNERS: worktree-path<TAB>session<TAB>merged(0|1)<TAB>secondmate(0|1)<TAB>
-# merged PR head (may be empty), one per recorded path.
+# local-only(0|1)<TAB>merged PR head (may be empty), one per recorded path.
 OWNERS="$WORK/owners"
 : > "$OWNERS"
 LIVE_TASKS=0
@@ -583,7 +601,7 @@ probe_sessions() {
 }
 
 judge_records() {
-  local home id meta state kind key path merged secondmate head newest at age_h n=0
+  local home id meta state kind key path merged secondmate localonly head status newest at age_h n=0
   probe_sessions
   while IFS=$'\t' read -r home id meta <&3; do
     n=$((n + 1))
@@ -592,27 +610,36 @@ judge_records() {
     [ "$state" = gone ] || LIVE_TASKS=$((LIVE_TASKS + 1))
     [ "$state" != unknown ] || SESSIONS_UNKNOWN=$((SESSIONS_UNKNOWN + 1))
     merged=0 head=
-    if [ -f "$home/state/$id.pr-poll-merge-notified" ]; then
+    if fm_pr_url_parse "$(fm_meta_get "$meta" pr)" &&
+      fm_pr_poll_merge_already_notified "$home/state" "$id" \
+        "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
       merged=1
       head=$(fm_meta_get "$meta" pr_head)
     fi
     kind=$(fm_meta_get "$meta" kind)
     secondmate=0
     [ "$kind" != secondmate ] || secondmate=1
+    localonly=0
+    [ "$(fm_meta_get "$meta" mode)" != local-only ] || localonly=1
     for key in worktree home; do
       path=$(fm_meta_get "$meta" "$key")
       [ -z "$path" ] ||
-        printf '%s\t%s\t%s\t%s\t%s\n' "$(phys "$path")" "$state" "$merged" "$secondmate" "$head" >> "$OWNERS"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(phys "$path")" "$state" "$merged" "$secondmate" "$localonly" "$head" >> "$OWNERS"
     done
     [ "$secondmate" -eq 0 ] || continue
     [ "$state" != alive ] || continue
-    [ -z "$(status_declared_wait_line "$home/state/$id.status" 2>/dev/null)" ] || continue
+    status="$home/state/$id.status"
+    if [ -e "$status" ] && [ ! -r "$status" ]; then
+      STALE_UNKNOWN=$((STALE_UNKNOWN + 1))
+      continue
+    fi
+    [ -z "$(status_declared_wait_line "$status" 2>/dev/null)" ] || continue
     if [ "$state" = unknown ]; then
       STALE_UNKNOWN=$((STALE_UNKNOWN + 1))
       continue
     fi
     newest=$(mtime_epoch "$meta") || newest=$START
-    at=$(mtime_epoch "$home/state/$id.status") || at=0
+    at=$(mtime_epoch "$status") || at=0
     [ "$at" -le "$newest" ] || newest=$at
     age_h=$(((START - newest) / 3600))
     STALE_DEAD=$((STALE_DEAD + 1))
@@ -730,6 +757,12 @@ measure_processes() {
 # --- working copies ----------------------------------------------------------
 
 COPIES="$WORK/copies"
+COPIES_INCOMPLETE=0
+
+unread_copies() {  # <what>
+  COPIES_INCOMPLETE=1
+  skip "$1"
+}
 
 collect_copies() {
   local roots root entry sub path
@@ -739,7 +772,7 @@ collect_copies() {
     [ -n "$root" ] || continue
     absent "$root" && continue
     if ! searchable "$root"; then
-      skip "working-copy root cannot be read: $root"
+      unread_copies "working-copy root cannot be read: $root"
       continue
     fi
     for entry in "$root"/*/; do
@@ -749,15 +782,23 @@ collect_copies() {
         printf '%s\n' "$(phys "$entry")" >> "$COPIES.raw"
         continue
       fi
-      searchable "$entry" || { skip "working-copy directory cannot be read: $entry"; continue; }
+      searchable "$entry" || { unread_copies "working-copy directory cannot be read: $entry"; continue; }
       for sub in "$entry"/*/; do
         sub=${sub%/}
-        [ -e "$sub/.git" ] && printf '%s\n' "$(phys "$sub")" >> "$COPIES.raw"
+        if [ -e "$sub/.git" ]; then
+          printf '%s\n' "$(phys "$sub")" >> "$COPIES.raw"
+        elif [ -d "$sub" ] && [ ! -x "$sub" ]; then
+          unread_copies "working-copy directory cannot be read: $sub"
+        fi
       done
     done
   done
   while IFS=$'\t' read -r path _; do
-    [ -e "$path/.git" ] && printf '%s\n' "$path" >> "$COPIES.raw"
+    if [ -e "$path/.git" ]; then
+      printf '%s\n' "$path" >> "$COPIES.raw"
+    elif ! absent "$path/.git"; then
+      unread_copies "recorded working copy cannot be read: $path"
+    fi
   done < "$OWNERS"
   LC_ALL=C sort -u "$COPIES.raw" > "$COPIES"
 }
@@ -768,16 +809,22 @@ audit_git() {  # <copy> <git args...>
   probe git -C "$copy" --no-optional-locks -c core.fsmonitor=false "$@"
 }
 
-# copy_state <copy> <merged-pr-head>: landed, dirty, local_only, pushed, unknown.
+# copy_state <copy> <merged 0|1> <local-only 0|1> <merged-pr-head>: landed,
+# dirty, local_only, pushed, unknown.
 copy_state() {
-  local copy=$1 head=$2 status ref refs rc
+  local copy=$1 merged=$2 localonly=$3 head=$4 status ref refs local_ref='' target rc
   status=$(audit_git "$copy" status --porcelain 2>/dev/null) || { echo unknown; return; }
   [ -z "$status" ] || { echo dirty; return; }
-  if [ -n "$head" ] && audit_git "$copy" merge-base --is-ancestor HEAD "$head" >/dev/null 2>&1; then
-    echo landed
-    return
-  fi
   ref=$(audit_git "$copy" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) || ref=
+  if [ "$localonly" -eq 1 ]; then
+    for refs in ${ref:+"refs/heads/${ref#refs/remotes/origin/}"} refs/heads/main refs/heads/master; do
+      if audit_git "$copy" rev-parse --verify -q "$refs" >/dev/null 2>&1; then
+        local_ref=$refs
+        break
+      fi
+      [ -z "$ref" ] || break
+    done
+  fi
   if [ -z "$ref" ]; then
     for refs in refs/remotes/origin/main refs/remotes/origin/master; do
       if audit_git "$copy" rev-parse --verify -q "$refs" >/dev/null 2>&1; then
@@ -786,22 +833,26 @@ copy_state() {
       fi
     done
   fi
-  if [ -n "$ref" ]; then
+  set --
+  [ -z "$local_ref" ] || set -- "$local_ref"
+  [ -z "$ref" ] || set -- "$@" "$ref"
+  [ "$merged" -eq 0 ] || set -- "$@" "$head"
+  for target in "$@"; do
     rc=0
-    audit_git "$copy" merge-base --is-ancestor HEAD "$ref" >/dev/null 2>&1 || rc=$?
+    audit_git "$copy" merge-base --is-ancestor HEAD "$target" >/dev/null 2>&1 || rc=$?
     case "$rc" in
       0) echo landed; return ;;
       1) ;;
       *) echo unknown; return ;;
     esac
-  fi
+  done
   refs=$(audit_git "$copy" for-each-ref --count=1 --contains HEAD --format='%(refname)' refs/remotes 2>/dev/null) ||
     { echo unknown; return; }
   [ -n "$refs" ] && echo pushed || echo local_only
 }
 
 measure_copies() {
-  local path state owned session merged secondmate head size total=0 owned_n=0 unowned=0 landed=0 dirty=0 local_only=0
+  local path state owned session merged secondmate localonly head size total=0 owned_n=0 unowned=0 landed=0 dirty=0 local_only=0
   local pushed=0 unknown=0 unreleased=0 unreleased_unknown=0 size_kib=0 sized=yes level=ok incomplete=0
   local unscanned=0 unsized=0 owner_fields release
   collect_copies
@@ -812,7 +863,7 @@ measure_copies() {
   : > "$WORK/scanned"
   while IFS= read -r path <&3; do
     total=$((total + 1))
-    owned=no session=none merged=0 secondmate=0 head=
+    owned=no session=none merged=0 secondmate=0 localonly=0 head=
     owner_fields=$(FM_AUDIT_PATH=$path awk -F '\t' '
       $1 == ENVIRON["FM_AUDIT_PATH"] {
         found = 1
@@ -820,18 +871,19 @@ measure_copies() {
         else if ($2 == "unknown" && s == "gone") s = $2
         if ($3 == 1) m = 1
         if ($4 == 1) k = 1
-        if ($5 != "") h = $5
+        if ($5 == 1) o = 1
+        if ($6 != "") h = $6
       }
-      END { if (found) print s, m + 0, k + 0, h }' "$OWNERS")
+      END { if (found) print s, m + 0, k + 0, o + 0, h }' "$OWNERS")
     if [ -n "$owner_fields" ]; then
       owned=yes
-      read -r session merged secondmate head <<< "$owner_fields"
+      read -r session merged secondmate localonly head <<< "$owner_fields"
       owned_n=$((owned_n + 1))
     else
       unowned=$((unowned + 1))
     fi
     if [ "$(remaining)" -gt 0 ]; then
-      state=$(copy_state "$path" "$head")
+      state=$(copy_state "$path" "$merged" "$localonly" "$head")
     else
       state=unknown
       unscanned=$((unscanned + 1))
@@ -861,8 +913,7 @@ measure_copies() {
   while IFS=$'\t' read -r state owned release path <&3; do
     size=unmeasured
     if [ "$sized" != skipped ]; then
-      size=$(probe du -sk "$path" 2>/dev/null | awk 'NR == 1 { print $1 }')
-      if is_integer "$size"; then
+      if size=$(probe du -sk "$path" 2>/dev/null) && size=${size%%[!0-9]*} && is_integer "$size"; then
         size_kib=$((size_kib + size))
       else
         size=unmeasured
@@ -875,11 +926,12 @@ measure_copies() {
   if [ "$sized" = skipped ]; then
     size_kib=skipped
   elif [ "$unsized" -gt 0 ]; then
-    skip "$unsized working-copy sizes (unreadable or out of time)"
+    unread_copies "$unsized working-copy sizes (unreadable or out of time)"
     size_kib="partial:$size_kib"
   fi
   [ "$unreleased" -le "$landed_unreleased_wake" ] || level=wake
-  [ "$unknown" -eq 0 ] && [ "$unreleased_unknown" -eq 0 ] && [ "$OWNERS_OK" -eq 1 ] || incomplete=1
+  [ "$unknown" -eq 0 ] && [ "$unreleased_unknown" -eq 0 ] && [ "$OWNERS_OK" -eq 1 ] &&
+    [ "$COPIES_INCOMPLETE" -eq 0 ] || incomplete=1
   if [ "$OWNERS_OK" -eq 0 ]; then
     owned_n=unknown
     unowned=unknown

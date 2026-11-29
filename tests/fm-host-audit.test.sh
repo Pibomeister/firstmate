@@ -98,7 +98,7 @@ run_audit() {
   [ "$avail" = fail ] || avail=$((avail * GIB))
   avail=${FREE_KIB:-$avail}
   RC=0
-  OUT=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE \
+  OUT=$(env -u TMUX -u TMUX_TMPDIR -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE \
     HOME="$W/user" FM_TEST_SEAM=1 FM_HOME="$H" FM_HOST_AUDIT_DIR="$W/audit" \
     FM_HOST_AUDIT_CORES="${CORES:-8}" FM_HOST_AUDIT_VOLUME="$W" \
     FM_HOST_AUDIT_MEMINFO="$W/no-meminfo" FM_HOST_LEDGER_DIR="$W/ledger" \
@@ -267,6 +267,21 @@ record() {
     "kind=${3:-ship}" backend=tmux
 }
 
+# mark_merged <id> <pr-number>: the merge poll's own record of a merged PR.
+mark_merged() {
+  (
+    # shellcheck source=bin/fm-pr-lib.sh
+    . "$ROOT/bin/fm-pr-lib.sh"
+    fm_pr_url_parse "https://github.com/acme/app/pull/$2" &&
+      fm_pr_poll_merge_mark_notified "$H/state" "$1" "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
+  ) || fail "cannot record the merge of $1"
+}
+
+# record_pr <id> <pr-number> <head>
+record_pr() {
+  printf 'pr=https://github.com/acme/app/pull/%s\npr_head=%s\n' "$2" "$3" >> "$H/state/$1.meta"
+}
+
 test_working_copies_and_stale_claims() {
   healthy_world copies
   printf 'worktree_roots=%s\n' "$W/workspaces" > "$H/config/host-audit"
@@ -286,8 +301,8 @@ test_working_copies_and_stale_claims() {
   record t-old pushed
   fm_touch_epoch "$((NOW - 100 * 3600))" "$H/state/t-old.meta"
   record t-merged merged
-  : > "$H/state/t-merged.pr-poll-merge-notified"
-  printf 'pr_head=%s\n' "$("$REAL_GIT" -C "$W/workspaces/proj/merged" rev-parse HEAD)" >> "$H/state/t-merged.meta"
+  record_pr t-merged 1 "$("$REAL_GIT" -C "$W/workspaces/proj/merged" rev-parse HEAD)"
+  mark_merged t-merged 1
   WINDOWS="fm-t-live fm-t-merged" run_audit run
   expect_code 0 "$RC" "copy scan exits 0: $OUT"
   local line
@@ -327,6 +342,88 @@ test_landed_release_threshold_and_unreadable_liveness() {
   assert_contains "$(measure working_copies)" "level=unknown" "unreadable sessions leave release unknown: $(report)"
   assert_contains "$(measure stale_claims)" "level=unknown dead=0 unknown=2" "an unreadable session is unknown, not dead: $(report)"
   pass "the release threshold wakes and an unreadable session stays unknown"
+}
+
+test_merged_proof_names_the_current_pr_and_head() {
+  healthy_world merged-proof
+  printf 'worktree_roots=%s\n' "$W/workspaces" > "$H/config/host-audit"
+  make_clone
+  make_copy a
+  "$REAL_GIT" -C "$W/workspaces/proj/a" commit -q --allow-empty -m second
+  "$REAL_GIT" -C "$W/workspaces/proj/a" push -q origin task/a
+  record ta a
+  record_pr ta 2 "$("$REAL_GIT" -C "$W/workspaces/proj/a" rev-parse HEAD)"
+  mark_merged ta 1
+  WINDOWS="fm-ta" run_audit run
+  assert_contains "$(report)" "copy state=pushed owned=yes release_due=no" "an earlier PR's merge proves nothing about the next: $(report)"
+  mark_merged ta 2
+  WINDOWS="fm-ta" run_audit run
+  assert_contains "$(report)" "copy state=landed owned=yes release_due=yes" "the current PR's merged head is landed: $(report)"
+  record_pr ta 2 1111111111111111111111111111111111111111
+  WINDOWS="fm-ta" run_audit run
+  assert_contains "$(report)" "copy state=unknown" "a merged head missing locally cannot be compared: $(report)"
+  assert_contains "$(measure working_copies)" "level=unknown" "and the measure says so"
+  pass "a merge counts only for the current PR and a comparable head"
+}
+
+test_local_only_landing() {
+  healthy_world local-landing
+  printf 'worktree_roots=%s\n' "$W/workspaces" > "$H/config/host-audit"
+  "$REAL_GIT" init -q -b main "$W/clone"
+  "$REAL_GIT" -C "$W/clone" commit -q --allow-empty -m base
+  make_copy a
+  "$REAL_GIT" -C "$W/workspaces/proj/a" commit -q --allow-empty -m work
+  record ta a
+  printf 'mode=local-only\n' >> "$H/state/ta.meta"
+  run_audit run
+  assert_contains "$(report)" "copy state=local_only" "unmerged local work is not landed: $(report)"
+  "$REAL_GIT" -C "$W/clone" merge -q --ff-only task/a
+  run_audit run
+  assert_contains "$(report)" "copy state=landed owned=yes release_due=yes" "work on the local default branch is landed: $(report)"
+  pass "a local-only task lands on the local default branch"
+}
+
+test_record_on_another_tmux_server_is_not_gone() {
+  healthy_world other-server
+  fm_write_meta "$H/state/ta.meta" "window=fm:fm-ta" kind=ship backend=tmux "tmux_socket=$W/other.sock"
+  run_audit run
+  assert_contains "$(measure stale_claims)" "level=unknown dead=0 unknown=1" "another server's session cannot be judged: $(report)"
+  fm_write_meta "$H/state/ta.meta" "window=fm:fm-ta" kind=ship backend=tmux "tmux_socket=/tmp/tmux-$(id -u)/default"
+  run_audit run
+  assert_contains "$(measure stale_claims)" "dead=1 unknown=0" "the addressed server's record is still judged: $(report)"
+  pass "a record on another tmux server is unknown"
+}
+
+test_unreadable_copy_inputs_read_unknown() {
+  healthy_world unreadable
+  printf 'worktree_roots=%s\n' "$W/workspaces" > "$H/config/host-audit"
+  local broken
+  broken=$(fm_fakebin "$W/broken")
+  printf '#!/usr/bin/env bash\nprintf "4\\tpartial\\n"\nexit 1\n' > "$broken/du"
+  chmod +x "$broken/du"
+  make_clone
+  make_copy a
+  EXTRA_PATH="$broken" run_audit run
+  assert_contains "$(measure working_copies)" "level=unknown" "a failed size is not healthy: $(report)"
+  assert_contains "$(measure working_copies)" "size_kib=partial:0" "a failed size is not summed"
+  if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p "$W/workspaces/closed"
+    chmod 000 "$W/workspaces/closed"
+    run_audit run
+    assert_contains "$(measure working_copies)" "level=unknown" "an unreadable directory is not healthy: $(report)"
+    chmod 755 "$W/workspaces/closed"
+    chmod 000 "$W/workspaces"
+    run_audit run
+    chmod 755 "$W/workspaces"
+    assert_contains "$(measure working_copies)" "level=unknown" "an unreadable root is not healthy: $(report)"
+    record ta a
+    printf 'paused: waiting\n' > "$H/state/ta.status"
+    chmod 000 "$H/state/ta.status"
+    run_audit run
+    chmod 600 "$H/state/ta.status"
+    assert_contains "$(measure stale_claims)" "level=unknown dead=0 unknown=1" "an unreadable status log is not an undeclared claim: $(report)"
+  fi
+  pass "unreadable working-copy and claim inputs read unknown"
 }
 
 test_secondmate_home_is_never_release_due() {
@@ -492,6 +589,10 @@ test_memory_levels
 test_unreadable_probes_read_unknown
 test_working_copies_and_stale_claims
 test_landed_release_threshold_and_unreadable_liveness
+test_merged_proof_names_the_current_pr_and_head
+test_local_only_landing
+test_record_on_another_tmux_server_is_not_gone
+test_unreadable_copy_inputs_read_unknown
 test_secondmate_home_is_never_release_due
 test_unreadable_owner_records_never_read_as_unowned
 test_processes_by_kind_and_ratio
