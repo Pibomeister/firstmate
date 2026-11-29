@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# Behavioral coverage for bin/fm-salvage.sh against real Git copies: a copy with
+# unpushed commits, edits, deletions and new files is restored from the second
+# copy alone (plus what the remote already holds) to the copy's exact files,
+# and every refusal leaves the copy byte-identical. The second copy goes through
+# a fake ssh that runs the remote command in a local folder.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+TMP_ROOT=$(fm_test_tmproot fm-salvage)
+SALVAGE="$ROOT/bin/fm-salvage.sh"
+OUT=
+RC=0
+
+git_q() { git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main "$@"; }
+
+# new_case <name>: a home, a remote, a main clone and a task copy with one
+# pushed commit; sets H, ORIGIN, CLONE, WT, REMOTE, FAKEBIN.
+new_case() {
+  local dir="$TMP_ROOT/$1"
+  mkdir -p "$dir"
+  dir=$(cd "$dir" && pwd -P)
+  H="$dir/home"
+  ORIGIN="$dir/origin.git"
+  CLONE="$H/projects/proj"
+  WT="$dir/copies/proj-task"
+  REMOTE="$dir/remote-home"
+  FAKEBIN="$dir/fakebin"
+  mkdir -p "$H/state" "$H/data" "$H/config" "$H/projects" "$REMOTE" "$FAKEBIN" "$dir/copies"
+  git_q init -q --bare "$ORIGIN"
+  git_q clone -q "$ORIGIN" "$CLONE" 2>/dev/null
+  printf 'one\n' > "$CLONE/a.txt"
+  printf 'keep\n' > "$CLONE/gone.txt"
+  printf '*.log\n' > "$CLONE/.gitignore"
+  git_q -C "$CLONE" add -A
+  git_q -C "$CLONE" commit -q -m base
+  git_q -C "$CLONE" push -q origin main 2>/dev/null
+  git_q -C "$CLONE" worktree add -q -b fm/task "$WT" 2>/dev/null
+  printf 'kind=ship\nproject=%s\nworktree=%s\nbranch=fm/task\n' "$CLONE" "$WT" > "$H/state/task.meta"
+  printf 'fleet-two\n' > "$H/config/salvage-host"
+  cat > "$FAKEBIN/ssh" <<'EOF'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac
+done
+printf '%s\n' "$1" >> "$FAKE_SSH_LOG"
+shift
+[ "${FAKE_SSH_FAIL:-}" != 1 ] || exit 255
+[ -z "${FAKE_SSH_TOUCH:-}" ] || printf 'late\n' >> "$FAKE_SSH_TOUCH"
+cd "$FAKE_REMOTE_HOME" || exit 255
+sh -c "$*"
+rc=$?
+if [ "${FAKE_SSH_CORRUPT:-}" = 1 ]; then
+  find . -name '*.bundle' -exec sh -c 'printf x >> "$1"' _ {} \;
+fi
+exit "$rc"
+EOF
+  chmod +x "$FAKEBIN/ssh"
+}
+
+# dirty_copy: an unpushed commit, a tracked edit, a deleted tracked file, new
+# files in a new folder and one ignored file.
+dirty_copy() {
+  printf 'two\n' > "$WT/b.txt"
+  git_q -C "$WT" add b.txt
+  git_q -C "$WT" commit -q -m unpushed
+  printf 'edited\n' >> "$WT/a.txt"
+  rm "$WT/gone.txt"
+  mkdir -p "$WT/new/dir"
+  printf 'fresh\n' > "$WT/new/dir/file.txt"
+  printf 'top\n' > "$WT/untracked.txt"
+  printf 'noise\n' > "$WT/build.log"
+}
+
+# copy_state: every file's path and bytes, plus HEAD, branch and Git status.
+copy_state() {
+  (
+    cd "$WT" || exit 1
+    find . -path ./.git -prune -o -print | LC_ALL=C sort
+    find . -path ./.git -prune -o -type f -exec cksum {} + | LC_ALL=C sort
+    git rev-parse HEAD
+    git symbolic-ref -q HEAD || echo detached
+    git status --porcelain=v1 --untracked-files=all
+  )
+}
+
+salvage() {  # [env assignments...]
+  RC=0
+  OUT=$(env FM_HOME="$H" PATH="$FAKEBIN:$PATH" FAKE_SSH_LOG="$H/ssh.log" \
+    FAKE_REMOTE_HOME="$REMOTE" "$@" bash "$SALVAGE" task 2>&1) || RC=$?
+}
+
+field() { sed -n "s/^$1=//p" "$H/data/salvage/task/receipt" 2>/dev/null | head -n 1; }
+
+expect_refused_untouched() {  # <before-state> <what>
+  [ "$RC" -eq 1 ] || fail "$2: expected exit 1, got $RC: $OUT"
+  assert_contains "$OUT" "REFUSED" "$2: no refusal message"
+  [ "$(copy_state)" = "$1" ] || fail "$2: the copy changed"
+  [ "$(field result)" != verified ] || fail "$2: a verified receipt was written"
+}
+
+test_a_dirty_copy_is_restored_from_the_second_copy() {
+  new_case restore
+  dirty_copy
+  local before restore bundle copy
+  before=$(copy_state)
+  salvage
+  [ "$RC" -eq 0 ] || fail "salvage failed: $OUT"
+  [ "$(copy_state)" = "$before" ] || fail "salvage changed the copy"
+  assert_equals "$(field result)" verified "receipt result"
+  assert_equals "$(field salvage_branch)" salvage/task "salvage branch"
+  bundle=$(field bundle)
+  copy=$(field second_copy)
+  case "$copy" in fleet-two:*) ;; *) fail "second copy is not on the configured host: $copy" ;; esac
+  assert_contains "$(cat "$H/ssh.log")" fleet-two "ssh did not reach the configured host"
+  cmp -s "$bundle" "$REMOTE/${copy#fleet-two:}" || fail "the second copy differs from the first"
+  # Oracle: what the remote already holds plus the second copy alone.
+  restore="$TMP_ROOT/restore/restored"
+  git_q clone -q "$ORIGIN" "$restore" 2>/dev/null
+  git_q -C "$restore" fetch -q "$REMOTE/${copy#fleet-two:}" "salvage/task:refs/heads/r" \
+    || fail "the second copy does not restore onto the remote's history"
+  git_q -C "$restore" checkout -q r
+  diff -r -x .git -x build.log "$restore" "$WT" >/dev/null || fail "restored files differ from the copy"
+  [ ! -e "$restore/build.log" ] || fail "an ignored file was saved"
+  assert_equals "$(git -C "$CLONE" rev-parse salvage/task^)" "$(git -C "$WT" rev-parse HEAD)" \
+    "the snapshot commit does not sit on the copy's head"
+  pass "a dirty copy is restored from the second copy and the copy is untouched"
+}
+
+test_unpushed_commits_alone_are_saved() {
+  new_case commits
+  printf 'two\n' > "$WT/b.txt"
+  git_q -C "$WT" add b.txt
+  git_q -C "$WT" commit -q -m unpushed
+  local before head copy
+  head=$(git -C "$WT" rev-parse HEAD)
+  git -C "$CLONE" branch salvage/task main
+  before=$(copy_state)
+  salvage
+  expect_refused_untouched "$before" "existing branch on a clean copy"
+  assert_contains "$OUT" "already exists" "the refusal does not name the existing branch"
+  git -C "$CLONE" branch -D -q salvage/task
+  salvage
+  [ "$RC" -eq 0 ] || fail "salvage failed: $OUT"
+  [ "$(copy_state)" = "$before" ] || fail "salvage changed the copy"
+  assert_equals "$(field snapshot)" none "a clean copy got a snapshot commit"
+  assert_equals "$(field salvage_commit)" "$head" "the branch is not at the copy's head"
+  copy=$(field second_copy)
+  git_q clone -q "$ORIGIN" "$TMP_ROOT/commits/restored" 2>/dev/null
+  git_q -C "$TMP_ROOT/commits/restored" fetch -q "$REMOTE/${copy#fleet-two:}" "salvage/task:refs/heads/r" \
+    || fail "the second copy does not restore onto the remote's history"
+  assert_equals "$(git -C "$TMP_ROOT/commits/restored" rev-parse r)" "$head" "the restored branch is not the copy's head"
+  pass "unpushed commits on a clean copy are saved without a snapshot commit"
+}
+
+test_a_detached_copy_gets_a_branch_first() {
+  new_case detached
+  dirty_copy
+  git -C "$WT" checkout -q --detach
+  printf 'more\n' >> "$WT/a.txt"
+  local before head
+  head=$(git -C "$WT" rev-parse HEAD)
+  before=$(copy_state)
+  salvage
+  [ "$RC" -eq 0 ] || fail "salvage failed: $OUT"
+  [ "$(copy_state)" = "$before" ] || fail "salvage changed the copy"
+  assert_equals "$(git -C "$CLONE" rev-parse salvage/task^)" "$head" "the branch does not start at the detached commit"
+  assert_equals "$(git -C "$CLONE" show salvage/task:a.txt)" "$(cat "$WT/a.txt")" "the edit is not on the branch"
+  pass "a detached copy is saved on a new salvage branch"
+}
+
+test_a_clean_pushed_copy_needs_no_copy() {
+  new_case clean
+  rm -f "$H/config/salvage-host"
+  salvage
+  [ "$RC" -eq 0 ] || fail "salvage of a clean pushed copy failed: $OUT"
+  assert_equals "$(field result)" verified "receipt result"
+  assert_equals "$(field bundle)" none "bundle"
+  assert_equals "$(field second_copy)" none "second copy"
+  [ ! -e "$H/ssh.log" ] || fail "ssh was called for a copy with nothing to save"
+  pass "a clean copy whose head is on the remote needs no snapshot"
+}
+
+test_no_configured_host_refuses() {
+  new_case nohost
+  dirty_copy
+  rm -f "$H/config/salvage-host"
+  local before
+  before=$(copy_state)
+  salvage
+  expect_refused_untouched "$before" "no host"
+  assert_contains "$OUT" "config/salvage-host" "the refusal does not name the setting"
+  git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "a branch was made before the host check"
+  pass "with no second-copy host configured, salvage refuses before it writes anything"
+}
+
+test_size_limits_refuse() {
+  new_case size
+  dirty_copy
+  head -c 300 /dev/zero > "$WT/big.bin"
+  local before
+  before=$(copy_state)
+  salvage FM_TEST_SEAM=1 FM_SALVAGE_MAX_FILE_BYTES=200
+  expect_refused_untouched "$before" "file limit"
+  assert_contains "$OUT" "big.bin" "the refusal does not name the file"
+  salvage FM_TEST_SEAM=1 FM_SALVAGE_MAX_TOTAL_BYTES=100
+  expect_refused_untouched "$before" "total limit"
+  git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "a branch was made before the size check"
+  # Without the seam the overrides are ignored and the real limits apply.
+  salvage FM_TEST_SEAM= FM_SALVAGE_MAX_FILE_BYTES=200 FM_SALVAGE_MAX_TOTAL_BYTES=100
+  [ "$RC" -eq 0 ] || fail "the limits were lowered without the test seam: $OUT"
+  pass "an oversized file or snapshot refuses, and only the test seam lowers the limits"
+}
+
+test_a_pending_rebase_refuses() {
+  new_case rebase
+  git_q -C "$WT" checkout -q -b side main
+  printf 'side\n' > "$WT/a.txt"
+  git_q -C "$WT" commit -q -am side
+  git_q -C "$WT" checkout -q fm/task
+  printf 'task\n' > "$WT/a.txt"
+  git_q -C "$WT" commit -q -am task
+  git_q -C "$WT" rebase side >/dev/null 2>&1 && fail "the rebase did not stop"
+  local before
+  before=$(copy_state)
+  salvage
+  expect_refused_untouched "$before" "rebase"
+  pass "a pending rebase refuses and leaves the copy as it is"
+}
+
+test_a_checksum_mismatch_refuses() {
+  new_case corrupt
+  dirty_copy
+  local before
+  before=$(copy_state)
+  salvage FAKE_SSH_CORRUPT=1
+  expect_refused_untouched "$before" "checksum"
+  assert_contains "$OUT" "checksum" "the refusal does not name the checksum"
+  salvage FAKE_SSH_FAIL=1
+  expect_refused_untouched "$before" "unreachable host"
+  pass "a second copy that does not match or cannot be written refuses"
+}
+
+test_an_existing_salvage_branch_is_never_moved() {
+  new_case existing
+  dirty_copy
+  local before mark
+  # Other unpushed work already holds the name.
+  mark=$(git_q -C "$CLONE" commit-tree -p main -m other "$(git -C "$CLONE" rev-parse 'main^{tree}')")
+  git -C "$CLONE" branch salvage/task "$mark"
+  before=$(copy_state)
+  salvage
+  expect_refused_untouched "$before" "existing branch"
+  assert_contains "$OUT" "already exists" "the refusal does not name the existing branch"
+  assert_equals "$(git -C "$CLONE" rev-parse salvage/task)" "$mark" "the existing branch moved"
+  git -C "$CLONE" branch -D -q salvage/task
+  salvage
+  [ "$RC" -eq 0 ] || fail "salvage failed: $OUT"
+  mark=$(git -C "$CLONE" rev-parse salvage/task)
+  salvage
+  [ "$RC" -eq 0 ] || fail "a repeat run on the same copy failed: $OUT"
+  assert_equals "$(git -C "$CLONE" rev-parse salvage/task)" "$mark" "a repeat run moved the branch"
+  pass "a salvage branch for other content is never moved, and a repeat run reuses its own"
+}
+
+test_another_tasks_pool_slot_refuses() {
+  new_case slot
+  local pool="$TMP_ROOT/slot/pool" before
+  mkdir -p "$pool/s1"
+  printf '{}\n' > "$pool/treehouse-state.json"
+  git -C "$CLONE" worktree remove --force "$WT"
+  WT="$pool/s1/proj"
+  git_q -C "$CLONE" worktree add -q "$WT" fm/task 2>/dev/null
+  printf 'kind=ship\nproject=%s\nworktree=%s\nbranch=fm/task\n' "$CLONE" "$WT" > "$H/state/task.meta"
+  printf 'task=other\nhome=%s\n' "$H" > "$pool/s1/.fm-slot-owner"
+  dirty_copy
+  before=$(copy_state)
+  salvage
+  expect_refused_untouched "$before" "pool slot"
+  assert_contains "$OUT" "other" "the refusal does not name the claimant"
+  pass "a pool slot another task claims is never snapshotted"
+}
+
+test_a_nested_repository_refuses() {
+  new_case nested
+  dirty_copy
+  mkdir -p "$WT/vendor/lib"
+  git_q -C "$WT/vendor/lib" init -q
+  printf 'inner\n' > "$WT/vendor/lib/inner.txt"
+  git_q -C "$WT/vendor/lib" add inner.txt
+  git_q -C "$WT/vendor/lib" commit -q -m inner
+  local before
+  before=$(copy_state)
+  salvage
+  expect_refused_untouched "$before" "nested repository"
+  assert_contains "$OUT" "vendor/lib" "the refusal does not name the nested repository"
+  pass "a nested repository whose files would not be saved refuses"
+}
+
+test_a_copy_that_changes_during_salvage_refuses() {
+  new_case racing
+  dirty_copy
+  salvage FAKE_SSH_TOUCH="$WT/untracked.txt"
+  [ "$RC" -eq 1 ] || fail "a copy that changed during salvage was accepted: $OUT"
+  assert_contains "$OUT" "differ" "the refusal does not say the files differ"
+  [ "$(field result)" != verified ] || fail "a verified receipt was written"
+  pass "a copy that changes while salvage runs is refused, not half saved"
+}
+
+fm_test_run \
+  test_a_dirty_copy_is_restored_from_the_second_copy \
+  test_a_detached_copy_gets_a_branch_first \
+  test_unpushed_commits_alone_are_saved \
+  test_a_clean_pushed_copy_needs_no_copy \
+  test_no_configured_host_refuses \
+  test_size_limits_refuse \
+  test_a_pending_rebase_refuses \
+  test_a_checksum_mismatch_refuses \
+  test_an_existing_salvage_branch_is_never_moved \
+  test_another_tasks_pool_slot_refuses \
+  test_a_nested_repository_refuses \
+  test_a_copy_that_changes_during_salvage_refuses
