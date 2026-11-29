@@ -2096,6 +2096,7 @@ test_tick_bounds_a_hung_remote_observation() {
     printf '#!/usr/bin/env bash\nexec sleep 120\n' > "$home/fakebin/ssh"
     chmod +x "$home/fakebin/ssh"
     export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data"
+    # shellcheck disable=SC2030,SC2031 # the budget is set only for this subshell.
     export FM_SSH_BIN="$home/fakebin/ssh" FM_PENDING_REPLY_OBSERVE_BUDGET=2
     tick_must_return_within 60 "$state" "hung remote observation"
     export FM_PENDING_REPLY_OBSERVE_BUDGET=0
