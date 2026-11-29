@@ -18,6 +18,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Moving a worker or the captain off a provider that refused it | [Provider failover](#provider-failover-configfailover-order) |
 | Built-in stall check of workers and the captain | [Stall watch](#stall-watch-configstall-watch) |
 | Host memory and swap alarms | [Host memory guard](#host-memory-guard-configmemory-guard) |
+| One periodic report of disk, load, processes, working copies, and stale claims | [Host audit](#host-audit-confighost-audit) |
 | Restarting relays that go stale after a network daemon restart | [Relay guard](#relay-guard-configrelay-guard) |
 | Host identity, credential, and reachability probes for an outside watchdog | [Host-health probe](#host-health-probe) |
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
@@ -1538,6 +1539,17 @@ A scratch process has no child processes and is a shell or interpreter running a
 Protected names and paths are compared without case.
 The script header owns every key and default, the sample log at `state/memory-guard.tsv`, the alarm lines, and the full protection list.
 [`tests/fm-memory-guard.test.sh`](../tests/fm-memory-guard.test.sh) exercises both readers, the protection list with fixture process tables, and the absence of any signal.
+
+## Host audit (config/host-audit)
+
+[`bin/fm-host-audit.sh`](../bin/fm-host-audit.sh) reads disk, disk growth, load, memory, processes, working copies, and stale owner claims once per run, and uses no model.
+It removes nothing.
+Each run writes one report and one heartbeat line, and a dry run writes and sends neither.
+A quiet audit wakes nobody, a wake level queues one check in the main home, and a page level also raises one durable captain order.
+A probe that fails or runs out of time reads `unknown`, never healthy.
+The optional local, gitignored `config/host-audit` sets its thresholds, its time budgets, and the directories it scans for working copies.
+The script header owns every key and default, the level rules, the report and heartbeat formats, and their location.
+[`tests/fm-host-audit.test.sh`](../tests/fm-host-audit.test.sh) exercises the levels, the unknown readings, the time bounds, and the absence of any removal.
 
 ## PR-ready line after green (config/ready-after-green)
 
