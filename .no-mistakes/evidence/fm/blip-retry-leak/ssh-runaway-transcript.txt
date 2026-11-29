@@ -1,0 +1,22 @@
+[base-runaway] tree=base remote=runaway entry=on bound=8s cap=default-32MiB
+  exit=124 elapsed=11s buffer_seen=1 peak_buffer_KiB=164320
+  stdout_bytes=0 stderr: 
+  leftover_folders=1 leftover_KiB=164320
+160M	/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blipval.qy35xF/t-base-runaway
+fm-blip-retry.z0jOgx
+[new-runaway] tree=01M8JWPXKZ0MF9SJVNRWK09XW6 remote=runaway entry=on bound=120s cap=default-32MiB
+  exit=1 elapsed=6s buffer_seen=1 peak_buffer_KiB=33472
+  stdout_bytes=0 stderr: fm-blip-retry: stdout exceeded the 33554432-byte cap; output discarded|
+  leftover_folders=0 leftover_KiB=0
+[new-runaway-err] tree=01M8JWPXKZ0MF9SJVNRWK09XW6 remote=runaway-err entry=on bound=120s cap=default-32MiB
+  exit=124 elapsed=123s buffer_seen=1 peak_buffer_KiB=32816
+  stdout_bytes=0 stderr: Terminated: 15|
+  leftover_folders=0 leftover_KiB=0
+[new-ok] tree=01M8JWPXKZ0MF9SJVNRWK09XW6 remote=ok entry=on bound=60s cap=default-32MiB
+  exit=0 elapsed=4s buffer_seen=1 peak_buffer_KiB=12
+  stdout_bytes=12 stderr: remote-note|
+  leftover_folders=0 leftover_KiB=0
+[new-fail7] tree=01M8JWPXKZ0MF9SJVNRWK09XW6 remote=fail7 entry=on bound=60s cap=default-32MiB
+  exit=7 elapsed=3s buffer_seen=1 peak_buffer_KiB=0
+  stdout_bytes=0 stderr: boom|
+  leftover_folders=0 leftover_KiB=0

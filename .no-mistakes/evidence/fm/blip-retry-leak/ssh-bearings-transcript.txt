@@ -1,0 +1,14 @@
+[new-hang-killed] tree=01M8JWPXKZ0MF9SJVNRWK09XW6 remote=hang entry=on bound=8s cap=default-32MiB
+  exit=124 elapsed=10s buffer_seen=1 peak_buffer_KiB=0
+  stdout_bytes=0 stderr: Terminated: 15|
+  leftover_folders=0 leftover_KiB=0
+[new-bearings-runaway] tree=01M8JWPXKZ0MF9SJVNRWK09XW6 remote=runaway entry=bearings bound=30s cap=default-32MiB
+  exit=0 elapsed=9s buffer_seen=1 peak_buffer_KiB=25872
+  stdout_bytes=1863 stderr: 
+  leftover_folders=0 leftover_KiB=0
+{"secondmates":[{"id":"blip","state":"unknown","freshness":"unknown","reason":"structured home ledger is missing, unreadable, or invalid and no valid cached copy is available"}]}
+
+[base-bearings-runaway] tree=base remote=runaway entry=bearings bound=5s cap=default-32MiB
+  exit=0 elapsed=15s buffer_seen=1 peak_buffer_KiB=39080
+  stdout_bytes=1835 stderr: 
+  leftover_folders=1 leftover_KiB=39080

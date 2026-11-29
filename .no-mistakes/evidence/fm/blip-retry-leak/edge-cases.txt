@@ -1,0 +1,28 @@
+## cap boundary (cap=1000)
+  999 bytes -> stdout=999 rc=0 stderr= left=0
+  1000 bytes -> stdout=1000 rc=0 stderr= left=0
+  1001 bytes -> stdout=0 rc=1 stderr=fm-blip-retry: stdout exceeded the 1000-byte cap; output discarded left=0
+## over-cap output that also looks transient and exits nonzero is not retried
+  rc=1 attempts=1 stderr=fm-blip-retry: stdout exceeded the 1000-byte cap; output discarded left=0
+## bad cap values refuse before the command runs
+  cap=0 rc=2 attempts=0 stderr=fm-blip-retry: FM_BLIP_RETRY_MAX_OUTPUT_BYTES must be >= 1
+  cap=-1 rc=2 attempts=0 stderr=fm-blip-retry: FM_BLIP_RETRY_MAX_OUTPUT_BYTES must be an integer
+  cap=abc rc=2 attempts=0 stderr=fm-blip-retry: FM_BLIP_RETRY_MAX_OUTPUT_BYTES must be an integer
+  cap=1.5 rc=2 attempts=0 stderr=fm-blip-retry: FM_BLIP_RETRY_MAX_OUTPUT_BYTES must be an integer
+## set -euo pipefail caller: traps, errexit, stdin and status preserved
+piped-in
+status=7 errexit_still_on=no
+caller-traps-unchanged
+caller-EXIT-trap-ran
+  left=0
+## 8 concurrent calls in separate shells do not sweep each other
+done-1 done-2 done-3 done-4 done-5 done-6 done-7 done-8 
+  left=0
+## HUP and TERM to the call's process group
+Hangup: 1
+  HUP caller_status=129
+  left=0
+Terminated: 15
+  TERM caller_status=143
+  left=0
+set -e caller: errexit still on after call (status=1)

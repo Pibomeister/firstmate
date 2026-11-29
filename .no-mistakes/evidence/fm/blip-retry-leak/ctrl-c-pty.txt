@@ -1,0 +1,32 @@
+(eval):22: no matches found: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blipval.qy35xF/t-int/fm-blip-retry.*
+(eval):22: no matches found: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blipval.qy35xF/t-int/fm-blip-retry.*
+folders while running: fm-blip-retry.37604.DTICQc
+clear; export W=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blipval.qy35xF R=~/.no-mistakes/w
+orktrees/075d7f40c28a/01M8JWPXKZ0MF9SJVNRWK09XW6; bash $W/caller-lib.sh; echo "[caller-lib.sh exit=$?]"
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+<worktrees/075d7f40c28a/01M8JWPXKZ0MF9SJVNRWK09XW6; bash $W/caller-lib.sh; echo "[caller-lib.sh exit=$?]"
+TERM environment variable not set.
+^C
+[caller-lib.sh exit=130]
+$
+folders after Ctrl-C: []
+(eval):22: no matches found: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blipval.qy35xF/t-int/fm-blip-retry.*
+(eval):22: no matches found: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blipval.qy35xF/t-int/fm-blip-retry.*
+folders while running: fm-blip-retry.50456.YZXHmE
+clear; export W=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blipval.qy35xF R=~/.no-mistakes/w
+orktrees/075d7f40c28a/01M8JWPXKZ0MF9SJVNRWK09XW6; bash $W/caller-lib.sh; echo "[caller-lib.sh exit=$?]"
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+<worktrees/075d7f40c28a/01M8JWPXKZ0MF9SJVNRWK09XW6; bash $W/caller-lib.sh; echo "[caller-lib.sh exit=$?]"
+TERM environment variable not set.
+^C
+[caller-lib.sh exit=130]
+<worktrees/075d7f40c28a/01M8JWPXKZ0MF9SJVNRWK09XW6; bash $W/caller.sh; echo "[caller.sh exit=$?]"
+TERM environment variable not set.
+^C
+[caller.sh exit=130]
+$
+folders after Ctrl-C: []

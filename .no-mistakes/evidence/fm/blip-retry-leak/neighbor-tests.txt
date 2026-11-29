@@ -1,0 +1,13 @@
+== tests/fm-on.test.sh rc=0 ok=24
+ok - a session that drops after the remote command ran is not repeated
+ok - a remote command that reports a timeout or HTTP 503 itself runs once
+ALL TESTS PASSED
+== tests/fm-backend-orca.test.sh rc=1 ok=2
+not ok - pr hang must be timed out between 5 and 15 seconds, measured 27.61864899995271
+ok - Orca card hooks: exact argv, caller state override, and each event/backend/id guard
+ok - Orca card helper: requests exactly five seconds independently of caller wall-clock latency
+not ok - pr hang must be timed out between 5 and 15 seconds, measured 27.61864899995271
+== tests/fm-orca-cli-cache.test.sh rc=0 ok=36
+ok - fm_backend_target_exists: Orca existence shares one terminal list
+ok - fm_backend_target_exists: a disabled cache keeps the one-line terminal read
+FM_TEST_COMPLETE

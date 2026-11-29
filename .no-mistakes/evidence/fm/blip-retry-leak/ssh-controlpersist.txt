@@ -1,0 +1,20 @@
+--- ssh_config with ControlMaster auto + ControlPersist 20 (background mux master)
+[base-cp-ok] tree=base remote=ok entry=on bound=60s cap=default-32MiB
+  exit=0 elapsed=4s buffer_seen=1 peak_buffer_KiB=0
+  stdout_bytes=12 stderr: remote-note|
+  leftover_folders=0 leftover_KiB=0
+(eval):25: no matches found: /tmp/fmbv-*
+[new-cp-ok] tree=01M8JWPXKZ0MF9SJVNRWK09XW6 remote=ok entry=on bound=60s cap=default-32MiB
+  exit=0 elapsed=4s buffer_seen=1 peak_buffer_KiB=0
+  stdout_bytes=12 stderr: remote-note|
+  leftover_folders=0 leftover_KiB=0
+[new-cp-ok-reuse] tree=01M8JWPXKZ0MF9SJVNRWK09XW6 remote=ok entry=on bound=60s cap=default-32MiB
+  exit=0 elapsed=3s buffer_seen=1 peak_buffer_KiB=0
+  stdout_bytes=12 stderr: remote-note|
+  leftover_folders=0 leftover_KiB=0
+(eval):28: no matches found: /tmp/fmbv-*
+fm-on captured with $(... 2>&1): rc=0 elapsed=2s out=[{"ok":true}
+remote-note]
+mux master after the call returned:
+Master running (pid=63505)
+Exit request sent.

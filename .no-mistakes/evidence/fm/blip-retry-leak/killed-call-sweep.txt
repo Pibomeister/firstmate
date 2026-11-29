@@ -1,0 +1,11 @@
+after KILL of fm-on.sh pid 78333 (trap cannot run):
+    fm-blip-retry.78333.H1uKCJ
+planted: old-format, live-PID (78239), non-numeric, symlink-with-dead-PID
+{"ok":true}
+remote-note
+next real call rc=0; folders now:
+    fm-blip-retry.78239.live01
+    fm-blip-retry.999999.link01
+    fm-blip-retry.OldFmt
+    fm-blip-retry.notapid.abc
+symlink target content: keep

@@ -1,0 +1,2 @@
+--- plain ssh, no helper: remote 'yes x >&2', local reader of ssh stderr exits after 100 bytes, 15s bound
+rc=124 elapsed=15s (124 = ssh kept running after its stderr reader closed)

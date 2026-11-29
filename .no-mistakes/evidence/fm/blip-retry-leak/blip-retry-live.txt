@@ -1,0 +1,170 @@
+bash=GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)
+rev=8aa41bfc
+df_before=126616792
+rm_wrapper=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/bin/rm
+
+=== fm-on endless stdout stops at 32MiB and is discarded ===
+  rc=1
+  stdout_bytes=0
+  stderr_bytes=71
+  stderr_head=fm-blip-retry: stdout exceeded the 33554432-byte cap; output discarded|
+  watcher=33554433 0
+  rm_log:
+  leftovers:
+  attempts=1 elapsed=3s stream_peak=33554433
+  ok: fm-on exits 1 when stdout exceeds the default cap
+  ok: stderr names the 33554432-byte stdout cap
+  ok: the endless x stream is not returned on stdout
+  ok: the cap report itself stays small
+  ok: ssh was attempted once
+  ok: helper buffer peaked at cap+1 bytes
+  ok: watcher did not see a file past cap+1
+  ok: the call's own buffer folder is gone
+  ok: old-format folder was not removed
+  ok: a dead creator's folder was swept
+  ok: the call finished in well under a minute
+RESULT fm-on endless stdout stops at 32MiB and is discarded pass
+
+=== fm-on endless stderr is cut at the cap and not returned ===
+  rc=1
+  stdout_bytes=0
+  stderr_bytes=67
+  stderr_head=fm-blip-retry: stderr exceeded the 4096-byte cap; output discarded|
+  watcher=67 0
+  rm_log:
+  leftovers:
+  attempts=1 stream_peak=4097
+  ok: stderr flood exits 1
+  ok: stderr names the 4096-byte stderr cap
+  ok: stdout is empty
+  ok: the x flood is not in the cap report
+  ok: ssh was attempted once
+  ok: stderr buffer peaked at cap+1
+  ok: watcher did not see a file past cap+1
+  ok: buffer folder is gone
+RESULT fm-on endless stderr is cut at the cap and not returned pass
+
+=== exact cap is returned; one extra byte fails without retry; a short blip still retries ===
+  rc=0
+  stdout_bytes=4096
+  stderr_bytes=4
+  stderr_head=note
+  watcher=4096 0
+  rm_log:
+  leftovers:
+  ok: output exactly at the cap succeeds
+  ok: stdout is exactly 4096 bytes
+  ok: those bytes are the command output
+  ok: stderr note is kept
+  ok: exact-cap folder is gone
+  rc=1
+  stdout_bytes=0
+  stderr_bytes=67
+  stderr_head=fm-blip-retry: stdout exceeded the 4096-byte cap; output discarded|
+  watcher=4097 0
+  rm_log:
+  leftovers:
+  over_peak=4097
+  ok: one byte over the cap fails even when the command exits 0
+  ok: the extra byte is not returned
+  ok: the report names the 4096-byte stdout cap
+  ok: buffer held cap+1 bytes
+  ok: over-cap folder is gone
+  rc=1
+  stdout_bytes=0
+  stderr_bytes=67
+  stderr_head=fm-blip-retry: stdout exceeded the 4096-byte cap; output discarded|
+  watcher=4097 0
+  rm_log:
+  leftovers:
+  over_blip_attempts=1 elapsed=1s
+  ok: an over-cap transient blip fails
+  ok: an over-cap transient blip is not retried
+  ok: an over-cap transient blip does not sit through a retry backoff
+  ok: truncated blip text is not returned
+  rc=0
+  stdout_bytes=6
+  stderr_bytes=0
+  stderr_head=
+  watcher=19 0
+  rm_log:
+  leftovers:
+  under_blip_attempts=2 elapsed=2s
+  ok: a short transient blip recovers
+  ok: a short transient blip is attempted twice
+  ok: the recovered stdout is the success text
+  ok: the recovered call waited about one second
+  exit7_rc=7
+  ok: a command status under the cap is preserved
+  ok: exit status call leaves no folder
+RESULT exact cap is returned; one extra byte fails without retry; a short blip still retries pass
+
+=== interrupt removes the folder and stops the calling script ===
+  int_rc=130
+  int_stdout=
+  int_stderr=
+  int_leftovers=
+  ok: the calling script ends on the interrupt
+  ok: the calling script does not continue after the interrupt
+  ok: the interrupt removes the buffer folder
+RESULT interrupt removes the folder and stops the calling script pass
+
+=== a caller timeout or hard kill leaves a folder the next call sweeps, and old names stay ===
+  timeout_mechanism=timeout
+  timeout_rc=124 elapsed=1s
+  timeout_stderr=Terminated: 15|
+  timeout_leftovers=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/s5/tmp/fm-blip-retry.63826.uDmDDH 
+  hang_attempts=1
+  ok: the one-second caller timeout returns 124
+  ok: the timeout returns in a few seconds
+  timeout_folder=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/s5/tmp/fm-blip-retry.63826.uDmDDH
+  timed-out creator 63826 is dead
+  timeout_followup_rc=0 self=66848 leftovers=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/s5/tmp/fm-blip-retry.OLDNAME 
+  ok: the next call succeeds after a timeout
+  ok: the next call removes the timed-out buffer folder
+  ok: the timeout sweep leaves an old-format folder
+  killed_folder=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/s5k/tmp/fm-blip-retry.67488.ip99Mw
+  ok: a hard kill leaves the buffer folder
+  before_sweep_kb=8208
+  next_rc=0 after_sweep_kb=16
+  after_leftovers=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/s5k/tmp/fm-blip-retry.43081.keep /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/s5k/tmp/fm-blip-retry.OLDNAME /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/s5k/tmp/fm-blip-retry.nope.extra /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-live.43081/s5k/tmp/fm-blip-retry.4294967294.dlink 
+  ok: the follow-up call succeeds
+  ok: the killed call folder is gone after the next call
+  ok: the dead creator's byte blob is gone
+  ok: the sweep reclaimed the dead blob's space
+  ok: old-format name is untouched
+  ok: a non-numeric name is untouched
+  ok: a live shell folder is kept
+  ok: a symlink is not removed
+  ok: the symlink target is intact
+  term_rc=143 leftovers=
+  ok: TERM ends the call with status 143
+  ok: TERM with no following KILL removes the buffer folder
+  hup_rc=129 leftovers=
+  ok: HUP ends the call with status 129
+  ok: HUP removes the buffer folder
+RESULT a caller timeout or hard kill leaves a folder the next call sweeps, and old names stay pass
+
+=== caller trap and fm-on stdin cleanup survive the retry subshell ===
+  lib_rc=0
+  lib_stdout=DIR=sentinel|trap -- 'echo CALLER_TRAP_RAN' EXIT|CALLER_TRAP_RAN|
+  ok: library call succeeds
+  ok: the helper directory variable does not leak
+  ok: the caller EXIT trap is still the caller trap
+  ok: the caller EXIT trap ran
+  ok: library call left no buffer folder
+  on_rc=0
+  on_stdout=remote-ok|
+  on_stderr=
+  ssh_saw=hello-stdin
+  stdin_leftovers=
+  ok: fm-on read with stdin succeeds
+  ok: fm-on returns the remote stdout
+  ok: the remote command saw the stdin payload
+  ok: fm-on removed its stdin spool
+  ok: fm-on left no retry buffer
+RESULT caller trap and fm-on stdin cleanup survive the retry subshell pass
+
+df_after=126648348
+driver_fails=0
+DRIVER pass
