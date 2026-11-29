@@ -1516,7 +1516,7 @@ Repository, host and person names belong only in the gitignored config and the p
 
 ## Disk alarm
 
-`bin/fm-disk-alarm.sh` owns the free-space reading on `/System/Volumes/Data` and the launch gates that reading drives.
+`bin/fm-disk-alarm.sh` owns the free-space reading on `/System/Volumes/Data` (off macOS, on `FM_HOME` or `HOME` when that volume is missing) and the launch gates that reading drives.
 `bin/fm-dispatch-resolve.sh` takes that reading first, so a warn, pause, stop, or unreadable level adds one stderr line beside any line of its own, and its stdout and exit status do not change.
 A fresh ship or scout launch refuses before it creates anything when the gate refuses.
 The no-mistakes brief tells a crewmate to run the lane gate before it starts a run, and a refusal there blocks that run.
