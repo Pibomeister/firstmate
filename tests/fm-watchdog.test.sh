@@ -6707,6 +6707,8 @@ test_supervisor_failover_is_off_by_default_and_dry_run_starts_nothing() {
   run_wd_failover 0 || fail "default-off auto-wait pass failed"
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "failover"' | wc -l | tr -d ' ')" "supervisor failover ran without its key: $(ledger | cut -f4-8)"
   [ ! -e "$H/failover.log" ] || fail "supervisor failover started without its key: $(cat "$H/failover.log")"
+  assert_grep 'launch a successor on the named pick manually' "$H/paged.log" "with failover off the page asks for a manual successor"
+  assert_not_contains "$(cat "$H/paged.log" "$H/data/watchdog/status.md")" "will try a successor" "with failover off nothing promises a successor"
   failover_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
   sed -i.bak 's/^mode=act$/mode=dry-run/' "$H/config/watchdog"
   transcript 100 "Working."
@@ -6716,6 +6718,8 @@ test_supervisor_failover_is_off_by_default_and_dry_run_starts_nothing() {
   assert_equals 1 "$(failover_rows dry-run)" "dry-run records what it would start, once per window: $(ledger | cut -f4-8)"
   assert_equals 0 "$(failover_rows pending)" "dry-run started a failover: $(ledger | cut -f4-8)"
   [ ! -e "$H/failover.log" ] || fail "dry-run started supervisor failover: $(cat "$H/failover.log")"
+  assert_grep 'launch a successor on the named pick manually' "$H/data/watchdog/status.md" "dry-run keeps the manual instruction"
+  assert_not_contains "$(cat "$H/data/watchdog/status.md")" "will try a successor" "dry-run must not promise a successor"
   [ ! -d "$H/data/watchdog/handoffs" ] || [ -z "$(ls -A "$H/data/watchdog/handoffs")" ] || fail "dry-run wrote a handoff document"
   pass "supervisor failover: off without its key, and dry-run records one row and starts nothing"
 }
@@ -6740,6 +6744,14 @@ test_supervisor_failover_replaces_a_limit_stopped_primary_once() {
   assert_not_contains "$(cat "$H/data/watchdog/status.md")" "$H/claude" "the status file must not carry an account store path"
   assert_grep 'supervisor failover replaced the primary' "$H/data/watchdog/status.md" "the status file states the outcome"
   assert_equals 1 "$(grep -c 'usage-limit auto-wait' "$H/paged.log" 2>/dev/null)" "the owner is still paged about the limit, once: $(cat "$H/paged.log" 2>&1)"
+  local told
+  for told in "$(cat "$H/paged.log")" "$(cat "$H/data/watchdog/status.md")" \
+    "$(ledger | awk -F'\t' '$6 == "page" && $7 == "pending"')"; do
+    assert_contains "$told" "will try a successor" "with failover on the owner is told a successor is tried"
+    assert_contains "$told" "failover rows" "the owner is told where to check the outcome"
+    assert_contains "$told" "reports that it refused or failed" "a manual start waits for a refusal or failure"
+    assert_not_contains "$told" "successor on the named pick manually" "no unconditional manual instruction"
+  done
   wd_pid_alive_check "$LOCKPID" || fail "the earlier primary was killed"
   [ ! -s "$H/typed.log" ] || fail "the watchdog typed into the limit-stopped pane: $(cat "$H/typed.log")"
   run_wd_failover 300 || fail "second primary failover pass failed"

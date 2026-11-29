@@ -2180,14 +2180,26 @@ wd_permission_prompt() {
 # or relaunches a primary. The owner is paged through the same alert channels
 # as the away permission page, at most once per nudge-secs, with no pane text.
 # The page and the gap name the worker reroute path for a manual successor:
-# bin/fm-quota-reroute.sh suggest names the pick.
+# bin/fm-quota-reroute.sh suggest names the pick. When the watchdog will try
+# supervisor failover itself, they say so and keep the manual path for a
+# refused or failed start.
+wd_will_try_failover() {
+  [ "$(cfg supervisor-failover off)" = on ] && [ "$(wd_mode)" = act ] && [ ! -f "$WD/escalated/$O_KEY" ]
+}
+
 wd_page_captain_autowait() {
-  local id summary out rc
+  local id summary out rc detail next
   fm_wd_rate_ok "$LEDGER" "$O_HOME" usage-limit-autowait page "$(cfgi nudge-secs 900)" "$(wd_now)" "$O_TAG" || return 0
   id=$(wd_id)
   if [ "$(wd_mode)" != act ]; then wd_rec "$id" usage-limit-autowait page dry-run "would page the owner; the captain session is on a usage-limit auto-wait"; return 0; fi
-  wd_rec "$id" usage-limit-autowait page pending "the captain session is on a usage-limit auto-wait; run bin/fm-quota-reroute.sh suggest for a successor pick"
-  summary="Firstmate watchdog: the captain session of $O_TAG is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually. Its captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
+  detail="run bin/fm-quota-reroute.sh suggest for a successor pick"
+  next="Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually."
+  if wd_will_try_failover; then
+    detail="the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed"
+    next="The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually."
+  fi
+  wd_rec "$id" usage-limit-autowait page pending "the captain session is on a usage-limit auto-wait; $detail"
+  summary="Firstmate watchdog: the captain session of $O_TAG is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. $next Its captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
   out=$(FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_CONFIG_OVERRIDE=$O_HOME/config \
     fm_run_timed 60 bash "$SCRIPT_DIR/fm-supervise-daemon.sh" page "$summary" "$LEDGER" 2>/dev/null)
   rc=$?
@@ -2203,7 +2215,11 @@ wd_page_captain_autowait() {
 }
 
 wd_handle_captain_autowait() {
-  wd_gap "usage-limit auto-wait on $O_TAG; the primary takes no turns until the reset. The watchdog does not kill or relaunch the primary. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually."
+  local next="The watchdog does not kill or relaunch the primary. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually."
+  if wd_will_try_failover; then
+    next="The watchdog does not kill the primary. It will try a successor; check the failover rows in $LEDGER for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually."
+  fi
+  wd_gap "usage-limit auto-wait on $O_TAG; the primary takes no turns until the reset. $next"
   wd_page_captain_autowait
   wd_quota_guard_warning
   wd_supervisor_failover usage-limit-autowait
