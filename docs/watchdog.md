@@ -141,6 +141,7 @@ These checks run on every pass as well:
   A home whose restart awaits pickup gets no check on that pass, nor does the pass that starts its restart, and a worker's or second mate's limit warning that would check it is only recorded.
   A limit warning is a usage-limit picker or auto-wait footer on a supervisor pane or on a recorded worker pane.
   A second mate on the auto-wait is handled like an auto-wait primary, except that its footer is a limit warning instead of a page: nothing is typed into its pane on that pass, and the side checks are skipped.
+  When [supervisor failover](#supervisor-failover) replaces it, the relaunch ends that endpoint without sending a key or an exit command.
   [Supervisor failover](#supervisor-failover) owns what else happens to a supervisor at a limit.
   The guard reads `quota-axi` for every pool a supervisor runs on, and stale or unmeasured quota counts as unknown, never as headroom.
   `quota-axi` has no read scoped to one Pi root, so a Pi member or Pi reroute candidate pinned to a root other than `~/.pi/agent` is its own pool and reads as unknown.

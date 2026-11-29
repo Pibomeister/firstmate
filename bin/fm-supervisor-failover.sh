@@ -53,7 +53,7 @@
 # A secondmate is relaunched in its own home through bin/fm-control.sh <id>
 # relaunch --harness --model --provider-failover --note, which owns the stop,
 # the checkpoint, and every pre-stop refusal, and closes a usage-limit screen
-# without typing into it. Its harness pin is left unchanged, so a later
+# or the usage-limit auto-wait footer without typing into it. Its harness pin is left unchanged, so a later
 # relaunch without --harness, such as the watcher's automatic one, returns the
 # secondmate to its configured runtime.
 #

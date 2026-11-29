@@ -3165,7 +3165,8 @@ wd_handle_subject() {
     wd_handle_captain_autowait
   elif [ "$O_PARENT" != - ] && [ "$O_LIMIT_FOOTER" = 1 ]; then
     # A second mate on the auto-wait takes no turn until the reset either, so
-    # nothing is typed into it; its footer is a limit warning, not a page.
+    # nothing is typed into it, and a supervisor failover closes its endpoint
+    # untyped; its footer is a limit warning, not a page.
     symptom='usage-limit-autowait'
     wd_quota_guard_warning
     wd_supervisor_failover usage-limit-autowait

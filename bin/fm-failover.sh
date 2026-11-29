@@ -627,7 +627,10 @@ launch_settle() {  # <task> <harness>
     [ "$left" -le 10 ] || left=10
     got=1
     screen=$(fm_run_timed_fn "$left" launch_screen "$id" 2>/dev/null </dev/null) || got=0
-    if launch_gone "$id"; then
+    left=$(( end - $(now) ))
+    [ "$left" -ge 1 ] || left=1
+    [ "$left" -le 10 ] || left=10
+    if fm_run_timed_fn "$left" launch_gone "$id" >/dev/null 2>&1 </dev/null; then
       LAUNCH=gone
       return 0
     elif [ "$got" = 1 ]; then

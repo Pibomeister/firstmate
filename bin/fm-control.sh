@@ -128,6 +128,9 @@
 #              --account) is the one exception: the task is leaving a provider
 #              that refused it, so any usage-limit screen is closed the same
 #              way, by destroying the endpoint without typing into the picker.
+#              The same exception covers the usage-limit auto-wait footer
+#              (fm_wd_usage_limit_autowait): no Enter, key, interrupt, or exit
+#              command reaches that pane.
 #              Moving a Claude task onto another harness is refused when
 #              bin/fm-quota-reroute.sh claude-tooling reports a signal, and
 #              when that check cannot complete; there is no override.
@@ -666,7 +669,11 @@ usage_limit_dialog_name() {
       return 0
     fi
   fi
-  dialog=$(fm_wd_pane_dialog "$screen" 2>/dev/null) || return 1
+  dialog=$(fm_wd_pane_dialog "$screen" 2>/dev/null) || dialog=
+  if [ -z "$dialog" ] && [ "$VERB" = relaunch ] && [ "$PROVIDER_FAILOVER" = 1 ] \
+    && fm_wd_usage_limit_autowait "$screen"; then
+    dialog=usage-limit
+  fi
   [ -n "$dialog" ] || return 1
   printf '%s' "$dialog"
 }
@@ -692,8 +699,8 @@ usage_limit_screen() {
 }
 
 # Close the endpoint without typing Enter. Used during relaunch on a Grok
-# weekly-limit composer, or on any usage-limit screen under
-# --provider-failover, so the replacement can rebind.
+# weekly-limit composer, or under --provider-failover on any usage-limit screen
+# or the usage-limit auto-wait footer, so the replacement can rebind.
 usage_limit_relaunch_close() {
   fm_backend_kill "$BACKEND" "$T" \
     || die "task $ID is at a usage-limit screen and its endpoint could not be closed without typing Enter"

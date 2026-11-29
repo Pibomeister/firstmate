@@ -898,6 +898,40 @@ test_provider_failover_closes_a_usage_limit_picker() {
   assert_contains "$out" "needs --harness or --account" "the usage error names the missing target"
   pass "fm-control relaunch --provider-failover: a usage-limit picker, idle or after interrupt, is closed without typing into it"
 }
+test_provider_failover_closes_a_usage_limit_autowait_footer() {
+  local dir out rc sock id
+  dir=$(new_case provider-failover-autowait rl89)
+  add_ship_task "$dir" rl89 claude
+  sock=$(trust_endpoint "$dir" rl89)
+  printf '%s\n' 'Claude usage limit reached.' '' '❯ ' \
+    '  Continuing automatically at 4pm · esc to cancel' > "$dir/fake/capture"
+  printf 'codex' > "$dir/fake/becomes"
+  out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
+    run_control "$dir" rl89 relaunch --harness codex --provider-failover --note "the provider refused this task"); rc=$?
+  expect_code 0 "$rc" "a provider failover must close a usage-limit auto-wait footer"$'\n'"$out"
+  assert_no_grep "/exit" "$dir/fake/literal" "the exit command must not be typed into an auto-wait pane"
+  [ ! -s "$dir/fake/picker-keys" ] \
+    || fail "the auto-wait pane received keys: $(cat "$dir/fake/picker-keys")"
+  [ "$(meta_field "$dir" rl89 harness)" = codex ] \
+    || fail "the published record should follow the replacement harness"
+
+  id=rl85
+  dir=$(new_case provider-failover-autowait-quote "$id")
+  add_ship_task "$dir" "$id" claude
+  sock=$(trust_endpoint "$dir" "$id")
+  printf '%s\n' 'The docs say "Continuing automatically at 4pm" appears in the footer.' \
+    '' '❯ ' > "$dir/fake/capture"
+  printf 'codex' > "$dir/fake/becomes"
+  out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
+    run_control "$dir" "$id" relaunch --harness codex --provider-failover --note "the provider refused this task"); rc=$?
+  expect_code 1 "$rc" "quoted conversation text must take the ordinary path"$'\n'"$out"
+  assert_contains "$out" "not proven empty" "the ordinary composer refusal applies to a quote"
+  [ -e "$dir/fake/capture" ] || fail "a quote of the footer must not close the endpoint"
+  [ "$(meta_field "$dir" "$id" harness)" = claude ] \
+    || fail "a refused relaunch must keep the prior harness"
+  pass "fm-control relaunch --provider-failover: the auto-wait footer is closed untyped; a quote of it is not"
+}
+
 test_busy_relaunch_refuses_pane_text_usage_limit_after_interrupt() {
   local dir out rc gen
   dir=$(new_case usage-limit-busy-relaunch rl98)
@@ -5087,6 +5121,7 @@ test_relaunch_closes_a_grok_weekly_limit_composer_without_typing_enter '  │  C
 test_busy_relaunch_closes_a_grok_weekly_limit_after_interrupt
 test_busy_relaunch_refuses_pane_text_usage_limit_after_interrupt
 test_provider_failover_closes_a_usage_limit_picker
+test_provider_failover_closes_a_usage_limit_autowait_footer
 test_interrupt_refuses_a_usage_limit_screen
 test_interrupt_refuses_a_grok_weekly_limit_and_names_relaunch
 test_control_relaunch_of_a_gone_tmux_endpoint

@@ -656,7 +656,7 @@ The preflight sends one short prompt per runtime and per declared account, each 
 It buys nothing.
 
 Failover never signs in, adds funds, buys extra usage, or edits an account pin.
-A worker failover relaunches through `bin/fm-control.sh relaunch --provider-failover`, which closes a usage-limit picker by ending the endpoint without typing into it, since the task is leaving that provider anyway.
+A worker failover relaunches through `bin/fm-control.sh relaunch --provider-failover`, which closes a usage-limit picker or auto-wait footer by ending the endpoint without typing into it, since the task is leaving that provider anyway.
 An ordinary relaunch still refuses a usage-limit picker it cannot verify.
 The Claude refusal signals are live-verified in [Runtime backend verification](verification/runtime-backends.md#provider-failover-refusal-signals).
 The [stall watch](#stall-watch-configstall-watch) also calls `bin/fm-failover.sh` with `--reason api_error` for another API error that ended a turn, and with `--reason stalled` for a worker still idle with open work after one nudge.
