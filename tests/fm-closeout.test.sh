@@ -302,7 +302,88 @@ test_targets_it_cannot_close_are_refused() {
   pass "unknown tasks, secondmates and --force are refused"
 }
 
+due() {
+  RC=0
+  OUT=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$C/home" FM_STATE_OVERRIDE="$C/state" \
+    FM_DATA_OVERRIDE="$C/data" FM_CONFIG_OVERRIDE="$C/config" FM_CLOSEOUT_GRACE_SECS="${GRACE:-0}" \
+    PATH="$C/fakebin:$PATH" "$CLOSEOUT" due 2>&1) || RC=$?
+}
+
+queue() {
+  FM_HOME="$C/home" FM_STATE_OVERRIDE="$C/state" "$CLOSEOUT" queue task-x1 \
+    || fail "queueing a merged task failed"
+}
+
+MARK=state/task-x1.closeout-due
+
+test_a_queued_merge_is_closed_without_a_supervisor() {
+  new_case queued
+  queue
+  GRACE=3600 due
+  assert_present "$C/state/task-x1.meta" "a task inside the grace period was closed"
+  due
+  expect_code 0 "$RC" "due: $OUT"
+  assert_absent "$C/state/task-x1.meta" "the merged task was not closed: $OUT"
+  assert_absent "$C/$MARK" "the finished entry stayed queued"
+  has_line 'result=complete' "no complete receipt"
+  pass "a queued merge is closed by the due run alone"
+}
+
+test_an_open_decision_keeps_the_task() {
+  new_case decision
+  printf 'needs-decision [key=ship-it]: which way?\n' > "$C/state/task-x1.status"
+  queue
+  due
+  assert_present "$C/state/task-x1.meta" "a task with an open decision was closed"
+  assert_grep 'open decision' "$C/$MARK" "the reason was not recorded"
+  printf 'resolved [key=ship-it]: answered\n' >> "$C/state/task-x1.status"
+  due
+  assert_present "$C/state/task-x1.meta" "a kept task was retried before the retry interval"
+  FM_CLOSEOUT_RETRY_SECS=0 due
+  assert_absent "$C/state/task-x1.meta" "the answered task was not closed on retry: $OUT"
+  pass "an open decision keeps the task until it is resolved"
+}
+
+test_without_the_merge_proof_the_task_is_kept() {
+  new_case noproof
+  printf 'unlanded\n' > "$C/wt/work"
+  git -C "$C/wt" add work
+  git -C "$C/wt" commit -q -m unpushed
+  queue
+  due
+  assert_present "$C/state/task-x1.meta" "unlanded work was closed"
+  assert_present "$C/wt/work" "unlanded work was removed"
+  assert_grep 'kept=' "$C/$MARK" "the reason was not recorded"
+  assert_contains "$OUT" 'closeout kept task-x1' "the kept task was not reported"
+  pass "work that has not landed is kept and reported"
+}
+
+test_a_relaunched_task_drops_the_old_entry() {
+  new_case relaunched
+  queue
+  sed 's/^spawn_gen=.*/spawn_gen=a-later-launch/' "$C/state/task-x1.meta" > "$C/meta"
+  mv "$C/meta" "$C/state/task-x1.meta"
+  due
+  assert_present "$C/state/task-x1.meta" "a later launch was closed for an earlier merge"
+  assert_absent "$C/$MARK" "the stale entry stayed queued"
+  pass "an entry never applies to a later launch of the same id"
+}
+
+test_a_home_can_turn_automatic_closeout_off() {
+  new_case switched-off
+  printf 'off\n' > "$C/config/auto-closeout"
+  queue
+  due
+  assert_present "$C/state/task-x1.meta" "a home that turned it off was cleaned"
+  pass "config/auto-closeout=off leaves queued tasks alone"
+}
+
 fm_test_run \
+  test_a_queued_merge_is_closed_without_a_supervisor \
+  test_an_open_decision_keeps_the_task \
+  test_without_the_merge_proof_the_task_is_kept \
+  test_a_relaunched_task_drops_the_old_entry \
+  test_a_home_can_turn_automatic_closeout_off \
   test_landed_task_leaves_nothing_and_writes_a_receipt \
   test_a_refused_cleanup_changes_nothing \
   test_survivors_are_reported_until_a_rerun_finds_them_gone \

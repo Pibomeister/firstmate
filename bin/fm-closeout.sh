@@ -2,7 +2,9 @@
 # Close a finished ship or scout task and prove that nothing of it survived.
 #
 # Usage:
-#   fm-closeout.sh <task-id> [--legacy-record]
+#   fm-closeout.sh <task-id> [--merged] [--legacy-record]
+#   fm-closeout.sh queue <task-id>
+#   fm-closeout.sh due
 #   fm-closeout.sh --help
 #
 # closeout runs bin/fm-teardown.sh, which alone decides whether the work has
@@ -26,6 +28,17 @@
 # now claims is not read: its branch, head and ignored entries are unknown.
 # Running closeout again on a closed task repeats the checks.
 #
+# Automatic closeout of merged pull requests, with no supervisor turn: the merge
+# monitor calls queue, which records state/<id>.closeout-due bound to that
+# launch, and the monitor then runs due. A local-only landing is not queued,
+# because its commits exist only on this machine. due closes each entry older
+# than FM_CLOSEOUT_GRACE_SECS (300) with --merged, which first keeps a task that
+# is not a ship task or holds an open decision (an open status decision or a
+# captain hold, or a hold that cannot be read); teardown still proves the work
+# landed. A kept or incomplete entry records why, is reported as
+# "closeout kept <id>: <why>" and is retried after FM_CLOSEOUT_RETRY_SECS
+# (1800). config/auto-closeout containing "off" turns due off for the home.
+#
 # Exit 0: closed and nothing is left. 3: closed, but a check is left or unknown.
 # Exit 1: refused. 2: usage. Any other status is teardown's own.
 set -u
@@ -46,15 +59,85 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 usage() { sed -n '/^# Usage:/,/^#$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 refuse() { echo "REFUSED: $*" >&2; exit 1; }
 
+valid_id() { case "$1" in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
+
+# entry <file> <key>
+entry() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
+
+queue_task() {  # <task-id>
+  local meta="$STATE/$1.meta"
+  [ -f "$meta" ] || refuse "$1 has no owner record"
+  [ ! -f "$STATE/$1.closeout-due" ] || return 0
+  printf 'merged_at=%s\nspawn_gen=%s\n' "$(date +%s)" "$(fm_meta_get "$meta" spawn_gen)" \
+    > "$STATE/$1.closeout-due"
+}
+
+run_due() {
+  local lock="$STATE/.closeout-due.lock" mark id now merged tried out rc why
+  [ "$(head -n 1 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/auto-closeout" 2>/dev/null)" != off ] || return 0
+  fm_lock_try_acquire "$lock" || return 0
+  trap 'fm_lock_release "$STATE/.closeout-due.lock"' EXIT
+  for mark in "$STATE"/*.closeout-due; do
+    [ -f "$mark" ] || continue
+    id=${mark##*/}
+    id=${id%.closeout-due}
+    valid_id "$id" || continue
+    if [ -f "$STATE/$id.meta" ]; then
+      [ "$(fm_meta_get "$STATE/$id.meta" spawn_gen)" = "$(entry "$mark" spawn_gen)" ] \
+        || { rm -f "$mark"; continue; }
+    else
+      [ -f "$DATA/$id/closeout.receipt" ] || { rm -f "$mark"; continue; }
+    fi
+    now=$(date +%s)
+    merged=$(entry "$mark" merged_at)
+    tried=$(entry "$mark" attempted_at)
+    [ "$((now - ${merged:-0}))" -ge "${FM_CLOSEOUT_GRACE_SECS:-300}" ] || continue
+    [ -z "$tried" ] || [ "$((now - tried))" -ge "${FM_CLOSEOUT_RETRY_SECS:-1800}" ] || continue
+    rc=0
+    out=$("${BASH_SOURCE[0]}" "$id" --merged 2>&1 </dev/null) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      rm -f "$mark"
+      continue
+    fi
+    why=$(printf '%s\n' "$out" | grep -m 1 -E '^(REFUSED|error|kept|closeout incomplete)' \
+      || printf '%s\n' "$out" | tail -n 1)
+    printf 'merged_at=%s\nspawn_gen=%s\nattempted_at=%s\nkept=%s\n' \
+      "$merged" "$(entry "$mark" spawn_gen)" "$now" "$why" > "$mark"
+    printf 'closeout kept %s: %s\n' "$id" "$why"
+  done
+}
+
+# Reasons to keep a merged task that teardown does not judge.
+keep_merged() {
+  local status=0
+  [ "$(fm_meta_get "$META" kind)" = ship ] || { echo "kept: not a ship task"; return 0; }
+  # shellcheck source=bin/fm-classify-lib.sh
+  . "$SCRIPT_DIR/fm-classify-lib.sh"
+  [ -z "$(status_open_decisions "$STATE/$ID.status")" ] \
+    || { echo "kept: the task holds an open decision"; return 0; }
+  "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent >/dev/null 2>&1 || status=$?
+  case "$status" in
+    1|3) return 1 ;;
+    0) echo "kept: an open decision is held for the captain" ;;
+    *) echo "kept: whether a decision is held could not be read" ;;
+  esac
+}
+
 ID=
+MERGED=0
 LEGACY=()
 case "${1:-}" in
   --help|-h) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
-  ''|-*|.*|*[!A-Za-z0-9._-]*) usage ;;
-  *) ID=$1; shift ;;
+  queue)
+    if [ "$#" -ne 2 ] || ! valid_id "$2"; then usage; fi
+    queue_task "$2"; exit ;;
+  due) [ "$#" -eq 1 ] || usage; run_due; exit ;;
+  ''|-*) usage ;;
+  *) valid_id "$1" || usage; ID=$1; shift ;;
 esac
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --merged) MERGED=1; shift ;;
     --legacy-record) LEGACY=(--legacy-record); shift ;;
     *) usage ;;
   esac
@@ -80,6 +163,9 @@ if [ -f "$META" ]; then
     ship|scout) ;;
     *) refuse "$ID is a ${kind:-unrecorded} task; closeout handles ship and scout tasks only" ;;
   esac
+  if [ "$MERGED" -eq 1 ] && keep_merged; then
+    exit 1
+  fi
   worktree=$(fm_meta_get "$META" worktree)
   project=$(fm_meta_get "$META" project)
   # A pool slot another task claims now holds that task's work: never read it.
