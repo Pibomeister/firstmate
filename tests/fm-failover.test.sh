@@ -544,6 +544,24 @@ codex_signin_screen() {
   Press enter to continue
 SCREEN
 }
+# The screen codex-cli 0.172.0 draws for a folder it was never told to trust.
+codex_trust_screen() {
+  cat <<'SCREEN'
+  Folder access
+  /lab/wt
+
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings
+  can run code automatically, even without a model request. Continue only if you trust these files. Your trust
+  decision will be saved.
+
+› 1. Trust and continue
+  2. Back to Agent Command Center
+
+  enter continue · esc back
+SCREEN
+}
+# The frame codex-cli 0.172.0 draws while booting, before it knows it must sign in.
+CODEX_BOOT_SCREEN=$'› Ask Codex to do anything\n  ? for shortcuts'
 COMPOSER_SCREEN=$'Read the brief and started on the parser.\n\n❯ \n  ? for shortcuts'
 
 test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
@@ -571,8 +589,28 @@ test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
 
   reset_lab
   make_worker w7 claude
+  codex_trust_screen > "$SCREENS/w7.screen"
+  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session at the Codex folder-trust screen: $OUT"
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=trust' 'an untrusted folder waits on trust'
+  assert_not_contains "$OUT" 'switched task=w7' 'a session at folder trust is not reported as switched'
+
+  reset_lab
+  make_worker w7 claude
+  printf '%s\n' "$CODEX_BOOT_SCREEN" > "$SCREENS/w7.screen"
+  codex_signin_screen > "$SCREENS/w7.later"
+  # The menu replaces the boot frame well after the first reads of it.
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 6; cp "$SCREENS/w7.later" "$SCREENS/w7.screen" ) &
+  local swap=$!
+  FM_FAILOVER_SETTLE_SECS=15 fo worker w7 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=sign-in' 'a boot frame composer does not end the check'
+
+  reset_lab
+  make_worker w7 claude
   printf '%s\n' "$COMPOSER_SCREEN" > "$SCREENS/w7.screen"
-  FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
   expect_code 0 "$RC" "a new session at its composer: $OUT"
   assert_equals 'switched task=w7 from=claude to=codex reason=rate_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" 'a session past its launch prompts is switched'
 

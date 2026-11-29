@@ -597,23 +597,37 @@ launch_gone() {
   [ "$(fm_backend_agent_alive "$b" "$t" 2>/dev/null)" = dead ]
 }
 
+# codex_trust_screen <screen>: 0 when it ends on codex-cli 0.172.0's
+# folder-trust menu, which the shared prompt detectors do not read.
+codex_trust_screen() {
+  printf '%s\n' "$1" | fm_wd_strip_ansi | LC_ALL=C awk '
+    NF { r[++n] = $0 }
+    END {
+      if (r[n] !~ /^[ \t]*enter continue · esc back[ \t]*$/) exit 1
+      for (i = n - 1; i > 0 && i >= n - 4; i--) if (r[i] ~ /^[ \t]*((›|>)[ \t]*)?1\. Trust and continue[ \t]*$/) exit 0
+      exit 1
+    }'
+}
+
 # A relaunch that returned success proved a running agent, not a session past
 # its launch prompts. launch_settle <task> <harness> reads the new screen every
 # FM_FAILOVER_SETTLE_POLL seconds (3) for up to FM_FAILOVER_SETTLE_SECS (45; 0
-# skips the check), never past FM_FAILOVER_DEADLINE. It sets LAUNCH to:
+# skips the check), never past FM_FAILOVER_DEADLINE. A composer row does not
+# end the window, because a harness can draw one while booting, before its
+# launch prompt. It sets LAUNCH to:
 #   waiting=<kind>  a prompt showed on the last read. A prompt is any dialog
 #                   fm_wd_pane_dialog names, any screen
-#                   bin/fm-permission-prompt.sh gives a verdict, or any
-#                   human-only step fm_wd_human_step names, such as a sign-in.
-#   ok              no prompt showed. Two reads in a row with a composer row
-#                   and no prompt end the window early.
+#                   bin/fm-permission-prompt.sh gives a verdict, any
+#                   human-only step fm_wd_human_step names, such as a sign-in,
+#                   or the Codex folder-trust menu (`trust`).
+#   ok              no prompt showed on the last read.
 #   gone            the new endpoint is proven gone.
 #   unverified      no screen could be read; three failed reads in a row end
 #                   the window early.
 # Nothing is typed.
 LAUNCH=ok
 launch_settle() {  # <task> <harness>
-  local id=$1 h=$2 settle poll end left got screen dialog verdict step clear=0 miss=0
+  local id=$1 h=$2 settle poll end left got screen dialog verdict step miss=0
   LAUNCH=ok
   settle=$(int_or "${FM_FAILOVER_SETTLE_SECS:-}" 45)
   poll=$(int_or "${FM_FAILOVER_SETTLE_POLL:-}" 3)
@@ -639,18 +653,12 @@ launch_settle() {  # <task> <harness>
       dialog=$(fm_wd_pane_dialog "$screen" "$h" 2>/dev/null) || dialog=
       verdict=$(printf '%s\n' "$screen" | bash "$SCRIPT_DIR/fm-permission-prompt.sh" classify --harness "$h" 2>/dev/null) || verdict=
       step=$(fm_wd_human_step "$screen" 2>/dev/null) || step=
+      ! codex_trust_screen "$screen" || step=trust
       if [ -n "$dialog$verdict$step" ]; then
-        clear=0
         [ -n "$dialog" ] || dialog=$(printf '%s' "$verdict" | tr '\t' '-')
         LAUNCH="waiting=$(tok "${dialog:-$step}")"
       else
         LAUNCH=ok
-        if printf '%s\n' "$screen" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eq "$FM_WD_PROMPT_RE"; then
-          clear=$((clear + 1))
-          [ "$clear" -lt 2 ] || return 0
-        else
-          clear=0
-        fi
       fi
     else
       miss=$((miss + 1))
