@@ -6,11 +6,11 @@
 #
 # Usage:
 #   FM_HOME=<main-home> fm-host-audit.sh [run]
-#       One audit. A schedule runs this every 6 hours.
+#       One audit for a 6-hour cadence.
 #   FM_HOME=<main-home> fm-host-audit.sh run --dry-run
 #       Print the same report and name what would be sent. Writes no report or
-#       heartbeat, sends no wake or order, and records nothing, so a hand run
-#       can never stand in for the scheduled one.
+#       heartbeat, sends no wake or order, and records nothing, so this run
+#       never stands in for one that publishes.
 #   fm-host-audit.sh --help
 #
 # Levels: ok, note (in the report only), wake (one check wake in the main
@@ -59,8 +59,9 @@
 #                   server than this process addresses, is unknown.
 #
 # Owners are the task records of FM_HOME and of every local secondmate home its
-# data/secondmates.md reaches. When any of them cannot be read, ownership and
-# claims are unknown. Remote homes are audited on their own host.
+# data/secondmates.md reaches. When any of them cannot be read, or a registry
+# line starts with "- " and does not parse, ownership and claims are unknown.
+# Remote homes are audited on their own host.
 #
 # Time: the whole run is bounded by budget_secs, a tenth of it (at most 30 s)
 # held back for writing the result; every external probe gets the smaller of
@@ -98,8 +99,8 @@
 #   budget_secs=300 probe_secs=10 scan_load_per_core=6
 #   worktree_roots=$HOME/orca/workspaces   (colon list)
 #
-# Exit status: 0 the audit ran and was published, whatever it found; 1 it was
-# refused or could not publish or send; 2 usage error.
+# Exit status: 0 a real run was published, or a dry run only printed, whatever
+# it found; 1 it was refused or could not publish or send; 2 usage error.
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_HOST_AUDIT_VOLUME,
 # FM_HOST_AUDIT_CORES and FM_HOST_AUDIT_MEMINFO.
 set -u
