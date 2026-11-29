@@ -39,7 +39,7 @@ SH
 # The case environment, as env(1) arguments.
 cap_vars() {
   CAP_VARS=(PATH="$C/fakebin:$PATH" TMPDIR="$C/tmp" FM_ORCA_CLI_CACHE_DIR="$C/cache"
-    FM_ORCA_CLI_CACHE="${CACHE:-0}" FM_BLIP_RETRY_MAX_OUTPUT_BYTES=4096
+    FM_ORCA_CLI_CACHE="${CACHE:-0}" FM_ORCA_CLI_CACHE_TTL=120 FM_BLIP_RETRY_MAX_OUTPUT_BYTES=4096
     FAKE_MODE="${MODE:-small}" FAKE_COUNT="$C/count" FAKE_STARTED="$C/started")
 }
 
