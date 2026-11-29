@@ -15,6 +15,13 @@
 # Git-ignored files are not saved; the closeout receipt lists them at removal.
 # Stashes live in the main clone and are untouched.
 #
+# "On a remote" follows teardown's landed-work rule: every remote of the copy
+# except the one named no-mistakes (the local gate mirror) counts, and a remote
+# whose URL is a local path still counts. Each is fetched afresh, with prune,
+# into a scratch repository, so the project's own remote-tracking refs are never
+# trusted or changed; a commit counts as on a remote only if a branch that fetch
+# confirmed reaches it. A remote that cannot be fetched refuses.
+#
 # The branch is exported as a bundle of what no remote holds, to
 # data/salvage/<id>/, and copied over ssh to the host named on the first line of
 # config/salvage-host, under firstmate-salvage/<project>/ in that account's home.
@@ -24,9 +31,10 @@
 # the copy's files must match the fetched tree exactly.
 #
 # Refusals, each before or without touching the copy: an unreadable owner
-# record or copy, a pool slot another task claims, a pending merge, rebase,
-# cherry-pick, revert or bisect, a file over 50 MB, a snapshot over 500 MB, a
-# nested repository whose files would not be saved, no configured host, an
+# record or copy, a remote that cannot be fetched, a pool slot another task
+# claims, a pending merge, rebase, cherry-pick, revert or bisect, a file over
+# 50 MB, a staged or changed one included, a snapshot over 500 MB, a nested
+# repository whose files would not be saved, no configured host, an
 # existing salvage/<id> holding other content, and any failed check. A refusal
 # after the branch exists leaves the branch, because it only keeps commits.
 # A copy that is clean and whose head is on a remote needs nothing: the receipt
@@ -116,6 +124,8 @@ WORK=
 trap 'rm -f "$list"; [ -z "$WORK" ] || rm -rf "$WORK"' EXIT
 fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-files -z -m -o --exclude-standard > "$list" 2>/dev/null \
   || refuse "the copy's changed files could not be listed"
+fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" diff --cached --name-only -z HEAD >> "$list" 2>/dev/null \
+  || refuse "the copy's staged files could not be listed"
 while IFS= read -r -d '' name; do
   file="$worktree/$name"
   [ -f "$file" ] && [ ! -L "$file" ] || continue
@@ -127,6 +137,20 @@ done < "$list"
 
 mkdir -p "$DATA/salvage/$ID" || refuse "cannot create $DATA/salvage/$ID"
 WORK=$(mktemp -d "$DATA/salvage/$ID/.work.XXXXXX") || refuse "no scratch folder"
+
+# A scratch repository that borrows the project's objects holds the only
+# remote-tracking refs salvage trusts, each fetched afresh with prune.
+scratch="$WORK/scratch"
+git init -q "$scratch" || refuse "no scratch repository"
+printf '%s/objects\n' "$common" > "$scratch/.git/objects/info/alternates"
+remotes=$(g remote) || refuse "the copy's remotes could not be listed"
+for r in $remotes; do
+  [ "$r" != no-mistakes ] || continue
+  url=$(g remote get-url "$r" 2>/dev/null) || refuse "remote $r could not be refreshed"
+  fm_run_timed 60 env GIT_TERMINAL_PROMPT=0 git -C "$scratch" fetch --quiet --prune --no-tags --no-recurse-submodules \
+    "$url" "+refs/heads/*:refs/remotes/$r/*" </dev/null >/dev/null 2>&1 || refuse "remote $r could not be refreshed"
+done
+sg() { git -C "$scratch" "$@"; }
 idx="$WORK/index"
 real_index=$(g rev-parse --path-format=absolute --git-path index)
 if [ -f "$real_index" ]; then
@@ -141,7 +165,7 @@ nested=$(g diff-tree -r --no-commit-id HEAD "$tree" | awk '$2 == "160000" { sub(
 [ -z "$nested" ] || refuse "$nested is a nested repository whose files would not be saved"
 
 head_tree=$(g rev-parse "HEAD^{tree}")
-unpushed=$(g rev-list --count HEAD --not --remotes) || refuse "the copy's unpushed commits could not be counted"
+unpushed=$(sg rev-list --count "$head" --not --remotes) || refuse "the copy's unpushed commits could not be counted"
 receipt() {  # <fields...>
   {
     printf 'salvage v1 task=%s\n' "$ID"
@@ -190,17 +214,16 @@ else
 fi
 
 bundle="$DATA/salvage/$ID/$ID-${commit:0:12}.bundle"
-fm_run_timed 600 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" bundle create -q "$WORK/b" "$REF" --not --remotes >/dev/null 2>&1 \
+sg update-ref "$REF" "$commit" || refuse "the bundle could not be created"
+fm_run_timed 600 git -C "$scratch" bundle create -q "$WORK/b" "$REF" --not --remotes >/dev/null 2>&1 \
   || refuse "the bundle could not be created"
 bsize=$(wc -c < "$WORK/b" | tr -d ' ')
 [ "$bsize" -le "$MAX_TOTAL" ] || refuse "the bundle is $bsize bytes, over the $MAX_TOTAL-byte limit"
 
-# Restore check: fetch into a scratch repository that borrows the history the
-# remote already holds. That repository sees the project's objects too, so the
-# bundle's own pack is indexed alone and must hold every object it owes.
-scratch="$WORK/scratch"
-git init -q "$scratch" || refuse "no scratch repository"
-printf '%s/objects\n' "$common" > "$scratch/.git/objects/info/alternates"
+# Restore check: fetch into the scratch repository, which holds the history the
+# remotes already hold. That repository sees the project's objects too, so the
+# bundle's own pack is indexed again in a second repository, its thin deltas
+# resolved from those bases, and must hold every object the bundle owes.
 git -C "$scratch" bundle verify -q "$WORK/b" >/dev/null 2>&1 || refuse "the bundle does not verify"
 git -C "$scratch" fetch -q "$WORK/b" "$REF:refs/heads/r" 2>/dev/null || refuse "the bundle could not be fetched"
 [ "$(git -C "$scratch" rev-parse refs/heads/r)" = "$commit" ] || refuse "the bundle holds another commit"
@@ -208,9 +231,11 @@ header=$(LC_ALL=C awk '{ n += length($0) + 1 } /^$/ { print n; exit }' "$WORK/b"
 case "$header" in ''|*[!0-9]*) refuse "the bundle header could not be read" ;; esac
 tail -c +"$((header + 1))" "$WORK/b" > "$WORK/p.pack" || refuse "the bundle pack could not be read"
 git init -q "$WORK/alone" || refuse "no scratch repository"
-git -C "$WORK/alone" index-pack -o "$WORK/p.idx" "$WORK/p.pack" >/dev/null 2>&1 || refuse "the bundle pack does not index"
-git show-index < "$WORK/p.idx" | awk '{print $2}' | LC_ALL=C sort > "$WORK/have"
-g rev-list --objects "$commit" --not --remotes | cut -d' ' -f1 | LC_ALL=C sort > "$WORK/need"
+printf '%s/.git/objects\n%s/objects\n' "$scratch" "$common" > "$WORK/alone/.git/objects/info/alternates"
+phash=$(git -C "$WORK/alone" index-pack --fix-thin --stdin < "$WORK/p.pack" 2>/dev/null | awk '{print $NF}')
+[ -n "$phash" ] && [ -f "$WORK/alone/.git/objects/pack/pack-$phash.idx" ] || refuse "the bundle pack does not index"
+git show-index < "$WORK/alone/.git/objects/pack/pack-$phash.idx" | awk '{print $2}' | LC_ALL=C sort > "$WORK/have"
+sg rev-list --objects "$commit" --not --remotes | cut -d' ' -f1 | LC_ALL=C sort > "$WORK/need"
 [ -s "$WORK/need" ] && [ -z "$(LC_ALL=C comm -23 "$WORK/need" "$WORK/have")" ] || refuse "the bundle is missing objects"
 
 sum=$(sha256_of "$WORK/b") || refuse "the bundle checksum could not be read"

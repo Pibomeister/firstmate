@@ -309,6 +309,97 @@ test_a_copy_that_changes_during_salvage_refuses() {
   pass "a copy that changes while salvage runs is refused, not half saved"
 }
 
+test_a_deltified_edit_is_restored() {
+  new_case delta
+  seq 1 3000 > "$CLONE/long.txt"
+  git_q -C "$CLONE" add long.txt
+  git_q -C "$CLONE" commit -q -m long
+  git_q -C "$CLONE" push -q origin main 2>/dev/null
+  git_q -C "$WT" merge -q --ff-only main
+  git_q -C "$WT" push -q origin fm/task 2>/dev/null
+  printf 'committed\n' >> "$WT/long.txt"
+  git_q -C "$WT" commit -q -am "edit long"
+  printf 'working\n' >> "$WT/long.txt"
+  local before copy restore
+  before=$(copy_state)
+  salvage
+  [ "$RC" -eq 0 ] || fail "salvage of an edit to a long file failed: $OUT"
+  [ "$(copy_state)" = "$before" ] || fail "salvage changed the copy"
+  copy=$(field second_copy)
+  restore="$TMP_ROOT/delta/restored"
+  git_q clone -q "$ORIGIN" "$restore" 2>/dev/null
+  git_q -C "$restore" fetch -q "$REMOTE/${copy#fleet-two:}" "salvage/task:refs/heads/r" \
+    || fail "the second copy does not restore onto the remote's history"
+  git_q -C "$restore" checkout -q r
+  cmp -s "$restore/long.txt" "$WT/long.txt" || fail "the restored long file differs from the copy"
+  pass "an edit stored as a delta against pushed history is saved and restored exactly"
+}
+
+test_a_staged_large_file_refuses() {
+  new_case staged
+  head -c 300 /dev/zero > "$WT/big.bin"
+  git_q -C "$WT" add big.bin
+  local before
+  before=$(copy_state)
+  salvage FM_TEST_SEAM=1 FM_SALVAGE_MAX_FILE_BYTES=200
+  expect_refused_untouched "$before" "staged file limit"
+  assert_contains "$OUT" "big.bin" "the refusal does not name the staged file"
+  pass "a large file that is staged and unchanged since refuses under the file limit"
+}
+
+test_a_commit_only_on_the_gate_mirror_is_saved() {
+  new_case gate
+  local gate="$TMP_ROOT/gate/gate.git" head copy
+  git_q init -q --bare "$gate"
+  git_q -C "$WT" remote add no-mistakes "$gate"
+  printf 'two\n' > "$WT/b.txt"
+  git_q -C "$WT" add b.txt
+  git_q -C "$WT" commit -q -m parked
+  git_q -C "$WT" push -q no-mistakes fm/task 2>/dev/null
+  head=$(git -C "$WT" rev-parse HEAD)
+  salvage
+  [ "$RC" -eq 0 ] || fail "salvage failed: $OUT"
+  assert_not_contains "$OUT" "nothing to save" "a commit only on the gate mirror counted as pushed"
+  assert_equals "$(field salvage_commit)" "$head" "the parked commit is not saved"
+  copy=$(field second_copy)
+  git_q clone -q "$ORIGIN" "$TMP_ROOT/gate/restored" 2>/dev/null
+  git_q -C "$TMP_ROOT/gate/restored" fetch -q "$REMOTE/${copy#fleet-two:}" "salvage/task:refs/heads/r" \
+    || fail "the second copy does not restore onto origin's history"
+  assert_equals "$(git -C "$TMP_ROOT/gate/restored" rev-parse r)" "$head" "the restored branch is not the parked commit"
+  pass "a commit pushed only to the local gate mirror is still saved"
+}
+
+test_a_deleted_remote_branch_does_not_count_as_pushed() {
+  new_case pruned
+  local head
+  printf 'two\n' > "$WT/b.txt"
+  git_q -C "$WT" add b.txt
+  git_q -C "$WT" commit -q -m closed
+  git_q -C "$WT" push -q origin fm/task 2>/dev/null
+  git_q -C "$CLONE" fetch -q origin
+  git_q --git-dir="$ORIGIN" branch -D -q fm/task
+  git -C "$WT" rev-parse -q --verify refs/remotes/origin/fm/task >/dev/null || fail "the fixture lost its stale tracking ref"
+  head=$(git -C "$WT" rev-parse HEAD)
+  salvage
+  [ "$RC" -eq 0 ] || fail "salvage failed: $OUT"
+  assert_not_contains "$OUT" "nothing to save" "a stale tracking ref counted as pushed"
+  assert_equals "$(field salvage_commit)" "$head" "the commit of the deleted branch is not saved"
+  git -C "$WT" rev-parse -q --verify refs/remotes/origin/fm/task >/dev/null || fail "salvage pruned the project's own tracking refs"
+  pass "a commit whose remote branch was deleted is saved, not treated as pushed"
+}
+
+test_an_unreachable_remote_refuses() {
+  new_case unreachable
+  dirty_copy
+  git_q -C "$WT" remote add mirror "$TMP_ROOT/unreachable/missing.git"
+  local before
+  before=$(copy_state)
+  salvage
+  expect_refused_untouched "$before" "unreachable remote"
+  assert_contains "$OUT" "remote mirror could not be refreshed" "the refusal does not name the remote"
+  pass "a remote that cannot be refreshed refuses and leaves the copy as it is"
+}
+
 fm_test_run \
   test_a_dirty_copy_is_restored_from_the_second_copy \
   test_a_detached_copy_gets_a_branch_first \
@@ -321,4 +412,9 @@ fm_test_run \
   test_an_existing_salvage_branch_is_never_moved \
   test_another_tasks_pool_slot_refuses \
   test_a_nested_repository_refuses \
-  test_a_copy_that_changes_during_salvage_refuses
+  test_a_copy_that_changes_during_salvage_refuses \
+  test_a_deltified_edit_is_restored \
+  test_a_staged_large_file_refuses \
+  test_a_commit_only_on_the_gate_mirror_is_saved \
+  test_a_deleted_remote_branch_does_not_count_as_pushed \
+  test_an_unreachable_remote_refuses
