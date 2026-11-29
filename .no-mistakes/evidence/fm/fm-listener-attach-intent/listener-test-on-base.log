@@ -1,0 +1,2 @@
+ok - gate capture remains recoverable until explicit handling; reconciliation and acknowledgements are idempotent
+not ok - CI readiness waited for a terminal run instead

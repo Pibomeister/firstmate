@@ -1,0 +1,226 @@
+Live run of bin/fm-procevent-no-mistakes.sh + bin/fm-procevent.sh runner (real 60s retry, no sleep shim).
+Synthetic inputs: emulated no-mistakes CLI and tmux; disposable task homes; branch fm/fm-vel-v1 with HEAD moved past the run head.
+
+## after first retry: waiting listeners have captured nothing
+gate attaches=2 captured=0
+accept attaches=2 captured=0
+down attaches=2 captured=0
+hang attaches=2 captured=0
+ci-green attaches=2 captured=0
+ci-none attaches=2 captured=0
+ci-fixing attaches=2 captured=0
+hold attaches=2 captured=0
+## real attach timestamps, gate case (60s interval)
+22:12:02 axi run --wait 24h
+22:13:02 axi run --wait 24h
+
+
+--- baserepro: attaches=1 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+calls:       1 axi run --wait 24h;
+
+--- gate: attaches=3 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    run:
+      id: "RUN1"
+      branch: fm/fm-vel-v1
+      status: running
+      head: "cc9faea7"
+      findings: none
+      steps[2]{step,status,findings,duration_ms}:
+        review,completed,0,0
+        ci,pending,0,0
+    gate:
+      step: review
+calls:       3 axi run --wait 24h;      3 axi status;      2 daemon status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- accept: attaches=3 captured=1
+classify: checks-passed
+    attachment-exit: 0
+    outcome: checks-passed
+calls:       3 axi run --wait 24h;      2 axi status;      2 daemon status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- down: attaches=3 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    run:
+      id: "RUN1"
+      branch: fm/fm-vel-v1
+      status: running
+      head: "cc9faea7"
+      findings: none
+      steps[2]{step,status,findings,duration_ms}:
+        review,completed,0,0
+        ci,pending,0,0
+calls:       3 axi run --wait 24h;      3 axi status;      3 daemon status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- hang: attaches=4 captured=0
+calls:       4 axi run --wait 24h;      4 axi status;      4 daemon status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- ci-green: attaches=3 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    ci-checks: green
+    run:
+      id: "RUN1"
+      branch: fm/fm-vel-v1
+      status: running
+      head: "cc9faea7"
+      findings: none
+      steps[2]{step,status,findings,duration_ms}:
+        review,completed,0,0
+        ci,running,0,0
+calls:       3 axi logs --step ci --run RUN1 --full;      3 axi run --wait 24h;      3 axi status;      2 daemon status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- ci-none: attaches=3 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    ci-checks: no-checks
+    run:
+      id: "RUN1"
+      branch: fm/fm-vel-v1
+      status: running
+      head: "cc9faea7"
+      findings: none
+      steps[2]{step,status,findings,duration_ms}:
+        review,completed,0,0
+        ci,running,0,0
+calls:       3 axi logs --step ci --run RUN1 --full;      3 axi run --wait 24h;      3 axi status;      2 daemon status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- ci-fixing: attaches=3 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    ci-checks: green
+    run:
+      id: "RUN1"
+      branch: fm/fm-vel-v1
+      status: running
+      head: "cc9faea7"
+      findings: none
+      steps[2]{step,status,findings,duration_ms}:
+        review,completed,0,0
+        ci,running,0,0
+calls:       1 axi logs --step ci --run RUN1 --full;      3 axi run --wait 24h;      3 axi status;      2 daemon status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- hold: attaches=2 captured=1
+classify: checks-passed
+    attachment-exit: 0
+    outcome: checks-passed
+calls:       2 axi run --wait 24h;
+HEAD before=cc9faea7db after=cc9faea7db dirty=0
+
+--- norun: attaches=1 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    current_branch: fm/fm-vel-v1
+    runs_on_current_branch: 0
+calls:       1 axi run --wait 24h;      1 axi status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- otherbranch: attaches=1 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    run:
+      id: "RUN1"
+      branch: fm/other
+      status: running
+      head: "cc9faea7"
+      findings: none
+      steps[2]{step,status,findings,duration_ms}:
+        review,completed,0,0
+        ci,pending,0,0
+calls:       1 axi run --wait 24h;      1 axi status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- terminal: attaches=1 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    run:
+      id: "RUN1"
+      branch: fm/fm-vel-v1
+      status: completed
+      head: "cc9faea7"
+      findings: none
+      steps[2]{step,status,findings,duration_ms}:
+        review,completed,0,0
+        ci,completed,0,0
+    outcome: passed
+calls:       1 axi run --wait 24h;      1 axi status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- detached: attaches=1 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=none head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    run:
+      id: "RUN1"
+      branch: fm/fm-vel-v1
+      status: running
+      head: "cc9faea7"
+      findings: none
+      steps[2]{step,status,findings,duration_ms}:
+        review,completed,0,0
+        ci,pending,0,0
+calls:       1 axi run --wait 24h;      1 axi status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- statusfail: attaches=1 captured=1
+classify: error
+    attachment-exit: 2
+    error: "--intent or --intent-file is required to start a run"
+    help[1]: "Pass the user goal with --intent TEXT"
+    local-checkout: branch=fm/fm-vel-v1 head=4c5f7ed97fb7b8659cc4b18ca241680bdb268f0c
+    error: repo not initialized (run 'no-mistakes init' first)
+calls:       1 axi run --wait 24h;      1 axi status;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+--- otherr: attaches=1 captured=1
+classify: error
+    attachment-exit: 1
+    error: something else broke while driving the run
+calls:       1 axi run --wait 24h;
+HEAD before=4c5f7ed97f after=4c5f7ed97f dirty=0
+
+## task inbox record delivered for gate case
+schema=fm-task-inbox.v1
+at=2026-11-29T04:14:02Z
+body-terminator=1
+--
+No-mistakes advisory completion for task listen is captured at /tmp/fm-listen-live.a8bA9N/gate/state/procevent-inbox/nm-9406bf0376d7107fb22109d94dc68bb7.1.result (source nm-9406bf0376d7107fb22109d94dc68bb7 sequence 1). Read the capture and follow the completion-handling contract in your Definition of done. Check live run evidence before side effects. Source acknowledgement command: FM_HOME=/tmp/fm-listen-live.a8bA9N/gate {run-worktree}/bin/fm-procevent.sh handled nm-9406bf0376d7107fb22109d94dc68bb7 1.
