@@ -1,0 +1,25 @@
+== df ps git du sysctl all hang forever (budget_secs=60) load averages: 258.31 225.26 203.16
+exit=0 wall_s=1006
+measure=disk_free level=unknown free_gib=unknown volume=/System/Volumes/Data
+measure=disk_growth level=unknown lost_gib=unknown
+measure=load level=unknown per_core=unknown reason=no-ledger-row-in-last-hour
+measure=memory level=unknown swap_used_mib=unknown guard=ok
+measure=processes level=unknown total=unknown
+measure=stale_claims level=unknown dead=0 unknown=18 over_24h=0 over_72h=0 owners=read
+measure=working_copies level=unknown total=63 owned=19 unowned=44 landed=0 dirty=0 local_only=0 pushed=0 unknown=63 landed_unreleased=0 size_kib=partial:0
+skipped: 63 working copies not classified (time budget spent)
+skipped: 63 working-copy sizes (unreadable or out of time)
+host-audit-heartbeat v1 start=1795934807 end=1795935812 result=partial worst=ok unknown=7 host=Eduardos-MacBook-Pro-2
+== real probes, budget too small for this host (budget_secs=40) load averages: 126.32 132.97 157.81
+exit=1 wall_s=42
+measure=disk_free level=ok free_gib=121.0 volume=/System/Volumes/Data
+measure=disk_growth level=ok lost_gib=4.4 window_h=6 full_in_h=166.4
+measure=load level=wake per_core=8.18 cores=16
+measure=memory level=unknown swap_used_mib=0 guard=unknown
+measure=processes level=wake total=1812 rss_mib=88322 agents=64 live_tasks=2
+measure=stale_claims level=page dead=16 unknown=1 over_24h=3 over_72h=2 owners=read
+measure=working_copies level=unknown total=63 owned=19 unowned=44 landed=2 dirty=1 local_only=0 pushed=0 unknown=60 landed_unreleased=0 size_kib=skipped
+skipped: working-copy sizes (load per core 8.18 is over 6)
+skipped: 60 working copies not classified (time budget spent)
+host-audit: order not sent for stale_claims; recorded for the next run
+host-audit-heartbeat v1 start=1795935812 end=1795935854 result=failed worst=page unknown=2 host=Eduardos-MacBook-Pro-2

@@ -1,0 +1,19 @@
+ok - a healthy run writes one heartbeat and a report covering every measure
+ok - disk and growth readings follow the configured levels
+ok - load pages only after two audits in a row
+ok - memory follows swap and the memory guard's alarm
+ok - an unreadable or stale probe reads unknown
+ok - working copies and stale claims are classified without touching them
+ok - the release threshold wakes and an unreadable session stays unknown
+ok - a merge counts only for the current PR and a comparable head
+ok - a local-only task lands on the local default branch
+ok - a record on another tmux server is unknown
+ok - unreadable working-copy and claim inputs read unknown
+ok - a secondmate home is never release due
+ok - an unreadable home makes ownership unknown
+ok - processes are counted by kind and age against live tasks
+ok - an overloaded host skips the heavy scan and says so
+ok - the time budget bounds a hung probe
+ok - an order that cannot be sent in time is retried on a later run
+ok - a dry run writes and sends nothing, and a missing home is refused
+ok - a failed publication leaves a failed heartbeat

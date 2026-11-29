@@ -1,0 +1,1 @@
+host-audit-heartbeat v1 start=1795936409 end=1795936418 result=partial worst=wake unknown=3 host=Eduardos-MacBook-Pro-2

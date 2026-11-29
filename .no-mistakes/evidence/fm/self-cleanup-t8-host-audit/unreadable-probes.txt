@@ -1,0 +1,19 @@
+# injected: failing ps/df/sysctl, no tmux on PATH, empty host ledger, no memory-guard record, chmod 000 on one working copy and one status log
+exit=0
+host-audit report v1 start=1795934403 host=Eduardos-MacBook-Pro-2 home=$LAB
+measure=disk_free level=unknown free_gib=unknown volume=/System/Volumes/Data
+measure=disk_growth level=unknown lost_gib=unknown
+measure=load level=unknown per_core=unknown reason=no-ledger-row-in-last-hour
+measure=memory level=unknown swap_used_mib=unknown guard=unknown
+measure=processes level=unknown total=unknown
+measure=stale_claims level=unknown dead=0 unknown=18 over_24h=0 over_72h=0 owners=read
+measure=working_copies level=unknown total=62 owned=19 unowned=43 landed=59 dirty=1 local_only=1 pushed=1 unknown=0 landed_unreleased=1 size_kib=252
+skipped: working-copy directory cannot be read: $LAB/user/orca/workspaces/proj/extra1
+-- heartbeat:
+host-audit-heartbeat v1 start=1795934403 end=1795934575 result=partial worst=ok unknown=7 host=Eduardos-MacBook-Pro-2
+-- secondmate home unreadable:
+measure=processes level=unknown total=1755 rss_mib=95822 agents=65 live_tasks=unknown
+measure=stale_claims level=page dead=14 unknown=2 over_24h=1 over_72h=1 owners=unreadable
+measure=working_copies level=unknown total=62 owned=unknown unowned=unknown landed=59 dirty=1 local_only=1 pushed=1 unknown=0 landed_unreleased=unknown size_kib=skipped
+skipped: working-copy directory cannot be read: $LAB/user/orca/workspaces/proj/extra1
+skipped: working-copy sizes (load per core 8.18 is over 6)

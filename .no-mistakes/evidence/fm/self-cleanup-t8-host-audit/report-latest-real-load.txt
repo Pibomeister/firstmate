@@ -1,0 +1,92 @@
+host-audit report v1 start=1795934191 host=Eduardos-MacBook-Pro-2 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb
+measure=disk_free level=ok free_gib=125.2 volume=/System/Volumes/Data
+measure=disk_growth level=ok lost_gib=0.2 window_h=6 full_in_h=4677.1
+measure=load level=page per_core=8.18 cores=16
+measure=memory level=ok swap_used_mib=0 guard=ok
+measure=processes level=wake total=2142 rss_mib=93670 agents=62 live_tasks=2
+measure=stale_claims level=page dead=16 unknown=1 over_24h=3 over_72h=2 owners=read
+measure=working_copies level=wake total=63 owned=19 unowned=44 landed=60 dirty=1 local_only=1 pushed=1 unknown=0 landed_unreleased=17 size_kib=skipped
+skipped: working-copy sizes (load per core 8.18 is over 6)
+claim id=t-landed1 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed1
+claim id=t-landed10 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed10
+claim id=t-landed11 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed11
+claim id=t-landed12 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed12
+claim id=t-landed2 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed2
+claim id=t-landed3 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed3
+claim id=t-landed4 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed4
+claim id=t-landed5 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed5
+claim id=t-landed6 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed6
+claim id=t-landed7 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed7
+claim id=t-landed8 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed8
+claim id=t-landed9 age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed9
+claim id=t-merged age_h=0 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/merged
+claim id=t-old30 age_h=30 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/old30
+claim id=t-shell age_h=80 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/old80
+claim id=m-old age_h=90 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/mate worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/matecopy
+processes kind=agent count=62 rss_mib=30345 under_1h=10 under_24h=36 over_24h=16
+processes kind=mcp count=109 rss_mib=9482 under_1h=10 under_24h=64 over_24h=35
+processes kind=test count=25 rss_mib=2208 under_1h=25 under_24h=0 over_24h=0
+processes kind=other count=1946 rss_mib=51633 under_1h=692 under_24h=264 over_24h=990
+copy state=dirty owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/dirty
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra1
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra10
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra11
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra12
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra13
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra14
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra15
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra16
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra17
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra18
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra19
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra2
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra20
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra21
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra22
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra23
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra24
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra25
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra26
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra27
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra28
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra29
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra3
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra30
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra31
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra32
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra33
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra34
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra35
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra36
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra37
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra38
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra39
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra4
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra40
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra5
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra6
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra7
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra8
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/extra9
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed1
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed10
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed11
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed12
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed2
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed3
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed4
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed5
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed6
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed7
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed8
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/landed9
+copy state=landed owned=yes release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/live
+copy state=local_only owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/localonly
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/matecopy
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/merged
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/old30
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/old80
+copy state=landed owned=yes release_due=yes size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/paused
+copy state=pushed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/pushed
+copy state=landed owned=yes release_due=unknown size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/sockelse
+copy state=landed owned=no release_due=no size_kib=unmeasured path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.9Uwngb/user/orca/workspaces/proj/unowned

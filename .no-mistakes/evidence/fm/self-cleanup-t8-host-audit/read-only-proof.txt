@@ -1,0 +1,12 @@
+# after two real audits that reached wake and page levels
+protected files listed before=     658 after=     659 (records, status logs, every working-copy file, git refs/index/objects)
+differences (diff output):
+571a572
+> state/.watcher-down 41 1795934326
+tmux windows still present:
+  fm-t-live claude
+  fm-t-shell bash
+worktrees registered:       64
+captain-side order view:
+1795934189-baed408c pending kind=order age=3m deliveries=1 redeliveries=0/2 resend_due=no from=host-audit :: Host audit: owner records older than 72 hours have a dead session and no declared wait. The combined
+1795934325-81633cc9 pending kind=order age=56s deliveries=1 redeliveries=0/2 resend_due=no from=host-audit :: Host audit: load is at the page level on this host. Read /private/var/folders/93/6w1bxqxn2yb92mt6rmt

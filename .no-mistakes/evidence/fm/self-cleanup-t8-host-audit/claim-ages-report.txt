@@ -1,0 +1,15 @@
+host-audit report v1 start=1795936374 host=Eduardos-MacBook-Pro-2 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-host-audit-live.e8qLAZ/claims/home
+measure=disk_free level=ok free_gib=500.0 volume=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-host-audit-live.e8qLAZ/claims
+measure=disk_growth level=ok lost_gib=0.0 window_h=6 full_in_h=none
+measure=load level=ok per_core=0.50 cores=8
+measure=memory level=ok swap_used_mib=100 guard=ok
+measure=processes level=ok total=0 rss_mib=0 agents=0 live_tasks=0
+measure=stale_claims level=page dead=3 unknown=0 over_24h=2 over_72h=1 owners=read
+measure=working_copies level=ok total=0 owned=0 unowned=0 landed=0 dirty=0 local_only=0 pushed=0 unknown=0 landed_unreleased=0 size_kib=0
+claim id=day age_h=30 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-host-audit-live.e8qLAZ/claims/home worktree=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-host-audit-live.e8qLAZ/claims/workspaces/proj/day
+claim id=old age_h=80 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-host-audit-live.e8qLAZ/claims/home worktree=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-host-audit-live.e8qLAZ/claims/workspaces/proj/old
+claim id=young age_h=10 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-host-audit-live.e8qLAZ/claims/home worktree=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-host-audit-live.e8qLAZ/claims/workspaces/proj/young
+processes kind=agent count=0 rss_mib=0 under_1h=0 under_24h=0 over_24h=0
+processes kind=mcp count=0 rss_mib=0 under_1h=0 under_24h=0 over_24h=0
+processes kind=test count=0 rss_mib=0 under_1h=0 under_24h=0 over_24h=0
+processes kind=other count=0 rss_mib=0 under_1h=0 under_24h=0 over_24h=0

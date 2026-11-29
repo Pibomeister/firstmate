@@ -1,0 +1,17 @@
+tmpdir=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-host-audit-copies.yTW2X8
+PASS: ten-copy run exits 0
+PASS: ten clean gone copies are landed
+PASS: ten gone landed copies are unreleased
+PASS: ten unreleased copies stay under the default wake
+PASS: ten unreleased copies wake nobody
+PASS: eleven gone landed copies are unreleased
+PASS: eleven unreleased copies wake
+PASS: the wake names working copies
+PASS: the unreleased wake sends no order
+PASS: audit left every copy git-clean
+PASS: audit did not move any copy HEAD
+PASS: audit did not remove the eleventh copy
+PASS: real rerun exits 0
+PASS: real agent surplus wakes
+PASS: a processes wake on the real host sends no order
+FAILS=0

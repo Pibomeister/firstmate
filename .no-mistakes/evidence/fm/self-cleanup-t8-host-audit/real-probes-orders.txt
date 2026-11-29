@@ -1,0 +1,6 @@
+rc=0
+measure=processes level=wake total=1728 rss_mib=85376 agents=62 live_tasks=0
+measure=disk_free level=ok free_gib=120.6 volume=/System/Volumes/Data
+order_count=0
+--- wake ---
+1795936582	1	check	host-audit	check: host-audit: processes=wake report=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-host-audit-copies.yTW2X8/real/audit/report-latest.txt

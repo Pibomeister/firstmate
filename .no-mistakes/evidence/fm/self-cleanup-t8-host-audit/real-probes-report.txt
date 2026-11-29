@@ -1,0 +1,12 @@
+host-audit report v1 start=1795936409 host=Eduardos-MacBook-Pro-2 home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-host-audit-live.e8qLAZ/real/home
+measure=disk_free level=ok free_gib=120.8 volume=/System/Volumes/Data
+measure=disk_growth level=unknown lost_gib=unknown reason=no-ledger-row-at-window-start
+measure=load level=unknown per_core=unknown reason=no-ledger-row-in-last-hour
+measure=memory level=unknown swap_used_mib=0 guard=unknown
+measure=processes level=wake total=1596 rss_mib=84329 agents=62 live_tasks=0
+measure=stale_claims level=ok dead=0 unknown=0 over_24h=0 over_72h=0 owners=read
+measure=working_copies level=ok total=0 owned=0 unowned=0 landed=0 dirty=0 local_only=0 pushed=0 unknown=0 landed_unreleased=0 size_kib=0
+processes kind=agent count=62 rss_mib=28190 under_1h=10 under_24h=36 over_24h=16
+processes kind=mcp count=105 rss_mib=9337 under_1h=8 under_24h=62 over_24h=35
+processes kind=test count=3 rss_mib=29 under_1h=3 under_24h=0 over_24h=0
+processes kind=other count=1426 rss_mib=46770 under_1h=172 under_24h=264 over_24h=990
