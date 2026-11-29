@@ -235,9 +235,11 @@ FM_WD_USAGE_LIMIT_RE='^[^a-z]*(you( have|.{1,3}ve)? (hit your ([a-z0-9-]+ ){0,2}
 FM_WD_MODEL_SWITCH_RE='^[^a-z]*(switch (to )?((a|another) )?model|switch to another account)'
 # An option row only a limit picker offers. Claude Code 2.1.323 states the
 # limit in the transcript above its picker, so the picker's own rows carry no
-# limit sentence and its option rows are the evidence. Two independent rows,
-# either of which carries the verdict; neither is a row a spend prompt has.
-FM_WD_LIMIT_OPTION_RE='(^|[^a-z])wait for (the |your )?([a-z0-9-]+ ){0,2}limit to reset|(^|[^a-z])continue automatically at '
+# limit sentence and its option rows are the evidence. Either of the rows
+# `Stop and wait for limit to reset` and
+# `Wait here, then continue automatically at <time>` carries the verdict by
+# itself; neither is a row a spend prompt has.
+FM_WD_LIMIT_OPTION_RE='^[^a-z]*(stop and wait for limit to reset[^a-z]*$|wait here, then continue automatically at [^ ])'
 FM_WD_QUOTA_STATUS_RE='quota (floor|exhausted|is exhausted|at 0|limit|wall)|(hit|reached|at) (the |a |its )?quota|rate.?limited|rate limit (hit|reached)|usage limit (hit|reached)|out of (credits|quota)|credits (are )?(exhausted|at 0|empty)'
 # Rows that open by reporting a provider refusal the agent cannot work through:
 # an HTTP 429 or rate-limit error, or a billing, credit, past-due, subscription,

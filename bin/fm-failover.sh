@@ -612,7 +612,7 @@ launch_gone() {
 # Nothing is typed.
 LAUNCH=ok
 launch_settle() {  # <task> <harness>
-  local id=$1 h=$2 settle poll end left screen dialog verdict clear=0 miss=0
+  local id=$1 h=$2 settle poll end left got screen dialog verdict clear=0 miss=0
   LAUNCH=ok
   settle=$(int_or "${FM_FAILOVER_SETTLE_SECS:-}" 45)
   poll=$(int_or "${FM_FAILOVER_SETTLE_POLL:-}" 3)
@@ -625,7 +625,12 @@ launch_settle() {  # <task> <harness>
     left=$(( end - $(now) ))
     [ "$left" -ge 1 ] || left=1
     [ "$left" -le 10 ] || left=10
-    if screen=$(fm_run_timed_fn "$left" launch_screen "$id" 2>/dev/null </dev/null); then
+    got=1
+    screen=$(fm_run_timed_fn "$left" launch_screen "$id" 2>/dev/null </dev/null) || got=0
+    if launch_gone "$id"; then
+      LAUNCH=gone
+      return 0
+    elif [ "$got" = 1 ]; then
       miss=0
       dialog=$(fm_wd_pane_dialog "$screen" "$h" 2>/dev/null) || dialog=
       verdict=$(printf '%s\n' "$screen" | bash "$SCRIPT_DIR/fm-permission-prompt.sh" classify --harness "$h" 2>/dev/null) || verdict=
@@ -641,9 +646,6 @@ launch_settle() {  # <task> <harness>
           clear=0
         fi
       fi
-    elif launch_gone "$id"; then
-      LAUNCH=gone
-      return 0
     else
       miss=$((miss + 1))
       [ "$miss" -lt 3 ] || return 0

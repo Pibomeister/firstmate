@@ -566,6 +566,16 @@ test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
   assert_not_contains "$OUT" 'switched task=w7' 'a dead launch is never switched'
   assert_not_contains "$(cat "$LAB/state/dispatch-log.tsv" 2>/dev/null)" 'to=codex reason=rate_limit' 'a dead launch is not in the dispatch log as a switch'
   no_lost_work w7 'a launch that ended'
+
+  reset_lab
+  make_worker w7 claude
+  rm -f "$SCREENS"/*
+  printf '%s\n' "$COMPOSER_SCREEN" > "$SCREENS/w7.screen"
+  touch "$SCREENS/w7.gone"
+  FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 1 "$RC" "a dead agent behind a readable screen is a failure: $OUT"
+  assert_contains "$OUT" 'failed task=w7 to=codex rc=launch_gone' 'a readable screen does not hide a dead agent'
+  assert_not_contains "$OUT" 'switched task=w7' 'a dead agent behind a readable screen is never switched'
   rm -f "$SCREENS"/*
   pass 'worker relaunch: waiting on a prompt is relaunched not switched, a composer is switched, an unread screen is unverified, a dead launch fails'
 }
@@ -605,6 +615,18 @@ test_worker_hands_a_secondmate_to_supervisor_failover() {
   fo worker mate
   expect_code 3 "$RC" "the attempt bound for a second mate: $OUT"
   expect_code 4 "$(supervisor_calls)" "supervisor failover calls under the attempt bound"
+
+  reset_lab
+  fm_write_secondmate_meta "$LAB/state/mate.meta" "$LAB" '' alpha claude
+  supervisor_answers 0 'replaced scope=secondmate:mate harness=codex model=gpt-5.5 via=runtime_switch'
+  printf '%s\n' "$COMPOSER_SCREEN" > "$SCREENS/mate.screen"
+  touch "$SCREENS/mate.gone"
+  FM_FAILOVER_SETTLE_SECS=30 fo worker mate --reason rate_limit
+  expect_code 1 "$RC" "a second mate whose new agent ended at launch: $OUT"
+  assert_contains "$OUT" 'failed task=mate to=codex:gpt-5.5 rc=launch_gone' 'the dead second mate launch is a failure'
+  assert_not_contains "$OUT" 'switched task=mate' 'a dead second mate launch is never switched'
+  assert_not_contains "$(cat "$LAB/state/dispatch-log.tsv" 2>/dev/null)" 'task=mate from=claude' 'a dead second mate launch is not logged as a switch'
+  rm -f "$SCREENS"/mate.screen "$SCREENS"/mate.gone
 
   reset_lab
   fm_write_secondmate_meta "$LAB/state/mate.meta" "$LAB" '' alpha claude
