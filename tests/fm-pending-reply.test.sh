@@ -40,8 +40,9 @@
 #      caps at 120 characters without splitting one under any caller locale
 #  20. One tick is bounded: it returns within its budget with 2145 records
 #      needing work, rotates so every record is serviced over successive passes,
-#      scans only the status lines naming a correlation, and bounds a hung
-#      remote observation
+#      scans only the status lines naming a correlation, retries a failed
+#      escalation scan, bounds a hung remote observation, and replaces an
+#      unusable observation budget
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1681,15 +1682,15 @@ seed_open_records() {  # <state> <count> <task>
 
 # Run one tick in the background and fail if it has not returned within <secs>.
 tick_must_return_within() {  # <secs> <state> <label>
-  local secs=$1 state=$2 label=$3 pid i=0
+  local secs=$1 state=$2 label=$3 pid deadline
+  deadline=$((SECONDS + $1))
   fm_pending_reply_tick "$state" &
   pid=$!
-  while [ "$i" -lt $((secs * 10)) ]; do
+  while [ "$SECONDS" -lt "$deadline" ]; do
     case "$(ps -p "$pid" -o stat= 2>/dev/null)" in
       ''|Z*) wait "$pid" 2>/dev/null || true; return 0 ;;
     esac
     sleep 0.1
-    i=$((i + 1))
   done
   kill -TERM "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null || true
@@ -1839,6 +1840,75 @@ test_status_scans_evaluate_only_lines_naming_the_correlation() {
   pass "status scans evaluate only the lines that name the correlation"
 }
 
+test_escalation_scan_evaluates_only_lines_naming_the_correlation() {
+  (
+    local home state corr rec calls count kind payload prefix found busy
+    home=$(setup_parent long-escalation)
+    state="$home/state"
+    calls="$home/calls.log"
+    corr=$(fm_pending_reply_create "$home" "$state" hibit "long escalation")
+    rec=$(fm_pending_reply_path "$state" "$corr")
+    busy="pending-reply-recovery-busy: task=hibit pending-reply-id=$corr request=long escalation busy since 1, holder"
+    fm_pending_reply_set "$rec" recovery_busy_escalation_payload "$busy"
+    fm_pending_reply_set "$rec" recovery_delivery_outcome failed
+    eval "original_$(declare -f status_line_verb)"
+    # shellcheck disable=SC2329
+    status_line_verb() {
+      printf 'x\n' >> "$calls"
+      original_status_line_verb "$@"
+    }
+    for kind in missed delivery-unknown recovery-delivery recovery-busy; do
+      payload=$(fm_pending_reply_escalation_payload "$rec" "$kind")
+      for prefix in "blocked [key=pending-reply-$corr]:" 'blocked:'; do
+        awk 'BEGIN { for (i = 0; i < 400; i++) print "blocked [key=pending-reply-other]: pending-reply-missed: pending-reply-id=other " i }' \
+          > "$state/hibit.status"
+        printf '%s %s\n' "$prefix" "$payload" >> "$state/hibit.status"
+        : > "$calls"
+        found=$(fm_pending_reply_escalation_line "$state/hibit.status" "$rec" "$corr")
+        [ "$found" = "$prefix $payload" ] || fail "$kind escalation under '$prefix' not found: $found"
+        count=$(wc -l < "$calls" | tr -d ' ')
+        [ "$count" -le 1 ] || fail "the escalation scan evaluated $count lines, not only its 1 candidate"
+      done
+    done
+
+    fm_pending_reply_set "$rec" phase resolved
+    fm_pending_reply_set "$rec" escalated_epoch 4700
+    # shellcheck disable=SC2329
+    grep() {
+      case " $* " in *" -F "*) return 2 ;; esac
+      command grep "$@"
+    }
+    fm_pending_reply_close_escalation "$state" "$corr" && fail "a failed escalation scan must report failure"
+    [ -z "$(fm_pending_reply_get "$rec" escalation_closed_epoch)" ] \
+      || fail "a failed escalation scan must not record the close"
+    unset -f grep
+    fm_pending_reply_close_escalation "$state" "$corr" || fail "the retried close failed"
+    [ -n "$(fm_pending_reply_get "$rec" escalation_closed_epoch)" ] || fail "the retried close was not recorded"
+    command grep -Fq "pending-reply-resolved: task=hibit pending-reply-id=$corr" "$state/hibit.status" \
+      || fail "the retried close appended no resolution"
+  ) || fail "escalation scan cost regression failed"
+  pass "the escalation scan evaluates only the lines that name the correlation"
+}
+
+test_tick_replaces_an_unusable_observation_budget() {
+  (
+    local home state value
+    home=$(setup_parent observe-budget)
+    # shellcheck disable=SC2329
+    fm_pending_reply_backend_observation() { printf 'busy'; }
+    for value in abc 0 00; do
+      state="$home/state-$value"
+      seed_open_records "$state" 1 hibit
+      fm_write_secondmate_meta "$state/hibit.meta" "$home/hibit" "sess:fm-hibit"
+      # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+      export FM_PENDING_REPLY_OBSERVE_BUDGET=$value
+      fm_pending_reply_tick "$state"
+      [ "$(serviced_count "$state")" = 1 ] || fail "observe budget '$value' lost a finished observation"
+    done
+  ) || fail "observation budget validation regression failed"
+  pass "an unusable observation budget falls back to the default"
+}
+
 test_tick_bounds_a_hung_remote_observation() {
   (
     local home state
@@ -1857,6 +1927,8 @@ test_tick_bounds_a_hung_remote_observation() {
     export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data"
     export FM_SSH_BIN="$home/fakebin/ssh" FM_PENDING_REPLY_OBSERVE_BUDGET=2
     tick_must_return_within 60 "$state" "hung remote observation"
+    export FM_PENDING_REPLY_OBSERVE_BUDGET=0
+    tick_must_return_within 60 "$state" "hung remote observation with a zero budget"
   ) || fail "remote observation bound regression failed"
   pass "a hung remote observation cannot hold the tick"
 }
@@ -2512,6 +2584,8 @@ test_tick_leaves_settled_records_alone
 test_tick_returns_within_its_budget_with_a_large_open_store
 test_tick_services_every_record_over_successive_passes
 test_status_scans_evaluate_only_lines_naming_the_correlation
+test_escalation_scan_evaluates_only_lines_naming_the_correlation
+test_tick_replaces_an_unusable_observation_budget
 test_tick_bounds_a_hung_remote_observation
 test_correlations_reuse_only_for_matching_open_task
 test_tick_end_to_end_missed_then_escalate

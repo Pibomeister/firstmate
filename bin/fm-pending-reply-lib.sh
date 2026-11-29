@@ -123,9 +123,11 @@
 # starts no further record once it has run FM_PENDING_REPLY_TICK_BUDGET seconds,
 # and always services at least one. It therefore runs that long plus the one
 # record in flight: its lock waits, backend observation and recovery send are
-# each bounded, and its report scans hand the shell only lines naming its
-# correlation, while its other file reads are not timed and grow with those
-# files. state/.pending-reply-tick-cursor holds the name of the last record
+# each bounded, and its report and escalation-line scans hand the shell only
+# lines naming its correlation, while its other file reads, including the
+# decision fold (status_open_decisions) and the exact-line retry check
+# (status_event_recorded) over the whole parent status log, are not timed and
+# grow with those files. state/.pending-reply-tick-cursor holds the name of the last record
 # a cut-short pass started, written before the work so a record that takes the
 # watcher down is not first again. The next pass starts after that name and
 # wraps, so a record needing work waits at most for the records between the
@@ -149,7 +151,8 @@
 #                                 one tick starts no further record; 0 means
 #                                 one record per tick
 #   FM_PENDING_REPLY_OBSERVE_BUDGET  default 20; bound on one backend
-#                                 observation, local or remote
+#                                 observation, local or remote; zero or invalid
+#                                 values use 20
 
 # This directive does double duty: it also binds _FM_PENDING_REPLY_LIB_DIR as
 # the bin/ source prefix so the deliberately undirected lazy sources below
@@ -641,13 +644,13 @@ fm_pending_reply_line_resolves() {  # <line> <corr_id>
   fm_pending_reply_text_has_corr "$line" "$corr"
 }
 
-# Print the lines of <file> naming <corr_id>'s token; extra grep flags precede.
+# Print the lines of <file> containing <text>; extra grep flags precede.
 # Narrows a long log before the predicate decides, and returns 0 for no match
 # but nonzero when the file could not be scanned.
-fm_pending_reply_token_lines() {  # <file> <corr_id> [grep-flag]...
-  local file=$1 corr=$2 rc=0
+fm_pending_reply_matching_lines() {  # <file> <text> [grep-flag]...
+  local file=$1 text=$2 rc=0
   shift 2
-  LC_ALL=C grep -a -F "$@" -e "$(fm_pending_reply_corr_token "$corr")" -- "$file" 2>/dev/null || rc=$?
+  LC_ALL=C grep -a -F "$@" -e "$text" -- "$file" 2>/dev/null || rc=$?
   [ "$rc" -le 1 ]
 }
 
@@ -656,7 +659,7 @@ fm_pending_reply_token_lines() {  # <file> <corr_id> [grep-flag]...
 fm_pending_reply_find_resolve_line() {  # <status-file> <corr_id>
   local status_file=$1 corr=$2 line matches
   [ -f "$status_file" ] || return 0
-  matches=$(fm_pending_reply_token_lines "$status_file" "$corr") || return 1
+  matches=$(fm_pending_reply_matching_lines "$status_file" "$(fm_pending_reply_corr_token "$corr")") || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     if fm_pending_reply_line_resolves "$line" "$corr"; then
@@ -1080,7 +1083,7 @@ fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
   # have enqueued, so its outcome is unknown and reconciled as such, never
   # recorded as failed (which would invite a duplicate repost).
   budget=${FM_PENDING_REPLY_SEND_BUDGET:-120}
-  case "$budget" in '' | *[!0-9]* | 0) budget=120 ;; esac
+  case "$budget" in '' | *[!0-9]* | 0*) budget=120 ;; esac
   command -v fm_run_timed >/dev/null 2>&1 || . "$_FM_PENDING_REPLY_LIB_DIR/fm-timeout-lib.sh"
   # The send's stderr is kept: a lease refusal names the lock holder there.
   send_err=$(mktemp "${TMPDIR:-/tmp}/fm-pending-reply-send.XXXXXX") || send_err=/dev/null
@@ -1346,13 +1349,16 @@ fm_pending_reply_escalation_payload() {  # <record-path> <kind>
 # unkeyed escalation is matched and closed under the shared default key while
 # that exact escalation remains open. If an unrelated decision has since taken
 # over that key, the close is withheld so the unrelated decision is not cleared.
+# Nonzero means the scan failed, which is not the same as no escalation line.
 fm_pending_reply_escalation_line() {  # <status-file> <record-path> <corr_id>
-  local status_file=$1 rec=$2 corr=$3 line found='' kind payload own_key untimed
+  local status_file=$1 rec=$2 corr=$3 line found='' kind payload own_key untimed verb matches
   [ -f "$status_file" ] || return 0
   [ "$(fm_pending_reply_get "$rec" corr_id)" = "$corr" ] || return 0
   own_key=$(fm_pending_reply_escalation_key "$corr")
+  matches=$(fm_pending_reply_matching_lines "$status_file" "pending-reply-id=$corr") || return 1
   while IFS= read -r line || [ -n "$line" ]; do
-    [ "$(status_line_verb "$line")" = blocked ] || continue
+    status_line_verb "$line" verb
+    [ "$verb" = blocked ] || continue
     _fm_status_untimed "$line" untimed
     for kind in missed delivery-unknown recovery-delivery recovery-busy; do
       payload=$(fm_pending_reply_escalation_payload "$rec" "$kind") || continue
@@ -1361,7 +1367,7 @@ fm_pending_reply_escalation_line() {  # <status-file> <record-path> <corr_id>
         "blocked [key=$own_key]: $payload "*|"blocked: $payload "*) found=$line; break ;;
       esac
     done
-  done < "$status_file"
+  done < <(printf '%s\n' "$matches")
   printf '%s' "$found"
 }
 
@@ -1403,7 +1409,7 @@ _fm_pending_reply_close_escalation_locked() {  # <state-dir> <corr_id>
   [ -z "$closed" ] || return 0
   parent_status=$(fm_pending_reply_get "$rec" parent_status)
   [ -n "$parent_status" ] || return 1
-  escalation=$(fm_pending_reply_escalation_line "$parent_status" "$rec" "$corr")
+  escalation=$(fm_pending_reply_escalation_line "$parent_status" "$rec" "$corr") || return 1
   if [ -n "$escalation" ]; then
     key=$(_fm_decision_key "$escalation") || key=''
     note=$(status_line_note "$escalation")
@@ -1581,7 +1587,8 @@ fm_pending_reply_detect_wrong_home() {  # <state-dir> <corr_id> <secondmate-home
     fi
     sighting_base=$(fm_pending_reply_sighting_encode "$status_file" 0) || continue
     sighting_base=${sighting_base%:0}
-    matches=$(fm_pending_reply_token_lines "$status_file" "$corr" -n) || { scan_failed=1; continue; }
+    matches=$(fm_pending_reply_matching_lines "$status_file" "$(fm_pending_reply_corr_token "$corr")" -n) \
+      || { scan_failed=1; continue; }
     while IFS= read -r line || [ -n "$line" ]; do
       [ -n "$line" ] || continue
       line_no=${line%%:*}
@@ -1746,11 +1753,13 @@ _fm_pending_reply_select_needing_work() {  # <record-path>...
 # tick note above allows.
 fm_pending_reply_tick() {  # <state-dir>
   local state=$1 dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
-  local observation observation_task found i budget started cursor_file cursor='' serviced=0 cut_short=0
+  local observation observation_task found i budget observe_budget started cursor_file cursor='' serviced=0 cut_short=0
   local -a observation_tasks=() observation_values=() records=() selected=() later=() earlier=()
   started=$SECONDS
   budget=${FM_PENDING_REPLY_TICK_BUDGET:-30}
   case "$budget" in '' | *[!0-9]*) budget=30 ;; esac
+  observe_budget=${FM_PENDING_REPLY_OBSERVE_BUDGET:-20}
+  case "$observe_budget" in '' | *[!0-9]* | 0*) observe_budget=20 ;; esac
   FM_PENDING_REPLY_TICK_LEASE_BUSY=0
   dir=$(fm_pending_reply_dir "$state")
   [ -d "$dir" ] || return 0
@@ -1878,13 +1887,13 @@ fm_pending_reply_tick() {  # <state-dir>
           # unknown for this cycle instead of holding the watcher here.
           command -v fm_run_timed_fn >/dev/null 2>&1 || . "$_FM_PENDING_REPLY_LIB_DIR/fm-timeout-lib.sh"
           if [ -n "$remote_host" ]; then
-            observation=$(fm_run_timed "${FM_PENDING_REPLY_OBSERVE_BUDGET:-20}" env FM_BLIP_READ=1 \
+            observation=$(fm_run_timed "$observe_budget" env FM_BLIP_READ=1 \
               "$_FM_PENDING_REPLY_LIB_DIR/fm-on.sh" "$task_id" \
               fm-remote-secondmate-control.sh observe "$task_id" < /dev/null 2>/dev/null) \
               || observation=unknown
             case "$observation" in busy|idle|fallback-idle|unknown) ;; *) observation=unknown ;; esac
           else
-            observation=$(fm_run_timed_fn "${FM_PENDING_REPLY_OBSERVE_BUDGET:-20}" \
+            observation=$(fm_run_timed_fn "$observe_budget" \
               fm_pending_reply_backend_observation "$backend" "$target" "$label" "$harness") \
               || observation=unknown
             case "$observation" in busy|idle|fallback-idle|unknown) ;; *) observation=unknown ;; esac
