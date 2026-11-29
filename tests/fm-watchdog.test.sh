@@ -6737,7 +6737,7 @@ test_supervisor_failover_replaces_a_limit_stopped_primary_once() {
   assert_grep "env: home=$H backend=tmux flag=1 lock=$LOCKPID store=unset" "$H/failover.log" \
     "the home, backend, watchdog flag, and observed lock pid are passed: $(cat "$H/failover.log")"
   assert_grep 'CAPTAIN ORDERS at handoff' "$H/handoff.seen" "the handoff document carries the open captain orders block"
-  assert_grep 'stays open in its own terminal' "$H/handoff.seen" "the handoff document says the earlier session was left open"
+  assert_grep 'stopped at a usage limit.' "$H/handoff.seen" "the handoff document says why the earlier session stopped"
   assert_grep 'replaced: harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=60 runway=through_reset' "$H/state/watchdog/actions.tsv" \
     "the ledger names the replacement runtime: $(ledger | cut -f4-8)"
   assert_not_contains "$(ledger)" "$H/claude" "the ledger must not carry an account store path"

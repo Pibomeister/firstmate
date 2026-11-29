@@ -2217,7 +2217,7 @@ wd_page_captain_autowait() {
 wd_handle_captain_autowait() {
   local next="The watchdog does not kill or relaunch the primary. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually."
   if wd_will_try_failover; then
-    next="The watchdog does not kill the primary. It will try a successor; check the failover rows in $LEDGER for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually."
+    next="The watchdog will try a successor; check the failover rows in $LEDGER for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually."
   fi
   wd_gap "usage-limit auto-wait on $O_TAG; the primary takes no turns until the reset. $next"
   wd_page_captain_autowait
@@ -2231,7 +2231,8 @@ wd_handle_captain_autowait() {
 # bin/fm-supervisor-failover.sh for it once; that script owns the candidate
 # order, the quota verdicts, and the replacement, and never signs in, spends,
 # or edits an account pin. A primary is replaced through the verified handoff,
-# which never kills the earlier session; a second mate is relaunched by its
+# whose acknowledgement closes the earlier session's terminal
+# (bin/fm-handoff-close.sh owns that proof); a second mate is relaunched by its
 # parent home. The start runs to its end inside this pass, bounded by
 # relaunch-timeout-secs. One start per supervisor per failover-secs, whatever
 # its outcome, so a refused or failed attempt is not repeated in a loop.
@@ -2275,7 +2276,7 @@ wd_supervisor_failover() {  # <symptom>
       return 0
     fi
     {
-      printf '\nThe earlier session stopped at a usage limit and stays open in its own terminal; it was not closed.\n'
+      printf '\nThe earlier session stopped at a usage limit.\n'
       printf '\nCAPTAIN ORDERS at handoff (%s):\n%s\n' "$(fm_wd_iso "$(wd_now)")" "${orders:-none open.}"
     } >> "$doc"
     wd_rec "$id" "$symptom" failover pending "start supervisor failover for the primary; old_pid=$O_LOCK_PID handoff=$doc"
