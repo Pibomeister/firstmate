@@ -1,0 +1,27 @@
+== S1 runaway 'yes x' with default 32 MiB cap
+rc=1 stdout_bytes=0 secs=1
+fm-blip-retry: stdout exceeded the 33554432-byte cap; output discarded
+fm-blip-retry folders left:        0
+== S1b runaway on stderr, small cap 1000
+rc=1
+fm-blip-retry: stderr exceeded the 1000-byte cap; output discarded
+stderr_bytes=      67
+== S2 output exactly at cap passes through, rc preserved
+rc=0 out=[0123456789]
+hi
+rc=7
+== S3 caller traps and variables untouched
+V=1
+trap -- 'echo caller-exit-trap-ran' EXIT
+caller-exit-trap-ran
+== S4 SIGKILL'd caller leaks; next call sweeps dead, keeps live and old-format
+after kill: fm-blip-retry.86589.qlMVBY
+after next call: fm-blip-retry.80229.LIVEZZ fm-blip-retry.OLDFMT 
+== S5 TERM to caller removes folder
+SHOULD-NOT-PRINT
+caller rc=0
+dead-call folders: 0
+== S6 Ctrl-C (INT to fg process group) stops the calling script and removes folder
+caller died by signal 2 exit None
+CALLER-CONTINUED printed: False
+dead-call folders: 0
