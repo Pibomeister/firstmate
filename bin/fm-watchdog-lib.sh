@@ -127,7 +127,8 @@
 #       the paragraph just above the options counts; an unnumbered picker's
 #       cursor row is its option row. A tool permission dialog
 #       (fm_wd_pane_dialog `permission`) and a Codex command-approval or
-#       hook-review dialog (fm_wd_codex_dialog) never count. A composer rule or
+#       hook-review dialog (fm_wd_codex_dialog) never count. Codex's sign-in
+#       menu is `sign-in`. A composer rule or
 #       `? for shortcuts` footer below the prompt excludes every later row,
 #       including multiline drafts with empty rows. Without a prompt in the
 #       window, that same boundary excludes the whole window. Otherwise only
@@ -775,6 +776,19 @@ fm_wd_human_step() {  # <screen>
   # approval dialog is one too, though fm_wd_pane_dialog does not read it.
   [ "$(fm_wd_pane_dialog "$1")" != permission ] || return 1
   ! fm_wd_codex_dialog "$1" >/dev/null || return 1
+  # Codex CLI 0.172.0's sign-in menu: a `Sign in` option under the cursor and
+  # its lowercase footer as the last row. Its `Device Code` option would
+  # otherwise read as a verification code.
+  if printf '%s\n' "$1" | fm_wd_strip_ansi | LC_ALL=C awk '
+    NF { r[++n] = $0 }
+    END {
+      if (r[n] !~ /^[ \t]*Press enter to continue[ \t]*$/) exit 1
+      for (i = n - 1; i > 0 && i >= n - 13; i--) if (r[i] ~ /^[ \t]*(›|>)[ \t]*[0-9]+\.[ \t]+Sign in /) exit 0
+      exit 1
+    }'; then
+    printf 'sign-in\n'
+    return 0
+  fi
   while IFS=$'\t' read -r tag row; do
     row=$(fm_wd_lower "$row")
     printf '%s' "$row" | LC_ALL=C grep -Eq "$FM_WD_HS_AUTH_ERROR_RE" && { printf 'sign-in\n'; return 0; }

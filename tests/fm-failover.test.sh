@@ -525,6 +525,25 @@ add_dir_screen() {
  Enter to confirm · Esc to cancel
 SCREEN
 }
+# The screen codex-cli 0.172.0 draws on a store that never signed in.
+codex_signin_screen() {
+  cat <<'SCREEN'
+  Welcome to Codex, OpenAI's command-line coding agent
+
+  Choose how you want to use Codex.
+
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+
+  3. Sign in another way
+     Use an API key or another provider
+
+  Press enter to continue
+SCREEN
+}
 COMPOSER_SCREEN=$'Read the brief and started on the parser.\n\n❯ \n  ? for shortcuts'
 
 test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
@@ -541,6 +560,14 @@ test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
   assert_contains "$(cat "$LAB/state/.failover-w7")" $'switched\tclaude\tcodex' 'the runtime change is in the ledger'
   assert_contains "$(cat "$LAB/state/dispatch-log.tsv")" 'task=w7 from=claude to=codex reason=rate_limit' 'the runtime change is in the dispatch log'
   no_lost_work w7 'a relaunch that waits on a prompt'
+
+  reset_lab
+  make_worker w7 claude
+  codex_signin_screen > "$SCREENS/w7.screen"
+  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session at the Codex sign-in menu: $OUT"
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=sign-in' 'a signed-out successor waits at sign-in'
+  assert_not_contains "$OUT" 'switched task=w7' 'a session at sign-in is not reported as switched'
 
   reset_lab
   make_worker w7 claude

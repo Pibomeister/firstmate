@@ -602,8 +602,9 @@ launch_gone() {
 # FM_FAILOVER_SETTLE_POLL seconds (3) for up to FM_FAILOVER_SETTLE_SECS (45; 0
 # skips the check), never past FM_FAILOVER_DEADLINE. It sets LAUNCH to:
 #   waiting=<kind>  a prompt showed on the last read. A prompt is any dialog
-#                   fm_wd_pane_dialog names or any screen
-#                   bin/fm-permission-prompt.sh gives a verdict.
+#                   fm_wd_pane_dialog names, any screen
+#                   bin/fm-permission-prompt.sh gives a verdict, or any
+#                   human-only step fm_wd_human_step names, such as a sign-in.
 #   ok              no prompt showed. Two reads in a row with a composer row
 #                   and no prompt end the window early.
 #   gone            the new endpoint is proven gone.
@@ -612,7 +613,7 @@ launch_gone() {
 # Nothing is typed.
 LAUNCH=ok
 launch_settle() {  # <task> <harness>
-  local id=$1 h=$2 settle poll end left got screen dialog verdict clear=0 miss=0
+  local id=$1 h=$2 settle poll end left got screen dialog verdict step clear=0 miss=0
   LAUNCH=ok
   settle=$(int_or "${FM_FAILOVER_SETTLE_SECS:-}" 45)
   poll=$(int_or "${FM_FAILOVER_SETTLE_POLL:-}" 3)
@@ -637,9 +638,11 @@ launch_settle() {  # <task> <harness>
       miss=0
       dialog=$(fm_wd_pane_dialog "$screen" "$h" 2>/dev/null) || dialog=
       verdict=$(printf '%s\n' "$screen" | bash "$SCRIPT_DIR/fm-permission-prompt.sh" classify --harness "$h" 2>/dev/null) || verdict=
-      if [ -n "$dialog$verdict" ]; then
+      step=$(fm_wd_human_step "$screen" 2>/dev/null) || step=
+      if [ -n "$dialog$verdict$step" ]; then
         clear=0
-        LAUNCH="waiting=$(tok "${dialog:-$(printf '%s' "$verdict" | tr '\t' '-')}")"
+        [ -n "$dialog" ] || dialog=$(printf '%s' "$verdict" | tr '\t' '-')
+        LAUNCH="waiting=$(tok "${dialog:-$step}")"
       else
         LAUNCH=ok
         if printf '%s\n' "$screen" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eq "$FM_WD_PROMPT_RE"; then

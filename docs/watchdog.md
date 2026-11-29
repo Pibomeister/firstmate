@@ -346,7 +346,9 @@ The watchdog never merges, never deploys, never spends beyond existing caps, nev
 - The only outward actions are a rate-limited self-heal issue through `bin/fm-self-heal-issue.sh`, on the repository named in `issue-repo` and under that script's own publication gate, the away permission page, the primary usage-limit auto-wait page, and the daytime human-only-step page.
 - The away permission page goes only to the home's own [alert channels](wedge-alarm.md#channels), at most once per `nudge-secs` for the home pane and once per `nudge-secs` for each recorded ship or scout worker pane, and carries no dialog text.
 - A restart stops one session process and opens a new terminal; it never removes a worktree, branch, file, or task.
-- A supervisor failover stops no process: a primary keeps its session and its terminal, and the verified handoff accepts the watchdog only as a descendant of this code root's `bin/fm-watchdog.sh run` or `once`, for the live lock holder that pass observed.
+- A primary's supervisor failover types nothing into the earlier session.
+  The handoff acknowledgement closes its proven terminal, which ends the session; an unproven terminal stays open.
+  The verified handoff accepts the watchdog only as a descendant of this code root's `bin/fm-watchdog.sh run` or `once`, for the live lock holder that pass observed.
 - A worker permission prompt never gets a yes, Enter, a digit, or text.
   Escape goes only to a proven Claude tool-approval prompt, and credential, sign-in, spend, destructive, release, and owner-reserved prompts get no key and a `permission-prompt-hardstop` blocked line.
 - `tests/fm-watchdog.test.sh` proves each boundary with its own case, and `tests/fm-permission-prompt.test.sh` proves the worker permission-prompt route.
