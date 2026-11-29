@@ -1,0 +1,12 @@
+1..10
+ok - a landed task leaves nothing behind and its receipt lists each check
+ok - a refused cleanup changes nothing and exits non-zero
+ok - survivors are reported and a rerun completes the receipt
+ok - a check that cannot be read is unknown, never clean
+ok - every ignored entry is listed with its size
+ok - a terminal that cannot be read and a run with no branch are unknown
+ok - the validation check reads as many runs as the fleet's run reader
+ok - a pool slot another task claims is recorded as unknown, not read
+ok - a closeout stopped after cleanup finishes on a rerun
+ok - unknown tasks, secondmates and --force are refused
+FM_TEST_COMPLETE

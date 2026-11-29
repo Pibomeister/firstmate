@@ -1,0 +1,7 @@
+ok - only the closed task's stamped processes are stopped
+tests/fm-task-reap.test.sh: line 224: 38246 Killed: 9               env FM_TASK_ID="$id" FM_TASK_INBOX="$home/state/$id.inbox" node "$@" > /dev/null 2>&1
+ok - a live task or one without a receipt is never reaped
+ok - young processes and shared daemons are kept and reported
+ok - a PID whose start time changed is never signalled
+ok - the claude-mem worker, Paseo and zellij servers are spared
+ok - the age floor can be lowered only by the test seam

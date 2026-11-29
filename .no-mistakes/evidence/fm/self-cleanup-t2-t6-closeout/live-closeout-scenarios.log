@@ -1,0 +1,120 @@
+### LAB=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh
+
+### Scenario A: landed task, real tmux window with stamped node process, default one-hour floor
+stamped pids before:
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh
+p-live-a: already current
+teardown live-a complete (window firstmate:fm-live-a, worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/wt-live-a)
+Backlog: live-a just finished (this home keeps no markdown backlog at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/data/backlog.md). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/data/backlog.md - move live-a to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+closeout complete task=live-a receipt=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/data/live-a/closeout.receipt
+check terminal=gone
+check processes=gone
+check temp=gone
+check owner_record=gone
+check validation_run=gone
+exit=0
+--- receipt:
+closeout v1 task=live-a
+closed_at=2026-11-29T22:29:18Z
+outcome=landed
+kind=ship
+mode=direct-PR
+project=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/projects/p-live-a
+worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/wt-live-a
+tasktmp=
+backend=tmux
+target=firstmate:fm-live-a
+branch=fm/live-a
+head=4944f07dcd66ac60f1e7c3154ee039fb1db7e307
+pr=
+ignored 4 ignored/
+check terminal=gone
+check processes=gone
+check temp=gone
+check owner_record=gone
+check validation_run=gone
+result=complete
+--- meta exists? no  worktree exists? yes pending? no
+--- tmux windows now:
+keep
+
+### Scenario B: unlanded task is refused, nothing changed
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh
+REFUSED: worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/wt-live-b has work not on any remote and not landed.
+unpushed commits:
+4ccee09 wip
+Push the branch, land its PR, or get the captain's explicit OK to discard, then --force.
+exit=1
+meta exists? yes worktree? yes data dir? no
+tmux windows:
+keep
+fm-live-b
+--force refused:
+Usage:
+  fm-closeout.sh <task-id> [--legacy-record]
+  fm-closeout.sh --help
+
+exit=2
+
+### Scenario C: reaper without test seam keeps young process even if FM_TASK_REAP_MIN_AGE=0
+young pid=86550 task=live-a node -e setTimeout(function(){},300000)
+exit=3
+young pid 86550 still alive
+Usage:
+  fm-task-reap.sh task <task-id> [--dry-run]
+  fm-task-reap.sh --help
+
+--min-age exit=2
+Usage:
+  fm-task-reap.sh task <task-id> [--dry-run]
+  fm-task-reap.sh --help
+
+sweep exit=2
+unstamped decoy + seam floor 0: reaper stops stamped only
+reaped pid=86550 task=live-a node -e setTimeout(function(){},300000)
+/tmp/fm-closeout-live.sh: line 18: 86550 Terminated: 15          ( cd /; FM_TASK_ID=live-a FM_TASK_INBOX="$LAB/state/live-a.inbox" exec node -e 'setTimeout(function(){},300000)' )
+exit=0
+stamped 86550 gone
+decoy 92348 alive (good)
+reaper on live task refused:
+REFUSED: live-b is not closed (closeout receipt present and owner record gone are both required)
+exit=1
+
+### Scenario D: rerun closeout on closed task repeats checks
+closeout complete task=live-a receipt=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/data/live-a/closeout.receipt
+check terminal=gone
+check processes=gone
+check temp=gone
+check owner_record=gone
+check validation_run=gone
+exit=0
+pr=
+ignored 4 ignored/
+check terminal=gone
+check processes=gone
+check temp=gone
+check owner_record=gone
+check validation_run=gone
+result=complete
+
+### Scenario E: interrupted closeout (pending file only, owner record gone) finishes on rerun
+after kill: meta=no pending=yes receipt=no
+closeout complete task=live-e receipt=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.uyatMh/data/live-e/closeout.receipt
+check terminal=gone
+check processes=gone
+check temp=gone
+check owner_record=gone
+check validation_run=gone
+rerun exit=0
+branch=fm/live-e
+ignored 4 ignored/
+check terminal=gone
+check processes=gone
+check temp=gone
+check owner_record=gone
+check validation_run=gone
+result=complete
+pending left? no
+
+### cleanup
+lab removed
