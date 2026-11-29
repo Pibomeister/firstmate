@@ -2,21 +2,22 @@
 # Stop the processes a closed task left behind.
 #
 # Usage:
-#   fm-task-reap.sh task <task-id> [--min-age <seconds>] [--dry-run]
-#   fm-task-reap.sh sweep [--min-age <seconds>] [--dry-run]
+#   fm-task-reap.sh task <task-id> [--dry-run]
 #   fm-task-reap.sh --help
 #
-# task reaps one closed task; sweep reaps every closed task of this home.
+# task reaps one closed task of this home.
 # A task is closed when data/<id>/closeout.receipt starts with
 # "closeout v1 task=<id>" and state/<id>.meta is gone.
 #
 # A process belongs to a task only when its environment carries both stamps
 # fm-spawn exports: FM_TASK_ID=<id> and FM_TASK_INBOX=<this state>/<id>.inbox.
 # Never signalled: an unstamped process, this script and its ancestors, a
-# process younger than --min-age (default 3600), a shared daemon that only
-# inherited the stamp (no-mistakes daemon, lavish and chrome-devtools bridges,
-# claude-mem worker, tmux, herdr, Orca app, ssh-agent, gpg-agent), and a PID
-# whose start time changed between the listing and the signal.
+# process younger than one hour, a shared daemon that only inherited the stamp
+# (no-mistakes daemon, lavish and chrome-devtools bridges, claude-mem worker,
+# tmux, herdr, zellij server, Orca and Paseo apps and the paseo daemon,
+# ssh-agent, gpg-agent), and a PID whose start time changed between the listing
+# and the signal. Tests alone may lower the age floor, with FM_TEST_SEAM=1 and
+# FM_TASK_REAP_MIN_AGE=<seconds>.
 # Stamped processes get TERM, then KILL if they are still the same process.
 # macOS hides the environment of system binaries, so those are not seen here;
 # fm-teardown.sh's working-directory reap covers the ones inside the worktree.
@@ -123,11 +124,13 @@ shared_daemon() {  # <command>
   read -r w0 w1 w2 rest <<<"$1"
   case "${w0##*/}" in
     tmux|tmux:|herdr|ssh-agent|gpg-agent) return 0 ;;
-    no-mistakes) [ "$w1" != daemon ] || return 0 ;;
+    no-mistakes|paseo) [ "$w1" != daemon ] || return 0 ;;
+    zellij) case " $w1 $w2 $rest " in *" --server "*) return 0 ;; esac ;;
   esac
   for word in "$w0" "$w1" "$w2"; do
     case "$word" in
       */lavish-axi/*server.mjs|*chrome-devtools-axi-bridge.js|*/claude-mem/*worker-service.cjs) return 0 ;;
+      */thedotmack/plugin/scripts/*worker-service.cjs|*/Paseo.app/Contents/*) return 0 ;;
     esac
   done
   return 1
@@ -148,28 +151,26 @@ same_process() {  # <pid> <identity>
   [ "$now" = "$2" ]
 }
 
-MODE=
 TASK=
 MIN_AGE=3600
+if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+  case "${FM_TASK_REAP_MIN_AGE:-}" in ''|*[!0-9]*) ;; *) MIN_AGE=$FM_TASK_REAP_MIN_AGE ;; esac
+fi
 DRY_RUN=0
 case "${1:-}" in
-  task) MODE=task; TASK=${2:-}; valid_id "$TASK" || usage; shift 2 ;;
-  sweep) MODE=sweep; shift ;;
+  task) TASK=${2:-}; valid_id "$TASK" || usage; shift 2 ;;
   --help|-h) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
   *) usage ;;
 esac
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --min-age) case "${2:-}" in ''|*[!0-9]*) usage ;; esac; MIN_AGE=$2; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     *) usage ;;
   esac
 done
 
 STATE_REAL=$(cd "$STATE" 2>/dev/null && pwd -P) || refuse "no state directory at $STATE"
-if [ "$MODE" = task ]; then
-  closed "$TASK" || refuse "$TASK is not closed (closeout receipt present and owner record gone are both required)"
-fi
+closed "$TASK" || refuse "$TASK is not closed (closeout receipt present and owner record gone are both required)"
 
 listed=$(candidates) || refuse "the process table could not be read"
 skip=$(ancestors)
@@ -182,11 +183,7 @@ for pid in $listed; do
   # Start time first: if the PID is reused after this, the recheck sees it.
   identity=$(identity_of "$pid") || continue
   id=$(stamp_of "$pid") || continue
-  if [ "$MODE" = task ]; then
-    [ "$id" = "$TASK" ] || continue
-  else
-    closed "$id" || continue
-  fi
+  [ "$id" = "$TASK" ] || continue
   cmd=$(command_of "$pid") || continue
   label="pid=$pid task=$id $(printf '%.160s' "$cmd" | tr '\n' ' ')"
   if shared_daemon "$cmd"; then

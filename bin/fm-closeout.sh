@@ -2,22 +2,28 @@
 # Close a finished ship or scout task and prove that nothing of it survived.
 #
 # Usage:
-#   fm-closeout.sh <task-id> [--legacy-record] [--min-age <seconds>]
+#   fm-closeout.sh <task-id> [--legacy-record]
 #   fm-closeout.sh --help
 #
 # closeout runs bin/fm-teardown.sh, which alone decides whether the work has
 # landed and does the cleanup. It never passes --force. When teardown refuses,
-# closeout changes nothing, writes nothing and exits with teardown's status.
-# When the owner record is gone, closeout writes data/<id>/closeout.receipt and
-# checks the terminal, the task's stamped processes (bin/fm-task-reap.sh, which
-# stops them and owns the age floor --min-age overrides), the temp folders, the
-# owner record and a validation run still recorded for the branch. A check that
-# cannot be read is unknown, never clean.
+# closeout changes nothing, leaves nothing behind and exits with teardown's
+# status. Before teardown it writes data/<id>/closeout.pending with what the
+# task was, so a closeout interrupted after cleanup can be run again to finish.
+# When the owner record is gone, closeout writes data/<id>/closeout.receipt,
+# removes the pending file, and checks the terminal, the task's stamped
+# processes (bin/fm-task-reap.sh, which stops them and owns their age floor),
+# the temp folders, the owner record and a validation run still active for the
+# branch. A check that cannot be read, or that has no branch or terminal to
+# look for, is unknown, never clean; terminal=gone needs the backend to answer
+# that the terminal is absent.
 #
 # Receipt: "closeout v1 task=<id>" first, then what the task was (outcome, kind,
-# mode, project, worktree, branch, head, pr), the Git-ignored entries cleanup
-# did not save with their size in KiB, one "check <name>=gone|left|unknown" line
-# per check, the reaper's process lines, and result=complete|incomplete.
+# mode, project, worktree, branch, head, pr), every Git-ignored entry cleanup
+# did not save with its size in KiB or "unknown", one
+# "check <name>=gone|left|unknown" line per check, the reaper's process lines,
+# and result=complete|incomplete. A worktree that is a pool slot another task
+# now claims is not read: its branch, head and ignored entries are unknown.
 # Running closeout again on a closed task repeats the checks.
 #
 # Exit 0: closed and nothing is left. 3: closed, but a check is left or unknown.
@@ -34,13 +40,14 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
 
 usage() { sed -n '/^# Usage:/,/^#$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 refuse() { echo "REFUSED: $*" >&2; exit 1; }
 
 ID=
 LEGACY=()
-REAP_ARGS=()
 case "${1:-}" in
   --help|-h) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
   ''|-*|.*|*[!A-Za-z0-9._-]*) usage ;;
@@ -49,17 +56,20 @@ esac
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --legacy-record) LEGACY=(--legacy-record); shift ;;
-    --min-age) case "${2:-}" in ''|*[!0-9]*) usage ;; esac; REAP_ARGS=(--min-age "$2"); shift 2 ;;
     *) usage ;;
   esac
 done
 
 META="$STATE/$ID.meta"
 RECEIPT="$DATA/$ID/closeout.receipt"
+PENDING="$DATA/$ID/closeout.pending"
 FIELDS="closed_at outcome kind mode project worktree tasktmp backend target branch head pr"
 
-# field <key>: a header field of an existing receipt.
-field() { sed -n "s/^$1=//p" "$RECEIPT" | head -n 1; }
+# field <file> <key>: a header field of an existing receipt or pending file.
+field() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+
+# One line per name, so a newline inside a name cannot forge a receipt line.
+one_line() { printf '%s' "$1" | tr '\n' '?'; }
 
 header=
 ignored=
@@ -71,51 +81,79 @@ if [ -f "$META" ]; then
     *) refuse "$ID is a ${kind:-unrecorded} task; closeout handles ship and scout tasks only" ;;
   esac
   worktree=$(fm_meta_get "$META" worktree)
-  branch=$(git -C "$worktree" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  project=$(fm_meta_get "$META" project)
+  # A pool slot another task claims now holds that task's work: never read it.
+  readable=1
+  if fm_treehouse_pool_slot "$project" "$worktree"; then
+    fm_treehouse_slot_owner_state "$worktree" "$ID"
+    case "$FM_TREEHOUSE_SLOT_OWNER" in mine|absent) ;; *) readable=0 ;; esac
+  fi
+  branch=unknown
+  head=unknown
+  if [ "$readable" -eq 1 ]; then
+    branch=$(git -C "$worktree" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+    head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)
+  fi
   outcome=landed
   [ "$kind" != scout ] || outcome=reported
   header=$(
     printf 'closed_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'outcome=%s\nkind=%s\n' "$outcome" "$kind"
     printf 'mode=%s\n' "$(fm_meta_get "$META" mode)"
-    printf 'project=%s\n' "$(fm_meta_get "$META" project)"
+    printf 'project=%s\n' "$project"
     printf 'worktree=%s\n' "$worktree"
     printf 'tasktmp=%s\n' "$(fm_meta_get "$META" tasktmp)"
     printf 'backend=%s\n' "$(fm_backend_of_meta "$META")"
     printf 'target=%s\n' "$(fm_backend_target_of_meta "$META")"
     printf 'branch=%s\n' "$branch"
-    printf 'head=%s\n' "$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+    printf 'head=%s\n' "$head"
     printf 'pr=%s\n' "$(fm_meta_get "$META" pr)"
   )
   # Names and sizes of what cleanup will not save, read while the copy exists.
-  if entries=$(fm_run_timed 60 git -C "$worktree" ls-files --others --ignored --exclude-standard --directory 2>/dev/null); then
-    count=0
+  ignored=$'\n'"ignored unknown (the copy's ignored files could not be listed)"
+  [ "$readable" -eq 1 ] || ignored=$'\n'"ignored unknown (the copy is a pool slot another task claims)"
+  list="$DATA/$ID/.closeout-ignored.$$"
+  if [ "$readable" -eq 1 ] && mkdir -p "$DATA/$ID" \
+     && fm_run_timed 60 git -C "$worktree" ls-files -z --others --ignored --exclude-standard --directory > "$list" 2>/dev/null; then
+    ignored=
     deadline=$((SECONDS + 60))
-    while IFS= read -r entry; do
+    while IFS= read -r -d '' entry; do
       [ -n "$entry" ] || continue
-      count=$((count + 1))
-      [ "$count" -le 50 ] || continue
-      size=unknown
+      size=
       if [ "$SECONDS" -lt "$deadline" ]; then
         size=$(fm_run_timed $((deadline - SECONDS)) du -sk "$worktree/$entry" 2>/dev/null | awk '{print $1}')
       fi
-      ignored="$ignored"$'\n'"ignored ${size:-unknown} $entry"
-    done <<<"$entries"
-    [ "$count" -le 50 ] || ignored="$ignored"$'\n'"ignored-more $((count - 50))"
-  else
-    ignored=$'\n'"ignored unknown (the copy's ignored files could not be listed)"
+      ignored="$ignored"$'\n'"ignored ${size:-unknown} $(one_line "$entry")"
+    done < "$list"
+  fi
+  rm -f "$list"
+
+  # Enough to finish the closeout if it stops after cleanup; removed on refusal.
+  if ! { mkdir -p "$DATA/$ID" \
+         && printf 'closeout v1 task=%s\n%s%s\nresult=incomplete\n' "$ID" "$header" "$ignored" > "$PENDING.tmp" \
+         && mv -f "$PENDING.tmp" "$PENDING"; }; then
+    rm -f "$PENDING.tmp"
+    refuse "the pending record for $ID could not be written; nothing was changed"
   fi
 
   "$SCRIPT_DIR/fm-teardown.sh" "$ID" ${LEGACY[@]+"${LEGACY[@]}"} || teardown_rc=$?
   if [ -f "$META" ]; then
+    rm -f "$PENDING"
+    rmdir "$DATA/$ID" 2>/dev/null
     [ "$teardown_rc" -ne 0 ] || teardown_rc=1
     exit "$teardown_rc"
   fi
 else
-  [ "$(head -n 1 "$RECEIPT" 2>/dev/null)" = "closeout v1 task=$ID" ] \
-    || refuse "$ID has no owner record and no closeout receipt in this home"
-  header=$(for key in $FIELDS; do printf '%s=%s\n' "$key" "$(field "$key")"; done)
-  ignored=$(sed -n '/^ignored[ -]/p' "$RECEIPT")
+  # A receipt, or the pending file of a closeout that stopped after cleanup.
+  source_file=
+  for f in "$RECEIPT" "$PENDING"; do
+    [ "$(head -n 1 "$f" 2>/dev/null)" = "closeout v1 task=$ID" ] || continue
+    source_file=$f
+    break
+  done
+  [ -n "$source_file" ] || refuse "$ID has no owner record and no closeout receipt in this home"
+  header=$(for key in $FIELDS; do printf '%s=%s\n' "$key" "$(field "$source_file" "$key")"; done)
+  ignored=$(sed -n '/^ignored /p' "$source_file")
   [ -z "$ignored" ] || ignored=$'\n'"$ignored"
 fi
 
@@ -126,24 +164,45 @@ write_receipt() {  # <checks>
   mkdir -p "$DATA/$ID" || return 1
   tmp=$(mktemp "$DATA/$ID/.closeout.XXXXXX") || return 1
   printf 'closeout v1 task=%s\n%s%s\n%s\n' "$ID" "$header" "$ignored" "$1" > "$tmp" \
-    && mv -f "$tmp" "$RECEIPT"
+    && mv -f "$tmp" "$RECEIPT" \
+    && rm -f "$PENDING"
 }
 
 # The reaper acts only on a task whose receipt exists, so record the close first.
 write_receipt 'result=incomplete' || refuse "the receipt for $ID could not be written"
 
-process_lines=$("$SCRIPT_DIR/fm-task-reap.sh" task "$ID" ${REAP_ARGS[@]+"${REAP_ARGS[@]}"})
+process_lines=$("$SCRIPT_DIR/fm-task-reap.sh" task "$ID")
 case $? in
   0) processes=gone ;;
   3) processes=left ;;
   *) processes=unknown ;;
 esac
 
-terminal=gone
+# gone only when the backend answers that the terminal is absent.
+terminal_state() {  # <backend> <target>
+  local rc=0
+  case "$1" in
+    orca)
+      fm_backend_source orca || { echo unknown; return 0; }
+      fm_backend_orca_terminal_exists "$2" >/dev/null 2>&1 || rc=$?
+      case "$rc" in 0) echo left ;; 1) echo gone ;; *) echo unknown ;; esac
+      ;;
+    *)
+      case "$(fm_backend_agent_state "$1" "$2" 2>/dev/null)" in
+        missing) echo gone ;;
+        alive|dead|ambiguous) echo left ;;
+        *)
+          if fm_backend_target_exists "$1" "$2" "fm-$ID" >/dev/null 2>&1; then echo left; else echo unknown; fi
+          ;;
+      esac
+      ;;
+  esac
+}
+terminal=unknown
 target=$(value target)
-if [ -n "$target" ] \
-   && (fm_backend_target_exists "$(value backend)" "$target" "fm-$ID") >/dev/null 2>&1; then
-  terminal=left
+if [ -n "$target" ]; then
+  terminal=$(fm_run_timed_fn 60 terminal_state "$(value backend)" "$target" 2>/dev/null) || terminal=unknown
+  case "$terminal" in gone|left) ;; *) terminal=unknown ;; esac
 fi
 
 # The launch folder name mirrors spawn_launch_home_token in bin/fm-spawn.sh.
@@ -166,15 +225,22 @@ owner=gone
 [ ! -e "$META" ] || owner=left
 
 # Only no-mistakes tasks start validation runs; a branch is needed to find one.
+# The run limit matches bin/fm-crew-state.sh's FM_CREW_STATE_RUNS_LIMIT default.
 run=gone
 branch=$(value branch)
-if [ "$(value mode)" = no-mistakes ] && [ -n "$branch" ]; then
-  if ledger=$(cd "$(value project)" 2>/dev/null && fm_run_timed 60 no-mistakes runs --limit 50 2>/dev/null); then
-    printf '%s\n' "$ledger" | awk -v b="$branch" '$1 == "running" && $2 == b { found = 1 } END { exit !found }' \
-      && run=left
-  else
-    run=unknown
-  fi
+if [ "$(value mode)" = no-mistakes ]; then
+  case "$branch" in
+    ''|unknown) run=unknown ;;
+    *)
+      if ledger=$(cd "$(value project)" 2>/dev/null && fm_run_timed 60 no-mistakes runs --limit 200 2>/dev/null); then
+        printf '%s\n' "$ledger" \
+          | awk -v b="$branch" '($1 == "running" || $1 == "pending") && $2 == b { found = 1 } END { exit !found }' \
+          && run=left
+      else
+        run=unknown
+      fi
+      ;;
+  esac
 fi
 
 checks="check terminal=$terminal

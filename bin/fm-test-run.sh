@@ -856,7 +856,7 @@ tests/fm-classify-decision-key.test.sh 4835
 tests/fm-claude-stop-autoarm-live-e2e.test.sh 68
 tests/fm-claude-stop-autoarm.test.sh 61708
 tests/fm-claude-trust.test.sh 20790
-tests/fm-closeout.test.sh 34221
+tests/fm-closeout.test.sh 79000
 tests/fm-cmux-claude-composer-live-e2e.test.sh 84
 tests/fm-codex-catalog-live-e2e.test.sh 55
 tests/fm-codex-continuity-live-e2e.test.sh 82
@@ -1079,7 +1079,7 @@ tests/fm-tangle-guard.test.sh 14296
 tests/fm-task-budget-live-e2e.test.sh 54
 tests/fm-task-budget.test.sh 43903
 tests/fm-task-delivery.test.sh 79979
-tests/fm-task-reap.test.sh 18903
+tests/fm-task-reap.test.sh 31500
 tests/fm-task-inbox-codex-busy-live-e2e.test.sh 54
 tests/fm-task-inbox.test.sh 142283
 tests/fm-tasks-axi.test.sh 3140

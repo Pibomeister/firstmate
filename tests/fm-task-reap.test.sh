@@ -2,7 +2,8 @@
 # Behavioral coverage for bin/fm-task-reap.sh against real processes: it stops a
 # closed task's stamped processes and nothing else. A live task, a missing
 # receipt, an unstamped process, another home's task of the same id, a young
-# process, a shared daemon and a reused PID are all left running.
+# process, a shared daemon and a reused PID are all left running. The age floor
+# can be lowered only through the test seam.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -61,7 +62,7 @@ start() {
 ready() {  # <pid>
   local i=0
   while [ "$i" -lt 100 ]; do
-    case "$(ps -o command= -p "$1" 2>/dev/null)" in *node*) return 0 ;; esac
+    case "$(ps -o command= -p "$1" 2>/dev/null)" in *node*|*/zellij\ *) return 0 ;; esac
     i=$((i + 1))
     sleep 0.1
   done
@@ -70,9 +71,11 @@ ready() {  # <pid>
 
 alive() { kill -0 "$1" 2>/dev/null && [ "$(ps -o state= -p "$1" 2>/dev/null | cut -c1)" != Z ]; }
 
+# MIN_AGE=<seconds> reap ...: lowers the age floor through the test seam.
 reap() {
   RC=0
   OUT=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE FM_HOME="$H" \
+    FM_TEST_SEAM="${SEAM-1}" FM_TASK_REAP_MIN_AGE="${MIN_AGE:-}" \
     PATH="${EXTRA_PATH:+$EXTRA_PATH:}$PATH" bash "$REAP" "$@" 2>&1) || RC=$?
 }
 
@@ -90,12 +93,12 @@ test_closed_task_processes_are_stopped_and_nothing_else() {
   start "$TMP_ROOT/another-home" t1; other_home=$PID
   sleep 1
 
-  reap task t1 --min-age 0 --dry-run
+  MIN_AGE=0 reap task t1 --dry-run
   expect_code 3 "$RC" "a dry run with work to do exits 3: $OUT"
   assert_contains "$OUT" "would-reap pid=$mine " "the dry run names the process"
   alive "$mine" || fail "a dry run must signal nothing"
 
-  reap task t1 --min-age 0
+  MIN_AGE=0 reap task t1
   expect_code 0 "$RC" "every stamped process is gone: $OUT"
   ! alive "$mine" || fail "the stamped process survived"
   ! alive "$stubborn" || fail "a process ignoring TERM survived"
@@ -110,11 +113,11 @@ test_live_or_unclosed_tasks_are_refused() {
   new_home live
   local p
   start "$H" t2; p=$PID
-  reap task t2 --min-age 0
+  MIN_AGE=0 reap task t2
   expect_code 1 "$RC" "a task with no receipt is refused: $OUT"
   closed_task t2
   : > "$H/state/t2.meta"
-  reap task t2 --min-age 0
+  MIN_AGE=0 reap task t2
   expect_code 1 "$RC" "a task with an owner record is refused: $OUT"
   alive "$p" || fail "a refused task's process was stopped"
   pass "a live task or one without a receipt is never reaped"
@@ -133,7 +136,7 @@ test_young_processes_and_shared_daemons_are_kept() {
   start_node "$H" t3 "$H/chrome-devtools-axi-bridge.js"; daemon=$PID
   # An argument that merely mentions a shared daemon protects nothing.
   start "$H" t3 'setTimeout(function () {}, 120000)' 'restart the no-mistakes daemon'; mention=$PID
-  reap task t3 --min-age 0
+  MIN_AGE=0 reap task t3
   expect_code 3 "$RC" "a spared daemon leaves the task unfinished: $OUT"
   assert_contains "$OUT" "spared pid=$daemon " "the shared daemon is reported"
   alive "$daemon" || fail "a shared daemon was stopped"
@@ -159,35 +162,67 @@ case "\$*" in
 esac
 SH
   chmod +x "$fake/ps"
-  EXTRA_PATH="$fake" reap task t4 --min-age 0
+  EXTRA_PATH="$fake" MIN_AGE=0 reap task t4
   alive "$p" || fail "a process whose identity changed was signalled: $OUT"
   assert_contains "$OUT" "changed pid=$p " "the change is reported"
   expect_code 3 "$RC" "an unconfirmed process leaves the task unfinished: $OUT"
   pass "a PID whose start time changed is never signalled"
 }
 
-test_sweep_covers_closed_tasks_only() {
-  new_home sweep
-  local closed live
-  closed_task done1
-  closed_task busy1
-  : > "$H/state/busy1.meta"
-  start "$H" done1; closed=$PID
-  start "$H" busy1; live=$PID
-  sleep 2
-  reap sweep --min-age 1
-  expect_code 0 "$RC" "sweep exits 0: $OUT"
-  ! alive "$closed" || fail "sweep left a closed task's old process"
-  alive "$live" || fail "sweep stopped a live task's process"
+test_shared_servers_are_spared() {
+  new_home servers
+  local mem paseo zellij client dir
+  closed_task t5
+  dir="$H/.claude/plugins/marketplaces/thedotmack/plugin/scripts"
+  mkdir -p "$dir" "$H/Paseo.app/Contents/Resources" "$H/bin"
+  printf 'setTimeout(function () {}, 120000)\n' > "$dir/worker-service.cjs"
+  printf 'setTimeout(function () {}, 120000)\n' > "$H/Paseo.app/Contents/Resources/daemon.js"
+  start_node "$H" t5 "$dir/worker-service.cjs"; mem=$PID
+  start_node "$H" t5 "$H/Paseo.app/Contents/Resources/daemon.js"; paseo=$PID
+  # A zellij server is the zellij program run with --server; a client is not.
+  ln -s "$(command -v node)" "$H/bin/zellij"
+  env FM_TASK_ID=t5 FM_TASK_INBOX="$H/state/t5.inbox" "$H/bin/zellij" \
+    -e 'setTimeout(function () {}, 120000)' -- --server "$H/sock" >/dev/null 2>&1 &
+  zellij=$!
+  printf '%s\n' "$zellij" >> "$SPAWNED"
+  env FM_TASK_ID=t5 FM_TASK_INBOX="$H/state/t5.inbox" "$H/bin/zellij" \
+    -e 'setTimeout(function () {}, 120000)' -- attach work >/dev/null 2>&1 &
+  client=$!
+  printf '%s\n' "$client" >> "$SPAWNED"
+  ready "$zellij"
+  ready "$client"
+  MIN_AGE=0 reap task t5
+  expect_code 3 "$RC" "spared servers leave the task unfinished: $OUT"
+  alive "$mem" || fail "the claude-mem marketplace worker was stopped: $OUT"
+  alive "$paseo" || fail "a Paseo app process was stopped: $OUT"
+  alive "$zellij" || fail "a zellij server was stopped: $OUT"
+  ! alive "$client" || fail "a zellij client is not a shared server: $OUT"
+  assert_contains "$OUT" "spared pid=$zellij " "the zellij server is reported"
+  pass "the claude-mem worker, Paseo and zellij servers are spared"
+}
+
+test_the_age_floor_has_no_public_override() {
+  new_home floor
+  local p
+  closed_task t6
+  start "$H" t6; p=$PID
+  reap task t6 --min-age 0
+  expect_code 2 "$RC" "--min-age is not an option: $OUT"
+  SEAM=0 MIN_AGE=0 reap task t6
+  expect_code 3 "$RC" "the age variable without the test seam changes nothing: $OUT"
+  alive "$p" || fail "a young process was stopped without the test seam"
+  reap sweep
+  expect_code 2 "$RC" "there is no sweep mode: $OUT"
   reap --bogus
   expect_code 2 "$RC" "unknown arguments are usage errors"
   reap task '../x'
   expect_code 2 "$RC" "a task id with a path is refused"
-  pass "sweep reaps closed tasks and skips live ones"
+  pass "the age floor can be lowered only by the test seam"
 }
 
 test_closed_task_processes_are_stopped_and_nothing_else
 test_live_or_unclosed_tasks_are_refused
 test_young_processes_and_shared_daemons_are_kept
 test_reused_pid_is_not_signalled
-test_sweep_covers_closed_tasks_only
+test_shared_servers_are_spared
+test_the_age_floor_has_no_public_override
