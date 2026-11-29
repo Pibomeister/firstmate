@@ -223,7 +223,9 @@ prepare_refused refused-gate
 status_running pending > "$HOME_FIXTURE/status"
 arm_refused
 still_waiting
-status_gate > "$HOME_FIXTURE/status"
+# The listener is polling this file, so publish the new status whole.
+status_gate > "$HOME_FIXTURE/status.new"
+mv "$HOME_FIXTURE/status.new" "$HOME_FIXTURE/status"
 await_result
 captured_refusal
 captured 'step: review'
