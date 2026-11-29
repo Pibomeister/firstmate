@@ -96,6 +96,7 @@ healthy_world() {
 run_audit() {
   local avail=${FREE_GIB:-500}
   [ "$avail" = fail ] || avail=$((avail * GIB))
+  avail=${FREE_KIB:-$avail}
   RC=0
   OUT=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE \
     HOME="$W/user" FM_TEST_SEAM=1 FM_HOME="$H" FM_HOST_AUDIT_DIR="$W/audit" \
@@ -139,6 +140,37 @@ test_disk_and_growth_thresholds() {
   healthy_world disk-note
   FREE_GIB=90 run_audit run
   assert_contains "$(measure disk_free)" "level=note free_gib=90.0" "under 100 GiB is a note"
+
+  healthy_world disk-unrounded
+  local key
+  for key in note:100 wake:60 page:30; do
+    RC=0
+    FREE_KIB=$((${key#*:} * GIB - 1)) run_audit run
+    assert_contains "$(measure disk_free)" "level=${key%:*} " "one KiB under ${key#*:} GiB is a ${key%:*}: $(report)"
+  done
+
+  healthy_world disk-decimal
+  printf 'disk_page_gib=30.5\n' > "$H/config/host-audit"
+  FREE_GIB=30 run_audit run
+  assert_contains "$(measure disk_free)" "level=page" "a decimal page limit applies: $(report)"
+  assert_contains "$(measure disk_growth)" "level=" "a decimal page limit keeps the growth measure: $(report)"
+
+  healthy_world disk-zero-config
+  printf 'probe_secs=0\ngrowth_window_secs=0\nbudget_secs=0\n' > "$H/config/host-audit"
+  run_audit run
+  expect_code 0 "$RC" "zero time settings do not break the run: $OUT"
+  local zero
+  for zero in probe_secs growth_window_secs budget_secs; do
+    assert_contains "$OUT" "$zero needs a number above zero" "zero $zero is refused with a note"
+  done
+  assert_contains "$(measure disk_growth)" "level=ok lost_gib=0.0 window_h=6" "the default growth window is kept: $(report)"
+
+  new_world disk-full-soon
+  ledger_row 21600 4 59
+  ledger_row 60 4 50
+  memory_record ok
+  FREE_GIB=50 run_audit run
+  assert_contains "$(measure disk_growth)" "level=page lost_gib=9.0" "full within 48 hours pages under the note growth: $(report)"
 
   new_world disk-wake
   ledger_row 21600 4 54
@@ -195,6 +227,9 @@ test_memory_levels() {
   assert_contains "$(measure memory)" "level=wake" "a memory guard alarm wakes"
   run_audit run
   assert_contains "$(measure memory)" "level=page" "an alarm twice in a row pages"
+  rm "$H/state/memory-guard.tsv"
+  SWAP_MIB=9000 run_audit run
+  assert_contains "$(measure memory)" "level=unknown swap_used_mib=9000 guard=unknown" "a swap note never hides a missing guard"
   pass "memory follows swap and the memory guard's alarm"
 }
 
@@ -252,6 +287,7 @@ test_working_copies_and_stale_claims() {
   fm_touch_epoch "$((NOW - 100 * 3600))" "$H/state/t-old.meta"
   record t-merged merged
   : > "$H/state/t-merged.pr-poll-merge-notified"
+  printf 'pr_head=%s\n' "$("$REAL_GIT" -C "$W/workspaces/proj/merged" rev-parse HEAD)" >> "$H/state/t-merged.meta"
   WINDOWS="fm-t-live fm-t-merged" run_audit run
   expect_code 0 "$RC" "copy scan exits 0: $OUT"
   local line
@@ -270,6 +306,10 @@ test_working_copies_and_stale_claims() {
   assert_contains "$(orders)" "$W/audit/report-latest.txt" "the order points at the combined list"
   assert_present "$W/workspaces/proj/landed" "the audit removes no working copy"
   assert_present "$H/state/t-old.meta" "the audit removes no owner record"
+  "$REAL_GIT" -C "$W/workspaces/proj/merged" commit -q --allow-empty -m after-merge
+  WINDOWS="fm-t-live fm-t-merged" run_audit run
+  assert_contains "$(report)" "copy state=local_only owned=yes release_due=no" "an unpushed commit after the merge is not landed: $(report)"
+  assert_contains "$(measure working_copies)" "landed=2 dirty=1 local_only=2" "the follow-up commit counts as local only"
   pass "working copies and stale claims are classified without touching them"
 }
 
@@ -289,6 +329,19 @@ test_landed_release_threshold_and_unreadable_liveness() {
   pass "the release threshold wakes and an unreadable session stays unknown"
 }
 
+test_secondmate_home_is_never_release_due() {
+  healthy_world mate-home
+  printf 'worktree_roots=%s\n' "$W/workspaces" > "$H/config/host-audit"
+  make_clone
+  make_copy mate
+  record mate mate secondmate
+  printf 'home=%s\n' "$W/workspaces/proj/mate" >> "$H/state/mate.meta"
+  run_audit run
+  assert_contains "$(report)" "copy state=landed owned=yes release_due=no" "a persistent home is not releasable: $(report)"
+  assert_contains "$(measure working_copies)" "landed_unreleased=0" "a persistent home is not counted"
+  pass "a secondmate home is never release due"
+}
+
 test_unreadable_owner_records_never_read_as_unowned() {
   healthy_world owners
   printf 'worktree_roots=%s\n' "$W/workspaces" > "$H/config/host-audit"
@@ -299,6 +352,10 @@ test_unreadable_owner_records_never_read_as_unowned() {
   assert_contains "$(measure working_copies)" "level=unknown" "an unreadable mate home makes ownership unknown: $(report)"
   assert_contains "$(measure working_copies)" "owned=unknown" "ownership is not guessed"
   assert_contains "$(measure stale_claims)" "level=unknown" "claims are unknown when a home cannot be read"
+  printf -- '- mate - a mate (home: %s; scope: x; projects: p)\n' "$W/clone" > "$H/data/secondmates.md"
+  run_audit run
+  assert_contains "$(measure working_copies)" "owned=unknown" "an unparsable mate entry makes ownership unknown: $(report)"
+  assert_contains "$(measure stale_claims)" "level=unknown" "claims are unknown behind an unparsable entry"
   pass "an unreadable home makes ownership unknown"
 }
 
@@ -319,6 +376,18 @@ test_processes_by_kind_and_ratio() {
   record t2 b
   WINDOWS="fm-t1 fm-t2" run_audit run
   assert_contains "$(measure processes)" "level=ok" "agents within 1.5 times the live tasks are quiet: $(report)"
+  TMUX_FAIL=1 run_audit run
+  assert_contains "$(measure processes)" "level=unknown" "unreadable sessions prove no live task: $(report)"
+  {
+    printf ' 2001 1 00:05 /x/bin/muse-bin-1.4.13\n'
+    printf ' 2002 1 00:05 devin\n'
+    printf ' 2003 1 00:05 kiro-cli chat\n'
+    printf ' 2004 1 00:05 python3 /x/bin/hermes\n'
+    printf ' 2005 1 00:05 node /x/bin/gemini\n'
+    printf ' 2006 1 00:05 musescore\n'
+  } > "$W/ps.table"
+  TMUX_FAIL=1 run_audit run
+  assert_contains "$(measure processes)" "level=wake total=6 rss_mib=0 agents=5" "every verified harness counts, and the wake stands: $(report)"
   pass "processes are counted by kind and age against live tasks"
 }
 
@@ -362,6 +431,32 @@ SH
   pass "the time budget bounds a hung probe"
 }
 
+test_unsent_order_is_retried() {
+  new_world retry
+  ledger_row 60 4 25
+  memory_record ok
+  mkdir -p "$W/workspaces/proj/a/.git"
+  printf 'worktree_roots=%s\nbudget_secs=3\nprobe_secs=60\n' "$W/workspaces" > "$H/config/host-audit"
+  local slow
+  slow=$(fm_fakebin "$W/slow")
+  printf '#!/usr/bin/env bash\nsleep 30\n' > "$slow/git"
+  chmod +x "$slow/git"
+  FREE_GIB=25 EXTRA_PATH="$slow" run_audit run
+  expect_code 1 "$RC" "an order that cannot be sent fails the run: $OUT"
+  assert_equals 0 "$(order_count)" "a spent budget sends no order"
+  assert_contains "$OUT" "order not sent for disk_free; recorded for the next run" "the unsent order is named"
+  assert_contains "$(cat "$W/audit/heartbeat.log")" "result=failed" "the heartbeat records the unsent order"
+  rm "$H/config/host-audit"
+  run_audit run
+  expect_code 0 "$RC" "the next run delivers: $OUT"
+  assert_equals 1 "$(order_count)" "the recorded order is sent on a later run"
+  assert_contains "$(orders)" "disk_free is at the page level" "the retried order names its condition"
+  rm "$H"/data/orders/pending/*.order
+  run_audit run
+  assert_equals 0 "$(order_count)" "a delivered order is not sent again"
+  pass "an order that cannot be sent in time is retried on a later run"
+}
+
 test_dry_run_and_usage() {
   new_world quiet
   ledger_row 21600 4 40
@@ -397,9 +492,11 @@ test_memory_levels
 test_unreadable_probes_read_unknown
 test_working_copies_and_stale_claims
 test_landed_release_threshold_and_unreadable_liveness
+test_secondmate_home_is_never_release_due
 test_unreadable_owner_records_never_read_as_unowned
 test_processes_by_kind_and_ratio
 test_overload_skips_heavy_scans_and_says_so
 test_budget_bounds_a_hung_probe
+test_unsent_order_is_retried
 test_dry_run_and_usage
 test_failed_publication_is_not_silent

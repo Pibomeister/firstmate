@@ -16,7 +16,9 @@
 # Levels: ok, note (in the report only), wake (one check wake in the main
 # home's queue naming every condition at wake or page), page (also one durable
 # captain order per condition, sender host-audit, fixed text, so a condition
-# that still holds keeps one open order). A quiet audit sends nothing.
+# that still holds keeps one open order). A quiet audit sends nothing new. An
+# order not confirmed sent inside the time budget stays recorded, and every
+# later run retries it until it is sent, even when its condition has cleared.
 # unknown is a measure whose probe failed, timed out, was skipped, or had no
 # fresh source; it is never reported as ok. A known wake or page in the same
 # measure outranks an unknown part of it.
@@ -31,16 +33,19 @@
 #   memory          swap used, and the newest state/memory-guard.tsv sample of
 #                   the main home; note on swap, wake on a guard alarm, page on
 #                   an alarm in two audits in a row.
-#   processes       one ps snapshot by kind (agent, mcp, test, other) and age;
-#                   wake when agent processes exceed agent_ratio_wake times the
-#                   task records not proved dead.
+#   processes       one ps snapshot by kind (agent, mcp, test, other) and age,
+#                   agent as bin/fm-agent-process-lib.sh identifies it; wake when
+#                   agent processes exceed agent_ratio_wake times the task
+#                   records not proved dead; unknown below that while any
+#                   session cannot be read.
 #   working_copies  every directory holding .git one or two levels under
 #                   worktree_roots, plus recorded task worktrees: landed (clean
-#                   with HEAD on the default branch, or a recorded merged PR),
-#                   dirty, local_only (HEAD on no remote ref), pushed, unknown,
-#                   from local refs only (no fetch). landed_unreleased is an
-#                   owned landed copy with a recorded merged PR, or whose
-#                   session is proved gone; wake above landed_unreleased_wake.
+#                   with HEAD on the default branch, or within the recorded head
+#                   of a merged PR), dirty, local_only (HEAD on no remote ref),
+#                   pushed, unknown, from local refs only (no fetch).
+#                   landed_unreleased is an owned landed copy with a recorded
+#                   merged PR, or whose session is proved gone, and never a
+#                   secondmate home; wake above landed_unreleased_wake.
 #   stale_claims    task records whose session is dead or missing and whose
 #                   status log declares no wait (secondmate records excluded).
 #                   note when any, wake over claim_wake_hours, page over
@@ -54,7 +59,9 @@
 # Time: the whole run is bounded by budget_secs, a tenth of it (at most 30 s)
 # held back for writing the result; every external probe gets the smaller of
 # probe_secs and what remains, and is skipped when nothing remains. Session
-# probes run eight at a time.
+# probes and process identification run eight at a time; identification and
+# delivery are bounded by what remains rather than by probe_secs, and delivery
+# may also use the held-back tenth.
 # Over scan_load_per_core the working-copy size scan is skipped. Each skip is a
 # "skipped:" line in the report and makes the heartbeat partial.
 #
@@ -67,11 +74,13 @@
 #     (one physical line). failed means the report or a wake or order could not
 #     be written, or the run stopped early. Trimmed to 2000 lines.
 #   prior              the two-in-a-row readings of the last run
+#   unsent-orders      measures whose page order is not yet confirmed sent
 # The host ledger is read from FM_HOST_LEDGER_DIR or its default
 # (bin/fm-host-ledger.sh owns the format).
 #
 # config/host-audit (optional key=value; # lines and blanks ignored; the last
-# line for a key wins; a non-numeric value keeps its default with a note).
+# line for a key wins; a non-numeric value, or zero for budget_secs, probe_secs
+# or growth_window_secs, keeps its default with a note).
 # Keys and defaults:
 #   disk_note_gib=100 disk_wake_gib=60 disk_page_gib=30
 #   growth_window_secs=21600 growth_note_gib=10 growth_wake_gib=20
@@ -134,6 +143,8 @@ fi
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-agent-process-lib.sh
+. "$SCRIPT_DIR/fm-agent-process-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 
@@ -171,6 +182,12 @@ load_config() {
     case "$INTEGER_KEYS" in
       *" $key "*)
         is_integer "$value" || { echo "host-audit: $key needs a whole number; using the default" >&2; continue; }
+        case "$key=$((10#$value))" in
+          budget_secs=0|probe_secs=0|growth_window_secs=0)
+            echo "host-audit: $key needs a number above zero; using the default" >&2
+            continue
+            ;;
+        esac
         printf -v "$key" '%s' "$((10#$value))"
         continue
         ;;
@@ -276,6 +293,7 @@ fi
 above() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 > b + 0) }'; }
 below() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 < b + 0) }'; }
 gib() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }
+kib() { awk -v g="$1" 'BEGIN { printf "%.0f", g * 1048576 }'; }
 
 STAT_FMT=bsd
 stat -f %m / >/dev/null 2>&1 || STAT_FMT=gnu
@@ -343,18 +361,18 @@ for f in "$LEDGER_DIR"/ledger-*.tsv; do
 done
 
 measure_disk() {
-  local free level=ok base lost full_hours
+  local free level=ok base lost lost_kib full_hours full_shown
   free=$(probe df -Pk "$VOLUME" 2>/dev/null | awk 'NR == 2 { print $4 }')
   if ! is_integer "$free"; then
     emit disk_free unknown "free_gib=unknown volume=$VOLUME"
     emit disk_growth unknown "lost_gib=unknown"
     return 0
   fi
-  if below "$free" "$((disk_page_gib * 1048576))" 2>/dev/null; then
+  if below "$free" "$(kib "$disk_page_gib")"; then
     level=page
-  elif below "$(gib "$free")" "$disk_wake_gib"; then
+  elif below "$free" "$(kib "$disk_wake_gib")"; then
     level=wake
-  elif below "$(gib "$free")" "$disk_note_gib"; then
+  elif below "$free" "$(kib "$disk_note_gib")"; then
     level=note
   fi
   emit disk_free "$level" "free_gib=$(gib "$free") volume=$VOLUME"
@@ -369,25 +387,30 @@ measure_disk() {
     emit disk_growth unknown "lost_gib=unknown reason=no-ledger-row-at-window-start"
     return 0
   fi
-  lost=$(gib "$((base - free))")
+  lost_kib=$((base - free))
+  lost=$(gib "$lost_kib")
   level=ok
   full_hours=none
-  if above "$lost" 0; then
-    full_hours=$(awk -v f="$free" -v b="$base" -v w="$growth_window_secs" 'BEGIN { printf "%.1f", f / ((b - f) / (w / 3600)) }')
+  full_shown=none
+  if [ "$lost_kib" -gt 0 ]; then
+    full_hours=$(awk -v f="$free" -v l="$lost_kib" -v w="$growth_window_secs" 'BEGIN { printf "%.6f", f / (l / (w / 3600)) }')
+    full_shown=$(awk -v h="$full_hours" 'BEGIN { printf "%.1f", h }')
   fi
-  if [ "$full_hours" != none ] && above "$lost" "$growth_note_gib" && below "$full_hours" "$growth_page_full_hours"; then
+  if [ "$full_hours" != none ] && below "$full_hours" "$growth_page_full_hours"; then
     level=page
-  elif above "$lost" "$growth_wake_gib"; then
+  elif above "$lost_kib" "$(kib "$growth_wake_gib")"; then
     level=wake
-  elif above "$lost" "$growth_note_gib"; then
+  elif above "$lost_kib" "$(kib "$growth_note_gib")"; then
     level=note
   fi
-  emit disk_growth "$level" "lost_gib=$lost window_h=$((growth_window_secs / 3600)) full_in_h=$full_hours"
+  emit disk_growth "$level" "lost_gib=$lost window_h=$((growth_window_secs / 3600)) full_in_h=$full_shown"
 }
 
 # --- load and memory ---------------------------------------------------------
 
 LOAD_PER_CORE=unknown
+
+two_decimals() { awk -v v="$1" 'BEGIN { printf "%.2f", v }'; }
 
 measure_load() {
   local cores=$CORES avg='' level=ok
@@ -401,7 +424,7 @@ measure_load() {
     emit load unknown "per_core=unknown reason=no-ledger-row-in-last-hour"
     return 0
   fi
-  LOAD_PER_CORE=$(awk -v a="$avg" -v c="$cores" 'BEGIN { printf "%.2f", a / c }')
+  LOAD_PER_CORE=$(awk -v a="$avg" -v c="$cores" 'BEGIN { printf "%.6f", a / c }')
   if above "$LOAD_PER_CORE" "$load_page"; then
     NOW_LOAD=1
     level=wake
@@ -411,7 +434,7 @@ measure_load() {
   elif above "$LOAD_PER_CORE" "$load_note"; then
     level=note
   fi
-  emit load "$level" "per_core=$LOAD_PER_CORE cores=$cores"
+  emit load "$level" "per_core=$(two_decimals "$LOAD_PER_CORE") cores=$cores"
 }
 
 measure_memory() {
@@ -440,8 +463,6 @@ EOF
     level=wake
     [ "$PRIOR_MEMORY" -eq 0 ] || level=page
   fi
-  # A note from swap alone still stands when only the guard record is missing.
-  [ "$level" = note ] && [ "$swap" != unknown ] && incomplete=0
   emit memory "$(settle "$level" "$incomplete")" "swap_used_mib=$swap guard=$guard"
 }
 
@@ -498,7 +519,10 @@ collect_records() {
     if absent "$home/data" || absent "$reg"; then continue; fi
     [ -f "$reg" ] && [ -r "$reg" ] || { OWNERS_OK=0; continue; }
     while IFS= read -r line || [ -n "$line" ]; do
-      secondmate_registry_parse_line "$line" || continue
+      if ! secondmate_registry_parse_line "$line"; then
+        case "$line" in '- '*) OWNERS_OK=0 ;; esac
+        continue
+      fi
       [ "$SECONDMATE_REGISTRY_REMOTE" -eq 0 ] || continue
       sub=$SECONDMATE_REGISTRY_HOME
       case "$sub" in \~/*) sub="$HOME/${sub#\~/}" ;; esac
@@ -532,18 +556,20 @@ session_state() {
   esac
 }
 
-# OWNERS: worktree-path<TAB>session<TAB>merged(0|1), one per recorded path.
+# OWNERS: worktree-path<TAB>session<TAB>merged(0|1)<TAB>secondmate(0|1)<TAB>
+# merged PR head (may be empty), one per recorded path.
 OWNERS="$WORK/owners"
 : > "$OWNERS"
 LIVE_TASKS=0
+SESSIONS_UNKNOWN=0
 STALE_DEAD=0
 STALE_UNKNOWN=0
 STALE_WAKE=0
 STALE_PAGE=0
 
-# Session probes dominate the run on a busy host, so they run SESSION_JOBS at a
+# Session probes dominate the run on a busy host, so they run PROBE_JOBS at a
 # time; record n's verdict lands in $WORK/session.<n>.
-SESSION_JOBS=8
+PROBE_JOBS=8
 
 probe_sessions() {
   local home id meta n=0
@@ -551,27 +577,34 @@ probe_sessions() {
     n=$((n + 1))
     ( probe_fn session_state "$meta" 2>/dev/null </dev/null > "$WORK/session.$n" ||
       printf 'unknown' > "$WORK/session.$n" ) 3<&- &
-    [ $((n % SESSION_JOBS)) -ne 0 ] || wait
+    [ $((n % PROBE_JOBS)) -ne 0 ] || wait
   done 3< "$RECORDS"
   wait
 }
 
 judge_records() {
-  local home id meta state kind key path merged newest at age_h n=0
+  local home id meta state kind key path merged secondmate head newest at age_h n=0
   probe_sessions
   while IFS=$'\t' read -r home id meta <&3; do
     n=$((n + 1))
     state=$(cat "$WORK/session.$n" 2>/dev/null)
     case "$state" in alive|gone) ;; *) state=unknown ;; esac
     [ "$state" = gone ] || LIVE_TASKS=$((LIVE_TASKS + 1))
-    merged=0
-    [ ! -f "$home/state/$id.pr-poll-merge-notified" ] || merged=1
+    [ "$state" != unknown ] || SESSIONS_UNKNOWN=$((SESSIONS_UNKNOWN + 1))
+    merged=0 head=
+    if [ -f "$home/state/$id.pr-poll-merge-notified" ]; then
+      merged=1
+      head=$(fm_meta_get "$meta" pr_head)
+    fi
+    kind=$(fm_meta_get "$meta" kind)
+    secondmate=0
+    [ "$kind" != secondmate ] || secondmate=1
     for key in worktree home; do
       path=$(fm_meta_get "$meta" "$key")
-      [ -z "$path" ] || printf '%s\t%s\t%s\n' "$(phys "$path")" "$state" "$merged" >> "$OWNERS"
+      [ -z "$path" ] ||
+        printf '%s\t%s\t%s\t%s\t%s\n' "$(phys "$path")" "$state" "$merged" "$secondmate" "$head" >> "$OWNERS"
     done
-    kind=$(fm_meta_get "$meta" kind)
-    [ "$kind" != secondmate ] || continue
+    [ "$secondmate" -eq 0 ] || continue
     [ "$state" != alive ] || continue
     [ -z "$(status_declared_wait_line "$home/state/$id.status" 2>/dev/null)" ] || continue
     if [ "$state" = unknown ]; then
@@ -602,10 +635,51 @@ measure_claims() {
 
 # --- processes ---------------------------------------------------------------
 
+# classify_argv0s <list> <slice>: print every PROBE_JOBS-th argv0 that names a
+# verified harness.
+# shellcheck disable=SC2329 # Invoked through agent_pids.
+classify_argv0s() {
+  local argv0 n=0
+  while IFS= read -r argv0; do
+    n=$((n + 1))
+    [ $((n % PROBE_JOBS)) -eq "$2" ] || continue
+    case "$(fm_agent_process_classify_name "$argv0" "$argv0")" in
+      agent) printf '%s\n' "$argv0" ;;
+    esac
+  done < "$1"
+}
+
+# agent_pids <ps-table>: print the pid of every agent process. Each distinct
+# argv0 is classified once, because a loaded host cannot afford one per process.
+# shellcheck disable=SC2329 # Invoked through fm_run_timed_fn.
+agent_pids() {
+  local slice=0 names pid command
+  awk '$1 ~ /^[0-9]+$/ && NF >= 4 { print $4 }' "$1" | LC_ALL=C sort -u > "$WORK/argv0"
+  while [ "$slice" -lt "$PROBE_JOBS" ]; do
+    classify_argv0s "$WORK/argv0" "$slice" > "$WORK/agent-names.$slice" &
+    slice=$((slice + 1))
+  done
+  wait
+  names=$'\n'$(cat "$WORK"/agent-names.*)$'\n'
+  while read -r pid _ _ command; do
+    [ -n "$command" ] || continue
+    case "$names" in
+      *$'\n'"${command%%[[:space:]]*}"$'\n'*) printf '%s\n' "$pid" ;;
+      *)
+        if fm_hermes_process_matches "$command" || fm_gemini_args_are_gemini "$command"; then
+          printf '%s\n' "$pid"
+        fi
+        ;;
+    esac
+  done < "$1"
+}
+
 measure_processes() {
-  local table="$WORK/ps" out="$WORK/ps.summary" scope=-axo total rss agents level=ok incomplete=0 live
+  local table="$WORK/ps" out="$WORK/ps.summary" scope=-axo total rss agents level=ok incomplete=0 live bound
   [ "$(uname -s 2>/dev/null)" = Darwin ] || scope=-eo
-  if ! probe ps "$scope" pid=,rss=,etime=,command= > "$table" 2>/dev/null; then
+  if ! probe ps "$scope" pid=,rss=,etime=,command= > "$table" 2>/dev/null ||
+    ! { bound=$(remaining) && [ "$bound" -gt 0 ]; } ||
+    ! fm_run_timed_fn "$bound" agent_pids "$table" > "$WORK/agent-pids" 2>/dev/null; then
     emit processes unknown "total=unknown"
     return 0
   fi
@@ -617,14 +691,10 @@ measure_processes() {
       s = n == 3 ? p[1] * 3600 + p[2] * 60 + p[3] : p[1] * 60 + p[2]
       return d * 86400 + s
     }
-    BEGIN {
-      n = split("claude codex grok muse droid cursor-agent agy kimi opencode pi omp gemini", a, " ")
-      for (i = 1; i <= n; i++) agent[a[i]] = 1
-    }
+    FILENAME == ARGV[1] { agent[$1] = 1; next }
     $1 ~ /^[0-9]+$/ && NF >= 4 {
-      b = $4; sub(/.*\//, "", b)
       line = tolower($0)
-      if (b in agent) k = "agent"
+      if ($1 in agent) k = "agent"
       else if (line ~ /mcp/) k = "mcp"
       else if (line ~ /fm-test-run|\.test\.sh|vitest|jest|pytest/) k = "test"
       else k = "other"
@@ -641,7 +711,7 @@ measure_processes() {
         printf "processes kind=%s count=%d rss_mib=%d under_1h=%d under_24h=%d over_24h=%d\n", \
           k, count[k], mem[k] / 1024, bucket[k, 1], bucket[k, 2], bucket[k, 3]
       }
-    }' "$table" > "$out"
+    }' "$WORK/agent-pids" "$table" > "$out"
   read -r _ total rss agents < "$out"
   sed -n '2,$p' "$out" >> "$DETAIL"
   if [ "$OWNERS_OK" -eq 1 ]; then
@@ -649,6 +719,7 @@ measure_processes() {
     if above "$agents" "$(awk -v r="$agent_ratio_wake" -v t="$live" 'BEGIN { print r * (t > 0 ? t : 1) }')"; then
       level=wake
     fi
+    [ "$SESSIONS_UNKNOWN" -eq 0 ] || incomplete=1
   else
     live=unknown
     incomplete=1
@@ -685,7 +756,7 @@ collect_copies() {
       done
     done
   done
-  while IFS=$'\t' read -r path _ _; do
+  while IFS=$'\t' read -r path _; do
     [ -e "$path/.git" ] && printf '%s\n' "$path" >> "$COPIES.raw"
   done < "$OWNERS"
   LC_ALL=C sort -u "$COPIES.raw" > "$COPIES"
@@ -697,12 +768,15 @@ audit_git() {  # <copy> <git args...>
   probe git -C "$copy" --no-optional-locks -c core.fsmonitor=false "$@"
 }
 
-# copy_state <copy> <merged 0|1>: landed, dirty, local_only, pushed, unknown.
+# copy_state <copy> <merged-pr-head>: landed, dirty, local_only, pushed, unknown.
 copy_state() {
-  local copy=$1 merged=$2 status ref refs rc
+  local copy=$1 head=$2 status ref refs rc
   status=$(audit_git "$copy" status --porcelain 2>/dev/null) || { echo unknown; return; }
   [ -z "$status" ] || { echo dirty; return; }
-  [ "$merged" -eq 0 ] || { echo landed; return; }
+  if [ -n "$head" ] && audit_git "$copy" merge-base --is-ancestor HEAD "$head" >/dev/null 2>&1; then
+    echo landed
+    return
+  fi
   ref=$(audit_git "$copy" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) || ref=
   if [ -z "$ref" ]; then
     for refs in refs/remotes/origin/main refs/remotes/origin/master; do
@@ -727,35 +801,37 @@ copy_state() {
 }
 
 measure_copies() {
-  local path state owned session merged size total=0 owned_n=0 unowned=0 landed=0 dirty=0 local_only=0
+  local path state owned session merged secondmate head size total=0 owned_n=0 unowned=0 landed=0 dirty=0 local_only=0
   local pushed=0 unknown=0 unreleased=0 unreleased_unknown=0 size_kib=0 sized=yes level=ok incomplete=0
   local unscanned=0 unsized=0 owner_fields release
   collect_copies
   if [ "$LOAD_PER_CORE" != unknown ] && above "$LOAD_PER_CORE" "$scan_load_per_core"; then
     sized=skipped
-    skip "working-copy sizes (load per core $LOAD_PER_CORE is over $scan_load_per_core)"
+    skip "working-copy sizes (load per core $(two_decimals "$LOAD_PER_CORE") is over $scan_load_per_core)"
   fi
   : > "$WORK/scanned"
   while IFS= read -r path <&3; do
     total=$((total + 1))
-    owned=no session=none merged=0
+    owned=no session=none merged=0 secondmate=0 head=
     owner_fields=$(FM_AUDIT_PATH=$path awk -F '\t' '
       $1 == ENVIRON["FM_AUDIT_PATH"] {
         found = 1
         if ($2 == "alive" || s == "") s = $2
         else if ($2 == "unknown" && s == "gone") s = $2
         if ($3 == 1) m = 1
+        if ($4 == 1) k = 1
+        if ($5 != "") h = $5
       }
-      END { if (found) print s, m + 0 }' "$OWNERS")
+      END { if (found) print s, m + 0, k + 0, h }' "$OWNERS")
     if [ -n "$owner_fields" ]; then
       owned=yes
-      read -r session merged <<< "$owner_fields"
+      read -r session merged secondmate head <<< "$owner_fields"
       owned_n=$((owned_n + 1))
     else
       unowned=$((unowned + 1))
     fi
     if [ "$(remaining)" -gt 0 ]; then
-      state=$(copy_state "$path" "$merged")
+      state=$(copy_state "$path" "$head")
     else
       state=unknown
       unscanned=$((unscanned + 1))
@@ -768,7 +844,7 @@ measure_copies() {
       *) unknown=$((unknown + 1)) ;;
     esac
     release=no
-    if [ "$owned" = yes ] && [ "$state" = landed ]; then
+    if [ "$owned" = yes ] && [ "$secondmate" -eq 0 ] && [ "$state" = landed ]; then
       if [ "$merged" -eq 1 ] || [ "$session" = gone ]; then
         release=yes
         unreleased=$((unreleased + 1))
@@ -849,24 +925,57 @@ order_text() {  # <measure>: fixed text, so an open order is not repeated
   esac
 }
 
+ORDERS_DUE=
+[ ! -r "$DIR/unsent-orders" ] || read -r ORDERS_DUE < "$DIR/unsent-orders" || true
+for name in $PAGES; do
+  case " $ORDERS_DUE " in
+    *" $name "*) ;;
+    *) ORDERS_DUE="${ORDERS_DUE:+$ORDERS_DUE }$name" ;;
+  esac
+done
+
 if [ "$DRY_RUN" -eq 1 ]; then
   [ -z "$ALERTS" ] || printf 'host-audit: would wake:%s\n' "$ALERTS"
-  for name in $PAGES; do
+  for name in $ORDERS_DUE; do
     printf 'host-audit: would order: %s\n' "$(order_text "$name")"
   done
   exit 0
 fi
 
+# delivery_left: seconds of the whole budget left for one delivery, keeping one
+# for the heartbeat.
+delivery_left() {
+  local left=$((START + budget_secs - 1 - $(date +%s)))
+  [ "$left" -gt 0 ] || left=0
+  printf '%s' "$left"
+}
+
+record_unsent() {  # <measures>
+  local tmp="$DIR/.unsent.$$"
+  printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$DIR/unsent-orders"
+}
+
 publish || { echo "host-audit: cannot write $DIR/report-latest.txt" >&2; FAILED=1; }
 printf '%s %s %s\n' "$START" "$NOW_LOAD" "$NOW_MEMORY" > "$DIR/prior" || FAILED=1
+record_unsent "$ORDERS_DUE" || { echo "host-audit: cannot record the orders due" >&2; FAILED=1; }
 if [ -n "$ALERTS" ]; then
   STATE=$MAIN_STATE
-  fm_wake_append check host-audit "check: host-audit:$ALERTS report=$DIR/report-latest.txt" ||
+  left=$(delivery_left)
+  [ "$left" -gt 0 ] || left=1
+  fm_run_timed_fn "$left" fm_wake_append check host-audit "check: host-audit:$ALERTS report=$DIR/report-latest.txt" ||
     { echo "host-audit: wake not queued" >&2; FAILED=1; }
 fi
-for name in $PAGES; do
-  "$SCRIPT_DIR/fm-order.sh" send --from host-audit -- "$(order_text "$name")" >/dev/null ||
-    { echo "host-audit: order not sent for $name" >&2; FAILED=1; }
+UNSENT=" $ORDERS_DUE "
+for name in $ORDERS_DUE; do
+  left=$(delivery_left)
+  if [ "$left" -gt 0 ] &&
+    fm_run_timed "$left" "$SCRIPT_DIR/fm-order.sh" send --from host-audit -- "$(order_text "$name")" >/dev/null; then
+    UNSENT=${UNSENT/ $name / }
+    record_unsent "$UNSENT" || FAILED=1
+  else
+    echo "host-audit: order not sent for $name; recorded for the next run" >&2
+    FAILED=1
+  fi
 done
 
 RESULT=ok
