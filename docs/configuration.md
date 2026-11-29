@@ -127,7 +127,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Copies of cleaned-up tasks' metadata, status, and steering records under `state/task-records/`, read only by the RSI instrument and never by supervision (`bin/fm-task-records.sh`).
 - The home's write-once producer identity, `state/producer-identity.json` (`bin/fm-producer-identity-lib.sh`), and the fleet ledger's record counters, `state/.fleet-ledger.seq` and `state/.<id>.fleet-ledger-rev` (`bin/fm-fleet-ledger.sh`).
 - The dry-run unblocker's stall claims under `state/unblock/` and its candidate log, `state/unblock.jsonl` (`bin/fm-unblock.sh`).
-- Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
+- Parent-owned secondmate pending-reply records under `state/pending-replies/`, and the resume cursor of a cut-short pass over them, `state/.pending-reply-tick-cursor` (`bin/fm-pending-reply-lib.sh`).
 - Per-task claim ledgers, `state/<id>.claims.jsonl` ([`claim-ledger.md`](claim-ledger.md)).
 - Opt-in dispatch claim receipts under `state/ledger-claims/` (`bin/fm-ledger.sh`).
 - Relay guard pass status, action log, probe streaks, relay logs, and pass lock under `state/relay-guard/` (`bin/fm-relay-guard.sh`).
