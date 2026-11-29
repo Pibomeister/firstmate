@@ -35,14 +35,17 @@
 #       FM_BLIP_RETRY_READ_BUDGET_SECS (default 15) instead of the 300-second
 #       budget, and it then fails exactly as a single attempt would.
 #
-#       Output is buffered per attempt, so each stream is capped at
-#       FM_BLIP_RETRY_MAX_OUTPUT_BYTES (default 33554432). A command that
-#       writes more is stopped by the closed pipe, is not retried, and returns
-#       1 with one cap line on stderr and none of its output.
+#       Output is buffered per attempt, and each stream of this helper's own
+#       buffer is capped at FM_BLIP_RETRY_MAX_OUTPUT_BYTES (default 33554432).
+#       A command that writes more to the helper is stopped by the closed pipe,
+#       is not retried, and returns 1 with one cap line on stderr and none of
+#       its output. The cap does not bound files that a called layer writes
+#       itself, such as the Orca CLI buffering layers.
 #
 #       The call runs in a subshell: the command's variable changes do not
 #       reach the caller. Its temporary folder is removed on exit and on
-#       HUP, INT, or TERM. A caller that is killed outright cannot do that,
+#       HUP, INT, or TERM, and an INT still interrupts the calling script.
+#       A caller that is killed outright cannot remove the folder,
 #       so the folder name carries the calling shell's PID and each call first
 #       removes the folders whose PID no longer runs.
 #
@@ -221,7 +224,8 @@ fm_blip_retry() (
   FM_BLIP_RETRY_DIR=$dir
   trap 'rm -rf -- "$FM_BLIP_RETRY_DIR"' EXIT
   trap 'exit 129' HUP
-  trap 'exit 130' INT
+  # shellcheck disable=SC2016 # sh expands its own PPID: this subshell's PID.
+  trap 'rm -rf -- "$FM_BLIP_RETRY_DIR"; trap - EXIT INT; kill -INT "$(exec /bin/sh -c '\''echo "$PPID"'\'')"' INT
   trap 'exit 143' TERM
   : > "$dir/out"
   : > "$dir/err"

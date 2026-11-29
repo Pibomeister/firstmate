@@ -548,12 +548,12 @@ test_output_within_the_cap_is_returned_whole() {
 
 # Start a call that sits in a long command, in its own process group, and leave
 # its group id in BLIP_PGID once the folder exists.
-blip_start_long_call() {
-  local i=0
+blip_start_long_call() { # [calling script]
+  local i=0 script=${1:-'fm_blip_retry sleep 60'}
   BLIP_TMP="$BLIP_ROOT/tmp-$RANDOM$RANDOM"
   mkdir -p "$BLIP_TMP"
   set -m
-  TMPDIR="$BLIP_TMP" bash -c '. "$1/bin/fm-blip-retry-lib.sh"; fm_blip_retry sleep 60' _ "$ROOT" \
+  TMPDIR="$BLIP_TMP" bash -c '. "$1/bin/fm-blip-retry-lib.sh"; eval "$2"' _ "$ROOT" "$script" \
     >"$BLIP_OUT" 2>"$BLIP_ERR" &
   BLIP_PGID=$!
   set +m
@@ -572,6 +572,19 @@ test_a_stopped_call_removes_its_folder() {
   sleep 1
   assert_equals 0 "$(blip_leftovers)" "a call stopped with TERM left its folder"
   pass "a call stopped with TERM removes its folder"
+}
+
+test_an_interrupt_also_stops_the_calling_script() {
+  local rc=0
+  blip_reset
+  blip_start_long_call 'fm_blip_retry sleep 5 || true; echo carried-on'
+  sleep 0.5
+  kill -INT -- "-$BLIP_PGID"
+  wait "$BLIP_PGID" 2>/dev/null || rc=$?
+  assert_equals 130 "$rc" "an interrupted caller did not end on the interrupt"
+  [ ! -s "$BLIP_OUT" ] || fail "the caller carried on after an interrupt: $(cat "$BLIP_OUT")"
+  assert_equals 0 "$(blip_leftovers)" "an interrupted call left its folder"
+  pass "an interrupt removes the folder and still stops the calling script"
 }
 
 test_a_killed_calls_folder_is_removed_by_the_next_call() {
@@ -615,4 +628,5 @@ fm_test_run \
   test_runaway_output_is_stopped_at_the_cap \
   test_output_within_the_cap_is_returned_whole \
   test_a_stopped_call_removes_its_folder \
+  test_an_interrupt_also_stops_the_calling_script \
   test_a_killed_calls_folder_is_removed_by_the_next_call
