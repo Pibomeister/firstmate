@@ -1,0 +1,74 @@
+
+== S1 exec into a native binary after TERM (old guard) ==
+ before:
+  pid=12 comm=bash exe=/usr/bin/bash state=S args=[bash /tmp/fm-swap-old/job.sh]
+  $ fm-memory-guard.sh check   (old guard) -> exit 0
+    memory-guard: status=watch swap_used_mb=0 top_pid=12 top_rss_mb=7 top_comm=bash mode=stop-scratch action=none
+  $ fm-memory-guard.sh check   (old guard) -> exit 3
+    memory-guard: status=alarm swap_used_mb=0 top_pid=12 top_rss_mb=7 top_comm=bash mode=stop-scratch action=spared:1,stopped:12
+    MEMORY_GUARD_ALARM: pid 12 (bash) has held 7 MB, at or over 1 MB, for 2 s (limit 1 s). Mode stop-scratch: disposable scratch, stopped with KILL after it ignored TERM.
+/drive.sh: line 27:    12 Killed                  bash "$1/job.sh" > /dev/null 2>&1
+ after: process 12 is gone
+  stop record:
+    1795914710	12	bash	signal	TERM
+    1795914715	12	bash	signal	KILL
+    1795914715	12	bash	stopped	KILL
+PASS: red: old guard sent KILL to the native binary
+
+== S1 exec into a native binary after TERM (new guard) ==
+ before:
+  pid=374 comm=bash exe=/usr/bin/bash state=S args=[bash /tmp/fm-swap-new/job.sh]
+  $ fm-memory-guard.sh check   (new guard) -> exit 0
+    memory-guard: status=watch swap_used_mb=0 top_pid=374 top_rss_mb=7 top_comm=bash mode=stop-scratch action=none
+  $ fm-memory-guard.sh check   (new guard) -> exit 3
+    memory-guard: status=alarm swap_used_mb=0 top_pid=374 top_rss_mb=7 top_comm=bash mode=stop-scratch action=spared:1,stop-failed:374
+    MEMORY_GUARD_ALARM: pid 374 (bash) has held 7 MB, at or over 1 MB, for 2 s (limit 1 s). Mode stop-scratch: disposable scratch, but the stop failed (it changed after TERM and was not signalled again); the next pass tries again.
+ after:
+  pid=374 comm=bash exe=/usr/bin/tail state=S args=[bash /tmp/fm-swap-new/job.sh]
+  stop record:
+    1795914717	374	bash	signal	TERM
+    1795914722	374	bash	stop-failed	it changed after TERM and was not signalled again
+PASS: green: new guard sent no KILL; native binary still running
+ next pass (script path restored to a regular file):
+  $ fm-memory-guard.sh check   (new guard) -> exit 3
+    memory-guard: status=alarm swap_used_mb=0 top_pid=1 top_rss_mb=3 top_comm=bash mode=stop-scratch action=spared:1,spared:374
+    MEMORY_GUARD_ALARM: pid 374 (bash) has held 1 MB, at or over 1 MB, for 7 s (limit 1 s). Mode stop-scratch: spared (running executable is not an interpreter); nothing was stopped.
+PASS: next pass spares it as a non-interpreter and signals nothing more
+
+== S2/S3 genuine bash scratch job, TERM-honoured (new guard) ==
+  pid=852 comm=bash exe=/usr/bin/bash state=S args=[bash /tmp/fm-honour/job.sh]
+  $ fm-memory-guard.sh check   (new guard) -> exit 0
+    memory-guard: status=watch swap_used_mb=0 top_pid=852 top_rss_mb=7 top_comm=bash mode=stop-scratch action=none
+  $ fm-memory-guard.sh check   (new guard) -> exit 3
+    memory-guard: status=alarm swap_used_mb=0 top_pid=852 top_rss_mb=7 top_comm=bash mode=stop-scratch action=spared:1,stopped:852
+    MEMORY_GUARD_ALARM: pid 852 (bash) has held 7 MB, at or over 1 MB, for 2 s (limit 1 s). Mode stop-scratch: disposable scratch, stopped with TERM.
+  stop record:
+    1795914724	852	bash	signal	TERM
+    1795914724	852	bash	stopped	TERM
+PASS: TERM-honoured: signal TERM|stopped TERM
+
+== S2/S3 genuine bash scratch job, TERM-ignored (new guard) ==
+  pid=1065 comm=bash exe=/usr/bin/bash state=S args=[bash /tmp/fm-ignore/job.sh]
+  $ fm-memory-guard.sh check   (new guard) -> exit 0
+    memory-guard: status=watch swap_used_mb=0 top_pid=1065 top_rss_mb=7 top_comm=bash mode=stop-scratch action=none
+  $ fm-memory-guard.sh check   (new guard) -> exit 3
+    memory-guard: status=alarm swap_used_mb=0 top_pid=1065 top_rss_mb=7 top_comm=bash mode=stop-scratch action=spared:1,stopped:1065
+    MEMORY_GUARD_ALARM: pid 1065 (bash) has held 7 MB, at or over 1 MB, for 2 s (limit 1 s). Mode stop-scratch: disposable scratch, stopped with KILL after it ignored TERM.
+/drive.sh: line 27:  1065 Killed                  bash "$1/job.sh" > /dev/null 2>&1
+  stop record:
+    1795914726	1065	bash	signal	TERM
+    1795914731	1065	bash	signal	KILL
+    1795914731	1065	bash	stopped	KILL
+PASS: TERM-ignored: signal TERM|signal KILL|stopped KILL
+
+== S4 native binary behind a link named bash from the start (new guard) ==
+  pid=1430 comm=bash exe=/usr/bin/tail state=S args=[bash /tmp/fm-native/job.sh -f]
+  $ fm-memory-guard.sh check   (new guard) -> exit 0
+    memory-guard: status=watch swap_used_mb=0 top_pid=1 top_rss_mb=3 top_comm=bash mode=stop-scratch action=none
+  $ fm-memory-guard.sh check   (new guard) -> exit 3
+    memory-guard: status=alarm swap_used_mb=0 top_pid=1 top_rss_mb=3 top_comm=bash mode=stop-scratch action=spared:1,spared:1430
+    MEMORY_GUARD_ALARM: pid 1430 (bash) has held 1 MB, at or over 1 MB, for 2 s (limit 1 s). Mode stop-scratch: spared (running executable is not an interpreter); nothing was stopped.
+PASS: native binary named bash was never signalled
+
+ALL PASS
+exit=0

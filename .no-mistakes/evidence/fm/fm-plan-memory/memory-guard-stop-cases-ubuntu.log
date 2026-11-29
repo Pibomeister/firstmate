@@ -1,0 +1,11 @@
+1..8
+ok - the Linux reader parses /proc/meminfo and ps -eo
+ok - reap-scratch needs an interpreter running a single-link temp-root script
+ok - stop-scratch signals nothing when the process changed, the pass ran out of time, or --observe is set
+ok - stop-scratch stops a real scratch process with TERM and nothing else
+ok - stop-scratch sends KILL when a scratch process ignores TERM, and --observe sends nothing
+ok - stop-scratch never sends KILL to a process that started a child after TERM
+ok - stop-scratch never sends KILL to a process whose executable stopped being an interpreter after TERM
+ok - a doubled slash in a script path is judged as one slash, for scratch and for protection
+FM_TEST_COMPLETE
+exit=0

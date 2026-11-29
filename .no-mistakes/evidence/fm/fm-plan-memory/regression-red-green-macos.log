@@ -1,0 +1,12 @@
+# new regression case, guard at e9878586 (before fix) - expected to FAIL
+1..1
+not ok - a process that was no longer an interpreter after TERM was killed: memory-guard: swap could not be read on Linux
+memory-guard: status=alarm swap_used_mb=unknown top_pid=78017 top_rss_mb=12 top_comm=bash mode=stop-scratch action=stopped:78017
+MEMORY_GUARD_ALARM: pid 78017 (bash) has held 12 MB, at or over 2 MB, for 3 s (limit 1 s). Mode stop-scratch: disposable scratch, stopped with KILL after it ignored TERM.
+exit=1
+
+# same case, guard at 770d5668 - expected to PASS
+1..1
+ok - stop-scratch never sends KILL to a process whose executable stopped being an interpreter after TERM
+FM_TEST_COMPLETE
+exit=0
