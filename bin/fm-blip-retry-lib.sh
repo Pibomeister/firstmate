@@ -47,7 +47,8 @@
 #       HUP, INT, or TERM, and an INT still interrupts the calling script.
 #       A caller that is killed outright cannot remove the folder,
 #       so the folder name carries the calling shell's PID and each call first
-#       removes the folders whose PID no longer runs.
+#       removes the folders whose PID no longer runs. A folder named without
+#       that PID segment is left in place.
 #
 #       Unset overrides use the defaults. A set override must be an integer.
 #       The base and the cap must be >= 1, and the cap must be >= the base.
