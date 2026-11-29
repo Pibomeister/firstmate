@@ -120,14 +120,19 @@
 #
 # Bounded tick: the watcher runs fm_pending_reply_tick inside one poll, so a
 # pass over a large store must not outlast the liveness beacon's bound. A pass
-# starts no further record once it has run FM_PENDING_REPLY_TICK_BUDGET seconds,
-# and always services at least one. It therefore runs that long plus the one
-# record in flight: its lock waits, backend observation and recovery send are
-# each bounded, and its report and escalation-line scans hand the shell only
-# lines naming its correlation, while its other file reads, including the
-# decision fold (status_open_decisions) and the exact-line retry check
-# (status_event_recorded) over the whole parent status log, are not timed and
-# grow with those files. state/.pending-reply-tick-cursor holds the name of the last record
+# starts no further record once it has spent FM_PENDING_REPLY_TICK_BUDGET
+# seconds on records, and always services at least one. Listing and selecting
+# records happens before that budget starts, so one pass is selection plus the
+# budget plus the one record in flight. That record's lock waits, backend
+# observation and recovery send are each bounded; its report and escalation-line
+# scans hand the shell only lines naming its correlation; and its open-decision
+# lookup (fm_pending_reply_open_decision) folds only its own key's lines. Its
+# other file reads are not timed and grow with those files, including that
+# lookup's pass over the parent status log, the exact-line retry check
+# (status_event_recorded) over the same log, and, under config/wait-no-turns,
+# the mate's own-decision check (status_own_open_decisions), which is still a
+# whole-log fold.
+# state/.pending-reply-tick-cursor holds the name of the last record
 # a cut-short pass started, written before the work so a record that takes the
 # watcher down is not first again. The next pass starts after that name and
 # wraps, so a record needing work waits at most for the records between the
@@ -147,9 +152,9 @@
 #   FM_PENDING_REPLY_SEND_HOOK    optional command template for recovery delivery
 #                                 (tests); receives task_id and full message as args
 #   FM_PENDING_REPLY_NOW          optional fixed epoch for deterministic tests
-#   FM_PENDING_REPLY_TICK_BUDGET  default 30; seconds of wall time after which
-#                                 one tick starts no further record; 0 means
-#                                 one record per tick
+#   FM_PENDING_REPLY_TICK_BUDGET  default 30; seconds of record servicing after
+#                                 which one tick starts no further record; 0
+#                                 means one record per tick
 #   FM_PENDING_REPLY_OBSERVE_BUDGET  default 20; bound on one backend
 #                                 observation, local or remote; zero or invalid
 #                                 values use 20
@@ -1371,6 +1376,33 @@ fm_pending_reply_escalation_line() {  # <status-file> <record-path> <corr_id>
   printf '%s' "$found"
 }
 
+# The <key> row of status_open_decisions over <status-file>, or nothing when that
+# key is not open. The whole fold re-walks its open set on every opening line, so
+# it slows sharply as a parent log holds more keys open. This feeds the same
+# per-line rule only the lines that can move <key> - those stating it, and the
+# done/failed lines that may clear every key - so the row is the same. Nonzero
+# means the log could not be read, which is not the same as no open decision.
+fm_pending_reply_open_decision() {  # <status-file> <key>
+  local f=$1 key=$2 line verb line_key open='' kind resolve held
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+  kind=$(_fm_status_kind "$f")
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+  while IFS= read -r line || [ -n "$line" ]; do
+    status_line_verb "$line" verb
+    case "$verb" in
+      'done'|failed) ;;
+      needs-decision|blocked|"$resolve"|"$held")
+        _fm_decision_key_into line_key "$line" && [ "$line_key" = "$key" ] || continue
+        ;;
+      *) continue ;;
+    esac
+    _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind"
+  done < "$f" || return 1
+  printf '%s' "$open"
+}
+
 # Close the durable status decision a previous escalation opened for <corr_id>.
 # Idempotent, and safe to retry until it succeeds: it appends the closing line
 # only while that exact keyed decision is still open in
@@ -1399,7 +1431,7 @@ fm_pending_reply_close_escalation() {  # <state-dir> <corr_id>
 
 _fm_pending_reply_close_escalation_locked() {  # <state-dir> <corr_id>
   local state=$1 corr=$2 rec escalated closed parent_status escalation key note
-  local open_line open_key open_note now close_line close_rc _task _via
+  local open_line open_note now close_line close_rc _task _via
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   [ "$(fm_pending_reply_get "$rec" phase)" = resolved ] || return 0
@@ -1413,13 +1445,11 @@ _fm_pending_reply_close_escalation_locked() {  # <state-dir> <corr_id>
   if [ -n "$escalation" ]; then
     key=$(_fm_decision_key "$escalation") || key=''
     note=$(status_line_note "$escalation")
-    while IFS= read -r open_line; do
-      [ -n "$open_line" ] || continue
-      open_key=${open_line%%$'\t'*}
-      [ "$open_key" = "$key" ] || continue
-      open_note=${open_line#*$'\t'}
-      open_note=${open_note#*$'\t'}
-      [ "$open_note" = "$note" ] || continue
+    # A lookup that cannot run returns before the close is recorded.
+    open_line=$(fm_pending_reply_open_decision "$parent_status" "$key") || return 1
+    open_note=${open_line#*$'\t'}
+    open_note=${open_note#*$'\t'}
+    if [ -n "$open_line" ] && [ "$open_note" = "$note" ]; then
       # This close is the home's own bookkeeping, written by the same resolve
       # or tick that already consumed the reply, so it uses the guarded
       # self-announced append (bin/fm-wake-lib.sh, sourced by this function's
@@ -1432,10 +1462,7 @@ _fm_pending_reply_close_escalation_locked() {  # <state-dir> <corr_id>
       fm_wake_status_append_self_announced "${parent_status%/*}" "$parent_status" "$close_line" \
         2>/dev/null || close_rc=$?
       [ "$close_rc" -ne 2 ] || return 1
-      break
-    done <<EOF
-$(status_open_decisions "$parent_status")
-EOF
+    fi
   fi
   now=$(fm_pending_reply_now)
   fm_pending_reply_set "$rec" escalation_closed_epoch "$now"
@@ -1468,7 +1495,7 @@ fm_pending_reply_maybe_escalate() {  # <state-dir> <corr_id>
 _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   local state=$1 corr=$2
   local rec phase completed now payload parent_status line kind first display
-  local delivered task_id meta sm_home remote_host grace age key new_episode
+  local delivered task_id meta sm_home remote_host grace age key new_episode open
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   phase=$(fm_pending_reply_get "$rec" phase)
@@ -1536,10 +1563,9 @@ _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   # loss is a new one. While the decision is open the identical line is a retry.
   new_episode=1
   if [ -n "$(fm_pending_reply_get "$rec" escalated_epoch)" ]; then
-    case $'\n'"$(status_open_decisions "$parent_status")" in
-      *$'\n'"$key"$'\t'*) ;;
-      *) new_episode=0 ;;
-    esac
+    # A lookup that cannot run publishes nothing; a later pass retries it.
+    open=$(fm_pending_reply_open_decision "$parent_status" "$key") || return 1
+    [ -n "$open" ] || new_episode=0
   fi
   if [ "$new_episode" -eq 0 ] || ! status_event_recorded "$parent_status" "$line"; then
     printf '%s\n' "$(status_stamp_line "$line")" >> "$parent_status" 2>/dev/null || return 1
@@ -1755,7 +1781,6 @@ fm_pending_reply_tick() {  # <state-dir>
   local state=$1 dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
   local observation observation_task found i budget observe_budget started cursor_file cursor='' serviced=0 cut_short=0
   local -a observation_tasks=() observation_values=() records=() selected=() later=() earlier=()
-  started=$SECONDS
   budget=${FM_PENDING_REPLY_TICK_BUDGET:-30}
   case "$budget" in '' | *[!0-9]*) budget=30 ;; esac
   observe_budget=${FM_PENDING_REPLY_OBSERVE_BUDGET:-20}
@@ -1792,6 +1817,8 @@ fm_pending_reply_tick() {  # <state-dir>
     done
     selected=(${later[@]+"${later[@]}"} ${earlier[@]+"${earlier[@]}"})
   fi
+  # The budget covers record servicing only, so a slow selection does not spend it.
+  started=$SECONDS
   for rec in ${selected[@]+"${selected[@]}"}; do
     if [ "$serviced" -gt 0 ] && [ $((SECONDS - started)) -ge "$budget" ]; then
       cut_short=1
