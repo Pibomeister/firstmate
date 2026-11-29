@@ -1,0 +1,4 @@
+1..1
+ok - healthy declared waits and blocked screens give no rung-3 or rung-4 rows
+FM_TEST_COMPLETE
+exit=0 secs=622

@@ -1,0 +1,16 @@
+[base writer (sleep 20) run 1] observe_rows=1 episode_opened_at_fake_minute=20 real_secs=17
+[base writer (sleep 20) run 1] child cpu/io first=0.00/10084 last=0.00/10084
+    ledger rung=0 observe episode-open T0=1794694860 | rendered=quiet;fs=quiet;kernel=quiet;records=unsupported;transcript=unsupported;loop=unsupported;busy=1;live=alive;wait=none;screen=none;composer=empty;native=quiet;cpu=0.00;children=1;stale_children=1;unproven_children=0;load=0.50;backend=tmux
+    ledger rung=1 would-act verify wait=none | rendered=quiet;fs=quiet;kernel=quiet;records=unsupported;transcript=unsupported;loop=unsupported;busy=1;live=alive;wait=none;screen=none;composer=empty;native=quiet;cpu=0.00;children=1;stale_children=1;unproven_children=0;load=0.50;backend=tmux
+    ledger rung=2 would-act steer | rendered=quiet;fs=quiet;kernel=quiet;records=unsupported;transcript=unsupported;loop=unsupported;busy=1;live=alive;wait=none;screen=none;composer=empty;native=quiet;cpu=0.00;children=1;stale_children=1;unproven_children=0;load=0.50;backend=tmux
+[base writer (sleep 20) run 2] observe_rows=1 episode_opened_at_fake_minute=20 real_secs=17
+[base writer (sleep 20) run 2] child cpu/io first=0.00/10084 last=0.00/10084
+    ledger rung=0 observe episode-open T0=1794694860 | rendered=quiet;fs=quiet;kernel=quiet;records=unsupported;transcript=unsupported;loop=unsupported;busy=1;live=alive;wait=none;screen=none;composer=empty;native=quiet;cpu=0.00;children=1;stale_children=1;unproven_children=0;load=0.50;backend=tmux
+    ledger rung=1 would-act verify wait=none | rendered=quiet;fs=quiet;kernel=quiet;records=unsupported;transcript=unsupported;loop=unsupported;busy=1;live=alive;wait=none;screen=none;composer=empty;native=quiet;cpu=0.00;children=1;stale_children=1;unproven_children=0;load=0.50;backend=tmux
+    ledger rung=2 would-act steer | rendered=quiet;fs=quiet;kernel=quiet;records=unsupported;transcript=unsupported;loop=unsupported;busy=1;live=alive;wait=none;screen=none;composer=empty;native=quiet;cpu=0.00;children=1;stale_children=1;unproven_children=0;load=0.50;backend=tmux
+[target writer (0.1s) run 1] observe_rows=0 episode_opened_at_fake_minute=never real_secs=15
+[target writer (0.1s) run 1] child cpu/io first=0.00/26468 last=0.00/620388
+[target writer (0.1s) run 2] observe_rows=0 episode_opened_at_fake_minute=never real_secs=18
+[target writer (0.1s) run 2] child cpu/io first=0.00/26468 last=0.00/722788
+[target writer (0.1s) run 3] observe_rows=0 episode_opened_at_fake_minute=never real_secs=17
+[target writer (0.1s) run 3] child cpu/io first=0.00/26468 last=0.00/685924
