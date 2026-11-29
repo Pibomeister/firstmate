@@ -38,6 +38,10 @@
 #      the decision; a retry while that decision is still open appends nothing
 #  19. A request summary keeps accented letters, drops control characters, and
 #      caps at 120 characters without splitting one under any caller locale
+#  20. One tick is bounded: it returns within its budget with 2145 records
+#      needing work, rotates so every record is serviced over successive passes,
+#      scans only the status lines naming a correlation, and bounds a hung
+#      remote observation
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1657,6 +1661,206 @@ test_tick_leaves_settled_records_alone() {
   pass "the tick leaves settled records alone and still does the selected records' work"
 }
 
+# --- bounded tick -----------------------------------------------------------
+
+# Write <count> delivered awaiting_report records for task <task> in one process.
+# Correlation ids ascend from 0, so they also give the tick's scan order.
+seed_open_records() {  # <state> <count> <task>
+  mkdir -p "$1/pending-replies"
+  : >> "$1/$3.status"
+  awk -v dir="$1/pending-replies" -v n="$2" -v task="$3" -v state="$1" 'BEGIN {
+    for (i = 0; i < n; i++) {
+      corr = sprintf("%016x", i); file = dir "/" corr
+      printf "schema=fm-pending-reply.v1\ncorr_id=%s\ntask_id=%s\n", corr, task > file
+      printf "parent_status=%s/%s.status\nphase=awaiting_report\n", state, task > file
+      printf "created_epoch=1000\ndelivered_epoch=1001\nturn_seen_busy=0\ngrace_secs=120\n" > file
+      close(file)
+    }
+  }'
+}
+
+# Run one tick in the background and fail if it has not returned within <secs>.
+tick_must_return_within() {  # <secs> <state> <label>
+  local secs=$1 state=$2 label=$3 pid i=0
+  fm_pending_reply_tick "$state" &
+  pid=$!
+  while [ "$i" -lt $((secs * 10)) ]; do
+    case "$(ps -p "$pid" -o stat= 2>/dev/null)" in
+      ''|Z*) wait "$pid" 2>/dev/null || true; return 0 ;;
+    esac
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill -TERM "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null || true
+  fail "$label: the tick had not returned after ${secs}s"
+}
+
+serviced_count() {  # <state>
+  { grep -l '^turn_seen_busy=1$' "$1"/pending-replies/* 2>/dev/null || true; } | wc -l | tr -d ' '
+}
+
+test_tick_returns_within_its_budget_with_a_large_open_store() {
+  (
+    local home state first second
+    home=$(setup_parent large-store)
+    state="$home/state"
+    seed_open_records "$state" 2145 hibit
+    fm_write_secondmate_meta "$state/hibit.meta" "$home/hibit" "sess:fm-hibit"
+    # shellcheck disable=SC2329
+    fm_pending_reply_backend_observation() { printf 'busy'; }
+    # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+    export FM_PENDING_REPLY_TICK_BUDGET=3
+    tick_must_return_within 90 "$state" "2145 records needing work"
+    first=$(serviced_count "$state")
+    [ "$first" -gt 0 ] || fail "a bounded pass must still service records"
+    [ "$first" -lt 2145 ] || fail "the pass serviced the whole store despite its budget"
+    tick_must_return_within 90 "$state" "second pass over 2145 records"
+    second=$(serviced_count "$state")
+    [ "$second" -gt "$first" ] \
+      || fail "the next pass must continue past the first one's records ($first then $second)"
+  ) || fail "large-store tick bound regression failed"
+  pass "one tick returns within its budget with 2145 records needing work"
+}
+
+test_tick_services_every_record_over_successive_passes() {
+  (
+    local home state log i got want
+    home=$(setup_parent rotation)
+    state="$home/state"
+    log="$home/serviced.log"
+    : > "$log"
+    seed_open_records "$state" 5 hibit
+    # shellcheck disable=SC2329
+    fm_pending_reply_tick_one() { printf '%s\n' "$2" >> "$log"; }
+    # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+    export FM_PENDING_REPLY_TICK_BUDGET=0
+    i=0
+    while [ "$i" -lt 7 ]; do
+      # A fresh process each pass: the position must survive a watcher restart.
+      (fm_pending_reply_tick "$state")
+      i=$((i + 1))
+    done
+    got=$(tr '\n' ' ' < "$log")
+    want='0000000000000000 0000000000000001 0000000000000002 0000000000000003 0000000000000004 0000000000000000 0000000000000001 '
+    [ "$got" = "$want" ] || fail "one record per pass must rotate through the store, got: $got"
+
+    # A record removed between passes does not reset the position.
+    : > "$log"
+    rm -f "$state/pending-replies/0000000000000001"
+    (fm_pending_reply_tick "$state")
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000002 ' ] || fail "the pass after a removed record must continue, got: $got"
+
+    # A record whose work takes the watcher down does not block the ones after it.
+    : > "$log"
+    # shellcheck disable=SC2329
+    fm_pending_reply_tick_one() {
+      printf '%s\n' "$2" >> "$log"
+      [ "$2" != 0000000000000003 ] || exit 1
+    }
+    (fm_pending_reply_tick "$state") || true
+    (fm_pending_reply_tick "$state")
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000003 0000000000000004 ' ] \
+      || fail "a pass that died mid-record must not repeat it first, got: $got"
+
+    # A pass that fits everything starts the next one from the beginning.
+    : > "$log"
+    # shellcheck disable=SC2329
+    fm_pending_reply_tick_one() { printf '%s\n' "$2" >> "$log"; }
+    # shellcheck disable=SC2030,SC2031 # each case sets its own budget in a subshell.
+    export FM_PENDING_REPLY_TICK_BUDGET=600
+    fm_pending_reply_tick "$state"
+    : > "$log"
+    fm_pending_reply_tick "$state"
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000000 0000000000000002 0000000000000003 0000000000000004 ' ] \
+      || fail "a complete pass must leave the next one at the start, got: $got"
+  ) || fail "tick rotation regression failed"
+  pass "successive bounded ticks service every record, across restarts and removals"
+}
+
+# A tick budget is only checked between records, so one record must not cost a
+# shell iteration per status-log line.
+test_status_scans_evaluate_only_lines_naming_the_correlation() {
+  (
+    local home state corr calls count line found hits rec
+    home=$(setup_parent long-status)
+    state="$home/state"
+    calls="$home/calls.log"
+    corr=$(fm_pending_reply_create "$home" "$state" hibit "long status")
+    fm_pending_reply_mark_delivered "$state" "$corr"
+    awk 'BEGIN { for (i = 0; i < 400; i++) print "working: unrelated line " i }' > "$state/hibit.status"
+    {
+      printf 'working: pending-reply-missed corr=%s echoed\n' "$corr"
+      printf 'done [corr=%sff]: a longer token\n' "$corr"
+      printf 'done [corr=%s]: the report' "$corr"
+    } >> "$state/hibit.status"
+    mkdir -p "$home/mate/state"
+    cp "$state/hibit.status" "$home/mate/state/child.status"
+    eval "original_$(declare -f fm_pending_reply_line_resolves)"
+    # shellcheck disable=SC2329
+    fm_pending_reply_line_resolves() {
+      printf 'x\n' >> "$calls"
+      original_fm_pending_reply_line_resolves "$@"
+    }
+    : > "$calls"
+    found=$(fm_pending_reply_find_resolve_line "$state/hibit.status" "$corr")
+    [ "$found" = "done [corr=$corr]: the report" ] || fail "wrong resolving line: $found"
+    count=$(wc -l < "$calls" | tr -d ' ')
+    [ "$count" -le 3 ] || fail "the parent status scan evaluated $count lines, not only its 3 candidates"
+    : > "$calls"
+    fm_pending_reply_detect_wrong_home "$state" "$corr" "$home/mate"
+    count=$(wc -l < "$calls" | tr -d ' ')
+    [ "$count" -le 3 ] || fail "the wrong-home scan evaluated $count lines, not only its 3 candidates"
+    hits=$(fm_pending_reply_get "$(fm_pending_reply_path "$state" "$corr")" wrong_home_hits)
+    [ "$hits" = 1 ] || fail "the wrong-home scan must still count the one sighting, got $hits"
+    line=$(fm_pending_reply_get "$(fm_pending_reply_path "$state" "$corr")" wrong_home_first_sighting)
+    [ "${line##*:}" = 403 ] || fail "the sighting must keep its line number, got $line"
+
+    # A scan that cannot run is not "no reply": nothing is cached, so it retries.
+    # shellcheck disable=SC2329
+    grep() {
+      case " $* " in *" -F "*) return 2 ;; esac
+      command grep "$@"
+    }
+    rec=$(fm_pending_reply_path "$state" "$corr")
+    fm_pending_reply_set "$rec" wrong_home_scan_signature ""
+    fm_pending_reply_detect_wrong_home "$state" "$corr" "$home/mate" || true
+    [ -z "$(fm_pending_reply_get "$rec" wrong_home_scan_signature)" ] \
+      || fail "a failed wrong-home scan must not be cached"
+    fm_pending_reply_try_resolve "$state" "$corr" && fail "a failed scan must not resolve"
+    [ -z "$(fm_pending_reply_get "$rec" parent_status_scan_signature)" ] \
+      || fail "a failed parent status scan must not be cached"
+    unset -f grep
+    fm_pending_reply_try_resolve "$state" "$corr" || fail "the retried scan must resolve the request"
+  ) || fail "status scan cost regression failed"
+  pass "status scans evaluate only the lines that name the correlation"
+}
+
+test_tick_bounds_a_hung_remote_observation() {
+  (
+    local home state
+    home=$(setup_parent hung-remote)
+    state="$home/state"
+    mkdir -p "$home/data" "$home/fakebin"
+    seed_open_records "$state" 1 rsm1
+    fm_write_meta "$state/rsm1.meta" "window=remote:rsm1" "endpoint_task_id=rsm1" \
+      "worktree=/remote/rsm1" "harness=claude" "kind=secondmate" "mode=secondmate" \
+      "remote_host=hung" "remote_root=/remote/root" "remote_backend=herdr" \
+      "remote_herdr_session=fm-remote" "remote_target=fm-remote:w1:p1" "home=/remote/rsm1-home"
+    printf -- '- rsm1 - remote probe (host: hung; root: /remote/root; home: /remote/rsm1-home; scope: remote probes; projects: alpha; added 2026-11-12)\n' \
+      > "$home/data/secondmates.md"
+    printf '#!/usr/bin/env bash\nexec sleep 120\n' > "$home/fakebin/ssh"
+    chmod +x "$home/fakebin/ssh"
+    export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data"
+    export FM_SSH_BIN="$home/fakebin/ssh" FM_PENDING_REPLY_OBSERVE_BUDGET=2
+    tick_must_return_within 60 "$state" "hung remote observation"
+  ) || fail "remote observation bound regression failed"
+  pass "a hung remote observation cannot hold the tick"
+}
+
 test_correlations_reuse_only_for_matching_open_task() {
   local dir fb log home state got corr1 corr2 corr3 rec
   dir="$TMP_ROOT/corr-reuse"; mkdir -p "$dir"
@@ -2305,6 +2509,10 @@ test_unknown_backend_state_uses_capture_fallback
 test_kimi_capture_fallback_uses_recorded_harness
 test_tick_skips_terminal_and_reuses_target_observation
 test_tick_leaves_settled_records_alone
+test_tick_returns_within_its_budget_with_a_large_open_store
+test_tick_services_every_record_over_successive_passes
+test_status_scans_evaluate_only_lines_naming_the_correlation
+test_tick_bounds_a_hung_remote_observation
 test_correlations_reuse_only_for_matching_open_task
 test_tick_end_to_end_missed_then_escalate
 test_failed_send_discards_undelivered_expectation
