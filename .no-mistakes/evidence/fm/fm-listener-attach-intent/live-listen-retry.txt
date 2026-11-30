@@ -1,0 +1,18 @@
+### Scenario A: refused attach while branch run executing -> quiet retry, then capture accepted return
+attachment-exit: 0
+run:
+  id: "RUN1"
+  branch: fm/task
+  status: completed
+outcome: passed
+listen rc=0
+--- CLI call log
+no-mistakes axi run --wait 24h
+no-mistakes axi status
+no-mistakes daemon status
+[listener slept 60]
+no-mistakes axi run --wait 24h
+no-mistakes axi status
+no-mistakes daemon status
+[listener slept 60]
+no-mistakes axi run --wait 24h

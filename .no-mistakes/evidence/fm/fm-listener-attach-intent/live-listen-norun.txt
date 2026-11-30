@@ -1,0 +1,10 @@
+### Scenario B: refused attach with no run on this branch -> wakes at once as error with local-checkout line
+attachment-exit: 2
+error: "--intent or --intent-file is required to start a run"
+local-checkout: branch=fm/task head=7aa4b30ed0655797bc3f811bdb500eec3c819702
+current_branch: fm/task
+runs_on_current_branch: 0
+listen rc=0
+--- CLI call log
+no-mistakes axi run --wait 24h
+no-mistakes axi status
