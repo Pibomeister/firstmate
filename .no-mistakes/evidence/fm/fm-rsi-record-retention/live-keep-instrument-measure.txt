@@ -1,0 +1,37 @@
+### keep records (as teardown does), then remove live records
+keep task-a exit=0
+keep task-b exit=0
+$LAB/state/task-records/task-a.1796056788/task-a.inbox/handled/001.msg
+$LAB/state/task-records/task-a.1796056788/task-a.inbox/handled/002.msg
+$LAB/state/task-records/task-a.1796056788/task-a.meta
+$LAB/state/task-records/task-a.1796056788/task-a.status
+$LAB/state/task-records/task-b.1796056788/task-b.inbox/handled/001.msg
+$LAB/state/task-records/task-b.1796056788/task-b.meta
+$LAB/state/task-records/task-b.1796056788/task-b.status
+### live state after cleanup:
+task-records
+
+### BASE (ead545f9) instrument -> measure
+{"number":1,"reached_green":null,"interventions_before_green":null}
+{"number":2,"reached_green":null,"interventions_before_green":null}
+median repo=acme/widget hours=3.50 n=2
+aged repo=acme/widget numerator=0 denominator=0
+review_rounds repo=acme/widget median=none max=none n=0 missing=2
+intervention_free repo=acme/widget free=0 completed=0 missing=2
+
+### HEAD (54e605a4) instrument -> measure
+{"number":1,"reached_green":true,"interventions_before_green":2}
+{"number":2,"reached_green":true,"interventions_before_green":0}
+median repo=acme/widget hours=3.50 n=2
+aged repo=acme/widget numerator=0 denominator=0
+review_rounds repo=acme/widget median=none max=none n=0 missing=2
+intervention_free repo=acme/widget free=1 completed=2 missing=0
+
+### fm-crew-state ignores kept records
+state: unknown · source: none · no metadata for task-a
+
+### adversarial: symlinked archive refuses
+fm-task-records: unsafe task-record archive: /tmp/tmp.vOfoMU0irD/state/task-records
+exit=1 ; elsewhere contents: 0
+fm-task-records: invalid task id: ../evil 2
+bad id exit=2

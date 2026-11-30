@@ -1,0 +1,8 @@
+1..6
+ok - instrument fields come from status, inbox, dispatch, and run records
+ok - without run records the forge count stays and is named
+ok - missing home, malformed input, and help
+ok - records kept after cleanup are read, newest entry first, and ambiguity stays unknown
+ok - a green done line resolves the task when its meta records no pull request
+ok - the worker's own completion-listener deliveries are not interventions
+FM_TEST_COMPLETE
