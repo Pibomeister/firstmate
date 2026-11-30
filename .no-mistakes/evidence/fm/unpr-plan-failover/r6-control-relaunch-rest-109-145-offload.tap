@@ -1,0 +1,44 @@
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+# history prelude: HEAD=60704ffbd15af458c14ce4e740da29902f2b20f4 shallow=false roots=ccdea30b8c89e5725695e35c54b414e5b3509b5d  tree=4120673905a50e78970f0479384a1068f7ec2587
+1..37
+ok - fm-control relaunch: a secondmate home that is not this secondmate's is refused
+ok - fm-control relaunch: unreadable child records fail checkpoint
+ok - fm-control relaunch: unlistable state fails checkpoint
+ok - fm-control relaunch: a vanished watcher scratch file does not fail the child-record checkpoint
+ok - automatic relaunch rechecks intervening stop, replacement, and clean exit under the lifecycle lock
+ok - fm-control relaunch: two control actions on one task serialize instead of interleaving
+ok - fm-spawn relaunch: direct entry participates in lifecycle serialization
+ok - fm-promote: promotion participates in lifecycle serialization
+ok - fm-spawn --relaunch: refuses to launch a second agent into a live endpoint
+ok - fm-spawn --relaunch: symlinked records refuse before inspection
+ok - fm-spawn --relaunch: keeps its early meta lock continuous
+ok - fm-spawn --relaunch: pending closes refuse before replacement begins
+ok - fm-spawn --relaunch: every identity axis comes from the record, and a contradicting flag refuses
+ok - fm-spawn --relaunch: an unrecorded task is refused
+ok - fm-spawn --relaunch: refuses to start a replacement outside the copy holding its work
+ok - fm-spawn --relaunch: a Herdr pane outside the worktree that cannot cd back is refused
+ok - tmux: a window absent from its session refuses both verbs rather than being assumed gone
+ok - tmux: an unfindable session refuses both verbs, so a live agent is never duplicated
+ok - tmux: a dead server on this socket refuses both verbs rather than proving absence
+ok - tmux: a recorded server proven gone is reclaimed on that server; another server's seat is refused
+ok - reclaim: an unclassifiable endpoint is still refused, so two agents cannot share one
+ok - fm-spawn --relaunch: resumes the bound Pi session only for a Pi registration
+ok - reclaim: a herdr pane that outlived its stopped server is adopted, never orphaned beside a new tab
+ok - fm-control exit: a herdr pane that outlived its stopped server is already-stopped, not gone
+ok - fm-control exit: post-command Herdr absence proof confirms only gone or idle endpoints
+ok - reclaim: a herdr rebind is created in the session the record names, never the ambient one
+ok - reclaim: a herdr agent that came back with its server refuses, so one worktree keeps one agent
+ok - reclaim: a herdr reclaim rebinds the endpoint and leaves the whole rest of the task alone
+ok - reclaim: fm-control relaunch rebinds a gone secondmate; direct --relaunch does not
+ok - relaunch: a herdr secondmate whose pane vanished on stop is handed to respawn with its record kept
+ok - relaunch: a cooperating metadata update during a failing spawn still hands a gone secondmate to respawn
+ok - reclaim: a rebind refused from a plain shell reports the real cause, not a fabricated session mismatch
+ok - skipped: tasks-axi is not installed, so the backlog transition is inert
+ok - skipped: tasks-axi is not installed, so the backlog transition is inert
+ok - skipped: tasks-axi is not installed, so the backlog transition is inert
+ok - skipped: tasks-axi is not installed, so the backlog transition is inert
+ok - skipped: tasks-axi is not installed, so the backlog transition is inert
+ok - skipped: tasks-axi is not installed, so the backlog transition is inert
+FM_TEST_COMPLETE
+EXIT=0

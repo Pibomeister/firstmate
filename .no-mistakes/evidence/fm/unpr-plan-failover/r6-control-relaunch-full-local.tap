@@ -1,0 +1,7 @@
+fm-test-queue: ticket 3418, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 3418 served
+ok - fm-spawn --relaunch: tracked opencode wiring is retired as on main
+ok - fm-control removes the dialog file after exit and after relaunch
+ok - fm-control exit removes the dialog file before it releases the control lock
+ok - fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree
+EXIT=143

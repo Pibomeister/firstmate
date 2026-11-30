@@ -1,0 +1,48 @@
+ok - tmux resume discovers %32 and preserves explicit metadata precedence
+ok - tmux resume discovers old_endpoint and preserves explicit metadata precedence
+ok - orca resume discovers term_new and preserves explicit metadata precedence
+ok - orca resume discovers term_explicit and preserves explicit metadata precedence
+HANDOFF v1 ts=1796037844 event=handoff_started nonce=ece4683d51662ce54763da170cfe885f attempt=1 pid=56997 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1796037846 event=handoff_failed nonce=ece4683d51662ce54763da170cfe885f attempt=1 pid=56997 handle=none reason=interrupted
+ok - DRILL interrupt: one failure on stdout and log, predecessor lock retained
+HANDOFF v1 ts=1796037874 event=handoff_started nonce=b240358972d53ee8b4e8048a634b1231 attempt=1 pid=22478 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1796037876 event=handoff_failed nonce=b240358972d53ee8b4e8048a634b1231 attempt=1 pid=22478 handle=none reason=error
+ok - DRILL error-exit: one failure on stdout and log, predecessor lock retained
+ok - a handoff that omits an open captain order is refused before any claim, record, or launch
+ok - a failed planned fresh start releases its Stop gate and falls back to auto-compaction
+ok - a launch interrupted before any attempt still records its failure for the surviving session
+ok - a launch interrupted while removing the earlier failure record still records its failure
+ok - supervisor endpoint metadata retains precedence and generation
+ok - a transfer that rolls back after its verdict preserves predecessor leases
+ok - a lease retirement error after commit keeps the committed transfer
+ok - an interruption during lease retirement after commit keeps the committed transfer
+ok - a transfer interrupted after its line-1 write restores predecessor ownership and leases
+ok - a second signal during transaction rollback preserves ownership and releases its locks
+ok - a sidecar-less transfer interrupted after its line-1 write restores the predecessor
+ok - discovery reports only committed endpoints across an uncommitted transfer
+ok - lock endpoints follow supervisor-target precedence for nested and inherited terminals
+ok - verified successor ack transfers the lock; an unprovable predecessor endpoint stays open; discovery follows it
+ok - discovery reports a pid and handle only from one unchanged snapshot
+ok - a completed handoff retires its claim, so later refused sessions emit no reject
+ok - foreign launch is refused and dead lock holders are not captain endpoints
+ok - tmux launches direct argv outside tmux in its home session and transfers the verified lock
+ok - tmux inside a session opens the successor in that session
+HANDOFF v1 ts=1796038745 event=predecessor_close_refused nonce=eafc28a475cb9e32213c9189e0afc386 attempt=0 pid=4736 handle=orca:term_predecessor reason=endpoint_unproven
+HANDOFF v1 ts=1796038798 event=handoff_retry nonce=971e353fcfcda17ddeff374815ca9e49 attempt=2 pid=64727 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1796038812 event=handoff_ack nonce=971e353fcfcda17ddeff374815ca9e49 attempt=0 pid=64464 handle=%9 reason=lock_transferred
+HANDOFF v1 ts=1796038819 event=predecessor_close_refused nonce=971e353fcfcda17ddeff374815ca9e49 attempt=0 pid=64727 handle=orca:term_predecessor reason=endpoint_unproven
+ok - DRILL tmux-display-timeout: expired setup starts a fresh verified retry within the shared budget
+HANDOFF v1 ts=1796038873 event=handoff_retry nonce=76a8c235473e7c007edce34f903043a6 attempt=2 pid=11113 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1796038888 event=handoff_ack nonce=76a8c235473e7c007edce34f903043a6 attempt=0 pid=22528 handle=%9 reason=lock_transferred
+HANDOFF v1 ts=1796038891 event=predecessor_close_refused nonce=76a8c235473e7c007edce34f903043a6 attempt=0 pid=11113 handle=orca:term_predecessor reason=endpoint_unproven
+ok - DRILL tmux-has-timeout: expired setup starts a fresh verified retry within the shared budget
+HANDOFF v1 ts=1796038901 event=handoff_started nonce=5f7b4d5fd09aee0dda673b7c57ec7925 attempt=1 pid=60768 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1796038916 event=handoff_ack nonce=5f7b4d5fd09aee0dda673b7c57ec7925 attempt=0 pid=80454 handle=term_lab_1 reason=lock_transferred
+ok - DRILL interrupt-after-ack: one completion outcome, no contradictory failure
+ok - DRILL precommit: completion waits for the committed transfer, not an uncommitted read
+HANDOFF v1 ts=1796038955 event=predecessor_close_refused nonce=602467c391091b98179708d13f8543b3 attempt=0 pid=20213 handle=orca:term_predecessor reason=predecessor_exited
+HANDOFF v1 ts=1796038964 event=handoff_started nonce=89f7c7e5a56a6c79dda72206efe851b1 attempt=1 pid=85291 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1796038976 event=handoff_failed nonce=89f7c7e5a56a6c79dda72206efe851b1 attempt=1 pid=85291 handle=none reason=interrupted
+ok - DRILL cleanup-contention: failure is reported only after the claim is fenced
+ok - DRILL cleanup-second-signal: a second signal during cleanup still emits exactly one failure
+Terminated: 15

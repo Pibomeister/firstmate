@@ -1,0 +1,10 @@
+mode=staticcodex codex=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.q9O4qo/fakebin/codex elapsed=139s
+--- fm-failover.sh worker fo-live --reason rate_limit (rc=0):
+candidate runtime=codex eligible verdict=unknown why=codex_quota_unavailable
+relaunched task=fo-live from=claude to=codex reason=rate_limit waiting=launch_screen
+--- pane after report:
+Loading workspace...
+--- meta harness: codex
+--- worktree kept: unfinished work branch=fm/fo-live
+--- dispatch-log:
+2026-11-30T11:26:24Z	1796037984	failover	fo-live	task=fo-live from=claude to=codex reason=rate_limit

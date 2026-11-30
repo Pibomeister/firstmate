@@ -1,0 +1,11 @@
+== /tmp/nm-cr/re-test_control_relaunch_of_a_gone_tmux_endpoint.log
+1..1
+ok - fm-control relaunch: a proven-gone tmux endpoint is rebound when its pane path is unreadable
+FM_TEST_COMPLETE
+== /tmp/nm-cr/re-test_relaunch_closes_a_grok_weekly_limit_composer_without_typing_enter.log
+1..1
+ok - fm-control relaunch: a Grok weekly-limit composer is closed without typing Enter
+FM_TEST_COMPLETE
+== /tmp/nm-cr/re-test_relaunch_serializes_concurrent_durable_metadata_publication.log
+1..1
+not ok - relaunch did not reach trace delivery

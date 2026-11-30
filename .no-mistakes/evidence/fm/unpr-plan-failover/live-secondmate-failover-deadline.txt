@@ -1,0 +1,14 @@
+start=1796044373 FM_FAILOVER_DEADLINE=1796044523 (outer budget 150s)
+none task=mate1 from=claude reason=rate_limit why=no_eligible_runtime
+failover rc=1
+finished=1796044434 elapsed=61s deadline_left=89s
+--- quota-axi stand-in reads (relative to start):
+start +2s --provider codex --json
+killed +47s
+start +47s --provider agy --json
+killed +60s
+--- supervisor-failover.log:
+SUPERVISOR v1 ts=1796044433 event=failover_none scope=secondmate:mate1 from=claude:default:pin reason=rate_limit
+--- failover ledger:
+1796044374	attempt	claude	supervisor-failover	rate_limit
+1796044434	none	claude	-	rate_limit

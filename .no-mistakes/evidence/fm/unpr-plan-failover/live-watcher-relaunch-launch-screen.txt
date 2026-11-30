@@ -1,0 +1,26 @@
+--- old pane before:
+⏺ API Error: Request rejected (429) · This request would exceed your account's r
+ate limit.
+────────
+❯ 
+────────
+  ⏵⏵ auto mode on
+--- fm-watch.sh one poll:
+watch poll 1 rc=0
+check: fo-live was relaunched on the next runtime after a rate_limit refusal from its provider, but the new session was not seen past its launch screen (task=fo-live from=claude to=codex reason=rate_limit waiting=launch_screen) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again
+--- triage log (failover):
+--- wake queue check rows:
+1796043992	1	check	failover-fo-live-1796043992	check: fo-live was relaunched on the next runtime after a rate_limit refusal from its provider, but the new session was not seen past its launch screen (task=fo-live from=claude to=codex reason=rate_limit waiting=launch_screen) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again
+elapsed=126s
+--- pane after:
+Loading workspace...
+--- pane processes:
+  PID COMM      ARGS
+41680 /bin/bash /bin/bash --noprofile --norc
+85414 perl      perl -MPOSIX=setpgid,tcgetpgrp,tcsetpgrp -e \012  my @signals = qw(HUP INT QUIT TERM TSTP TTIN TTOU);\012  my %inherited = map { ($_ => (defined $SIG{$_} && $SIG{$_} eq "IGNORE") ? "IG
+85550 codex     codex -c shell_environment_policy.set.TMUX="/tmp/fml.527I45/tmux-501/default,41670,0" -c shell_environment_policy.set.TMUX_PANE="%0" -c shell_environment_policy.set.FM_TASK_INBOX="/pri
+fo-live:fm-fo-live codex
+--- meta harness: codex
+--- worktree kept: unfinished work branch=fm/fo-live
+--- dispatch-log:
+2026-11-30T13:06:31Z	1796043991	failover	fo-live	task=fo-live from=claude to=codex reason=rate_limit

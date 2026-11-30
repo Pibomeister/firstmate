@@ -1,0 +1,24 @@
+--- old pane before:
+⏺ API Error: Request rejected (429) · This request would exceed your account's r
+ate limit.
+────────
+❯ 
+────────
+  ⏵⏵ auto mode on
+--- fm-watch.sh one poll:
+watch poll 1 rc=0
+check: fo-live was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is waiting on a prompt (task=fo-live from=claude to=codex reason=rate_limit waiting=sign-in) - its local copy, branch, and gates were kept; answer the prompt in its terminal rather than relaunching it again
+--- triage log (failover):
+--- wake queue check rows:
+1796043166	1	check	failover-fo-live-1796043166	check: fo-live was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is waiting on a prompt (task=fo-live from=claude to=codex reason=rate_limit waiting=sign-in) - its local copy, branch, and gates were kept; answer the prompt in its terminal rather than relaunching it again
+elapsed=139s
+--- pane after:
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+  3. Sign in another way
+     Use an API key or another provider
+  Press enter to continue
+--- meta harness: codex
+--- worktree kept: unfinished work branch=fm/fo-live
+--- dispatch-log:
+2026-11-30T12:52:46Z	1796043166	failover	fo-live	task=fo-live from=claude to=codex reason=rate_limit

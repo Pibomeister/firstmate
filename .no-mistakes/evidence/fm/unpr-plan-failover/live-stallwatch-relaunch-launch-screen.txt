@@ -1,0 +1,28 @@
+--- old pane before:
+⏺ The model stopped responding before the turn finished.
+────────
+❯ 
+────────
+  ⏵⏵ auto mode on
+--- fm-stall-watch.sh check fo-live (pass 1):
+stall-watch target=fo-live verdict=progress stalled=no source=fingerprint confidence=- latency_ms=- cost_usd=- action=none
+--- fm-stall-watch.sh check fo-live (pass 2):
+stall-watch target=fo-live verdict=api_error stalled=yes source=jev confidence=0.9 latency_ms=0 cost_usd=- action=failover-switched note=jev-tokens=1/1
+--- stall-watch report:
+check: fo-live was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.9), but the new session was not seen past its launch screen (task=fo-live from=claude to=codex reason=api_error waiting=launch_screen) - check its terminal rather than relaunching it again
+
+--- wake queue check rows:
+1796044293	1	check	stall-fo-live-1796044182	check: fo-live was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.9), but the new session was not seen past its launch screen (task=fo-live from=claude to=codex reason=api_error waiting=launch_screen) - check its terminal rather than relaunching it again
+elapsed=116s
+--- pane after:
+Loading workspace...
+--- pane processes:
+  PID COMM      ARGS
+13603 perl      perl -MPOSIX=setpgid,tcgetpgrp,tcsetpgrp -e \012  my @signals = qw(HUP INT QUIT TERM TSTP TTIN TTOU);\012  my %inherited = map { ($_ => (defined $SIG{$_} && $SIG{$_} eq "IGNORE") ? "IG
+13705 codex     codex -c shell_environment_policy.set.TMUX="/tmp/fml.noiTCM/tmux-501/default,99179,0" -c shell_environment_policy.set.TMUX_PANE="%0" -c shell_environment_policy.set.FM_TASK_INBOX="/pri
+99194 /bin/bash /bin/bash --noprofile --norc
+fo-live:fm-fo-live codex
+--- meta harness: codex
+--- worktree kept: unfinished work branch=fm/fo-live
+--- dispatch-log:
+2026-11-30T13:11:32Z	1796044292	failover	fo-live	task=fo-live from=claude to=codex reason=api_error

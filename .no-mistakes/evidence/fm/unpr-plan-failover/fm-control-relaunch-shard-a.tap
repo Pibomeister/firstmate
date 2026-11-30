@@ -1,0 +1,14 @@
+1..67
+ok - fm-control relaunch: a Grok weekly-limit after busy interrupt is closed without typing Enter
+ok - fm-control relaunch: pane-text usage-limit after busy interrupt refuses without kill or Enter
+ok - fm-control relaunch --provider-failover: a usage-limit picker, idle or after interrupt, is closed without typing into it
+ok - fm-control relaunch --provider-failover: the auto-wait footer is closed untyped; a quote of it is not
+ok - fm-control interrupt: a usage-limit screen is not sent a lifecycle key
+ok - fm-control interrupt: a Grok weekly-limit composer names relaunch, not queue
+ok - fm-control relaunch: a proven-gone tmux endpoint is rebound when its pane path is unreadable
+ok - fm-control relaunch: an unreadable pane fails closed before the exit command is typed
+ok - fm-control relaunch: an unknown composer with a working capture refuses before the exit command is typed
+ok - fm-control relaunch: a linked spawning home preserves committed and unfinished work in the recorded copy
+ok - fm-control relaunch: an armed PR poll survives replacement launch publication
+ok - fm-control relaunch: a traced replacement keeps an armed PR poll authenticated
+rc=1

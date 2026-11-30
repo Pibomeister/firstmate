@@ -1,0 +1,3 @@
+fm-supervisor-failover rc=0 secs=279 ok=23 notok=0
+fm-failover rc=1 secs=347 ok=7 notok=1
+fm-stall-watch rc=1 secs=637 ok=11 notok=1

@@ -1,0 +1,33 @@
+=== scenario=primary lab=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.C38gk4
+--- pane before:
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+--- fm-watchdog.sh once rc=0 elapsed=40s (relaunch-timeout-secs=120)
+
+--- watchdog ledger rows (symptom/action/phase/detail):
+fm-lab.C38gk4	usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+fm-lab.C38gk4	usage-limit-autowait	page	done	owner paged
+fm-lab.C38gk4	quota-guard	warning	done	limit dialog on primary recorded
+fm-lab.C38gk4	usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=61919 handoff=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.C38gk4/data/watchdog/handoffs/fm-lab.C38gk4-709348937-1796049168.md
+fm-lab.C38gk4	usage-limit-autowait	failover	refused	no signed-in account or declared comparable runtime has measured headroom
+--- status gaps:
+- 14:33 fm-lab.C38gk4 failover usage-limit-autowait refused
+- fm-lab.C38gk4: supervisor failover found no supported path for the primary: no signed-in account or declared comparable runtime has measured headroom. Nothing was changed; it waits for the reset.
+- fm-lab.C38gk4: usage-limit auto-wait on fm-lab.C38gk4; the primary takes no turns until the reset. The watchdog will try a successor; check the failover rows in /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.C38gk4/state/watchdog/actions.tsv for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually.
+--- page:
+Firstmate watchdog: the captain session of fm-lab.C38gk4 is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually. Its captain record is /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.C38gk4/state/watchdog/captain and the ledger is /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.C38gk4/state/watchdog/actions.tsv.
+--- quota-axi reads (relative to pass start):
+start +9s --provider codex --json
+killed +38s
+--- supervisor-failover.log:
+SUPERVISOR v1 ts=1796049199 event=failover_none scope=primary from=claude:default:/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.C38gk4/claude reason=claude_pool_exhausted
+--- pane after:
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+--- typed into watched pane:
+(end typed)
+old session process 61919 still alive

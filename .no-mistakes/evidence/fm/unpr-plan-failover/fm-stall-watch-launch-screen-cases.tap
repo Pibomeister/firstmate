@@ -1,0 +1,4 @@
+1..2
+ok - actions: a failover onto a session waiting on a launch prompt reports the prompt
+ok - actions: a failover onto an unmoved launch screen asks for a check, not an answer
+FM_TEST_COMPLETE

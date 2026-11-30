@@ -1,0 +1,32 @@
+cp: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.HkqcrP/mates/mate1/config/supervisor-failover-candidates: No such file or directory
+=== scenario=mate-stale lab=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.HkqcrP
+--- pane before:
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+--- fm-watchdog.sh once rc=0 elapsed=43s (relaunch-timeout-secs=120)
+
+--- watchdog ledger rows (symptom/action/phase/detail):
+mate1	quota-guard	warning	done	limit dialog on mate1 recorded
+mate1	usage-limit-autowait	failover	pending	start supervisor failover for second mate mate1 through its parent
+mate1	usage-limit-autowait	failover	refused	second mate mate1 was relaunched after this pass observed it
+--- status gaps:
+- 16:54 mate1 failover usage-limit-autowait refused
+- mate1: supervisor failover held; second mate mate1 was relaunched after this pass observed it, so the next pass judges the new session
+--- page:
+--- quota-axi reads (relative to pass start):
+--- supervisor-failover.log:
+SUPERVISOR v1 ts=1796057646 event=failover_stale scope=secondmate:mate1 from=claude:default:pin reason=claude_pool_exhausted
+generation bumped at +27s
+--- mate meta:
+spawn_gen=g8
+--- pane after:
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+--- typed into watched pane:
+(end typed)
+old session process 60004 still alive
+DRIVE_EXIT=0
