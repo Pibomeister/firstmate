@@ -1,0 +1,8 @@
+== scenario: bound fires on a command with a TERM-ignoring grandchild ==
+rc=124 elapsed=1.222299223
+grandchild 2188351 gone
+== scenario: command that itself exits 124 keeps its background child (unchanged from main) ==
+rc=124
+background child 2189143 alive (expected)
+== scenario: natural exit status passes through ==
+rc=7

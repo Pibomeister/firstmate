@@ -1,0 +1,12 @@
+not ok - an outer bound killed the nested bound before it ended its own command
+test_run_timed_external_gives_a_nested_bound_time_to_stop base rc=1
+not ok - an outer bound killed the nested bound before it ended its own command
+test_run_timed_external_gives_a_nested_bound_time_to_stop base rc=1
+not ok - an outer bound killed the nested bound before it ended its own command
+test_run_timed_external_gives_a_nested_bound_time_to_stop base rc=1
+ok - fm_run_timed's grace survives an exiting caller trap
+test_run_timed_external_grace_survives_an_exiting_caller_trap base rc=0
+not ok - a caller's exiting TERM trap skipped the group kill
+test_run_timed_external_grace_survives_an_exiting_caller_trap base rc=1
+ok - fm_run_timed's grace survives an exiting caller trap
+test_run_timed_external_grace_survives_an_exiting_caller_trap base rc=0
