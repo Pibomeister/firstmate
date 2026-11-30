@@ -1,0 +1,11 @@
+1..18
+ok - observe records would-act rows for rungs 1-4, then later_self_progressed=yes, with zero actions
+ok - a worker that dies closes its episode with later_self_progressed=no
+ok - the per-task, shared, nightly, and per-home caps suppress rung 4
+ok - the breaker trips at max(3, ceil(N/4)) open episodes or above the load ceiling, holding rungs 3-4
+not ok - a descendant whose I/O moves vetoes the proof (expected '0', got '1')
+
+real	12m6.902s
+user	9m39.342s
+sys	5m58.169s
+exit=1

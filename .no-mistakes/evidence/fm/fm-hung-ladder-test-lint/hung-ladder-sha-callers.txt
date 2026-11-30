@@ -1,0 +1,43 @@
+$ bash tests/fm-hung-ladder.test.sh test_cleanup_resolves_open_episodes test_live_mode_refused_without_gate test_chain_and_escaping
+1..3
+ok - cleanup resolves every pending row once, and a refused mode writes nothing
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+ok - a live mode without the owner approval gate is refused with zero side effects
+ok - the hash chain and field escaping expose spoofed, edited, and removed rows
+FM_TEST_COMPLETE
+exit=0

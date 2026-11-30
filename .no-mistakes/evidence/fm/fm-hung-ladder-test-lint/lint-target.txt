@@ -1,0 +1,4 @@
+$ bin/fm-lint.sh tests/fm-hung-ladder.test.sh  (target 3e885d9c)
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: full ShellCheck extended analysis enabled
+exit=0
