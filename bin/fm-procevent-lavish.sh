@@ -15,7 +15,7 @@
 #   fm-procevent-lavish.sh deliver-reply poll <artifact.html> [--lavish-axi <path>] --agent-reply-file <path>
 #
 # classify   Print the lifecycle state a handler should act on: feedback, ended,
-#            waiting, disconnected, missing, or unknown.
+#            waiting, disconnected, missing, tool-missing, or unknown.
 # read       Print a structured presentation of one already-captured result so a
 #            handler consumes every queued item without grepping the raw file.
 #            It is read-only over the capture: it does not arm, poll, or change
@@ -69,7 +69,8 @@
 #            keeps it armed. This is the generic adapter contract bin/fm-procevent.sh
 #            calls, and the only place Lavish's notion of "ended" is decided.
 #            A listener whose lavish-axi is missing is terminal too: no later
-#            poll can succeed until the board is armed again.
+#            poll can succeed until the board is armed again. Its task owner is
+#            told to report the missing tool and re-arm once it is restored.
 # silent     Exit 0 when the captured result is a routine no-op the runner should
 #            record and never announce; any other exit publishes the wake. This
 #            is the generic no-op contract bin/fm-procevent.sh calls, and the
@@ -584,7 +585,9 @@ cmd_classify() {
   esac
   error_message=$(awk 'NR == 1 && /^error:[[:space:]]*/ { sub(/^error:[[:space:]]*/, ""); print }' "$file")
   error_code=$(result_error_code "$file")
-  if [ "$error_code" = NOT_FOUND ] || [[ "$error_message" == "No active Lavish Editor session"* ]]; then
+  if [ "$error_code" = "$LAVISH_TOOL_MISSING_CODE" ]; then
+    printf 'tool-missing\n'
+  elif [ "$error_code" = NOT_FOUND ] || [[ "$error_message" == "No active Lavish Editor session"* ]]; then
     printf 'missing\n'
   else
     printf 'unknown\n'
@@ -604,9 +607,8 @@ cmd_terminal() {
   [ -n "$file" ] || usage
   [ -f "$file" ] || die "result file does not exist: $file"
   case "$(cmd_classify "$file")" in
-    ended|missing) return 0 ;;
+    ended|missing|tool-missing) return 0 ;;
   esac
-  [ "$(result_error_code "$file")" != "$LAVISH_TOOL_MISSING_CODE" ] || return 0
   case "$(session_field "$file" session_ended)" in
     true|True|TRUE) return 0 ;;
   esac

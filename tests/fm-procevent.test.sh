@@ -943,8 +943,8 @@ assert_not_contains "$out" "no-result" "a removed lavish-axi ended as a silent n
 lpath_result="$HPATHG/state/procevent-inbox/$lpath_id.2.result"
 assert_grep "$LPATH/gonebin/lavish-axi" "$lpath_result" "the missing-tool result names the armed path"
 grep -qx 'code: FM_LAVISH_TOOL_MISSING' "$lpath_result" || fail "the missing-tool result carries no code: $(cat "$lpath_result")"
-[ "$("$ROOT/bin/fm-procevent-lavish.sh" classify "$lpath_result")" = unknown ] \
-  || fail "a missing-tool result was classified as a Lavish session state"
+[ "$("$ROOT/bin/fm-procevent-lavish.sh" classify "$lpath_result")" = tool-missing ] \
+  || fail "a missing-tool result was not classified as a missing tool"
 [ ! -s "$LPATH/calls" ] || fail "another lavish-axi replaced the removed one: $(cat "$LPATH/calls")"
 assert_contains "$(wake_payloads "$HPATHG")" "procevent lavish $lpath_id 2" "the missing tool is announced"
 assert_absent "$HPATHG/state/procevent/$lpath_id.source" "a source with a missing lavish-axi retires instead of relaunching"
@@ -979,6 +979,33 @@ grep -qx 'code: FM_LAVISH_TOOL_MISSING' "$HPATHO/state/procevent-inbox/$lpath_id
   || fail "an artifact-only registration without lavish-axi did not report the missing tool: $out"
 assert_absent "$HPATHO/state/procevent/$lpath_id.source" "an artifact-only source without lavish-axi retires"
 pass "an artifact-only registration still polls through PATH and reports a missing lavish-axi"
+
+# A task-owned board whose lavish-axi goes missing tells its worker to report
+# the missing tool and re-arm once it is restored, never to conclude a review
+# the captain has not ended; that re-arm is admitted and acknowledges the round.
+HPATHT="$TMP_ROOT/hpath-task"
+lpath_id=$(lpath_board "$HPATHT" task)
+new_task_endpoint "$HPATHT" worker-1
+mkdir -p "$LPATH/taskbin"
+cp "$LPATH_BIN/lavish-axi" "$LPATH_BIN/lavish-test-node" "$LPATH/taskbin/"
+out=$(PATH="$LPATH/taskbin:$PATH" FM_HOME="$HPATHT" "$ROOT/bin/fm-procevent-lavish.sh" arm "$LPATH/task.html" --for worker-1 2>&1) \
+  || fail "task-owned arm failed: $out"
+lpath_first_round "$HPATHT" "$lpath_id"
+rm -f "$LPATH/taskbin/lavish-axi"
+out=$(PATH=$LPATH_RUNNER pe "$HPATHT" start "$lpath_id" 2>&1)
+grep -qx 'code: FM_LAVISH_TOOL_MISSING' "$HPATHT/state/procevent-inbox/$lpath_id.2.result" \
+  || fail "the task-owned relaunch did not report the missing tool: $out"
+task_msg=$(cat "$HPATHT"/state/worker-1.inbox/*.msg 2>/dev/null | tail -n 40)
+assert_contains "$task_msg" "report the missing lavish-axi to firstmate" "the worker was not told to report the missing tool"
+assert_contains "$task_msg" "After lavish-axi is restored, re-arm the board" "the worker was not told to re-arm after the tool is restored"
+assert_not_contains "$task_msg" "stop and conclude the review" "the worker was told to conclude a review the captain never ended"
+assert_present "$HPATHT/state/procevent/$lpath_id.source" "the task keeps its board while the missing-tool round is open"
+cp "$LPATH_BIN/lavish-axi" "$LPATH/taskbin/"
+out=$(PATH="$LPATH/taskbin:$PATH" FM_HOME="$HPATHT" "$ROOT/bin/fm-procevent-lavish.sh" arm "$LPATH/task.html" --for worker-1 2>&1) \
+  || fail "re-arm after the tool was restored was refused: $out"
+[ -f "$HPATHT/state/procevent-inbox/$lpath_id.2.handled" ] \
+  || fail "the re-arm did not acknowledge the missing-tool round"
+pass "a task-owned board with a missing lavish-axi asks its worker to report it and re-arm, and admits that re-arm"
 
 # A staged reply's version probe resolves the same armed lavish-axi, so an
 # older release keeps its legacy poll-with-reply path under the runner's PATH.
