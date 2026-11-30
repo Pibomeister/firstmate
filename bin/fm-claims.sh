@@ -32,7 +32,7 @@
 # the newest mate line. Claims come from working:, paused: and done: lines:
 #   ship done: reporting the no-mistakes CI-ready PR  -> pushed pr-ready tests-green order
 #   ship done: reporting a published Gerrit change    -> pushed order
-#   other ship done: in no-mistakes mode (the handoff) -> committed
+#   other ship done: in no-mistakes mode (older handoff) -> committed
 #   ship done: in direct-PR mode -> pushed order, plus pr-ready when it names a PR
 #   ship done: in local-only mode -> committed order
 #   a done: line from a scout, or at or below the meta's promoted_status_lines
