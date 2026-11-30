@@ -4056,6 +4056,7 @@ FM_HEARTBEAT_QUOTA_TIMEOUT=10      # seconds bounding the one quota-axi read ins
 FM_HEARTBEAT_DEADLINE=240           # seconds after which bin/fm-heartbeat.sh starts no new task reads and publishes unknown rows for the rest; invalid or zero values use 240
 FM_HEARTBEAT_LEDGER_IDLE_SECS=300   # idle collection interval for state/heartbeat.json; the independent ticker checks for a new wake, status signal, or idle deadline each poll, waits for any running collection, then launches; invalid or zero values use 300
 FM_HEARTBEAT_LEDGER_JITTER=120      # seconds each idle collection may come before FM_HEARTBEAT_LEDGER_IDLE_SECS, drawn at random per launch; invalid values use 120, and values at or above the idle interval use it less one
+FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=120  # least seconds between this home's collection launches for a new wake or status signal, across watcher generations; a change inside the gap launches at the first poll after it, the idle collection is not gated, 0 turns the gap off, invalid values use 120, and values above FM_HEARTBEAT_LEDGER_IDLE_SECS use it
 FM_HEARTBEAT_CYCLE_SECS=            # internal input for the stale bound; bin/fm-watch.sh owns its calculation and bin/fm-heartbeat.sh owns its use
 FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity threshold; locked session start also requests an immediate scan in the deferred worker
 FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan kill backstop follows one second later

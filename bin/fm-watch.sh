@@ -521,6 +521,11 @@ watch_secs_or HOME_SUMMARY_INTERVAL "${FM_HOME_SUMMARY_INTERVAL:-}" 300
 watch_jitter_or HOME_SUMMARY_JITTER "${FM_HOME_SUMMARY_JITTER:-}" 60 "$HOME_SUMMARY_INTERVAL"
 watch_secs_or HEARTBEAT_LEDGER_IDLE "${FM_HEARTBEAT_LEDGER_IDLE_SECS:-}" 300
 watch_jitter_or HEARTBEAT_LEDGER_JITTER "${FM_HEARTBEAT_LEDGER_JITTER:-}" 120 "$HEARTBEAT_LEDGER_IDLE"
+case "${FM_HEARTBEAT_LEDGER_MIN_GAP_SECS:-}" in
+  ''|*[!0-9]*) HEARTBEAT_LEDGER_MIN_GAP=120 ;;
+  *) HEARTBEAT_LEDGER_MIN_GAP=$((10#$FM_HEARTBEAT_LEDGER_MIN_GAP_SECS)) ;;
+esac
+[ "$HEARTBEAT_LEDGER_MIN_GAP" -le "$HEARTBEAT_LEDGER_IDLE" ] || HEARTBEAT_LEDGER_MIN_GAP=$HEARTBEAT_LEDGER_IDLE
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
@@ -5541,18 +5546,26 @@ load_relief_check_detached() {
 # publication when a relevant change has landed since its last launch - a new
 # wake-queue sequence from any producer, or this loop's status-signal mark - and
 # otherwise once its idle due arrives, drawn from [HEARTBEAT_LEDGER_IDLE -
-# HEARTBEAT_LEDGER_JITTER, HEARTBEAT_LEDGER_IDLE] after each launch. The larger
+# HEARTBEAT_LEDGER_JITTER, HEARTBEAT_LEDGER_IDLE] after each launch. A change
+# launches only once HEARTBEAT_LEDGER_MIN_GAP seconds (at most the idle
+# interval; 0 turns the gap off) have passed since this home's last launch by
+# any watcher generation, stamped in STATE/.heartbeat-ledger-launch; a change
+# inside the gap stays pending and launches at the first poll after the gap, so
+# a burst of wakes coalesces into one publication. The idle due is never gated,
+# so the stale bound below is unchanged. The larger
 # of POLL rounded up to whole seconds and HEARTBEAT_LEDGER_IDLE is the cycle
 # period passed to the heartbeat's stale bound (stale_after_secs, HB-3).
 # An in-flight publication defers the next launch until a poll sees it finish.
 # Event delivery and the watcher beat never wait on this ledger. The first launch is
-# immediate; the ticker stops when this watcher exits or no longer holds the
+# immediate unless it falls inside the gap, which leaves it pending for the
+# ticker; the ticker stops when this watcher exits or no longer holds the
 # singleton lock, and a publication already under way still completes.
 FLEET_HEARTBEAT_PID=
 FLEET_HEARTBEAT_TICKER_PID=
 FLEET_HEARTBEAT_SEEN=
 FLEET_HEARTBEAT_CHANGE_FILE=$STATE/.heartbeat-ledger-change
 FLEET_HEARTBEAT_CHANGE_GEN=0
+FLEET_HEARTBEAT_LAUNCH_FILE=$STATE/.heartbeat-ledger-launch
 FLEET_HEARTBEAT_CYCLE=$HEARTBEAT_LEDGER_IDLE
 [ "$FLEET_HEARTBEAT_CYCLE" -ge "$POLL_CEILING" ] || FLEET_HEARTBEAT_CYCLE=$POLL_CEILING
 fleet_heartbeat_launch() {
@@ -5562,6 +5575,23 @@ fleet_heartbeat_launch() {
     FM_HEARTBEAT_CYCLE_SECS=$FLEET_HEARTBEAT_CYCLE \
     "${FM_HEARTBEAT_BIN:-$SCRIPT_DIR/fm-heartbeat.sh}" --write </dev/null >/dev/null 2>&1 &
   FLEET_HEARTBEAT_PID=$!
+  local stamp
+  fm_watch_now stamp
+  { printf '%s\n' "$stamp" > "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" \
+    && mv -f "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" "$FLEET_HEARTBEAT_LAUNCH_FILE"; } 2>/dev/null \
+    || rm -f "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" 2>/dev/null || true
+}
+
+# fleet_heartbeat_in_gap <now>: true while this home's last launch, by any
+# watcher generation, is fewer than HEARTBEAT_LEDGER_MIN_GAP seconds old. A
+# missing, unreadable, or future stamp never holds a launch back.
+fleet_heartbeat_in_gap() {
+  local last=''
+  [ "$HEARTBEAT_LEDGER_MIN_GAP" -gt 0 ] || return 1
+  read -r last 2>/dev/null < "$FLEET_HEARTBEAT_LAUNCH_FILE" || return 1
+  case "$last" in ''|*[!0-9]*) return 1 ;; esac
+  last=$((10#$last))
+  [ "$last" -le "$1" ] && [ $(($1 - last)) -lt "$HEARTBEAT_LEDGER_MIN_GAP" ]
 }
 
 # fleet_heartbeat_change_token <output-variable>: the change evidence the ticker
@@ -5607,7 +5637,10 @@ fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the publication in
     fi
     fleet_heartbeat_change_token token
     fm_watch_now now
-    [ "$token" != "$FLEET_HEARTBEAT_SEEN" ] || [ "$now" -ge "$due" ] || continue
+    if [ "$now" -lt "$due" ]; then
+      [ "$token" != "$FLEET_HEARTBEAT_SEEN" ] || continue
+      ! fleet_heartbeat_in_gap "$now" || continue
+    fi
     [ -z "$FLEET_HEARTBEAT_PID" ] || wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || true
     FLEET_HEARTBEAT_SEEN=$token
     fleet_heartbeat_launch
@@ -5616,6 +5649,7 @@ fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the publication in
 }
 
 fleet_heartbeat_publish_detached() {
+  local now
   if [ -n "$FLEET_HEARTBEAT_TICKER_PID" ] && kill -0 "$FLEET_HEARTBEAT_TICKER_PID" 2>/dev/null; then
     return 0
   fi
@@ -5623,8 +5657,15 @@ fleet_heartbeat_publish_detached() {
   FLEET_HEARTBEAT_TICKER_PID=
   if [ -z "$FLEET_HEARTBEAT_PID" ] || ! kill -0 "$FLEET_HEARTBEAT_PID" 2>/dev/null; then
     [ -z "$FLEET_HEARTBEAT_PID" ] || wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || true
-    fleet_heartbeat_change_token FLEET_HEARTBEAT_SEEN
-    fleet_heartbeat_launch
+    fm_watch_now now
+    if fleet_heartbeat_in_gap "$now"; then
+      # No real change token has this value, so the ticker launches the
+      # pending publication at its first poll after the gap.
+      FLEET_HEARTBEAT_SEEN=pending
+    else
+      fleet_heartbeat_change_token FLEET_HEARTBEAT_SEEN
+      fleet_heartbeat_launch
+    fi
   fi
   ( fleet_heartbeat_ticker "$FLEET_HEARTBEAT_PID" "$FLEET_HEARTBEAT_SEEN" ) </dev/null >/dev/null 2>&1 &
   FLEET_HEARTBEAT_TICKER_PID=$!
