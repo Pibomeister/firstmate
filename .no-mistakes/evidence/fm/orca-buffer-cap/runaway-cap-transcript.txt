@@ -1,0 +1,10 @@
+$ FM_ORCA_CLI_CACHE=0 FM_BLIP_RETRY_MAX_OUTPUT_BYTES=4096 fm_backend_orca_invoke fm_orca_cli terminal list --json   # fake orca prints forever
+exit=1 stdout_bytes=0 stderr:
+fm-blip-retry: stdout exceeded the 4096-byte cap; output discarded
+leftover buffers: 0
+
+$ FM_ORCA_CLI_CACHE=1 FM_BLIP_RETRY_MAX_OUTPUT_BYTES=4096 fm_backend_orca_invoke fm_orca_cli terminal list --json   # fake orca prints forever
+exit=1 stdout_bytes=0 stderr:
+fm-blip-retry: stdout exceeded the 4096-byte cap; output discarded
+leftover buffers: 0
+

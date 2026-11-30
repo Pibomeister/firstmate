@@ -1,0 +1,9 @@
+1..27
+ok - a transient blip is retried until the call succeeds
+ok - a blip past the retry budget is reported once
+ok - a definite failure is returned once
+ok - a definite answer is not retried when the same text mentions a timeout
+ok - backoff doubles and then stays at the cap
+ok - an HTTP 5xx is a transient blip
+ok - a missing socket is retried even when the text says it was not found
+ok - definite errors that mention timeouts or 5NN numbers fail once

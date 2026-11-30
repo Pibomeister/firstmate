@@ -1,0 +1,4 @@
+1..5
+ok - runaway output stops at the cap in the invoke and cache layers, and the call fails
+not ok - the second read did not reuse the cached result (expected '1', got '2')
+bash tests/fm-orca-buffer-cap.test.sh  1.36s user 9.10s system 2% cpu 7:30.90 total
