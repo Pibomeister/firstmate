@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Behavioral coverage for bin/fm-host-reclaim.sh: the read-only report, the
 # Treehouse pass against a real Treehouse pool in a temporary root (keep two
-# idle copies, skip a claimed copy, let Treehouse refuse an unsafe one), and the
+# idle copies, skip a claimed copy, prove each removal landed, clean and idle
+# before Treehouse's destroy, and never hand it an unproved copy), and the
 # Docker pass against a stub that records every call, so a volume, image or
 # system prune would show.
 set -u
@@ -41,6 +42,20 @@ exit 0
 SH
 chmod +x "$FAKE/docker"
 
+# A treehouse wrapper that logs every destroy and then runs the real one, so a
+# test can show which copies ever reached Treehouse's destroy.
+WRAP="$TMP_ROOT/treehouse-wrap"
+DESTROY_LOG="$TMP_ROOT/treehouse.destroys"
+if [ -n "$TREEHOUSE_BIN" ]; then
+  mkdir -p "$WRAP"
+  cat > "$WRAP/treehouse" <<SH
+#!/usr/bin/env bash
+[ "\${1:-}" = destroy ] && printf '%s\n' "\$*" >> "$DESTROY_LOG"
+exec "$TREEHOUSE_BIN" "\$@"
+SH
+  chmod +x "$WRAP/treehouse"
+fi
+
 # path_with <dir>...: the base path plus the named tool folders, fake first.
 path_with() {
   local p=$FAKE d
@@ -59,11 +74,15 @@ run_reclaim() {  # <home> <path> <args...>
 }
 
 # make_pool <case-dir> <slots>: a project with an origin and a real Treehouse
-# pool of <slots> idle copies under <case-dir>/home. Prints the pool folder.
+# pool of <slots> idle copies under <case-dir>/home. The project ignores *.log.
+# Prints the pool folder.
 make_pool() {
   local dir=$1 n=$2 i p first=
   mkdir -p "$dir/home/nm"
   fm_git_init_commit "$dir/repo"
+  printf '*.log\n' > "$dir/repo/.gitignore"
+  git -C "$dir/repo" add .gitignore
+  git -C "$dir/repo" -c user.name=t -c user.email=t@t commit -qm ignore
   fm_git_add_origin "$dir/repo" "$dir/origin.git"
   for i in $(seq 1 "$n"); do
     (cd "$dir/repo" && HOME="$dir/home" treehouse get --lease --root "$dir/home" >/dev/null 2>&1) \
@@ -168,16 +187,23 @@ test_apply_keeps_two_idle_copies_and_skips_claims_and_refusals() {
   needs_treehouse "apply keeps two idle copies and skips claims and refusals" || return 0
   local dir="$TMP_ROOT/th-apply" pool
   pool=$(make_pool "$dir" 6)
-  # Copy 3 is claimed by a Firstmate task, copy 5 has a commit no remote has,
-  # and copy 6 is dirty: only copy 4 is safe to remove.
+  # Copy 3 is claimed by a Firstmate task, copy 4 holds only an ignored file,
+  # copy 5 has a clean commit no remote has, and copy 6 is dirty: only copy 4
+  # is safe to remove.
   printf 'task=t1\n' > "$pool/3/.fm-slot-owner"
+  printf 'log\n' > "$pool/4/repo/build.log"
   "$GIT_BIN" -C "$pool/5/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m unlanded
   printf 'u\n' > "$pool/6/repo/u.txt"
-  run_reclaim "$dir/home" "$(path_with "$TREEHOUSE_BIN" "$JQ_BIN" "$GIT_BIN")" apply
+  : > "$DESTROY_LOG"
+  run_reclaim "$dir/home" "$WRAP:$(path_with "$TREEHOUSE_BIN" "$JQ_BIN" "$GIT_BIN")" apply
   [ "$RC" -eq 0 ] || fail "apply exited $RC: $OUT"
-  printf '%s\n' "$OUT" | grep -qx "removed area=treehouse path=$pool/4/repo" || fail "copy 4 was not removed: $OUT"
-  printf '%s\n' "$OUT" | grep -qx "kept area=treehouse path=$pool/5/repo reason=treehouse_refused" \
-    || fail "Treehouse's refusal of the unlanded copy was not reported: $OUT"
+  printf '%s\n' "$OUT" | grep -qx "removed area=treehouse path=$pool/4/repo forced_by=treehouse" \
+    || fail "copy 4, with only an ignored file, was not removed as forced by Treehouse: $OUT"
+  printf '%s\n' "$OUT" | grep -qx "kept area=treehouse path=$pool/5/repo reason=not_landed" \
+    || fail "the copy whose HEAD is not on the origin was not kept as not landed: $OUT"
+  if grep -q "$pool/5/repo" "$DESTROY_LOG"; then
+    fail "the unlanded copy reached treehouse destroy: $(cat "$DESTROY_LOG")"
+  fi
   [ ! -e "$pool/4/repo" ] || fail "copy 4 is still on disk"
   [ -d "$pool/1/repo" ] && [ -d "$pool/2/repo" ] || fail "a kept idle copy was removed"
   [ -f "$pool/3/.fm-slot-owner" ] && [ -d "$pool/3/repo" ] || fail "the claimed copy was touched"
@@ -189,6 +215,21 @@ test_apply_keeps_two_idle_copies_and_skips_claims_and_refusals() {
   printf '%s\n' "$OUT" | grep -qx "reclaim area=treehouse_pool pool=$pool state=ok slots=5 idle=3 over_keep=1" \
     || fail "the report after apply is wrong: $OUT"
   pass "apply keeps two idle copies and skips claims and refusals"
+}
+
+test_apply_keeps_a_copy_whose_remote_cannot_be_read() {
+  needs_treehouse "apply keeps a copy whose remote cannot be read" || return 0
+  local dir="$TMP_ROOT/th-unreadable" pool
+  pool=$(make_pool "$dir" 3)
+  mv "$dir/origin.git" "$dir/origin.gone"
+  : > "$DESTROY_LOG"
+  run_reclaim "$dir/home" "$WRAP:$(path_with "$TREEHOUSE_BIN" "$JQ_BIN" "$GIT_BIN")" apply
+  [ "$RC" -eq 0 ] || fail "apply exited $RC: $OUT"
+  printf '%s\n' "$OUT" | grep -qx "kept area=treehouse path=$pool/3/repo reason=remote_unreadable" \
+    || fail "the copy with an unreadable remote was not kept: $OUT"
+  [ -d "$pool/3/repo" ] || fail "the copy with an unreadable remote was removed"
+  [ ! -s "$DESTROY_LOG" ] || fail "a copy reached treehouse destroy without a readable remote: $(cat "$DESTROY_LOG")"
+  pass "apply keeps a copy whose remote cannot be read"
 }
 
 test_missing_treehouse_reads_unknown() {
@@ -211,4 +252,5 @@ fm_test_run \
   test_apply_prunes_only_stopped_containers_and_build_cache \
   test_report_counts_idle_copies_and_removes_none \
   test_apply_keeps_two_idle_copies_and_skips_claims_and_refusals \
+  test_apply_keeps_a_copy_whose_remote_cannot_be_read \
   test_missing_treehouse_reads_unknown

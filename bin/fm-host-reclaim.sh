@@ -33,8 +33,27 @@
 #   - Treehouse: in each pool, keeps the two lowest-numbered idle copies and
 #     hands each other idle copy to "treehouse destroy <path> --yes", Treehouse's
 #     safe removal, which itself refuses a dirty, unmerged, unverified, in-use
-#     or leased copy. Each copy prints "removed area=treehouse path=<path>" or
-#     "kept area=treehouse path=<path> reason=treehouse_refused".
+#     or leased copy. It never passes --include-unlanded, --include-in-use or
+#     --include-leased. Treehouse forces the git worktree removal internally, so
+#     immediately before each destroy apply proves, in this order, and keeps the
+#     copy on any doubt:
+#       1. unclaimed: the slot has no .fm-slot-owner (reason=claimed);
+#       2. clean: "git status --porcelain --untracked-files=all" prints nothing,
+#          so only Git-ignored files may remain (reason=dirty, or
+#          reason=status_unreadable when the status cannot be read);
+#       3. landed: for each remote except one named no-mistakes,
+#          "git ls-remote --heads <remote>" lists a branch whose sha is HEAD or
+#          is a local commit HEAD is an ancestor of. Nothing is fetched. A
+#          remote that cannot be read is reason=remote_unreadable unless another
+#          remote proves HEAD landed; no remote, or no branch reaching HEAD, is
+#          reason=not_landed;
+#       4. idle: a fresh "treehouse status --json" read still shows the copy
+#          available, not leased, with no process (reason=not_idle, or
+#          reason=claimed when leased, or reason=status_failed when the read
+#          fails).
+#     Each copy prints "removed area=treehouse path=<path> forced_by=treehouse"
+#     or "kept area=treehouse path=<path> reason=<token>", reason=treehouse_refused
+#     when the copy is still on disk after destroy.
 #   - Docker: "docker container prune -f" (stopped containers) and
 #     "docker builder prune -f" (build cache), each printing
 #     "removed area=docker what=<containers|build_cache> reclaimed=<size>".
@@ -42,12 +61,15 @@
 #   - ~/.no-mistakes is report only; bin/fm-disk-reap.sh owns its copies.
 #
 # Locations: Treehouse pools are read from ${TREEHOUSE_ROOT:-$HOME}/.treehouse
-# and no-mistakes from $HOME/.no-mistakes/worktrees. FM_RECLAIM_TREEHOUSE_ROOT
-# and FM_RECLAIM_NO_MISTAKES_DIR override them.
+# and no-mistakes from $HOME/.no-mistakes/worktrees, which
+# FM_RECLAIM_NO_MISTAKES_DIR overrides.
 #
 # Exit status: 0 the report printed and every apply step that ran finished,
-# whatever it found; 1 an apply step failed or a tool call ran out of time; 2
-# usage error.
+# whatever it found; 1 a Docker prune failed, or an apply-path tool call
+# (treehouse status, git status, git ls-remote, treehouse destroy, docker info
+# or a Docker prune) ran out of time; 2 usage error. Report-only probes (du,
+# docker system df, the report's treehouse status) read unknown and still
+# exit 0.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -68,7 +90,7 @@ esac
 [ "$#" -le 1 ] || { echo "usage: fm-host-reclaim.sh [report|apply] | --help" >&2; exit 2; }
 
 KEEP=2
-TH_ROOT=${FM_RECLAIM_TREEHOUSE_ROOT:-${TREEHOUSE_ROOT:-$HOME}}
+TH_ROOT=${TREEHOUSE_ROOT:-$HOME}
 TH_POOLS="$TH_ROOT/.treehouse"
 NM_DIR=${FM_RECLAIM_NO_MISTAKES_DIR:-$HOME/.no-mistakes/worktrees}
 RC=0
@@ -80,11 +102,74 @@ bytes_of() {
   case "$kb" in ''|*[!0-9]*) echo unknown ;; *) echo $((kb * 1024)) ;; esac
 }
 
-# pool_idle <pool-dir>: sets POOL_STATE, POOL_REASON, POOL_SLOTS and POOL_IDLE
-# (newline list of idle copy paths, lowest slot number first).
+# timed_rc <pass> <rc>: an apply-path call that ran out of time fails the run.
+timed_rc() {
+  [ "$1" = apply ] && [ "$2" -eq 124 ] && RC=1
+  return 0
+}
+
+# th_status <repo>: sets TH_JSON from "treehouse status --json", run from the
+# project's own checkout, never from a slot, so no copy reads as the caller's
+# own. Returns the call's status.
+th_status() {
+  TH_JSON=$(cd "$1" && fm_run_timed 60 treehouse status --json --root "$TH_ROOT" 2>/dev/null)
+}
+
+# copy_landed <path>: 0 when a remote other than no-mistakes has a branch that
+# is HEAD or contains it; otherwise sets GUARD_REASON and returns 1.
+copy_landed() {
+  local p=$1 head remote out rc sha _rest unreadable=0
+  head=$(git -C "$p" rev-parse --verify -q HEAD 2>/dev/null) || { GUARD_REASON=not_landed; return 1; }
+  for remote in $(git -C "$p" remote 2>/dev/null); do
+    [ "$remote" != no-mistakes ] || continue
+    out=$(GIT_TERMINAL_PROMPT=0 fm_run_timed 60 git -C "$p" ls-remote --heads "$remote" 2>/dev/null)
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      timed_rc apply "$rc"
+      unreadable=1
+      continue
+    fi
+    while read -r sha _rest; do
+      [ -n "$sha" ] || continue
+      [ "$sha" = "$head" ] && return 0
+      git -C "$p" cat-file -e "$sha^{commit}" 2>/dev/null \
+        && git -C "$p" merge-base --is-ancestor "$head" "$sha" 2>/dev/null && return 0
+    done <<< "$out"
+  done
+  if [ "$unreadable" -eq 1 ]; then GUARD_REASON=remote_unreadable; else GUARD_REASON=not_landed; fi
+  return 1
+}
+
+# removal_guard <path> <repo>: 0 when the copy is proved unclaimed, clean,
+# landed and still idle; otherwise sets GUARD_REASON and returns 1.
+removal_guard() {
+  local p=$1 repo=$2 out rc
+  GUARD_REASON=''
+  if [ -e "$(dirname "$p")/.fm-slot-owner" ]; then GUARD_REASON=claimed; return 1; fi
+  out=$(fm_run_timed 60 git -C "$p" status --porcelain --untracked-files=all 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then timed_rc apply "$rc"; GUARD_REASON=status_unreadable; return 1; fi
+  if [ -n "$out" ]; then GUARD_REASON=dirty; return 1; fi
+  copy_landed "$p" || return 1
+  th_status "$repo"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then timed_rc apply "$rc"; GUARD_REASON=status_failed; return 1; fi
+  out=$(printf '%s' "$TH_JSON" | jq -r --arg p "$p" '
+    [.[] | select(.path == $p)] | if length != 1 then "not_idle"
+    else .[0] | if .status == "leased" or ((.lease_id // "") != "") then "claimed"
+      elif .status == "available" and ((.processes // []) | length) == 0 then "ok"
+      else "not_idle" end end' 2>/dev/null) || out=status_failed
+  [ "$out" = ok ] && return 0
+  GUARD_REASON=${out:-status_failed}
+  return 1
+}
+
+# pool_idle <pool-dir> <pass>: sets POOL_STATE, POOL_REASON, POOL_REPO,
+# POOL_SLOTS and POOL_IDLE (newline list of idle copy paths, lowest slot number
+# first).
 pool_idle() {
-  local pool=$1 first repo common json
-  POOL_STATE=unknown POOL_REASON='' POOL_SLOTS=0 POOL_IDLE=''
+  local pool=$1 pass=$2 first repo common json rc
+  POOL_STATE=unknown POOL_REASON='' POOL_REPO='' POOL_SLOTS=0 POOL_IDLE=''
   first=$(jq -r '.worktrees[]?.path // empty' "$pool/treehouse-state.json" 2>/dev/null \
     | while IFS= read -r p; do [ -d "$p" ] && { printf '%s\n' "$p"; break; }; done)
   if [ -z "$first" ]; then
@@ -101,12 +186,15 @@ pool_idle() {
     POOL_REASON=repo_missing
     return 0
   fi
-  # Run from the project's own checkout, never from a slot, so no copy reads
-  # as the caller's own.
-  json=$(cd "$repo" && fm_run_timed 60 treehouse status --json --root "$TH_ROOT" 2>/dev/null) || {
+  POOL_REPO=$repo
+  th_status "$repo"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    timed_rc "$pass" "$rc"
     POOL_REASON=status_failed
     return 0
-  }
+  fi
+  json=$TH_JSON
   POOL_SLOTS=$(printf '%s' "$json" | jq --arg pool "$pool/" '[.[] | select(.path | startswith($pool))] | length' 2>/dev/null) || {
     POOL_SLOTS=0 POOL_REASON=status_unreadable
     return 0
@@ -143,7 +231,7 @@ treehouse_pass() {  # <report|apply>
     pool=${pool%/}
     [ -f "$pool/treehouse-state.json" ] || continue
     pools=$((pools + 1))
-    pool_idle "$pool"
+    pool_idle "$pool" "$pass"
     n=$(count_lines "$POOL_IDLE")
     o=$((n > KEEP ? n - KEEP : 0))
     if [ "$pass" = apply ] && [ "$POOL_STATE" = ok ] && [ "$o" -gt 0 ]; then
@@ -151,13 +239,17 @@ treehouse_pass() {  # <report|apply>
       while IFS= read -r p; do
         i=$((i + 1))
         [ "$i" -gt "$KEEP" ] || continue
-        fm_run_timed 300 treehouse destroy "$p" --yes --root "$TH_ROOT" >/dev/null 2>&1
+        if ! removal_guard "$p" "$POOL_REPO" < /dev/null; then
+          echo "kept area=treehouse path=$p reason=$GUARD_REASON"
+          continue
+        fi
+        fm_run_timed 300 treehouse destroy "$p" --yes --root "$TH_ROOT" >/dev/null 2>&1 < /dev/null
         case $? in
           124) RC=1; echo "kept area=treehouse path=$p reason=timed_out" ;;
           *) if [ -e "$p" ]; then
                echo "kept area=treehouse path=$p reason=treehouse_refused"
              else
-               echo "removed area=treehouse path=$p"
+               echo "removed area=treehouse path=$p forced_by=treehouse"
              fi ;;
         esac
       done <<< "$POOL_IDLE"
@@ -207,8 +299,14 @@ docker_report() {
 
 docker_apply() {
   command -v docker >/dev/null 2>&1 || return 0
-  fm_run_timed 30 docker info >/dev/null 2>&1 || { echo "kept area=docker what=all reason=docker_unavailable"; return 0; }
   local what out rc
+  fm_run_timed 30 docker info >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    timed_rc apply "$rc"
+    echo "kept area=docker what=all reason=docker_unavailable"
+    return 0
+  fi
   for what in containers build_cache; do
     case "$what" in
       containers) out=$(fm_run_timed 300 docker container prune -f 2>&1); rc=$? ;;
