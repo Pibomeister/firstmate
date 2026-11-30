@@ -104,10 +104,6 @@ new_task() {  # <home> <task> [kind]
 
 agent_pid() { local s; s=$(cat "$1/probe/$2.agent"); printf '%s' "${s#* }"; }
 
-fhl_test_sha() {  # stdin -> sha256 hex
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
-}
-
 perm_of() {  # <path> -> octal permissions
   if [ "$(uname)" = Darwin ]; then /usr/bin/stat -f %Lp "$1"; else stat -c %a "$1"; fi
 }
