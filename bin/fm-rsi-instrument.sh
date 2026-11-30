@@ -252,7 +252,8 @@ while IFS= read -r url; do
   green=null
   interventions=null
   if found=$(task_for_url "$url"); then
-    read -r green interventions <<<"$(task_instruments "${found%%$'\t'*}" "${found#*$'\t'}" "$url")"
+    IFS=$'\t' read -r root task <<<"$found"
+    read -r green interventions <<<"$(task_instruments "$root" "$task" "$url")"
   fi
   printf '%s\t%s\t%s\t%s\n' "$url" "${rounds:--}" "$green" "$interventions" >>"$TMP/fill"
 done <"$TMP/urls"
