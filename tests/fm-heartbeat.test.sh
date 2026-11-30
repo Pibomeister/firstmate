@@ -1296,6 +1296,34 @@ test_rearmed_ticker_anchors_due_to_last_publication() {
   pass "a re-armed ticker anchors its first due to the last publication"
 }
 
+# A launch that exits 75 (another fleet snapshot was running) published
+# nothing, so the ticker launches again at the next poll instead of waiting a
+# whole idle interval that could carry the ledger past its stale bound.
+test_busy_heartbeat_launch_retries_at_next_poll() {
+  local home stub runs
+  home=$(make_home watch-busy-retry)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  runs="$TMP_ROOT/watch-busy-retry.runs"
+  : > "$runs"
+  stub="$TMP_ROOT/watch-busy-retry-heartbeat.sh"
+  printf '#!/usr/bin/env bash\ndate +%%s >> %q\nexit 75\n' "$runs" > "$stub"
+  chmod +x "$stub"
+  fm_test_track_watcher_state "$home/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    "$WATCH" > "$TMP_ROOT/watch-busy-retry.out" 2> "$TMP_ROOT/watch-busy-retry.err" &
+  WATCH_PID=$!
+  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
+  command -p sleep 8
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  [ "$(launch_count watch-busy-retry)" -ge 3 ] \
+    || fail "a busy heartbeat launch waited for the 999s idle due instead of retrying at the next poll ($(launch_count watch-busy-retry) launches)"
+  pass "a busy heartbeat launch retries at the next poll"
+}
+
 test_failed_heartbeat_publications_keep_retry_interval() {
   local home stub generated mode i bad
   for mode in expired recent; do
@@ -1667,6 +1695,7 @@ test_a_relevant_change_collects_without_waiting_for_idle
 test_a_relevant_change_collects_without_waiting_for_idle 0.2
 test_a_change_under_load_waits_for_the_throttled_idle_due
 test_rearmed_ticker_anchors_due_to_last_publication
+test_busy_heartbeat_launch_retries_at_next_poll
 test_failed_heartbeat_publications_keep_retry_interval
 test_status_change_collects_before_grace_without_a_wake
 test_fractional_open_work_poll_wait

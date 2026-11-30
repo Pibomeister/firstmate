@@ -125,9 +125,9 @@
 #
 # FM_HEARTBEAT_SNAPSHOT_SCRIPT may name a replacement snapshot producer; tests
 # use it to simulate slow reads without touching the real fleet snapshot.
-# When another fleet snapshot holds this home past the snapshot read's own
-# bound (bin/fm-fleet-snapshot.sh exit 75), this run publishes nothing and
-# exits 0, so the last good ledger stays in place and the next launch retries.
+# When another fleet snapshot is running in this home (bin/fm-fleet-snapshot.sh
+# exit 75), this run publishes nothing and exits 75, so the last good ledger
+# stays in place; the watcher's ticker retries such a launch at its next poll.
 #
 # bin/fm-watch.sh runs --write detached and single-flight from an independent
 # ticker under the cadence owned by bin/fm-watch.sh's collection scheduling
@@ -265,13 +265,13 @@ heartbeat_read() {  # <label> <function-or-command> [args...]
 
 # The background job plus wait lets a TERM reach the trap at once. A stopped run
 # leaves the job to end at its own bound, which removes its own temp file.
-# The snapshot may wait for another run in this home only within this read's
-# own bound; exit 75 means that wait ran out and sets HEARTBEAT_SNAPSHOT_BUSY.
+# The snapshot never waits for another run in this home; exit 75 means one was
+# running and sets HEARTBEAT_SNAPSHOT_BUSY.
 heartbeat_read_snapshot() {  # <dest-file>
   local dest=$1 err=$HEARTBEAT_WORK/snapshot.err rc reason snapshot_sh
   snapshot_sh="${FM_HEARTBEAT_SNAPSHOT_SCRIPT:-$SCRIPT_DIR/fm-fleet-snapshot.sh}"
   fm_run_timed "$FM_HEARTBEAT_SNAPSHOT_TIMEOUT" env \
-    FM_SNAPSHOT_LOCK_WAIT="$((FM_HEARTBEAT_SNAPSHOT_TIMEOUT - 1))" \
+    FM_SNAPSHOT_IF_IDLE=1 \
     FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME="$FM_HOME" \
     FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_CONFIG_OVERRIDE="$CONFIG" FM_PROJECTS_OVERRIDE="$PROJECTS" \
@@ -944,7 +944,7 @@ if heartbeat_read_snapshot "$SNAPSHOT_FILE"; then
     HEARTBEAT_SNAPSHOT_FAILURE='snapshot returned malformed JSON'
   fi
 elif [ "$HEARTBEAT_SNAPSHOT_BUSY" -eq 1 ]; then
-  exit 0
+  exit 75
 fi
 [ "$SNAPSHOT_OK" = true ] || heartbeat_note_failure "snapshot: ${HEARTBEAT_SNAPSHOT_FAILURE:-read failed}"
 

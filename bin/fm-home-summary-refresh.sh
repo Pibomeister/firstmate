@@ -47,10 +47,10 @@
 # delay doubles after each consecutive failure, from 30 seconds up to
 # 1800 seconds. Eligibility is rechecked under that lock, and a publication
 # clears the record. An attempt skipped for a busy lock or active backoff
-# leaves the record unchanged. So does an attempt whose producer waited out its
-# remaining deadline behind another fleet snapshot in this home (producer exit
-# 75): the ledger keeps its last good summary, --best-effort exits zero without
-# logging a failure, and a direct call reports it and exits 75.
+# leaves the record unchanged. So does an attempt whose producer found another
+# fleet snapshot running in this home (producer exit 75): the ledger keeps its
+# last good summary, --best-effort exits zero without logging a failure, and a
+# direct call reports it and exits 75.
 # The record is state/.home-summary-refresh.backoff (failures and the next
 # permitted attempt epoch). A direct call without --best-effort bypasses backoff,
 # so tests and diagnostics are never deferred. This is the interim relief
@@ -257,7 +257,7 @@ home_summary_refresh_once() {
   # bounded descendant snapshot stalls. The Bash watchdog tracks its caller;
   # an independent external timer otherwise keeps running until its deadline.
   if fm_run_timed_fn "$remaining" env \
-    FM_SNAPSHOT_LOCK_WAIT="$((remaining - 1))" \
+    FM_SNAPSHOT_IF_IDLE=1 \
     FM_SNAPSHOT_STAGE_BASE="$SECONDS" \
     FM_ROOT_OVERRIDE="$FM_ROOT" \
     FM_HOME="$FM_HOME" \
@@ -555,7 +555,7 @@ if [ "$refresh_rc" -eq 75 ]; then
   fm_lock_release "$REFRESH_LOCK" || true
   HOME_SUMMARY_LOCK_HELD=0
   [ "$BEST_EFFORT" -eq 0 ] || exit 0
-  echo 'fm-home-summary-refresh: another fleet snapshot held this home past the refresh deadline; nothing published' >&2
+  echo 'fm-home-summary-refresh: another fleet snapshot was running in this home; nothing published' >&2
   exit 75
 fi
 

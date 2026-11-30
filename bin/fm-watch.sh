@@ -5561,6 +5561,8 @@ load_relief_check_detached() {
 # FM_HEARTBEAT_LOAD_FACTOR, so its stale bound and its own too-soon guard use
 # the same factor as that launch's next idle due.
 # An in-flight publication defers the next launch until a poll sees it finish.
+# A launch that exits 75 (another fleet snapshot was running) published nothing,
+# so the next poll launches again rather than waiting for the idle due.
 # Event delivery and the watcher beat never wait on this ledger. The first launch is
 # immediate; the ticker stops when this watcher exits or no longer holds the
 # singleton lock, and a publication already under way still completes.
@@ -5610,14 +5612,15 @@ fleet_heartbeat_ledger_generated() {
   printf -v "$1" '%s' "$((10#$v))"
 }
 
-fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the publication in flight, $2 the token it saw
-  local nap now due token generated='' launch_generated='' anchor candidate
-  FLEET_HEARTBEAT_PID=$1 FLEET_HEARTBEAT_SEEN=$2
+fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the change token seen at its first launch
+  local nap now due token generated='' launch_generated='' anchor candidate rc
+  FLEET_HEARTBEAT_SEEN=$1
   trap - EXIT
   trap 'exit 0' HUP INT TERM
   if [ "${FM_TEST_SEAM:-0}" = 1 ] && [ -n "${FM_WATCH_RANDOM_SEED:-}" ]; then
     RANDOM=$FM_WATCH_RANDOM_SEED
   fi
+  fleet_heartbeat_launch
   fm_watch_now now
   # A re-armed ticker anchors its first due to the last actual publication,
   # so an immediate launch that the heartbeat skips cannot move that due a
@@ -5646,9 +5649,11 @@ fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the publication in
       continue
     fi
     if [ -n "$FLEET_HEARTBEAT_PID" ]; then
-      wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || true
+      rc=0
+      wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || rc=$?
       FLEET_HEARTBEAT_PID=
       fm_watch_now now
+      [ "$rc" -ne 75 ] || due=$now
       # A launch that published nothing leaves generated_epoch unchanged.
       # Preserve the deadline anchored to that publication instead of the
       # later full interval drawn when the skipped launch started.
@@ -5688,12 +5693,8 @@ fleet_heartbeat_publish_detached() {
   fi
   [ -z "$FLEET_HEARTBEAT_TICKER_PID" ] || wait "$FLEET_HEARTBEAT_TICKER_PID" 2>/dev/null || true
   FLEET_HEARTBEAT_TICKER_PID=
-  if [ -z "$FLEET_HEARTBEAT_PID" ] || ! kill -0 "$FLEET_HEARTBEAT_PID" 2>/dev/null; then
-    [ -z "$FLEET_HEARTBEAT_PID" ] || wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || true
-    fleet_heartbeat_change_token FLEET_HEARTBEAT_SEEN
-    fleet_heartbeat_launch
-  fi
-  ( fleet_heartbeat_ticker "$FLEET_HEARTBEAT_PID" "$FLEET_HEARTBEAT_SEEN" ) </dev/null >/dev/null 2>&1 &
+  fleet_heartbeat_change_token FLEET_HEARTBEAT_SEEN
+  ( fleet_heartbeat_ticker "$FLEET_HEARTBEAT_SEEN" ) </dev/null >/dev/null 2>&1 &
   FLEET_HEARTBEAT_TICKER_PID=$!
 }
 

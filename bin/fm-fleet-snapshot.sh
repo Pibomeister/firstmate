@@ -11,14 +11,14 @@
 # In a home with an existing state directory, the --json and
 # --secondmate-home-summary modes are single-flight per home
 # (state/.fleet-observation.lock): a second run never starts its fan-out while
-# another holds the lock. It waits for the holder for at most
-# FM_SNAPSHOT_LOCK_WAIT whole seconds, which a bounded caller sets from its own
-# remaining budget; unset, it waits until the holder finishes or dies (the lock
-# helper reclaims dead holders), so an interactive reader is never refused.
-# When that wait runs out it prints no document, names the holder on stderr,
-# and exits 75; a periodic caller treats that as this cycle skipped, not a
-# failure. Overlapping monitoring under load therefore cannot multiply the
-# churn it exists to observe.
+# another holds the lock. By default it waits until the holder finishes or dies
+# (the lock helper reclaims dead holders), so an interactive reader is never
+# refused. A bounded periodic caller sets FM_SNAPSHOT_IF_IDLE=1 instead: when
+# the lock is held, the run prints no document, names the holder on stderr, and
+# exits 75 at once, because a pass started after the holder finishes could not
+# fit the caller's remaining budget and the holder has just observed the fleet.
+# The caller treats exit 75 as this cycle skipped, not a failure. Overlapping
+# monitoring under load therefore cannot multiply the churn it exists to observe.
 # A home without state stays stateless; --contribution-input never takes this lock.
 #
 # Top-level fields:
@@ -352,10 +352,11 @@ if [ "$OUTPUT_MODE" != contribution-input ] && [ -d "$STATE" ]; then
   # shellcheck disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   SNAPSHOT_LOCK="$STATE/.fleet-observation.lock"
-  case "${FM_SNAPSHOT_LOCK_WAIT:-}" in
-    ''|*[!0-9]*) fm_lock_acquire_wait "$SNAPSHOT_LOCK" ;;
-    *) fm_lock_acquire_wait_max "$SNAPSHOT_LOCK" "$((10#$FM_SNAPSHOT_LOCK_WAIT))" ;;
-  esac || {
+  if [ "${FM_SNAPSHOT_IF_IDLE:-0}" = 1 ]; then
+    fm_lock_try_acquire "$SNAPSHOT_LOCK"
+  else
+    fm_lock_acquire_wait "$SNAPSHOT_LOCK"
+  fi || {
     echo "fm-fleet-snapshot: another snapshot is already running in this home (pid ${FM_LOCK_HELD_PID:-unknown}); not starting a second" >&2
     exit 75
   }

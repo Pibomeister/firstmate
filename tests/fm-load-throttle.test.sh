@@ -85,7 +85,7 @@ test_snapshot_single_flight() {
   local home out rc
   home=$(make_home single-flight)
   hold_snapshot_lock "$home" "$TMP_ROOT/holder-ready" 30
-  out=$(FM_HOME="$home" FM_SNAPSHOT_LOCK_WAIT=1 "$SNAPSHOT" --json 2>"$TMP_ROOT/snapshot.err"); rc=$?
+  out=$(FM_HOME="$home" FM_SNAPSHOT_IF_IDLE=1 "$SNAPSHOT" --json 2>"$TMP_ROOT/snapshot.err"); rc=$?
   expect_code 75 "$rc" "a second snapshot ran while one already held the home lock"
   assert_equals "" "$out" "the refused snapshot still printed a document"
   assert_grep "already running" "$TMP_ROOT/snapshot.err" \
@@ -108,23 +108,11 @@ test_snapshot_releases_lock_on_normal_exit() {
   pass "a fleet snapshot releases the home lock when it exits normally"
 }
 
-test_snapshot_waits_for_holder_to_finish() {
-  local home out rc
-  home=$(make_home single-flight-wait)
-  hold_snapshot_lock "$home" "$TMP_ROOT/wait-holder-ready" 2
-  out=$(FM_HOME="$home" FM_SNAPSHOT_LOCK_WAIT=15 "$SNAPSHOT" --json); rc=$?
-  release_snapshot_lock_holder
-  expect_code 0 "$rc" "a snapshot that waited out the holder did not run"
-  printf '%s' "$out" | jq -e '.schema == "fm-fleet-snapshot.v1"' >/dev/null \
-    || fail "the snapshot that waited out the holder did not print its document"
-  pass "a second fleet snapshot waits for the running one instead of overlapping it"
-}
-
 test_snapshot_unbounded_caller_waits_for_holder() {
   local home out rc
   home=$(make_home single-flight-unbounded)
   hold_snapshot_lock "$home" "$TMP_ROOT/unbounded-holder-ready" 3
-  out=$(env -u FM_SNAPSHOT_LOCK_WAIT FM_HOME="$home" "$SNAPSHOT" --json); rc=$?
+  out=$(env -u FM_SNAPSHOT_IF_IDLE FM_HOME="$home" "$SNAPSHOT" --json); rc=$?
   release_snapshot_lock_holder
   expect_code 0 "$rc" "an interactive snapshot with no wait bound was refused behind a running one"
   printf '%s' "$out" | jq -e '.schema == "fm-fleet-snapshot.v1"' >/dev/null \
@@ -280,9 +268,10 @@ test_heartbeat_bound_uses_launch_factor() {
 }
 
 # Overlap of the two periodic producers: another snapshot run (here a held
-# lock standing in for a home-summary or heartbeat collection) outlasts the
-# caller's own budget. The caller skips the cycle: the last good ledger stays,
-# and no failure, backoff, or snapshot.ok=false ledger is recorded.
+# lock standing in for a home-summary or heartbeat collection) is running when
+# the caller starts. The caller skips the cycle: the last good ledger stays,
+# and no failure, backoff, or snapshot.ok=false ledger is recorded, even when
+# the holder releases shortly before the caller's own deadline.
 heartbeat_overlap_run() {  # <home>
   FM_HOME="$1" FM_HEARTBEAT_CYCLE_SECS=100 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=2 \
     FM_HEARTBEAT_QUOTA_TIMEOUT=1 FM_LOAD_FILE="$LOAD_FILE" \
@@ -298,7 +287,7 @@ test_heartbeat_skips_cycle_behind_running_snapshot() {
   hold_snapshot_lock "$home" "$TMP_ROOT/hb-overlap-ready" 30
   heartbeat_overlap_run "$home"; rc=$?
   release_snapshot_lock_holder
-  expect_code 0 "$rc" "the heartbeat failed while another snapshot held the home"
+  expect_code 75 "$rc" "the heartbeat did not report a busy skip while another snapshot held the home"
   assert_equals "$before" "$(cat "$home/state/heartbeat.json")" \
     "the heartbeat replaced the last good ledger while another snapshot held the home"
   heartbeat_overlap_run "$home"; rc=$?
@@ -308,19 +297,21 @@ test_heartbeat_skips_cycle_behind_running_snapshot() {
   pass "heartbeat keeps the last good ledger when another snapshot outlasts its budget"
 }
 
-test_heartbeat_waits_for_snapshot_within_budget() {
-  local home rc
-  home=$(make_home hb-overlap-wait)
+test_heartbeat_skips_when_holder_releases_near_its_deadline() {
+  local home rc before
+  home=$(make_home hb-overlap-late)
   set_load 10.00
-  hold_snapshot_lock "$home" "$TMP_ROOT/hb-overlap-wait-ready" 1
-  FM_HOME="$home" FM_HEARTBEAT_CYCLE_SECS=100 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=60 \
+  seed_ledger "$home" $((NOW_EPOCH - 10)) $((NOW_EPOCH - 10)) false
+  before=$(cat "$home/state/heartbeat.json")
+  hold_snapshot_lock "$home" "$TMP_ROOT/hb-overlap-late-ready" 2
+  FM_HOME="$home" FM_HEARTBEAT_CYCLE_SECS=100 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=3 \
     FM_HEARTBEAT_QUOTA_TIMEOUT=1 FM_LOAD_FILE="$LOAD_FILE" \
     "$HEARTBEAT" --write >/dev/null 2>&1; rc=$?
   release_snapshot_lock_holder
-  expect_code 0 "$rc" "the heartbeat failed after waiting for the other snapshot"
-  assert_equals true "$(jq -r .snapshot.ok "$home/state/heartbeat.json")" \
-    "a heartbeat whose budget outlasted the other snapshot did not publish a good snapshot"
-  pass "heartbeat waits within its own budget for a running snapshot"
+  expect_code 75 "$rc" "the heartbeat did not report a busy skip behind a holder that released near its deadline"
+  assert_equals "$before" "$(cat "$home/state/heartbeat.json")" \
+    "a holder releasing near the heartbeat's deadline turned into a degraded ledger"
+  pass "heartbeat skips rather than degrading when the holder releases near its deadline"
 }
 
 test_home_summary_skips_cycle_behind_running_snapshot() {
@@ -343,6 +334,14 @@ test_home_summary_skips_cycle_behind_running_snapshot() {
   [ ! -e "$home/state/.home-summary-refresh.backoff" ] \
     || fail "a direct summary refresh skipped behind another snapshot entered failure backoff"
   release_snapshot_lock_holder
+  hold_snapshot_lock "$home" "$TMP_ROOT/summary-overlap-late-ready" 2
+  FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=3 "$SUMMARY" --best-effort >/dev/null 2>&1; rc=$?
+  release_snapshot_lock_holder
+  expect_code 0 "$rc" "the best-effort summary refresh failed behind a holder that released near its deadline"
+  assert_equals '{"schema":"seed"}' "$(cat "$home/state/home-summary.json")" \
+    "the summary refresh replaced the last good ledger behind a holder that released near its deadline"
+  [ ! -e "$home/state/.home-summary-refresh.backoff" ] && [ ! -s "$home/state/.home-summary-refresh.log" ] \
+    || fail "a holder releasing near the summary deadline turned into a recorded failure"
   FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=30 "$SUMMARY" --best-effort >/dev/null 2>&1; rc=$?
   expect_code 0 "$rc" "the summary refresh failed once the other snapshot finished"
   assert_equals fm-secondmate-home-summary.v1 "$(jq -r .schema "$home/state/home-summary.json")" \
@@ -354,7 +353,6 @@ fm_test_run \
   test_interval_math \
   test_snapshot_single_flight \
   test_snapshot_releases_lock_on_normal_exit \
-  test_snapshot_waits_for_holder_to_finish \
   test_snapshot_unbounded_caller_waits_for_holder \
   test_snapshot_contribution_input_not_single_flight \
   test_heartbeat_skips_inside_throttled_interval \
@@ -363,5 +361,5 @@ fm_test_run \
   test_heartbeat_stale_bound_uses_throttled_cycle \
   test_heartbeat_bound_uses_launch_factor \
   test_heartbeat_skips_cycle_behind_running_snapshot \
-  test_heartbeat_waits_for_snapshot_within_budget \
+  test_heartbeat_skips_when_holder_releases_near_its_deadline \
   test_home_summary_skips_cycle_behind_running_snapshot
