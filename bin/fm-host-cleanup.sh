@@ -17,6 +17,14 @@
 #       Delete every removable old entry under the cache and log roots, print the
 #       worktree size lines, and append one before/after line to the log.
 #       This is the mode a launchd or cron job runs.
+#   fm-host-cleanup.sh floor
+#       Early prune. Read free space on the fleet volume. When it is strictly
+#       under FM_CLEANUP_FLOOR_GIB (default 40), run clean --apply and nothing
+#       else. Exactly the floor, any larger reading, and an unreadable reading
+#       delete nothing. A floor whose guarded clean is already running deletes
+#       nothing. bin/fm-host-ledger.sh sample runs this after each row, which
+#       is earlier than the 6-hour clean. The 15 GiB warn and 10 GiB pause
+#       lines stay in bin/fm-disk-alarm.sh.
 #   fm-host-cleanup.sh render-launchd
 #       Print a home-scoped LaunchAgent plist that runs clean --apply every
 #       6 hours (21600 seconds) with RunAtLoad and no KeepAlive retry loop,
@@ -65,6 +73,12 @@
 # periodic job's log shows the blocker instead of looking healthy. Usage
 # errors exit 2. An entry whose delete fails is counted in
 # remaining_old_entries, never hidden.
+# FM_CLEANUP_FLOOR_GIB (default 40) is the early prune line, in GiB, the same
+# unit as FM_CLEANUP_TARGET_GIB. floor compares df -Pk Available with a strict
+# less-than against floor times 1048576. A non-numeric or zero value is a
+# usage error and deletes nothing. One floor holds `.floor.lock` in the log
+# directory for the clean and releases it when that clean exits. A live
+# holder's pid skips. A dead or unreadable holder's pid is replaced.
 #
 # Log: ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/host-cleanup/cleanup.log
 # FM_CLEANUP_DIR overrides that directory. Only clean --apply writes it.
@@ -77,6 +91,7 @@ STATE_DIR=${FM_CLEANUP_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/host
 AGE_DAYS=${FM_CLEANUP_AGE_DAYS:-7}
 LOG_AGE_DAYS=${FM_CLEANUP_LOG_AGE_DAYS:-14}
 TARGET_GIB=${FM_CLEANUP_TARGET_GIB:-100}
+FLOOR_GIB=${FM_CLEANUP_FLOOR_GIB:-40}
 CACHE_ROOTS=${FM_CLEANUP_CACHE_ROOTS:-$HOME/Library/Caches:$HOME/.cache:$HOME/.npm}
 LOG_ROOTS=${FM_CLEANUP_LOG_ROOTS:-$HOME/Library/Logs}
 WORKTREE_ROOTS=${FM_CLEANUP_WORKTREE_ROOTS:-$HOME/orca/workspaces:$HOME/.no-mistakes/worktrees}
@@ -93,7 +108,7 @@ usage() {
 }
 
 die_usage() {
-  echo "usage: fm-host-cleanup.sh report|clean [--apply]|render-launchd|--help" >&2
+  echo "usage: fm-host-cleanup.sh report|clean [--apply]|floor|render-launchd|--help" >&2
   exit 2
 }
 
@@ -108,6 +123,43 @@ gib_of() {
 under_target() {  # <free_kib>: true when under the target or unreadable
   case "$1" in ''|*[!0-9]*) return 0 ;; esac
   awk -v k="$1" -v t="$TARGET_GIB" 'BEGIN { exit !(k < t * 1048576) }'
+}
+
+kib_numeric() {  # <value>: true when value is a non-empty integer
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  return 0
+}
+
+below_floor() {  # <free_kib>: true only when a numeric reading is under the floor
+  kib_numeric "$1" || return 1
+  awk -v k="$1" -v t="$FLOOR_GIB" 'BEGIN { exit !(k < t * 1048576) }'
+}
+
+floor_lock_path() {
+  printf '%s\n' "$STATE_DIR/.floor.lock"
+}
+
+floor_lock_acquire() {
+  local lock pid
+  lock=$(floor_lock_path)
+  mkdir -p "$STATE_DIR" 2>/dev/null || return 1
+  if ( set -o noclobber; printf '%s\n' "$$" > "$lock" ) 2>/dev/null; then
+    return 0
+  fi
+  pid=$(cat "$lock" 2>/dev/null || true)
+  if kib_numeric "$pid" && kill -0 "$pid" 2>/dev/null; then
+    return 1
+  fi
+  rm -f "$lock" 2>/dev/null || return 1
+  ( set -o noclobber; printf '%s\n' "$$" > "$lock" ) 2>/dev/null
+}
+
+floor_lock_release() {
+  local lock pid
+  lock=$(floor_lock_path)
+  pid=$(cat "$lock" 2>/dev/null || true)
+  [ "$pid" = "$$" ] || return 0
+  rm -f "$lock"
 }
 
 old_entries() {  # <root> <days>: print NUL-separated old entries of root
@@ -299,7 +351,7 @@ EOF
   </array>
   <key>EnvironmentVariables</key><dict>
 EOF
-  for key in HOME PATH FM_CLEANUP_DIR FM_CLEANUP_AGE_DAYS FM_CLEANUP_LOG_AGE_DAYS FM_CLEANUP_TARGET_GIB \
+  for key in HOME PATH FM_CLEANUP_DIR FM_CLEANUP_AGE_DAYS FM_CLEANUP_LOG_AGE_DAYS FM_CLEANUP_TARGET_GIB FM_CLEANUP_FLOOR_GIB \
     FM_CLEANUP_CACHE_ROOTS FM_CLEANUP_LOG_ROOTS FM_CLEANUP_WORKTREE_ROOTS; do
     case "$key" in HOME|PATH) ;; *) [ -n "${!key:-}" ] || continue ;; esac
     printf '    <key>%s</key><string>%s</string>\n' "$key" "$(printf '%s' "${!key:-}" | xml_escape)"
@@ -314,9 +366,39 @@ EOF
 EOF
 }
 
+cmd_floor() {
+  local free
+  [ $# -eq 0 ] || die_usage
+  if ! kib_numeric "$FLOOR_GIB" || [ "$FLOOR_GIB" = 0 ]; then
+    echo "fm-host-cleanup: FM_CLEANUP_FLOOR_GIB must be a positive integer" >&2
+    exit 2
+  fi
+  free=$(free_kib_read)
+  if ! kib_numeric "$free"; then
+    printf 'host-cleanup floor: free_kib=unknown free_gib=unknown floor_gib=%s action=skip reason=unreadable\n' \
+      "$FLOOR_GIB"
+    return 0
+  fi
+  if ! below_floor "$free"; then
+    printf 'host-cleanup floor: free_kib=%s free_gib=%s floor_gib=%s action=skip reason=at-or-above\n' \
+      "$free" "$(gib_of "$free")" "$FLOOR_GIB"
+    return 0
+  fi
+  if ! floor_lock_acquire; then
+    printf 'host-cleanup floor: free_kib=%s free_gib=%s floor_gib=%s action=skip reason=busy\n' \
+      "$free" "$(gib_of "$free")" "$FLOOR_GIB"
+    return 0
+  fi
+  trap floor_lock_release EXIT
+  printf 'host-cleanup floor: free_kib=%s free_gib=%s floor_gib=%s action=clean\n' \
+    "$free" "$(gib_of "$free")" "$FLOOR_GIB"
+  cmd_clean --apply
+}
+
 case "${1:-}" in
   report) shift; [ $# -eq 0 ] || die_usage; cmd_report ;;
   render-launchd) shift; [ $# -eq 0 ] || die_usage; cmd_render_launchd ;;
+  floor) shift; cmd_floor "$@" ;;
   clean) shift; cmd_clean "$@" ;;
   --help|-h) usage ;;
   *) die_usage ;;

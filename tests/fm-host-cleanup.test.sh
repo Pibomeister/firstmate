@@ -5,7 +5,9 @@
 # configured roots (never a partly fresh entry, never a cache entry off the
 # allowlist such as an installed runtime, never worktree files) and
 # prints the worktree size report, render-launchd emits a runnable 6-hour
-# LaunchAgent, and a free-space reading under the target exits 3.
+# LaunchAgent, a free-space reading under the target exits 3, and floor runs
+# that same guarded clean only when the faked free-space reading is under
+# 40 GiB.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -268,6 +270,100 @@ PY
   pass "render-launchd emits a 6-hour LaunchAgent whose logged run carries the worktree report"
 }
 
+seed_floor_world() {  # <world>: old allowlisted cache, fresh file, old runtime, old log, worktree
+  local world=$1
+  rm -rf "$world"
+  mkdir -p "$world/cache/keep" "$world/cache/ms-playwright" "$world/logs" \
+    "$world/workspaces/proj/wt" "$world/state" "$world/vol"
+  printf 'old cache bytes\n' > "$world/cache/pip"
+  printf 'fresh cache bytes\n' > "$world/cache/keep/new.bin"
+  printf 'browser binary\n' > "$world/cache/ms-playwright/chrome"
+  printf 'old log bytes\n' > "$world/logs/old.log"
+  printf 'project bytes\n' > "$world/workspaces/proj/wt/tracked.txt"
+  touch -t 202501010000 "$world/cache/pip" "$world/logs/old.log" \
+    "$world/cache/ms-playwright/chrome" "$world/cache/ms-playwright" \
+    "$world/workspaces/proj/wt/tracked.txt"
+}
+
+run_floor() {  # <world> <df-avail-kib> [args...]: floor against that world
+  local world=$1 avail=$2
+  shift 2
+  RC=0
+  OUT=$(FM_TEST_SEAM=1 FM_CLEANUP_VOLUME="$world/vol" FM_FAKE_VOLUME="$world/vol" \
+    FM_FAKE_DF_AVAIL="$avail" \
+    FM_CLEANUP_CACHE_ROOTS="$world/cache" FM_CLEANUP_LOG_ROOTS="$world/logs" \
+    FM_CLEANUP_WORKTREE_ROOTS="$world/workspaces" FM_CLEANUP_DIR="$world/state" \
+    FM_CLEANUP_TARGET_GIB=1 \
+    PATH="$FAKE:$BASE_PATH" bash "$CLEANUP" floor "$@" 2>&1) || RC=$?
+}
+
+test_floor_skips_at_or_above_40_gib() {
+  local world="$TMP_ROOT/floor-above"
+  seed_floor_world "$world"
+  run_floor "$world" 52428800
+  [ "$RC" = 0 ] || fail "50 GiB floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "free_kib=52428800" "a reading above 40 GiB is reported"
+  assert_contains "$OUT" "floor_gib=40 action=skip reason=at-or-above" "50 GiB does not prune"
+  assert_present "$world/cache/pip" "a reading above 40 GiB deletes nothing"
+  run_floor "$world" 41943040
+  [ "$RC" = 0 ] || fail "exact 40 GiB floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "free_kib=41943040" "exactly 40 GiB is the reading"
+  assert_contains "$OUT" "floor_gib=40 action=skip reason=at-or-above" "exactly 40 GiB does not prune"
+  assert_present "$world/cache/pip" "exactly 40 GiB deletes nothing"
+  assert_present "$world/logs/old.log" "exactly 40 GiB keeps the old log"
+  [ ! -e "$world/state/cleanup.log" ] || fail "a skip must not write a clean log"$'\n'"$OUT"
+  pass "floor deletes nothing at or above 40 GiB"
+}
+
+test_floor_prunes_only_under_40_gib() {
+  local world="$TMP_ROOT/floor-under" dead
+  seed_floor_world "$world"
+  printf '%s\n' "$$" > "$world/state/.floor.lock"
+  run_floor "$world" 20971520
+  [ "$RC" = 0 ] || fail "busy floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "action=skip reason=busy" "a live floor lock does not start a second clean"
+  assert_present "$world/cache/pip" "a busy floor deletes nothing"
+  rm -f "$world/state/.floor.lock"
+  sleep 0.05 &
+  dead=$!
+  wait "$dead"
+  printf '%s\n' "$dead" > "$world/state/.floor.lock"
+  run_floor "$world" 20971520
+  [ "$RC" = 0 ] || fail "20 GiB floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "free_kib=20971520" "a reading under 40 GiB is reported"
+  assert_contains "$OUT" "floor_gib=40 action=clean" "20 GiB runs the guarded clean"
+  assert_absent "$world/cache/pip" "the old allowlisted cache entry is deleted"
+  assert_absent "$world/logs/old.log" "the old log entry is deleted"
+  assert_present "$world/cache/keep/new.bin" "a fresh cache entry survives"
+  assert_present "$world/cache/ms-playwright/chrome" "an old runtime that is not allowlisted survives"
+  assert_present "$world/workspaces/proj/wt/tracked.txt" "a worktree file is never in scope"
+  assert_grep "clean free_before_kib=20971520" "$world/state/cleanup.log" "floor runs clean --apply"
+  [ ! -e "$world/state/.floor.lock" ] || fail "floor releases its lock"
+  seed_floor_world "$world"
+  run_floor "$world" bogus
+  [ "$RC" = 0 ] || fail "unreadable floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "action=skip reason=unreadable" "an unreadable reading does not prune"
+  assert_present "$world/cache/pip" "an unreadable reading deletes nothing"
+  FM_CLEANUP_FLOOR_GIB=10 run_floor "$world" 20971520
+  [ "$RC" = 0 ] || fail "lower floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "floor_gib=10 action=skip reason=at-or-above" "20 GiB is above a 10 GiB floor"
+  assert_present "$world/cache/pip" "a reading above the configured floor deletes nothing"
+  FM_CLEANUP_FLOOR_GIB=10 run_floor "$world" 5242880
+  [ "$RC" = 0 ] || fail "under configured floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "floor_gib=10 action=clean" "5 GiB is under a 10 GiB floor"
+  assert_absent "$world/cache/pip" "the configured floor runs the guarded clean"
+  seed_floor_world "$world"
+  FM_CLEANUP_FLOOR_GIB=0 run_floor "$world" 20971520
+  assert_equals "2" "$RC" "a zero floor is a usage error"
+  assert_present "$world/cache/pip" "a zero floor deletes nothing"
+  FM_CLEANUP_FLOOR_GIB=abc run_floor "$world" 20971520
+  assert_equals "2" "$RC" "a non-numeric floor is a usage error"
+  assert_present "$world/cache/pip" "a non-numeric floor deletes nothing"
+  run_floor "$world" 20971520 extra
+  assert_equals "2" "$RC" "floor with an extra argument is a usage error"
+  pass "floor prunes under 40 GiB through the guarded clean and skips otherwise"
+}
+
 test_usage_errors_exit_2() {
   run_cleanup 209715200 frobnicate
   assert_equals "2" "$RC" "an unknown mode is a usage error"
@@ -276,6 +372,7 @@ test_usage_errors_exit_2() {
   run_cleanup 209715200 --help
   assert_equals "0" "$RC" "--help succeeds"
   assert_contains "$OUT" "fm-host-cleanup.sh report" "--help prints the header"
+  assert_contains "$OUT" "FM_CLEANUP_FLOOR_GIB" "--help names the floor setting"
   pass "usage errors exit 2 and --help prints the contract"
 }
 
@@ -289,4 +386,6 @@ fm_test_run \
   test_npm_cacache_is_one_entry_under_default_roots \
   test_report_sizes_each_worktree_under_default_roots \
   test_render_launchd_runs_clean_apply_every_six_hours \
+  test_floor_skips_at_or_above_40_gib \
+  test_floor_prunes_only_under_40_gib \
   test_usage_errors_exit_2

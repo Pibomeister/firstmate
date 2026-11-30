@@ -294,6 +294,41 @@ test_microbench_and_limits_run() {
   pass "microbench and limits produce their readings"
 }
 
+test_sample_runs_disk_floor() {
+  local high="$TMP_ROOT/floor-high" low="$TMP_ROOT/floor-low" ps="$TMP_ROOT/floor-ps" world avail
+  cat > "$ps" <<'EOF'
+  100     1  10000 /sbin/launchd
+EOF
+  for world in "$high" "$low"; do
+    mkdir -p "$world/cache" "$world/logs" "$world/state" "$world/vol" "$world/wt" "$world/ledger"
+    printf 'old\n' > "$world/cache/pip"
+    printf 'proj\n' > "$world/wt/tracked.txt"
+    touch -t 202501010000 "$world/cache/pip" "$world/wt/tracked.txt"
+  done
+  run_sample_floor() {  # <world> <df-avail-kib>
+    world=$1 avail=$2
+    RC=0
+    OUT=$(FM_FAKE_PS_FILE="$ps" FM_HOST_LEDGER_DIR="$world/ledger" FM_HOST_LEDGER_NO_TOP=1 \
+      FM_TEST_SEAM=1 FM_CLEANUP_VOLUME="$world/vol" FM_FAKE_VOLUME="$world/vol" \
+      FM_FAKE_DF_AVAIL="$avail" \
+      FM_CLEANUP_CACHE_ROOTS="$world/cache" FM_CLEANUP_LOG_ROOTS="$world/logs" \
+      FM_CLEANUP_WORKTREE_ROOTS="$world/none" FM_CLEANUP_DIR="$world/state" \
+      FM_CLEANUP_TARGET_GIB=1 FM_CLEANUP_FLOOR_GIB=40 \
+      PATH="$FAKE:$BASE_PATH" bash "$LEDGER" sample 2>&1) || RC=$?
+  }
+  run_sample_floor "$high" 52428800
+  [ "$RC" = 0 ] || fail "sample above floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "52428800" "the sample records the 50 GiB reading"
+  assert_present "$high/cache/pip" "a sample at 50 GiB free does not prune"
+  [ ! -e "$high/state/cleanup.log" ] || fail "a sample above the floor must not clean"
+  run_sample_floor "$low" 20971520
+  [ "$RC" = 0 ] || fail "sample under floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_absent "$low/cache/pip" "a sample at 20 GiB free runs the guarded prune"
+  assert_present "$low/wt/tracked.txt" "the sample prune does not touch files outside the cache and log roots"
+  assert_grep "clean free_before_kib=20971520" "$low/state/cleanup.log" "the sample runs clean --apply"
+  pass "sample runs the disk floor below 40 GiB and not above it"
+}
+
 test_usage_errors_exit_2() {
   run_ledger "$TMP_ROOT/ps1" "$TMP_ROOT/ledger" frobnicate
   assert_equals "2" "$RC" "an unknown mode is a usage error"
@@ -314,4 +349,5 @@ fm_test_run \
   test_render_launchd_runs_sample_every_minute \
   test_report_without_ledger_is_honest \
   test_microbench_and_limits_run \
+  test_sample_runs_disk_floor \
   test_usage_errors_exit_2

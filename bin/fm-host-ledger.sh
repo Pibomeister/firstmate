@@ -5,9 +5,13 @@
 # Usage:
 #   fm-host-ledger.sh sample
 #       Append one TSV row for now and print it. Run it from launchd or cron
-#       once a minute on each host. It is cheap by design: one ps snapshot,
-#       one df, one swap read, and (unless FM_HOST_LEDGER_NO_TOP=1) one
-#       two-sample top for the user/sys/idle split.
+#       once a minute on each host. The row itself is cheap by design: one ps
+#       snapshot, one df, one swap read, and (unless FM_HOST_LEDGER_NO_TOP=1)
+#       one two-sample top for the user/sys/idle split. After the row is
+#       written, sample runs bin/fm-host-cleanup.sh floor. That command owns
+#       the 40 GiB early prune and deletes nothing unless free space is under
+#       its floor. A floor failure does not drop the row or change sample's
+#       exit status.
 #   fm-host-ledger.sh report [--hours <N>]
 #       Summarize the last <N> hours (default 24): row count, peak new-pid
 #       rate, peak load1, lowest free disk, peak live workers, RSS, and
@@ -295,6 +299,10 @@ EOF
     exit 1
   }
   printf 'host-ledger: %s file=%s\n' "$now" "$file"
+  # The row is durable before the prune. bin/fm-host-cleanup.sh owns the floor.
+  if [ -x "$SCRIPT_DIR/fm-host-cleanup.sh" ]; then
+    "$SCRIPT_DIR/fm-host-cleanup.sh" floor >/dev/null 2>&1 || true
+  fi
 }
 
 cmd_report() {
