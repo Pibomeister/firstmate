@@ -296,8 +296,10 @@ eval "fm_live_unstalled_send_literal() $(declare -f fm_backend_herdr_send_litera
 STALL_SECS=0
 fm_backend_herdr_send_literal() {
   fm_live_unstalled_send_literal "$@" || return 1
-  [ "$STALL_SECS" -gt 0 ] || return 0
+  [ "$STALL_SECS" -ne 0 ] || return 0
   kill -STOP "$CLAUDE_PID" || return 1
+  # A negative length holds the stop until the caller resumes Claude itself.
+  [ "$STALL_SECS" -gt 0 ] || return 0
   ( sleep "$STALL_SECS"; kill -CONT "$CLAUDE_PID" ) >/dev/null 2>&1 &
 }
 stall_reply_rendered() {  # <token>
@@ -325,18 +327,21 @@ pass "live Herdr submit confirm: Claude Code ($VERSION) on $HERDR_VER proves and
 # A stop that outlasts the proof wait: nothing is pressed, and once Claude runs
 # again its composer holds the whole payload rather than a head. The proof wait
 # counts only its pauses, so on a loaded host its reads stretch it far past its
-# nominal length; this case shortens it to 1s and stops Claude for 30s so the
-# draw still lands after the wait ends.
+# nominal length (42s for a 1s wait at load 230). A timed stop therefore races
+# the wait, so this case shortens the wait to 1s and holds Claude stopped until
+# the composer has been checked, then resumes it for the late draw.
 stall_idle || fail "Claude Code ($VERSION) on $HERDR_VER did not return to an idle composer after the 2s stall"
-STALL_SECS=30
+STALL_SECS=-1
 LONG_TOKEN="FMHERDRLONGSTALL$$_$RANDOM"
 long_text="Reply with exactly $LONG_TOKEN and nothing else. $(printf 'This padding sentence makes the payload wrap over several composer rows. %.0s' 1 2 3)"
 verdict=$(FM_BACKEND_HERDR_PROOF_WAIT=1 fm_backend_herdr_send_text_submit "$STALL_TARGET" "$long_text" 3 0.4 0.3) \
-  || fail "send_text_submit failed to run the long-stalled submission against Claude Code ($VERSION) on $HERDR_VER"
+  || { kill -CONT "$CLAUDE_PID"; fail "send_text_submit failed to run the long-stalled submission against Claude Code ($VERSION) on $HERDR_VER"; }
 STALL_SECS=0
 content=$(fm_backend_herdr_composer_content "$STALL_TARGET" || true)
 ! fm_backend_herdr_composer_payload_shown "$long_text" "$content" \
-  || fail "Claude Code ($VERSION) on $HERDR_VER: the payload was drawn during a 30s stop, so the long-stall case proved nothing"
+  || { kill -CONT "$CLAUDE_PID"; fail "Claude Code ($VERSION) on $HERDR_VER: the payload was drawn while Claude was stopped, so the long-stall case proved nothing"; }
+kill -CONT "$CLAUDE_PID" \
+  || fail "could not resume Claude Code ($VERSION) in the stalled-render pane"
 [ "$verdict" = unknown ] \
   || fail "Claude Code ($VERSION) on $HERDR_VER: a payload not yet drawn when the proof wait ended must report unknown, got '$verdict'"
 i=0
