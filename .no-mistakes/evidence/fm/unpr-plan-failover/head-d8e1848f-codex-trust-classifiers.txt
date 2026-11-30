@@ -1,0 +1,37 @@
+# HEAD d8e1848f. Classifiers run on the screen captured from real codex-cli 0.172.0 (--approve-for-me --disable hooks, untrusted folder, scratch CODEX_HOME).
+
+  Folder access
+  <scratch>/proj
+
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings
+  can run code automatically, even without a model request. Continue only if you trust these files. Your trust
+  decision will be saved.
+
+› 1. Trust and continue
+  2. Back to Agent Command Center
+
+  enter continue · esc back
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+--- results
+fm_wd_pane_dialog = (nothing)
+fm-permission-prompt.sh classify --harness codex = (nothing)
+fm_wd_human_step = (nothing)
+rows matching FM_WD_PROMPT_RE in last 12 = 1 (the picker cursor row '› 1. Trust and continue', read as a ready composer)
+637:FM_WD_PICKER_FOOTER_RE='(Enter to (confirm|select|submit|continue)|Esc to (cancel|exit|go back)|↑/↓ to (navigate|select)|Tab:next answer)'

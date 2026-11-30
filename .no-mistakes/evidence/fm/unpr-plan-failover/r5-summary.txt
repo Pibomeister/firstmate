@@ -1,0 +1,20 @@
+Test round 5 at head 7d1eabf4 (this turn)
+r5-fm-claude-trust.log: 34 ok, 0 not ok, exit=0 secs=1108
+r5-fm-control-relaunch.log: 14 ok, 0 not ok, did not finish (stopped at budget)
+r5-fm-failover.log: 13 ok, 1 not ok, exit=1 secs=1600
+not ok - the watcher hands off a rate_limit refusal from an idle captain pane (missing: 'check: captain moved to the next runtime after a rate_limit refusal')
+r5-fm-handoff-launch-runtime.log: 0 ok, 1 not ok, exit=1 secs=347
+not ok - codex successor: handoff must complete: successor: harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=55 runway=through_reset error: another live firstmate session holds the lock (pid 75067); operate read-only until resolved
+r5-fm-quota-choose.log: 100 ok, 0 not ok, exit=0 secs=805
+r5-fm-stall-watch.log: 9 ok, 1 not ok, exit=1 secs=831
+not ok - fixture: no captain owner identity
+r5-fm-supervisor-failover.log: 21 ok, 0 not ok, exit=0 secs=348
+r5-fm-watchdog.log: 17 ok, 0 not ok, did not finish (stopped at budget)
+r5b-fm-handoff-launch-runtime.log: 11 ok, 0 not ok, exit=0 secs=901
+r5b-fm-stall-watch.log: 11 ok, 1 not ok, exit=1 secs=658
+not ok - fixture: no captain owner identity
+r5c-failover-captain-watcher.log: 1 ok, 0 not ok, exit=0 secs=323
+
+fm-stall-watch fixture: the stand-in owner is 'sleep 600' (tests/fm-stall-watch.test.sh:24-26); under parallel load the file ran 658s/831s, so the owner exited and write_captain_lock failed.
+fm-failover full file: the idle-captain watcher case failed under load at 1600s; it passed alone in 323s (r5c).
+Round 7: full control-relaunch stopped after 4 cases in 12 min (load ~280); targeted usage-limit cases 6/6 ok (r7-control-relaunch-targeted.log)

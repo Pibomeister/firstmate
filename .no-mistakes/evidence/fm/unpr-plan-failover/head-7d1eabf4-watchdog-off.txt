@@ -1,0 +1,49 @@
+=== watchdog case: off (real watchdog/failover/handoff; synthetic quota claude 0% codex 81%; claude/codex are stand-in processes; limit footer is synthetic)
+--- lock holder pid 65189
+
+anchor_pid=65189
+anchor_start=1795933415.461555
+backend=tmux
+terminal=%1
+worktree=<lab>
+--- captain pane before
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once #1 rc=0 secs=26
+watchdog once #2 rc=0 secs=19
+--- action ledger
+usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; run bin/fm-quota-reroute.sh suggest for a successor pick
+usage-limit-autowait	page	done	owner paged
+quota-guard	warning	done	limit dialog on primary recorded
+--- supervisor failover log
+--- successor ack
+--- handoff events
+--- session lock now: 65189 (was 65189)
+--- panes
+firstmate:claude %1 claude
+keep:zsh %0 sleep
+--- earlier captain process alive? YES
+--- bytes typed into captain pane: 0
+--- handoff document
+--- owner page
+Firstmate watchdog: the captain session of fm-lab.QSsLed is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+
+--- status gaps
+# Firstmate watchdog - <host-or-user>
+updated 2026-11-29T06:24:34Z, scan every 120s, mode act, restart off
+STALE IF NOT UPDATED BY 2026-11-29T06:35:34Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- fm-lab.QSsLed: USAGE-LIMIT-AUTOWAIT, owed 0, ctx unknown; captain pid 65189 live on tmux:%1, moved 2026-11-29T06:23:44Z
+
+## Actions since last read (2026-11-29T05:24:34Z)
+- 06:24 fm-lab.QSsLed page usage-limit-autowait done
+- 06:24 fm-lab.QSsLed warning quota-guard done
+
+## Open gaps
+- fm-lab.QSsLed: no activity source; frozen, dead-holder, and low-context restarts are unavailable
+- fm-lab.QSsLed: usage-limit auto-wait on fm-lab.QSsLed; the primary takes no turns until the reset. The watchdog does not kill or relaunch the primary. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually.
+- no model configured; judged symptoms are reported only

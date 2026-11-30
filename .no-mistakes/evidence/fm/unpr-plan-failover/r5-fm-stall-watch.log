@@ -1,0 +1,12 @@
+1..31
+ok - screen: tokens, keys, URL credentials, private keys, and user paths are redacted; leftovers withheld
+ok - deterministic pass: rule refusals, dialogs, and no open work never reach a model
+ok - rendered activity: a busy footer reaches the classifier instead of a rule
+ok - decisions: auth and crashed escalate, model refusals fail over, nudges expire, every failover exit maps, skipped targets are recorded
+ok - model judge: Jev alone handles answers, failures, floor, and secret key delivery
+ok - unavailable Jev: repeated ambiguity remains unknown without action
+ok - unavailable Jev: source failures keep distinct result notes
+ok - Jev transport: only HTTPS or loopback HTTP receives a screen
+ok - captain endpoint: stale owner is not captured, checked, or nudged
+not ok - fixture: no captain owner identity
+exit=1 secs=831

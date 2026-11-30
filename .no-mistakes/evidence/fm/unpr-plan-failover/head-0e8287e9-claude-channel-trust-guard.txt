@@ -1,0 +1,19 @@
+# --channel-home scope guard (disposable store)
+- foreign:
+error: refusing to pre-register Claude trust: '<tmp>/foreign' is neither the firstmate home FM_HOME names nor the code root that holds this script
+  rc=1
+- home/state:
+error: refusing to pre-register Claude trust: '<tmp>~' is not the top level of a git checkout
+  rc=1
+- plain:
+error: refusing to pre-register Claude trust: '<tmp>/plain' is not the top level of a git checkout
+  rc=1
+  store after refusals: {}
+- the home:
+trusted: <tmp>/home
+  rc=0
+  store: {"projects":{"<tmp>/home":{"hasTrustDialogAccepted":true}}}
+- the home again:
+trusted: <tmp>/home
+  rc=0
+  store untouched: yes

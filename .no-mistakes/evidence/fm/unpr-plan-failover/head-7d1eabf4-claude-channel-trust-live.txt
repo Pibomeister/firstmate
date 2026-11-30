@@ -1,0 +1,6 @@
+ok - claude 2.1.332 (Claude Code) (primary-checkout home): the add-directory prompt renders for an untrusted repository and reads as a waiting prompt (question, hardstop	reserved)
+ok - claude 2.1.332 (Claude Code) (primary-checkout home): a launch granted a directory in a registered home reaches its composer with no add-directory prompt
+ok - claude 2.1.332 (Claude Code) (linked-worktree home): the add-directory prompt renders for an untrusted repository and reads as a waiting prompt (question, hardstop	reserved)
+ok - claude 2.1.332 (Claude Code) (linked-worktree home): a launch granted a directory in a registered home reaches its composer with no add-directory prompt
+# checked the channel-home registration against 2.1.332 (Claude Code)
+rc=0

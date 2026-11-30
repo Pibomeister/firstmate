@@ -1,0 +1,34 @@
+# HEAD d8e1848f. Real fm-failover -> fm-control -> fm-spawn -> real Codex CLI. Lab home, private tmux.
+=================== case: real-trust   (successor = real codex-cli 0.172.0, config/codex-approval-mode=approve-for-me, scratch CODEX_HOME with a local no-auth model provider, folder never trusted)
+--- old claude pane before
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ '<tmp>/fm-lab.CYX1EW/old/claude'
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=nmv1 from=claude to=codex reason=usage_limit
+rc=0 secs=118
+--- successor pane
+  Folder access
+  <lab>/wt
+  Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:
+  <lab>/proj
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings
+  can run code automatically, even without a model request. Continue only if you trust these files. Your trust
+  decision will be saved.
+› 1. Trust and continue
+  2. Back to Agent Command Center
+  enter continue · esc back
+--- record harness: harness=codex
+--- failover ledger
+attempt	claude	codex	usage_limit
+switched	claude	codex	usage_limit
+--- dispatch log failover rows
+1795929006	failover	nmv1	task=nmv1 from=claude to=codex reason=usage_limit
+--- bytes typed into old claude: 0
+--- bytes typed into stand-in successor: 0
+--- uncommitted work kept: uncommitted work

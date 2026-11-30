@@ -1,0 +1,15 @@
+=== live worker failover (head 7d1eabf4) codex=codex-cli 0.172.0
+--- old claude stand-in pane before
+--- $ fm-failover.sh worker w1 --reason usage_limit
+secs=233
+--- successor pane at report
+no server running on /tmp/fml.qnu0in/tmux-501/default
+--- successor pane 15s later
+no server running on /tmp/fml.qnu0in/tmux-501/default
+--- panes
+--- record: harness=claude
+--- failover ledger
+cat: <lab>/state/.failover-w1: No such file or directory
+--- bytes typed into old claude:        0
+--- uncommitted work kept: half-done edit
+--- branch: fm/w1

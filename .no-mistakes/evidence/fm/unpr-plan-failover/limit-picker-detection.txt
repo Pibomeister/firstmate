@@ -1,0 +1,11 @@
+Screens drawn in a real private tmux pane, read back, classified by fm_wd_pane_dialog.
+## base 75aa7dd
+2.1.323 picker, limit text above the rule            -> question
+same transcript, no limit-only option row            -> question
+agent question: Wait for the API rate limit to reset -> question
+agent question: Continue automatically at noon       -> question
+## change b66c12a6
+2.1.323 picker, limit text above the rule            -> usage-limit
+same transcript, no limit-only option row            -> question
+agent question: Wait for the API rate limit to reset -> question
+agent question: Continue automatically at noon       -> question

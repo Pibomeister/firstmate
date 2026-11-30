@@ -1,0 +1,57 @@
+  Welcome to Codex, OpenAI's command-line coding agent
+
+  Choose how you want to use Codex.
+
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+
+  3. Sign in another way
+     Use an API key or another provider
+
+  Press enter to continue
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Real bin/fm-failover.sh reading a real tmux pane on a private lab server. Stand-ins: fm-control.sh (FM_CONTROL_BIN, respawns the pane), codex, quota-axi (unmeasured).
+=================== worker failover, successor pane: signin
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=w7 from=claude to=codex reason=rate_limit
+rc=0
+stand-in fm-control.sh w7 relaunch --harness codex --provider-failover --note Provider failover: your previous runtime (
+The local copy, its branch unknown, its commits, and any uncommitted changes are exactly as the previous worker left the
+Its newest status events, oldest first:
+
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, 
+--- successor pane:
+     Usage included with Plus, Pro, Business, and Enterprise plans
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+  3. Sign in another way
+     Use an API key or another provider
+  Press enter to continue
+--- bytes typed into the successor: 0
+--- state/.failover-w7:
+attempt	claude	codex	rate_limit
+switched	claude	codex	rate_limit
+--- dispatch log failover rows:
+1795923533	failover	w7	task=w7 from=claude to=codex reason=rate_limit

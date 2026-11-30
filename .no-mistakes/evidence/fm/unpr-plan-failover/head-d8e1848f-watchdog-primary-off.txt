@@ -1,0 +1,42 @@
+# HEAD d8e1848f. Same lab with supervisor-failover=off.
+=================== supervisor-failover=off   lock holder pid 61529
+--- lock: lock acquired: harness pid 61529
+--- lock sidecar
+00000000-0000-4000-8000-000000000001
+anchor_pid=61529
+anchor_start=1795929214.657656
+backend=tmux
+terminal=%0
+worktree=<lab>
+--- captain pane before
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ claude
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once rc=0
+watchdog once rc=0
+==> <lab>/wd1.out <==
+
+==> <lab>/wd2.out <==
+--- action ledger
+fm-lab.b5qEj8	usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; run bin/fm-quota-reroute.sh suggest for a successor pick
+fm-lab.b5qEj8	usage-limit-autowait	page	done	owner paged
+fm-lab.b5qEj8	quota-guard	warning	done	limit dialog on primary recorded
+--- supervisor failover log
+--- successor ack
+--- handoff events
+--- session lock now: 61529 (was 61529)
+--- panes
+captain:captain %0 claude
+--- earlier captain process alive? yes
+--- bytes typed into captain pane: 0
+--- handoff document tail
+--- owner page
+Firstmate watchdog: the captain session of fm-lab.b5qEj8 is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+
+--- status gaps
+- fm-lab.b5qEj8: usage-limit auto-wait on fm-lab.b5qEj8; the primary takes no turns until the reset. The watchdog does not kill or relaunch the primary. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually.

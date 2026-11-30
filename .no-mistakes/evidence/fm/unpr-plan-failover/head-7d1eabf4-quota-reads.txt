@@ -1,0 +1,9 @@
+# real quota-axi 0.1.69 default TOON output piped to fm_quota_toon_to_json
+modelPools[4]{provider,scope,models,observed}:
+base 75aa7dd parser rc=4
+head 7d1eabf4 parser rc=0, providers: ["agy","claude","codex","cursor","droid","grok","kimi","muse"]
+head parser, modelPools row count overstated: rc=5; understated: rc=4 (both rejected)
+
+# fm_failover_claude_store_read against real quota-axi
+default store: fresh, windows 2, account/accountKeys/label fields 0
+never-signed-in isolated store: status unavailable, windows 0

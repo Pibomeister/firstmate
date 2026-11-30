@@ -1,0 +1,43 @@
+=== watchdog case: question (real watchdog/failover/handoff; synthetic quota claude 0% codex 81%; claude/codex are stand-in processes; limit footer is synthetic)
+--- lock holder pid 3175
+
+anchor_pid=3175
+anchor_start=1795933536.784876
+backend=tmux
+terminal=%1
+worktree=<lab>
+--- captain pane before
+How should the client retry?
+ ❯ 1. Wait for the API rate limit to reset
+   2. Fail fast
+Enter to select · ↑/↓ to navigate · Esc to cancel
+watchdog once #1 rc=0 secs=18
+watchdog once #2 rc=0 secs=20
+--- action ledger
+--- supervisor failover log
+--- successor ack
+--- handoff events
+--- session lock now: 3175 (was 3175)
+--- panes
+firstmate:claude %1 claude
+keep:zsh %0 sleep
+--- earlier captain process alive? YES
+--- bytes typed into captain pane: 0
+--- handoff document
+--- owner page
+
+--- status gaps
+# Firstmate watchdog - <host-or-user>
+updated 2026-11-29T06:26:28Z, scan every 120s, mode act, restart off
+STALE IF NOT UPDATED BY 2026-11-29T06:37:28Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- fm-lab.uRnQbM: DIALOG, owed 0, ctx unknown; captain pid 3175 live on tmux:%1, moved 2026-11-29T06:25:44Z
+
+## Actions since last read (2026-11-29T05:26:28Z)
+
+## Open gaps
+- fm-lab.uRnQbM: no activity source; frozen, dead-holder, and low-context restarts are unavailable
+- fm-lab.uRnQbM: question dialog waiting; its kind is not proven, so no key is sent
+- no model configured; judged symptoms are reported only

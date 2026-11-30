@@ -1,0 +1,9 @@
+1..6
+ok - fm-control relaunch --provider-failover: the auto-wait footer is closed untyped; a quote of it is not
+ok - fm-control relaunch --provider-failover: a usage-limit picker, idle or after interrupt, is closed without typing into it
+ok - fm-control relaunch: pane-text usage-limit refuses without kill or Enter
+ok - fm-control relaunch: pane-text usage-limit after busy interrupt refuses without kill or Enter
+ok - fm-control interrupt: a usage-limit screen is not sent a lifecycle key
+ok - fm-control relaunch: an untrusted usage-limit endpoint is not killed
+FM_TEST_COMPLETE
+exit=0 secs=268

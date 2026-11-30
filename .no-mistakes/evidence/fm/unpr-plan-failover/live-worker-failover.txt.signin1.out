@@ -1,0 +1,4 @@
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=nmv1 to=codex rc=1 detail=none
+candidate runtime=codex skip=refused_in_window
+none task=nmv1 from=claude reason=usage_limit why=every_relaunch_failed

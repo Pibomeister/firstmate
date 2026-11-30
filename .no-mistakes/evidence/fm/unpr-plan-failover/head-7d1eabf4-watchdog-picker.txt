@@ -1,0 +1,106 @@
+=== watchdog case: picker (real watchdog/failover/handoff; synthetic quota claude 0% codex 81%; claude/codex are stand-in processes; limit footer is synthetic)
+--- lock holder pid 3181
+
+anchor_pid=3181
+anchor_start=1795933536.786134
+backend=tmux
+terminal=%1
+worktree=<lab>
+--- captain pane before
+❯ : earlier prompt
+  ⎿  You've hit your weekly limit · resets Nov 15 at 4pm (America/Mexico_City)
+✻ Cogitated for 21s
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   What do you want to do?
+ ❯ 1. Stop and wait for limit to reset
+   2. Wait here, then continue automatically at Nov 15 at 4pm
+   3. Add funds to continue with usage credits
+   Enter to confirm · Esc to cancel
+watchdog once #1 rc=0 secs=143
+watchdog once #2 rc=0 secs=16
+--- action ledger
+quota-guard	warning	done	limit dialog on primary recorded
+quota	suggest	held	No eligible reroute candidate; queued until reset
+usage-limit	failover	pending	start supervisor failover for the primary; old_pid=3181 handoff=<lab>/data/watchdog/handoffs/fm-lab.d2K7UL-3174463699-1795933570.md
+usage-limit	failover	done	replaced: harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=81 runway=through_reset
+--- supervisor failover log
+SUPERVISOR v1 ts=1795933578 event=failover_choice scope=primary from=claude:default:unknown harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795933603 event=successor_preflight harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795933691 event=successor_ready pid=79255 harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795933692 event=failover_result result=replaced scope=primary from=claude:default:unknown harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+--- successor ack
+HANDOFF v1 ts=1795933676 event=handoff_ack nonce=cc728acb0fe96a30a31e66bd06ba6970 attempt=0 pid=79255 handle=%2 reason=lock_transferred
+HANDOFF v1 ts=1795933696 event=predecessor_closed nonce=cc728acb0fe96a30a31e66bd06ba6970 attempt=0 pid=3181 handle=tmux:%1 reason=closed
+ack rc=0
+--- handoff events
+HANDOFF v1 ts=1795933618 event=handoff_started nonce=cc728acb0fe96a30a31e66bd06ba6970 attempt=1 pid=3181 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795933676 event=handoff_ack nonce=cc728acb0fe96a30a31e66bd06ba6970 attempt=0 pid=79255 handle=%2 reason=lock_transferred
+HANDOFF v1 ts=1795933696 event=predecessor_closed nonce=cc728acb0fe96a30a31e66bd06ba6970 attempt=0 pid=3181 handle=tmux:%1 reason=closed
+--- session lock now: 79255 (was 3181)
+--- panes
+firstmate-fm-lab_d2K7UL:firstmate %2 codex
+keep:zsh %0 sleep
+--- earlier captain process alive? NO
+--- bytes typed into captain pane: 0
+--- handoff document
+# Watchdog restart handoff - fm-lab.d2K7UL
+
+- home: <lab>
+- reason: usage-limit
+- at: 2026-11-29T06:26:10Z
+- newest session handoff: none
+- owed input: 0 rows, oldest 0s
+- away mode: 0
+
+Start with the newest session handoff above when it exists, then run the session-start contract.
+
+Composer state was unknown at restart (read as unknown), and no draft was seen.
+
+Pane tail at restart:
+
+```
+claude
+
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+$ claude
+lock acquired: harness pid 3181
+❯ : earlier prompt
+  ⎿  You've hit your weekly limit · resets Nov 15 at 4pm (America/Mexico_City)
+
+✻ Cogitated for 21s
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   What do you want to do?
+
+ ❯ 1. Stop and wait for limit to reset
+   2. Wait here, then continue automatically at Nov 15 at 4pm
+   3. Add funds to continue with usage credits
+
+   Enter to confirm · Esc to cancel
+```
+
+The earlier session stopped at a usage limit.
+
+CAPTAIN ORDERS at handoff (2026-11-29T06:26:11Z):
+none open.
+--- owner page
+
+--- status gaps
+# Firstmate watchdog - <host-or-user>
+updated 2026-11-29T06:28:29Z, scan every 120s, mode act, restart off
+STALE IF NOT UPDATED BY 2026-11-29T06:39:29Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- fm-lab.d2K7UL: NO-ACTIVITY-SOURCE, owed 0, ctx unknown; captain pid 79255 live on tmux:%2, moved 2026-11-29T06:27:55Z
+
+## Actions since last read (2026-11-29T05:28:29Z)
+- 06:26 fm-lab.d2K7UL warning quota-guard done
+- 06:26 fm-lab.d2K7UL suggest quota held
+- 06:28 fm-lab.d2K7UL failover usage-limit done
+
+## Open gaps
+- fm-lab.d2K7UL: no activity source; frozen, dead-holder, and low-context restarts are unavailable
+- no model configured; judged symptoms are reported only

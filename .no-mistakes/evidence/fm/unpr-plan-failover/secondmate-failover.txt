@@ -1,0 +1,13 @@
+Real fm-failover.sh -> real fm-supervisor-failover.sh for a Claude second mate in a lab home.
+--- <code>/bin/fm-failover.sh worker mate --reason usage_limit
+none task=mate from=claude reason=usage_limit why=no_eligible_runtime
+rc=1
+--- <code>/bin/fm-supervisor-failover.sh secondmate mate --reason usage_limit
+candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin
+candidate harness=claude model=opus account=none skip=same_runtime_as_current
+none scope=secondmate:mate from=claude:default:pin reason=no_eligible_runtime
+rc=1
+=== while another supervisor failover of this second mate holds its lock
+--- <code>/bin/fm-failover.sh worker mate --reason usage_limit
+busy task=mate reason=another_failover_holds_the_lock
+rc=5

@@ -1,0 +1,48 @@
+lab=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.xjYxjG
+codex=codex-cli 0.172.0
+worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.xjYxjG/wt
+pane-path=
+
+################ signin1 (signin)
+socket=/tmp/fml.LXUZL7/tmux-501/default server=30871
+--- old claude pane before ---
+
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.xjYxjG/bin/claude
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,287 @@
+################ signin1
+=== case signin1 (signin) codex=codex-cli 0.172.0 bash-pane old claude is a stand-in; quota-axi stub fails
+--- old claude pane before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=nmv1 from=claude to=codex reason=usage_limit waiting=sign-in
+rc=0 secs=88
+--- successor pane at report
+  Welcome to Codex, OpenAI's command-line coding agent
+  Choose how you want to use Codex.
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+  3. Sign in another way
+     Use an API key or another provider
+  Press enter to continue
+--- successor pane 20s later
+  Welcome to Codex, OpenAI's command-line coding agent
+  Choose how you want to use Codex.
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+  3. Sign in another way
+     Use an API key or another provider
+  Press enter to continue
+--- record: harness=codex
+--- failover ledger
+1795932403	attempt	claude	codex	usage_limit
+1795932481	switched	claude	codex	usage_limit
+--- bytes typed into old claude: 0
+--- uncommitted work kept: uncommitted work
+################ signin2
+=== case signin2 (signin) codex=codex-cli 0.172.0 bash-pane old claude is a stand-in; quota-axi stub fails
+--- old claude pane before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=nmv1 from=claude to=codex reason=usage_limit waiting=sign-in
+rc=0 secs=100
+--- successor pane at report
+  Welcome to Codex, OpenAI's command-line coding agent
+  Choose how you want to use Codex.
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+  3. Sign in another way
+     Use an API key or another provider
+  Press enter to continue
+--- successor pane 20s later
+  Welcome to Codex, OpenAI's command-line coding agent
+  Choose how you want to use Codex.
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+  3. Sign in another way
+     Use an API key or another provider
+  Press enter to continue
+--- record: harness=codex
+--- failover ledger
+1795932530	attempt	claude	codex	usage_limit
+1795932623	switched	claude	codex	usage_limit
+--- bytes typed into old claude: 0
+--- uncommitted work kept: uncommitted work
+################ trust1
+=== case trust1 (trust) codex=codex-cli 0.172.0 bash-pane old claude is a stand-in; quota-axi stub fails
+--- old claude pane before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=nmv1 from=claude to=codex reason=usage_limit waiting=trust
+rc=0 secs=96
+--- successor pane at report
+  Folder access
+  <lab>/wt
+  Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:
+  <lab>/proj
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code
+  automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.
+› 1. Trust and continue
+  2. Back to Agent Command Center
+  enter continue · esc back
+--- successor pane 20s later
+  Folder access
+  <lab>/wt
+  Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:
+  <lab>/proj
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code
+  automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.
+› 1. Trust and continue
+  2. Back to Agent Command Center
+  enter continue · esc back
+--- record: harness=codex
+--- failover ledger
+1795932530	attempt	claude	codex	usage_limit
+1795932619	switched	claude	codex	usage_limit
+--- bytes typed into old claude: 0
+--- uncommitted work kept: uncommitted work
+################ ready2
+=== case ready2 (ready) codex=codex-cli 0.172.0 bash-pane old claude is a stand-in; quota-axi stub fails
+--- old claude pane before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=nmv1 from=claude to=codex reason=usage_limit
+rc=0 secs=97
+--- successor pane at report
+  # Task
+  ## Captain's intent
+  Lab check only.
+  ## Firstmate spec
+  Do nothing.
+  ## Progress note (2026-11-29T06:13:29Z)
+  This task was relaunched. Continue from here; the local copy and every
+  uncommitted change are exactly as the previous worker left them.
+  First, check your instruction inbox: list it with
+  find '<lab>/state/nmv1.inbox' -maxdepth 1 -name '*.msg' 2>/
+  dev/null | sort -V, act on
+  each message in numeric order, then mv each handled file into
+  '<lab>/state/nmv1.inbox/handled/'. A steer sent before the
+  relaunch survives there.
+  Provider failover: your previous runtime (claude) ended its turn on a usage_limit refusal from its provider at 2026-11-
+  29T06:13:23Z, so firstmate relaunched this task on codex in the same local copy.
+  The local copy, its branch fm/nmv1, its commits, and any uncommitted changes are exactly as the previous worker left them.
+  Its newest status events, oldest first:
+  working: lab [at=1]
+  Re-read your instructions, check git status and git log, check no-mistakes axi status for any run on this branch, whose gates
+  carry over, then continue from that checkpoint.
+• Working (35s • esc to interrupt)
+  └ Tip: Start a fresh idea with /new; the previous session stays in history.
+› Ask Codex to do anything
+  lab-model default · <lab>/wt · FIRSTMATE_OP: v1 launch-brief: #
+  Current worker role contr…
+  ← for agents · ? for shortcuts                                                                        ⚠ 2 warnings · f2 to view
+--- successor pane 20s later
+  ## Captain's intent
+  Lab check only.
+  ## Firstmate spec
+  Do nothing.
+  ## Progress note (2026-11-29T06:13:29Z)
+  This task was relaunched. Continue from here; the local copy and every
+  uncommitted change are exactly as the previous worker left them.
+  First, check your instruction inbox: list it with
+  find '<lab>/state/nmv1.inbox' -maxdepth 1 -name '*.msg' 2>/
+  dev/null | sort -V, act on
+  each message in numeric order, then mv each handled file into
+  '<lab>/state/nmv1.inbox/handled/'. A steer sent before the
+  relaunch survives there.
+  Provider failover: your previous runtime (claude) ended its turn on a usage_limit refusal from its provider at 2026-11-
+  29T06:13:23Z, so firstmate relaunched this task on codex in the same local copy.
+  The local copy, its branch fm/nmv1, its commits, and any uncommitted changes are exactly as the previous worker left them.
+  Its newest status events, oldest first:
+  working: lab [at=1]
+  Re-read your instructions, check git status and git log, check no-mistakes axi status for any run on this branch, whose gates
+  carry over, then continue from that checkpoint.
+• Reconnecting... waiting for network (56s • esc to interrupt)
+  └ Connection failed: error sending request
+  └ Tip: Start a fresh idea with /new; the previous session stays in history.
+› Ask Codex to do anything
+  lab-model default · <lab>/wt · FIRSTMATE_OP: v1 launch-brief: #
+  Current worker role contr…
+  ← for agents · ? for shortcuts                                                                        ⚠ 2 warnings · f2 to view
+--- record: harness=codex
+--- failover ledger
+1795932803	attempt	claude	codex	usage_limit
+1795932897	switched	claude	codex	usage_limit
+--- bytes typed into old claude: 0
+--- uncommitted work kept: uncommitted work
+################ dead2
+=== case dead2 (dead) codex=codex-cli 0.172.0 bash-pane old claude is a stand-in; quota-axi stub fails
+--- old claude pane before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=nmv1 to=codex rc=launch_gone detail=the_new_session_ended_at_launch
+none task=nmv1 from=claude reason=usage_limit why=replacement_ended_at_launch
+rc=1 secs=79
+--- successor pane at report
+bash-3.2$ cd -- '<lab>/wt'
+bash-3.2$ export GOTMPDIR=/tmp/fm-nmv1/gotmp
+bash-3.2$ export COMPACT_ADVISER_DISABLE=1
+bash-3.2$ export FM_TASK_ID=nmv1
+bash-3.2$ . '/tmp/fm-nmv1+2906e5d38342e70b98aa9429cdbc7d63abad2f3bf9a6a4f5eee0f714a330b93b/launch.s1795932986.46454.1412.sh'
+stand-in successor starting
+error: model startup failed
+bash-3.2$
+--- successor pane 20s later
+bash-3.2$ cd -- '<lab>/wt'
+bash-3.2$ export GOTMPDIR=/tmp/fm-nmv1/gotmp
+bash-3.2$ export COMPACT_ADVISER_DISABLE=1
+bash-3.2$ export FM_TASK_ID=nmv1
+bash-3.2$ . '/tmp/fm-nmv1+2906e5d38342e70b98aa9429cdbc7d63abad2f3bf9a6a4f5eee0f714a330b93b/launch.s1795932986.46454.1412.sh'
+stand-in successor starting
+error: model startup failed
+bash-3.2$
+--- record: harness=codex
+--- failover ledger
+1795932954	attempt	claude	codex	usage_limit
+1795933026	failed	claude	codex	launch_gone
+--- bytes typed into old claude: 0
+--- uncommitted work kept: uncommitted work
+################ dead1
+=== case dead1 (dead) codex=codex-cli 0.172.0 bash-pane old claude is a stand-in; quota-axi stub fails
+--- old claude pane before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=nmv1 from=claude to=codex reason=usage_limit waiting=sign-in
+rc=0 secs=99
+--- successor pane at report
+  Welcome to Codex, OpenAI's command-line coding agent
+  Choose how you want to use Codex.
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+  3. Sign in another way
+     Use an API key or another provider
+  Press enter to continue
+--- successor pane 20s later
+  Welcome to Codex, OpenAI's command-line coding agent
+  Choose how you want to use Codex.
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+  3. Sign in another way
+     Use an API key or another provider
+  Press enter to continue
+--- record: harness=codex
+--- failover ledger
+1795932803	attempt	claude	codex	usage_limit
+1795932900	switched	claude	codex	usage_limit
+--- bytes typed into old claude: 0
+--- uncommitted work kept: uncommitted work
+################ ready1
+=== case ready1 (ready) codex=codex-cli 0.172.0 bash-pane old claude is a stand-in; quota-axi stub fails
+--- old claude pane before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=nmv1 from=claude to=codex reason=usage_limit waiting=trust
+rc=0 secs=93
+--- successor pane at report
+  Folder access
+  <lab>/wt
+  Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:
+  <lab>/proj
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code
+  automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.
+› 1. Trust and continue
+  2. Back to Agent Command Center
+  enter continue · esc back
+--- successor pane 20s later
+  Folder access
+  <lab>/wt
+  Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:
+  <lab>/proj
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code
+  automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.
+› 1. Trust and continue
+  2. Back to Agent Command Center
+  enter continue · esc back
+--- record: harness=codex
+--- failover ledger
+1795932675	attempt	claude	codex	usage_limit
+1795932763	switched	claude	codex	usage_limit
+--- bytes typed into old claude: 0
+--- uncommitted work kept: uncommitted work

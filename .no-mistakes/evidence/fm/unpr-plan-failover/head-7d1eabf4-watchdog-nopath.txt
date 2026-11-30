@@ -1,0 +1,86 @@
+=== watchdog case: nopath (real watchdog/failover/handoff; synthetic quota claude 0% codex 0%; claude/codex are stand-in processes; limit footer is synthetic)
+--- lock holder pid 64967
+
+anchor_pid=64967
+anchor_start=1795933415.250879
+backend=tmux
+terminal=%1
+worktree=<lab>
+--- captain pane before
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once #1 rc=0 secs=39
+watchdog once #2 rc=0 secs=13
+--- action ledger
+usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+usage-limit-autowait	page	done	owner paged
+quota-guard	warning	done	limit dialog on primary recorded
+usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=64967 handoff=<lab>/data/watchdog/handoffs/fm-lab.A0s0cE-2454225452-1795933457.md
+usage-limit-autowait	failover	refused	no signed-in account or declared comparable runtime has measured headroom
+--- supervisor failover log
+SUPERVISOR v1 ts=1795933465 event=failover_none scope=primary from=claude:default:unknown reason=claude_pool_exhausted
+--- successor ack
+--- handoff events
+--- session lock now: 64967 (was 64967)
+--- panes
+firstmate:claude %1 claude
+keep:zsh %0 sleep
+--- earlier captain process alive? YES
+--- bytes typed into captain pane: 0
+--- handoff document
+# Watchdog restart handoff - fm-lab.A0s0cE
+
+- home: <lab>
+- reason: usage-limit-autowait
+- at: 2026-11-29T06:24:17Z
+- newest session handoff: none
+- owed input: 0 rows, oldest 0s
+- away mode: 0
+
+Start with the newest session handoff above when it exists, then run the session-start contract.
+
+Composer state was unknown at restart (read as unknown), and no draft was seen.
+
+Pane tail at restart:
+
+```
+claude
+
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+$ claude
+lock acquired: harness pid 64967
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+```
+
+The earlier session stopped at a usage limit.
+
+CAPTAIN ORDERS at handoff (2026-11-29T06:24:18Z):
+none open.
+--- owner page
+Firstmate watchdog: the captain session of fm-lab.A0s0cE is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+
+--- status gaps
+# Firstmate watchdog - <host-or-user>
+updated 2026-11-29T06:24:41Z, scan every 120s, mode act, restart off
+STALE IF NOT UPDATED BY 2026-11-29T06:35:41Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- fm-lab.A0s0cE: USAGE-LIMIT-AUTOWAIT, owed 0, ctx unknown; captain pid 64967 live on tmux:%1, moved 2026-11-29T06:23:44Z
+
+## Actions since last read (2026-11-29T05:24:41Z)
+- 06:24 fm-lab.A0s0cE page usage-limit-autowait done
+- 06:24 fm-lab.A0s0cE warning quota-guard done
+- 06:24 fm-lab.A0s0cE failover usage-limit-autowait refused
+
+## Open gaps
+- fm-lab.A0s0cE: no activity source; frozen, dead-holder, and low-context restarts are unavailable
+- fm-lab.A0s0cE: usage-limit auto-wait on fm-lab.A0s0cE; the primary takes no turns until the reset. The watchdog will try a successor; check the failover rows in <lab>/state/watchdog/actions.tsv for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually.
+- no model configured; judged symptoms are reported only

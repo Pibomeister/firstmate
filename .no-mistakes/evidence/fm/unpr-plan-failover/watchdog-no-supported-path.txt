@@ -1,0 +1,37 @@
+candidate list: claude:opus
+captain pane %0, lock holder pid 60496 (process name claude, running inside that pane)
+--- captain pane before
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once rc=0
+--- action ledger (subject symptom action phase detail)
+home	usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+home	usage-limit-autowait	page	done	owner paged
+home	quota-guard	warning	done	limit dialog on primary recorded
+home	usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=60496 handoff=<lab>/data/watchdog/handoffs/home-788411466-1795918305.md
+home	usage-limit-autowait	failover	refused	no signed-in account or declared comparable runtime has measured headroom
+--- supervisor failover log
+SUPERVISOR v1 ts=1795918309 event=failover_none scope=primary from=claude:default:<lab>/claude-cfg reason=claude_pool_exhausted
+--- successor
+--- handoff events
+--- session lock now: 60496 (was 60496)
+--- panes on the private server
+captain:bash %0 bash
+--- captain pane still present? yes; predecessor process alive? yes
+--- typed into captain pane: 0 bytes
+--- handoff document written by the watchdog
+
+The earlier session stopped at a usage limit and stays open in its own terminal; it was not closed.
+
+CAPTAIN ORDERS at handoff (2026-11-29T02:11:45Z):
+none open.
+--- owner page
+Firstmate watchdog: the captain session of home is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+--- status gap
+- 02:11 home failover usage-limit-autowait refused
+- home: supervisor failover found no supported path for the primary: no signed-in account or declared comparable runtime has measured headroom. Nothing was changed; it waits for the reset.
+- home: usage-limit auto-wait on home; the primary takes no turns until the reset. The watchdog does not kill the primary. It will try a successor; check the failover rows in <lab>/state/watchdog/actions.tsv for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually.
+--- external notifier/gh calls: none
+--- after second pass, failover start rows: 1

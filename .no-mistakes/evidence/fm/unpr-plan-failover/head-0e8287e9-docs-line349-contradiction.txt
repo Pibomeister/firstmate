@@ -1,0 +1,5 @@
+# docs/watchdog.md at HEAD, against head-0e8287e9-watchdog-primary-on.txt
+349:- A supervisor failover stops no process: a primary keeps its session and its terminal, and the verified handoff accepts the watchdog only as a descendant of this code root's `bin/fm-watchdog.sh run` or `once`, for the live lock holder that pass observed.
+266:Nothing is typed into the earlier session. After the transfer, the acknowledgement closes its terminal under the [handoff's close proof](configuration.md#early-handoff-trigger-confighandoff-trigger), and a terminal that cannot be proven stays open.
+HANDOFF v1 ts=1795922699 event=predecessor_closed nonce=8afd903cc42a5c85d4a3d97bc5ce2033 attempt=0 pid=53535 handle=tmux:%0 reason=closed
+HANDOFF v1 ts=1795922699 event=predecessor_closed nonce=8afd903cc42a5c85d4a3d97bc5ce2033 attempt=0 pid=53535 handle=tmux:%0 reason=closed

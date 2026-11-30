@@ -1,0 +1,49 @@
+# Live watchdog primary failover (nopath), HEAD 0e8287e9. Real watchdog/failover/handoff scripts on a lab home; synthetic quota-axi; stand-in claude/codex processes.
+config/watchdog extra: supervisor-failover=on   codex quota (synthetic): 0% exhausted_now
+captain pane %0, lock holder pid 90125 (claude)
+--- lock sidecar
+
+anchor_pid=90125
+anchor_start=1795922753.080172
+backend=tmux
+terminal=%0
+worktree=<lab>
+--- captain pane before
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once rc=0
+watchdog once rc=0
+--- watchdog output (tail)
+--- action ledger (subject symptom action phase detail)
+home	usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+home	usage-limit-autowait	page	done	owner paged
+home	quota-guard	warning	done	limit dialog on primary recorded
+home	usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=90125 handoff=<lab>/data/watchdog/handoffs/home-2418242500-1795922768.md
+home	usage-limit-autowait	failover	refused	no signed-in account or declared comparable runtime has measured headroom
+--- supervisor failover log
+SUPERVISOR v1 ts=1795922773 event=failover_none scope=primary from=claude:default:unknown reason=claude_pool_exhausted
+--- successor
+none
+--- handoff events
+none
+--- session lock now: 90125 (was 90125)
+--- panes on the private server
+captain:bash %0 bash
+--- captain pane still present? yes; predecessor process alive? yes
+--- typed into captain pane: 0 bytes
+--- handoff document tail
+```
+
+The earlier session stopped at a usage limit.
+
+CAPTAIN ORDERS at handoff (2026-11-29T03:26:09Z):
+none open.
+--- owner page
+Firstmate watchdog: the captain session of home is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+
+--- status gaps
+- 03:26 home failover usage-limit-autowait refused
+- home: usage-limit auto-wait on home; the primary takes no turns until the reset. The watchdog will try a successor; check the failover rows in <lab>/state/watchdog/actions.tsv for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually.
+driver rc=0

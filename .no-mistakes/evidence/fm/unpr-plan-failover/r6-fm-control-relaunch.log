@@ -1,0 +1,11 @@
+fm-test-queue: ticket 3249, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+fm-test-queue: ticket 3249 served
+not ok - the relaunch off opencode should complete (missing: 'spawned rl78 harness=claude')
+--- output ---
+warning: /tmp/fm-control-relaunch.Wdvvhw/opencodetracked-14106/home/data/rl78/launch-brief.md records no ship branch; defaulting to legacy branch fm/rl78
+warning: /tmp/fm-control-relaunch.Wdvvhw/opencodetracked-14106/home/data/rl78/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode no-mistakes - confirm its definition of done matches
+error: spawn refused for rl78: cannot determine whether /tmp/fm-control-relaunch.Wdvvhw/opencodetracked-14106/proj shares firstmate's history (the code root /tmp/fm-test-offload.iDk2t3F7/repo has no readable history, or a shallow clone shares no root commit); fetch full history (git fetch --unshallow) before dispatching publishing work
+error: to let this home publish to path:/tmp/fm-control-relaunch.Wdvvhw/opencodetracked-14106/proj, write 'maintainer path:/tmp/fm-control-relaunch.Wdvvhw/opencodetracked-14106/proj' into /tmp/fm-control-relaunch.Wdvvhw/opencodetracked-14106/home/config/firstmate-role (docs/configuration.md "Firstmate role"), or pass --upstream-consent path:/tmp/fm-control-relaunch.Wdvvhw/opencodetracked-14106/proj for this one task with the captain's explicit approval
+exit=1

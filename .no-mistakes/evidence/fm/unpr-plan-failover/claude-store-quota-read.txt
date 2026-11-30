@@ -1,0 +1,4 @@
+# fm_failover_claude_store_read with real quota-axi 0.1.69 on macOS: login kept in Keychain, no ~/.claude/.credentials.json. Identity fields never printed.
+profile-only read alone (pre-change behaviour), vendor default store: [{"state":"unavailable","stale":false,"windows":0,"hasAccount":false,"hasAccountKeys":true,"hasLabel":false}]
+head store read, vendor default store rc=0: [{"state":"fresh","stale":false,"windows":2,"hasAccount":false,"hasAccountKeys":false,"hasLabel":false}]
+head store read, never-signed-in isolated store rc=0 (must not borrow the default login): [{"state":"unavailable","stale":false,"windows":0,"hasAccount":false,"hasAccountKeys":true,"hasLabel":false}]

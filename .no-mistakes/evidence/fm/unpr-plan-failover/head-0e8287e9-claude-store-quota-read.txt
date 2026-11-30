@@ -1,0 +1,3 @@
+# fm_failover_claude_store_read with real quota-axi on this Mac. Only state/stale/window count/key presence printed.
+default store rc=0: [{"state":"fresh","stale":false,"windows":2,"hasAccount":false}]
+never-signed-in isolated store rc=0: [{"state":"unavailable","stale":false,"windows":0,"hasAccount":false}]

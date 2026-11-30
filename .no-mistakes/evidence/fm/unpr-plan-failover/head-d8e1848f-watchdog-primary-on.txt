@@ -1,0 +1,59 @@
+# HEAD d8e1848f. Real watchdog -> supervisor failover -> handoff launch/ack/close on a lab home and private tmux. Synthetic quota-axi (claude 0%, codex 81%); claude/codex are stand-in processes; the limit footer is synthetic.
+=================== supervisor-failover=on   lock holder pid 89517
+--- lock: lock acquired: harness pid 89517
+--- lock sidecar
+00000000-0000-4000-8000-000000000001
+anchor_pid=89517
+anchor_start=1795928277.576068
+backend=tmux
+terminal=%0
+worktree=<lab>
+--- captain pane before
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ claude
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once rc=0
+watchdog once rc=0
+==> <lab>/wd1.out <==
+
+==> <lab>/wd2.out <==
+--- action ledger
+fm-lab.zd8lY1	usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+fm-lab.zd8lY1	usage-limit-autowait	page	done	owner paged
+fm-lab.zd8lY1	quota-guard	warning	done	limit dialog on primary recorded
+fm-lab.zd8lY1	usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=89517 handoff=<lab>/data/watchdog/handoffs/fm-lab.zd8lY1-888006719-1795928324.md
+fm-lab.zd8lY1	usage-limit-autowait	failover	done	replaced: harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=81 runway=through_reset
+--- supervisor failover log
+SUPERVISOR v1 ts=1795928326 event=failover_choice scope=primary from=claude:default:<lab>/claude harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795928331 event=successor_preflight harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795928356 event=successor_ready pid=38170 harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795928357 event=failover_result result=replaced scope=primary from=claude:default:<lab>/claude harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+--- successor ack
+HANDOFF v1 ts=1795928352 event=handoff_ack nonce=a5f7da94ea186e4b282d5b622728dfe9 attempt=0 pid=38170 handle=%1 reason=lock_transferred
+HANDOFF v1 ts=1795928360 event=predecessor_closed nonce=a5f7da94ea186e4b282d5b622728dfe9 attempt=0 pid=89517 handle=tmux:%0 reason=closed
+ack rc=0
+--- handoff events
+HANDOFF v1 ts=1795928334 event=handoff_started nonce=a5f7da94ea186e4b282d5b622728dfe9 attempt=1 pid=89517 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795928352 event=handoff_ack nonce=a5f7da94ea186e4b282d5b622728dfe9 attempt=0 pid=38170 handle=%1 reason=lock_transferred
+HANDOFF v1 ts=1795928360 event=predecessor_closed nonce=a5f7da94ea186e4b282d5b622728dfe9 attempt=0 pid=89517 handle=tmux:%0 reason=closed
+--- session lock now: 38170 (was 89517)
+--- panes
+firstmate-fm-lab_zd8lY1:firstmate %1 codex
+--- earlier captain process alive? NO
+--- bytes typed into captain pane: 0
+--- handoff document tail
+
+The earlier session stopped at a usage limit.
+
+CAPTAIN ORDERS at handoff (2026-11-29T04:58:44Z):
+none open.
+--- owner page
+Firstmate watchdog: the captain session of fm-lab.zd8lY1 is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+
+--- status gaps
+- 04:59 fm-lab.zd8lY1 failover usage-limit-autowait done

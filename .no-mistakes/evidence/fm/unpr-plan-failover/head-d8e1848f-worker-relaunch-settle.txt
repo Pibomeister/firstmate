@@ -1,0 +1,135 @@
+# HEAD d8e1848f. Same real chain as the sign-in run; the successor is a stand-in codex process drawing a synthetic screen.
+=================== case: composer   (successor = stand-in codex process drawing a synthetic screen)
+--- old claude pane before
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ '<tmp>/fm-lab.VOHw9s/old/claude'
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=nmv1 from=claude to=codex reason=usage_limit
+rc=0 secs=244
+--- successor pane
+bash-3.2$ cd -- '<lab>/wt'
+bash-3.2$ export GOTMPDIR=/tmp/fm-nmv1/gotmp
+bash-3.2$ export COMPACT_ADVISER_DISABLE=1
+bash-3.2$ export FM_TASK_ID=nmv1
+bash-3.2$ . '/tmp/fm-nmv1+d81071e5b981d71467512aecc85b62efa5997b4352496ef0aca56df71c17a9f2/launch.s1795927839.21899.4973
+.sh'
+>_ OpenAI Codex
+› Ask Codex to do anything
+  ? for shortcuts
+--- record harness: harness=codex
+--- failover ledger
+attempt	claude	codex	usage_limit
+switched	claude	codex	usage_limit
+--- dispatch log failover rows
+1795927856	failover	nmv1	task=nmv1 from=claude to=codex reason=usage_limit
+--- bytes typed into old claude: 0
+--- bytes typed into stand-in successor: 0
+--- uncommitted work kept: uncommitted work
+=================== case: quoted-signin   (successor = stand-in codex process drawing a synthetic screen)
+--- old claude pane before
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ '<tmp>/fm-lab.0FBlKD/old/claude'
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=nmv1 from=claude to=codex reason=usage_limit
+rc=0 secs=106
+--- successor pane
+bash-3.2$ cd -- '<lab>/wt'
+bash-3.2$ export GOTMPDIR=/tmp/fm-nmv1/gotmp
+bash-3.2$ export COMPACT_ADVISER_DISABLE=1
+bash-3.2$ export FM_TASK_ID=nmv1
+bash-3.2$ . '/tmp/fm-nmv1+c6a2636dd981dd828164bc8f7a844a5a288a04dd5eca420735b3d6031117a8b5/launch.s1795927965.78564.2718
+4.sh'
+The sign-in menu reads:
+> 1. Sign in with ChatGPT
+  2. Sign in with Device Code
+  Press enter to continue
+I handled it in the parser.
+› Ask Codex to do anything
+  ? for shortcuts
+--- record harness: harness=codex
+--- failover ledger
+attempt	claude	codex	usage_limit
+switched	claude	codex	usage_limit
+--- dispatch log failover rows
+1795927992	failover	nmv1	task=nmv1 from=claude to=codex reason=usage_limit
+--- bytes typed into old claude: 0
+--- bytes typed into stand-in successor: 0
+--- uncommitted work kept: uncommitted work
+=================== case: trust   (successor = stand-in codex process drawing a synthetic screen)
+--- old claude pane before
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ '<tmp>/fm-lab.YEv9Qc/old/claude'
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=nmv1 from=claude to=codex reason=usage_limit
+rc=0 secs=142
+--- successor pane
+bash-3.2$ cd -- '<lab>/wt'
+bash-3.2$ export GOTMPDIR=/tmp/fm-nmv1/gotmp
+bash-3.2$ export COMPACT_ADVISER_DISABLE=1
+bash-3.2$ export FM_TASK_ID=nmv1
+bash-3.2$ . '/tmp/fm-nmv1+73fe26930d14cd5da47600b8ed6d06fbbeef673f577b79fff15ed1f59f16aa43/launch.s1795928143.92991.1379
+2.sh'
+>_ OpenAI Codex
+  Do you trust the contents of this directory?
+› 1. Yes, continue
+  2. No, quit
+  Press enter to continue
+--- record harness: harness=codex
+--- failover ledger
+attempt	claude	codex	usage_limit
+switched	claude	codex	usage_limit
+--- dispatch log failover rows
+1795928165	failover	nmv1	task=nmv1 from=claude to=codex reason=usage_limit
+--- bytes typed into old claude: 0
+--- bytes typed into stand-in successor: 0
+--- uncommitted work kept: uncommitted work
+=================== case: exits   (successor = stand-in codex process drawing a synthetic screen)
+--- old claude pane before
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ '<tmp>/fm-lab.Crg11H/old/claude'
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- $ fm-failover.sh worker nmv1 --reason usage_limit
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=nmv1 to=codex rc=launch_gone detail=the_new_session_ended_at_launch
+none task=nmv1 from=claude reason=usage_limit why=replacement_ended_at_launch
+rc=1 secs=133
+--- successor pane
+bash-3.2$ cd -- '<lab>/wt'
+bash-3.2$ export GOTMPDIR=/tmp/fm-nmv1/gotmp
+bash-3.2$ export COMPACT_ADVISER_DISABLE=1
+bash-3.2$ export FM_TASK_ID=nmv1
+bash-3.2$ . '/tmp/fm-nmv1+9ee7dd1418305c85ff903aba8483bb2c9115302f9bf3c5f88c5913b0d490a90d/launch.s1795928319.60561.1316
+3.sh'
+ERROR: stream disconnected; codex exited
+bash-3.2$
+--- record harness: harness=codex
+--- failover ledger
+attempt	claude	codex	usage_limit
+failed	claude	codex	launch_gone
+--- dispatch log failover rows
+none
+--- bytes typed into old claude: 0
+--- bytes typed into stand-in successor: 0
+--- uncommitted work kept: uncommitted work

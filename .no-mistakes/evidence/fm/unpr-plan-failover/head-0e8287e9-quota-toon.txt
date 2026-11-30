@@ -1,0 +1,11 @@
+# real 0.1.69 default TOON output piped to fm_quota_toon_to_json
+quota-axi rc=0
+19:modelPools[4]{provider,scope,models,observed}:
+base 75aa7dd parser rc=4
+head parser rc=0
+# mutations of the same live output (head parser; non-zero = whole snapshot rejected)
+extracell rc=5
+overstated rc=5
+understated rc=4
+repeated rc=5
+badheader rc=5

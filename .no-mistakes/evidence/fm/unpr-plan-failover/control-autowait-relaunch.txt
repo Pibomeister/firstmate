@@ -1,0 +1,47 @@
+Real bin/fm-control.sh against a real tmux pane on a private lab server; claude/codex are stand-in processes that log every byte typed into them.
+=================== relaunch: flag footer
+--- pane %0 before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- fm-control.sh lab1 relaunch --harness codex --provider-failover
+relaunched lab1 harness=codex from=claude model=default effort=default backend=tmux endpoint=fmses:fm-lab1 worktree=<lab>/wt
+rc=0
+--- bytes the limit-waiting pane received: 0
+--- original agent process still running? no
+--- record now: harness=codex
+--- screen now:
+  >_ OpenAI Codex (v0.172.0)
+     loading
+› Ask Codex to do anything
+  ? for shortcuts
+=================== relaunch: flag quote
+--- pane %0 before
+The docs say "Continuing automatically at 4pm" appears in the footer.
+❯
+--- fm-control.sh lab1 relaunch --harness codex --provider-failover
+error: task lab1's composer state is 'unknown', not proven empty; refusing to type the /exit exit command because it could concatenate onto existing text. Clear the composer, then retry 'relaunch'
+error: relaunch of lab1 failed while stopping the old agent, which is still running; its original instructions were restored
+rc=1
+--- bytes the limit-waiting pane received: 0
+--- original agent process still running? yes
+--- record now: harness=claude
+--- screen now:
+The docs say "Continuing automatically at 4pm" appears in the footer.
+❯
+=================== relaunch: noflag footer
+--- pane %0 before
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel
+--- fm-control.sh lab1 relaunch --harness codex
+error: task lab1's composer state is 'unknown', not proven empty; refusing to type the /exit exit command because it could concatenate onto existing text. Clear the composer, then retry 'relaunch'
+error: relaunch of lab1 failed while stopping the old agent, which is still running; its original instructions were restored
+rc=1
+--- bytes the limit-waiting pane received: 0
+--- original agent process still running? yes
+--- record now: harness=claude
+--- screen now:
+Claude usage limit reached.
+❯
+  Continuing automatically at 4pm · esc to cancel

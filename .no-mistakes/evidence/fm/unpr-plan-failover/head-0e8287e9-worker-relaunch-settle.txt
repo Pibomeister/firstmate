@@ -1,0 +1,82 @@
+Real bin/fm-failover.sh reading a real tmux pane on a private lab server. Stand-ins: fm-control.sh (FM_CONTROL_BIN, respawns the pane), codex, quota-axi (unmeasured).
+=================== worker failover, successor pane: composer
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=w7 from=claude to=codex reason=rate_limit
+rc=0
+stand-in fm-control.sh w7 relaunch --harness codex --provider-failover --note Provider failover: your previous runtime (
+The local copy, its branch unknown, its commits, and any uncommitted changes are exactly as the previous worker left the
+Its newest status events, oldest first:
+
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, 
+--- successor pane:
+>_ OpenAI Codex
+› Ask Codex to do anything
+  ? for shortcuts
+--- bytes typed into the successor: 0
+--- state/.failover-w7:
+attempt	claude	codex	rate_limit
+switched	claude	codex	rate_limit
+--- dispatch log failover rows:
+1795923326	failover	w7	task=w7 from=claude to=codex reason=rate_limit
+=================== worker failover, successor pane: prompt
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=w7 from=claude to=codex reason=rate_limit
+rc=0
+stand-in fm-control.sh w7 relaunch --harness codex --provider-failover --note Provider failover: your previous runtime (
+The local copy, its branch unknown, its commits, and any uncommitted changes are exactly as the previous worker left the
+Its newest status events, oldest first:
+
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, 
+--- successor pane:
+>_ OpenAI Codex
+  Do you trust the contents of this directory?
+› 1. Yes, continue
+  2. No, quit
+  Press enter to continue
+--- bytes typed into the successor: 0
+--- state/.failover-w7:
+attempt	claude	codex	rate_limit
+switched	claude	codex	rate_limit
+--- dispatch log failover rows:
+1795923336	failover	w7	task=w7 from=claude to=codex reason=rate_limit
+=================== worker failover, successor pane: exits
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=w7 to=codex rc=launch_gone detail=the_new_session_ended_at_launch
+none task=w7 from=claude reason=rate_limit why=replacement_ended_at_launch
+rc=1
+stand-in fm-control.sh w7 relaunch --harness codex --provider-failover --note Provider failover: your previous runtime (
+The local copy, its branch unknown, its commits, and any uncommitted changes are exactly as the previous worker left the
+Its newest status events, oldest first:
+
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, 
+--- successor pane:
+ERROR: stream disconnected; codex exited
+bash-3.2$
+--- bytes typed into the successor: 0
+--- state/.failover-w7:
+attempt	claude	codex	rate_limit
+failed	claude	codex	launch_gone
+--- dispatch log failover rows:
+Real bin/fm-failover.sh reading a real tmux pane on a private lab server. Stand-ins: fm-control.sh (FM_CONTROL_BIN, respawns the pane), codex, quota-axi (unmeasured).
+=================== worker failover, successor pane: prompt
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=w7 from=claude to=codex reason=rate_limit waiting=question
+rc=0
+stand-in fm-control.sh w7 relaunch --harness codex --provider-failover --note Provider failover: your previous runtime (
+The local copy, its branch unknown, its commits, and any uncommitted changes are exactly as the previous worker left the
+Its newest status events, oldest first:
+
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, 
+--- successor pane:
+ Adding a new directory:
+ /lab/home/state/operational-inbox
+ This session has not worked here before. Is this a directory you created or one you trust?
+ ❯ No, exit
+   Yes, add it
+ Enter to confirm · Esc to cancel
+--- bytes typed into the successor: 0
+--- state/.failover-w7:
+attempt	claude	codex	rate_limit
+switched	claude	codex	rate_limit
+--- dispatch log failover rows:
+1795923399	failover	w7	task=w7 from=claude to=codex reason=rate_limit

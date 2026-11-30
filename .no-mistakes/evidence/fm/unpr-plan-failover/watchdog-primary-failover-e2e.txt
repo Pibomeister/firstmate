@@ -1,0 +1,47 @@
+candidate list: codex:gpt-5.5
+captain pane %0, lock holder pid 90195 (process name claude, running inside that pane)
+--- captain pane before
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once rc=0
+--- action ledger (subject symptom action phase detail)
+home	usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+home	usage-limit-autowait	page	done	owner paged
+home	quota-guard	warning	done	limit dialog on primary recorded
+home	usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=90195 handoff=<lab>/data/watchdog/handoffs/home-788411466-1795918193.md
+home	usage-limit-autowait	failover	done	replaced: harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=81 runway=through_reset
+--- supervisor failover log
+SUPERVISOR v1 ts=1795918199 event=failover_choice scope=primary from=claude:default:<lab>/claude-cfg harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795918212 event=successor_preflight harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795918250 event=successor_ready pid=4531 harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795918250 event=failover_result result=replaced scope=primary from=claude:default:<lab>/claude-cfg harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+--- successor
+successor pane=%1 started
+HANDOFF v1 ts=1795918242 event=handoff_ack nonce=2d93a18d54dc1bc7fe6d038d169c6cd3 attempt=0 pid=4531 handle=%1 reason=lock_transferred
+HANDOFF v1 ts=1795918253 event=predecessor_closed nonce=2d93a18d54dc1bc7fe6d038d169c6cd3 attempt=0 pid=90195 handle=tmux:%0 reason=closed
+ack rc=0
+--- handoff events
+HANDOFF v1 ts=1795918220 event=handoff_started nonce=2d93a18d54dc1bc7fe6d038d169c6cd3 attempt=1 pid=90195 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795918242 event=handoff_ack nonce=2d93a18d54dc1bc7fe6d038d169c6cd3 attempt=0 pid=4531 handle=%1 reason=lock_transferred
+HANDOFF v1 ts=1795918253 event=predecessor_closed nonce=2d93a18d54dc1bc7fe6d038d169c6cd3 attempt=0 pid=90195 handle=tmux:%0 reason=closed
+--- session lock now: 4531 (was 90195)
+--- panes on the private server
+firstmate-home:firstmate %1 bash
+--- captain pane still present? NO; predecessor process alive? NO
+--- typed into captain pane: 0 bytes
+--- handoff document written by the watchdog
+
+The earlier session stopped at a usage limit and stays open in its own terminal; it was not closed.
+
+CAPTAIN ORDERS at handoff (2026-11-29T02:09:54Z):
+none open.
+--- owner page
+Firstmate watchdog: the captain session of home is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+--- status gap
+- 02:10 home failover usage-limit-autowait done
+- home: supervisor failover replaced the primary (harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=81 runway=through_reset)
+- home: usage-limit auto-wait on home; the primary takes no turns until the reset. The watchdog does not kill the primary. It will try a successor; check the failover rows in <lab>/state/watchdog/actions.tsv for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually.
+--- external notifier/gh calls: none
+--- after second pass, failover start rows: 1

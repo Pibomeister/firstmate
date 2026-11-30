@@ -1,0 +1,75 @@
+# Targeted tests at 0e8287e9. First table: offloaded to the queue's remote host (shallow snapshot).
+== fm-supervisor-failover rc=0 secs=20 ok=21 notok=0
+== fm-failover rc=0 secs=73 ok=16 notok=0
+== fm-control-relaunch rc=1 secs=1 ok=0 notok=1
+not ok - the relaunch off opencode should complete (missing: 'spawned rl78 harness=claude')
+== fm-handoff-launch-runtime rc=0 secs=76 ok=11 notok=0
+== fm-quota-choose rc=1 secs=5 ok=72 notok=1
+ok - any exhausted applicable scope vetoes dispatch
+ok - named model quota matches exact identity only
+ok - invalid availability status fails closed
+ok - native Codex never infers an account from a Pi lane
+ok - native Codex binds to codex-home before default, independently of model and row order
+ok - the same path still selects from a schema 5 snapshot by provider alone
+ok - schema 6 requires accountKey on every row and uniqueness on provider + accountKey
+ok - schema 6 TOON with the accountKey column is accepted
+ok - helper reuses the captured quota snapshot
+ok - provider-table lookup writes nothing to stderr when SIGPIPE is ignored
+ok - provider-table lookup reads the whole table before answering
+ok - provider-table lookup prints the provider when called directly under set -e
+ok - cursor auto and composer models are judged by auto_usage, not api_usage
+ok - cursor named API models are judged by api_usage alone with a 5% floor
+ok - cursor Grok 4.7/4.6/4.5 models use the included auto pool, unknown future grok stays on api, and grok_bot is ignored
+ok - unknown cursor models and missing window rows fall back to the all_models minimum
+ok - an explicit pool:<name> scope from quota-axi takes precedence over derived windows
+ok - a default TOON snapshot with real pool rows splits Cursor
+ok - windows never turn an unmeasured cursor row into known capacity
+ok - suggest skips an exhausted candidate
+ok - suggest prints none when every candidate is exhausted
+ok - suggest drops a candidate unverified for the task kind
+ok - claude-tooling is an MCP server in the config dir; missing dir queues
+ok - suggest keeps Claude candidates when tooling blocks only a move off Claude
+not ok - an unresolvable Claude config dir should queue, got 'codex default'
+== fm-claude-trust rc=1 secs=3 ok=24 notok=1
+ok - fm-claude-trust.sh: preserves unrelated keys on the project-root entry
+ok - fm-claude-trust.sh: refuses to override a project's declined external-imports consent
+ok - fm-claude-trust.sh: a never-asked default external-imports pair is not treated as a decline
+ok - fm-claude-trust.sh: repeat registration is idempotent
+ok - fm-claude-trust.sh: refuses the primary checkout
+ok - fm-claude-trust.sh: an exported CDPATH cannot defeat the scope refusal
+ok - fm-claude-trust.sh: inherited git environment overrides cannot defeat the scope refusal
+ok - fm-claude-trust.sh: refuses a home directory the git checks would accept
+ok - fm-claude-trust.sh: refuses the Claude config directory
+ok - fm-claude-trust.sh: refuses a relative CLAUDE_CONFIG_DIR
+ok - fm-claude-trust.sh: refuses a directory that is not a git worktree
+ok - fm-claude-trust.sh: refuses a path that does not exist
+ok - fm-claude-trust.sh: refuses a worktree belonging to another project
+ok - fm-claude-trust.sh: refuses a subdirectory of the worktree
+ok - fm-claude-trust.sh: a project argument that is itself a linked worktree resolves to the primary checkout
+ok - fm-claude-trust.sh: preserves unrelated store content
+ok - fm-claude-trust.sh: refuses a store symlinked to another user's file
+ok - fm-claude-trust.sh: follows a store symlink to this user's own file and leaves the link intact
+ok - fm-claude-trust.sh: refuses an unparseable store and leaves it untouched
+ok - fm-claude-trust.sh: a missing node is refused rather than degraded
+ok - fm-claude-trust.sh: a scope refusal stays fail-closed without node
+not ok - the claude spawn must succeed: warning: /tmp/fm-claude-trust.fINgGX/spawn/home/data/trustspawn/launch-brief.md records no ship branch; defaulting to legacy branch fm/trustspawn
+== fm-stall-watch rc=0 secs=74 ok=31 notok=0
+== fm-watchdog-selected rc=0 secs=77 ok=12 notok=0
+ok - dialogs need their structure, and each kind is told apart
+ok - dialog: reserved words hold unless a rule proves they sit outside the dialog
+ok - dialog: the kind comes from the dialog, not the conversation above it
+ok - usage-limit auto-wait: a primary is recorded, paged once, and never typed into, killed, or relaunched
+ok - usage-limit auto-wait: a phrase quoted in conversation above the composer is not paged
+ok - supervisor failover: off without its key, and dry-run records one row and starts nothing
+ok - supervisor failover: a limit-stopped primary is handed to the failover script once per window, with what the watchdog observed
+ok - supervisor failover: no supported path and a failed start are each recorded once and not repeated
+ok - supervisor failover: a footer quoted in conversation and a do-not-touch endpoint start nothing
+ok - supervisor failover: a limit-stopped second mate is relaunched through its parent home, once per window
+ok - supervisor failover: a primary on the 2.1.323 limit picker is handed to the failover script, and the picker gets no key
+ok - supervisor failover: the handoff accepts the watchdog only from this code root, with its flag, for the live owner it observed
+# Local re-run of tests changed by this branch (the 3 remote failures stop on remote-environment assertions):
+ok - fm-control relaunch --provider-failover: the auto-wait footer is closed untyped; a quote of it is not
+fm-control-relaunch selected: second case (picker) did not finish inside the 280s bound at load ~85
+ok - fm-claude-trust.sh: --channel-home trusts only this home or this code root, and leaves a trusted entry untouched
+ok - fm-spawn.sh: a claude spawn pre-trusts the home and code root that hold its --add-dir directories
+fm-quota-choose: 86 ok, 0 not ok, stopped at the 220s bound (past the assertion that failed remotely)

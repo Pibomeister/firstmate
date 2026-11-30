@@ -1,0 +1,26 @@
+Real fm-failover.sh reading a real tmux pane on a private lab server. Only the relaunch command is a stand-in; it respawns that pane.
+=================== composer
+--- fm-failover.sh worker w7 --reason rate_limit   (new session screen: composer)
+candidate runtime=codex eligible verdict=unknown why=codex_quota_unavailable
+switched task=w7 from=claude to=codex reason=rate_limit
+rc=0
+--- bytes typed into the new session: 0
+--- relaunch calls: 1  partial work kept: half-done
+--- dispatch log switch rows: 1
+=================== prompt
+--- fm-failover.sh worker w7 --reason rate_limit   (new session screen: prompt)
+candidate runtime=codex eligible verdict=unknown why=codex_quota_unavailable
+relaunched task=w7 from=claude to=codex reason=rate_limit waiting=question
+rc=0
+--- bytes typed into the new session: 0
+--- relaunch calls: 1  partial work kept: half-done
+--- dispatch log switch rows: 1
+=================== exits
+--- fm-failover.sh worker w7 --reason rate_limit   (new session screen: exits)
+candidate runtime=codex eligible verdict=unknown why=codex_quota_unavailable
+failed task=w7 to=codex rc=launch_gone detail=the_new_session_ended_at_launch
+none task=w7 from=claude reason=rate_limit why=replacement_ended_at_launch
+rc=1
+--- bytes typed into the new session: 0
+--- relaunch calls: 1  partial work kept: half-done
+--- dispatch log switch rows: 0

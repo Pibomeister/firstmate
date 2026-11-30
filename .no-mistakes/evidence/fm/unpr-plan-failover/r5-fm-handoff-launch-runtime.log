@@ -1,0 +1,3 @@
+not ok - codex successor: handoff must complete: successor: harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=55 runway=through_reset error: another live firstmate session holds the lock (pid 75067); operate read-only until resolved
+HANDOFF v1 ts=1795993295 event=handoff_reject nonce=b29341b1335fde25724dc5d73152eb1f attempt=0 pid=0 handle=%9 reason=lock_refused
+exit=1 secs=347

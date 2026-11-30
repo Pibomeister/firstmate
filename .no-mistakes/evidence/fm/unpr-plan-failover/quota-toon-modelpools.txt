@@ -1,0 +1,10 @@
+# real quota-axi 0.1.69 default TOON output piped to fm_quota_toon_to_json
+header line 17:modelPools[4]{provider,scope,models,observed}:
+base 75aa7dd parser rc=4
+head b66c12a6 parser rc=0
+# adversarial mutations of that same live output (head parser; non-zero = whole snapshot rejected)
+extra cell in one pool row rc=5
+row count overstated rc=5
+row count understated rc=4
+repeated modelPools block rc=5
+malformed header rc=5

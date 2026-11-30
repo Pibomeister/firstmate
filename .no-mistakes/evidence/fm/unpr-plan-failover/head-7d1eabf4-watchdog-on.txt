@@ -1,0 +1,94 @@
+=== watchdog case: on (real watchdog/failover/handoff; synthetic quota claude 0% codex 81%; claude/codex are stand-in processes; limit footer is synthetic)
+--- lock holder pid 10546
+
+anchor_pid=10546
+anchor_start=1795933157.293066
+backend=tmux
+terminal=%1
+worktree=<lab>
+--- captain pane before
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once #1 rc=0 secs=153
+watchdog once #2 rc=0 secs=32
+--- action ledger
+usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+usage-limit-autowait	page	done	owner paged
+quota-guard	warning	done	limit dialog on primary recorded
+usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=10546 handoff=<lab>/data/watchdog/handoffs/fm-lab.ReuFkj-2575405242-1795933187.md
+usage-limit-autowait	failover	done	replaced: harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=81 runway=through_reset
+--- supervisor failover log
+SUPERVISOR v1 ts=1795933195 event=failover_choice scope=primary from=claude:default:unknown harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795933215 event=successor_preflight harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795933309 event=successor_ready pid=91122 harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795933311 event=failover_result result=replaced scope=primary from=claude:default:unknown harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+--- successor ack
+HANDOFF v1 ts=1795933290 event=handoff_ack nonce=83cac163429f6323490a45bf22086faa attempt=0 pid=91122 handle=%2 reason=lock_transferred
+HANDOFF v1 ts=1795933321 event=predecessor_closed nonce=83cac163429f6323490a45bf22086faa attempt=0 pid=10546 handle=tmux:%1 reason=closed
+ack rc=0
+--- handoff events
+HANDOFF v1 ts=1795933233 event=handoff_started nonce=83cac163429f6323490a45bf22086faa attempt=1 pid=10546 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795933290 event=handoff_ack nonce=83cac163429f6323490a45bf22086faa attempt=0 pid=91122 handle=%2 reason=lock_transferred
+HANDOFF v1 ts=1795933321 event=predecessor_closed nonce=83cac163429f6323490a45bf22086faa attempt=0 pid=10546 handle=tmux:%1 reason=closed
+--- session lock now: 91122 (was 10546)
+--- panes
+firstmate-fm-lab_ReuFkj:firstmate %2 codex
+keep:zsh %0 sleep
+--- earlier captain process alive? NO
+--- bytes typed into captain pane: 0
+--- handoff document
+# Watchdog restart handoff - fm-lab.ReuFkj
+
+- home: <lab>
+- reason: usage-limit-autowait
+- at: 2026-11-29T06:19:47Z
+- newest session handoff: none
+- owed input: 0 rows, oldest 0s
+- away mode: 0
+
+Start with the newest session handoff above when it exists, then run the session-start contract.
+
+Composer state was unknown at restart (read as unknown), and no draft was seen.
+
+Pane tail at restart:
+
+```
+claude
+
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+$ claude
+lock acquired: harness pid 10546
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+```
+
+The earlier session stopped at a usage limit.
+
+CAPTAIN ORDERS at handoff (2026-11-29T06:19:48Z):
+none open.
+--- owner page
+Firstmate watchdog: the captain session of fm-lab.ReuFkj is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+
+--- status gaps
+# Firstmate watchdog - <host-or-user>
+updated 2026-11-29T06:22:30Z, scan every 120s, mode act, restart off
+STALE IF NOT UPDATED BY 2026-11-29T06:33:30Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- fm-lab.ReuFkj: NO-ACTIVITY-SOURCE, owed 0, ctx unknown; captain pid 91122 live on tmux:%2, moved 2026-11-29T06:21:29Z
+
+## Actions since last read (2026-11-29T05:22:30Z)
+- 06:19 fm-lab.ReuFkj page usage-limit-autowait done
+- 06:19 fm-lab.ReuFkj warning quota-guard done
+- 06:21 fm-lab.ReuFkj failover usage-limit-autowait done
+
+## Open gaps
+- fm-lab.ReuFkj: no activity source; frozen, dead-holder, and low-context restarts are unavailable
+- no model configured; judged symptoms are reported only

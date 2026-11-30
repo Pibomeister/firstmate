@@ -1,0 +1,6 @@
+1..3
+ok - fm-control relaunch: delivery and concurrent task metadata publication serialize
+ok - fm-control relaunch --provider-failover: the auto-wait footer is closed untyped; a quote of it is not
+ok - fm-spawn --relaunch: tracked opencode wiring is retired as on main
+FM_TEST_COMPLETE
+exit=0

@@ -1,0 +1,56 @@
+# Live watchdog primary failover (on), HEAD 0e8287e9. Real watchdog/failover/handoff scripts on a lab home; synthetic quota-axi; stand-in claude/codex processes.
+config/watchdog extra: supervisor-failover=on   codex quota (synthetic): 81% through_reset
+captain pane %0, lock holder pid 53535 (claude)
+--- lock sidecar
+
+anchor_pid=53535
+anchor_start=1795922572.001964
+backend=tmux
+terminal=%0
+worktree=<lab>
+--- captain pane before
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+watchdog once rc=0
+watchdog once rc=0
+--- watchdog output (tail)
+--- action ledger (subject symptom action phase detail)
+home	usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+home	usage-limit-autowait	page	done	owner paged
+home	quota-guard	warning	done	limit dialog on primary recorded
+home	usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=53535 handoff=<lab>/data/watchdog/handoffs/home-2589359348-1795922608.md
+home	usage-limit-autowait	failover	done	replaced: harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=81 runway=through_reset
+--- supervisor failover log
+SUPERVISOR v1 ts=1795922621 event=failover_choice scope=primary from=claude:default:unknown harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795922642 event=successor_preflight harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795922694 event=successor_ready pid=63939 harness=codex model=gpt-5.5 account=ambient reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+SUPERVISOR v1 ts=1795922695 event=failover_result result=replaced scope=primary from=claude:default:unknown harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok scope=all_models remaining=81 runway=through_reset
+--- successor
+successor pane=%1 started
+ack rc=0
+HANDOFF v1 ts=1795922688 event=handoff_ack nonce=8afd903cc42a5c85d4a3d97bc5ce2033 attempt=0 pid=63939 handle=%1 reason=lock_transferred
+HANDOFF v1 ts=1795922699 event=predecessor_closed nonce=8afd903cc42a5c85d4a3d97bc5ce2033 attempt=0 pid=53535 handle=tmux:%0 reason=closed
+--- handoff events
+HANDOFF v1 ts=1795922659 event=handoff_started nonce=8afd903cc42a5c85d4a3d97bc5ce2033 attempt=1 pid=53535 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922688 event=handoff_ack nonce=8afd903cc42a5c85d4a3d97bc5ce2033 attempt=0 pid=63939 handle=%1 reason=lock_transferred
+HANDOFF v1 ts=1795922699 event=predecessor_closed nonce=8afd903cc42a5c85d4a3d97bc5ce2033 attempt=0 pid=53535 handle=tmux:%0 reason=closed
+--- session lock now: 63939 (was 53535)
+--- panes on the private server
+firstmate-fm-lab_zF2eeH:firstmate %1 bash
+--- captain pane still present? NO; predecessor process alive? NO
+--- typed into captain pane: 0 bytes
+--- handoff document tail
+```
+
+The earlier session stopped at a usage limit.
+
+CAPTAIN ORDERS at handoff (2026-11-29T03:23:31Z):
+none open.
+--- owner page
+Firstmate watchdog: the captain session of home is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually. Its captain record is <lab>/state/watchdog/captain and the ledger is <lab>/state/watchdog/actions.tsv.
+
+--- status gaps
+- 03:24 home failover usage-limit-autowait done
+driver rc=0
