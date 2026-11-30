@@ -15,6 +15,10 @@
 # flight and never waits for worker probes. Missing state stays observational,
 # and when the state directory cannot hold or reclaim the lock (unwritable or
 # full), a reader collects for itself without sharing.
+# FM_SNAPSHOT_FLIGHT_WAIT, when a positive integer, bounds in seconds how long a
+# reader waits for another pass to free the collector lock. A reader that
+# neither shares a finished pass nor takes the lock by then exits 75 without
+# output, so its caller can skip this cycle instead of counting a failure.
 #
 # Top-level fields:
 #   schema: stable schema id.
@@ -417,7 +421,7 @@ if [ -d "$STATE" ]; then
   SNAPSHOT_FLIGHT_VIEW=$({
     printf '%s\n' "$SCRIPT_DIR" "$FM_ROOT" "$DATA" "$CONFIG" "$PROJECTS"
     for snapshot_var in ${!FM_SNAPSHOT_@} ${!FM_CLASSIFY_@}; do
-      case "$snapshot_var" in (FM_SNAPSHOT_STAGE_FD|FM_SNAPSHOT_STAGE_BASE) continue ;; esac
+      case "$snapshot_var" in (FM_SNAPSHOT_STAGE_FD|FM_SNAPSHOT_STAGE_BASE|FM_SNAPSHOT_FLIGHT_WAIT) continue ;; esac
       printf '%s=%s\n' "$snapshot_var" "${!snapshot_var}"
     done
     # One metadata process, not a process per historical task. A caller whose
@@ -464,6 +468,11 @@ if [ -d "$STATE" ]; then
   # full state directory). After a few spaced tries, collect without
   # single-flight, as an ordinary observational pass would.
   snapshot_flight_unlockable=0
+  snapshot_flight_deadline=
+  case "${FM_SNAPSHOT_FLIGHT_WAIT:-}" in
+    ''|*[!0-9]*|0*) ;;
+    *) snapshot_flight_deadline=$((SECONDS + FM_SNAPSHOT_FLIGHT_WAIT)) ;;
+  esac
   while ! fm_lock_try_acquire "$SNAPSHOT_FLIGHT_LOCK"; do
     if { [ ! -e "$SNAPSHOT_FLIGHT_LOCK" ] && [ ! -L "$SNAPSHOT_FLIGHT_LOCK" ]; } \
       || [ -z "$FM_LOCK_HELD_PID" ] \
@@ -481,6 +490,10 @@ if [ -d "$STATE" ]; then
     while [ "$snapshot_flight_tick" -lt 10 ]; do
       snapshot_flight_read || true
       [ -e "$SNAPSHOT_FLIGHT_LOCK" ] || [ -L "$SNAPSHOT_FLIGHT_LOCK" ] || break
+      if [ -n "$snapshot_flight_deadline" ] && [ "$SECONDS" -ge "$snapshot_flight_deadline" ]; then
+        echo 'fm-fleet-snapshot: another collection still holds the collector lock' >&2
+        exit 75
+      fi
       sleep 0.2
       snapshot_flight_tick=$((snapshot_flight_tick + 1))
     done

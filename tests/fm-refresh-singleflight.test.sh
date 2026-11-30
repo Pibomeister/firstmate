@@ -497,12 +497,55 @@ test_snapshot_unwritable_state_collects_without_the_lock() {
   pass "a state directory that cannot hold the lock still yields a complete unshared snapshot"
 }
 
+test_summary_queued_behind_slow_heartbeat_skips_without_backoff() {
+  local fixture_home="$TMP_ROOT/cross-mode" mirror="$TMP_ROOT/cross-mode-code"
+  local release="$TMP_ROOT/cross-mode-release" heartbeat started elapsed
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  # The heartbeat's collection holds the shared collector lock until released.
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'entry\n' >> "$FM_HOME/entries"
+if [ "$(wc -l < "$FM_HOME/entries" | tr -d ' ')" -eq 1 ]; then
+  read -r _ < "$FM_TEST_RELEASE"
+fi
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/task.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/task.status"
+  mkfifo "$release"
+  export FM_TEST_RELEASE="$release"
+  FM_HOME="$fixture_home" "$mirror/bin/fm-heartbeat.sh" --write &
+  heartbeat=$!
+  wait_for_entry "$fixture_home/entries"
+  started=$SECONDS
+  if ! FM_HOME="$fixture_home" FM_HOME_SUMMARY_TIMEOUT=6 "$mirror/bin/fm-home-summary-refresh.sh" --best-effort; then
+    printf 'release\n' > "$release" &
+    fail "a summary refresh queued behind the heartbeat failed"
+  fi
+  elapsed=$((SECONDS - started))
+  [ -e "$fixture_home/state/.home-summary-refresh.backoff" ] && { printf 'release\n' > "$release" & fail "a summary refresh that only waited for the heartbeat entered backoff"; }
+  [ -s "$fixture_home/state/.home-summary-refresh.log" ] && { printf 'release\n' > "$release" & fail "a summary refresh that only waited for the heartbeat logged a failure: $(cat "$fixture_home/state/.home-summary-refresh.log")"; }
+  [ "$elapsed" -lt 6 ] || { printf 'release\n' > "$release" & fail "the queued summary refresh spent its whole deadline waiting (${elapsed}s)"; }
+  printf 'release\n' > "$release"
+  wait "$heartbeat" || fail "the slow heartbeat failed"
+  jq -e '.snapshot.ok == true' "$fixture_home/state/heartbeat.json" >/dev/null || fail "the heartbeat did not publish its collection"
+  FM_HOME="$fixture_home" FM_HOME_SUMMARY_TIMEOUT=30 "$mirror/bin/fm-home-summary-refresh.sh" --best-effort \
+    || fail "the next summary trigger failed"
+  jq -e '.schema == "fm-secondmate-home-summary.v1"' "$fixture_home/state/home-summary.json" >/dev/null \
+    || fail "the next summary trigger did not publish once the collector lock was free"
+  pass "a summary refresh queued behind a slow heartbeat skips its cycle without failing or backing off"
+}
+
 if [ "$#" -gt 0 ]; then
   for test in "$@"; do "$test"; done
 else
   test_heartbeat_entrypoint_coalesces
   test_summary_entrypoint_coalesces
   test_summary_if_idle_try_does_not_take_the_queue_slot
+  test_summary_queued_behind_slow_heartbeat_skips_without_backoff
   test_snapshot_entrypoint_shares_only_overlapping_results
   test_snapshot_modes_and_failures_remain_independent
   test_snapshot_change_during_collection_requires_a_fresh_pass

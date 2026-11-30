@@ -123,7 +123,10 @@
 # use it to simulate slow reads without touching the real fleet snapshot.
 # Independent --write triggers coalesce at a per-home nonblocking entry lock;
 # only its holder collects, sweeps scratch, and publishes. Later triggers retry
-# normally, including after a writer dies.
+# normally, including after a writer dies. The snapshot waits for the shared
+# fleet collector lock for at most half of FM_HEARTBEAT_SNAPSHOT_TIMEOUT; if
+# another collection still holds it, this run publishes nothing and the next
+# trigger retries, rather than publishing a snapshot failure.
 #
 # bin/fm-watch.sh runs --write detached and single-flight from an independent
 # ticker on a relevant change and otherwise once per idle interval (its header
@@ -246,12 +249,14 @@ heartbeat_read_snapshot() {  # <dest-file>
     FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_CONFIG_OVERRIDE="$CONFIG" FM_PROJECTS_OVERRIDE="$PROJECTS" \
     FM_SNAPSHOT_NOW="$HEARTBEAT_NOW" FM_SNAPSHOT_NOW_EPOCH="$HEARTBEAT_EPOCH" \
+    FM_SNAPSHOT_FLIGHT_WAIT=$(((FM_HEARTBEAT_SNAPSHOT_TIMEOUT + 1) / 2)) \
     "$snapshot_sh" --json > "$dest" 2>"$err" </dev/null &
   if wait "$!"; then
     return 0
   else
     rc=$?
   fi
+  [ "$rc" -ne 75 ] || return 75
   if fm_timed_out "$rc"; then
     reason="snapshot timed out after ${FM_HEARTBEAT_SNAPSHOT_TIMEOUT}s"
   else
@@ -882,6 +887,12 @@ PRIMARY_JSON=$(jq -n '
 trap heartbeat_on_signal TERM INT HUP
 
 if heartbeat_read_snapshot "$SNAPSHOT_FILE"; then
+  snapshot_rc=0
+else
+  snapshot_rc=$?
+fi
+[ "$snapshot_rc" -ne 75 ] || exit 0
+if [ "$snapshot_rc" -eq 0 ]; then
   if jq -e '.schema == "fm-fleet-snapshot.v1"' "$SNAPSHOT_FILE" >/dev/null 2>&1; then
     SNAPSHOT_OK=true
   else
