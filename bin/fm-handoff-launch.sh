@@ -39,8 +39,16 @@
 # and output before reporting readiness.
 # A successor must read the document and call fm-handoff-ack.sh with its nonce
 # and digest. fm-lock.sh validates that ack before moving the live lock.
-# The predecessor is never killed. On Orca, failed attempts retain their panes
-# for diagnosis. A failed attempt's nonce expires and cannot take ownership.
+# The launch prompt names the handoff by path and never includes its text.
+# bin/fm-handoff-lib.sh owns the warning when that document is longer than 60 lines.
+# Each claim records the predecessor's own endpoint from state/.lock-session.
+# After a committed verified transfer, the successor's fm-handoff-ack.sh runs
+# bin/fm-handoff-close.sh, which closes only that endpoint once it proves the
+# endpoint still hosts this predecessor; its header owns the proof and the one
+# event it records. This launcher never signals the predecessor itself. A
+# failed, expired, or unresolved handoff closes nothing: the predecessor and,
+# on Orca, failed attempts' panes stay for diagnosis. A failed attempt's nonce
+# expires and cannot take ownership.
 # Every unfinished exit after handoff_started emits one handoff_failed event,
 # unless the lock already moved to a successor with a valid ack: that exit
 # records completion instead. Completion and failure are decided only while
@@ -50,7 +58,7 @@
 # handoff_failed reason=unresolved: not final, settled by a later handoff_ack
 # reason=lock_transferred for the same nonce.
 # Each handoff_failed also rewrites state/.handoff-launch-failed, as does an
-# unfinished exit after the launch removed an earlier record, and a launch
+# unfinished exit once clearing an earlier record has begun, and a launch
 # removes it once it holds the launch lock; bin/fm-handoff-lib.sh owns the record and
 # how it releases a planned fresh start's Stop gate for the surviving session.
 # Outputs only the versioned events owned by fm-handoff-lib.sh. Other errors
@@ -97,13 +105,14 @@ case "$SUCC_REASON" in *[!A-Za-z0-9_.:-]*) die '--reason must be one token of le
 case "$SUCC_ACCOUNT" in *[[:cntrl:]]*) die '--account must name one config/claude-accounts entry exactly' ;; esac
 # shellcheck source=bin/fm-primary-scope-lib.sh
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
-fm_root_is_secondmate_home "$FM_HOME" && die 'a second mate asks its parent to relaunch it'
+fm_root_is_secondmate_home "$FM_HOME" && die 'a second mate asks its parent to relaunch it: run bin/fm-handoff-relaunch.sh request <handoff-file>'
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 # shellcheck source=bin/fm-handoff-lib.sh
 . "$SCRIPT_DIR/fm-handoff-lib.sh"
+fm_handoff_warn_line_cap "$HANDOFF"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-backend.sh
@@ -116,7 +125,7 @@ fm_root_is_secondmate_home "$FM_HOME" && die 'a second mate asks its parent to r
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-supervisor-failover-lib.sh
 . "$SCRIPT_DIR/fm-supervisor-failover-lib.sh"
-fm_session_lock_owned_by_self "$STATE" || die 'only the current session lock owner can launch its successor'
+fm_session_lock_handoff_actor_authorized "$STATE" "$FM_HOME" "$SCRIPT_DIR/fm-watch.sh" || die 'only the current session lock owner or its watcher can launch its successor'
 # Open-order coverage: a handoff that omits an open captain order would drop it
 # across the session boundary, so refuse before any preflight, claim, or record.
 cover_rc=0
@@ -294,8 +303,10 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'HANDOFF_FAILURE_REASON=interrupted; exit 1' HUP INT TERM
-rm -f "$STATE/.handoff-successor" "$STATE/.handoff-launch-failed"
+# Mark the record cleared before removing it, so a signal during the removal
+# still leaves this launch's own failure record for the surviving session.
 FAILED_RECORD_CLEARED=1
+rm -f "$STATE/.handoff-successor" "$STATE/.handoff-launch-failed"
 DEADLINE=$(( $(date +%s) + TIMEOUT ))
 MONO_DEADLINE=$((SECONDS + TIMEOUT))
 
@@ -332,6 +343,23 @@ record_completion() {
   fm_failover_log "event=successor_ready pid=$(cat "$STATE/.lock") $SUCC_RECORD" || true
 }
 
+# The predecessor's own endpoint, for bin/fm-handoff-close.sh after a committed
+# transfer. Read under the claim lock from the sidecar fm-lock.sh wrote for
+# this exact instance in this home; anything less concrete records none.
+predecessor_endpoint() {
+  local session="$STATE/.lock-session" backend terminal
+  PRED_BACKEND='' PRED_TERMINAL=''
+  [ -f "$session" ] && [ ! -L "$session" ] || return 0
+  [ "$(sed -n 's/^anchor_pid=//p' "$session")" = "$PRED_PID" ] \
+    && [ "$(sed -n 's/^anchor_start=//p' "$session")" = "$PRED_START" ] \
+    && [ "$(sed -n 's/^worktree=//p' "$session")" = "${FM_HOME%/}" ] || return 0
+  backend=$(sed -n 's/^backend=//p' "$session")
+  terminal=$(sed -n 's/^terminal=//p' "$session")
+  case "$backend" in ''|unknown|*[!A-Za-z0-9_-]*) return 0 ;; esac
+  case "$terminal" in ''|unknown|*[!A-Za-z0-9_.:%-]*) return 0 ;; esac
+  PRED_BACKEND=$backend PRED_TERMINAL=$terminal
+}
+
 # The successor's argv for this attempt's prompt; launch data stays argv.
 successor_argv() {
   case "$SUCC_HARNESS" in
@@ -345,9 +373,10 @@ for attempt in 1 2; do
   if ! take_claim; then
     fail_handoff claim_busy
   fi
-  if [ "$(cat "$STATE/.lock")" != "$PRED_PID" ] || ! fm_session_lock_owned_by_self "$STATE"; then
+  if [ "$(cat "$STATE/.lock")" != "$PRED_PID" ] || ! fm_session_lock_handoff_actor_authorized "$STATE" "$FM_HOME" "$SCRIPT_DIR/fm-watch.sh"; then
     die 'predecessor no longer owns the lock'
   fi
+  predecessor_endpoint
   NONCE=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   remaining=$((MONO_DEADLINE - SECONDS))
   [ "$remaining" -gt 0 ] || fail_handoff deadline
@@ -359,7 +388,10 @@ for attempt in 1 2; do
   tmp=$(mktemp "$STATE/.handoff-pending.XXXXXX")
   jq -n --arg nonce "$NONCE" --arg doc "$HANDOFF" --arg sha "$SHA256" \
     --arg start "$PRED_START" --argjson pid "$PRED_PID" --argjson deadline "$CLAIM_DEADLINE" --arg successor "$SUCC_RECORD" \
-    '{version:1,nonce:$nonce,handoff:$doc,sha256:$sha,predecessor_pid:$pid,predecessor_start:$start,deadline:$deadline,successor:$successor}' > "$tmp"
+    --arg pbackend "$PRED_BACKEND" --arg pterminal "$PRED_TERMINAL" \
+    '{version:1,nonce:$nonce,handoff:$doc,sha256:$sha,predecessor_pid:$pid,predecessor_start:$start,deadline:$deadline,successor:$successor,
+      predecessor_backend:($pbackend | if . == "" then null else . end),
+      predecessor_terminal:($pterminal | if . == "" then null else . end)}' > "$tmp"
   mv "$tmp" "$STATE/.handoff-pending"
   fm_lock_release "$STATE/.lock.acquire"
   CLAIM_HELD=0
@@ -367,7 +399,7 @@ for attempt in 1 2; do
   [ "$attempt" = 1 ] || event=handoff_retry
   printf -v ACK_CMD 'FM_HOME=%q bash %q %q %q' "$FM_HOME" "$SCRIPT_DIR/fm-handoff-ack.sh" "$NONCE" "$SHA256"
   printf -v START_CMD 'FM_HOME=%q bash %q' "$FM_HOME" "$SCRIPT_DIR/fm-session-start.sh"
-  PROMPT="Firstmate handoff successor. Read the entire document at $HANDOFF. Its sha256 must be $SHA256. Before doing any project work or starting a read-only session, run this exact acknowledgement command: $ACK_CMD . It writes your harness pid, lock pid, terminal handle and document hash, and transfers the predecessor lock only after validation. If it refuses, emit no claim of readiness and exit; it records handoff_reject. After success run $START_CMD and continue the document. nonce=$NONCE"
+  PROMPT=$(fm_handoff_successor_prompt "$HANDOFF" "$SHA256" "$ACK_CMD" "$START_CMD" "$NONCE")
   remaining=$((ATTEMPT_END - SECONDS))
   if [ "$remaining" -gt 0 ]; then
     case "$BACKEND" in

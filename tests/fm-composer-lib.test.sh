@@ -223,6 +223,26 @@ test_matrix_claude_named_session_titled_rule() {
   out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$typed")
   [ "$out" = 'fix the login bug' ] \
     || fail "named claude composer content should extract the typed text, got '$out'"
+  # Typed text longer than the pane wraps onto rows below the glyph row, so the
+  # glyph no longer sits directly on the closing rule. The composer still
+  # reads pending and its whole text reads back, or a backend that proves its
+  # own typed payload before Enter withholds Enter on every narrow named pane.
+  wrapped="transcript line"$'\n'"$titled"$'\n'"❯ list the inbox, read each msg"$'\n'"in numeric order, then mv it"$'\n'"into handled/"$'\n'"$rule"$'\n  ⏵⏵ auto mode on (shift+tab to cycle)'
+  assert_screen "named claude wrapped typed on herdr" pending "$CAPS_STYLED" "$wrapped" '' "$claude_idle"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$wrapped")
+  [ "$out" = 'list the inbox, read each msg in numeric order, then mv it into handled/' ] \
+    || fail "named claude wrapped composer should extract the whole typed text, got '$out'"
+  # Different pending text in the same composer reads back as itself, so a
+  # payload comparison still refuses Enter on it.
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "${wrapped/in numeric order/captain draft}")
+  [ "$out" = 'list the inbox, read each msg captain draft, then mv it into handled/' ] \
+    || fail "named claude wrapped composer should extract other pending text as-is, got '$out'"
+  # A glyph under a titled rule with a blank row, or more rows than a composer
+  # holds, before the next rule is not proven to be that rule's composer.
+  assert_screen "named claude glyph over a blank row stays unknown" unknown "$CAPS_STYLED" \
+    "transcript line"$'\n'"$titled"$'\n'"❯ old prompt"$'\n\n'"reply"$'\n'"$rule" '' "$claude_idle"
+  assert_screen "named claude glyph over a long region stays unknown" unknown "$CAPS_STYLED" \
+    "transcript line"$'\n'"$titled"$'\n'"❯ old prompt"$'\n'"r1"$'\n'"r2"$'\n'"r3"$'\n'"r4"$'\n'"r5"$'\n'"r6"$'\n'"r7"$'\n'"r8"$'\n'"$rule" '' "$claude_idle"
   # Pi non-regression: a titled rule over a blank row never proves a pi
   # composer, even with a live idle pi identity.
   assert_screen "titled pair over a blank row is not pi" unknown "$CAPS_STYLED" \
@@ -2151,25 +2171,44 @@ grok_weekly_limit_screen() {
 }
 
 test_grok_weekly_limit_choice_is_named_only_in_its_recorded_structure() {
-  local screen out rc sink
-  screen=$(grok_weekly_limit_screen)
-  out=$(fm_composer_blocking_dialog "$screen"); rc=$?
-  [ "$rc" -eq 0 ] || fail "the recorded Grok weekly-limit choice should match"
-  [ "$out" = 'Grok weekly-limit choice' ] || fail "dialog name was '$out'"
-  sink=$(mktemp)
-  FM_COMPOSER_DIALOG_SINK=$sink
-  out=$(fm_composer_classify_screen 'styled=1' "$screen")
-  [ "$out" != empty ] || fail "the weekly-limit choice must never read empty"
-  [ "$(cat "$sink")" = 'Grok weekly-limit choice' ] || fail "classify should note the choice, got '$(cat "$sink")'"
-  unset FM_COMPOSER_DIALOG_SINK
-  rm -f "$sink"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" \
-    '  ╭──────────────╮' '  │ ❯            │' '  ╰──────────────╯')"); rc=$?
-  [ "$rc" -eq 1 ] || fail "the choice's text quoted above a normal composer must not match"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" | grep -v 'Buy more credits')"); rc=$?
-  [ "$rc" -eq 1 ] || fail "the heading and footer without the first choice row must not match"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" | sed 's/You hit your weekly limit\./Note: You hit your weekly limit. Retry later/')"); rc=$?
-  [ "$rc" -eq 1 ] || fail "a heading buried in a sentence must not match"
+  local screen out rc sink suffix
+  for suffix in '  │  Ctrl+e:expand thinking' ''; do
+    screen="$(grok_weekly_limit_screen)$suffix"
+    out=$(fm_composer_blocking_dialog "$screen"); rc=$?
+    [ "$rc" -eq 0 ] || fail "the recorded Grok weekly-limit choice should match"
+    [ "$out" = 'Grok weekly-limit choice' ] || fail "dialog name was '$out'"
+    sink=$(mktemp)
+    FM_COMPOSER_DIALOG_SINK=$sink
+    out=$(fm_composer_classify_screen 'styled=1' "$screen")
+    [ "$out" != empty ] || fail "the weekly-limit choice must never read empty"
+    [ "$(cat "$sink")" = 'Grok weekly-limit choice' ] || fail "classify should note the choice, got '$(cat "$sink")'"
+    unset FM_COMPOSER_DIALOG_SINK
+    rm -f "$sink"
+    out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" \
+      '  ╭──────────────╮' '  │ ❯            │' '  ╰──────────────╯')"); rc=$?
+    [ "$rc" -eq 1 ] || fail "the choice's text quoted above a normal composer must not match"
+    out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" | grep -v 'Buy more credits')"); rc=$?
+    [ "$rc" -eq 1 ] || fail "the heading and footer without the first choice row must not match"
+    out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" | grep -v 'Try Again')"); rc=$?
+    [ "$rc" -eq 1 ] || fail "the heading and footer without the retry choice row must not match"
+    out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" | sed 's/You hit your weekly limit\./Note: You hit your weekly limit. Retry later/')"); rc=$?
+    [ "$rc" -eq 1 ] || fail "a heading buried in a sentence must not match"
+    out=$(fm_composer_blocking_dialog "$(printf '%s\n' "$screen" | sed 's/^/+ /')"); rc=$?
+    [ "$rc" -eq 1 ] || fail "a diff quoting the choice must not match"
+    out=$(fm_composer_blocking_dialog "$screen followed by prose."); rc=$?
+    [ "$rc" -eq 1 ] || fail "prose after the footer must not match"
+    out=$(fm_composer_blocking_dialog "$screen  │  quoted prose"); rc=$?
+    [ "$rc" -eq 1 ] || fail "an extra footer segment without a shortcut must not match"
+  done
+  for suffix in '  │  Ctrl+r:retry' \
+    '  │  Ctrl+e:expand thinking  │  Ctrl+r:retry' \
+    '  │  Ctrl+e:expand thinking  │  Ctrl+e:expand thinking'; do
+    out=$(fm_composer_blocking_dialog "$(grok_weekly_limit_screen)$suffix"); rc=$?
+    [ "$rc" -eq 1 ] || fail "an unrecorded or repeated shortcut suffix must not match"
+    [ -z "$out" ] || fail "a rejected shortcut suffix must print nothing, got '$out'"
+  done
+  out=$(fm_composer_blocking_dialog "$(grok_weekly_limit_screen) followed by prose"); rc=$?
+  [ "$rc" -eq 1 ] || fail "the legacy footer must not accept prose without a shortcut separator"
   pass "the Grok weekly-limit choice is named only in its recorded structure and never reads empty"
 }
 
@@ -2268,3 +2307,41 @@ test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_note_skips_the_match_when_no_sink_is_set
 test_quoted_exit_picker_text_is_not_a_dialog
 test_grok_weekly_limit_choice_is_named_only_in_its_recorded_structure
+
+# A composer taller than the capture window. An external send guard once
+# scanned an 18-row tail, missed the opening prompt glyph of a 34-row pasted
+# composer, and read it as empty; it reported the send as not delivered, so the
+# failure was safe. This classifier receives an equally short tail (the
+# FM_COMPOSER_CAPTURE_LINES window), so the same race must refuse here too:
+# with the composer's opening row cut off, no window may read `empty`, while
+# the same shapes with nothing typed still do.
+test_composer_taller_than_the_capture_window_never_reads_empty() {
+  local i rule top bottom body boxed caps screen shape out
+  local -a shapes=()
+  rule=$(printf '─%.0s' $(seq 1 60))
+  top="╭$(printf '─%.0s' $(seq 1 58))╮"
+  bottom="╰$(printf '─%.0s' $(seq 1 58))╯"
+  body=''
+  boxed=''
+  for i in $(seq 2 34); do
+    body+=$(printf '  pasted order line %02d keeps going' "$i")$'\n'
+    boxed+=$(printf '│   pasted order line %02d keeps going%25s│' "$i" '')$'\n'
+  done
+  shapes+=("codex|$(printf 'old transcript\n› pasted order line 01\n%s\n  gpt-5 high · 80%% context left' "$body")")
+  shapes+=("claude|$(printf 'transcript\n%s\n❯ pasted order line 01\n%s%s\n  ? for shortcuts' "$rule" "$body" "$rule")")
+  shapes+=("boxed|$(printf 'transcript\n%s\n│ > pasted order line 01%37s│\n%s%s' "$top" '' "$boxed" "$bottom")")
+  for caps in "$CAPS_PLAIN" "$CAPS_STYLED_NOID"; do
+    for shape in "${shapes[@]}"; do
+      screen=$(printf '%s\n' "${shape#*|}" | tail -n "$FM_COMPOSER_CAPTURE_LINES")
+      out=$(fm_composer_classify_screen "$caps" "$screen")
+      [ "$out" != empty ] || fail "${shape%%|*} composer cut by a ${FM_COMPOSER_CAPTURE_LINES}-row window read empty (caps ${caps//$'\n'/,})"
+      out=$(LC_ALL=C fm_composer_classify_screen "$caps" "$screen")
+      [ "$out" != empty ] || fail "${shape%%|*} composer cut by the window read empty under LC_ALL=C"
+    done
+    assert_screen "empty codex control" empty "$caps" $'old transcript\n› \n\n  gpt-5 high · 80% context left'
+    assert_screen "empty claude control" empty "$caps" "$(printf 'transcript\n%s\n❯ \n%s\n  ? for shortcuts' "$rule" "$rule")"
+  done
+  pass "composer: a composer taller than the capture window never reads empty, and the same empty shapes still do"
+}
+
+test_composer_taller_than_the_capture_window_never_reads_empty

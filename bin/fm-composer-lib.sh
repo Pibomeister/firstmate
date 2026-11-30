@@ -2280,19 +2280,34 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
 
 # _fm_composer_bare_rule_sandwich: 0 when bare agent-glyph <row> sits in its
 # own titled composer: a titled rule directly above it and the screen's only
-# unmatched separator directly below it, which is that composer's closing rule.
+# unmatched separator below it, which is that composer's closing rule. Input
+# longer than the pane wraps, so the rows between the glyph row and the
+# closing rule may be its wrap rows: contiguous, non-blank, edge-free, and no
+# more than the FM_COMPOSER_PI_MAX_LINES bound a separator pair accepts.
 #
 # The cursorless staleness rule reads an unmatched separator BELOW a candidate
 # as proof the candidate is scrollback. A titled top rule never opens the
 # separator pair, so the composer's own closing rule becomes that unmatched
-# separator and a genuinely idle composer read `unknown`. Adjacency on BOTH
-# edges keeps the staleness rule intact everywhere else: a glyph stranded in
-# scrollback has transcript rows, not its own rules, around it.
+# separator and a genuinely idle composer read `unknown`. The titled rule
+# directly above and an unbroken wrap region down to the rule keep the
+# staleness rule intact everywhere else: a glyph stranded in scrollback has
+# transcript rows, not its own rules, around it.
 _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
-  local plain=$1 row=$2 above below
+  local plain=$1 row=$2 above below close next max
   [ "$row" -ge 1 ] || return 1
-  [ "$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR" -eq "$((row + 1))" ] || return 1
-  below=$(_fm_composer_screen_row "$((row + 1))" "$plain")
+  close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR
+  max=$FM_COMPOSER_PI_MAX_LINES
+  case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
+  [ "$close" -gt "$row" ] && [ "$((close - row))" -le "$max" ] || return 1
+  next=$((row + 1))
+  while [ "$next" -lt "$close" ]; do
+    below=$(_fm_composer_screen_row "$next" "$plain")
+    fm_composer_normalize_trim_var below
+    [ -n "$below" ] || return 1
+    fm_composer_row_has_edge "$below" && return 1
+    next=$((next + 1))
+  done
+  below=$(_fm_composer_screen_row "$close" "$plain")
   fm_composer_normalize_trim_var below
   _fm_composer_pi_separator_row "$below" || return 1
   above=$(_fm_composer_screen_row "$((row - 1))" "$plain")
@@ -2544,9 +2559,9 @@ EOF
 
 # fm_composer_blocking_dialog: name a screen whose next Enter would answer it.
 # Prints the name and returns 0 only for the recorded structure of a known dialog:
-# the heading on its own line, then its selected row alone on a row, with the
-# recorded footer as the last non-blank row. A heading buried in a sentence,
-# or a last line that only starts with the same words, is not that dialog.
+# the heading on its own line, then its choice rows, with the recorded footer
+# as the last non-blank row. A heading buried in a sentence, or prose after the footer,
+# is not that dialog.
 # The strings alone are not enough, because a diff, a note, or a test fixture
 # on the pane can quote all of them above a normal composer. A miss returns 1
 # and prints nothing.
@@ -2569,8 +2584,9 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
   if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
     /^[ \t]*┃[ \t]+You hit your weekly limit\.[ \t\r]*$/ { heading = 1 }
     heading && /^[ \t]*┃[ \t]+1 \(○\) Buy more credits([ \t]|$)/ { selected = 1 }
+    selected && /^[ \t]*┃[ \t]+2 \(○\) Try Again([ \t]|$)/ { retry = 1 }
     /[^ \t\r]/ { last = $0 }
-    END { exit !(selected && last ~ /^[ \t]*Tab:next answer[ \t]+│[ \t]+Esc:scrollback[ \t]+│[ \t]+Shift\+x:dismiss[ \t\r]*$/) }
+    END { exit !(retry && last ~ /^[ \t]*Tab:next answer[ \t]+│[ \t]+Esc:scrollback[ \t]+│[ \t]+Shift\+x:dismiss([ \t]+│[ \t]+Ctrl\+e:expand thinking)?[ \t\r]*$/) }
   '; then
     printf '%s' 'Grok weekly-limit choice'
     return 0

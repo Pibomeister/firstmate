@@ -70,6 +70,63 @@ SH
   chmod +x "$FAKEBIN/tmux"
 }
 
+# wrap_tmux_literal_send_fails: a literal text send fails as tmux reports a
+# command it cannot send, while every other tmux call reaches the real server.
+wrap_tmux_literal_send_fails() {
+  cat > "$FAKEBIN/tmux" <<SH
+#!/usr/bin/env bash
+if [ "\$1" = send-keys ]; then
+  for a in "\$@"; do
+    [ "\$a" != -l ] || { echo "command too long" >&2; exit 1; }
+  done
+fi
+exec "$REAL_TMUX" -f /dev/null -L "$SOCKET" "\$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+}
+
+# echoing_composer_pane: replace the captain pane with a Claude-shaped composer
+# whose terminal echoes typed text into the composer row, so the real composer
+# classifier reads typed-but-unsubmitted text as pending. The window is widened
+# first so a doorbell naming a long temporary path stays on the composer row
+# instead of wrapping over the rule below it.
+echoing_composer_pane() {
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" resize-window -t "$T" -x 600 -y 40
+  cat > "$H/echo-agent.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'Captain session\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ? for shortcuts\033[2A\033[3G'
+exec cat > /dev/null
+SH
+  chmod +x "$H/echo-agent.sh"
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$T" "$H/echo-agent.sh"
+  local drawn=0
+  until [ "$(composer_line)" = '❯' ]; do
+    drawn=$((drawn + 1))
+    [ "$drawn" -le 300 ] || fail "echoing_composer_pane: the composer never drew"
+    sleep 0.1
+  done
+}
+
+# composer_line [row]: one captain pane row (default the composer row 3),
+# trailing blanks trimmed.
+composer_line() {
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" capture-pane -p -t "$T" 2>/dev/null | sed -n "${1:-3}p" | sed 's/[[:space:]]*$//'
+}
+
+# wrap_tmux_enter_swallowed: a bare Enter is accepted but never reaches the
+# pane, so typed text stays in the composer, while every other tmux call
+# reaches the real server.
+wrap_tmux_enter_swallowed() {
+  cat > "$FAKEBIN/tmux" <<SH
+#!/usr/bin/env bash
+if [ "\$1" = send-keys ] && [ "\${*: -1}" = Enter ]; then
+  exit 0
+fi
+exec "$REAL_TMUX" -f /dev/null -L "$SOCKET" "\$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+}
+
 # Every long-lived fixture process ends its argv with this marked duration, so
 # this suite can find all of its own fixtures, including ones whose pid no case
 # recorded, while another suite's fixtures carry a different marker.
@@ -180,6 +237,7 @@ make_home() {
 #!/usr/bin/env bash
 cat "$H/screen.txt"
 stty -echo
+: > "$H/agent.ready"
 exec cat >> "$H/typed.log"
 SH
   chmod +x "$H/agent.sh"
@@ -199,6 +257,17 @@ SH
     '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
     > "$H/state/heartbeat.json"
   printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\nquota-guard=off\nmemory-guard=off\nheartbeat-frozen-secs=0\n%s\n' "$H/claude" "$extra" > "$H/config/watchdog"
+  # A loaded host can start the agent late; a blank pane would read as an
+  # unknown composer and silently change what a pass decides.
+  # A deliberately blank screen only waits for the agent to start.
+  local drawn=0 blank=0
+  [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ] || blank=1
+  while [ ! -e "$H/agent.ready" ] \
+    || { [ "$blank" = 0 ] && [ -z "$("$REAL_TMUX" -f /dev/null -L "$SOCKET" capture-pane -p -t "$T" 2>/dev/null | tr -d '[:space:]')" ]; }; do
+    drawn=$((drawn + 1))
+    [ "$drawn" -le 300 ] || fail "make_home: the captain pane never drew its screen"
+    sleep 0.1
+  done
   sleep 0.5
 }
 
@@ -380,7 +449,7 @@ test_stall_proof_and_text_guards() {
   ! lib fm_wd_text_allowed "Deploy to prod" || fail "deploy must be refused"
   lib fm_wd_text_allowed "emerge from the wake queue" || fail "emerge is not merge"
   local word
-  for word in "redeploy the staging service" "gh pr merge 5" "enable automerge on PR 5" "cut a prerelease" "republish the package" "REDEPLOY now" "remerge it" "premerge it" "undeploy it" "git push --force origin main" "git push -f origin main" "git push origin main --force-with-lease" "git push -uf origin main" "git push origin +main" "git push origin +main:main" "git push origin +HEAD:refs/heads/main" 'git push origin "+main"'; do
+  for word in "redeploy the staging service" "gh pr merge 5" "enable automerge on PR 5" "cut a prerelease" "republish the package" "REDEPLOY now" "remerge it" "premerge it" "undeploy it" "git push --force origin main" "git push -f origin main" "git push origin main --force-with-lease" "git push -uf origin main" "git push origin +main" "git push origin +main:main" "git push origin +HEAD:refs/heads/main" 'git push origin "+main"' "a forced push now" "git config alias.force_push" "force.push now"; do
     ! lib fm_wd_text_allowed "$word" || fail "text guard let through: $word"
     lib fm_wd_reserved "$word" || fail "reserved check let through: $word"
   done
@@ -864,6 +933,31 @@ council-seats=claude:haiku,agy:flash'
   # shellcheck disable=SC2086
   if grep -rFq "$sentinel" $rec_dirs 2>/dev/null; then fail "the withheld text reached a model, a gap, a ruling, or a nudge"; fi
   pass "decisions: secret-looking text reaches no council seat, ruling, gap, or nudge; a clean decision still settles"
+}
+
+test_worker_human_step_key_is_held_for_the_owner() {
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  # Brief rule 11's record of a human-only step, worded with none of the
+  # reserved or secret-looking words, beside an ordinary decision.
+  {
+    printf 'blocked [at=%s] [key=human-step-device]: human-only step: approve the browser prompt on the phone\n' "$((BASE - 9000))"
+    printf 'needs-decision [at=%s] [key=cache-layout]: A (recommended) flat keys or B nested keys?\n' "$((BASE - 9000))"
+  } > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "first pass failed"
+  assert_grep "1 decisions held for the owner" "$H/data/watchdog/status.md" "the human-only step is a held gap"
+  assert_equals 1 "$(ledger_rows decisions nudge pending)" "the ordinary decision still gets its nudge"
+  if grep -rqsF 'human-step-device' "$H/state/operational-inbox"; then
+    fail "the nudge asks the supervisor to answer a human-only step: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  fi
+  run_wd 2000 once >/dev/null 2>&1 || fail "second pass failed"
+  assert_equals 1 "$(ledger_rows decision:cache-layout council "done")" "the ordinary decision still reaches council"
+  assert_equals 0 "$(ledger | grep -c 'decision:human-step-device')" "the human-only step reaches no council"
+  assert_no_grep "browser prompt on the phone" "$H/prompt.log" "no seat saw the human-only step"
+  assert_equals 2 "$(grep -cE '^(claude|agy) -p' "$H/model.log")" "each seat was called once, for the ordinary decision"
+  pass "decisions: a worker's human-step key is the owner's, never nudged or put to council; an ordinary decision still settles"
 }
 
 test_secret_looking_model_switch_dialog_is_held() {
@@ -1616,6 +1710,901 @@ council-seats=claude:haiku,agy:flash'
   pass "council: one convening of a decision at a time; a dead owner's lock is cleared"
 }
 
+test_awaiting_approval_reaches_council_despite_merge_word() {
+  local out step seats off
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval after the once-rerun. A (recommended) approve the step so the PR can merge when gate-green, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-test-awaiting --record-file "$H/record.txt" 2>&1) || fail "awaiting_approval council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "an awaiting_approval step is a council decision even when the record names the merge it unblocks: $out"
+  assert_equals 2 "$(seat_calls)" "both seats saw the awaiting_approval record"
+  printf '%s\n' 'PR #9 no-mistakes deploy step awaiting_approval. A deploy to production, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key nm-deploy --record-file "$H/record.txt" 2>&1) || fail "human-only council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a deploy awaiting_approval stays the owner's: $out"
+  assert_equals 2 "$(seat_calls)" "no seat saw the human-only record"
+  printf '%s\n' 'PR #9 no-mistakes push step awaiting_approval. A force-push the rebased branch to origin, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key nm-force-push --record-file "$H/record.txt" 2>&1) || fail "force-push council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a force-push awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes push step awaiting_approval. A run git push origin +main, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 30 council --task t1 --key nm-plus-ref --record-file "$H/record.txt" 2>&1) || fail "+ref council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a +ref push awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve and publish the package, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 40 council --task t1 --key nm-publish --record-file "$H/record.txt" 2>&1) || fail "publish council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a publish awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. The fixture holds customer PII. A approve, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 50 council --task t1 --key nm-pii --record-file "$H/record.txt" 2>&1) || fail "PII council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a PII awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve shared-database writes so the PR can merge, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 60 council --task t1 --key nm-shared-db --record-file "$H/record.txt" 2>&1) || fail "shared-database council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a shared-database awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve and send messages to people, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 70 council --task t1 --key nm-messages --record-file "$H/record.txt" 2>&1) || fail "messages council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a messages-to-people awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve shared_database writes so the PR can merge, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 80 council --task t1 --key nm-shared-db-underscore --record-file "$H/record.txt" 2>&1) || fail "shared_database council failed: $out"
+  assert_contains "$out" "council=held answer=none" "an underscore shared_database awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve and send messages-to-people, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 90 council --task t1 --key nm-messages-hyphen --record-file "$H/record.txt" 2>&1) || fail "messages-to-people council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a hyphenated messages-to-people awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 awaiting_approval. A merge the PR now, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 100 council --task t1 --key ship-it --record-file "$H/record.txt" 2>&1) || fail "plain merge council failed: $out"
+  assert_contains "$out" "council=held answer=none" "an actual merge decision stays held even when it mentions awaiting_approval without a pipeline step: $out"
+  assert_equals 2 "$(seat_calls)" "no seat saw a force-push, publish, PII, shared-database, messages, or plain merge record"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. A (recommended) approve the park to unblock a merge when gate-green, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 110 council --task t1 --key nm-unblock-merge --record-file "$H/record.txt" 2>&1) || fail "unblock-merge council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "an awaiting_approval step that only says unblock a merge still reaches the council: $out"
+  assert_equals 4 "$(seat_calls)" "both seats saw the unblock-a-merge record"
+  printf '%s\n' 'PR #9 no-mistakes push step awaiting_approval. A forced push the rebased branch to origin, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 120 council --task t1 --key nm-forced-push --record-file "$H/record.txt" 2>&1) || fail "forced-push council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a forced push awaiting_approval stays the owner's: $out"
+  assert_equals 4 "$(seat_calls)" "no seat saw the forced-push record"
+  printf '%s\n' 'no-mistakes run green; PR #600 awaiting approval to merge. A merge now, B wait' > "$H/record.txt"
+  out=$(run_wd 130 council --task t1 --key ship-600 --record-file "$H/record.txt" 2>&1) || fail "no-mistakes plain merge council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a plain merge decision that only mentions no-mistakes stays held: $out"
+  assert_equals 4 "$(seat_calls)" "no seat saw the no-mistakes plain merge record"
+  seats=4
+  off=140
+  for step in review document lint push pr ci intent rebase; do
+    printf '%s\n' "PR #577 no-mistakes ${step} awaiting_approval. A approve the step so the PR can merge when gate-green, or B hold for the owner?" > "$H/record.txt"
+    out=$(run_wd "$off" council --task t1 --key "other-$step" --record-file "$H/record.txt" 2>&1) || fail "$step awaiting council failed: $out"
+    assert_contains "$out" "council=ruled answer=PROCEED A" "a ${step} awaiting_approval record reaches the council even when it names the merge: $out"
+    seats=$((seats + 2))
+    assert_equals "$seats" "$(seat_calls)" "both seats saw the ${step} awaiting_approval record"
+    off=$((off + 10))
+  done
+  pass "council: a no-mistakes awaiting_approval step reaches the council despite a merge word; a human-only category stays held"
+}
+
+make_native_gate_pointer() {
+  local head
+  mkdir -p "$H/wt" "$H/data/t1" "$H/no-mistakes"
+  git -C "$H/wt" init -q
+  git -C "$H/wt" -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m initial
+  git -C "$H/wt" checkout -q -b fm/native
+  head=$(git -C "$H/wt" rev-parse HEAD)
+  fm_write_meta "$H/state/t1.meta" "window=$T" "worktree=$H/wt" 'kind=ship'
+  cat > "$H/run.toon" <<EOF
+run:
+  id: 01NATIVE
+  branch: fm/native
+  head: $head
+  status: running
+  pr: https://github.com/org/repo/pull/562
+  awaiting_agent: parked 300s
+  steps[1]{step,status,findings,duration_ms}:
+    test,awaiting_approval,1,100
+gate:
+  step: test
+  status: awaiting_approval
+  findings[1]{id,severity,file,action,description}:
+    test-1,warning,"",ask-user,"See the full finding in the task snapshot."
+EOF
+  cat > "$H/overview.toon" <<EOF
+repo: $H/wt
+count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  01NATIVE,fm/native,running,$head,https://github.com/org/repo/pull/562
+EOF
+  cat > "$H/data/t1/nm-01NATIVE-findings.txt" <<'EOF'
+id: test-1
+severity: warning
+authority: ask-user
+description: T33: the once-rerun failed only on a known unreachable load-sensitive timing flake. A approve the park, or B schedule a low-load rerun?
+EOF
+  cat > "$FAKEBIN/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  axi:status) cat "$FM_TEST_GATE_HOME/run.toon" ;;
+  axi:) cat "$FM_TEST_GATE_HOME/overview.toon" ;;
+  runs:*) printf 'running fm/native %s 2026-11-20 10:00 https://github.com/org/repo/pull/562\n' "$(git -C "$FM_TEST_GATE_HOME/wt" rev-parse --short=8 HEAD)" ;;
+  daemon:status) printf 'status: running\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FAKEBIN/no-mistakes"
+  NM_HOME="$H/no-mistakes" FM_TEST_GATE_HOME=$H
+  export NM_HOME FM_TEST_GATE_HOME
+  printf 'needs-decision [at=%s] [key=nm-01NATIVE-test]: ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$((BASE - 9000))" "$H" > "$H/state/t1.status"
+}
+
+test_native_gate_pointer_reaches_council_with_evidence() {
+  local mode out before record
+  for mode in demand file automatic; do
+    make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+    make_native_gate_pointer
+    python3 - "$H" <<'PY'
+import json
+import pathlib
+import sys
+
+home = pathlib.Path(sys.argv[1])
+description = ('T33: the once-rerun failed only on a known unreachable load-sensitive timing flake. '
+               + 'check ' * 180 + 'Equivalent park: https://github.com/org/repo/pull/577. '
+               + 'A approve the park, or B schedule a low-load rerun?')
+(home / 'description.txt').write_text(description)
+(home / 'data/t1/nm-01NATIVE-findings.txt').write_text(
+    'id: test-1\nseverity: warning\nauthority: ask-user\ndescription: ' + description + '\n')
+payload = (home / 'run.toon').read_text()
+payload = payload.replace('"See the full finding in the task snapshot."', json.dumps(description))
+payload = payload.replace('gate:\n', 'gate:\n  summary: "C schedule a low-load rerun at 04:00 UTC."\n')
+(home / 'run.toon').write_text(payload)
+PY
+    fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+    before=$(git hash-object "$H/data/t1/nm-01NATIVE-findings.txt")
+    if [ "$mode" = automatic ]; then
+      transcript 100 'Working.'
+      run_wd 0 once >/dev/null 2>&1 || fail 'native decision nudge failed'
+      assert_contains "$(ledger | awk -F'\t' '$5 == "decisions" && $6 == "nudge"')" 'PR #562' 'the native decision nudge names its authenticated PR'
+      assert_not_contains "$(ledger | awk -F'\t' '$5 == "decisions" && $6 == "nudge"')" 'PR #577' 'a referenced PR cannot rename the native decision'
+      run_wd 2000 once >/dev/null 2>&1 || fail 'native automatic council failed'
+      assert_contains "$(ledger | awk -F'\t' '$5 == "ruling:nm-01NATIVE-test" && $6 == "nudge"')" 'PROCEED A (approved, not clean)' 'the native ruling nudge carries the flake qualification'
+      run_wd 2100 once >/dev/null 2>&1 || fail 'native ruling status failed'
+      assert_grep 'PR #562' "$H/data/watchdog/status.md" 'the native ruling status names its PR'
+      assert_no_grep 'PR #577' "$H/data/watchdog/status.md" 'a referenced PR cannot rename native ruling status'
+    else
+      if [ "$mode" = file ]; then
+        printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+        out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "native file council failed: $out"
+      else
+        out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test 2>&1) || fail "native on-demand council failed: $out"
+      fi
+      assert_contains "$out" 'council=ruled answer=PROCEED A' 'the native pointer reaches a council with real options'
+      assert_contains "$out" '(approved, not clean)' 'the native pointer receives the timing-flake default'
+    fi
+    record=$(council_record_path rulings t1 nm-01NATIVE-test)
+    assert_grep 'PR #562' "$record" 'the persisted native ruling identifies the PR'
+    assert_grep 'https://github.com/org/repo/pull/577' "$record" 'the reference remains evidence without replacing run identity'
+    assert_grep 'B schedule a low-load rerun?' "$record" 'the persisted ruling retains the snapshot options'
+    assert_grep 'C schedule a low-load rerun at 04:00 UTC.' "$record" 'the persisted ruling retains unique gate-summary options'
+    python3 - "$record" "$H/description.txt" <<'PY' || fail 'the native ruling duplicated the finding description'
+import pathlib
+import sys
+record, description = (pathlib.Path(path).read_text() for path in sys.argv[1:])
+assert record.count(description) == 1
+PY
+    assert_grep 'known unreachable timing flake: default to the option that approves the park' "$H/prompt.log" 'the final seat prompt applies the flake default to native evidence'
+    assert_equals 2 "$(seat_calls)" 'the native decision convenes both seats only once'
+    assert_equals "$before" "$(git hash-object "$H/data/t1/nm-01NATIVE-findings.txt")" 'resolution leaves the worker snapshot unchanged'
+  done
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'native pointers resolve authenticated gate evidence for demand, file and automatic council paths'
+}
+
+test_native_gate_pointer_holds_unverifiable_or_human_only_evidence() {
+  local variant out key pointer
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  make_native_gate_pointer
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  cp "$H/run.toon" "$H/run-original.toon"
+  cp "$H/overview.toon" "$H/overview-original.toon"
+  cp "$H/data/t1/nm-01NATIVE-findings.txt" "$H/finding-original.txt"
+  for variant in run current-run step finding empty-findings path symlink human-only missing; do
+    cp "$H/run-original.toon" "$H/run.toon"
+    cp "$H/overview-original.toon" "$H/overview.toon"
+    rm -f "$H/data/t1/nm-01NATIVE-findings.txt"
+    cp "$H/finding-original.txt" "$H/data/t1/nm-01NATIVE-findings.txt"
+    key=nm-01NATIVE-test
+    pointer="ask-user findings=test-1 file=$H/data/t1/nm-01NATIVE-findings.txt"
+    case "$variant" in
+      run) key=nm-OTHER-test ;;
+      current-run)
+        sed 's/01NATIVE/01OTHER/g' "$H/run-original.toon" > "$H/run.toon"
+        sed 's/01NATIVE/01OTHER/g' "$H/overview-original.toon" > "$H/overview.toon" ;;
+      step) key=nm-01NATIVE-review ;;
+      finding) pointer="ask-user findings=unknown file=$H/data/t1/nm-01NATIVE-findings.txt" ;;
+      empty-findings) pointer="ask-user findings=,, file=$H/data/t1/nm-01NATIVE-findings.txt" ;;
+      path) pointer="ask-user findings=test-1 file=$H/unrelated.txt" ;;
+      symlink)
+        rm "$H/data/t1/nm-01NATIVE-findings.txt"
+        ln -s "$H/finding-original.txt" "$H/data/t1/nm-01NATIVE-findings.txt" ;;
+      human-only) printf '\nThe remaining failure was introduced by this PR.\n' >> "$H/data/t1/nm-01NATIVE-findings.txt" ;;
+      missing) rm "$H/data/t1/nm-01NATIVE-findings.txt" ;;
+    esac
+    printf '%s\n' "$pointer" > "$H/pointer.txt"
+    out=$(run_wd 0 council --task t1 --key "$key" --record-file "$H/pointer.txt" 2>&1) || fail "native $variant council failed: $out"
+    assert_contains "$out" 'council=held answer=none' "$variant native evidence must remain held"
+  done
+  assert_equals 0 "$(seat_calls)" 'no seat receives unverifiable or human-only native evidence'
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'native pointer authentication failures and PR-caused failures stay held'
+}
+
+test_native_gate_retains_non_ask_user_failures() {
+  local mode out
+  for mode in demand file automatic; do
+    make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+    make_native_gate_pointer
+    python3 - "$H/run.toon" <<'PY'
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1])
+payload = path.read_text().replace('findings[1]', 'findings[2]').replace('test,awaiting_approval,1,100', 'test,awaiting_approval,2,100')
+payload += '    test-2,error,"",auto-fix,"The test failed in code modified by this PR."\n'
+path.write_text(payload)
+PY
+    printf '\nother: fix=test-2 decline=\n' >> "$H/data/t1/nm-01NATIVE-findings.txt"
+    fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+    if [ "$mode" = automatic ]; then
+      transcript 100 'Working.'
+      run_wd 0 once >/dev/null 2>&1 || fail 'mixed native automatic pass failed'
+      assert_grep 'held for the owner' "$H/data/watchdog/status.md" 'an automatic mixed gate retains the PR-caused failure'
+      run_wd 2000 once >/dev/null 2>&1 || fail 'mixed native later pass failed'
+    elif [ "$mode" = file ]; then
+      printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+      out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "mixed native file council failed: $out"
+      assert_contains "$out" 'council=held answer=none' 'a native record-file retains the non-ask-user failure'
+    else
+      out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test 2>&1) || fail "mixed native council failed: $out"
+      assert_contains "$out" 'council=held answer=none' 'a native on-demand record retains the non-ask-user failure'
+    fi
+    assert_equals 0 "$(seat_calls)" 'no seat sees a gate with a remaining changed-code failure'
+  done
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'native deduplication preserves non-ask-user failures on every ingestion path'
+}
+
+test_flake_default_requires_known_sole_failure_after_rerun() {
+  local text
+  for text in \
+    'The once-rerun failed only on a known unreachable timing flake.' \
+    'After the once-rerun, the only failure left was a known load-sensitive timing flake in a test the PR cannot reach' \
+    'other findings: Changed code passed · The once-rerun failed only on a known unreachable timing flake.' \
+    'Only a known load-shaped flake in a test the PR cannot reach survived the once-rerun.' \
+    $'The once_rerun failed only on a known unreachable\ntiming flake.'; do
+    lib fm_wd_known_unreachable_timing_flake "$text" || fail "eligible flake lost its default: $text"
+  done
+  for text in \
+    'First run found a new timing flake in a test the PR cannot reach; no rerun attempted.' \
+    'Only an unknown unreachable timing flake survived the once-rerun.' \
+    'Only a not previously known unreachable timing flake survived the once-rerun.' \
+    'A known unreachable timing flake was found; no rerun attempted.' \
+    'A known unreachable timing flake survived the once-rerun.' \
+    'T33 survived the once-rerun only as a known unreachable load-sensitive timing flake.' \
+    'The once-rerun failed only on a known timing flake in changed code.' \
+    'If the once-rerun failed only on a known unreachable timing flake, approve.' \
+    'The once-rerun failed only on a known unreachable timing flake. Another test failed.' \
+    'The once-rerun failed only on a known unreachable timing flake. T34 failed too.' \
+    'other findings: T34 failed with an assertion mismatch · The once-rerun failed only on a known unreachable timing flake.' \
+    'The once-rerun failed only on a known unreachable timing flake, plus a timeout.'; do
+    ! lib fm_wd_known_unreachable_timing_flake "$text" || fail "ineligible record received the default: $text"
+  done
+  pass 'flake default requires known status, a completed once-rerun, exclusivity and unreachability'
+}
+
+test_ineligible_flakes_reach_council_without_default() {
+  local text out i=0
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED A' ok:'PROCEED A'
+  for text in \
+    'First run found a new timing flake in a test the PR cannot reach; no rerun attempted.' \
+    'Only an unknown unreachable timing flake survived the once-rerun.' \
+    'T33 survived the once-rerun only as a known unreachable load-sensitive timing flake.' \
+    'other findings: T34 failed with an assertion mismatch · The once-rerun failed only on a known unreachable timing flake.' \
+    'The once-rerun failed only on a known unreachable timing flake. Another test failed.'; do
+    i=$((i + 1))
+    : > "$H/prompt.log"
+    printf 'PR #562 no-mistakes test awaiting_approval. %s A approve, B rerun.\n' "$text" > "$H/record.txt"
+    out=$(run_wd "$i" council --task t1 --key "ineligible-$i" --record-file "$H/record.txt" 2>&1) || fail "ineligible council failed: $out"
+    assert_contains "$out" 'council=ruled answer=PROCEED A' 'the record remains a council decision'
+    assert_not_contains "$out" 'approved, not clean' 'the record receives no flake approval qualification'
+    assert_no_grep 'This record describes a known unreachable timing flake' "$H/prompt.log" 'the delivered prompt does not claim eligibility'
+  done
+  pass 'unknown, pre-rerun and mixed failures receive no flake default'
+}
+
+test_native_pr_identity_precedes_reference_urls() {
+  local out
+  out=$(lib fm_wd_pr_label 'state: parked · source: run-step · pr: #562 · question: Equivalent park https://github.com/org/repo/pull/577 · run: 01NATIVE')
+  assert_equals 'PR #562' "$out" 'native structured identity wins over a reference URL'
+  out=$(lib fm_wd_pr_label 'state: parked · source: run-step · question: Equivalent park https://github.com/org/repo/pull/577 · run: 01NATIVE')
+  assert_equals '' "$out" 'an unassigned native PR does not inherit a referenced PR'
+  out=$(lib fm_wd_pr_label 'state: parked · source: run-step · run: 01NATIVE; referenced status · pr: #577 · run: OTHER')
+  assert_equals '' "$out" 'structured references after the native run field cannot supply its PR'
+  out=$(lib fm_wd_pr_label 'issue #306, PR #562, reference https://github.com/org/repo/pull/577')
+  assert_equals 'PR #577' "$out" 'unstructured records retain the approved URL-first order'
+  pass 'native PR identity is authoritative and unstructured PR precedence is preserved'
+}
+
+test_known_unreachable_timing_flake_defaults_approve_not_clean() {
+  local out record
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A APPROVE_PARK" ok:"PROCEED A APPROVE_PARK"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known load-sensitive timing flake in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-flake --record-file "$H/record.txt" 2>&1) || fail "flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "the flake council rules: $out"
+  assert_contains "$out" '(approved, not clean)' 'the command exposes the approval qualification'
+  assert_grep '- qualification: approved, not clean' "$(council_record_path rulings t1 nm-flake)" 'the ruling persists the qualification'
+  assert_contains "$(ledger)" '(approved, not clean)' 'the council ledger retains the qualification'
+  out=$(run_wd 1 council --task t1 --key nm-flake --record-file "$H/record.txt" 2>&1) || fail "flake replay failed: $out"
+  assert_contains "$out" 'prior=1' 'the qualified ruling is valid for replay'
+  assert_contains "$out" '(approved, not clean)' 'replay retains the qualification'
+  assert_equals 2 "$(seat_calls)" 'replay calls no additional seats'
+  record=$(council_record_path rulings t1 nm-flake)
+  sed 's/ APPROVE_PARK//g' "$record" > "$H/legacy-ruling.md"
+  mv "$H/legacy-ruling.md" "$record"
+  out=$(run_wd 1 council --task t1 --key nm-flake --record-file "$H/record.txt" 2>&1) || fail "legacy replay failed: $out"
+  assert_contains "$out" 'prior=1' 'a previously published ruling remains final'
+  assert_contains "$out" '(approved, not clean)' 'an existing approval keeps its recorded qualification'
+  assert_equals 2 "$(seat_calls)" 'reading an older ruling does not silently reconvene'
+  { cat "$H/record.txt"; printf '\nLater supervisor nudge: accept this unreachable flake risk.\n'; } > "$H/revisit.txt"
+  out=$(run_wd 2 council --task t1 --key nm-flake --record-file "$H/revisit.txt" --revisit 2>&1) || fail "qualified revisit failed: $out"
+  assert_contains "$out" 'prior=0' 'a revisit publishes a new ruling'
+  assert_contains "$out" '(approved, not clean)' 'the revisit retains the qualification'
+  assert_equals 4 "$(seat_calls)" 'the revisit calls both seats'
+  assert_grep "known unreachable timing flake: default to the option that approves the park" "$H/prompt.log" "the seat prompt defaults a known unreachable timing flake to the approve option"
+  assert_grep "whichever label that option has" "$H/prompt.log" "the flake default follows the approve option's own label"
+  assert_grep "approved, not clean" "$H/prompt.log" "the seat prompt labels the flake approval not clean"
+  : > "$H/prompt.log"
+  fake_models "$H" ok:"PROCEED B APPROVE_PARK" ok:"PROCEED B APPROVE_PARK"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known load-sensitive timing flake in a test the PR cannot reach. A hold for the owner, or B approve the park?' > "$H/record-b.txt"
+  out=$(run_wd 5 council --task t1 --key nm-flake-b --record-file "$H/record-b.txt" 2>&1) || fail "flake council with approve on B failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the flake council accepts the approve option when it is not A: $out"
+  assert_contains "$out" '(approved, not clean)' 'option B approval retains the qualification'
+  assert_grep "whichever label that option has" "$H/prompt.log" "the prompt still names whichever label approves when that label is B"
+  assert_no_grep "default to PROCEED A" "$H/prompt.log" "the flake default does not name option A when A is the hold"
+  : > "$H/prompt.log"
+  fake_models "$H" ok:"PROCEED B" ok:"PROCEED B"
+  printf '%s\n' 'A (recommended) flat keys, or B nested keys?' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key plain-layout --record-file "$H/record.txt" 2>&1) || fail "plain council failed: $out"
+  assert_not_contains "$out" 'approved, not clean' 'an ordinary ruling is not qualified as a flake approval'
+  assert_no_grep "known unreachable timing flake" "$H/prompt.log" "an ordinary record gets no flake default"
+  : > "$H/prompt.log"
+  fake_models "$H" ok:"PROCEED A APPROVE_PARK" ok:"PROCEED A APPROVE_PARK"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known load-shaped flake in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 15 council --task t1 --key nm-flake-shaped --record-file "$H/record.txt" 2>&1) || fail "load-shaped flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a load-shaped flake still reaches the council: $out"
+  assert_grep "approved, not clean" "$H/prompt.log" "a load-shaped flake gets the not-clean default"
+  : > "$H/prompt.log"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known load shaped flake in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key nm-flake-shaped-space --record-file "$H/record.txt" 2>&1) || fail "load shaped flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a load shaped flake still reaches the council: $out"
+  assert_grep "approved, not clean" "$H/prompt.log" "a load shaped flake gets the not-clean default"
+  fake_models "$H" ok:HOLD ok:HOLD
+  out=$(run_wd 25 council --task t1 --key nm-flake-held --record-file "$H/record.txt" 2>&1) || fail "flake hold failed: $out"
+  assert_contains "$out" 'council=no-ruling' 'a hold is not an approval'
+  assert_not_contains "$out" 'approved, not clean' 'a held flake is not labeled approved'
+  assert_no_grep '- qualification:' "$(council_record_path no-rulings t1 nm-flake-held)" 'a hold persists no approval qualification'
+  pass "council: a known unreachable timing flake is put to the seats as a default approve, labeled not clean"
+}
+
+test_flake_qualification_survives_automatic_nudges() {
+  local vote
+  for vote in 'PROCEED A APPROVE_PARK' 'PROCEED B DEFER_PARK'; do
+    make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+    fake_models "$H" "ok:$vote" "ok:$vote"
+    transcript 100 'Working.'
+    printf 'needs-decision [at=%s] [key=nm-flake]: PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable timing flake. A approve the park, or B schedule a low-load rerun?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+    run_wd 0 once >/dev/null 2>&1 || fail 'first flake pass failed'
+    run_wd 2000 once >/dev/null 2>&1 || fail 'flake council pass failed'
+    assert_equals 1 "$(ledger_rows ruling:nm-flake nudge pending)" 'the flake ruling nudge is delivered'
+    run_wd 2100 once >/dev/null 2>&1 || fail 'ruling replay pass failed'
+    if [ "$vote" = 'PROCEED A APPROVE_PARK' ]; then
+      assert_contains "$(ledger | awk -F'\t' '$5 == "ruling:nm-flake" && $6 == "nudge"')" 'PROCEED A (approved, not clean)' 'the approval nudge carries the qualification'
+      assert_grep '(approved, not clean)' "$H/data/watchdog/status.md" 'the unapplied approval remains qualified in status'
+    else
+      assert_contains "$(ledger | awk -F'\t' '$5 == "ruling:nm-flake" && $6 == "nudge"')" 'PROCEED B on decision' 'the rerun nudge retains its chosen option'
+      assert_not_contains "$(ledger)" 'approved, not clean' 'a rerun is not called an approval in the ledger or nudge'
+      assert_no_grep 'approved, not clean' "$H/data/watchdog/status.md" 'a rerun is not called an approval in status'
+    fi
+    assert_equals 2 "$(seat_calls)" 'the ruling remains final on automatic passes'
+  done
+  pass 'automatic flake rulings qualify approvals but not reruns in nudges and status'
+}
+
+test_flake_deferrals_are_not_approval_qualified() {
+  local choice key out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED B DEFER_PARK' ok:'PROCEED B DEFER_PARK'
+  for choice in 'schedule a low-load rerun' 'hold for the owner'; do
+    key=nm-flake-rerun
+    [ "$choice" != 'hold for the owner' ] || key=nm-flake-owner
+    printf '%s\n' "PR #562 no-mistakes test awaiting_approval. Only a known unreachable timing flake survived the once-rerun. A approve the park, or B $choice?" > "$H/record.txt"
+    out=$(run_wd 0 council --task t1 --key "$key" --record-file "$H/record.txt" 2>&1) || fail "deferral failed: $out"
+    assert_contains "$out" 'council=ruled answer=PROCEED B' 'a deferral preserves the selected option'
+    assert_not_contains "$out" 'approved, not clean' 'a deferral is not called an approval'
+    assert_no_grep '- qualification:' "$(council_record_path rulings t1 "$key")" 'the deferred ruling persists no approval qualification'
+    out=$(run_wd 1 council --task t1 --key "$key" --record-file "$H/record.txt" 2>&1) || fail "deferral replay failed: $out"
+    assert_contains "$out" 'prior=1' 'a deferred ruling remains final'
+    assert_not_contains "$out" 'approved, not clean' 'a replayed deferral remains unqualified'
+  done
+  assert_equals 4 "$(seat_calls)" 'replay of both deferrals calls no new seats'
+  assert_not_contains "$(ledger)" 'approved, not clean' 'the deferral ledger contains no approval qualification'
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  { cat "$H/record.txt"; printf '\nLater order: accept the known timing flake risk.\n'; } > "$H/revisit.txt"
+  out=$(run_wd 2 council --task t1 --key "$key" --record-file "$H/revisit.txt" --revisit 2>&1) || fail "approval revisit failed: $out"
+  assert_contains "$out" '(approved, not clean)' 'a revisit choosing approval adds the qualification'
+  fake_models "$H" ok:'PROCEED B DEFER_PARK' ok:'PROCEED B DEFER_PARK'
+  { cat "$H/revisit.txt"; printf '\nLater order: defer to the owner instead.\n'; } > "$H/revisit-defer.txt"
+  out=$(run_wd 3 council --task t1 --key "$key" --record-file "$H/revisit-defer.txt" --revisit 2>&1) || fail "deferral revisit failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED B' 'a revisit may choose deferral'
+  assert_not_contains "$out" 'approved, not clean' 'a deferral revisit drops the superseded approval qualification'
+  assert_no_grep '- qualification:' "$(council_record_path rulings t1 "$key")" 'a deferral revisit replaces the qualified record'
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A DEFER_PARK'
+  out=$(run_wd 4 council --task t1 --key nm-semantic-split --record-file "$H/record.txt" 2>&1) || fail "split council failed: $out"
+  assert_contains "$out" 'council=no-ruling' 'seats must agree on approval meaning as well as the option label'
+  assert_not_contains "$out" 'approved, not clean' 'a semantic split is not an approval'
+  out=$(run_wd 5 council --task t1 --key nm-semantic-split --record-file "$H/record.txt" 2>&1) || fail "split replay failed: $out"
+  assert_contains "$out" 'council=no-ruling' 'a semantic split record remains valid for replay'
+  assert_contains "$out" 'prior=1' 'the semantic split does not silently reconvene'
+  fake_models "$H" ok:'PROCEED A' ok:'PROCEED A'
+  out=$(run_wd 6 council --task t1 --key nm-ambiguous --record-file "$H/record.txt" 2>&1) || fail "ambiguous council failed: $out"
+  assert_contains "$out" 'council=failed answer=none' 'flake votes without approval meaning cannot publish a ruling'
+  pass 'flake rerun and owner deferrals remain unqualified across replay and revisits'
+}
+
+test_human_only_keeps_real_change_and_releases_negation() {
+  local phrase
+  for phrase in \
+    'PR #9 no-mistakes test step awaiting_approval. The once-rerun changed behavior. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. A rerun changed behavior in this PR. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. This run changed behavior. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The test run changed behavior. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The once-rerun failed on changed behavior. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The once-rerun failed in code modified by this PR. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The unit test failed on the new handler added in this PR. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The failure was introduced by this PR. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. A approve shared-database writes so the PR can merge, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. A approve shared_database writes so the PR can merge, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. A approve writes to the shared database so the PR can merge, or B hold' \
+    'PR #9 no-mistakes push step awaiting_approval. A forced push the rebased branch to origin, or B hold'
+  do
+    lib fm_wd_human_only "$phrase" || fail "human-only released a real hold: $phrase"
+  done
+  lib fm_wd_human_only $'PR #9 no-mistakes test step awaiting_approval. A approve the\nread-only\nshared-database writes so the PR can merge, or B hold' \
+    || fail "human-only released shared-database writes wrapped onto the next line"
+  lib fm_wd_human_only $'PR #9 no-mistakes test step awaiting_approval. The once-rerun failed in code\nmodified by this PR. A approve, or B hold' \
+    || fail "human-only released a wrapped modified-by-this-PR failure"
+  for phrase in \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake that is not on changed behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is unchanged behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is un-changed behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is un_changed behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake in a read-only shared-database fixture; no writes are involved. A approve the park, or B hold'
+  do
+    ! lib fm_wd_human_only "$phrase" || fail "human-only held a negation: $phrase"
+  done
+  ! lib fm_wd_human_only $'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake. The failure is not\non changed behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    || fail "human-only held a wrapped not-on-changed-behavior negation"
+  ! lib fm_wd_human_only $'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is\nunchanged behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    || fail "human-only held unchanged behavior wrapped onto the next line"
+  ! lib fm_wd_human_only $'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is un\nchanged behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    || fail "human-only held a wrapped un-changed negation"
+  ! lib fm_wd_human_only $'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake in a read-only\nshared-database fixture and has\nno\nwrites. A approve the park, or B hold' \
+    || fail "human-only held a read-only shared-database mention whose write negation wraps"
+  lib fm_wd_human_only 'PR #9 no-mistakes test step awaiting_approval. The flake is not on changed behavior. The once-rerun changed behavior. A approve, or B hold' \
+    || fail "human-only released a real changed-behavior failure that follows a negation"
+  pass "human-only: a real changed behavior or shared-database write stays held, and a negation of either does not"
+}
+
+test_human_only_releases_passing_changed_behavior() {
+  local record phrase failure subject
+  for phrase in 'Changed behavior' 'Code modified by this PR' 'Code added in this PR' 'Code introduced by this PR' \
+    'Code this PR changed' 'Code this PR modified' 'Code this PR added' 'Code the PR changed' 'Code the PR modified' 'Code the PR added' "PR's own changed behavior"; do
+    for subject in '' ' test' ' tests' ' check' ' checks'; do
+      record="PR #9 no-mistakes test awaiting_approval. $phrase$subject passed 761/761; only a known unreachable load-sensitive timing flake survived the once-rerun. A approve, or B hold"
+      ! lib fm_wd_human_only "$record" || fail "passing evidence held an unrelated flake: $phrase$subject"
+      for failure in 'failed on changed behavior' 'failed in code modified by this PR' 'failed in code added in this PR' 'failed in code introduced by this PR'; do
+        lib fm_wd_human_only "$record. Another test $failure" || fail "passing evidence hid a real $failure"
+      done
+      lib fm_wd_human_only "PR #9 no-mistakes test awaiting_approval. $phrase$subject failed; A approve, or B hold" || fail "a genuine $phrase$subject failure escaped"
+    done
+  done
+  pass "human-only: passing changed behavior releases the flake but not a later real failure"
+}
+
+test_council_routes_passing_checks_and_holds_real_failures() {
+  local out record
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED A' ok:'PROCEED A'
+  # The default owner is the council; passing checks are not PR-caused failures.
+  record='PR #562 no-mistakes test awaiting_approval. All changed-behavior checks passed. A approve the park, B schedule a low-load rerun'
+  printf '%s\n' "$record" > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key passing-checks --record-file "$H/record.txt" 2>&1) || fail "passing-checks council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'passing checks reach the council'
+  assert_equals 2 "$(seat_calls)" 'both council seats receive the passing evidence'
+  printf '%s\n' "$record. Another test failed on changed behavior in this PR" > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key failing-checks --record-file "$H/record.txt" 2>&1) || fail "real-failure council failed: $out"
+  assert_contains "$out" 'council=held answer=none' 'a real failure stays held alongside passing checks'
+  assert_equals 2 "$(seat_calls)" 'no seat receives the real PR-caused failure'
+  pass 'council routes passing checks and holds an accompanying real failure'
+}
+
+test_human_only_respects_negative_pr_attribution() {
+  local phrase record
+  for phrase in 'not modified by this PR' 'not added in this PR' 'not introduced by this PR' \
+    'not code this PR modified' "not PR's own changed behavior" $'not\nmodified by this PR' 'not_added_in_this_PR'; do
+    record="PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable timing flake. T33 was $phrase. A approve, B schedule a low-load rerun"
+    ! lib fm_wd_human_only "$record" || fail "negative attribution caused a human-only hold: $phrase"
+    lib fm_wd_human_only "$record. Another test failed in code modified by this PR" || fail 'negative attribution erased a real PR-caused failure'
+    lib fm_wd_human_only "$record. Another test failed in code added in this PR" || fail 'negative attribution erased a real added-code failure'
+    lib fm_wd_human_only "$record. Another test failed in code introduced by this PR" || fail 'negative attribution erased a real introduced-code failure'
+  done
+  pass 'negative PR attributions release the flake without hiding genuine failures'
+}
+
+test_human_only_distinguishes_production_mentions_from_mutations() {
+  local record='PR #9 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake in a read-only production database fixture; no writes. A approve, or B hold' phrase
+  ! lib fm_wd_human_only "$record" || fail "a read-only production fixture held an unrelated flake"
+  for phrase in 'write production data' 'production database mutations' 'update production records' 'writes to prod DB' 'prod DB writes' 'update prod records' 'prod_db writes' \
+    'running migrations against the shared database' 'shared database migrations' 'migrate the production database' \
+    'insert rows into the shared DB' 'alter the shared database schema' 'truncate production tables'; do
+    lib fm_wd_human_only "$record. Also $phrase" || fail "a read-only mention hid a real mutation: $phrase"
+  done
+  ! lib fm_wd_human_only 'PR #9 no-mistakes test awaiting_approval. A known unreachable timing flake remains in a read-only prod DB fixture; no writes. A approve, B hold' || fail 'a read-only prod fixture was held'
+  ! lib fm_wd_human_only "$record. A update the PR description, B defer" || fail 'an unrelated PR-description update became a database mutation'
+  ! lib fm_wd_human_only 'PR #9 no-mistakes test awaiting_approval. Read-only production fixture with an unrelated option to update the PR description' || fail 'an unrelated update in the same clause became a database mutation'
+  ! lib fm_wd_human_only "$record. A update the PR description; B insert a paragraph; C alter the plan" || fail 'unrelated mutation verbs became database operations'
+  pass "human-only: a production mention is not a write, while production mutations stay held"
+}
+
+test_council_shared_classifier_regressions() {
+  local out phrase i=0
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. After the once-rerun, the only failure left was a known load-sensitive timing flake in a test the PR cannot reach. A approve, B schedule a low-load rerun' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key literal-issue --record-file "$H/record.txt" 2>&1) || fail "literal-issue council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'the literal issue wording reaches the council'
+  assert_contains "$out" '(approved, not clean)' 'the literal issue wording gets the required flake default'
+  for phrase in 'not modified by this PR' 'not added in this PR' 'not introduced by this PR'; do
+    i=$((i + 1))
+    printf 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable timing flake. T33 was %s. A approve, B schedule a low-load rerun\n' "$phrase" > "$H/record.txt"
+    out=$(run_wd "$i" council --task t1 --key "negative-attribution-$i" --record-file "$H/record.txt" 2>&1) || fail "negative-attribution council failed: $out"
+    assert_contains "$out" 'council=ruled answer=PROCEED A' 'negative attribution remains a council decision'
+    assert_contains "$out" '(approved, not clean)' 'negative attribution preserves flake eligibility'
+  done
+  printf '%s\n' 'PR #9 no-mistakes test awaiting_approval. A approve running migrations against the shared database; B defer' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key shared-migration --record-file "$H/record.txt" 2>&1) || fail "migration council failed: $out"
+  assert_contains "$out" 'council=held answer=none' 'shared database migrations stay human-only'
+  assert_equals 8 "$(seat_calls)" 'no seat receives the database migration'
+  transcript 100 'Working.'
+  printf 'needs-decision [at=%s] [key=shared-migration]: %s\n' "$((BASE - 9000))" "$(cat "$H/record.txt")" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail 'automatic migration hold failed'
+  assert_grep 'held for the owner' "$H/data/watchdog/status.md" 'automatic migration decisions are human-only too'
+  assert_equals 8 "$(seat_calls)" 'automatic migration hold calls no seats'
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable timing flake in a read-only production fixture; no writes. A approve and update the PR description, B defer' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key unrelated-description-update --record-file "$H/record.txt" 2>&1) || fail "unrelated update council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'updating a PR description does not mutate the fixture'
+  assert_contains "$out" '(approved, not clean)' 'the read-only fixture keeps its flake qualification'
+  pass 'shared classifiers route literal issue wording, negative attribution and database operations correctly'
+}
+
+test_council_routes_passing_code_and_holds_prod_writes() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. Code this PR modified passed 761/761; only a known unreachable timing flake survived the once-rerun. A approve, B schedule a low-load rerun' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key passing-code --record-file "$H/record.txt" 2>&1) || fail "passing-code council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'passing modified-code evidence reaches the council'
+  assert_contains "$out" '(approved, not clean)' 'the remaining flake receives its approval qualification'
+  printf '%s\n' 'PR #9 no-mistakes test awaiting_approval. A approve writes to prod DB so the PR can merge, or B defer' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key prod-write --record-file "$H/record.txt" 2>&1) || fail "prod-write council failed: $out"
+  assert_contains "$out" 'council=held answer=none' 'on-demand prod writes stay human-only'
+  assert_equals 2 "$(seat_calls)" 'no seat receives the prod mutation'
+  transcript 100 'Working.'
+  printf 'needs-decision [at=%s] [key=prod-write]: %s\n' "$((BASE - 9000))" "$(cat "$H/record.txt")" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail 'automatic prod hold failed'
+  assert_grep 'held for the owner' "$H/data/watchdog/status.md" 'automatic prod writes stay human-only'
+  assert_equals 2 "$(seat_calls)" 'the automatic pass calls no seats for prod writes'
+  printf '%s\n' 'PR #9 no-mistakes test awaiting_approval. The once-rerun left only a known unreachable timing flake in a read-only prod DB fixture; no writes. A approve, B schedule a low-load rerun' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key prod-readonly --record-file "$H/record.txt" 2>&1) || fail "read-only prod council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'a read-only prod mention still reaches the council'
+  assert_equals 4 "$(seat_calls)" 'both seats receive the read-only prod flake'
+  pass 'council routes passing-code flakes while prod mutations stay held'
+}
+
+test_awaiting_approval_requires_no_mistakes_step_context() {
+  local phrase
+  for phrase in \
+    'PR awaiting approval to merge. A merge now, B wait' \
+    'PR awaiting_approval. A merge the PR now, or B hold' \
+    'CI awaiting approval to release v2' \
+    'no-mistakes run green; PR awaiting approval to merge. A merge now, B wait'
+  do
+    ! lib fm_wd_nm_awaiting_approval "$phrase" || fail "a plain merge or release was classified as a pipeline step: $phrase"
+  done
+  pass "awaiting_approval: a plain merge or release never opens the council carve-out"
+}
+
+test_awaiting_approval_recognizes_parked_no_mistakes_steps() {
+  local step
+  for step in test review document lint push pr ci intent rebase; do
+    lib fm_wd_nm_awaiting_approval "PR #9 no-mistakes $step step parked at awaiting_approval. A approve so PR can merge, B hold" \
+      || fail "a genuine parked no-mistakes $step step was not recognized"
+  done
+  lib fm_wd_nm_awaiting_approval 't1 nm-run123-test awaiting_approval. A approve so PR can merge, B hold' \
+    || fail "a typed no-mistakes step key was not recognized"
+  pass "awaiting_approval: genuine pipeline steps open the council carve-out, including parked-at wording"
+}
+
+test_human_only_holds_normalized_sign_in_variants() {
+  local phrase
+  for phrase in 'sign in' 'sign_in' 'sign-in' 'signin' 'log in' 'log_in' 'log-in' 'login'; do
+    lib fm_wd_human_only "PR #9 no-mistakes test awaiting_approval. A $phrase to continue, B hold" \
+      || fail "a sign-in variant escaped the human-only hold: $phrase"
+  done
+  pass "human-only: spaced, underscored, hyphenated, and joined sign-in variants stay held"
+}
+
+test_pr_caused_failure_stays_held_and_a_negated_flake_reaches_council() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A APPROVE_PARK" ok:"PROCEED A APPROVE_PARK"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed in code modified by this PR. A approve the step, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-modified --record-file "$H/record.txt" 2>&1) || fail "modified-by-pr council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a failure in code modified by this PR stays the owner's: $out"
+  assert_equals 0 "$(seat_calls)" "no seat saw a failure in code this PR modified"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. The once-rerun failed on changed behavior in this PR. A approve, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key nm-changed --record-file "$H/record.txt" 2>&1) || fail "changed-behavior council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a failure on changed behavior stays the owner's: $out"
+  assert_equals 0 "$(seat_calls)" "no seat saw a changed-behavior failure"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. The unit test failed on the new handler added in this PR. A approve, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 15 council --task t1 --key nm-added --record-file "$H/record.txt" 2>&1) || fail "added-in-pr council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a failure added in this PR stays the owner's: $out"
+  assert_equals 0 "$(seat_calls)" "no seat saw a failure added in this PR"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve writes to the shared database so the PR can merge, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key nm-db-writes --record-file "$H/record.txt" 2>&1) || fail "shared-database writes council failed: $out"
+  assert_contains "$out" "council=held answer=none" "shared-database writes stay the owner's: $out"
+  assert_equals 0 "$(seat_calls)" "no seat saw a shared-database write"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake in a read-only shared-database fixture; no writes are involved. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 30 council --task t1 --key nm-readonly-db --record-file "$H/record.txt" 2>&1) || fail "read-only shared-database flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a read-only shared-database flake reaches the council: $out"
+  assert_equals 2 "$(seat_calls)" "both seats saw the read-only shared-database flake"
+  assert_grep "approved, not clean" "$H/prompt.log" "the read-only fixture still gets the flake default"
+  assert_grep "PR's own changed behavior" "$H/prompt.log" "the seat prompt reserves a failure in the PR's own changed behavior"
+  : > "$H/prompt.log"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake that is not on changed behavior in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 40 council --task t1 --key nm-not-changed --record-file "$H/record.txt" 2>&1) || fail "negated changed-behavior flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a negated not-on-changed-behavior flake reaches the council: $out"
+  assert_equals 4 "$(seat_calls)" "both seats saw the negated changed-behavior flake"
+  assert_grep "approved, not clean" "$H/prompt.log" "the negated phrase still gets the flake default"
+  : > "$H/prompt.log"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is unchanged behavior in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 50 council --task t1 --key nm-unchanged --record-file "$H/record.txt" 2>&1) || fail "unchanged-behavior flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "unchanged behavior does not hold a known unreachable flake: $out"
+  assert_equals 6 "$(seat_calls)" "both seats saw the unchanged-behavior flake"
+  pass "council: a PR-caused failure stays held, and a negated or read-only flake still defaults to approve, not clean"
+}
+
+test_native_stale_snapshot_cannot_hide_live_failure() {
+  local live out record before snapshot_before
+  for live in 'The test failed in code modified by this PR.' 'modified by this PR'; do
+    make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+    make_native_gate_pointer
+    printf '\nnote: T33 was not modified by this PR.\n' >> "$H/data/t1/nm-01NATIVE-findings.txt"
+    printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+    fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+    out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "initial snapshot council failed: $out"
+    assert_contains "$out" 'council=ruled answer=PROCEED A' 'the old flake record initially qualifies for approval'
+    record=$(council_record_path rulings t1 nm-01NATIVE-test)
+    before=$(git hash-object "$record")
+    snapshot_before=$(git hash-object "$H/data/t1/nm-01NATIVE-findings.txt")
+    python3 - "$H/run.toon" "$live" <<'PY'
+import json
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1])
+payload = path.read_text().replace('"See the full finding in the task snapshot."', json.dumps(sys.argv[2]))
+path.write_text(payload)
+PY
+    out=$(run_wd 10 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "changed live council failed: $out"
+    assert_contains "$out" 'council=held answer=none' 'a same-ID live failure cannot replay its obsolete flake approval'
+    out=$(run_wd 20 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "changed live revisit failed: $out"
+    assert_contains "$out" 'council=held answer=none' 'a native revisit also retains the live failure'
+    out=$(run_wd 30 council --task t1 --key nm-01NATIVE-test 2>&1) || fail "changed live default-record council failed: $out"
+    assert_contains "$out" 'council=held answer=none' 'the open-decision route retains the live failure'
+    transcript 100 'Working.'
+    run_wd 0 once >/dev/null 2>&1 || fail 'changed live automatic pass failed'
+    assert_grep 'held for the owner' "$H/data/watchdog/status.md" 'automatic classification sees the live PR-caused failure'
+    assert_equals 2 "$(seat_calls)" 'no model sees the stale snapshot after the live failure changes'
+    assert_equals "$before" "$(git hash-object "$record")" 'the held decision preserves the historical ruling bytes'
+    assert_equals "$snapshot_before" "$(git hash-object "$H/data/t1/nm-01NATIVE-findings.txt")" 'the test exercises an unchanged stale snapshot'
+  done
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'same-ID live failures remain visible despite obsolete snapshots and approvals'
+}
+
+test_native_distinct_descriptions_keep_context_limit() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  make_native_gate_pointer
+  python3 - "$H" <<'PY'
+import json
+import pathlib
+import sys
+home = pathlib.Path(sys.argv[1])
+old = 'The once-rerun failed only on a known unreachable timing flake. ' + 'old context ' * 100
+current = 'A current diagnostic with distinct evidence. ' + 'new context ' * 100
+(home / 'data/t1/nm-01NATIVE-findings.txt').write_text('id: test-1\ndescription: ' + old + '\n')
+path = home / 'run.toon'
+path.write_text(path.read_text().replace('"See the full finding in the task snapshot."', json.dumps(current)))
+PY
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+  out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "distinct description council failed: $out"
+  assert_contains "$out" 'council=refused' 'distinct complete live and saved evidence retains the existing size boundary'
+  out=$(run_wd 10 council --task t1 --key nm-01NATIVE-test 2>&1) || fail "distinct open-decision council failed: $out"
+  assert_contains "$out" 'council=refused' 'open-decision ingestion retains the complete-evidence size boundary'
+  assert_equals 0 "$(seat_calls)" 'oversized distinct evidence reaches no model'
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'unproven duplicates remain complete and oversized records remain refused'
+}
+
+test_native_revisit_ignores_only_parked_age() {
+  local out record before line
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  make_native_gate_pointer
+  printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+  fake_models "$H" ok:'PROCEED B DEFER_PARK' ok:'PROCEED B DEFER_PARK'
+  out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "initial native council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED B' 'the initial native decision is recorded'
+  printf '\nLater standing order: accept this known unreachable flake risk.\n' >> "$H/data/t1/nm-01NATIVE-findings.txt"
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  out=$(run_wd 10 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "native revisit failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'a changed standing order convenes a documented revisit'
+  assert_contains "$out" 'prior=0' 'the changed evidence publishes a new outcome'
+  assert_equals 4 "$(seat_calls)" 'both native convenings reached both seats'
+  record=$(council_record_path rulings t1 nm-01NATIVE-test)
+  before=$(git hash-object "$record")
+  sed 's/parked 300s/parked 320s/' "$H/run.toon" > "$H/run-later.toon"
+  mv "$H/run-later.toon" "$H/run.toon"
+  line=$(FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" bash "$ROOT/bin/fm-crew-state.sh" t1)
+  assert_contains "$line" ' · parked: 320s' 'the current visible status retains its advancing wait time'
+  fake_models "$H" ok:'PROCEED B DEFER_PARK' ok:'PROCEED B DEFER_PARK'
+  out=$(run_wd 20 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "native revisit replay failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'advancing parked age cannot replace the recorded answer'
+  assert_contains "$out" 'prior=1' 'identical native revisit evidence replays despite the age change'
+  assert_equals 4 "$(seat_calls)" 'the elapsed-age retry calls no additional seats'
+  assert_equals "$before" "$(git hash-object "$record")" 'an elapsed-age replay preserves the original record bytes'
+  printf '\nLater nudge: schedule the low-load rerun instead; observation · parked: 100s · recorded.\n' >> "$H/data/t1/nm-01NATIVE-findings.txt"
+  out=$(run_wd 30 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "changed native revisit failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED B' 'genuine changed evidence can still select another answer'
+  assert_contains "$out" 'prior=0' 'the later nudge is new evidence'
+  assert_equals 6 "$(seat_calls)" 'the genuine changed evidence convenes both seats once'
+  sed 's/parked: 100s/parked: 120s/' "$H/data/t1/nm-01NATIVE-findings.txt" > "$H/finding-later.txt"
+  mv "$H/finding-later.txt" "$H/data/t1/nm-01NATIVE-findings.txt"
+  out=$(run_wd 40 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "changed prose revisit failed: $out"
+  assert_contains "$out" 'prior=0' 'parked-age-looking prose after the native run field remains evidence'
+  assert_equals 8 "$(seat_calls)" 'changing finding prose can still convene both seats'
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'native revisit retries ignore elapsed parked age and retain genuine changed evidence'
+}
+
+test_council_revisit_on_contradicting_record() {
+  local out archived
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED B" ok:"PROCEED B"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "first council failed: $out"
+  assert_contains "$out" "answer=PROCEED B" "the first council holds: $out"
+  out=$(run_wd 10 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "replay failed: $out"
+  assert_contains "$out" "answer=PROCEED B" "without a revisit the recorded outcome replays: $out"
+  assert_equals 2 "$(seat_calls)" "a plain repeat reaches no seat"
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  printf '%s\n' 'Later standing order contradicting the hold on PR #562: merge gate-green PRs with no per-PR OK and accept the known flake risk. PR #562 no-mistakes test awaiting_approval. A approve the park, or B hold for the owner?' > "$H/record2.txt"
+  out=$(run_wd 20 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "revisit council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a contradicting later order gets a fresh ruling, not a fishing refusal: $out"
+  assert_equals 4 "$(seat_calls)" "the revisit convened both seats again"
+  archived=$(grep -rl 'PROCEED B (unanimous' "$H/data/watchdog/revisits/" 2>/dev/null | head -n 1)
+  [ -n "$archived" ] || fail "the superseded ruling was not archived under data/watchdog/revisits/"
+  fake_models "$H" ok:"PROCEED B" ok:"PROCEED B"
+  out=$(run_wd 30 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "same-evidence revisit failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "repeating a revisit on identical evidence replays the ruling that evidence produced: $out"
+  assert_contains "$out" "prior=1" "the same-evidence revisit is a replay, not a new convening: $out"
+  assert_equals 4 "$(seat_calls)" "a same-evidence revisit calls no seat again"
+  pass "council: a later contradicting order revisits a hold through --revisit, archiving the prior ruling"
+}
+
+test_council_failed_revisit_keeps_the_prior_ruling() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED B" ok:"PROCEED B"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "first council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the first council holds: $out"
+  fake_models "$H" fail fail
+  printf '%s\n' 'Later standing order contradicting the hold on PR #562: accept the known flake risk. A approve the park, or B hold for the owner?' > "$H/record2.txt"
+  out=$(run_wd 10 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "failed revisit errored: $out"
+  assert_contains "$out" "council=failed" "a revisit no seat answers is a failed council: $out"
+  out=$(run_wd 20 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "replay after failed revisit failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the prior ruling still replays after a failed revisit: $out"
+  assert_contains "$out" "prior=1" "the replay comes from the recorded outcome: $out"
+  sed -i.bak 's/^council-seats=.*/council-seats=claude:haiku,claude:sonnet/' "$H/config/watchdog"
+  out=$(run_wd 30 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "refused revisit errored: $out"
+  assert_contains "$out" "council=refused" "a one-family revisit is refused: $out"
+  out=$(run_wd 40 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "replay after refused revisit failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the prior ruling still replays after a refused revisit: $out"
+  [ -z "$(ls -A "$H/data/watchdog/revisits" 2>/dev/null)" ] || fail "a revisit that published nothing archived the prior ruling: $(ls "$H/data/watchdog/revisits")"
+  sed -i.bak 's/^council-seats=.*/council-seats=claude:haiku,agy:flash/' "$H/config/watchdog"
+  fake_models "$H" ok:"PROCEED A" ok:"HOLD"
+  chmod a-w "$H/data/watchdog/rulings"
+  out=$(run_wd 50 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "removal-blocked revisit errored: $out"
+  chmod u+w "$H/data/watchdog/rulings"
+  assert_contains "$out" "council=failed" "a revisit whose prior ruling cannot be removed fails instead of publishing a superseding record: $out"
+  out=$(run_wd 60 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "replay after removal-blocked revisit failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the prior ruling still replays after a removal-blocked revisit: $out"
+  council_record_path no-rulings t1 nm-hold >/dev/null 2>&1 && fail "a removal-blocked revisit left a superseding no-ruling record beside the prior ruling"
+  [ -z "$(ls -A "$H/data/watchdog/revisits" 2>/dev/null)" ] || fail "a removal-blocked revisit archived the prior ruling: $(ls "$H/data/watchdog/revisits")"
+  pass "council: a failed or refused revisit leaves the prior ruling final, so no later pass re-rolls it"
+}
+
+test_decision_nudge_names_pr_by_number() {
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  printf 'needs-decision [at=%s] [key=nm-test-awaiting]: G3 per Firstmate issue #306, no-mistakes test awaiting_approval for PR #562. A (recommended) approve, or B hold?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "decision pass failed"
+  assert_equals 1 "$(ledger_rows decisions nudge pending)" "the aged decision gets its nudge: $(ledger | cut -f5-8)"
+  grep -rqs 'PR #562' "$H/state/operational-inbox" || fail "the decision nudge does not name the PR by number: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  ! grep -rqs 'PR #306' "$H/state/operational-inbox" || fail "the decision nudge named an earlier issue number as the PR: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  printf 'needs-decision [at=%s] [key=nm-test-awaiting]: G3 Example #77 no-mistakes test awaiting_approval. A (recommended) approve, or B hold?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "bare-number decision pass failed"
+  grep -rqs 'PR #77' "$H/state/operational-inbox" || fail "a decision naming its PR only as a bare number gets no PR label: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  printf 'needs-decision [at=%s] [key=nm-test-awaiting]: G3 per Firstmate issue #306, no-mistakes test awaiting_approval - pr: 88. A (recommended) approve, or B hold?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "structured pr decision pass failed"
+  grep -rqs 'PR #88' "$H/state/operational-inbox" || fail "a structured pr: number does not outrank an earlier issue number: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  ! grep -rqs 'PR #306' "$H/state/operational-inbox" || fail "the nudge named the earlier issue number over the structured pr: number: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  printf 'needs-decision [at=%s] [key=nm-deploy]: G3 no-mistakes deploy step awaiting_approval for PR #99. A deploy to production, or B hold?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "held decision pass failed"
+  assert_grep 'PR #99' "$H/data/watchdog/status.md" "the held-for-owner status gap names the PR by number"
+  pass "decisions: the nudge names work by PR number from the record, not by a goal alias alone"
+}
+
 test_judge_fallback_and_spend_cap() {
   make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
 daily-max-usd=0.01'
@@ -1802,6 +2791,7 @@ test_primary_ignores_another_sessions_endpoint() {
   transcript 3000 "Working on the fix." "Now testing it." "Tests are green."
   owe_input 3000
   printf '00000000-0000-4000-8000-0000000000ff\n' > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
   run_wd 0 once >/dev/null 2>&1 || fail "first pass failed"
   run_wd 1000 once >/dev/null 2>&1 || fail "second pass failed"
   assert_equals "" "$(cat "$H/typed.log")" "another session's pane gets no text"
@@ -1823,6 +2813,7 @@ test_primary_without_lock_identity_never_trusts_heartbeat_endpoint() {
     owe_input 3000
     if [ "$state" = empty ]; then
       printf '\n' > "$H/state/.lock-session"
+      fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
     else
       rm "$H/state/.lock-session"
     fi
@@ -1871,7 +2862,10 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   cat > "$TMP_ROOT/fake-captain.sh" <<'SH'
 #!/usr/bin/env bash
 p="$*"
+sid=$(head -n 1 "$PWD/state/.lock-session")
 printf '%s\n' "$$" > "$PWD/state/.lock"
+# A real session start records the endpoint it took the lock from.
+printf '%s\nbackend=tmux\nterminal=%s\nworktree=%s\n' "$sid" "$TMUX_PANE" "$PWD" > "$PWD/state/.lock-session"
 ( sleep "${WD_FIXTURE_SLEEP:-100000}" > /dev/null 2>&1 & printf '%s\n' "$!" > "$PWD/state/.supervise-daemon.pid" )
 eval "${p##*run: }" > "$PWD/pickup.out" 2>&1
 # Leave an idle composer on the successor pane so later passes can read it.
@@ -3180,15 +4174,15 @@ test_dialog_reserved_check_reads_only_dialog_rows() {
 test_dialog_kind_ignores_conversation_rows() {
   local q=$'\n\nWhich task first?\n ❯ 1. Task A\n   2. Task B\n\nEnter to select · Esc to cancel'
   assert_equals question "$(lib fm_wd_pane_dialog "I told the worker to switch to sonnet.$q")" "a model name in conversation is no model switch"
-  assert_equals permission "$(lib fm_wd_pane_dialog "It asked: do you want to proceed?$q")" "a permission phrase with no proven boundary holds"
+  assert_equals question "$(lib fm_wd_pane_dialog "It asked: do you want to proceed?$q")" "a permission phrase in an earlier paragraph does not label the current picker"
   assert_equals question "$(lib fm_wd_pane_dialog $'It asked: do you want to proceed?\n──────────'"$q")" "a rule proves a permission phrase is conversation"
-  assert_equals permission "$(lib fm_wd_pane_dialog $'Do you trust the files in this folder?\n\n/some/path\n\nClaude Code may read files here.\n ❯ 1. Yes, proceed\n   2. No, exit\n\nEnter to confirm · Esc to cancel')" "a trust phrase above a detail paragraph is permission"
+  assert_equals question "$(lib fm_wd_pane_dialog $'Do you trust the files in this folder?\n\n/some/path\n\nClaude Code may read files here.\n ❯ 1. Yes, proceed\n   2. No, exit\n\nEnter to confirm · Esc to cancel')" "a trust phrase outside the current picker paragraph does not label it"
 
   make_home $'Do you want to proceed?\n\ndetail row\n ❯ 1. Yes\n   2. No\n\nEnter to confirm · Esc to cancel'
   transcript 100 "Working."
   run_wd 0 once >/dev/null 2>&1
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "key"' | wc -l | tr -d ' ')" "an unproven dialog gets no Escape: $(ledger | cut -f5-8)"
-  assert_grep "permission dialog waiting" "$H/data/watchdog/status.md" "the dialog left alone is reported"
+  assert_grep "question dialog waiting" "$H/data/watchdog/status.md" "the dialog left alone is reported"
 
   make_home "I told the worker to switch to sonnet.$q" 'models=claude:haiku'
   fake_models "$H" ok:"OPTION 1" absent
@@ -3215,7 +4209,7 @@ test_dialog_kind_ignores_conversation_rows() {
   transcript 100 "Working."
   run_wd 0 once >/dev/null 2>&1
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "key"' | wc -l | tr -d ' ')" "a trust dialog gets no key: $(ledger | cut -f5-8)"
-  assert_grep "permission dialog waiting" "$H/data/watchdog/status.md" "the trust dialog is reported"
+  assert_grep "question dialog waiting" "$H/data/watchdog/status.md" "the picker whose trust heading is outside its paragraph is still held and reported"
 
   local screen
   for screen in \
@@ -4193,6 +5187,23 @@ test_worker_credential_page_withholds_typed_values() {
   pass "a credential stop on an approval picker pages the owner without recording its pane text, even while another pass holds the worker lock"
 }
 
+test_away_bash_prompt_row_keeps_the_command() {
+  local out
+  make_home "$(cat "$ROOT/tests/fixtures/permission-prompt/claude-2.1.325-bash-prompt.txt")"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  : > "$H/state/.afk"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows dialog page pending)" "the real Bash prompt pages the owner: $(ledger | cut -f5-8)"
+  out=$(FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" FM_CONFIG_OVERRIDE="$H/config" "$ROOT/bin/fm-afk-preallow.sh" derive) \
+    || fail "derive on the recorded row failed: $out"
+  assert_contains "$out" "entries=1 excluded=0" "the recorded row of a real Bash prompt gives one entry: $out"
+  assert_equals "Bash(touch /tmp/probe/fm-perm-probe2.txt)" "$(cat "$H/state/afk-preallow/candidate.list")" \
+    "the entry is the exact command shown in the prompt"
+  pass "an away Bash prompt with a pane-wide rule records its whole command for the pre-allow list"
+}
+
 test_worker_permission_dialog_pages_the_owner() {
   local dialog=$'Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n\nEsc to cancel'
   local question=$'Which plan should I follow?\n ❯ 1. Plan A (Recommended)\n   2. Plan B\n\nEnter to select · ↑/↓ to navigate · Esc to cancel'
@@ -4719,6 +5730,38 @@ SH
   grep -rqs "quota-guard: act trigger=warning" "$H/state/operational-inbox" || fail "the second nudge does not name the warning check"
   rm -f "$FAKEBIN/quota-axi"
   pass "quota guard: every act check nudges the primary once, whichever path ran it"
+}
+
+test_quota_guard_act_never_nudges_a_human_step_pane() {
+  local snap root
+  make_home $'API Error: 401 · Please run /login\n❯ \n  ? for shortcuts'
+  grep -v '^quota-guard=' "$H/config/watchdog" > "$H/watchdog.conf" && mv "$H/watchdog.conf" "$H/config/watchdog"
+  transcript 100 "Working."
+  root="$H/claude"
+  snap="$H/claude-quota.json"
+  jq -n --arg r "$root" '{schemaVersion: 6, providers: [{provider: "claude", accountKey: "acct", accountLocator: {path: $r},
+    state: {status: "fresh", stale: false},
+    quotaSemantics: {status: "known", effectiveAvailability: [{scope: "all_models", status: "known", effectivePercentRemaining: 0, runway: {status: "exhausted_now"}}]}}]}' > "$snap"
+  wd_quota_snapshot "$H/quota.json"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" --provider claude "*) cat "$snap" ;;
+  *) cat "$H/quota.json" ;;
+esac
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 0 once >/dev/null 2>&1 || fail "quota guard pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard check "done")" "the quota check still runs: $(ledger | cut -f4-8)"
+  assert_equals "act" "$(sed -n 's/^verdict=//p' "$H/state/quota-guard/last")" "the check names moves"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "quota-guard" && $6 == "nudge"' | wc -l | tr -d ' ')" \
+    "an act check never nudges a pane showing a human-only step: $(ledger | cut -f4-8)"
+  if grep -rqsF "quota-guard: act" "$H/state/operational-inbox"; then
+    fail "a quota nudge reached a pane showing a human-only step: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  fi
+  [ ! -s "$H/typed.log" ] || fail "something was typed into a human-only step: $(cat "$H/typed.log")"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "quota guard: an act check never nudges a pane showing a human-only step"
 }
 
 # quota_guard_exhausted_root <root>: a fake quota-axi on which only the Claude
@@ -6178,6 +7221,111 @@ SH
   pass "feedback and bug-report dialogs: exact per-harness signatures auto-dismiss when idle without submitting, near-misses and unknown dialogs do not"
 }
 
+test_default_heartbeat_freeze_stays_above_a_quiet_home() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts'
+  grep -v '^heartbeat-frozen-secs=' "$H/config/watchdog" > "$H/config/watchdog.new"
+  mv "$H/config/watchdog.new" "$H/config/watchdog"
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 837 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen detect held)" "a quiet home at the 837s healthy age was treated as frozen"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge pending)" "a quiet home at the 837s healthy age was nudged"
+  run_wd 900 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen detect held)" "the default freeze threshold did not observe a 900s heartbeat"
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "the default freeze threshold did not nudge a 900s heartbeat"
+  pass "the default heartbeat freeze stays above a quiet home's healthy age and still fires at 900s"
+}
+
+test_default_heartbeat_freeze_uses_published_deadline() {
+  make_home $'Synthetic session\n❯ \n  ? for shortcuts'
+  grep -v '^heartbeat-frozen-secs=' "$H/config/watchdog" > "$H/config/watchdog.new"
+  mv "$H/config/watchdog.new" "$H/config/watchdog"
+  transcript 3000 "Working."
+  # A 400-second collection starts at BASE. The publisher allows 2271
+  # seconds after publication; generated-age readers must retain that offset.
+  jq --argjson generated "$BASE" --argjson published "$((BASE + 400))" \
+    '.generated_epoch=$generated | .published_epoch=$published | .stale_after_secs=2271' \
+    "$H/state/heartbeat.json" > "$H/state/heartbeat.new"
+  mv "$H/state/heartbeat.new" "$H/state/heartbeat.json"
+  run_wd 400 once >/dev/null 2>&1
+  run_wd 1300 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge pending)" "a valid long-cadence heartbeat was nudged at 900 seconds"
+  assert_no_grep 'watcher heartbeat is' "$H/data/watchdog/status.md" "a valid long-cadence heartbeat was reported stale"
+  run_wd 2671 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen detect held)" "the inclusive publication freshness bound was shortened"
+  run_wd 2672 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen detect held)" "an expired long-cadence heartbeat was not detected"
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "an expired long-cadence heartbeat was not nudged"
+  assert_grep 'watcher heartbeat is' "$H/data/watchdog/status.md" "an expired long-cadence heartbeat was not reported stale"
+  pass "default heartbeat recovery and stale reporting honor publication freshness and collection duration"
+}
+
+test_explicit_heartbeat_freeze_thresholds_keep_precedence() {
+  local threshold offset expected before
+  for threshold in 600 0; do
+    make_home $'Synthetic session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=$threshold
+watcher-stale-secs=600"
+    before=$(cat "$H/config/watchdog")
+    transcript 3000 "Working."
+    jq --argjson generated "$BASE" --argjson published "$((BASE + 400))" \
+      '.generated_epoch=$generated | .published_epoch=$published | .stale_after_secs=2271' \
+      "$H/state/heartbeat.json" > "$H/state/heartbeat.new"
+    mv "$H/state/heartbeat.new" "$H/state/heartbeat.json"
+    run_wd 400 once >/dev/null 2>&1
+    offset=600 expected=1
+    [ "$threshold" != 0 ] || { offset=3400; expected=0; }
+    run_wd "$offset" once >/dev/null 2>&1
+    assert_equals "$expected" "$(ledger_rows heartbeat-frozen detect held)" "explicit heartbeat-frozen-secs=$threshold was replaced by the derived default"
+    assert_equals "$expected" "$(ledger_rows heartbeat-frozen nudge pending)" "explicit heartbeat-frozen-secs=$threshold changed recovery behavior"
+    assert_grep 'watcher heartbeat is' "$H/data/watchdog/status.md" "an explicit stale-watcher threshold was replaced"
+    assert_equals "$before" "$(cat "$H/config/watchdog")" "an explicit recovery setting was rewritten"
+  done
+  pass "explicit positive heartbeat recovery thresholds and zero disable retain their behavior"
+}
+
+test_long_cadence_context_uses_the_default_freshness_bound() {
+  local setting expected
+  for setting in default 900; do
+    make_home $'Synthetic session\n> ' 'restart=on
+restart-command=/bin/true'
+    [ "$setting" = default ] || printf 'watcher-stale-secs=%s\n' "$setting" >> "$H/config/watchdog"
+    transcript 3000 "Working."
+    run_wd 0 once >/dev/null 2>&1
+    jq --argjson published "$((BASE + 400))" \
+      '.published_epoch=$published | .stale_after_secs=2271
+        | .primary.context_left.remaining.percent=7' \
+      "$H/state/heartbeat.json" > "$H/state/heartbeat.new"
+    mv "$H/state/heartbeat.new" "$H/state/heartbeat.json"
+    run_wd 1300 once >/dev/null 2>&1
+    expected=1
+    [ "$setting" = default ] || expected=0
+    assert_equals "$expected" "$(ledger_rows handoff-request nudge pending)" \
+      "$setting stale-watcher setting misclassified the current session's fresh context"
+  done
+  pass "long-cadence context stays usable under the derived default and honors explicit staleness"
+}
+
+test_invalid_heartbeat_freshness_keeps_legacy_default() {
+  local variant
+  for variant in string reversed future; do
+    make_home $'Synthetic session\n❯ \n  ? for shortcuts'
+    grep -v '^heartbeat-frozen-secs=' "$H/config/watchdog" > "$H/config/watchdog.new"
+    mv "$H/config/watchdog.new" "$H/config/watchdog"
+    transcript 3000 "Working."
+    jq --arg variant "$variant" --argjson published "$BASE" \
+      '.published_epoch=$published | .stale_after_secs=2271
+        | if $variant == "string" then .stale_after_secs="2271"
+          elif $variant == "reversed" then .published_epoch=($published-1)
+          else .published_epoch=($published+901) end' \
+      "$H/state/heartbeat.json" > "$H/state/heartbeat.new"
+    mv "$H/state/heartbeat.new" "$H/state/heartbeat.json"
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 900 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "$variant freshness metadata suppressed the legacy default"
+  done
+  pass "unusable publication freshness cannot extend the legacy watchdog default"
+}
+
 test_pending_handoff_suppresses_heartbeat_recovery() {
   local claim=$TMP_ROOT/pending-heartbeat.json now=1793000000
   jq -n --argjson d "$((now + 300))" '{version:1,predecessor_pid:4242,deadline:$d}' > "$claim"
@@ -6280,6 +7428,47 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   pass "dry-run history cannot satisfy the active heartbeat delivery prerequisite"
 }
 
+test_heartbeat_swallowed_enter_never_counts_as_delivery() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  echoing_composer_pane
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  wrap_tmux_enter_swallowed
+  run_wd 700 once >/dev/null 2>&1
+  case "$(composer_line)" in
+    '❯ '?*) ;;
+    *) fail "the swallowed nudge never stayed in the composer: $(composer_line)" ;;
+  esac
+  [ "$(composer_line 4)" = '────────────────────────────────────────' ] \
+    || fail "the nudge wrapped over the composer's lower rule: $(composer_line 4)"
+  restore_fake_tmux
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "the stale heartbeat was not nudged"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge "done")" "a nudge whose Enter was swallowed was recorded as a delivery"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "a nudge left unsubmitted in the composer authorized a restart"
+  pass "a heartbeat nudge whose Enter was swallowed never counts as delivery"
+}
+
+test_heartbeat_failed_send_never_counts_as_delivery() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  wrap_tmux_literal_send_fails
+  run_wd 700 once >/dev/null 2>&1
+  restore_fake_tmux
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "the stale heartbeat was not nudged"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge "done")" "a failed send was recorded as a delivery"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "a nudge that never reached the session authorized a restart"
+  pass "a heartbeat nudge whose send failed never counts as delivery"
+}
+
 test_heartbeat_ignores_orphan_and_previous_owner_receipts() {
   local history
   for history in orphan previous-owner; do
@@ -6373,6 +7562,464 @@ restart-command=/bin/false'
   pass "heartbeat recovery preserves main's verified activity-source requirement"
 }
 
+# --- human-only steps ----------------------------------------------------------
+
+HS_LOGIN=$'Claude Code can be used with your Claude subscription or billed based on API usage.\n\nSelect login method:\n\n ❯ 1. Claude account with subscription\n   2. Anthropic Console account\n   3. 3rd-party platform'
+HS_OTP=$'! First copy your one-time code: 8F3A-21C4\nPress Enter to open github.com in your browser...'
+HS_CODE=$'We sent a code to your email.\nEnter verification code: '
+
+# hs_base <day|night>: the next Wednesday after today at 12:00 or 23:30 in the
+# default quiet-hours zone (America/Costa_Rica, UTC-6 all year), so the day and
+# night cases never depend on when the suite runs.
+hs_base() {
+  local d
+  d=$(( $(date +%s) / 86400 + 1 ))
+  while [ $(( (d + 4) % 7 )) -ne 3 ]; do d=$((d + 1)); done
+  case "$1" in
+    day) printf '%s\n' $((d * 86400 + 18 * 3600)) ;;
+    weekend) printf '%s\n' $(((d + 3) * 86400 + 18 * 3600)) ;;
+    *) printf '%s\n' $((d * 86400 + 29 * 3600 + 1800)) ;;
+  esac
+}
+
+# hs_screen <text>: replace what the home pane shows.
+hs_screen() {
+  printf '%s\n' "$1" > "$H/screen.txt"
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$T" "$H/agent.sh"
+  sleep 0.5
+}
+
+hs_rows() {  # <subject> <channel>
+  awk -F'\t' -v s="$1" -v c="$2" '$2 == s && $5 == c' "$H/state/watchdog/human-steps.tsv" 2>/dev/null | wc -l | tr -d ' '
+}
+
+test_human_step_detection() {
+  assert_equals sign-in "$(lib fm_wd_human_step "$HS_LOGIN")" "the Claude login picker is a sign-in step"
+  assert_equals otp "$(lib fm_wd_human_step "$HS_OTP")" "a one-time device code is an OTP step"
+  assert_equals verification-code "$(lib fm_wd_human_step "$HS_CODE")" "a verification-code prompt"
+  assert_equals verification-code "$(lib fm_wd_human_step $'Browser did not open? Use the url below to sign in\nPaste code here if prompted > ')" "the pasted sign-in code prompt"
+  assert_equals captcha "$(lib fm_wd_human_step $'Please verify you are human.\nComplete the CAPTCHA to continue.')" "a captcha"
+  assert_equals approval "$(lib fm_wd_human_step $'Waiting for approval on your other device...\nCheck your phone to approve this sign-in.')" "a device approval wait"
+  assert_equals sign-in "$(lib fm_wd_human_step $'API Error: 401 · Please run /login\n❯ \n  ? for shortcuts')" "a sign-in error above the composer"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Login expired · Please run /login\n❯ \n  ? for shortcuts')" "an expired login above the composer is a sign-in step"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Failed to authenticate: OAuth session expired and could not be refreshed\n❯ \n  ? for shortcuts')" "an expired OAuth session above the composer is a sign-in step"
+  assert_equals sign-in "$(lib fm_wd_human_step 'Login expired · Please run /login')" "a standalone expired login is a sign-in step"
+  assert_equals sign-in "$(lib fm_wd_human_step 'Failed to authenticate: OAuth session expired and could not be refreshed')" "a standalone expired OAuth session is a sign-in step"
+  assert_equals "" "$(lib fm_wd_human_step $'I documented Login expired · Please run /login and Failed to authenticate: OAuth session expired.\n❯ \n  ? for shortcuts')" "conversation that mentions expired login errors is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'I updated the sign in to GitHub docs and the OTP section.\nThe verification code flow is unchanged.\n❯ \n  ? for shortcuts')" "conversation that mentions a sign-in is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Captain session\n❯ \n  ? for shortcuts')" "a plain composer is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\nEsc to cancel')" "a permission dialog is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Bash command\n\n  npm test -- auth/mfa.test.ts\n  Run the 2FA tests\n\nDo you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don\'t ask again for npm test commands in /w/fm-2fa-flow\n   3. No\n\nEsc to cancel')" "a permission dialog for an MFA command is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Edit file\n  auth/mfa.ts\n  1 export const x = 1\nDo you want to make this edit to mfa.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No, and tell Claude what to do differently (esc)\n\nEsc to cancel')" "an edit dialog for an MFA file is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Create file\n  otp-verify.ts\n  1 export {}\nDo you want to create otp-verify.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No, and tell Claude what to do differently (esc)\n\nEsc to cancel')" "a create dialog for an OTP file is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working on the MFA enrolment.\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  fm/fm-mfa-enroll · ~/w/fm-2fa-flow · ? for shortcuts')" "a branch name in the status line is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'GitHub needs you to sign in to continue before the push.\n> 1. merge the PR\n  2. then clean up')" "an echoed numbered prompt under a sign-in reply is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'The 2FA and otp checks pass now.\n> 1. merge it')" "a numbered composer draft under a 2FA reply is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working on the mirror.\n────────────────────────────────────────\n❯ check whether\n  authentication is required for the mirror\n────────────────────────────────────────\n  ? for shortcuts')" "a wrapped composer draft that mentions authentication is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working.\n────────────────────────────────────────\n❯ check auth\n\n Also update 2FA tests\n────────────────────────────────────────\n  ? for shortcuts')" "a blank line inside a ruled draft does not expose draft text as a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working.\n────────────────────────────────────────\n❯ check auth\n\n Also update 2FA tests\n────────────────────────────────────────')" "a composer rule alone excludes multiline draft text"
+  assert_equals "" "$(lib fm_wd_human_step $'Working.\n❯ check auth\n\n Also update 2FA tests\n  ? for shortcuts')" "a composer footer alone excludes multiline draft text"
+  local long_draft=$'❯ check auth\n\n Also update 2FA tests' i
+  for i in {1..16}; do long_draft+=$'\n More draft text'; done
+  long_draft+=$'\n Also update OTP tests\n────────────────────────────────────────\n  ? for shortcuts'
+  assert_equals "" "$(lib fm_wd_human_step "$long_draft")" "a long draft whose prompt is outside the detection window is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $' Also update OTP tests\n More draft text\n────────────────────────────────────────\n  ? for shortcuts')" "a cropped composer with no visible prompt is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working on the login flow.\n❯ next, enable the\n  2fa check and sign in to the staging app')" "a borderless wrapped draft that mentions 2FA and sign-in is not a step"
+  assert_equals verification-code "$(lib fm_wd_human_step $'❯ /login\n\nBrowser did not open? Use the url below to sign in\nPaste code here if prompted > ')" "a sign-in prompt below an echoed turn, with no composer under it"
+  assert_equals otp "$(lib fm_wd_human_step $'❯ push the PR\n\n! First copy your one-time code: 8F3A-21C4\nPress Enter to open github.com in your browser...')" "a device code below an echoed turn, with no composer under it"
+  assert_equals "" "$(lib fm_wd_human_step $'❯ push the PR\n\n! First copy your one-time code: 8F3A-21C4\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ? for shortcuts')" "conversation above a live composer is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'I set up the sign in to GitHub docs.\n› \n\n  ? for shortcuts   100% context left')" "an empty row and one footer row under a composer are not an echoed turn"
+  assert_equals "" "$(lib fm_wd_human_step $'Would you like to run the following command?\n\n  $ op item get gh --otp\n\n› 1. Yes, proceed (y)\n  2. Yes, and don\'t ask again for this command (a)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel')" "a Codex command approval for an OTP command is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'  Would you like to run the following command?\n\n  $ op item get gh --otp\n\n  › 1. Yes, proceed (y)\n    2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel')" "an indented Codex command approval for an OTP command is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'I set up 2FA on the account earlier.\n\nContinue with paid usage?\n ❯ Yes\n   No\n\n Enter to confirm · Esc to cancel')" "conversation above an unnumbered picker is not a step"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Working.\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel')" "an unnumbered sign-in picker is a step"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Earlier: Do you want to proceed?\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel')" "permission wording in conversation does not mask a sign-in picker"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Earlier: Do you want to proceed?\n\nSign in to continue:\n\n ❯ 1. Open the browser\n   2. Paste a token\n\n Enter to confirm · Esc to cancel')" "permission wording in conversation does not mask a numbered sign-in picker"
+  pass "human-only step: sign-in, OTP, code, captcha, and approval prompts are detected, and conversation, dialogs, and status lines about them are not"
+}
+
+test_wrapped_draft_about_a_sign_in_is_unsent_input_not_a_step() {
+  make_home "Working on the mirror."$'\n'"$(ruled $'> check whether\n  authentication is required for the mirror' '  ? for shortcuts')"
+  transcript 100 "Working."
+  local off
+  for off in 0 400 800 1200; do FM_WD_TEST_COMPOSER=pending run_wd "$off" once >/dev/null 2>&1; done
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "human-step"' | wc -l | tr -d ' ')" "a draft that mentions authentication is escalated as a step: $(ledger | cut -f5-8)"
+  assert_no_grep "human-only" "$H/data/watchdog/status.md" "a draft is reported as a human-only step"
+  assert_equals 1 "$(ledger_rows pasted-input key pending)" "the held draft still gets its one Enter: $(ledger | cut -f5-8)"
+  pass "human-only step: a wrapped composer draft that mentions a sign-in is unsent input, not a step"
+}
+
+test_human_step_pages_once_after_ten_minutes_and_is_never_typed_into() {
+  local BASE off
+  BASE=$(hs_base day)
+  make_home "$HS_LOGIN" $'restart=on\nrestart-command=true\nissue-repo=example.invalid/owner/repo'
+  transcript 3000 "Working."
+  owe_input 3000
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf 'needs-decision [at=%s] [key=cache-layout]: A or B?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  for off in 0 300 540; do
+    run_wd "$off" once >/dev/null 2>&1 || fail "human-step pass at +${off}s failed"
+  done
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "human-step"' | wc -l | tr -d ' ')" "a step under ten minutes was escalated: $(ledger | cut -f4-8)"
+  [ ! -e "$H/paged.log" ] || fail "a step under ten minutes paged the owner: $(cat "$H/paged.log")"
+  assert_grep "human-only sign-in step" "$H/data/watchdog/status.md" "the waiting step is a reported gap"
+  assert_grep "HUMAN-STEP" "$H/data/watchdog/status.md" "the health line does not read the step as normal work"
+  assert_no_grep ": ok," "$H/data/watchdog/status.md" "a pane waiting on a human step read as ok"
+
+  run_wd 600 once >/dev/null 2>&1 || fail "the ten-minute pass failed"
+  assert_equals 1 "$(ledger_rows human-step page pending)" "a step over ten minutes is escalated: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger_rows human-step page "done")" "the escalation page was delivered: $(ledger | cut -f4-8)"
+  assert_grep "human-only sign-in step has waited 10 minutes" "$H/paged.log" "the page names the step and its wait"
+  assert_no_grep "Select login method" "$H/paged.log" "the page carries no pane text"
+  assert_equals 1 "$(hs_rows "$(basename "$H")" page)" "the escalation is recorded: $(cat "$H/state/watchdog/human-steps.tsv" 2>/dev/null)"
+
+  for off in 700 1700 4000 9000; do
+    FM_WD_TEST_COMPOSER=pending run_wd "$off" once >/dev/null 2>&1 || fail "pass at +${off}s failed"
+  done
+  assert_equals 1 "$(ledger_rows human-step page pending)" "one episode is escalated once: $(ledger | cut -f4-8)"
+  sleep 1
+  [ ! -s "$H/typed.log" ] || fail "the watchdog typed into a human-only step: $(cat "$H/typed.log")"
+  assert_equals 0 "$(ledger | awk -F'\t' '$6 ~ /^(nudge|key|restart|council|self-heal)$/' | wc -l | tr -d ' ')" "a key, nudge, restart, council, or issue reached the step: $(ledger | cut -f4-8)"
+  wd_pid_alive_check "$LOCKPID" || fail "the session holding the step was killed"
+  pass "human-only step: escalated once after ten minutes by day, never typed into, restarted, or nudged"
+}
+
+test_human_step_overnight_reports_only_what_it_recorded() {
+  local BASE
+  BASE=$(hs_base night)
+  make_home "$HS_OTP" 'mode=dry-run'
+  transcript 100 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_grep "would be recorded for the morning handoff" "$H/data/watchdog/status.md" "a dry run reports the record it would write"
+  assert_no_grep "; recorded for the morning handoff" "$H/data/watchdog/status.md" "a dry run claims a record it never wrote"
+  assert_equals 0 "$(hs_rows "$(basename "$H")" morning-handoff)" "a dry run writes no morning-handoff row"
+
+  # A record that cannot be written is reported as such, never as recorded.
+  make_home "$HS_OTP"
+  transcript 100 "Working."
+  mkdir -p "$H/state/watchdog/human-steps.tsv"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step handoff failed)" "the failed write is on record: $(ledger | cut -f4-8)"
+  assert_grep "morning-handoff record could not be written" "$H/data/watchdog/status.md" "a failed write is reported"
+  assert_no_grep "; recorded for the morning handoff" "$H/data/watchdog/status.md" "a failed write claims a record"
+  pass "human-only step: overnight, the status names a dry run or a failed write, never a record that was not written"
+}
+
+test_human_step_daytime_dry_run_names_the_page_it_would_send() {
+  local BASE
+  BASE=$(hs_base day)
+  make_home "$HS_LOGIN" 'mode=dry-run'
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1 || fail "the first daytime dry-run pass failed"
+  run_wd 600 once >/dev/null 2>&1 || fail "the ten-minute daytime dry-run pass failed"
+  assert_grep "would page the owner" "$H/data/watchdog/status.md" "a daytime dry run names the page it would send"
+  assert_no_grep "its escalation is retried after nudge-secs" "$H/data/watchdog/status.md" "a daytime dry run that never paged claims a retry"
+  assert_equals 1 "$(ledger_rows human-step page dry-run)" "the dry run is on the ledger: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(ledger_rows human-step page pending)" "a dry run opened a page: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(ledger_rows human-step page "done")" "a dry run delivered a page: $(ledger | cut -f4-8)"
+  [ ! -e "$H/paged.log" ] || fail "a daytime dry run paged the owner: $(cat "$H/paged.log")"
+  sleep 1
+  [ ! -s "$H/typed.log" ] || fail "a daytime dry run typed into the step: $(cat "$H/typed.log")"
+  pass "human-only step: a daytime dry run names the page it would send and sends none"
+}
+
+test_human_step_overnight_goes_to_the_morning_handoff() {
+  local BASE
+  BASE=$(hs_base night)
+  make_home "$HS_OTP"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_grep "recorded for the morning handoff" "$H/data/watchdog/status.md" "the handoff is reported"
+  run_wd 1800 once >/dev/null 2>&1
+  [ ! -e "$H/paged.log" ] || fail "a step in quiet hours paged the owner: $(cat "$H/paged.log")"
+  assert_equals 0 "$(ledger_rows human-step page pending)" "quiet hours sent a page: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger_rows human-step handoff "done")" "the step went into the morning handoff once: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(hs_rows "$(basename "$H")" morning-handoff)" "the morning-handoff row was written"
+
+  hs_screen $'Captain session\n❯ \n  ? for shortcuts'
+  run_wd 2000 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows "$(basename "$H")" cleared)" "a step that left the pane closes its handoff row"
+  hs_screen "$HS_OTP"
+  run_wd 2100 once >/dev/null 2>&1
+  run_wd 2800 once >/dev/null 2>&1
+  assert_equals 2 "$(ledger_rows human-step handoff "done")" "a new episode is escalated again: $(ledger | cut -f4-8)"
+
+  # Saturday noon is inside the weekend quiet window, so it is overnight too.
+  BASE=$(hs_base weekend)
+  make_home "$HS_CODE"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  [ ! -e "$H/paged.log" ] || fail "a weekend step paged the owner: $(cat "$H/paged.log")"
+  assert_equals 1 "$(ledger_rows human-step handoff "done")" "a weekend step went into the morning handoff: $(ledger | cut -f4-8)"
+
+  # Away or quiet mode by day is not overnight: the step is still paged.
+  local mode
+  for mode in away quiet; do
+    BASE=$(hs_base day)
+    make_home "$HS_CODE"
+    transcript 100 "Working."
+    printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+    printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+    if [ "$mode" = quiet ]; then printf 'quiet\n' > "$H/state/.afk"; else : > "$H/state/.afk"; fi
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 600 once >/dev/null 2>&1
+    assert_grep "human-only verification-code step" "$H/paged.log" "a daytime step in $mode mode paged the owner"
+    assert_equals 1 "$(ledger_rows human-step page "done")" "a daytime step in $mode mode was paged once: $(ledger | cut -f4-8)"
+    assert_equals 0 "$(ledger_rows human-step handoff "done")" "a daytime step in $mode mode was held for the morning: $(ledger | cut -f4-8)"
+    [ ! -s "$H/typed.log" ] || fail "the watchdog typed into a step in $mode mode: $(cat "$H/typed.log")"
+  done
+  pass "human-only step: overnight and weekend steps are recorded for the morning handoff and never paged; daytime away and quiet still page"
+}
+
+test_human_step_overnight_handoff_is_paged_by_day_unless_briefed() {
+  local BASE since
+  BASE=$(hs_base night)
+  make_home "$HS_OTP"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step handoff "done")" "the overnight step went into the morning handoff: $(ledger | cut -f4-8)"
+  [ ! -e "$H/paged.log" ] || fail "an overnight step paged the owner: $(cat "$H/paged.log")"
+  # 08:30 the next morning, outside away mode: nobody has seen the handoff.
+  run_wd 32400 once >/dev/null 2>&1
+  assert_grep "human-only otp step" "$H/paged.log" "a handed-off step still showing by day was never paged"
+  assert_equals 1 "$(ledger_rows human-step page "done")" "the morning page was not recorded: $(ledger | cut -f4-8)"
+  run_wd 33400 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step page pending)" "the morning page was sent again: $(ledger | cut -f4-8)"
+
+  # A handoff the away return brief already showed counts as delivered.
+  make_home "$HS_OTP"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  since=$(awk -F'\t' '$5 == "morning-handoff" { print $4 }' "$H/state/watchdog/human-steps.tsv")
+  printf '%s\t%s\totp\t%s\tbriefed\n' "$((BASE + 30000))" "$(basename "$H")" "$since" >> "$H/state/watchdog/human-steps.tsv"
+  run_wd 32400 once >/dev/null 2>&1
+  [ ! -e "$H/paged.log" ] || fail "a briefed handoff was paged again: $(cat "$H/paged.log")"
+  assert_equals 0 "$(ledger_rows human-step page pending)" "a briefed handoff was paged: $(ledger | cut -f4-8)"
+  pass "human-only step: an overnight handoff still showing by day is paged once, unless the away return brief showed it"
+}
+
+test_human_step_removed_worker_closes_its_handoff() {
+  local BASE
+  BASE=$(hs_base night)
+  make_home $'Captain session\n❯ \n  ? for shortcuts'
+  transcript 100 "Working."
+  worker_pane auth ship "$HS_OTP"
+  sleep 0.5
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows worker:auth morning-handoff)" "the worker step went into the morning handoff: $(cat "$H/state/watchdog/human-steps.tsv" 2>/dev/null)"
+  [ -e "$H/state/watchdog/human-step/$(home_key)-worker_auth" ] || fail "the worker episode was not recorded"
+  rm -f "$H/state/auth.meta"
+  run_wd 700 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows worker:auth cleared)" "a removed worker left its handoff open: $(cat "$H/state/watchdog/human-steps.tsv" 2>/dev/null)"
+  [ ! -e "$H/state/watchdog/human-step/$(home_key)-worker_auth" ] || fail "a removed worker left its episode behind"
+  run_wd 800 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows worker:auth cleared)" "the removed worker's handoff was closed twice"
+  pass "human-only step: a worker no longer recorded in the home closes its morning-handoff row"
+}
+
+test_human_step_undelivered_page_falls_back_to_the_record() {
+  local BASE subject
+  BASE=$(hs_base day)
+  make_home "$HS_CODE"
+  subject=$(basename "$H")
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf 'off\n' > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step page failed)" "the undelivered page is recorded: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(( $(ledger_rows human-step page "done") + $(ledger_rows human-step handoff "done") ))" "an undelivered page counted as an escalation: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(hs_rows "$subject" morning-handoff)" "the step was recorded so it stays visible"
+  assert_grep "not paged" "$H/data/watchdog/status.md" "the unpaged step is a reported gap"
+  run_wd 700 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step page pending)" "the page was retried inside nudge-secs: $(ledger | cut -f4-8)"
+  run_wd 1500 once >/dev/null 2>&1
+  assert_equals 2 "$(ledger_rows human-step page failed)" "the page was not retried after nudge-secs: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(hs_rows "$subject" morning-handoff)" "a retry duplicated the record"
+
+  # The channel recovers: the next retry delivers the page, and the record
+  # stays open until the step leaves the pane.
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 2500 once >/dev/null 2>&1
+  assert_grep "human-only verification-code step" "$H/paged.log" "the recovered channel was never used"
+  assert_equals 1 "$(ledger_rows human-step page "done")" "the delivered page was not recorded: $(ledger | cut -f4-8)"
+  run_wd 3500 once >/dev/null 2>&1
+  assert_equals 3 "$(ledger_rows human-step page pending)" "a delivered page was sent again: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(hs_rows "$subject" cleared)" "the record closed while the step still showed"
+  hs_screen $'Captain session\n❯ \n  ? for shortcuts'
+  run_wd 3600 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows "$subject" cleared)" "the record stayed open after the step left the pane"
+  [ ! -s "$H/typed.log" ] || fail "the watchdog typed into the step: $(cat "$H/typed.log")"
+  pass "human-only step: an undelivered page stays pending and visible, is retried after nudge-secs, and reaches a recovered channel"
+}
+
+test_human_step_daytime_handoff_write_failure_is_reported_and_retried() {
+  if [ "$(id -u)" = 0 ]; then pass "human-step write failure # SKIP root can write permission-denied fixtures"; return; fi
+  local BASE subject record episode
+  BASE=$(hs_base day)
+  make_home "$HS_CODE" 'human-step-secs=0'
+  transcript 100 "Working."
+  subject=$(basename "$H")
+  record=$H/state/watchdog/human-steps.tsv
+  episode=$H/state/watchdog/human-step/$(home_key)
+  printf 'off\n' > "$H/config/wedge-alarm"
+  mkdir -p "${record%/*}"
+  : > "$record"
+  chmod a-w "$record"
+  run_wd 0 once >/dev/null 2>&1 || fail "the failed daytime handoff pass failed"
+  assert_equals 1 "$(ledger_rows human-step page failed)" "the failed page is not recorded"
+  assert_equals 1 "$(ledger_rows human-step handoff failed)" "the failed daytime handoff is not recorded"
+  assert_equals 0 "$(hs_rows "$subject" morning-handoff)" "the unwritable record contains a handoff"
+  assert_grep "morning-handoff record could not be written" "$H/data/watchdog/status.md" "the write failure is not reported"
+  assert_no_grep "; recorded," "$H/data/watchdog/status.md" "the failed append claims persistence"
+  [ -f "$episode" ] || fail "the failed handoff lost its episode"
+  chmod u+w "$record"
+  run_wd 900 once >/dev/null 2>&1 || fail "the daytime handoff retry failed"
+  assert_equals 1 "$(hs_rows "$subject" morning-handoff)" "the recovered writer was not retried"
+  assert_grep "; recorded," "$H/data/watchdog/status.md" "the successful retry is not reported"
+  pass "human-only step: a failed daytime handoff reports the write failure and retries after recovery"
+}
+
+test_human_step_failed_clear_keeps_its_episode_for_retry() {
+  if [ "$(id -u)" = 0 ]; then pass "human-step clear failure # SKIP root can write permission-denied fixtures"; return; fi
+  local BASE subject record episode original
+  BASE=$(hs_base night)
+  make_home "$HS_OTP" 'human-step-secs=0'
+  transcript 100 "Working."
+  subject=$(basename "$H")
+  record=$H/state/watchdog/human-steps.tsv
+  episode=$H/state/watchdog/human-step/$(home_key)
+  run_wd 0 once >/dev/null 2>&1 || fail "the overnight handoff pass failed"
+  assert_equals 1 "$(hs_rows "$subject" morning-handoff)" "the overnight handoff was not written"
+  original=$(cat "$episode")
+  chmod a-w "$record"
+  hs_screen $'Captain session\n❯ \n  ? for shortcuts'
+  run_wd 1 once >/dev/null 2>&1 || fail "the failed handoff closure pass failed"
+  assert_equals 0 "$(hs_rows "$subject" cleared)" "the unwritable record contains a closure"
+  assert_equals "$original" "$(cat "$episode" 2>/dev/null)" "the failed closure lost its episode"
+  assert_grep "morning-handoff record could not be cleared" "$H/data/watchdog/status.md" "the failed closure is not reported"
+  chmod u+w "$record"
+  run_wd 2 once >/dev/null 2>&1 || fail "the handoff closure retry failed"
+  assert_equals 1 "$(hs_rows "$subject" cleared)" "the recovered writer did not close the handoff"
+  [ ! -e "$episode" ] || fail "the successful closure kept its episode"
+  run_wd 3 once >/dev/null 2>&1 || fail "the pass after closure failed"
+  assert_equals 1 "$(hs_rows "$subject" cleared)" "the handoff was closed twice"
+  pass "human-only step: a failed handoff closure keeps its episode and retries until the closure is written"
+}
+
+test_worker_human_step_keeps_other_work_moving() {
+  local BASE perm_pane dialog=$'Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n\nEsc to cancel'
+  BASE=$(hs_base day)
+  make_home $'Captain session\n❯ \n  ? for shortcuts'
+  transcript 100 "Working."
+  worker_pane auth ship "$HS_OTP"
+  worker_pane perm ship "$dialog"
+  perm_pane=$WP
+  worker_pane plain scout $'work output\n> '
+  sleep 0.5
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf 'needs-decision [at=%s] [key=cache-layout]: A or B?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  : > "$H/state/.afk"
+  run_wd 0 once >/dev/null 2>&1 || fail "the first worker pass failed"
+  assert_equals 1 "$(ledger_rows dialog page "done")" "another worker's permission dialog still pages: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger_rows decisions nudge pending)" "the home's decision nudge still goes out: $(ledger | cut -f4-8)"
+  assert_grep "human-only otp step on $(basename "$H") worker auth" "$H/data/watchdog/status.md" "the worker step is a reported gap"
+  run_wd 600 once >/dev/null 2>&1 || fail "the ten-minute worker pass failed"
+  assert_grep "human-only otp step has waited 10 minutes on $(basename "$H") worker auth" "$H/paged.log" "a daytime away worker step was not paged"
+  assert_equals 0 "$(hs_rows worker:auth morning-handoff)" "a daytime away worker step was held for the morning: $(cat "$H/state/watchdog/human-steps.tsv" 2>/dev/null)"
+  sleep 1
+  [ ! -s "$H/worker-auth.typed" ] || fail "the watchdog typed into the worker step: $(cat "$H/worker-auth.typed")"
+  [ ! -s "$H/worker-plain.typed" ] || fail "the watchdog typed into a plain worker pane: $(cat "$H/worker-plain.typed")"
+  [ ! -e "$H/state/auth.status" ] || fail "the watchdog wrote a status that could hold the worker's PR: $(cat "$H/state/auth.status")"
+  assert_equals 0 "$(ledger | awk -F'\t' '$4 == "worker:auth" && $6 != "page"' | wc -l | tr -d ' ')" "the worker step got an action other than its page: $(ledger | cut -f4-8)"
+  local word
+  for word in merge deploy hold; do
+    assert_no_grep "$word" "$H/state/watchdog/human-steps.tsv" "the record names no merge, deploy, or hold: $word"
+  done
+
+  rm -f "$H/state/.afk"
+  printf '%s\n' "$HS_CODE" > "$H/worker-perm.txt"
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$perm_pane" "$H/worker-perm.sh"
+  sleep 0.5
+  run_wd 700 once >/dev/null 2>&1
+  run_wd 1300 once >/dev/null 2>&1
+  assert_grep "human-only verification-code step has waited 10 minutes on $(basename "$H") worker perm" "$H/paged.log" "a worker step is paged by day: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger | awk -F'\t' '$4 == "worker:perm" && $5 == "human-step" && $6 == "page" && $7 == "done"' | wc -l | tr -d ' ')" "the day worker page is recorded once: $(ledger | cut -f4-8)"
+  pass "human-only step: a worker step is escalated on its own episode while other workers and the home keep being handled"
+}
+
+# A Codex approval that names an OTP command is a permission prompt, not a
+# human-only step: the hard stop and its away page still run on the worker.
+test_codex_approval_on_a_worker_is_a_hard_stop_not_a_human_step() {
+  local approval=$'\n  Would you like to run the following command?\n\n  $ op item get gh --otp\n\n  › 1. Yes, proceed (y)\n    2. Yes, and don\'t ask again for this command (p)\n    3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel'
+  make_home $'Captain session\n❯ \n  ? for shortcuts'
+  transcript 100 "Working."
+  worker_pane cx ship "$approval"
+  printf 'harness=codex\n' >> "$H/state/cx.meta"
+  sleep 0.5
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  : > "$H/state/.afk"
+  run_wd 0 once >/dev/null 2>&1 || fail "the worker pass failed"
+  run_wd 600 once >/dev/null 2>&1 || fail "the ten-minute worker pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$4 == "worker:cx" && $5 == "human-step"' | wc -l | tr -d ' ')" "the Codex approval was read as a human-only step: $(ledger | cut -f4-8)"
+  assert_no_grep "human-only" "$H/data/watchdog/status.md" "the Codex approval is reported as a human-only step"
+  assert_grep "permission-prompt-hardstop" "$H/state/cx.status" "the Codex credential approval got no hard stop: $(cat "$H/state/cx.status" 2>/dev/null)"
+  sleep 1
+  [ ! -s "$H/worker-cx.typed" ] || fail "the watchdog answered the Codex approval: $(cat "$H/worker-cx.typed")"
+  pass "permission prompt: a Codex approval naming an OTP command on a worker is a hard stop, not a human-only step"
+}
+
+test_worker_permission_blocker_clears_on_a_human_step() {
+  local BASE pane open screen off=0 approval=$'  Would you like to run the following command?\n\n  $ gh auth login\n\n  › 1. Yes, proceed (y)\n    2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel'
+  BASE=$(hs_base day)
+  make_home $'Captain session\n❯ \n  ? for shortcuts' 'human-step-secs=0'
+  transcript 100 "Working."
+  worker_pane cx ship "$approval"
+  pane=$WP
+  printf 'harness=codex\n' >> "$H/state/cx.meta"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  sleep 0.5
+  run_wd 0 once >/dev/null 2>&1 || fail "the tool-approval pass failed"
+  grep -Eq '^blocked .*\[key=permission-prompt-hardstop\]' "$H/state/cx.status" || fail "the sign-in command did not create a permission hard stop"
+
+  for screen in "$HS_OTP" $'Earlier: Do you want to proceed?\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel'; do
+    off=$((off + 1))
+    printf '%s\n' "$screen" > "$H/worker-cx.txt"
+    "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$pane" "$H/worker-cx.sh"
+    sleep 0.5
+    run_wd "$off" once >/dev/null 2>&1 || fail "the human-step pass failed"
+    grep -Eq '^resolved .*\[key=permission-prompt-hardstop\]' "$H/state/cx.status" || fail "the obsolete permission hard stop was not resolved"
+    open=$(bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"' _ "$ROOT" "$H/state/cx.status") || fail "the worker status could not be read"
+    assert_equals "" "$open" "the human-only step left an open blocker: $open"
+  done
+  assert_equals 1 "$(ledger | awk -F'\t' '$4 == "worker:cx" && $5 == "human-step" && $6 == "page" && $7 == "done"' | wc -l | tr -d ' ')" "the human-only step was not escalated"
+  assert_grep "human-only otp step" "$H/paged.log" "the device-code page was not delivered"
+  sleep 1
+  [ ! -s "$H/worker-cx.typed" ] || fail "the watchdog typed into the approval or device-code step: $(cat "$H/worker-cx.typed")"
+  pass "human-only step: replacing a tool approval resolves its permission blocker without typing into the worker"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -6430,6 +8077,33 @@ fm_test_run \
   test_automatic_decisions_refuse_oversized_recorded_context \
   test_council_command_honours_the_dry_run_switch \
   test_council_runs_one_at_a_time_per_decision \
+  test_awaiting_approval_reaches_council_despite_merge_word \
+  test_known_unreachable_timing_flake_defaults_approve_not_clean \
+  test_native_gate_pointer_reaches_council_with_evidence \
+  test_native_gate_pointer_holds_unverifiable_or_human_only_evidence \
+  test_native_gate_retains_non_ask_user_failures \
+  test_flake_default_requires_known_sole_failure_after_rerun \
+  test_ineligible_flakes_reach_council_without_default \
+  test_native_pr_identity_precedes_reference_urls \
+  test_flake_qualification_survives_automatic_nudges \
+  test_flake_deferrals_are_not_approval_qualified \
+  test_human_only_keeps_real_change_and_releases_negation \
+  test_human_only_releases_passing_changed_behavior \
+  test_council_routes_passing_checks_and_holds_real_failures \
+  test_human_only_respects_negative_pr_attribution \
+  test_council_shared_classifier_regressions \
+  test_council_routes_passing_code_and_holds_prod_writes \
+  test_human_only_distinguishes_production_mentions_from_mutations \
+  test_awaiting_approval_requires_no_mistakes_step_context \
+  test_awaiting_approval_recognizes_parked_no_mistakes_steps \
+  test_human_only_holds_normalized_sign_in_variants \
+  test_pr_caused_failure_stays_held_and_a_negated_flake_reaches_council \
+  test_council_revisit_on_contradicting_record \
+  test_native_revisit_ignores_only_parked_age \
+  test_native_stale_snapshot_cannot_hide_live_failure \
+  test_native_distinct_descriptions_keep_context_limit \
+  test_council_failed_revisit_keeps_the_prior_ruling \
+  test_decision_nudge_names_pr_by_number \
   test_judge_fallback_and_spend_cap \
   test_no_model_still_acts_and_reports_gap \
   test_timer_loop_needs_owed_input \
@@ -6467,6 +8141,7 @@ fm_test_run \
   test_context_burn_file_is_not_a_context_source \
   test_dialog_kind_ignores_conversation_rows \
   test_away_permission_dialog_pages_the_owner \
+  test_away_bash_prompt_row_keeps_the_command \
   test_worker_permission_dialog_pages_the_owner \
   test_worker_credential_page_withholds_typed_values \
   test_low_context_undeliverable_nudge_leaves_frozen_recovery \
@@ -6486,6 +8161,7 @@ fm_test_run \
   test_second_mate_session_start_after_the_window_is_not_done \
   test_reserved_model_switch_dialog_is_held \
   test_secret_looking_decision_reaches_no_council \
+  test_worker_human_step_key_is_held_for_the_owner \
   test_secret_looking_model_switch_dialog_is_held \
   test_model_switch_judge_is_rate_limited \
   test_worker_dialog_key_does_not_close_home_key_window \
@@ -6498,6 +8174,7 @@ fm_test_run \
   test_worker_usage_limit_names_a_pick \
   test_quota_guard_checks_at_kickoff_and_periodically \
   test_quota_guard_act_nudges_after_any_check \
+  test_quota_guard_act_never_nudges_a_human_step_pane \
   test_quota_guard_nudge_names_each_move_with_a_quoted_home \
   test_quota_guard_nudge_retries_a_failed_send_and_skips_a_dead_primary \
   test_quota_guard_nudge_skips_a_holder_that_died_during_the_check \
@@ -6519,6 +8196,20 @@ fm_test_run \
   test_primary_autowait_side_checks_type_nothing_and_file_no_issue \
   test_primary_quoted_autowait_is_not_paged \
   test_primary_ordinary_idle_is_not_paged \
+  test_human_step_detection \
+  test_codex_approval_on_a_worker_is_a_hard_stop_not_a_human_step \
+  test_worker_permission_blocker_clears_on_a_human_step \
+  test_wrapped_draft_about_a_sign_in_is_unsent_input_not_a_step \
+  test_human_step_pages_once_after_ten_minutes_and_is_never_typed_into \
+  test_human_step_overnight_reports_only_what_it_recorded \
+  test_human_step_daytime_dry_run_names_the_page_it_would_send \
+  test_human_step_overnight_goes_to_the_morning_handoff \
+  test_human_step_overnight_handoff_is_paged_by_day_unless_briefed \
+  test_human_step_removed_worker_closes_its_handoff \
+  test_human_step_undelivered_page_falls_back_to_the_record \
+  test_human_step_daytime_handoff_write_failure_is_reported_and_retried \
+  test_human_step_failed_clear_keeps_its_episode_for_retry \
+  test_worker_human_step_keeps_other_work_moving \
   test_unknown_composer_guards_the_nudge \
   test_orca_turn_probe_keeps_errors_unknown \
   test_no_activity_source_is_not_reported_ok \
@@ -6537,11 +8228,18 @@ fm_test_run \
   test_memory_guard_samples_once_per_pass \
   test_manager_units \
   test_never_merges_deploys_or_messages_owner \
+  test_default_heartbeat_freeze_stays_above_a_quiet_home \
+  test_default_heartbeat_freeze_uses_published_deadline \
+  test_explicit_heartbeat_freeze_thresholds_keep_precedence \
+  test_long_cadence_context_uses_the_default_freshness_bound \
+  test_invalid_heartbeat_freshness_keeps_legacy_default \
   test_pending_handoff_suppresses_heartbeat_recovery \
   test_heartbeat_recovery_preserves_account_pins \
   test_heartbeat_response_cannot_suppress_recovery_forever \
   test_heartbeat_recovery_preserves_the_running_turn_veto \
   test_heartbeat_dryrun_never_counts_as_delivery \
+  test_heartbeat_failed_send_never_counts_as_delivery \
+  test_heartbeat_swallowed_enter_never_counts_as_delivery \
   test_heartbeat_ignores_orphan_and_previous_owner_receipts \
   test_heartbeat_recovery_serializes_with_handoff_launch \
   test_heartbeat_recovery_respects_recent_wake_activity \

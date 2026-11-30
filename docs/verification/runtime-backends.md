@@ -159,7 +159,7 @@ Selected output:
 
 ```text
 ok - supervisor endpoint metadata retains precedence and generation
-ok - verified successor ack transfers the lock while predecessor remains alive; discovery follows it
+ok - verified successor ack transfers the lock; an unprovable predecessor endpoint stays open; discovery follows it
 ok - tmux launches direct argv outside tmux in its home session and transfers the verified lock
 ok - tmux resume discovers %32 and preserves explicit metadata precedence
 ok - orca resume discovers term_new and preserves explicit metadata precedence
@@ -173,11 +173,39 @@ The interruption hits during the redirected backend call; the error drill fails 
 Both require exactly one failure on the original stdout and in the durable event log.
 The shared session-lock ancestry suite passed on the same host; it covers other supported primary harness identities, re-keys, task leases, and rewake ownership through their existing integration surfaces.
 
+### Predecessor close after a verified handoff
+
+Verified on 2026-11-25 on macOS arm64 with Bash 3.2.57.
+`tests/fm-handoff-close.test.sh` runs the production close against real harness-shaped processes, with fake tmux and Orca CLIs that act only on fixture processes.
+The close drill in `tests/fm-handoff-launch.test.sh` runs the real launcher, acknowledgement, lock transfer, and close end to end, with a fake Orca that describes the predecessor's terminal.
+Neither test closes a real tmux pane or Orca terminal, so the live CLI close receipt rests on the existing endpoint-close evidence below.
+On 2026-11-27 `tests/fm-handoff-close.test.sh` was re-run after the close was pinned to the exact tmux pane id; its window-target line below fails on the earlier script, which closed the wrong pane, and passes on the fix.
+
+Refresh both with:
+
+```sh
+bash bin/fm-test-run.sh tests/fm-handoff-close.test.sh tests/fm-handoff-launch.test.sh
+```
+
+Selected output:
+
+```text
+ok - a window-style tmux target closes only the proven predecessor pane
+ok - a committed transfer closes the recorded tmux pane and records one row
+ok - a committed transfer closes the recorded Orca terminal and records one row
+ok - an uncommitted or unvalidated transfer closes nothing
+ok - a handoff the launcher did not complete, or reported failed, closes nothing
+ok - an expired handoff closes nothing
+ok - an unsupported backend is reported and nothing is killed
+ok - DRILL delayed-successor: a busy claim at the deadline is unresolved, then settled by the ack
+ok - DRILL close: a committed transfer closes the predecessor terminal and records one row
+```
+
 ### Successor runtime choice and supervisor failover
 
 Verified on 2026-11-15 UTC on macOS arm64 with Bash 3.2.57.
 The successor regression runs the production launcher, acknowledgement, and session lock against Codex-, agy-, and Claude-named processes, with fake Orca and tmux transports, a fake `claude auth status`, and quota-axi fixtures.
-The failover regression runs the production choice against fake delegates, so the handoff and relaunch it requests are proven by their own suites.
+The failover regression runs the production choice against fake delegates, and `tests/fm-failover-relaunch.test.sh` runs the real relaunch through an isolated tmux session with only the harness binaries stubbed.
 The installed Orca 1.4.258 `agent launch --help` exposes the `--agent codex` and `--model` arguments the launcher passes; live Codex and agy model startup is outside this fixture's evidence.
 
 Refresh both with:
@@ -198,6 +226,34 @@ ok - account switch: another signed-in Claude account with headroom takes over f
 ok - claude to codex: no Claude account has headroom, so a comparable Codex model takes over
 ok - exhausted veto: with every pool exhausted nothing launches
 ok - secondmate: relaunched onto codex through fm-control in its own home
+```
+
+### Provider failover refusal signals
+
+Verified on 2026-11-20 UTC on macOS arm64 with Claude Code 2.1.329, Bash 3.2.57, and tmux 3.6a.
+The live guard starts the real installed Claude in an isolated config directory and tmux server, pointed at a local stand-in endpoint, so it spends no model tokens and touches no account.
+It registers the ship StopFailure hooks `bin/fm-spawn.sh` installs, the busy writer and then `bin/fm-failover.sh hook`, and reads both signals provider failover uses.
+A 429 `rate_limit_error` response ended the turn with a StopFailure payload whose `error` is `rate_limit`, and the idle pane showed `API Error: Request rejected (429)`.
+A credit-balance response ended the turn with `error` `billing_error`, and the idle pane showed `Credit balance too low · Add funds`, a row without the word "is" that the portable detector had not matched until this guard ran.
+A real `bin/fm-failover.sh preflight` on the same host reached a Claude login whose subscription payment was past due; its one-line `claude -p` call printed `Claude Code can't use your Claude subscription, usually because a payment is past due`, and the preflight excluded that account with `call=fail:billing`.
+Usage-limit screens were not reproduced live; their rows stay covered only by the portable detector regression.
+The usage-limit picker that `bin/fm-control.sh relaunch --provider-failover` closes is proven only against the tmux stand-in in `tests/fm-control-relaunch.test.sh`.
+Codex and Droid refusal screens and their preflight calls were not reproduced live.
+The watcher also reads the recorded captain endpoint when the dispatch log has open goals and can start the same handoff after an idle provider refusal screen.
+The captain hook uses the same payload with `"async": true`; a separate probe on the same version showed the async hook running as a child of the `claude` process, which is what the captain lock-owner check walks.
+
+Refresh the live guard and the portable regression with:
+
+```sh
+FM_FAILOVER_LIVE_E2E=1 bash tests/fm-failover-live-e2e.test.sh
+bash tests/fm-failover.test.sh
+```
+
+Selected output:
+
+```text
+ok - Claude 2.1.329 (Claude Code): a 429 refusal fires StopFailure into a rate_limit record in 1s, and the idle pane classes rate_limit
+ok - Claude 2.1.329 (Claude Code): a credit-balance refusal fires StopFailure into a billing record in 2s, and the idle pane classes billing
 ```
 
 ## Codex model catalog max validation
@@ -693,6 +749,29 @@ The portable regression `tests/fm-kimi-harness.test.sh` replays the recorded pan
 Each case is non-vacuous: dropping the 2.3.0 option pair from the complete-dialog test fails the plain case, making the announcement test never fire fails the root `.mcp.json` case, and making the page test never fire fails the paged case.
 The 2.0.0 wording keeps its existing cases in the same suite.
 
+## Claude idle auto compaction and the resume doorbell
+
+Verified on 2026-11-12 on Linux x86_64 with Claude Code 2.1.322 under Herdr, read-only from a primary session transcript.
+These facts back the compact routing in `bin/fm-sessionstart-run.sh` and `bin/fm-resume-doorbell.sh`.
+
+Command, run over the session transcript:
+
+```text
+grep -F compact_boundary <transcript>.jsonl | jq -c 'select(.subtype == "compact_boundary") | {type, subtype, trigger: .compactMetadata.trigger}'
+```
+
+Output, one line per compaction, the same for an in-turn and an idle automatic compaction:
+
+```text
+{"type":"system","subtype":"compact_boundary","trigger":"auto"}
+```
+
+- After an idle automatic compaction the session ran the `SessionStart` hook with source `compact`, showed "Compacted while idle, before the prompt cache expired", and started no turn by itself.
+- An in-turn and an idle automatic compaction carry the same trigger, so the doorbell tells them apart by a native idle busy state, no rendered busy footer, a quiet transcript, and no assistant record after the newest boundary, never by the trigger.
+- That an in-turn compaction's continuing turn, including a long tool call still running, writes its assistant records after the boundary is inferred from transcript order and not live-verified; when it does not, the native idle, rendered footer, and quiet-transcript checks still apply.
+- Whether the boundary record reaches the transcript before the `SessionStart` hook runs is not verified. If it does not, a manual compaction that follows an automatic one reads the older `auto` boundary and starts the doorbell, which still types only into a provably idle session.
+- No live guard exercises this yet; rerun the command above on a real transcript after an idle compaction to refresh it.
+
 ## Claude workspace trust
 
 Verified 2026-09-03 on Claude Code 2.1.259.
@@ -1174,7 +1253,9 @@ ok - grok (grok 1.0.62 (1474f9cbdd91) [stable]): the same idle pane read cursorl
 
 On 2026-10-19 on macOS arm64, a read-only `fm_backend_composer_state herdr <pane> <label>` with `FM_COMPOSER_DIALOG_SINK` set, against five live Grok 4.7 panes at 0% weekly quota, read the idle 90-column quota-border composer as `empty` with no dialog.
 The other four panes showed the `You hit your weekly limit.` choice, read `pending`, and the sink named `Grok weekly-limit choice`, so `fm-control` exit and relaunch refuse to type into that choice.
-`tests/fm-composer-lib.test.sh` and `tests/fm-backend-herdr.test.sh` pin both live captures.
+`tests/fm-composer-lib.test.sh` and `tests/fm-backend-herdr.test.sh` pin both recorded captures; the weekly-limit regressions cover the legacy footer and its exact `Ctrl+e:expand thinking` extension.
+The shared-classifier regression requires both choice rows and rejects quoted dialog text, trailing prose, and unsupported or repeated shortcut suffixes; `fm_composer_blocking_dialog` in `bin/fm-composer-lib.sh` owns the accepted structure.
+`tests/fm-control-relaunch.test.sh` covers the extended footer in ordinary relaunch, provider failover, and after a busy agent is interrupted, without typing into the picker.
 
 ### Usage-limit pane picker (pending 2026-11-06)
 
@@ -1298,7 +1379,7 @@ Every message the fleet tried to send and every worker restart or shutdown was r
 Opencode's left-bar composer draws its mode/model/branch line INSIDE the box as its last row, and that row's identifying cells are DE-EMPHASISED: the mode word is `ESC[38;2;67;133;190m` (luminance 119.8) and the middle-dot separators are `ESC[38;2;111;110;105m` (luminance 109.7), both under `FM_COMPOSER_GHOST_LUMA_MAX`'s 128, while the model, effort, and branch cells beside them are bright.
 `fm_composer_strip_ghost` exists to answer "what did the human type?", so it deleted precisely the cells that identify the footer, and the row reached `_fm_composer_classify_leftbar` opening at the bright model cell (`Space Bunny max fm-composer-footer` on the pane above, `Grok 4.7 ... tt-record-refresh` on the pane the incident was recorded from) instead of at `Build`.
 `FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT`'s `^(Build|Plan)` anchor therefore could not match on ANY styled backend - tmux, Herdr, and Zellij all pass `styled=1`, which is every backend except cmux, orca, and Paseo - so the exemption was unreachable and a real idle composer read `pending`.
-`pending` is the one verdict that blocks a steer: `fm_task_inbox_ring` defers on it and `bin/fm-watch.sh`'s re-ring calls the same function, and `bin/fm-send.sh` and `bin/fm-control.sh` refuse it, so the measured cost was three manual interventions into worker panes in one day.
+`pending` is a verdict that blocks a steer: `fm_task_inbox_ring` defers on it and `bin/fm-watch.sh`'s re-ring calls the same function, and `bin/fm-send.sh` and `bin/fm-control.sh` refuse it, so the measured cost was three manual interventions into worker panes in one day.
 The geometry was never at fault: the pane's floor row is still `╹` + `▀` and `_fm_composer_leftbar_floor_row` still recognizes it, and the run's LAST row was correctly the footer row.
 
 `_fm_composer_row_is_leftbar_footer` now proves the footer from BOTH forms of that row, the ghost-stripped content and the ANSI-stripped plain row, because the second is the only form that still carries opencode's own de-emphasised mode cell.
@@ -1427,9 +1508,9 @@ CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude -n <name> herdr: unknown
 claude -n <name>                                            tmux:  empty (typed text: pending)
 ```
 
-The classifier now accepts a bare agent-glyph row sandwiched between a width-proven titled top rule and its solid closing rule (`_fm_composer_titled_rule_row` and `_fm_composer_bare_rule_sandwich` in `bin/fm-composer-lib.sh`, issues #5601 and #5558).
+The classifier accepts a bare agent-glyph row beneath a width-proven titled top rule when the intervening rows to its solid closing rule form a contiguous, non-blank, edge-free wrap region bounded by `FM_COMPOSER_PI_MAX_LINES` (`_fm_composer_titled_rule_row` and `_fm_composer_bare_rule_sandwich` in `bin/fm-composer-lib.sh`, issues #5601 and #5558).
 After the fix the named Herdr pane read `empty`, and the daemon's real injection path wrote the operational record, typed the doorbell, sent Enter, and confirmed the submit on that pane.
-`test_matrix_claude_named_session_titled_rule` in `tests/fm-composer-lib.test.sh` pins idle, ghost-suggestion, typed, and extraction cases on every capability profile, the unnamed ghost case, and the Pi blank-row non-regression.
+`test_matrix_claude_named_session_titled_rule` in `tests/fm-composer-lib.test.sh` pins idle, ghost-suggestion, typed, extraction, and wrapped typed-line cases on every capability profile, the unnamed ghost case, and the Pi blank-row non-regression; blank and overlong regions remain unknown.
 The composer-matrix guard's `claude-named` arm requires the cursorless read of a real named Claude pane to be exactly `empty`:
 
 ```sh
@@ -1595,7 +1676,7 @@ All six installed harnesses honored the doorbell contract with real model turns:
 An OpenCode vendor update modal swallowed the first doorbell and the single re-ring recovered it, which is exactly the watcher ladder's job.
 The [Composer classification matrix](#composer-classification-matrix) owns Grok's classifier results and refresh evidence.
 The ring's advisory pre-check tolerates ambiguity because a doorbell into an ambiguous composer is a recoverable constant line, while skipping on ambiguity would starve steering for any harness the classifier cannot positively identify.
-The current pending-composer ring contract is owned by `bin/fm-task-inbox-lib.sh`.
+The current doorbell ring contract is owned by `bin/fm-task-inbox-lib.sh`.
 Kimi was not installed on the verification machine; its receive path is the same one-line-plus-shell contract, and the portable ladder and enqueue regressions in `tests/fm-task-inbox.test.sh` and `tests/fm-send-inbox.test.sh` cover every harness-independent half.
 This guard is the refresh command after any harness upgrade; it spends a small number of real tokens per installed harness, reports an absent harness explicitly, and refuses a run that verified nothing.
 

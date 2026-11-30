@@ -196,20 +196,22 @@ test_slots_bound_concurrency() {
 }
 
 test_load_ceiling_holds_the_head() {
-  local p rc
+  local oldest second
   new_case load
+  echo slots=2 > "$FM_TEST_QUEUE_DIR/config"
   echo 20.5 > "$CASE/load"
-  qbg run -- sh -c 'echo ran > "$1/ran"' _ "$CASE" 2>"$CASE/stderr" &
-  p=$!
-  track_pids "$p"
+  start_held oldest; oldest=$HELD_PID
+  wait_until "oldest served at high load" status_has '^serving .*label=oldest$'
+  start_held second; second=$HELD_PID
   wait_until "load wait reported" grep -Fq "load 20.5 is not below 16" "$CASE/stderr"
-  status_has '^waiting position=1 ' || fail "a run under high load is not shown waiting"
-  assert_absent "$CASE/ran" "a run started while the load was above the ceiling"
+  status_has ' serving=1 waiting=1 ' || fail "the second run was not held by the load ceiling while the reserved slot served the oldest"
+  assert_absent "$CASE/started-second" "the second run started while the load was above the ceiling"
   echo 15.9 > "$CASE/load"
-  wait "$p"; rc=$?
-  expect_code 0 "$rc" "the run once the load fell"
-  assert_present "$CASE/ran" "the run never started after the load fell below the ceiling"
-  pass "fm-test-queue.sh: the head of the line waits until the load is below the ceiling"
+  wait_until "second served after load fell" status_has '^serving .*label=second$'
+  release oldest; release second
+  wait "$oldest" "$second"
+  line_is_empty || fail "the line is not empty after the load runs left"
+  pass "fm-test-queue.sh: the reserved slot serves the oldest at any load and the second slot obeys the ceiling"
 }
 
 test_signals_release_the_ticket() {
@@ -1083,17 +1085,24 @@ offload_fixture_repo() {  # <dir> <origin-url>
   git -C "$1" remote add origin "$2"
 }
 
-fake_remote_ssh() {  # <path>: runs remote commands locally; FAIL_EXTRACT fails the upload
+fake_remote_ssh() {  # <path>: runs SSH and rsync against an isolated local mirror
   cat > "$1" <<'SH'
 #!/usr/bin/env bash
 while [ "${1:-}" = -o ]; do shift 2; done
 host=$1; shift
 printf '%s\n' "$host" >> "$SSH_LOG"
 [ "$host" != unreachable ] || exit 255
-case "$*" in *"tar -xzf"*) [ "${FAIL_EXTRACT:-}" != 1 ] || { cat >/dev/null; exit 1; } ;; esac
+case "$*" in
+  *"exec env FM_HOME="*)
+    printf '%s\n' "$*" >> "$SSH_LOG.executions"
+    [ "${FAIL_EXEC:-}" != 1 ] || exit 255 ;;
+esac
+export HOME="${SSH_LOG%/*}/remote-home"
+mkdir -p "$HOME"
 export FM_TEST_QUEUE_DIR="${SSH_LOG%/*}/remote-spool"
 export FM_TEST_QUEUE_LOAD_FILE="${SSH_LOG%/*}/remote-load"
 unset FM_TEST_QUEUE_HELD
+if [ -n "${REMOTE_UMASK:-}" ]; then umask "$REMOTE_UMASK"; fi
 # Like sshd, start the remote command as the leader of a new session.
 exec python3 -c 'import os, sys
 try:
@@ -1103,6 +1112,46 @@ except OSError:
 os.execvp("bash", ["bash", "-c", sys.argv[1]])' "$*"
 SH
   chmod +x "$1"
+  cat > "${1%/*}/rsync" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" != --server ] || exec "$REAL_RSYNC" "$@"
+[ "${FAIL_EXTRACT:-}" != 1 ] || exit 1
+args=()
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = -e ]; then shift 2; else args+=("$1"); shift; fi
+done
+dest=${1#*:}
+if [ "${MIRROR_SAME_STAMP:-}" = 1 ] && [ -f "$dest/manifest" ] && [ -f "${args[${#args[@]}-1]}/manifest" ]; then
+  # The mirror's stale manifest carries the new one's size and second, as when
+  # two runs stage within one second; a quick check alone would skip it.
+  touch -r "${args[${#args[@]}-1]}/manifest" "$dest/manifest"
+fi
+"$REAL_RSYNC" "${args[@]}" --stats "$dest" >> "$SSH_LOG.rsync" || exit
+if [ "${CORRUPT_SNAPSHOT:-}" = 1 ] && [ -d "$dest/repo" ]; then printf stale > "$dest/repo/source"; fi
+if [ -f "$dest/manifest" ] && [ "${STEAL_LOCK:-}" = 1 ]; then
+  printf 'host=successor\npid=1\nepoch=%s\n' "$(date +%s)" > "${dest%/}/../lock/owner"
+fi
+if [ -f "$dest/manifest" ] && [ "${FOREIGN_SNAPSHOT:-}" = 1 ]; then
+  # Another worktree's consistent files and manifest land in the shared mirror.
+  python3 - "$dest" <<'PYFOREIGN'
+import hashlib, json, os, sys
+snap = sys.argv[1]
+with open(os.path.join(snap, "repo", "source"), "w") as fh:
+    fh.write("foreign\n")
+lines = []
+for line in open(os.path.join(snap, "manifest")):
+    item = json.loads(line)
+    if item[0] == "repo/source":
+        item[3] = hashlib.sha256(b"foreign\n").hexdigest()
+    lines.append(json.dumps(item, ensure_ascii=True))
+with open(os.path.join(snap, "manifest"), "w") as fh:
+    fh.write("\n".join(lines) + "\n")
+PYFOREIGN
+fi
+SH
+  chmod +x "${1%/*}/rsync"
+  export REAL_RSYNC
+  REAL_RSYNC=$(command -v rsync)
 }
 
 test_unlisted_project_runs_locally_and_failed_upload_falls_back() {
@@ -1126,7 +1175,7 @@ test_unlisted_project_runs_locally_and_failed_upload_falls_back() {
   expect_code 5 "$rc" 'failed upload must run the suite locally, not report a failure'
   assert_equals "$(cd "$CASE/listed" && pwd -P)" "$(cd "$out" && pwd -P)" 'failed upload did not fall back to the local checkout'
   assert_grep 'no remote prepared; using local admission' "$CASE/listed.err" 'failed upload was not reported as a preparation failure'
-  assert_equals 3 "$(wc -l < "$SSH_LOG" | tr -d ' ')" 'failed upload must mint, upload, and remove the scratch exactly once'
+  assert_absent "$SSH_LOG.executions" 'failed upload started a remote command'
   line_is_empty || fail 'fallback run leaked local ticket'
   pass 'fm-test-queue.sh: offload is per-project opt-in; a failed upload runs locally'
 }
@@ -1156,8 +1205,14 @@ test_remote_offload_snapshot_and_failure() {
   assert_equals "changed|untracked|quote' and spaces|true" "$out" 'remote shallow snapshot and argv'
   assert_grep 'offloading to m3' "$CASE/stderr" 'load above eight must prefer reachable remote even below local ceiling'
   assert_grep unreachable "$SSH_LOG" 'the first configured host was not attempted'
-  assert_equals 5 "$(wc -l < "$SSH_LOG" | tr -d ' ')" 'test command failed remotely and was retried or cleanup was missed'
+  assert_equals 1 "$(wc -l < "$SSH_LOG.executions" | tr -d ' ')" 'failed remote command was retried'
+  python3 - "$SSH_LOG.executions" <<'PYTEST' || fail 'normal remote scratch was not cleaned'
+import os, shlex, sys
+assert not os.path.exists(shlex.split(open(sys.argv[1]).read())[1])
+PYTEST
   line_is_empty || fail 'remote command leaked local ticket'
+  assert_equals 'remote:m3|9|remote:m3|7' "$(awk -F '\t' '$2 == "admit" { h = $4; l = $5 } $2 == "done" { print h "|" l "|" $4 "|" $6 }' "$FM_TEST_QUEUE_DIR/workloads.tsv" 2>/dev/null)" 'local record of an offloaded run'
+  assert_equals 'local|7' "$(awk -F '\t' '$2 == "done" { print $4 "|" $6 }' "$CASE/remote-spool/workloads.tsv" 2>/dev/null)" 'remote record of an offloaded run'
   pass 'fm-test-queue.sh: high load offloads current source and preserves arguments and failure status'
 }
 
@@ -1205,9 +1260,8 @@ test_unreachable_remote_waits_locally_and_threshold_is_configurable() {
   p=$!
   track_pids "$p"
   wait_until 'unreachable remote fallback' grep -Fq 'no remote prepared; using local admission' "$CASE/stderr"
-  assert_absent "$CASE/ran" 'unreachable hosts bypassed the local load ceiling'
-  echo 1 > "$CASE/load"
-  wait "$p" || fail 'local fallback did not complete after load fell'
+  wait_until 'local fallback served through the reserved slot' file_exists "$CASE/ran"
+  wait "$p" || fail 'local fallback did not complete through the reserved slot'
   assert_present "$CASE/ran" 'local fallback never ran'
   printf 'slots=1\nload_ceiling=16\nremote_hosts=m3\noffload_threshold=12\n' > "$FM_TEST_QUEUE_DIR/config"
   echo 9 > "$CASE/load"
@@ -1216,6 +1270,376 @@ test_unreachable_remote_waits_locally_and_threshold_is_configurable() {
   [ ! -s "$CASE/threshold.err" ] || fail 'below-threshold command tried SSH'
   PATH=$saved_path
   pass 'fm-test-queue.sh: unreachable hosts preserve local admission; threshold is configurable'
+}
+
+test_remote_incremental_manifest_and_uncertain_run() {
+  local saved_path=$PATH out rc started elapsed mirror warm prepared
+  new_case offload-incremental
+  mkdir -p "$CASE/fakebin"
+  offload_fixture_repo "$CASE/repo" https://example.invalid/owner/firstmate.git
+  printf original > "$CASE/repo/source"
+  printf removed > "$CASE/repo/deleted"
+  printf 'ignored\n' > "$CASE/repo/.gitignore"
+  # An unchanged, incompressible payload makes full retransfers observable.
+  dd if=/dev/urandom of="$CASE/repo/large" bs=1048576 count=4 2>/dev/null
+  git -C "$CASE/repo" add .
+  git -C "$CASE/repo" -c user.name=Tests -c user.email=tests@example.invalid commit -qm fixture
+  printf 'slots=1\nload_ceiling=150\nremote_hosts=m3\n' > "$FM_TEST_QUEUE_DIR/config"
+  echo 9 > "$CASE/load"
+  echo 1 > "$CASE/remote-load"
+  fake_remote_ssh "$CASE/fakebin/ssh"
+  export SSH_LOG="$CASE/ssh.log"
+  PATH="$CASE/fakebin:$PATH"
+  ( cd "$CASE/repo" && q run -- sh -c 'echo poison > source; echo junk > leaked' ) 2>"$CASE/cold.err" || fail 'cold offload'
+  printf committed > "$CASE/repo/committed"
+  git -C "$CASE/repo" add committed
+  git -C "$CASE/repo" -c user.name=Tests -c user.email=tests@example.invalid commit -qm advance
+  printf changed > "$CASE/repo/source"
+  rm "$CASE/repo/deleted"
+  printf extra > "$CASE/repo/extra space"
+  printf secret > "$CASE/repo/ignored"
+  ln -s source "$CASE/repo/link"
+  chmod 755 "$CASE/repo/source"
+  : > "$SSH_LOG.rsync"
+  started=$(date +%s)
+  ( cd "$CASE/repo" && REMOTE_UMASK=077 q run -- sh -c '[ "$(git show HEAD:committed)" = committed ] && [ ! -e deleted ] && [ ! -e ignored ] && [ ! -e leaked ] && [ -x source ] && [ "$(readlink link)" = source ] && [ "$(stat -c %a .. 2>/dev/null || stat -f %Lp ..)" = 700 ] || exit 9; printf "%s|%s" "$(cat source)" "$(cat "extra space")"' ) >"$CASE/warm.out" 2>"$CASE/warm.err" &
+  warm=$!
+  track_pids "$warm"
+  # The 30s budget covers warm prepare only: it ends when the queue announces
+  # the verified snapshot, before the remote command itself runs.
+  prepared=""
+  while kill -0 "$warm" 2>/dev/null; do
+    if grep -Fq 'offloading to m3' "$CASE/warm.err"; then prepared=$(date +%s); break; fi
+    sleep 0.2
+  done
+  wait "$warm" || fail 'warm offload'
+  [ -n "$prepared" ] || prepared=$(date +%s)
+  elapsed=$(( prepared - started ))
+  out=$(cat "$CASE/warm.out")
+  assert_equals 'changed|extra' "$out" 'warm manifest snapshot'
+  assert_grep 'offloading to m3' "$CASE/warm.err" 'warm prepare fell back locally'
+  [ "$elapsed" -lt 30 ] || fail "warm prepare took ${elapsed}s (limit 30s)"
+  python3 - "$SSH_LOG.rsync" <<'PYTEST' || fail 'warm upload retransferred unchanged payload'
+import re, sys
+text = open(sys.argv[1]).read()
+amounts = re.findall(r'(?:Literal|Unmatched) data: ([0-9,]+) (?:bytes|B)', text)
+assert amounts, text
+assert sum(int(n.replace(',', '')) for n in amounts) < 100000, text
+PYTEST
+  mirror=$(printf '%s\n' "$CASE/remote-home/.cache/firstmate/test-mirrors/"*)
+  mkdir "$mirror/lock"
+  out=$( ( cd "$CASE/repo" && q run -- pwd ) 2>"$CASE/busy.err") || fail 'busy mirror fallback'
+  assert_equals "$(cd "$CASE/repo" && pwd -P)" "$out" 'busy mirror did not run locally'
+  [ -d "$mirror/lock" ] || fail 'busy fallback removed another preparation lock'
+  rmdir "$mirror/lock"
+  out=$( ( cd "$CASE/repo" && CORRUPT_SNAPSHOT=1 q run -- pwd ) 2>"$CASE/mismatch.err") || fail 'manifest mismatch fallback'
+  assert_equals "$(cd "$CASE/repo" && pwd -P)" "$out" 'manifest mismatch did not run locally'
+  assert_grep 'no remote prepared' "$CASE/mismatch.err" 'manifest mismatch was accepted'
+  ( cd "$CASE/repo" && FAIL_EXEC=1 q run -- sh -c 'touch "$1/ran"' _ "$CASE" ) 2>"$CASE/uncertain.err"; rc=$?
+  expect_code 255 "$rc" 'uncertain SSH result'
+  assert_absent "$CASE/ran" 'uncertain remote execution retried locally'
+  assert_grep 'execution uncertain' "$CASE/uncertain.err" 'uncertain scratch was not preserved'
+  python3 - "$SSH_LOG.executions" <<'PYTEST' || fail 'uncertain scratch was removed'
+import os, shlex, shutil, sys
+path = shlex.split(open(sys.argv[1]).read().splitlines()[-1])[1]
+assert os.path.isdir(path), path
+# Only the fixture knows that this injected connection failure ran nothing.
+shutil.rmtree(os.path.dirname(path))
+PYTEST
+  PATH=$saved_path
+  pass "fm-test-queue.sh: warm delta prepared in ${elapsed}s; mismatch falls back and uncertain execution does not"
+}
+
+test_remote_offload_hardening() {
+  local saved_path=$PATH out mirror old_epoch sha
+  new_case offload-hardening
+  mkdir -p "$CASE/fakebin"
+  offload_fixture_repo "$CASE/repo" https://example.invalid/owner/firstmate.git
+  printf 'original-content\n' > "$CASE/repo/source"
+  git -C "$CASE/repo" add .
+  git -C "$CASE/repo" -c user.name=Tests -c user.email=tests@example.invalid commit -qm fixture
+  printf 'slots=1\nload_ceiling=150\nremote_hosts=m3\n' > "$FM_TEST_QUEUE_DIR/config"
+  echo 9 > "$CASE/load"
+  echo 1 > "$CASE/remote-load"
+  fake_remote_ssh "$CASE/fakebin/ssh"
+  export SSH_LOG="$CASE/ssh.log"
+  PATH="$CASE/fakebin:$PATH"
+  ( cd "$CASE/repo" && q run -- true ) 2>"$CASE/cold.err" || fail 'hardening cold offload'
+  assert_grep 'offloading to m3' "$CASE/cold.err" 'hardening cold run was not offloaded (rsync path semantics)'
+  printf advance > "$CASE/repo/committed"
+  git -C "$CASE/repo" add committed
+  git -C "$CASE/repo" -c user.name=Tests -c user.email=tests@example.invalid commit -qm advance
+  out=$( ( cd "$CASE/repo" && q run -- sh -c 'git rev-list --all >/dev/null || exit 9; echo revlist-ok' ) 2>"$CASE/delta.err") || fail 'hardening delta offload'
+  assert_equals revlist-ok "$out" 'delta shallow history does not traverse (rev-list --all)'
+  assert_grep 'offloading to m3' "$CASE/delta.err" 'hardening delta run was not offloaded'
+  mkdir -p "$CASE/repo/nested"
+  git -C "$CASE/repo/nested" init -q 2>/dev/null || fail 'nested fixture init'
+  printf 'inner\n' > "$CASE/repo/nested/inner.txt"
+  sha=$(git -C "$CASE/repo" rev-parse HEAD)
+  mkdir -p "$CASE/repo/sub"
+  printf 'gitlink-content\n' > "$CASE/repo/sub/file.txt"
+  git -C "$CASE/repo" update-index --add --cacheinfo "160000,$sha,sub" || fail 'gitlink fixture'
+  out=$( ( cd "$CASE/repo" && q run -- sh -c 'printf "%s|%s" "$(cat nested/inner.txt)" "$([ -e sub/file.txt ] && echo present || echo absent)"' ) 2>"$CASE/nested.err") || fail 'nested repo offload'
+  assert_equals 'inner|present' "$out" 'nested repo or submodule working tree was not staged'
+  assert_grep 'offloading to m3' "$CASE/nested.err" 'nested repo disabled offload instead of staging recursively'
+  git -C "$CASE/repo" rm -q --cached sub 2>/dev/null || true
+  rm -rf "$CASE/repo/sub" "$CASE/repo/nested"
+  mirror=$(printf '%s\n' "$CASE/remote-home/.cache/firstmate/test-mirrors/"*)
+  mkdir -p "$mirror/lock"
+  old_epoch=$(python3 -c 'import time; print(int(time.time()) - 7200)')
+  printf 'host=old\npid=1\nepoch=%s\n' "$old_epoch" > "$mirror/lock/owner"
+  out=$( ( cd "$CASE/repo" && q run -- echo stale-ok ) 2>"$CASE/stale.err") || fail 'stale lock reclaim run'
+  assert_equals stale-ok "$out" 'stale lock was not reclaimed'
+  assert_grep 'reclaimed stale test-mirror lock' "$CASE/stale.err" 'stale lock reclaim printed no diagnostic'
+  assert_grep 'offloading to m3' "$CASE/stale.err" 'run after stale lock reclaim was not offloaded'
+  out=$( ( cd "$CASE/repo" && FOREIGN_SNAPSHOT=1 q run -- cat source ) 2>"$CASE/foreign.err") || fail 'foreign snapshot run'
+  assert_equals 'original-content' "$out" 'run admitted another worktree snapshot instead of falling back locally'
+  assert_grep 'no remote prepared' "$CASE/foreign.err" 'foreign manifest was accepted'
+  out=$( ( cd "$CASE/repo" && MIRROR_SAME_STAMP=1 STEAL_LOCK=1 q run -- echo stolen-ok ) 2>"$CASE/steal.err") || fail 'reclaimed lock run'
+  assert_equals stolen-ok "$out" 'run whose lock was reclaimed did not complete'
+  assert_grep 'offloading to m3' "$CASE/steal.err" 'same-size, same-second stale mirror manifest was not replaced'
+  assert_grep 'host=successor' "$mirror/lock/owner" 'a run released the lock its successor reclaimed'
+  rm -f "$mirror/lock/owner"
+  rmdir "$mirror/lock"
+  git -C "$mirror/snapshot/repo" rm -q --cached source || fail 'stale index fixture'
+  out=$( ( cd "$CASE/repo" && q run -- pwd ) 2>"$CASE/index1.err") || fail 'stale index run'
+  assert_equals "$(cd "$CASE/repo" && pwd -P)" "$out" 'stale mirror index was admitted'
+  out=$( ( cd "$CASE/repo" && q run -- cat source ) 2>"$CASE/index2.err") || fail 'stale index repair run'
+  assert_equals 'original-content' "$out" 'stale index repair run output'
+  assert_grep 'offloading to m3' "$CASE/index2.err" 'stale mirror index was not rebuilt after a failed verification'
+  touch -t 202001010000 "$CASE/repo/source"
+  printf 'XXXXXXXX-content\n' > "$mirror/snapshot/repo/source"
+  touch -r "$CASE/repo/source" "$mirror/snapshot/repo/source"
+  out=$( ( cd "$CASE/repo" && q run -- pwd ) 2>"$CASE/heal1.err") || fail 'quick-check mismatch run'
+  assert_equals "$(cd "$CASE/repo" && pwd -P)" "$out" 'quick-check mismatch did not fall back locally first'
+  out=$( ( cd "$CASE/repo" && q run -- cat source ) 2>"$CASE/heal2.err") || fail 'quick-check self-heal run'
+  assert_equals 'original-content' "$out" 'quick-check self-heal did not repair the mirror'
+  assert_grep 'offloading to m3' "$CASE/heal2.err" 'self-heal run was not offloaded'
+  mkdir -p "$CASE/repo/empty-sub"
+  git -C "$CASE/repo" update-index --add --cacheinfo "160000,$sha,empty-sub" || fail 'empty gitlink fixture'
+  out=$( ( cd "$CASE/repo" && q run -- sh -c '[ -d empty-sub ] && echo dir-ok' ) 2>"$CASE/empty-sub.err") || fail 'empty gitlink run'
+  assert_equals dir-ok "$out" 'empty gitlink directory missing from snapshot'
+  assert_grep 'offloading to m3' "$CASE/empty-sub.err" 'empty gitlink directory was not offloaded'
+  git -C "$CASE/repo" rm -q --cached empty-sub 2>/dev/null || true
+  rmdir "$CASE/repo/empty-sub"
+  mkdir -p "$CASE/repo/nested"
+  git -C "$CASE/repo/nested" init -q 2>/dev/null || fail 'nested ignore fixture init'
+  printf 'inner\n' > "$CASE/repo/nested/inner.txt"
+  printf 'ignored.txt\npipe\n' > "$CASE/repo/nested/.gitignore"
+  printf 'must-not-stage\n' > "$CASE/repo/nested/ignored.txt"
+  mkfifo "$CASE/repo/nested/pipe" || fail 'nested fifo fixture'
+  out=$( ( cd "$CASE/repo" && q run -- sh -c 'printf "%s|%s" "$(cat nested/inner.txt)" "$([ -e nested/ignored.txt ] && echo present || echo absent)"' ) 2>"$CASE/nested-ignore.err") || fail 'nested ignore run'
+  assert_equals 'inner|absent' "$out" 'ignored file inside nested repo was staged'
+  assert_grep 'offloading to m3' "$CASE/nested-ignore.err" 'ignored special file inside nested repo aborted staging'
+  rm -rf "$CASE/repo/nested"
+  mkdir -p "$CASE/repo/repl"
+  printf 'inside\n' > "$CASE/repo/repl/file"
+  git -C "$CASE/repo" add repl/file
+  git -C "$CASE/repo" -c user.name=Tests -c user.email=tests@example.invalid commit -qm repl-fixture
+  rm -rf "$CASE/repo/repl"
+  printf 'now-a-file' > "$CASE/repo/repl"
+  out=$( ( cd "$CASE/repo" && q run -- cat repl ) 2>"$CASE/repl.err") || fail 'directory replaced by file run'
+  assert_equals 'now-a-file' "$out" 'directory replaced by file output'
+  assert_grep 'offloading to m3' "$CASE/repl.err" 'directory replaced by file crashed staging instead of offloading'
+  PATH=$saved_path
+  pass 'fm-test-queue.sh: rsync paths, delta shallow, stale lock, nested staging, and quick-check self-heal hold'
+}
+
+test_remote_incremental_manifest_and_uncertain_run
+test_remote_offload_hardening
+
+# --- the workload record ----------------------------------------------------
+record_file() { printf '%s\n' "$FM_TEST_QUEUE_DIR/workloads.tsv"; }
+
+# rows <event> [ticket]: the matching record rows.
+rows() {
+  awk -F '\t' -v e="$1" -v t="${2:-}" '$2 == e && (t == "" || $3 == t)' "$(record_file)" 2>/dev/null
+}
+
+# field <row> <n>: one tab-separated field of a row.
+field() {
+  printf '%s\n' "$1" | awk -F '\t' -v n="$2" '{ print $n }'
+}
+
+record_tickets() {  # <event>: the ticket numbers of that event, in file order
+  rows "$1" | awk -F '\t' '{ printf "%s%s", sep, $3; sep = " " }'
+}
+
+assert_record_shape() {  # every row has nine fields and an integer epoch
+  local bad
+  bad=$(awk -F '\t' 'NF != 9 || $1 !~ /^[0-9]+$/' "$(record_file)")
+  [ -z "$bad" ] || fail "malformed record row: $bad"
+}
+
+test_record_pairs_admit_with_done() {
+  local rc row mode out
+  new_case record
+  echo 3.25 > "$CASE/load"
+  FM_TASK_ID=task-a q run --label ok -- true 2>/dev/null; rc=$?
+  expect_code 0 "$rc" "a recorded passing run"
+  FM_TASK_ID='' q run --label bad -- sh -c 'exit 7' 2>/dev/null; rc=$?
+  expect_code 7 "$rc" "a recorded failing run"
+  assert_present "$(record_file)" "an admitted run wrote no workload record"
+  assert_equals 4 "$(wc -l < "$(record_file)" | tr -d ' ')" "two runs must write two rows each"
+  assert_record_shape
+  assert_equals "1 2" "$(record_tickets admit)" "admit rows are not one per ticket in ticket order"
+  row=$(rows admit 1)
+  assert_equals "local|3.25|-|-|task-a|ok" "$(field "$row" 4)|$(field "$row" 5)|$(field "$row" 6)|$(field "$row" 7)|$(field "$row" 8)|$(field "$row" 9)" \
+    "admit row does not hold the host, the admission reading, the task and the label"
+  row=$(rows 'done' 1)
+  assert_equals "local|3.25|0|-|task-a|ok" "$(field "$row" 4)|$(field "$row" 5)|$(field "$row" 6)|$(field "$row" 7)|$(field "$row" 8)|$(field "$row" 9)" \
+    "done row does not hold the status the caller received"
+  [ "$(field "$row" 1)" -ge "$(field "$(rows admit 1)" 1)" ] || fail "done is earlier than its admit"
+  row=$(rows 'done' 2)
+  assert_equals "7|-|bad" "$(field "$row" 6)|$(field "$row" 8)|$(field "$row" 9)" "a failing run's done row lost its status or an empty task is not '-'"
+  mode=$(stat -c %a "$(record_file)" 2>/dev/null || stat -f %Lp "$(record_file)")
+  assert_equals 600 "$mode" "the workload record is not private"
+  echo unknown > "$CASE/load"
+  q run --label blind -- true 2>/dev/null
+  assert_equals "unknown|unknown" "$(field "$(rows admit 3)" 5)|$(field "$(rows 'done' 3)" 5)" "a failed load probe was not recorded as unknown"
+  echo 1 > "$CASE/load"
+  out=$(q run --label outer -- "$QBASH" "$QUEUE" run --label inner -- sh -c 'echo inner; exit 3' 2>/dev/null); rc=$?
+  expect_code 3 "$rc" "a nested recorded run"
+  assert_equals 8 "$(wc -l < "$(record_file)" | tr -d ' ')" "a nested run wrote its own rows"
+  assert_equals "3|outer" "$(field "$(rows 'done' 4)" 6)|$(field "$(rows 'done' 4)" 9)" "the outer run did not record the nested status"
+  assert_contains "$(q --help)" "workloads.tsv" "help omitted the workload record"
+  pass "fm-test-queue.sh: each admitted run records one admit and one done with the returned status"
+}
+
+test_record_signals_and_leaves() {
+  local holder p p2 rc row
+  new_case record-signals
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held holder; holder=$HELD_PID
+  wait_until "holder served" status_has '^serving .*label=holder$'
+  # Each wait below is on the run's own report, so its admission check is
+  # complete before the signal arrives.
+  qbg run --label head -- true 2>"$CASE/head.err" & p=$!
+  track_pids "$p"
+  wait_until "head waiting for a slot" grep -Fq "position 1: all 1 slot(s) busy" "$CASE/head.err"
+  qbg run --label behind -- true 2>"$CASE/behind.err" & p2=$!
+  track_pids "$p2"
+  wait_until "behind waiting in line" grep -Fq "position 2: waiting behind 1 earlier ticket(s)" "$CASE/behind.err"
+  kill -HUP "$p2"; wait "$p2"; rc=$?
+  expect_code 129 "$rc" "a waiting run ended by HUP"
+  kill -TERM "$p"; wait "$p"; rc=$?
+  expect_code 143 "$rc" "a waiting run ended by TERM"
+  row=$(rows leave 3)
+  assert_equals "-|129|line|behind" "$(field "$row" 4)|$(field "$row" 6)|$(field "$row" 7)|$(field "$row" 9)" "a run that left behind the line was not recorded"
+  row=$(rows leave 2)
+  assert_equals "-|143|slots|head" "$(field "$row" 4)|$(field "$row" 6)|$(field "$row" 7)|$(field "$row" 9)" "a run that left waiting for a slot was not recorded"
+  [ -z "$(rows admit 2)$(rows 'done' 2)$(rows admit 3)$(rows 'done' 3)" ] || fail "a run that never started has an admit or done row"
+  # A waiting ticket that disappears is a queue error, recorded as it is returned.
+  qbg run --label vanished -- true 2>"$CASE/vanished.err" & p=$!
+  track_pids "$p"
+  wait_until "vanished waiting for a slot" grep -Fq "position 1: all 1 slot(s) busy" "$CASE/vanished.err"
+  rm -f "$FM_TEST_QUEUE_DIR/tickets/0000000004"
+  wait "$p"; rc=$?
+  expect_code 125 "$rc" "a run whose ticket vanished"
+  assert_equals "125|slots" "$(field "$(rows leave 4)" 6)|$(field "$(rows leave 4)" 7)" "a queue error before admission was not recorded as returned"
+  # A signal to the wrapper of a served run is recorded when the command exits.
+  wait_until "holder workload started" file_exists "$CASE/started-holder"
+  kill -TERM "$holder"
+  release holder
+  wait "$holder"; rc=$?
+  expect_code 143 "$rc" "a served run whose wrapper got TERM"
+  assert_equals 143 "$(field "$(rows 'done' 1)" 6)" "done does not hold the status the caller received after a signal"
+  # Held by load: the reason and the reading at the time it left. The
+  # reserved slot serves the first run at any load, so a second slot is the
+  # one the ceiling holds.
+  echo slots=2 > "$FM_TEST_QUEUE_DIR/config"
+  echo 20.5 > "$CASE/load"
+  start_held keeper; holder=$HELD_PID
+  wait_until "keeper workload started" file_exists "$CASE/started-keeper"
+  assert_equals 20.5 "$(field "$(rows admit 5)" 5)" "an admission above the ceiling did not record its reading"
+  qbg run --label hot -- true 2>"$CASE/hot.err" & p=$!
+  track_pids "$p"
+  wait_until "load wait reported" grep -Fq "load 20.5 is not below 16" "$CASE/hot.err"
+  kill -TERM "$p"; wait "$p"; rc=$?
+  expect_code 143 "$rc" "a run held by load and ended by TERM"
+  row=$(rows leave 6)
+  assert_equals "20.5|143|load" "$(field "$row" 5)|$(field "$row" 6)|$(field "$row" 7)" "a run that left under load was not recorded with the reason and the reading"
+  release keeper
+  wait "$holder"
+  assert_record_shape
+  assert_equals 8 "$(wc -l < "$(record_file)" | tr -d ' ')" "a ticket wrote more rows than its lifecycle has"
+  pass "fm-test-queue.sh: signals and queue errors are recorded with the status the caller received"
+}
+
+test_record_never_invents_a_status() {
+  local p p2 rc out i
+  new_case record-killed
+  start_held killed; p=$HELD_PID
+  wait_until "killed workload started" file_exists "$CASE/started-killed"
+  kill -KILL "$p"; wait "$p" 2>/dev/null
+  start_held untrapped; p2=$HELD_PID
+  wait_until "untrapped workload started" file_exists "$CASE/started-untrapped"
+  kill -USR1 "$p2"; wait "$p2" 2>/dev/null; rc=$?
+  [ "$rc" -gt 128 ] || fail "the wrapper survived an untrapped signal (status $rc)"
+  release killed; release untrapped
+  wait_until "orphaned workloads finished" line_is_empty
+  assert_equals "1 2" "$(record_tickets admit)" "the admitted runs were not recorded"
+  assert_equals "" "$(rows 'done')" "a wrapper that died without returning a status has a done row"
+  # A record that cannot be written changes neither the run nor its status.
+  new_case record-unwritable
+  mkdir -p "$FM_TEST_QUEUE_DIR/workloads.tsv"
+  out=$(q run -- sh -c 'echo ran; exit 9' 2>"$CASE/err"); rc=$?
+  expect_code 9 "$rc" "a run whose record cannot be written"
+  assert_equals ran "$out" "a run did not execute when its record could not be written"
+  # A record whose open would block (a FIFO nobody reads) is skipped the same
+  # way: the run never waits on it, with the queue lock held or after.
+  new_case record-blocking
+  mkfifo "$FM_TEST_QUEUE_DIR/workloads.tsv"
+  qbg run -- sh -c 'exit 9' 2>"$CASE/err" &
+  p=$!; track_pids "$p"
+  i=0
+  while ! pid_gone "$p"; do
+    i=$((i + 1))
+    if [ "$i" -ge 150 ]; then
+      exec 9<>"$FM_TEST_QUEUE_DIR/workloads.tsv" # lets the blocked append return
+      fail "a run waited on a record that is not a regular file"
+    fi
+    sleep 0.1
+  done
+  wait "$p"; rc=$?
+  expect_code 9 "$rc" "a run whose record would block"
+  [ -p "$FM_TEST_QUEUE_DIR/workloads.tsv" ] || fail "the queue replaced a record that is not a regular file"
+  pass "fm-test-queue.sh: a killed wrapper records no status and an unwritable record changes nothing"
+}
+
+test_record_fields_cannot_break_rows() {
+  local row long
+  new_case record-fields
+  FM_TASK_ID=$'ta\tsk\nid' q run --label $'la\tbel\nmore\rend' -- true 2>/dev/null
+  assert_equals 2 "$(wc -l < "$(record_file)" | tr -d ' ')" "a newline in a field added a row"
+  assert_record_shape
+  row=$(rows 'done' 1)
+  assert_equals "ta sk id|la bel more end" "$(field "$row" 8)|$(field "$row" 9)" "tabs and newlines were not replaced by spaces"
+  long=$(printf '%0300d' 0)
+  q run --label "$long" -- true 2>/dev/null
+  assert_equals 200 "$(field "$(rows admit 2)" 9 | tr -d '\n' | wc -c | tr -d ' ')" "the label was not cut to 200 bytes"
+  pass "fm-test-queue.sh: task and label text cannot add fields or rows to the record"
+}
+
+test_lost_counter_leaves_a_visible_gap() {
+  local holder ghost p
+  new_case record-counter
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held first; holder=$HELD_PID
+  wait_until "first served" status_has '^serving .*label=first$'
+  qbg run --label ghost -- true 2>/dev/null & ghost=$!
+  track_pids "$ghost"
+  wait_until "ghost waiting" status_has '^waiting position=1 .*label=ghost$'
+  kill -KILL "$ghost"; wait "$ghost" 2>/dev/null
+  rm -f "$FM_TEST_QUEUE_DIR/next"
+  qbg run --label after -- true 2>/dev/null & p=$!
+  track_pids "$p"
+  wait_until "after waiting" status_has '^waiting .*label=after$'
+  release first
+  wait "$holder" "$p"
+  assert_equals "1 4" "$(record_tickets admit)" "a lost counter reissued a dead ticket's number or left no gap"
+  assert_equals 5 "$(cat "$FM_TEST_QUEUE_DIR/next")" "the counter does not bound the issued tickets"
+  pass "fm-test-queue.sh: a lost counter skips one number above the highest ticket still in the spool"
 }
 
 test_help_and_usage
@@ -1253,3 +1677,8 @@ test_lost_counter_cannot_jump_the_line
 test_locale_and_umask_are_preserved
 test_private_metadata_and_failed_probe_warning
 test_terminal_execution_modes
+test_record_pairs_admit_with_done
+test_record_signals_and_leaves
+test_record_never_invents_a_status
+test_record_fields_cannot_break_rows
+test_lost_counter_leaves_a_visible_gap

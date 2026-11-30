@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -265,6 +265,10 @@
 #   owns it. The refusal names another spawn or forced teardown when the recorded
 #   holder role is known, otherwise another operation. --relaunch is exempt
 #   because the existing task's control lock covers it.
+#   A fresh --secondmate spawn also holds that mate's control lock
+#   (state/.control-<id>.lock) until it exits, and refuses while another
+#   lifecycle action holds it; a hold by the process that started this spawn
+#   (automatic liveness recovery) stays with that caller.
 #   A fresh Treehouse-backed spawn also takes the project-identity lock in the local
 #   root Firstmate home's state directory before slot allocation and holds it through
 #   task metadata publication. Teardown holds that same lock while proving and
@@ -317,9 +321,12 @@
 #   Disk alarm: before any lock, brief, endpoint, worktree, record, or backlog
 #   move, a fresh ship or scout runs bin/fm-disk-alarm.sh --gate crew. The human
 #   line stays on stderr and the machine line is discarded. A refusal exits 1
-#   and does not stay queued. A relaunch and a --secondmate spawn are not new
-#   crewmate launches. A refused batch pair is FAILED. bin/fm-disk-alarm.sh owns
-#   the reading and the levels.
+#   and does not stay queued; it leaves one bin/fm-disk-retry.sh record of
+#   this invocation's arguments, which an admitted launch of the same task
+#   removes and which the watcher replays through this script once the alarm
+#   clears. A relaunch and a --secondmate spawn are not new crewmate launches.
+#   A refused batch pair is FAILED. bin/fm-disk-alarm.sh owns the reading and
+#   the levels, and bin/fm-disk-retry.sh owns the record and its re-dispatch.
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
 #   config/crew-dispatch.json is absent. When that file exists, crewmate/scout
 #   spawns require an explicit harness so firstmate cannot silently skip dispatch
@@ -687,6 +694,9 @@
 #     __BRIEFDOORBELL__ quoted printable doorbell naming the launch-brief record this
 #                  script published into the receiving home's operational inbox
 #     __WORKTREE__  absolute path to the task worktree
+#     __AGENTPGRP__ quoted bin/fm-agent-pgrp.sh plus a trailing space, marking
+#                  where a template that is not a single env command starts its
+#                  agent; every other template gets that launcher as a prefix
 #     __CURSORBIN__ resolved, cursor-verified executable for a cursor launch
 #     __GEMINISETTINGS__ firstmate-owned per-task gemini settings file (busy-state hooks)
 #     __ROVOBIN__   resolved, rovo-verified executable for a rovo launch
@@ -866,6 +876,10 @@
 #   identity is owned by the parent home that holds its task metadata, while the
 #   pane export happens on the remote host (bin/fm-remote-secondmate-control.sh).
 #   Local spawns never pass it and resolve their own carrier exactly as before.
+# --claim <token> consumes fm-ledger.sh's home-local reservation on a fresh
+# single ship/scout spawn. The ledger owns receipt validation and crash recovery.
+# A reserved id cannot be freshly spawned without its token. Every backend uses
+# the same fence before endpoint allocation; no claim relaxes another spawn gate.
 set -eu
 
 # Template replacements must stay literal on Bash 5.2+ and stock macOS Bash.
@@ -1152,6 +1166,7 @@ BUDGET_LAUNCH_MARKER=''
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
 HERDR_RESUME_LOCK_WAIT=0
+LEDGER_CLAIM=
 POS=()
 want_value=
 for a in "$@"; do
@@ -1188,6 +1203,7 @@ for a in "$@"; do
       EFFORT_SET=1
       ;;
     dispatch-override) DISPATCH_OVERRIDE=$a ;;
+    claim) LEDGER_CLAIM=$a ;;
     hermes-profile)
       HERMES_PROFILE=$a
       HERMES_PROFILE_SET=1
@@ -1270,6 +1286,7 @@ for a in "$@"; do
     EFFORT_SET=1
     ;;
   --dispatch-override) want_value=dispatch-override ;;
+  --claim) want_value=claim ;;
   --dispatch-override=*) DISPATCH_OVERRIDE=${a#--dispatch-override=} ;;
   --hermes-profile) want_value=hermes-profile ;;
   --hermes-profile=*) HERMES_PROFILE=${a#--hermes-profile=}; HERMES_PROFILE_SET=1 ;;
@@ -1530,7 +1547,7 @@ fi
 spawn_remote_secondmate() {
   local id=$1 remote host root home harness positional model effort backend out rc meta tmp
   local remote_backend remote_target remote_harness remote_herdr_session registry_lock remote_lock remote_generation
-  local remote_rex_session_id remote_rex_server remote_rex_ok
+  local remote_rex_session_id remote_rex_server remote_rex_ok remote_launch
   local remote_traceparent remote_recorded_traceparent sm_primary_head sync_out sync_rc account_config
   local -a launch_args
   id=${POS[0]:-}
@@ -1820,6 +1837,7 @@ spawn_remote_secondmate() {
   # reports it here so the parent does not deny the agent's actual identity.
   remote_recorded_traceparent=$(printf '%s\n' "$out" | sed -n 's/^traceparent=//p' | tail -1)
   fm_trace_context_valid "$remote_recorded_traceparent" || remote_recorded_traceparent=
+  remote_launch=$(printf '%s\n' "$out" | sed -n 's/^launch=//p' | tail -1)
   tmp="$meta.tmp.$$"
   {
     echo "window=remote:$id"
@@ -1872,6 +1890,16 @@ spawn_remote_secondmate() {
     return 1
   fi
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$id" secondmate "" "$harness" "${model#-}" || true
+  # The local launch below closes an open handoff relaunch request the same
+  # way. Here the host also answers exit 0 when it only reused an agent that
+  # was already live (bin/fm-remote-secondmate-control.sh owns that report), and
+  # a mate that is merely alive was not relaunched, so only a launch the host
+  # reports as started closes the request.
+  if [ "$remote_launch" = started ]; then
+    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-handoff-relaunch.sh" close "$id" 'bin/fm-spawn.sh --secondmate' || true
+  else
+    echo "note: the remote host did not start a new agent for $id (launch=${remote_launch:-unreported}), so an open handoff relaunch request stays open; relaunch a live mate with bin/fm-remote-secondmate-relaunch.sh" >&2
+  fi
   echo "spawned $id harness=$harness kind=secondmate mode=secondmate yolo=off window=remote:$id worktree=$home remote=$host backend=$remote_backend"
   return 0
 }
@@ -1907,6 +1935,7 @@ SPAWN_META_LOCK=
 SPAWN_META_LOCK_HELD=0
 SPAWN_META_PUBLISH_STARTED=0
 SPAWN_FRESH_COMMIT_PENDING=0
+SPAWN_PRIOR_META=
 SPAWN_TASK_SET_LOCK=
 SPAWN_TASK_SET_LOCK_HELD=0
 SPAWN_TREEHOUSE_PROJECT_LOCK=
@@ -1930,6 +1959,39 @@ SPAWN_LAUNCH_SENT=0
 SPAWN_ENDPOINT_CLOSED=0
 SPAWN_STAGED_LAUNCH_FILE=
 
+# A second mate's record is its only recovery identity: liveness recovery and
+# `bin/fm-control.sh relaunch` both start from it. A fresh respawn therefore
+# saves the record it replaces (SPAWN_PRIOR_META, taken under the meta lock
+# where the fresh commit begins), and a failed respawn puts that record back
+# instead of leaving the mate with none. The saved record is restored only
+# over this spawn's own record or over no record; a record this spawn did not
+# write, including the prior one still in place, is left exactly as found.
+# The busy generation this spawn armed is retired either way.
+spawn_prior_record_restore() {
+  local meta="$STATE/$ID.meta" current_gen='' failed=0
+  if [ -e "$meta" ] || [ -L "$meta" ]; then
+    current_gen=$(fm_meta_get "$meta" spawn_gen 2>/dev/null || true)
+  fi
+  if { [ ! -e "$meta" ] && [ ! -L "$meta" ]; } ||
+    { [ -n "${SPAWN_GEN:-}" ] && [ "$current_gen" = "$SPAWN_GEN" ]; }; then
+    mv -f "$SPAWN_PRIOR_META" "$meta" 2>/dev/null || failed=1
+  else
+    rm -f "$SPAWN_PRIOR_META" 2>/dev/null || true
+  fi
+  if [ -n "${BUSY_GEN:-}" ]; then
+    "$FM_ROOT/bin/fm-busy-event.sh" retire "$STATE" "$ID" --gen "$BUSY_GEN" >/dev/null 2>&1 || true
+  fi
+  if [ "$failed" -ne 0 ]; then
+    echo "error: second mate $ID's prior record could not be restored after the failed respawn; it is saved at $SPAWN_PRIOR_META - move it back to $meta before recovering the mate" >&2
+    SPAWN_PRIOR_META=
+    return 1
+  fi
+  SPAWN_PRIOR_META=
+  SPAWN_FRESH_COMMIT_PENDING=0
+  echo "warning: the respawn of second mate $ID failed; its prior record is kept at $meta so recovery can retry" >&2
+  return 0
+}
+
 spawn_fresh_commit_rollback() {
   if [ "${HARNESS:-}" = agy ] && [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     SPAWN_FRESH_COMMIT_PENDING=0
@@ -1938,6 +2000,10 @@ spawn_fresh_commit_rollback() {
     fi
     echo "warning: keeping task $ID's published AGY record and worktree for relaunch or teardown" >&2
     return 0
+  fi
+  if [ -n "$SPAWN_PRIOR_META" ]; then
+    spawn_prior_record_restore
+    return
   fi
   if fm_backlog_atomic_transition rollback "$STATE/$ID.meta" \
     "$FM_ROOT/bin/fm-busy-event.sh" "$STATE" "$ID" "${BUSY_GEN:-}"; then
@@ -2135,6 +2201,12 @@ spawn_abort_cleanup() {
     if ! spawn_fresh_commit_rollback; then
       status=1
     fi
+  fi
+  # Every other exit - success, or a failure that deliberately keeps this
+  # spawn's own record - has no use for the saved prior record.
+  if [ -n "$SPAWN_PRIOR_META" ]; then
+    rm -f "$SPAWN_PRIOR_META" 2>/dev/null || true
+    SPAWN_PRIOR_META=
   fi
   if [ "$SPAWN_META_LOCK_HELD" = 1 ]; then
     SPAWN_META_LOCK_HELD=0
@@ -2383,6 +2455,7 @@ if [ "$RELAUNCH" -eq 1 ] && [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart"
   exit 1
 fi
 if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in */*) false ;; *) true ;; esac then
+  [ -z "$LEDGER_CLAIM" ] || { echo 'error: --claim requires a single task' >&2; exit 1; }
   if [ "$KIND" != secondmate ] && [ -z "$HARNESS_ARG" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
@@ -2435,6 +2508,10 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   exit "$rc"
 fi
 ID=${POS[0]}
+if [ -n "$LEDGER_CLAIM" ] && { [ "$RELAUNCH" -eq 1 ] || [ "$KIND" = secondmate ]; }; then
+  echo 'error: --claim requires a fresh ship or scout spawn' >&2
+  exit 1
+fi
 fm_task_id_creation_valid "$ID" || {
   echo "error: invalid task id" >&2
   exit 2
@@ -2451,7 +2528,14 @@ done
   exit 1
 }
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
-  "$SCRIPT_DIR/fm-disk-alarm.sh" --gate crew >/dev/null || exit $?
+  disk_gate_rc=0
+  "$SCRIPT_DIR/fm-disk-alarm.sh" --gate crew >/dev/null || disk_gate_rc=$?
+  if [ "$disk_gate_rc" -ne 0 ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-disk-retry.sh" record "$ID" "$@" \
+      || echo "warning: the disk-alarm refusal of $ID was not recorded; it will not be dispatched again by itself when the alarm clears" >&2
+    exit "$disk_gate_rc"
+  fi
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-disk-retry.sh" clear "$ID" || true
 fi
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
   BRANCH="$BRANCH_PREFIX$ID"
@@ -2603,6 +2687,26 @@ if [ "$RELAUNCH" -eq 0 ]; then
   SPAWN_TASK_SET_LOCK_HELD=1
   spawn_refuse_if_away_spend_cap
   spawn_require_relocated_queued_work
+  # A fresh second-mate spawn replaces or creates that mate's endpoint, so it
+  # is a lifecycle action on the mate and holds the mate's lifecycle lock (the
+  # one bin/fm-control.sh holds through every lifecycle action) until it exits.
+  # Automatic liveness recovery already holds that lock when it respawns a mate
+  # (bin/fm-secondmate-liveness-lib.sh), so a live holder this process descends
+  # from is that caller's own hold and stays with it. Any other holder refuses
+  # the spawn before an endpoint or record is touched.
+  if [ "$KIND" = secondmate ]; then
+    SPAWN_CONTROL_LOCK="$STATE/.control-$ID.lock"
+    control_owner=$(cat "$SPAWN_CONTROL_LOCK/pid" 2>/dev/null || true)
+    if [ -n "$control_owner" ] && fm_pid_alive "$control_owner" \
+      && fm_pid_descends_from "$PPID" "$control_owner"; then
+      :
+    elif fm_lock_try_acquire "$SPAWN_CONTROL_LOCK"; then
+      SPAWN_CONTROL_LOCK_HELD=1
+    else
+      echo "error: another lifecycle action is already running for task $ID" >&2
+      exit 1
+    fi
+  fi
 fi
 if [ "$KIND" = secondmate ]; then
   if spawn_remote_secondmate "$ID"; then
@@ -3446,7 +3550,8 @@ launch_template() {
   # (bin/fm-agy-trust.sh, the claude shape), and the post-launch gate
   # (agy_wait_for_working) answers the preselected safe default ("Yes, I
   # trust this folder") with a single Enter if the dialog renders anyway,
-  # then requires the busy signature before the spawn reports success.
+  # then requires the busy signature or confirmed brief-processing progress
+  # before the spawn reports success.
   # The foreign primary markers are cleared for the same
   # reason cursor clears them: agy publishes no marker of its own and does not
   # clear an inherited CLAUDECODE (verified in the /proc environ of a live 1.2.0
@@ -3562,7 +3667,7 @@ launch_template() {
   # effort inside the model reference as `<model>(<effort>)`, so the effort
   # axis rides `__MODELFLAG__` after mapping to the nearest compatible
   # level in the installed model's selectable set.
-  polytoken) printf '%s' 'for _fmv in $(env | cut -d= -f1 | grep -E '\''^(ORCA_|FM_)'\''); do case $_fmv in FM_TASK_ID|FM_TASK_INBOX|FM_ZELLIJ_SESSION) ;; *) unset $_fmv ;; esac; done; env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u AGENT __POLYTOKENBIN__ --config-dir __POLYTOKENCONFIG__ new --sessions-dir __POLYTOKENSESSIONS__ --facet firstmate-worker --facets-dir __POLYTOKENFACETS__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  polytoken) printf '%s' 'for _fmv in $(env | cut -d= -f1 | grep -E '\''^(ORCA_|FM_)'\''); do case $_fmv in FM_TASK_ID|FM_TASK_INBOX|FM_ZELLIJ_SESSION) ;; *) unset $_fmv ;; esac; done; __AGENTPGRP__env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u GEMINI_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u AGENT __POLYTOKENBIN__ --config-dir __POLYTOKENCONFIG__ new --sessions-dir __POLYTOKENSESSIONS__ --facet firstmate-worker --facets-dir __POLYTOKENFACETS__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Command Code receives the typed launch envelope after -- as its initial
   # message. --yolo bypasses permission prompts, --trust skips the folder-trust
   # prompt of a fresh worktree, and --skip-onboarding skips taste onboarding.
@@ -4577,6 +4682,24 @@ json_escape() {
   printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
+# spawn_claude_away_preallow_json - the `"permissions":{"allow":[...]},` member
+# for a Claude ship or scout worker launched while a valid away record is in
+# force, built from the owner-approved list. bin/fm-afk-preallow.sh owns the
+# list and its approval; any failed read there prints nothing here, so the
+# worker's settings stay as they are without an approval.
+spawn_claude_away_preallow_json() {
+  local entries entry items=
+  [ -f "$STATE/.afk-contract" ] || return 0
+  FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1 || return 0
+  [ "$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = away ] || return 0
+  entries=$(FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-afk-preallow.sh" approved 2>/dev/null) || return 0
+  [ -n "$entries" ] || return 0
+  while IFS= read -r entry; do
+    items="$items${items:+,}\"$(json_escape "$entry")\""
+  done <<<"$entries"
+  printf '"permissions":{"allow":[%s]},' "$items"
+}
+
 # rovo confines every file-tool operation (open_files, create_file, grep, ...)
 # to its worktree by default; toolPermissions.allowedExternalPaths
 # (~/.rovo/config.yml) is the only lift, and it must be granted at launch
@@ -4950,6 +5073,45 @@ fi
 # secondmates included. Refuse a new child before any endpoint exists when that
 # total is already at a stop.
 "$SCRIPT_DIR/fm-task-budget.sh" prelaunch "$FM_HOME" || exit 1
+spawn_claim_transition() {
+  [ "$KIND" != secondmate ] || return 0
+  if [ "$RELAUNCH" -eq 1 ]; then
+    # Relaunch recovers a task whose worker was already delivered. A claim
+    # that never attempted a launch has no delivered worker to recover:
+    # letting relaunch proceed would perform the first launch past every
+    # claim authority check, so refuse it toward claim recovery instead.
+    # launching means claim-launch ran and delivery has not: re-enter fence
+    # and finish so a crash in that window still rechecks holds.
+    local receipt="$STATE/ledger-claims/$ID.json" phase=''
+    if [ -e "$receipt" ] || [ -L "$receipt" ]; then
+      [ -f "$receipt" ] && [ -r "$receipt" ] && [ ! -L "$receipt" ] && phase=$(jq -r '.phase // empty' "$receipt" 2>/dev/null)
+      case "$phase" in
+        launched) return 0 ;;
+        launching)
+          case "$1" in
+            fence | finish) ;;
+            *) return 0 ;;
+          esac
+          ;;
+        *)
+          echo "error: task $ID holds a ledger claim that has not launched (phase=${phase:-unreadable}); relaunch would bypass claim checks - recover it through fm-ledger.sh claim --resume or claim-release" >&2
+          return 1
+          ;;
+      esac
+    else
+      return 0
+    fi
+  fi
+  if [ -n "$LEDGER_CLAIM" ] || [ -e "$STATE/ledger-claims/$ID.json" ] || [ -L "$STATE/ledger-claims/$ID.json" ]; then
+    local claim_token=$LEDGER_CLAIM
+    if [ "$RELAUNCH" -eq 1 ] && [ -z "$claim_token" ]; then
+      claim_token=$(jq -r '.token // empty' "$STATE/ledger-claims/$ID.json" 2>/dev/null)
+    fi
+    FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-ledger.sh" "claim-$1" "$ID" "$claim_token" "$PROJ_ABS"
+  fi
+}
+spawn_claim_transition check || exit 1
 [ -f "$BRIEF" ] || {
   echo "error: task $ID has no brief at inaccessible data path $BRIEF" >&2
   exit 1
@@ -5379,6 +5541,23 @@ if [ -d "$DATA/orders" ]; then
   fi
 fi
 
+if [ "$KIND" = secondmate ]; then
+  # Grants belong to the child home, never the launching parent's configuration.
+  # shellcheck source=bin/fm-secondmate-charter-lib.sh
+  . "$SCRIPT_DIR/fm-secondmate-charter-lib.sh"
+  CLAIM_GUIDANCE=$(fm_secondmate_claim_guidance "$PROJ_ABS/config") || {
+    echo 'error: invalid secondmate claim-project configuration' >&2
+    exit 1
+  }
+  if [ -n "$CLAIM_GUIDANCE" ]; then
+    CLAIM_CHARTER="$PROJ_ABS/state/launch-charter.md"
+    mkdir -p "$PROJ_ABS/state"
+    { cat "$BRIEF" && printf '\n%s\n' "$CLAIM_GUIDANCE"; } > "$CLAIM_CHARTER.tmp.$$" || { rm -f "$CLAIM_CHARTER.tmp.$$"; exit 1; }
+    mv "$CLAIM_CHARTER.tmp.$$" "$CLAIM_CHARTER"
+    BRIEF=$CLAIM_CHARTER
+  fi
+fi
+
 BRIEF_DIR_REAL=$(cd "$(dirname "$BRIEF")" && pwd -P)
 BRIEF_REAL="$BRIEF_DIR_REAL/$(basename "$BRIEF")"
 
@@ -5778,6 +5957,9 @@ if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
   exit 1
 fi
 
+# No endpoint or task worktree exists yet on any fresh backend path. Keep this
+# durable fence through an uncertain failure, even if spawn cleanup removes meta.
+spawn_claim_transition begin || exit 1
 W="fm-$ID"
 if [ "$RELAUNCH" -eq 1 ]; then
   # A secondmate's home already resolved WT above through the same validation a
@@ -6880,7 +7062,12 @@ opencode2_wait_for_delivery() {
 # with the preselected safe default if it renders anyway, then require
 # positive proof that the brief is being processed - the same verdict the
 # supervisor reads (Herdr's native working state or the pinned `esc to cancel`
-# status row through fm_busy_classify) - before the spawn reports success.
+# status row through fm_busy_classify), or confirmed brief-processing progress
+# (`Thought for ...`, `Ran (...)`, `Explored N file(s)/search(es)`,
+# `Wrote N line(s)`, `Edited N file(s)` above an empty composer, or active
+# background tasks `N task(s) · /tasks` on the `? for shortcuts` footer) when
+# the initial turn already finished or backgrounded a task between polls -
+# before the spawn reports success.
 # The gate is strict about ordering because on Herdr the native working
 # verdict is known to coexist with an unanswered dialog: a busy verdict counts
 # only when the path was pre-registered or the dialog has been seen and
@@ -6889,18 +7076,67 @@ AGY_TRUST_DIALOG='Do you trust the contents of this project?'
 AGY_TRUST_ANSWERED=0
 
 agy_capture() {
-  fm_backend_capture "$BACKEND" "$T" 120 "$W" 2>/dev/null || true
+  fm_backend_visible_capture "$BACKEND" "$T" "$W" 2>/dev/null || true
 }
 
 agy_pane_shows_trust_dialog() {  # <plain-pane-capture>
   printf '%s\n' "$1" | grep -Fq "$AGY_TRUST_DIALOG"
 }
 
+agy_pane_has_brief_progress() {  # <plain-pane-capture>
+  printf '%s\n' "$1" | awk '
+    function trim(s) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      return s
+    }
+    function is_rule(s,    t) {
+      t = trim(s)
+      if (length(t) < 3) return 0
+      gsub(/─/, "", t)
+      return t == ""
+    }
+    function is_empty_prompt(s) {
+      s = trim(s)
+      # AGY renders this hint inside its otherwise empty composer.
+      return s == ">" || s == "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+    }
+    function is_progress_line(s) {
+      return s ~ /^[[:space:]]*([^[:alnum:]_>[:space:]-]+[[:space:]]+)?(Thought for (<[0-9]|[0-9])|Ran \(|Explored [1-9][0-9]* (file|files|search|searches)([[:space:],()]|$)|Wrote [1-9][0-9]* lines?([[:space:],()]|$)|Edited [1-9][0-9]* files?([[:space:],()]|$))/
+    }
+    /[^[:space:]]/ {
+      lines[++n] = $0
+    }
+    END {
+      if (n < 4 || lines[n] !~ /^[[:space:]]*\?[[:space:]]+for[[:space:]]+shortcuts([[:space:]]|$)/) exit 1
+      if (!is_rule(lines[n - 1])) exit 1
+      has_tasks = lines[n] ~ /[1-9][0-9]*[[:space:]]+task\(s\)[[:space:]]*·[[:space:]]*\/tasks([[:space:]]|$)/
+      comp_end = n - 1
+      # Active tasks can add a ruled panel between the composer and footer.
+      if (has_tasks && !is_empty_prompt(lines[comp_end - 1])) {
+        for (comp_end = n - 2; comp_end > 2; comp_end--) {
+          if (is_rule(lines[comp_end])) break
+        }
+      }
+      if (comp_end < 3 || !is_empty_prompt(lines[comp_end - 1]) || !is_rule(lines[comp_end - 2])) exit 1
+      comp_start = comp_end - 2
+      if (has_tasks) exit 0
+      for (i = 1; i < comp_start; i++) {
+        if (is_progress_line(lines[i])) {
+          exit 0
+        }
+      }
+      exit 1
+    }
+  '
+}
+
 agy_pane_is_working() {  # <plain-pane-capture>
+  agy_pane_shows_trust_dialog "$1" && return 1
   case "$(fm_busy_classify "$BACKEND" "$T" agy "$ID" "$STATE" "$1")" in
     busy*) return 0 ;;
   esac
-  return 1
+  agy_pane_has_brief_progress "$1" || return 1
+  [ "$(fm_backend_agent_state "$BACKEND" "$T")" = alive ]
 }
 
 agy_wait_for_working() {
@@ -7369,6 +7605,17 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != t3code 
   fi
 fi
 
+# A tmux relaunch reuses the pane its old agent ran in. Wait for that pane's
+# shell to hold the foreground and clear its line before the first text this
+# launch types, so neither the cd below nor the exports and the launch command
+# can land in the old agent or join leftover input.
+if [ "$BACKEND" = tmux ] && [ "$RELAUNCH" -eq 1 ]; then
+  fm_backend_tmux_prepare_relaunch "$T" || {
+    echo "error: tmux pane $T did not reach a clean shell prompt before relaunch" >&2
+    exit 1
+  }
+fi
+
 # Re-assert the durable task copy after either treehouse acquisition or endpoint
 # adoption. This also updates Herdr's restored pane shell before any harness is
 # started, so a later host restart inherits the task worktree rather than the
@@ -7742,6 +7989,14 @@ BUSY_GEN=
     j_submit=$(json_escape "$busy_cmd_prefix busy $busy_suffix --event user-prompt-submit 2>/dev/null || true")
     j_stopfail=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event stop-failure 2>/dev/null || true")
     j_sessionend=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event session-end 2>/dev/null || true")
+    # A ship or scout also records a provider refusal (429, usage limit,
+    # billing) from the same StopFailure payload for the watcher's provider
+    # failover (bin/fm-failover.sh hook).
+    stopfail_extra=
+    if [ "$KIND" != secondmate ]; then
+      j_failover=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-failover.sh") hook $(shell_quote "$ID") --gen $(shell_quote "$BUSY_GEN") --state $(shell_quote "$STATE_REAL") 2>/dev/null || true")
+      stopfail_extra=",{\"type\":\"command\",\"command\":\"$j_failover\"}"
+    fi
     stop_entry=
     if [ "$KIND" = secondmate ] && grep -qF '.fm-busy-stop' "$WT/bin/fm-turnend-guard.sh" 2>/dev/null; then
       {
@@ -7759,7 +8014,7 @@ BUSY_GEN=
       j_stop=$(json_escape "${stop_turnend}$busy_cmd_prefix idle $busy_suffix --event stop 2>/dev/null || true")
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
-    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}$stopfail_extra]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off",'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then
@@ -7769,7 +8024,7 @@ BUSY_GEN=
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
       mkdir -p "$WT/.claude"
-      printf '{%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
+      printf '{%s%s}\n' "$(spawn_claude_away_preallow_json)" "$hooks_json" >"$WT/.claude/settings.local.json"
       exclude_path '.claude/settings.local.json'
     fi
     ;;
@@ -8623,6 +8878,16 @@ if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_META_TMP="$STATE/.$ID.meta.relaunch.${BASHPID:-$$}"
 else
   SPAWN_META_TMP="$STATE/.$ID.meta.spawn.${BASHPID:-$$}"
+  if [ "$KIND" = secondmate ] && [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    # Contract: spawn_prior_record_restore.
+    SPAWN_PRIOR_META="$STATE/.$ID.meta.prior.${BASHPID:-$$}"
+    if ! cp -p "$STATE/$ID.meta" "$SPAWN_PRIOR_META" 2>/dev/null; then
+      rm -f "$SPAWN_PRIOR_META" 2>/dev/null || true
+      SPAWN_PRIOR_META=
+      echo "error: second mate $ID's existing record could not be saved before its respawn; the record is left as it was" >&2
+      exit 1
+    fi
+  fi
   SPAWN_FRESH_COMMIT_PENDING=1
 fi
 SPAWN_META_PATH=$SPAWN_META_TMP
@@ -8758,6 +9023,10 @@ if [ "$RELAUNCH" -eq 0 ]; then
   fi
   SPAWN_META_TMP=
 fi
+
+# Save the endpoint identity and fence possible worker delivery before any
+# backend can receive its launch. A pre-metadata crash remains releasable.
+spawn_claim_transition launch || exit 1
 
 # Fuse the backlog In-flight transition into the publication that just created
 # the record (bin/fm-backlog-transition-lib.sh owns the invariant). It runs under
@@ -9057,6 +9326,25 @@ claude | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | 
   LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
   ;;
 esac
+# Every templated agent runs in a process group of its own that owns the pane
+# terminal (bin/fm-agent-pgrp.sh owns why it is a group and not a session, and
+# what it cannot isolate), so a cleanup trap or test-runner teardown signalling
+# a group the agent would otherwise share cannot reach it. Each template here
+# is one `env ...` simple command, except polytoken, whose template marks the
+# command after its unset loop with __AGENTPGRP__; a template of any other
+# shape refuses rather than launching its agent unisolated. A raw launch
+# command is the operator's exact text and runs as given.
+if [ "$RAW_LAUNCH" -eq 0 ]; then
+  sq_agent_pgrp="$(shell_quote "$FM_ROOT/bin/fm-agent-pgrp.sh") "
+  case "$LAUNCH" in
+  *__AGENTPGRP__*) LAUNCH=${LAUNCH//__AGENTPGRP__/$sq_agent_pgrp} ;;
+  'env '*) LAUNCH="$sq_agent_pgrp$LAUNCH" ;;
+  *)
+    echo "error: the $HARNESS launch template is not a single env command, so its agent cannot be started in its own process group; refusing to launch it unisolated" >&2
+    exit 1
+    ;;
+  esac
+fi
 # Crewmate panes are created by a long-lived tmux/herdr daemon that does not
 # inherit firstmate's current environment, so a bare `claude` in the pane falls
 # back to the default ~/.claude store even when firstmate itself runs under a
@@ -9413,6 +9701,9 @@ else
   ENV_SCRUB_FILE=$(shell_quote "$LAUNCH_DIR/env-scrub.$SPAWN_GEN.sh")
   LAUNCH="$(shell_quote "$FM_ROOT/bin/fm-env-scrub.sh") ${scrub_option}unset-file $ENV_SCRUB_FILE && . $ENV_SCRUB_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
 fi
+# Final claim authority read at the delivery point, after all backend setup:
+# a hold or revocation published since the launch fence still refuses delivery.
+spawn_claim_transition fence || exit 1
 if [ "$BACKEND" = t3code ]; then
   # No pane: the launch is the thread's first message, carrying the same
   # encoded brief the LAUNCH template embeds; MODEL/EFFORT were fixed as the
@@ -9499,12 +9790,6 @@ else
     # under errexit on sourcing a file spawn already reclaimed even inside ||, so
     # keep an errexit pane shell open in both cases.
     LAUNCH_SOURCE_TEXT="if [ -e $(shell_quote "$LAUNCH_FILE") ]; then $LAUNCH_SOURCE_TEXT || true; else echo 'error: private launch file was already removed; refusing worker launch' >&2; fi"
-  fi
-  if [ "$BACKEND" = tmux ] && [ "$RELAUNCH" -eq 1 ]; then
-    fm_backend_tmux_prepare_relaunch "$T" || {
-      echo "error: tmux pane $T did not reach a clean shell prompt before relaunch" >&2
-      exit 1
-    }
   fi
   if ! spawn_send_literal "$T" "$LAUNCH_SOURCE_TEXT"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
@@ -9729,6 +10014,7 @@ if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
   exit 1
 fi
 
+spawn_claim_transition finish || exit 1
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 SPAWN_ACCOUNT=
@@ -9740,4 +10026,10 @@ SPAWN_ACCOUNT=
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
+# A fresh second-mate launch is the relaunch an open handoff relaunch request
+# asked for (bin/fm-handoff-relaunch.sh owns the request and its close);
+# bin/fm-control.sh closes it for a --relaunch once the agent is confirmed.
+[ "$KIND" != secondmate ] || [ "$RELAUNCH" -eq 1 ] \
+  || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-handoff-relaunch.sh" close "$ID" 'bin/fm-spawn.sh --secondmate' \
+  || true
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"
