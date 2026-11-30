@@ -393,10 +393,16 @@ fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
   # refusal can be recognized and retried once on a compatible client; see
   # "client selection" below. A failed command's stderr is replayed verbatim.
   # The long-lived `server` launch is exec'd straight through: buffering its
-  # stderr would hold this call open for the server's whole lifetime.
+  # stderr would hold this call open for the server's whole lifetime. It
+  # never adopts the memo, so another process's choice cannot pick the
+  # version a stopped session starts with.
   if [ "${1:-}" = server ]; then
     HERDR_SESSION="$session" "$client_bin" "$@" --session "$session"
     return $?
+  fi
+  if [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" != "$session" ]; then
+    fm_backend_herdr_client_memo_adopt "$session"
+    [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" != "$session" ] || client_bin=$(fm_backend_herdr_bin)
   fi
   failed_bin=$client_bin
   { err=$(HERDR_SESSION="$session" "$failed_bin" "$@" --session "$session" 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
@@ -451,6 +457,19 @@ fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
 # PATH-first client. An unknown verdict (status supplies neither
 # .server.compatible nor both client and server protocols) always keeps the
 # PATH-first client.
+#
+# An exported choice dies with the subshell that made it, and nearly every
+# adapter read runs inside `$(...)`, so on a stale-first PATH each later call
+# would pay the refusal and the status reads again, about tripling the herdr
+# calls of one doorbell ring. Every selection therefore also records its outcome
+# in a per-home memo, state/.herdr-client.<session>: the adopted client's path,
+# or no file when the PATH-first client stands. A call with no selection for its
+# session adopts the memo only while it names an executable `<dir>/herdr` for a
+# directory on the current PATH, so the memo can never name a program outside
+# the candidates this contract already allows. The memo is reactive like the
+# rest: only a selection writes it, a missing state directory is never
+# created, and reading an absent memo makes no herdr call. A memo that has gone
+# stale (the server changed again) is corrected by the same refusal path.
 fm_backend_herdr_bin() {
   printf '%s' "${FM_BACKEND_HERDR_BIN:-herdr}"
 }
@@ -471,6 +490,60 @@ fm_backend_herdr_client_candidates() {
   IFS=$old_ifs
 }
 
+# fm_backend_herdr_client_on_path: 0 when <bin> is the executable `<dir>/herdr`
+# for some directory on the current PATH (builtins only - no fork).
+fm_backend_herdr_client_on_path() {  # <bin>
+  local want=$1 dir old_ifs=$IFS found=1
+  case "$want" in /*/herdr) ;; *) return 1 ;; esac
+  IFS=:
+  for dir in $PATH; do
+    if [ "$dir/herdr" = "$want" ]; then
+      found=0
+      break
+    fi
+  done
+  IFS=$old_ifs
+  [ "$found" -eq 0 ] && [ -f "$want" ] && [ -x "$want" ]
+}
+
+# fm_backend_herdr_client_memo_path: set <out-var> to this home's client memo
+# for <session>; 1 when no memo applies (an unusual session name, or no
+# existing state directory).
+fm_backend_herdr_client_memo_path() {  # <session> <out-var>
+  local session=$1 state
+  case "$session" in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state}
+  [ "$state" != /state ] && [ -d "$state" ] || return 1
+  printf -v "$2" '%s/.herdr-client.%s' "$state" "$session"
+}
+
+# fm_backend_herdr_client_memo_adopt: adopt the memo's client for <session>
+# when it is still a candidate on this PATH; otherwise change nothing.
+fm_backend_herdr_client_memo_adopt() {  # <session>
+  local session=$1 memo bin=''
+  fm_backend_herdr_client_memo_path "$session" memo || return 0
+  { IFS= read -r bin < "$memo"; } 2>/dev/null
+  [ -n "$bin" ] && fm_backend_herdr_client_on_path "$bin" || return 0
+  FM_BACKEND_HERDR_BIN=$bin
+  FM_BACKEND_HERDR_CLIENT_SESSION=$session
+  export FM_BACKEND_HERDR_BIN FM_BACKEND_HERDR_CLIENT_SESSION
+}
+
+# fm_backend_herdr_client_memo_store: record a finished selection for
+# <session>: write <bin> atomically, or remove the memo when <bin> is empty
+# (the PATH-first client stands). Best effort.
+fm_backend_herdr_client_memo_store() {  # <session> <bin-or-empty>
+  local memo tmp
+  fm_backend_herdr_client_memo_path "$1" memo || return 0
+  if [ -z "$2" ]; then
+    [ ! -e "$memo" ] || rm -f "$memo" 2>/dev/null || true
+    return 0
+  fi
+  tmp="$memo.tmp.$$.$RANDOM"
+  { printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$memo"; } 2>/dev/null \
+    || rm -f "$tmp" 2>/dev/null || true
+}
+
 # fm_backend_herdr_client_status: one session-scoped status read of <bin>,
 # printed as "<running>|<compatible>" with empty fields for anything the
 # client did not report. Never fails.
@@ -488,15 +561,23 @@ fm_backend_herdr_client_status() {  # <bin> <session>
 }
 
 # fm_backend_herdr_client_select: resolve the client for <session> once per
-# process (pass `force` to redo it), per the contract above.
+# process (pass `force` to redo it), per the contract above, and record the
+# outcome in the session's memo.
 fm_backend_herdr_client_select() {  # <session> [force]
-  local session=$1 candidates first candidate running compatible
+  local session=$1
   if [ "${2:-}" != force ]; then
     [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" != "$session" ] || return 0
   fi
   FM_BACKEND_HERDR_BIN=
   FM_BACKEND_HERDR_CLIENT_SESSION=$session
   export FM_BACKEND_HERDR_BIN FM_BACKEND_HERDR_CLIENT_SESSION
+  _fm_backend_herdr_client_choose "$session"
+  fm_backend_herdr_client_memo_store "$session" "$FM_BACKEND_HERDR_BIN"
+  return 0
+}
+
+_fm_backend_herdr_client_choose() {  # <session>
+  local session=$1 candidates first candidate running compatible
   candidates=$(fm_backend_herdr_client_candidates)
   case "$candidates" in *$'\n'*) ;; *) return 0 ;; esac
   first=${candidates%%$'\n'*}
@@ -3613,6 +3694,34 @@ fm_backend_herdr_composer_payload_shown() {  # <text> <after>
   [ -z "$literal" ]
 }
 
+# fm_backend_herdr_composer_await_payload: re-read the composer every
+# <interval> seconds until it shows <text> (fm_backend_herdr_composer_payload_shown)
+# or FM_BACKEND_HERDR_PROOF_WAIT seconds have passed; 0 when shown. The wait
+# lasts at least that many whole seconds and less than one more, plus the
+# read in flight; a wait of 0 keeps a single read.
+# Prints the last composer read that succeeded, or nothing when none did.
+# A loaded host or a busy Claude can draw typed input seconds after the pty
+# accepted it, and a single read taken before that draw saw an empty composer
+# that was not empty at all.
+fm_backend_herdr_composer_await_payload() {  # <target> <text> <interval>
+  local target=$1 text=$2 interval=$3 wait=${FM_BACKEND_HERDR_PROOF_WAIT:-3} deadline content='' read_now
+  case "$wait" in '' | *[!0-9]*) wait=3 ;; esac
+  deadline=$((SECONDS + wait))
+  while :; do
+    if read_now=$(fm_backend_herdr_composer_content "$target"); then
+      content=$read_now
+      if fm_backend_herdr_composer_payload_shown "$text" "$content"; then
+        printf '%s' "$content"
+        return 0
+      fi
+    fi
+    [ "$wait" -gt 0 ] && [ "$SECONDS" -le "$deadline" ] || break
+    sleep "$interval"
+  done
+  printf '%s' "$content"
+  return 1
+}
+
 # fm_backend_herdr_composer_clear: after a refused proof, press Ctrl+U until
 # the shared classifier reads the composer as empty. Claude documents Ctrl+U
 # as delete-to-line-start, repeated across lines of a multiline draft; Ctrl+C
@@ -3621,6 +3730,12 @@ fm_backend_herdr_composer_payload_shown() {  # <text> <after>
 # presses. The press count comes from fm_backend_herdr_proof_lines, which
 # sizes it from the payload length, not from the viewport read.
 # 0 only when the composer is verified empty again.
+# Call it only for text the composer has already shown. Pressing into a
+# composer that has not drawn the payload yet stops at the first stale empty
+# read, and the presses then land after the payload and delete only its last
+# row; the head left behind is foreign pending text to every later doorbell
+# ring (measured with Claude 2.1.332 in a tmux lab, docs/verification/
+# runtime-backends.md "Claude payload proof under a stalled render").
 fm_backend_herdr_composer_clear() {  # <target> <text>
   local target=$1 text=$2 presses i=0
   presses=$(fm_backend_herdr_proof_lines "$text")
@@ -3651,9 +3766,16 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
   fm_backend_herdr_send_literal "$target" "$text" || { printf 'send-failed'; return 0; }
   sleep "$settle"
   if [ "$proof" = 1 ]; then
-    if ! content=$(fm_backend_herdr_composer_content "$target") \
-      || ! fm_backend_herdr_composer_payload_shown "$text" "$content"; then
-      if fm_backend_herdr_composer_clear "$target" "$text"; then
+    if ! content=$(fm_backend_herdr_composer_await_payload "$target" "$text" "$settle"); then
+      # A composer that never showed the payload has nothing proven to
+      # clear: the text may still be drawn later, whole, where the next
+      # doorbell ring submits it as an owned copy. Pressing Ctrl+U into it
+      # would leave only the head (fm_backend_herdr_composer_clear).
+      content=${content//[$' \t\r\n\v\f']/}
+      content=${content//$'\xE2\x81\xA3'/}
+      if [ -z "$content" ]; then
+        printf 'unknown'
+      elif fm_backend_herdr_composer_clear "$target" "$text"; then
         printf 'send-failed'
       else
         printf 'unknown'

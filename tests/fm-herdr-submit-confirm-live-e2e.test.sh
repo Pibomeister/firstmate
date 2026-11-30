@@ -10,8 +10,11 @@
 # (the fm-control exit breakage on 2.1.283, and on 2.1.291 the popup's selected
 # row carrying a `❯` marker of its own): /context must confirm delivered,
 # render its report, and leave the agent alive, and /exit must actually exit
-# the agent. It fails naming the harness and version rather than degrading
-# quietly.
+# the agent. Last, in a second pane, it stops Claude right after each send so
+# the payload draws late: a 2s stop must still be proven and submitted, and a
+# stop longer than the proof wait must get no key at all and leave the whole
+# payload in the composer. It fails naming the harness and version rather than
+# degrading quietly.
 #
 # Run explicitly with FM_HERDR_SUBMIT_CONFIRM_LIVE=1 after a Herdr or Claude
 # upgrade, and before trusting a refreshed docs/verification/runtime-backends.md
@@ -225,7 +228,8 @@ pass "live Herdr submit confirm: Claude Code ($VERSION) on $HERDR_VER proves and
 # bottom, which pushed the composer above the old bounded proof read - the
 # typed command was judged unsent, cleared, and never submitted. The viewport
 # capture must prove the typed /exit and submit it; Claude must actually
-# exit. This scenario runs last because it ends the lab's Claude process.
+# exit. This scenario runs last in its pane because it ends that pane's Claude
+# process.
 i=0
 while [ "$i" -lt 45 ]; do
   st=$(lab agent get "$PANE" 2>/dev/null | jq -r '.result.agent.agent_status // empty')
@@ -247,5 +251,104 @@ done
 [ "$exited" = 1 ] \
   || fail "Claude Code ($VERSION) on $HERDR_VER: the /exit submission reported '$verdict' but the agent never exited"
 pass "live Herdr submit confirm: Claude Code ($VERSION) on $HERDR_VER proves and submits a typed /exit behind its command popup"
+
+# A loaded host draws typed input seconds after the pane accepted it. The old
+# single proof read then saw an empty composer, pressed Ctrl+U into it, and the
+# late press deleted only the last wrapped row, leaving the head as foreign
+# text that every later doorbell ring skipped. This pane runs Claude through
+# `exec`, so SIGSTOP pauses only Claude and no job-control shell takes the
+# terminal back. Each send is followed at once by a stop of that length.
+STALL_JSON=$(lab workspace create --cwd "$ROOT" --label fm-submitstall --no-focus) \
+  || fail "could not create the isolated stalled-render workspace"
+STALL_PANE=$(printf '%s' "$STALL_JSON" | jq -er '.result.root_pane.pane_id') \
+  || fail "the stalled-render workspace create did not return a pane id"
+STALL_TARGET="$SESSION:$STALL_PANE"
+lab pane run "$STALL_PANE" "exec env CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --dangerously-skip-permissions --settings '{\"feedbackDrafts\":\"off\"}'" >/dev/null \
+  || fail "could not launch Claude Code ($VERSION) in the stalled-render pane"
+stall_idle() {
+  local i=0 screen st
+  while [ "$i" -lt 60 ]; do
+    screen=$(lab pane read "$STALL_PANE" --source visible 2>/dev/null || true)
+    case "$screen" in
+      *'Yes, I trust this folder'*) lab pane send-keys "$STALL_PANE" down enter >/dev/null || return 1 ;;
+      *'bypass permissions on'*)
+        st=$(lab agent get "$STALL_PANE" 2>/dev/null | jq -r '.result.agent.agent_status // empty')
+        case "$st" in idle|done) return 0 ;; esac
+        ;;
+    esac
+    i=$((i + 1))
+    sleep 1
+  done
+  return 1
+}
+stall_idle || fail "Claude Code ($VERSION) on $HERDR_VER never rendered an idle composer in the stalled-render pane"
+# `exec` gives Claude the pane shell's pid, which process-info reports.
+CLAUDE_PID=$(lab pane process-info --pane "$STALL_PANE" 2>/dev/null \
+  | jq -r '.result.process_info.shell_pid | select(type == "number") | floor')
+case "$CLAUDE_PID" in
+  '' | *[!0-9]*) fail "Claude Code ($VERSION) on $HERDR_VER: process-info named no shell pid for the stalled-render pane" ;;
+esac
+case "$(ps -o command= -p "$CLAUDE_PID" 2>/dev/null)" in
+  *claude*) ;;
+  *) fail "Claude Code ($VERSION) on $HERDR_VER: the stalled-render pane's pid $CLAUDE_PID is not the claude process" ;;
+esac
+eval "fm_live_unstalled_send_literal() $(declare -f fm_backend_herdr_send_literal | sed 1d)"
+STALL_SECS=0
+fm_backend_herdr_send_literal() {
+  fm_live_unstalled_send_literal "$@" || return 1
+  [ "$STALL_SECS" -gt 0 ] || return 0
+  kill -STOP "$CLAUDE_PID" || return 1
+  ( sleep "$STALL_SECS"; kill -CONT "$CLAUDE_PID" ) >/dev/null 2>&1 &
+}
+stall_reply_rendered() {  # <token>
+  local i=0
+  while [ "$i" -lt 60 ]; do
+    [ "$(lab pane read "$STALL_PANE" --source recent --lines 200 2>/dev/null | grep -F -c "$1" || true)" -lt 2 ] || return 0
+    i=$((i + 1))
+    sleep 1
+  done
+  return 1
+}
+
+# A stop shorter than the proof wait: the late draw is proven and submitted.
+STALL_SECS=2
+STALL_TOKEN="FMHERDRSTALL$$_$RANDOM"
+verdict=$(fm_backend_herdr_send_text_submit "$STALL_TARGET" "Reply with exactly $STALL_TOKEN and nothing else." 3 0.4 0.3) \
+  || fail "send_text_submit failed to run the stalled submission against Claude Code ($VERSION) on $HERDR_VER"
+STALL_SECS=0
+[ "$verdict" != send-failed ] \
+  || fail "Claude Code ($VERSION) on $HERDR_VER: a payload drawn 2s late was judged unsent instead of proven"
+stall_reply_rendered "$STALL_TOKEN" \
+  || fail "Claude Code ($VERSION) on $HERDR_VER: a payload drawn 2s late reported '$verdict' but its reply never rendered"
+pass "live Herdr submit confirm: Claude Code ($VERSION) on $HERDR_VER proves and submits a payload drawn 2s late"
+
+# A stop longer than the proof wait: nothing is pressed, and once Claude runs
+# again its composer holds the whole payload rather than a head.
+stall_idle || fail "Claude Code ($VERSION) on $HERDR_VER did not return to an idle composer after the 2s stall"
+STALL_SECS=9
+LONG_TOKEN="FMHERDRLONGSTALL$$_$RANDOM"
+long_text="Reply with exactly $LONG_TOKEN and nothing else. $(printf 'This padding sentence makes the payload wrap over several composer rows. %.0s' 1 2 3)"
+verdict=$(fm_backend_herdr_send_text_submit "$STALL_TARGET" "$long_text" 3 0.4 0.3) \
+  || fail "send_text_submit failed to run the long-stalled submission against Claude Code ($VERSION) on $HERDR_VER"
+STALL_SECS=0
+content=$(fm_backend_herdr_composer_content "$STALL_TARGET" || true)
+! fm_backend_herdr_composer_payload_shown "$long_text" "$content" \
+  || fail "Claude Code ($VERSION) on $HERDR_VER: the payload was drawn during a 9s stop, so the long-stall case proved nothing"
+[ "$verdict" = unknown ] \
+  || fail "Claude Code ($VERSION) on $HERDR_VER: a payload not yet drawn when the proof wait ended must report unknown, got '$verdict'"
+i=0
+while [ "$i" -lt 20 ]; do
+  content=$(fm_backend_herdr_composer_content "$STALL_TARGET" || true)
+  ! fm_backend_herdr_composer_payload_shown "$long_text" "$content" || break
+  i=$((i + 1))
+  sleep 1
+done
+fm_backend_herdr_composer_payload_shown "$long_text" "$content" \
+  || fail "Claude Code ($VERSION) on $HERDR_VER: after the stop the composer did not hold the whole payload: $content"
+fm_backend_herdr_send_key "$STALL_TARGET" Enter \
+  || fail "could not submit the held payload in the stalled-render pane"
+stall_reply_rendered "$LONG_TOKEN" \
+  || fail "Claude Code ($VERSION) on $HERDR_VER: the held payload was submitted but its reply never rendered"
+pass "live Herdr submit confirm: Claude Code ($VERSION) on $HERDR_VER presses nothing into a payload drawn after the proof wait and keeps it whole"
 
 [ "$CHECKED" -gt 0 ] || fail "FM_HERDR_SUBMIT_CONFIRM_LIVE=1 checked no harness"

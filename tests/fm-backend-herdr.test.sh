@@ -1134,6 +1134,85 @@ test_cli_single_client_pays_no_selection_read() {
   pass "herdr client selection: the happy path makes no extra call"
 }
 
+# The memo carries a selection past the command substitution that made it.
+# Without it each `$(...)` read on a stale-first PATH pays the refusal and both
+# status reads again, which is what pushed doorbell rings past their budget.
+# shellcheck disable=SC2016
+test_cli_client_memo_carries_the_selection_across_subshells_and_processes() {
+  local dir memo
+  dir="$TMP_ROOT/client-pair-memo"; make_herdr_client_pair "$dir"; mkdir -p "$dir/home/state"
+  memo="$dir/home/state/.herdr-client.fm-remote"
+  FM_HOME="$dir/home" run_with_clients "$dir" "$dir/stale:$dir/current" \
+    'a=$(fm_backend_herdr_cli fm-remote pane get wCY:p2 2>/dev/null) || exit 1
+     b=$(fm_backend_herdr_cli fm-remote agent get wCY:p2 2>/dev/null) || exit 1
+     case "$a$b" in *pane_info*agent_info*) ;; *) exit 1 ;; esac' \
+    || fail "both reads behind a stale shadowing client should succeed"
+  [ -f "$memo" ] && [ "$(cat "$memo")" = "$dir/current/herdr" ] \
+    || fail "the selection should be recorded in the home's memo, got: $(cat "$memo" 2>&1)"
+  [ "$(grep -c 'pane get\|agent get' "$dir/stale.log")" -eq 1 ] \
+    || fail "only the first subshell may pay the stale client's refusal, got: $(cat "$dir/stale.log")"
+  [ "$(grep -c '^status' "$dir/stale.log")" -eq 1 ] \
+    || fail "only the first subshell may pay the selection reads, got: $(cat "$dir/stale.log")"
+  FM_HOME="$dir/home" run_with_clients "$dir" "$dir/stale:$dir/current" \
+    'fm_backend_herdr_cli fm-remote pane get wCY:p2 >/dev/null 2>&1' \
+    || fail "a later process should reach the pane through the memo"
+  [ "$(wc -l < "$dir/stale.log")" -eq 2 ] \
+    || fail "a later process must go straight to the recorded client, got: $(cat "$dir/stale.log")"
+  [ "$(grep -c 'pane get wCY:p2' "$dir/current.log")" -eq 2 ] \
+    || fail "the recorded client should serve the later process, got: $(cat "$dir/current.log")"
+  pass "herdr client selection: a recorded selection is reused across subshells and later processes"
+}
+
+# shellcheck disable=SC2016
+test_cli_client_memo_is_ignored_unless_it_names_a_herdr_on_path() {
+  local dir memo out bad
+  dir="$TMP_ROOT/client-memo-off-path"; make_herdr_client_pair "$dir"; mkdir -p "$dir/home/state" "$dir/elsewhere"
+  memo="$dir/home/state/.herdr-client.fm-remote"
+  printf '#!/usr/bin/env bash\ntouch "%s/elsewhere.ran"\n' "$dir" > "$dir/elsewhere/herdr"
+  chmod +x "$dir/elsewhere/herdr"
+  for bad in "$dir/elsewhere/herdr" "$dir/tools/jq" "relative/herdr"; do
+    printf '%s\n' "$bad" > "$memo"
+    out=$(FM_HOME="$dir/home" run_with_clients "$dir" "$dir/current:$dir/tools" \
+      'fm_backend_herdr_cli fm-remote pane get wCY:p2 >/dev/null || exit 1; printf "%s" "${FM_BACKEND_HERDR_BIN:-unset}"') \
+      || fail "a call with an unusable memo ($bad) should still reach the PATH client"
+    [ "$out" = unset ] || fail "a memo naming $bad must not be adopted, got: $out"
+  done
+  [ ! -e "$dir/elsewhere.ran" ] || fail "a memo must never run a program outside the PATH candidates"
+  [ "$(grep -c 'pane get wCY:p2' "$dir/current.log")" -eq 3 ] \
+    || fail "every call should have gone to the PATH client: $(cat "$dir/current.log")"
+  pass "herdr client selection: a memo naming anything but a herdr on the current PATH is ignored"
+}
+
+# A memo whose client the server now refuses is corrected by the ordinary
+# refusal path: reselection keeps the PATH-first client and removes the memo.
+# shellcheck disable=SC2016
+test_cli_client_memo_is_removed_when_reselection_keeps_the_path_client() {
+  local dir memo out
+  dir="$TMP_ROOT/client-memo-stale"; make_herdr_client_pair "$dir"; mkdir -p "$dir/home/state"
+  memo="$dir/home/state/.herdr-client.fm-remote"
+  printf '%s\n' "$dir/stale/herdr" > "$memo"
+  out=$(FM_HOME="$dir/home" run_with_clients "$dir" "$dir/current:$dir/stale" \
+    'fm_backend_herdr_cli fm-remote pane get wCY:p2 2>/dev/null')
+  assert_contains "$out" pane_info "the retry should be served by the PATH-first client"
+  assert_contains "$(cat "$dir/stale.log")" 'pane get wCY:p2' "the memo's client should have been tried first"
+  [ ! -e "$memo" ] || fail "a reselection that keeps the PATH-first client must remove the memo: $(cat "$memo")"
+  pass "herdr client selection: a refused memo client is reselected away and its memo removed"
+}
+
+test_cli_client_memo_is_not_written_on_the_happy_path() {
+  local dir
+  dir="$TMP_ROOT/client-memo-happy"; make_herdr_client_pair "$dir"; mkdir -p "$dir/home/state"
+  FM_HOME="$dir/home" run_with_clients "$dir" "$dir/current:$dir/stale" \
+    'fm_backend_herdr_cli fm-remote pane get wCY:p2 >/dev/null' || fail "the PATH-first client should serve the read"
+  [ -z "$(ls -A "$dir/home/state")" ] || fail "a healthy call must not write a memo: $(ls -A "$dir/home/state")"
+  [ ! -e "$dir/stale.log" ] || fail "a healthy call must not consult another client"
+  mkdir -p "$dir/bare"
+  FM_HOME="$dir/bare" run_with_clients "$dir" "$dir/stale:$dir/current" \
+    'fm_backend_herdr_cli fm-remote pane get wCY:p2 >/dev/null 2>&1' || fail "a selection without a state directory should still serve the read"
+  [ ! -e "$dir/bare/state" ] || fail "a selection must never create a missing state directory"
+  pass "herdr client selection: a healthy call writes no memo, and a selection never creates a state directory"
+}
+
 test_client_status_reads_both_status_shapes() {
   local dir out
   dir="$TMP_ROOT/client-status-shapes"; mkdir -p "$dir/bin" "$dir/tools"
@@ -5392,6 +5471,8 @@ test_send_text_submit_unknown_on_composer_capture_failure() {
 # submitted whole. A composer that kept only a suffix, a stale transcript head
 # above that suffix, or a paste placeholder plus a literal remainder does not
 # receive Enter, is cleared back to empty, and is not reported delivered.
+# Those refusal cases set FM_BACKEND_HERDR_PROOF_WAIT=0, so the proof takes
+# exactly the one scripted read; the late-render cases cover the default wait.
 herdr_long_payload() {  # <middle-length>
   awk -v n="$1" 'BEGIN { printf "HEAD"; for (i = 0; i < n; i++) printf "m"; printf "TAIL" }'
 }
@@ -5471,7 +5552,7 @@ test_send_text_submit_refuses_enter_when_composer_holds_only_the_suffix() {
   printf '  \xe2\x9d\xaf\n' > "$resp/6.out"
   printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/7.out"
   fb=$(make_herdr_fakebin "$dir")
-  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=0 \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
   [ "$out" = send-failed ] || fail "a composer holding only the payload suffix, cleared back to empty, should report send-failed, got '$out'"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
@@ -5493,7 +5574,7 @@ test_send_text_submit_refused_suffix_that_will_not_clear_is_unknown() {
     printf '  \xe2\x9d\xaf %s\n' "$suffix" > "$resp/$n.out"
   done
   fb=$(make_herdr_fakebin "$dir")
-  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=0 \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
   [ "$out" = unknown ] || fail "a refused suffix that stays in the composer must not claim nothing was typed, got '$out'"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
@@ -5512,7 +5593,7 @@ test_send_text_submit_clears_a_wrapped_suffix_one_row_per_press() {
     herdr_wrapped_composer "$suffix" 96 "$drop" > "$resp/$((4 + 2 * drop)).out"
   done
   fb=$(make_herdr_fakebin "$dir")
-  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=0 \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
   [ "$out" = send-failed ] || fail "a refused suffix wrapped over five rows, cleared row by row, should report send-failed, got '$out'"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
@@ -5535,7 +5616,7 @@ test_send_text_submit_refused_suffix_then_clean_retry_submits_only_the_message()
   printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/11.out"
   printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/13.out"
   fb=$(make_herdr_fakebin "$dir")
-  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=0 \
     bash -c '. "$0/bin/backends/herdr.sh"
       first=$(fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01)
       second=$(fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01)
@@ -5545,6 +5626,64 @@ test_send_text_submit_refused_suffix_then_clean_retry_submits_only_the_message()
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
   [ "$enter_count" -eq 1 ] || fail "only the clean retry should be submitted, sent $enter_count Enter(s)"
   pass "fm_backend_herdr_send_text_submit: after a refused suffix is cleared, a resend starts from an empty Claude composer and submits only the message"
+}
+
+# A loaded host or a busy Claude can draw typed input seconds after the pty
+# took it. The proof keeps reading under the default wait, so a stale empty
+# read and a half-drawn read before the full draw neither clear nor refuse it.
+# shellcheck disable=SC2016
+test_send_text_submit_claude_waits_for_a_late_render_then_submits() {
+  local dir log resp fb out enter_count text
+  dir="$TMP_ROOT/submit-claude-late-render"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  text=$(herdr_long_payload 150)
+  printf '{"result":{"agent":{"agent":"claude","agent_status":"idle"}}}\n' > "$resp/1.out"
+  printf '  \xe2\x9d\xaf\n' > "$resp/2.out"
+  printf '  \xe2\x9d\xaf\n' > "$resp/4.out"
+  printf '  \xe2\x9d\xaf %s\n' "${text:0:60}" > "$resp/5.out"
+  printf '  \xe2\x9d\xaf %s\n' "$text" > "$resp/6.out"
+  printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/7.out"
+  printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/9.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( env -u FM_BACKEND_HERDR_PROOF_WAIT PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
+  [ "$out" = empty ] || fail "a payload drawn on the third composer read should be submitted, got '$out'"
+  [ "$(cat "$resp/.count")" -eq 9 ] || fail "the proof should read the composer three times before Enter, used $(cat "$resp/.count") calls"
+  [ "$(herdr_ctrl_u_count "$log")" -eq 0 ] || fail "a late render must not be cleared, sent $(herdr_ctrl_u_count "$log") Ctrl+U"
+  enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
+  [ "$enter_count" -eq 1 ] || fail "the late-drawn payload should be submitted once, sent $enter_count Enter(s)"
+  pass "fm_backend_herdr_send_text_submit: a Claude payload drawn after an empty and a partial read is still proven and submitted"
+}
+
+# A composer that never draws the typed payload has nothing proven to clear.
+# Ctrl+U pressed into it would land after the late draw and leave only the head,
+# which every later doorbell ring then skips as foreign text. The composer read
+# and the send disagree here on purpose: the text was typed, yet reads empty.
+test_send_text_submit_claude_unrendered_payload_is_unknown_and_never_pressed() {
+  local dir log resp fb out text wait reads
+  text=$(herdr_long_payload 150)
+  for wait in 0 1; do
+    dir="$TMP_ROOT/submit-claude-unrendered-$wait"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+    printf '{"result":{"agent":{"agent":"claude","agent_status":"idle"}}}\n' > "$resp/1.out"
+    printf '  \xe2\x9d\xaf\n' > "$resp/2.out"
+    for ((reads = 4; reads <= 400; reads++)); do
+      printf '  \xe2\x9d\xaf\n' > "$resp/$reads.out"
+    done
+    fb=$(make_herdr_fakebin "$dir")
+    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=$wait \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
+    [ "$(grep -c $'\x1f''pane'$'\x1f''send-text'$'\x1f''w1:p2'$'\x1f'"$text" "$log")" -eq 1 ] \
+      || fail "wait $wait: the payload should have been typed once"
+    [ "$out" = unknown ] || fail "wait $wait: a typed payload the composer never showed must report unknown, not send-failed, got '$out'"
+    [ "$(grep -c $'\x1f''pane'$'\x1f''send-keys' "$log")" -eq 0 ] \
+      || fail "wait $wait: no key may be pressed into a composer that never showed the payload: $(grep $'\x1f''send-keys' "$log")"
+    reads=$(( $(cat "$resp/.count") - 3 ))
+    if [ "$wait" -eq 0 ]; then
+      [ "$reads" -eq 1 ] || fail "a zero wait should read the composer once, read $reads times"
+    else
+      [ "$reads" -gt 1 ] || fail "a one-second wait should re-read the composer, read $reads time(s)"
+    fi
+  done
+  pass "fm_backend_herdr_send_text_submit: a Claude payload never drawn within the proof wait reports unknown and presses nothing"
 }
 
 test_send_text_submit_claude_refuses_to_type_into_a_nonempty_composer() {
@@ -5574,7 +5713,7 @@ test_send_text_submit_refuses_suffix_when_transcript_still_shows_the_head() {
   } > "$resp/4.out"
   printf '  \xe2\x9d\xaf\n' > "$resp/6.out"
   fb=$(make_herdr_fakebin "$dir")
-  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=0 \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
   [ "$out" = send-failed ] || fail "a stale transcript head above a suffix composer should report send-failed, got '$out'"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
@@ -5623,7 +5762,7 @@ test_send_text_submit_refuses_marked_digest_missing_its_head() {
   printf '  \xe2\x9d\xaf\xc2\xa0%s\n' "${shown: -480}" > "$resp/4.out"
   printf '  \xe2\x9d\xaf\n' > "$resp/6.out"
   fb=$(make_herdr_fakebin "$dir")
-  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=0 \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
   [ "$out" = send-failed ] || fail "a marked digest whose composer kept only the tail should report send-failed, got '$out'"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
@@ -5749,7 +5888,7 @@ test_send_text_submit_claude_2_1_291_popup_still_refuses_a_partial_payload() {
     printf '  \xe2\x9d\xaf\n' > "$resp/6.out"
     printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/7.out"
     fb=$(make_herdr_fakebin "$dir")
-    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=0 \
       bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
     [ "$out" = send-failed ] || fail "$name: a partial payload ('$composer') under the popup must report send-failed, got '$out'"
     enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
@@ -5842,7 +5981,7 @@ test_send_text_submit_refuses_placeholder_followed_by_a_literal_remainder() {
   printf '  \xe2\x9d\xaf [Pasted text #1]%s\n' "$suffix" > "$resp/4.out"
   printf '  \xe2\x9d\xaf\n' > "$resp/6.out"
   fb=$(make_herdr_fakebin "$dir")
-  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=0 \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
   [ "$out" = send-failed ] || fail "a paste placeholder followed by a literal remainder should report send-failed, got '$out'"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
@@ -6589,6 +6728,10 @@ test_cli_caches_the_selected_client_within_a_process
 test_cli_scopes_the_selected_client_to_its_session
 test_cli_unrelated_failure_never_triggers_reselection
 test_cli_single_client_pays_no_selection_read
+test_cli_client_memo_carries_the_selection_across_subshells_and_processes
+test_cli_client_memo_is_ignored_unless_it_names_a_herdr_on_path
+test_cli_client_memo_is_removed_when_reselection_keeps_the_path_client
+test_cli_client_memo_is_not_written_on_the_happy_path
 test_client_status_reads_both_status_shapes
 test_launcher_identity_absent_without_a_herdr_pane
 test_launcher_identity_absent_when_herdr_env_alone_is_set
@@ -6773,6 +6916,8 @@ test_send_text_submit_refuses_enter_when_composer_holds_only_the_suffix
 test_send_text_submit_refused_suffix_that_will_not_clear_is_unknown
 test_send_text_submit_clears_a_wrapped_suffix_one_row_per_press
 test_send_text_submit_refused_suffix_then_clean_retry_submits_only_the_message
+test_send_text_submit_claude_waits_for_a_late_render_then_submits
+test_send_text_submit_claude_unrendered_payload_is_unknown_and_never_pressed
 test_send_text_submit_claude_refuses_to_type_into_a_nonempty_composer
 test_send_text_submit_refuses_suffix_when_transcript_still_shows_the_head
 test_send_text_submit_accepts_marked_payloads_whose_read_back_drops_u2063
