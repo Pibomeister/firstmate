@@ -30,8 +30,9 @@
 #
 # Automatic closeout of merged pull requests, with no supervisor turn: the merge
 # monitor calls queue, which records state/<id>.closeout-due bound to that
-# launch, and the monitor then runs due. A local-only landing is not queued,
-# because its commits exist only on this machine. due closes each entry older
+# launch, and each watcher check sweep then runs due in the background. A
+# local-only landing is not queued, because its commits exist only on this
+# machine. due closes each entry older
 # than FM_CLOSEOUT_GRACE_SECS (300) with --merged, which first keeps a task that
 # is not a ship task or holds an open decision (an open status decision or a
 # captain hold, or a hold that cannot be read); teardown still proves the work
