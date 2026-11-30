@@ -22,19 +22,30 @@
 # review_rounds stays as the forge fallback with source "forge". Otherwise
 # both are null.
 #
-# Task. The task is the one state/<task>.meta under --home with the line
-# pr=<pull request>. No such meta, or more than one, leaves both
-# intervention fields null.
+# Task records. A task's records are <task>.meta, <task>.status, and the
+# steering inbox <task>.inbox/, read from state/ for a live task and from each
+# kept entry state/task-records/<task>.<epoch>/ for a cleaned-up one
+# (bin/fm-task-records.sh owns that archive).
 #
-# reached_green is true when state/<task>.status has a done line that
-# contains "PR <pull request> checks green". Otherwise it is null, because a
-# merged pull request without that line is unknown, not failed.
+# Task. A task matches when its meta has the line pr=<pull request>, or, when
+# its meta has no pr= line or is absent, when its status has a done line that
+# contains "PR <pull request> checks green". Live tasks are consulted first:
+# exactly one live match is the task. With no live match, kept entries are
+# consulted, and when every kept match names the same task the newest entry is
+# the task. Any other count, including matches naming different tasks, leaves
+# both intervention fields null.
+#
+# reached_green is true when the task's status has a done line that contains
+# "PR <pull request> checks green". Otherwise it is null, because a merged
+# pull request without that line is unknown, not failed.
 #
 # interventions_before_green counts, before the first such done line:
 #   - status lines whose verb is needs-decision or blocked, in file order
 #     before that line, excluding a line stamped before dispatch;
-#   - steering records state/<task>.inbox/*.msg and handled/*.msg whose at=
-#     is at or after dispatch and before the done line's [at=] time.
+#   - steering records <task>.inbox/*.msg and handled/*.msg whose at=
+#     is at or after dispatch and before the done line's [at=] time, except a
+#     record whose body begins "No-mistakes advisory completion", which the
+#     worker's own completion listener delivers rather than a supervisor.
 # Dispatch is the newest state/dispatch-log.tsv dispatched line naming
 # task=<task> at or before the done line; with none, no lower bound applies.
 # A stale wake leaves no status line, so it is outside this count.
@@ -120,16 +131,70 @@ with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db:
 PY
 fi
 
-task_for_url() {  # <url> -> task id, or nonzero
-  local found='' meta
-  for meta in "$STATE"/*.meta; do
-    [ -f "$meta" ] || continue
-    grep -qxF "pr=$1" "$meta" || continue
+green_line_of() {  # <status> <url> -> line number of the first green done line
+  local n=0 line verb
+  [ -f "$1" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    status_line_verb "$line" verb
+    [ "$verb" = "done" ] || continue
+    case "$line" in *"PR $2 checks green"*) printf '%s\n' "$n"; return 0 ;; esac
+  done <"$1"
+  return 1
+}
+
+record_matches() {  # <root> <task> <url>
+  local meta=$1/$2.meta
+  if [ -f "$meta" ] && grep -q '^pr=' "$meta"; then
+    grep -qxF "pr=$3" "$meta"
+    return
+  fi
+  green_line_of "$1/$2.status" "$3" >/dev/null
+}
+
+root_tasks() {  # <root> -> task ids with a meta or status in that root
+  local f
+  for f in "$1"/*.meta "$1"/*.status; do
+    [ -f "$f" ] || continue
+    f=${f##*/}
+    printf '%s\n' "${f%.*}"
+  done | sort -u
+}
+
+# Prints "<root>\t<task>" for the pull request's task, or returns nonzero.
+task_for_url() {  # <url>
+  local url=$1 task entry found='' found_root='' best=-1 epoch
+  while IFS= read -r task; do
+    [ -n "$task" ] || continue
+    record_matches "$STATE" "$task" "$url" || continue
     [ -z "$found" ] || return 1
-    found=$(basename "$meta" .meta)
+    found=$task
+  done < <(root_tasks "$STATE")
+  if [ -n "$found" ]; then
+    printf '%s\t%s\n' "$STATE" "$found"
+    return 0
+  fi
+  [ -d "$STATE/task-records" ] && [ ! -L "$STATE/task-records" ] || return 1
+  for entry in "$STATE/task-records"/*; do
+    [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+    epoch=${entry##*.}
+    case "$epoch" in ''|*[!0-9]*) continue ;; esac
+    task=${entry##*/}
+    task=${task%.*}
+    record_matches "$entry" "$task" "$url" || continue
+    [ -z "$found" ] || [ "$found" = "$task" ] || return 1
+    found=$task
+    if [ "$epoch" -gt "$best" ]; then
+      best=$epoch
+      found_root=$entry
+    fi
   done
   [ -n "$found" ] || return 1
-  printf '%s\n' "$found"
+  printf '%s\t%s\n' "$found_root" "$found"
+}
+
+advisory_completion() {  # <msg> -> 0 when the body begins with the listener's text
+  awk 'body { hit = index($0, "No-mistakes advisory completion") == 1; exit } $0 == "--" { body = 1 } END { exit !hit }' "$1"
 }
 
 dispatch_epoch() {  # <task> <green-epoch> -> newest dispatch epoch at or before green
@@ -146,22 +211,14 @@ dispatch_epoch() {  # <task> <green-epoch> -> newest dispatch epoch at or before
 
 # Prints "<reached_green> <interventions>" for one task, each true/null or a
 # count/null.
-task_instruments() {  # <task> <url>
-  local task=$1 url=$2 status=$STATE/$1.status line verb at green_line=0 n=0
+task_instruments() {  # <root> <task> <url>
+  local root=$1 task=$2 url=$3 status=$1/$2.status line verb at green_line n=0
   local green_at='' lower=0 count=0 msg stamp epoch
-  [ -f "$status" ] || { printf 'null null\n'; return 0; }
-  while IFS= read -r line || [ -n "$line" ]; do
-    n=$((n + 1))
-    status_line_verb "$line" verb
-    [ "$verb" = "done" ] || continue
-    case "$line" in *"PR $url checks green"*) ;; *) continue ;; esac
-    green_line=$n
-    at=
-    status_line_at_epoch "$line" at || true
-    green_at=$at
-    break
-  done <"$status"
-  [ "$green_line" -gt 0 ] || { printf 'null null\n'; return 0; }
+  green_line=$(green_line_of "$status" "$url") || { printf 'null null\n'; return 0; }
+  line=$(sed -n "${green_line}p" "$status")
+  at=
+  status_line_at_epoch "$line" at || true
+  green_at=$at
   [ -n "$green_at" ] || { printf 'true null\n'; return 0; }
   lower=$(dispatch_epoch "$task" "$green_at") || lower=0
   n=0
@@ -176,8 +233,9 @@ task_instruments() {  # <task> <url>
     fi
     count=$((count + 1))
   done <"$status"
-  for msg in "$STATE/$task.inbox"/*.msg "$STATE/$task.inbox/handled"/*.msg; do
+  for msg in "$root/$task.inbox"/*.msg "$root/$task.inbox/handled"/*.msg; do
     [ -f "$msg" ] || continue
+    ! advisory_completion "$msg" || continue
     stamp=$(sed -n 's/^at=//p;/^--$/q' "$msg" | head -n 1)
     epoch=$(fm_utc_iso_to_epoch "$stamp") || { printf 'true null\n'; return 0; }
     if [ "$epoch" -ge "$lower" ] && [ "$epoch" -lt "$green_at" ]; then
@@ -193,8 +251,8 @@ while IFS= read -r url; do
   rounds=$(awk -F '\t' -v u="$url" '$1 == u { print $2; exit }' "$TMP/nm-rounds")
   green=null
   interventions=null
-  if task=$(task_for_url "$url"); then
-    read -r green interventions <<<"$(task_instruments "$task" "$url")"
+  if found=$(task_for_url "$url"); then
+    read -r green interventions <<<"$(task_instruments "${found%%$'\t'*}" "${found#*$'\t'}" "$url")"
   fi
   printf '%s\t%s\t%s\t%s\n' "$url" "${rounds:--}" "$green" "$interventions" >>"$TMP/fill"
 done <"$TMP/urls"
