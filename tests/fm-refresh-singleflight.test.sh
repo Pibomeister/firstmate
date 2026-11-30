@@ -138,7 +138,11 @@ SH
   chmod +x "$idlebin/ps"
   mkfifo "$release" "$gate"
   export FM_TEST_REAL_SNAPSHOT="$ROOT/bin/fm-fleet-snapshot.sh" FM_TEST_RELEASE="$release"
-  FM_HOME="$fixture_home" "$mirror/bin/fm-home-summary-refresh.sh" --best-effort &
+  # Every process reads process start times through ps, so the holder's recorded
+  # start time matches what the idle try's gated probe reads; a /proc record on
+  # Linux would otherwise read as a reused pid and send the idle try to reclaim.
+  FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-proc" FM_HOME="$fixture_home" \
+    "$mirror/bin/fm-home-summary-refresh.sh" --best-effort &
   first=$!
   wait_for_entry "$fixture_home/entries"
   PATH="$idlebin:$PATH" FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-proc" \
@@ -148,7 +152,7 @@ SH
   idle=$!
   sleep 1
   # A trigger arriving while the idle try is still deciding must still queue.
-  FM_HOME="$fixture_home" FM_HOME_SUMMARY_STAGE_PATH="$stage" \
+  FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-proc" FM_HOME="$fixture_home" FM_HOME_SUMMARY_STAGE_PATH="$stage" \
     "$mirror/bin/fm-home-summary-refresh.sh" --best-effort &
   queued=$!
   deadline=$((SECONDS + 60))
