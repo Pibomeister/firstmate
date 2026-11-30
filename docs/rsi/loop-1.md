@@ -151,5 +151,5 @@ Together with ship workers starting validation themselves, such a ship counts as
 
 The reading uses the commands in `docs/rsi/loop-1-readings-2026-11-27.md` over a week of `merged_at` that starts after this change reaches the home.
 In the measure output, the line `intervention_free repo=Pibomeister/firstmate free=<f> completed=<c> missing=<m>` is the figure.
-The expected reading is `missing` falling toward rows cleaned up before the change, with `completed` and `free` rising from zero.
+Against the baseline line `intervention_free repo=Pibomeister/firstmate free=0 completed=1 missing=27`, the expected reading is `missing` falling toward rows cleaned up before the change, `completed` rising from 1, and `free` rising from 0.
 `jq '.merged[] | {number, reached_green, interventions_before_green}'` over the instrument output gives the per-row counts behind it.
