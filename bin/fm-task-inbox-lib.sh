@@ -38,6 +38,25 @@
 #                              one retry ring (fm_task_inbox_mark_retry)
 #   <task>.inbox/.recover-state  automatic secondmate recovery budget:
 #                              "<msg>\t<count>\t<epoch>\t<spawn-gen>"
+#   <task>.inbox/receipts.jsonl  append-only result receipts (below)
+#   <task>.inbox/.receipt-open   receipts still owed, one per record:
+#                              "<msg>\t<accepted|picked_up|started>\t<status-byte-offset>"
+#   <task>.inbox/.last-ring    the last delivery attempt by any ring path:
+#                              "<msg>\t<rang|composer-pending|composer-unproven|send-failed|endpoint-gone>\t<epoch>"
+#   <task>.inbox/.composer     the composer verdict that attempt read:
+#                              "<empty|pending|pending-unproven|unknown>\t<epoch>"
+#
+# Typed receipts (receipts.jsonl): docs/supervision-events.md "Typed receipts"
+# owns the contract. JSON field bytes: one JSON object per line, only appended,
+# in this order for one message:
+#   {"v":1,"ts":<epoch>,"msg":"<NNN.msg>","receipt":"accepted"}
+#   {"v":1,"ts":<epoch>,"msg":"<NNN.msg>","receipt":"picked_up"}
+#   {"v":1,"ts":<epoch>,"msg":"<NNN.msg>","receipt":"started",<line>}
+#   {"v":1,"ts":<epoch>,"msg":"<NNN.msg>","receipt":"progress",<line>}  (zero or more)
+#   {"v":1,"ts":<epoch>,"msg":"<NNN.msg>","receipt":"result",<line>,
+#    "outcome":"<done|failed|blocked|needs-decision|paused>"}
+# where <line> is "state":"<the status line's verb>","text":"<the line after its
+# first colon, at most 2000 characters>","status_at":<its [at=] epoch, or null>.
 #
 # Record format (fm_task_inbox_write / fm_task_inbox_body):
 #   schema=fm-task-inbox.v1
@@ -246,6 +265,146 @@ fm_task_inbox_lock_acquire() {  # <lock-path>
   done
 }
 
+# Result receipts. Append one receipt line; <extra> is a JSON fragment that
+# starts with a comma, or empty. Receipts are best effort: a failed write never
+# changes the steer's own result. Caller holds .seq.lock.
+_fm_task_inbox_receipt_append() {  # <inbox-dir> <msg> <receipt> [<extra>]
+  local now
+  case "$3" in
+    accepted|picked_up|started|result)
+      if [ -f "$1/receipts.jsonl" ] \
+        && jq -e --arg m "$2" --arg r "$3" \
+          'select(.msg == $m and .receipt == $r)' "$1/receipts.jsonl" >/dev/null 2>&1; then
+        return 0
+      fi
+      ;;
+  esac
+  fm_epoch_seconds_to now
+  { printf '{"v":1,"ts":%s,"msg":"%s","receipt":"%s"%s}\n' \
+      "$now" "$2" "$3" "${4:-}" >> "$1/receipts.jsonl"; } 2>/dev/null
+}
+
+# Record the accepted receipt for a new record and open it for the watcher's
+# receipt sync, remembering the status log's byte size at enqueue so the
+# later receipts only read lines written after this message.
+# Caller holds .seq.lock.
+_fm_task_inbox_receipt_queue() {  # <inbox-dir> <msg>
+  local dir=$1 state task size=0
+  state=${dir%/*}
+  task=${dir##*/}
+  task=${task%.inbox}
+  if [ -f "$state/$task.status" ]; then
+    size=$(LC_ALL=C wc -c < "$state/$task.status" 2>/dev/null) || size=0
+    size=${size//[[:space:]]/}
+    case "$size" in ''|*[!0-9]*) size=0 ;; esac
+  fi
+  _fm_task_inbox_receipt_append "$dir" "$2" accepted || return 0
+  { printf '%s\taccepted\t%s\n' "$2" "$size" >> "$dir/.receipt-open"; } 2>/dev/null || true
+}
+
+# The <line> members of a started, progress, or result receipt, as a JSON
+# fragment with a leading comma, in _FM_TI_LINE. Needs status_line_verb and
+# status_line_at_epoch from bin/fm-classify-lib.sh, the status-line grammar's
+# owner.
+_fm_task_inbox_receipt_line() {  # <status-line> <verb> [outcome]
+  local at fragment
+  at=$(status_line_at_epoch "$1" 2>/dev/null) || at=''
+  fragment=$(jq -cn --arg state "$2" --arg text "${1#*:}" --arg at "$at" --arg outcome "${3:-}" \
+    '{state: $state, text: $text[0:2000], status_at: ($at | tonumber? // null)}
+     + (if $outcome == "" then {} else {outcome: $outcome} end)' 2>/dev/null) || return 1
+  fragment=${fragment#\{}
+  _FM_TI_LINE=",${fragment%\}}"
+}
+
+# Advance one picked-up record through the complete status lines at or after
+# byte <offset> of <log>, appending its started, progress, and result receipts.
+# Sets _FM_TI_STAGE (picked_up, started, or result) and _FM_TI_OFFSET to the
+# byte after the last line whose receipt is written. Returns 1 when the log
+# cannot be read or a receipt cannot be written; the stage and offset then
+# still name what was written.
+_fm_task_inbox_receipt_advance() {  # <inbox-dir> <msg> <log> <stage> <offset>
+  local LC_ALL=C dir=$1 msg=$2 log=$3 data tail complete line verb kind
+  _FM_TI_STAGE=$4
+  _FM_TI_OFFSET=$5
+  [ -f "$log" ] || return 0
+  data=$(tail -c "+$((_FM_TI_OFFSET + 1))" "$log" 2>/dev/null; printf x) || return 1
+  data=${data%x}
+  tail=${data##*$'\n'}
+  complete=${data%"$tail"}
+  [ -n "$complete" ] || return 0
+  while IFS= read -r line; do
+    status_line_verb "$line" verb
+    case "$verb" in
+      working) kind=progress ;;
+      done|failed|blocked|needs-decision|paused) kind=result ;;
+      *) kind='' ;;
+    esac
+    if [ -n "$kind" ] && [ "$_FM_TI_STAGE" = picked_up ]; then
+      _fm_task_inbox_receipt_line "$line" "$verb" || return 1
+      _fm_task_inbox_receipt_append "$dir" "$msg" started "$_FM_TI_LINE" || return 1
+      _FM_TI_STAGE=started
+      [ "$kind" = result ] || kind=''
+    fi
+    if [ -n "$kind" ]; then
+      if [ "$kind" = result ]; then
+        _fm_task_inbox_receipt_line "$line" "$verb" "$verb" || return 1
+      else
+        _fm_task_inbox_receipt_line "$line" "$verb" || return 1
+      fi
+      _fm_task_inbox_receipt_append "$dir" "$msg" "$kind" "$_FM_TI_LINE" || return 1
+    fi
+    _FM_TI_OFFSET=$((_FM_TI_OFFSET + ${#line} + 1))
+    if [ "$kind" = result ]; then
+      _FM_TI_STAGE=result
+      return 0
+    fi
+  done <<< "${complete%$'\n'}"
+}
+
+# fm_task_inbox_receipts_sync: advance every open receipt of <task>'s inbox
+# (see "Typed receipts" in the header). An accepted record found in handled/
+# gets its picked_up receipt and is then advanced through the task's status
+# lines; a record gone from both places is dropped without a receipt. One file
+# test when nothing is open. The watcher calls it once per poll for each
+# recorded task.
+fm_task_inbox_receipts_sync() {  # <state-dir> <task-id>
+  local state=$1 task=$2 dir open lock msg stage offset out='' status=0
+  dir="$state/$task.inbox"
+  open="$dir/.receipt-open"
+  [ -s "$open" ] || return 0
+  declare -F status_line_verb >/dev/null || return 0
+  lock="$dir/.seq.lock"
+  fm_task_inbox_lock_acquire "$lock" || return 1
+  while IFS=$'\t' read -r msg stage offset; do
+    case "$msg" in *.msg) ;; *) continue ;; esac
+    case "$offset" in ''|*[!0-9]*) offset=0 ;; esac
+    if [ "$stage" = accepted ]; then
+      if [ -f "$dir/handled/$msg" ]; then
+        _fm_task_inbox_receipt_append "$dir" "$msg" picked_up || {
+          out+="$msg"$'\t'"$stage"$'\t'"$offset"$'\n'
+          continue
+        }
+        stage=picked_up
+      elif [ -f "$dir/$msg" ]; then
+        out+="$msg"$'\t'"$stage"$'\t'"$offset"$'\n'
+        continue
+      else
+        continue
+      fi
+    fi
+    case "$stage" in picked_up|started) ;; *) continue ;; esac
+    _fm_task_inbox_receipt_advance "$dir" "$msg" "$state/$task.status" "$stage" "$offset" || true
+    [ "$_FM_TI_STAGE" = result ] || out+="$msg"$'\t'"$_FM_TI_STAGE"$'\t'"$_FM_TI_OFFSET"$'\n'
+  done < "$open"
+  if [ -n "$out" ]; then
+    { printf '%s' "$out" > "$open.tmp" && mv -f "$open.tmp" "$open"; } 2>/dev/null || status=1
+  else
+    rm -f "$open" 2>/dev/null || status=1
+  fi
+  fm_lock_release "$lock"
+  return "$status"
+}
+
 # Write one record into the next sequence slot: temp-write, then atomic
 # rename. Prints the record path. Caller must hold .seq.lock.
 _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
@@ -268,6 +427,7 @@ _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
     esac
   } > "$tmp" && mv "$tmp" "$rec" || status=1
   [ "$status" -eq 0 ] || { rm -f "$tmp"; return 1; }
+  _fm_task_inbox_receipt_queue "$dir" "${rec##*/}"
   printf '%s' "$rec"
 }
 
@@ -439,15 +599,25 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # typed; recovery owns the record). Return 1 covers three skips: a `pending`
 # composer on a busy non-Codex pane, a `pending` composer that does not hold
 # only our doorbell, and, on every backend except T3 Code, a composer that
-# holds only our doorbell while the pane is busy and not Codex. No return value
+# holds only our doorbell while the pane is busy and not Codex; under the
+# strict draft guard it also covers the unproven skip below. No return value
 # is delivery proof; the acknowledgement move is the only delivery signal.
-# The skip is deliberately narrow: a composer not proved to hold only our
-# doorbell defers only on an exact `pending` verdict, because there our Enter
-# could submit someone's real half-typed content.
+# Under the default advisory draft guard the skip is deliberately narrow: a
+# composer not proved to hold only our doorbell defers only on an exact
+# `pending` verdict, because there our Enter could submit someone's real
+# half-typed content.
 # `pending-unproven` and `unknown` still ring in that case - the worst outcome
 # is a garbled CONSTANT line the worker recovers semantically, while skipping
 # on ambiguous verdicts would starve a harness whose idle screen the classifier
 # cannot positively identify (that classifier is advisory here by design).
+# Under the strict draft guard (fm_task_inbox_draft_guard) the ring never
+# types or presses Enter unless the composer reads exactly `empty`, or holds
+# only whole copies of our own doorbell (the owned-copies paths below);
+# `pending-unproven` and `unknown` are otherwise skipped like `pending` and
+# recorded as composer-unproven, so the record waits durably and the ladder
+# escalates it.
+# Both guards keep one residual race: input typed between the composer read
+# and the adapter's own Enter is submitted with the doorbell.
 # A pending composer holding only whole copies of our own doorbell line is
 # earlier rings whose Enter never landed (later rings concatenate onto it), so
 # on an agent not reported busy it is submitted rather than skipped; skipping
@@ -466,15 +636,105 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # stopped and returns 2, so a hung backend read can never hold its caller - or
 # the lease-command lock that caller may hold - and the steer stays durably
 # recorded for the watcher's re-ring ladder.
+# On return 2 the caller's FM_TASK_INBOX_RING_REASON names why, in one line:
+# `ring budget of <n>s exceeded`, `submit failed: <backend stderr>`, `send
+# failed[: <backend stderr>]` (the backend's own send-failed verdict), `Enter
+# failed[: <stderr>]`, or `doorbell line refused for an unprintable inbox
+# name`; it is empty on every other return. The ring itself runs in a child
+# process, so the reason travels back through a temporary file.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
-  local budget=${FM_SEND_RING_BUDGET:-20} rc=0
+  local budget=${FM_SEND_RING_BUDGET:-20} rc=0 _FM_TASK_INBOX_RING_REASON_FILE=''
+  FM_TASK_INBOX_RING_REASON=''
   case "$budget" in '' | *[!0-9]* | 0) budget=20 ;; esac
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed_fn >/dev/null 2>&1 \
     || . "$_FM_TASK_INBOX_LIB_DIR/fm-timeout-lib.sh"
+  _FM_TASK_INBOX_RING_REASON_FILE=$(command -p mktemp "${TMPDIR:-/tmp}/fm-ring-reason.XXXXXX" 2>/dev/null) \
+    || _FM_TASK_INBOX_RING_REASON_FILE=''
   fm_run_timed_fn "$budget" _fm_task_inbox_ring_once "$@" || rc=$?
-  [ "$rc" -ne 124 ] || rc=2
+  if [ "$rc" -eq 124 ]; then
+    rc=2
+    FM_TASK_INBOX_RING_REASON="ring budget of ${budget}s exceeded"
+  elif [ "$rc" -eq 2 ] && [ -n "$_FM_TASK_INBOX_RING_REASON_FILE" ]; then
+    { IFS= read -r FM_TASK_INBOX_RING_REASON < "$_FM_TASK_INBOX_RING_REASON_FILE"; } 2>/dev/null \
+      || FM_TASK_INBOX_RING_REASON=''
+  fi
+  [ "$rc" -ne 2 ] || [ -n "$FM_TASK_INBOX_RING_REASON" ] \
+    || FM_TASK_INBOX_RING_REASON='reason not recorded'
+  [ -z "$_FM_TASK_INBOX_RING_REASON_FILE" ] \
+    || rm -f "$_FM_TASK_INBOX_RING_REASON_FILE" "$_FM_TASK_INBOX_RING_REASON_FILE.submit"
+  _fm_task_inbox_note_ring "$3" "$rc"
   return "$rc"
+}
+
+# Record why a ring is about to return 2, as one line, for fm_task_inbox_ring
+# to hand its caller. <detail> is backend stderr; only its non-blank lines are
+# kept, joined by `; `. Best effort.
+_fm_task_inbox_ring_fail() {  # <reason> [detail]
+  local reason=$1 detail=${2:-} line joined=''
+  [ -n "${_FM_TASK_INBOX_RING_REASON_FILE:-}" ] || return 0
+  while IFS= read -r line; do
+    line=${line//$'\r'/}
+    [ -n "${line//[[:space:]]/}" ] || continue
+    joined=${joined:+$joined; }$line
+  done <<< "$detail"
+  [ -z "$joined" ] || reason="$reason: $joined"
+  { printf '%s\n' "$reason" > "$_FM_TASK_INBOX_RING_REASON_FILE"; } 2>/dev/null || true
+}
+
+# The draft guard for the home that owns <record-path>: strict or advisory.
+# FM_TASK_INBOX_DRAFT_GUARD wins when it is strict or advisory; otherwise the
+# home's config/inbox-draft-guard decides when its first line is strict, and
+# everything else is advisory (docs/supervision-events.md owns the contract).
+fm_task_inbox_draft_guard() {  # <record-path>
+  local dir config value=''
+  case "${FM_TASK_INBOX_DRAFT_GUARD:-}" in
+    strict|advisory) printf '%s' "$FM_TASK_INBOX_DRAFT_GUARD"; return 0 ;;
+  esac
+  _fm_task_inbox_dir_of "$1" dir
+  config=${FM_CONFIG_OVERRIDE:-${dir%/*/*}/config}
+  { IFS= read -r value < "$config/inbox-draft-guard"; } 2>/dev/null || value=''
+  [ "$value" = strict ] || value=advisory
+  printf '%s' "$value"
+}
+
+# The inbox directory that holds <record-path>, whether pending or handled.
+_fm_task_inbox_dir_of() {  # <record-path> <out-var>
+  local d=${1%/*}
+  printf -v "$2" '%s' "${d%/handled}"
+}
+
+# Record the last delivery attempt in .last-ring as "<msg>\t<result>\t<epoch>",
+# where result is rang, composer-pending, send-failed, or endpoint-gone (the
+# ring's return codes 0 through 3), or composer-unproven for a skip whose
+# composer verdict was pending-unproven or unknown. Best effort.
+_fm_task_inbox_note_ring() {  # <record-path> <ring-rc>
+  local dir result now verdict=''
+  _fm_task_inbox_dir_of "$1" dir
+  case "$2" in
+    0) result=rang ;;
+    1)
+      result=composer-pending
+      { IFS=$'\t' read -r verdict _ < "$dir/.composer"; } 2>/dev/null || verdict=''
+      case "$verdict" in pending-unproven|unknown) result=composer-unproven ;; esac
+      ;;
+    3) result=endpoint-gone ;;
+    *) result=send-failed ;;
+  esac
+  fm_epoch_seconds_to now
+  { printf '%s\t%s\t%s\n' "${1##*/}" "$result" "$now" > "$dir/.last-ring.tmp" \
+      && mv -f "$dir/.last-ring.tmp" "$dir/.last-ring"; } 2>/dev/null || true
+}
+
+# Record the composer verdict a delivery attempt just read in .composer as
+# "<verdict>\t<epoch>". Best effort.
+_fm_task_inbox_note_composer() {  # <record-path> <verdict>
+  local dir now verdict=$2
+  case "$verdict" in empty|pending|pending-unproven) ;; *) verdict=unknown ;; esac
+  _fm_task_inbox_dir_of "$1" dir
+  fm_epoch_seconds_to now
+  { printf '%s\t%s\n' "$verdict" "$now" > "$dir/.composer.tmp" \
+      && mv -f "$dir/.composer.tmp" "$dir/.composer"; } 2>/dev/null || true
 }
 
 # Submit a composer already proven to hold only our own doorbell: one Enter,
@@ -482,23 +742,32 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
 # exactly the owned copies (a human typing meanwhile breaks the proof and
 # gets no second Enter).
 _fm_task_inbox_submit_held_doorbell() {  # <backend> <target> <line> <label> <record-path>
+  local err
   _fm_task_inbox_note_codex_turn_start "$5"
-  fm_backend_send_key "$1" "$2" Enter "$4" >/dev/null 2>&1 || return 2
+  if ! err=$(fm_backend_send_key "$1" "$2" Enter "$4" 2>&1 >/dev/null); then
+    _fm_task_inbox_ring_fail "Enter failed" "$err"
+    return 2
+  fi
   sleep 0.3
   fm_task_inbox_composer_holds "$1" "$2" "$3" "$4" || return 0
-  fm_backend_send_key "$1" "$2" Enter "$4" >/dev/null 2>&1 || return 2
+  if ! err=$(fm_backend_send_key "$1" "$2" Enter "$4" 2>&1 >/dev/null); then
+    _fm_task_inbox_ring_fail "Enter failed" "$err"
+    return 2
+  fi
   return 0
 }
 
 _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label]
-  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
+  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict err_file err=''
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
   if ! line=$(fm_task_inbox_doorbell_line "$rec"); then
+    _fm_task_inbox_ring_fail "doorbell line refused for an unprintable inbox name"
     return 2
   fi
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
+  _fm_task_inbox_note_composer "$rec" "$cstate"
   case "$cstate" in
     pending)
       if [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" = busy ]; then
@@ -524,17 +793,33 @@ _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label
     _fm_task_inbox_submit_held_doorbell "$backend" "$target" "$line" "$label" "$rec"
     return $?
   fi
+  # The strict draft guard types a fresh copy only into a composer proved
+  # empty; an unproven one is skipped and recorded as composer-unproven.
+  if [ "$cstate" != empty ] && [ "$(fm_task_inbox_draft_guard "$rec")" = strict ]; then
+    return 1
+  fi
   # Accepted residual race: terminal input and Enter are separate delivery
   # steps, so an agent exiting after the liveness check could leave a bare
   # shell only a suffix; the `: ` prefix protects complete lines only. Do not
   # add process-bound atomic delivery here unless an incident reopens this.
   _fm_task_inbox_note_codex_turn_start "$rec"
-  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null); then
+  # The submit's stderr is kept only to name a failure. It goes to a sibling
+  # of the reason file, which fm_task_inbox_ring removes even when its budget
+  # stops this child mid-submit.
+  err_file=/dev/null
+  [ -z "${_FM_TASK_INBOX_RING_REASON_FILE:-}" ] || err_file="$_FM_TASK_INBOX_RING_REASON_FILE.submit"
+  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>"$err_file"); then
+    [ "$err_file" = /dev/null ] || err=$(cat "$err_file" 2>/dev/null)
+    _fm_task_inbox_ring_fail "submit failed" "$err"
     return 2
   fi
   # The verdict is read only to report a failed keystroke; every other value
   # (empty, pending, unknown, ...) is deliberately ignored, never proof.
-  [ "$verdict" != send-failed ] || return 2
+  if [ "$verdict" = send-failed ]; then
+    [ "$err_file" = /dev/null ] || err=$(cat "$err_file" 2>/dev/null)
+    _fm_task_inbox_ring_fail "send failed" "$err"
+    return 2
+  fi
   return 0
 }
 

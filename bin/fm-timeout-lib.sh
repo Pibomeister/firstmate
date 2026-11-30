@@ -33,7 +33,9 @@
 #       group, KILLs it 0.5 s later and exits, so a bound nested inside another
 #       never strands its command; GNU/BSD timeout places its command in a group
 #       of its own that an outer group signal does not reach, so there the
-#       inner deadline still applies.
+#       inner deadline still applies. After such a bound fires, the external
+#       runner KILLs what is left in its group 0.2 s later, before restoring
+#       the caller's traps.
 #
 #   fm_run_timed_fn <seconds> <function-or-command> [args...]
 #       fm_run_timed for a shell function too: the call runs in a subshell in
@@ -349,7 +351,7 @@ _fm_external_timeout_forward() {  # <signal>
 }
 
 fm_run_external_timeout() {
-  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal
+  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal recorded_rc
   shift 2
   status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null) || return 124
   # Run the executable path asynchronously (never a bare name: that is the omp
@@ -402,6 +404,19 @@ fm_run_external_timeout() {
       break
     fi
   done
+  # End what the bound left in the runner's group before anything else, while
+  # the forwarding traps still cover a late outer stop. The short grace lets a
+  # nested bound in that group finish ending its own command first; it ignores
+  # TERM, INT and HUP so a caller trap that exits runs only after the kill.
+  recorded_rc=
+  [ ! -s "$status_file" ] || read -r recorded_rc < "$status_file"
+  if { { [ -z "$recorded_rc" ] && { [ "$runner_rc" -eq 124 ] || [ "$runner_rc" -eq 137 ]; }; } \
+      || { [ "$runner_rc" -eq 124 ] && [ "${recorded_rc:-0}" -ge 128 ]; }; } \
+    && kill -0 -- "-$runner_pid" 2>/dev/null; then
+    ( trap '' TERM INT HUP
+      command -p sleep 0.2
+      kill -KILL -- "-$runner_pid" ) 2>/dev/null || true
+  fi
   _fm_external_timeout_restore_traps
   command_rc=$(cat "$status_file" 2>/dev/null || true)
   rm -f "$status_file" 2>/dev/null || true
@@ -417,10 +432,7 @@ fm_run_external_timeout() {
       ;;
   esac
   case "$runner_rc" in
-    124|137)
-      kill -KILL -- "-$runner_pid" 2>/dev/null || true
-      return 124
-      ;;
+    124|137) return 124 ;;
     *) return "$runner_rc" ;;
   esac
 }

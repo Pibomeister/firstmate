@@ -467,7 +467,7 @@ family_for_basename_var() {
       ;;
     fm-check-unregister.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
     fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
-    fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
+    fm-rsi-conflicts.test.sh|fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
     fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
     fm-x-mode.test.sh)
       REPLY_FAMILY=pr-forge
@@ -509,6 +509,7 @@ family_for_basename_var() {
     fm-claude-stop-autoarm.test.sh|fm-cursor-harness.test.sh|\
     fm-dispatch-resolve.test.sh|\
     fm-extension-binding.test.sh|fm-gitignore-config.test.sh|fm-health-verdict.test.sh|\
+    fm-host-cleanup.test.sh|fm-host-ledger.test.sh|\
     fm-no-mistakes-required.test.sh|fm-peek-remote.test.sh|\
     fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-factory.test.sh|fm-procevent-no-mistakes.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
@@ -917,6 +918,8 @@ tests/fm-herdr-session-cleanup.test.sh 10131
 tests/fm-herdr-submit-confirm-live-e2e.test.sh 84
 tests/fm-herdr-version-floor-live-e2e.test.sh 74
 tests/fm-home-summary-refresh.test.sh 48737
+tests/fm-host-cleanup.test.sh 2500
+tests/fm-host-ledger.test.sh 2500
 tests/fm-host-mirror-live-e2e.test.sh 70
 tests/fm-host-mirror.test.sh 14895
 tests/fm-hung-ladder.test.sh 45000
@@ -975,6 +978,7 @@ tests/fm-pr-resync.test.sh 24602
 tests/fm-pr-reviewers.test.sh 252
 tests/fm-pr-state-live-e2e.test.sh 82
 tests/fm-pr-state.test.sh 934
+tests/fm-rsi-conflicts.test.sh 4223
 tests/fm-rsi-instrument.test.sh 27571
 tests/fm-rsi-measure.test.sh 1693
 tests/fm-procevent-extension-errors.test.sh 102406
@@ -1011,6 +1015,7 @@ tests/fm-remote-secondmate-relaunch.test.sh 1037
 tests/fm-remote-secondmate-trace-context.test.sh 157409
 tests/fm-remote-transport-lanes.test.sh 77333
 tests/fm-reset-audit.test.sh 45000
+tests/fm-resume-doorbell.test.sh 6000
 tests/fm-review-check.test.sh 1931
 tests/fm-rovo-harness.test.sh 20426
 tests/fm-rovo-signals-live-e2e.test.sh 73
@@ -2120,6 +2125,12 @@ families_for_changed_path() {
     bin/fm-bearings-snapshot.sh|bin/fm-fleet-snapshot.sh|bin/fm-fleet-view.sh|bin/fm-contributions.sh|bin/fm-contributions.jq|\
     bin/fm-home-summary-refresh.sh)
       printf '%s\n' snapshot-bearings
+      ;;
+    bin/fm-host-cleanup.sh)
+      printf '%s\n' "__script__:fm-host-cleanup.test.sh"
+      ;;
+    bin/fm-host-ledger.sh)
+      printf '%s\n' "__script__:fm-host-ledger.test.sh"
       ;;
     bin/fm-ci-select.sh)
       printf '%s\n' "__script__:fm-ci-select.test.sh"
