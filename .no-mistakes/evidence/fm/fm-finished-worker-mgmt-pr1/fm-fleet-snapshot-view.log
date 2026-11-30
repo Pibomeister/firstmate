@@ -1,4 +1,3 @@
-COMMAND: bash tests/fm-fleet-snapshot-view.test.sh
 1..19
 ok - the fleet snapshot and view read the lock sidecar endpoint
 ok - empty fleet snapshot and view use explicit absence markers
@@ -17,36 +16,7 @@ ok - a completed scout's stale decision surfaces as a report pointer, not pendin
 ok - a scout still parked at a decision stays pending (terminal clear does not over-fire)
 ok - snapshot includes durable scout reports after teardown
 ok - snapshot parses tasks-axi rows and respects operational overrides
-not ok - view should show secondmate endpoint agent liveness (missing: '| secondmate-task | working / status-log | secondmate | {run-worktree}/.gate-tests/tmp/fm-fleet-snapshot.bV2SVW/view/secondmate-home | tmux | present / alive |')
---- output ---
-# Fleet View
-
-Schema: fm-fleet-snapshot.v1
-Home: {run-worktree}/.gate-tests/tmp/fm-fleet-snapshot.bV2SVW/view
-Session endpoint: unknown
-
-## Under Way
-| ID | Current | Kind | Repo/Project | Backend | Endpoint | Artifact | Path | Watch / return channel |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| cmux-task | unknown / none | ship | alpha | cmux | unknown | - | {run-worktree}/.gate-tests/tmp/fm-fleet-snapshot.bV2SVW/view/projects/missing-cmux (absent) | bin/fm-peek.sh fm-cmux-task |
-| scout-task | unknown / pane | scout | alpha | tmux | present | {run-worktree}/.gate-tests/tmp/fm-fleet-snapshot.bV2SVW/view/data/scout-task/report.md | {run-worktree}/.gate-tests/tmp/fm-fleet-snapshot.bV2SVW/view/projects/scout-worktree | bin/fm-peek.sh fm-scout-task |
-| secondmate-task | working / status-log | secondmate | {run-worktree}/.gate-tests/tmp/fm-fleet-snapshot.bV2SVW/view/secondmate-home | tmux | unknown / not_checked | - | {run-worktree}/.gate-tests/tmp/fm-fleet-snapshot.bV2SVW/view/secondmate-home | bin/fm-send.sh fm-secondmate-task '<request>' - read status/doc return channel; do not routinely fm-peek a secondmate for answers |
-| ship-task | working / pane | ship | alpha | tmux | present | https://github.com/kunchenguid/firstmate/pull/9 | {run-worktree}/.gate-tests/tmp/fm-fleet-snapshot.bV2SVW/view/projects/alpha-worktree | bin/fm-peek.sh fm-ship-task |
-
-## Queued
-| ID | Title | Repo | Kind | Blocked By | Artifact |
-| --- | --- | --- | --- | --- | --- |
-| queued-task | Queued Task | alpha | ship | ship-task | - |
-| - | handoff note without canonical syntax | - | - | - | - |
-
-## Done
-| ID | Title | Repo | Kind | Blocked By | Artifact |
-| --- | --- | --- | --- | --- | --- |
-| done-task | Done Task | alpha | ship | - | https://github.com/kunchenguid/firstmate/pull/7 |
-
-## Secondmates
-For kind=secondmate, bearings selects validated structured state from that registered home; parent events and bounded terminal evidence are fallback-only supplements and never current-state authority.
-
-## Ready PRs awaiting a decision
-
-EXIT: 1; ELAPSED_SECONDS: 206.7
+ok - fleet view renders the snapshot without secondmate peek guidance
+ok - fleet view renders secondmate agent liveness
+FM_TEST_COMPLETE
+exit=0

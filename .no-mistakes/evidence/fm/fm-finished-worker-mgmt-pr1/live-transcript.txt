@@ -1,0 +1,28 @@
+## Scenario A: snapshot single-flight in lab home
+holder pid 1617691 took lock
+-- bounded periodic caller (FM_SNAPSHOT_IF_IDLE=1) while held:
+rc=75 after 0s; stdout bytes=0; stderr: fm-fleet-snapshot: another snapshot is already running in this home (pid 1617691); not starting a second
+-- interactive caller (default) while held:
+holder released
+rc=0 after 5s; schema=fm-fleet-snapshot.v1
+-- bounded caller with lock free:
+{"schema":"fm-fleet-snapshot.v1"}
+rc=0
+
+## Scenario B: heartbeat publication under host load (load factor 4 = load >200)
+first loaded launch rc=0
+{"generated_epoch":1796076456,"stale_after_secs":1671,"throttled":true,"snapshot_ok":true}
+second loaded launch 2s later rc=0 (expect skip, ledger unchanged)
+{"generated_epoch":1796076456,"stale_after_secs":1671,"throttled":true,"snapshot_ok":true}
+calm launch rc=0
+{"generated_epoch":1796076461,"stale_after_secs":771,"throttled":false,"snapshot_ok":true}
+
+## Scenario C: real load probe via seam (FM_LOAD_FILE), no factor passed
+probe load=350 rc=0
+{"generated_epoch":1796076465,"stale_after_secs":1671,"throttled":true,"snapshot_ok":true}
+probe load=1 rc=0
+{"generated_epoch":1796076469,"stale_after_secs":771,"throttled":false,"snapshot_ok":true}
+
+## Scenario D: heartbeat while another snapshot holds the home
+busy launch rc=75 after 1s; ledger unchanged: yes
+{"generated_epoch":1796076469,"stale_after_secs":771,"throttled":false,"snapshot_ok":true}

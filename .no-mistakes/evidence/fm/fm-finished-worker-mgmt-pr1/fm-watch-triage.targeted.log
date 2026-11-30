@@ -1,0 +1,8 @@
+ok - primary open goals and tasks arm and surface the heartbeat, under high load too; closed, secondmate, held and paused homes retain cadence
+test_attended_open_work_heartbeat_floor exit=0
+ok - a heartbeat with no captain-relevant change is absorbed and backs off the cadence
+test_heartbeat_no_change_absorbed exit=0
+ok - away-mode heartbeat keeps daemon triage and idle backoff accounting
+test_afk_heartbeat_preserves_idle_accounting exit=0
+ok - heartbeat backstop fail-safe surfaces a captain-relevant status the per-wake path missed
+test_heartbeat_backstop_surfaces_unsurfaced_status exit=0
