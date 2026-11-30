@@ -66,10 +66,14 @@ entry() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
 
 queue_task() {  # <task-id>
   local meta="$STATE/$1.meta"
+  local gen
   [ -f "$meta" ] || refuse "$1 has no owner record"
-  [ ! -f "$STATE/$1.closeout-due" ] || return 0
-  printf 'merged_at=%s\nspawn_gen=%s\n' "$(date +%s)" "$(fm_meta_get "$meta" spawn_gen)" \
-    > "$STATE/$1.closeout-due"
+  gen=$(fm_meta_get "$meta" spawn_gen)
+  # An entry from an earlier launch of this id is replaced, not kept.
+  if [ -f "$STATE/$1.closeout-due" ] && [ "$(entry "$STATE/$1.closeout-due" spawn_gen)" = "$gen" ]; then
+    return 0
+  fi
+  printf 'merged_at=%s\nspawn_gen=%s\n' "$(date +%s)" "$gen" > "$STATE/$1.closeout-due"
 }
 
 run_due() {

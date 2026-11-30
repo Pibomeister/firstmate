@@ -369,6 +369,17 @@ test_a_relaunched_task_drops_the_old_entry() {
   pass "an entry never applies to a later launch of the same id"
 }
 
+test_a_relaunch_that_merges_again_is_closed() {
+  new_case remerged
+  queue
+  sed 's/^spawn_gen=.*/spawn_gen=a-later-launch/' "$C/state/task-x1.meta" > "$C/meta"
+  mv "$C/meta" "$C/state/task-x1.meta"
+  queue
+  due
+  assert_absent "$C/state/task-x1.meta" "the later launch's merge was not closed: $OUT"
+  pass "a later launch that merges replaces the earlier launch's entry"
+}
+
 test_a_home_can_turn_automatic_closeout_off() {
   new_case switched-off
   printf 'off\n' > "$C/config/auto-closeout"
@@ -383,6 +394,7 @@ fm_test_run \
   test_an_open_decision_keeps_the_task \
   test_without_the_merge_proof_the_task_is_kept \
   test_a_relaunched_task_drops_the_old_entry \
+  test_a_relaunch_that_merges_again_is_closed \
   test_a_home_can_turn_automatic_closeout_off \
   test_landed_task_leaves_nothing_and_writes_a_receipt \
   test_a_refused_cleanup_changes_nothing \
