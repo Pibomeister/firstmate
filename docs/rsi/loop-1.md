@@ -133,7 +133,7 @@ The other rows are missing because cleanup removed their task status and steerin
 This home keeps no task status archive, so those records cannot be read again.
 The AgentKit second mate home has no task records for the window.
 That missing count is not a rate of zero.
-The figures for new work fill in only while its task records still exist.
+The figures for new work fill in from kept task records, described below.
 
 No AgentKit code change is in this loop.
 The command reads caller-supplied rows for any repository.
