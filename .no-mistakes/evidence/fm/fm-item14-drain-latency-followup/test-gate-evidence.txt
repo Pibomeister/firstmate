@@ -1,0 +1,6 @@
+Completed full runs at head 87aa9ffbcc9a5c17f7c853c1176aeffc6be65b51 (scratch clone checked out at that exact commit), each through bin/fm-test-queue.sh with a 60 min cap, per the operator decision for suites-incomplete and test-3:
+- tests/fm-home-summary-refresh.test.sh: rc=0, 47 ok, 0 not ok (includes "backoff eligibility and failure reads cannot hold a lifecycle caller", the stalled-backoff-read case that failed after the main merge). Log: ~/firstmate/data/fm-perf-346-drain-latency/branch-87aa9ffb-fm-home-summary-refresh.log
+- tests/fm-task-inbox.test.sh: rc=0, 71 ok, 0 not ok. Log: ~/firstmate/data/fm-perf-346-drain-latency/branch-87aa9ffb-fm-task-inbox.log
+- tests/fm-heartbeat.test.sh: rc=0, 50 ok, 0 not ok. Log: ~/firstmate/data/fm-perf-346-drain-latency/branch-87aa9ffb-fm-heartbeat.log
+Exit codes: ~/firstmate/data/fm-perf-346-drain-latency/branch-87aa9ffb-exit-codes.txt
+This completes the suites the Test agent's budget cut; it is not a waiver. ruby-env is declined as environmental (ruby is not installed on this host).

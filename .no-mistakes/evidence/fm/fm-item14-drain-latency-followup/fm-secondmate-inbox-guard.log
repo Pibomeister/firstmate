@@ -9,3 +9,4 @@ ok - inbox guard: fire-and-forget records are skipped exactly as the watcher's l
 ok - inbox guard: primaries, crewmates, nested or foreign sessions, stale bindings, young records and other payloads are allowed
 ok - pretool hook: the capture switch records top-level payload key names only
 ok - inbox handling inside the existing re-deny window does not wait for process inventory
+exit=0

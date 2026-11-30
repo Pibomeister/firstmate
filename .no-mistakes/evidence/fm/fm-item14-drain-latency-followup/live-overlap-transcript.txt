@@ -1,0 +1,18 @@
+# two overlapping real fm-fleet-snapshot.sh --json readers on a disposable home
+reader B rc=0
+reader A rc=0
+A and B identical
+["t1","t2","t3"]
+# two overlapping real fm-heartbeat.sh --write callers
+hb2 rc=0
+hb1 rc=0
+{"schema":"fm-heartbeat.v1"}
+# three overlapping best-effort summary refreshes
+summary1 rc=0
+summary2 rc=0
+summary3 rc=0
+{"schema":"fm-secondmate-home-summary.v1"}
+.fleet-observation-json
+.fleet-observation-secondmate-home-summary
+heartbeat.json
+home-summary.json

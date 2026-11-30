@@ -1,0 +1,7 @@
+== fixed lib (HEAD 87aa9ffb), caller defines a read() that stalls 8s ==
+rc=0 elapsed=0s
+outer=0
+== mutant: builtin removed (pre-fix) ==
+/tmp/tmp.D5gHIjlWXZ/reverted-lib.sh: line 102: /tmp/tmp.D5gHIjlWXZ/fm-bash-compat-lib.sh: No such file or directory
+rc=0 elapsed=8s
+outer=0

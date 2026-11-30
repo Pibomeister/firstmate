@@ -1,2 +1,2 @@
-not ok - large-history drain exceeded its 15-second fixture budget or failed: 124
-rc=1 secs=30
+ok - large secondmate history drains within a bounded budget and preserves every wake and decision
+exit=0

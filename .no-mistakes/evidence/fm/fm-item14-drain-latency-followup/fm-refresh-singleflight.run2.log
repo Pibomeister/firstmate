@@ -1,0 +1,7 @@
+ok - independent overlapping heartbeat callers collect once
+ok - overlapping summary triggers collect once more after the running pass, never per trigger
+not ok - summaries collected 1 times, not one running and one queued pass
+
+real	1m5.016s
+user	0m9.539s
+sys	0m7.239s
