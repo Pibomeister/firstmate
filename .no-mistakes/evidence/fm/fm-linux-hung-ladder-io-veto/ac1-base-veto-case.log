@@ -1,0 +1,9 @@
+base=a3659808 scratch=/tmp/fhl-base.lH5Ndn
+Linux DESKTOP-80NN051 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 GNU/Linux
+1..1
+not ok - a descendant whose I/O moves vetoes the proof (expected '0', got '1')
+
+real	8m11.221s
+user	6m35.777s
+sys	3m55.747s
+exit=1

@@ -1,0 +1,2 @@
+1..3
+Terminated                 pane_for "$now" | env -u FM_TASK_ID FM_HOME="$h" FM_HUNG_LADDER_NOW="$now" FM_HUNG_LADDER_LOAD="${LOAD:-0.50}" FM_HUNG_LADDER_PROBE="$PROBE" FM_TEST_PROBE_DIR="$h/probe" FM_CREW_STATE_BIN="$CREW" FM_TEST_QUEUE_BIN="$TESTQ" PATH="${EXTRA_BIN:+$EXTRA_BIN:}$FAKEBIN:$PATH" "$TEST_BASH" "$LADDER" tick --task "$task" --kind "${KIND:-ship}" --busy "${BUSY:-1}" --dialog "${DIALOG:-}"

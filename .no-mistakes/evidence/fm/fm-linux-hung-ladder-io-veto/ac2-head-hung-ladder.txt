@@ -1,0 +1,53 @@
+1..18
+ok - observe records would-act rows for rungs 1-4, then later_self_progressed=yes, with zero actions
+ok - a worker that dies closes its episode with later_self_progressed=no
+ok - the per-task, shared, nightly, and per-home caps suppress rung 4
+ok - the breaker trips at max(3, ceil(N/4)) open episodes or above the load ceiling, holding rungs 3-4
+ok - healthy declared waits and blocked screens give no rung-3 or rung-4 rows
+ok - the unverified-wait hold is capped from first sighting and cannot be renewed
+ok - a failed Git read holds the episode and never counts as progress
+ok - cleanup resolves every pending row once, and a refused mode writes nothing
+ok - prune skips a live lock and reclaims a crashed one
+ok - the validation read takes no lock another reader can hold
+ok - untracked edits count as content progress, and secret files never enter the content hash
+ok - the Orca draft read loads its adapter, and only a clear empty draft lets the ladder run
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode relaunch refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+fm-hung-ladder: mode interrupt refused (no-approval-record); running as off
+ok - a live mode without the owner approval gate is refused with zero side effects
+ok - the hash chain and field escaping expose spoofed, edited, and removed rows
+ok - snapshots redact tokens, leave secret contents out, and go with task cleanup
+Terminated                 pane_for "$now" | env -u FM_TASK_ID FM_HOME="$h" FM_HUNG_LADDER_NOW="$now" FM_HUNG_LADDER_LOAD="${LOAD:-0.50}" FM_HUNG_LADDER_PROBE="$PROBE" FM_TEST_PROBE_DIR="$h/probe" FM_CREW_STATE_BIN="$CREW" FM_TEST_QUEUE_BIN="$TESTQ" PATH="${EXTRA_BIN:+$EXTRA_BIN:}$FAKEBIN:$PATH" "$TEST_BASH" "$LADDER" tick --task "$task" --kind "${KIND:-ship}" --busy "${BUSY:-1}" --dialog "${DIALOG:-}"

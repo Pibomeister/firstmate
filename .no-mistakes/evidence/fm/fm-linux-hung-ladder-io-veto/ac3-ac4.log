@@ -1,0 +1,6 @@
+$ git diff --stat a3659808 f5df843e -- bin/fm-hung-ladder.sh
+(empty = unchanged)
+$ bin/fm-lint.sh tests/fm-hung-ladder.test.sh
+fm-lint.sh: ShellCheck 0.11.0 (pinned 0.11.0)
+fm-lint.sh: full ShellCheck extended analysis enabled
+exit=0
