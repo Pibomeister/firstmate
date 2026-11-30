@@ -199,24 +199,35 @@ if (code) console.log(code);
 
 # One Orca CLI invocation. A JSON body with ok:false is a failure even when
 # the CLI exits 0, so a transient error in that body can be retried.
+# The CLI output is buffered under fm_blip_capped, so it is capped and cleaned
+# like the retry helper's own buffer. bin/fm-blip-retry-lib.sh owns the cap.
 fm_backend_orca_invoke() {
-  local rc=0 out_file err_file errexit=0
-  out_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-out.XXXXXX") || return 1
-  err_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-err.XXXXXX") || { rm -f -- "$out_file"; return 1; }
+  local rc=0 dir pid errexit=0
+  fm_orca_cli_current_pid pid
+  fm_blip_retry_sweep "${TMPDIR:-/tmp}" fm-orca-out
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-orca-out.$pid.XXXXXX") || return 1
   case $- in *e*) errexit=1 ;; esac
   set +e
-  "$@" >"$out_file" 2>"$err_file"
+  fm_blip_capped "$dir" "$@"
   rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf -- "$dir"
+    [ "$errexit" -eq 1 ] && set -e
+    [ "$rc" -ne 3 ] || rc=1
+    return "$rc"
+  fi
+  rc=$(cat "$dir/rc" 2>/dev/null)
+  rc=${rc:-1}
   if [ "$rc" -eq 0 ]; then
-    fm_backend_orca_json_ok <"$out_file" 2>>"$err_file"
+    fm_backend_orca_json_ok <"$dir/out" 2>>"$dir/err"
     rc=$?
   else
-    fm_backend_orca_json_connect_note <"$out_file" >>"$err_file" || true
+    fm_backend_orca_json_connect_note <"$dir/out" >>"$dir/err" || true
   fi
   [ "$errexit" -eq 1 ] && set -e
-  cat "$out_file"
-  cat "$err_file" >&2
-  rm -f -- "$out_file" "$err_file"
+  cat "$dir/out"
+  cat "$dir/err" >&2
+  rm -rf -- "$dir"
   return "$rc"
 }
 
