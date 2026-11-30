@@ -529,6 +529,7 @@ sw_failover_report() {  # <target> <class> <now> -> the action word; reports whe
   case "$outcome" in
     0)
       case "$FO_LINE" in
+        relaunched\ *waiting=launch_screen*) sw_report "$target" "$now" "check: $target was relaunched on the next runtime after $why, but the new session was not seen past its launch screen (${FO_LINE#relaunched }) - check its terminal rather than relaunching it again" ;;
         relaunched\ *) sw_report "$target" "$now" "check: $target was relaunched on the next runtime after $why, and the new session is waiting on a prompt (${FO_LINE#relaunched }) - answer the prompt in its terminal rather than relaunching it again" ;;
         *) sw_report "$target" "$now" "check: $target moved to the next runtime after $why (${FO_LINE#switched }) - reconcile its current state rather than relaunching it again" ;;
       esac

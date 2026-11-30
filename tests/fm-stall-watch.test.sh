@@ -64,7 +64,7 @@ printf '%s\n' "${FM_CAPTAIN_WATCHER_FAILOVER:-unset}" > "$FM_TEST_LOGS/failover.
 rc=${FM_TEST_FO_RC:-0}
 if [ "${FM_TEST_FO_SILENT:-0}" != 1 ]; then
   if [ "$rc" = 0 ] && [ "${FM_TEST_FO_WAITING:-0}" = 1 ]; then
-    echo "relaunched task=${2:-captain} from=claude to=codex reason=${4:-x} waiting=question"
+    echo "relaunched task=${2:-captain} from=claude to=codex reason=${4:-x} waiting=${FM_TEST_FO_WAIT_KIND:-question}"
   elif [ "$rc" = 0 ]; then
     echo "switched task=${2:-captain} from=claude to=codex reason=${4:-x}"
   fi
@@ -690,6 +690,25 @@ test_failover_onto_a_waiting_session_reports_the_prompt() {
   pass 'actions: a failover onto a session waiting on a launch prompt reports the prompt'
 }
 
+# A replacement that never moved past its first screen may show no prompt, so
+# its report must not ask for a prompt to be answered.
+test_failover_onto_an_unmoved_launch_screen_asks_for_a_check() {
+  local report
+  reset_lab
+  printf 'interval=1200\n' > "$LAB/config/stall-watch"
+  make_worker w3 api-error.screen
+  jev_says api_error 0.9
+  export FM_TEST_FO_WAITING=1 FM_TEST_FO_WAIT_KIND=launch_screen
+  sw check w3; sw check w3
+  unset FM_TEST_FO_WAITING FM_TEST_FO_WAIT_KIND
+  assert_equals 1 "$(count failover)" 'one failover for the judged screen'
+  report=$(cat "$LAB/state/stall-watch"/.report.*)
+  assert_contains "$report" 'the new session was not seen past its launch screen (task=w3 from=claude to=codex reason=api_error waiting=launch_screen) - check its terminal' 'the report asks for a check of the unmoved launch screen'
+  assert_not_contains "$report" 'answer the prompt' 'no prompt is asked to be answered'
+  assert_not_contains "$report" 'w3 moved to the next runtime' 'an unmoved replacement is not reported as moved'
+  pass 'actions: a failover onto an unmoved launch screen asks for a check, not an answer'
+}
+
 test_actionful_checks_share_target_lock() {
   local first i=0
   reset_lab
@@ -1168,6 +1187,7 @@ fm_test_run \
   test_unchanged_screen_guard \
   test_actions \
   test_failover_onto_a_waiting_session_reports_the_prompt \
+  test_failover_onto_an_unmoved_launch_screen_asks_for_a_check \
   test_actionful_checks_share_target_lock \
   test_captain_actions \
   test_declared_status_reads_the_raw_verb \

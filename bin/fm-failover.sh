@@ -79,7 +79,8 @@
 # first read (`waiting=launch_screen`), is reported as
 # `relaunched task=<id> from=<label> to=<label> reason=<class> waiting=<kind>`
 # instead of `switched`, with exit 0, because the runtime did change and a
-# person must answer the prompt; a screen that could not be read adds
+# person must answer the prompt, or for `launch_screen` check the session,
+# which may show no prompt at all; a screen that could not be read adds
 # `launch=unverified` to `switched`; a new session proven gone is
 # `failed ... rc=launch_gone` and no switch. No key is pressed.
 # Exit 0 on a switch, 1 when no runtime took over,
@@ -728,7 +729,7 @@ worker_secondmate() {  # <meta>
     [ "$left" -ge "$rto" ] || rto=$left
   fi
   ledger_add "$ledger" attempt "$from" supervisor-failover "$reason"
-  out=$(FM_HOME=$FM_HOME fm_run_timed "$rto" bash "$DELEGATE_BIN/fm-supervisor-failover.sh" secondmate "$TARGET" --reason "$reason" </dev/null 2>&1) || rc=$?
+  out=$(FM_HOME=$FM_HOME FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(now) + rto )) fm_run_timed "$rto" bash "$DELEGATE_BIN/fm-supervisor-failover.sh" secondmate "$TARGET" --reason "$reason" </dev/null 2>&1) || rc=$?
   line=$(printf '%s\n' "$out" | grep -E '^(replaced|none|busy|failed) ' | tail -n 1)
   case "$rc:$line" in
     0:replaced\ *)

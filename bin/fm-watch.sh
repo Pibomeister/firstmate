@@ -2444,6 +2444,7 @@ provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
   case "$rc" in
     0)
       case "$line" in
+        relaunched\ *waiting=launch_screen*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, but the new session was not seen past its launch screen (${line#relaunched }) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again" ;;
         relaunched\ *) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is waiting on a prompt (${line#relaunched }) - its local copy, branch, and gates were kept; answer the prompt in its terminal rather than relaunching it again" ;;
         *) reason="check: $task moved to the next runtime after a $class refusal from its provider (${line#switched }) - its local copy, branch, and gates were kept; reconcile its current state rather than relaunching it again" ;;
       esac ;;

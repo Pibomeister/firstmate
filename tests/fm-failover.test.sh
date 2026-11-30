@@ -70,6 +70,7 @@ cat > "$DELEGATES/fm-supervisor-failover.sh" <<'SH'
 n=$(( $(cat "$FM_HOME/supervisor.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FM_HOME/supervisor.n"
 printf '%s\n' "$*" > "$FM_HOME/supervisor.argv.$n"
+printf '%s\n' "${FM_SUPERVISOR_FAILOVER_DEADLINE:-unset}" > "$FM_HOME/supervisor.deadline.$n"
 cat "$FM_HOME/supervisor.out" 2>/dev/null
 exit "$(cat "$FM_HOME/supervisor.rc" 2>/dev/null || echo 0)"
 SH
@@ -689,8 +690,15 @@ test_worker_hands_a_secondmate_to_supervisor_failover() {
   printf 'not a runtime line !!\n' > "$LAB/config/failover-order"
   supervisor_answers 0 'candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin' \
     'replaced scope=secondmate:mate from=claude:default:pin harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=usage_limit verdict=ok scope=all_models'
-  fo worker mate --reason usage_limit
+  local before after deadline
+  before=$(date +%s)
+  FM_FAILOVER_DEADLINE=$(( before + 400 )) fo worker mate --reason usage_limit
+  after=$(date +%s)
   expect_code 0 "$RC" "a second mate with a replacement: $OUT"
+  deadline=$(cat "$LAB/supervisor.deadline.1")
+  case "$deadline" in ''|*[!0-9]*) fail "supervisor failover got no deadline epoch: $deadline" ;; esac
+  [ "$deadline" -ge "$before" ] && [ "$deadline" -le $(( after + 400 )) ] \
+    || fail "supervisor failover deadline $deadline is outside the caller's window $before..$(( after + 400 ))"
   assert_equals 'switched task=mate from=claude to=codex:gpt-5.5 reason=usage_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" "the replacement is reported in this command's own words"
   assert_equals 'secondmate mate --reason usage_limit' "$(cat "$LAB/supervisor.argv.1")" 'supervisor failover is asked for that second mate with the refusal class'
   expect_code 0 "$(control_calls)" "direct relaunches of a second mate"
