@@ -1,0 +1,68 @@
+
+
+== pool slots:
+  /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/1/repo
+  /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/2/repo
+  /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/3/repo
+  /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/4/repo
+  /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/5/repo
+  /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/6/repo
+
+== report (real docker, read-only):
+reclaim area=treehouse state=ok pools=1 slots=6 idle=4 over_keep=2 bytes=102400
+reclaim area=treehouse_pool pool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8 state=ok slots=6 idle=4 over_keep=2
+reclaim area=no_mistakes state=ok bytes=4096
+reclaim area=docker state=ok images=0B containers=1.24MB build_cache=0B volumes=4.04GB
+exit=0
+
+== git state before report vs after: slot dirs present:
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/1/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/2/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/3/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/4/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/5/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/6/repo
+
+== apply (docker stub):
+kept area=treehouse path=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/5/repo reason=not_landed
+removed area=treehouse path=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/6/repo forced_by=treehouse
+removed area=docker what=containers reclaimed=5MB
+removed area=docker what=build_cache reclaimed=1GB
+reclaim area=treehouse state=ok pools=1 slots=5 idle=3 over_keep=1 bytes=86016
+reclaim area=treehouse_pool pool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8 state=ok slots=5 idle=3 over_keep=1
+reclaim area=no_mistakes state=ok bytes=4096
+reclaim area=docker state=ok images=0B containers=5MB build_cache=1GB volumes=9GB
+exit=0
+
+== docker calls recorded:
+  info
+  container prune -f
+  builder prune -f
+  system df --format {{json .}}
+
+== slot dirs after apply:
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/1/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/2/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/3/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/4/repo
+  present /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/5/repo
+  GONE    /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/6/repo
+
+== second apply (idempotence):
+kept area=treehouse path=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8/5/repo reason=not_landed
+removed area=docker what=containers reclaimed=5MB
+removed area=docker what=build_cache reclaimed=1GB
+reclaim area=treehouse state=ok pools=1 slots=5 idle=3 over_keep=1 bytes=86016
+reclaim area=treehouse_pool pool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-reclaim-live.38fpDt/home/.treehouse/repo-e8fcb8 state=ok slots=5 idle=3 over_keep=1
+reclaim area=no_mistakes state=ok bytes=4096
+reclaim area=docker state=ok images=0B containers=5MB build_cache=1GB volumes=9GB
+exit=0
+
+== apply with treehouse missing from PATH:
+removed area=docker what=containers reclaimed=5MB
+removed area=docker what=build_cache reclaimed=1GB
+reclaim area=treehouse state=unknown pools=0 slots=0 idle=0 over_keep=0 bytes=86016 reason=tool_missing
+reclaim area=no_mistakes state=ok bytes=4096
+reclaim area=docker state=ok images=0B containers=5MB build_cache=1GB volumes=9GB
+exit=0
+lab removed
