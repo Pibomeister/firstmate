@@ -563,6 +563,7 @@ SCREEN
 # The frame codex-cli 0.172.0 draws while booting, before it knows it must sign in.
 CODEX_BOOT_SCREEN=$'› Ask Codex to do anything\n  ? for shortcuts'
 COMPOSER_SCREEN=$'Read the brief and started on the parser.\n\n❯ \n  ? for shortcuts'
+COMPOSER_LATER_SCREEN=$'Read the brief and started on the parser.\nOpened bin/parse.sh.\n\n❯ \n  ? for shortcuts'
 
 test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
   reset_lab
@@ -607,12 +608,46 @@ test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
   wait "$swap" 2>/dev/null || true
   assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=sign-in' 'a boot frame composer does not end the check'
 
+  # A session that moves on from its first frame with no prompt is switched.
   reset_lab
   make_worker w7 claude
   printf '%s\n' "$COMPOSER_SCREEN" > "$SCREENS/w7.screen"
-  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
+  printf '%s\n' "$COMPOSER_LATER_SCREEN" > "$SCREENS/w7.later"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 2; cp "$SCREENS/w7.later" "$SCREENS/w7.screen" ) &
+  swap=$!
+  FM_FAILOVER_SETTLE_SECS=8 FM_FAILOVER_SETTLE_POLL=1 fo worker w7 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
   expect_code 0 "$RC" "a new session at its composer: $OUT"
   assert_equals 'switched task=w7 from=claude to=codex reason=rate_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" 'a session past its launch prompts is switched'
+
+  # A boot frame that never changes was not seen past its launch, so it is
+  # not switched, whether it shows a composer row or not.
+  for frame in "$CODEX_BOOT_SCREEN" "$COMPOSER_SCREEN"; do
+    reset_lab
+    make_worker w7 claude
+    printf '%s\n' "$frame" > "$SCREENS/w7.screen"
+    FM_FAILOVER_SETTLE_SECS=4 FM_FAILOVER_SETTLE_POLL=1 fo worker w7 --reason rate_limit
+    expect_code 0 "$RC" "a new session whose boot frame never changes is still a runtime change: $OUT"
+    assert_equals 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=launch_screen' "$(printf '%s\n' "$OUT" | tail -n 1)" \
+      'a boot frame that persists for the whole window waits on its launch screen'
+    assert_not_contains "$OUT" 'switched task=w7' 'a boot frame that persists is never switched'
+    expect_code 1 "$(control_calls)" 'no second runtime is tried for a session still on its launch screen'
+  done
+
+  # A screen read that never answers uses up the time left before the
+  # failover deadline; nothing more is probed after it, so the proof that the
+  # endpoint is gone goes unread and the result is unverified, not a failure.
+  reset_lab
+  make_worker w7 claude
+  rm -f "$SCREENS"/*
+  mkfifo "$SCREENS/w7.screen"
+  touch "$SCREENS/w7.gone"
+  FM_FAILOVER_DEADLINE=$(( $(date +%s) + 8 )) FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a check that ran out of time is still a runtime change: $OUT"
+  assert_equals 'switched task=w7 from=claude to=codex reason=rate_limit launch=unverified' "$(printf '%s\n' "$OUT" | tail -n 1)" \
+    'no probe runs once the deadline has passed'
+  rm -f "$SCREENS"/*
 
   reset_lab
   make_worker w7 claude
@@ -642,7 +677,7 @@ test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
   assert_contains "$OUT" 'failed task=w7 to=codex rc=launch_gone' 'a readable screen does not hide a dead agent'
   assert_not_contains "$OUT" 'switched task=w7' 'a dead agent behind a readable screen is never switched'
   rm -f "$SCREENS"/*
-  pass 'worker relaunch: waiting on a prompt is relaunched not switched, a composer is switched, an unread screen is unverified, a dead launch fails'
+  pass 'worker relaunch: waiting on a prompt or an unchanged boot frame is relaunched not switched, a session that moves on is switched, an unread or late screen is unverified, a dead launch fails'
 }
 
 test_worker_hands_a_secondmate_to_supervisor_failover() {

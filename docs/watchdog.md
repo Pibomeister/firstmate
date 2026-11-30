@@ -267,6 +267,8 @@ Nothing is typed into the earlier session. After the transfer, the acknowledgeme
 An account the watchdog cannot name skips the account step, so the primary is never handed to the account it already uses.
 A second mate is relaunched by its parent home on a declared comparable runtime.
 It gets no account step, because its Claude account is an owner-held pin.
+The start is bound to the second mate's launch generation this pass observed, so a second mate that was relaunched in the meantime is not replaced again.
+The watchdog passes the end of `relaunch-timeout-secs` down as a deadline, so quota reads and the successor wait end before the start is stopped.
 
 The ledger row is `failover`, written `pending` before the start and closed with one outcome.
 
@@ -275,6 +277,7 @@ The ledger row is `failover`, written `pending` before the start and closed with
 | Replaced | `done` | The row names the new runtime, model, and quota verdict, never an account |
 | No supported path | `refused` | No signed-in account or declared comparable runtime has measured headroom; nothing changed, and the supervisor waits for the reset |
 | Already running | `refused` | Another failover of that second mate holds its lock |
+| Relaunched meanwhile | `refused` | The second mate was relaunched after this pass observed it; nothing changed |
 | Failed or timed out | `failed` | The start ended with an error or passed `relaunch-timeout-secs`; a self-heal issue is filed |
 
 Each outcome is also a status gap in plain words.

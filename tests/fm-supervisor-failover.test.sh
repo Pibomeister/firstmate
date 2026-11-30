@@ -44,6 +44,10 @@ for d in fm-handoff-launch.sh fm-control.sh; do
   cat > "$DELEGATES/$d" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$(basename "$0")" "$@" > "$FM_HOME/delegate.argv"
+{
+  printf 'expected_gen=%s\n' "${FM_CONTROL_EXPECTED_SPAWN_GEN-unset}"
+  if [ -n "${FM_HANDOFF_DEADLINE:-}" ]; then printf 'handoff_deadline=%s\n' "$FM_HANDOFF_DEADLINE"; else printf 'handoff_deadline=unset\n'; fi
+} > "$FM_HOME/delegate.env"
 exit "${FM_TEST_DELEGATE_RC:-0}"
 EOF
 done
@@ -67,7 +71,7 @@ failover() {
   local backend=$1
   shift
   printf '%s\n' "$backend" > "$LAB/config/backend"
-  rm -f "$LAB/delegate.argv" "$LAB/state/supervisor-failover.log" "$QUOTA/reads"
+  rm -f "$LAB/delegate.argv" "$LAB/delegate.env" "$LAB/state/supervisor-failover.log" "$QUOTA/reads"
   RC=0
   OUT=$(bash "$ROOT/bin/fm-supervisor-failover.sh" "$@" 2>&1) || RC=$?
 }
@@ -217,6 +221,25 @@ assert_contains "$OUT" 'candidate harness=agy model=gemini-3-pro account=none sk
 delegate_is 'untrusted agy' fm-handoff-launch.sh --harness codex --reason claude_pool_exhausted --model gpt-5.5 "$LAB/data/handoff.md"
 pass 'agy trust: an untrusted home skips agy and the next candidate takes over'
 
+# The watchdog's deadline bounds the whole failover: the handoff launcher gets
+# a deadline 30 seconds before it, and with under 90 seconds left no quota is
+# read, so every candidate stays unmeasured and none is chosen.
+quota_fixture codex 60 through_reset > "$QUOTA/codex.json"
+deadline=$(( $(date +%s) + 600 ))
+FM_SUPERVISOR_FAILOVER_DEADLINE=$deadline failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+[ "$RC" = 0 ] || fail "a failover with time left must proceed: $OUT"
+assert_equals "handoff_deadline=$(( deadline - 30 ))" "$(grep '^handoff_deadline=' "$LAB/delegate.env")" 'the launcher wait ends before the watchdog kill'
+failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+assert_equals 'handoff_deadline=unset' "$(grep '^handoff_deadline=' "$LAB/delegate.env")" 'no deadline is invented without one'
+FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + 60 )) failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+[ "$RC" = 1 ] || fail "a failover with no time left to measure must choose nothing, got $RC: $OUT"
+assert_contains "$OUT" 'why=no_time_left_before_the_deadline' 'the unmeasured candidates say why'
+[ ! -e "$QUOTA/reads" ] || fail "quota was read past the deadline: $(cat "$QUOTA/reads")"
+no_delegate 'no time left'
+FM_SUPERVISOR_FAILOVER_DEADLINE=soon failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5
+[ "$RC" = 2 ] || fail "a malformed deadline must refuse, got $RC: $OUT"
+pass 'deadline: quota reads stop before the watchdog limit and the launcher wait ends inside it'
+
 # On Orca no account can be selected and agy is unverified.
 quota_fixture codex 60 through_reset > "$QUOTA/codex.json"
 failover orca primary "$LAB/data/handoff.md" --candidate agy:gemini-3-pro --candidate codex:gpt-5.5
@@ -319,6 +342,29 @@ failover tmux secondmate mate-a --candidate codex:gpt-5.5
 [ "$RC" = 0 ] || fail "the lock must be free after the holder is gone: $OUT"
 [ ! -e "$LAB/state/.supervisor-failover-mate-a.lock" ] || fail 'a finished failover must release its lock'
 pass 'secondmate lock: a second failover of the same secondmate reports busy and changes nothing'
+
+# The watchdog binds the failover to the incarnation it observed. A matching
+# generation reaches fm-control with its lifecycle-lock recheck set; a second
+# mate relaunched since then is refused before any quota read or delegate.
+printf 'kind=secondmate\nharness=claude\nmodel=opus\nspawn_gen=g7\nworktree=%s\n' "$TMP_ROOT/mate" > "$LAB/state/mate-g.meta"
+failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen g7
+[ "$RC" = 0 ] || fail "a failover bound to the current generation must proceed: $OUT"
+assert_equals $'fm-control.sh\nmate-g\nrelaunch\n--harness\ncodex\n--provider-failover' "$(head -n 6 "$LAB/delegate.argv")" 'the bound secondmate is relaunched through fm-control'
+assert_equals 'expected_gen=g7' "$(grep '^expected_gen=' "$LAB/delegate.env")" 'fm-control rechecks the observed generation under its lock'
+failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen g6
+[ "$RC" = 6 ] || fail "a failover bound to an older generation must exit 6, got $RC: $OUT"
+assert_contains "$OUT" 'stale scope=secondmate:mate-g from=claude:opus:pin reason=spawn_gen_changed_since_observed' 'the changed generation is reported'
+no_delegate 'stale secondmate'
+[ ! -e "$QUOTA/reads" ] || fail "a stale failover read quota: $(cat "$QUOTA/reads")"
+assert_contains "$(cat "$LAB/state/supervisor-failover.log")" 'event=failover_stale scope=secondmate:mate-g' 'the refusal is logged'
+failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen ''
+[ "$RC" = 6 ] || fail "an observation without a generation must not match a record that has one, got $RC: $OUT"
+failover tmux secondmate mate-g --candidate codex:gpt-5.5
+[ "$RC" = 0 ] || fail "an unbound manual failover still proceeds: $OUT"
+assert_equals 'expected_gen=unset' "$(grep '^expected_gen=' "$LAB/delegate.env")" 'an unbound failover sets no generation check'
+failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5 --expect-spawn-gen g7
+[ "$RC" = 2 ] || fail "--expect-spawn-gen on a primary must refuse, got $RC: $OUT"
+pass 'secondmate generation: a failover acts only on the incarnation its caller observed'
 
 # A secondmate is judged on its own recorded backend, not this home's.
 quota_fixture agy 50 through_reset model:gemini > "$QUOTA/agy.json"

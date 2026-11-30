@@ -65,6 +65,9 @@
 # how it releases a planned fresh start's Stop gate for the surviving session.
 # Outputs only the versioned events owned by fm-handoff-lib.sh. Other errors
 # go to stderr. state/.handoff-successor is written only after lock verification.
+# FM_HANDOFF_DEADLINE (an epoch, set by bin/fm-supervisor-failover.sh) caps
+# the successor budget at the time left before it; with less than 4 seconds
+# left the launch is refused before any claim.
 # Test-only: FM_TEST_SEAM=1 enables FM_HANDOFF_TEST_HARNESS and
 # FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS (total budget, minimum 4 seconds).
 # Usage: fm-handoff-launch.sh [--harness <h>] [--model <id>] [--account <entry>]
@@ -263,6 +266,15 @@ if [ "${FM_TEST_SEAM:-}" = 1 ]; then
     ''|*[!0-9]*) ;; *) TIMEOUT=$FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS ;;
   esac
 fi
+case "${FM_HANDOFF_DEADLINE:-}" in
+  '') ;;
+  *[!0-9]*) die 'FM_HANDOFF_DEADLINE must be an epoch' ;;
+  *)
+    left=$(( FM_HANDOFF_DEADLINE - $(date +%s) ))
+    [ "$left" -ge 4 ] || die 'too little time is left before the failover deadline to start a successor'
+    [ "$left" -ge "$TIMEOUT" ] || TIMEOUT=$left
+    ;;
+esac
 [ "$TIMEOUT" -ge 4 ] || die 'handoff budget must be at least four seconds'
 SHA256=$(fm_handoff_hash "$HANDOFF") || die 'cannot hash handoff'
 mkdir -p "$FM_HOME/data"

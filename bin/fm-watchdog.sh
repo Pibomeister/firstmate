@@ -550,7 +550,7 @@ wd_observe() {
   st=$home/state
   now=$(wd_now)
   O_HOME=$home O_PARENT=$parent O_ID=$id O_TAG=$(wd_tag "$home") O_KEY=$(wd_state_key "$home")
-  O_BACKEND='' O_TARGET='' O_HARNESS='' O_SESSION='' O_HB_AGE=unknown O_HB_DEFAULT=900 O_CTX='' O_CTX_SRC='' O_CTX_READING='' O_CTX_RESET=''
+  O_BACKEND='' O_TARGET='' O_HARNESS='' O_SPAWN_GEN='' O_SESSION='' O_HB_AGE=unknown O_HB_DEFAULT=900 O_CTX='' O_CTX_SRC='' O_CTX_READING='' O_CTX_RESET=''
   O_PANE='' O_HERDR_MISMATCH='' O_DIALOG_PANE='' O_SIG='' O_PANE_STATIC=0 O_DIALOG='' O_HUMAN_STEP='' O_AUTOWAIT=0 O_LIMIT_FOOTER=0 O_COMPOSER=unknown O_TURN=unknown
   O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none O_CPU_BUSY=unknown O_TRANSCRIPT='' O_TR_AGE=unknown O_ACT_AGE=unknown O_ACT_SRC=''
   C_BACKEND='' C_TARGET='' C_MOVED=''
@@ -600,6 +600,9 @@ EOF
   [ "$parent" = - ] || meta=$parent/state/$id.meta
   if [ -n "$meta" ] && [ -f "$meta" ]; then
     O_HARNESS=$(fm_meta_get "$meta" harness 2>/dev/null) || O_HARNESS=''
+    # The incarnation this pass observed, so a failover started later in the
+    # pass acts on that second mate only, never on a relaunched successor.
+    O_SPAWN_GEN=$(fm_meta_get "$meta" spawn_gen 2>/dev/null) || O_SPAWN_GEN=''
   fi
   if [ -z "$O_HARNESS" ] && [ -n "${FM_SESSION_LOCK_OWNER_HARNESS:-}" ]; then
     O_HARNESS=$FM_SESSION_LOCK_OWNER_HARNESS
@@ -2233,14 +2236,17 @@ wd_handle_captain_autowait() {
 # or edits an account pin. A primary is replaced through the verified handoff,
 # whose acknowledgement closes the earlier session's terminal
 # (bin/fm-handoff-close.sh owns that proof); a second mate is relaunched by its
-# parent home. The start runs to its end inside this pass, bounded by
-# relaunch-timeout-secs. One start per supervisor per failover-secs, whatever
+# parent home, bound to the spawn_gen this pass observed, so a second mate
+# replaced meanwhile is refused rather than relaunched again. The start runs to
+# its end inside this pass, bounded by relaunch-timeout-secs, whose end is
+# passed down as FM_SUPERVISOR_FAILOVER_DEADLINE so the quota reads and the
+# handoff wait inside it stop in time. One start per supervisor per failover-secs, whatever
 # its outcome, so a refused or failed attempt is not repeated in a loop.
 # A start that fails is reported like a failed restart (wd_self_heal); finding
 # no supported path is an answer, not a failure.
 # docs/watchdog.md "Supervisor failover" owns the gates and the ledger rows.
 wd_supervisor_failover() {  # <symptom>
-  local symptom=$1 id out rc=0 line acct doc orders what detail
+  local symptom=$1 id out rc=0 line acct doc orders what detail limit
   [ "$(cfg supervisor-failover off)" = on ] || return 0
   [ -z "${O_REC_SUBJECT:-}" ] || return 0
   fm_wd_rate_ok "$LEDGER" "$O_HOME" '*' failover "$(cfgi failover-secs 3600)" "$(wd_now)" "$O_TAG" || return 0
@@ -2248,6 +2254,7 @@ wd_supervisor_failover() {  # <symptom>
   id=$(wd_id)
   if wd_do_not_touch "$O_HOME" "$O_TARGET"; then wd_rec "$id" "$symptom" failover refused "endpoint is on do-not-touch"; return 0; fi
   if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" failover dry-run "would start supervisor failover"; return 0; fi
+  limit=$(cfgi relaunch-timeout-secs 900)
   if [ "$O_PARENT" = - ]; then
     what='the primary'
     if [ -z "$O_LOCK_PID" ] || [ "$O_ALIVE" != 1 ]; then wd_rec "$id" "$symptom" failover refused "no live lock holder; a stopped primary is the restart path"; return 0; fi
@@ -2282,18 +2289,18 @@ wd_supervisor_failover() {  # <symptom>
     wd_rec "$id" "$symptom" failover pending "start supervisor failover for the primary; old_pid=$O_LOCK_PID handoff=$doc"
     WD_RESTARTED=1
     out=$(FM_HOME=$O_HOME FM_BACKEND=$O_BACKEND FM_CAPTAIN_WATCHDOG_FAILOVER=1 FM_CAPTAIN_WATCHDOG_LOCK_PID=$O_LOCK_PID \
-      fm_run_timed "$(cfgi relaunch-timeout-secs 900)" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u CLAUDE_CONFIG_DIR \
+      FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + limit )) fm_run_timed "$limit" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u CLAUDE_CONFIG_DIR \
       bash "$WD_FAILOVER" primary "$doc" --from-harness "$O_HARNESS" --from-account "$acct" 2>&1 </dev/null) || rc=$?
   else
     what="second mate $O_ID"
     wd_rec "$id" "$symptom" failover pending "start supervisor failover for $what through its parent"
     WD_RESTARTED=1
-    out=$(FM_HOME=$O_PARENT fm_run_timed "$(cfgi relaunch-timeout-secs 900)" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
-      bash "$WD_FAILOVER" secondmate "$O_ID" 2>&1 </dev/null) || rc=$?
+    out=$(FM_HOME=$O_PARENT FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + limit )) fm_run_timed "$limit" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+      bash "$WD_FAILOVER" secondmate "$O_ID" --expect-spawn-gen "$O_SPAWN_GEN" 2>&1 </dev/null) || rc=$?
   fi
   # The result line names the account store by path, so only its runtime
   # fields reach the ledger and the status file.
-  line=$(printf '%s\n' "$out" | grep -E '^(replaced|none|busy|failed) ' | tail -n 1)
+  line=$(printf '%s\n' "$out" | grep -E '^(replaced|none|busy|stale|failed) ' | tail -n 1)
   detail=$(printf '%s\n' "$line" | tr ' ' '\n' | grep -E '^(harness|model|via|verdict|remaining|runway)=' | tr '\n' ' ' | sed 's/ $//')
   case "$rc:$line" in
     0:replaced\ *)
@@ -2305,6 +2312,9 @@ wd_supervisor_failover() {  # <symptom>
     5:busy\ *)
       wd_rec "$id" "$symptom" failover refused "another failover of $what is already running"
       wd_gap "supervisor failover held; another failover of $what is already running" ;;
+    6:stale\ *)
+      wd_rec "$id" "$symptom" failover refused "$what was relaunched after this pass observed it"
+      wd_gap "supervisor failover held; $what was relaunched after this pass observed it, so the next pass judges the new session" ;;
     124:*)
       wd_rec "$id" "$symptom" failover failed "no result within relaunch-timeout-secs"
       wd_gap "supervisor failover for $what did not finish in time; it is not started again for $(( $(cfgi failover-secs 3600) / 60 ))m"

@@ -980,6 +980,19 @@ run_case success
 rm "$LAB/config/claude-permission-mode"
 pass 'unsupported backends and unenforceable permission posture refuse before launch'
 
+# Supervisor failover passes the end of the watchdog's time limit down; with
+# too little of it left the launcher starts nothing rather than being killed
+# mid-handoff.
+export FM_HANDOFF_DEADLINE=$(( $(date +%s) + 2 ))
+run_case success
+unset FM_HANDOFF_DEADLINE
+[ "$(cat "$LAB/rc")" != 0 ] || fail 'a launch with no time left before its deadline must refuse'
+assert_contains "$(cat "$LAB/launch.out")" 'too little time is left before the failover deadline' 'the refusal says why'
+[ ! -e "$LAB/state/attempts" ] || fail 'a launch past its deadline must start no successor'
+[ "$(cat "$LAB/state/.lock")" = "$(cat "$LAB/pred.pid")" ] || fail 'a launch past its deadline must not move the lock'
+[ ! -e "$LAB/state/.handoff-pending" ] || fail 'a launch past its deadline must open no claim'
+pass 'failover deadline: a launch with too little time left refuses before any claim or successor'
+
 for mode in exit parse reject no-ack unprovable wrong-sha stale expired hung-launch; do
   run_case "$mode"
   [ "$(cat "$LAB/rc")" != 0 ] || fail "$mode must fail"

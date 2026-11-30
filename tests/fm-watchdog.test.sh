@@ -6679,6 +6679,11 @@ failover_seam() {
   printf 'argv:'; printf ' %s' "\$@"; printf '\n'
   printf 'env: home=%s backend=%s flag=%s lock=%s store=%s\n' "\$FM_HOME" "\${FM_BACKEND:-}" \
     "\${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" "\${FM_CAPTAIN_WATCHDOG_LOCK_PID:-}" "\${CLAUDE_CONFIG_DIR:-unset}"
+  if [ -n "\${FM_SUPERVISOR_FAILOVER_DEADLINE:-}" ]; then
+    printf 'deadline_left: %s\n' "\$(( FM_SUPERVISOR_FAILOVER_DEADLINE - \$(date +%s) ))"
+  else
+    printf 'deadline_left: unset\n'
+  fi
 } >> "$H/failover.log"
 if [ "\$1" = primary ]; then cp "\$2" "$H/handoff.seen"; fi
 cat "$H/failover.out"
@@ -6725,6 +6730,7 @@ test_supervisor_failover_is_off_by_default_and_dry_run_starts_nothing() {
 }
 
 test_supervisor_failover_replaces_a_limit_stopped_primary_once() {
+  local left
   failover_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
   transcript 100 "Working."
   failover_seam 0 'candidate harness=claude model=default account=/private/store skip=current_account' \
@@ -6736,6 +6742,10 @@ test_supervisor_failover_replaces_a_limit_stopped_primary_once() {
   assert_equals "argv: primary $(ls "$H/data/watchdog/handoffs/"*.md) --from-harness claude --from-account $H/claude" "$(grep '^argv:' "$H/failover.log")" "the observed runtime and account are passed: $(cat "$H/failover.log")"
   assert_grep "env: home=$H backend=tmux flag=1 lock=$LOCKPID store=unset" "$H/failover.log" \
     "the home, backend, watchdog flag, and observed lock pid are passed: $(cat "$H/failover.log")"
+  # relaunch-timeout-secs defaults to 900; the deadline is where that limit ends.
+  left=$(sed -n 's/^deadline_left: //p' "$H/failover.log")
+  case "$left" in ''|*[!0-9]*) fail "the failover deadline is passed down: $(cat "$H/failover.log")" ;; esac
+  [ "$left" -le 900 ] && [ "$left" -ge 880 ] || fail "the failover deadline ends with relaunch-timeout-secs, got ${left}s left"
   assert_grep 'CAPTAIN ORDERS at handoff' "$H/handoff.seen" "the handoff document carries the open captain orders block"
   assert_grep 'stopped at a usage limit.' "$H/handoff.seen" "the handoff document says why the earlier session stopped"
   assert_grep 'replaced: harness=codex model=gpt-5.5 via=runtime_switch verdict=ok remaining=60 runway=through_reset' "$H/state/watchdog/actions.tsv" \
@@ -6816,12 +6826,12 @@ test_supervisor_failover_relaunches_a_second_mate_through_its_parent() {
   transcript 100 "Working."
   H=$parent
   printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
-  printf 'harness=claude\nkind=secondmate\nhome=%s\nworktree=%s\nmodel=default\n' "$mate" "$mate" > "$parent/state/ghost-mate.meta"
+  printf 'harness=claude\nkind=secondmate\nhome=%s\nworktree=%s\nmodel=default\nspawn_gen=g7\n' "$mate" "$mate" > "$parent/state/ghost-mate.meta"
   failover_seam 0 'candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin' \
     'replaced scope=secondmate:ghost-mate from=claude:default:pin harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok'
   sleep 0.5
   run_wd_failover 0 || fail "second mate failover pass failed"
-  assert_equals 'argv: secondmate ghost-mate' "$(grep '^argv:' "$parent/failover.log")" "the second mate is named to the failover script: $(cat "$parent/failover.log" 2>&1)"
+  assert_equals 'argv: secondmate ghost-mate --expect-spawn-gen g7' "$(grep '^argv:' "$parent/failover.log")" "the second mate and the generation this pass observed are named to the failover script: $(cat "$parent/failover.log" 2>&1)"
   assert_grep "env: home=$parent " "$parent/failover.log" "the parent home owns the relaunch: $(cat "$parent/failover.log")"
   assert_equals 1 "$(failover_rows pending)" "one second mate failover start is recorded: $(ledger | cut -f4-8)"
   assert_equals 1 "$(failover_rows "done")" "the second mate replacement is recorded: $(ledger | cut -f4-8)"
@@ -6832,7 +6842,11 @@ test_supervisor_failover_relaunches_a_second_mate_through_its_parent() {
   run_wd_failover 3700 || fail "busy second mate failover pass failed"
   assert_equals 1 "$(failover_rows refused)" "a failover already running is recorded as held: $(ledger | cut -f4-8)"
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "self-heal"' | wc -l | tr -d ' ')" "a failover already running is not a failure to report: $(ledger | cut -f4-8)"
-  pass "supervisor failover: a limit-stopped second mate is relaunched through its parent home, once per window"
+  failover_seam 6 'stale scope=secondmate:ghost-mate from=claude:default:pin reason=spawn_gen_changed_since_observed'
+  run_wd_failover 7400 || fail "stale second mate failover pass failed"
+  assert_equals 2 "$(failover_rows refused)" "a second mate relaunched since it was observed is recorded as held: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(ledger | awk -F'\t' '$6 == "self-heal"' | wc -l | tr -d ' ')" "a relaunched second mate is not a failure to report: $(ledger | cut -f4-8)"
+  pass "supervisor failover: a limit-stopped second mate is relaunched through its parent home, once per window, bound to the observed generation"
 }
 
 test_supervisor_failover_starts_for_a_primary_on_the_limit_picker() {

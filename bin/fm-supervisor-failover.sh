@@ -20,6 +20,13 @@
 #                                its own process. The account is ordinary, a
 #                                config/claude-accounts path, or unknown; the
 #                                vendor default store reads as ordinary.
+#   --expect-spawn-gen <gen>     secondmate only: the spawn_gen the caller
+#                                observed (empty for a record without one).
+#                                A record that no longer holds it is refused
+#                                before any quota read, and fm-control rechecks
+#                                it under its lifecycle lock before the stop,
+#                                so a second mate relaunched meanwhile is never
+#                                relaunched again.
 #
 # The captain declares which models are comparable: a candidate must keep the
 # supervisor's reasoning class, so this script never invents one, and an empty
@@ -63,10 +70,18 @@
 # state/supervisor-failover.log.
 # One failover of a secondmate runs at a time: a second one prints
 # `busy scope=secondmate:<id> ...` and exits 5 without reading quota.
+# A secondmate whose spawn_gen differs from --expect-spawn-gen prints
+# `stale scope=secondmate:<id> ...` and exits 6 without reading quota.
 # Exit 0 on a replacement, 1 when no candidate is eligible,
 # 2 for a usage or configuration error, otherwise the delegate's exit status,
-# which can also be 1 or 5; the final `none`, `busy`, or `failed` line tells
-# them apart.
+# which can also be 1, 5, or 6; the final `none`, `busy`, `stale`, or `failed`
+# line tells them apart.
+# FM_SUPERVISOR_FAILOVER_DEADLINE (an epoch, set by the machine watchdog at
+# the moment its own time limit kills this command) bounds the whole failover.
+# Quota reads stop 90 seconds before it, so a candidate left unmeasured is
+# skipped, and a primary's handoff launcher gets FM_HANDOFF_DEADLINE 30
+# seconds before it, so the launcher's wait ends and it records its own result
+# before the kill.
 # Test-only: FM_TEST_SEAM=1 enables FM_HANDOFF_TEST_HARNESS (the primary's
 # current harness) and FM_SUPERVISOR_FAILOVER_TEST_BIN (a directory holding
 # the fm-handoff-launch.sh and fm-control.sh to delegate to).
@@ -86,16 +101,28 @@ shift 2
 CANDIDATES=()
 REASON=''
 GIVEN_HARNESS='' GIVEN_ACCOUNT=''
+EXPECT_GEN='' EXPECT_GEN_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --candidate) [ -n "${2:-}" ] || die '--candidate needs <harness:model>'; CANDIDATES+=("$2"); shift 2 ;;
     --reason) [ -n "${2:-}" ] || die '--reason needs a token'; REASON=$2; shift 2 ;;
     --from-harness) [ -n "${2:-}" ] || die '--from-harness needs a harness'; GIVEN_HARNESS=$2; shift 2 ;;
     --from-account) [ -n "${2:-}" ] || die '--from-account needs ordinary, a declared path, or unknown'; GIVEN_ACCOUNT=$2; shift 2 ;;
+    --expect-spawn-gen) [ $# -ge 2 ] || die '--expect-spawn-gen needs the observed generation (empty for none)'; EXPECT_GEN=$2; EXPECT_GEN_SET=1; shift 2 ;;
     *) die "unexpected argument: $1" ;;
   esac
 done
 case "$REASON" in *[!A-Za-z0-9_.:-]*) die '--reason must be one token of letters, digits, _ . : -' ;; esac
+DEADLINE=${FM_SUPERVISOR_FAILOVER_DEADLINE:-}
+case "$DEADLINE" in *[!0-9]*) die 'FM_SUPERVISOR_FAILOVER_DEADLINE must be an epoch' ;; esac
+if [ -n "$DEADLINE" ]; then
+  FM_FAILOVER_QUOTA_DEADLINE=$(( DEADLINE - 90 ))
+  export FM_FAILOVER_QUOTA_DEADLINE
+fi
+if [ "$EXPECT_GEN_SET" = 1 ]; then
+  [ "$SCOPE" = secondmate ] || die '--expect-spawn-gen describes a secondmate'
+  case "$EXPECT_GEN" in *[!A-Za-z0-9_.:-]*) die '--expect-spawn-gen must be one token' ;; esac
+fi
 if [ -n "$GIVEN_HARNESS$GIVEN_ACCOUNT" ]; then
   [ "$SCOPE" = primary ] || die '--from-harness and --from-account describe a primary'
   [ "${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" = 1 ] \
@@ -190,6 +217,13 @@ if [ "$SCOPE" = secondmate ]; then
     exit 5
   fi
   trap 'fm_lock_release "$FAILOVER_LOCK" 2>/dev/null || true' EXIT
+  # Checked under the failover lock, so an earlier failover that finished
+  # while this one waited is seen here rather than repeated.
+  if [ "$EXPECT_GEN_SET" = 1 ] && [ "$(fm_meta_get "$META" spawn_gen)" != "$EXPECT_GEN" ]; then
+    fm_failover_log "event=failover_stale scope=$LOG_SCOPE from=$FROM reason=$REASON"
+    printf 'stale scope=%s from=%s reason=spawn_gen_changed_since_observed\n' "$LOG_SCOPE" "$FROM"
+    exit 6
+  fi
 fi
 
 CHOICE_HARNESS='' CHOICE_MODEL='' CHOICE_ACCOUNT='' CHOICE_REPORT_ACCOUNT='' CHOICE_VIA='' CHOICE_QUOTA=''
@@ -303,12 +337,20 @@ if [ "$SCOPE" = primary ]; then
   args=(--harness "$CHOICE_HARNESS" --reason "$REASON")
   [ "$CHOICE_MODEL" = default ] || args+=(--model "$CHOICE_MODEL")
   [ -z "$CHOICE_ACCOUNT" ] || args+=(--account "$CHOICE_ACCOUNT")
-  bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$TARGET" || rc=$?
+  if [ -n "$DEADLINE" ]; then
+    FM_HANDOFF_DEADLINE=$(( DEADLINE - 30 )) bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$TARGET" || rc=$?
+  else
+    bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$TARGET" || rc=$?
+  fi
 else
   args=(--harness "$CHOICE_HARNESS" --provider-failover)
   [ "$CHOICE_MODEL" = default ] || args+=(--model "$CHOICE_MODEL")
   note="Supervisor failover: $FROM_HARNESS pool ran out ($REASON); relaunched on $CHOICE_HARNESS $CHOICE_MODEL ($CHOICE_QUOTA)."
-  bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
+  if [ "$EXPECT_GEN_SET" = 1 ]; then
+    FM_CONTROL_EXPECTED_SPAWN_GEN=$EXPECT_GEN bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
+  else
+    bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
+  fi
 fi
 if [ "$rc" -eq 0 ]; then
   fm_failover_log "event=failover_result result=replaced $CHOICE"

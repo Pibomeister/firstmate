@@ -75,7 +75,8 @@
 # `switched task=<id> from=<label> to=<label> reason=<class>`, or `none ...`.
 # After a worker relaunch the new screen is read for up to
 # FM_FAILOVER_SETTLE_SECS (45s, every FM_FAILOVER_SETTLE_POLL 3s; 0 skips it):
-# a session still on a prompt is reported as
+# a session still on a prompt, or on a screen that never changed from its
+# first read (`waiting=launch_screen`), is reported as
 # `relaunched task=<id> from=<label> to=<label> reason=<class> waiting=<kind>`
 # instead of `switched`, with exit 0, because the runtime did change and a
 # person must answer the prompt; a screen that could not be read adds
@@ -612,22 +613,36 @@ codex_trust_screen() {
 # A relaunch that returned success proved a running agent, not a session past
 # its launch prompts. launch_settle <task> <harness> reads the new screen every
 # FM_FAILOVER_SETTLE_POLL seconds (3) for up to FM_FAILOVER_SETTLE_SECS (45; 0
-# skips the check), never past FM_FAILOVER_DEADLINE. A composer row does not
-# end the window, because a harness can draw one while booting, before its
-# launch prompt. It sets LAUNCH to:
+# skips the check), never past FM_FAILOVER_DEADLINE: no read, probe, or
+# classification starts once the window has no whole second left, and each is
+# bounded by the time that remains. A composer row does not end the window,
+# because a harness can draw one while booting, before its launch prompt, so a
+# prompt-free screen counts as started only once it differs from the first
+# one read. It sets LAUNCH to:
 #   waiting=<kind>  a prompt showed on the last read. A prompt is any dialog
 #                   fm_wd_pane_dialog names, any screen
 #                   bin/fm-permission-prompt.sh gives a verdict, any
 #                   human-only step fm_wd_human_step names, such as a sign-in,
 #                   or the Codex folder-trust menu (`trust`).
-#   ok              no prompt showed on the last read.
+#   waiting=launch_screen
+#                   no prompt showed, but the screen never changed from the
+#                   first read, so the session was not seen past its launch.
+#   ok              no prompt showed on the last read, and the screen changed.
 #   gone            the new endpoint is proven gone.
 #   unverified      no screen could be read; three failed reads in a row end
 #                   the window early.
 # Nothing is typed.
 LAUNCH=ok
+# settle_left <end>: whole seconds left before <end>, at most 10; returns 1
+# when none is left, so the caller starts nothing more.
+settle_left() {
+  local left=$(( $1 - $(now) ))
+  [ "$left" -ge 1 ] || return 1
+  [ "$left" -le 10 ] || left=10
+  printf '%s\n' "$left"
+}
 launch_settle() {  # <task> <harness>
-  local id=$1 h=$2 settle poll end left got screen dialog verdict step miss=0
+  local id=$1 h=$2 settle poll end left got screen first='' seen=0 moved=0 dialog verdict step miss=0
   LAUNCH=ok
   settle=$(int_or "${FM_FAILOVER_SETTLE_SECS:-}" 45)
   poll=$(int_or "${FM_FAILOVER_SETTLE_POLL:-}" 3)
@@ -637,28 +652,35 @@ launch_settle() {  # <task> <harness>
   [ -z "$DEADLINE" ] || [ "$end" -le "$DEADLINE" ] || end=$DEADLINE
   LAUNCH=unverified
   while :; do
-    left=$(( end - $(now) ))
-    [ "$left" -ge 1 ] || left=1
-    [ "$left" -le 10 ] || left=10
+    left=$(settle_left "$end") || return 0
     got=1
     screen=$(fm_run_timed_fn "$left" launch_screen "$id" 2>/dev/null </dev/null) || got=0
-    left=$(( end - $(now) ))
-    [ "$left" -ge 1 ] || left=1
-    [ "$left" -le 10 ] || left=10
+    left=$(settle_left "$end") || return 0
     if fm_run_timed_fn "$left" launch_gone "$id" >/dev/null 2>&1 </dev/null; then
       LAUNCH=gone
       return 0
     elif [ "$got" = 1 ]; then
       miss=0
+      if [ "$seen" = 0 ]; then
+        first=$screen
+        seen=1
+      elif [ "$screen" != "$first" ]; then
+        moved=1
+      fi
+      left=$(settle_left "$end") || return 0
       dialog=$(fm_wd_pane_dialog "$screen" "$h" 2>/dev/null) || dialog=
-      verdict=$(printf '%s\n' "$screen" | bash "$SCRIPT_DIR/fm-permission-prompt.sh" classify --harness "$h" 2>/dev/null) || verdict=
+      # shellcheck disable=SC2016 # the inner shell expands its own arguments
+      verdict=$(fm_run_timed "$left" bash -c 'printf "%s\n" "$1" | bash "$2" classify --harness "$3"' _ \
+        "$screen" "$SCRIPT_DIR/fm-permission-prompt.sh" "$h" 2>/dev/null </dev/null) || verdict=
       step=$(fm_wd_human_step "$screen" 2>/dev/null) || step=
       ! codex_trust_screen "$screen" || step=trust
       if [ -n "$dialog$verdict$step" ]; then
         [ -n "$dialog" ] || dialog=$(printf '%s' "$verdict" | tr '\t' '-')
         LAUNCH="waiting=$(tok "${dialog:-$step}")"
-      else
+      elif [ "$moved" = 1 ]; then
         LAUNCH=ok
+      else
+        LAUNCH=waiting=launch_screen
       fi
     else
       miss=$((miss + 1))

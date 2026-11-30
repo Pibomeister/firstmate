@@ -612,7 +612,8 @@ A Claude worker's StopFailure hook, which `bin/fm-spawn.sh` installs, records th
 For any runtime, the watcher also reads a refusal row the idle screen shows, except after a Claude turn end its hook already recorded as something else, and judges each screen once.
 On the first idle poll with either verdict, the watcher relaunches the worker in its same local copy, branch, and validation gates on the first eligible runtime in cyclic order after its current one, through `bin/fm-control.sh <id> relaunch`, with a note that carries the task's newest status events.
 It wakes firstmate with a check naming the switch, or why no runtime took over.
-After a relaunch it reads the new session's screen for a short settle window: a session waiting on a launch prompt is reported as relaunched and waiting on that prompt rather than as switched, and a session that ended at launch is reported as a failed move.
+After a relaunch it reads the new session's screen for a short settle window: a session waiting on a launch prompt, or still on a screen that never changed from its first read, is reported as relaunched and waiting rather than as switched, and a session that ended at launch is reported as a failed move.
+The settle window reads and checks nothing once the failover deadline has passed, and a session it could not read is reported as switched but unverified.
 The watcher and stall-watch never run provider failover for a second mate.
 The automatic route for a limit-blocked supervisor, a second mate included, is the watchdog's direct call to `bin/fm-supervisor-failover.sh` ([supervisor failover](#supervisor-failover)).
 `bin/fm-failover.sh worker <mate>` is a manual entry point for a second mate: it hands the mate to supervisor failover in the home that owns it, which keeps its home and its account pin.
