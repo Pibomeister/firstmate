@@ -26,7 +26,8 @@
 # not covered.
 #
 # The command does nothing at all while a handoff claim or a lock change is
-# in progress (state/.handoff-pending, state/.lock.acquire).
+# in progress (state/.handoff-pending, state/.lock.acquire held by a live
+# process); a claim lock left by a dead holder does not stop it.
 # It takes the claim lock (state/.lock.acquire, under which bin/fm-lock.sh
 # changes the session lock) from its last look before a close until the close
 # returns, so no session can become the lock owner in between.
@@ -141,8 +142,17 @@ handoff_pending() {
 }
 
 # A handoff or a lock change is in progress: this is not the time to act.
+# A claim lock whose holder is provably dead (an interrupted earlier run, cut
+# off during its close) is not a lock change in progress; the close step
+# reclaims it through fm_lock_try_acquire.
 handoff_busy() {
-  handoff_pending || [ -e "$CLAIM_LOCK" ] || [ -L "$CLAIM_LOCK" ]
+  local pid
+  handoff_pending && return 0
+  [ -e "$CLAIM_LOCK" ] || [ -L "$CLAIM_LOCK" ] || return 1
+  pid=$(cat "$CLAIM_LOCK/pid" 2>/dev/null || true)
+  fm_lock_holder_alive "$CLAIM_LOCK" "$pid" && return 0
+  fm_lock_mid_acquire_is_fresh "$CLAIM_LOCK" "$pid" && return 0
+  return 1
 }
 
 owner_terminal() {

@@ -195,7 +195,7 @@ test_retires_a_proven_late_successor_once() {
   assert_contains "$out" "ended the late successor terminal term_late" "the supervisor is told"
   assert_present "$HOME_DIR/data/handoff-late/$N1.txt" "the last screen is saved first"
   assert_contains "$(cat "$HOME_DIR/data/handoff-late/$N1.txt")" "handoff_reject" "the saved screen is the terminal's"
-  assert_equals 600 "$(stat -f '%Lp' "$HOME_DIR/data/handoff-late/$N1.txt" 2>/dev/null || stat -c '%a' "$HOME_DIR/data/handoff-late/$N1.txt")" \
+  assert_equals 600 "$(stat -c '%a' "$HOME_DIR/data/handoff-late/$N1.txt" 2>/dev/null || stat -f '%Lp' "$HOME_DIR/data/handoff-late/$N1.txt")" \
     "the saved screen is owner-only"
   assert_equals "1001" "$(cat "$HOME_DIR/state/.lock")" "the session lock is untouched"
   out=$(apply) || fail "second apply failed"
@@ -518,6 +518,42 @@ test_a_claim_taken_during_the_read_stops_the_close() {
   pass "a claim taken after the first guard stops the close and leaves the terminal for a later run"
 }
 
+# take_claim <ready-file>: a real process takes the claim lock with the
+# lock library and stays alive; prints its pid once the lock is held.
+take_claim() {
+  local pid
+  # shellcheck disable=SC2016 # expanded by the inner shell, not here
+  FM_HOME="$HOME_DIR" bash -c '. "$1/bin/fm-wake-lib.sh" && fm_lock_try_acquire "$FM_HOME/state/.lock.acquire" && : > "$2" && exec sleep 600' \
+    _ "$ROOT" "$1" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" >> "$LIVE_PIDS"
+  for _ in $(seq 1 50); do [ -e "$1" ] && break; sleep 0.1; done
+  printf '%s' "$pid"
+}
+
+# An earlier sweep was cut off by its time bound while it held the claim lock
+# across the close, so the lock directory stays behind with a dead holder.
+test_a_claim_lock_left_by_a_dead_sweep_does_not_stop_later_sweeps() {
+  local holder out
+  new_home deadclaim
+  event 300 handoff_started "$N1" term_owner awaiting_ack
+  event 50 handoff_reject "$N1" term_late missing_claim "$(live term_late)"
+  screen term_late "$N1"
+  holder=$(take_claim "$FAKE_ORCA/claimed")
+  assert_present "$FAKE_ORCA/claimed" "the claim was never taken, so nothing was tested"
+  out=$(apply) || fail "apply under a live claim failed"
+  assert_equals "" "$(closed)$(outcomes)$out" "a claim lock with a live holder still stops the sweep"
+  kill -9 "$holder" 2>/dev/null || true
+  for _ in $(seq 1 50); do kill -0 "$holder" 2>/dev/null || break; sleep 0.1; done
+  wait "$holder" 2>/dev/null || true
+  assert_present "$HOME_DIR/state/.lock.acquire" "the dead holder's claim lock is left behind"
+  out=$(apply) || fail "apply after the holder died failed"
+  assert_equals term_late "$(closed)" "the late successor terminal is closed despite the dead holder's lock"
+  assert_equals "retired nonce_proven" "$(outcome_of term_late)" "the outcome is recorded"
+  assert_contains "$out" "ended the late successor terminal term_late" "the supervisor is told"
+  pass "a claim lock left by a dead sweep does not stop later sweeps, and a live holder still does"
+}
+
 test_ignores_rejects_that_are_not_late_successors() {
   new_home ignore
   event 500 handoff_started "$N1" term_owner awaiting_ack
@@ -562,6 +598,7 @@ fm_test_run \
   test_does_nothing_while_a_handoff_is_in_progress \
   test_a_takeover_cannot_slip_in_before_the_close \
   test_a_claim_taken_during_the_read_stops_the_close \
+  test_a_claim_lock_left_by_a_dead_sweep_does_not_stop_later_sweeps \
   test_unproven_and_foreign_terminals_are_left_and_reported_once \
   test_gone_and_unreachable_are_told_apart \
   test_a_close_cut_off_before_its_record_is_still_reported \
