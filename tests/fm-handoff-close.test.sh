@@ -284,9 +284,9 @@ survivor_reported tmux %5 'tmux %5'
 survivor_reported orca term_pred 'orca term_pred'
 # A process table that cannot be read proves nothing about the old tree.
 setup tmux %5
-# This ps passes through, except that a whole-table read fails.
+# This ps passes through, except that both whole-table reads fail.
 # shellcheck disable=SC2016 # The stub expands its own arguments.
-printf '#!/usr/bin/env bash\nif [ "${1:-}" = -A ]; then exit 1; fi\nexec %q "$@"\n' "$(command -v ps)" > "$FAKEBIN/ps"
+printf '#!/usr/bin/env bash\ncase "${1:-}" in -A|-ef) exit 1 ;; esac\nexec %q "$@"\n' "$(command -v ps)" > "$FAKEBIN/ps"
 chmod +x "$FAKEBIN/ps"
 FM_HANDOFF_CLOSE_VERIFY_SECS=2 close
 rm -f "$FAKEBIN/ps"
@@ -295,6 +295,21 @@ rm -f "$FAKEBIN/ps"
 grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_close_failed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:%5 reason=tree_unread\$" "$STATE/handoff-events.log" \
   || fail "the row must say the old tree could not be read: $(cat "$STATE/handoff-events.log")"
 pass 'a process of the old session that outlives the close is reported and left running'
+
+# A whole-table read whose -o form fails, as Cygwin's ps in Git for Windows
+# has no -o option, still reads the old tree through ps -ef. Single-pid probes
+# pass through, because their own fallbacks are not under test here.
+# shellcheck disable=SC2016 # The stub expands its own arguments.
+printf '#!/usr/bin/env bash\no=0 p=0\nfor a in "$@"; do case "$a" in -o*) o=1 ;; -p*) p=1 ;; esac; done\nif [ "$o" = 1 ] && [ "$p" = 0 ]; then echo "ps: unknown option -- o" >&2; exit 1; fi\nexec %q "$@"\n' "$(command -v ps)" > "$FAKEBIN/ps"
+chmod +x "$FAKEBIN/ps"
+setup tmux %5
+close
+[ "$CLOSE_RC" = 0 ] || fail "a ps without -o must still prove a clean close: $CLOSE_OUT"
+grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:%5 reason=closed\$" "$STATE/handoff-events.log" \
+  || fail "a ps without -o must record a clean close: $(cat "$STATE/handoff-events.log")"
+survivor_reported tmux %5 'tmux %5'
+rm -f "$FAKEBIN/ps"
+pass 'a ps without -o reads the old tree through ps -ef'
 
 # The same on Orca: a connected local terminal of this home.
 setup orca term_pred

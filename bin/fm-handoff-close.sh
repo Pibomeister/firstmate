@@ -50,7 +50,9 @@
 #                                              predecessor_present or
 #                                              tree_present remained, or the
 #                                              tree could not be read before
-#                                              the close (tree_unread)
+#                                              the close by `ps -A -o pid=
+#                                              -o ppid=` nor by `ps -ef`
+#                                              (tree_unread)
 #   predecessor_close_refused reason=<token>   nothing was closed
 # Refusal tokens: invalid_nonce, invalid_ack, not_committed, no_endpoint,
 # unsupported_backend, own_endpoint, predecessor_exited, backend_unavailable,
@@ -226,7 +228,11 @@ predecessor_live || refuse predecessor_exited
 # reused pid never counts as a survivor.
 tree=
 tree_read=1
-if table=$(fm_run_timed 5 ps -A -o pid= -o ppid= 2>/dev/null) && [ -n "$table" ]; then
+table=$(fm_run_timed 5 ps -A -o pid= -o ppid= 2>/dev/null) || table=
+if [ -z "$table" ]; then
+  table=$(fm_run_timed 5 ps -ef 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { print $2, $3 }') || table=
+fi
+if [ -n "$table" ]; then
   members=$(awk -v r="$root" '
     { kids[$2] = kids[$2] " " $1 }
     END {
@@ -268,14 +274,16 @@ while :; do
   gone=1
   endpoint_gone || gone=0
   survivors=
-  if [ "$gone" = 1 ] && ! predecessor_live; then
+  pl=0
+  predecessor_live && pl=1
+  if [ "$gone" = 1 ] && [ "$pl" = 0 ]; then
     [ "$tree_read" = 1 ] || finish predecessor_close_failed tree_unread
     survivors=$(tree_survivors)
     [ -n "$survivors" ] || finish predecessor_closed closed
   fi
   if [ "$SECONDS" -ge "$end" ]; then
     [ "$gone" = 1 ] || finish predecessor_close_failed endpoint_present
-    predecessor_live && finish predecessor_close_failed predecessor_present
+    [ "$pl" = 0 ] || finish predecessor_close_failed predecessor_present
     for pid in $survivors; do
       comm=$(fm_run_timed 5 ps -o comm= -p "$pid" 2>/dev/null) || comm=
       comm=${comm##*/}
