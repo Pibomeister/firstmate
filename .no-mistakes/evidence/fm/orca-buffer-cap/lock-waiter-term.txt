@@ -1,0 +1,7 @@
+A and B running: tmp=[fm-orca-out.13809.P5TBhX fm-orca-out.18059.Y1e1t6 ] staging=[cap.17228.gBI7ld]
+Terminated: 15
+_: line 9: 18055 Terminated: 15          run bash -c ". bin/backends/orca.sh; fm_backend_orca_invoke fm_orca_cli terminal list --json"
+B waitrc=143
+after TERM of waiting B: tmp=[fm-orca-out.13809.P5TBhX ]
+_: line 11: 13806 Terminated: 15          run bash -c ". bin/backends/orca.sh; fm_backend_orca_invoke fm_orca_cli terminal list --json" > /dev/null 2>&1
+after TERM of A: tmp=[] staging=[]

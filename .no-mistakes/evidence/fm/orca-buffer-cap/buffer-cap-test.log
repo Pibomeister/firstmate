@@ -1,0 +1,7 @@
+1..5
+ok - runaway output stops at the cap in the invoke and cache layers, and the call fails
+ok - ordinary reads, failed reads, and cached reads pass through unchanged
+ok - a read stopped with TERM removes the buffers of both layers
+ok - an interrupted read removes its buffers and still stops the caller
+ok - the next read removes a killed read's buffers and keeps a running shell's
+FM_TEST_COMPLETE

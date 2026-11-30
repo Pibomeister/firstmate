@@ -1,0 +1,10 @@
+1..5
+not ok - runaway runaway output (cache=0) was not stopped by the cap: rc=124
+== test_ordinary_and_cached_reads_are_unchanged
+ok - ordinary reads, failed reads, and cached reads pass through unchanged
+== test_a_stopped_read_removes_its_buffers
+not ok - a read stopped with TERM left a buffer (expected '0', got '4')
+== test_an_interrupted_read_still_stops_its_caller
+not ok - an interrupted read left a buffer (expected '0', got '4')
+== test_a_killed_reads_buffers_are_swept_by_the_next_read
+not ok - a killed read's buffers survived the next read (expected '2', got '6')

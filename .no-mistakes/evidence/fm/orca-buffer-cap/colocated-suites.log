@@ -1,0 +1,28 @@
+fm-test-queue: ticket 3426, position 1: all 2 slot(s) busy
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+fm-test-queue: ticket 3426 served
+== fm-blip-retry
+ok - output past the cap stops the command and is reported, not returned
+ok - output within the cap and the exit status pass through unchanged
+ok - a call stopped with TERM removes its folder
+ok - an interrupt removes the folder and still stops the calling script
+ok - the next call removes a killed call's folder and keeps a running shell's
+FM_TEST_COMPLETE
+rc=0
+== fm-orca-cli-cache
+ok - fm_orca_cli: a timed call keeps the CLI body and the rest of its function, cache on or off
+ok - fm_orca_cli: FM_TEST_SEAM=1 leaves the cache off unless it is forced on
+ok - fm_orca_cli: one in-flight read serves a second caller
+ok - fm_backend_target_exists: Orca existence shares one terminal list
+ok - fm_backend_target_exists: a disabled cache keeps the one-line terminal read
+FM_TEST_COMPLETE
+rc=0
+== fm-backend-orca
+ok - Orca card merge hang elapsed=5.385253510437906s (required <15s)
+ok - Orca card local hang elapsed=5.3277320098131895s (required <15s)
+ok - Orca card failures: caller results persist, JSON error and command failure warn once, hangs return under 7s
+not ok - scout branch merged teardown failed: fm-captain-hold: compatible tasks-axi is required
+REFUSED: scout task card has not passed the captain-call completion gate.
+Inventory its report and any visual review through bin/fm-captain-hold.sh before teardown.: expected exit 0, got 1
+rc=1

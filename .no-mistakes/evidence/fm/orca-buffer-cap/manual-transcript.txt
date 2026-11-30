@@ -1,0 +1,24 @@
+$ FAKE_MODE=runaway FM_ORCA_CLI_CACHE=0 (default 32 MiB cap) fm_backend_orca_invoke fm_orca_cli terminal list --json | wc -c
+fm-blip-retry: stdout exceeded the 33554432-byte cap; output discarded
+rc=1
+       0
+( run FAKE_MODE=runaway FM_ORCA_CLI_CACHE=0 bash -c  | wc -c; )  0.05s user 0.14s system 0% cpu 21.311 total
+$ same with cache on, 1 MiB cap
+fm-blip-retry: stdout exceeded the 1048576-byte cap; output discarded
+rc=1
+       0
+leftover buffers:        0 tmp,        0 staging; cache entries:        0
+$ normal read, cache on, twice
+{"ok":true,"result":{"terminals":[]}}
+{"ok":true,"result":{"terminals":[]}}
+rc=0
+$ held read then KILL its process group
+(eval):set:20: can't change option: -m
+$ held read (cache on), then TERM its process group
+while running: tmp=[fm-orca-out.17679.X5Opnn] staging=[]
+after TERM: tmp=[fm-orca-out.17679.X5Opnn] staging=[]
+$ held read (cache on), then KILL its process group
+while running: tmp=[fm-orca-out.24748.qmK9x9] staging=[]
+after KILL: tmp=[fm-orca-out.24748.qmK9x9] staging=[]
+next read rc=0
+after next read: tmp=[] staging=[]
