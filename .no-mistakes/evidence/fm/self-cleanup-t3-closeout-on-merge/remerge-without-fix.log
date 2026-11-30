@@ -1,0 +1,3 @@
+1..2
+not ok - the later launch's merge was not closed: 
+without-fix rc=1

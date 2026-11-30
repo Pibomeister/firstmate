@@ -1,0 +1,3 @@
+ok - validated merged polls notify once and retire before the next watcher cycle
+SUBSET_DONE
+head rc=0

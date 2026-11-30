@@ -1,0 +1,5 @@
+1..2
+ok - a later launch that merges replaces the earlier launch's entry
+ok - an entry never applies to a later launch of the same id
+FM_TEST_COMPLETE
+with-fix rc=0

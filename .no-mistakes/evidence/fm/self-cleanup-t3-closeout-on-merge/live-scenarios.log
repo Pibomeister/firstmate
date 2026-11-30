@@ -1,0 +1,84 @@
+
+=== S1 default grace: fresh merge is held 5 min, then closed with no supervisor
+queue rc=0
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s1/state/task-x1.closeout-due
+merged_at=1795995251
+spawn_gen=closeout-test
+due rc=0 out=[]
+RESULT fresh entry kept inside default 300s grace
+due rc=0 out=[]
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s1/state/task-x1.meta
+(absent)
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s1/state/task-x1.closeout-due
+(absent)
+/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s1/wt
+closeout v1 task=task-x1
+check terminal=gone
+check processes=gone
+check temp=gone
+check owner_record=gone
+check validation_run=gone
+result=complete
+
+=== S2 captain hold keeps the task (real tasks-axi backlog)
+task-x1
+hold rc=0
+open rc=0
+queue rc=0
+due rc=0 out=[closeout kept task-x1: kept: an open decision is held for the captain]
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s2/state/task-x1.closeout-due
+merged_at=1795995372
+spawn_gen=closeout-test
+attempted_at=1795995373
+kept=kept: an open decision is held for the captain
+RESULT held task kept
+worktree kept
+
+=== S3 unreadable hold record keeps the task
+queue rc=0
+due rc=0 out=[closeout kept task-x1: kept: whether a decision is held could not be read]
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s3/state/task-x1.closeout-due
+merged_at=1795995381
+spawn_gen=closeout-test
+attempted_at=1795995382
+kept=kept: whether a decision is held could not be read
+RESULT task kept
+
+=== S4 scout task is never auto-closed
+queue rc=0
+due rc=0 out=[closeout kept task-x1: kept: not a ship task]
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s4/state/task-x1.closeout-due
+merged_at=1795995389
+spawn_gen=closeout-test
+attempted_at=1795995389
+kept=kept: not a ship task
+RESULT scout kept
+
+=== S5 adversarial: merge proof removed (branch deleted from origin) keeps the work
+queue rc=0
+due rc=0 out=[closeout kept task-x1: REFUSED: worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s5/wt has work not on any remote and not landed.]
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s5/state/task-x1.closeout-due
+merged_at=1795995393
+spawn_gen=closeout-test
+attempted_at=1795995393
+kept=REFUSED: worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s5/wt has work not on any remote and not landed.
+RESULT unlanded commit kept on disk
+
+=== S6 adversarial: merge -> relaunch (new spawn_gen) -> second merge before due runs
+queue rc=0
+queue rc=0
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s6/state/task-x1.closeout-due
+merged_at=1795995411
+spawn_gen=closeout-test
+due rc=0 out=[]
+--- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.B2qZpT/s6/state/task-x1.closeout-due
+(absent)
+RESULT second-launch merge left open (entry dropped)
+
+=== S7 due serializes: a held lock makes a second due a no-op
+queue rc=0
+lock held by test
+due rc=0 out=[]
+RESULT task untouched while lock held
+due rc=0 out=[]
+RESULT closed after lock release

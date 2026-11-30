@@ -1,0 +1,1519 @@
++ set -u
+++ dirname tests/.only-pr.test.sh
++ . tests/lib.sh
+++ '[' -n '' ']'
+++ FM_TEST_LIB_SOURCED=1
+++ umask 022
++++ dirname tests/lib.sh
+++ . tests/git-config-helpers.sh
++++ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
++++ GIT_CONFIG_GLOBAL=/dev/null
++++ GIT_CONFIG_NOSYSTEM=1
++++ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+++ export FM_GATE_REFUSE_BYPASS=1
+++ FM_GATE_REFUSE_BYPASS=1
+++ export FM_TEST_SEAM=1
+++ FM_TEST_SEAM=1
+++ export FM_HEARTBEAT_BIN=true
+++ FM_HEARTBEAT_BIN=true
+++ export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
+++ FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
+++ unset FM_TASK_ID
+++ unset TASKS_AXI_FILE TASKS_AXI_BACKEND
+++ unset REX_SESSION REX_BLOCK
+++ unset ORCA_TERMINAL_HANDLE
+++++ dirname tests/lib.sh
++++ cd tests/..
++++ pwd
+++ ROOT={run-worktree}
++++ fm_test_tmpdir
++++ local base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/ physical
++++ base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -n /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T ']'
++++ case "$base" in
+++++ CDPATH=
+++++ cd -- /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++++ pwd -P
++++ physical=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.git ']'
++++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ FM_TEST_TMPDIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ FM_TEST_CLEANUP_DIRS=()
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.83371.XXXXXX
+++ FM_TEST_CLEANUP_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.83371.F6YIkJ
++++ fm_test_pid_identity 83371
++++ local pid=83371
++++ FM_STATE_OVERRIDE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ bash -c '. "$1"; fm_pid_identity "$2"' _ {run-worktree}/bin/fm-wake-lib.sh 83371
+++ FM_TEST_OWNER_IDENTITY='Mon Nov 30 00:07:35 2026     bash -x tests/.only-pr.test.sh'
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.83371.XXXXXX
+++ FM_TEST_PROCEVENT_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.83371.R3ql6I
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.83371.XXXXXX
+++ FM_TEST_WATCHER_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.83371.nVr8cO
+++ FM_TEST_STUB_MAX_BLOCK_SECONDS=120
+++ export FM_TEST_STUB_MAX_BLOCK_SECONDS
+++ FM_TEST_SUITE_PID=83371
+++ export FM_TEST_SUITE_PID
+++ trap fm_test_cleanup EXIT
+++ trap 'fm_test_cleanup; exit 130' INT
+++ trap 'fm_test_cleanup; exit 143' TERM
+++ trap 'fm_test_cleanup; exit 129' HUP
+++ trap 'fm_test_cleanup; exit 131' QUIT
+++ FM_TEST_ORPHAN_MAX_AGE_SECONDS=3600
+++ '[' 0 '!=' 1 ']'
+++ fm_test_reap_orphans
+++ local marker dir mtime now owner_pid owner_identity current_identity
++++ date +%s
+++ now=1795997256
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-retry.Eumyi0/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-retry.Eumyi0/.fm-test-fixture
+++ owner_pid=73355
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-retry.Eumyi0/.fm-test-fixture
+++ owner_identity='Sun Nov 29 23:06:08 2026     bash tests/fm-blip-retry.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 73355
+++ current_identity=
+++ current_identity=
+++ '[' -n 'Sun Nov 29 23:06:08 2026     bash tests/fm-blip-retry.test.sh' ']'
+++ '[' '' = 'Sun Nov 29 23:06:08 2026     bash tests/fm-blip-retry.test.sh' ']'
++++ stat -c %Y /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-retry.Eumyi0/.fm-test-fixture
++++ stat -f %m /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-blip-retry.Eumyi0/.fm-test-fixture
+++ mtime=1795993857
+++ '[' 3399 -ge 3600 ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.JxGGBu/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.JxGGBu/.fm-test-fixture
+++ owner_pid=63765
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-closeout.JxGGBu/.fm-test-fixture
+++ owner_identity='Sun Nov 29 23:50:52 2026     bash tests/fm-closeout.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 63765
+++ current_identity='Sun Nov 29 23:50:52 2026     bash tests/fm-closeout.test.sh'
+++ '[' -n 'Sun Nov 29 23:50:52 2026     bash tests/fm-closeout.test.sh' ']'
+++ '[' 'Sun Nov 29 23:50:52 2026     bash tests/fm-closeout.test.sh' = 'Sun Nov 29 23:50:52 2026     bash tests/fm-closeout.test.sh' ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-handoff-close.hukpj9/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-handoff-close.hukpj9/.fm-test-fixture
+++ owner_pid=7042
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-handoff-close.hukpj9/.fm-test-fixture
+++ owner_identity='Sun Nov 29 23:40:57 2026     bash tests/fm-handoff-close.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 7042
+++ current_identity='Sun Nov 29 23:40:57 2026     bash tests/fm-handoff-close.test.sh'
+++ '[' -n 'Sun Nov 29 23:40:57 2026     bash tests/fm-handoff-close.test.sh' ']'
+++ '[' 'Sun Nov 29 23:40:57 2026     bash tests/fm-handoff-close.test.sh' = 'Sun Nov 29 23:40:57 2026     bash tests/fm-handoff-close.test.sh' ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.VOZ1L4/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.VOZ1L4/.fm-test-fixture
+++ owner_pid=10785
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.VOZ1L4/.fm-test-fixture
+++ owner_identity='Sun Nov 29 23:40:13 2026     bash tests/.only-pr.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 10785
+++ current_identity=
+++ current_identity=
+++ '[' -n 'Sun Nov 29 23:40:13 2026     bash tests/.only-pr.test.sh' ']'
+++ '[' '' = 'Sun Nov 29 23:40:13 2026     bash tests/.only-pr.test.sh' ']'
++++ stat -c %Y /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.VOZ1L4/.fm-test-fixture
++++ stat -f %m /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.VOZ1L4/.fm-test-fixture
+++ mtime=1795995627
+++ '[' 1629 -ge 3600 ']'
+++ continue
++ . {run-worktree}/bin/fm-pr-lib.sh
++++ d={run-worktree}/bin
++++ '[' {run-worktree}/bin '!=' {run-worktree}/bin/fm-pr-lib.sh ']'
++++ CDPATH=
++++ cd -- {run-worktree}/bin
++++ pwd
+++ . {run-worktree}/bin/fm-bash-compat-lib.sh
++++ fm_bash_compat_apply
++++ local verdict=unaffected
++++ fm_bash_heredoc_affected
++++ local ostype major minor patch
++++ '[' 0 -ge 4 ']'
++++ '[' 1 = 1 ']'
++++ '[' -n '' ']'
++++ ostype=darwin25
++++ major=3
++++ minor=2
++++ patch=57
++++ case "$ostype" in
++++ case "$major$minor$patch" in
++++ '[' 3 -eq 5 ']'
++++ return 1
++++ '[' 1 = 1 ']'
++++ '[' -n '' ']'
+++++ dirname {run-worktree}/bin/fm-pr-lib.sh
++++ cd {run-worktree}/bin/..
++++ pwd
+++ _FM_PR_LIB_ROOT={run-worktree}
+++ FM_PR_PROVIDER=
+++ FM_PR_URL=
+++ FM_PR_HOST=
+++ FM_PR_PATH=
+++ FM_PR_OWNER=
+++ FM_PR_REPO=
+++ FM_PR_NUMBER=
+++ FM_PR_DATA_PROVIDER=
+++ FM_PR_DATA_URL=
+++ FM_PR_DATA_HOST=
+++ FM_PR_DATA_PATH=
+++ FM_PR_DATA_NUMBER=
+++ FM_PR_META_PROVIDER=
+++ FM_PR_META_URL=
+++ FM_PR_META_HOST=
+++ FM_PR_META_PATH=
+++ FM_PR_META_NUMBER=
+++ FM_PR_REG_ID=
+++ FM_PR_REG_PROVIDER=
+++ FM_PR_REG_URL=
+++ FM_PR_REG_HOST=
+++ FM_PR_REG_PATH=
+++ FM_PR_REG_NUMBER=
+++ FM_PR_REG_DATA_HASH=
+++ FM_PR_REG_TEMPLATE_HASH=
+++ FM_PR_REG_DATA_IDENTITY=
+++ FM_PR_REG_CHECK_IDENTITY=
+++ FM_PR_POLL_DATA_TMP=
+++ FM_PR_POLL_CHECK_TMP=
+++ FM_PR_POLL_REG_TMP=
+++ FM_PR_POLL_DATA_DEST=
+++ FM_PR_POLL_CHECK_DEST=
+++ FM_PR_POLL_REG_DEST=
+++ FM_PR_POLL_EXPECT_ID=
+++ FM_PR_POLL_EXPECT_PROVIDER=
+++ FM_PR_POLL_EXPECT_URL=
+++ FM_PR_POLL_EXPECT_HOST=
+++ FM_PR_POLL_EXPECT_PATH=
+++ FM_PR_POLL_EXPECT_NUMBER=
+++ FM_PR_POLL_EXPECT_DATA_HASH=
+++ FM_PR_POLL_EXPECT_TEMPLATE_HASH=
+++ FM_PR_POLL_EXPECT_DATA_IDENTITY=
+++ FM_PR_POLL_EXPECT_CHECK_IDENTITY=
+++ FM_PR_POLL_TEMPLATE=
+++ FM_PR_POLL_STATE_DEVICE=
+++ FM_PR_POLL_SNAPSHOT_ID=
+++ FM_PR_POLL_SNAPSHOT_PROVIDER=
+++ FM_PR_POLL_SNAPSHOT_URL=
+++ FM_PR_POLL_SNAPSHOT_HOST=
+++ FM_PR_POLL_SNAPSHOT_PATH=
+++ FM_PR_POLL_SNAPSHOT_NUMBER=
+++ FM_PR_POLL_SNAPSHOT_DATA_HASH=
+++ FM_PR_POLL_SNAPSHOT_TEMPLATE_HASH=
+++ FM_PR_POLL_SNAPSHOT_DATA_IDENTITY=
+++ FM_PR_POLL_SNAPSHOT_CHECK_IDENTITY=
+++ FM_PR_POLL_SNAPSHOT_REG_HASH=
+++ FM_PR_POLL_SNAPSHOT_REG_IDENTITY=
+++ FM_PR_POLL_REARM_DATA_IDENTITY=
+++ FM_PR_POLL_REARM_CHECK_IDENTITY=
+++ FM_PR_RETIRE_ID=
+++ FM_PR_RETIRE_PROVIDER=
+++ FM_PR_RETIRE_URL=
+++ FM_PR_RETIRE_HOST=
+++ FM_PR_RETIRE_PATH=
+++ FM_PR_RETIRE_NUMBER=
+++ FM_PR_RETIRE_DATA_HASH=
+++ FM_PR_RETIRE_TEMPLATE_HASH=
+++ FM_PR_RETIRE_DATA_IDENTITY=
+++ FM_PR_RETIRE_CHECK_IDENTITY=
+++ FM_PR_RETIRE_REG_HASH=
+++ FM_PR_RETIRE_REG_IDENTITY=
+++ FM_PR_RETIRE_RECEIPT_HASH=
+++ FM_PR_RETIRE_RECEIPT_IDENTITY=
+++ FM_PR_RECORD_STATE=
+++ FM_PR_RECORD_MERGED=
+++ FM_PR_POLL_RETIREMENT_REJECTED=
+++ FM_PR_FORGEJO_LOGIN_JQ='
+  if type == "array" then
+    [ .[]
+      | select(type == "object" and (.name | type) == "string" and (.name | length) > 0
+               and (.url | type) == "string")
+      | select((.url
+                | sub("^[A-Za-z][A-Za-z0-9+.-]*://"; "")
+                | sub("[/?#].*$"; "")
+                | sub("^.*@"; "")
+                | sub(":[0-9]+$"; "")) == $h)
+      | .name ]
+    | if length == 1 then .[0] else error("not exactly one matching login") end
+  else
+    error("login list is not an array")
+  end'
++ . {run-worktree}/bin/fm-check-lib.sh
+++ FM_CUSTOM_CHECK_HASH=
+++ FM_CUSTOM_CHECK_SNAPSHOT=
++ PR_CHECK={run-worktree}/bin/fm-pr-check.sh
++ PR_MERGE={run-worktree}/bin/fm-pr-merge.sh
++ POLL={run-worktree}/bin/fm-pr-poll.sh
++ WATCH={run-worktree}/bin/fm-watch.sh
++ TEARDOWN={run-worktree}/bin/fm-teardown.sh
++ REGISTER={run-worktree}/bin/fm-check-register.sh
+++ fm_test_tmproot fm-pr-check-security
+++ local prefix=fm-pr-check-security root tmp_base
++++ fm_test_tmpdir
++++ local base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/ physical
++++ base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -n /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T ']'
++++ case "$base" in
+++++ CDPATH=
+++++ cd -- /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++++ pwd -P
++++ physical=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.git ']'
++++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ tmp_base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ tmp_base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ mktemp -d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.XXXXXX
+++ root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
++++ cd -P -- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
++++ pwd -P
+++ root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
+++ printf '%s\n%s\n' 83371 'Mon Nov 30 00:07:35 2026     bash -x tests/.only-pr.test.sh'
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
++ TMP_ROOT=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
++ fm_git_identity fmtest fmtest@example.invalid
++ export GIT_AUTHOR_NAME=fmtest GIT_AUTHOR_EMAIL=fmtest@example.invalid
++ GIT_AUTHOR_NAME=fmtest
++ GIT_AUTHOR_EMAIL=fmtest@example.invalid
++ export GIT_COMMITTER_NAME=fmtest GIT_COMMITTER_EMAIL=fmtest@example.invalid
++ GIT_COMMITTER_NAME=fmtest
++ GIT_COMMITTER_EMAIL=fmtest@example.invalid
++ BASE_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+++ command -v cp
++ REAL_CP=/bin/cp
+++ command -v mv
++ REAL_MV=/bin/mv
+++ command -v stat
++ REAL_STAT=/usr/bin/stat
+++ command -v chmod
++ REAL_CHMOD=/bin/chmod
+++ command -v jq
++ REAL_JQ=/usr/bin/jq
++ LINK_KIND=
++ LINK_TARGET=
++ LINK_CONTENT=
++ LINK_MODE=
++ INVALID_URLS=('https://gitlab.com/single/-/merge_requests/1' 'https://gitlab.com/g/p/-/merge_requests/0' 'https://gitlab.com/g/p/-/merge_requests/01' 'https://GitLab.com/g/p/-/merge_requests/1' 'https://gitlab.com:443/g/p/-/merge_requests/1' 'https://user@gitlab.com/g/p/-/merge_requests/1' 'https://gitlab.com/g/p/-/merge_requests/1/' 'https://gitlab.com/-/p/-/merge_requests/1' 'https://gitlab.com/g/p.git/-/merge_requests/1' 'https://gitlab.com/g/p.atom/-/merge_requests/1' 'https://gitlab.com/g/p/-/merge_requests/1?x=1' 'https://gitlab.com/g/p/-/merge_requests/1#note' 'https://gitlab.com/g/p/-/issues/1' 'https://gitlab.com//p/-/merge_requests/1' 'https://.gitlab.com/g/p/-/merge_requests/1' 'https://gitlab.com./g/p/-/merge_requests/1' 'http://gitlab.com/g/p/-/merge_requests/1' 'https://gerrit.example/c/proj/+/0' 'https://gerrit.example/c/proj/+/01' 'https://gerrit.example/c/proj/+/1/' 'https://gerrit.example/c/proj/+/1/2' 'https://gerrit.example/c/proj/+/1?x=1' 'https://gerrit.example/c/proj/+/1#c' 'https://gerrit.example/c/proj/+/1/+/2' 'https://gerrit.example/c//+/1' 'https://gerrit.example/c/proj//+/1' 'https://gerrit.example/c/proj.git/+/1' 'https://gerrit.example/c/-proj/+/1' 'https://gerrit.example/c/a/-b/+/1' 'https://gerrit.example/c/./+/1' 'https://gerrit.example/c/a/../+/1' 'https://gerrit.example/proj/+/1' 'https://gerrit.example/c/proj/1' 'https://gerrit.example/#/c/proj/+/1' 'https://GERRIT.example/c/proj/+/1' 'https://gerrit.example:8443/c/proj/+/1' 'https://user@gerrit.example/c/proj/+/1' 'https://.gerrit.example/c/proj/+/1' 'https://gerrit.example./c/proj/+/1' 'http://gerrit.example/c/proj/+/1' 'https://github.com/c/proj/+/1' 'https://gerrit.example/c/proj/+/1 ' 'https://github.com/o/r/pull/1/' ' https://github.com/o/r/pull/1' 'https://github.com/o/r/pull/1 ' 'https://github.com/o /r/pull/1' 'https://github.com/o/r/pull/1	' 'https://github.com/o/r/pull/1' 'https://github.com/o/r/pull/1
+next' 'https://github.com/o/r/pull/1
+next' 'https://github.com/o/r/pull/1' 'https://github.com/o/r/pull/1' 'https://github.com/o/r/pull/1' 'https://user@github.com/o/r/pull/1' 'https://user:pass@github.com/o/r/pull/1' 'https://github.com:443/o/r/pull/1' 'https://github.com/o%2Fr/pull/1' 'https://github.com/o/r%2Fz/pull/1' 'https://github.com/o/r/pull/1%3Fq' 'https://github.com/o/r/pull/1%23f' 'https://github.com/o/r/pull/1%24x' 'https://github.com/o/r/pull/1%28x%29' 'https://github.com/o/r/pull/1%60x' 'https://github.com/o/r/pull/1%0D' 'https://github.com/o/r/pull/1%0A' 'https://github.com/o/r/pull/1%252Fz' 'https://github.com//r/pull/1' 'https://github.com/o//pull/1' 'https://github.com/o/r//1' 'https://github.com/o/r/1' 'https://github.com/o/r/pull/' 'https://github.com/-owner/r/pull/1' 'https://github.com/owner-/r/pull/1' 'https://github.com/owner--name/r/pull/1' 'https://github.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/r/pull/1' 'https://github.com/o/./pull/1' 'https://github.com/o/../pull/1' 'https://github.com/o/r+z/pull/1' 'https://github.com/o/r/pull/+1' 'https://github.com/o/r/pull/0' 'https://github.com/o/r/pull/-1' 'https://github.com/o/r/pull/01' 'https://github.com/o/r/pull/0x1' 'https://github.com/o/r/pull/1e2' 'https://github.com/o/r/pull/1.0' 'https://github.com/o/r/issues/1' 'https://github.com/o/r/x/pull/1' 'https://github.com/o/r/pull/1/files' 'https://github.com/o/r/pull/1?q=x' 'https://github.com/o/r/pull/1#f' 'https://github.com.evil/o/r/pull/1' 'https://evilgithub.com/o/r/pull/1' 'https://gıthub.com/o/r/pull/1' 'https://xn--gthub-3va.com/o/r/pull/1' 'http://github.com/o/r/pull/1' 'ssh://github.com/o/r/pull/1' 'git://github.com/o/r/pull/1' 'file://github.com/o/r/pull/1' '//github.com/o/r/pull/1' 'HTTPS://github.com/o/r/pull/1' 'https://GitHub.com/o/r/pull/1' 'https://github.com/o$/r/pull/1' 'https://github.com/o(/r/pull/1' 'https://github.com/o)/r/pull/1' 'https://github.com/o`/r/pull/1' 'https://github.com/o/r`/pull/1' 'https://github.com/o/r/pull/1`' "https://github.com/o/'r'/pull/1" 'https://github.com/o/"r"/pull/1' 'https://github.com/o/'\''"r"'\''/pull/1' "https://github.com/o/r/pull/1'" 'https://github.com/o/r/pull/1"')
++ INVALID_IDS=('../escape' 'a/b' '.' '..' '.task' 'task a' 'task	a' 'task
+a' 'task*' "task'a" 'task"a' 'task;a' 'task$a')
++ UNSAFE_LIFECYCLE_IDS=('../escape' 'a/b' '.' '..' '.task' 'task a' 'task	a' 'task
+a' 'task*' "task'a" 'task"a' 'task;a' 'task$a')
++ test_merged_poll_retires_once
++ local dir state rc first second meta_before
+++ make_case merged-retirement-once
+++ local name=merged-retirement-once dir fakebin fake_root
+++ dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once
+++ fakebin=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin
+++ fake_root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/root
+++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/data /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/config /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/root/bin
+++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt init -q
+++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt commit -q --allow-empty -m init
++++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt rev-parse HEAD
+++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt update-ref refs/remotes/origin/main b9dca517d15dbc300a4ee776d67b4f2762b14a50
+++ cat
+++ chmod +x /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/root/bin/fm-guard.sh
+++ cat
+++ cat
+++ cat
+++ cat
+++ cat
+++ chmod +x /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin/gh /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin/gh-axi /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin/glab /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin/gerrit-axi
+++ chmod +x /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin/no-mistakes
+++ :
+++ :
+++ :
+++ :
+++ :
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once
++ dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once
++ state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ write_poll_meta /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state task-a https://github.com/o/r/pull/1
++ local state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state id=task-a url=https://github.com/o/r/pull/1 case_dir
+++ cd /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/../..
+++ pwd
++ case_dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once
++ shift 3
++ fm_write_meta /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta window=fm-task-a worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt pr=https://github.com/o/r/pull/1
++ local file=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta kv
++ shift
++ :
++ for kv in '"$@"'
++ printf '%s\n' window=fm-task-a
++ for kv in '"$@"'
++ printf '%s\n' worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt
++ for kv in '"$@"'
++ printf '%s\n' pr=https://github.com/o/r/pull/1
+++ cat /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta
++ meta_before='window=fm-task-a
+worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt
+pr=https://github.com/o/r/pull/1'
++ seed_canonical_poll /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once task-a https://github.com/o/r/pull/1
++ local dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once id=task-a url=https://github.com/o/r/pull/1 template={run-worktree}/bin/fm-pr-poll.sh state provider host path number
++ state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ provider=github
++ host=github.com
++ path=o/r
++ number=1
++ fm_pr_poll_prepare /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state task-a github https://github.com/o/r/pull/1 github.com o/r 1 {run-worktree}/bin/fm-pr-poll.sh
++ local state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state id=task-a provider=github url=https://github.com/o/r/pull/1 host=github.com path=o/r number=1 template={run-worktree}/bin/fm-pr-poll.sh
++ fm_pr_task_id_valid task-a
++ local id=task-a
++ fm_task_id_path_safe task-a
++ local id=task-a
++ local LC_ALL=C
++ case "$id" in
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ '[' github = github ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
++ '[' -f {run-worktree}/bin/fm-pr-poll.sh ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state ']'
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ '[' -d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state ']'
++ umask 077
++ FM_PR_POLL_DATA_DEST=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ FM_PR_POLL_CHECK_DEST=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ FM_PR_POLL_REG_DEST=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ FM_PR_POLL_EXPECT_ID=task-a
++ FM_PR_POLL_EXPECT_PROVIDER=github
++ FM_PR_POLL_EXPECT_URL=https://github.com/o/r/pull/1
++ FM_PR_POLL_EXPECT_HOST=github.com
++ FM_PR_POLL_EXPECT_PATH=o/r
++ FM_PR_POLL_EXPECT_NUMBER=1
++ FM_PR_POLL_TEMPLATE={run-worktree}/bin/fm-pr-poll.sh
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ FM_PR_POLL_STATE_DEVICE=16777232
++ '[' -n 16777232 ']'
+++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.XXXXXX
++ FM_PR_POLL_DATA_TMP=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
+++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.XXXXXX
++ FM_PR_POLL_CHECK_TMP=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.XXXXXX
++ FM_PR_POLL_REG_TMP=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++ printf '%s\n%s\n%s\n%s\n%s\n' github https://github.com/o/r/pull/1 github.com o/r 1
++ chmod 0600 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
++ fm_pr_private_file_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C 600 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C mode=600 device=16777232
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C ']'
+++ fm_pr_file_mode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %Lp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
++ '[' 600 = 600 ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
++ '[' 16777232 = 16777232 ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
++ '[' 1 = 1 ']'
++ fm_pr_poll_data_parse /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
++ local file=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C provider url host path number
++ FM_PR_DATA_PROVIDER=
++ FM_PR_DATA_URL=
++ FM_PR_DATA_HOST=
++ FM_PR_DATA_PATH=
++ FM_PR_DATA_NUMBER=
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C ']'
++ exec
++ IFS=
++ read -r provider
++ IFS=
++ read -r url
++ IFS=
++ read -r host
++ IFS=
++ read -r path
++ IFS=
++ read -r number
++ IFS=
++ read -r _extra
++ exec
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ '[' github = github ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
++ FM_PR_DATA_PROVIDER=github
++ FM_PR_DATA_URL=https://github.com/o/r/pull/1
++ FM_PR_DATA_HOST=github.com
++ FM_PR_DATA_PATH=o/r
++ FM_PR_DATA_NUMBER=1
++ '[' github '!=' github ']'
++ '[' https://github.com/o/r/pull/1 '!=' https://github.com/o/r/pull/1 ']'
++ '[' github.com '!=' github.com ']'
++ '[' o/r '!=' o/r ']'
++ '[' 1 '!=' 1 ']'
++ cp {run-worktree}/bin/fm-pr-poll.sh /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
++ chmod 0600 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
++ fm_pr_private_file_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal 600 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal mode=600 device=16777232
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal ']'
+++ fm_pr_file_mode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %Lp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
++ '[' 600 = 600 ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
++ '[' 16777232 = 16777232 ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
++ '[' 1 = 1 ']'
++ cmp -s {run-worktree}/bin/fm-pr-poll.sh /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++ fm_pr_sha256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
+++ command -v shasum
+++ shasum -a 256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
+++ awk '{print $1}'
++ FM_PR_POLL_EXPECT_DATA_HASH=b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634
+++ fm_pr_sha256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++ command -v shasum
+++ shasum -a 256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++ awk '{print $1}'
++ FM_PR_POLL_EXPECT_TEMPLATE_HASH=820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61
+++ fm_pr_file_identity /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
+++ local device inode
++++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
+++ device=16777232
++++ fm_pr_file_inode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %i /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C
+++ inode=1645154258
+++ '[' -n 16777232 ']'
+++ '[' -n 1645154258 ']'
+++ printf '%s:%s\n' 16777232 1645154258
++ FM_PR_POLL_EXPECT_DATA_IDENTITY=16777232:1645154258
+++ fm_pr_file_identity /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++ local device inode
++++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++ device=16777232
++++ fm_pr_file_inode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %i /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal
+++ inode=1645154259
+++ '[' -n 16777232 ']'
+++ '[' -n 1645154259 ']'
+++ printf '%s:%s\n' 16777232 1645154259
++ FM_PR_POLL_EXPECT_CHECK_IDENTITY=16777232:1645154259
++ printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' fm-pr-poll-registration-v2 task-a github https://github.com/o/r/pull/1 github.com o/r 1 b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 16777232:1645154258 16777232:1645154259
++ chmod 0600 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++ fm_pr_private_file_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO 600 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO mode=600 device=16777232
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO ']'
+++ fm_pr_file_mode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %Lp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++ '[' 600 = 600 ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++ '[' 16777232 = 16777232 ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++ '[' 1 = 1 ']'
++ fm_pr_poll_registration_parse /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO
++ local file=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO version id provider url host path number data_hash template_hash data_identity check_identity
++ FM_PR_REG_ID=
++ FM_PR_REG_PROVIDER=
++ FM_PR_REG_URL=
++ FM_PR_REG_HOST=
++ FM_PR_REG_PATH=
++ FM_PR_REG_NUMBER=
++ FM_PR_REG_DATA_HASH=
++ FM_PR_REG_TEMPLATE_HASH=
++ FM_PR_REG_DATA_IDENTITY=
++ FM_PR_REG_CHECK_IDENTITY=
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO ']'
++ exec
++ IFS=
++ read -r version
++ IFS=
++ read -r id
++ IFS=
++ read -r provider
++ IFS=
++ read -r url
++ IFS=
++ read -r host
++ IFS=
++ read -r path
++ IFS=
++ read -r number
++ IFS=
++ read -r data_hash
++ IFS=
++ read -r template_hash
++ IFS=
++ read -r data_identity
++ IFS=
++ read -r check_identity
++ IFS=
++ read -r _extra
++ exec
++ '[' fm-pr-poll-registration-v2 = fm-pr-poll-registration-v2 ']'
++ fm_pr_task_id_valid task-a
++ local id=task-a
++ fm_task_id_path_safe task-a
++ local id=task-a
++ local LC_ALL=C
++ case "$id" in
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ '[' github = github ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
++ [[ b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 =~ ^[0-9a-f]{64}$ ]]
++ [[ 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 =~ ^[0-9a-f]{64}$ ]]
++ [[ 16777232:1645154258 =~ ^[0-9]+:[0-9]+$ ]]
++ [[ 16777232:1645154259 =~ ^[0-9]+:[0-9]+$ ]]
++ FM_PR_REG_ID=task-a
++ FM_PR_REG_PROVIDER=github
++ FM_PR_REG_URL=https://github.com/o/r/pull/1
++ FM_PR_REG_HOST=github.com
++ FM_PR_REG_PATH=o/r
++ FM_PR_REG_NUMBER=1
++ FM_PR_REG_DATA_HASH=b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634
++ FM_PR_REG_TEMPLATE_HASH=820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61
++ FM_PR_REG_DATA_IDENTITY=16777232:1645154258
++ FM_PR_REG_CHECK_IDENTITY=16777232:1645154259
++ '[' task-a '!=' task-a ']'
++ '[' b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 '!=' b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 ']'
++ '[' 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 '!=' 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 ']'
++ fm_pr_poll_publish_prepared
++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C ']'
++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal ']'
++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO ']'
++ fm_pr_regular_destination_on_device_or_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll device=16777232
++ fm_pr_regular_destination_or_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ fm_pr_regular_destination_on_device_or_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration device=16777232
++ fm_pr_regular_destination_or_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ fm_pr_regular_destination_on_device_or_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh device=16777232
++ fm_pr_regular_destination_or_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ mv -f -- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-data.s4L47C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ FM_PR_POLL_DATA_TMP=
++ fm_pr_private_file_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll 600 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll mode=600 device=16777232
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
+++ fm_pr_file_mode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %Lp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ '[' 600 = 600 ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ '[' 16777232 = 16777232 ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ '[' 1 = 1 ']'
+++ fm_pr_file_identity /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ local device inode
++++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ device=16777232
++++ fm_pr_file_inode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %i /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ inode=1645154258
+++ '[' -n 16777232 ']'
+++ '[' -n 1645154258 ']'
+++ printf '%s:%s\n' 16777232 1645154258
++ '[' 16777232:1645154258 '!=' 16777232:1645154258 ']'
+++ fm_pr_sha256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ command -v shasum
+++ shasum -a 256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ awk '{print $1}'
++ '[' b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 '!=' b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 ']'
++ fm_pr_poll_data_parse /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ local file=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll provider url host path number
++ FM_PR_DATA_PROVIDER=
++ FM_PR_DATA_URL=
++ FM_PR_DATA_HOST=
++ FM_PR_DATA_PATH=
++ FM_PR_DATA_NUMBER=
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ exec
++ IFS=
++ read -r provider
++ IFS=
++ read -r url
++ IFS=
++ read -r host
++ IFS=
++ read -r path
++ IFS=
++ read -r number
++ IFS=
++ read -r _extra
++ exec
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ '[' github = github ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
++ FM_PR_DATA_PROVIDER=github
++ FM_PR_DATA_URL=https://github.com/o/r/pull/1
++ FM_PR_DATA_HOST=github.com
++ FM_PR_DATA_PATH=o/r
++ FM_PR_DATA_NUMBER=1
++ '[' github '!=' github ']'
++ '[' https://github.com/o/r/pull/1 '!=' https://github.com/o/r/pull/1 ']'
++ '[' github.com '!=' github.com ']'
++ '[' o/r '!=' o/r ']'
++ '[' 1 '!=' 1 ']'
++ mv -f -- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-registration.nNEKaO /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ FM_PR_POLL_REG_TMP=
++ fm_pr_private_file_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration 600 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration mode=600 device=16777232
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
+++ fm_pr_file_mode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %Lp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ '[' 600 = 600 ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ '[' 16777232 = 16777232 ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ '[' 1 = 1 ']'
++ fm_pr_poll_registration_parse /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ local file=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration version id provider url host path number data_hash template_hash data_identity check_identity
++ FM_PR_REG_ID=
++ FM_PR_REG_PROVIDER=
++ FM_PR_REG_URL=
++ FM_PR_REG_HOST=
++ FM_PR_REG_PATH=
++ FM_PR_REG_NUMBER=
++ FM_PR_REG_DATA_HASH=
++ FM_PR_REG_TEMPLATE_HASH=
++ FM_PR_REG_DATA_IDENTITY=
++ FM_PR_REG_CHECK_IDENTITY=
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ exec
++ IFS=
++ read -r version
++ IFS=
++ read -r id
++ IFS=
++ read -r provider
++ IFS=
++ read -r url
++ IFS=
++ read -r host
++ IFS=
++ read -r path
++ IFS=
++ read -r number
++ IFS=
++ read -r data_hash
++ IFS=
++ read -r template_hash
++ IFS=
++ read -r data_identity
++ IFS=
++ read -r check_identity
++ IFS=
++ read -r _extra
++ exec
++ '[' fm-pr-poll-registration-v2 = fm-pr-poll-registration-v2 ']'
++ fm_pr_task_id_valid task-a
++ local id=task-a
++ fm_task_id_path_safe task-a
++ local id=task-a
++ local LC_ALL=C
++ case "$id" in
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ '[' github = github ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
++ [[ b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 =~ ^[0-9a-f]{64}$ ]]
++ [[ 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 =~ ^[0-9a-f]{64}$ ]]
++ [[ 16777232:1645154258 =~ ^[0-9]+:[0-9]+$ ]]
++ [[ 16777232:1645154259 =~ ^[0-9]+:[0-9]+$ ]]
++ FM_PR_REG_ID=task-a
++ FM_PR_REG_PROVIDER=github
++ FM_PR_REG_URL=https://github.com/o/r/pull/1
++ FM_PR_REG_HOST=github.com
++ FM_PR_REG_PATH=o/r
++ FM_PR_REG_NUMBER=1
++ FM_PR_REG_DATA_HASH=b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634
++ FM_PR_REG_TEMPLATE_HASH=820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61
++ FM_PR_REG_DATA_IDENTITY=16777232:1645154258
++ FM_PR_REG_CHECK_IDENTITY=16777232:1645154259
++ '[' task-a '!=' task-a ']'
++ '[' github '!=' github ']'
++ '[' https://github.com/o/r/pull/1 '!=' https://github.com/o/r/pull/1 ']'
++ '[' github.com '!=' github.com ']'
++ '[' o/r '!=' o/r ']'
++ '[' 1 '!=' 1 ']'
++ '[' b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 '!=' b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 ']'
++ '[' 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 '!=' 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 ']'
++ '[' 16777232:1645154258 '!=' 16777232:1645154258 ']'
++ '[' 16777232:1645154259 '!=' 16777232:1645154259 ']'
++ fm_pr_regular_destination_on_device_or_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh device=16777232
++ fm_pr_regular_destination_or_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ mv -f -- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.fm-pr-poll-check.yLtjal /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ FM_PR_POLL_CHECK_TMP=
++ fm_pr_poll_artifacts_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state task-a {run-worktree}/bin/fm-pr-poll.sh
++ local state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state id=task-a template={run-worktree}/bin/fm-pr-poll.sh data_identity check_identity
++ fm_pr_poll_artifacts_content_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state task-a {run-worktree}/bin/fm-pr-poll.sh
++ local state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state id=task-a template={run-worktree}/bin/fm-pr-poll.sh state_device check data registration meta data_hash template_hash
++ fm_pr_task_id_valid task-a
++ local id=task-a
++ fm_task_id_path_safe task-a
++ local id=task-a
++ local LC_ALL=C
++ case "$id" in
++ '[' -d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ state_device=16777232
++ check=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ data=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ registration=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ meta=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta
++ fm_pr_private_file_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh 600 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh mode=600 device=16777232
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
+++ fm_pr_file_mode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %Lp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ '[' 600 = 600 ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ '[' 16777232 = 16777232 ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
++ '[' 1 = 1 ']'
++ fm_pr_private_file_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll 600 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll mode=600 device=16777232
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
+++ fm_pr_file_mode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %Lp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ '[' 600 = 600 ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ '[' 16777232 = 16777232 ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ '[' 1 = 1 ']'
++ fm_pr_private_file_valid /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration 600 16777232
++ local path=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration mode=600 device=16777232
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
+++ fm_pr_file_mode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %Lp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ '[' 600 = 600 ']'
+++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ '[' 16777232 = 16777232 ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ '[' 1 = 1 ']'
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta
++ '[' 1 = 1 ']'
++ '[' -f {run-worktree}/bin/fm-pr-poll.sh ']'
++ '[' '!' -L {run-worktree}/bin/fm-pr-poll.sh ']'
++ fm_pr_poll_data_parse /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
++ local file=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll provider url host path number
++ FM_PR_DATA_PROVIDER=
++ FM_PR_DATA_URL=
++ FM_PR_DATA_HOST=
++ FM_PR_DATA_PATH=
++ FM_PR_DATA_NUMBER=
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ exec
++ IFS=
++ read -r provider
++ IFS=
++ read -r url
++ IFS=
++ read -r host
++ IFS=
++ read -r path
++ IFS=
++ read -r number
++ IFS=
++ read -r _extra
++ exec
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ '[' github = github ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
++ FM_PR_DATA_PROVIDER=github
++ FM_PR_DATA_URL=https://github.com/o/r/pull/1
++ FM_PR_DATA_HOST=github.com
++ FM_PR_DATA_PATH=o/r
++ FM_PR_DATA_NUMBER=1
+++ fm_pr_sha256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ command -v shasum
+++ shasum -a 256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ awk '{print $1}'
++ data_hash=b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634
+++ fm_pr_sha256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
+++ command -v shasum
+++ shasum -a 256 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
+++ awk '{print $1}'
++ template_hash=820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61
++ fm_pr_poll_registration_parse /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration
++ local file=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration version id provider url host path number data_hash template_hash data_identity check_identity
++ FM_PR_REG_ID=
++ FM_PR_REG_PROVIDER=
++ FM_PR_REG_URL=
++ FM_PR_REG_HOST=
++ FM_PR_REG_PATH=
++ FM_PR_REG_NUMBER=
++ FM_PR_REG_DATA_HASH=
++ FM_PR_REG_TEMPLATE_HASH=
++ FM_PR_REG_DATA_IDENTITY=
++ FM_PR_REG_CHECK_IDENTITY=
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ exec
++ IFS=
++ read -r version
++ IFS=
++ read -r id
++ IFS=
++ read -r provider
++ IFS=
++ read -r url
++ IFS=
++ read -r host
++ IFS=
++ read -r path
++ IFS=
++ read -r number
++ IFS=
++ read -r data_hash
++ IFS=
++ read -r template_hash
++ IFS=
++ read -r data_identity
++ IFS=
++ read -r check_identity
++ IFS=
++ read -r _extra
++ exec
++ '[' fm-pr-poll-registration-v2 = fm-pr-poll-registration-v2 ']'
++ fm_pr_task_id_valid task-a
++ local id=task-a
++ fm_task_id_path_safe task-a
++ local id=task-a
++ local LC_ALL=C
++ case "$id" in
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ '[' github = github ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
++ [[ b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 =~ ^[0-9a-f]{64}$ ]]
++ [[ 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 =~ ^[0-9a-f]{64}$ ]]
++ [[ 16777232:1645154258 =~ ^[0-9]+:[0-9]+$ ]]
++ [[ 16777232:1645154259 =~ ^[0-9]+:[0-9]+$ ]]
++ FM_PR_REG_ID=task-a
++ FM_PR_REG_PROVIDER=github
++ FM_PR_REG_URL=https://github.com/o/r/pull/1
++ FM_PR_REG_HOST=github.com
++ FM_PR_REG_PATH=o/r
++ FM_PR_REG_NUMBER=1
++ FM_PR_REG_DATA_HASH=b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634
++ FM_PR_REG_TEMPLATE_HASH=820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61
++ FM_PR_REG_DATA_IDENTITY=16777232:1645154258
++ FM_PR_REG_CHECK_IDENTITY=16777232:1645154259
++ '[' task-a = task-a ']'
++ '[' github = github ']'
++ '[' https://github.com/o/r/pull/1 = https://github.com/o/r/pull/1 ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
++ '[' b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 = b593f150bebb690e819063b53eeb0561a52c939a1c070fb0134aeb3681df3634 ']'
++ '[' 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 = 820527122387591c2b17c5888aff4d461ffbd0814542b6e4645abb4f6b40fc61 ']'
++ fm_pr_metadata_identity_parse /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta
++ local file=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta line value pr_count=0 seen_pr=0 post_pr_invalid=0
++ FM_PR_META_PROVIDER=
++ FM_PR_META_URL=
++ FM_PR_META_HOST=
++ FM_PR_META_PATH=
++ FM_PR_META_NUMBER=
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta ']'
+++ fm_pr_file_link_count /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta
++++ uname
+++ '[' Darwin = Darwin ']'
+++ /usr/bin/stat -f %l /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta
++ '[' 1 = 1 ']'
++ IFS=
++ read -r line
++ case "$line" in
++ '[' 0 -eq 0 ']'
++ IFS=
++ read -r line
++ case "$line" in
++ '[' 0 -eq 0 ']'
++ IFS=
++ read -r line
++ case "$line" in
++ pr_count=1
++ '[' 1 -eq 1 ']'
++ value=https://github.com/o/r/pull/1
++ fm_pr_url_parse https://github.com/o/r/pull/1
++ local raw=https://github.com/o/r/pull/1 pattern host path
++ local LC_ALL=C
++ FM_PR_PROVIDER=
++ FM_PR_URL=
++ FM_PR_HOST=
++ FM_PR_PATH=
++ FM_PR_OWNER=
++ FM_PR_REPO=
++ FM_PR_NUMBER=
++ pattern='^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$'
++ [[ https://github.com/o/r/pull/1 =~ ^https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)$ ]]
++ host=github.com
++ fm_github_host_allowed github.com
++ local host=github.com file line
++ local LC_ALL=C
++ '[' -n github.com ']'
++ '[' github.com '!=' github.com ']'
++ return 0
++ [[ o != *--* ]]
++ '[' r '!=' . ']'
++ '[' r '!=' .. ']'
++ FM_PR_PROVIDER=github
++ FM_PR_URL=https://github.com/o/r/pull/1
++ FM_PR_HOST=github.com
++ FM_PR_PATH=o/r
++ FM_PR_OWNER=o
++ FM_PR_REPO=r
++ FM_PR_NUMBER=1
++ return 0
++ FM_PR_META_PROVIDER=github
++ FM_PR_META_URL=https://github.com/o/r/pull/1
++ FM_PR_META_HOST=github.com
++ FM_PR_META_PATH=o/r
++ FM_PR_META_NUMBER=1
++ seen_pr=1
++ IFS=
++ read -r line
++ '[' -n '' ']'
++ '[' 1 -eq 1 ']'
++ '[' 0 -eq 0 ']'
++ '[' -n https://github.com/o/r/pull/1 ']'
++ '[' github = github ']'
++ '[' https://github.com/o/r/pull/1 = https://github.com/o/r/pull/1 ']'
++ '[' github.com = github.com ']'
++ '[' o/r = o/r ']'
++ '[' 1 = 1 ']'
+++ fm_pr_file_identity /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ local device inode
++++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ device=16777232
++++ fm_pr_file_inode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %i /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll
+++ inode=1645154258
+++ '[' -n 16777232 ']'
+++ '[' -n 1645154258 ']'
+++ printf '%s:%s\n' 16777232 1645154258
++ data_identity=16777232:1645154258
+++ fm_pr_file_identity /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
+++ local device inode
++++ fm_pr_file_device /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
+++ device=16777232
++++ fm_pr_file_inode /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
+++++ uname
++++ '[' Darwin = Darwin ']'
++++ /usr/bin/stat -f %i /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh
+++ inode=1645154259
+++ '[' -n 16777232 ']'
+++ '[' -n 1645154259 ']'
+++ printf '%s:%s\n' 16777232 1645154259
++ check_identity=16777232:1645154259
++ '[' 16777232:1645154258 = 16777232:1645154258 ']'
++ '[' 16777232:1645154259 = 16777232:1645154259 ']'
++ add_stop_custom_check /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once
++ local dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once state
++ state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ printf '#!/usr/bin/env bash\nprintf "stop-cycle\\n"\n'
++ chmod 0700 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/z-stop.check.sh
++ FM_HOME=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home
++ {run-worktree}/bin/fm-check-register.sh z-stop
++ set +e
++ FM_TEST_GH_STATE=MERGED
++ run_watcher_bounded /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin
++ rc=0
++ set -e
++ '[' 0 -eq 0 ']'
+++ cat /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/watch-1.out
++ first='check: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh: merged'
++ case "$first" in
++ ack_watcher_cycle /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ local state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state err sequence generation
++ err=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.test-wake-drain.err
++ FM_STATE_OVERRIDE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ {run-worktree}/bin/fm-wake-drain.sh
+++ sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through \([0-9][0-9]*\) --recovery-generation [A-Za-z0-9._-][A-Za-z0-9._-]*$/\1/p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.test-wake-drain.err
++ sequence=1
+++ sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.test-wake-drain.err
++ generation=88937.1795997471.7E3Zo8
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.test-wake-drain.err
++ '[' -n 1 ']'
++ '[' -n 88937.1795997471.7E3Zo8 ']'
++ FM_STATE_OVERRIDE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state
++ {run-worktree}/bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 88937.1795997471.7E3Zo8
++ assert_poll_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state task-a
++ local state=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state id=task-a suffix
++ for suffix in check.sh pr-poll pr-poll-registration pr-poll-retirement
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.check.sh ']'
++ for suffix in check.sh pr-poll pr-poll-registration pr-poll-retirement
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll ']'
++ for suffix in check.sh pr-poll pr-poll-registration pr-poll-retirement
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-registration ']'
++ for suffix in check.sh pr-poll pr-poll-registration pr-poll-retirement
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-retirement ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.pr-poll-retirement ']'
+++ cat /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/task-a.meta
++ '[' 'window=fm-task-a
+worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt
+pr=https://github.com/o/r/pull/1' = 'window=fm-task-a
+worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/wt
+pr=https://github.com/o/r/pull/1' ']'
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.last-check
++ set +e
++ FM_TEST_GH_STATE=MERGED
++ run_watcher_bounded /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/fakebin
++ rc=0
++ set -e
++ '[' 0 -eq 0 ']'
+++ cat /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/watch-2.out
++ second='check: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/z-stop.check.sh: stop-cycle'
++ case "$second" in
++ grep -F 'task-a.check.sh: merged' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/watch-2.out
+++ printf '\tcheck\ttask-a.check.sh\t'
++ grep '	check	task-a.check.sh	' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/merged-retirement-once/home/state/.wake-queue
++ pass 'validated merged polls notify once and retire before the next watcher cycle'
++ printf 'ok - %s\n' 'validated merged polls notify once and retire before the next watcher cycle'
++ echo SUBSET_DONE
++ fm_test_cleanup
++ local d
++ fm_test_reap_watchers
++ local state lock_home 'seen=
+'
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.83371.nVr8cO ']'
++ IFS=
++ read -r state
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.83371.nVr8cO
++ fm_test_reap_procevent_homes
++ local home claim_root 'seen=
+'
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.83371.R3ql6I ']'
++ IFS='	'
++ read -r home claim_root
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.83371.R3ql6I
++ for d in '"${FM_TEST_CLEANUP_DIRS[@]:-}"'
++ '[' -n '' ']'
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.83371.F6YIkJ ']'
++ IFS=
++ read -r d
++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE ']'
++ fm_test_reap_root_processes /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
++ local root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE chain pid pids signal i
++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE ']'
++ '[' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE '!=' / ']'
++ chain=' '
++ pid=83371
++ '[' -n 83371 ']'
++ '[' 83371 -gt 1 ']'
++ chain=' 83371 '
+++ ps -o ppid= -p 83371
+++ tr -d '[:space:]'
++ pid=83328
++ '[' -n 83328 ']'
++ '[' 83328 -gt 1 ']'
++ chain=' 83371 83328 '
+++ ps -o ppid= -p 83328
+++ tr -d '[:space:]'
++ pid=83011
++ '[' -n 83011 ']'
++ '[' 83011 -gt 1 ']'
++ chain=' 83371 83328 83011 '
+++ ps -o ppid= -p 83011
+++ tr -d '[:space:]'
++ pid=30433
++ '[' -n 30433 ']'
++ '[' 30433 -gt 1 ']'
++ chain=' 83371 83328 83011 30433 '
+++ ps -o ppid= -p 30433
+++ tr -d '[:space:]'
++ pid=1498
++ '[' -n 1498 ']'
++ '[' 1498 -gt 1 ']'
++ chain=' 83371 83328 83011 30433 1498 '
+++ ps -o ppid= -p 1498
+++ tr -d '[:space:]'
++ pid=1
++ '[' -n 1 ']'
++ '[' 1 -gt 1 ']'
++ for signal in TERM KILL
++ i=0
++ '[' 0 -lt 20 ']'
+++ ps -ww -eo pid=,args=
+++ FM_TEST_REAP_ROOT=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE/
+++ awk -v 'chain= 83371 83328 83011 30433 1498 ' 'index($0, ENVIRON["FM_TEST_REAP_ROOT"]) && index(chain, " " $1 " ") == 0 { print $1 }'
++ pids=
++ '[' -n '' ']'
++ return 0
++ fm_test_remove_tree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
++ local dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
++ '[' -d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE ']'
++ find /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE -type d -exec chmod u+rwx '{}' +
++ rm -rf /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-pr-check-security.DPcAfE
++ IFS=
++ read -r d
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.83371.F6YIkJ
