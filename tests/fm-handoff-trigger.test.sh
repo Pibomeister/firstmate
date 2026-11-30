@@ -796,6 +796,11 @@ test_capture_is_the_default_before_the_drift_cap() {
         and contains("do not hand off") and contains("Compactions so far: 0")
         and contains("planned fresh start comes after 4")' >/dev/null \
     || fail "the capture instruction must name the durable records, the re-entry card, the re-check, and the drift cap: $out"
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.additionalContext
+      | contains("Capture first, before you start any new work")
+        and contains("file anything new at once")
+        and contains("unless a compaction fails")' >/dev/null \
+    || fail "the capture instruction must put the capture before new work and name the failed-compaction fallback: $out"
   assert_equals 0 "$(stop_rc s-capture "$t")" "a capture firing never gates the stop"
   expect_silent "$(run_hook "$PRIMARY" s-capture "$t")" "the capture fires once per cycle"
   boundary "$t"
