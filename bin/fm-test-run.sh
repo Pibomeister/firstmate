@@ -469,6 +469,7 @@ family_for_basename_var() {
     fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
     fm-rsi-conflicts.test.sh|fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
     fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
+    fm-closeout.test.sh|fm-task-reap.test.sh|\
     fm-x-mode.test.sh)
       REPLY_FAMILY=pr-forge
       ;;
@@ -855,6 +856,7 @@ tests/fm-classify-decision-key.test.sh 4835
 tests/fm-claude-stop-autoarm-live-e2e.test.sh 68
 tests/fm-claude-stop-autoarm.test.sh 61708
 tests/fm-claude-trust.test.sh 20790
+tests/fm-closeout.test.sh 79000
 tests/fm-cmux-claude-composer-live-e2e.test.sh 84
 tests/fm-codex-catalog-live-e2e.test.sh 55
 tests/fm-codex-continuity-live-e2e.test.sh 82
@@ -1079,6 +1081,7 @@ tests/fm-tangle-guard.test.sh 14296
 tests/fm-task-budget-live-e2e.test.sh 54
 tests/fm-task-budget.test.sh 43903
 tests/fm-task-delivery.test.sh 79979
+tests/fm-task-reap.test.sh 31500
 tests/fm-task-inbox-codex-busy-live-e2e.test.sh 54
 tests/fm-task-inbox.test.sh 142283
 tests/fm-tasks-axi.test.sh 3140
@@ -2070,8 +2073,16 @@ families_for_changed_path() {
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-procevent-quota.test.sh"
       ;;
+    bin/fm-closeout.sh)
+      printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
+    bin/fm-task-reap.sh)
+      printf '%s\n' "__script__:fm-task-reap.test.sh"
+      printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
     bin/fm-teardown.sh)
       printf '%s\n' pr-forge
+      printf '%s\n' "__script__:fm-closeout.test.sh"
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
       ;;
     bin/fm-merge-review.sh)
