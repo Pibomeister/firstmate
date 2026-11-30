@@ -404,8 +404,25 @@ test_ship_mode_is_explicit_not_registry() {
   brief="$home/data/brief-explicit-a5/brief.md"
   grep -qx "Delivery contract: mode=no-mistakes" "$brief" \
     || fail "registered direct-PR posture overrode the explicit --mode"
-  assert_grep "Firstmate will then instruct you to run /no-mistakes" "$brief" \
+  assert_grep "start validation yourself in the same turn" "$brief" \
     "explicit no-mistakes brief did not render the pipeline definition of done"
+  # The worker starts its own run: no rendered no-mistakes variant leaves it
+  # waiting for a firstmate go after the implementation commit.
+  local variant
+  for variant in "" "--pr manual" "--forge gerrit"; do
+    # shellcheck disable=SC2086 # the variant is a deliberate word list
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "brief-selfstart-${variant//[^a-z]/}" direct-proj --mode no-mistakes $variant >/dev/null 2>&1 \
+      || fail "no-mistakes brief (${variant:-default}) should scaffold"
+    brief="$home/data/brief-selfstart-${variant//[^a-z]/}/brief.md"
+    assert_grep "without stopping or waiting for firstmate, start validation yourself" "$brief" \
+      "no-mistakes brief (${variant:-default}) did not hand validation to the worker"
+    assert_no_grep "Firstmate will then instruct you to run /no-mistakes" "$brief" \
+      "no-mistakes brief (${variant:-default}) still tells the worker to wait for a go"
+    # shellcheck disable=SC2016 # the backticks are literal brief text
+    assert_no_grep 'append `done [at=<epoch>]: {summary}` to the status file and stop' "$brief" \
+      "no-mistakes brief (${variant:-default}) still stops on a pre-validation done"
+  done
+  brief="$home/data/brief-explicit-a5/brief.md"
 
   # An unregistered project is not a blocker either, because nothing is looked up.
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-explicit-a6 never-registered --mode local-only >/dev/null 2>&1 \
