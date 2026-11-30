@@ -451,7 +451,11 @@ fm_nm_driving_block() {  # <forge|no-ci> <task-id>
   # The ship branch is the caller's `branch` local (fm_dod_block /
   # fm_dod_manual_pr_block). This function's signature stays <forge|no-ci> <task-id>.
   printf -v branch_q '%q' "${branch:-}"
-  drive_block="Start the run or answer a gate with \`--wait 1s\` so the call returns promptly; handle any gate or outcome it already returned.
+  drive_block="Start the run or answer a gate with \`--wait 60s\`, never shorter; handle any gate or outcome it already returned.
+\`error: wait of 1m0s elapsed\` with exit 1 is the normal return while the run works, not a failure or an obstacle.
+If its help says to re-run \`no-mistakes axi run\`, the response was recorded: arm the listener below.
+If its help says to re-run \`no-mistakes axi respond\`, nothing was sent: confirm with \`no-mistakes axi status\` that the same gate is still parked, then send the same response again.
+For a call killed with no output, \`no-mistakes axi status\` decides: a run still parked at the same gate and round still owes that response.
 When the run is still working, arm its completion listener with \`FM_HOME=$home_q $adapter_q arm $task_q\`.
 Only after the listener confirms it is armed, declare one paused wait naming the run and the next gate or outcome, then end your turn.
 The existing watcher delivers the captured drive return through your steering inbox; do not poll the run, the inbox, or a background shell while waiting.
