@@ -518,11 +518,13 @@ fm_backend_herdr_client_memo_path() {  # <session> <out-var>
 }
 
 # fm_backend_herdr_client_memo_adopt: adopt the memo's client for <session>
-# when it is still a candidate on this PATH; otherwise change nothing.
+# when it is still a candidate on this PATH; otherwise change nothing. Callers
+# such as fm-spawn run under `set -e`, so an absent or unreadable memo must
+# return 0 rather than end the caller.
 fm_backend_herdr_client_memo_adopt() {  # <session>
   local session=$1 memo bin=''
   fm_backend_herdr_client_memo_path "$session" memo || return 0
-  { IFS= read -r bin < "$memo"; } 2>/dev/null
+  { IFS= read -r bin < "$memo"; } 2>/dev/null || true
   [ -n "$bin" ] && fm_backend_herdr_client_on_path "$bin" || return 0
   FM_BACKEND_HERDR_BIN=$bin
   FM_BACKEND_HERDR_CLIENT_SESSION=$session

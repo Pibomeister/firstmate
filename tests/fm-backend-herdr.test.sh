@@ -1213,6 +1213,21 @@ test_cli_client_memo_is_not_written_on_the_happy_path() {
   pass "herdr client selection: a healthy call writes no memo, and a selection never creates a state directory"
 }
 
+# fm-spawn and other callers run under `set -e`, so reaching a client through a
+# home whose state directory holds no memo yet must never end the caller.
+test_cli_client_memo_absence_never_ends_a_set_e_caller() {
+  local dir out path
+  dir="$TMP_ROOT/client-memo-errexit"; make_herdr_client_pair "$dir"; mkdir -p "$dir/home/state"
+  for path in "$dir/current:$dir/stale" "$dir/stale:$dir/current"; do
+    rm -f "$dir/home/state/.herdr-client.fm-remote"
+    out=$(FM_HOME="$dir/home" run_with_clients "$dir" "$path" \
+      'set -e; fm_backend_herdr_cli fm-remote pane get wCY:p2 >/dev/null 2>&1; echo reached' 2>&1) \
+      || fail "a set -e caller with no memo ($path) ended early: $out"
+    [ "$out" = reached ] || fail "a set -e caller with no memo ($path) should run past the read, got: $out"
+  done
+  pass "herdr client selection: a missing memo never ends a set -e caller, whichever client PATH puts first"
+}
+
 test_client_status_reads_both_status_shapes() {
   local dir out
   dir="$TMP_ROOT/client-status-shapes"; mkdir -p "$dir/bin" "$dir/tools"
@@ -6732,6 +6747,7 @@ test_cli_client_memo_carries_the_selection_across_subshells_and_processes
 test_cli_client_memo_is_ignored_unless_it_names_a_herdr_on_path
 test_cli_client_memo_is_removed_when_reselection_keeps_the_path_client
 test_cli_client_memo_is_not_written_on_the_happy_path
+test_cli_client_memo_absence_never_ends_a_set_e_caller
 test_client_status_reads_both_status_shapes
 test_launcher_identity_absent_without_a_herdr_pane
 test_launcher_identity_absent_when_herdr_env_alone_is_set
