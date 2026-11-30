@@ -1,0 +1,42 @@
+######## mode=clean
+== real tmux tmux 3.6a pane=%0 pane_pid=4933 pred=5007 succ=5020 surv=none
+== process tree before:
+ 4933  4920 bash
+ 5007  4933 claude
+== bin/fm-handoff-close.sh 0123456789abcdef0123456789abcdef
+HANDOFF v1 ts=1795998987 event=predecessor_closed nonce=0123456789abcdef0123456789abcdef attempt=0 pid=5007 handle=tmux:%0 reason=closed
+== exit=0
+== event log:
+HANDOFF v1 ts=1795998987 event=predecessor_closed nonce=0123456789abcdef0123456789abcdef attempt=0 pid=5007 handle=tmux:%0 reason=closed
+== after: pane listed? 0
+predecessor 5007 gone
+successor 5020 alive
+######## mode=survivor
+== real tmux tmux 3.6a pane=%0 pane_pid=18825 pred=19068 succ=19077 surv=19059
+== process tree before:
+18825 18749 bash
+19059 18825 bash
+19068 18825 claude
+== bin/fm-handoff-close.sh 0123456789abcdef0123456789abcdef
+survivor pid=19059 comm=bash
+HANDOFF v1 ts=1795999023 event=predecessor_close_failed nonce=0123456789abcdef0123456789abcdef attempt=0 pid=19068 handle=tmux:%0 reason=tree_present
+== exit=1
+== event log:
+HANDOFF v1 ts=1795999023 event=predecessor_close_failed nonce=0123456789abcdef0123456789abcdef attempt=0 pid=19068 handle=tmux:%0 reason=tree_present
+== after: pane listed? 0
+predecessor 19068 gone
+successor 19077 alive
+survivor 19059 still running (not stopped)
+######## mode=unread
+== real tmux tmux 3.6a pane=%0 pane_pid=48393 pred=48510 succ=48577 surv=none
+== process tree before:
+48393 48355 bash
+48510 48393 claude
+== bin/fm-handoff-close.sh 0123456789abcdef0123456789abcdef
+HANDOFF v1 ts=1795999047 event=predecessor_close_failed nonce=0123456789abcdef0123456789abcdef attempt=0 pid=48510 handle=tmux:%0 reason=tree_unread
+== exit=1
+== event log:
+HANDOFF v1 ts=1795999047 event=predecessor_close_failed nonce=0123456789abcdef0123456789abcdef attempt=0 pid=48510 handle=tmux:%0 reason=tree_unread
+== after: pane listed? 0
+predecessor 48510 gone
+successor 48577 alive
