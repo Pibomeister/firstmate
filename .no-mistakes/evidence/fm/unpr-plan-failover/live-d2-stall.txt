@@ -1,0 +1,11 @@
+check1 rc=0
+stall-watch target=stall1 verdict=progress stalled=no source=fingerprint confidence=- latency_ms=- cost_usd=- action=none
+check2 rc=0
+stall-watch target=stall1 verdict=api_error stalled=yes source=jev confidence=0.91 latency_ms=1000 cost_usd=- action=failover-switched note=jev-tokens=1/1
+reports:
+check: stall1 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.91), but the new session was not seen past its launch screen (task=stall1 from=claude to=codex reason=api_error waiting=launch_screen) - check its terminal rather than relaunching it again
+wake:
+1796078030	1	check	stall-stall1-1796078010	check: stall1 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.91), but the new session was not seen past its launch screen (task=stall1 from=claude to=codex reason=api_error waiting=launch_screen) - check its terminal rather than relaunching it again
+jev log:
+"POST /v1/systemone HTTP/1.1" 200 -
+POST 1847 bytes

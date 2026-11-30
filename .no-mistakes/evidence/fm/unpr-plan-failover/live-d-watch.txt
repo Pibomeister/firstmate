@@ -1,0 +1,2 @@
+check: secondmate smate auto-relaunch failed after recorded endpoint confidently missing: error: refusing fleet lifecycle from inside a no-mistakes gate worktree (~/.no-mistakes/repos/075d7f40c28a.git)
+rc=0

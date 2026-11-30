@@ -1,0 +1,102 @@
+scan rc=0
+subject fm-lab.oMMaLD (/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.oMMaLD)
+  endpoint=tmux:labcap:fm-cap session=00000000-0000-4000-8000-00000000c001 lock_pid=53940 alive=1 instance=match owner=live
+  captain=tmux:labcap:fm-cap moved_at=1796077484
+  pane_static=0s dialog=none usage_limit_autowait=1 composer=unknown turn_running=0 cpu_busy=unknown human_step=none
+  activity_age=unknowns loop=none/0 restart_requested=0 ctx=unknown [footer=unknown derived=unknown owner=none disagreement=-]
+  owed=0 oldest=0s afk=0 daemon=unknown heartbeat_age=2s
+once rc=0 elapsed_secs=68 lock_alive=1 typed_bytes=0
+----- once stdout -----
+----- ledger -----
+1796077536	wd179607753500a6a8	/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.oMMaLD	fm-lab.oMMaLD	usage-limit-autowait	page	pending	the captain session is on a usage-limit auto-wait; the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed
+1796077540	wd179607753500a6a8	/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.oMMaLD	fm-lab.oMMaLD	usage-limit-autowait	page	refused	alerts are off or no alert channel is configured
+1796077545	wd17960775457c3e82	/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.oMMaLD	fm-lab.oMMaLD	quota-guard	warning	done	limit dialog on primary recorded
+1796077554	wd179607754708ab7c	/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.oMMaLD	fm-lab.oMMaLD	usage-limit-autowait	failover	pending	start supervisor failover for the primary; old_pid=53940 handoff=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.oMMaLD/data/watchdog/handoffs/fm-lab.oMMaLD-1160869084-1796077552.md
+1796077567	wd179607754708ab7c	/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.oMMaLD	fm-lab.oMMaLD	usage-limit-autowait	failover	refused	no signed-in account or declared comparable runtime has measured headroom
+----- supervisor log -----
+SUPERVISOR v1 ts=1796077566 event=failover_none scope=primary from=claude:default:unknown reason=claude_pool_exhausted
+----- status -----
+# Firstmate watchdog - Eduardos-MacBook-Pro-2
+updated 2026-11-30T22:26:11Z, scan every 120s, mode act, restart off
+STALE IF NOT UPDATED BY 2026-11-30T22:37:11Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- fm-lab.oMMaLD: USAGE-LIMIT-AUTOWAIT, owed 0, ctx unknown; captain pid 53940 live on tmux:labcap:fm-cap, moved 2026-11-30T22:24:44Z
+
+## Actions since last read (2026-11-30T21:26:11Z)
+- 22:25 fm-lab.oMMaLD page usage-limit-autowait refused
+- 22:25 fm-lab.oMMaLD warning quota-guard done
+- 22:26 fm-lab.oMMaLD failover usage-limit-autowait refused
+
+## Open gaps
+- fm-lab.oMMaLD: supervisor failover found no supported path for the primary: no signed-in account or declared comparable runtime has measured headroom. Nothing was changed; it waits for the reset.
+- fm-lab.oMMaLD: usage-limit auto-wait on fm-lab.oMMaLD not paged: alerts are off or no alert channel is configured
+- fm-lab.oMMaLD: usage-limit auto-wait on fm-lab.oMMaLD; the primary takes no turns until the reset. The watchdog will try a successor; check the failover rows in /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.oMMaLD/state/watchdog/actions.tsv for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually.
+- no model configured; judged symptoms are reported only
+----- gaps / captain -----
+owner=session:00000000-0000-4000-8000-00000000c001
+lock_pid=53940
+session=00000000-0000-4000-8000-00000000c001
+alive=live
+usage_limit_autowait=1
+backend=tmux
+target=labcap:fm-cap
+moved_at=1796077484
+lock_at=1796077484
+checked_at=1796077532
+source=watchdog
+----- ps samples -----
+ 6200 90665 bash bin/fm-control.sh sc-guard-accuracy-1128 relaunch --harness grok --model grok-4.7 --note-file /private/tmp/claude-501/-Users-eduardopicazo-orca-workspaces-firstmate-shipcontent-mate/7d113553-a6b1-4d62-812a-8f29ce96a118/scratchpad/note-sc-guard-accuracy-1128.md
+ 6819  6200 bash bin/fm-control.sh sc-guard-accuracy-1128 relaunch --harness grok --model grok-4.7 --note-file /private/tmp/claude-501/-Users-eduardopicazo-orca-workspaces-firstmate-shipcontent-mate/7d113553-a6b1-4d62-812a-8f29ce96a118/scratchpad/note-sc-guard-accuracy-1128.md
+ 7279  6819 bash bin/fm-control.sh sc-guard-accuracy-1128 relaunch --harness grok --model grok-4.7 --note-file /private/tmp/claude-501/-Users-eduardopicazo-orca-workspaces-firstmate-shipcontent-mate/7d113553-a6b1-4d62-812a-8f29ce96a118/scratchpad/note-sc-guard-accuracy-1128.md
+35943 53885 bash bin/fm-control.sh sc-guard-accuracy-1128 relaunch --harness grok --model grok-4.7 --note-file /private/tmp/claude-501/-Users-eduardopicazo-orca-workspaces-firstmate-shipcontent-mate/7d113553-a6b1-4d62-812a-8f29ce96a118/scratchpad/note-sc-guard-accuracy-1128.md
+49322     1 sh -c for t in sc-gs001i-review-empty-20261124 sc-guard-accuracy-1128; do FM_HOME=~/orca/workspaces/firstmate/shipcontent-mate bin/fm-control.sh $t relaunch --harness grok --model grok-4.7 --note-file /private/tmp/claude-501/-Users-eduardopicazo-orca-workspaces-firstmate-shipcontent-mate/7d113553-a6b1-4d62-812a-8f29ce96a118/scratchpad/note-$t.md; echo "$t exit=$?"; done
+53885 49322 bash bin/fm-control.sh sc-guard-accuracy-1128 relaunch --harness grok --model grok-4.7 --note-file /private/tmp/claude-501/-Users-eduardopicazo-orca-workspaces-firstmate-shipcontent-mate/7d113553-a6b1-4d62-812a-8f29ce96a118/scratchpad/note-sc-guard-accuracy-1128.md
+85374 90665 bash bin/fm-control.sh sc-guard-accuracy-1128 relaunch --harness grok --model grok-4.7 --note-file /private/tmp/claude-501/-Users-eduardopicazo-orca-workspaces-firstmate-shipcontent-mate/7d113553-a6b1-4d62-812a-8f29ce96a118/scratchpad/note-sc-guard-accuracy-1128.md
+90665 35943 bash bin/fm-control.sh sc-guard-accuracy-1128 relaunch --harness grok --model grok-4.7 --note-file /private/tmp/claude-501/-Users-eduardopicazo-orca-workspaces-firstmate-shipcontent-mate/7d113553-a6b1-4d62-812a-8f29ce96a118/scratchpad/note-sc-guard-accuracy-1128.md
+93059 91809 /opt/homebrew/bin/timeout -k 1 30 bash -c \012    status_file=$1\012    shift\012    "$@"\012    command_rc=$?\012    printf "%s\n" "$command_rc" > "$status_file"\012    exit "$command_rc"\012   _ /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.MYRpHx env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u CLAUDE_CONFIG_DIR bash {run-worktree}/bin/fm-supervisor-failover.sh primary /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.oMMaLD/data/watchdog/handoffs/fm-lab.oMMaLD-1160869084-1796077552.md --from-harness claude --from-account unknown
+93222 93059 bash -c \012    status_file=$1\012    shift\012    "$@"\012    command_rc=$?\012    printf "%s\n" "$command_rc" > "$status_file"\012    exit "$command_rc"\012   _ /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.MYRpHx env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u CLAUDE_CONFIG_DIR bash {run-worktree}/bin/fm-supervisor-failover.sh primary /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.oMMaLD/data/watchdog/handoffs/fm-lab.oMMaLD-1160869084-1796077552.md --from-harness claude --from-account unknown
+93525 93222 bash {run-worktree}/bin/fm-supervisor-failover.sh primary /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.oMMaLD/data/watchdog/handoffs/fm-lab.oMMaLD-1160869084-1796077552.md --from-harness claude --from-account unknown
+96816 93525 bash {run-worktree}/bin/fm-supervisor-failover.sh primary /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.oMMaLD/data/watchdog/handoffs/fm-lab.oMMaLD-1160869084-1796077552.md --from-harness claude --from-account unknown
+----- pane -----
+work output
+Usage limit reached. Continuing automatically at 4:00 AM
+❯
+  ? for shortcuts
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

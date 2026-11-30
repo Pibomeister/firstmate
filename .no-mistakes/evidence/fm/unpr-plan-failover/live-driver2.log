@@ -1,0 +1,45 @@
+/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.B9LTx9
+
+== LAB=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9LTx9 raw=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.B9LTx9
+
+== canonicalized
+Initialized empty Git repository in /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9LTx9/wt/.git/
+[main (root-commit) 11d6213] init
+
+== A control generation guard
+READY pane
+static line
+
+== A1 rc=1
+
+== A2 rc=1
+
+== A3 rc=1
+
+== A5 supervisor empty matches empty, quota deadline in the past but positive
+
+== A5 rc=1
+candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin
+candidate harness=codex model=default account=ambient verdict=unknown why=no_time_left_before_the_deadline
+none scope=secondmate:smate from=claude:default:pin reason=no_eligible_runtime
+
+== B2 worker secondmate forwards that same deadline
+
+== B2 rc=1 elapsed=9
+
+== jev
+curl: (7) Failed to connect to 127.0.0.1 port 49749 after 11 ms: Couldn't connect to server
+
+== curl probe failed
+Codex is starting
+please wait
+loading the session
+
+== stall rc=0 0
+
+== watcher one ship window
+API Error: Request rejected (429) · This request would exceed your account rate limit.
+
+== watcher done
+
+== done

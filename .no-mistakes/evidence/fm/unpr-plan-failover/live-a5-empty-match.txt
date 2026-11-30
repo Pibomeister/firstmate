@@ -1,0 +1,4 @@
+A5 rc=1 elapsed deadline=now+45 quota deadline=now-45
+candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin
+candidate harness=codex model=default account=ambient verdict=unknown why=no_time_left_before_the_deadline
+none scope=secondmate:smate from=claude:default:pin reason=no_eligible_runtime

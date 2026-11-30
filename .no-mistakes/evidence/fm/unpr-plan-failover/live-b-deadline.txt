@@ -1,0 +1,6 @@
+B1 rc=1 supervisor_log_before=     628 after=     628
+----- deadline sooner than min relaunch -----
+none task=smate from=claude reason=usage_limit why=deadline_before_supervisor_failover
+B2 rc=1 elapsed_secs=6
+----- deadline forwarded, quota already past -----
+none task=smate from=claude reason=usage_limit why=no_eligible_runtime

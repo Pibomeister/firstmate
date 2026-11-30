@@ -1,0 +1,10 @@
+check: watch1 was relaunched on the next runtime after a rate_limit refusal from its provider, but the new session was not seen past its launch screen (task=watch1 from=claude to=codex reason=rate_limit waiting=launch_screen) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again
+watch rc=0
+----- wake -----
+1796078622	1	check	failover-watch1-1796078621	check: watch1 was relaunched on the next runtime after a rate_limit refusal from its provider, but the new session was not seen past its launch screen (task=watch1 from=claude to=codex reason=rate_limit waiting=launch_screen) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again
+----- standin -----
+standin watch1 relaunch --harness codex --provider-failover --note Provider failover: your previous runtime (claude) ended its turn on a rate_limit refusal from its provider at 2026-11-30T22:43:32Z, so firstmate relaunched this task on codex in the same local copy.
+The local copy, its branch main, its commits, and any uncommitted changes are exactly as the previous worker left them.
+Its newest status events, oldest first:
+
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, whose gates carry over, then continue from that checkpoint.

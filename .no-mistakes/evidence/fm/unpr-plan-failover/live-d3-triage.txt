@@ -1,0 +1,1 @@
+[2026-11-30T16:43:41-0600] provider failover (rate_limit from screen) rc=0: watch1 relaunched task=watch1 from=claude to=codex reason=rate_limit waiting=launch_screen

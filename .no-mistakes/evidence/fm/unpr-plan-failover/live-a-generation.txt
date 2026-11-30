@@ -1,0 +1,20 @@
+A1 rc=3
+----- mismatch (record s100.1, expected empty, SET=1) -----
+error: refusing fleet lifecycle from inside a no-mistakes gate worktree (~/.no-mistakes/repos/075d7f40c28a.git)
+typed bytes: 0
+A2 rc=3
+----- empty record, expected empty, SET=1 -----
+error: refusing fleet lifecycle from inside a no-mistakes gate worktree (~/.no-mistakes/repos/075d7f40c28a.git)
+A3 rc=3
+----- empty record, expected empty, marker unset -----
+error: refusing fleet lifecycle from inside a no-mistakes gate worktree (~/.no-mistakes/repos/075d7f40c28a.git)
+A4 rc=6
+----- supervisor expect empty, record s1 -----
+stale scope=secondmate:smate from=claude:default:pin reason=spawn_gen_changed_since_observed
+A5 rc=3
+----- supervisor expect empty, record empty -----
+candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin
+candidate harness=codex model=default account=ambient verdict=ok scope=all_models remaining=2 runway=projected_exhaustion
+choice scope=secondmate:smate from=claude:default:pin harness=codex model=default account=ambient via=runtime_switch reason=usage_limit verdict=ok scope=all_models remaining=2 runway=projected_exhaustion
+error: refusing fleet lifecycle from inside a no-mistakes gate worktree (~/.no-mistakes/repos/075d7f40c28a.git)
+failed rc=3 scope=secondmate:smate from=claude:default:pin harness=codex model=default account=ambient via=runtime_switch reason=usage_limit verdict=ok scope=all_models remaining=2 runway=projected_exhaustion

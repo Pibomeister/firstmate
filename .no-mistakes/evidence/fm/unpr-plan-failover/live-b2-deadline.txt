@@ -1,0 +1,6 @@
+B2 rc=1 elapsed_secs=9
+----- worker stdout -----
+none task=smate from=claude reason=usage_limit why=no_eligible_runtime
+----- supervisor log -----
+SUPERVISOR v1 ts=1796077989 event=failover_none scope=secondmate:smate from=claude:default:pin reason=usage_limit
+SUPERVISOR v1 ts=1796077998 event=failover_none scope=secondmate:smate from=claude:default:pin reason=usage_limit

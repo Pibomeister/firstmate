@@ -1,0 +1,13 @@
+A1 rc=1 mismatch empty-expected SET=1 record=s100.1
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9LTx9
+error: task shipgen's spawn_gen no longer matches the caller's expected generation; refusing to act on a relaunched worker
+pane still has READY: 1
+A2 rc=1 empty record SET=1
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9LTx9
+error: task shipgen's endpoint reads 'ambiguous' rather than a positively classified state; refusing to send a lifecycle key into an unattributed endpoint
+A3 rc=1 empty record marker unset
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9LTx9
+error: task shipgen's endpoint reads 'ambiguous' rather than a positively classified state; refusing to send a lifecycle key into an unattributed endpoint
+pane after admitted interrupts:
+READY pane
+static line

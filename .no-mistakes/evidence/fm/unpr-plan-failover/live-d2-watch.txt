@@ -1,0 +1,1 @@
+check: stall1 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.91), but the new session was not seen past its launch screen (task=stall1 from=claude to=codex reason=api_error waiting=launch_screen) - check its terminal rather than relaunching it again

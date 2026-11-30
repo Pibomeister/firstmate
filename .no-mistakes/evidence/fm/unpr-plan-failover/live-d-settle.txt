@@ -1,0 +1,103 @@
+boot rc=
+== worker boot1 rc=0
+0
+candidate runtime=codex eligible verdict=unknown why=no_time_left_before_the_deadline
+relaunched task=boot1 from=claude to=codex reason=rate_limit waiting=launch_screen
+pane after boot settle:
+› Ask Codex to do anything
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+trust rc=
+== worker trust1 rc=0
+0
+candidate runtime=codex eligible verdict=unknown why=no_time_left_before_the_deadline
+relaunched task=trust1 from=claude to=codex reason=rate_limit waiting=trust
+pane after trust settle:
+Folder access
+1. Trust and continue
+enter continue · esc back
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+standin argv:
+standin boot1 relaunch --harness codex --provider-failover --note Provider failover: your previous runtime (claude) ended its turn on a rate_limit refusal from its provider at 2026-11-30T22:22:38Z, so firstmate relaunched this task on codex in the same local copy.
+The local copy, its branch main, its commits, and any uncommitted changes are exactly as the previous worker left them.
+Its newest status events, oldest first:
+
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, whose gates carry over, then continue from that checkpoint.
+standin trust1 relaunch --harness codex --provider-failover --note Provider failover: your previous runtime (claude) ended its turn on a rate_limit refusal from its provider at 2026-11-30T22:22:50Z, so firstmate relaunched this task on codex in the same local copy.
+The local copy, its branch main, its commits, and any uncommitted changes are exactly as the previous worker left them.
+Its newest status events, oldest first:
+
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, whose gates carry over, then continue from that checkpoint.
