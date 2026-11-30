@@ -1,0 +1,10 @@
+# real disk: FM_HOME=worktree dir
+/dev/sdd        1055762868 6751708 995307688       1% /
+disk-alarm: level=ok free_kib=995307688 volume={run-worktree}
+rc=0
+
+# uname shim reports Darwin, /System/Volumes/Data missing -> absent, gates allow (macOS path unchanged)
+disk-alarm: level=absent free_kib=unknown volume=/System/Volumes/Data
+rc=0
+disk-alarm: level=absent free_kib=unknown volume=/System/Volumes/Data
+rc=0

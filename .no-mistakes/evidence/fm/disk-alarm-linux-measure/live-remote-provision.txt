@@ -1,0 +1,34 @@
+# host Linux, /System/Volumes/Data present? no
+# case A: parent on /tmp tmpfs: tmpfs              7063024 4920252   2142772      70% /tmp
+disk-alarm: STOP free space on /tmp/fm-live-prov-parent is under 5 GiB (2.0 GiB free); no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1
+home created? no; staging left? 0
+
+# case B: parent on real disk: /dev/sdd        1055762868 6751788 995307608       1% /
+Note: switching to 'e3b15dfd2762dd72795f796ba7c3d75bd2c4c46a'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+provisioned: {run-worktree}/.fm-live-provision-tmp/home projects=0
+rc=0
+marker: disk-alarm
+
+# reading the gate takes for case B parent:
+disk-alarm: level=ok free_kib=995214264 volume={run-worktree}/.fm-live-provision-tmp
+# what a bare call with the not-yet-created home would read (pre-fix provision behaviour):
+disk-alarm: level=unreadable free_kib=unknown volume={run-worktree}/.fm-live-provision-tmp/home2
+disk-alarm: STOP free space on {run-worktree}/.fm-live-provision-tmp/home2 could not be read; no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1

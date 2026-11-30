@@ -1,0 +1,55 @@
+# host: Linux; /System/Volumes/Data exists? no
+# df of temp home for reference:
+tmpfs              7063024 4920248   2142776      70% /tmp
+
+$ env -u FM_TEST_SEAM FM_HOME=$T bin/fm-disk-alarm.sh
+disk-alarm: level=stop free_kib=2142776 volume=/tmp/tmp.FAeKuYZKJ1
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1 is under 5 GiB (2.0 GiB free); no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=0
+
+$ FM_HOME=$T bin/fm-disk-alarm.sh --gate crew
+disk-alarm: level=stop free_kib=2142772 volume=/tmp/tmp.FAeKuYZKJ1
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1 is under 5 GiB (2.0 GiB free); no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1
+
+$ FM_HOME=$T bin/fm-disk-alarm.sh --gate lane
+disk-alarm: level=stop free_kib=2142776 volume=/tmp/tmp.FAeKuYZKJ1
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1 is under 5 GiB (2.0 GiB free); no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1
+
+# FM_HOME unset -> HOME used
+disk-alarm: level=stop free_kib=2142776 volume=/tmp/tmp.FAeKuYZKJ1
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1 is under 5 GiB (2.0 GiB free); no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=0
+
+# adversarial: missing FM_HOME
+disk-alarm: level=unreadable free_kib=unknown volume=/tmp/tmp.FAeKuYZKJ1/nope
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1/nope could not be read; no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1
+disk-alarm: level=unreadable free_kib=unknown volume=/tmp/tmp.FAeKuYZKJ1/nope
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1/nope could not be read; no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1
+
+# adversarial: FM_HOME is a file
+disk-alarm: level=unreadable free_kib=unknown volume=/tmp/tmp.FAeKuYZKJ1/f
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1/f could not be read; no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1
+
+# adversarial: FM_DISK_ALARM_VOLUME without seam is inert
+disk-alarm: level=stop free_kib=2142776 volume=/tmp/tmp.FAeKuYZKJ1
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1 is under 5 GiB (2.0 GiB free); no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=0
+
+# seam armed still overrides (no fallback): missing seam volume -> absent
+disk-alarm: level=absent free_kib=unknown volume=/tmp/tmp.FAeKuYZKJ1/nope
+rc=0
+
+# df reporting low space (PATH-shim df, real script) -> stop
+disk-alarm: level=stop free_kib=1048576 volume=/tmp/tmp.FAeKuYZKJ1
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1 is under 5 GiB (1.0 GiB free); no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1
+
+# df failing -> unreadable
+disk-alarm: level=unreadable free_kib=unknown volume=/tmp/tmp.FAeKuYZKJ1
+disk-alarm: STOP free space on /tmp/tmp.FAeKuYZKJ1 could not be read; no new lane, worktree, or gate. Place this work on another host or cloud. Do not retry it on this host.
+rc=1
