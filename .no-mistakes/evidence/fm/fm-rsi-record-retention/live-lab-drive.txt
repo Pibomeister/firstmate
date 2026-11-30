@@ -1,0 +1,28 @@
+## keep + remove live records (what teardown does)
+task-records/p.1796058211/p.inbox/handled/001.msg
+task-records/p.1796058211/p.meta
+task-records/p.1796058211/p.status
+task-records/q.1796058211/q.inbox/handled/001.msg
+task-records/q.1796058211/q.inbox/handled/002.msg
+task-records/q.1796058211/q.meta
+task-records/q.1796058211/q.status
+task-records/r1.1796058211/r1.meta
+task-records/r1.1796058211/r1.status
+task-records/r2.1796058211/r2.meta
+task-records/r2.1796058211/r2.status
+## BASE instrument (ead545f9) after cleanup
+{"number":10,"reached_green":null,"interventions_before_green":null}
+{"number":11,"reached_green":null,"interventions_before_green":null}
+{"number":12,"reached_green":null,"interventions_before_green":null}
+## NEW instrument after cleanup
+exit 0
+{"number":10,"reached_green":true,"interventions_before_green":0}
+{"number":11,"reached_green":true,"interventions_before_green":1}
+{"number":12,"reached_green":null,"interventions_before_green":null}
+## fm-rsi-measure on the filled reading
+intervention_free repo=acme/widget free=1 completed=2 missing=1
+## adversarial: bad id, symlinked archive
+fm-task-records: invalid task id: ../evil 2
+exit 2
+fm-task-records: unsafe task-record archive: /tmp/fm-lab.0xJFJP/state/task-records
+exit 1

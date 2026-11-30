@@ -6,3 +6,4 @@ ok - records kept after cleanup are read, newest entry first, and ambiguity stay
 ok - a green done line resolves the task when its meta records no pull request
 ok - the worker's own completion-listener deliveries are not interventions
 FM_TEST_COMPLETE
+exit 0

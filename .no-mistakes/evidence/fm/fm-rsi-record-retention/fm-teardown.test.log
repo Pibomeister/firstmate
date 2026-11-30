@@ -180,3 +180,4 @@ ok - a process spawned during grace is reaped on a later pass
 ok - persistent leaked processes refuse teardown after bounded retries
 ok - a process exiting during identity lookup does not block teardown
 ok - the run abort and the leaked-process reap both complete before the destructive worktree return
+exit 0

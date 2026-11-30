@@ -5,3 +5,4 @@ ok - symlinked sources and a symlinked archive are never followed
 ok - retention removes only entries past their age
 ok - usage refusals and help
 FM_TEST_COMPLETE
+exit 0

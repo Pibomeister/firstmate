@@ -4,3 +4,4 @@ ok - missing review-round and intervention fields stay out of the rates
 ok - duplicate rows and malformed timestamps refuse
 ok - help succeeds and a bare invocation refuses
 FM_TEST_COMPLETE
+exit 0
