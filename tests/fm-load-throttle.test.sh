@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Behavior tests for host-load throttling of the monitoring paths:
-# bin/fm-load-lib.sh interval math, bin/fm-fleet-snapshot.sh single-flight,
+# bin/fm-load-lib.sh load factor, bin/fm-fleet-snapshot.sh single-flight,
 # and bin/fm-heartbeat.sh skipping a publication inside the throttled
 # interval. Load is injected only through the FM_LOAD_FILE test seam.
 set -u
@@ -28,33 +28,25 @@ export FM_LOAD_FILE="$LOAD_FILE"
 
 set_load() { printf '%s 0.00 0.00\n' "$1" > "$LOAD_FILE"; }
 
-load_interval() {  # <base>
-  bash -c '. "$1/bin/fm-load-lib.sh"; fm_load_interval "$2"' _ "$ROOT" "$1"
+load_factor() {
+  bash -c '. "$1/bin/fm-load-lib.sh"; fm_load_factor' _ "$ROOT"
 }
 
-test_interval_math() {
+test_load_factor() {
   set_load 10.00
-  assert_equals 15 "$(FM_LOAD_FILE="$LOAD_FILE" load_interval 15)" \
-    "a calm load kept the base interval"
+  assert_equals 1 "$(load_factor)" "a calm load throttled monitoring"
   set_load 200.00
-  assert_equals 15 "$(FM_LOAD_FILE="$LOAD_FILE" load_interval 15)" \
-    "load exactly at the threshold kept the base interval"
+  assert_equals 1 "$(load_factor)" "load exactly at the threshold throttled monitoring"
   set_load 200.01
-  assert_equals 60 "$(FM_LOAD_FILE="$LOAD_FILE" load_interval 15)" \
-    "load above the threshold did not quadruple the interval"
-  set_load 999.00
-  assert_equals 2400 "$(FM_LOAD_FILE="$LOAD_FILE" load_interval 600)" \
-    "an extreme load did not quadruple a larger base interval"
+  assert_equals 4 "$(load_factor)" "load above the threshold did not quadruple monitoring intervals"
   printf 'not-a-load\n' > "$LOAD_FILE"
-  assert_equals 15 "$(FM_LOAD_FILE="$LOAD_FILE" load_interval 15)" \
-    "an unreadable load throttled the interval instead of leaving it alone"
+  assert_equals 1 "$(load_factor)" "an unreadable load throttled monitoring"
   rm -f "$LOAD_FILE"
-  assert_equals 15 "$(FM_LOAD_FILE="$LOAD_FILE" load_interval 15)" \
-    "a missing load seam file throttled the interval instead of leaving it alone"
+  assert_equals 1 "$(load_factor)" "a missing load seam file throttled monitoring"
   # shellcheck disable=SC2016 # $1 is the inner bash -c positional, expanded there.
-  assert_equals 15 "$(env -u FM_LOAD_FILE bash -c '. "$1/bin/fm-load-lib.sh"; fm_load_interval 15' _ "$ROOT")" \
+  assert_equals 1 "$(env -u FM_LOAD_FILE bash -c '. "$1/bin/fm-load-lib.sh"; fm_load_factor' _ "$ROOT")" \
     "the test seam without a load file read the host load instead of staying unthrottled"
-  pass "load interval follows the threshold and ignores an unreadable load"
+  pass "load factor follows the threshold and ignores an unreadable load"
 }
 
 make_home() {  # <name>
@@ -328,6 +320,11 @@ test_home_summary_skips_cycle_behind_running_snapshot() {
     || fail "a summary refresh skipped behind another snapshot entered failure backoff"
   [ ! -s "$home/state/.home-summary-refresh.log" ] \
     || fail "a summary refresh skipped behind another snapshot logged a failure: $(cat "$home/state/.home-summary-refresh.log")"
+  FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=3 FM_HOME_SUMMARY_IF_IDLE=1 "$SUMMARY" --best-effort \
+    >/dev/null 2>&1; rc=$?
+  expect_code 75 "$rc" "the watcher's summary try behind another snapshot did not report the skip for a retry"
+  [ ! -e "$home/state/.home-summary-refresh.backoff" ] && [ ! -s "$home/state/.home-summary-refresh.log" ] \
+    || fail "the watcher's summary try skipped behind another snapshot recorded a failure"
   FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=3 "$SUMMARY" \
     >/dev/null 2>"$TMP_ROOT/summary-overlap-direct.err"; rc=$?
   expect_code 75 "$rc" "a direct summary refresh behind another snapshot did not report the skip"
@@ -350,7 +347,7 @@ test_home_summary_skips_cycle_behind_running_snapshot() {
 }
 
 fm_test_run \
-  test_interval_math \
+  test_load_factor \
   test_snapshot_single_flight \
   test_snapshot_releases_lock_on_normal_exit \
   test_snapshot_unbounded_caller_waits_for_holder \

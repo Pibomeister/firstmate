@@ -5455,28 +5455,35 @@ fi
 # signal, it launches only when both the ledger and this watcher's last launch
 # are older than the idle gap drawn at that launch, scaled by the current load
 # factor, so a stale ledger cannot cause launches on every poll.
+# A launch that exits 75 (another fleet snapshot was running) published
+# nothing, so the next poll launches again regardless of gap or load pacing.
 # fm-home-summary-refresh.sh's header owns whether an attempt is skipped.
 HOME_SUMMARY_PID=
 HOME_SUMMARY_LAST=0
 HOME_SUMMARY_GAP=$HOME_SUMMARY_INTERVAL
+HOME_SUMMARY_RETRY=0
+home_summary_reap() {
+  local rc=0
+  [ -n "$HOME_SUMMARY_PID" ] || return 0
+  ! kill -0 "$HOME_SUMMARY_PID" 2>/dev/null || return 0
+  wait "$HOME_SUMMARY_PID" || rc=$?
+  HOME_SUMMARY_PID=
+  [ "$rc" -ne 75 ] || HOME_SUMMARY_RETRY=1
+}
 home_summary_refresh_detached() {
   local now factor
-  if [ -n "$HOME_SUMMARY_PID" ]; then
-    if kill -0 "$HOME_SUMMARY_PID" 2>/dev/null; then
-      return 0
-    fi
-    wait "$HOME_SUMMARY_PID" || true
-    HOME_SUMMARY_PID=
-  fi
+  home_summary_reap
+  [ -z "$HOME_SUMMARY_PID" ] || return 0
   fm_watch_now now
   factor=$(fm_load_factor)
-  if [ "$factor" -gt 1 ] && [ "$HOME_SUMMARY_LAST" -gt 0 ] \
+  if [ "$HOME_SUMMARY_RETRY" -eq 0 ] && [ "$factor" -gt 1 ] && [ "$HOME_SUMMARY_LAST" -gt 0 ] \
     && [ $((now - HOME_SUMMARY_LAST)) -lt $(((HOME_SUMMARY_INTERVAL - HOME_SUMMARY_JITTER) * factor)) ]; then
     return 0
   fi
   FM_HOME_SUMMARY_IF_IDLE=1 \
     "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
   HOME_SUMMARY_PID=$!
+  HOME_SUMMARY_RETRY=0
   if [ "$HOME_SUMMARY_LAST" -eq 0 ] && [ "${FM_TEST_SEAM:-0}" = 1 ] && [ -n "${FM_WATCH_RANDOM_SEED:-}" ]; then
     RANDOM=$FM_WATCH_RANDOM_SEED
   fi
@@ -5485,6 +5492,8 @@ home_summary_refresh_detached() {
 }
 home_summary_idle_due() {
   local now gap
+  home_summary_reap
+  [ "$HOME_SUMMARY_RETRY" -eq 0 ] || [ -n "$HOME_SUMMARY_PID" ] || return 0
   fm_watch_now now
   gap=$((HOME_SUMMARY_GAP * $(fm_load_factor)))
   [ $((now - HOME_SUMMARY_LAST)) -ge "$gap" ] \

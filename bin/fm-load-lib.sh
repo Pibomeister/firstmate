@@ -13,8 +13,6 @@
 #   fm_load1             print the 1-minute load average, or fail
 #   fm_load_throttled    succeed when the load is above the threshold
 #   fm_load_factor       print the current interval multiplier (1 or the factor)
-#   fm_load_interval <n> print <n> scaled by the current multiplier; a base
-#                        that is not a positive integer prints unchanged
 #
 # Test seam: with FM_TEST_SEAM=1 the load comes only from FM_LOAD_FILE,
 # whose first word stands in for the 1-minute load, read at every call.
@@ -53,12 +51,4 @@ fm_load_factor() {
   else
     printf '1\n'
   fi
-}
-
-fm_load_interval() {  # <base-seconds>
-  local base=${1:-}
-  case "$base" in
-    ''|*[!0-9]*|0) printf '%s\n' "$base"; return 0 ;;
-  esac
-  printf '%s\n' $(( 10#$base * $(fm_load_factor) ))
 }

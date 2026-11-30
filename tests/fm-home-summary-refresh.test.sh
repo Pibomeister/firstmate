@@ -78,7 +78,7 @@ set_summary_clock() {
   mv "$1/clock.next" "$1/clock"
 }
 
-assert_summary_idle_launches() {  # <jitter|failure|loaded-idle|loaded-status>
+assert_summary_idle_launches() {  # <jitter|failure|busy|loaded-idle|loaded-status>
   local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch beat cycles
   home=$TMP_ROOT/scheduler-$mode
   runs=$home/refresh-starts
@@ -112,6 +112,7 @@ fm_test_refresh_boundary() {
         epoch=${FM_WATCH_NOW:-$(date +%s)}
         printf '%s\n' "$epoch" >> "$FM_TEST_SUMMARY_RUNS"
         [ "$FM_TEST_SUMMARY_MODE" != failure ] || exit 1
+        [ "$FM_TEST_SUMMARY_MODE" != busy ] || [ ! -e "$FM_HOME/busy" ] || exit 75
         jq --argjson epoch "$epoch" '.generated_epoch=$epoch' \
           "$FM_HOME/seed-summary.json" > "$FM_HOME/state/home-summary.next" || exit 1
         mv "$FM_HOME/state/home-summary.next" "$FM_HOME/state/home-summary.json"
@@ -131,6 +132,7 @@ trap 'fm_test_refresh_boundary "$@"' DEBUG
 SH
   interval=30 jitter=25 wanted=2
   [ "$mode" != failure ] || { interval=6; jitter=0; wanted=3; }
+  [ "$mode" != busy ] || { interval=999; jitter=0; wanted=4; : > "$home/busy"; }
   epoch=$(date +%s)
   set_summary_clock "$home" "$epoch"
   printf '10 0.00 0.00\n' > "$home/load"
@@ -214,6 +216,24 @@ SH
         i=$((i + 1))
       done
       [ "$(wc -l < "$runs" | tr -d ' ')" -ge 3 ] || fail "calm summary refreshes never resumed"
+      ;;
+    busy)
+      i=0
+      while [ "$(wc -l < "$runs" | tr -d ' ')" -lt 3 ] && [ "$i" -lt 300 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ "$(wc -l < "$runs" | tr -d ' ')" -ge 3 ] \
+        || fail "a busy summary launch waited for the 999-second idle gap instead of retrying at the next poll"
+      rm -f "$home/busy"
+      i=0
+      while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 300 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -e "$home/state/home-summary.json" ] || fail "the summary never published once the other snapshot finished"
       ;;
     *)
       i=0
@@ -575,6 +595,11 @@ SH
   pass "an unreadable stage file is reported as unreadable"
 }
 
+test_busy_summary_refresh_retries_next_poll() {
+  assert_summary_idle_launches busy
+  pass "a summary launch skipped behind another snapshot retries at the next poll"
+}
+
 test_summary_idle_pacing_follows_load() {
   assert_summary_idle_launches loaded-idle
   pass "summary idle refreshes slow above load 200 and resume ordinary pacing below it"
@@ -866,6 +891,7 @@ test_parent_cancellation
 test_worker_termination_status
 test_summary_idle_pacing_follows_load
 test_summary_status_pacing_follows_load
+test_busy_summary_refresh_retries_next_poll
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false

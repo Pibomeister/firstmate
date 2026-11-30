@@ -49,8 +49,9 @@
 # clears the record. An attempt skipped for a busy lock or active backoff
 # leaves the record unchanged. So does an attempt whose producer found another
 # fleet snapshot running in this home (producer exit 75): the ledger keeps its
-# last good summary, --best-effort exits zero without logging a failure, and a
-# direct call reports it and exits 75.
+# last good summary, --best-effort exits zero without logging a failure (exit 75
+# with FM_HOME_SUMMARY_IF_IDLE=1, so the watcher can retry at its next poll),
+# and a direct call reports it and exits 75.
 # The record is state/.home-summary-refresh.backoff (failures and the next
 # permitted attempt epoch). A direct call without --best-effort bypasses backoff,
 # so tests and diagnostics are never deferred. This is the interim relief
@@ -494,6 +495,9 @@ if [ "$HOME_SUMMARY_MODE" = parent ]; then
   fi
   home_summary_stage_remove "$stage_file"
   stage_file=
+  if [ "$BEST_EFFORT" -eq 1 ] && [ "$HOME_SUMMARY_IF_IDLE" -eq 1 ] && [ "$refresh_rc" -eq 75 ]; then
+    exit 75
+  fi
   if [ "$BEST_EFFORT" -eq 1 ]; then
     if [ "$refresh_rc" -eq 124 ]; then
       parent_error="refresh exceeded its ${HOME_SUMMARY_TIMEOUT}-second deadline${stage_note}"
@@ -554,7 +558,10 @@ fi
 if [ "$refresh_rc" -eq 75 ]; then
   fm_lock_release "$REFRESH_LOCK" || true
   HOME_SUMMARY_LOCK_HELD=0
-  [ "$BEST_EFFORT" -eq 0 ] || exit 0
+  if [ "$BEST_EFFORT" -eq 1 ]; then
+    [ "$HOME_SUMMARY_IF_IDLE" -eq 0 ] || exit 75
+    exit 0
+  fi
   echo 'fm-home-summary-refresh: another fleet snapshot was running in this home; nothing published' >&2
   exit 75
 fi
