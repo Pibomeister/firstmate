@@ -1,0 +1,21 @@
+1..19
+ok - a dirty copy is restored from the second copy and the copy is untouched
+ok - a detached copy is saved on a new salvage branch
+ok - unpushed commits on a clean copy are saved without a snapshot commit
+ok - a clean copy whose head is on the remote needs no snapshot
+ok - with no second-copy host configured, salvage refuses before it writes anything
+ok - an oversized file or snapshot refuses, and only the test seam lowers the limits
+ok - a pending rebase refuses and leaves the copy as it is
+ok - a second copy that does not match or cannot be written refuses
+ok - a salvage branch for other content is never moved, and a repeat run reuses its own
+ok - a pool slot another task claims is never snapshotted
+ok - a nested repository whose files would not be saved refuses
+ok - a copy that changes while salvage runs is refused, not half saved
+ok - an edit stored as a delta against pushed history is saved and restored exactly
+ok - a large file that is staged and unchanged since refuses under the file limit
+ok - a file that is staged and edited again counts once toward the snapshot limit
+ok - a bundle that lacks an object it owes refuses
+ok - a commit pushed only to the local gate mirror is still saved
+ok - a commit whose remote branch was deleted is saved, not treated as pushed
+ok - a remote that cannot be refreshed refuses and leaves the copy as it is
+FM_TEST_COMPLETE

@@ -1,0 +1,63 @@
+== S1 dirty copy: unpushed commits (one pushed only to the gate mirror), deltified edits, deletions, new files, binary, ignored
+  [exit 0] salvage s1: saved on salvage/s1, bundle verified here and on second-mac
+PASS: S1 salvage exits 0
+PASS: S1 copy byte-identical after salvage (files, HEAD, status, index)
+PASS: S1 receipt result=verified
+  receipt:
+    salvage v1 task=s1
+    created_at=2026-11-30T01:18:21Z
+    project=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tXFHgu/projects/s1
+    worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tXFHgu/s1/copy
+    branch=fm/s1
+    head=7b62c4a37820ceea1f4d7065b57bd0442247d5d4
+    tree=39c012bfb943d56f2bf2aae4f3541e809834ae3d
+    unpushed=1
+    salvage_branch=salvage/s1
+    salvage_commit=4908d917344aeb683f5f34862e27ddb1ea06f869
+    snapshot=4908d917344aeb683f5f34862e27ddb1ea06f869
+    bundle=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tXFHgu/data/salvage/s1/s1-4908d917344a.bundle
+    sha256=4f3cd2e91517ffb5b3acb39c88255955bb51c319ce0da37ecbb3ec23b49741c9
+    second_copy=second-mac:firstmate-salvage/s1/s1-4908d917344a.bundle
+    ignored=not saved; the closeout receipt lists them
+    result=verified
+PASS: S1 second copy sent to the configured host
+PASS: S1 second copy is byte-identical to the first
+PASS: S1 restored tree equals the copy's files (minus ignored)
+PASS: S1 ignored files not saved
+PASS: S1 snapshot commit sits on the copy's head
+  restored log:
+    4908d91 Firstmate salvage: salvage: snapshot of task s1
+    7b62c4a dev: unpushed edit
+    c4c7525 dev: base
+  repeat run on unchanged copy:
+  [exit 0] salvage s1: saved on salvage/s1, bundle verified here and on second-mac
+PASS: S1 repeat run reuses its own branch
+== S2 pending rebase (real conflict)
+  rebase in progress: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tXFHgu/projects/s2/.git/worktrees/copy/rebase-merge
+  [exit 1] REFUSED: the copy has a pending operation (rebase-merge)
+PASS: S2 refuses
+PASS: S2 copy byte-identical
+PASS: S2 no salvage branch written
+PASS: S2 no receipt
+== S3 second copy checksum mismatch
+  [exit 1] REFUSED: the second copy's checksum on second-mac does not match the first
+PASS: S3 refuses on checksum mismatch
+PASS: S3 copy byte-identical
+PASS: S3 no verified receipt
+== S4 real 51 MB file, no test seam
+  [exit 1] REFUSED: huge.dat is 53477376 bytes, over the 52428800-byte file limit
+PASS: S4 refuses the 51 MB file
+PASS: S4 copy byte-identical
+  seam limits ignored without FM_TEST_SEAM:
+  [exit 0] salvage s4: saved on salvage/s4, bundle verified here and on second-mac
+PASS: S4 FM_SALVAGE_MAX_FILE_BYTES without the seam flag does nothing
+== S5 no host configured
+  [exit 1] REFUSED: no second-copy host is configured; write an ssh destination on the first line of config/salvage-host
+PASS: S5 refuses without a host
+PASS: S5 no host contacted
+PASS: S5 copy byte-identical
+PASS: S5 no branch written
+== S6 clean copy pushed to origin needs nothing
+  [exit 0] salvage s6: nothing to save; the copy is clean and its head is on a remote
+PASS: S6 nothing to save, no host contacted
+TOTAL pass=24 fail=0
