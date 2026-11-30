@@ -23,6 +23,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
+| Letting a lane owner land its own approved pull request | [Self-landing](#self-landing-configself-land) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
 ## FM_HOME
@@ -109,7 +110,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Durable captain orders and holds under `data/orders/` (`bin/fm-order.sh`).
 - Successor handoff acknowledgements, `data/handoff-ack-<nonce>.json` (`bin/fm-handoff-lib.sh`).
 - The mission ledger's intake record `data/ledger-intake.tsv`, which says where each filed backlog item came from (`bin/fm-ledger.sh`).
-- Merge review receipts under `data/merge-review/`, one directory per pull request and head commit (`bin/fm-merge-review.sh`).
+- Merge review receipts under `data/merge-review/`, one directory per pull request and head commit, with that pull request's review round, finding, and follow-up records beside them (`bin/fm-merge-review.sh`).
 
 `state/` holds runtime records:
 
@@ -120,12 +121,16 @@ Each effective `FM_HOME` contains private operational directories.
 - Parent-side remote ledger copies under `state/secondmate-summary-cache/`.
 - One-shot Bearings reconcile requests under `state/reconcile-notify/`.
 - Private secondmate config-reread generations with their retry and quarantine state.
-- Per-task steering-inbox records under `state/<id>.inbox/` (`bin/fm-task-inbox-lib.sh`).
+- Per-task steering-inbox records under `state/<id>.inbox/`, with their append-only typed receipts in `state/<id>.inbox/receipts.jsonl` (`bin/fm-task-inbox-lib.sh`).
+- Per-task live status files, `state/<id>.live.json` ([Task live status](#task-live-status)).
+- The home's write-once producer identity, `state/producer-identity.json` (`bin/fm-producer-identity-lib.sh`), and the fleet ledger's record counters, `state/.fleet-ledger.seq` and `state/.<id>.fleet-ledger-rev` (`bin/fm-fleet-ledger.sh`).
+- The dry-run unblocker's stall claims under `state/unblock/` and its candidate log, `state/unblock.jsonl` (`bin/fm-unblock.sh`).
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
 - Per-task claim ledgers, `state/<id>.claims.jsonl` ([`claim-ledger.md`](claim-ledger.md)).
 - Opt-in dispatch claim receipts under `state/ledger-claims/` (`bin/fm-ledger.sh`).
 - Relay guard pass status, action log, probe streaks, relay logs, and pass lock under `state/relay-guard/` (`bin/fm-relay-guard.sh`).
 - The default host-health beacon log, `state/host-health-beacon.log` (`bin/fm-host-health.sh`).
+- Self-landing records under `state/self-land/`, one directory per repository, and the stop file `state/.self-land-off` (`bin/fm-self-land.sh`).
 - Registered external lanes under `state/external-lanes/`, one record per lane that a launcher outside Firstmate started (`bin/fm-lane-register.sh`).
 - The scheduled terminal-cleanup logs, `state/terminal-reap.log` and `state/terminal-reap.err`, written by the hourly LaunchAgent that `bin/fm-terminal-reap.sh --schedule-plist` prints.
 - The current captain handle, `state/captain-handle`, that order senders resolve at send time, and this session's handoff record, `state/.order-handoff`, that the restart gate reads (`bin/fm-order.sh`), plus the verified successor record, `state/.handoff-successor`, that the handoff trigger's successor gate reads, the pending handoff claim, `state/.handoff-pending`, and the versioned handoff event log, `state/handoff-events.log` (`bin/fm-handoff-lib.sh`), and the auto-compact point, `state/compact-point`, that the handoff trigger publishes for outside context readers (`bin/fm-handoff-trigger.sh`).
@@ -501,7 +506,7 @@ A fresh start asks the session to file its open asks, proposals, and orders as l
 Anything learned after the document is recorded goes into durable records, never into an addendum file, because the successor reads only the hashed document and re-checks live records at pickup.
 A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca or tmux backend.
 The launcher and `bin/fm-handoff-ack.sh` implement the acknowledgement and lock-transfer contract owned by `bin/fm-handoff-lib.sh`; its header defines the records and watchdog events.
-The launcher refuses rather than guess when the backend or harness cannot be determined, and it never kills or interrupts the current session.
+The launcher refuses rather than guess when the backend or harness cannot be determined, and it never kills or interrupts the current session itself.
 Its `--help` owns background-launch and unfinished-exit behavior.
 Orca uses `orca agent launch` with a prompt argument; tmux executes direct argv.
 A tmux pane does not inherit the session's environment, so a tmux successor launched without an account choice is given the session's own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
@@ -516,16 +521,23 @@ The launch prompt names that document by path and does not include its text.
 A document longer than 60 lines warns, and the launch still passes only the path.
 `bin/fm-handoff-lib.sh` owns that line cap.
 The predecessor remains alive until the acknowledgement is validated and the lock transfers under the existing claim and task-lease locks.
-The predecessor then ends its turn and retires; it must not continue fleet mutations after the transfer.
+It must not continue fleet mutations after the transfer.
+Each claim records the predecessor's own terminal from the lock sidecar.
+Right after a committed transfer, the successor's acknowledgement closes that exact tmux pane or Orca terminal through `bin/fm-handoff-close.sh`, without waiting for the hourly idle-shell reap.
+The close happens only when it can prove that the recorded terminal still hosts the same predecessor process and not the successor.
+Every close attempt writes one `handoff-events.log` row that names the handoff nonce, the terminal, and the result, or the reason nothing was closed; the script's header owns the proof and the reasons.
+A terminal on another backend, or one that cannot be proven, is reported in that row and left open.
 Two fresh terminal attempts share one ten-minute budget; the launcher emits a parseable failure if neither completes.
 Every such failure, and any unfinished exit of a later launch, writes `state/.handoff-launch-failed`, which names the predecessor that still holds the lock.
 A later launch removes that record when it starts.
 A missing or invalid acknowledgement cannot move the predecessor's live lock.
-On Orca, failed panes remain available for diagnosis; on every backend, a failed attempt's expired claim cannot take ownership.
+A failed, expired, or unresolved handoff closes nothing: the predecessor keeps running, and on Orca the failed attempts' panes remain available for diagnosis.
+On every backend, a failed attempt's expired claim cannot take ownership.
 `bin/fm-captain-locate.sh` reports the verified lock holder and its terminal handle for supervisor discovery; its header owns the output format.
 The lock transfers while the predecessor is still alive, so the handoff does not wait for an external exit.
 The successor confirms the handoff sha256 and stops on a mismatch.
-A second mate never launches its own successor: it appends one relaunch request to its parent channel and stops.
+A second mate never launches its own successor: it runs `bin/fm-handoff-relaunch.sh request <handoff file>`, whose header owns the request, and stops.
+That request is an open blocker on its parent channel until the parent relaunches the mate, so it is not consumed as routine status.
 Each cycle fires at most once, whichever kind it is.
 
 The trigger is on by default at 15% context left, wherever it can resolve the auto-compact point.
@@ -563,7 +575,8 @@ It blocks such a stop once per turn while the recorded handoff document omits an
 A fresh start whose launch failed while the session kept the lock releases the whole gate for that cycle, captain orders included, because no successor is coming and the session goes on supervising.
 The cycle's published reset then reads auto-compaction rather than a fresh start, so a watchdog with `restart=on` never restarts or wedges the surviving session; auto-compaction stays its reset until the next cycle fires again.
 A failure record older than the firing, or one that names another lock holder, releases nothing.
-A primary session with a fresh-start firing in this context cycle is also blocked once per turn until `state/.handoff-successor` is newer than the firing and records a successor whose acknowledgement, process instance, and lock ownership `bin/fm-handoff-lib.sh` validates, so that handoff turn cannot end on ready to restart without a verified transfer; a live pid alone does not clear it; a second mate's stop is not gated this way, because its parent owns the relaunch.
+A primary session with a fresh-start firing in this context cycle is also blocked once per turn until `state/.handoff-successor` is newer than the firing and records a successor whose acknowledgement, process instance, and lock ownership `bin/fm-handoff-lib.sh` validates, so that handoff turn cannot end on ready to restart without a verified transfer; a live pid alone does not clear it.
+A second mate's stop is gated differently, because its parent owns the relaunch: it is blocked once per turn until `bin/fm-handoff-relaunch.sh` reports a relaunch request recorded at or after the firing.
 The handoff record belongs to the session that wrote it, so another session's stop in the same home is never gated by it.
 A caller outside any harness session, such as a restarting leash or sender, reads the record as the captain's, so its `bin/fm-order.sh gate` check clears when the captain's handoff lists every open order.
 The gate has limits: it runs only for a Claude primary, so a non-Claude primary, or a home with no resolvable auto-compact window that never runs `handoff --doc`, is not gated.
@@ -603,7 +616,8 @@ The whole failover call, every relaunch included, ends strictly inside the watch
 
 A Claude captain is detected by the tracked StopFailure hook in `.claude/settings.json`.
 When the session holds the lock and the home has open work, the hook writes a handoff with `bin/fm-ledger.sh handoff` and starts a successor on the next eligible primary runtime through `bin/fm-handoff-launch.sh`.
-The successor takes the lock after its verified acknowledgement, and the old session is never killed and never holds the lock against it.
+The successor takes the lock after its verified acknowledgement, so the old session never holds the lock against it.
+The successor then closes the old session's terminal under the proof that the handoff section above describes.
 A second mate's home leaves its own captain failover to its parent, which uses [supervisor failover](#supervisor-failover).
 
 Every switch is recorded in the dispatch log as a `failover` event with its time, task, from, to, and reason (`bin/fm-dispatch-log.sh`).
@@ -1172,6 +1186,52 @@ See [`trace-context.md`](trace-context.md) for carrier semantics, supported rout
 
 See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, and limits.
 
+## Task live status
+
+The supervision monitor keeps one readable status file per task, `state/<id>.live.json`, so a tool outside the worker's terminal can see what would hold up steering.
+It needs no flag.
+The monitor replaces the file atomically on each poll where its content changed, and at least every `FM_LIVE_STATUS_REFRESH_SECS` seconds (default 60) while it watches the task, so an old `ts` means the monitor is not refreshing it.
+Teardown removes the file.
+`bin/fm-watch.sh`'s `live_status_refresh` is the writer.
+
+The file is one JSON object:
+
+```json
+{"v":1,"ts":1790133000,"task":"fix-login","kind":"ship",
+ "composer":{"state":"pending","at":1790132990},
+ "inbox":{"queued":1,"oldest":"004.msg","oldest_queued_at":"2026-09-23T10:01:40Z",
+          "last_delivery":{"msg":"004.msg","result":"composer-pending","at":1790132990}},
+ "dialog":{"state":"none","at":1790133000}}
+```
+
+| Member | Meaning |
+| ------ | ------- |
+| `v` | Format version, currently `1`. |
+| `ts` | Unix time in seconds when the monitor last wrote the file. |
+| `task`, `kind` | The task id and its kind: `ship`, `scout`, or `secondmate`. |
+| `composer.state` | The worker's input line as the last steering delivery attempt read it: `empty`, `pending` (it holds text that is not the delivery), `pending-unproven`, or `unknown`; `not-read` when no attempt has read it yet. |
+| `composer.at` | When that reading was taken, or `null`. |
+| `inbox.queued` | Steering messages written but not yet acknowledged by the worker. |
+| `inbox.oldest`, `inbox.oldest_queued_at` | The oldest unacknowledged message's name and its UTC enqueue time, or `null`. |
+| `inbox.last_delivery` | The last delivery attempt by any sender: the message name, `result` (`rang`, `composer-pending` when the input line held other text so delivery was skipped, `composer-unproven` when the strict draft guard skipped a line it could not prove free, `send-failed`, or `endpoint-gone`), and its time; `null` before any attempt. |
+| `dialog.state` | A dialog the worker's screen shows that needs an answer: `permission` (an approval or trust prompt), `question`, `feedback`, `usage-limit`, `model-switch`, or `none`; `not-read` when this poll did not read the screen, as for an idle second mate. |
+| `dialog.at` | When the screen was last classified, or `null`. |
+
+The composer reading comes from delivery attempts only, so the monitor takes no extra screen read for it; check `composer.at` before relying on it.
+The dialog is classified from the screen the monitor already reads each poll, and only again when that screen changed.
+Readers must ignore members they do not recognize.
+
+[Typed receipts](supervision-events.md#typed-receipts) owns the contract.
+`bin/fm-task-snapshot.sh` prints these facts with the task's binding, ownership, state, and waits as one JSON object per task ([Task snapshot](supervision-events.md#task-snapshot)).
+
+## Inbox draft guard (config/inbox-draft-guard)
+
+[Input-line guard](supervision-events.md#input-line-guard) owns the contract.
+
+## Auto-unblock (config/auto-unblock)
+
+[Unblocker](supervision-events.md#unblocker) owns the contract.
+
 ## Claim verifier AgentKit gate (config/agentkit-gate)
 
 The optional local, gitignored `config/agentkit-gate` file holds, on its first line, the absolute path of AgentKit's `ak-gate.mjs` script.
@@ -1295,11 +1355,14 @@ Any other malformed line is an error that refuses both a review run and a covere
 | `require` | `<host>/<repository path>` or `*` | A repository whose merges through `bin/fm-pr-merge.sh` need `--expected-head` and an approved review at that head. Repeatable, and matched without regard to letter case. |
 | `post` | `on` or `off` (default `off`) | With `on`, each review is also posted as a pull request comment; approvals count only with that comment's URL, while a valid BLOCK still blocks if posting fails. Posting works on GitHub only. |
 | `timeout` | 60 to 14400 seconds (default 1800) | The bound on one reviewer call. |
+| `council-config` | an absolute path to an AgentKit council roster | From review round three, a finding the seats disagree on goes to that council through `ak council run`, and stays open unless the council defers it. One answer stands for a head; a call that gives no answer leaves the finding waiting, and the next run asks again. With the key absent no council is asked, no stored council answer counts at the head it was given for or at a later head, and such a finding stays open. A later head then keeps a deferral it carries only when the seats still declared deferred it themselves at the head before. |
 
 `<family>` is this home's own name for a model family, such as `anthropic` or `google`.
 Two reviews from one family count as one, so a run needs seats from at least two families.
 `<harness>` is `claude`, `agy`, or `grok`, the tools whose read-only one-shot call `tests/fm-merge-review-live.test.sh` checks.
 Leave `<effort>` out for a model whose name already carries its effort.
+A `<model>` name that holds the part `.council` is refused, because that part names a seat's stored council files.
+AgentKit owns the roster that `council-config` names and the council that reads it; the review worker needs the `ak` tool on its `PATH`, and a council call sends the seats' reviews, not the diff, to the roster's models.
 
 ```text
 seat=anthropic:claude:<model>
@@ -1307,11 +1370,41 @@ seat=google:agy:<model>
 spare=xai:grok:<model>
 require=github.com/<owner>/<repository>
 post=on
+council-config=<absolute path to the roster>
 ```
 
-`bin/fm-merge-review.sh` owns the verdict rule, the receipt format under `data/merge-review/`, the model identity evidence, and the limits of a local receipt.
+`bin/fm-merge-review.sh` owns the verdict rule, the review rounds and the findings that carry across them, the tie-break, the receipt format under `data/merge-review/`, the model identity evidence, and the limits of a local receipt.
 The `ship-landing` skill owns when a supervisor dispatches the review worker.
 This file holds only merges that go through `bin/fm-pr-merge.sh` for a repository a `require` line names; a merge made any other way, or in an unlisted repository, is not checked.
+The file is a home-local setting and is not inherited by secondmate homes.
+
+## Self-landing (config/self-land)
+
+The optional local, gitignored `config/self-land` file is the owner's standing grant that lets a lane owner land its own approved pull request through `bin/fm-self-land.sh`, without waiting for the supervisor to run the merge.
+With the file absent, self-landing is off and every run of that script refuses.
+The grant adds no merge path: the script sends a merge only through `bin/fm-pr-merge.sh`, which keeps every check of its own.
+
+The file holds `key=value` lines.
+Blank lines and lines that start with `#` are ignored.
+Any other malformed line, an unknown key, or a wildcard is an error that refuses every self-landing in this home.
+
+| Key | Value | Meaning |
+| --- | --- | --- |
+| `allow` | `<host>/<owner>/<repository>` | A GitHub repository whose approved pull requests a lane owner may land. Repeatable, matched without regard to letter case, and never a wildcard. |
+
+```text
+allow=github.com/<owner>/<repository>
+```
+
+A repository an `allow` line names must also be covered by a `require` line in [`config/merge-review`](#merge-review-configmerge-review), because the script lands only a head that the two-model review approved.
+The file is a repository allowlist only.
+The paths a self-landed diff must not touch are fixed in the script: the workflow directory, the merge gate scripts, and the libraries those scripts load.
+No setting adds to or removes from that list.
+Create `state/.self-land-off` to stop every self-landing in this home, and remove it to resume.
+
+`bin/fm-self-land.sh` owns every refusal, its exit statuses, the checks it repeats in front of the merge command, the records under `state/self-land/`, the circuit breaker and how to reset it, and the rule that settles a merge whose forge response was lost or unexpectedly deferred.
+No setting changes how long that script waits for a merge it sent.
+The `ship-landing` skill owns when a lane owner uses it.
 The file is a home-local setting and is not inherited by secondmate homes.
 
 ## PR health monitor (config/pr-health-monitor)
@@ -1416,14 +1509,14 @@ review = Example review | /path/to/review.status
 ```
 
 `fm-goal-digest.sh install` installs a macOS LaunchAgent that runs every 20 minutes.
-The digest records new merges since the previous run, open pull requests, explicit owner actions, missed ETAs, stalled status sources, complete review-convergence records and unreachable sources, plus a `changed` flag.
+The digest records new merges, open pull requests, explicit owner actions, missed ETAs, stalled status sources, complete review-convergence records and unreachable sources, plus a `changed` flag.
 The script header defines output paths, merge-window recovery, supported native owner-action records, wait-age semantics, explicit unknown coverage and summary-runner behavior.
 The job never merges, deploys, tags, pushes or messages anyone.
 Repository, host and person names belong only in the gitignored config and the private digest output, never in tracked code.
 
 ## Disk alarm
 
-`bin/fm-disk-alarm.sh` owns the free-space reading on `/System/Volumes/Data` and the launch gates that reading drives.
+`bin/fm-disk-alarm.sh` owns the free-space reading on `/System/Volumes/Data` (off macOS, on `FM_HOME` or `HOME` when that volume is missing) and the launch gates that reading drives.
 `bin/fm-dispatch-resolve.sh` takes that reading first, so a warn, pause, stop, or unreadable level adds one stderr line beside any line of its own, and its stdout and exit status do not change.
 A fresh ship or scout launch refuses before it creates anything when the gate refuses.
 The no-mistakes brief tells a crewmate to run the lane gate before it starts a run, and a refusal there blocks that run.
@@ -1701,6 +1794,7 @@ The [`firstmate-coding-guidelines` skill](../.agents/skills/firstmate-coding-gui
 The tracked file also declares `no_ci: true` because GitHub Actions starts no runs for this repository's pull requests, so the CI step accepts an empty check list instead of waiting for checks that never register.
 no-mistakes honors that key only from the default-branch copy, still processes any check that does register, and the declaration should be removed once Actions runs again.
 Firstmate's CI readers classify the resulting no-CI result as no checks, never as green.
+The tracked file also sets `review.max_fix_rounds: 3`, so a run that would need a fourth review fix round parks for a human decision instead; no-mistakes reads that key only from the default-branch copy, pins it when Review starts, and ignores it before v1.109.0.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the firstmate-specific local test policy and entry points.
 
 Portable shard evidence and coverage rules are in [fm-test-portable-shards.md](fm-test-portable-shards.md); [herdr-backend.md](herdr-backend.md#destructive-lab-safety) owns the real-Herdr lane's isolation boundary, and [runtime-backends.md](verification/runtime-backends.md#herdr) owns active evidence.
@@ -3907,7 +4001,7 @@ CMUX_SOCKET_PASSWORD=   # cmux-only: socket password fallback when config/cmux-s
 FM_SESSION_START_QUEUED_LIMIT=5   # plain queued backlog rows in the session-start digest; on both the tasks-axi and manual backlog paths every held and blocked row prints, each capped at 320 characters, other rows are capped at 180, each in-flight row prints once, and done rows are never listed
 FM_SESSION_START_CONTEXT_INLINE_MAX=2048   # bytes at or under which a session-start CONTEXT file prints in full; a larger file prints as an indexed pointer and outline
 FM_SESSION_START_WAKE_INLINE_MAX=8000   # bytes over which the session-start wake presentation is saved to state/.session-start-wake-presentation and its inline copy keeps one latest-event annotation line per status file (cut at 320 characters), leaves out the earlier unread, repeated, and historical annotation lines and all but five OPEN DECISIONS and STATUS OUTCOME BACKSTOP items
-FM_SESSION_START_ENDPOINT_TIMEOUT=10   # seconds bounding each per-task endpoint liveness read in the session-start digest (bin/fm-session-start.sh); nonpositive or invalid values fall back to 10; a read that hits the bound or dies becomes that task's own `endpoint=error` field and the digest continues
+FM_SESSION_START_ENDPOINT_TIMEOUT=10   # seconds bounding each per-task endpoint liveness read; bin/fm-session-start.sh's header owns fallback, aggregate observation limits, and deferral behavior
 FM_DISPATCH_SLA_MINUTES=15   # whole minutes of the captain-goal dispatch SLA; bin/fm-dispatch-log.sh owns the ledger contract
 FM_CLAIMS_NET_TIMEOUT=20   # seconds bounding each claim-verifier network read; a read that hits it is recorded unverifiable; bin/fm-claims.sh owns the other FM_CLAIMS_* tunables
 FM_BACKLOG_ROW_TIMEOUT_SECS=10   # seconds bounding each backlog row read (bin/fm-backlog-transition-lib.sh) and the tasks-axi replay of each captain-hold Done-archive row (bin/fm-captain-hold.sh, which stops with 124 on a replay timeout); the archive scan itself is not bounded; nonpositive or invalid values fall back to 10; the first backlog read bound hit latches the sweep so later reads return immediately, each still naming its own item
@@ -4027,6 +4121,8 @@ FM_WATCHER_CLEANUP_LOCK_BOUND=   # optional watcher EXIT marker-lock wait; defau
 FM_WAKE_QUEUE_LOCK_WAIT=30   # seconds a short state lock (the wake queue, a recovery marker, a pending-reply record) is waited for before the caller gives up with the state untouched; zero or invalid values use 30
 FM_LEASE_COMMAND_LOCK_WAIT=60   # seconds a lease command or a guarded mutation (fm-send, fm-control, fm-teardown) waits for this home's lease-command lock before refusing with exit 6 and naming the holder; zero or invalid values use 60
 FM_WATCH_HELPER_BUDGET=120   # seconds each watcher helper (fleet-ledger capture, herdr group sync, process-event reconcile, inactive reconcile scan, worktree cleanup) may run before the watcher skips it for that cycle; zero or invalid values use 120
+FM_FLEET_LEDGER_HEARTBEAT_SECS=300   # minimum seconds between screen-progress heartbeats of one task in the opt-in fleet activity ledger (docs/fleet-ledger.md); zero or invalid values use 300
+FM_LIVE_STATUS_REFRESH_SECS=60   # longest interval between rewrites of an unchanged state/<id>.live.json while the watcher watches that task; zero or invalid values use 60
 FM_HUNG_LADDER_SAMPLE_SECS=60   # seconds between hung-worker ladder observations of one task when config/hung-ladder exists; zero or invalid values use 60
 FM_HUNG_LADDER_BUDGET=30   # seconds one hung-worker ladder observation may run before the watcher skips it for that pass; zero or invalid values use 30
 FM_WORKTREE_CLEANUP=1   # set to 0 to skip the watcher's linked-worktree cleanup pass; bin/fm-worktree-cleanup.sh owns the pass

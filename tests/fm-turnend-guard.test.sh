@@ -1545,7 +1545,7 @@ seed_claude_failure() {
   local dir=$1 outcome=${2:-failed-suppressed}
   : > "$dir/state/.claude-autoarm-failure-notified"
   printf 'epoch=3 owner_pid=999 outcome=%s updated_at=1\n' "$outcome" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
 }
 
 seed_claude_budget() {
@@ -1793,7 +1793,7 @@ test_hook_claude_mode_blocks_on_abandoned_autoarm_claim() {
   pid=$!
   record_autoarm_owner "$dir" "$pid"
   printf 'epoch=464 owner_pid=%s outcome=rewake updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -1821,7 +1821,7 @@ test_hook_claude_mode_blocks_on_pid_reused_arming_claim() {
   identity=$(fm_test_pid_identity "$$") || fail "could not compute a claim pid-identity"
   printf '%s\n' "$identity" > "$dir/state/.claude-autoarm.lock/pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   : > "$dir/state/.last-watcher-beat"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
@@ -1846,7 +1846,7 @@ test_hook_claude_mode_blocks_on_stuck_arming_claim() {
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf '%s\n' "$identity" > "$dir/state/.claude-autoarm.lock/pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   touch -t 202001010000 "$dir/state/.last-watcher-beat"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
@@ -1870,7 +1870,7 @@ test_hook_claude_mode_allows_on_open_generation_claim() {
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n' "$pid" "$identity" \
     > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   : > "$dir/state/.last-watcher-beat"
   [ ! -e "$dir/state/.claude-autoarm.lock" ] || fail "this case must start with no owner lock at all"
   out=$(run_hook_claude "$dir" false); status=$?
@@ -1893,7 +1893,7 @@ test_hook_claude_mode_blocks_on_stuck_generation_claim() {
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n' "$pid" "$identity" \
     > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   touch -t 202001010000 "$dir/state/.last-watcher-beat"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
@@ -1917,7 +1917,7 @@ test_hook_claude_mode_terminal_fail_open_clears_abandoned_claim() {
   pid=$!
   record_autoarm_owner "$dir" "$pid"
   printf 'epoch=3 owner_pid=%s outcome=failed-suppressed updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -2101,7 +2101,7 @@ test_hook_claude_mode_frozen_epoch_without_verified_failure_spends_budget_and_ke
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-frozen-unverified")
   : > "$dir/state/task1.meta"
   printf 'epoch=7 owner_pid=999 outcome=clean updated_at=1\n' > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   for i in 1 2 3 4 5; do
     out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 run_hook_claude "$dir" false); status=$?
     expect_code 2 "$status" "frozen unverified stop $i must keep blocking"
@@ -2378,7 +2378,7 @@ test_hook_claude_mode_stale_rewake_epoch_blocks() {
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-stale-epoch")
   : > "$dir/state/task1.meta"
   printf 'epoch=3 owner_pid=999 outcome=rewake updated_at=1\n' > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   expect_code 2 "$status" "--claude mode must not treat an ancient rewake epoch as this event's recovery"
   pass "fm-turnend-guard --claude: stale rewake epoch does not allow a blind stop"
@@ -3385,7 +3385,10 @@ test_secondmate_other_owner_keeps_protocol() {
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$dir/parent" > "$dir/.fm-secondmate-parent"
   : > "$dir/state/task1.meta"
   for mode in --managed-hold --grok-hold; do
-    bash -c 'sleep 60; :' fm-watch.sh "$mode" & owner=$!
+    bash -c '
+      trap "kill %1 2>/dev/null; wait; exit" TERM
+      sleep 60 & wait
+    ' fm-watch.sh "$mode" & owner=$!
     identity=$(bash -c '. "$1"; fm_pid_identity "$2"' _ "$dir/bin/fm-wake-lib.sh" "$owner") || fail "could not read the $mode watcher's identity"
     record_watcher_lock "$dir" "$owner" "$identity"
     touch "$dir/state/.last-watcher-beat"
@@ -3525,7 +3528,12 @@ SH
   # A healthy leftover --grok-hold watcher (left by a Grok-era launch or a
   # detached Stop-hook hold) holds this home's lock, and another home has
   # a watcher of its own: the production start must stop only this home's.
-  bash -c 'sleep 300; :' fm-watch.sh --grok-hold & fake_watcher=$!
+  # Stop and reap the sleeper when its watcher wrapper receives TERM, so it
+  # cannot outlive cleanup while holding the test runner output pipe open.
+  bash -c '
+    trap "kill %1 2>/dev/null; wait; exit" TERM
+    sleep 300 & wait
+  ' fm-watch.sh --grok-hold & fake_watcher=$!
   mkdir -p "$dir/state/.watch.lock" "$dir/other/state/.watch.lock"
   printf '%s\n' "$fake_watcher" > "$dir/state/.watch.lock/pid"
   printf '%s\n' "$dir" > "$dir/state/.watch.lock/fm-home"
@@ -3588,7 +3596,10 @@ SH
 
   # A failed binding proof behind a healthy leftover watcher must leave that
   # watcher running: the start proves the new binding before it stops it.
-  bash -c 'sleep 300; :' fm-watch.sh --grok-hold & fake_watcher=$!
+  bash -c '
+    trap "kill %1 2>/dev/null; wait; exit" TERM
+    sleep 300 & wait
+  ' fm-watch.sh --grok-hold & fake_watcher=$!
   mkdir -p "$dir/state/.watch.lock"
   printf '%s\n' "$fake_watcher" > "$dir/state/.watch.lock/pid"
   printf '%s\n' "$dir" > "$dir/state/.watch.lock/fm-home"

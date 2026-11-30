@@ -534,6 +534,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/supervision-events.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/claim-ledger.md",
       "audience": "operator-current"
     },
@@ -628,6 +632,18 @@
     {
       "path": "docs/remote-secondmates.md",
       "audience": "operator-current"
+    },
+    {
+      "path": "docs/rsi/loop-1-readings-2026-11-27.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/rsi/loop-1.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/rsi/loop-2.md",
+      "audience": "maintainer-verification"
     },
     {
       "path": "docs/secondmate-parent-channel.md",
@@ -831,6 +847,10 @@
     },
     {
       "path": "tests/fixtures/droid/idle-orca-0.230.0.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/claude-herdr-primary-empty-composer.screen.txt",
       "audience": "maintainer-verification"
     },
     {

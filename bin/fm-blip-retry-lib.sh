@@ -35,9 +35,25 @@
 #       FM_BLIP_RETRY_READ_BUDGET_SECS (default 15) instead of the 300-second
 #       budget, and it then fails exactly as a single attempt would.
 #
+#       Output is buffered per attempt, and each stream of this helper's own
+#       buffer is capped at FM_BLIP_RETRY_MAX_OUTPUT_BYTES (default 33554432).
+#       A command that writes more to the helper is stopped by the closed pipe,
+#       is not retried, and returns 1 with one cap line on stderr and none of
+#       its output. The cap does not bound files that a called layer writes
+#       itself, such as the Orca CLI buffering layers.
+#
+#       The call runs in a subshell: the command's variable changes do not
+#       reach the caller. Its temporary folder is removed on exit and on
+#       HUP, INT, or TERM, and an INT still interrupts the calling script.
+#       A caller that is killed outright cannot remove the folder,
+#       so the folder name carries the calling shell's PID and each call first
+#       removes the folders whose PID no longer runs. A folder named without
+#       that PID segment is left in place.
+#
 #       Unset overrides use the defaults. A set override must be an integer.
 #       The base and the cap must be >= 1, and the cap must be >= the base.
 #       The budget may be 0, which runs one attempt and does not retry.
+#       The output cap must be >= 1.
 #
 #   fm_blip_now
 #   fm_blip_sleep <seconds>
@@ -50,6 +66,7 @@
 
 FM_BLIP_RETRY_BUDGET_DEFAULT=300
 FM_BLIP_RETRY_READ_BUDGET_DEFAULT=15
+FM_BLIP_RETRY_MAX_OUTPUT_DEFAULT=33554432
 
 fm_blip_now() {
   if [ "${FM_TEST_SEAM:-}" = 1 ]; then
@@ -153,12 +170,35 @@ fm_blip_retry_number() { # <name> <default> <minimum>
 fm_blip_retry_emit() { # <dir>
   cat "$1/out"
   cat "$1/err" >&2
-  rm -rf -- "$1"
 }
 
-fm_blip_retry() {
+# Run one attempt with each stream cut off one byte past the cap: the extra
+# byte is how an overflow is told from output that ends exactly at the cap.
+fm_blip_capture() { # <dir> <cap> <command...>
+  local dir=$1 limit=$(($2 + 1))
+  shift 2
+  : > "$dir/rc"
+  { { "$@"; printf '%s\n' "$?" > "$dir/rc"; } 2>&1 1>&3 3>&- \
+      | head -c "$limit" > "$dir/err"; } 3>&1 | head -c "$limit" > "$dir/out"
+}
+
+# Remove buffers left by a shell that was killed before its trap could run.
+# Only a dead creator licenses the removal; a reused PID keeps the folder.
+fm_blip_retry_sweep() {
+  local left pid
+  for left in "${TMPDIR:-/tmp}"/fm-blip-retry.*.*; do
+    [ -d "$left" ] && [ ! -L "$left" ] && [ -O "$left" ] || continue
+    pid=${left##*/fm-blip-retry.}
+    pid=${pid%%.*}
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    kill -0 "$pid" 2>/dev/null || rm -rf -- "$left"
+  done
+}
+
+# A subshell body, so its traps never replace the caller's.
+fm_blip_retry() (
   local start now elapsed delay wait base cap budget rc=0 attempt=0
-  local dir text errexit=0 ssh_connect=0 read_only=0
+  local dir text max stream errexit=0 ssh_connect=0 read_only=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --ssh-connect) ssh_connect=1; shift ;;
@@ -178,12 +218,21 @@ fm_blip_retry() {
     printf 'fm-blip-retry: FM_BLIP_RETRY_CAP_SECS is below FM_BLIP_RETRY_BASE_SECS\n' >&2
     return 2
   }
-  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-blip-retry.XXXXXX") || return 1
+  max=$(fm_blip_retry_number FM_BLIP_RETRY_MAX_OUTPUT_BYTES "$FM_BLIP_RETRY_MAX_OUTPUT_DEFAULT" 1) || return 2
+  fm_blip_retry_sweep
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-blip-retry.$$.XXXXXX") || return 1
+  # Not local: an EXIT trap can run after this function's locals are gone.
+  FM_BLIP_RETRY_DIR=$dir
+  trap 'rm -rf -- "$FM_BLIP_RETRY_DIR"' EXIT
+  trap 'exit 129' HUP
+  # shellcheck disable=SC2016 # sh expands its own PPID: this subshell's PID.
+  trap 'rm -rf -- "$FM_BLIP_RETRY_DIR"; trap - EXIT INT; kill -INT "$(exec /bin/sh -c '\''echo "$PPID"'\'')"' INT
+  trap 'exit 143' TERM
   : > "$dir/out"
   : > "$dir/err"
-  start=$(fm_blip_now) || { rm -rf -- "$dir"; return 1; }
+  start=$(fm_blip_now) || return 1
   case "$start" in
-    ''|*[!0-9]*) printf 'fm-blip-retry: clock is not an integer epoch\n' >&2; rm -rf -- "$dir"; return 1 ;;
+    ''|*[!0-9]*) printf 'fm-blip-retry: clock is not an integer epoch\n' >&2; return 1 ;;
   esac
   delay=$base
   while true; do
@@ -194,14 +243,20 @@ fm_blip_retry() {
     if [ "$attempt" -gt 0 ] && [ $((now - start)) -ge "$budget" ]; then
       break
     fi
-    : > "$dir/out"
-    : > "$dir/err"
     errexit=0
     case $- in *e*) errexit=1; set +e ;; esac
-    "$@" > "$dir/out" 2> "$dir/err"
-    rc=$?
+    fm_blip_capture "$dir" "$max" "$@"
+    rc=$(cat "$dir/rc" 2>/dev/null)
     [ "$errexit" -eq 1 ] && set -e
+    # No recorded status means the closed pipe ended the attempt's own shell.
+    rc=${rc:-141}
     attempt=$((attempt + 1))
+    for stream in out err; do
+      if [ "$(wc -c < "$dir/$stream")" -gt "$max" ]; then
+        printf 'fm-blip-retry: std%s exceeded the %s-byte cap; output discarded\n' "$stream" "$max" >&2
+        return 1
+      fi
+    done
     if [ "$rc" -eq 0 ]; then
       fm_blip_retry_emit "$dir"
       return 0
@@ -233,4 +288,4 @@ fm_blip_retry() {
   done
   fm_blip_retry_emit "$dir"
   return "$rc"
-}
+)
