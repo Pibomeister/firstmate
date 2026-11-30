@@ -27,7 +27,9 @@
 # config/salvage-host, under firstmate-salvage/<project>/ in that account's home.
 # No host is chosen when none is configured: a copy with work to save refuses.
 # The bundle is then fetched into a scratch repository, every object it should
-# carry must be in it, the second copy's SHA-256 must match the first, and last
+# carry must be among the objects its own pack holds (a thin delta's base that
+# indexing borrows does not count), the second copy's SHA-256 must match the
+# first, and last
 # the copy's files must match the fetched tree exactly.
 #
 # Refusals, each before or without touching the copy: an unreadable owner
@@ -44,7 +46,10 @@
 # branch, commit, tree, bundle, checksum and second-copy location. A repeat run
 # on an unchanged copy reuses its own branch. Tests alone may lower the size
 # limits, with FM_TEST_SEAM=1 and FM_SALVAGE_MAX_FILE_BYTES or
-# FM_SALVAGE_MAX_TOTAL_BYTES.
+# FM_SALVAGE_MAX_TOTAL_BYTES; each changed or staged path counts once. With
+# FM_TEST_SEAM=1, FM_SALVAGE_TEST_PACK_EXCLUDE=<tree> rebuilds the bundle's
+# pack without that tree's objects, so tests can prove the missing-objects
+# check.
 #
 # Exit 0: verified. 1: refused. 2: usage.
 set -u
@@ -133,7 +138,7 @@ while IFS= read -r -d '' name; do
   [ "$size" -le "$MAX_FILE" ] || refuse "$name is $size bytes, over the $MAX_FILE-byte file limit"
   total=$((total + size))
   [ "$total" -le "$MAX_TOTAL" ] || refuse "the snapshot is over the $MAX_TOTAL-byte limit"
-done < "$list"
+done < <(LC_ALL=C sort -zu "$list")
 
 mkdir -p "$DATA/salvage/$ID" || refuse "cannot create $DATA/salvage/$ID"
 WORK=$(mktemp -d "$DATA/salvage/$ID/.work.XXXXXX") || refuse "no scratch folder"
@@ -217,6 +222,15 @@ bundle="$DATA/salvage/$ID/$ID-${commit:0:12}.bundle"
 sg update-ref "$REF" "$commit" || refuse "the bundle could not be created"
 fm_run_timed 600 git -C "$scratch" bundle create -q "$WORK/b" "$REF" --not --remotes >/dev/null 2>&1 \
   || refuse "the bundle could not be created"
+if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_SALVAGE_TEST_PACK_EXCLUDE:-}" ]; then
+  # Fault injection: rebuild the bundle's pack without one tree's objects, so
+  # the bundle lacks an object it owes while the ref checks still pass.
+  bhead=$(LC_ALL=C awk '{ print } /^$/ { exit }' "$WORK/b")
+  { printf '%s\n' "$commit" "^$FM_SALVAGE_TEST_PACK_EXCLUDE"
+    printf '%s\n' "$bhead" | sed -n 's/^-\([0-9a-f]*\).*/^\1/p'
+  } | sg pack-objects --revs --thin --stdout -q > "$WORK/thin.pack" || refuse "the test pack could not be built"
+  { printf '%s\n\n' "$bhead"; cat "$WORK/thin.pack"; } > "$WORK/b"
+fi
 bsize=$(wc -c < "$WORK/b" | tr -d ' ')
 [ "$bsize" -le "$MAX_TOTAL" ] || refuse "the bundle is $bsize bytes, over the $MAX_TOTAL-byte limit"
 
@@ -230,11 +244,19 @@ git -C "$scratch" fetch -q "$WORK/b" "$REF:refs/heads/r" 2>/dev/null || refuse "
 header=$(LC_ALL=C awk '{ n += length($0) + 1 } /^$/ { print n; exit }' "$WORK/b")
 case "$header" in ''|*[!0-9]*) refuse "the bundle header could not be read" ;; esac
 tail -c +"$((header + 1))" "$WORK/b" > "$WORK/p.pack" || refuse "the bundle pack could not be read"
+# The pack header (bytes 9-12, big-endian) counts the objects the bundle
+# carried; --fix-thin appends its borrowed bases after them, so only that many
+# entries, by offset, count as carried.
+read -r c1 c2 c3 c4 < <(od -An -tu1 -j8 -N4 "$WORK/p.pack")
+case "$c1$c2$c3$c4" in ''|*[!0-9]*) refuse "the bundle pack header could not be read" ;; esac
+carried=$(( (c1 << 24) + (c2 << 16) + (c3 << 8) + c4 ))
+[ "$carried" -gt 0 ] || refuse "the bundle is missing objects"
 git init -q "$WORK/alone" || refuse "no scratch repository"
 printf '%s/.git/objects\n%s/objects\n' "$scratch" "$common" > "$WORK/alone/.git/objects/info/alternates"
 phash=$(git -C "$WORK/alone" index-pack --fix-thin --stdin < "$WORK/p.pack" 2>/dev/null | awk '{print $NF}')
 [ -n "$phash" ] && [ -f "$WORK/alone/.git/objects/pack/pack-$phash.idx" ] || refuse "the bundle pack does not index"
-git show-index < "$WORK/alone/.git/objects/pack/pack-$phash.idx" | awk '{print $2}' | LC_ALL=C sort > "$WORK/have"
+git show-index < "$WORK/alone/.git/objects/pack/pack-$phash.idx" | LC_ALL=C sort -n -k1,1 \
+  | awk -v n="$carried" 'NR <= n { print $2 }' | LC_ALL=C sort > "$WORK/have"
 sg rev-list --objects "$commit" --not --remotes | cut -d' ' -f1 | LC_ALL=C sort > "$WORK/need"
 [ -s "$WORK/need" ] && [ -z "$(LC_ALL=C comm -23 "$WORK/need" "$WORK/have")" ] || refuse "the bundle is missing objects"
 

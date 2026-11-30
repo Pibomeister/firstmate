@@ -347,6 +347,38 @@ test_a_staged_large_file_refuses() {
   pass "a large file that is staged and unchanged since refuses under the file limit"
 }
 
+test_a_file_both_staged_and_edited_counts_once() {
+  new_case twice
+  head -c 3000 /dev/zero > "$WT/s.bin"
+  git_q -C "$WT" add s.bin
+  head -c 3500 /dev/zero > "$WT/s.bin"
+  salvage FM_TEST_SEAM=1 FM_SALVAGE_MAX_TOTAL_BYTES=5000
+  [ "$RC" -eq 0 ] || fail "a 3500-byte snapshot refused under a 5000-byte limit: $OUT"
+  assert_equals "$(field result)" verified "the snapshot was not verified"
+  pass "a file that is staged and edited again counts once toward the snapshot limit"
+}
+
+test_a_bundle_missing_an_owed_object_refuses() {
+  new_case lacking
+  seq 1 3000 > "$WT/f.txt"
+  seq 1 3001 > "$WT/h.txt"
+  git_q -C "$WT" add f.txt h.txt
+  git_q -C "$WT" commit -q -m "two long files"
+  local blob tree before
+  blob=$(git -C "$WT" rev-parse HEAD:f.txt)
+  # A tree that holds only f.txt's blob: the seam rebuilds the bundle's pack
+  # without it. The copy's own objects still hold the blob, so every ref check
+  # passes and only the bundle's contents show the gap.
+  tree=$(printf '100644 blob %s\tf.txt\n' "$blob" | git -C "$WT" mktree)
+  before=$(copy_state)
+  salvage FM_TEST_SEAM=1 FM_SALVAGE_TEST_PACK_EXCLUDE="$tree"
+  expect_refused_untouched "$before" "owed object missing"
+  assert_contains "$OUT" "the bundle is missing objects" "the refusal does not name the missing objects"
+  salvage FM_TEST_SEAM= FM_SALVAGE_TEST_PACK_EXCLUDE="$tree"
+  [ "$RC" -eq 0 ] || fail "the pack was changed without the test seam: $OUT"
+  pass "a bundle that lacks an object it owes refuses"
+}
+
 test_a_commit_only_on_the_gate_mirror_is_saved() {
   new_case gate
   local gate="$TMP_ROOT/gate/gate.git" head copy
@@ -415,6 +447,8 @@ fm_test_run \
   test_a_copy_that_changes_during_salvage_refuses \
   test_a_deltified_edit_is_restored \
   test_a_staged_large_file_refuses \
+  test_a_file_both_staged_and_edited_counts_once \
+  test_a_bundle_missing_an_owed_object_refuses \
   test_a_commit_only_on_the_gate_mirror_is_saved \
   test_a_deleted_remote_branch_does_not_count_as_pushed \
   test_an_unreachable_remote_refuses
