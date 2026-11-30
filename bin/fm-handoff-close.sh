@@ -33,7 +33,8 @@
 #     process from Orca's own process sweep.
 # It waits up to 15 seconds for that completion record before probing the
 # endpoint. Just before the close it reads the endpoint's whole process tree
-# once: the root and every descendant, each kept by pid plus start time. Then
+# once: the root and every descendant except the successor and this close,
+# each kept by pid plus start time. Then
 # it runs tmux kill-pane or Orca terminal close, and waits up to 10 seconds for
 # the endpoint, the predecessor instance, and every tree member to be gone. A
 # member that outlives the close is left running and printed as one
