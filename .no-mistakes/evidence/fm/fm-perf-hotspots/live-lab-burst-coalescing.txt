@@ -1,0 +1,9 @@
+== gap off (pre-change behavior) (FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=0); 10 wakes 1s apart, observed 27s ==
+launch times relative to burst start: -3 +1 +5 +9 +13 
+total ledger launches: 5; heartbeat.json written: yes; watcher stderr lines: 0
+== default gap (FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=unset); 10 wakes 1s apart, observed 27s ==
+launch times relative to burst start: -3 
+total ledger launches: 1; heartbeat.json written: yes; watcher stderr lines: 0
+== gap 6s (FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=6); 10 wakes 1s apart, observed 27s ==
+launch times relative to burst start: -2 +4 +10 +16 
+total ledger launches: 4; heartbeat.json written: yes; watcher stderr lines: 0
