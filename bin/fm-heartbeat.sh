@@ -125,6 +125,9 @@
 #
 # FM_HEARTBEAT_SNAPSHOT_SCRIPT may name a replacement snapshot producer; tests
 # use it to simulate slow reads without touching the real fleet snapshot.
+# When another fleet snapshot holds this home past the snapshot read's own
+# bound (bin/fm-fleet-snapshot.sh exit 75), this run publishes nothing and
+# exits 0, so the last good ledger stays in place and the next launch retries.
 #
 # bin/fm-watch.sh runs --write detached and single-flight from an independent
 # ticker under the cadence owned by bin/fm-watch.sh's collection scheduling
@@ -262,10 +265,13 @@ heartbeat_read() {  # <label> <function-or-command> [args...]
 
 # The background job plus wait lets a TERM reach the trap at once. A stopped run
 # leaves the job to end at its own bound, which removes its own temp file.
+# The snapshot may wait for another run in this home only within this read's
+# own bound; exit 75 means that wait ran out and sets HEARTBEAT_SNAPSHOT_BUSY.
 heartbeat_read_snapshot() {  # <dest-file>
   local dest=$1 err=$HEARTBEAT_WORK/snapshot.err rc reason snapshot_sh
   snapshot_sh="${FM_HEARTBEAT_SNAPSHOT_SCRIPT:-$SCRIPT_DIR/fm-fleet-snapshot.sh}"
   fm_run_timed "$FM_HEARTBEAT_SNAPSHOT_TIMEOUT" env \
+    FM_SNAPSHOT_LOCK_WAIT="$((FM_HEARTBEAT_SNAPSHOT_TIMEOUT - 1))" \
     FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME="$FM_HOME" \
     FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_CONFIG_OVERRIDE="$CONFIG" FM_PROJECTS_OVERRIDE="$PROJECTS" \
@@ -278,6 +284,9 @@ heartbeat_read_snapshot() {  # <dest-file>
   fi
   if fm_timed_out "$rc"; then
     reason="snapshot timed out after ${FM_HEARTBEAT_SNAPSHOT_TIMEOUT}s"
+  elif [ "$rc" -eq 75 ]; then
+    HEARTBEAT_SNAPSHOT_BUSY=1
+    reason="another fleet snapshot held this home"
   else
     reason=$(tail -n 1 "$err" 2>/dev/null | tr '\t\r\n' '   ' | cut -c1-300)
     [ -n "$reason" ] || reason="snapshot exit $rc"
@@ -922,6 +931,7 @@ trap 'rm -rf "$HEARTBEAT_WORK"' EXIT
 SNAPSHOT_FILE=$HEARTBEAT_WORK/snapshot.json
 SNAPSHOT_OK=false
 HEARTBEAT_SNAPSHOT_FAILURE=
+HEARTBEAT_SNAPSHOT_BUSY=0
 PRIMARY_JSON=$(jq -n '
   {unknown:true,reason:"primary session not read"} as $u
   | {terminal:$u,session:$u,last_turn:$u,composer_state:"unknown",context_left:$u}')
@@ -933,6 +943,8 @@ if heartbeat_read_snapshot "$SNAPSHOT_FILE"; then
   else
     HEARTBEAT_SNAPSHOT_FAILURE='snapshot returned malformed JSON'
   fi
+elif [ "$HEARTBEAT_SNAPSHOT_BUSY" -eq 1 ]; then
+  exit 0
 fi
 [ "$SNAPSHOT_OK" = true ] || heartbeat_note_failure "snapshot: ${HEARTBEAT_SNAPSHOT_FAILURE:-read failed}"
 

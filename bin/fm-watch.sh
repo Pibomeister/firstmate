@@ -414,9 +414,9 @@ esac
 # The primary home's open-goal predicate is shared with watcher arming.
 # shellcheck source=bin/fm-supervision-lib.sh
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
-# Host-load throttling of the periodic monitoring cadences below (home-summary
-# refreshes, the heartbeat ticker and the heartbeat wake cadence); the
-# library owns the probe, threshold, and interval arithmetic.
+# Host-load throttling of the periodic monitoring collections below
+# (home-summary refreshes and the heartbeat ledger ticker); the library owns
+# the probe, threshold, and interval arithmetic.
 # shellcheck source=bin/fm-load-lib.sh
 . "$SCRIPT_DIR/fm-load-lib.sh"
 
@@ -6726,11 +6726,6 @@ EOF
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   open_work=0
   WATCH_WAIT_BUDGET=$POLL
-  # Host-load throttle (bin/fm-load-lib.sh): above the load threshold the
-  # heartbeat wake cadence stretches by the throttle factor, because the fleet
-  # scan behind this cadence is part of the churn being relieved; the attended
-  # open-work cap below still holds, and a calm load restores the cadence.
-  hb=$(fm_load_interval "$hb")
   if ! afk_present && heartbeat_open_work; then
     open_work=1
     [ "$hb" -le 885 ] || hb=885

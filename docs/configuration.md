@@ -3985,8 +3985,8 @@ Runtime tuning via environment variables (defaults shown):
 
 Watcher monitoring intervals follow the host-load policy in [`bin/fm-load-lib.sh`](../bin/fm-load-lib.sh).
 While load throttling applies, heartbeat ledger collections defer relevant changes to the idle deadline, and home-summary refreshes pace status-driven launches as well as idle launches.
-[`bin/fm-watch.sh`](../bin/fm-watch.sh) owns those scheduling rules; the attended open-work wake cap still applies after load scaling.
-Full fleet snapshot locking is owned by the [`bin/fm-fleet-snapshot.sh` header](../bin/fm-fleet-snapshot.sh).
+[`bin/fm-watch.sh`](../bin/fm-watch.sh) owns those scheduling rules; the wake heartbeat cadence is never load-scaled.
+Full fleet snapshot locking, including the caller-bounded wait, is owned by the [`bin/fm-fleet-snapshot.sh` header](../bin/fm-fleet-snapshot.sh).
 
 ```sh
 FM_HOME=                 # optional operational home for most scripts, unset means this repo root; fm-send requires it explicitly
@@ -4039,10 +4039,11 @@ FM_SNAPSHOT_STAGE_FD=   # internal: number of an open append descriptor, opened 
 FM_SNAPSHOT_STAGE_BASE=   # internal: caller's elapsed seconds at producer launch, added to each bin/fm-fleet-snapshot.sh stage offset so worker and producer stages share one timeline in the stage report
 FM_SNAPSHOT_BUDGET=5                # one total seconds budget for all concurrent remote home-ledger reads
 FM_SNAPSHOT_CACHE_DIR=$FM_HOME/state/secondmate-summary-cache   # private parent-side cache of successfully fetched remote home ledgers
+FM_SNAPSHOT_LOCK_WAIT=   # internal input: whole seconds a full fleet snapshot waits for another run in this home before exiting 75; bounded callers set it from their own budget, unset waits for the holder; bin/fm-fleet-snapshot.sh owns its use
 FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS=14  # floored elapsed-day threshold at which an undated captain hold (no hold-until; age from its UTC hold-set timestamp, falling back to since for legacy unstamped holds) is projected as a Charted Next gate instead of a live Captain's Call; 0 applies once the computed age is non-negative
 FM_RECONCILE_REQUEST_MAX_BYTES=1048576   # maximum captured Bearings or fleet snapshot accepted for durable reconcile-notify request publication
 FM_HEARTBEAT=600        # base seconds between heartbeat scans; attended open work is capped at 15 minutes and wakes on no change
-FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap before host-load scaling and the attended open-work cap
+FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=120   # seconds bounding the fleet snapshot read inside bin/fm-heartbeat.sh; invalid or zero values use 120
 FM_HEARTBEAT_READ_TIMEOUT=3        # seconds bounding each primary and per-task read inside bin/fm-heartbeat.sh; invalid or zero values use 3
 FM_HEARTBEAT_NM_TIMEOUT=2          # seconds bounding each no-mistakes query inside bin/fm-heartbeat.sh; invalid or zero values use 2

@@ -11,6 +11,7 @@ set -u
 
 SNAPSHOT="$ROOT/bin/fm-fleet-snapshot.sh"
 HEARTBEAT="$ROOT/bin/fm-heartbeat.sh"
+SUMMARY="$ROOT/bin/fm-home-summary-refresh.sh"
 TMP_ROOT=$(fm_test_tmproot fm-load-throttle)
 LOAD_FILE="$TMP_ROOT/load"
 HOLDER_PID=
@@ -65,7 +66,7 @@ make_home() {  # <name>
 hold_snapshot_lock() {  # <home> <ready-file> <hold-seconds>
   FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" bash -c '
     . "$1/bin/fm-wake-lib.sh"
-    fm_lock_try_acquire "$2/.fleet-snapshot.lock" || exit 1
+    fm_lock_try_acquire "$2/.fleet-observation.lock" || exit 1
     : > "$3"
     sleep "$4"
   ' _ "$ROOT" "$1/state" "$2" "$3" &
@@ -84,7 +85,7 @@ test_snapshot_single_flight() {
   local home out rc
   home=$(make_home single-flight)
   hold_snapshot_lock "$home" "$TMP_ROOT/holder-ready" 30
-  out=$(FM_HOME="$home" FM_SNAPSHOT_SINGLE_FLIGHT_WAIT=1 "$SNAPSHOT" --json 2>"$TMP_ROOT/snapshot.err"); rc=$?
+  out=$(FM_HOME="$home" FM_SNAPSHOT_LOCK_WAIT=1 "$SNAPSHOT" --json 2>"$TMP_ROOT/snapshot.err"); rc=$?
   expect_code 75 "$rc" "a second snapshot ran while one already held the home lock"
   assert_equals "" "$out" "the refused snapshot still printed a document"
   assert_grep "already running" "$TMP_ROOT/snapshot.err" \
@@ -102,7 +103,7 @@ test_snapshot_releases_lock_on_normal_exit() {
   home=$(make_home single-flight-release)
   FM_HOME="$home" "$SNAPSHOT" --json >/dev/null; rc=$?
   expect_code 0 "$rc" "the snapshot did not finish normally"
-  [ ! -e "$home/state/.fleet-snapshot.lock" ] && [ ! -L "$home/state/.fleet-snapshot.lock" ] \
+  [ ! -e "$home/state/.fleet-observation.lock" ] && [ ! -L "$home/state/.fleet-observation.lock" ] \
     || fail "a normal snapshot exit left the home lock behind"
   pass "a fleet snapshot releases the home lock when it exits normally"
 }
@@ -111,12 +112,24 @@ test_snapshot_waits_for_holder_to_finish() {
   local home out rc
   home=$(make_home single-flight-wait)
   hold_snapshot_lock "$home" "$TMP_ROOT/wait-holder-ready" 2
-  out=$(FM_HOME="$home" FM_SNAPSHOT_SINGLE_FLIGHT_WAIT=15 "$SNAPSHOT" --json); rc=$?
+  out=$(FM_HOME="$home" FM_SNAPSHOT_LOCK_WAIT=15 "$SNAPSHOT" --json); rc=$?
   release_snapshot_lock_holder
   expect_code 0 "$rc" "a snapshot that waited out the holder did not run"
   printf '%s' "$out" | jq -e '.schema == "fm-fleet-snapshot.v1"' >/dev/null \
     || fail "the snapshot that waited out the holder did not print its document"
   pass "a second fleet snapshot waits for the running one instead of overlapping it"
+}
+
+test_snapshot_unbounded_caller_waits_for_holder() {
+  local home out rc
+  home=$(make_home single-flight-unbounded)
+  hold_snapshot_lock "$home" "$TMP_ROOT/unbounded-holder-ready" 3
+  out=$(env -u FM_SNAPSHOT_LOCK_WAIT FM_HOME="$home" "$SNAPSHOT" --json); rc=$?
+  release_snapshot_lock_holder
+  expect_code 0 "$rc" "an interactive snapshot with no wait bound was refused behind a running one"
+  printf '%s' "$out" | jq -e '.schema == "fm-fleet-snapshot.v1"' >/dev/null \
+    || fail "the interactive snapshot that waited did not print its document"
+  pass "an interactive fleet snapshot waits for the running one instead of being refused"
 }
 
 test_snapshot_contribution_input_not_single_flight() {
@@ -125,7 +138,7 @@ test_snapshot_contribution_input_not_single_flight() {
   holder_ready="$TMP_ROOT/contribution-holder-ready"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '
     . "$1/bin/fm-wake-lib.sh"
-    fm_lock_try_acquire "$2/.fleet-snapshot.lock" || exit 1
+    fm_lock_try_acquire "$2/.fleet-observation.lock" || exit 1
     : > "$3"
     sleep 30
   ' _ "$ROOT" "$home/state" "$holder_ready" &
@@ -266,14 +279,89 @@ test_heartbeat_bound_uses_launch_factor() {
   pass "heartbeat stale bound follows the throttle factor its launch was scheduled with"
 }
 
+# Overlap of the two periodic producers: another snapshot run (here a held
+# lock standing in for a home-summary or heartbeat collection) outlasts the
+# caller's own budget. The caller skips the cycle: the last good ledger stays,
+# and no failure, backoff, or snapshot.ok=false ledger is recorded.
+heartbeat_overlap_run() {  # <home>
+  FM_HOME="$1" FM_HEARTBEAT_CYCLE_SECS=100 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=2 \
+    FM_HEARTBEAT_QUOTA_TIMEOUT=1 FM_LOAD_FILE="$LOAD_FILE" \
+    "$HEARTBEAT" --write >/dev/null 2>"$TMP_ROOT/heartbeat-overlap.err"
+}
+
+test_heartbeat_skips_cycle_behind_running_snapshot() {
+  local home rc before
+  home=$(make_home hb-overlap)
+  set_load 10.00
+  seed_ledger "$home" $((NOW_EPOCH - 10)) $((NOW_EPOCH - 10)) false
+  before=$(cat "$home/state/heartbeat.json")
+  hold_snapshot_lock "$home" "$TMP_ROOT/hb-overlap-ready" 30
+  heartbeat_overlap_run "$home"; rc=$?
+  release_snapshot_lock_holder
+  expect_code 0 "$rc" "the heartbeat failed while another snapshot held the home"
+  assert_equals "$before" "$(cat "$home/state/heartbeat.json")" \
+    "the heartbeat replaced the last good ledger while another snapshot held the home"
+  heartbeat_overlap_run "$home"; rc=$?
+  expect_code 0 "$rc" "the heartbeat failed once the other snapshot finished"
+  assert_equals true "$(jq -r .snapshot.ok "$home/state/heartbeat.json")" \
+    "the heartbeat did not publish a good snapshot once the other one finished"
+  pass "heartbeat keeps the last good ledger when another snapshot outlasts its budget"
+}
+
+test_heartbeat_waits_for_snapshot_within_budget() {
+  local home rc
+  home=$(make_home hb-overlap-wait)
+  set_load 10.00
+  hold_snapshot_lock "$home" "$TMP_ROOT/hb-overlap-wait-ready" 1
+  FM_HOME="$home" FM_HEARTBEAT_CYCLE_SECS=100 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=60 \
+    FM_HEARTBEAT_QUOTA_TIMEOUT=1 FM_LOAD_FILE="$LOAD_FILE" \
+    "$HEARTBEAT" --write >/dev/null 2>&1; rc=$?
+  release_snapshot_lock_holder
+  expect_code 0 "$rc" "the heartbeat failed after waiting for the other snapshot"
+  assert_equals true "$(jq -r .snapshot.ok "$home/state/heartbeat.json")" \
+    "a heartbeat whose budget outlasted the other snapshot did not publish a good snapshot"
+  pass "heartbeat waits within its own budget for a running snapshot"
+}
+
+test_home_summary_skips_cycle_behind_running_snapshot() {
+  local home rc
+  home=$(make_home summary-overlap)
+  printf '{"schema":"seed"}\n' > "$home/state/home-summary.json"
+  hold_snapshot_lock "$home" "$TMP_ROOT/summary-overlap-ready" 30
+  FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=3 "$SUMMARY" --best-effort \
+    >/dev/null 2>"$TMP_ROOT/summary-overlap.err"; rc=$?
+  expect_code 0 "$rc" "the best-effort summary refresh failed behind another snapshot"
+  assert_equals '{"schema":"seed"}' "$(cat "$home/state/home-summary.json")" \
+    "the summary refresh replaced the last good ledger behind another snapshot"
+  [ ! -e "$home/state/.home-summary-refresh.backoff" ] \
+    || fail "a summary refresh skipped behind another snapshot entered failure backoff"
+  [ ! -s "$home/state/.home-summary-refresh.log" ] \
+    || fail "a summary refresh skipped behind another snapshot logged a failure: $(cat "$home/state/.home-summary-refresh.log")"
+  FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=3 "$SUMMARY" \
+    >/dev/null 2>"$TMP_ROOT/summary-overlap-direct.err"; rc=$?
+  expect_code 75 "$rc" "a direct summary refresh behind another snapshot did not report the skip"
+  [ ! -e "$home/state/.home-summary-refresh.backoff" ] \
+    || fail "a direct summary refresh skipped behind another snapshot entered failure backoff"
+  release_snapshot_lock_holder
+  FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=30 "$SUMMARY" --best-effort >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "the summary refresh failed once the other snapshot finished"
+  assert_equals fm-secondmate-home-summary.v1 "$(jq -r .schema "$home/state/home-summary.json")" \
+    "the summary refresh did not publish once the other snapshot finished"
+  pass "home-summary refresh skips the cycle without failure when another snapshot outlasts its budget"
+}
+
 fm_test_run \
   test_interval_math \
   test_snapshot_single_flight \
   test_snapshot_releases_lock_on_normal_exit \
   test_snapshot_waits_for_holder_to_finish \
+  test_snapshot_unbounded_caller_waits_for_holder \
   test_snapshot_contribution_input_not_single_flight \
   test_heartbeat_skips_inside_throttled_interval \
   test_heartbeat_publishes_when_calm_or_due \
   test_heartbeat_first_hot_launch_publishes_after_calm \
   test_heartbeat_stale_bound_uses_throttled_cycle \
-  test_heartbeat_bound_uses_launch_factor
+  test_heartbeat_bound_uses_launch_factor \
+  test_heartbeat_skips_cycle_behind_running_snapshot \
+  test_heartbeat_waits_for_snapshot_within_budget \
+  test_home_summary_skips_cycle_behind_running_snapshot
