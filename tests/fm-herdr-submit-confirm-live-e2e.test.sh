@@ -322,22 +322,25 @@ stall_reply_rendered "$STALL_TOKEN" \
   || fail "Claude Code ($VERSION) on $HERDR_VER: a payload drawn 2s late reported '$verdict' but its reply never rendered"
 pass "live Herdr submit confirm: Claude Code ($VERSION) on $HERDR_VER proves and submits a payload drawn 2s late"
 
-# A stop longer than the proof wait: nothing is pressed, and once Claude runs
-# again its composer holds the whole payload rather than a head.
+# A stop that outlasts the proof wait: nothing is pressed, and once Claude runs
+# again its composer holds the whole payload rather than a head. The proof wait
+# counts only its pauses, so on a loaded host its reads stretch it far past its
+# nominal length; this case shortens it to 1s and stops Claude for 30s so the
+# draw still lands after the wait ends.
 stall_idle || fail "Claude Code ($VERSION) on $HERDR_VER did not return to an idle composer after the 2s stall"
-STALL_SECS=9
+STALL_SECS=30
 LONG_TOKEN="FMHERDRLONGSTALL$$_$RANDOM"
 long_text="Reply with exactly $LONG_TOKEN and nothing else. $(printf 'This padding sentence makes the payload wrap over several composer rows. %.0s' 1 2 3)"
-verdict=$(fm_backend_herdr_send_text_submit "$STALL_TARGET" "$long_text" 3 0.4 0.3) \
+verdict=$(FM_BACKEND_HERDR_PROOF_WAIT=1 fm_backend_herdr_send_text_submit "$STALL_TARGET" "$long_text" 3 0.4 0.3) \
   || fail "send_text_submit failed to run the long-stalled submission against Claude Code ($VERSION) on $HERDR_VER"
 STALL_SECS=0
 content=$(fm_backend_herdr_composer_content "$STALL_TARGET" || true)
 ! fm_backend_herdr_composer_payload_shown "$long_text" "$content" \
-  || fail "Claude Code ($VERSION) on $HERDR_VER: the payload was drawn during a 9s stop, so the long-stall case proved nothing"
+  || fail "Claude Code ($VERSION) on $HERDR_VER: the payload was drawn during a 30s stop, so the long-stall case proved nothing"
 [ "$verdict" = unknown ] \
   || fail "Claude Code ($VERSION) on $HERDR_VER: a payload not yet drawn when the proof wait ended must report unknown, got '$verdict'"
 i=0
-while [ "$i" -lt 20 ]; do
+while [ "$i" -lt 60 ]; do
   content=$(fm_backend_herdr_composer_content "$STALL_TARGET" || true)
   ! fm_backend_herdr_composer_payload_shown "$long_text" "$content" || break
   i=$((i + 1))
