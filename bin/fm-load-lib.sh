@@ -2,7 +2,7 @@
 # fm-load-lib.sh - host-load throttling for the periodic monitoring paths.
 #
 # This file is the single owner of the load probe, the throttle threshold,
-# and the interval arithmetic the heartbeat publication (and the fleet
+# and the interval multiplier the heartbeat publication (and the fleet
 # snapshot it starts) and the watcher cadences share. When the 1-minute
 # load average is above 200, periodic monitoring
 # runs at four times its ordinary interval;

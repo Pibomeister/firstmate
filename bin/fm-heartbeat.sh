@@ -134,7 +134,7 @@
 # section, so no read here can hold a watcher poll and no watcher
 # loop work can delay a launch.
 #
-# Host-load throttle (bin/fm-load-lib.sh owns the probe and arithmetic):
+# Host-load throttle (bin/fm-load-lib.sh owns the probe and multiplier):
 # while the 1-minute load is above the throttle threshold, a launch more
 # than one base cycle short of the throttled cycle interval after the
 # previous publication's launch (its generated_epoch) exits 0 without
@@ -222,7 +222,7 @@ command -v jq >/dev/null 2>&1 || {
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-captain-inbox-lib.sh"
 # Host-load throttling of this periodic publication; the library owns the
-# probe, threshold, and interval arithmetic.
+# probe, threshold, and interval multiplier.
 # shellcheck source=bin/fm-load-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-load-lib.sh"

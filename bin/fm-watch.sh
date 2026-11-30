@@ -416,7 +416,7 @@ esac
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
 # Host-load throttling of the periodic monitoring collections below
 # (home-summary refreshes and the heartbeat ledger ticker); the library owns
-# the probe, threshold, and interval arithmetic.
+# the probe, threshold, and interval multiplier.
 # shellcheck source=bin/fm-load-lib.sh
 . "$SCRIPT_DIR/fm-load-lib.sh"
 
