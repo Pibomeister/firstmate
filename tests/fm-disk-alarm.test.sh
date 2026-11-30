@@ -487,6 +487,46 @@ test_remote_provision_stop_gates_only_a_new_home() {
   pass "a stop refuses a new remote home before staging and leaves an existing home alone"
 }
 
+provision_off_darwin() {  # <new-home> <parent> <avail> <manifest>
+  local target=$1 parent=$2 avail=$3 manifest=$4 root
+  root=$(seed_root)
+  env -u FM_TEST_SEAM -u FM_DISK_ALARM_VOLUME \
+    FM_ROOT_OVERRIDE="$root" \
+    FM_HOME="$target" \
+    FM_UNAME_FIXTURE=Linux \
+    FM_DF_FIXTURE_VOLUME="$parent" \
+    FM_DF_FIXTURE_MODE=number \
+    FM_DF_FIXTURE_AVAIL="$avail" \
+    PATH="$FAKE:$PATH" \
+    "$ROOT/bin/fm-remote-home-provision.sh" < "$manifest" 2>&1
+}
+
+test_remote_provision_off_darwin_measures_the_home_parent() {
+  local parent target manifest out rc
+  if [ -d /System/Volumes/Data ]; then
+    pass "off-Darwin remote provision not exercised: this host has /System/Volumes/Data"
+    return 0
+  fi
+  parent="$TMP_ROOT/remote-linux-parent"
+  target="$parent/home"
+  manifest="$TMP_ROOT/remote-linux.manifest"
+  mkdir -p "$parent"
+  printf 'schema=fm-remote-home-provision.v1\nid_b64=%s\ncharter_b64=%s\nparent_host_b64=%s\nproject_count=0\n' \
+    "$(printf disk-alarm | base64 | tr -d '\n')" \
+    "$(printf 'Disk alarm charter.\n' | base64 | tr -d '\n')" \
+    "$(printf parent-host | base64 | tr -d '\n')" > "$manifest"
+  rc=0
+  out=$(provision_off_darwin "$target" "$parent" 4194304 "$manifest") || rc=$?
+  [ "$rc" = 1 ] || fail "off-Darwin stop provision: expected exit 1, got $rc"$'\n'"$out"
+  assert_contains "$out" "disk-alarm: STOP " "a low home parent must refuse a new remote home"
+  assert_absent "$target" "a refused off-Darwin provision must not create a home"
+  rc=0
+  out=$(provision_off_darwin "$target" "$parent" 20971520 "$manifest") || rc=$?
+  [ "$rc" = 0 ] || fail "off-Darwin ok provision: expected exit 0, got $rc"$'\n'"$out"
+  [ -f "$target/.fm-secondmate-home" ] || fail "an ok home parent must provision a new home"
+  pass "off Darwin a new remote home is gated on its existing parent directory"
+}
+
 test_suite_default_does_not_read_the_host_volume() {
   local marker="$TMP_ROOT/default-df-called" out rc
   rc=0
@@ -967,6 +1007,7 @@ fm_test_run \
   test_home_seed_stop_does_not_clone_a_new_home \
   test_home_seed_stop_leaves_an_existing_home_alone \
   test_remote_provision_stop_gates_only_a_new_home \
+  test_remote_provision_off_darwin_measures_the_home_parent \
   test_suite_default_does_not_read_the_host_volume \
   test_dispatch_resolve_prints_the_alarm_and_stays_off \
   test_nm_driving_block_names_the_lane_gate \
