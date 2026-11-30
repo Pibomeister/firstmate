@@ -180,7 +180,7 @@ if [ -e "$FM_HOME" ] || [ -L "$FM_HOME" ]; then
     die "unmarked existing remote home contains operational data"
   fi
 else
-  "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || exit 1
+  FM_HOME="$HOME_PARENT" "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || exit 1
   # Clone into a staging path this attempt owns, then publish by rename: a
   # competing cleanup or rollback aimed at the absent public home cannot
   # remove a directory a live clone is still writing. Verify the sentinel
