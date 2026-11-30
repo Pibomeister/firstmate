@@ -2066,7 +2066,7 @@ which -a herdr | awk '!s[$0]++' | while read -r b; do printf '%s: ' "$b"; "$b" -
 ```
 
 ```text
-/Users/eduardopicazo/.local/bin/herdr: herdr 0.8.2
+~/.local/bin/herdr: herdr 0.8.2
 /opt/homebrew/bin/herdr: herdr 0.7.4
 ```
 
