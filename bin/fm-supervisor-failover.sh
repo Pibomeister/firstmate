@@ -348,7 +348,7 @@ else
   [ "$CHOICE_MODEL" = default ] || args+=(--model "$CHOICE_MODEL")
   note="Supervisor failover: $FROM_HARNESS pool ran out ($REASON); relaunched on $CHOICE_HARNESS $CHOICE_MODEL ($CHOICE_QUOTA)."
   if [ "$EXPECT_GEN_SET" = 1 ]; then
-    FM_CONTROL_EXPECTED_SPAWN_GEN=$EXPECT_GEN bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
+    FM_CONTROL_EXPECTED_SPAWN_GEN=$EXPECT_GEN FM_CONTROL_EXPECTED_SPAWN_GEN_SET=1 bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
   else
     bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
   fi

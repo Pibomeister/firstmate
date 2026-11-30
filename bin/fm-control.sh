@@ -239,6 +239,10 @@
 #                                It applies to every verb (load relief binds
 #                                interrupts with it); the relaunch-only
 #                                FM_CONTROL_EXPECT_SPAWN_GEN above is separate.
+#   FM_CONTROL_EXPECTED_SPAWN_GEN_SET  1 applies that check even when the
+#                                expected value is empty, so a caller that
+#                                observed no spawn_gen is refused once the
+#                                record has gained one.
 #   FM_CONTROL_REQUIRE_RECORD, FM_CONTROL_REQUIRE_TOKEN  internal callers may
 #                                require that file to still hold the line
 #                                token=<FM_CONTROL_REQUIRE_TOKEN>, checked under
@@ -508,8 +512,8 @@ if [ "$VERB" = relaunch ] && [ "${FM_CONTROL_EXPECT_SPAWN_GEN+x}" = x ]; then
   fi
 fi
 
-if [ -n "${FM_CONTROL_EXPECTED_SPAWN_GEN:-}" ] \
-  && [ "$(fm_meta_get "$META" spawn_gen)" != "$FM_CONTROL_EXPECTED_SPAWN_GEN" ]; then
+if { [ -n "${FM_CONTROL_EXPECTED_SPAWN_GEN:-}" ] || [ "${FM_CONTROL_EXPECTED_SPAWN_GEN_SET:-}" = 1 ]; } \
+  && [ "$(fm_meta_get "$META" spawn_gen)" != "${FM_CONTROL_EXPECTED_SPAWN_GEN:-}" ]; then
   die "task $ID's spawn_gen no longer matches the caller's expected generation; refusing to act on a relaunched worker"
 fi
 if [ -n "${FM_CONTROL_REQUIRE_RECORD:-}" ] \

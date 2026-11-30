@@ -46,6 +46,7 @@ for d in fm-handoff-launch.sh fm-control.sh; do
 printf '%s\n' "$(basename "$0")" "$@" > "$FM_HOME/delegate.argv"
 {
   printf 'expected_gen=%s\n' "${FM_CONTROL_EXPECTED_SPAWN_GEN-unset}"
+  printf 'expected_gen_set=%s\n' "${FM_CONTROL_EXPECTED_SPAWN_GEN_SET-unset}"
   if [ -n "${FM_HANDOFF_DEADLINE:-}" ]; then printf 'handoff_deadline=%s\n' "$FM_HANDOFF_DEADLINE"; else printf 'handoff_deadline=unset\n'; fi
 } > "$FM_HOME/delegate.env"
 exit "${FM_TEST_DELEGATE_RC:-0}"
@@ -351,6 +352,7 @@ failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen g7
 [ "$RC" = 0 ] || fail "a failover bound to the current generation must proceed: $OUT"
 assert_equals $'fm-control.sh\nmate-g\nrelaunch\n--harness\ncodex\n--provider-failover' "$(head -n 6 "$LAB/delegate.argv")" 'the bound secondmate is relaunched through fm-control'
 assert_equals 'expected_gen=g7' "$(grep '^expected_gen=' "$LAB/delegate.env")" 'fm-control rechecks the observed generation under its lock'
+assert_equals 'expected_gen_set=1' "$(grep '^expected_gen_set=' "$LAB/delegate.env")" 'fm-control is told the generation check applies'
 failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen g6
 [ "$RC" = 6 ] || fail "a failover bound to an older generation must exit 6, got $RC: $OUT"
 assert_contains "$OUT" 'stale scope=secondmate:mate-g from=claude:opus:pin reason=spawn_gen_changed_since_observed' 'the changed generation is reported'
@@ -359,9 +361,15 @@ no_delegate 'stale secondmate'
 assert_contains "$(cat "$LAB/state/supervisor-failover.log")" 'event=failover_stale scope=secondmate:mate-g' 'the refusal is logged'
 failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen ''
 [ "$RC" = 6 ] || fail "an observation without a generation must not match a record that has one, got $RC: $OUT"
+printf 'kind=secondmate\nharness=claude\nmodel=opus\nworktree=%s\n' "$TMP_ROOT/mate" > "$LAB/state/mate-e.meta"
+failover tmux secondmate mate-e --candidate codex:gpt-5.5 --expect-spawn-gen ''
+[ "$RC" = 0 ] || fail "an observation without a generation proceeds on a record without one: $OUT"
+assert_equals 'expected_gen=' "$(grep '^expected_gen=' "$LAB/delegate.env")" 'the empty observed generation reaches fm-control'
+assert_equals 'expected_gen_set=1' "$(grep '^expected_gen_set=' "$LAB/delegate.env")" 'fm-control keeps the empty generation check under its lock'
 failover tmux secondmate mate-g --candidate codex:gpt-5.5
 [ "$RC" = 0 ] || fail "an unbound manual failover still proceeds: $OUT"
 assert_equals 'expected_gen=unset' "$(grep '^expected_gen=' "$LAB/delegate.env")" 'an unbound failover sets no generation check'
+assert_equals 'expected_gen_set=unset' "$(grep '^expected_gen_set=' "$LAB/delegate.env")" 'an unbound failover marks no generation check'
 failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5 --expect-spawn-gen g7
 [ "$RC" = 2 ] || fail "--expect-spawn-gen on a primary must refuse, got $RC: $OUT"
 pass 'secondmate generation: a failover acts only on the incarnation its caller observed'
