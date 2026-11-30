@@ -3698,17 +3698,19 @@ fm_backend_herdr_composer_payload_shown() {  # <text> <after>
 
 # fm_backend_herdr_composer_await_payload: re-read the composer every
 # <interval> seconds until it shows <text> (fm_backend_herdr_composer_payload_shown)
-# or FM_BACKEND_HERDR_PROOF_WAIT seconds have passed; 0 when shown. The wait
-# lasts at least that many whole seconds and less than one more, plus the
-# read in flight; a wait of 0 keeps a single read.
+# or the pauses between reads add up to FM_BACKEND_HERDR_PROOF_WAIT seconds;
+# 0 when shown. The wait counts only those pauses, never the reads: on a
+# loaded host one read can take longer than the whole wait, and a wall-clock
+# deadline then expired before a draw only seconds late could be seen.
+# A wait of 0 keeps a single read.
 # Prints the last composer read that succeeded, or nothing when none did.
 # A loaded host or a busy Claude can draw typed input seconds after the pty
 # accepted it, and a single read taken before that draw saw an empty composer
 # that was not empty at all.
 fm_backend_herdr_composer_await_payload() {  # <target> <text> <interval>
-  local target=$1 text=$2 interval=$3 wait=${FM_BACKEND_HERDR_PROOF_WAIT:-3} deadline content='' read_now
+  local target=$1 text=$2 interval=$3 wait=${FM_BACKEND_HERDR_PROOF_WAIT:-3} rereads content='' read_now
   case "$wait" in '' | *[!0-9]*) wait=3 ;; esac
-  deadline=$((SECONDS + wait))
+  rereads=$(awk -v w="$wait" -v i="$interval" 'BEGIN { if (i + 0 <= 0) i = 0.01; n = w / i; c = int(n); if (c < n) c++; print c }')
   while :; do
     if read_now=$(fm_backend_herdr_composer_content "$target"); then
       content=$read_now
@@ -3717,7 +3719,8 @@ fm_backend_herdr_composer_await_payload() {  # <target> <text> <interval>
         return 0
       fi
     fi
-    [ "$wait" -gt 0 ] && [ "$SECONDS" -le "$deadline" ] || break
+    [ "$rereads" -gt 0 ] || break
+    rereads=$((rereads - 1))
     sleep "$interval"
   done
   printf '%s' "$content"

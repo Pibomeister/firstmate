@@ -5680,12 +5680,12 @@ test_send_text_submit_claude_unrendered_payload_is_unknown_and_never_pressed() {
     dir="$TMP_ROOT/submit-claude-unrendered-$wait"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
     printf '{"result":{"agent":{"agent":"claude","agent_status":"idle"}}}\n' > "$resp/1.out"
     printf '  \xe2\x9d\xaf\n' > "$resp/2.out"
-    for ((reads = 4; reads <= 400; reads++)); do
+    for ((reads = 4; reads <= 40; reads++)); do
       printf '  \xe2\x9d\xaf\n' > "$resp/$reads.out"
     done
     fb=$(make_herdr_fakebin "$dir")
     out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 FM_BACKEND_HERDR_PROOF_WAIT=$wait \
-      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.25' "$ROOT" "$text" )
     [ "$(grep -c $'\x1f''pane'$'\x1f''send-text'$'\x1f''w1:p2'$'\x1f'"$text" "$log")" -eq 1 ] \
       || fail "wait $wait: the payload should have been typed once"
     [ "$out" = unknown ] || fail "wait $wait: a typed payload the composer never showed must report unknown, not send-failed, got '$out'"
@@ -5695,7 +5695,9 @@ test_send_text_submit_claude_unrendered_payload_is_unknown_and_never_pressed() {
     if [ "$wait" -eq 0 ]; then
       [ "$reads" -eq 1 ] || fail "a zero wait should read the composer once, read $reads times"
     else
-      [ "$reads" -gt 1 ] || fail "a one-second wait should re-read the composer, read $reads time(s)"
+      # The wait counts pauses, not reads: 1s at a 0.25s interval is one
+      # read plus four re-reads however long each read takes.
+      [ "$reads" -eq 5 ] || fail "a one-second wait at a 0.25s interval should read the composer 5 times, read $reads time(s)"
     fi
   done
   pass "fm_backend_herdr_send_text_submit: a Claude payload never drawn within the proof wait reports unknown and presses nothing"

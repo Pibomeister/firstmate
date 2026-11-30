@@ -690,7 +690,8 @@ That comparison ignores whitespace and U+2063, the invisible mark that starts op
 It ignores U+2063 because Claude's Herdr read-back never shows it.
 
 A loaded host or a busy Claude can draw typed input seconds after the pane accepted it.
-The adapter therefore re-reads the composer at the settle interval until it shows the payload or `FM_BACKEND_HERDR_PROOF_WAIT` seconds (default 3) have passed.
+The adapter therefore re-reads the composer at the settle interval until it shows the payload or `FM_BACKEND_HERDR_PROOF_WAIT` seconds (default 3) of pauses between reads have passed.
+The wait counts only those pauses, not the reads, because on a loaded host one read can take longer than the whole wait.
 A value of 0 keeps a single read.
 
 A composer that never shows any typed text within that wait does not receive Enter or any other key, and the submit reports `unknown`.
