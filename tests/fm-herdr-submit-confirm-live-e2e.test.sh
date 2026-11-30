@@ -10,7 +10,7 @@
 # (the fm-control exit breakage on 2.1.283, and on 2.1.291 the popup's selected
 # row carrying a `❯` marker of its own): /context must confirm delivered,
 # render its report, and leave the agent alive, and /exit must actually exit
-# the agent. Last, in a second pane, it stops Claude right after each send so
+# the agent. Last, in a second pane, it stops Claude just before each send so
 # the payload draws late: a 2s stop must still be proven and submitted, and a
 # stop longer than the proof wait must get no key at all and leave the whole
 # payload in the composer. It fails naming the harness and version rather than
@@ -257,7 +257,7 @@ pass "live Herdr submit confirm: Claude Code ($VERSION) on $HERDR_VER proves and
 # late press deleted only the last wrapped row, leaving the head as foreign
 # text that every later doorbell ring skipped. This pane runs Claude through
 # `exec`, so SIGSTOP pauses only Claude and no job-control shell takes the
-# terminal back. Each send is followed at once by a stop of that length.
+# terminal back. Claude is stopped just before each send, for that length.
 STALL_JSON=$(lab workspace create --cwd "$ROOT" --label fm-submitstall --no-focus) \
   || fail "could not create the isolated stalled-render workspace"
 STALL_PANE=$(printf '%s' "$STALL_JSON" | jq -er '.result.root_pane.pane_id') \
@@ -295,9 +295,11 @@ esac
 eval "fm_live_unstalled_send_literal() $(declare -f fm_backend_herdr_send_literal | sed 1d)"
 STALL_SECS=0
 fm_backend_herdr_send_literal() {
-  fm_live_unstalled_send_literal "$@" || return 1
-  [ "$STALL_SECS" -ne 0 ] || return 0
+  [ "$STALL_SECS" -ne 0 ] || { fm_live_unstalled_send_literal "$@"; return; }
+  # Stop Claude before typing, so the pty buffers the payload and Claude cannot
+  # draw it before the stop lands; a stop sent after the type races the draw.
   kill -STOP "$CLAUDE_PID" || return 1
+  fm_live_unstalled_send_literal "$@" || { kill -CONT "$CLAUDE_PID"; return 1; }
   # A negative length holds the stop until the caller resumes Claude itself.
   [ "$STALL_SECS" -gt 0 ] || return 0
   ( sleep "$STALL_SECS"; kill -CONT "$CLAUDE_PID" ) >/dev/null 2>&1 &
