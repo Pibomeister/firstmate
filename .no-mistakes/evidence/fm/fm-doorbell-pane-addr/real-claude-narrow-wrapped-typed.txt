@@ -1,0 +1,30 @@
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Opus 5.5 · Claude Ultra
+ ▝▝   ▝▝   /tmp/tmp.PbNE8nxptE
+
+
+─────────────────────────────────── Andrew ─
+❯ list the inbox, read each msg in numeric
+  order, then mv it into handled/
+────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+  tmux focus-events off · add 'set -g foc…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

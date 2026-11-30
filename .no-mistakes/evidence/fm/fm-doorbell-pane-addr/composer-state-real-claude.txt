@@ -1,0 +1,4 @@
+NEW: state=pending
+NEW: content=
+BASE: state=pending
+BASE: content=

@@ -1,0 +1,5 @@
+$ fm-send.sh t2 "<steer>"   (meta window=default:wB:pG, backend=herdr, herdr CLI unreachable)
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /tmp/fm-lab.Wpr5RE
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 61s) - full banner already printed this episode.
+fm-send: doorbell did not reach default:wB:pG (ring budget of 20s exceeded); the steer is durably recorded at /tmp/fm-lab.Wpr5RE/state/t2.inbox/001.msg and the watcher will re-ring
+exit=0

@@ -1,0 +1,3 @@
+$ FM_SEND_RING_BUDGET=1 fm-send.sh t1 "<steer>"
+fm-send: doorbell did not reach primary:fm-t1 (ring budget of 1s exceeded); the steer is durably recorded at /tmp/fm-lab.Wpr5RE/state/t1.inbox/002.msg and the watcher will re-ring
+exit=0

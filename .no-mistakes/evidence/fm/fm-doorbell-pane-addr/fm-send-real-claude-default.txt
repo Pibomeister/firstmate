@@ -1,0 +1,24 @@
+$ fm-send.sh t1 "<steer>"   (default 20s budget, 44-col named Claude pane)
+exit=0
+  "$FM_TASK_INBOX"/*.msg in your 't1.inbox'
+  steering inbox, read and act on each in
+  numeric order, then mv each into its
+  handled/.
+
+* Elucidating…
+  ⎿  Tip: Use /theme to change the color
+     theme
+
+─────────────────────────────────── Andrew ─
+❯ 
+────────────────────────────────────────────
+  ⏵⏵ auto mode on · esc to interrupt
+
+
+─────────────────────────────────── Andrew ─
+❯ 
+────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+
+
+

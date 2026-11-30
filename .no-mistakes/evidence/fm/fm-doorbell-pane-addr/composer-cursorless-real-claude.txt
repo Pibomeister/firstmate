@@ -1,0 +1,6 @@
+NEW lib:
+cursorless-state=pending
+content=list the inbox, read each msg in numeric order, then mv it into handled/
+BASE lib (75aa7dd8):
+cursorless-state=unknown
+content=
