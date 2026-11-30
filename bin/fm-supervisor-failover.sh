@@ -76,8 +76,9 @@
 # 2 for a usage or configuration error, otherwise the delegate's exit status,
 # which can also be 1, 5, or 6; the final `none`, `busy`, `stale`, or `failed`
 # line tells them apart.
-# FM_SUPERVISOR_FAILOVER_DEADLINE (an epoch, set by the machine watchdog at
-# the moment its own time limit kills this command) bounds the whole failover.
+# FM_SUPERVISOR_FAILOVER_DEADLINE (an epoch, set by the machine watchdog, or
+# by `fm-failover.sh worker <mate>`, at the moment its own time limit kills
+# this command) bounds the whole failover.
 # Quota reads stop 90 seconds before it, so a candidate left unmeasured is
 # skipped, and a primary's handoff launcher gets FM_HANDOFF_DEADLINE 30
 # seconds before it, so the launcher's wait ends and it records its own result
