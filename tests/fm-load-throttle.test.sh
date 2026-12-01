@@ -50,6 +50,30 @@ test_load_factor() {
   pass "load factor follows the threshold and ignores an unreadable load"
 }
 
+load_factor_cpus() {  # <cpus>
+  # shellcheck disable=SC2016 # $1 is the inner bash -c positional, expanded there.
+  FM_LOAD_CPUS=$1 bash -c '. "$1/bin/fm-load-lib.sh"; fm_load_factor' _ "$ROOT"
+}
+
+test_load_threshold_scales_with_cpus() {
+  set_load 99.00
+  assert_equals 4 "$(load_factor_cpus 16)" "load 99 on 16 CPUs (above 4 per CPU) did not throttle monitoring"
+  assert_equals 1 "$(load_factor_cpus 32)" "load 99 on 32 CPUs (below 4 per CPU) throttled monitoring"
+  set_load 64.00
+  assert_equals 1 "$(load_factor_cpus 16)" "load exactly 4 per CPU throttled monitoring"
+  set_load 64.01
+  assert_equals 4 "$(load_factor_cpus 16)" "load just above 4 per CPU did not throttle monitoring"
+  set_load 199.00
+  assert_equals 1 "$(load_factor_cpus 128)" "a large host was throttled below the fixed 200 cap"
+  set_load 200.01
+  assert_equals 4 "$(load_factor_cpus 128)" "a large host was not throttled above the fixed 200 cap"
+  assert_equals 4 "$(load_factor_cpus 99999)" "a huge CPU count moved the threshold past the fixed 200 cap"
+  set_load 99.00
+  assert_equals 1 "$(load_factor_cpus not-a-count)" "an unreadable CPU count did not keep the fixed 200 threshold"
+  assert_equals 1 "$(load_factor_cpus 0)" "a zero CPU count did not keep the fixed 200 threshold"
+  pass "load threshold is four per CPU, capped at the fixed 200, and fixed when the CPU count is unreadable"
+}
+
 make_home() {  # <name>
   local home=$TMP_ROOT/$1
   mkdir -p "$home/state" "$home/data" "$home/projects" "$home/config"
@@ -113,6 +137,19 @@ test_heartbeat_skips_inside_throttled_interval() {
   assert_equals $((NOW_EPOCH - 10)) "$(jq -r .generated_epoch "$HB_HOME/state/heartbeat.json")" \
     "the skipped heartbeat rewrote the ledger"
   pass "heartbeat skips a publication inside the throttled interval"
+}
+
+test_heartbeat_skips_at_cpu_scaled_threshold() {
+  heartbeat_fixture hb-cpus
+  seed_ledger "$HB_HOME" $((NOW_EPOCH - 10))
+  set_load 99.00
+  FM_LOAD_CPUS=16 run_heartbeat "$HB_HOME"
+  assert_equals 0 "$(cat "$COUNT_FILE")" \
+    "a 16-CPU host at load 99 republished inside the throttled interval"
+  FM_LOAD_CPUS=32 run_heartbeat "$HB_HOME"
+  assert_equals 1 "$(cat "$COUNT_FILE")" \
+    "a 32-CPU host at load 99 skipped its ordinary publication"
+  pass "heartbeat throttles at the CPU-scaled load threshold"
 }
 
 test_heartbeat_publishes_when_calm_or_due() {
@@ -288,7 +325,9 @@ test_home_summary_skips_cycle_behind_running_snapshot() {
 
 fm_test_run \
   test_load_factor \
+  test_load_threshold_scales_with_cpus \
   test_heartbeat_skips_inside_throttled_interval \
+  test_heartbeat_skips_at_cpu_scaled_threshold \
   test_heartbeat_publishes_when_calm_or_due \
   test_heartbeat_first_hot_launch_publishes_after_calm \
   test_heartbeat_stale_bound_uses_throttled_cycle \

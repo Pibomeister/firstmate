@@ -5265,6 +5265,10 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
 
+# Probe the CPU count behind the load-throttle threshold once, so every later
+# load-factor read in this loop and its tickers reuses it (bin/fm-load-lib.sh).
+fm_load_cpus >/dev/null || true
+
 # FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS is validated here, at arm time, and an
 # unusable value refuses to arm. This is deliberately NOT symmetry with the
 # tunables above, which this watcher only defaults and never validates. The
