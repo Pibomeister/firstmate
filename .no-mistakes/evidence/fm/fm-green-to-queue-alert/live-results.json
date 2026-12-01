@@ -1,0 +1,27 @@
+[
+  {
+    "name": "An overdue approved green PR alerts once with its exact head and sorted owners; a fresh CLI process does not repeat it",
+    "result": "pass",
+    "live": true
+  },
+  {
+    "name": "After the first owner is removed, an overdue PR names the surviving owner and retains every owner in its suffix",
+    "result": "pass",
+    "live": true
+  },
+  {
+    "name": "After every owner is removed, the overdue PR still alerts once and explains the required task record",
+    "result": "pass",
+    "live": true
+  },
+  {
+    "name": "Drafts, missing checks, required or requested reviews, conflicts and failures cannot consume a merge-ready alert; conflict and failure notifications still work",
+    "result": "pass",
+    "live": true
+  },
+  {
+    "name": "With the monitor opt-in absent, polling stays silent and creates no health record",
+    "result": "pass",
+    "live": true
+  }
+]

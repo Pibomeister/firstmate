@@ -1,0 +1,44 @@
+{
+  "schema": "fm-pr-health.v1",
+  "prs": {
+    "https://github.com/cli/cli/pull/13899": {
+      "conflicts": [],
+      "checks": [],
+      "ready": []
+    },
+    "https://github.com/cli/cli/pull/14044": {
+      "conflicts": [],
+      "checks": [],
+      "ready": []
+    },
+    "https://github.com/cli/cli/pull/14927": {
+      "conflicts": [],
+      "checks": [
+        {
+          "head": "d43c4e3ad3c34332c803a568f85f116e3ee58f19",
+          "name": "build (windows-latest)"
+        }
+      ],
+      "ready": []
+    },
+    "https://github.com/cli/cli/pull/15108": {
+      "conflicts": [
+        "31514b61d0d70cd4150b473d0f61488a72b0116d"
+      ],
+      "checks": [],
+      "ready": []
+    },
+    "https://github.com/cli/cli/pull/15192": {
+      "conflicts": [],
+      "checks": [],
+      "ready": []
+    },
+    "https://github.com/cli/cli/pull/15193": {
+      "conflicts": [],
+      "checks": [],
+      "ready": []
+    }
+  },
+  "branches": {},
+  "ownership_error": false
+}

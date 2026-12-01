@@ -1,0 +1,35 @@
+
+$ bin/fm-lab-home.sh create /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-window-zxvkx0iz
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-window-zxvkx0iz
+[exit=0]
+
+$ bin/fm-pr-health.sh arm
+registered: state/pr-health.check.sh
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-window-zxvkx0iz/state/pr-health.check.sh
+[exit=0]
+SCENARIO PASS: A recent approving review on old green checks restarts the 60-minute window and consumes no alert.
+
+$ bin/fm-lab-home.sh create /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-window-fiq7379l
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-window-fiq7379l
+[exit=0]
+
+$ bin/fm-contributions.sh enroll ship1 https://github.com/cli/cli/pull/13665
+[exit=0]
+
+$ bin/fm-pr-health.sh arm
+registered: state/pr-health.check.sh
+[exit=0]
+
+$ bin/fm-watch-checkpoint.sh --seconds 25
+check: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-window-fiq7379l/state/pr-health.check.sh: pr-health: https://github.com/cli/cli/pull/13665 merge-ready (checks green, mergeable, no blocking GitHub review) at latest commit 1f93706 for 4053h44m, past the 60m window: confirm evidence, verification and review; no live owning task exists; a task record with pr=https://github.com/cli/cli/pull/13665 must exist before bin/fm-pr-merge.sh can merge it, or record the hold (task ship1)
+[exit=0]
+
+Persisted wake queue:
+1796148575	1	check	contribution-25b1caba6c82f5772192f3edb30008e51ccb29f4aeef6a1c9a1395ac3e9fad98	check: contributions ship1 25b1caba6c82f5772192f3edb30008e51ccb29f4aeef6a1c9a1395ac3e9fad98
+1796148575	2	check	contribution-d9f081bc47e9524cd9e288de175c97fc669fc4bb811cb39e27bff0ecd7bc37ff	check: contributions ship1 d9f081bc47e9524cd9e288de175c97fc669fc4bb811cb39e27bff0ecd7bc37ff
+1796148577	3	check	/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-window-fiq7379l/state/pr-health.check.sh	check: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-window-fiq7379l/state/pr-health.check.sh: pr-health: https://github.com/cli/cli/pull/13665 merge-ready (checks green, mergeable, no blocking GitHub review) at latest commit 1f93706 for 4053h44m, past the 60m window: confirm evidence, verification and review; no live owning task exists; a task record with pr=https://github.com/cli/cli/pull/13665 must exist before bin/fm-pr-merge.sh can merge it, or record the hold (task ship1)
+SCENARIO PASS: The actual watcher queues one merge-ready wake from the registered health check.
+
+All disposable lab homes removed. No forge writes or merge commands executed.

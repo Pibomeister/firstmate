@@ -1,0 +1,32 @@
+
+$ bin/fm-lab-home.sh create /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-history-fq9uanqc
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-history-fq9uanqc
+[exit=0]
+
+$ bin/fm-pr-health.sh arm
+registered: state/pr-health.check.sh
+[exit=0]
+Setup: persisted public fingerprint contract has a synthetic previously alerted head 0000000000000000000000000000000000000000; current GitHub head is read live.
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-history-fq9uanqc/state/pr-health.check.sh
+pr-health: https://github.com/cli/cli/pull/13665 merge-ready (checks green, mergeable, no blocking GitHub review) at latest commit 1f93706 for 4053h45m, past the 60m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh ship1 https://github.com/cli/cli/pull/13665 --expected-head 1f937060b1954355c563203902e0fdaa3d07356b, or record the hold (task ship1)
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-history-fq9uanqc/state/pr-health.check.sh
+[exit=0]
+SCENARIO PASS: A previous-head fingerprint does not suppress the current live head; the current head then deduplicates.
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-history-fq9uanqc/state/pr-health.check.sh
+pr-health: https://github.com/cli/cli/pull/13665 merge-ready (checks green, mergeable, no blocking GitHub review) at latest commit 1f93706 for 4053h45m, past the 60m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh ship1 https://github.com/cli/cli/pull/13665 --expected-head 1f937060b1954355c563203902e0fdaa3d07356b, or record the hold (task ship1)
+[exit=0]
+SCENARIO PASS: A legacy fingerprint without ready history remains readable and alerts for the live PR.
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-history-fq9uanqc/state/pr-health.check.sh
+pr-health: unreadable fingerprint record replaced; conditions already reported may wake once more
+pr-health: https://github.com/cli/cli/pull/13665 merge-ready (checks green, mergeable, no blocking GitHub review) at latest commit 1f93706 for 4053h45m, past the 60m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh ship1 https://github.com/cli/cli/pull/13665 --expected-head 1f937060b1954355c563203902e0fdaa3d07356b, or record the hold (task ship1)
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-history-fq9uanqc/state/pr-health.check.sh
+[exit=0]
+SCENARIO PASS: An invalid fingerprint produces an explicit recovery notice, alerts the actual overdue PR, and then deduplicates.
+Disposable history lab removed.

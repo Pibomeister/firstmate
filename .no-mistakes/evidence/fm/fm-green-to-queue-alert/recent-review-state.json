@@ -1,0 +1,12 @@
+{
+  "schema": "fm-pr-health.v1",
+  "prs": {
+    "https://github.com/astral-sh/ruff/pull/31150": {
+      "conflicts": [],
+      "checks": [],
+      "ready": []
+    }
+  },
+  "branches": {},
+  "ownership_error": false
+}

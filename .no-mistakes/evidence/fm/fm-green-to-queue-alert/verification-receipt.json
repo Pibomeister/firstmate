@@ -1,0 +1,53 @@
+{
+  "revision": "1ed06fcb21648cd175cc0f2ac9f4e8ba2382793d",
+  "environment": {
+    "system": "Linux",
+    "release": "6.8.0-139-generic",
+    "python": "3.12.3"
+  },
+  "checks": [
+    {
+      "command": [
+        "bash",
+        "tests/fm-pr-health.test.sh"
+      ],
+      "exit_status": 0,
+      "output": "targeted-tests.log"
+    },
+    {
+      "command": [
+        "python3",
+        "/home/epicazo/.no-mistakes/evidence/01M8SB59QB6GD8Z5NQ4QW00PVX/live-validation.py"
+      ],
+      "exit_status": 0,
+      "output": "live-cli-transcript.log"
+    },
+    {
+      "command": [
+        "python3",
+        "/home/epicazo/.no-mistakes/evidence/01M8SB59QB6GD8Z5NQ4QW00PVX/live-window-watcher.py"
+      ],
+      "exit_status": 0,
+      "output": "live-window-watcher.log"
+    },
+    {
+      "command": [
+        "python3",
+        "/home/epicazo/.no-mistakes/evidence/01M8SB59QB6GD8Z5NQ4QW00PVX/live-persisted-history.py"
+      ],
+      "exit_status": 0,
+      "output": "live-persisted-history.log"
+    }
+  ],
+  "artifacts": {
+    "targeted-tests.log": "c01b7b6c1b4be5677415bf920ab4e94c692de0e0fbf463f2f75d2a2d8695d7ca",
+    "live-cli-transcript.log": "c5e9fedfba009ea9545227ae7aeacd09dafcf3fe555f7a42c83b7814bfd7aa5e",
+    "live-window-watcher.log": "aaaaaa4c37a7af82cb22b85c22307c739bfc1b387c0a54b3855e8b47f705e13d",
+    "public-green-pr.json": "18b562429cc475c347ba3a021c5d5890f032aebda108b4a5dae1a0914cd86b8f",
+    "public-recent-pr.json": "047082015750aadd76b1ff7be4095d4a8f9ba5e6136db3e8cb80b1fe870a6cbc",
+    "watcher-wake-queue.tsv": "6240e541cfa04470ee7b95bf57b58ce8278fc0a2128459bb4f85b91c83b8757c",
+    "live-persisted-history.log": "479e2df04842fbe908fd0caaa5100fe3a1937fe80d6c7268a0f4b9e4e1844ae6",
+    "recovered-fingerprint-state.json": "49a9b7968be4a1e970c2eda00c2a2ac1833760dd8239f8786cbe33bc1fef67cb"
+  },
+  "scope": "Assigned no-mistakes Test phase only; no pipeline gate recorded."
+}

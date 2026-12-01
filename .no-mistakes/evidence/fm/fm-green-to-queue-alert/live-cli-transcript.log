@@ -1,0 +1,84 @@
+
+$ bin/fm-lab-home.sh create /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-ready-ocg41la4
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-ready-ocg41la4
+[exit=0]
+
+$ bin/fm-pr-health.sh arm [isolated lab]
+registered: state/pr-health.check.sh
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-ready-ocg41la4/state/pr-health.check.sh [isolated lab]
+pr-health: https://github.com/cli/cli/pull/13665 merge-ready (checks green, mergeable, no blocking GitHub review) at latest commit 1f93706 for 4053h42m, past the 60m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh ship1 https://github.com/cli/cli/pull/13665 --expected-head 1f937060b1954355c563203902e0fdaa3d07356b, or record the hold (task ship1, ship2)
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-ready-ocg41la4/state/pr-health.check.sh [isolated lab]
+[exit=0]
+SCENARIO PASS: An overdue approved green PR alerts once with its exact head and sorted owners; a fresh CLI process does not repeat it
+
+$ bin/fm-lab-home.sh create /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-surviving-owner-amt38daz
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-surviving-owner-amt38daz
+[exit=0]
+
+$ bin/fm-pr-health.sh arm [isolated lab]
+registered: state/pr-health.check.sh
+[exit=0]
+
+$ bin/fm-contributions.sh enroll ship1 https://github.com/cli/cli/pull/13665 [isolated lab]
+[exit=0]
+
+$ bin/fm-contributions.sh enroll ship2 https://github.com/cli/cli/pull/13665 [isolated lab]
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-surviving-owner-amt38daz/state/pr-health.check.sh [isolated lab]
+pr-health: https://github.com/cli/cli/pull/13665 merge-ready (checks green, mergeable, no blocking GitHub review) at latest commit 1f93706 for 4053h42m, past the 60m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh ship2 https://github.com/cli/cli/pull/13665 --expected-head 1f937060b1954355c563203902e0fdaa3d07356b, or record the hold (task ship1, ship2)
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-surviving-owner-amt38daz/state/pr-health.check.sh [isolated lab]
+[exit=0]
+SCENARIO PASS: After the first owner is removed, an overdue PR names the surviving owner and retains every owner in its suffix
+
+$ bin/fm-lab-home.sh create /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-no-owner-iis1h_gj
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-no-owner-iis1h_gj
+[exit=0]
+
+$ bin/fm-pr-health.sh arm [isolated lab]
+registered: state/pr-health.check.sh
+[exit=0]
+
+$ bin/fm-contributions.sh enroll ship1 https://github.com/cli/cli/pull/13665 [isolated lab]
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-no-owner-iis1h_gj/state/pr-health.check.sh [isolated lab]
+pr-health: https://github.com/cli/cli/pull/13665 merge-ready (checks green, mergeable, no blocking GitHub review) at latest commit 1f93706 for 4053h42m, past the 60m window: confirm evidence, verification and review; no live owning task exists; a task record with pr=https://github.com/cli/cli/pull/13665 must exist before bin/fm-pr-merge.sh can merge it, or record the hold (task ship1)
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-no-owner-iis1h_gj/state/pr-health.check.sh [isolated lab]
+[exit=0]
+SCENARIO PASS: After every owner is removed, the overdue PR still alerts once and explains the required task record
+
+$ bin/fm-lab-home.sh create /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-blockers-2cmccg6r
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-blockers-2cmccg6r
+[exit=0]
+
+$ bin/fm-pr-health.sh arm [isolated lab]
+registered: state/pr-health.check.sh
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-blockers-2cmccg6r/state/pr-health.check.sh [isolated lab]
+pr-health: https://github.com/cli/cli/pull/14927 has failing required checks at latest commit d43c4e3: build (windows-latest) (task failure)
+pr-health: https://github.com/cli/cli/pull/15108 conflicts with its base at latest commit 31514b6 (task conflict)
+[exit=0]
+
+$ bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-blockers-2cmccg6r/state/pr-health.check.sh [isolated lab]
+[exit=0]
+SCENARIO PASS: Drafts, missing checks, required or requested reviews, conflicts and failures cannot consume a merge-ready alert; conflict and failure notifications still work
+
+$ bin/fm-lab-home.sh create /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-disabled-fnxxq1q0
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SB59QB6GD8Z5NQ4QW00PVX/.fm-live-disabled-fnxxq1q0
+[exit=0]
+
+$ bin/fm-pr-health.sh poll [isolated lab]
+[exit=0]
+SCENARIO PASS: With the monitor opt-in absent, polling stays silent and creates no health record
+
+All disposable lab homes removed. No forge writes or merge commands were executed.
