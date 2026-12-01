@@ -1643,27 +1643,32 @@ test_lost_counter_leaves_a_visible_gap() {
 }
 
 test_cpu_scaled_default_ceilings() {
-  local out rc bad
+  local out rc bad saved_path
   new_case cpu-defaults
   out=$(FM_TEST_QUEUE_CPUS=16 q status); rc=$?
   expect_code 0 "$rc" "status with 16 CPUs"
-  assert_contains "$out" "load_ceiling=16 " "16 CPUs should default load_ceiling to 16"
+  assert_contains "$out" "load_ceiling=16 " "16 CPUs should keep load_ceiling at 16"
   assert_contains "$out" "hard_load_ceiling=32" "16 CPUs should default hard_load_ceiling to 32"
+
+  out=$(FM_TEST_QUEUE_CPUS=32 q status); rc=$?
+  expect_code 0 "$rc" "status with 32 CPUs"
+  assert_contains "$out" "load_ceiling=16 " "32 CPUs should keep load_ceiling at 16"
+  assert_contains "$out" "hard_load_ceiling=64" "32 CPUs should default hard_load_ceiling to 64"
 
   out=$(FM_TEST_QUEUE_CPUS=8 q status); rc=$?
   expect_code 0 "$rc" "status with 8 CPUs"
-  assert_contains "$out" "load_ceiling=8 " "8 CPUs should default load_ceiling to 8"
+  assert_contains "$out" "load_ceiling=16 " "8 CPUs should keep load_ceiling at 16"
   assert_contains "$out" "hard_load_ceiling=16" "8 CPUs should default hard_load_ceiling to 16"
 
   out=$(FM_TEST_QUEUE_CPUS=1 q status); rc=$?
   expect_code 0 "$rc" "status with 1 CPU"
-  assert_contains "$out" "load_ceiling=1 " "1 CPU should default load_ceiling to 1"
-  assert_contains "$out" "hard_load_ceiling=2" "1 CPU should default hard_load_ceiling to 2"
+  assert_contains "$out" "load_ceiling=16 " "1 CPU should keep load_ceiling at 16"
+  assert_contains "$out" "hard_load_ceiling=16" "1 CPU should raise an unset hard_load_ceiling to load_ceiling"
 
   for bad in 0 not-a-num 08 100000; do
     out=$(FM_TEST_QUEUE_CPUS="$bad" q status); rc=$?
     expect_code 0 "$rc" "status with unreadable CPU count '$bad'"
-    assert_contains "$out" "load_ceiling=16 " "unreadable CPU count '$bad' must fall back to load_ceiling=16"
+    assert_contains "$out" "load_ceiling=16 " "unreadable CPU count '$bad' must keep load_ceiling at 16"
     assert_contains "$out" "hard_load_ceiling=32" "unreadable CPU count '$bad' must fall back to hard_load_ceiling=32"
   done
 
@@ -1687,7 +1692,29 @@ test_cpu_scaled_default_ceilings() {
     q status >/dev/null 2>&1; rc=$?
     expect_code 125 "$rc" "invalid config '$bad' must exit 125"
   done
-  pass "fm-test-queue.sh: load ceilings scale with CPU count and validate overrides"
+
+  # 32 CPUs used to scale offload_threshold to 16. Load 8 stays local; load 9
+  # still tries a remote host, which is the fixed threshold of 8.
+  saved_path=$PATH
+  new_case cpu-offload-default
+  mkdir -p "$CASE/fakebin"
+  printf '#!/bin/sh\nexit 255\n' > "$CASE/fakebin/ssh"
+  chmod +x "$CASE/fakebin/ssh"
+  PATH="$CASE/fakebin:$PATH"
+  offload_fixture_repo "$CASE/repo" https://example.invalid/owner/firstmate.git
+  printf 'remote_hosts=m3\n' > "$FM_TEST_QUEUE_DIR/config"
+  echo 8 > "$CASE/load"
+  out=$(FM_TEST_QUEUE_CPUS=32 q run -- echo held 2>"$CASE/below.err"); rc=$?
+  expect_code 0 "$rc" "load at the default offload threshold must run"
+  assert_equals held "$out" "load 8 did not run locally on a 32-CPU host"
+  assert_no_grep "no remote prepared" "$CASE/below.err" "load 8 offloaded; offload_threshold scaled with CPU count"
+  echo 9 > "$CASE/load"
+  out=$(FM_TEST_QUEUE_CPUS=32 q run -- echo routed 2>"$CASE/above.err"); rc=$?
+  expect_code 0 "$rc" "load above the default offload threshold must still finish"
+  assert_equals routed "$out" "load 9 did not fall back locally after the remote refused"
+  assert_grep "no remote prepared" "$CASE/above.err" "load 9 stayed local; offload_threshold did not stay at 8"
+  PATH=$saved_path
+  pass "fm-test-queue.sh: hard_load_ceiling scales with CPU count; load_ceiling stays 16 and offload_threshold stays 8"
 }
 
 test_hard_load_ceiling_holds_reserved_slot_and_routes_remote() {
@@ -1729,6 +1756,54 @@ test_hard_load_ceiling_holds_reserved_slot_and_routes_remote() {
   assert_grep "offloading to zflow" "$CASE/stderr" "load above hard_load_ceiling did not route to reachable remote host"
   line_is_empty || fail "offloaded run leaked a ticket"
   pass "fm-test-queue.sh: hard_load_ceiling holds even the reserved slot locally and routes to remote_hosts"
+}
+
+# Two admit --wait callers already parked on an overload must not admit on the
+# same poll once load falls below load_ceiling. A later admit that has not
+# waited still returns immediately. admit_cooldown is 2s; the caller sets the
+# ceilings and the spool.
+parked_one_admitted() { # <tag>
+  local n=0
+  [ -s "$CASE/$1-a.out" ] && n=$((n + 1))
+  [ -s "$CASE/$1-b.out" ] && n=$((n + 1))
+  [ "$n" -lt 2 ] || fail "parked $1 waiters admitted together when load fell below load_ceiling"
+  [ "$n" -eq 1 ]
+}
+
+parked_loser_cooling() { # <tag>
+  parked_one_admitted "$1" || return 1
+  if [ -s "$CASE/$1-a.out" ]; then
+    grep -Fq "admit cooldown active" "$CASE/$1-b.err"
+  else
+    grep -Fq "admit cooldown active" "$CASE/$1-a.err"
+  fi
+}
+
+parked_admit_waiters_stagger() { # <tag> <calm load>
+  local tag=$1 calm=$2 a b rc out
+  rm -f "$FM_TEST_QUEUE_DIR/last-admit"
+  echo 40 > "$CASE/load"
+  export FM_TEST_QUEUE_POLL=0.2
+  qbg admit --wait --timeout 15 --label "$tag-a" >"$CASE/$tag-a.out" 2>"$CASE/$tag-a.err" &
+  a=$!
+  track_pids "$a"
+  qbg admit --wait --timeout 15 --label "$tag-b" >"$CASE/$tag-b.out" 2>"$CASE/$tag-b.err" &
+  b=$!
+  track_pids "$b"
+  wait_until "$tag-a parked on the hard cap" grep -Fq "waiting to admit $tag-a" "$CASE/$tag-a.err"
+  wait_until "$tag-b parked on the hard cap" grep -Fq "waiting to admit $tag-b" "$CASE/$tag-b.err"
+  echo "$calm" > "$CASE/load"
+  wait_until "one $tag waiter admitted below load_ceiling" parked_one_admitted "$tag"
+  wait_until "$tag loser held by admit cooldown" parked_loser_cooling "$tag"
+  out=$(q admit --label "$tag-calm" 2>"$CASE/$tag-calm.err"); rc=$?
+  expect_code 0 "$rc" "a new admit that has not waited must return immediately below load_ceiling during $tag"
+  assert_contains "$out" "verdict=admit reason=ok load1=$calm " "calm admit during $tag release did not proceed"
+  wait "$a"; rc=$?
+  expect_code 0 "$rc" "$tag-a must admit after the release cooldown"
+  wait "$b"; rc=$?
+  expect_code 0 "$rc" "$tag-b must admit after the release cooldown"
+  assert_grep "verdict=admit reason=ok load1=$calm " "$CASE/$tag-a.out" "$tag-a stdout mismatch"
+  assert_grep "verdict=admit reason=ok load1=$calm " "$CASE/$tag-b.out" "$tag-b stdout mismatch"
 }
 
 test_admit_gate_waits_defers_staggers_and_reports_remote_hosts() {
@@ -1784,6 +1859,8 @@ test_admit_gate_waits_defers_staggers_and_reports_remote_hosts() {
   expect_code 143 "$rc" "admit --wait ended by TERM must exit 143"
 
   # Busy-band cooldown staggers consecutive admissions between load_ceiling and hard_load_ceiling.
+  # The recover waiter above already took a cooldown slot; this burst starts clean.
+  rm -f "$FM_TEST_QUEUE_DIR/last-admit"
   printf 'load_ceiling=16\nhard_load_ceiling=32\nadmit_cooldown=2\n' > "$FM_TEST_QUEUE_DIR/config"
   echo 20 > "$CASE/load"
   out=$(q admit --label no-mistakes:first 2>"$CASE/c1.err"); rc=$?
@@ -1802,6 +1879,14 @@ test_admit_gate_waits_defers_staggers_and_reports_remote_hosts() {
   q admit --label no-mistakes:noc2 >/dev/null 2>&1; rc=$?
   expect_code 0 "$rc" "admit with cooldown=0 (2)"
 
+  # Parked admit --wait callers stagger when load falls straight below load_ceiling.
+  printf 'load_ceiling=16\nhard_load_ceiling=32\nadmit_cooldown=2\n' > "$FM_TEST_QUEUE_DIR/config"
+  parked_admit_waiters_stagger release 10
+
+  # Equal ceilings never open the busy band; the release from the hard cap still staggers.
+  printf 'load_ceiling=16\nhard_load_ceiling=16\nadmit_cooldown=2\n' > "$FM_TEST_QUEUE_DIR/config"
+  parked_admit_waiters_stagger equal 10
+
   # Unreadable load admits with warning instead of stalling.
   echo unknown > "$CASE/load"
   out=$(q admit --label no-mistakes:probe 2>"$CASE/probe.err"); rc=$?
@@ -1813,7 +1898,7 @@ test_admit_gate_waits_defers_staggers_and_reports_remote_hosts() {
   printf 'hard_load_ceiling=bad\n' > "$FM_TEST_QUEUE_DIR/config"
   q admit >/dev/null 2>&1; rc=$?
   expect_code 125 "$rc" "admit with invalid config must exit 125"
-  pass "fm-test-queue.sh: admit gates heavy runs by load, staggers busy bursts, waits, and reports remote_hosts"
+  pass "fm-test-queue.sh: admit gates heavy runs by load, staggers busy bursts and parked releases, waits, and reports remote_hosts"
 }
 
 test_help_and_usage

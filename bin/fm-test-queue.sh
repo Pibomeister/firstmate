@@ -42,19 +42,21 @@
 # command in `run`. It prints one machine-readable stdout line:
 #   test-queue-admit: verdict=<admit|defer> reason=<ok|probe-unavailable|load|cooldown|timeout>
 #     load1=<X|unknown> hard_load_ceiling=<X> remote_hosts=<hosts|none> spool=<path>
-# (one physical line). When load1 is below hard_load_ceiling and (for load1 at
-# or above load_ceiling) outside admit_cooldown, admit exits 0. When load1 is at
-# or above hard_load_ceiling (or inside admit_cooldown while load1 is at or
-# above load_ceiling), a bare `admit` prints a deferral line to stderr naming
-# configured remote_hosts when present and exits 75 (EX_TEMPFAIL) so the caller
-# can wait or route work to another host. `admit --wait` polls every
-# FM_TEST_QUEUE_POLL seconds until admitted (exit 0) or until optional
-# `--timeout <secs>` elapses (exit 75; 0 waits indefinitely). Inside the busy
-# band (load_ceiling <= load1 < hard_load_ceiling), successful admissions update
-# $SPOOL/last-admit under the queue lock and stagger subsequent admissions by
-# admit_cooldown seconds so waiting launchers do not stampede at once. An
-# unavailable load probe admits with a stderr warning so a broken probe never
-# stalls work.
+# (one physical line). A check that has not already waited admits immediately
+# (exit 0) when load1 is below both load_ceiling and hard_load_ceiling. When
+# load1 is at or above hard_load_ceiling, admit defers. When admit_cooldown is
+# greater than 0, an admission also takes that cooldown while load1 is in the
+# busy band (load_ceiling <= load1 < hard_load_ceiling) and when this attempt
+# already deferred and load1 has since fallen below load_ceiling: the admission
+# updates $SPOOL/last-admit under the queue lock and the next one waits
+# admit_cooldown seconds, so parked launchers do not stampede on the same poll.
+# Inside that cooldown, or while load1 is at or above hard_load_ceiling, a bare
+# `admit` prints a deferral line to stderr naming configured remote_hosts when
+# present and exits 75 (EX_TEMPFAIL) so the caller can wait or route work to
+# another host. `admit --wait` polls every FM_TEST_QUEUE_POLL seconds until
+# admitted (exit 0) or until optional `--timeout <secs>` elapses (exit 75; 0
+# waits indefinitely). admit_cooldown 0 disables the stagger. An unavailable
+# load probe admits with a stderr warning so a broken probe never stalls work.
 #
 # A run nested inside a served run (FM_TEST_QUEUE_HELD names a served ticket
 # that is still live under the lifetime rules below) runs at once without a second
@@ -76,23 +78,24 @@
 # FM_TEST_QUEUE_DIR overrides it. The spool holds tickets/<N> (one key=value
 # file per ticket), next (the ticket counter), lock (an atomically published
 # owner directory that serializes every change to the line), last-admit (epoch
-# of the latest busy-band `admit`), and workloads.tsv
+# of the latest staggered `admit`), and workloads.tsv
 # (the workload record below).
 #
 # Configuration: key=value lines in $SPOOL/config.
 # Blank lines and # comments are ignored. All callers use this shared file;
 # per-process slots, ceiling, and config-path overrides are not supported.
-# Defaults scale with online logical CPUs (getconf _NPROCESSORS_ONLN, else
-# sysctl hw.ncpu; under FM_TEST_SEAM=1, only FM_TEST_QUEUE_CPUS):
+# Defaults:
 #   slots=2
-#   load_ceiling=<cpus> (fallback 16 when CPU count is unreadable)
-#   hard_load_ceiling=<2 * cpus> (fallback 32 when CPU count is unreadable)
-#   offload_threshold=<max(1, cpus / 2)> (fallback 8 when CPU count is unreadable)
-#   admit_cooldown=15 (non-negative integer seconds; 0 disables busy-band stagger)
-# When only load_ceiling is set above the default hard_load_ceiling,
-# hard_load_ceiling rises to load_ceiling; when only hard_load_ceiling is set
-# below the default load_ceiling, load_ceiling lowers to hard_load_ceiling;
-# setting both with hard_load_ceiling < load_ceiling is rejected (exit 125).
+#   load_ceiling=16
+#   hard_load_ceiling=<2 * online logical CPUs> (fallback 32 when the CPU count
+#     is unreadable). Online CPUs come from getconf _NPROCESSORS_ONLN, else
+#     sysctl hw.ncpu; under FM_TEST_SEAM=1, only FM_TEST_QUEUE_CPUS.
+#   offload_threshold=8
+#   admit_cooldown=15 (non-negative integer seconds; 0 disables stagger)
+# When hard_load_ceiling is unset and below load_ceiling, it rises to
+# load_ceiling. When load_ceiling is unset and hard_load_ceiling is set below
+# it, load_ceiling lowers to hard_load_ceiling. Setting both with
+# hard_load_ceiling < load_ceiling is rejected (exit 125).
 # Optional remote_hosts is a comma-separated list of SSH aliases (for example
 # m3,hetzner). Above offload_threshold (or at or above hard_load_ceiling), the
 # head ticket with a free slot first tries those hosts in order, with
@@ -308,21 +311,18 @@ host_cpus() {
 }
 
 load_config() {
-  local key value line cpus="" default_load=16 default_hard=32 default_offload=8
+  local key value line cpus=""
   local load_set=0 hard_set=0
-  if cpus=$(host_cpus); then
-    default_load=$cpus
-    default_hard=$((cpus * 2))
-    default_offload=$((cpus / 2))
-    [ "$default_offload" -ge 1 ] || default_offload=1
-  fi
   SLOTS=2
-  LOAD_CEILING=$default_load
-  HARD_LOAD_CEILING=$default_hard
+  LOAD_CEILING=16
+  HARD_LOAD_CEILING=32
   REMOTE_HOSTS=""
-  OFFLOAD_THRESHOLD=$default_offload
+  OFFLOAD_THRESHOLD=8
   OFFLOAD_PROJECTS=firstmate
   ADMIT_COOLDOWN=15
+  if cpus=$(host_cpus); then
+    HARD_LOAD_CEILING=$((cpus * 2))
+  fi
   if [ -f "$CONFIG_FILE" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       line=${line%%#*}
@@ -1076,6 +1076,7 @@ admit_cooldown_take() {  # returns 0 when admitted (updating last-admit), 1 with
 cmd_admit() {
   local wait_mode=0 timeout="" timeout_set=0 label="heavy-run"
   local hosts_field load reason="" msg="" last_reason="" start_epoch deadline=0 now sleep_for rem
+  local needs_cooldown=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --wait) wait_mode=1; shift ;;
@@ -1111,16 +1112,26 @@ cmd_admit() {
       echo "test-queue-admit: verdict=admit reason=probe-unavailable load1=unknown hard_load_ceiling=$HARD_LOAD_CEILING remote_hosts=$hosts_field spool=$SPOOL"
       finish 0
     fi
+    needs_cooldown=0
+    if [ "$ADMIT_COOLDOWN" -gt 0 ]; then
+      if ! awk -v l="$load" -v c="$LOAD_CEILING" 'BEGIN { exit !(l + 0 < c + 0) }' || [ -n "$last_reason" ]; then
+        needs_cooldown=1
+      fi
+    fi
     if ! awk -v l="$load" -v h="$HARD_LOAD_CEILING" 'BEGIN { exit !(l + 0 < h + 0) }'; then
       reason=load
       msg="load $load is at or above hard_load_ceiling $HARD_LOAD_CEILING"
-    elif [ "$ADMIT_COOLDOWN" -gt 0 ] && ! awk -v l="$load" -v c="$LOAD_CEILING" 'BEGIN { exit !(l + 0 < c + 0) }'; then
+    elif [ "$needs_cooldown" = 1 ]; then
       if admit_cooldown_take; then
         echo "test-queue-admit: verdict=admit reason=ok load1=$load hard_load_ceiling=$HARD_LOAD_CEILING remote_hosts=$hosts_field spool=$SPOOL"
         finish 0
       fi
       reason=cooldown
-      msg="admit cooldown active (${COOLDOWN_REM}s remaining at load $load >= load_ceiling $LOAD_CEILING)"
+      if ! awk -v l="$load" -v c="$LOAD_CEILING" 'BEGIN { exit !(l + 0 < c + 0) }'; then
+        msg="admit cooldown active (${COOLDOWN_REM}s remaining at load $load >= load_ceiling $LOAD_CEILING)"
+      else
+        msg="admit cooldown active (${COOLDOWN_REM}s remaining at load $load below load_ceiling $LOAD_CEILING)"
+      fi
     else
       echo "test-queue-admit: verdict=admit reason=ok load1=$load hard_load_ceiling=$HARD_LOAD_CEILING remote_hosts=$hosts_field spool=$SPOOL"
       finish 0
