@@ -319,8 +319,8 @@
 #   else failed. A relaunch and a --secondmate spawn are never counted against
 #   capacity.
 #   Lane preflight: a fresh ship or scout of a project declared in
-#   config/lane-preflight runs bin/fm-lane-preflight-lib.sh before any brief,
-#   endpoint, record, or backlog move; --ak-grant <file> names the
+#   config/lane-preflight runs bin/fm-lane-preflight-lib.sh before any launch
+#   brief, endpoint, task record, or backlog move; --ak-grant <file> names the
 #   supervisor-issued agent-kit grant for the copy it reserved. That library
 #   owns the checks, the reservation, its adoption, the hold, and exit codes.
 #   Disk alarm: before any lock, brief, endpoint, worktree, record, or backlog
@@ -488,11 +488,9 @@
 #   Spawn refuses an unsafe pre-existing task temp root or launch namespace, and
 #   task teardown removes only the current home's launch namespace.
 # Agent-kit lifecycle policy:
-#   Every launch (ship, scout, secondmate, raw command, and relaunch, on every
-#   backend) exports AK_LIFECYCLE_POLICY=unattended,
-#   AK_LIFECYCLE_SUPERVISOR=firstmate and AK_LIFECYCLE_SUPERVISOR_DECLARATION,
-#   so agent-kit lifecycle skills run under agent-kit's unattended policy with
-#   Firstmate named and declared as the run supervisor.
+#   docs/configuration.md "Agent-kit lifecycle policy" owns worker policy
+#   selection, including grant-backed lanes; bin/fm-lane-preflight-lib.sh owns
+#   lane admission.
 #   The declaration is the absolute real path of the byte-stable JSON file
 #   bin/fm-ak-supervisor-lib.sh provisions outside every git repository on this
 #   host before each launch (that library owns its shape, location and
@@ -505,8 +503,8 @@
 #   companion unattended opt-in change; an older agent-kit, for example 0.1.96,
 #   ignores AK_LIFECYCLE_SUPERVISOR and its declaration, so only
 #   AK_LIFECYCLE_POLICY takes effect.
-#   The values are fixed: an inherited value in this spawn's environment or in
-#   the destination pane, empty or different, never replaces them. T3 Code
+#   Firstmate selects the values: an inherited value in this spawn's environment
+#   or in the destination pane, empty or different, never replaces them. T3 Code
 #   carries the same values in its per-directory harness config, and
 #   bin/fm-codex-launch.sh forces all three into Codex tool shells. A raw command
 #   is routed through that launcher, arguments kept, only when the whole
@@ -9584,12 +9582,8 @@ $LAUNCH
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   LAUNCH="export LAVISH_AXI_HOST=$(shell_quote "$LAVISH_AXI_HOST"); $LAUNCH"
 fi
-# Every launch carries the agent-kit unattended lifecycle opt-in, naming and
-# declaring Firstmate as the supervisor in place of a human
-# (docs/configuration.md "Agent-kit lifecycle policy"). The values are fixed:
-# an inherited value in this spawn's environment or the destination pane never
-# replaces them, so a secondmate's own spawns carry the same values. Export
-# statements survive a compound raw launch and the launch-env-allowlist
+# docs/configuration.md "Agent-kit lifecycle policy" owns policy selection.
+# Export statements survive a compound raw launch and the launch-env-allowlist
 # `env -i` wrapper. A declaration that cannot be provisioned is exported empty
 # rather than inherited or unset, so agent-kit refuses unattended runs instead
 # of reading a stale file, and a harness dotenv loader that fills only missing

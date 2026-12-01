@@ -7,8 +7,8 @@
 #          <grant-file-or-empty> <home> <config-dir> <state-dir> <data-dir> \
 #          <delivery-mode> <spawn-command>
 #
-# Returns 0 when the lane may launch, 4 after holding the task's backlog item
-# because something it needs is missing, 5 when the backlog row is not
+# Returns 0 when the lane may launch, 4 after reporting a missing prerequisite
+# and attempting an external backlog hold, 5 when the backlog row is not
 # dispatchable (the spawn reports its ordinary refusal), and 1 when the
 # declaration is malformed, the backlog cannot be read, or --ak-grant is given
 # for a project that declares no ak-grant (nothing is reserved or held).
@@ -50,7 +50,9 @@
 #   `bypass check --run lane-preflight-<task>` run from the copy with
 #   AK_LIFECYCLE_POLICY unset and no --phase, so no phase use is recorded on the worker's behalf.
 # - A publishing ship (no-mistakes or direct-PR) whose origin URL (raw config,
-#   before insteadOf) is on github.com needs `gh api repos/<owner>/<repo> --jq .permissions.push` to print true.
+#   before insteadOf) is on github.com needs
+#   `gh api repos/<owner>/<repo> --hostname github.com --jq .permissions.push`
+#   to print true, regardless of an ambient GH_HOST.
 # - Each tool probe must exit 0 within the timeout.
 #
 # On any failed prerequisite the task's backlog item gets an external hold
@@ -61,6 +63,8 @@
 # to stderr and state/<task>.status as
 # `blocked [key=lane-preflight] [at=<epoch>]: <summary>` immediately, including
 # when the backlog hold cannot be written (the summary then says NOT held).
+# A successful fresh dispatch resolves this keyed blocker without closing
+# unrelated decisions.
 # A reservation is kept on every failure, because a grant may already name
 # that copy. A row that is not dispatchable is reported as 5 before any check,
 # so the spawn refuses it exactly as it would without a declaration.
