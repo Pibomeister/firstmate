@@ -803,6 +803,64 @@ test_hung_primary_reads_are_bounded() {
   pass "each hung primary read has its own bound and sets failure"
 }
 
+# A missing TMPDIR stops the bash watchdog before it runs anything (it reports
+# its bound status), so every read that still lands took the cheap path, and
+# every read that reports its bound still goes through the watchdog.
+test_local_reads_take_the_cheap_path() {
+  local home script project line
+  home=$(make_home cheap-local)
+  script=$(canned_snapshot "$home")
+  line='{"type":"assistant","timestamp":"2026-10-30T11:59:00.123Z","message":{"usage":{"input_tokens":90000}}}'
+  printf 'sess-cheap\n' > "$home/state/.lock-session"
+  printf '4242\n' > "$home/state/.lock"
+  project="$CLAUDE_CONFIG_DIR/projects/cheap-project"
+  mkdir -p "$project"
+  printf '%s\n' "$line" > "$project/sess-cheap.jsonl"
+  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" \
+    FM_SUPERVISOR_BACKEND=tmux FM_SUPERVISOR_TARGET=%1 TMPDIR="$TMP_ROOT/no-such-tmpdir"
+  assert_ledger "$home" '
+    .primary.session.trusted_id == "sess-cheap"
+    and .primary.session.anchor_pid == 4242
+    and .primary.last_turn.age_seconds == 60
+    and .primary.context_left.used_tokens == 90000
+    and (.failure.reason | test("primary backend timed out"))
+    and (.failure.reason | test("primary (session|anchor|transcript|last turn|context)") | not)
+  ' "local reads needed the watchdog, or a blocking read skipped it"
+  pass "local file reads run without the watchdog while backend reads keep it"
+}
+
+# A local git read keeps its bound through the external timeout itself, not
+# the watchdog subshell; the hung-git cases above prove that bound still fires.
+test_local_git_reads_take_the_lean_bound() {
+  local home script real_git fake runner log parents
+  runner=$(type -P timeout || type -P gtimeout) || {
+    pass "no external timeout on this host: local git reads use the watchdog bound"
+    return 0
+  }
+  home=$(make_home lean-git)
+  script=$(canned_snapshot "$home")
+  real_git=$(command -v git)
+  fake="$TMP_ROOT/lean-git"
+  log="$TMP_ROOT/lean-git.log"
+  mkdir -p "$fake"
+  : > "$log"
+  cat > "$fake/git" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *symbolic-ref*|*rev-parse*) printf '%s\n' "\$(ps -o comm= -p "\$PPID")" >> "$log" ;;
+esac
+exec "$real_git" "\$@"
+SH
+  chmod +x "$fake/git"
+  publish "$home" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "PATH=$fake:$PATH"
+  assert_ledger "$home" '(.tasks[0].last_commit.sha | type) == "string" and .tasks[0].last_commit.branch == "fm/hb-task"' \
+    "the lean git reads lost their result"
+  [ -s "$log" ] || fail "no local git read ran"
+  parents=$(sort -u "$log" | tr '\n' ' ')
+  [ "$parents" = "${runner##*/} " ] || fail "local git reads ran under '$parents', not only ${runner##*/}"
+  pass "local git reads run directly under the external timeout"
+}
+
 test_deadline_publishes_unread_tasks_as_unknown() {
   local home script
   home=$(make_home deadline)
@@ -1841,6 +1899,8 @@ test_snapshot_failure_is_recorded
 test_unreadable_fields_report_unknown
 test_slow_snapshot_is_bounded
 test_hung_primary_reads_are_bounded
+test_local_reads_take_the_cheap_path
+test_local_git_reads_take_the_lean_bound
 test_deadline_publishes_unread_tasks_as_unknown
 test_term_during_snapshot_still_publishes
 test_term_during_task_read_still_publishes

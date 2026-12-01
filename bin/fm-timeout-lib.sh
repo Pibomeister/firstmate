@@ -43,6 +43,21 @@
 #       contract (124 when the bound fired). Variables the call sets do not
 #       reach the caller.
 #
+#   fm_run_timed_cmd <seconds> <command> [args...]
+#       The lean bound for a short local external read, such as git rev-parse
+#       on a local repository or sed on a local file: the external timeout
+#       runs the program itself with a 1 s KILL escalation, so the bound costs
+#       one process where fm_run_timed_fn's watchdog subshell costs about
+#       ten. Stdin, stdout and stderr are the caller's. Exit status is the
+#       program's own, 124 when the bound fired, or 137 when the KILL
+#       escalation fired; fm_timed_out accepts both, so a program that can
+#       itself exit 124 or 137 does not belong here. It neither forwards the
+#       caller's signals nor reaps a group a wrapper leaves behind, so a
+#       wrapper script, a network read, or a terminal backend call keeps
+#       fm_run_timed or fm_run_timed_fn. A shell function, a host with no
+#       external timeout, or FM_TIMEOUT_MECHANISM_OVERRIDE=bash runs the call
+#       through fm_run_timed_fn with the same bound instead.
+#
 #   fm_run_cancellable_fn <function-or-command> [args...]
 #       fm_run_timed_fn with no deadline: the call runs in a subshell in its
 #       own process group until it returns, with its own status. A trap in the
@@ -530,6 +545,37 @@ $caller_trap"
 
 fm_run_timed_fn() {  # <seconds> <function-or-command> [args...]
   fm_run_bash_timeout "$@"
+}
+
+# The PATH walk is fm_external_timeout_path's selection (the first executable
+# timeout, else gtimeout, never a builtin of that name) done in this shell:
+# that lookup's command substitution would cost a large part of what
+# fm_run_timed_cmd saves, and callers mostly run it inside one already, where
+# a cached answer would not survive.
+_fm_run_timed_cmd_runner() {  # sets _FM_RUN_TIMED_CMD_RUNNER, or returns 1
+  local name dir dirs
+  [ -n "${PATH:-}" ] || return 1
+  IFS=: read -r -a dirs <<< "$PATH"
+  for name in timeout gtimeout; do
+    for dir in "${dirs[@]}"; do
+      dir=${dir:-.}
+      if [ -f "$dir/$name" ] && [ -x "$dir/$name" ]; then
+        _FM_RUN_TIMED_CMD_RUNNER=$dir/$name
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+fm_run_timed_cmd() {  # <seconds> <command> [args...]
+  local _FM_RUN_TIMED_CMD_RUNNER=
+  if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" = bash ] || declare -F "${2:-}" >/dev/null \
+    || ! _fm_run_timed_cmd_runner; then
+    fm_run_timed_fn "$@"
+    return
+  fi
+  "$_FM_RUN_TIMED_CMD_RUNNER" -k 1 "$@"
 }
 
 fm_run_cancellable_fn() {  # <function-or-command> [args...]
