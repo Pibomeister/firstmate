@@ -441,8 +441,20 @@ case "$*" in
     done
     ;;
   *-axmo*) printf '%s\n' 'mem-sentinel' ;;
-  *comm=*)
-    printf '%s\n' claude claude agy droid codex no-mistakes fm-watch node bun nodejs claude-mem
+  *args=*)
+    printf '%s\n' \
+      claude \
+      '/usr/local/bin/claude --print' \
+      agy \
+      droid \
+      codex \
+      no-mistakes \
+      '/bin/bash /usr/local/libexec/fm-watch.sh --managed-hold' \
+      '/opt/homebrew/bin/node server.js' \
+      bun \
+      nodejs \
+      claude-mem \
+      '/Applications/Orca.app/Contents/MacOS/Orca --daemon --token orca-daemon-token-sentinel'
     ;;
   *) exit 1 ;;
 esac
@@ -490,6 +502,10 @@ assert_snapshot_file() {  # <file>
   assert_grep "fm-watch 1" "$f" "fm-watch was not counted exactly"
   assert_grep "node 1" "$f" "node was not counted exactly"
   assert_grep "bun 1" "$f" "bun was not counted exactly"
+  assert_no_grep "fm-watch.sh" "$f" "the snapshot wrote a script path instead of a count"
+  assert_no_grep "--managed-hold" "$f" "the snapshot wrote process arguments"
+  assert_no_grep "--token" "$f" "the snapshot wrote a process argument vector"
+  assert_no_grep "orca-daemon-token-sentinel" "$f" "the snapshot wrote a token path"
 }
 
 test_snapshot_only_when_an_alert_is_sent() {
@@ -522,6 +538,55 @@ test_snapshot_only_when_an_alert_is_sent() {
   [ "$(snap_count)" = 1 ] || fail "a recovery tick wrote a snapshot"
   [ "$(count_lines "$W/alerts" "Orca supervision recovered")" = 1 ] || fail "recovery notice missing"
   pass "a snapshot is written only when an alert is sent, and dry-run skips it"
+}
+
+test_snapshot_counts_fm_watch_script() {
+  local snap
+  setup
+  snapshot_fakes ok
+  cat > "$W/snapbin/ps" <<'SH'
+#!/bin/sh
+case "$*" in
+  *-axro*) printf '%s\n' 'cpu-sentinel' ;;
+  *-axmo*) printf '%s\n' 'mem-sentinel' ;;
+  *args=*)
+    printf '%s\n' \
+      '/usr/local/bin/claude' \
+      'agy' \
+      '/opt/homebrew/bin/node /tmp/server.js' \
+      '/opt/homebrew/bin/node /tmp/fm-watch.sh' \
+      '/bin/bash /Users/eduardopicazo/.local/bin/fm-watch.sh --managed-hold' \
+      '/bin/sh /usr/libexec/fm-watch.sh' \
+      '/bin/zsh -f /opt/libexec/fm-watch' \
+      '/bin/bash -x /usr/local/bin/fm-watch.sh' \
+      '/opt/homebrew/bin/fm-watch.sh' \
+      '/bin/bash /Users/eduardopicazo/.local/bin/fm-watch-arm.sh' \
+      '/bin/sh /Users/eduardopicazo/bin/fm-watchdog.sh run' \
+      '/bin/bash /usr/bin/true' \
+      '/Applications/Orca.app/Contents/MacOS/Orca --daemon --token orca-daemon-token-sentinel'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$W/snapbin/ps"
+  printf error > "$W/orca-mode"
+  PATH="$W/snapbin:$PATH" tick_at "$T0"
+  snap=$(snap_list_one)
+  assert_grep "claude 1" "$snap" "claude was not counted from its command path"
+  assert_grep "agy 1" "$snap" "agy was not counted"
+  assert_grep "droid 0" "$snap" "an absent tool was counted"
+  assert_grep "codex 0" "$snap" "an absent tool was counted"
+  assert_grep "no-mistakes 0" "$snap" "an absent tool was counted"
+  assert_grep "fm-watch 5" "$snap" "bash, sh, or zsh running fm-watch was not counted"
+  assert_grep "node 2" "$snap" "node was not counted from its command path"
+  assert_grep "bun 0" "$snap" "an absent tool was counted"
+  assert_no_grep "fm-watch.sh" "$snap" "the snapshot wrote a script path"
+  assert_no_grep "fm-watch-arm" "$snap" "fm-watch-arm was recorded as fm-watch"
+  assert_no_grep "fm-watchdog" "$snap" "fm-watchdog was recorded as fm-watch"
+  assert_no_grep "--managed-hold" "$snap" "the snapshot wrote process arguments"
+  assert_no_grep "--token" "$snap" "the snapshot wrote a process argument vector"
+  assert_no_grep "orca-daemon-token-sentinel" "$snap" "the snapshot wrote a token path"
+  pass "fm-watch.sh under bash, sh, or zsh counts, and arguments stay out of the snapshot"
 }
 
 snap_list_one() {
@@ -709,6 +774,7 @@ fm_test_run \
   test_install_and_uninstall \
   test_install_refuses_without_automation \
   test_snapshot_only_when_an_alert_is_sent \
+  test_snapshot_counts_fm_watch_script \
   test_snapshot_continues_after_a_failed_command \
   test_snapshot_retention_keeps_last_20 \
   test_restart_snapshots_when_the_alert_is_suppressed \

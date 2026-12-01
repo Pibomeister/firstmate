@@ -36,7 +36,10 @@
 #      memory_pressure, the top 25 processes by CPU, the top 25 by memory,
 #      process counts for claude, agy, droid, codex, no-mistakes, fm-watch,
 #      node and bun, and free disk. Each of those commands has its own
-#      5-second bound. A failure or a timeout writes a FAILED marker and the
+#      5-second bound. A count uses the command name. fm-watch also counts
+#      when that name is fm-watch.sh, or when bash, sh, or zsh is running a
+#      script named fm-watch or fm-watch.sh. Argument vectors are not written.
+#      A failure or a timeout writes a FAILED marker and the
 #      snapshot continues. The directory keeps the last 20 snapshots. A
 #      healthy tick writes none, and so does a suppressed repeat alert.
 #      --dry-run logs snapshot-skipped and writes none. The decision line
@@ -397,7 +400,7 @@ snap_section() {  # <title> <max-lines> <command...>
 snap_process_counts() {
   local out rc=0
   printf '== process-counts ==\n'
-  out=$(fm_run_timed "$SNAPSHOT_BOUND" ps -axo comm= </dev/null 2>&1) || rc=$?
+  out=$(fm_run_timed "$SNAPSHOT_BOUND" ps -axww -o args= </dev/null 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
     if fm_timed_out "$rc"; then
       printf 'FAILED timed-out\n'
@@ -406,14 +409,30 @@ snap_process_counts() {
     fi
   fi
   printf '%s\n' "$out" | awk '
+function base(p, s) {
+  s = p
+  sub(/.*\//, "", s)
+  return s
+}
 BEGIN {
   n = split("claude agy droid codex no-mistakes fm-watch node bun", names, " ")
   for (i = 1; i <= n; i++) count[names[i]] = 0
 }
+NF == 0 { next }
 {
-  b = $0
-  sub(/.*\//, "", b)
-  if (b in count) count[b]++
+  cmd = base($1)
+  if (cmd == "fm-watch.sh") cmd = "fm-watch"
+  if (cmd in count) {
+    count[cmd]++
+    next
+  }
+  if (cmd != "bash" && cmd != "sh" && cmd != "zsh") next
+  for (i = 2; i <= NF; i++) {
+    if ($i ~ /^-/) continue
+    script = base($i)
+    if (script == "fm-watch" || script == "fm-watch.sh") count["fm-watch"]++
+    break
+  }
 }
 END {
   for (i = 1; i <= n; i++) print names[i], count[names[i]]
