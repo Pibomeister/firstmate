@@ -1,0 +1,8 @@
+claude 10
+agy 22
+droid 3
+codex 0
+no-mistakes 8
+fm-watch 48
+node 39
+bun 1

@@ -1,0 +1,31 @@
+1..29
+ok - a round finished 10 minutes ago is healthy and silent
+ok - a round from either automation counts as healthy
+ok - a stale round alerts once per hour and sends one recovery notice
+ok - one CLI timeout alerts but does not restart
+ok - two timeouts five minutes apart quit and reopen Orca
+ok - a stuck quit escalates to TERM, then KILL, then reopen
+ok - timeouts closer than the hang gap do not count as two in a row
+ok - an answer between timeouts resets the hang streak
+ok - at most one restart per two hours
+ok - no restart when a round finished in the last 45 minutes
+ok - the kill switch file disables restarts
+ok - a dry-run tick logs its decisions and acts on nothing
+ok - a dry run does not change the live agent's alert state
+ok - a CLI error while Orca runs alerts without restarting and resets the streak
+ok - an absent Orca with a failing CLI alerts and never opens Orca
+ok - one fresh round keeps the fleet healthy, and a stale round is still recorded
+ok - install writes a 5-minute agent running an installed copy; uninstall removes it
+ok - install refuses without an automation id
+ok - a snapshot is written only when an alert is sent, and dry-run skips it
+ok - fm-watch.sh under bash, sh, or zsh counts, and arguments stay out of the snapshot
+ok - a timed-out or failed snapshot command leaves a marker and the rest continues
+ok - twenty snapshots remain after twenty-five alerts
+ok - a restart writes a snapshot even when its alert is suppressed
+ok - fallback runs when the primary is out of quota
+ok - fallback runs after the primary's last two settled runs failed to launch
+ok - fallback stays off unless the last two settled runs failed to launch
+ok - fallback stays off when run history cannot be read
+ok - a hung quota check is not out of quota and the history check still runs
+ok - the launch-failure count is fixed at two
+FM_TEST_COMPLETE

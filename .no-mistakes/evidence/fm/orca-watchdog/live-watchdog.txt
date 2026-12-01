@@ -1,0 +1,238 @@
+rev e9ee84a8 lab /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj
+real LaunchAgents plist mtime-before 1796140957
+
+== healthy round inside 45 minutes ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=healthy cli=ok last-round=60s-ago
+PASS  60s-old round is healthy
+PASS  healthy tick sends no alert
+PASS  healthy tick writes no snapshot
+PASS  healthy tick does not quit Orca
+PASS  healthy tick does not open Orca
+
+== round 2699s ago is still inside the window ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=healthy cli=ok last-round=2699s-ago
+PASS  2699s-old round is healthy
+PASS  inside-window tick writes no snapshot
+
+== round exactly 45 minutes old is unhealthy ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=unhealthy cli=ok last-round=2700s-ago action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-stale/snapshots/snapshot-1796140000
+PASS  stale alert says 45 min ago and does not glue the epoch
+PASS  stale alert has no epoch digits
+PASS  first unhealthy tick writes one snapshot
+  tick at=1796140060 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=unhealthy cli=ok last-round=2700s-ago action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-stale/snapshots/snapshot-1796140000
+  log: 2026-12-01T09:47:40-0600 decision=unhealthy cli=ok last-round=2760s-ago action=alert
+  log: 2026-12-01T09:47:40-0600 alert-suppressed last-alert=60s-ago
+PASS  repeat inside the hour does not write another snapshot
+PASS  repeat alert is suppressed
+  tick at=1796140180 args=[] rc=0 stderr=
+  log: 2026-12-01T09:47:40-0600 decision=unhealthy cli=ok last-round=2760s-ago action=alert
+  log: 2026-12-01T09:47:40-0600 alert-suppressed last-alert=60s-ago
+  log: 2026-12-01T09:49:40-0600 decision=healthy cli=ok last-round=120s-ago
+PASS  recovery notice
+PASS  recovery does not write a snapshot
+
+== no completed round says never seen ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=unhealthy cli=ok last-round=none action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-never/snapshots/snapshot-1796140000
+PASS  absent history says never seen
+
+== live snapshot counts fm-watch scripts and hides argv ==
+  yes-pid 11030 comm=bash args=bash /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch.sh
+  yes-pid 11073 comm=sh args=sh /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch.sh
+  yes-pid 11140 comm=zsh args=zsh -f /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch
+  yes-pid 11271 comm=bash args=bash -x /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch.sh
+  yes-pid 11314 comm=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/bin/fm-watch.sh args=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/bin/fm-watch.sh 180
+  no-pid 11344 comm=bash args=bash /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch-arm.sh
+  no-pid 11469 comm=bash args=bash /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watchdog.sh
+  no-pid 11497 comm=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/bin/fm-watch-arm.sh args=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/bin/fm-watch-arm.sh 180
+  no-pid 11583 comm=bash args=bash -c while true; do sleep 180; done _ --daemon --token <token>
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-error main=running action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-live-snap/snapshots/snapshot-1796140000
+  snapshot /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-live-snap/snapshots/snapshot-1796140000
+  counts: claude 10
+  counts: agy 22
+  counts: droid 3
+  counts: codex 0
+  counts: no-mistakes 8
+  counts: fm-watch 48
+  counts: node 39
+  counts: bun 1
+  sections: == uptime == == vm_stat == == memory_pressure == == ps-cpu == == ps-mem == == process-counts == == disk == 
+ORACLE spec_fm_watch=48 argv0_exact_fm_watch=0 product_fm_watch=48
+ORACLE pid 11030 qualifying=yes in_capture=yes args=bash /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch.sh
+ORACLE pid 11073 qualifying=yes in_capture=yes args=sh /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch.sh
+ORACLE pid 11140 qualifying=yes in_capture=yes args=zsh -f /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch
+ORACLE pid 11271 qualifying=yes in_capture=yes args=bash -x /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch.sh
+ORACLE pid 11314 qualifying=yes in_capture=yes args=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/bin/fm-watch.sh 180
+ORACLE pid 11344 qualifying=no in_capture=yes args=bash /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watch-arm.sh
+ORACLE pid 11469 qualifying=no in_capture=yes args=bash /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/scripts/fm-watchdog.sh
+ORACLE pid 11497 qualifying=no in_capture=yes args=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/procs/bin/fm-watch-arm.sh 180
+ORACLE pid 11583 qualifying=no in_capture=yes args=bash -c while true; do sleep 180; done _ --daemon --token <token>
+ORACLE ps-cpu-lines=26
+PROBLEMS none
+PASS  live snapshot matches the fm-watch count contract and omits argv
+
+== dry-run logs a skipped snapshot and does not act ==
+  tick at=1796140000 args=[--dry-run] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 [dry-run] decision=cli-timeout streak=1 bound=1s action=alert snapshot-skipped
+  log: 2026-12-01T09:46:40-0600 [dry-run] alert-skipped dry-run kind=unhealthy
+  tick at=1796140300 args=[--dry-run] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 [dry-run] alert-skipped dry-run kind=unhealthy
+  log: 2026-12-01T09:51:40-0600 [dry-run] decision=hung streak=2 action=alert restart-blocked=dry-run snapshot-skipped
+  log: 2026-12-01T09:51:40-0600 [dry-run] alert-skipped dry-run kind=unhealthy
+PASS  dry-run logs snapshot-skipped
+PASS  dry-run blocks the restart
+PASS  dry-run sends no alert
+PASS  dry-run does not quit
+PASS  dry-run writes no snapshot file
+
+== dry-run does not change the live streak ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-dry-live/snapshots/snapshot-1796140000
+  tick at=1796140300 args=[--dry-run] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-dry-live/snapshots/snapshot-1796140000
+  log: 2026-12-01T09:51:40-0600 [dry-run] decision=hung streak=2 action=alert restart-blocked=dry-run
+  log: 2026-12-01T09:51:40-0600 [dry-run] alert-suppressed last-alert=300s-ago
+PASS  live state unchanged by dry-run
+PASS  dry-run does not quit over a live streak
+
+== two spaced timeouts restart once and a later pair is capped ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-restart/snapshots/snapshot-1796140000
+  tick at=1796140010 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-restart/snapshots/snapshot-1796140000
+  log: 2026-12-01T09:46:50-0600 decision=cli-timeout streak=1 bound=1s action=alert
+  log: 2026-12-01T09:46:50-0600 alert-suppressed last-alert=10s-ago
+PASS  a 10s gap does not restart
+PASS  close timeouts stay on streak 1
+  tick at=1796140310 args=[] rc=0 stderr=
+  log: 2026-12-01T09:51:50-0600 alert-suppressed last-alert=310s-ago
+  log: 2026-12-01T09:51:50-0600 restart-begin reason=cli-timeout-x2 main=4242 fake-start
+  log: 2026-12-01T09:51:50-0600 restart-done reopened=yes
+PASS  the spaced pair quits once
+PASS  the spaced pair opens once
+PASS  a successful quit does not KILL
+PASS  restart finished
+  tick at=1796140610 args=[] rc=0 stderr=
+  log: 2026-12-01T09:51:50-0600 restart-done reopened=yes
+  log: 2026-12-01T09:56:50-0600 decision=cli-timeout streak=1 bound=1s action=alert
+  log: 2026-12-01T09:56:50-0600 alert-suppressed last-alert=610s-ago
+  tick at=1796140910 args=[] rc=0 stderr=
+  log: 2026-12-01T09:56:50-0600 alert-suppressed last-alert=610s-ago
+  log: 2026-12-01T10:01:50-0600 decision=hung streak=2 action=alert restart-blocked=restarted-600s-ago
+  log: 2026-12-01T10:01:50-0600 alert-suppressed last-alert=910s-ago
+PASS  the two-hour cap blocks a second restart
+PASS  open was not called again
+
+== kill switch blocks a restart ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-killswitch/snapshots/snapshot-1796140000
+  tick at=1796140300 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-killswitch/snapshots/snapshot-1796140000
+  log: 2026-12-01T09:51:40-0600 decision=hung streak=2 action=alert restart-blocked=kill-switch
+  log: 2026-12-01T09:51:40-0600 alert-suppressed last-alert=300s-ago
+PASS  kill switch is named on the hung decision
+PASS  kill switch does not quit
+PASS  kill switch does not open
+
+== fast CLI failure clears the timeout streak ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-cli-running/snapshots/snapshot-1796140000
+  tick at=1796140300 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-cli-running/snapshots/snapshot-1796140000
+  log: 2026-12-01T09:51:40-0600 decision=cli-error main=running action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-cli-running/snapshots/snapshot-1796140300
+PASS  running main plus CLI error only alerts
+PASS  streak cleared
+PASS  CLI error did not open Orca
+  tick at=1796140600 args=[] rc=0 stderr=
+  log: 2026-12-01T09:51:40-0600 decision=cli-error main=running action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-cli-running/snapshots/snapshot-1796140300
+  log: 2026-12-01T09:56:40-0600 decision=cli-timeout streak=1 bound=1s action=alert
+  log: 2026-12-01T09:56:40-0600 alert-suppressed last-alert=300s-ago
+PASS  the next timeout is a first timeout
+PASS  still no restart
+
+== absent main plus CLI error does not open Orca ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-error main=absent action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-cli-absent/snapshots/snapshot-1796140000
+PASS  absent main alerts
+PASS  absent alert text
+PASS  absent CLI error does not open Orca
+PASS  absent CLI error does not quit
+
+== fresh round survives a timeout of the other automation ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=healthy cli=ok last-round=300s-ago
+PASS  later fresh round wins over an earlier timeout
+PASS  no restart when the other call timed out
+
+== a stale round does not hide a timeout ==
+  tick at=1796140000 args=[] rc=0 stderr=
+  log: 2026-12-01T09:46:40-0600 decision=cli-timeout streak=1 bound=1s action=alert snapshot=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/state-stale-timeout/snapshots/snapshot-1796140000
+PASS  stale plus timeout is a timeout
+PASS  the stale round is still recorded
+PASS  one mixed timeout does not restart
+
+== fallback precheck for fbe374eb ==
+  fallback timeout=3 rc=0 elapsed=1s out=fallback needed: primary provider is out of quota err=
+PASS  quota exit 1 runs the fallback
+PASS  quota reason
+PASS  quota-out does not read history
+  fallback timeout=3 rc=0 elapsed=3s out=fallback needed: last 2 primary runs failed to launch (2, 3) err=
+PASS  two unsettled-skipped launch failures run the fallback
+PASS  launch-failure reason
+  fallback timeout=3 rc=0 elapsed=5s out=fallback needed: last 2 primary runs failed to launch (1, 2) err=
+PASS  dispatch_failed and failed still count after launch
+  fallback timeout=3 rc=1 elapsed=2s out=fallback not needed err=
+PASS  a completed settled run blocks the fallback
+  fallback timeout=3 rc=1 elapsed=2s out=fallback not needed err=
+PASS  skipped_precheck is not a launch failure
+  fallback timeout=3 rc=1 elapsed=3s out=fallback not needed err=
+PASS  a single settled run does not run the fallback
+  fallback timeout=3 rc=1 elapsed=3s out=fallback not needed err=
+PASS  an error after launch is not a missed launch
+  fallback timeout=3 rc=0 elapsed=2s out=fallback needed: last 2 primary runs failed to launch (1, 2) err=
+PASS  an error with no launch is a missed launch
+  fallback timeout=3 rc=1 elapsed=1s out=fallback not needed err=
+PASS  quota exit 2 is not out of quota
+  fallback timeout=1 rc=0 elapsed=3s out=fallback needed: last 2 primary runs failed to launch (1, 2) err=
+PASS  a hung quota check still reaches two launch failures
+  fallback timeout=1 rc=1 elapsed=4s out=fallback not needed err=
+PASS  a hung quota check is not treated as out of quota
+PASS  hung quota with a healthy history stays off
+  fallback timeout=1 rc=1 elapsed=3s out=fallback not needed: run history unreadable err=
+PASS  unreadable history does not run the fallback
+PASS  unreadable reason
+  failures-option rc=2 out= err=fm-leash-fallback-needed: unknown option --failures
+PASS  --failures is refused
+PASS  unknown option text
+
+== install into an isolated LaunchAgents dir ==
+  install rc=0 out=installed com.firstmate.orca-watchdog
+  plist: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/agents/com.firstmate.orca-watchdog.plist
+  script: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/install-state/bin/fm-orca-watchdog.sh
+  config: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/install-state/config
+  log: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/install-state/wd.log
+  kill switch (touch to disable restarts): /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/install-state/no-restart err=
+PASS  install exits 0
+PASS  plist written under the isolated agents dir
+  plutil StartInterval=300 ProgramArguments=/bin/bash /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/install-state/bin/fm-orca-watchdog.sh tick
+PASS  StartInterval is 300 seconds
+PASS  agent runs under bash
+PASS  agent runs the installed copy
+PASS  agent argument is tick
+PASS  launchctl bootstrap was requested
+PASS  installed copy decides healthy
+  uninstall rc=0 out=uninstalled com.firstmate.orca-watchdog (log, config and state kept in /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-wd-live.bES2cj/install-state)
+PASS  uninstall exits 0
+PASS  uninstall removes the isolated plist
+PASS  uninstall keeps the log
+PASS  launchctl bootout was requested at install and uninstall
+real LaunchAgents plist mtime-after 1796140957
+PASS  the operator LaunchAgent plist was not touched
+
+FAILS=0
+LIVE_DRIVE_OK
