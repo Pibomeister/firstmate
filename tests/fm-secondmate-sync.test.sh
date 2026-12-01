@@ -1446,18 +1446,41 @@ add_sm_standalone() {
 }
 
 test_standalone_clone_detection() {
-  local w c1
+  local w c1 base out
   w=$(new_world standalone-detect)
   c1=$(head_of "$w/main")
   add_sm_worktree "$w" linked "$c1"
   add_sm_standalone "$w" full "$c1"
-  mkdir -p "$w/sym"
+  cp -R "$w/full" "$w/sym"
+  rm -rf "$w/sym/.git"
   ln -s "$w/full/.git" "$w/sym/.git"
+  printf 'sym\n' > "$w/sym/.fm-secondmate-home"
 
   is_standalone_git_clone "$w/full" || fail "real .git directory must be detected as standalone clone"
   ! is_standalone_git_clone "$w/linked" || fail "linked-worktree .git file must not be detected as standalone clone"
   ! is_standalone_git_clone "$w/sym" || fail "symlinked .git must not be treated as standalone clone"
-  pass "S1 is_standalone_git_clone distinguishes standalone .git dirs from linked worktrees and symlinks"
+
+  # A symlinked .git home must never trigger local standalone import on the
+  # local-HEAD sync path.
+  bump_primary "$w" instr
+  base=$(primary_head_commit "$w/main")
+  FM_ROOT="$w/main" FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state"
+  FF_SEEN_HOMES=""
+  process_secondmate sym "$w/sym" "firstmate:fm-sym" "$base" yes >"$w/sym.out"
+  out=$(cat "$w/sym.out")
+  assert_contains "$out" "secondmate sym: skipped: $base does not exist" \
+    "symlinked .git home must not import through symlinked .git"
+  [ "$(head_of "$w/full")" = "$c1" ] || fail "symlinked .git skip moved target repo HEAD"
+
+  # Relative origin URLs in distinct parent directories must not falsely match,
+  # while SSH and HTTPS URLs for the same repository match.
+  mkdir -p "$w/rel-a/repo" "$w/rel-b/repo" "$w/rel-a/origin.git" "$w/rel-b/origin.git"
+  ! origin_matches_import_source "$w/rel-a/repo" "../origin.git" "$w/rel-b/repo" "../origin.git" \
+    || fail "distinct relative ../origin.git remotes must not match"
+  origin_matches_import_source "$w/full" "git@example.invalid:org/firstmate.git" \
+    "$w/main" "https://example.invalid/org/firstmate" \
+    || fail "SSH and HTTPS URLs for the same repository must match"
+  pass "S1 standalone detection refuses symlinked .git on sync and origin matching anchors relative paths"
 }
 
 test_standalone_clone_converges_in_local_sweep() {

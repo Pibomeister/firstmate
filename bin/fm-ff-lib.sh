@@ -255,6 +255,7 @@ fetch_once() {
   fi
   if git -C "$dir" fetch origin --prune --quiet 2>/dev/null; then
     [ -n "$common" ] && FETCHED="$FETCHED $common"
+    FF_IMPORT_SRC_CACHED=""
     return 0
   fi
   return 1
@@ -329,15 +330,30 @@ canonical_origin_identity() { # <url> <repo-dir>
 origin_matches_import_source() { # <dir> <dir-url> <src> <src-url>
   local dir=$1 dir_url=$2 src=$3 src_url=$4 dir_id src_id src_abs
   [ -n "$dir_url" ] || return 1
-  if [ -n "$src_url" ] && [ "$dir_url" = "$src_url" ]; then
-    return 0
-  fi
-  if [ -d "$dir_url" ] && [ "$dir_url" -ef "$src" ]; then
-    return 0
-  fi
-  if [ -n "$src_url" ] && [ -d "$dir_url" ] && [ -d "$src_url" ] && [ "$dir_url" -ef "$src_url" ]; then
-    return 0
-  fi
+  case "$dir_url" in
+    *://*|*:*)
+      if [ -n "$src_url" ] && [ "$dir_url" = "$src_url" ]; then
+        return 0
+      fi
+      ;;
+    /*)
+      if [ -n "$src_url" ] && [ "$dir_url" = "$src_url" ]; then
+        return 0
+      fi
+      if [ -d "$dir_url" ] && [ "$dir_url" -ef "$src" ]; then
+        return 0
+      fi
+      if [ -n "$src_url" ]; then
+        case "$src_url" in
+          /*)
+            if [ -d "$dir_url" ] && [ -d "$src_url" ] && [ "$dir_url" -ef "$src_url" ]; then
+              return 0
+            fi
+            ;;
+        esac
+      fi
+      ;;
+  esac
   dir_id=$(canonical_origin_identity "$dir_url" "$dir" || true)
   [ -n "$dir_id" ] || return 1
   src_abs=$(resolve_path "$src")
@@ -425,6 +441,7 @@ import_fetched_origin_from() { # <dir> <src> <default> <local-rev>
     return 0
   fi
 
+  [ "$default" = "$FF_IMPORT_SRC_DEFAULT" ] || return 1
   origin_matches_import_source "$dir" "$dir_url" "$src" "$FF_IMPORT_SRC_ORIGIN_URL" || return 1
   cur_origin_rev=$(git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" 2>/dev/null || true)
   if [ "$cur_origin_rev" != "$FF_IMPORT_SRC_ORIGIN_REV" ]; then
@@ -772,7 +789,7 @@ ff_target() {
       base_rev="$local_rev"
     else
       base_rev=$(git -C "$dir" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)
-      if [ -z "$base_rev" ] && [ -n "$import_src" ]; then
+      if [ -z "$base_rev" ] && [ -n "$import_src" ] && is_standalone_git_clone "$dir"; then
         base_rev=$(import_local_commit "$dir" "$import_src" "$base" || true)
       fi
       if [ -z "$base_rev" ]; then

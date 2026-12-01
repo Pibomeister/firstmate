@@ -796,6 +796,46 @@ test_origin_update_preserves_unlanded_standalone_clones() {
   pass "T17 dirty, diverged, and feature-branch standalone .git clones are preserved untouched in fm-update"
 }
 
+# --- T18: a different-origin standalone clone still fetches its own remote ---
+test_origin_update_different_origin_standalone_fetches_own_remote() {
+  local w out main_tip other_tip
+  w=$(new_world t18)
+  git clone -q --bare "$w/origin.git" "$w/other-origin.git"
+  git clone -q "$w/other-origin.git" "$w/other-seed"
+  git clone -q "$w/other-origin.git" "$w/sm-other"
+  git -C "$w/sm-other" remote set-head origin main >/dev/null 2>&1 || true
+  printf 'sm-other\n' > "$w/sm-other/.fm-secondmate-home"
+  {
+    printf 'window=main:fm-sm-other\n'
+    printf 'endpoint_task_id=sm-other\n'
+    printf 'worktree=%s/sm-other\n' "$w"
+    printf 'project=%s/sm-other\n' "$w"
+    printf 'kind=secondmate\n'
+    printf 'harness=claude\n'
+    printf 'home=%s/sm-other\n' "$w"
+  } > "$w/home/state/sm-other.meta"
+  printf 'fm-sm-other\n' >> "$w/fake/windows"
+
+  bump_origin "$w" instr
+  main_tip=$(git -C "$w/seed" rev-parse HEAD)
+
+  printf 'other-remote-only\n' >> "$w/other-seed/README.md"
+  git -C "$w/other-seed" add README.md
+  git -C "$w/other-seed" commit -qm other-remote-advance
+  git -C "$w/other-seed" push -q origin main
+  other_tip=$(git -C "$w/other-seed" rev-parse HEAD)
+  [ "$main_tip" != "$other_tip" ] || fail "precondition: distinct origins must have distinct tips"
+
+  out=$(run_update "$w")
+
+  assert_contains "$out" "firstmate: updated " "primary advanced on its own origin"
+  assert_contains "$out" "secondmate sm-other: updated " "different-origin standalone clone advanced on its own origin"
+  assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$main_tip" "primary did not land on its own origin tip"
+  assert_equals "$(git -C "$w/sm-other" rev-parse HEAD)" "$other_tip" \
+    "different-origin standalone clone must land on its own remote tip, not primary's"
+  pass "T18 a standalone clone with a different origin fetches its own remote instead of importing primary's"
+}
+
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
 test_bin_only_advance_restarts
@@ -817,5 +857,6 @@ test_self_update_source_refuses_unusable_config
 test_self_update_source_rewrite_is_skipped
 test_origin_update_reuses_primary_fetch_for_standalone_clones
 test_origin_update_preserves_unlanded_standalone_clones
+test_origin_update_different_origin_standalone_fetches_own_remote
 
 echo "# all fm-update tests passed"
