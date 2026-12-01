@@ -458,6 +458,7 @@ test_hold_write_failure_still_notifies() {
   make_case hold-write lane-h
   declare_preflight 'project tool creds false'
   real_tasks=$(command -v tasks-axi)
+  # shellcheck disable=SC2016 # Expand the positional parameters in the generated script.
   printf '#!/usr/bin/env bash\n[ "${1:-}" != hold ] || exit 1\nexec %q "$@"\n' "$real_tasks" > "$FAKEBIN_DIR/tasks-axi"
   chmod +x "$FAKEBIN_DIR/tasks-axi"
   out=$(spawn_ship "$CASE_DIR/unused" lane-h) || rc=$?
@@ -666,7 +667,7 @@ test_unsupported_runtime_is_named() {
   for backend in t3code orca tmux; do
     add_task "lane-$backend"
     rc=0
-    out=$(FM_HOME="$HOME_DIR" PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_POOL= \
+    out=$(FM_HOME="$HOME_DIR" PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_POOL='' \
       bash -c '. "$1/bin/fm-lane-preflight-lib.sh"; fm_lane_preflight "$2" "$3" ship "$4" "" "$5" "$6" "$7" "$8" no-mistakes "bin/fm-spawn.sh $2 $3 --mode no-mistakes --yolo off --backend $4"' _ \
       "$ROOT" "lane-$backend" "$PROJ_DIR" "$backend" "$HOME_DIR" "$HOME_DIR/config" "$HOME_DIR/state" "$HOME_DIR/data" 2>&1) || rc=$?
     expect_code "$HELD_EXIT" "$rc" "an ak-grant project on $backend must be held: $out"
