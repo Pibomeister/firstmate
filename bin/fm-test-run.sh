@@ -1188,6 +1188,22 @@ tests/fm-wake-ledger.test.sh 25000
 tests/fm-afk-preallow.test.sh 2487700
 tests/fm-tmux-relaunch-input.test.sh 8356
 tests/fm-unpushed-reconcile.test.sh 1043032
+tests/fm-agent-pgrp.test.sh 3369
+tests/fm-enumeration-completeness.test.sh 1188
+tests/fm-failover-live-e2e.test.sh 77
+tests/fm-failover-relaunch.test.sh 41805
+tests/fm-failover.test.sh 71473
+tests/fm-fmd.test.sh 84
+tests/fm-goal-digest.test.sh 42772
+tests/fm-handoff-close.test.sh 23639
+tests/fm-handoff-prompt-cap.test.sh 331
+tests/fm-lane-preflight.test.sh 121903
+tests/fm-load-throttle.test.sh 63248
+tests/fm-refresh-singleflight.test.sh 41161
+tests/fm-stall-watch.test.sh 91012
+tests/fm-task-inbox-receipts.test.sh 11153
+tests/fm-unblock.test.sh 5342
+tests/fm-wake-drain-latency.test.sh 14325
 EOF
 }
 
