@@ -32,11 +32,24 @@
 #     matching fm-pr-state.sh for unprotected stacked bases. Each name is judged
 #     by its newest run (latest_checks in fm-contributions.jq), because GitHub
 #     keeps a cancelled run beside the passing rerun that replaced it.
+#   - merge-ready: the PR is open and not a draft, REST mergeable is not false,
+#     at least one check has reported, no latest check is still pending (even
+#     an optional one), none is failing as above, and reviewDecision is neither
+#     CHANGES_REQUESTED nor REVIEW_REQUIRED (null, a repo with no review rule,
+#     counts as not blocking). It has been so since the latest of the newest
+#     latest-check completion, the newest approving review and the newest
+#     ready-for-review event, all read from the forge, so a restart or a late
+#     arm still measures the true wait. It wakes once that time is more than
+#     MERGE_READY_WINDOW_SECONDS (60 minutes) old, naming the elapsed time and
+#     a bin/fm-pr-merge.sh command pinned to the head with --expected-head; the
+#     monitor itself never merges or enqueues.
 # A conflict wakes once per latest commit, even if the base moves or the
 # condition clears and returns. A failing check wakes once per latest commit
 # and check name: a check that newly fails at an already reported commit wakes
 # once more, a name already reported there never repeats, and the line names
-# only the newly failing checks. The two conditions have independent histories.
+# only the newly failing checks. A merge-ready PR wakes once per latest commit,
+# so a held PR does not wake again until a new commit is merge-ready past the
+# window. The three conditions have independent histories.
 # A merged or closed PR is final and never read again. A failed or timed-out
 # read, or a latest commit that differs between the two reads, leaves the PR's
 # fingerprint untouched and prints nothing; fm-contributions.sh reports forge
@@ -121,9 +134,14 @@ gh_read() { # deadline args... : one bounded forge read
 
 PR_QUERY='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
 headRefOid
+reviewDecision
+approvals:reviews(last:1,states:[APPROVED]){nodes{submittedAt}}
+readyEvents:timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}
 statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename
-... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$number)}
+... on CheckRun{name status conclusion startedAt completedAt isRequired(pullRequestNumber:$number)}
 ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$number)}}}}}}}'
+
+MERGE_READY_WINDOW_SECONDS=3600
 
 # The fingerprint step: previous fingerprint plus one REST and one GraphQL
 # read -> {fp, lines}. A null result means the reads disagree and nothing moves.
@@ -137,9 +155,11 @@ STEP='
       | ($tasks | join(", ")) as $owners
       | ($g.statusCheckRollup // null) as $roll
       | [$roll.contexts.nodes[]? | if .__typename == "CheckRun"
-          then {name, started_at:.startedAt, required:(.isRequired == true),
+          then {name, started_at:.startedAt, completed_at:.completedAt, required:(.isRequired == true),
+                pending:(.status != "COMPLETED"),
                 failing:(.status == "COMPLETED" and .conclusion != null and (.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED") | not))}
-          else {name:.context, started_at:.createdAt, required:(.isRequired == true),
+          else {name:.context, started_at:.createdAt, completed_at:.createdAt, required:(.isRequired == true),
+                pending:(.state | IN("PENDING","EXPECTED")),
                 failing:(.state | IN("FAILURE","ERROR"))} end]
         | latest_checks as $ctx
       | any($ctx[]; .required) as $has_required
@@ -148,14 +168,27 @@ STEP='
       | ($r.mergeable == false and ($conflicts | index($head) | not)) as $conflict_new
       | [$failing[] | select(. as $name | any($checks[]; .head == $head and .name == $name) | not)] as $new_failing
       | (($new_failing | length) > 0) as $checks_new
+      | ([$ctx[].completed_at, ($g.approvals.nodes[]?.submittedAt), ($g.readyEvents.nodes[]?.createdAt)]
+         | map(select(type == "string") | sub("\\.[0-9]+"; "") | (try fromdateiso8601 catch null) | select(. != null))
+         | max) as $ready_since
+      | ($r.draft != true and $r.mergeable != false and ($ctx | length) > 0
+         and all($ctx[]; .pending | not) and ($failing | length) == 0
+         and (($g.reviewDecision // "") | IN("CHANGES_REQUESTED","REVIEW_REQUIRED") | not)
+         and $ready_since != null) as $merge_ready
+      | (if $merge_ready then ($now - $ready_since) else 0 end) as $waited
+      | ($p.ready // []) as $ready
+      | ($merge_ready and $waited > $window and ($ready | index($head) | not)) as $ready_new
       | ("at latest commit " + $head[:7]) as $where
       | {fp:{conflicts:($conflicts + if $conflict_new then [$head] else [] end),
-             checks:($checks + [$new_failing[] | {head:$head,name:.}])},
+             checks:($checks + [$new_failing[] | {head:$head,name:.}]),
+             ready:($ready + if $ready_new then [$head] else [] end)},
          lines:([
            (select($conflict_new)
             | "pr-health: \($url) conflicts with its base \($where) (task \($owners))"),
            (select($checks_new)
-            | "pr-health: \($url) has failing \(if $has_required then "required " else "" end)checks \($where): \($new_failing[:3] | join(", "))\(if ($new_failing | length) > 3 then " and \(($new_failing | length) - 3) more" else "" end) (task \($owners))")])}
+            | "pr-health: \($url) has failing \(if $has_required then "required " else "" end)checks \($where): \($new_failing[:3] | join(", "))\(if ($new_failing | length) > 3 then " and \(($new_failing | length) - 3) more" else "" end) (task \($owners))"),
+           (select($ready_new)
+            | "pr-health: \($url) merge-ready (checks green, mergeable, no blocking GitHub review) \($where) for \($waited / 3600 | floor)h\($waited % 3600 / 60 | floor | tostring | if length < 2 then "0" + . else . end)m, past the \($window / 60 | floor)m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh \($tasks[0]) \($url) --expected-head \($head), or record the hold (task \($owners))")])}
     end'
 
 read_pr() { # url deadline output-directory -> rest.json gql.json
@@ -263,7 +296,8 @@ poll() {
   LOCK_HELD=1
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-pr-health.XXXXXX")
   if [ -e "$HEALTH" ] && ! jq -e '.schema == "fm-pr-health.v1" and (.prs | type == "object") and (.branches | type == "object")
-    and all(.prs[]; ((.conflicts // []) | type == "array") and ((.checks // []) | type == "array" and all(.[]; type == "object")))' \
+    and all(.prs[]; ((.conflicts // []) | type == "array") and ((.checks // []) | type == "array" and all(.[]; type == "object"))
+      and ((.ready // []) | type == "array"))' \
     "$HEALTH" > /dev/null 2>&1; then
     printf 'pr-health: unreadable fingerprint record replaced; conditions already reported may wake once more\n'
     rm -f -- "$HEALTH"
@@ -303,7 +337,8 @@ poll() {
     index=$((index + 1))
     read_dir="$TMP/read-$index"
     [ -f "$read_dir/ok" ] || continue
-    jq -L "$SCRIPT_DIR" -n --arg url "$url" --slurpfile rest "$read_dir/rest.json" --slurpfile gql "$read_dir/gql.json" \
+    jq -L "$SCRIPT_DIR" -n --arg url "$url" --argjson now "$(date +%s)" --argjson window "$MERGE_READY_WINDOW_SECONDS" \
+      --slurpfile rest "$read_dir/rest.json" --slurpfile gql "$read_dir/gql.json" \
       --slurpfile prev <(jq --arg url "$url" '.prs[$url] // {}' "$TMP/health.json") \
       --argjson tasks "$(jq -c --arg url "$url" '[.[] | select(.url == $url) | .tasks[]] | unique' "$TMP/owned.json")" \
       "include \"fm-contributions\"; $STEP" > "$TMP/step.json" 2>/dev/null || continue

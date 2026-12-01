@@ -47,12 +47,17 @@ case "$1 $2" in
     for arg in "$@"; do case "$arg" in number=*) n=${arg#number=} ;; esac; done
     model "$n" | jq '[{data:{repository:{pullRequest:{
       headRefOid:(.graphql_head // .head),isDraft:.draft,baseRef:{target:{oid:.base}},
+      reviewDecision:(.review_decision // null),
+      approvals:{nodes:[(.approved_at // empty) | {submittedAt:.}]},
+      readyEvents:{nodes:[(.ready_at // empty) | {createdAt:.}]},
       reviewRequests:{nodes:[range(.requests) | {requestedReviewer:{__typename:"User"}}]},
       latestReviews:{nodes:[range(.reviews) | {author:{__typename:"User",login:"reviewer"}}]},
       statusCheckRollup:(if (.checks | length) == 0 then null else {
         contexts:{pageInfo:{hasNextPage:false},nodes:[.checks[] | {__typename:"CheckRun",name,
           status:(if .conclusion == null then "IN_PROGRESS" else "COMPLETED" end),
-          conclusion,startedAt:(.at // "2026-10-21T00:00:00Z"),isRequired:.required}]}} end)}}}}]
+          conclusion,startedAt:(.at // "2026-10-21T00:00:00Z"),
+          completedAt:(if .conclusion == null then null else (.completed // (now | floor | todate)) end),
+          isRequired:.required}]}} end)}}}}]
       | if (.[0].data.repository.pullRequest.statusCheckRollup.contexts.nodes | length) > 100 then
           .[0] as $page | $page.data.repository.pullRequest.statusCheckRollup.contexts.nodes as $nodes
           | [$page | .data.repository.pullRequest.statusCheckRollup.contexts.nodes = $nodes[:100]
@@ -150,6 +155,117 @@ expect_one() { # home pattern why
   if [ "$(printf '%s\n' "$out" | grep -c .)" != 1 ] || ! printf '%s\n' "$out" | grep -E "$2" >/dev/null; then
     fail "$3: $out"
   fi
+}
+
+ago() { # seconds -> ISO time that many seconds before now
+  jq -nr --argjson s "$1" 'now - $s | floor | todate'
+}
+
+merge_ready_lines() { # output -> only its merge-ready lines
+  printf '%s\n' "$1" | grep -E '^pr-health: [^ ]+ merge-ready ' || true
+}
+
+expect_no_merge_ready() { # home why
+  local out
+  out=$(pass_once "$1")
+  [ -z "$(merge_ready_lines "$out")" ] || fail "$2: $out"
+}
+
+green_pr() { # home number head : open, mergeable, green two hours ago, no reviewer
+  pr "$1" "$2" "$3" "$BASE_1" true false
+  set_pr "$1" "$2" ".requests = 0 | .checks = [{name:\"CI Status\",conclusion:\"SUCCESS\",required:true,completed:\"$(ago 7200)\"}]"
+}
+
+test_merge_ready_past_window_wakes_once_per_latest_commit() {
+  local home
+  home=$(new_home merge-ready)
+  task "$home" ship1 pr=https://github.com/o/r/pull/50
+  green_pr "$home" 50 "$HEAD_A"
+  arm "$home"
+  expect_one "$home" "^pr-health: https://github.com/o/r/pull/50 merge-ready \\(checks green, mergeable, no blocking GitHub review\\) at latest commit aaaaaaa for 2h0[0-9]m, past the 60m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh ship1 https://github.com/o/r/pull/50 --expected-head $HEAD_A, or record the hold \\(task ship1\\)$" \
+    'a PR merge-ready past the window must wake once'
+  expect_silent "$home" 'the same merge-ready PR must not wake twice at one latest commit'
+  set_pr "$home" 50 ".head = \"$HEAD_B\""
+  expect_one "$home" "pull/50 merge-ready .* at latest commit bbbbbbb .*--expected-head $HEAD_B, " \
+    'a new latest commit merge-ready past the window must wake once more'
+  expect_silent "$home" 'the new latest commit must not wake twice'
+  pass 'a merge-ready PR past the window wakes once per latest commit'
+}
+
+test_merge_ready_inside_window_or_blocked_is_silent() {
+  local home
+  home=$(new_home merge-ready-blocked)
+  task "$home" ship1 pr=https://github.com/o/r/pull/51
+  green_pr "$home" 51 "$HEAD_A"
+  set_pr "$home" 51 ".checks[0].completed = \"$(ago 1800)\""
+  arm "$home"
+  expect_silent "$home" 'checks green for 30 minutes are inside the window'
+  set_pr "$home" 51 ".checks[0].completed = \"$(ago 7200)\" | .draft = true"
+  expect_silent "$home" 'a draft is not merge-ready'
+  set_pr "$home" 51 '.draft = false | .checks += [{name:"Optional",conclusion:null,required:false}]'
+  expect_silent "$home" 'a still-pending check, even an optional one, blocks merge-ready'
+  set_pr "$home" 51 '.checks[1] = {name:"Backend",conclusion:"FAILURE",required:true}'
+  expect_no_merge_ready "$home" 'a failing required check blocks merge-ready'
+  set_pr "$home" 51 'del(.checks[1]) | .mergeable = false'
+  expect_no_merge_ready "$home" 'a conflict blocks merge-ready'
+  set_pr "$home" 51 '.mergeable = true | .review_decision = "CHANGES_REQUESTED"'
+  expect_silent "$home" 'requested changes block merge-ready'
+  set_pr "$home" 51 '.review_decision = "REVIEW_REQUIRED"'
+  expect_silent "$home" 'a required review still outstanding blocks merge-ready'
+  set_pr "$home" 51 ".review_decision = \"APPROVED\" | .approved_at = \"$(ago 600)\""
+  expect_silent "$home" 'an approval ten minutes ago restarts the window on old green checks'
+  set_pr "$home" 51 ".approved_at = \"$(ago 7000)\" | .ready_at = \"$(ago 600)\""
+  expect_silent "$home" 'a ready-for-review event ten minutes ago restarts the window on old green checks'
+  set_pr "$home" 51 '.ready_at = null | .checks = []'
+  expect_silent "$home" 'a PR with no reported check is not merge-ready'
+  set_pr "$home" 51 ".checks = [{name:\"CI Status\",conclusion:\"SUCCESS\",required:true,completed:\"$(ago 7200)\"}]"
+  expect_one "$home" 'pull/51 merge-ready .* for 1h5[0-9]m, past the 60m window' \
+    'with every blocker cleared the approved PR merge-ready past the window must wake'
+  pass 'merge-ready waits for the window and for every blocking condition to clear'
+}
+
+test_merge_ready_names_one_task_in_the_command() {
+  local home
+  home=$(new_home merge-ready-owners)
+  task "$home" ship2 pr=https://github.com/o/r/pull/52
+  task "$home" ship1 pr=https://github.com/o/r/pull/52
+  green_pr "$home" 52 "$HEAD_A"
+  arm "$home"
+  expect_one "$home" "bin/fm-pr-merge.sh ship1 https://github.com/o/r/pull/52 --expected-head $HEAD_A, or record the hold \\(task ship1, ship2\\)$" \
+    'a PR with two owning tasks must name one task in the merge command and both in the suffix'
+  pass 'a merge-ready PR with several owners names one task in its merge command'
+}
+
+test_merge_ready_fingerprint_compatibility() {
+  local home out
+  home=$(new_home merge-ready-record)
+  task "$home" ship1 pr=https://github.com/o/r/pull/53
+  green_pr "$home" 53 "$HEAD_A"
+  arm "$home"
+  printf '%s\n' '{"schema":"fm-pr-health.v1","prs":{"https://github.com/o/r/pull/53":{"conflicts":[],"checks":[]}},"branches":{},"ownership_error":false}' \
+    > "$home/state/pr-health.json"
+  expect_one "$home" 'pull/53 merge-ready ' 'a record written before merge-ready existed must stay readable'
+  jq '.prs["https://github.com/o/r/pull/53"].ready = "broken"' "$home/state/pr-health.json" > "$home/state/next.json"
+  mv "$home/state/next.json" "$home/state/pr-health.json"
+  out=$(pass_once "$home")
+  printf '%s\n' "$out" | grep -F 'unreadable fingerprint record replaced' >/dev/null \
+    || fail "a malformed merge-ready record must be reported: $out"
+  [ -n "$(merge_ready_lines "$out")" ] || fail "a malformed merge-ready record must not silence the PR: $out"
+  pass 'merge-ready fingerprints stay compatible and a malformed one is replaced'
+}
+
+test_unreadable_forge_time_does_not_silence_other_conditions() {
+  local home
+  home=$(new_home merge-ready-bad-time)
+  task "$home" ship1 pr=https://github.com/o/r/pull/54
+  green_pr "$home" 54 "$HEAD_A"
+  set_pr "$home" 54 '.mergeable = false | .checks[0].completed = "not-a-time"'
+  arm "$home"
+  expect_one "$home" 'pull/54 conflicts with its base' 'an unreadable completion time must not silence a conflict'
+  set_pr "$home" 54 ".mergeable = true | .head = \"$HEAD_B\" | .checks += [{name:\"Lint\",conclusion:\"SUCCESS\",required:true,completed:\"$(ago 7200 | sed 's/Z$/.250Z/')\"}]"
+  expect_one "$home" 'pull/54 merge-ready .* at latest commit bbbbbbb for 2h0[0-9]m' \
+    'a fractional-second forge time must still measure the wait'
+  pass 'an unreadable forge time silences no condition and fractional seconds still count'
 }
 
 test_unknown_then_dirty_wakes_once() {
@@ -364,7 +480,7 @@ test_green_without_reviewer_is_silent() {
   arm "$home"
   expect_silent "$home" 'a PR whose required check is still running is not green yet'
   set_pr "$home" 40 '.checks[0].conclusion = "SUCCESS"'
-  expect_silent "$home" 'a green PR without a reviewer is outside the notification scope'
+  expect_silent "$home" 'a green PR without a reviewer is inside the merge-ready window'
   expect_silent "$home" 'the same green PR must not wake twice at one latest commit'
   set_pr "$home" 40 ".base = \"$BASE_2\""
   expect_silent "$home" 'a base move alone must not repeat the missing-reviewer wake'
@@ -617,7 +733,10 @@ for test_name in test_unknown_then_dirty_wakes_once test_dirty_again_at_same_com
   test_nothing_prints_while_nothing_changed test_merged_pr_is_not_read_again test_absent_flag_changes_nothing \
   test_watcher_surfaces_one_wake test_failure_once_per_latest_commit_after_cleanup \
   test_all_owned_pr_reads_start_in_one_wave test_checks_on_later_pages \
-  test_unsupported_provider_has_no_github_reads; do
+  test_unsupported_provider_has_no_github_reads \
+  test_merge_ready_past_window_wakes_once_per_latest_commit test_merge_ready_inside_window_or_blocked_is_silent \
+  test_merge_ready_names_one_task_in_the_command test_merge_ready_fingerprint_compatibility \
+  test_unreadable_forge_time_does_not_silence_other_conditions; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures PR health regressions"
