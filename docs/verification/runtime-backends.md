@@ -2197,13 +2197,14 @@ ok - fm_backend_herdr_send_text_submit: a Claude payload drawn after an empty an
 ok - fm_backend_herdr_send_text_submit: a Claude payload never drawn within the proof wait reports unknown and presses nothing
 ```
 
-The real-Herdr refresh is the fifth and sixth scenarios of the opt-in live guard, which stop the pane's Claude process right after each send:
+The real-Herdr refresh is the fifth and sixth scenarios of the opt-in live guard, which stop the pane's Claude process just before each send.
+The fifth resumes Claude after 2 seconds; the sixth sets a 1-second proof wait and keeps Claude stopped until the composer has been checked, because on a loaded host the reads stretch the wait past any timed stop:
 
 ```sh
 FM_HERDR_SUBMIT_CONFIRM_LIVE=1 tests/fm-herdr-submit-confirm-live-e2e.test.sh
 ```
 
-Those scenarios have not run against a real Herdr server yet, so this entry records only the tmux lab result above.
+This entry records only the tmux lab result above; refresh it with that guard's output after a real-Herdr run.
 
 ### Claude background-task exit picker
 
