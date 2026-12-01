@@ -468,7 +468,7 @@ test_promotion_delivers_the_real_definition_of_done() {
 # Promotion itself hands the worker its ship instructions through the durable
 # steering inbox, exactly once: a re-run, even after the worker acknowledged the
 # record, lands on the same record; a supervisor's scope file reaches the worker
-# inside that one delivery; --no-deliver defers delivery to a later re-run.
+# inside that one delivery.
 test_promotion_delivers_its_instructions_exactly_once() {
   local home id meta out status inbox payload scope count
   home="$TMP_ROOT/promote-once/home"
@@ -521,23 +521,18 @@ test_promotion_delivers_its_instructions_exactly_once() {
   scope="$TMP_ROOT/promote-once/scope.md"
   printf 'Also cover the empty-input case the report flagged.\n' > "$scope"
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
-    --scope-file "$scope" --no-deliver 2>&1)
-  expect_code 0 "$?" "a deferred promotion should succeed: $out"
-  assert_contains "$out" "not delivered (--no-deliver)" "a deferred promotion did not say delivery was skipped"
+    --scope-file "$scope" 2>&1)
+  expect_code 0 "$?" "a scoped promotion should succeed: $out"
   count=$(count_records "$id")
-  [ "$count" = 0 ] || fail "--no-deliver still delivered $count records"
+  [ "$count" = 1 ] || fail "the scoped promotion produced $count records instead of one"
   assert_grep 'Also cover the empty-input case' "$home/data/$id/brief.md" \
     "the scope did not reach the superseded brief a relaunch reads"
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
     --scope-file "$scope" 2>&1)
   status=$?
   [ "$status" -ne 0 ] || fail "changing the scope after promotion should be refused"
-  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off 2>&1)
-  expect_code 0 "$?" "the deferred delivery re-run should succeed: $out"
-  count=$(count_records "$id")
-  [ "$count" = 1 ] || fail "the deferred delivery produced $count records instead of one"
   payload="$TMP_ROOT/promote-once/payload-b"
-  delivered_payload "$home" "$id" "$payload" || fail "the deferred delivery left no readable record"
+  delivered_payload "$home" "$id" "$payload" || fail "the scoped delivery left no readable record"
   assert_grep 'Also cover the empty-input case' "$payload" "the scope was not delivered with the instructions"
   assert_grep '# Definition of done' "$payload" "the scoped delivery lost the Definition of done"
 
@@ -548,7 +543,7 @@ test_promotion_delivers_its_instructions_exactly_once() {
   status=$?
   [ "$status" -ne 0 ] || fail "an empty scope file should be refused"
   assert_grep 'kind=scout' "$home/state/promote-once-c.meta" "a refused scope file still promoted the task"
-  pass "fm-promote: promotion delivers its instructions exactly once, carries an added scope, and can defer delivery"
+  pass "fm-promote: promotion delivers its instructions exactly once, and carries an added scope"
 }
 
 test_promotion_persists_the_selected_ship_branch() {

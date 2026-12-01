@@ -11,13 +11,11 @@
 # handled, is reused rather than written again, so the worker receives the
 # instructions exactly once. Re-running the same promotion command on a task this
 # script already promoted changes nothing in the task record and only delivers
-# the recorded ship-instructions.md, which is how a failed or deferred delivery
-# is retried; a re-run with a different --mode, --yolo, or branch is refused.
+# the recorded ship-instructions.md, which is how a failed delivery is
+# retried; a re-run with a different --mode, --yolo, or branch is refused.
 # --scope-file <path> appends that file's text to the ship-time Firstmate spec in
 # both the delivered instructions and the superseded brief before delivery, for
-# the scope paragraph a supervisor adds at promotion. --no-deliver writes
-# everything but skips delivery, so the instructions can be reviewed or edited in
-# place first; the re-run then delivers the file as it stands.
+# the scope paragraph a supervisor adds at promotion.
 # Exit 3 means the promotion is recorded but its delivery was not confirmed;
 # re-run the same command to retry it. Those instructions carry the
 # scratch-state inventory, the clean
@@ -65,7 +63,7 @@
 # no-mistakes mode only (bin/fm-project-mode.sh --pr; bin/fm-dod-lib.sh's
 # fm_pr_text_valid owns where it is accepted); the ship's Definition of done then
 # carries it.
-# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>|--pr-branch <branch>] [--upstream-consent <host>/<owner>/<repo>] [--scope-file <path>] [--no-deliver]
+# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>|--pr-branch <branch>] [--upstream-consent <host>/<owner>/<repo>] [--scope-file <path>]
 # --pr-branch promotes the scout into continuing that existing published branch:
 # bin/fm-pr-resync.sh runs in the scout's recorded worktree before the task record
 # changes, its exit 1 or 3 refuses the promotion with the record unchanged, and
@@ -116,7 +114,6 @@ UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
 SCOPE_FILE=
 SCOPE_FILE_SET=0
-NO_DELIVER=0
 POS=()
 want_value=
 for a in "$@"; do
@@ -148,7 +145,6 @@ for a in "$@"; do
     --upstream-consent=*) UPSTREAM_CONSENT=${a#--upstream-consent=}; UPSTREAM_CONSENT_SET=1 ;;
     --scope-file) want_value="scope-file" ;;
     --scope-file=*) SCOPE_FILE=${a#--scope-file=}; SCOPE_FILE_SET=1 ;;
-    --no-deliver) NO_DELIVER=1 ;;
     *) POS+=("$a") ;;
   esac
 done
@@ -278,10 +274,6 @@ INSTRUCTIONS="$DATA/$ID/ship-instructions.md"
 # a retried delivery never hands the worker a second copy.
 promote_deliver() {
   local message rc=0
-  if [ "$NO_DELIVER" = 1 ]; then
-    echo "ship instructions not delivered (--no-deliver); re-run this promotion command without --no-deliver to deliver $INSTRUCTIONS exactly once"
-    return 0
-  fi
   message=$(cat "$INSTRUCTIONS") || rc=1
   if [ "$rc" -eq 0 ]; then
     FM_SEND_IDEMPOTENT=1 FM_HOME="$FM_HOME" "$FM_ROOT/bin/fm-send.sh" "$ID" "$message" || rc=$?
