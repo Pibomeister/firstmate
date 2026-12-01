@@ -1,9 +1,9 @@
 //! fmd - opt-in Firstmate supervision sidecar (Rust, std only).
 //!
-//! Slice 1: scaffold plus state readers with parity tests.
+//! Read-only state readers with parity tests against bin/fm-classify-lib.sh.
 //! Bash remains the default and the fallback (`supervision=legacy`).
-//! The event-driven daemon loop (S11/S12), admission gate (S13), and
-//! compiled hot paths (S14) land as later small slices; see fmd/README.md.
+//! An event-driven daemon, admission checks, and compiled hot paths are
+//! possible later work; see fmd/README.md.
 
 mod state;
 mod status;
