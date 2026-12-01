@@ -383,17 +383,18 @@ test_access_probe_failures() {
   git -C "$PROJ_DIR" remote set-url origin https://github.com/acme/widget.git
   declare_preflight 'project tool ok true'
   rc=0
-  out=$(FM_FAKE_GH_PUSH=false spawn_ship "$CASE_DIR/unused" lane-r) || rc=$?
+  out=$(GH_HOST=git.example.com FM_FAKE_GH_PUSH=false spawn_ship "$CASE_DIR/unused" lane-r) || rc=$?
   expect_code "$HELD_EXIT" "$rc" "a GitHub ship without push permission must be held: $out"
   assert_held_naming lane-r "push denied" "owner=captain" "repository push permission"
   assert_contains "$(cat "$CASE_DIR/gh.log")" "api repos/acme/widget" "the permission read names the origin repository"
+  assert_contains "$(cat "$CASE_DIR/gh.log")" "--hostname github.com" "no-mistakes permission reads override the ambient Enterprise host"
   add_task lane-r2
   rc=0
   out=$(FM_FAKE_GH_RC=1 spawn_ship "$CASE_DIR/unused" lane-r2) || rc=$?
   expect_code "$HELD_EXIT" "$rc" "a GitHub permission read that fails must hold the lane: $out"
   assert_held_naming lane-r2 "push read fails" "owner=captain" "repository push permission"
   rc=0
-  out=$(spawn_ship "$(new_worktree lane-ok)" lane-ok) || rc=$?
+  out=$(GH_HOST=git.example.com spawn_ship "$(new_worktree lane-ok)" lane-ok) || rc=$?
   expect_code 0 "$rc" "a GitHub ship with push permission and passing probes launches: $out"
 
   : > "$CASE_DIR/gh.log"
@@ -404,11 +405,13 @@ test_access_probe_failures() {
   assert_present "$HOME_DIR/state/lane-local.meta" "a local-only ship launches"
   assert_not_contains "$(cat "$CASE_DIR/gh.log")" "api repos/" "local-only performs no push read"
 
+  : > "$CASE_DIR/gh.log"
   add_task lane-direct
   rc=0
-  out=$(FM_FAKE_GH_PUSH=false run_spawn "$CASE_DIR/unused" lane-direct "$PROJ_DIR" --mode direct-PR --yolo off) || rc=$?
+  out=$(GH_HOST=git.example.com FM_FAKE_GH_PUSH=false run_spawn "$CASE_DIR/unused" lane-direct "$PROJ_DIR" --mode direct-PR --yolo off) || rc=$?
   expect_code "$HELD_EXIT" "$rc" "a direct-PR ship still requires push permission: $out"
   assert_held_naming lane-direct "direct-PR push denied" "owner=captain" "repository push permission" "--mode direct-PR"
+  assert_contains "$(cat "$CASE_DIR/gh.log")" "--hostname github.com" "direct-PR permission reads override the ambient Enterprise host"
 
   : > "$CASE_DIR/gh.log"
   add_task lane-s
