@@ -2571,8 +2571,9 @@ my-project ak-grant
 my-project tool aws-creds aws sts get-caller-identity
 ```
 
-`ak-grant` reserves one clean pool copy for the lane, and the supervisor issues the bypass grant bound to that copy and passes it with `fm-spawn.sh --ak-grant <file>`; spawn never issues a grant.
-Anything missing launches nothing and leaves an external hold on the backlog item naming the resume action, which the supervisor clears once the piece is supplied, relaying any captain-only credential or approval to the captain.
+`ak-grant` requires coverage of the fixed `super-align` entry phase, reserves one clean pool copy for the lane, and the supervisor issues the bypass grant bound to that copy and passes it with `fm-spawn.sh --ak-grant <file>`; spawn never issues a grant.
+Anything missing launches nothing and leaves an external hold naming the task, owner, missing check and resume commands, with the same summary immediately appended as a keyed blocked event in the task status for supervisor handoff.
+If the hold cannot be written, the event still reports the task as not held.
 A malformed line refuses every fresh spawn of any project until it is fixed.
 [`bin/fm-lane-preflight-lib.sh`](../bin/fm-lane-preflight-lib.sh) owns the file format, the checks, the reservation and the hold.
 

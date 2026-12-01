@@ -4,7 +4,8 @@
 #
 # Usage: . bin/fm-lane-preflight-lib.sh
 #        fm_lane_preflight <task-id> <project-dir> <ship|scout> <backend> \
-#          <grant-file-or-empty> <home> <config-dir> <state-dir> <data-dir>
+#          <grant-file-or-empty> <home> <config-dir> <state-dir> <data-dir> \
+#          <delivery-mode> <spawn-command>
 #
 # Returns 0 when the lane may launch, 4 after holding the task's backlog item
 # because something it needs is missing, 5 when the backlog row is not
@@ -22,11 +23,11 @@
 #
 # Declaration: config/lane-preflight, captain-owned and optional. Blank lines and
 # lines starting with # are ignored; every other line is
-#   <project> ak-grant [phase=<bypass phase>] [margin=<whole minutes>]
+#   <project> ak-grant [margin=<whole minutes>]
 #   <project> tool <label> <command...>
 # where <project> is the project directory's basename (one word). A project
-# with no line is not gated at all. phase defaults to super-align and must be a
-# phase agent-kit's bypass grants cover; margin defaults to 30. A tool label is
+# with no line is not gated at all. Grants must cover super-align; margin
+# defaults to 30. A tool label is
 # letters, digits, dot, dash or underscore, and its command runs through
 # `bash -c` from the project clone in the supervisor's environment, bounded by
 # FM_LANE_PROBE_TIMEOUT seconds (default 30); it proves the host has the
@@ -44,24 +45,25 @@
 #   run from the home, writing under data/<task>/. With one, the grant chain
 #   stops at its first unmet condition: no control characters in the path,
 #   task_id is this task, worktree is the reserved copy, covers includes the
-#   phase, expires_at is later than now plus the margin, and the vendored
-#   .cursor/bin/ak-gate.mjs (FM_LANE_AK_GATE overrides it) passes
-#   `bypass check` run from the copy with AK_LIFECYCLE_POLICY unset and no
-#   --phase, so no phase use is recorded on the worker's behalf.
-# - A ship whose origin URL (raw config, before insteadOf) is on github.com
-#   needs `gh api repos/<owner>/<repo> --jq .permissions.push` to print true.
+#   super-align entry phase, expires_at is later than now plus the margin, and
+#   the vendored .cursor/bin/ak-gate.mjs (FM_LANE_AK_GATE overrides it) passes
+#   `bypass check --run lane-preflight-<task>` run from the copy with
+#   AK_LIFECYCLE_POLICY unset and no --phase, so no phase use is recorded on the worker's behalf.
+# - A publishing ship (no-mistakes or direct-PR) whose origin URL (raw config,
+#   before insteadOf) is on github.com needs `gh api repos/<owner>/<repo> --jq .permissions.push` to print true.
 # - Each tool probe must exit 0 within the timeout.
 #
-# On any failure the task's backlog item gets an external hold (`tasks-axi hold
-# --kind external`) whose reason names each failed check by fixed wording,
-# probe label and exit code or "timed out" - never probe command text or
-# output - plus the resume action, and one `blocked:` line goes to stderr. The
-# supervisor clears the hold once the missing piece is supplied and relays a
-# captain-only piece to the captain. A held row is not dispatchable, so the
-# lane resumes by releasing the hold and re-running the spawn. A reservation
-# is kept on every failure, because a grant may already name that copy. A row
-# that is not dispatchable is reported as 5 before any check, so the spawn
-# refuses it exactly as it would without a declaration.
+# On any failed prerequisite the task's backlog item gets an external hold
+# (`tasks-axi hold --kind external`) naming the task, each missing check and
+# its owner (supervisor for grants/reservations/runtime, captain for access),
+# and repair, unhold and exact spawn commands. Only fixed check names and tool
+# labels are reported, never probe commands or output. The same summary goes
+# to stderr and state/<task>.status as
+# `blocked [key=lane-preflight] [at=<epoch>]: <summary>` immediately, including
+# when the backlog hold cannot be written (the summary then says NOT held).
+# A reservation is kept on every failure, because a grant may already name
+# that copy. A row that is not dispatchable is reported as 5 before any check,
+# so the spawn refuses it exactly as it would without a declaration.
 
 FM_LANE_PREFLIGHT_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bin/fm-timeout-lib.sh
@@ -74,7 +76,6 @@ declare -F fm_tasks_axi_compatible >/dev/null 2>&1 || . "$FM_LANE_PREFLIGHT_LIB_
 declare -F fm_backlog_mutate >/dev/null 2>&1 || . "$FM_LANE_PREFLIGHT_LIB_DIR/fm-backlog-transition-lib.sh"
 
 FM_LANE_HELD_EXIT=4
-FM_LANE_BYPASS_PHASES=" super-align super-bound super-review:full super-review:readiness super-ship "
 
 # Parse the project's declaration lines into FM_LANE_* globals. Returns 1 with
 # a message on a malformed line, 0 otherwise; FM_LANE_DECLARED is 1 when the
@@ -84,7 +85,6 @@ fm_lane_parse() {  # <config-dir> <project-name>
   local -a words
   FM_LANE_DECLARED=0
   FM_LANE_AK=0
-  FM_LANE_PHASE=super-align
   FM_LANE_MARGIN=30
   FM_LANE_TOOL_LABELS=()
   FM_LANE_TOOL_CMDS=()
@@ -107,12 +107,6 @@ fm_lane_parse() {  # <config-dir> <project-name>
         read -ra words <<<"$rest"
         for word in ${words[@]+"${words[@]}"}; do
           case "$word" in
-            phase=*)
-              case "$FM_LANE_BYPASS_PHASES" in
-                *" ${word#phase=} "*) ;;
-                *) echo "error: config/lane-preflight line $n: phase must be one of$FM_LANE_BYPASS_PHASES" >&2; return 1 ;;
-              esac
-              ;;
             margin=*)
               case "${word#margin=}" in
                 '' | *[!0-9]*) echo "error: config/lane-preflight line $n: margin must be whole minutes" >&2; return 1 ;;
@@ -122,7 +116,6 @@ fm_lane_parse() {  # <config-dir> <project-name>
           esac
           [ "$name" = "$project" ] || continue
           case "$word" in
-            phase=*) FM_LANE_PHASE=${word#phase=} ;;
             margin=*) FM_LANE_MARGIN=$((10#${word#margin=})) ;;
           esac
         done
@@ -166,35 +159,35 @@ fm_lane_reserve() {  # <task-id> <project-dir> <home> <state-dir>
     wt=$(cd "$proj" && treehouse get --lease --lease-holder "$id" 2>/dev/null) || wt=
     wt=$(printf '%s\n' "$wt" | tail -1)
     if [ -z "$wt" ]; then
-      FM_LANE_FAILURES+=("agent-kit grant: could not reserve a pool copy for this lane; check the project's treehouse pool, then re-run the spawn")
+      FM_LANE_FAILURES+=("owner=supervisor; missing=pool reservation; repair the project treehouse pool")
       return 1
     fi
     if ! fm_treehouse_pool_slot "$proj" "$wt"; then
-      FM_LANE_FAILURES+=("agent-kit grant: the pool lease returned $wt, which is not a pool slot of this project; it may stay leased, release it with treehouse return --force $wt from $proj")
+      FM_LANE_FAILURES+=("owner=supervisor; missing=pool slot membership; repair the treehouse pool reservation")
       return 1
     fi
     if ! fm_treehouse_slot_owner_claim "$wt" "$id" "$home"; then
-      FM_LANE_FAILURES+=("agent-kit grant: could not claim reserved copy $wt for this task; it stays leased, release it with treehouse return --force $wt from $proj")
+      FM_LANE_FAILURES+=("owner=supervisor; missing=reservation claim; repair the treehouse reservation ownership")
       return 1
     fi
     tmp="$record.tmp.${BASHPID:-$$}"
     if ! { printf 'worktree=%s\n' "$wt" > "$tmp" && mv -f "$tmp" "$record"; }; then
       rm -f "$tmp"
-      FM_LANE_FAILURES+=("agent-kit grant: could not record reserved copy $wt; it stays leased and claimed, release it with treehouse return --force $wt from $proj")
+      FM_LANE_FAILURES+=("owner=supervisor; missing=reservation record; repair the state directory and treehouse reservation")
       return 1
     fi
   fi
   if [ ! -d "$wt" ] || ! fm_treehouse_pool_slot "$proj" "$wt"; then
-    FM_LANE_FAILURES+=("agent-kit grant: reserved copy $wt is no longer a pool slot; remove state/$id.lane-reserve to reserve a new copy, then re-run the spawn")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=pool slot membership; repair the recorded reservation")
     return 1
   fi
   fm_treehouse_slot_owner_state "$wt" "$id"
   if [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ]; then
-    FM_LANE_FAILURES+=("agent-kit grant: reserved copy $wt is claimed by another task or unreadable; remove state/$id.lane-reserve to reserve a new copy, then re-run the spawn")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=reservation ownership; repair the recorded reservation claim")
     return 1
   fi
   if ! status=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null) || [ -n "$status" ]; then
-    FM_LANE_FAILURES+=("agent-kit grant: reserved copy $wt is not clean; inspect and clean it, then re-run the spawn")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=clean reservation; inspect and repair the reserved copy")
     return 1
   fi
   FM_LANE_RESERVED_WT=$wt
@@ -207,43 +200,43 @@ fm_lane_check_grant() {  # <task-id> <grant-file> <copy>
   case "$grant" in /*) ;; *) grant="$PWD/$grant" ;; esac
   if [ ! -f "$grant" ] || [ ! -r "$grant" ] ||
     ! fields=$(jq -r '[(.task_id // ""), (.worktree // ""), (.expires_at // ""), ((.covers // []) | join(" "))] | join("\u001f")' "$grant" 2>/dev/null); then
-    FM_LANE_FAILURES+=("agent-kit grant: $grant is not a readable grant file")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=readable agent-kit grant; issue a readable grant")
     return 1
   fi
   IFS=$'\x1f' read -r g_task g_wt g_exp g_covers <<<"$fields"
   if [ "$g_task" != "$id" ]; then
-    FM_LANE_FAILURES+=("agent-kit grant: $grant is for another task; issue one for $id")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit grant task binding; issue a grant for this task")
     return 1
   fi
   if [ -z "$g_wt" ]; then
-    FM_LANE_FAILURES+=("agent-kit grant: $grant names no worktree; issue one bound to $wt")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit grant worktree binding; issue a grant bound to the reserved copy")
     return 1
   fi
   if [ "$(fm_lane_real "$g_wt")" != "$(fm_lane_real "$wt")" ]; then
-    FM_LANE_FAILURES+=("agent-kit grant: $grant names another worktree; issue one bound to $wt")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit grant worktree binding; issue a grant bound to the reserved copy")
     return 1
   fi
   case " $g_covers " in
-    *" $FM_LANE_PHASE "*) ;;
+    *" super-align "*) ;;
     *)
-      FM_LANE_FAILURES+=("agent-kit grant: $grant does not cover $FM_LANE_PHASE")
+      FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit grant super-align coverage; issue a grant covering super-align")
       return 1
       ;;
   esac
   now_s=$(date +%s)
   if ! exp_s=$(date -u -d "$g_exp" +%s 2>/dev/null) &&
     ! exp_s=$(date -u -j -f '%Y-%m-%dT%H:%M:%S' "${g_exp%%.*}" +%s 2>/dev/null); then
-    FM_LANE_FAILURES+=("agent-kit grant: $grant has an unreadable expires_at")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit grant expiry; issue a grant with a valid expiry")
     return 1
   fi
   if [ "$exp_s" -le $((now_s + FM_LANE_MARGIN * 60)) ]; then
-    FM_LANE_FAILURES+=("agent-kit grant: $grant expires at $g_exp, within the ${FM_LANE_MARGIN}m margin; issue a fresh one")
+    FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit grant expiry margin; issue a fresh grant")
     return 1
   fi
   gate=${FM_LANE_AK_GATE:-$FM_LANE_PREFLIGHT_LIB_DIR/../.cursor/bin/ak-gate.mjs}
   if ! (cd "$wt" && env -u AK_LIFECYCLE_POLICY node "$gate" bypass check \
-    --grant "$grant" --task "$id" --project "$wt") >/dev/null 2>&1; then
-    FM_LANE_FAILURES+=("agent-kit grant: bypass check refused $grant from $wt; run that check from the copy to see why")
+    --grant "$grant" --task "$id" --project "$wt" --run "lane-preflight-$id") >/dev/null 2>&1; then
+    FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit bypass check; repair the supervisor-issued grant")
     return 1
   fi
   FM_LANE_GRANT=$grant
@@ -268,7 +261,7 @@ fm_lane_check_push() {  # <project-dir>
   slug=${slug%.git}
   out=$(gh api "repos/$slug" --jq .permissions.push 2>/dev/null) || out=
   [ "$out" = true ] && return 0
-  FM_LANE_FAILURES+=("repo access: no push permission on github.com/$slug for the gh account this host uses")
+  FM_LANE_FAILURES+=("owner=captain; missing=repository push permission; grant repository access to the gh account this host uses")
 }
 
 fm_lane_check_tools() {  # <project-dir>
@@ -280,17 +273,18 @@ fm_lane_check_tools() {  # <project-dir>
       </dev/null >/dev/null 2>&1 || rc=$?
     [ "$rc" -eq 0 ] && continue
     if fm_timed_out "$rc"; then
-      FM_LANE_FAILURES+=("tool ${FM_LANE_TOOL_LABELS[$i]}: timed out after ${bound}s")
+      FM_LANE_FAILURES+=("owner=captain; missing=tool ${FM_LANE_TOOL_LABELS[$i]} timed out; grant the declared tool access")
     else
-      FM_LANE_FAILURES+=("tool ${FM_LANE_TOOL_LABELS[$i]}: exit $rc")
+      FM_LANE_FAILURES+=("owner=captain; missing=tool ${FM_LANE_TOOL_LABELS[$i]} failed; grant the declared tool access")
     fi
   done
 }
 
 # shellcheck disable=SC2034 # FM_LANE_RESERVED_WT and FM_LANE_GRANT are output globals read by fm-spawn.sh.
-fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home> <config> <state> <data>
+fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home> <config> <state> <data> <mode> <spawn-command>
   local id=$1 proj=$2 kind=$3 backend=$4 grant=$5 home=$6 config=$7 state=$8 data=$9
-  local reason held_note='' item gate grant_usable applies
+  local mode=${10} spawn_command=${11} reason held_note='' item gate grant_usable applies
+  local grant_command='' resume_grant unhold_command
   FM_LANE_RESERVED_WT=
   FM_LANE_GRANT=
   FM_LANE_FAILURES=()
@@ -319,20 +313,19 @@ fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home>
   if [ "$FM_LANE_AK" = 1 ]; then
     case "$backend" in
       orca | t3code)
-        FM_LANE_FAILURES+=("agent-kit grant: adopting a reserved copy is not supported on this runtime [$backend]; dispatch this lane on a pool-backed runtime")
+        FM_LANE_FAILURES+=("owner=supervisor; missing=pool-backed runtime; select a runtime supporting reserved copies")
         ;;
       *)
         grant_usable=1
         case "$grant" in
           *[[:cntrl:]]*)
-            FM_LANE_FAILURES+=("agent-kit grant: the --ak-grant path contains control characters; pass a plain path")
+            FM_LANE_FAILURES+=("owner=supervisor; missing=plain agent-kit grant path; supply the grant at the resume path")
             grant_usable=0
             ;;
         esac
         if fm_lane_reserve "$id" "$proj" "$home" "$state" && [ "$grant_usable" = 1 ]; then
           if [ -z "$grant" ]; then
-            gate="$FM_LANE_PREFLIGHT_LIB_DIR/../.cursor/bin/ak-gate.mjs"
-            FM_LANE_FAILURES+=("agent-kit grant missing: from $home run node $gate bypass grant --task $id --by <supervisor> --reason <why> --out $data/$id/ak-grant.json --project $proj --worktree $FM_LANE_RESERVED_WT, then release this hold and re-run the spawn with --ak-grant $data/$id/ak-grant.json; to abandon the lane instead, run treehouse return --force $FM_LANE_RESERVED_WT from $proj and remove $state/$id.lane-reserve")
+            FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit grant; issue the supervisor grant")
           else
             fm_lane_check_grant "$id" "$grant" "$FM_LANE_RESERVED_WT" || true
           fi
@@ -340,25 +333,39 @@ fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home>
         ;;
     esac
   fi
-  [ "$kind" != ship ] || fm_lane_check_push "$proj"
+  if [ "$kind" = ship ]; then
+    case "$mode" in no-mistakes | direct-PR) fm_lane_check_push "$proj" ;; esac
+  fi
   fm_lane_check_tools "$proj"
   [ "${#FM_LANE_FAILURES[@]}" -gt 0 ] || return 0
-  reason="lane preflight:"
+  if [ "$FM_LANE_AK" = 1 ]; then
+    resume_grant=${FM_LANE_GRANT:-$data/$id/ak-grant.json}
+    printf -v resume_grant '%q' "$resume_grant"
+    spawn_command="$spawn_command --ak-grant $resume_grant"
+    if [ -z "$FM_LANE_GRANT" ] && [ -n "$FM_LANE_RESERVED_WT" ]; then
+      gate="$FM_LANE_PREFLIGHT_LIB_DIR/../.cursor/bin/ak-gate.mjs"
+      printf -v grant_command 'node %q bypass grant --task %q --by <supervisor> --reason <why> --out %s --project %q --worktree %q' \
+        "$gate" "$id" "$resume_grant" "$proj" "$FM_LANE_RESERVED_WT"
+    fi
+  fi
+  printf -v unhold_command 'FM_HOME=%q FM_DATA_OVERRIDE=%q %q unhold %q' \
+    "$home" "$data" "$FM_LANE_PREFLIGHT_LIB_DIR/fm-tasks-axi.sh" "$id"
+  reason="lane preflight: task $id;"
   for item in "${FM_LANE_FAILURES[@]}"; do
     reason="$reason $item;"
   done
-  reason=${reason%;}
-  reason=${reason//(/[}
-  reason=${reason//)/]}
+  [ -z "$grant_command" ] || reason="$reason issue or repair grant: $grant_command;"
+  reason="$reason resume: $unhold_command; $spawn_command"
   reason=$(printf '%s' "$reason" | tr '\n\r\t' '   ')
   if [ "$applies" = 0 ]; then
-    fm_backlog_mutate "$data" hold "$id" --reason "$reason" --kind external ||
-      held_note="; the backlog item is NOT held: ${FM_BACKLOG_TRANSITION_ERROR:-tasks-axi hold failed}"
+    fm_backlog_mutate "$data" hold "$id" --reason "$reason" --kind external >/dev/null 2>&1 ||
+      held_note="; owner=supervisor; missing=backlog hold; the backlog item is NOT held; repair backlog hold access, then $spawn_command"
   else
-    held_note="; the backlog item is NOT held: this home's backlog is not managed by tasks-axi"
+    held_note="; owner=supervisor; missing=tasks-axi backlog hold; the backlog item is NOT held; record the hold manually, then $spawn_command"
   fi
   FM_LANE_RESERVED_WT=
   FM_LANE_GRANT=
+  printf 'blocked [key=lane-preflight] [at=%s]: %s%s\n' "$(date +%s)" "$reason" "$held_note" >> "$state/$id.status"
   printf 'blocked: task %s was not launched - %s%s\n' "$id" "$reason" "$held_note" >&2
   return "$FM_LANE_HELD_EXIT"
 }
