@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-orca-watchdog.sh and bin/fm-leash-fallback-needed.sh.
+# A fake orca CLI, a fake clock, a recording app-control stand-in and a
+# recording notifier stand in for the real world, so no test restarts Orca,
+# posts an alert or loads a LaunchAgent.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+WD="$ROOT/bin/fm-orca-watchdog.sh"
+FB="$ROOT/bin/fm-leash-fallback-needed.sh"
+T0=1796140000
+
+setup() {
+  W=$(fm_test_tmproot fm-orca-wd) || fail "tmproot"
+  mkdir -p "$W/bin" "$W/state"
+  printf 'AUTOMATIONS=auto-a auto-b\nORCA_BIN=%s\n' "$W/bin/orca" > "$W/state/config"
+  # Fake orca: the mode file picks the answer for every automation.
+  cat > "$W/bin/orca" <<'SH'
+#!/usr/bin/env bash
+mode=$(cat "$FAKE_DIR/orca-mode")
+printf '%s\n' "$*" >> "$FAKE_DIR/orca-calls"
+case "$mode" in
+  hang) exec sleep 20 ;;
+  error) exit 1 ;;
+  json) id=; while [ "$#" -gt 0 ]; do [ "$1" = --id ] && id=$2; shift; done
+        f="$FAKE_DIR/runs-$id.json"; [ -f "$f" ] || f="$FAKE_DIR/runs.json"; cat "$f" ;;
+esac
+SH
+  # Fake app control: records verbs; "alive" follows the alive file.
+  cat > "$W/bin/appctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/appctl-calls"
+case "$1" in
+  pid) [ -f "$FAKE_DIR/main-running" ] && printf '4242 Tue_Dec__1_09:30:34_2026\n'; exit 0 ;;
+  quit) [ -f "$FAKE_DIR/quit-works" ] && rm -f "$FAKE_DIR/main-running"; exit 0 ;;
+  term) [ -f "$FAKE_DIR/term-works" ] && rm -f "$FAKE_DIR/main-running"; exit 0 ;;
+  kill) rm -f "$FAKE_DIR/main-running"; exit 0 ;;
+  alive) [ -f "$FAKE_DIR/main-running" ] ;;
+  open) printf 'opened\n' >> "$FAKE_DIR/opened"; exit 0 ;;
+esac
+SH
+  cat > "$W/bin/notify" <<'SH'
+#!/usr/bin/env bash
+printf '%s | %s\n' "$1" "$2" >> "$FAKE_DIR/alerts"
+SH
+  chmod +x "$W/bin/orca" "$W/bin/appctl" "$W/bin/notify"
+  : > "$W/alerts"
+  : > "$W/appctl-calls"
+  touch "$W/main-running"
+  export FAKE_DIR="$W" FM_ORCA_WD_STATE_DIR="$W/state" FM_ORCA_WD_LOG="$W/wd.log" \
+    FM_ORCA_WD_APPCTL="$W/bin/appctl" FM_ORCA_WD_NOTIFY="$W/bin/notify" FM_ORCA_WD_TIMEOUT=1 \
+    FM_ORCA_WD_QUIT_GRACE=0 FM_ORCA_WD_TERM_GRACE=0
+  unset FM_ORCA_WD_KILL_SWITCH
+}
+
+# runs_json <file> <status> <capturedAt-epoch-or-empty> [<status> <epoch>]...
+runs_json() {
+  local file=$1 sep="" status at
+  shift
+  {
+    printf '{"ok":true,"result":{"runs":['
+    while [ "$#" -gt 0 ]; do
+      status=$1 at=$2
+      shift 2
+      if [ -n "$at" ]; then
+        printf '%s{"status":"%s","scheduledFor":%s000,"launchedAt":%s000,"outputSnapshot":{"capturedAt":%s000},"error":null}' "$sep" "$status" "$at" "$at" "$at"
+      else
+        printf '%s{"status":"%s","scheduledFor":%s000,"launchedAt":null,"outputSnapshot":null,"error":"Orca stopped before this run could launch."}' "$sep" "$status" "$T0"
+      fi
+      sep=,
+    done
+    printf ']}}\n'
+  } > "$file"
+}
+
+tick_at() {  # <epoch> [--dry-run]
+  local at=$1
+  shift
+  FM_ORCA_WD_NOW=$at bash "$WD" tick "$@" || fail "tick exited non-zero at $at"
+}
+
+count_lines() {  # <file> <fixed-string>
+  grep -cF -- "$2" "$1" 2>/dev/null || true
+}
+
+test_healthy_round_is_quiet() {
+  setup
+  printf json > "$W/orca-mode"
+  runs_json "$W/runs.json" completed $((T0 - 600)) dispatch_failed ""
+  tick_at "$T0"
+  assert_grep "decision=healthy cli=ok last-round=600s-ago" "$W/wd.log" "healthy decision not logged"
+  [ ! -s "$W/alerts" ] || fail "healthy tick alerted: $(cat "$W/alerts")"
+  assert_no_grep quit "$W/appctl-calls" "healthy tick touched the app"
+  pass "a round finished 10 minutes ago is healthy and silent"
+}
+
+test_newest_round_across_automations_counts() {
+  setup
+  printf json > "$W/orca-mode"
+  runs_json "$W/runs-auto-a.json" completed $((T0 - 4000))
+  runs_json "$W/runs-auto-b.json" completed $((T0 - 300)) skipped_precheck ""
+  tick_at "$T0"
+  assert_grep "decision=healthy cli=ok last-round=300s-ago" "$W/wd.log" "the fallback automation's round was not counted"
+  pass "a round from either automation counts as healthy"
+}
+
+test_stale_round_alerts_once_then_recovers() {
+  setup
+  printf json > "$W/orca-mode"
+  runs_json "$W/runs.json" completed $((T0 - 3000)) dispatch_failed ""
+  tick_at "$T0"
+  assert_grep "decision=unhealthy cli=ok last-round=3000s-ago action=alert" "$W/wd.log" "stale round not judged unhealthy"
+  [ "$(count_lines "$W/alerts" "Orca supervision is down")" = 1 ] || fail "expected one alert, got: $(cat "$W/alerts")"
+  tick_at $((T0 + 300))
+  [ "$(count_lines "$W/alerts" "Orca supervision is down")" = 1 ] || fail "alert repeated within the hour"
+  assert_grep "alert-suppressed" "$W/wd.log" "suppression not logged"
+  tick_at $((T0 + 3700))
+  [ "$(count_lines "$W/alerts" "Orca supervision is down")" = 2 ] || fail "alert did not repeat after an hour"
+  runs_json "$W/runs.json" completed $((T0 + 3800))
+  tick_at $((T0 + 3900))
+  [ "$(count_lines "$W/alerts" "Orca supervision recovered")" = 1 ] || fail "no recovery notice"
+  assert_no_grep quit "$W/appctl-calls" "a stale round with a live CLI must not restart Orca"
+  pass "a stale round alerts once per hour and sends one recovery notice"
+}
+
+test_single_timeout_alerts_without_restart() {
+  setup
+  printf hang > "$W/orca-mode"
+  tick_at "$T0"
+  assert_grep "decision=cli-timeout streak=1 bound=1s action=alert" "$W/wd.log" "first timeout not logged"
+  [ "$(count_lines "$W/alerts" "did not answer")" = 1 ] || fail "first timeout did not alert"
+  assert_no_grep open "$W/appctl-calls" "a single timeout restarted Orca"
+  pass "one CLI timeout alerts but does not restart"
+}
+
+test_two_timeouts_restart_gracefully() {
+  setup
+  printf hang > "$W/orca-mode"
+  touch "$W/quit-works"
+  tick_at "$T0"
+  tick_at $((T0 + 300))
+  assert_grep "decision=hung streak=2 action=restart" "$W/wd.log" "second timeout did not decide restart"
+  assert_grep "restart-begin reason=cli-timeout-x2 main=4242 Tue_Dec__1_09:30:34_2026" "$W/wd.log" "restart-begin not logged"
+  assert_grep "restart-done reopened=yes" "$W/wd.log" "reopen not logged"
+  assert_grep quit "$W/appctl-calls" "graceful quit not attempted"
+  assert_no_grep term "$W/appctl-calls" "TERM sent after a graceful quit succeeded"
+  assert_grep opened "$W/opened" "Orca not reopened"
+  assert_grep "last_restart=$((T0 + 300))" "$W/state/state" "restart time not recorded"
+  pass "two timeouts five minutes apart quit and reopen Orca"
+}
+
+test_restart_escalates_to_term_then_kill() {
+  setup
+  printf hang > "$W/orca-mode"
+  tick_at "$T0"
+  tick_at $((T0 + 300))
+  assert_grep "restart-quit-timeout grace=0s action=term" "$W/wd.log" "no TERM after the quit grace"
+  assert_grep "restart-term-timeout grace=0s action=kill" "$W/wd.log" "no KILL after the TERM grace"
+  assert_grep "kill 4242 Tue_Dec__1_09:30:34_2026" "$W/appctl-calls" "KILL not sent to the recorded identity"
+  assert_grep opened "$W/opened" "Orca not reopened after KILL"
+  pass "a stuck quit escalates to TERM, then KILL, then reopen"
+}
+
+test_close_timeouts_do_not_count_as_two() {
+  setup
+  printf hang > "$W/orca-mode"
+  tick_at "$T0"
+  tick_at $((T0 + 60))
+  assert_no_grep "action=restart" "$W/wd.log" "two timeouts one minute apart restarted Orca"
+  assert_grep "timeout_streak=1" "$W/state/state" "streak advanced on a close repeat"
+  pass "timeouts closer than the hang gap do not count as two in a row"
+}
+
+test_success_between_timeouts_resets_streak() {
+  setup
+  printf hang > "$W/orca-mode"
+  tick_at "$T0"
+  printf json > "$W/orca-mode"
+  runs_json "$W/runs.json" completed $((T0 - 3000))
+  tick_at $((T0 + 300))
+  printf hang > "$W/orca-mode"
+  tick_at $((T0 + 600))
+  assert_no_grep "action=restart" "$W/wd.log" "a timeout after an answer restarted Orca"
+  pass "an answer between timeouts resets the hang streak"
+}
+
+test_restart_rate_limited_to_two_hours() {
+  setup
+  printf hang > "$W/orca-mode"
+  touch "$W/quit-works"
+  tick_at "$T0"
+  tick_at $((T0 + 300))
+  touch "$W/main-running"
+  tick_at $((T0 + 600))
+  tick_at $((T0 + 900))
+  assert_grep "decision=hung streak=2 action=alert restart-blocked=restarted-600s-ago" "$W/wd.log" "second restart within 2h not blocked"
+  [ "$(count_lines "$W/opened" opened)" = 1 ] || fail "Orca reopened twice within two hours"
+  tick_at $((T0 + 7500))
+  [ "$(count_lines "$W/opened" opened)" = 2 ] || fail "restart not allowed again after two hours"
+  pass "at most one restart per two hours"
+}
+
+test_recent_round_blocks_restart() {
+  setup
+  printf json > "$W/orca-mode"
+  runs_json "$W/runs.json" completed $((T0 - 100))
+  tick_at "$T0"
+  printf hang > "$W/orca-mode"
+  tick_at $((T0 + 300))
+  tick_at $((T0 + 600))
+  assert_grep "restart-blocked=round-finished-700s-ago" "$W/wd.log" "recent round did not block the restart"
+  assert_no_grep open "$W/appctl-calls" "Orca restarted although a round finished recently"
+  pass "no restart when a round finished in the last 45 minutes"
+}
+
+test_kill_switch_blocks_restart() {
+  setup
+  printf hang > "$W/orca-mode"
+  touch "$W/state/no-restart"
+  tick_at "$T0"
+  tick_at $((T0 + 300))
+  assert_grep "restart-blocked=kill-switch" "$W/wd.log" "kill switch ignored"
+  assert_no_grep open "$W/appctl-calls" "Orca restarted with the kill switch present"
+  pass "the kill switch file disables restarts"
+}
+
+test_dry_run_acts_on_nothing() {
+  setup
+  printf hang > "$W/orca-mode"
+  tick_at "$T0" --dry-run
+  tick_at $((T0 + 300)) --dry-run
+  assert_grep "[dry-run] decision=cli-timeout streak=1" "$W/wd.log" "dry-run decision not logged"
+  assert_grep "[dry-run] decision=hung streak=2 action=alert restart-blocked=dry-run" "$W/wd.log" "dry-run hung decision not logged"
+  [ ! -s "$W/alerts" ] || fail "dry-run sent an alert"
+  assert_no_grep quit "$W/appctl-calls" "dry-run quit Orca"
+  assert_no_grep open "$W/appctl-calls" "dry-run opened Orca"
+  pass "a dry-run tick logs its decisions and acts on nothing"
+}
+
+test_cli_error_with_orca_running_only_alerts() {
+  setup
+  printf error > "$W/orca-mode"
+  tick_at "$T0"
+  assert_grep "decision=cli-error main=running action=alert" "$W/wd.log" "CLI error not logged"
+  assert_no_grep open "$W/appctl-calls" "a CLI error with Orca running reopened Orca"
+  pass "a CLI error while Orca runs alerts without restarting"
+}
+
+test_orca_down_reopens() {
+  setup
+  printf error > "$W/orca-mode"
+  rm -f "$W/main-running"
+  tick_at "$T0"
+  assert_grep "decision=orca-down action=reopen" "$W/wd.log" "absent Orca not detected"
+  assert_grep opened "$W/opened" "absent Orca not reopened"
+  assert_no_grep quit "$W/appctl-calls" "quit sent to an absent Orca"
+  pass "an absent Orca is reopened"
+}
+
+test_install_and_uninstall() {
+  setup
+  local agents="$W/agents" fakebin plist
+  fakebin=$(fm_fakebin "$W")
+  cat > "$fakebin/launchctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/launchctl-calls"
+SH
+  cp "$W/bin/orca" "$fakebin/orca"
+  chmod +x "$fakebin/launchctl" "$fakebin/orca"
+  rm -f "$W/state/config"
+  PATH="$fakebin:$PATH" FM_ORCA_WD_AGENTS_DIR="$agents" FM_ORCA_WD_LAUNCHCTL="$fakebin/launchctl" \
+    bash "$WD" install --automation auto-a --automation auto-b > "$W/install.out" 2>&1 || fail "install failed: $(cat "$W/install.out")"
+  plist="$agents/com.firstmate.orca-watchdog.plist"
+  assert_present "$plist" "plist not written"
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$plist" >/dev/null || fail "plist does not lint"
+  fi
+  assert_grep "<integer>300</integer>" "$plist" "plist interval is not 5 minutes"
+  assert_grep "$W/state/bin/fm-orca-watchdog.sh" "$plist" "plist does not run the installed copy"
+  assert_present "$W/state/bin/fm-timeout-lib.sh" "timeout library not installed"
+  assert_present "$W/state/bin/fm-bash-compat-lib.sh" "compat library not installed"
+  assert_grep "AUTOMATIONS=auto-a auto-b" "$W/state/config" "automations not recorded"
+  assert_grep "bootstrap gui/" "$W/launchctl-calls" "agent not bootstrapped"
+  printf json > "$W/orca-mode"
+  runs_json "$W/runs.json" completed $((T0 - 60))
+  FM_ORCA_WD_NOW=$T0 bash "$W/state/bin/fm-orca-watchdog.sh" tick || fail "installed copy failed to tick"
+  assert_grep "decision=healthy" "$W/wd.log" "installed copy did not decide"
+  FM_ORCA_WD_AGENTS_DIR="$agents" FM_ORCA_WD_LAUNCHCTL="$fakebin/launchctl" bash "$WD" uninstall > /dev/null || fail "uninstall failed"
+  assert_absent "$plist" "plist left after uninstall"
+  assert_absent "$W/state/bin/fm-orca-watchdog.sh" "script left after uninstall"
+  assert_present "$W/wd.log" "uninstall removed the log"
+  assert_grep "bootout gui/" "$W/launchctl-calls" "agent not booted out"
+  pass "install writes a 5-minute agent running an installed copy; uninstall removes it"
+}
+
+test_install_refuses_without_automation() {
+  setup
+  local rc=0
+  bash "$WD" install > /dev/null 2>&1 || rc=$?
+  expect_code 2 "$rc" "install without --automation"
+  pass "install refuses without an automation id"
+}
+
+# --- fallback precheck ---
+
+fb_setup() {
+  setup
+  cat > "$W/bin/quota" <<'SH'
+#!/usr/bin/env bash
+exit "$(cat "$FAKE_DIR/quota-code")"
+SH
+  chmod +x "$W/bin/quota"
+  printf json > "$W/orca-mode"
+  export FM_LEASH_ORCA_BIN="$W/bin/orca"
+}
+
+fb_run() {
+  bash "$FB" --automation auto-a --quota-check "$W/bin/quota" --timeout 1 > "$W/fb.out" 2>&1
+}
+
+test_fallback_runs_when_quota_out() {
+  fb_setup
+  printf 1 > "$W/quota-code"
+  runs_json "$W/runs.json" completed "$T0"
+  fb_run || fail "quota out did not ask for the fallback: $(cat "$W/fb.out")"
+  [ ! -f "$W/orca-calls" ] || fail "quota-out path still queried run history"
+  pass "fallback runs when the primary is out of quota"
+}
+
+test_fallback_runs_after_two_launch_failures() {
+  fb_setup
+  local code
+  for code in 0 2; do
+    printf '%s' "$code" > "$W/quota-code"
+    runs_json "$W/runs.json" running "$T0" dispatch_failed "" dispatch_failed "" completed $((T0 - 3600))
+    fb_run || fail "two launch failures (quota exit $code) did not ask for the fallback: $(cat "$W/fb.out")"
+    assert_grep "last 2 primary runs failed to launch" "$W/fb.out" "reason not printed"
+  done
+  pass "fallback runs after the primary's last two settled runs failed to launch"
+}
+
+test_fallback_skips_when_primary_launches() {
+  fb_setup
+  printf 0 > "$W/quota-code"
+  runs_json "$W/runs.json" dispatch_failed "" completed $((T0 - 1200)) dispatch_failed ""
+  if fb_run; then fail "one failure plus a completed run asked for the fallback"; fi
+  runs_json "$W/runs.json" skipped_precheck "" dispatch_failed ""
+  if fb_run; then fail "a precheck skip counted as a launch failure"; fi
+  runs_json "$W/runs.json" dispatch_failed ""
+  if fb_run; then fail "a single settled run asked for the fallback"; fi
+  pass "fallback stays off unless the last two settled runs failed to launch"
+}
+
+test_fallback_skips_when_history_unreadable() {
+  fb_setup
+  printf 0 > "$W/quota-code"
+  printf hang > "$W/orca-mode"
+  if fb_run; then fail "a hung CLI asked for the fallback"; fi
+  printf error > "$W/orca-mode"
+  if fb_run; then fail "a failing CLI asked for the fallback"; fi
+  pass "fallback stays off when run history cannot be read"
+}
+
+fm_test_run \
+  test_healthy_round_is_quiet \
+  test_newest_round_across_automations_counts \
+  test_stale_round_alerts_once_then_recovers \
+  test_single_timeout_alerts_without_restart \
+  test_two_timeouts_restart_gracefully \
+  test_restart_escalates_to_term_then_kill \
+  test_close_timeouts_do_not_count_as_two \
+  test_success_between_timeouts_resets_streak \
+  test_restart_rate_limited_to_two_hours \
+  test_recent_round_blocks_restart \
+  test_kill_switch_blocks_restart \
+  test_dry_run_acts_on_nothing \
+  test_cli_error_with_orca_running_only_alerts \
+  test_orca_down_reopens \
+  test_install_and_uninstall \
+  test_install_refuses_without_automation \
+  test_fallback_runs_when_quota_out \
+  test_fallback_runs_after_two_launch_failures \
+  test_fallback_skips_when_primary_launches \
+  test_fallback_skips_when_history_unreadable
