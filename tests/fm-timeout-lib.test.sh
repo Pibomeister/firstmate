@@ -951,6 +951,70 @@ test_cancellable_runner_start_failure_is_not_a_bound() {
   pass "a cancellable runner start failure reports 125, never the bound status"
 }
 
+# A missing TMPDIR stops the watchdog runner before it runs anything (its 124
+# refusal), so a call that still runs here took fm_run_timed_cmd's lean path.
+test_run_timed_cmd_bounds_a_command_without_the_watchdog() {
+  local dir rc out started elapsed
+  dir="$TMP_ROOT/run-timed-cmd"
+  mkdir -p "$dir"
+  if type -P timeout >/dev/null 2>&1 || type -P gtimeout >/dev/null 2>&1; then
+    rc=0
+    out=$(
+      . "$ROOT/bin/fm-timeout-lib.sh"
+      TMPDIR="$dir/missing" fm_run_timed_cmd 5 bash -c 'echo out; exit 3'
+    ) || rc=$?
+    [ "$rc" -eq 3 ] && [ "$out" = out ] || fail "a lean bounded command returned '$out' status $rc, not its own 'out' and 3"
+    out=$(printf 'piped\n' | (
+      . "$ROOT/bin/fm-timeout-lib.sh"
+      TMPDIR="$dir/missing" fm_run_timed_cmd 5 cat
+    ))
+    [ "$out" = piped ] || fail "a lean bounded command lost its standard input: '$out'"
+  fi
+  rc=0
+  started=$(date +%s)
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    fm_run_timed_cmd 1 sleep 30
+  ) || rc=$?
+  elapsed=$(( $(date +%s) - started ))
+  case "$rc" in 124 | 137) ;; *) fail "a hung lean bounded command returned $rc, not the bound status" ;; esac
+  [ "$elapsed" -le 4 ] || fail "a hung lean bounded command ran ${elapsed}s past its 1s bound"
+  pass "fm_run_timed_cmd runs a command under its bound without the watchdog runner"
+}
+
+test_run_timed_cmd_keeps_the_watchdog_where_it_cannot_exec() {
+  local dir rc
+  dir="$TMP_ROOT/run-timed-cmd-fallback"
+  mkdir -p "$dir"
+  rc=0
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    local_fn() { echo fn; }
+    TMPDIR="$dir/missing" fm_run_timed_cmd 5 local_fn
+  ) >/dev/null || rc=$?
+  [ "$rc" -eq 124 ] || fail "a shell function under fm_run_timed_cmd skipped the watchdog runner (status $rc)"
+  rc=0
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    slow_fn() { sleep 30; }
+    fm_run_timed_cmd 1 slow_fn
+  ) || rc=$?
+  [ "$rc" -eq 124 ] || fail "a hung shell function under fm_run_timed_cmd returned $rc, not its bound"
+  rc=0
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    TMPDIR="$dir/missing" FM_TIMEOUT_MECHANISM_OVERRIDE=bash fm_run_timed_cmd 5 true
+  ) || rc=$?
+  [ "$rc" -eq 124 ] || fail "FM_TIMEOUT_MECHANISM_OVERRIDE=bash did not select the watchdog runner (status $rc)"
+  rc=0
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    TMPDIR="$dir/missing" PATH=$PERL_ONLY fm_run_timed_cmd 5 bash -c true
+  ) || rc=$?
+  [ "$rc" -eq 124 ] || fail "a host with no external timeout did not fall back to the watchdog runner (status $rc)"
+  pass "fm_run_timed_cmd falls back to the watchdog for a function, the bash override, or no external timeout"
+}
+
 test_timed_out_names_exactly_the_bound_statuses() {
   local status verdict
   for status in 124 137 0 1 125 127 143 ''; do
@@ -1581,4 +1645,6 @@ test_run_timed_external_ends_leftovers_before_a_late_term
 test_run_timed_external_gives_a_nested_bound_time_to_stop
 test_run_timed_external_grace_survives_an_exiting_caller_trap
 test_cancellable_runner_start_failure_is_not_a_bound
+test_run_timed_cmd_bounds_a_command_without_the_watchdog
+test_run_timed_cmd_keeps_the_watchdog_where_it_cannot_exec
 test_timed_out_names_exactly_the_bound_statuses

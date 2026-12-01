@@ -12,8 +12,11 @@
 # snapshot with git, no-mistakes, inbox, terminal, and transcript facts, reads
 # weekly model allowance left once from quota-axi, and never
 # guesses: unread fields carry {unknown:true,reason}. Every primary and per-task
-# read has its own bound (FM_HEARTBEAT_READ_TIMEOUT, default 3 seconds, and
-# FM_HEARTBEAT_NM_TIMEOUT, default 2). FM_HEARTBEAT_QUOTA_TIMEOUT (default 10
+# read that can block has its own bound (FM_HEARTBEAT_READ_TIMEOUT, default 3
+# seconds, and FM_HEARTBEAT_NM_TIMEOUT, default 2); a shell function that only
+# reads local files, such as a transcript tail, runs without one, and a local
+# git or file command keeps that bound in its lean form (heartbeat_local_read).
+# FM_HEARTBEAT_QUOTA_TIMEOUT (default 10
 # seconds) bounds that one quota-axi read. FM_HEARTBEAT_DEADLINE (default 240
 # seconds) stops starting new task reads. A deadline hit or a TERM, INT, or HUP
 # still publishes what was read, with unknown rows for the rest. A SIGKILL cannot
@@ -38,8 +41,9 @@
 #                     + FM_HEARTBEAT_DISCOVERY_TIMEOUT (default 60)
 #                     + FM_HEARTBEAT_QUOTA_TIMEOUT + an overrun of
 #                     17 * (max(READ, NM timeout) + 1) + 5 * (5 + 1) + 3
-#                     seconds: the 17 bounded reads of the primary or of the
-#                     one task row in flight when the deadline passes, each
+#                     seconds: an allowance of 17 bounded reads (more than the
+#                     primary or the one task row in flight when the deadline
+#                     passes now makes) for that row, each
 #                     with the 1 s kill slack of bin/fm-timeout-lib.sh; the 5 s
 #                     bound of the opt-in no-mistakes home resolver
 #                     (bin/fm-nm-run-lib.sh fm_nm_bounded, a hard limit that
@@ -275,6 +279,27 @@ heartbeat_read() {  # <label> <function-or-command> [args...]
   return "$rc"
 }
 
+# The cheap path for a read that cannot block: a function here only reads
+# local files (a transcript tail, the lock sidecar, a directory listing) and
+# runs in a plain subshell with no watchdog; an external program (git
+# rev-parse or symbolic-ref on the local worktree, sed on a local file) keeps
+# the same bound through bin/fm-timeout-lib.sh's lean fm_run_timed_cmd.
+# Anything that can block - a terminal backend, no-mistakes, the forge, a
+# process walk, or a function that runs git - goes through heartbeat_read.
+heartbeat_local_read() {  # <label> <function-or-command> [args...]
+  local label=$1 rc=0
+  shift
+  if declare -F "$1" >/dev/null; then
+    ( "$@" ) 2>/dev/null </dev/null || rc=$?
+    return "$rc"
+  fi
+  fm_run_timed_cmd "$FM_HEARTBEAT_READ_TIMEOUT" "$@" 2>/dev/null </dev/null || rc=$?
+  if fm_timed_out "$rc"; then
+    heartbeat_note_failure "$label timed out after ${FM_HEARTBEAT_READ_TIMEOUT}s"
+  fi
+  return "$rc"
+}
+
 # The background job plus wait lets a TERM reach the trap at once. A stopped run
 # leaves the job to end at its own bound, which removes its own temp file.
 # Exit 75 means another collection still held the shared collector lock after
@@ -306,7 +331,7 @@ heartbeat_read_snapshot() {  # <dest-file>
   return 1
 }
 
-# shellcheck disable=SC2329 # Invoked through heartbeat_read.
+# shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_last_turn_from_transcript() {  # <transcript>
   local transcript=$1 line stamp ts age
   [ -r "$transcript" ] || return 1
@@ -329,7 +354,7 @@ heartbeat_turn_json() {  # <label> <transcript-or-empty>
     heartbeat_unknown "no transcript found"
     return 0
   fi
-  heartbeat_read "$1 last turn" heartbeat_last_turn_from_transcript "$2" \
+  heartbeat_local_read "$1 last turn" heartbeat_last_turn_from_transcript "$2" \
     || heartbeat_unknown "transcript had no readable turn boundary"
 }
 
@@ -345,7 +370,7 @@ heartbeat_pane_context_percent() {  # <backend> <target> [expected-label]
 
 heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [expected-label]
   local tokens='' percent='' reading derived='' why='no readable transcript'
-  [ -z "$2" ] || tokens=$(heartbeat_read "$1 context" fm_warm_compact_context_tokens "$2") || tokens=
+  [ -z "$2" ] || tokens=$(heartbeat_local_read "$1 context" fm_warm_compact_context_tokens "$2") || tokens=
   if [ -n "${3:-}" ] && [ -n "${4:-}" ]; then
     percent=$(heartbeat_read "$1 pane context" heartbeat_pane_context_percent "$3" "$4" "${5:-}") || percent=
   fi
@@ -360,7 +385,7 @@ heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [
         why='state or config directory override in use'
       else
         why='no context window for this session'
-        reading=$(heartbeat_read "$1 derived context" fm_context_reading "$FM_HOME" "$(basename "$2" .jsonl)" "$2" '') || reading=
+        reading=$(heartbeat_local_read "$1 derived context" fm_context_reading "$FM_HOME" "$(basename "$2" .jsonl)" "$2" '') || reading=
         derived=$(printf '%s\n' "$reading" | sed -n 's/^footer=[^ ]* derived=\([0-9][0-9]*\) .*/\1/p')
       fi
     fi
@@ -399,13 +424,13 @@ heartbeat_primary_json() {
     fi
     composer=$(heartbeat_read "primary composer" fm_backend_composer_state "$backend" "$target") || composer=unknown
   fi
-  session_id=$(heartbeat_read "primary session" fm_session_lock_recorded_session_id "$STATE") || session_id=
-  anchor_pid=$(heartbeat_read "primary anchor" sed -n '1p' "$STATE/.lock") || anchor_pid=
+  session_id=$(heartbeat_local_read "primary session" fm_session_lock_recorded_session_id "$STATE") || session_id=
+  anchor_pid=$(heartbeat_local_read "primary anchor" sed -n '1p' "$STATE/.lock") || anchor_pid=
   # The terminal above is this writer's own; these name the session it runs in.
   writer_anchor=$(heartbeat_read "primary writer anchor" fm_session_lock_anchor_pid) || writer_anchor=
   writer_session=$(heartbeat_read "primary writer session" fm_session_lock_trusted_session_id) || writer_session=
   transcript=
-  [ -z "$session_id" ] || transcript=$(heartbeat_read "primary transcript" fm_warm_compact_engine_transcript "$session_id") || transcript=
+  [ -z "$session_id" ] || transcript=$(heartbeat_local_read "primary transcript" fm_warm_compact_engine_transcript "$session_id") || transcript=
   turn_json=$(heartbeat_turn_json primary "$transcript")
   unread_inbox_age=$(heartbeat_captain_inbox_unread_age)
   if [ "$present" = true ]; then
@@ -475,7 +500,7 @@ heartbeat_spawn_epoch() {  # <spawn-gen>
 # Slots are reused and transcripts outlive them, so only one written since this
 # task's spawn belongs to it. More than one qualifying file means another Claude
 # session in the same directory and must not be attributed to this mate.
-# shellcheck disable=SC2329 # Invoked through heartbeat_read.
+# shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
   local slug file m found='' spawn_epoch count=0
   spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
@@ -526,7 +551,7 @@ heartbeat_last_push_json() {  # <id> <worktree> <branch>
     return 0
   fi
   for remote in no-mistakes origin; do
-    sha=$(heartbeat_read "task $id $remote ref" git -C "$wt" rev-parse --verify --quiet \
+    sha=$(heartbeat_local_read "task $id $remote ref" git -C "$wt" rev-parse --verify --quiet \
       "refs/remotes/$remote/$branch^{commit}") || sha=
     if [ -n "$sha" ]; then
       jq -n --arg sha "$sha" --arg ref "$remote/$branch" '{sha:$sha,ref:$ref}'
@@ -668,7 +693,7 @@ heartbeat_task_row() {  # <snapshot-task-json>
     no_worktree='worktree is on remote host'
   fi
   if [ "$harness" = claude ] && [ -n "$wt" ]; then
-    transcript=$(heartbeat_read "task $id transcript" heartbeat_worktree_transcript "$wt" "$spawn_gen") || transcript_rc=$?
+    transcript=$(heartbeat_local_read "task $id transcript" heartbeat_worktree_transcript "$wt" "$spawn_gen") || transcript_rc=$?
     if [ "$transcript_rc" -eq 2 ]; then
       ambiguous_transcript='ambiguous transcript'
       transcript=
@@ -703,7 +728,7 @@ heartbeat_task_row() {  # <snapshot-task-json>
   if [ -n "$wt" ] && [ -d "$wt" ]; then
     wt_branch_rc=0
     branch_problem=
-    wt_branch=$(heartbeat_read "task $id worktree branch" git -C "$wt" symbolic-ref --quiet --short HEAD) || wt_branch_rc=$?
+    wt_branch=$(heartbeat_local_read "task $id worktree branch" git -C "$wt" symbolic-ref --quiet --short HEAD) || wt_branch_rc=$?
     case "$wt_branch_rc" in
       0)
         if [ -n "$branch" ] && [ "$wt_branch" != "$branch" ]; then
@@ -716,7 +741,7 @@ heartbeat_task_row() {  # <snapshot-task-json>
         branch_problem="worktree branch unread"
         ;;
     esac
-    sha=$(heartbeat_read "task $id HEAD" git -C "$wt" rev-parse --verify HEAD) || sha=
+    sha=$(heartbeat_local_read "task $id HEAD" git -C "$wt" rev-parse --verify HEAD) || sha=
     if [ -n "$sha" ]; then
       last_commit=$(jq -n --arg sha "$sha" --arg branch "$branch" --arg problem "$branch_problem" \
         '{sha:$sha,branch:(if $problem != "" then {unknown:true,reason:$problem} elif $branch == "" then null else $branch end)}')
