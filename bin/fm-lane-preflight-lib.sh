@@ -7,13 +7,18 @@
 #          <grant-file-or-empty> <home> <config-dir> <state-dir> <data-dir>
 #
 # Returns 0 when the lane may launch, 4 after holding the task's backlog item
-# because something it needs is missing, and 1 when the declaration itself is
-# malformed (nothing is reserved or held). On 0, FM_LANE_RESERVED_WT names the
+# because something it needs is missing, 5 when the backlog row is not
+# dispatchable (the spawn reports its ordinary refusal), and 1 when the
+# declaration is malformed, the backlog cannot be read, or --ak-grant is given
+# for a project that declares no ak-grant (nothing is reserved or held).
+# A relaunch keeps the grant: fm-spawn records it as ak_grant= in the task
+# record and re-applies it without running this preflight again. On 0, FM_LANE_RESERVED_WT names the
 # reserved copy the launch must adopt and FM_LANE_GRANT the grant file the
 # worker runs under; both are empty for a project that does not declare
 # ak-grant. bin/fm-spawn.sh calls this for a fresh ship or scout only, after its
 # capacity gates and before it renders the launch brief or creates an endpoint,
-# while it holds the Treehouse project lock; this library never takes that lock.
+# while it holds the Treehouse project lock on every backend that reserves a
+# copy here (Orca and T3 Code never do); this library never takes that lock.
 #
 # Declaration: config/lane-preflight, captain-owned and optional. Blank lines and
 # lines starting with # are ignored; every other line is
@@ -55,8 +60,8 @@
 # captain-only piece to the captain. A held row is not dispatchable, so the
 # lane resumes by releasing the hold and re-running the spawn. A reservation
 # is kept on every failure, because a grant may already name that copy. A row
-# that is not dispatchable skips the whole preflight so the spawn's own
-# backlog refusal reports it unchanged.
+# that is not dispatchable is reported as 5 before any check, so the spawn
+# refuses it exactly as it would without a declaration.
 
 FM_LANE_PREFLIGHT_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bin/fm-timeout-lib.sh
@@ -90,6 +95,7 @@ fm_lane_parse() {  # <config-dir> <project-name>
   }
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
+    line=${line%$'\r'}
     read -r name req rest <<<"$line"
     case "$name" in '' | '#'*) continue ;; esac
     if [ -z "$req" ]; then
@@ -247,9 +253,16 @@ fm_lane_check_push() {  # <project-dir>
   local url slug out
   url=$(git -C "$1" config --get remote.origin.url 2>/dev/null) || return 0
   case "$url" in
-    https://github.com/*) slug=${url#https://github.com/} ;;
-    git@github.com:*) slug=${url#git@github.com:} ;;
-    ssh://git@github.com/*) slug=${url#ssh://git@github.com/} ;;
+    git@github.com:*) url="ssh://git@github.com/${url#git@github.com:}" ;;
+  esac
+  case "$url" in
+    https://* | http://* | ssh://*) url=${url#*://} ;;
+    *) return 0 ;;
+  esac
+  url=${url#*@}
+  url=${url#www.}
+  case "$url" in
+    github.com/*) slug=${url#github.com/} ;;
     *) return 0 ;;
   esac
   slug=${slug%/}
@@ -278,16 +291,32 @@ fm_lane_check_tools() {  # <project-dir>
 # shellcheck disable=SC2034 # FM_LANE_RESERVED_WT and FM_LANE_GRANT are output globals read by fm-spawn.sh.
 fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home> <config> <state> <data>
   local id=$1 proj=$2 kind=$3 backend=$4 grant=$5 home=$6 config=$7 state=$8 data=$9
-  local reason held_note='' item gate grant_usable
+  local reason held_note='' item gate grant_usable applies
   FM_LANE_RESERVED_WT=
   FM_LANE_GRANT=
   FM_LANE_FAILURES=()
   fm_lane_parse "$config" "$(basename "$proj")" || return 1
-  [ "$FM_LANE_DECLARED" = 1 ] || return 0
-  if fm_backlog_transition_applies "$config" "$data" "$kind" 2>/dev/null; then
-    fm_backlog_row_probe "$data" "$id" 2>/dev/null || return 0
-    fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE" || return 0
+  if [ -n "$grant" ] && [ "$FM_LANE_AK" != 1 ]; then
+    echo "error: --ak-grant was given, but config/lane-preflight declares no ak-grant for $(basename "$proj")" >&2
+    return 1
   fi
+  [ "$FM_LANE_DECLARED" = 1 ] || return 0
+  applies=0
+  fm_backlog_transition_applies "$config" "$data" "$kind" 2>/dev/null || applies=$?
+  case "$applies" in
+    0)
+      if ! fm_backlog_row_probe "$data" "$id" 2>/dev/null; then
+        echo "error: task $id's backlog item could not be read before the lane preflight (${FM_BACKLOG_ROW_ERROR:-${FM_BACKLOG_ROW_RESULT:-unreadable}})" >&2
+        return 1
+      fi
+      fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE" || return 5
+      ;;
+    1) ;;
+    *)
+      echo "error: task $id's backlog cannot be read before the lane preflight (${FM_BACKLOG_TRANSITION_ERROR:-inaccessible})" >&2
+      return 1
+      ;;
+  esac
   if [ "$FM_LANE_AK" = 1 ]; then
     case "$backend" in
       orca | t3code)
@@ -304,7 +333,7 @@ fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home>
         if fm_lane_reserve "$id" "$proj" "$home" "$state" && [ "$grant_usable" = 1 ]; then
           if [ -z "$grant" ]; then
             gate="$FM_LANE_PREFLIGHT_LIB_DIR/../.cursor/bin/ak-gate.mjs"
-            FM_LANE_FAILURES+=("agent-kit grant missing: from $home run node $gate bypass grant --task $id --by <supervisor> --reason <why> --out $data/$id/ak-grant.json --project $proj --worktree $FM_LANE_RESERVED_WT, then release this hold and re-run the spawn with --ak-grant $data/$id/ak-grant.json")
+            FM_LANE_FAILURES+=("agent-kit grant missing: from $home run node $gate bypass grant --task $id --by <supervisor> --reason <why> --out $data/$id/ak-grant.json --project $proj --worktree $FM_LANE_RESERVED_WT, then release this hold and re-run the spawn with --ak-grant $data/$id/ak-grant.json; to abandon the lane instead, run treehouse return --force $FM_LANE_RESERVED_WT from $proj and remove $state/$id.lane-reserve")
           else
             fm_lane_check_grant "$id" "$grant" "$FM_LANE_RESERVED_WT" || true
           fi
@@ -323,7 +352,7 @@ fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home>
   reason=${reason//(/[}
   reason=${reason//)/]}
   reason=$(printf '%s' "$reason" | tr '\n\r\t' '   ')
-  if fm_backlog_transition_applies "$config" "$data" "$kind" 2>/dev/null; then
+  if [ "$applies" = 0 ]; then
     fm_backlog_mutate "$data" hold "$id" --reason "$reason" --kind external ||
       held_note="; the backlog item is NOT held: ${FM_BACKLOG_TRANSITION_ERROR:-tasks-axi hold failed}"
   else

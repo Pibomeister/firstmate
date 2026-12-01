@@ -201,7 +201,7 @@ SH
   env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm TMUX=synthetic-pane \
     AK_LIFECYCLE_POLICY=pane-value FM_CODEX_BIN='' \
     /bin/sh -c "$(grep '^export ' "$CASE_DIR/pane.log")
-$(cat "$CASE_DIR/launch.log")" 2>/dev/null | sed -n 's/^policy=//p' | head -1
+$(cat "$CASE_DIR/launch.log")" 2>/dev/null | grep '^policy=' | head -1
 }
 
 # Reserve a copy for <id> by spawning it without a grant, then release the
@@ -223,8 +223,8 @@ test_undeclared_project_launches_unchanged() {
   assert_present "$HOME_DIR/state/lane-a.meta" "an undeclared lane should publish its record"
   assert_absent "$HOME_DIR/state/lane-a.lane-reserve" "an undeclared lane must reserve nothing"
   assert_equals 0 "$(pool_slots)" "an undeclared lane must lease no pool copy"
-  assert_no_grep "agent-kit grant" "$HOME_DIR/data/lane-a/launch-brief.md"
-  assert_equals unattended "$(emitted_policy)" "an undeclared lane keeps the unattended policy"
+  assert_no_grep "agent-kit grant" "$HOME_DIR/data/lane-a/launch-brief.md" "an undeclared lane's launch brief names no grant"
+  assert_equals policy=unattended "$(emitted_policy)" "an undeclared lane keeps the unattended policy"
 
   declare_preflight 'other-project ak-grant'
   rc=0
@@ -285,16 +285,20 @@ test_valid_grant_launches_in_reserved_copy() {
   # The refused launch leaves its window for inspection; the operator closes it.
   : > "$FAKEBIN_DIR/.spawn-window"
   rc=0
-  out=$(spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
-  expect_code 0 "$rc" "a lane with a valid grant must launch: $out"
+  # The supervisor itself runs under the unattended policy; the grant check
+  # must still see none.
+  out=$(AK_LIFECYCLE_POLICY=unattended spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
+  expect_code 0 "$rc" "a lane with a valid grant must launch from a supervisor under the unattended policy: $out"
   assert_equals "worktree=$copy" "$(grep '^worktree=' "$HOME_DIR/state/lane-v.meta")" \
     "the lane launches in the reserved copy"
-  assert_grep "$grant" "$HOME_DIR/data/lane-v/launch-brief.md"
+  assert_grep "$grant" "$HOME_DIR/data/lane-v/launch-brief.md" "a granted lane's launch brief names its grant file"
   assert_absent "$HOME_DIR/state/lane-v.lane-reserve" "a launched lane consumes its reservation"
+  assert_equals "ak_grant=$grant" "$(grep '^ak_grant=' "$HOME_DIR/state/lane-v.meta")" \
+    "the task record keeps the grant so a relaunch stays under it"
   assert_equals 1 "$(pool_slots)" "adopting the reserved copy leases no other"
   assert_not_contains "$(cat "$CASE_DIR/gate.log")" "--phase" "the preflight must not record a phase use for the worker"
   assert_contains "$(cat "$CASE_DIR/gate.log")" "cwd=$copy" "the gate check runs from the reserved copy"
-  assert_equals "" "$(emitted_policy)" "a granted lane starts with the lifecycle policy cleared, so the grant is its authority"
+  assert_equals policy= "$(emitted_policy)" "a granted lane starts with the lifecycle policy exported empty, so the grant is its authority"
   pass "a valid grant launches the lane in its reserved copy with the grant named and no unattended policy"
 }
 
@@ -366,6 +370,24 @@ test_access_probe_failures() {
   out=$(spawn_ship "$(new_worktree lane-ok)" lane-ok) || rc=$?
   expect_code 0 "$rc" "a GitHub ship with push permission and passing probes launches: $out"
 
+  : > "$CASE_DIR/gh.log"
+  add_task lane-s
+  rc=0
+  out=$(FM_FAKE_GH_PUSH=false run_spawn "$(new_worktree lane-s)" lane-s "$PROJ_DIR" --scout) || rc=$?
+  expect_code 0 "$rc" "a scout needs no push permission: $out"
+  assert_not_contains "$(cat "$CASE_DIR/gh.log")" "api repos/" "a scout reads no push permission"
+
+  add_task lane-x
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-x --ak-grant "$CASE_DIR/grants/none.json") || rc=$?
+  expect_code 1 "$rc" "--ak-grant for a project that declares no ak-grant must refuse: $out"
+  assert_contains "$out" "declares no ak-grant" "the refusal says the grant has nothing to gate"
+  [ "$(row_field lane-x held)" = no ] || fail "a refused --ak-grant must hold nothing"
+  rc=0
+  out=$(run_spawn "$CASE_DIR/unused" "lane-x=$PROJ_DIR" --mode no-mistakes --yolo off --ak-grant "$CASE_DIR/grants/none.json") || rc=$?
+  expect_code 1 "$rc" "a batch spawn must refuse --ak-grant rather than drop it: $out"
+  assert_contains "$out" "single task" "the batch refusal names the single-task rule"
+
   declare_preflight 'project ak-grant' 'project tool creds false'
   rc=0
   out=$(spawn_ship "$CASE_DIR/unused" lane-k) || rc=$?
@@ -373,6 +395,157 @@ test_access_probe_failures() {
   assert_held_naming lane-k "grant and probe" "agent-kit grant" "tool creds"
   assert_present "$HOME_DIR/state/lane-k.lane-reserve" "an ak-grant project keeps its reservation when a probe fails"
   pass "failing tool probes and a missing push permission hold the lane by label and exit code only"
+}
+
+test_declared_phase_and_margin_apply() {
+  local out rc copy grant
+  make_case phase-margin lane-pm lane-pn
+  declare_preflight 'project ak-grant margin=5 phase=super-bound'
+  reserve_and_release lane-pm
+  copy=$(reserved_copy lane-pm)
+  grant="$CASE_DIR/grants/lane-pm.json"
+  write_grant "$grant" lane-pm "$copy" "$(iso_in 600)" '["super-bound"]'
+  rc=0
+  out=$(spawn_ship "$copy" lane-pm --ak-grant "$grant") || rc=$?
+  expect_code 0 "$rc" "a grant covering the declared phase beyond the declared margin launches: $out"
+  reserve_and_release lane-pn
+  copy=$(reserved_copy lane-pn)
+  grant="$CASE_DIR/grants/lane-pn.json"
+  write_grant "$grant" lane-pn "$copy" "$(iso_in 7200)" '["super-align"]'
+  rc=0
+  out=$(spawn_ship "$copy" lane-pn --ak-grant "$grant") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a grant missing the declared phase is held: $out"
+  assert_held_naming lane-pn "declared phase" "does not cover super-bound"
+  pass "a declared first phase and expiry margin replace the defaults"
+}
+
+test_unreadable_backlog_refuses_before_reserving() {
+  local out rc
+  make_case unreadable-backlog lane-u
+  declare_preflight 'project ak-grant'
+  chmod 000 "$HOME_DIR/data/backlog.md"
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-u) || rc=$?
+  chmod 644 "$HOME_DIR/data/backlog.md"
+  expect_code 1 "$rc" "an unreadable backlog must refuse the lane, not skip its preflight: $out"
+  assert_equals 0 "$(pool_slots)" "an unreadable backlog reserves nothing"
+  assert_absent "$HOME_DIR/state/lane-u.meta" "an unreadable backlog launches nothing"
+  pass "a backlog that cannot be read refuses the spawn before any check or reservation"
+}
+
+# A relaunch replaces the worker of a lane already admitted: it must not run
+# the preflight again (a now-failing probe holds nothing) and must keep the
+# lane under its grant. The tmux stub models just enough pane lifecycle for
+# bin/fm-control.sh relaunch: the pane's shell is a real process whose name the
+# pane reports once the old agent exits.
+test_relaunch_keeps_the_grant_and_skips_the_preflight() {
+  local dir home proj wt id=relaunch-g grant out rc shell_pid launch policy
+  dir="$TMP_ROOT/relaunch"
+  home="$dir/home"
+  proj="$dir/project"
+  wt="$dir/wt"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$dir/fake" "$dir/fakebin" "$dir/user-home" "$dir/grants"
+  touch "$home/state/.last-watcher-beat"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+D=$FM_FAKE_DIR
+case "${1:-}" in
+  send-keys)
+    shift
+    literal=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -t) shift 2 ;;
+        -l) literal=1; shift ;;
+        *) break ;;
+      esac
+    done
+    payload=${1:-}
+    if [ "$literal" = 1 ]; then
+      case "$payload" in
+        ". '"*"'")
+          staged=${payload#". '"}
+          staged=${staged%"'"}
+          [ ! -f "$staged" ] || { payload=$(cat "$staged"); printf '%s\n' "$payload" > "$D/launch"; }
+          ;;
+      esac
+      case "$payload" in
+        /exit|/quit) cat "$D/shell" > "$D/command" ;;
+        *'encode launch-brief'*) printf 'codex' > "$D/command" ;;
+      esac
+    fi
+    exit 0 ;;
+  display-message)
+    for a in "$@"; do
+      case "$a" in
+        *cursor_y*) printf '1\n'; exit 0 ;;
+        *pane_pid*) cat "$D/pane_pid"; printf '\n'; exit 0 ;;
+        *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
+        *pane_current_path*) cat "$D/cwd"; printf '\n'; exit 0 ;;
+      esac
+    done
+    printf 'fakepane\n'; exit 0 ;;
+  capture-pane) printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
+  list-windows) [ -f "$D/windows" ] && cat "$D/windows"; exit 0 ;;
+esac
+exit 0
+SH
+  chmod +x "$dir/fakebin/tmux"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/sleep"
+  chmod +x "$dir/fakebin/sleep"
+  fm_fake_exit0 "$dir/fakebin" gh gh-axi no-mistakes treehouse
+  fm_git_worktree "$proj" "$wt" wt-relaunch
+  fm_test_spawn_brief "$home" "$id"
+  printf '%s\n' 'project ak-grant' 'project tool never false' > "$home/config/lane-preflight"
+  grant="$dir/grants/$id.json"
+  write_grant "$grant" "$id" "$wt" "$(iso_in 7200)"
+  # A real bash stands in for the pane's shell, so the pane reports a shell
+  # name once the old agent exits.
+  bash -c 'while :; do /bin/sleep 600; done' </dev/null >/dev/null 2>&1 &
+  shell_pid=$!
+  printf '%s' "$shell_pid" > "$dir/fake/pane_pid"
+  ps -p "$shell_pid" -o comm= | tr -d ' \n' > "$dir/fake/shell"
+  printf 'codex' > "$dir/fake/command"
+  printf '%s\n' "fm-$id" > "$dir/fake/windows"
+  printf '%s' "$wt" > "$dir/fake/cwd"
+  {
+    echo "window=fmses:fm-$id"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$wt"
+    echo "project=$proj"
+    echo "harness=codex"
+    echo "kind=ship"
+    echo "mode=no-mistakes"
+    echo "yolo=off"
+    echo "tasktmp=$dir/tasktmp"
+    echo "ak_grant=$grant"
+    echo "model=default"
+    echo "effort=default"
+  } > "$home/state/$id.meta"
+  rc=0
+  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
+    HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' XDG_STATE_HOME='' FM_SPAWN_NO_GUARD=1 \
+    FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    "$ROOT/bin/fm-control.sh" "$id" relaunch --note 'replacement continues the same task' 2>&1) || rc=$?
+  pkill -P "$shell_pid" 2>/dev/null || :
+  kill "$shell_pid" 2>/dev/null || :
+  expect_code 0 "$rc" "a relaunch of a granted lane must succeed without re-running the preflight: $out"
+  assert_not_contains "$out" "blocked:" "a relaunch never holds its lane on a preflight check"
+  assert_absent "$home/state/$id.lane-reserve" "a relaunch reserves no copy"
+  [ -s "$dir/fake/launch" ] || fail "the relaunch sent no replacement launch command"
+  assert_grep "$grant" "$home/data/$id/launch-brief.md" "a relaunched granted lane's launch brief still names its grant file"
+  assert_equals "ak_grant=$grant" "$(grep '^ak_grant=' "$home/state/$id.meta")" "the republished record keeps the grant"
+  cat > "$dir/fakebin/codex" <<'SH'
+#!/bin/sh
+printf 'policy=%s\n' "${AK_LIFECYCLE_POLICY-unset}"
+SH
+  chmod +x "$dir/fakebin/codex"
+  launch=$(cat "$dir/fake/launch")
+  policy=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$dir/fakebin:$PATH" TERM=xterm TMUX=synthetic-pane \
+    AK_LIFECYCLE_POLICY=pane-value FM_CODEX_BIN='' /bin/sh -c "$launch" 2>/dev/null | grep '^policy=' | head -1)
+  assert_equals policy= "$policy" "a relaunched granted lane starts with the lifecycle policy exported empty"
+  pass "a relaunch keeps the lane under its grant and never re-runs the preflight"
 }
 
 test_unsupported_runtime_is_named() {
@@ -431,6 +604,9 @@ test_missing_grant_reserves_one_copy_and_holds
 test_valid_grant_launches_in_reserved_copy
 test_grant_failures_hold_and_launch_nothing
 test_access_probe_failures
+test_declared_phase_and_margin_apply
+test_unreadable_backlog_refuses_before_reserving
+test_relaunch_keeps_the_grant_and_skips_the_preflight
 test_unsupported_runtime_is_named
 test_secondmate_spawn_skips_the_preflight
 test_malformed_declaration_refuses
