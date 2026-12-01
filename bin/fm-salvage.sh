@@ -45,7 +45,8 @@
 # record or copy, a remote that cannot be fetched, a pool slot another task
 # claims, a pending merge, rebase, cherry-pick, revert or bisect, a file over
 # 50 MB, a staged or changed one included, a snapshot over 500 MB, a nested
-# repository whose files would not be saved, no configured host, an
+# repository whose files would not be saved, a checked-out submodule with
+# unsaved files, no configured host, an
 # existing salvage/<id> holding other content, and any failed check. A refusal
 # after the branch exists leaves the branch, because it only keeps commits.
 # A copy that is clean and whose head is on a remote needs nothing: the receipt
@@ -163,6 +164,28 @@ mark_uncommitted() {
     [ -z "$extras" ] || uncommitted=1
   fi
 }
+refuse_dirty_submodule() {
+  local rec mode path sub extras
+  fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-files --stage -z > "$WORK/subs" \
+    || refuse "the copy's submodules could not be listed"
+  while IFS= read -r -d '' rec; do
+    mode=${rec%% *}
+    [ "$mode" = 160000 ] || continue
+    path=${rec#*$'\t'}
+    [ -n "$path" ] || continue
+    sub="$worktree/$path"
+    [ -e "$sub/.git" ] || continue
+    fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$sub" -c diff.autoRefreshIndex=false diff --quiet HEAD
+    case $? in
+      0) ;;
+      1) refuse "$path is a submodule with changes that would not be saved" ;;
+      *) refuse "the copy's submodules could not be listed" ;;
+    esac
+    extras=$(fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$sub" -c diff.autoRefreshIndex=false ls-files -o --exclude-standard) \
+      || refuse "the copy's submodules could not be listed"
+    [ -z "$extras" ] || refuse "$path is a submodule with changes that would not be saved"
+  done < "$WORK/subs"
+}
 require_host() {
   host=$(head -n 1 "$CONFIG/salvage-host" 2>/dev/null | tr -d '[:space:]')
   [ -n "$host" ] || refuse "no second-copy host is configured; write an ssh destination on the first line of config/salvage-host"
@@ -206,6 +229,7 @@ receipt() {  # <fields...>
   }
 }
 mark_uncommitted
+refuse_dirty_submodule
 if [ "$uncommitted" -eq 0 ] && [ "$unpushed" -eq 0 ]; then
   tree=$head_tree
   mkdir -p "$DATA/salvage/$ID" || refuse "cannot create $DATA/salvage/$ID"

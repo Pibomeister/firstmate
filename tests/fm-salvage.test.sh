@@ -76,6 +76,31 @@ EOF
   chmod +x "$FAKEBIN/ssh"
 }
 
+# add_checked_out_submodule: commit a real local submodule at vendor and push
+# that commit, so the copy's head is on the remote and vendor is checked out.
+add_checked_out_submodule() {
+  local lib
+  lib="$(dirname "$H")/lib.git"
+  git_q init -q "$lib"
+  printf 'lib\n' > "$lib/lib.txt"
+  git_q -C "$lib" add lib.txt
+  git_q -C "$lib" commit -q -m lib
+  git_q -c protocol.file.allow=always -C "$WT" submodule add -q "$lib" vendor >/dev/null \
+    || fail "the submodule fixture could not be added"
+  git_q -C "$WT" commit -q -m "add vendor"
+  git_q -C "$WT" push -q origin fm/task 2>/dev/null \
+    || fail "the submodule fixture could not be pushed"
+}
+
+expect_submodule_refused() {  # <before-state> <what> <object-count>
+  expect_refused_untouched "$1" "$2"
+  assert_contains "$OUT" "vendor" "$2: the refusal does not name the submodule"
+  [ ! -e "$H/data/salvage/task" ] || fail "$2: a salvage directory was created"
+  git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "$2: a branch was written"
+  [ ! -e "$H/ssh.log" ] || fail "$2: a host was contacted"
+  [ "$(object_count)" = "$3" ] || fail "$2: objects were written"
+}
+
 # dirty_copy: an unpushed commit, a tracked edit, a deleted tracked file, new
 # files in a new folder and one ignored file.
 dirty_copy() {
@@ -567,6 +592,60 @@ test_a_deleted_remote_branch_does_not_count_as_pushed() {
   pass "a commit whose remote branch was deleted is saved, not treated as pushed"
 }
 
+test_an_untracked_submodule_file_refuses() {
+  new_case sub-untracked
+  add_checked_out_submodule
+  printf 'extra\n' > "$WT/vendor/new.txt"
+  local before objects
+  before=$(copy_state)
+  objects=$(object_count)
+  salvage
+  expect_submodule_refused "$before" "untracked submodule file" "$objects"
+  pass "an untracked file only inside a submodule is not certified saved"
+}
+
+test_a_tracked_submodule_edit_refuses() {
+  new_case sub-tracked
+  add_checked_out_submodule
+  printf 'changed\n' >> "$WT/vendor/lib.txt"
+  local before objects
+  before=$(copy_state)
+  objects=$(object_count)
+  salvage
+  expect_submodule_refused "$before" "tracked submodule edit" "$objects"
+  pass "a tracked edit only inside a submodule is not certified saved"
+}
+
+test_a_parent_edit_and_submodule_file_refuses() {
+  new_case sub-both
+  add_checked_out_submodule
+  printf 'edited\n' >> "$WT/a.txt"
+  printf 'extra\n' > "$WT/vendor/new.txt"
+  local before objects
+  before=$(copy_state)
+  objects=$(object_count)
+  salvage
+  expect_submodule_refused "$before" "parent edit plus submodule file" "$objects"
+  pass "a parent edit plus an untracked submodule file is not certified saved"
+}
+
+test_a_clean_submodule_needs_nothing() {
+  new_case sub-clean
+  add_checked_out_submodule
+  local before
+  before=$(copy_state)
+  salvage
+  [ "$RC" -eq 0 ] || fail "a clean submodule was not nothing-to-save: $OUT"
+  [ "$(copy_state)" = "$before" ] || fail "salvage changed the copy"
+  assert_contains "$OUT" "nothing to save" "a clean submodule counted as work"
+  assert_equals "$(field result)" verified "receipt result"
+  assert_equals "$(field bundle)" none "bundle"
+  assert_equals "$(field salvage_branch)" none "salvage branch"
+  [ ! -e "$H/ssh.log" ] || fail "ssh was called for a clean submodule"
+  git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "a branch was written for a clean submodule"
+  pass "a clean submodule still needs nothing saved"
+}
+
 test_an_unreachable_remote_refuses() {
   new_case unreachable
   dirty_copy
@@ -595,6 +674,10 @@ fm_test_run \
   test_an_existing_salvage_branch_is_never_moved \
   test_another_tasks_pool_slot_refuses \
   test_a_nested_repository_refuses \
+  test_an_untracked_submodule_file_refuses \
+  test_a_tracked_submodule_edit_refuses \
+  test_a_parent_edit_and_submodule_file_refuses \
+  test_a_clean_submodule_needs_nothing \
   test_a_copy_that_changes_during_salvage_refuses \
   test_a_deltified_edit_is_restored \
   test_a_staged_large_file_refuses \
