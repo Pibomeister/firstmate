@@ -327,6 +327,69 @@ test_merge_ready_older_running_duplicate() {
   pass 'every running duplicate blocks readiness until it completes'
 }
 
+test_merge_ready_same_named_status_is_independent() {
+  local home
+  home=$(new_home merge-ready-same-named-status)
+  task "$home" ship1 pr=https://github.com/o/r/pull/59
+  green_pr "$home" 59 "$HEAD_A"
+  set_pr "$home" 59 ".checks[0].at = \"$(ago 9000)\" | .checks += [{name:\"CI Status\",status_context:true,conclusion:\"FAILURE\",required:false,completed:\"$(ago 10800)\"}]"
+  arm "$home"
+  expect_silent "$home" 'a passing run must not supersede a same-named failing status'
+  set_pr "$home" 59 ".checks += [{name:\"CI Status\",status_context:true,conclusion:\"SUCCESS\",required:false,completed:\"$(ago 8100)\"}]"
+  expect_silent "$home" 'a newer passing status must not supersede another reported status'
+  set_pr "$home" 59 '.checks[1].conclusion = "SUCCESS"'
+  expect_one "$home" 'pull/59 merge-ready .* at latest commit aaaaaaa ' \
+    'the same head must alert once all same-named statuses pass'
+  expect_silent "$home" 'passing same-named statuses must consume readiness only once'
+  pass 'statuses remain independent of same-named runs and other statuses'
+}
+
+test_merge_ready_requires_proven_run_supersession() {
+  local home green_at red_at
+  home=$(new_home merge-ready-proven-supersession)
+  green_at=$(ago 9000)
+  red_at=$(ago 10000)
+  task "$home" ship1 pr=https://github.com/o/r/pull/60
+  green_pr "$home" 60 "$HEAD_A"
+  set_pr "$home" 60 ".checks[0].at = \"$green_at\" | .checks = [{name:\"CI Status\",conclusion:\"FAILURE\",required:false,at:\"$green_at\",completed:\"$(ago 8500)\"}, .checks[0]]"
+  arm "$home"
+  expect_no_merge_ready "$home" 'a tied passing run must not supersede a failed run'
+  set_pr "$home" 60 '.checks[0].at = null'
+  expect_no_merge_ready "$home" 'a failed run with no start must not be superseded'
+  set_pr "$home" 60 '.checks[0].at = "not-a-time"'
+  expect_no_merge_ready "$home" 'a failed run with an invalid start must not be superseded'
+  set_pr "$home" 60 ".checks[0].at = \"${red_at%Z}.250Z\""
+  expect_no_merge_ready "$home" 'a fractional start must not establish supersession'
+  set_pr "$home" 60 ".checks[0].at = \"$red_at\" | .checks[1].at = null"
+  expect_no_merge_ready "$home" 'a passing run with no start must not supersede a failed run'
+  set_pr "$home" 60 ".checks[1].at = \"$green_at\" | .checks[1].status_context = true"
+  expect_no_merge_ready "$home" 'a passing status must not supersede a same-named failed run'
+  set_pr "$home" 60 '.checks[1].status_context = false | .checks[].name = ""'
+  expect_no_merge_ready "$home" 'an unnamed passing run must not supersede an unnamed failed run'
+  set_pr "$home" 60 '.checks[].name = "CI Status"'
+  expect_one "$home" 'pull/60 merge-ready .* at latest commit aaaaaaa ' \
+    'a provably later named green run must supersede the completed failure'
+  expect_silent "$home" 'valid supersession must consume the readiness alert only once'
+  pass 'only a provably later same-named green run supersedes a completed failure'
+}
+
+test_merge_ready_waits_for_last_duplicate_completion() {
+  local home
+  home=$(new_home merge-ready-last-completion)
+  task "$home" ship1 pr=https://github.com/o/r/pull/61
+  green_pr "$home" 61 "$HEAD_A"
+  set_pr "$home" 61 ".checks[0].at = \"$(ago 9000)\" | .checks += [{name:\"CI Status\",conclusion:null,required:true,at:\"$(ago 10000)\"}]"
+  arm "$home"
+  expect_silent "$home" 'an older running duplicate blocks readiness'
+  set_pr "$home" 61 ".checks[1].conclusion = \"CANCELLED\" | .checks[1].completed = \"$(ago 600)\""
+  expect_silent "$home" 'a superseded run that just completed restarts the readiness window'
+  set_pr "$home" 61 ".checks[1].completed = \"$(ago 5400)\""
+  expect_one "$home" 'pull/61 merge-ready .* for 1h(29|3[0-5])m, past the 60m window' \
+    'readiness must measure the wait from the last reported completion'
+  expect_silent "$home" 'the duplicate completion must result in only one readiness alert'
+  pass 'the readiness clock includes the completion of every reported duplicate'
+}
+
 test_unreadable_forge_time_does_not_silence_other_conditions() {
   local home
   home=$(new_home merge-ready-bad-time)
@@ -813,6 +876,8 @@ for test_name in test_unknown_then_dirty_wakes_once test_dirty_again_at_same_com
   test_merge_ready_names_one_task_in_the_command test_merge_ready_fingerprint_compatibility \
   test_merge_ready_optional_failure_then_pass test_merge_ready_unknown_mergeability_then_true \
   test_merge_ready_older_running_duplicate \
+  test_merge_ready_same_named_status_is_independent test_merge_ready_requires_proven_run_supersession \
+  test_merge_ready_waits_for_last_duplicate_completion \
   test_unreadable_forge_time_does_not_silence_other_conditions test_merge_ready_counts_commit_statuses; do
   ( "$test_name" ) || failures=$((failures + 1))
 done

@@ -33,12 +33,16 @@
 #     by its newest run (latest_checks in fm-contributions.jq), because GitHub
 #     keeps a cancelled run beside the passing rerun that replaced it.
 #   - merge-ready: the PR is open and not a draft, REST mergeable is true,
-#     at least one check has reported, every latest check (required or optional)
-#     is green (a COMPLETED run with SUCCESS, NEUTRAL or SKIPPED, or a SUCCESS
-#     status), no run is still pending, and reviewDecision is neither
+#     at least one check has reported and all checks (required or optional)
+#     are green (a COMPLETED run with SUCCESS, NEUTRAL or SKIPPED, or a SUCCESS
+#     status). Status contexts are judged independently, even with matching
+#     names. A non-green run is superseded only when it is COMPLETED, has a
+#     nonempty name and a whole-second UTC start strictly before a same-named
+#     green run; pending, undated and tied runs cannot be superseded.
+#     reviewDecision is neither
 #     CHANGES_REQUESTED nor REVIEW_REQUIRED (null, a repo with no review rule,
 #     counts as not blocking). It has been so since the latest of the newest
-#     latest-check completion, the newest approving review and the newest
+#     reported check completion, the newest approving review and the newest
 #     ready-for-review event, all read from the forge, so a restart or a late
 #     arm still measures the true wait; a forge time that does not parse keeps
 #     the PR from counting as merge-ready. It wakes once that time is more than
@@ -159,12 +163,12 @@ STEP='
       | ($tasks | join(", ")) as $owners
       | ($g.statusCheckRollup // null) as $roll
       | [$roll.contexts.nodes[]? | if .__typename == "CheckRun"
-          then {name, started_at:.startedAt, completed_at:.completedAt, required:(.isRequired == true),
+          then {name, started_at:.startedAt, completed_at:.completedAt, required:(.isRequired == true), check_run:true,
+                settled_at:(.startedAt | if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") then . else null end),
                 pending:(.status != "COMPLETED"),
                 green:(.status == "COMPLETED" and (.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED"))),
                 failing:(.status == "COMPLETED" and .conclusion != null and (.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED") | not))}
-          else {name:.context, started_at:.createdAt, completed_at:.createdAt, required:(.isRequired == true),
-                pending:(.state | IN("PENDING","EXPECTED")),
+          else {name:.context, started_at:.createdAt, completed_at:.createdAt, required:(.isRequired == true), check_run:false,
                 green:(.state == "SUCCESS"),
                 failing:(.state | IN("FAILURE","ERROR"))} end]
         as $raw | ($raw | latest_checks) as $ctx
@@ -174,11 +178,14 @@ STEP='
       | ($r.mergeable == false and ($conflicts | index($head) | not)) as $conflict_new
       | [$failing[] | select(. as $name | any($checks[]; .head == $head and .name == $name) | not)] as $new_failing
       | (($new_failing | length) > 0) as $checks_new
-      | ([$ctx[].completed_at, ($g.approvals.nodes[]?.submittedAt), ($g.readyEvents.nodes[]?.createdAt)]
+      | ([$raw[].completed_at, ($g.approvals.nodes[]?.submittedAt), ($g.readyEvents.nodes[]?.createdAt)]
          | map(select(. != null) | if type == "string" then (sub("\\.[0-9]+"; "") | try fromdateiso8601 catch null) else null end)
          | if any(.[]; . == null) then null else max end) as $ready_since
-      | ($r.draft != true and $r.mergeable == true and ($ctx | length) > 0
-         and all($ctx[]; .green) and all($raw[]; .pending | not)
+      | ($r.draft != true and $r.mergeable == true and ($raw | length) > 0
+         and all($raw[]; . as $check | .green or
+           (.check_run and (.pending | not) and (.name // "") != "" and .settled_at != null
+            and any($raw[]; .check_run and .green and .name == $check.name
+                    and .settled_at != null and .settled_at > $check.settled_at)))
          and (($g.reviewDecision // "") | IN("CHANGES_REQUESTED","REVIEW_REQUIRED") | not)
          and $ready_since != null) as $merge_ready
       | (if $merge_ready then ($now - $ready_since) else 0 end) as $waited
