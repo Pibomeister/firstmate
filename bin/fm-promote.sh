@@ -4,8 +4,22 @@
 # state/<task-id>.meta so fm-teardown.sh applies the full ship-task teardown protection
 # again. Promotion also writes the crewmate's ship instructions to
 # data/<task-id>/ship-instructions.md, appends that same superseding contract to
-# data/<task-id>/brief.md for future relaunches, and prints the fm-send.sh command
-# that delivers it to the current worker. Those instructions carry the
+# data/<task-id>/brief.md for future relaunches, and delivers the instructions to
+# the current worker itself through bin/fm-send.sh's durable steering inbox, so
+# no separate supervisor message is needed. Delivery uses fm-send's idempotent
+# enqueue (FM_SEND_IDEMPOTENT=1): a record with the same body, pending or already
+# handled, is reused rather than written again, so the worker receives the
+# instructions exactly once. Re-running the same promotion command on a task this
+# script already promoted changes nothing in the task record and only delivers
+# the recorded ship-instructions.md, which is how a failed delivery is
+# retried; a re-run with a different --mode, --yolo, branch, or
+# --upstream-consent is refused.
+# --scope-file <path> appends that file's text to the ship-time Firstmate spec in
+# both the delivered instructions and the superseded brief before delivery, for
+# the scope paragraph a supervisor adds at promotion; a re-run may repeat the
+# same scope file, and a different scope is refused.
+# Exit 3 means the promotion is recorded but its delivery was not confirmed;
+# re-run the same command to retry it. Those instructions carry the
 # scratch-state inventory, the clean
 # default-branch base, the immutable ship branch, and - rendered from
 # bin/fm-dod-lib.sh, the single owner an ordinary ship brief also uses - the
@@ -51,7 +65,7 @@
 # no-mistakes mode only (bin/fm-project-mode.sh --pr; bin/fm-dod-lib.sh's
 # fm_pr_text_valid owns where it is accepted); the ship's Definition of done then
 # carries it.
-# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>|--pr-branch <branch>] [--upstream-consent <host>/<owner>/<repo>]
+# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>|--pr-branch <branch>] [--upstream-consent <host>/<owner>/<repo>] [--scope-file <path>]
 # --pr-branch promotes the scout into continuing that existing published branch:
 # bin/fm-pr-resync.sh runs in the scout's recorded worktree before the task record
 # changes, its exit 1 or 3 refuses the promotion with the record unchanged, and
@@ -100,6 +114,8 @@ FORGE=none
 PR_TEXT=auto
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
+SCOPE_FILE=
+SCOPE_FILE_SET=0
 POS=()
 want_value=
 for a in "$@"; do
@@ -113,6 +129,7 @@ for a in "$@"; do
       branch-prefix) BRANCH_PREFIX=$a; BRANCH_PREFIX_SET=1 ;;
       pr-branch) PR_BRANCH=$a; PR_BRANCH_SET=1 ;;
       upstream-consent) UPSTREAM_CONSENT=$a; UPSTREAM_CONSENT_SET=1 ;;
+      scope-file) SCOPE_FILE=$a; SCOPE_FILE_SET=1 ;;
     esac
     want_value=
     continue
@@ -128,6 +145,8 @@ for a in "$@"; do
     --pr-branch=*) PR_BRANCH=${a#--pr-branch=}; PR_BRANCH_SET=1 ;;
     --upstream-consent) want_value="upstream-consent" ;;
     --upstream-consent=*) UPSTREAM_CONSENT=${a#--upstream-consent=}; UPSTREAM_CONSENT_SET=1 ;;
+    --scope-file) want_value="scope-file" ;;
+    --scope-file=*) SCOPE_FILE=${a#--scope-file=}; SCOPE_FILE_SET=1 ;;
     *) POS+=("$a") ;;
   esac
 done
@@ -163,6 +182,12 @@ if [ "$UPSTREAM_CONSENT_SET" -eq 1 ]; then
     exit 1
   }
   UPSTREAM_CONSENT=$(fm_role_scope_norm "$UPSTREAM_CONSENT")
+fi
+SCOPE_TEXT=
+if [ "$SCOPE_FILE_SET" -eq 1 ]; then
+  [ -f "$SCOPE_FILE" ] && [ -r "$SCOPE_FILE" ] || { echo "error: --scope-file is not a readable file: $SCOPE_FILE" >&2; exit 1; }
+  SCOPE_TEXT=$(cat "$SCOPE_FILE") || { echo "error: could not read --scope-file: $SCOPE_FILE" >&2; exit 1; }
+  [ -n "$(printf '%s' "$SCOPE_TEXT" | tr -d '[:space:]')" ] || { echo "error: --scope-file is empty: $SCOPE_FILE" >&2; exit 1; }
 fi
 # A posture this forge cannot carry is refused once the registry binding has been
 # read. Merge authority on a Gerrit forge is refused rather than quietly dropped,
@@ -244,6 +269,55 @@ META_LOCK_HELD=1
 if ! fm_backlog_record_present "$META" "task record" "$STATE"; then
   echo "error: task record for $ID is unsafe or missing ($FM_BACKLOG_TRANSITION_ERROR)" >&2
   exit 1
+fi
+INSTRUCTIONS="$DATA/$ID/ship-instructions.md"
+# Deliver the published ship instructions through fm-send's durable steering
+# inbox. The idempotent enqueue reuses an existing record with the same body, so
+# a retried delivery never hands the worker a second copy.
+promote_deliver() {
+  local message rc=0
+  message=$(cat "$INSTRUCTIONS") || rc=1
+  if [ "$rc" -eq 0 ]; then
+    FM_SEND_IDEMPOTENT=1 FM_HOME="$FM_HOME" "$FM_ROOT/bin/fm-send.sh" "$ID" "$message" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "error: $ID is promoted, but delivering its ship instructions was not confirmed (fm-send exit $rc); re-run this promotion command to retry delivery, which never duplicates a delivered copy" >&2
+    return 3
+  fi
+  echo "delivered ship instructions to $ID through its steering inbox (a re-run does not deliver them again)"
+}
+if grep -qx 'kind=ship' "$META" && grep -q '^promoted_status_lines=' "$META"; then
+  PROMOTED_MODE=$(sed -n 's/^mode=//p' "$META" | head -n 1)
+  PROMOTED_YOLO=$(sed -n 's/^yolo=//p' "$META" | head -n 1)
+  PROMOTED_BRANCH=$(sed -n 's/^branch=//p' "$META" | head -n 1)
+  PROMOTED_CONSENT=$(sed -n 's/^upstream_consent=//p' "$META" | head -n 1)
+  if [ "$PROMOTED_MODE" != "$MODE" ] || [ "$PROMOTED_YOLO" != "$YOLO" ] || [ "$PROMOTED_BRANCH" != "$BRANCH" ] || [ "$PROMOTED_CONSENT" != "$UPSTREAM_CONSENT" ]; then
+    echo "error: task $ID is already promoted with mode=$PROMOTED_MODE yolo=$PROMOTED_YOLO branch=$PROMOTED_BRANCH upstream-consent=${PROMOTED_CONSENT:-none}; a re-run only retries delivery and must repeat those values" >&2
+    exit 1
+  fi
+  [ -f "$INSTRUCTIONS" ] && [ -r "$INSTRUCTIONS" ] || {
+    echo "error: task $ID is already promoted but has no readable ship instructions at $INSTRUCTIONS" >&2
+    exit 1
+  }
+  if [ "$SCOPE_FILE_SET" -eq 1 ]; then
+    PROMOTED_TEXT=$(cat "$INSTRUCTIONS")
+    case "$PROMOTED_TEXT" in
+      *"Additional ship-time scope:
+$SCOPE_TEXT
+
+
+# Current delivery mode contract"*) ;;
+      *)
+        echo "error: task $ID is already promoted with a different ship-time scope, which is fixed; send further steering with bin/fm-send.sh" >&2
+        exit 1
+        ;;
+    esac
+  fi
+  fm_lock_release "$META_LOCK"
+  META_LOCK_HELD=0
+  echo "task $ID is already promoted to ship mode=$MODE yolo=$YOLO; the task record is unchanged"
+  promote_deliver || exit $?
+  exit 0
 fi
 grep -qx 'kind=scout' "$META" || { echo "error: task $ID is not a scout task (kind=scout not in meta)" >&2; exit 1; }
 
@@ -332,7 +406,6 @@ fi
 # single owner (bin/fm-dod-lib.sh) rather than summarised into a hint line. A
 # promoted no-mistakes worker that never received the ask-user escalation rule or
 # the --yes ban is the delivery hole this file used to leave open.
-INSTRUCTIONS="$DATA/$ID/ship-instructions.md"
 PROMOTION_ASK_USER_BLOCK=
 if [ "$MODE" = no-mistakes ]; then
   PROMOTION_ASK_USER_BLOCK=$(fm_ask_user_escalation_block "$DATA" "$ID")
@@ -347,6 +420,12 @@ $PROMOTE_BRANCH_STEP
 6. Treat the scout-time Firstmate spec and any unmarked legacy \`# Task\` text as investigation context, not captain intent or current ship-time instructions.
 7. Everything else in your original instructions carries over unchanged: the status protocol; the instruction inbox and its acknowledgement; the escalation rules, including ask-user; and every safety rule, except where the current delivery contract below explicitly replaces scout-only delivery rules.
 EOF
+if [ -n "$SCOPE_TEXT" ]; then
+  PROMOTION_SHIP_SPEC="${PROMOTION_SHIP_SPEC}
+Additional ship-time scope:
+$SCOPE_TEXT
+"
+fi
 promote_delivery_contract() {
   cat <<EOF
 # Current delivery mode contract
@@ -453,11 +532,10 @@ BRIEF_ORIGINAL=
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
 
-HOME_Q=$(printf '%q' "$FM_HOME")
-INSTRUCTIONS_Q=$(printf '%q' "$INSTRUCTIONS")
 echo "promoted $ID to ship mode=$MODE yolo=$YOLO$PROMOTE_FORGE_WORDS$PROMOTE_PR_WORDS (teardown protection restored)"
 echo "wrote ship instructions for mode=$MODE$PROMOTE_FORGE_WORDS$PROMOTE_PR_WORDS: $INSTRUCTIONS"
-echo "next: FM_HOME=$HOME_Q bin/fm-send.sh fm-$ID \"\$(cat $INSTRUCTIONS_Q)\""
+PROMOTE_DELIVERY_RC=0
+promote_deliver || PROMOTE_DELIVERY_RC=$?
 
 promote_print_rechain_hint() {
   local consent_home=$1 work_home=$2 task_id=$3 id prefix
@@ -560,3 +638,5 @@ if [ -f "$FM_HOME/.fm-secondmate-home" ]; then
 elif fm_pf_relay_active "$FM_HOME"; then
   promote_print_rechain_hint "$FM_HOME" main "$ID"
 fi
+
+exit "$PROMOTE_DELIVERY_RC"
