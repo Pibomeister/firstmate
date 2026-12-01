@@ -1,0 +1,8 @@
+follow-up lab=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-tick-follow.uApaCd
+warm tick elapsed=2s serviced=1
+three records alone budget=2 elapsed=4s serviced=1 cursor=0000000000000000
+listing 20000 settled records took 11s
+FAIL could not separate record cost from listing (alone serviced=1 listing=11s)
+quiet observe-budget=2 elapsed=7s ssh-starts=1
+PASS a quiet 2s observe budget returned in 7s while ssh was set to sleep 60
+follow-up failures=1

@@ -1,0 +1,5 @@
+warm 3 records budget 30: elapsed=18s serviced=3
+3 records budget 8: elapsed=10s serviced=2 cursor=0000000000000001
+listing 25000 settled records took 18s
+after a 18s listing, budget 8: elapsed=36s serviced=1 cursor=0000000000000000 records=25003
+FAIL serviced=1 cursor=0000000000000000

@@ -1,0 +1,43 @@
+lab=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-tick-live.aCmjNQ
+bash=GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)
+library={run-worktree}/bin/fm-pending-reply-lib.sh
+The watcher calls fm_pending_reply_tick on the parent state directory.
+
+=== scenario: budget 0 rotates one record per pass and a finished pass clears the cursor ===
+cursors: first=0000000000000000 second=0000000000000001 after-complete=<absent> next=0000000000000000 records=4->4
+PASS budget 0 rotates, a finished pass clears the cursor, and no record is deleted
+
+=== scenario: a killed pass is not first again, and the record remains ===
+killed-cursor=0000000000000000 next=0000000000000001 third=0000000000000002 wrap=0000000000000000 records=3->3
+PASS a killed record stays on disk and is not first on the next pass
+
+=== scenario: a hung remote observation cannot hold the tick ===
+observe-budget=2 elapsed=11s ssh-starts=1 records=1
+observe-budget=0 elapsed=29s ssh-starts=1 records=1
+PASS a hung remote observe stops at 2s, and a zero budget uses the 20s fallback
+
+=== scenario: a leading-zero tick budget still cuts the pass ===
+bracket probe: [ 8 -ge 08 ]=yes [ 10 -ge 08 ]=yes
+bracket probe: [ 8 -ge 09 ]=no [ 10 -ge 09 ]=yes
+bracket probe: [ 8 -ge 010 ]=no [ 10 -ge 010 ]=yes
+bracket probe: [ 8 -ge 00 ]=yes [ 10 -ge 00 ]=yes
+budget=08 records=12 sleep=3s elapsed=15s serviced=1 cursor=0000000000000000 store=12
+PASS tick budget 08 cut the pass (serviced 1 of 12 in 15s, cursor 0000000000000000)
+budget=010 records=20 sleep=1s elapsed=13s serviced=1 cursor=0000000000000000 store=20
+PASS tick budget 010 cut the pass (serviced 1 of 20 in 13s, cursor 0000000000000000)
+
+=== scenario: listing and selection do not spend the record budget ===
+settled-only listing of 20000 records took 12s
+with 3 open records: elapsed=30s serviced=1 cursor=0000000000000000 records=20003
+FAIL selection: listing 12s budget 1 serviced 1 cursor=0000000000000000 records=20003
+
+=== scenario: an unreadable status log is not cached as no reply ===
+unreadable: resolved_early=0 cached=<empty> phase=awaiting_report retry=1 phase2=resolved via=status
+PASS a failed status scan is not cached, the retry resolves, and a longer token did not
+
+=== scenario: one-key lookup matches the whole-log fold, and a symlink records nothing ===
+symlink_close=0 closed_epoch=<empty> symlink_escalate=0 dupes=1 retry_phase=recovery_failed
+retry_close=1 retry_closed=6000 retry_escalate=1 final_phase=escalated final_dupes=1 close_line=1 decision_ok=1
+PASS one-key lookup matches the fold; a symlink records nothing and the retry does
+
+failures=1

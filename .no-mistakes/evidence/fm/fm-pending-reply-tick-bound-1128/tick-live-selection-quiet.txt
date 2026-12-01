@@ -1,0 +1,4 @@
+creating 40000
+listing 40000 took 19s
+budget=8 listing=19s combined=19s serviced=3 cursor=<absent>
+PASS listing slower than budget 8 still serviced all 3 open records
