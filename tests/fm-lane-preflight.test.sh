@@ -1,0 +1,427 @@
+#!/usr/bin/env bash
+# Behavior tests for the lane preflight (bin/fm-lane-preflight-lib.sh owns the
+# contract; bin/fm-spawn.sh runs it). A project declared in
+# config/lane-preflight launches a lane only after its supervisor-issued
+# agent-kit grant and its declared repo and tool access check out; anything
+# missing becomes a held backlog item naming the check and the resume action,
+# and nothing launches.
+#
+# Every spawn case drives the real bin/fm-spawn.sh against a real project clone
+# with an origin, a real markdown backlog through tasks-axi, a fake tmux pane,
+# a pool-layout treehouse fake whose leased copies are real linked worktrees, a
+# fake gh, and a stub ak-gate that checks the grant's task, worktree and the
+# directory it runs from the way the real gate does. The real gate is not used
+# here: its grant ledger lives in the account's real home directory.
+set -u
+
+# shellcheck source=tests/fixtures.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+
+# The runner may itself be a Firstmate launch carrying these names.
+unset TASKS_AXI_BACKEND AK_LIFECYCLE_POLICY AK_LIFECYCLE_SUPERVISOR \
+  AK_LIFECYCLE_SUPERVISOR_DECLARATION XDG_STATE_HOME FM_LANE_AK_GATE || :
+
+command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+command -v node >/dev/null 2>&1 || { echo "skip: node not found"; exit 0; }
+
+TMP_ROOT=$(fm_test_tmproot fm-lane-preflight)
+HELD_EXIT=4
+
+# --- fixture ----------------------------------------------------------------
+
+write_pool_treehouse() {  # <fakebin>
+  cat > "$1/treehouse" <<'SH'
+#!/usr/bin/env bash
+printf 'treehouse %s\n' "$*" >> "${FM_FAKE_TREEHOUSE_LOG:-/dev/null}"
+case "${1:-}" in
+  get)
+    case " $* " in *" --lease "*) ;; *) exit 0 ;; esac
+    [ -n "${FM_FAKE_POOL:-}" ] || exit 1
+    n=$(( $(find "$FM_FAKE_POOL" -mindepth 1 -maxdepth 1 -type d | wc -l) + 1 ))
+    mkdir -p "$FM_FAKE_POOL/$n"
+    git -C "$PWD" worktree add --quiet --detach "$FM_FAKE_POOL/$n/project" >/dev/null 2>&1 || exit 1
+    printf '%s\n' "$FM_FAKE_POOL/$n/project"
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$1/treehouse"
+}
+
+write_fake_gh() {  # <fakebin>
+  cat > "$1/gh" <<'SH'
+#!/usr/bin/env bash
+printf 'gh %s\n' "$*" >> "${FM_FAKE_GH_LOG:-/dev/null}"
+case "${1:-} ${2:-}" in
+  "api repos/"*)
+    printf '%s\n' "${FM_FAKE_GH_PUSH:-true}"
+    exit "${FM_FAKE_GH_RC:-0}"
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$1/gh"
+}
+
+# A stand-in for agent-kit's `bypass check`: refuses a policy in the
+# environment, a grant for another task, and a run from any directory other
+# than the grant's worktree, as the real gate does.
+write_stub_gate() {  # <path>
+  cat > "$1" <<'JS'
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
+const args = process.argv.slice(2);
+const get = (k) => { const i = args.indexOf(k); return i < 0 ? undefined : args[i + 1]; };
+if (process.env.FM_FAKE_GATE_LOG) appendFileSync(process.env.FM_FAKE_GATE_LOG, `${args.join(" ")} cwd=${process.cwd()}\n`);
+const refuse = (why) => { console.error(`ak lifecycle bypass check: refused: ${why}`); process.exit(1); };
+if (args[0] !== "bypass" || args[1] !== "check") { console.error("stub gate: unsupported"); process.exit(2); }
+if ((process.env.AK_LIFECYCLE_POLICY ?? "") !== "") refuse("a bypass grant does not apply under the unattended policy");
+if (process.env.FM_FAKE_GATE_REFUSE) refuse("stub refusal");
+const grant = JSON.parse(readFileSync(get("--grant"), "utf8"));
+if (grant.task_id !== get("--task")) refuse(`bypass grant is for task ${grant.task_id}, not ${get("--task")}`);
+if (realpathSync(process.cwd()) !== realpathSync(grant.worktree)) refuse("not the worktree the grant names");
+process.stdout.write(JSON.stringify({ mode: "bypass", task_id: grant.task_id }) + "\n");
+JS
+}
+
+# make_case <name> [task-id...]: one home with a markdown backlog and a brief
+# and queued item per task, a project clone with an origin, an empty pool and
+# every fake. Sets CASE_DIR HOME_DIR PROJ_DIR POOL_DIR FAKEBIN_DIR.
+make_case() {
+  local name=$1 id
+  shift
+  CASE_DIR="$TMP_ROOT/$name"
+  HOME_DIR="$CASE_DIR/home"
+  PROJ_DIR="$CASE_DIR/project"
+  POOL_DIR="$CASE_DIR/pool"
+  mkdir -p "$CASE_DIR/grants" "$POOL_DIR"
+  FAKEBIN_DIR=$(fm_test_make_spawn_fakebin "$CASE_DIR/fake" gh-axi no-mistakes)
+  write_pool_treehouse "$FAKEBIN_DIR"
+  write_fake_gh "$FAKEBIN_DIR"
+  write_stub_gate "$CASE_DIR/ak-gate.mjs"
+  printf '{"version":4,"worktrees":[]}\n' > "$POOL_DIR/treehouse-state.json"
+  : > "$CASE_DIR/treehouse.log"
+  : > "$CASE_DIR/gh.log"
+  : > "$CASE_DIR/gate.log"
+  fm_test_spawn_home "$HOME_DIR" codex
+  fm_test_tasks_toml "$HOME_DIR/.tasks.toml"
+  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$HOME_DIR/data/backlog.md"
+  fm_git_init_commit "$PROJ_DIR"
+  fm_git_add_origin "$PROJ_DIR" "$CASE_DIR/project.origin.git"
+  for id in "$@"; do
+    add_task "$id"
+  done
+}
+
+add_task() {  # <id>
+  fm_test_spawn_brief "$HOME_DIR" "$1"
+  tasks-axi add "$1" "item for $1" --kind ship --file "$HOME_DIR/data/backlog.md" >/dev/null
+}
+
+declare_preflight() {  # <line>...
+  printf '%s\n' "$@" > "$HOME_DIR/config/lane-preflight"
+}
+
+# run_spawn <pane-path> <fm-spawn args...>
+run_spawn() {
+  local pane=$1
+  shift
+  : > "$CASE_DIR/launch.log"
+  : > "$CASE_DIR/pane.log"
+  FM_LANE_AK_GATE="$CASE_DIR/ak-gate.mjs" FM_FAKE_POOL="$POOL_DIR" \
+    FM_FAKE_TREEHOUSE_LOG="$CASE_DIR/treehouse.log" FM_FAKE_GH_LOG="$CASE_DIR/gh.log" \
+    FM_FAKE_GATE_LOG="$CASE_DIR/gate.log" \
+    FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" FM_FAKE_PANE_LOG="$CASE_DIR/pane.log" \
+    fm_test_run_spawn "$HOME_DIR" "$pane" "$FAKEBIN_DIR" "$@"
+}
+
+spawn_ship() {  # <pane-path> <id> [extra args...]
+  local pane=$1 id=$2
+  shift 2
+  run_spawn "$pane" "$id" "$PROJ_DIR" --mode no-mistakes --yolo off "$@"
+}
+
+# A plain isolated copy for a lane the preflight does not reserve for.
+new_worktree() {  # <name>
+  git -C "$PROJ_DIR" worktree add --quiet -b "wt-$1" "$CASE_DIR/wt-$1"
+  printf '%s\n' "$CASE_DIR/wt-$1"
+}
+
+row_field() {  # <id> <field>
+  tasks-axi show "$1" --file "$HOME_DIR/data/backlog.md" 2>/dev/null |
+    sed -n "s/^  $2: *//p" | head -1 | sed 's/^"//; s/"$//'
+}
+
+release_hold() {  # <id>
+  tasks-axi unhold "$1" --file "$HOME_DIR/data/backlog.md" >/dev/null
+}
+
+reserved_copy() {  # <id>
+  sed -n 's/^worktree=//p' "$HOME_DIR/state/$1.lane-reserve" 2>/dev/null | head -1
+}
+
+pool_slots() { find "$POOL_DIR" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' '; }
+
+# write_grant <file> <task> <worktree> <expires-iso> [covers-json]
+write_grant() {
+  jq -n --arg task "$2" --arg wt "$3" --arg exp "$4" --argjson covers "${5:-[\"super-align\",\"super-bound\",\"super-ship\"]}" \
+    '{schema:"bypass-grant",schema_version:1,task_id:$task,worktree:$wt,covers:$covers,
+      authorized_by:"firstmate",approvals:"supervisor",expires_at:$exp}' > "$1"
+}
+
+iso_in() {  # <seconds from now, may be negative>
+  date -u -d "@$(( $(date +%s) + $1 ))" +%Y-%m-%dT%H:%M:%S.000Z
+}
+
+assert_not_launched() {  # <id> <context>
+  assert_absent "$HOME_DIR/state/$1.meta" "$2: a refused lane published a task record"
+  assert_absent "$HOME_DIR/data/$1/launch-brief.md" "$2: a refused lane rendered a launch brief"
+  [ "$(row_field "$1" state)" = queued ] || fail "$2: the backlog item moved to $(row_field "$1" state)"
+}
+
+assert_held_naming() {  # <id> <context> <text>...
+  local id=$1 context=$2 reason
+  shift 2
+  [ "$(row_field "$id" held)" = yes ] || fail "$context: the backlog item was not held"
+  [ "$(row_field "$id" hold_kind)" = external ] || fail "$context: hold kind was $(row_field "$id" hold_kind)"
+  reason=$(row_field "$id" hold_reason)
+  for text in "$@"; do
+    assert_contains "$reason" "$text" "$context: the hold reason must name '$text'"
+  done
+}
+
+# Run the emitted launch with a pane environment that carries contrary values
+# and a probe in place of codex that reports the policy it started with.
+emitted_policy() {
+  cat > "$FAKEBIN_DIR/codex" <<'SH'
+#!/bin/sh
+printf 'policy=%s\n' "${AK_LIFECYCLE_POLICY-unset}"
+SH
+  chmod +x "$FAKEBIN_DIR/codex"
+  env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm TMUX=synthetic-pane \
+    AK_LIFECYCLE_POLICY=pane-value FM_CODEX_BIN='' \
+    /bin/sh -c "$(grep '^export ' "$CASE_DIR/pane.log")
+$(cat "$CASE_DIR/launch.log")" 2>/dev/null | sed -n 's/^policy=//p' | head -1
+}
+
+# Reserve a copy for <id> by spawning it without a grant, then release the
+# hold the refusal left so the next spawn is dispatchable.
+reserve_and_release() {  # <id>
+  local out rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" "$1") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "reserving a copy for $1 should hold it: $out"
+  release_hold "$1"
+}
+
+# --- cases ------------------------------------------------------------------
+
+test_undeclared_project_launches_unchanged() {
+  local out rc=0
+  make_case undeclared lane-a lane-b
+  out=$(spawn_ship "$(new_worktree lane-a)" lane-a) || rc=$?
+  expect_code 0 "$rc" "an undeclared project should launch: $out"
+  assert_present "$HOME_DIR/state/lane-a.meta" "an undeclared lane should publish its record"
+  assert_absent "$HOME_DIR/state/lane-a.lane-reserve" "an undeclared lane must reserve nothing"
+  assert_equals 0 "$(pool_slots)" "an undeclared lane must lease no pool copy"
+  assert_no_grep "agent-kit grant" "$HOME_DIR/data/lane-a/launch-brief.md"
+  assert_equals unattended "$(emitted_policy)" "an undeclared lane keeps the unattended policy"
+
+  declare_preflight 'other-project ak-grant'
+  rc=0
+  out=$(spawn_ship "$(new_worktree lane-b)" lane-b) || rc=$?
+  expect_code 0 "$rc" "a declaration for another project must not gate this one: $out"
+  assert_equals 0 "$(pool_slots)" "another project's declaration must lease nothing here"
+  pass "a project with no declaration line launches exactly as before"
+}
+
+test_missing_grant_reserves_one_copy_and_holds() {
+  local out rc=0 copy claim
+  make_case missing-grant lane-g
+  declare_preflight 'project ak-grant'
+  out=$(spawn_ship "$CASE_DIR/unused" lane-g) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a lane without its grant must be held: $out"
+  assert_contains "$out" "blocked:" "the refusal prints one blocked line"
+  assert_not_launched lane-g "missing grant"
+  copy=$(reserved_copy lane-g)
+  [ -n "$copy" ] || fail "the refusal must record the reserved copy"
+  assert_equals "$POOL_DIR/1/project" "$copy" "the reservation is the one leased pool copy"
+  assert_equals 1 "$(pool_slots)" "exactly one copy is leased"
+  [ -z "$(git -C "$copy" status --porcelain --untracked-files=all)" ] || fail "the reserved copy must be clean"
+  claim=$(cat "$POOL_DIR/1/.fm-slot-owner")
+  assert_contains "$claim" "task=lane-g" "the reserved copy is claimed for the task"
+  assert_held_naming lane-g "missing grant" "agent-kit grant" "$copy" "bypass grant" "--out" "$HOME_DIR/data/lane-g/"
+
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-g) || rc=$?
+  expect_code 1 "$rc" "a spawn while the hold stands is not dispatchable: $out"
+  assert_equals 1 "$(pool_slots)" "a refused held spawn leases nothing"
+
+  release_hold lane-g
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-g) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a released lane still without a grant is held again: $out"
+  assert_equals 1 "$(pool_slots)" "the second refusal reuses the reserved copy"
+  assert_equals "$copy" "$(reserved_copy lane-g)" "the reservation names the same copy"
+  pass "a missing grant reserves one clean claimed copy, holds the item with the grant command, and is reused"
+}
+
+test_valid_grant_launches_in_reserved_copy() {
+  local out rc=0 copy grant
+  make_case valid-grant lane-v
+  declare_preflight 'project ak-grant'
+  reserve_and_release lane-v
+  copy=$(reserved_copy lane-v)
+  grant="$CASE_DIR/grants/lane-v.json"
+  write_grant "$grant" lane-v "$copy" "$(iso_in 7200)"
+  # A launch that adopts the copy and then fails before its record exists (the
+  # pane never reaches the copy) must keep the lease, claim and reservation the
+  # grant depends on.
+  out=$(spawn_ship "$CASE_DIR/unused" lane-v --ak-grant "$grant") || rc=$?
+  [ "$rc" -ne 0 ] || fail "a launch whose pane never reaches the copy must fail: $out"
+  assert_absent "$HOME_DIR/state/lane-v.meta" "the failed launch published no record"
+  assert_equals "$copy" "$(reserved_copy lane-v)" "a failed adopted launch keeps the reservation"
+  assert_contains "$(cat "$POOL_DIR/1/.fm-slot-owner")" "task=lane-v" "a failed adopted launch keeps the claim"
+  assert_not_contains "$(cat "$CASE_DIR/treehouse.log")" "return" "a failed adopted launch returns nothing to the pool"
+  # The refused launch leaves its window for inspection; the operator closes it.
+  : > "$FAKEBIN_DIR/.spawn-window"
+  rc=0
+  out=$(spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
+  expect_code 0 "$rc" "a lane with a valid grant must launch: $out"
+  assert_equals "worktree=$copy" "$(grep '^worktree=' "$HOME_DIR/state/lane-v.meta")" \
+    "the lane launches in the reserved copy"
+  assert_grep "$grant" "$HOME_DIR/data/lane-v/launch-brief.md"
+  assert_absent "$HOME_DIR/state/lane-v.lane-reserve" "a launched lane consumes its reservation"
+  assert_equals 1 "$(pool_slots)" "adopting the reserved copy leases no other"
+  assert_not_contains "$(cat "$CASE_DIR/gate.log")" "--phase" "the preflight must not record a phase use for the worker"
+  assert_contains "$(cat "$CASE_DIR/gate.log")" "cwd=$copy" "the gate check runs from the reserved copy"
+  assert_equals "" "$(emitted_policy)" "a granted lane starts with the lifecycle policy cleared, so the grant is its authority"
+  pass "a valid grant launches the lane in its reserved copy with the grant named and no unattended policy"
+}
+
+test_grant_failures_hold_and_launch_nothing() {
+  local variant id copy grant out rc reason_text
+  make_case grant-failures
+  declare_preflight 'project ak-grant'
+  for variant in other-task other-worktree no-phase expired margin gate-refuses dirty claimed control-chars not-a-slot; do
+    id="lane-$variant"
+    add_task "$id"
+    reserve_and_release "$id"
+    copy=$(reserved_copy "$id")
+    grant="$CASE_DIR/grants/$id.json"
+    write_grant "$grant" "$id" "$copy" "$(iso_in 7200)"
+    unset FM_FAKE_GATE_REFUSE
+    case "$variant" in
+      other-task) write_grant "$grant" someone-else "$copy" "$(iso_in 7200)"; reason_text="another task" ;;
+      other-worktree) write_grant "$grant" "$id" "$CASE_DIR/elsewhere" "$(iso_in 7200)"; reason_text="another worktree" ;;
+      no-phase) write_grant "$grant" "$id" "$copy" "$(iso_in 7200)" '["super-bound"]'; reason_text="does not cover super-align" ;;
+      expired) write_grant "$grant" "$id" "$copy" "$(iso_in -60)"; reason_text="expires" ;;
+      margin) write_grant "$grant" "$id" "$copy" "$(iso_in 600)"; reason_text="expires" ;;
+      gate-refuses) export FM_FAKE_GATE_REFUSE=1; reason_text="bypass check refused" ;;
+      dirty) : > "$copy/stray.txt"; reason_text="not clean" ;;
+      claimed) printf 'task=intruder\nhome=%s\n' "$HOME_DIR" > "$(dirname "$copy")/.fm-slot-owner"; reason_text="claimed by another task" ;;
+      control-chars) grant="$CASE_DIR/grants/bad"$'\n'"name.json"; reason_text="control characters" ;;
+      not-a-slot) rm -f "$POOL_DIR/treehouse-state.json"; reason_text="no longer a pool slot" ;;
+    esac
+    rc=0
+    out=$(spawn_ship "$copy" "$id" --ak-grant "$grant") || rc=$?
+    unset FM_FAKE_GATE_REFUSE
+    expect_code "$HELD_EXIT" "$rc" "$variant: the lane must be held: $out"
+    assert_not_launched "$id" "$variant"
+    assert_held_naming "$id" "$variant" "$reason_text"
+    assert_present "$HOME_DIR/state/$id.lane-reserve" "$variant: an ak-grant lane keeps its reservation"
+  done
+  pass "every unmet grant condition holds the lane, names the check, and keeps the reservation"
+}
+
+test_access_probe_failures() {
+  local out rc=0 reason
+  make_case probes lane-p lane-r lane-k lane-ok
+  declare_preflight \
+    "project tool creds sh -c 'echo SECRET-TOKEN-123 >&2; exit 3'" \
+    'project tool slow sleep 5'
+  out=$(FM_LANE_PROBE_TIMEOUT=1 spawn_ship "$CASE_DIR/unused" lane-p) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "failing probes must hold the lane: $out"
+  assert_not_launched lane-p "failing probes"
+  assert_held_naming lane-p "failing probes" "tool creds" "exit 3" "tool slow" "timed out"
+  reason=$(row_field lane-p hold_reason)
+  assert_not_contains "$reason$out" "SECRET-TOKEN-123" "probe output must never reach the hold reason or the blocked line"
+  assert_not_contains "$reason" "echo" "probe command text must never reach the hold reason"
+  assert_equals 0 "$(pool_slots)" "a project without ak-grant never reserves a copy"
+
+  git -C "$PROJ_DIR" config "url.$(git -C "$PROJ_DIR" config --get remote.origin.url).insteadOf" https://github.com/acme/widget.git
+  git -C "$PROJ_DIR" remote set-url origin https://github.com/acme/widget.git
+  declare_preflight 'project tool ok true'
+  rc=0
+  out=$(FM_FAKE_GH_PUSH=false spawn_ship "$CASE_DIR/unused" lane-r) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a GitHub ship without push permission must be held: $out"
+  assert_held_naming lane-r "push denied" "push permission" "acme/widget"
+  assert_contains "$(cat "$CASE_DIR/gh.log")" "api repos/acme/widget" "the permission read names the origin repository"
+  rc=0
+  out=$(spawn_ship "$(new_worktree lane-ok)" lane-ok) || rc=$?
+  expect_code 0 "$rc" "a GitHub ship with push permission and passing probes launches: $out"
+
+  declare_preflight 'project ak-grant' 'project tool creds false'
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-k) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a grant-requiring lane with a failing probe is held: $out"
+  assert_held_naming lane-k "grant and probe" "agent-kit grant" "tool creds"
+  assert_present "$HOME_DIR/state/lane-k.lane-reserve" "an ak-grant project keeps its reservation when a probe fails"
+  pass "failing tool probes and a missing push permission hold the lane by label and exit code only"
+}
+
+test_unsupported_runtime_is_named() {
+  local out rc=0
+  make_case runtime
+  declare_preflight 'project ak-grant'
+  # Orca and T3 Code launches need their own services, so this case calls the
+  # library seam fm-spawn calls, with the backend the spawn resolved.
+  add_task lane-t
+  out=$(FM_HOME="$HOME_DIR" PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_POOL="$POOL_DIR" \
+    bash -c '. "$1/bin/fm-lane-preflight-lib.sh"; fm_lane_preflight "$2" "$3" ship t3code "" "$4" "$5" "$6" "$7"' _ \
+    "$ROOT" lane-t "$PROJ_DIR" "$HOME_DIR" "$HOME_DIR/config" "$HOME_DIR/state" "$HOME_DIR/data" 2>&1) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "an ak-grant project on T3 Code must be held: $out"
+  assert_held_naming lane-t "t3code" "not supported on this runtime"
+  assert_equals 0 "$(pool_slots)" "an unsupported runtime reserves nothing"
+  pass "a grant-requiring project on a runtime without copy adoption is held with that reason"
+}
+
+test_secondmate_spawn_skips_the_preflight() {
+  local out rc=0 sm
+  make_case secondmate
+  sm="$CASE_DIR/mate"
+  mkdir -p "$sm/bin" "$sm/data"
+  printf '# Firstmate\n' > "$sm/AGENTS.md"
+  printf '%s\n' sm-lane > "$sm/.fm-secondmate-home"
+  printf 'charter\n' > "$sm/data/charter.md"
+  printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.gitignore"
+  git -C "$sm" init -q -b main
+  declare_preflight 'mate ak-grant' 'mate tool never false'
+  out=$(run_spawn "$sm" sm-lane "$sm" --secondmate) || rc=$?
+  expect_code 0 "$rc" "a secondmate spawn must not run the lane preflight: $out"
+  assert_equals 0 "$(pool_slots)" "a secondmate spawn reserves nothing"
+  pass "a secondmate spawn never runs the lane preflight"
+}
+
+test_malformed_declaration_refuses() {
+  local line out rc
+  make_case malformed lane-m
+  for line in 'project ak-grant margin=soon' 'project teleport' 'project tool' 'project ak-grant phase=build'; do
+    declare_preflight "$line"
+    rc=0
+    out=$(spawn_ship "$CASE_DIR/unused" lane-m) || rc=$?
+    expect_code 1 "$rc" "malformed '$line' must refuse: $out"
+    assert_contains "$out" "lane-preflight" "the refusal names the declaration"
+    [ "$(row_field lane-m held)" = no ] || fail "malformed '$line' must hold nothing"
+    assert_equals 0 "$(pool_slots)" "malformed '$line' must lease nothing"
+  done
+  pass "a malformed declaration refuses with exit 1 and holds nothing"
+}
+
+test_undeclared_project_launches_unchanged
+test_missing_grant_reserves_one_copy_and_holds
+test_valid_grant_launches_in_reserved_copy
+test_grant_failures_hold_and_launch_nothing
+test_access_probe_failures
+test_unsupported_runtime_is_named
+test_secondmate_spawn_skips_the_preflight
+test_malformed_declaration_refuses
