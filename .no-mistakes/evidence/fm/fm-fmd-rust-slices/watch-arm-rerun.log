@@ -1,0 +1,164 @@
+fm-test-queue: ticket 129, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 129 served
+ok - watch-arm: an arm attached to a managed-hold holder reports main's queued work and exits 0
+ok - watch-arm: an arm attached to a managed-hold holder reports a queue holding only an unsequenced row
+ok - watch-arm: an empty queue, the watchdog's own managed arm, and away mode keep following the managed-hold holder
+ok - watch-arm: a handling successor under a managed-hold holder reports only rows newer than its attach
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+ok - detach-hold: the real arm exits 0, leaves a hold on the lock, and attaches on the next call
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+ok - detach-hold: state/.afk refuses it, and a dead watcher exits with a FAILED line
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+ok - grok: one stale notice leaves a successor holding the lock, and plain, away, and quiet arms stay one-shot
+ok - grok: a holding watcher reports a second wake after a process-event wake
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+ok - grok: the real arm holds across quiet polls and the next tracked arm delivers fresh work
+ok - watch-arm: acknowledgement retries a skipped queue presentation
+ok - watch-arm: handling successor delivers fresh new inbox work after-ack (intact counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work before-ack (intact counter) without consuming or looping
+Terminated                 sleep "$wait_seconds"
+ok - watch-arm: handling successor delivers fresh new inbox work after-ack (missing counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work before-ack (missing counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work after-ack (malformed counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work before-ack (malformed counter) without consuming or looping
+ok - watch-arm: handling successor delivers identical new inbox work after-ack (missing counter) without consuming or looping
+ok - watch-arm: handling successor delivers identical new inbox work after-ack (malformed counter) without consuming or looping
+ok - watch-arm: an attached arm reports the wake its cycle delivered instead of a false failure
+ok - watch-arm: a delivered wake consumed by the handling turn still closes the attached arm cleanly
+ok - watch-arm: an unusable launch confirm window refuses to arm by name
+ok - watch-arm: a disposable validation checkout refuses to arm
+ok - watch-arm: a watcher exits when its state directory is removed
+ok - watch-arm: a watcher exits when its home is removed
+ok - watch-arm: an attached arm exits within its bound when its root is removed
+ok - watch-arm: the test reaper stops a watcher armed for a tracked temporary home
+ok - watch-arm: a cycle that delivered no wake of its own still fails loudly
+ok - watch-arm: an attached arm keeps following a slow live holder and reports its wake
+ok - watch-arm: an attached arm hands a holder stalled past the bound to its owner's replacement
+ok - owned stalled arm preserves its delivered reason and durable queue while failing
+ok - attached stalled arm preserves its delivered reason and durable queue while failing
+{run-worktree}/bin/fm-watch-arm.sh: line 1148: 195300 Killed                     "$WATCH" > "$child_out"
+watcher: recovery state could not be persisted; retaining stale lock evidence
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 196840.1796150091.EW6L8o
+Terminated                 sleep "$wait_seconds"
+ok - watch-arm: re-arm surfaces every queued wake and an open remote decision after downtime
+{run-worktree}/bin/fm-watch-arm.sh: line 1148: 211465 Killed                     "$WATCH" > "$child_out"
+watcher: recovery state could not be persisted; retaining stale lock evidence
+ok - watch-arm: an empty-queue re-arm stays silent while a later durable row still wakes
+{run-worktree}/bin/fm-watch-arm.sh: line 1148: 216668 Killed                     "$WATCH" > "$child_out"
+watcher: recovery state could not be persisted; retaining stale lock evidence
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 219365.1796150103.ST9X1k
+ok - watch-arm: a re-arm whose recovery cycle runs slowly still surfaces it
+watcher: recovery state could not be persisted; retaining stale lock evidence
+watcher: recovery state could not be persisted; retaining stale lock evidence
+ok - watch-arm: marker publication failure retains stale-lock recovery evidence
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 266228.1796150130.JMHQUe
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 3 --recovery-generation 275304.1796150133.NYDiAU
+ok - watch-arm: a wake queued after handling drain is recovered once at successor arm
+ok - watch-arm: interrupted handling leaves its wake durable for successor re-drain
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation 305577.1796150149.JdqpmG
+ok - watch-arm: malformed recovery state is quarantined without a successor loop
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 318074.1796150155.DzkXAE
+ok - watch-arm: publication after recovery handoff is surfaced
+ok - watch-arm: restart publishes recovery before clearing a reused-pid watcher lock
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 7 --recovery-generation 327169.1796150160.3LKEiO
+ok - watch-arm: markerless legacy queues are adopted and recovered
+ok - watch-arm: an idle Lavish source stays quiet and its real result wakes promptly
+ok - watch-arm: appending work reopens an announced empty recovery
+ok - watch-arm: a watcher close during handling keeps the printed acknowledgement valid
+ok - watch-arm: a moved recovery generation consumes handled rows and names its remedy
+ok - watch-arm: downtime marker publication does not follow symlinks
+ok - watch-arm: --stop ends only this home's watcher, publishes downtime, and reports when none runs
+ok - watch-arm: an already-acknowledged handling confirmation succeeds as a no-op
+ok - watch-arm: a churned generation's handling confirmation reports a mismatch and an arm check keeps it
+ok - watch-arm: --take-over attaches to a cycle the named arm does not own and leaves it running
+fm-wake: the lock /tmp/fm-watch-arm-tests.HsW4OH/take-over-owner/state/.wake-queue.lock is still held by pid 416736 (fm-watch.sh) after 30s; the state it guards was left untouched
+WAKE DRAIN SKIPPED: queue lock remains held by live pid 416736 after 10s; retry on the next drain.
+not ok - fixture: main could not acknowledge the handled wake: expected exit 0, got 1
+rc=1

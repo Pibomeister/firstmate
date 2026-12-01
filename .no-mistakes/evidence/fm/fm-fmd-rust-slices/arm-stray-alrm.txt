@@ -1,0 +1,5 @@
+started: watcher: started pid=717297 (beacon fresh)
+after 3 stray ALRMs (FM_ARM_STALL_CHECK_SECS=abc): arm alive=yes watcher alive=yes
+arm-owned helpers: 1
+wake after ALRMs: rc=0 output: check: rearm-resurface
+helpers left after exit: 0

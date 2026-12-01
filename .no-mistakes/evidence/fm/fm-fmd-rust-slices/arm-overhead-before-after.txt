@@ -1,0 +1,2 @@
+after: quiet 30s -> arm-made sleep=5 ps=0, arm CPU ticks=0; wake returned in 3.91s rc=0; arm output tail: check: rearm-resurface; orphans-of-arm=0; watcher alive=no
+before: quiet 30s -> arm-made sleep=54 ps=54, arm CPU ticks=296; wake returned in 4.35s rc=0; arm output tail: check: rearm-resurface; orphans-of-arm=0; watcher alive=no
