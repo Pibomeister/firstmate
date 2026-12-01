@@ -453,7 +453,7 @@ EOF
 }
 
 fm_nm_driving_block() {  # <forge|no-ci> <task-id>
-  local pr_return_line='' drive_block script_dir home_q adapter_q task_q resync_q branch_q
+  local pr_return_line='' drive_block script_dir home_q adapter_q task_q resync_q branch_q admit_label_q
   if [ "$1" != gerrit ] && [ "$1" != no-ci ]; then
     pr_return_line="Only a drive call's return reports the green PR: \`no-mistakes axi status\` shows progress but never reports \`checks-passed\` while the ci step is still monitoring the PR for merge, so never wait on a status poll for the next gate or outcome.
 "
@@ -463,6 +463,7 @@ fm_nm_driving_block() {  # <forge|no-ci> <task-id>
   printf -v adapter_q '%q' "$script_dir/fm-procevent-no-mistakes.sh"
   printf -v task_q '%q' "$2"
   printf -v resync_q '%q' "$script_dir/fm-pr-resync.sh"
+  printf -v admit_label_q '%q' "no-mistakes:$2"
   # The ship branch is the caller's `branch` local (fm_dod_block /
   # fm_dod_manual_pr_block). This function's signature stays <forge|no-ci> <task-id>.
   printf -v branch_q '%q' "${branch:-}"
@@ -484,6 +485,8 @@ An elapsed or interrupted drive attachment is not evidence the daemon died; the 
 Before starting a no-mistakes run, run \`$script_dir/fm-disk-alarm.sh --gate lane\`.
 A non-zero result means do not start that run.
 Append a blocked status line carrying the script's own line, then stop, so the work can be placed on another host or cloud.
+Before starting a new no-mistakes run (skip this when reattaching an already-active run), run \`$script_dir/fm-test-queue.sh admit --wait --timeout 300 --label $admit_label_q\`.
+If it exits 75, do not start that local run: append a blocked status line carrying its deferral line, then stop, so the work can wait for host load to fall or be routed to another configured host.
 Before your handoff \`working:\` line and again before any later run on this branch, run the repository's own lint command (its no-mistakes \`commands.lint\`, or the one its contributor guide names) and the targeted tests that cover your change, sending any heavy suite through the machine-wide test line, and commit fixes for what they report.
 That preflight only finds failures sooner: it never replaces, skips, or narrows a pipeline step, and the gate still runs in full.
 

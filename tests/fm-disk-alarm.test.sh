@@ -568,9 +568,10 @@ test_nm_driving_block_names_the_lane_gate() {
   . "$ROOT/bin/fm-dod-lib.sh"
   out=$(fm_nm_driving_block github disk-alarm)
   assert_contains "$out" "$ROOT/bin/fm-disk-alarm.sh --gate lane" "the worker instructions must name the lane gate"
+  assert_contains "$out" "$ROOT/bin/fm-test-queue.sh admit --wait --timeout 300 --label no-mistakes:disk-alarm" "the worker instructions must name the load admission gate"
   assert_contains "$out" "no-mistakes axi run --help" "the worker instructions must keep the pipeline help pointer"
   assert_contains "$out" "NEVER pass \`--yes\`" "the worker instructions must keep the yes ban"
-  pass "a no-mistakes worker is told to read the lane gate before starting a run"
+  pass "a no-mistakes worker is told to read the lane and load admission gates before starting a run"
 }
 
 RETRY="$ROOT/bin/fm-disk-retry.sh"

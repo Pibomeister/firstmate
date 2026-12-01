@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# fm-test-queue.sh - a machine-wide first-in, first-out line for heavy test runs.
+# fm-test-queue.sh - a machine-wide first-in, first-out line and load admission
+# gate for heavy test and validation runs.
 #
 # Many workers share one machine. Without a line, each heavy test run polls the
 # load average on its own, several start at the same moment, the load spikes
 # again, and nobody is served in order. This script is the line: each run takes
-# a ticket, waits its turn, runs, and leaves.
+# a ticket, waits its turn, runs, and leaves, and external heavy launchers such
+# as no-mistakes call `admit` against the same shared load thresholds before
+# starting a new local run.
 #
 # Usage:
 #   fm-test-queue.sh run [--label <text>] -- <command> [args...]
+#   fm-test-queue.sh admit [--wait [--timeout <secs>]] [--label <text>]
 #   fm-test-queue.sh status
 #   fm-test-queue.sh --help
 #
 # run takes the next ticket and waits until all three hold at once:
 #   - its ticket is the oldest live waiting ticket (the head of the line);
 #   - fewer than <slots> tickets are being served;
-#   - the 1-minute load average is below <load ceiling>, except that one
-#     reserved slot always serves the oldest waiting ticket at any load:
-#     while no ticket is being served, the head is admitted regardless of
-#     load, and only a further slot obeys the load ceiling. With one slot
-#     configured, that slot is the reserved one.
+#   - the 1-minute load average is below <load_ceiling>, except that one
+#     reserved slot serves the oldest waiting ticket while no ticket is being
+#     served AND the 1-minute load average is below <hard_load_ceiling>:
+#     between <load_ceiling> and <hard_load_ceiling>, the head still moves on
+#     the reserved slot while further slots obey <load_ceiling>; at or above
+#     <hard_load_ceiling>, even the reserved slot waits locally (while remote
+#     offload is still attempted when configured). With one slot configured,
+#     that slot is the reserved one.
 # It then runs the command as an ordinary child in the wrapper's job, with the
 # caller's stdin, stdout, and stderr, and exits with the command's exit status.
 # A signal (INT, TERM, HUP, QUIT) sent only to the wrapper takes effect after
@@ -30,6 +37,25 @@
 # reason it waits changes.
 # --label names the run in status output; it defaults to the command line.
 #
+# admit checks the same machine-wide load admission cap before starting a heavy
+# external run (such as a new `no-mistakes axi run`) that does not wrap a single
+# command in `run`. It prints one machine-readable stdout line:
+#   test-queue-admit: verdict=<admit|defer> reason=<ok|probe-unavailable|load|cooldown|timeout>
+#     load1=<X|unknown> hard_load_ceiling=<X> remote_hosts=<hosts|none> spool=<path>
+# (one physical line). When load1 is below hard_load_ceiling and (for load1 at
+# or above load_ceiling) outside admit_cooldown, admit exits 0. When load1 is at
+# or above hard_load_ceiling (or inside admit_cooldown while load1 is at or
+# above load_ceiling), a bare `admit` prints a deferral line to stderr naming
+# configured remote_hosts when present and exits 75 (EX_TEMPFAIL) so the caller
+# can wait or route work to another host. `admit --wait` polls every
+# FM_TEST_QUEUE_POLL seconds until admitted (exit 0) or until optional
+# `--timeout <secs>` elapses (exit 75; 0 waits indefinitely). Inside the busy
+# band (load_ceiling <= load1 < hard_load_ceiling), successful admissions update
+# $SPOOL/last-admit under the queue lock and stagger subsequent admissions by
+# admit_cooldown seconds so waiting launchers do not stampede at once. An
+# unavailable load probe admits with a stderr warning so a broken probe never
+# stalls work.
+#
 # A run nested inside a served run (FM_TEST_QUEUE_HELD names a served ticket
 # that is still live under the lifetime rules below) runs at once without a second
 # ticket, so a wrapped suite that wraps its own children cannot wait on itself.
@@ -37,7 +63,7 @@
 # status prints the line. The first line is machine-readable, space-separated
 # key=value pairs in this fixed order:
 #   test-queue: slots=<N> load_ceiling=<X> load1=<X|unknown> serving=<N>
-#     waiting=<N> stale=<N> spool=<path>
+#     waiting=<N> stale=<N> spool=<path> hard_load_ceiling=<X>
 # (one physical line), then one line per live ticket, served tickets first:
 #   serving ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
 #   waiting position=<N> ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
@@ -49,16 +75,28 @@
 #   ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/test-queue
 # FM_TEST_QUEUE_DIR overrides it. The spool holds tickets/<N> (one key=value
 # file per ticket), next (the ticket counter), lock (an atomically published
-# owner directory that serializes every change to the line), and workloads.tsv
+# owner directory that serializes every change to the line), last-admit (epoch
+# of the latest busy-band `admit`), and workloads.tsv
 # (the workload record below).
 #
-# Configuration: slots=<N> / load_ceiling=<X> lines in $SPOOL/config.
+# Configuration: key=value lines in $SPOOL/config.
 # Blank lines and # comments are ignored. All callers use this shared file;
 # per-process slots, ceiling, and config-path overrides are not supported.
-# Defaults: slots=2, load_ceiling=16.
+# Defaults scale with online logical CPUs (getconf _NPROCESSORS_ONLN, else
+# sysctl hw.ncpu; under FM_TEST_SEAM=1, only FM_TEST_QUEUE_CPUS):
+#   slots=2
+#   load_ceiling=<cpus> (fallback 16 when CPU count is unreadable)
+#   hard_load_ceiling=<2 * cpus> (fallback 32 when CPU count is unreadable)
+#   offload_threshold=<max(1, cpus / 2)> (fallback 8 when CPU count is unreadable)
+#   admit_cooldown=15 (non-negative integer seconds; 0 disables busy-band stagger)
+# When only load_ceiling is set above the default hard_load_ceiling,
+# hard_load_ceiling rises to load_ceiling; when only hard_load_ceiling is set
+# below the default load_ceiling, load_ceiling lowers to hard_load_ceiling;
+# setting both with hard_load_ceiling < load_ceiling is rejected (exit 125).
 # Optional remote_hosts is a comma-separated list of SSH aliases (for example
-# m3,hetzner). offload_threshold defaults to 8. Above that load, the head ticket
-# with a free slot first tries those hosts in order, with noninteractive SSH.
+# m3,hetzner). Above offload_threshold (or at or above hard_load_ceiling), the
+# head ticket with a free slot first tries those hosts in order, with
+# noninteractive SSH.
 # offload_projects is a comma-separated list of project names, matched against
 # the last path segment of the caller checkout's origin URL without .git; it
 # defaults to firstmate, whose suites are self-contained Bash. A project not on
@@ -206,8 +244,10 @@
 # Exit status: run exits with the command's status, 128+N when a signal N ends
 # the wait or the run, 2 on a usage error, and 125 when the queue itself cannot
 # run the command (invalid configuration, unwritable spool, or a lock that
-# cannot be taken). status exits 0, 2 on a usage error, or 125 on invalid
-# configuration.
+# cannot be taken). admit exits 0 when admitted, 75 when deferred or timed out,
+# 128+N on signal while waiting, 2 on a usage error, and 125 on invalid
+# configuration or unwritable spool/lock. status exits 0, 2 on a usage error, or
+# 125 on invalid configuration.
 set -u
 set +m
 CALLER_LC_ALL_SET=${LC_ALL+x}
@@ -215,7 +255,7 @@ CALLER_LC_ALL=${LC_ALL-}
 export LC_ALL=C
 
 usage() {
-  echo "usage: fm-test-queue.sh run [--label <text>] -- <command> [args...] | status | --help" >&2
+  echo "usage: fm-test-queue.sh run [--label <text>] -- <command> [args...] | admit [--wait [--timeout <secs>]] [--label <text>] | status | --help" >&2
   exit 2
 }
 
@@ -252,13 +292,37 @@ SCRIPT_DIR=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 . "$SCRIPT_DIR/fm-test-queue-remote.sh"
 
 # --- configuration ----------------------------------------------------------
+# Online logical CPU count, or fail when unreadable. Under FM_TEST_SEAM=1, reads
+# only FM_TEST_QUEUE_CPUS so suites stay deterministic across host sizes.
+host_cpus() {
+  local n=""
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    n=${FM_TEST_QUEUE_CPUS:-}
+  else
+    n=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || n=""
+    case "$n" in ''|0*|*[!0-9]*) n=$(sysctl -n hw.ncpu 2>/dev/null) || n="" ;; esac
+  fi
+  case "$n" in ''|0*|*[!0-9]*) return 1 ;; esac
+  [ "${#n}" -le 4 ] || return 1
+  printf '%s\n' "$n"
+}
+
 load_config() {
-  local key value line
+  local key value line cpus="" default_load=16 default_hard=32 default_offload=8
+  local load_set=0 hard_set=0
+  if cpus=$(host_cpus); then
+    default_load=$cpus
+    default_hard=$((cpus * 2))
+    default_offload=$((cpus / 2))
+    [ "$default_offload" -ge 1 ] || default_offload=1
+  fi
   SLOTS=2
-  LOAD_CEILING=16
+  LOAD_CEILING=$default_load
+  HARD_LOAD_CEILING=$default_hard
   REMOTE_HOSTS=""
-  OFFLOAD_THRESHOLD=8
+  OFFLOAD_THRESHOLD=$default_offload
   OFFLOAD_PROJECTS=firstmate
+  ADMIT_COOLDOWN=15
   if [ -f "$CONFIG_FILE" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       line=${line%%#*}
@@ -269,10 +333,12 @@ load_config() {
       [ "$key" != "$line" ] || die "invalid line in $CONFIG_FILE: $line"
       case "$key" in
         slots) SLOTS=$value ;;
-        load_ceiling) LOAD_CEILING=$value ;;
+        load_ceiling) LOAD_CEILING=$value; load_set=1 ;;
+        hard_load_ceiling) HARD_LOAD_CEILING=$value; hard_set=1 ;;
         remote_hosts) REMOTE_HOSTS=$value ;;
         offload_threshold) OFFLOAD_THRESHOLD=$value ;;
         offload_projects) OFFLOAD_PROJECTS=$value ;;
+        admit_cooldown) ADMIT_COOLDOWN=$value ;;
         *) die "unknown key in $CONFIG_FILE: $key" ;;
       esac
     done < "$CONFIG_FILE"
@@ -280,7 +346,16 @@ load_config() {
   POLL=${FM_TEST_QUEUE_POLL:-5}
   { is_uint "$SLOTS" && [ "$SLOTS" -gt 0 ]; } || die "slots must be a positive integer, got '$SLOTS'"
   is_positive_number "$LOAD_CEILING" || die "load_ceiling must be a positive number, got '$LOAD_CEILING'"
+  is_positive_number "$HARD_LOAD_CEILING" || die "hard_load_ceiling must be a positive number, got '$HARD_LOAD_CEILING'"
   is_positive_number "$OFFLOAD_THRESHOLD" || die "offload_threshold must be a positive number, got '$OFFLOAD_THRESHOLD'"
+  is_uint "$ADMIT_COOLDOWN" || die "admit_cooldown must be a non-negative integer, got '$ADMIT_COOLDOWN'"
+  if [ "$hard_set" = 0 ] && awk -v l="$LOAD_CEILING" -v h="$HARD_LOAD_CEILING" 'BEGIN { exit !(l + 0 > h + 0) }'; then
+    HARD_LOAD_CEILING=$LOAD_CEILING
+  elif [ "$load_set" = 0 ] && awk -v l="$LOAD_CEILING" -v h="$HARD_LOAD_CEILING" 'BEGIN { exit !(l + 0 > h + 0) }'; then
+    LOAD_CEILING=$HARD_LOAD_CEILING
+  elif awk -v l="$LOAD_CEILING" -v h="$HARD_LOAD_CEILING" 'BEGIN { exit !(l + 0 > h + 0) }'; then
+    die "hard_load_ceiling ($HARD_LOAD_CEILING) must not be below load_ceiling ($LOAD_CEILING)"
+  fi
   case "$REMOTE_HOSTS" in *[!a-zA-Z0-9@._,-]*|-*|*,-*|,*|*,|*,,*) die "remote_hosts must contain comma-separated SSH aliases" ;; esac
   case "$OFFLOAD_PROJECTS" in *[!a-zA-Z0-9._,-]*|,*|*,|*,,*) die "offload_projects must contain comma-separated project names" ;; esac
   is_positive_number "$POLL" || die "FM_TEST_QUEUE_POLL must be a positive number, got '$POLL'"
@@ -698,9 +773,14 @@ record_append() {  # <epoch> <event> <host> <load1> <status> <reason>
 # --- run --------------------------------------------------------------------
 MY_TICKET=""
 HOLDER_PID="" HOLDER_START=""
+ADMIT_SLEEP_PID=""
 
 cleanup() {
   local load now
+  if [ -n "$ADMIT_SLEEP_PID" ]; then
+    kill "$ADMIT_SLEEP_PID" 2>/dev/null || true
+    ADMIT_SLEEP_PID=""
+  fi
   remote_cleanup
   if [ -n "$MY_TICKET" ]; then
     if ticket_read "$MY_TICKET"; then
@@ -820,12 +900,19 @@ admission_check() {
   else
     load=$(load1) || load=""
     CHECK_LOAD=$load
-    if [ -z "$REMOTE_HOST" ] && [ "$OFFLOAD_LISTED" = 1 ] &&
-      [ -n "$load" ] && awk -v l="$load" -v c="$OFFLOAD_THRESHOLD" 'BEGIN { exit !(l + 0 > c + 0) }'; then
+    if [ -z "$REMOTE_HOST" ] && [ "$OFFLOAD_LISTED" = 1 ] && [ -n "$load" ] &&
+      awk -v l="$load" -v o="$OFFLOAD_THRESHOLD" -v h="$HARD_LOAD_CEILING" 'BEGIN { exit !(l + 0 > o + 0 || l + 0 >= h + 0) }'; then
       WANT_REMOTE=1
     fi
-    # The reserved slot serves the head at any load while nothing is being
-    # served; every further slot still obeys the ceiling.
+    # Even the reserved slot waits once load reaches hard_load_ceiling, unless a
+    # remote host takes the run.
+    if [ -z "$REMOTE_HOST" ] && [ -n "$load" ] && ! awk -v l="$load" -v c="$HARD_LOAD_CEILING" 'BEGIN { exit !(l + 0 < c + 0) }'; then
+      WAIT_REASON="load $load is not below hard_load_ceiling $HARD_LOAD_CEILING"
+      CHECK_REASON=load
+      return
+    fi
+    # The reserved slot serves the head below hard_load_ceiling while nothing is
+    # being served; every further slot still obeys load_ceiling.
     if [ "$serving" -ge 1 ] && [ -z "$REMOTE_HOST" ] && [ -n "$load" ] && ! awk -v l="$load" -v c="$LOAD_CEILING" 'BEGIN { exit !(l + 0 < c + 0) }'; then
       WAIT_REASON="load $load is not below $LOAD_CEILING"
       CHECK_REASON=load
@@ -951,6 +1038,130 @@ cmd_run() {
   finish $?
 }
 
+# --- admit ------------------------------------------------------------------
+admit_route_hint() {
+  if [ -n "$REMOTE_HOSTS" ]; then
+    printf 'route to remote_hosts (%s)' "$REMOTE_HOSTS"
+  else
+    printf 'route to another host'
+  fi
+}
+
+admit_cooldown_take() {  # returns 0 when admitted (updating last-admit), 1 with COOLDOWN_REM when cooling down
+  local now last="" tmp=""
+  COOLDOWN_REM=0
+  (umask 077; mkdir -p "$SPOOL") 2>/dev/null || die "cannot create $SPOOL"
+  chmod 700 "$SPOOL" || die "cannot protect $SPOOL"
+  [ -w "$SPOOL" ] || die "cannot write to $SPOOL"
+  lock_acquire
+  now=$(date +%s)
+  if [ -f "$SPOOL/last-admit" ]; then
+    read -r last 2>/dev/null < "$SPOOL/last-admit" || last=""
+  fi
+  if is_uint "$last" && [ "$last" -le "$now" ] && [ $((now - last)) -lt "$ADMIT_COOLDOWN" ]; then
+    COOLDOWN_REM=$((ADMIT_COOLDOWN - (now - last)))
+    lock_release
+    return 1
+  fi
+  tmp="$SPOOL/last-admit.tmp.$$"
+  if ! (umask 077; printf '%s\n' "$now" > "$tmp" && mv -f "$tmp" "$SPOOL/last-admit"); then
+    rm -f "$tmp"
+    lock_release
+    die "cannot write $SPOOL/last-admit"
+  fi
+  lock_release
+  return 0
+}
+
+cmd_admit() {
+  local wait_mode=0 timeout="" timeout_set=0 label="heavy-run"
+  local hosts_field load reason="" msg="" last_reason="" start_epoch deadline=0 now sleep_for rem
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --wait) wait_mode=1; shift ;;
+      --timeout) [ $# -ge 2 ] || usage; timeout=$2; timeout_set=1; shift 2 ;;
+      --label) [ $# -ge 2 ] || usage; label=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  if [ "$timeout_set" = 1 ]; then
+    [ "$wait_mode" = 1 ] || usage
+    is_uint "$timeout" || usage
+  else
+    timeout=0
+  fi
+  [ -n "$label" ] || label="heavy-run"
+  label=$(printf '%s' "$label" | tr '\n\r' '  ')
+  load_config
+  hosts_field=${REMOTE_HOSTS:-none}
+
+  trap cleanup EXIT
+  trap 'finish 130' INT
+  trap 'finish 143' TERM
+  trap 'finish 129' HUP
+  trap 'finish 131' QUIT
+
+  start_epoch=$(date +%s)
+  [ "$timeout" -gt 0 ] && deadline=$((start_epoch + timeout))
+
+  while :; do
+    load=$(load1) || load=""
+    if [ -z "$load" ]; then
+      echo "fm-test-queue: warning: load probe failed; admitting $label" >&2
+      echo "test-queue-admit: verdict=admit reason=probe-unavailable load1=unknown hard_load_ceiling=$HARD_LOAD_CEILING remote_hosts=$hosts_field spool=$SPOOL"
+      finish 0
+    fi
+    if ! awk -v l="$load" -v h="$HARD_LOAD_CEILING" 'BEGIN { exit !(l + 0 < h + 0) }'; then
+      reason=load
+      msg="load $load is at or above hard_load_ceiling $HARD_LOAD_CEILING"
+    elif [ "$ADMIT_COOLDOWN" -gt 0 ] && ! awk -v l="$load" -v c="$LOAD_CEILING" 'BEGIN { exit !(l + 0 < c + 0) }'; then
+      if admit_cooldown_take; then
+        echo "test-queue-admit: verdict=admit reason=ok load1=$load hard_load_ceiling=$HARD_LOAD_CEILING remote_hosts=$hosts_field spool=$SPOOL"
+        finish 0
+      fi
+      reason=cooldown
+      msg="admit cooldown active (${COOLDOWN_REM}s remaining at load $load >= load_ceiling $LOAD_CEILING)"
+    else
+      echo "test-queue-admit: verdict=admit reason=ok load1=$load hard_load_ceiling=$HARD_LOAD_CEILING remote_hosts=$hosts_field spool=$SPOOL"
+      finish 0
+    fi
+
+    if [ "$wait_mode" = 0 ]; then
+      echo "test-queue-admit: verdict=defer reason=$reason load1=$load hard_load_ceiling=$HARD_LOAD_CEILING remote_hosts=$hosts_field spool=$SPOOL"
+      echo "fm-test-queue: deferring $label: $msg; wait or $(admit_route_hint)" >&2
+      finish 75
+    fi
+
+    now=$(date +%s)
+    if [ "$timeout" -gt 0 ] && [ "$now" -ge "$deadline" ]; then
+      echo "test-queue-admit: verdict=defer reason=timeout load1=$load hard_load_ceiling=$HARD_LOAD_CEILING remote_hosts=$hosts_field spool=$SPOOL"
+      echo "fm-test-queue: timed out waiting to admit $label after ${timeout}s: $msg; $(admit_route_hint) or retry later" >&2
+      finish 75
+    fi
+
+    if [ "$reason" != "$last_reason" ]; then
+      last_reason=$reason
+      if [ -n "$REMOTE_HOSTS" ]; then
+        echo "fm-test-queue: waiting to admit $label: $msg (configured remote_hosts: $REMOTE_HOSTS)" >&2
+      else
+        echo "fm-test-queue: waiting to admit $label: $msg" >&2
+      fi
+    fi
+
+    sleep_for=$POLL
+    if [ "$timeout" -gt 0 ]; then
+      rem=$((deadline - now))
+      if awk -v p="$POLL" -v r="$rem" 'BEGIN { exit !(r + 0 < p + 0) }'; then
+        sleep_for=$rem
+      fi
+    fi
+    sleep "$sleep_for" &
+    ADMIT_SLEEP_PID=$!
+    wait "$ADMIT_SLEEP_PID" 2>/dev/null || true
+    ADMIT_SLEEP_PID=""
+  done
+}
+
 # --- status -----------------------------------------------------------------
 cmd_status() {
   local f now serving=0 waiting=0 stale=0 pos=0 load lines_s="" lines_w="" age
@@ -977,13 +1188,14 @@ cmd_status() {
       fi
     done < <(ticket_files)
   fi
-  echo "test-queue: slots=$SLOTS load_ceiling=$LOAD_CEILING load1=$load serving=$serving waiting=$waiting stale=$stale spool=$SPOOL"
+  echo "test-queue: slots=$SLOTS load_ceiling=$LOAD_CEILING load1=$load serving=$serving waiting=$waiting stale=$stale spool=$SPOOL hard_load_ceiling=$HARD_LOAD_CEILING"
   printf '%s%s' "$lines_s" "$lines_w"
 }
 
 case "${1:-}" in
   -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
   run) shift; cmd_run "$@" ;;
+  admit) shift; cmd_admit "$@" ;;
   status) shift; cmd_status "$@" ;;
   *) usage ;;
 esac
