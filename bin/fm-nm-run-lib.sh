@@ -946,6 +946,7 @@ REQUIRED_COLUMNS = {
 KNOWN_RUN_STATUSES = {
     "pending", "running", "fixing", "ci", "awaiting_approval",
     "fix_review", "completed", "failed", "cancelled", "checks_passed_released",
+    "handed_off",
 }
 KNOWN_STEP_STATUSES = {
     "pending", "running", "fixing", "awaiting_approval", "fix_review",
@@ -1177,6 +1178,45 @@ def git_out(args):
 
 
 WT_CANDIDATES = None
+WT_GIT_INFO = None
+
+
+def resolve_git_layout():
+    global WT_GIT_INFO
+    if WT_GIT_INFO is not None:
+        return WT_GIT_INFO
+    top = ""
+    common = ""
+    cur = os.path.abspath(wt)
+    while True:
+        dot_git = os.path.join(cur, ".git")
+        if os.path.isdir(dot_git):
+            top = cur
+            common = dot_git
+            break
+        if os.path.isfile(dot_git):
+            try:
+                first = open(dot_git, "r", encoding="utf-8", errors="replace").readline().strip()
+                if first.startswith("gitdir:"):
+                    gdir = first[7:].strip()
+                    if not os.path.isabs(gdir):
+                        gdir = os.path.normpath(os.path.join(cur, gdir))
+                    top = cur
+                    cfile = os.path.join(gdir, "commondir")
+                    if os.path.isfile(cfile):
+                        crel = open(cfile, "r", encoding="utf-8", errors="replace").readline().strip()
+                        common = crel if os.path.isabs(crel) else os.path.normpath(os.path.join(gdir, crel))
+                    else:
+                        common = gdir
+                    break
+            except OSError:
+                pass
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    WT_GIT_INFO = (top, common)
+    return WT_GIT_INFO
 
 
 def get_worktree_candidates():
@@ -1191,21 +1231,12 @@ def get_worktree_candidates():
             if v and v not in candidates:
                 candidates.append(v)
 
-    top = git_out(["rev-parse", "--show-toplevel"])
+    top, common = resolve_git_layout()
     add_cand(top)
     add_cand(wt)
-    common = git_out(["rev-parse", "--git-common-dir"])
     if common:
-        if not os.path.isabs(common):
-            common = os.path.normpath(os.path.join(top or wt, common))
         if os.path.basename(os.path.normpath(common)) == ".git":
             add_cand(os.path.dirname(os.path.normpath(common)))
-    wt_list = git_out(["worktree", "list", "--porcelain"])
-    if wt_list:
-        for line in wt_list.splitlines():
-            if line.startswith("worktree "):
-                add_cand(line[9:].strip())
-                break
     WT_CANDIDATES = candidates
     return WT_CANDIDATES
 
@@ -1226,11 +1257,8 @@ def nm_layout_repo_ids():
     for cand in get_worktree_candidates():
         if cand:
             paths.append(cand)
-    common = git_out(["rev-parse", "--git-common-dir"])
+    _, common = resolve_git_layout()
     if common:
-        if not os.path.isabs(common):
-            top = git_out(["rev-parse", "--show-toplevel"]) or wt
-            common = os.path.normpath(os.path.join(top, common))
         paths.append(common)
         try:
             paths.append(os.path.realpath(common))
@@ -1370,7 +1398,7 @@ def format_run_detail(run: dict) -> str:
             if isinstance(gdata.get("findings"), list):
                 gate_findings = gdata["findings"]
 
-    is_terminal = raw_st in ("completed", "failed", "cancelled", "checks_passed_released")
+    is_terminal = raw_st in ("completed", "failed", "cancelled", "checks_passed_released", "handed_off")
     if not is_terminal and (awaiting > 0 or gate_step or gate_status in ("awaiting_approval", "fix_review")):
         if awaiting > 0:
             elapsed = max(0, int(now) - awaiting)
@@ -1386,6 +1414,8 @@ def format_run_detail(run: dict) -> str:
             outcome = "failed"
         elif raw_st == "cancelled":
             outcome = "cancelled"
+        elif raw_st == "handed_off":
+            outcome = "handed-off"
         elif raw_st == "checks_passed_released":
             outcome = "checks-passed"
         else:

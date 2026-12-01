@@ -578,18 +578,62 @@ heartbeat_snapshot_run_id() {  # <snapshot-task-json>
 }
 
 heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>]
-  local id=$1 wt=$2 branch=$3 branch_problem=$4 snapshot_run=${5:-} out run_id rc=0 step active=false daemon=""
-  if [ -n "$snapshot_run" ] && [ -n "$branch" ] && [ -z "$branch_problem" ]; then
-    # Crew-state already proved the gate, the branch's runs, and the selection
-    # in this pass; the id-addressed read below still re-checks id and branch.
-    run_id=$snapshot_run
-  else
-    if ! run_id=$(heartbeat_select_run "$id" "$wt" "$branch" "$branch_problem"); then
-      printf '%s\n' "$run_id"
-      return 0
+  local id=$1 wt=$2 branch=$3 branch_problem=$4 snapshot_run=${5:-} out="" run_id="" rc=0 step active=false daemon=""
+  local snap_file="" snap_loaded=0 snap_choice=""
+  if [ -n "$branch" ] && [ -z "$branch_problem" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
+    snap_file=$(fm_nm_status_snapshot_path "$STATE")
+    if fm_nm_snapshot_load_worktree "$wt" "$branch" "$FM_HEARTBEAT_NM_TIMEOUT" 50 "$snap_file" </dev/null \
+      && { [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT" \
+        || fm_nm_head_matches_worktree "$wt" "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")"; }; then
+      snap_loaded=1
     fi
   fi
-  out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status --run "$run_id" </dev/null) || rc=$?
+  if [ "$snap_loaded" -eq 1 ]; then
+    if [ -n "$snapshot_run" ]; then
+      run_id=$snapshot_run
+      if [ "$snapshot_run" = "$NM_SNAPSHOT_SELECTED_ID" ] && [ -n "$NM_SNAPSHOT_SELECTED_OUT" ]; then
+        out=$NM_SNAPSHOT_SELECTED_OUT
+      fi
+    elif [ -z "$NM_SNAPSHOT_SELECTED_ID" ] \
+      && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" current_branch)")" = "$branch" ] \
+      && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" runs_on_current_branch)")" = 0 ]; then
+      printf 'null\n'
+      return 0
+    else
+      snap_choice=$(fm_nm_select_run "$branch" "$NM_SNAPSHOT_OVERVIEW_OUT" "$wt" "$FM_HEARTBEAT_NM_TIMEOUT")
+      case "$snap_choice" in
+        absent)
+          printf 'null\n'
+          return 0
+          ;;
+        selected\|*)
+          run_id=${snap_choice#selected|}
+          run_id=${run_id%%|*}
+          if [ "$run_id" = "$NM_SNAPSHOT_SELECTED_ID" ] && [ -n "$NM_SNAPSHOT_SELECTED_OUT" ]; then
+            out=$NM_SNAPSHOT_SELECTED_OUT
+          fi
+          ;;
+        *)
+          run_id=""
+          ;;
+      esac
+    fi
+  fi
+  if [ -z "$run_id" ]; then
+    if [ -n "$snapshot_run" ] && [ -n "$branch" ] && [ -z "$branch_problem" ]; then
+      # Crew-state already proved the gate, the branch's runs, and the selection
+      # in this pass; the id-addressed read below still re-checks id and branch.
+      run_id=$snapshot_run
+    else
+      if ! run_id=$(heartbeat_select_run "$id" "$wt" "$branch" "$branch_problem"); then
+        printf '%s\n' "$run_id"
+        return 0
+      fi
+    fi
+  fi
+  if [ -z "$out" ]; then
+    out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status --run "$run_id" </dev/null) || rc=$?
+  fi
   if [ "$rc" -ne 0 ] || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")" != "$run_id" ] \
     || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")" != "$branch" ]; then
     heartbeat_note_failure "task $id no-mistakes selected run $run_id unreadable"
