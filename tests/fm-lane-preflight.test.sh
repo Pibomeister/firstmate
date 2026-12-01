@@ -16,6 +16,8 @@ set -u
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$ROOT/bin/fm-classify-lib.sh"
 
 # The runner may itself be a Firstmate launch carrying these names.
 unset TASKS_AXI_BACKEND AK_LIFECYCLE_POLICY AK_LIFECYCLE_SUPERVISOR \
@@ -150,8 +152,8 @@ new_worktree() {  # <name>
 }
 
 row_field() {  # <id> <field>
-  tasks-axi show "$1" --file "$HOME_DIR/data/backlog.md" 2>/dev/null |
-    sed -n "s/^  $2: *//p" | head -1 | sed 's/^"//; s/"$//'
+  FM_HOME="$HOME_DIR" "$ROOT/bin/fm-tasks-axi.sh" show "$1" 2>/dev/null |
+    sed -n "s/^  $2: *//p" | head -1 | jq -Rr '. as $raw | try fromjson catch $raw'
 }
 
 release_hold() {  # <id>
@@ -295,6 +297,8 @@ test_valid_grant_launches_in_reserved_copy() {
   out=$(spawn_ship "$CASE_DIR/unused" lane-v --ak-grant "$grant") || rc=$?
   [ "$rc" -ne 0 ] || fail "a launch whose pane never reaches the copy must fail: $out"
   assert_absent "$HOME_DIR/state/lane-v.meta" "the failed launch published no record"
+  assert_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'lane-preflight\tblocked\t' "a failed launch keeps its preflight blocker open"
+  printf 'blocked [key=separate-check]: still pending\n' >> "$HOME_DIR/state/lane-v.status"
   assert_equals "$copy" "$(reserved_copy lane-v)" "a failed adopted launch keeps the reservation"
   assert_contains "$(cat "$POOL_DIR/1/.fm-slot-owner")" "task=lane-v" "a failed adopted launch keeps the claim"
   assert_not_contains "$(cat "$CASE_DIR/treehouse.log")" "return" "a failed adopted launch returns nothing to the pool"
@@ -305,6 +309,9 @@ test_valid_grant_launches_in_reserved_copy() {
   # must still see none.
   out=$(AK_LIFECYCLE_POLICY=unattended spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
   expect_code 0 "$rc" "a lane with a valid grant must launch from a supervisor under the unattended policy: $out"
+  assert_not_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'lane-preflight\t' "successful dispatch closes its preflight blocker"
+  assert_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'separate-check\tblocked\t' "successful dispatch preserves unrelated blockers"
+  assert_contains "$(tail -1 "$HOME_DIR/state/lane-v.status")" 'resolved [key=lane-preflight]' "successful dispatch appends the matching resolution event"
   assert_equals "worktree=$copy" "$(grep '^worktree=' "$HOME_DIR/state/lane-v.meta")" \
     "the lane launches in the reserved copy"
   assert_grep "$grant" "$HOME_DIR/data/lane-v/launch-brief.md" "a granted lane's launch brief names its grant file"
@@ -465,6 +472,52 @@ test_hold_write_failure_still_notifies() {
   assert_contains "$summary" "fm-spawn.sh lane-h" "the event preserves the spawn command"
   assert_contains "$out" "$summary" "stderr and supervisor event carry the same summary"
   pass "a failed backlog hold still immediately reports the named blocker and resume commands"
+}
+
+test_encoded_hold_and_tool_only_resume() {
+  local out rc=0 override='use codex (investigation)' quoted raw
+  make_case encoded-hold lane-e
+  declare_preflight 'project tool creds false'
+  out=$(spawn_ship "$CASE_DIR/unused" lane-e --dispatch-override "$override") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a resume command containing parentheses must still hold the item: $out"
+  printf -v quoted '%q' "$override"
+  assert_held_naming lane-e "encoded resume command" "--dispatch-override $quoted"
+  raw=$(tasks-axi show lane-e --file "$HOME_DIR/data/backlog.md" |
+    sed -n 's/^  hold_reason: *//p' | jq -Rr '. as $raw | try fromjson catch $raw')
+  assert_contains "$raw" 'fm-hold-v1:' "the backlog consumer reads an encoded stored reason"
+  assert_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-e.status")" $'lane-preflight\tblocked\t' "a tool-only refusal opens a blocker"
+  release_hold lane-e
+  declare_preflight 'project tool creds true'
+  rc=0
+  out=$(spawn_ship "$(new_worktree lane-e)" lane-e --dispatch-override "$override") || rc=$?
+  expect_code 0 "$rc" "a repaired tool-only lane must dispatch: $out"
+  assert_equals '' "$(status_own_open_decisions "$HOME_DIR/state/lane-e.status")" "successful tool-only dispatch closes its blocker"
+  pass "encoded holds preserve parentheses and successful tool-only dispatch closes the blocker"
+}
+
+test_resume_preserves_configuration_override() {
+  local out rc=0 alternate retry pane
+  make_case config-override lane-c
+  alternate="$CASE_DIR/alternate-config"
+  mv "$HOME_DIR/config" "$alternate"
+  mkdir -p "$HOME_DIR/config"
+  printf 'project tool creds false\n' > "$alternate/lane-preflight"
+  pane=$(new_worktree lane-c)
+  out=$(env PATH="$FAKEBIN_DIR:$PATH" HOME="$HOME_DIR/user-home" FM_HOME="$HOME_DIR" \
+    FM_CONFIG_OVERRIDE="$alternate" FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$pane" TMUX=fake,1,0 \
+    "$ROOT/bin/fm-spawn.sh" lane-c "$PROJ_DIR" --mode no-mistakes --yolo off 2>&1) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "the alternate configuration's failed probe must hold the lane: $out"
+  assert_held_naming lane-c "alternate config" "FM_CONFIG_OVERRIDE=$alternate"
+  retry=$(row_field lane-c hold_reason)
+  retry=${retry##* resume: }
+  rc=0
+  out=$(env -i PATH="$FAKEBIN_DIR:$PATH" HOME="$HOME_DIR/user-home" \
+    FM_GATE_REFUSE_BYPASS=1 FM_TEST_SEAM=1 FM_SPAWN_NO_GUARD=1 FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume \
+    FM_FAKE_PANE_PATH="$pane" TMUX=fake,1,0 bash -c "$retry" 2>&1) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a fresh-shell replay must use the same failed probe: $out"
+  assert_held_naming lane-c "replayed config" "missing=tool creds" "FM_CONFIG_OVERRIDE=$alternate"
+  assert_not_launched lane-c "replayed config"
+  pass "a fresh-shell resume retains the effective configuration and its required checks"
 }
 
 test_unreadable_backlog_refuses_before_reserving() {
@@ -663,6 +716,8 @@ test_grant_failures_hold_and_launch_nothing
 test_access_probe_failures
 test_declared_margin_applies
 test_hold_write_failure_still_notifies
+test_encoded_hold_and_tool_only_resume
+test_resume_preserves_configuration_override
 test_unreadable_backlog_refuses_before_reserving
 test_relaunch_keeps_the_grant_and_skips_the_preflight
 test_unsupported_runtime_is_named

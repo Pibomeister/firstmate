@@ -74,6 +74,8 @@ declare -F fm_treehouse_slot_owner_claim >/dev/null 2>&1 || . "$FM_LANE_PREFLIGH
 declare -F fm_tasks_axi_compatible >/dev/null 2>&1 || . "$FM_LANE_PREFLIGHT_LIB_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 declare -F fm_backlog_mutate >/dev/null 2>&1 || . "$FM_LANE_PREFLIGHT_LIB_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-hold-reason-lib.sh
+declare -F fm_hold_reason_encode >/dev/null 2>&1 || . "$FM_LANE_PREFLIGHT_LIB_DIR/fm-hold-reason-lib.sh"
 
 FM_LANE_HELD_EXIT=4
 
@@ -284,7 +286,7 @@ fm_lane_check_tools() {  # <project-dir>
 fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home> <config> <state> <data> <mode> <spawn-command>
   local id=$1 proj=$2 kind=$3 backend=$4 grant=$5 home=$6 config=$7 state=$8 data=$9
   local mode=${10} spawn_command=${11} reason held_note='' item gate grant_usable applies
-  local grant_command='' resume_grant unhold_command
+  local grant_command='' resume_grant unhold_command stored_reason
   FM_LANE_RESERVED_WT=
   FM_LANE_GRANT=
   FM_LANE_FAILURES=()
@@ -358,8 +360,10 @@ fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home>
   reason="$reason resume: $unhold_command; $spawn_command"
   reason=$(printf '%s' "$reason" | tr '\n\r\t' '   ')
   if [ "$applies" = 0 ]; then
-    fm_backlog_mutate "$data" hold "$id" --reason "$reason" --kind external >/dev/null 2>&1 ||
+    if ! stored_reason=$(fm_hold_reason_encode "$reason") ||
+      ! fm_backlog_mutate "$data" hold "$id" --reason "$stored_reason" --kind external >/dev/null 2>&1; then
       held_note="; owner=supervisor; missing=backlog hold; the backlog item is NOT held; repair backlog hold access, then $spawn_command"
+    fi
   else
     held_note="; owner=supervisor; missing=tasks-axi backlog hold; the backlog item is NOT held; record the hold manually, then $spawn_command"
   fi

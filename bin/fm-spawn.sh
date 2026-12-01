@@ -5107,8 +5107,8 @@ fi
 # Lane preflight: bin/fm-lane-preflight-lib.sh owns the contract and exit codes.
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   lane_rc=0
-  printf -v lane_spawn_command 'FM_HOME=%q FM_STATE_OVERRIDE=%q FM_DATA_OVERRIDE=%q bash %q' \
-    "$FM_HOME" "$STATE" "$DATA" "$SCRIPT_DIR/fm-spawn.sh"
+  printf -v lane_spawn_command 'FM_HOME=%q FM_STATE_OVERRIDE=%q FM_DATA_OVERRIDE=%q FM_CONFIG_OVERRIDE=%q bash %q' \
+    "$FM_HOME" "$STATE" "$DATA" "$CONFIG" "$SCRIPT_DIR/fm-spawn.sh"
   lane_skip_grant_arg=0
   for lane_spawn_arg in "$@"; do
     if [ "$lane_skip_grant_arg" = 1 ]; then
@@ -10108,6 +10108,10 @@ if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
 fi
 
 spawn_claim_transition finish || exit 1
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
+  status_own_open_decisions "$STATE/$ID.status" | awk -F '\t' '$1 == "lane-preflight" { found = 1 } END { exit !found }'; then
+  printf 'resolved [key=lane-preflight] [at=%s]: task %s dispatched successfully\n' "$(date +%s)" "$ID" >> "$STATE/$ID.status"
+fi
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 SPAWN_ACCOUNT=
