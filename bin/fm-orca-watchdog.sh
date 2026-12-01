@@ -4,7 +4,7 @@
 #
 # Orca runs the scheduled supervision rounds itself, so when Orca hangs every
 # round silently fails to launch and nothing inside Orca can notice. This
-# script runs outside Orca, every 5 minutes, and does three things:
+# script runs outside Orca, every 5 minutes, and does four things:
 #
 #   1. Health. It asks `orca automations runs --id <id> --limit 20 --json` for
 #      each configured automation, each call under a hard bound. The fleet is
@@ -29,6 +29,18 @@
 #      kill switch file exists; never in --dry-run (which also keeps its own
 #      state file). The restart time is recorded before acting, so an
 #      interrupted restart still counts against the 2-hour limit.
+#   4. Snapshot. Before an alert or a restart that this tick actually sends
+#      or performs, it writes one host snapshot under
+#      ~/Library/Logs/fm-orca-watchdog-snapshots (override with
+#      FM_ORCA_WD_SNAPSHOT_DIR). The file holds uptime and load, vm_stat,
+#      memory_pressure, the top 25 processes by CPU, the top 25 by memory,
+#      process counts for claude, agy, droid, codex, no-mistakes, fm-watch,
+#      node and bun, and free disk. Each of those commands has its own
+#      5-second bound. A failure or a timeout writes a FAILED marker and the
+#      snapshot continues. The directory keeps the last 20 snapshots. A
+#      healthy tick writes none, and so does a suppressed repeat alert.
+#      --dry-run logs snapshot-skipped and writes none. The decision line
+#      records the snapshot path.
 #
 # Every tick writes one decision line, and every action one more line, to the
 # log (default ~/Library/Logs/fm-orca-watchdog.log).
@@ -54,6 +66,7 @@
 # Environment (tests and manual runs):
 #   FM_ORCA_WD_STATE_DIR  state dir (default ~/Library/Application Support/fm-orca-watchdog)
 #   FM_ORCA_WD_LOG        log file
+#   FM_ORCA_WD_SNAPSHOT_DIR  host snapshot directory
 #   FM_ORCA_WD_KILL_SWITCH  restart kill switch file (default <state-dir>/no-restart)
 #   FM_ORCA_WD_NOW        fake clock, epoch seconds
 #   FM_ORCA_WD_TIMEOUT    CLI bound in seconds (default 30)
@@ -78,8 +91,11 @@ APP_BUNDLE_ID=com.stablyai.orca
 APP_MAIN=/Applications/Orca.app/Contents/MacOS/Orca
 STATE_DIR=${FM_ORCA_WD_STATE_DIR:-$HOME/Library/Application Support/fm-orca-watchdog}
 LOG=${FM_ORCA_WD_LOG:-$HOME/Library/Logs/fm-orca-watchdog.log}
+SNAPSHOT_DIR=${FM_ORCA_WD_SNAPSHOT_DIR:-$HOME/Library/Logs/fm-orca-watchdog-snapshots}
 KILL_SWITCH=${FM_ORCA_WD_KILL_SWITCH:-$STATE_DIR/no-restart}
 CLI_TIMEOUT=${FM_ORCA_WD_TIMEOUT:-30}
+SNAPSHOT_BOUND=5
+SNAPSHOT_KEEP=20
 ROUND_WINDOW=${FM_ORCA_WD_ROUND_WINDOW:-2700}
 ALERT_REPEAT=${FM_ORCA_WD_ALERT_REPEAT:-3600}
 HANG_GAP=${FM_ORCA_WD_HANG_GAP:-240}
@@ -346,6 +362,139 @@ restart_block() {
   [ -z "$DRY_RUN" ] || printf 'dry-run'
 }
 
+# 0 when an unhealthy alert would be sent or, in --dry-run, logged as skipped.
+alert_pending() {
+  local alerting last_alert
+  alerting=$(state_get alerting)
+  last_alert=$(state_get last_alert)
+  if [ "$alerting" = 1 ] && [ -n "$last_alert" ] && [ $(( NOW - last_alert )) -lt "$ALERT_REPEAT" ]; then
+    return 1
+  fi
+  return 0
+}
+
+snap_section() {  # <title> <max-lines> <command...>
+  local title=$1 max=$2 out rc=0
+  shift 2
+  printf '== %s ==\n' "$title"
+  out=$(fm_run_timed "$SNAPSHOT_BOUND" "$@" </dev/null 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if fm_timed_out "$rc"; then
+      printf 'FAILED timed-out\n'
+    else
+      printf 'FAILED exit=%s\n' "$rc"
+    fi
+  fi
+  if [ -n "$out" ]; then
+    if [ "$max" -gt 0 ]; then
+      printf '%s\n' "$out" | head -n "$max"
+    else
+      printf '%s\n' "$out"
+    fi
+  fi
+}
+
+snap_process_counts() {
+  local out rc=0
+  printf '== process-counts ==\n'
+  out=$(fm_run_timed "$SNAPSHOT_BOUND" ps -axo comm= </dev/null 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if fm_timed_out "$rc"; then
+      printf 'FAILED timed-out\n'
+    else
+      printf 'FAILED exit=%s\n' "$rc"
+    fi
+  fi
+  printf '%s\n' "$out" | awk '
+BEGIN {
+  n = split("claude agy droid codex no-mistakes fm-watch node bun", names, " ")
+  for (i = 1; i <= n; i++) count[names[i]] = 0
+}
+{
+  b = $0
+  sub(/.*\//, "", b)
+  if (b in count) count[b]++
+}
+END {
+  for (i = 1; i <= n; i++) print names[i], count[names[i]]
+}
+'
+}
+
+write_snapshot() {
+  snap_section uptime 0 uptime
+  snap_section vm_stat 0 vm_stat
+  snap_section memory_pressure 0 memory_pressure
+  snap_section ps-cpu 26 ps -axro pid,pcpu,pmem,rss,comm
+  snap_section ps-mem 26 ps -axmo pid,pmem,pcpu,rss,comm
+  snap_process_counts
+  snap_section disk 0 df -h
+  return 0
+}
+
+prune_snapshots() {
+  local dir=$1
+  [ -d "$dir" ] || return 0
+  find "$dir" -maxdepth 1 -type f -name 'snapshot-*' | sort \
+    | awk -v keep="$SNAPSHOT_KEEP" '{ lines[NR] = $0 } END { for (i = 1; i <= NR - keep; i++) print lines[i] }' \
+    | while IFS= read -r old; do
+        [ -n "$old" ] && rm -f -- "$old"
+      done
+}
+
+# Write one snapshot, or remember that --dry-run skipped it. One per tick.
+note_snapshot() {
+  local file partial
+  [ -n "${SNAPSHOT_NOTED:-}" ] && return 0
+  SNAPSHOT_NOTED=1
+  SNAPSHOT_PATH=
+  if [ -n "$DRY_RUN" ]; then
+    return 0
+  fi
+  mkdir -p "$SNAPSHOT_DIR" || { log_line "snapshot-failed mkdir"; return 0; }
+  file="$SNAPSHOT_DIR/snapshot-$(printf '%010d' "$NOW")"
+  [ ! -e "$file" ] || file="$file-$$"
+  partial="$SNAPSHOT_DIR/.partial.$$"
+  if ! write_snapshot > "$partial"; then
+    rm -f "$partial"
+    log_line "snapshot-failed write"
+    return 0
+  fi
+  if ! mv "$partial" "$file"; then
+    rm -f "$partial"
+    log_line "snapshot-failed rename"
+    return 0
+  fi
+  prune_snapshots "$SNAPSHOT_DIR"
+  SNAPSHOT_PATH=$file
+}
+
+snapshot_note() {
+  if [ -z "${SNAPSHOT_NOTED:-}" ]; then
+    return 0
+  fi
+  if [ -n "$DRY_RUN" ]; then
+    printf ' snapshot-skipped'
+  elif [ -n "${SNAPSHOT_PATH:-}" ]; then
+    printf ' snapshot=%s' "$SNAPSHOT_PATH"
+  fi
+}
+
+emit_alert() {  # <decision> <summary>
+  if alert_pending; then
+    note_snapshot
+  fi
+  log_line "$1$(snapshot_note)"
+  maybe_alert 0 "$2"
+}
+
+emit_restart() {  # <decision> <summary> <reason>
+  note_snapshot
+  log_line "$1$(snapshot_note)"
+  maybe_alert 0 "$2"
+  restart_orca "$3"
+}
+
 maybe_alert() {  # <healthy:0|1> <summary>
   local last_alert alerting
   alerting=$(state_get alerting)
@@ -357,8 +506,8 @@ maybe_alert() {  # <healthy:0|1> <summary>
     fi
     return
   fi
-  last_alert=$(state_get last_alert)
-  if [ "$alerting" = 1 ] && [ -n "$last_alert" ] && [ $(( NOW - last_alert )) -lt "$ALERT_REPEAT" ]; then
+  if ! alert_pending; then
+    last_alert=$(state_get last_alert)
     log_line "alert-suppressed last-alert=$(( NOW - last_alert ))s-ago"
     return
   fi
@@ -371,6 +520,8 @@ maybe_alert() {  # <healthy:0|1> <summary>
 tick() {
   local streak block age main summary prev
   NOW=$(now_epoch)
+  SNAPSHOT_NOTED=
+  SNAPSHOT_PATH=
   AUTOMATIONS=$(config_get AUTOMATIONS)
   [ -n "$AUTOMATIONS" ] || die "no AUTOMATIONS in $STATE_DIR/config; run install first"
   mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
@@ -394,31 +545,30 @@ tick() {
         return 0
       fi
       age=${LAST_ROUND:+$(( NOW - LAST_ROUND ))s-ago}
-      log_line "decision=unhealthy cli=ok last-round=${age:-none} action=alert"
       if [ -n "$LAST_ROUND" ]; then
         summary="Orca answers, but no supervision round finished in the last $(( ROUND_WINDOW / 60 )) min (last: $(( (NOW - LAST_ROUND) / 60 )) min ago)."
       else
         summary="Orca answers, but no supervision round finished in the last $(( ROUND_WINDOW / 60 )) min (last: never seen)."
       fi
-      maybe_alert 0 "$summary"
+      emit_alert "decision=unhealthy cli=ok last-round=${age:-none} action=alert" "$summary"
       return 0
       ;;
     timeout)
       streak=$(note_hang_tick)
       if [ "$streak" -lt 2 ]; then
-        log_line "decision=cli-timeout streak=$streak bound=${CLI_TIMEOUT}s action=alert"
-        maybe_alert 0 "The Orca CLI did not answer within ${CLI_TIMEOUT}s. Orca may be hung."
+        emit_alert "decision=cli-timeout streak=$streak bound=${CLI_TIMEOUT}s action=alert" \
+          "The Orca CLI did not answer within ${CLI_TIMEOUT}s. Orca may be hung."
         return 0
       fi
       block=$(restart_block)
       if [ -n "$block" ]; then
-        log_line "decision=hung streak=$streak action=alert restart-blocked=$block"
-        maybe_alert 0 "Orca looks hung (CLI timed out $streak times in a row). Restart not done: $block."
+        emit_alert "decision=hung streak=$streak action=alert restart-blocked=$block" \
+          "Orca looks hung (CLI timed out $streak times in a row). Restart not done: $block."
         return 0
       fi
-      log_line "decision=hung streak=$streak action=restart"
-      maybe_alert 0 "Orca looks hung (CLI timed out $streak times in a row). Restarting Orca now."
-      restart_orca "cli-timeout-x$streak"
+      emit_restart "decision=hung streak=$streak action=restart" \
+        "Orca looks hung (CLI timed out $streak times in a row). Restarting Orca now." \
+        "cli-timeout-x$streak"
       state_set timeout_streak 0
       return 0
       ;;
@@ -426,11 +576,11 @@ tick() {
       state_set timeout_streak 0
       main=$(appctl pid)
       if [ -n "$main" ]; then
-        log_line "decision=cli-error main=running action=alert"
-        maybe_alert 0 "The Orca CLI failed while Orca is running. Supervision health is unknown."
+        emit_alert "decision=cli-error main=running action=alert" \
+          "The Orca CLI failed while Orca is running. Supervision health is unknown."
       else
-        log_line "decision=cli-error main=absent action=alert"
-        maybe_alert 0 "The Orca CLI failed and Orca's main process is not running. Supervision health is unknown."
+        emit_alert "decision=cli-error main=absent action=alert" \
+          "The Orca CLI failed and Orca's main process is not running. Supervision health is unknown."
       fi
       return 0
       ;;

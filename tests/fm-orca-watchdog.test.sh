@@ -50,6 +50,7 @@ SH
   : > "$W/appctl-calls"
   touch "$W/main-running"
   export FAKE_DIR="$W" FM_ORCA_WD_STATE_DIR="$W/state" FM_ORCA_WD_LOG="$W/wd.log" \
+    FM_ORCA_WD_SNAPSHOT_DIR="$W/snapshots" \
     FM_ORCA_WD_APPCTL="$W/bin/appctl" FM_ORCA_WD_NOTIFY="$W/bin/notify" FM_ORCA_WD_TIMEOUT=1 \
     FM_ORCA_WD_QUIT_GRACE=0 FM_ORCA_WD_TERM_GRACE=0
   unset FM_ORCA_WD_KILL_SWITCH
@@ -396,6 +397,205 @@ test_install_refuses_without_automation() {
   pass "install refuses without an automation id"
 }
 
+# Stand-ins for the host commands a snapshot runs. "fault" makes uptime hang
+# and vm_stat fail; the other commands still answer.
+snapshot_fakes() {  # <ok|fault>
+  local kind=$1
+  mkdir -p "$W/snapbin"
+  if [ "$kind" = fault ]; then
+    cat > "$W/snapbin/uptime" <<'SH'
+#!/bin/sh
+sleep 30
+SH
+    cat > "$W/snapbin/vm_stat" <<'SH'
+#!/bin/sh
+exit 1
+SH
+  else
+    cat > "$W/snapbin/uptime" <<'SH'
+#!/bin/sh
+printf '%s\n' 'uptime-sentinel load'
+SH
+    cat > "$W/snapbin/vm_stat" <<'SH'
+#!/bin/sh
+printf '%s\n' 'vm-sentinel'
+SH
+  fi
+  cat > "$W/snapbin/memory_pressure" <<'SH'
+#!/bin/sh
+printf '%s\n' 'pressure-sentinel'
+SH
+  cat > "$W/snapbin/df" <<'SH'
+#!/bin/sh
+printf '%s\n' 'disk-sentinel free'
+SH
+  cat > "$W/snapbin/ps" <<'SH'
+#!/bin/sh
+case "$*" in
+  *-axro*)
+    printf '%s\n' 'cpu-sentinel'
+    i=0
+    while [ "$i" -lt 30 ]; do
+      printf 'proc %s\n' "$i"
+      i=$((i + 1))
+    done
+    ;;
+  *-axmo*) printf '%s\n' 'mem-sentinel' ;;
+  *comm=*)
+    printf '%s\n' claude claude agy droid codex no-mistakes fm-watch node bun nodejs claude-mem
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$W/snapbin/uptime" "$W/snapbin/vm_stat" "$W/snapbin/memory_pressure" \
+    "$W/snapbin/df" "$W/snapbin/ps"
+}
+
+snap_count() {
+  local n=0 f
+  [ -d "$W/snapshots" ] || { printf '0\n'; return 0; }
+  for f in "$W/snapshots"/snapshot-*; do
+    [ -e "$f" ] || continue
+    n=$((n + 1))
+  done
+  printf '%s\n' "$n"
+}
+
+assert_snapshot_file() {  # <file>
+  local f=$1 h
+  for h in \
+    "== uptime ==" \
+    "== vm_stat ==" \
+    "== memory_pressure ==" \
+    "== ps-cpu ==" \
+    "== ps-mem ==" \
+    "== process-counts ==" \
+    "== disk =="
+  do
+    assert_grep "$h" "$f" "snapshot missing section $h"
+  done
+  assert_grep "uptime-sentinel" "$f" "uptime output missing"
+  assert_grep "vm-sentinel" "$f" "vm_stat output missing"
+  assert_grep "pressure-sentinel" "$f" "memory_pressure output missing"
+  assert_grep "cpu-sentinel" "$f" "CPU list missing"
+  assert_grep "mem-sentinel" "$f" "memory list missing"
+  assert_grep "disk-sentinel" "$f" "disk output missing"
+  assert_grep "proc 24" "$f" "25th CPU process missing"
+  assert_no_grep "proc 25" "$f" "CPU list kept more than 25 processes"
+  assert_grep "claude 2" "$f" "claude was not counted exactly"
+  assert_grep "agy 1" "$f" "agy was not counted exactly"
+  assert_grep "droid 1" "$f" "droid was not counted exactly"
+  assert_grep "codex 1" "$f" "codex was not counted exactly"
+  assert_grep "no-mistakes 1" "$f" "no-mistakes was not counted exactly"
+  assert_grep "fm-watch 1" "$f" "fm-watch was not counted exactly"
+  assert_grep "node 1" "$f" "node was not counted exactly"
+  assert_grep "bun 1" "$f" "bun was not counted exactly"
+}
+
+test_snapshot_only_when_an_alert_is_sent() {
+  local snap
+  setup
+  snapshot_fakes ok
+  printf json > "$W/orca-mode"
+  runs_json "$W/runs.json" completed $((T0 - 600))
+  PATH="$W/snapbin:$PATH" tick_at "$T0"
+  [ "$(snap_count)" = 0 ] || fail "a healthy tick wrote a snapshot"
+  assert_no_grep "snapshot=" "$W/wd.log" "a healthy tick logged a snapshot path"
+  assert_no_grep "snapshot-skipped" "$W/wd.log" "a healthy tick logged snapshot-skipped"
+  runs_json "$W/runs.json" completed $((T0 - 3000))
+  PATH="$W/snapbin:$PATH" tick_at $((T0 + 60)) --dry-run
+  [ "$(snap_count)" = 0 ] || fail "a dry-run wrote a snapshot"
+  assert_grep "snapshot-skipped" "$W/wd.log" "dry-run did not log snapshot-skipped"
+  [ ! -s "$W/alerts" ] || fail "dry-run sent an alert"
+  PATH="$W/snapbin:$PATH" tick_at $((T0 + 120))
+  [ "$(snap_count)" = 1 ] || fail "an unhealthy tick did not write one snapshot"
+  snap=$(snap_list_one)
+  assert_snapshot_file "$snap"
+  assert_grep "decision=unhealthy cli=ok last-round=3120s-ago action=alert snapshot=$snap" "$W/wd.log" \
+    "the decision did not record the snapshot path"
+  PATH="$W/snapbin:$PATH" tick_at $((T0 + 180))
+  [ "$(snap_count)" = 1 ] || fail "a suppressed repeat alert wrote another snapshot"
+  assert_grep "alert-suppressed" "$W/wd.log" "the repeat alert was not suppressed"
+  [ "$(count_lines "$W/wd.log" "snapshot=")" = 1 ] || fail "a suppressed tick logged another snapshot"
+  runs_json "$W/runs.json" completed $((T0 + 200))
+  PATH="$W/snapbin:$PATH" tick_at $((T0 + 240))
+  [ "$(snap_count)" = 1 ] || fail "a recovery tick wrote a snapshot"
+  [ "$(count_lines "$W/alerts" "Orca supervision recovered")" = 1 ] || fail "recovery notice missing"
+  pass "a snapshot is written only when an alert is sent, and dry-run skips it"
+}
+
+snap_list_one() {
+  local f found=
+  for f in "$W/snapshots"/snapshot-*; do
+    [ -e "$f" ] || continue
+    [ -z "$found" ] || fail "expected one snapshot, also found $f"
+    found=$f
+  done
+  [ -n "$found" ] || fail "no snapshot file"
+  printf '%s\n' "$found"
+}
+
+test_snapshot_continues_after_a_failed_command() {
+  local snap
+  setup
+  snapshot_fakes fault
+  printf error > "$W/orca-mode"
+  PATH="$W/snapbin:$PATH" tick_at "$T0"
+  snap=$(snap_list_one)
+  assert_grep "== uptime ==" "$snap" "uptime section missing after a timeout"
+  assert_grep "FAILED timed-out" "$snap" "a timed-out command left no marker"
+  assert_grep "== vm_stat ==" "$snap" "vm_stat section missing after a failure"
+  assert_grep "FAILED exit=1" "$snap" "a failed command left no marker"
+  assert_grep "pressure-sentinel" "$snap" "snapshot stopped after a failed command"
+  assert_grep "cpu-sentinel" "$snap" "CPU list missing after a failed command"
+  assert_grep "proc 24" "$snap" "CPU list was not kept after a failed command"
+  assert_no_grep "proc 25" "$snap" "CPU list grew past 25 after a failed command"
+  assert_grep "mem-sentinel" "$snap" "memory list missing after a failed command"
+  assert_grep "claude 2" "$snap" "process counts missing after a failed command"
+  assert_grep "node 1" "$snap" "node count missing after a failed command"
+  assert_grep "disk-sentinel" "$snap" "disk section missing after a failed command"
+  [ "$(count_lines "$snap" "FAILED timed-out")" = 1 ] || fail "timeout marker repeated"
+  [ "$(count_lines "$snap" "FAILED exit=1")" = 1 ] || fail "failure marker repeated"
+  pass "a timed-out or failed snapshot command leaves a marker and the rest continues"
+}
+
+test_snapshot_retention_keeps_last_20() {
+  local i
+  setup
+  snapshot_fakes ok
+  printf error > "$W/orca-mode"
+  i=0
+  while [ "$i" -lt 25 ]; do
+    PATH="$W/snapbin:$PATH" FM_ORCA_WD_ALERT_REPEAT=1 tick_at $((T0 + i))
+    i=$((i + 1))
+  done
+  [ "$(snap_count)" = 20 ] || fail "expected 20 snapshots, found $(snap_count)"
+  [ -f "$W/snapshots/snapshot-$(printf '%010d' $((T0 + 24)))" ] || fail "newest snapshot was deleted"
+  [ -f "$W/snapshots/snapshot-$(printf '%010d' $((T0 + 5)))" ] || fail "the 20th-newest snapshot was deleted"
+  [ ! -e "$W/snapshots/snapshot-$(printf '%010d' "$T0")" ] || fail "the oldest snapshot was kept"
+  [ ! -e "$W/snapshots/snapshot-$(printf '%010d' $((T0 + 4)))" ] || fail "a snapshot older than the last 20 was kept"
+  [ "$(count_lines "$W/alerts" "Orca supervision is down")" = 25 ] || fail "not every retention tick sent an alert"
+  pass "twenty snapshots remain after twenty-five alerts"
+}
+
+test_restart_snapshots_when_the_alert_is_suppressed() {
+  local path
+  setup
+  snapshot_fakes ok
+  printf hang > "$W/orca-mode"
+  touch "$W/quit-works"
+  PATH="$W/snapbin:$PATH" tick_at "$T0"
+  PATH="$W/snapbin:$PATH" tick_at $((T0 + 300))
+  [ "$(snap_count)" = 2 ] || fail "the restart tick did not write its own snapshot"
+  path=$(sed -n 's/.*action=restart snapshot=//p' "$W/wd.log")
+  [ -n "$path" ] && [ -f "$path" ] || fail "restart decision did not record a snapshot path"
+  assert_snapshot_file "$path"
+  assert_grep "alert-suppressed" "$W/wd.log" "the restart tick did not suppress the repeat alert"
+  assert_grep "restart-done reopened=yes" "$W/wd.log" "restart did not finish"
+  [ "$(count_lines "$W/alerts" "did not answer")" = 1 ] || fail "the first timeout did not alert once"
+  pass "a restart writes a snapshot even when its alert is suppressed"
+}
+
 # --- fallback precheck ---
 
 fb_setup() {
@@ -508,6 +708,10 @@ fm_test_run \
   test_fresh_round_survives_other_cli_failure \
   test_install_and_uninstall \
   test_install_refuses_without_automation \
+  test_snapshot_only_when_an_alert_is_sent \
+  test_snapshot_continues_after_a_failed_command \
+  test_snapshot_retention_keeps_last_20 \
+  test_restart_snapshots_when_the_alert_is_suppressed \
   test_fallback_runs_when_quota_out \
   test_fallback_runs_after_two_launch_failures \
   test_fallback_skips_when_primary_launches \
