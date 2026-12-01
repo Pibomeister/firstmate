@@ -691,6 +691,111 @@ test_self_update_source_rewrite_is_skipped() {
   pass "T15 a non-fast-forward self-update source is skipped, never forced"
 }
 
+# --- T16: default origin update reuses primary fetch for standalone clones ---
+test_origin_update_reuses_primary_fetch_for_standalone_clones() {
+  local w out target real_git log origin_fetches
+  w=$(new_world t16)
+  add_sm "$w" sm-linked
+  add_standalone_sm "$w" sm-full
+  # Also cover a standalone clone seeded from $w/main (as fm-home-seed.sh does)
+  # and a standalone clone with no origin remote at all.
+  git clone -q "$w/main" "$w/sm-from-main"
+  printf 'sm-from-main\n' > "$w/sm-from-main/.fm-secondmate-home"
+  {
+    printf 'window=main:fm-sm-from-main\n'
+    printf 'endpoint_task_id=sm-from-main\n'
+    printf 'worktree=%s/sm-from-main\n' "$w"
+    printf 'project=%s/sm-from-main\n' "$w"
+    printf 'kind=secondmate\n'
+    printf 'harness=claude\n'
+    printf 'home=%s/sm-from-main\n' "$w"
+  } > "$w/home/state/sm-from-main.meta"
+  printf 'fm-sm-from-main\n' >> "$w/fake/windows"
+
+  add_standalone_sm "$w" sm-noorigin
+  git -C "$w/sm-noorigin" remote remove origin
+
+  bump_origin "$w" instr
+  target=$(git -C "$w/seed" rev-parse HEAD)
+
+  real_git=$(command -v git)
+  log="$w/git.log"
+  cat > "$w/fakebin/git" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> '$log'
+exec '$real_git' "\$@"
+SH
+  chmod +x "$w/fakebin/git"
+
+  out=$(run_update "$w")
+
+  assert_contains "$out" "firstmate: updated " "primary advanced"
+  assert_contains "$out" "secondmate sm-linked: updated " "linked secondmate advanced"
+  assert_contains "$out" "secondmate sm-full: updated " "standalone origin clone advanced"
+  assert_contains "$out" "secondmate sm-from-main: updated " "standalone clone seeded from primary advanced"
+  assert_contains "$out" "secondmate sm-noorigin: updated " "standalone clone with no origin advanced"
+  assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$target" "primary not at target"
+  assert_equals "$(git -C "$w/sm-linked" rev-parse HEAD)" "$target" "linked mate not at target"
+  assert_equals "$(git -C "$w/sm-full" rev-parse HEAD)" "$target" "standalone origin clone not at target"
+  assert_equals "$(git -C "$w/sm-from-main" rev-parse HEAD)" "$target" "standalone primary-seeded clone not at target"
+  assert_equals "$(git -C "$w/sm-noorigin" rev-parse HEAD)" "$target" "standalone origin-less clone not at target"
+  assert_equals "$(git -C "$w/sm-full" rev-parse origin/main)" "$target" "standalone origin/main tracking ref was not updated"
+  assert_contains "$out" "fm-sm-full" "live standalone clone is routed for restart"
+  assert_contains "$out" "fm-sm-from-main" "live primary-seeded standalone clone is routed for restart"
+  assert_contains "$out" "fm-sm-noorigin" "live origin-less standalone clone is routed for restart"
+
+  origin_fetches=$(grep -c ' fetch origin ' "$log" 2>/dev/null) || true
+  [ "${origin_fetches:-0}" -eq 1 ] \
+    || fail "expected exactly 1 origin fetch across primary + 4 mates, got ${origin_fetches:-0}"
+
+  # Second run (already current): still 1 origin fetch (primary only) and 0 local fetches.
+  : > "$log"
+  out=$(run_update "$w")
+  assert_contains "$out" "secondmate sm-full: already current" "standalone clone already current on second pass"
+  assert_contains "$out" "secondmate sm-noorigin: already current" "origin-less standalone clone already current on second pass"
+  origin_fetches=$(grep -c ' fetch origin ' "$log" 2>/dev/null) || true
+  [ "${origin_fetches:-0}" -eq 1 ] \
+    || fail "already-current rerun must still run only 1 origin fetch, got ${origin_fetches:-0}"
+  local local_fetches
+  local_fetches=$(grep -c ' fetch --quiet --no-tags -- ' "$log" 2>/dev/null) || true
+  [ "${local_fetches:-0}" -eq 0 ] \
+    || fail "already-current standalone clones must run 0 local fetches, got ${local_fetches:-0}"
+  pass "T16 default origin update converges standalone .git clones via primary fetch with 1 origin fetch total"
+}
+
+# --- T17: dirty, diverged, and wrong-branch standalone clones stay untouched ---
+test_origin_update_preserves_unlanded_standalone_clones() {
+  local w out before_dirty before_div before_br
+  w=$(new_world t17)
+  add_standalone_sm "$w" sm-dirty
+  printf 'dirty edit\n' >> "$w/sm-dirty/AGENTS.md"
+  before_dirty=$(git -C "$w/sm-dirty" rev-parse HEAD)
+
+  add_standalone_sm "$w" sm-div
+  printf 'unique\n' > "$w/sm-div/LOCAL.md"
+  git -C "$w/sm-div" add LOCAL.md
+  git -C "$w/sm-div" commit -qm local-only
+  before_div=$(git -C "$w/sm-div" rev-parse HEAD)
+
+  add_standalone_sm "$w" sm-br
+  git -C "$w/sm-br" checkout -q -b feature/wip
+  before_br=$(git -C "$w/sm-br" rev-parse HEAD)
+
+  bump_origin "$w" instr
+  out=$(run_update "$w")
+
+  assert_contains "$out" "secondmate sm-dirty: skipped: dirty working tree" "dirty standalone clone skipped"
+  assert_contains "$out" "secondmate sm-div: skipped: diverged from origin/main; reconciliation required" "diverged standalone clone skipped"
+  assert_contains "$out" "secondmate sm-br: skipped: on feature/wip, expected main" "feature-branch standalone clone skipped"
+  assert_contains "$out" "restart-secondmates: none" "skipped standalone clones are not restarted"
+  assert_contains "$out" "nudge-secondmates: none" "skipped standalone clones are not nudged"
+  assert_equals "$(git -C "$w/sm-dirty" rev-parse HEAD)" "$before_dirty" "dirty standalone HEAD moved"
+  grep -q 'dirty edit' "$w/sm-dirty/AGENTS.md" || fail "dirty standalone edit was discarded"
+  assert_equals "$(git -C "$w/sm-div" rev-parse HEAD)" "$before_div" "diverged standalone HEAD moved"
+  assert_equals "$(git -C "$w/sm-br" rev-parse HEAD)" "$before_br" "feature-branch standalone HEAD moved"
+  pass "T17 dirty, diverged, and feature-branch standalone .git clones are preserved untouched in fm-update"
+}
+
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
 test_bin_only_advance_restarts
@@ -710,5 +815,7 @@ test_primary_update_rebinds_local_watch
 test_self_update_source_follows_branch
 test_self_update_source_refuses_unusable_config
 test_self_update_source_rewrite_is_skipped
+test_origin_update_reuses_primary_fetch_for_standalone_clones
+test_origin_update_preserves_unlanded_standalone_clones
 
 echo "# all fm-update tests passed"
