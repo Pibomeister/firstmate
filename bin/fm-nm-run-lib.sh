@@ -120,7 +120,14 @@ fm_nm_run_bounded() {  # <dir> <timeout_secs> <args...>
 }
 
 fm_nm_run_checked() {  # <dir> <timeout_secs> <args...>
-  fm_nm_run_bounded "$@" 2>/dev/null
+  local _dir=$1 _timeout=$2
+  shift 2
+  if [ -n "${FM_NM_PASS_SNAPSHOT_FILE:-}" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
+    if fm_nm_pass_snapshot_serve "$_dir" "$_timeout" "$FM_NM_PASS_SNAPSHOT_FILE" "$@"; then
+      return 0
+    fi
+  fi
+  fm_nm_run_bounded "$_dir" "$_timeout" "$@" 2>/dev/null
 }
 
 fm_nm_run() {  # <dir> <timeout_secs> <args...>
@@ -1689,4 +1696,303 @@ PY
   done <<< "$out"
   [ "$section" = end ] || return 1
   return 0
+}
+
+# Opt-in pass-scoped read-only fast path for fm_nm_run_checked when a heartbeat
+# pass exports FM_NM_PASS_SNAPSHOT_FILE. Serves read-only `axi`, `axi status`,
+# `axi status --run <id>`, and `axi logs --step ci --run <id> --full` from the
+# validated SQLite status snapshot; returns 1 on any miss or ambiguity so
+# fm_nm_run_checked falls back seamlessly to the no-mistakes CLI.
+fm_nm_pass_snapshot_serve() {  # <dir> <timeout_secs> <snapshot_file> <nm-args...>
+  local wt=$1 timeout_secs=$2 snap_file=$3
+  shift 3
+  local sub="${1:-}" arg2="${2:-}" arg3="${3:-}" arg4="${4:-}" arg5="${5:-}" arg6="${6:-}"
+  local db_path run_id="" mode="" branch=""
+  [ "$sub" = axi ] || return 1
+  if [ "$#" -eq 1 ]; then
+    mode="overview"
+  elif [ "$#" -eq 2 ] && [ "$arg2" = status ]; then
+    mode="status"
+  elif [ "$#" -eq 4 ] && [ "$arg2" = status ] && [ "$arg3" = --run ] && [ -n "$arg4" ]; then
+    mode="status_run"
+    run_id=$arg4
+  elif [ "$#" -eq 6 ] && [ "$arg2" = logs ] && [ "$arg3" = --step ] && [ "$arg4" = ci ] \
+    && [ "$arg5" = --run ] && [ -n "$arg6" ]; then
+    mode="ci_log"
+    run_id=$arg6
+  elif [ "$#" -eq 7 ] && [ "$arg2" = logs ] && [ "$arg3" = --step ] && [ "$arg4" = ci ] \
+    && [ "$arg5" = --run ] && [ -n "$arg6" ] && [ "${7:-}" = --full ]; then
+    mode="ci_log"
+    run_id=$arg6
+  else
+    return 1
+  fi
+  db_path=$(fm_nm_state_db "$wt")
+  [ -f "$db_path" ] && [ -r "$db_path" ] || return 1
+  if [ "$mode" = overview ]; then
+    fm_nm_snapshot_load_worktree "$wt" "" "$timeout_secs" 50 "$snap_file" </dev/null || return 1
+    [ -n "$NM_SNAPSHOT_OVERVIEW_OUT" ] || return 1
+    printf '%s\n' "$NM_SNAPSHOT_OVERVIEW_OUT"
+    return 0
+  fi
+  if [ "$mode" = status ]; then
+    # Read branch directly from .git/HEAD without spawning git
+    branch=$(python3 - "$wt" 2>/dev/null <<'PY'
+import os, sys
+cur = os.path.abspath(sys.argv[1])
+while True:
+  dg = os.path.join(cur, ".git")
+  gdir = None
+  if os.path.isdir(dg):
+    gdir = dg
+  elif os.path.isfile(dg):
+    first = open(dg, "r", encoding="utf-8", errors="replace").readline().strip()
+    if first.startswith("gitdir:"):
+      p = first[7:].strip()
+      gdir = p if os.path.isabs(p) else os.path.normpath(os.path.join(cur, p))
+  if gdir:
+    hf = os.path.join(gdir, "HEAD")
+    if os.path.isfile(hf):
+      head = open(hf, "r", encoding="utf-8", errors="replace").readline().strip()
+      if head.startswith("ref: refs/heads/"):
+        print(head[len("ref: refs/heads/"):])
+    break
+  par = os.path.dirname(cur)
+  if par == cur:
+    break
+  cur = par
+PY
+    ) || branch=""
+    [ -n "$branch" ] || return 1
+    fm_nm_snapshot_load_worktree "$wt" "$branch" "$timeout_secs" 50 "$snap_file" </dev/null || return 1
+    [ -n "$NM_SNAPSHOT_STATUS_OUT" ] || return 1
+    printf '%s\n' "$NM_SNAPSHOT_STATUS_OUT"
+    return 0
+  fi
+  # status_run or ci_log: serve from fresh cached snapshot (populating via snapshot loader if needed)
+  if [ ! -f "$snap_file" ]; then
+    fm_nm_snapshot_load_worktree "$wt" "" "$timeout_secs" 50 "$snap_file" </dev/null || return 1
+  fi
+  fm_nm_bounded "$wt" "$timeout_secs" python3 - \
+    "$mode" "$run_id" "$snap_file" "$db_path" \
+    "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" 2>/dev/null <<'PY'
+import json, os, re, sys, time
+
+mode, run_id, snap_path, db_path, schema_ver_s, user_ver_s, ttl_s = sys.argv[1:]
+expected_schema_ver = int(schema_ver_s)
+expected_user_ver = int(user_ver_s)
+ttl = float(ttl_s)
+now = time.time()
+db_real = os.path.realpath(db_path)
+
+KNOWN_RUN_STATUSES = {
+    "pending", "running", "fixing", "ci", "awaiting_approval",
+    "fix_review", "completed", "failed", "cancelled", "checks_passed_released",
+    "handed_off",
+}
+KNOWN_STEP_STATUSES = {
+    "pending", "running", "fixing", "awaiting_approval", "fix_review",
+    "completed", "failed", "cancelled", "skipped",
+}
+GATE_STEP_STATUSES = ("awaiting_approval", "fix_review")
+GO_DURATION_UNITS = {
+    "ns": 1e-9, "us": 1e-6, "\u00b5s": 1e-6, "\u03bcs": 1e-6,
+    "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0,
+}
+GO_DURATION_PART_RE = re.compile(r"([0-9]*\.?[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)")
+
+def parse_go_duration(text: str) -> float:
+    text = text.strip()
+    if not text:
+        raise ValueError("empty")
+    pos, total = 0, 0.0
+    for m in GO_DURATION_PART_RE.finditer(text):
+        if m.start() != pos:
+            raise ValueError("bad")
+        total += float(m.group(1)) * GO_DURATION_UNITS[m.group(2)]
+        pos = m.end()
+    if pos != len(text):
+        raise ValueError("bad")
+    return total
+
+def load_step_quiet_warning(p: str) -> float:
+    val = "10m"
+    cfg = os.path.join(os.path.dirname(p), "config.yaml")
+    if os.path.isfile(cfg):
+        with open(cfg, "r", encoding="utf-8") as fh:
+            for raw in fh:
+                m = re.match(r"step_quiet_warning\s*:\s*(.*?)\s*(?:#.*)?$", raw.rstrip("\n"))
+                if m:
+                    val = m.group(1).strip().strip("\"'")
+    secs = parse_go_duration(val)
+    if secs <= 0:
+        raise ValueError("bad")
+    return secs
+
+def clean_scalar(val: str) -> str:
+    return val.replace("\r", " ").replace("\n", " ").replace(",", "_").strip()
+
+try:
+    with open(snap_path, "r", encoding="utf-8") as fh:
+        snap = json.load(fh)
+    if (not isinstance(snap, dict)
+            or snap.get("schema_version") != expected_schema_ver
+            or snap.get("db_user_version") != expected_user_ver
+            or snap.get("db_path") != db_real
+            or not isinstance(snap.get("repo_snapshots"), dict)):
+        sys.exit(1)
+
+    target_run = None
+    for entry in snap["repo_snapshots"].values():
+        if not isinstance(entry, dict):
+            continue
+        cap = entry.get("captured_at")
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)):
+            continue
+        age = now - float(cap)
+        if not (-60 <= age <= ttl):
+            continue
+        for r in entry.get("runs") or []:
+            if isinstance(r, dict) and r.get("id") == run_id:
+                target_run = r
+                break
+        if target_run is not None:
+            break
+
+    if target_run is None:
+        sys.exit(1)
+
+    if mode == "ci_log":
+        nm_home = os.path.dirname(db_real)
+        candidates = []
+        for s in target_run.get("steps") or []:
+            if s.get("step_name") == "ci":
+                lp = (s.get("log_path") or "").strip()
+                if lp:
+                    candidates.append(lp)
+        default_log = os.path.join(nm_home, "logs", run_id, "ci.log")
+        if default_log not in candidates:
+            candidates.append(default_log)
+        for path in candidates:
+            if os.path.isfile(path) and os.access(path, os.R_OK):
+                with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                    sys.stdout.write(fh.read())
+                sys.exit(0)
+        sys.exit(1)
+
+    # mode == "status_run"
+    raw_st = target_run.get("status")
+    steps = target_run.get("steps")
+    if raw_st not in KNOWN_RUN_STATUSES or not isinstance(steps, list):
+        sys.exit(1)
+    step_quiet_after = load_step_quiet_warning(db_real)
+    rid = target_run["id"]
+    br = target_run["branch"]
+    st = "completed" if raw_st == "checks_passed_released" else raw_st
+    head_sha = target_run["head_sha"]
+    pr_url = target_run.get("pr_url") or ""
+    awaiting = int(target_run.get("awaiting_agent_since") or 0)
+    gates_json = target_run.get("gates_json") or ""
+
+    lines = [
+        f'id: {json.dumps(rid, ensure_ascii=False)}',
+        f'branch: {json.dumps(br, ensure_ascii=False)}',
+        f'status: {json.dumps(st, ensure_ascii=False)}',
+    ]
+    gate_step = ""
+    gate_status = ""
+    gate_findings = []
+    gate_summary = ""
+    for s in steps:
+        sname = s.get("step_name") or ""
+        sst = s.get("status") or ""
+        if sst not in KNOWN_STEP_STATUSES or not sname or not isinstance(s.get("findings_count"), int):
+            sys.exit(1)
+        if not gate_step and sst in GATE_STEP_STATUSES:
+            gate_step = sname
+            gate_status = sst
+            gate_findings = s.get("gate_findings")
+            gate_summary = s.get("gate_summary") or ""
+            if not isinstance(gate_findings, list):
+                sys.exit(1)
+    if not gate_step and gates_json and gates_json not in ("{}", "[]"):
+        gdata = json.loads(gates_json)
+        if isinstance(gdata, dict):
+            gate_step = str(gdata.get("step") or "")
+            gate_status = str(gdata.get("status") or "")
+            gate_summary = str(gdata.get("summary") or "")
+            if isinstance(gdata.get("findings"), list):
+                gate_findings = gdata["findings"]
+    is_terminal = raw_st in ("completed", "failed", "cancelled", "checks_passed_released", "handed_off")
+    if not is_terminal and (awaiting > 0 or gate_step or gate_status in ("awaiting_approval", "fix_review")):
+        if awaiting > 0:
+            elapsed = max(0, int(now) - awaiting)
+            lines.append(f"awaiting_agent: parked {elapsed}s")
+    lines.append(f'head: {json.dumps(head_sha[:8], ensure_ascii=False)}')
+    lines.append(f'head_sha: {json.dumps(head_sha, ensure_ascii=False)}')
+    if pr_url:
+        lines.append(f'pr: {json.dumps(pr_url, ensure_ascii=False)}')
+    if is_terminal:
+        if raw_st == "failed":
+            outcome = "failed"
+        elif raw_st == "cancelled":
+            outcome = "cancelled"
+        elif raw_st == "handed_off":
+            outcome = "handed-off"
+        elif raw_st == "checks_passed_released":
+            outcome = "checks-passed"
+        else:
+            has_override = any(bool((s.get("override_reason") or "").strip()) for s in steps)
+            has_skip = any(
+                (s.get("step_name") in ("pr", "ci"))
+                and s.get("status") == "skipped"
+                and bool((s.get("skip_reason") or "").strip())
+                for s in steps
+            )
+            outcome = "passed-with-override" if has_override else ("passed-with-skips" if has_skip else "passed")
+        lines.append(f"outcome: {outcome}")
+    if steps:
+        lines.append(f"steps[{len(steps)}]{{step,status,findings,duration_ms}}:")
+        for s in steps:
+            dur = int(s.get("duration_ms") or 0)
+            lines.append(f'  {clean_scalar(s["step_name"])},{clean_scalar(s["status"])},{s["findings_count"]},{dur}')
+    active_steps = [s for s in steps if s.get("status") in ("running", "fixing")]
+    if active_steps and not is_terminal:
+        lines.append(f"active_steps[{len(active_steps)}]{{step,status,round,last_activity}}:")
+        for s in active_steps:
+            last_act = (s.get("last_activity") or "").replace("\r", " ").replace("\n", " ").strip()
+            last_at = int(s.get("last_activity_at") or 0)
+            if "quiet" not in last_act and last_at > 0 and (now - last_at) > step_quiet_after:
+                last_act = f"quiet: {last_act or 'running'}"
+            elif not last_act:
+                last_act = "running"
+            lines.append(
+                f'  {clean_scalar(s["step_name"])},{clean_scalar(s["status"])},starting,{json.dumps(last_act, ensure_ascii=False)}'
+            )
+    if not is_terminal and (gate_step or gate_status in ("awaiting_approval", "fix_review")):
+        lines.append("gate:")
+        if gate_step:
+            lines.append(f'  step: {json.dumps(gate_step, ensure_ascii=False)}')
+        if gate_status:
+            lines.append(f'  status: {json.dumps(gate_status, ensure_ascii=False)}')
+        if gate_summary:
+            lines.append(f'  summary: {json.dumps(gate_summary, ensure_ascii=False)}')
+        if gate_findings:
+            lines.append(f"  findings[{len(gate_findings)}]{{id,severity,file,action,description}}:")
+            for idx, f in enumerate(gate_findings, 1):
+                if not isinstance(f, dict):
+                    continue
+                fid = clean_scalar(str(f.get("id") or f"f{idx}"))
+                sev = clean_scalar(str(f.get("severity") or "warning"))
+                ffile = clean_scalar(str(f.get("file") or ""))
+                raw_act = f.get("action")
+                if raw_act is None:
+                    raw_act = f.get("authority") or ""
+                act = clean_scalar(str(raw_act))
+                desc = str(f.get("description") or "").replace("\r", " ").replace("\n", " ").strip()
+                lines.append(f'    {fid},{sev},{ffile},{act},{json.dumps(desc, ensure_ascii=False)}')
+    print("\n".join(lines))
+except Exception:
+    sys.exit(1)
+PY
 }

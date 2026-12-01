@@ -903,6 +903,7 @@ heartbeat_ready_pr_discovery() {
     env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_PROJECTS_OVERRIDE="$PROJECTS" FM_READY_PR_NOW="$HEARTBEAT_EPOCH" \
     FM_READY_PR_TIMEOUT=$((bound - 5)) \
+    FM_NM_PASS_SNAPSHOT_FILE="$(fm_nm_status_snapshot_path "$STATE")" \
     "$SCRIPT_DIR/fm-ready-pr-discovery.sh" --json </dev/null 2>/dev/null) || rc=$?
   if [ "$rc" -ne 0 ] || [ -z "$out" ] \
     || ! printf '%s' "$out" | jq -e '.schema == "fm-ready-pr-discovery.v1"' >/dev/null 2>&1; then
