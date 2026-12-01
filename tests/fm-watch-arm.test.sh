@@ -1451,11 +1451,15 @@ SH
       || fail "a started arm probed a fresh beacon $probes times in 6 one-second stall checks"
   fi
   is_live_non_zombie "$arm" || fail "the arm ended while its watcher stayed healthy: $(cat "$armout")"
-  # Move the beacon and lock record past the bound, as a watcher that stopped
-  # beating long ago would leave them; the next check must catch it.
+  # Freeze the watcher so it stops beating, then move the beacon and lock
+  # record past the bound, as a watcher that stopped beating long ago would
+  # leave them; the next check must catch it. Without the freeze the live
+  # watcher (FM_POLL=1) re-beats within a second and races the check.
+  kill -STOP "$watcher" 2>/dev/null || fail "could not freeze the started watcher"
   fm_touch_epoch "$(( $(date +%s) - 61 ))" "$state/.last-watcher-beat" "$state/.watch.lock/pid"
   wait_for_exit "$arm" 100
   status=$?
+  kill -CONT "$watcher" 2>/dev/null || true
   expect_code 1 "$status" "a stalled started watcher must close its arm nonzero: $(cat "$armout")"
   assert_contains "$(cat "$armout")" "watcher: FAILED - started watcher pid=$watcher stalled" \
     "the arm must still report the stalled watcher it started"
@@ -1695,8 +1699,25 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
   FM_SECONDMATE_LIVENESS_SECS=1 start_rearm_arm "$home" "$state" "$fakebin" "$dir/owner.out" "$$"
   owner=$ARM_PID
   watcher=$(cat "$state/.watch.lock/pid")
+  # Hold the owner's watcher still, outside its queue locks, while the fixture
+  # row is queued and handled. A running watcher whose poll reaches the row
+  # before the acknowledgement correctly resurfaces it and ends the cycle, so
+  # whether this fixture survived depended on the watcher's poll phase.
+  i=0
+  while :; do
+    kill -STOP "$watcher" 2>/dev/null || fail "fixture: could not freeze the owner's watcher"
+    if [ ! -e "$state/.wake-queue.lock" ] && [ ! -L "$state/.wake-queue.lock" ] \
+      && [ ! -e "$state/.watcher-down.lock" ] && [ ! -L "$state/.watcher-down.lock" ]; then
+      break
+    fi
+    kill -CONT "$watcher" 2>/dev/null || true
+    [ "$i" -lt 100 ] || fail "fixture: the owner's watcher kept its queue locks held"
+    sleep 0.05
+    i=$((i + 1))
+  done
   append_wake "$state" signal take-over "signal: fixture handled by main"
-  ack_wakes "$state" >/dev/null || fail "fixture: could not acknowledge wake"
+  ack_wakes "$state" >/dev/null || { kill -CONT "$watcher" 2>/dev/null; fail "fixture: could not acknowledge wake"; }
+  kill -CONT "$watcher" 2>/dev/null || true
   acknowledged=$(cat "$state/.watcher-down")
   real_rm=$(command -v rm)
   # Only the taking arm gets this shim. Release the real queue lock before
