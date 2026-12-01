@@ -1,0 +1,22 @@
+=== exit codes of refusals (A, B)
+error: task pl1 is already promoted with mode=direct-PR yolo=off branch=fm/pl1 upstream-consent=none; a re-run only retries delivery and must repeat those values
+different mode: exit=1
+different yolo: exit=1
+added upstream consent: exit=1
+different scope: exit=1
+identical scope retry: exit=0 records=1
+
+=== C2: steering inbox unwritable at promotion -> promotion recorded, exit 3; retry after repair delivers exactly once
+promoted pl4 to ship mode=direct-PR yolo=off (teardown protection restored)
+wrote ship instructions for mode=direct-PR: /tmp/fm-lab.AOfBDn/data/pl4/ship-instructions.md
+mkdir: Permission denied
+error: steer not sent to pl4: its inbox record could not be written under /tmp/fm-lab.AOfBDn/state/pl4.inbox
+error: pl4 is promoted, but delivering its ship instructions was not confirmed (fm-send exit 1); re-run this promotion command to retry delivery, which never duplicates a delivered copy
+exit=3 records=0
+kind=ship
+$ same command again (retry)
+task pl4 is already promoted to ship mode=direct-PR yolo=off; the task record is unchanged
+delivered ship instructions to pl4 through its steering inbox (a re-run does not deliver them again)
+exit=0 records=1
+second retry exit=0 records=1
+error: task pl1 is already promoted with mode=direct-PR yolo=off branch=fm/pl1 upstream-consent=none; a re-run only retries delivery and must repeat those values

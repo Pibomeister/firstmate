@@ -1,0 +1,29 @@
+--- delivered body == ship-instructions.md ?
+43c43
+< Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
+\ No newline at end of file
+---
+> Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
+Your scout task has been promoted to a ship task, mode=direct-PR. Your window, worktree, and context stay as they are; only the contract below changes.
+
+# Task
+## Captain's intent
+Fix the widget.
+
+## Firstmate spec
+If these promotion steps were already completed before a relaunch, preserve the existing `fm/pl1` branch and continue from its current state; do not repeat them destructively.
+1. **Veri...
+
+$ re-run identical command while record still pending
+task pl1 is already promoted to ship mode=direct-PR yolo=off; the task record is unchanged
+delivered ship instructions to pl1 through its steering inbox (a re-run does not deliver them again)
+exit=0
+$LAB/state/pl1.inbox/001.msg
+task record unchanged
+
+# worker handles the record (mv into handled/)
+$ re-run identical command after worker handled it
+task pl1 is already promoted to ship mode=direct-PR yolo=off; the task record is unchanged
+delivered ship instructions to pl1 through its steering inbox (a re-run does not deliver them again)
+exit=0
+$LAB/state/pl1.inbox/handled/001.msg
