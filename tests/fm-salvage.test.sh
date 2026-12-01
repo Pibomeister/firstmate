@@ -523,6 +523,28 @@ test_an_untracked_embedded_repository_refuses() {
   pass "an untracked embedded repository refuses with nothing written, wherever it sits"
 }
 
+# A name Git quotes (non-ASCII, or a double quote) still has to refuse. The
+# extra file sorts after the repository, so a check that only looks at the end
+# of the whole listing would miss the repository marker.
+test_a_quoted_untracked_embedded_repository_refuses() {
+  local where name before objects index
+  for where in accent quote; do
+    new_case "embedded-$where"
+    case $where in
+      accent) name='cafés' ;;
+      quote) name='ven"dor' ;;
+    esac
+    add_embedded_repo "$name"
+    printf 'note\n' > "$WT/z.txt"
+    before=$(copy_state)
+    objects=$(object_count)
+    index=$(index_cksum)
+    salvage
+    expect_submodule_refused "$before" "embedded repository ($where)" "$objects" "$index"
+  done
+  pass "an untracked embedded repository whose name Git quotes refuses with nothing written"
+}
+
 test_an_embedded_repository_made_during_the_fetch_refuses() {
   new_case embedded-late
   dirty_copy
@@ -770,6 +792,7 @@ fm_test_run \
   test_a_dirty_submodule_refuses \
   test_a_moved_submodule_commit_refuses \
   test_an_untracked_embedded_repository_refuses \
+  test_a_quoted_untracked_embedded_repository_refuses \
   test_an_embedded_repository_made_during_the_fetch_refuses \
   test_a_staged_parent_blob_refuses \
   test_a_copy_that_changes_during_salvage_refuses \

@@ -134,7 +134,7 @@ orig_branch=$(g symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)
 common=$(g rev-parse --path-format=absolute --git-common-dir) || refuse "the copy's Git folder cannot be read"
 
 refuse_submodules() {
-  local entries
+  local entries untracked entry embedded=0
   entries=$(fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-files --stage) \
     || refuse "the copy's index could not be listed"
   if printf '%s\n' "$entries" | awk '$1 == "160000" { found = 1; exit } END { exit found ? 0 : 1 }'; then
@@ -150,11 +150,16 @@ refuse_submodules() {
   fi
   # Git lists an untracked folder that is its own repository as one entry
   # ending in "/"; git add would record it as a submodule.
-  entries=$(fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-files -o --exclude-standard) \
-    || refuse "the copy's untracked files could not be listed"
-  if printf '%s\n' "$entries" | grep -q '/$'; then
-    refuse "salvage does not handle copies with submodules; nothing was written or removed"
-  fi
+  untracked=$(mktemp "${TMPDIR:-/tmp}/fm-salvage.$$.XXXXXX") || refuse "no scratch file"
+  fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-files -z -o --exclude-standard > "$untracked" \
+    || { rm -f "$untracked"; refuse "the copy's untracked files could not be listed"; }
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      */) embedded=1; break ;;
+    esac
+  done < "$untracked"
+  rm -f "$untracked"
+  [ "$embedded" -eq 0 ] || refuse "salvage does not handle copies with submodules; nothing was written or removed"
 }
 refuse_submodules
 
