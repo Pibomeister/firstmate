@@ -319,11 +319,10 @@
 #   else failed. A relaunch and a --secondmate spawn are never counted against
 #   capacity.
 #   Lane preflight: a fresh ship or scout of a project declared in
-#   config/lane-preflight runs bin/fm-lane-preflight-lib.sh after the capacity
-#   gates and before any brief, endpoint, record, or backlog move. --ak-grant
-#   <file> names the supervisor-issued agent-kit grant for the copy it reserved;
-#   a missing piece holds the backlog item and exits 4. That library owns the
-#   checks, the reservation, its adoption, and the hold.
+#   config/lane-preflight runs bin/fm-lane-preflight-lib.sh before any brief,
+#   endpoint, record, or backlog move; --ak-grant <file> names the
+#   supervisor-issued agent-kit grant for the copy it reserved. That library
+#   owns the checks, the reservation, its adoption, the hold, and exit codes.
 #   Disk alarm: before any lock, brief, endpoint, worktree, record, or backlog
 #   move, a fresh ship or scout runs bin/fm-disk-alarm.sh --gate crew. The human
 #   line stays on stderr and the machine line is discarded. A refusal exits 1
@@ -2487,6 +2486,7 @@ if [ "$RELAUNCH" -eq 1 ] && [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart"
 fi
 if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in */*) false ;; *) true ;; esac then
   [ -z "$LEDGER_CLAIM" ] || { echo 'error: --claim requires a single task' >&2; exit 1; }
+  [ "$AK_GRANT_SET" -eq 0 ] || { echo 'error: --ak-grant names one lane'"'"'s grant and requires a single task' >&2; exit 1; }
   if [ "$KIND" != secondmate ] && [ -z "$HARNESS_ARG" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
@@ -5115,8 +5115,12 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
       LANE_GRANT=$FM_LANE_GRANT
       ;;
     4) exit 4 ;;
+    5)
+      echo "error: this home's backlog item $ID is not dispatchable in state $FM_BACKLOG_ROW_STATE; refusing before creating its endpoint or local copy" >&2
+      exit 1
+      ;;
     *)
-      echo "error: spawn refused: config/lane-preflight could not be applied (line named above); fix it so the captain's lane requirements are known (docs/configuration.md \"Lane preflight\")" >&2
+      echo "error: spawn refused: the lane preflight could not run (reason above); fix it so the captain's lane requirements are known and checkable (docs/configuration.md \"Lane preflight\")" >&2
       exit 1
       ;;
   esac
@@ -5320,6 +5324,8 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   fi
   if [ "$RELAUNCH" -eq 1 ]; then
     BASE_BRANCH=$(fm_meta_get "$RELAUNCH_META" base_branch)
+    # A lane admitted on a supervisor-issued grant keeps running under it.
+    LANE_GRANT=$(fm_meta_get "$RELAUNCH_META" ak_grant)
   elif [ "$BASE_BRANCH_SET" -eq 1 ]; then
     [ -n "$BASE_BRANCH" ] || {
       echo "error: --base-branch requires a branch name" >&2
@@ -8953,7 +8959,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= -v budget_owned="${SPAWN_BUDGET_RECORD:+1}" '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
       if (budget_owned) {
         split("budget_inclusive_hard budget_inclusive_stop budget_fresh_hard budget_fresh_stop budget_launch_at budget_worktree budget_log_root budget_launch_marker budget_launch_fingerprint budget_prior_inclusive budget_prior_fresh budget_started_at", budgets, " ")
@@ -8982,6 +8988,7 @@ preserve_relaunch_meta() {
   [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
+  [ -z "$LANE_GRANT" ] || echo "ak_grant=$LANE_GRANT"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
@@ -9166,10 +9173,6 @@ fi
 # covers the new worker again.
 rm -f -- "$STATE/.crew-stopped-$ID" ||
   echo "warning: could not clear the intentional-stop marker of $ID; the watcher will not auto-relaunch it until state/.crew-stopped-$ID is removed" >&2
-# The published record now owns the adopted copy, so the lane preflight's
-# reservation is spent.
-[ "$SPAWN_LANE_ADOPTED" != 1 ] || rm -f -- "$STATE/$ID.lane-reserve" ||
-  echo "warning: could not remove the spent lane reservation state/$ID.lane-reserve" >&2
 # A dispatch or relaunch keeps the per-task meta lock through launch delivery.
 # The backlog mutation is deliberately the final fallible commit below, so
 # teardown cannot remove a relaunched record while its replacement worker is
@@ -10061,6 +10064,10 @@ trap - HUP INT TERM
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   exit "$SPAWN_BACKLOG_COMMIT_STATUS"
 fi
+# The committed record now owns the adopted copy, so the lane preflight's
+# reservation is spent; a rolled-back dispatch above kept it for the retry.
+[ "$SPAWN_LANE_ADOPTED" != 1 ] || rm -f -- "$STATE/$ID.lane-reserve" ||
+  echo "warning: could not remove the spent lane reservation state/$ID.lane-reserve" >&2
 if [ -n "$SPAWN_DEFERRED_SIGNAL" ]; then
   case "$SPAWN_DEFERRED_SIGNAL" in
   HUP) SPAWN_DEFERRED_SIGNAL_STATUS=129 ;;

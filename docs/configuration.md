@@ -2573,10 +2573,9 @@ my-project ak-grant
 my-project tool aws-creds aws sts get-caller-identity
 ```
 
-`ak-grant` reserves one clean pool copy for the lane, and the supervisor issues the bypass grant bound to that copy and passes it with `fm-spawn.sh --ak-grant <file>`; spawn never issues a grant, and the granted lane starts with the unattended policy cleared so the grant is its authority.
-A GitHub ship also needs push permission for the host's `gh` account, and each `tool` line must exit 0 from the project clone.
-Anything missing launches nothing: the backlog item gets an external hold naming each failed check and the resume action, the spawn exits 4, and the supervisor clears the hold once the piece is supplied, relaying any captain-only credential or approval to the captain.
-A malformed line refuses every fresh spawn of any project with exit 1 until it is fixed.
+`ak-grant` reserves one clean pool copy for the lane, and the supervisor issues the bypass grant bound to that copy and passes it with `fm-spawn.sh --ak-grant <file>`; spawn never issues a grant.
+Anything missing launches nothing and leaves an external hold on the backlog item naming the resume action, which the supervisor clears once the piece is supplied, relaying any captain-only credential or approval to the captain.
+A malformed line refuses every fresh spawn of any project until it is fixed.
 [`bin/fm-lane-preflight-lib.sh`](../bin/fm-lane-preflight-lib.sh) owns the file format, the checks, the reservation and the hold.
 
 ## Crew dispatch profiles (config/crew-dispatch.json)
