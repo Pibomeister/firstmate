@@ -1437,7 +1437,7 @@ Its first line is an ssh destination, such as a host alias for another of this o
 There is no default: with no host configured, a copy that holds unlanded work is not snapshotted and nothing is removed.
 The destination must accept a non-interactive ssh login from this home's account.
 `bin/fm-salvage.sh` owns the remote folder, the checks and the receipt.
-Salvage does not handle a copy that has a submodule, and it refuses that copy with nothing written or removed.
+Salvage does not handle a copy that has a submodule or an untracked folder that is its own repository, and it refuses that copy with nothing written or removed.
 The file is a home-local setting and is not inherited by secondmate homes.
 
 ## PR health monitor (config/pr-health-monitor)
