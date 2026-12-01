@@ -44,12 +44,11 @@
 # Refusals, each before or without touching the copy: an unreadable owner
 # record or copy, a remote that cannot be fetched, a pool slot another task
 # claims, a pending merge, rebase, cherry-pick, revert or bisect, a file over
-# 50 MB, a staged or changed one included, a snapshot over 500 MB, a nested
-# repository whose files would not be saved, a checked-out submodule at any
-# depth with unsaved files, an index that holds a change the worktree does
-# not, no configured host, an
-# existing salvage/<id> holding other content, and any failed check. A refusal
-# after the branch exists leaves the branch, because it only keeps commits.
+# 50 MB, a staged or changed one included, a snapshot over 500 MB, a copy
+# with a submodule (salvage does not handle those, and nothing is written or
+# removed), an index that holds a change the worktree does not, no configured
+# host, an existing salvage/<id> holding other content, and any failed check.
+# A refusal after the branch exists leaves the branch, because it only keeps commits.
 # A copy that is clean and whose head is on a remote needs nothing: the receipt
 # says so and no host is contacted.
 #
@@ -133,6 +132,24 @@ head=$(g rev-parse --verify -q HEAD) || refuse "the copy has no commit"
 orig_branch=$(g symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)
 common=$(g rev-parse --path-format=absolute --git-common-dir) || refuse "the copy's Git folder cannot be read"
 
+refuse_submodules() {
+  local entries
+  entries=$(fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-files --stage) \
+    || refuse "the copy's index could not be listed"
+  if printf '%s\n' "$entries" | awk '$1 == "160000" { found = 1; exit } END { exit found ? 0 : 1 }'; then
+    refuse "salvage does not handle copies with submodules; nothing was written or removed"
+  fi
+  entries=$(fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-tree -r HEAD) \
+    || refuse "the copy's tree could not be listed"
+  if printf '%s\n' "$entries" | awk '$1 == "160000" { found = 1; exit } END { exit found ? 0 : 1 }'; then
+    refuse "salvage does not handle copies with submodules; nothing was written or removed"
+  fi
+  if [ -e "$worktree/.gitmodules" ]; then
+    refuse "salvage does not handle copies with submodules; nothing was written or removed"
+  fi
+}
+refuse_submodules
+
 # Sizes come from the files themselves, before Git stores any of them.
 total=0
 list=$(mktemp "${TMPDIR:-/tmp}/fm-salvage.$$.XXXXXX") || refuse "no scratch file"
@@ -165,51 +182,6 @@ mark_uncommitted() {
     [ -z "$extras" ] || uncommitted=1
   fi
 }
-submodule_state() {  # <dir> sets sub_state to clean, dirty, or error
-  local dir=$1 rc extras
-  fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$dir" -c diff.autoRefreshIndex=false diff --quiet HEAD
-  rc=$?
-  case $rc in
-    0) ;;
-    1) sub_state=dirty; return ;;
-    *) sub_state=error; return ;;
-  esac
-  fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$dir" -c diff.autoRefreshIndex=false diff --cached --quiet
-  rc=$?
-  case $rc in
-    0) ;;
-    1) sub_state=dirty; return ;;
-    *) sub_state=error; return ;;
-  esac
-  extras=$(fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$dir" -c diff.autoRefreshIndex=false ls-files -o --exclude-standard) \
-    || { sub_state=error; return; }
-  if [ -n "$extras" ]; then sub_state=dirty; return; fi
-  sub_state=clean
-}
-walk_submodules() {  # <dir> <prefix> <fail-fn>
-  local dir=$1 prefix=$2 fail=$3 rec mode path sub rel list
-  sub_walk_n=$(( ${sub_walk_n:-0} + 1 ))
-  list="$WORK/subs.$sub_walk_n"
-  fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$dir" ls-files --stage -z > "$list" \
-    || "$fail" "the copy's submodules could not be listed"
-  while IFS= read -r -d '' rec; do
-    mode=${rec%% *}
-    [ "$mode" = 160000 ] || continue
-    path=${rec#*$'\t'}
-    [ -n "$path" ] || continue
-    sub="$dir/$path"
-    [ -e "$sub/.git" ] || continue
-    rel=$path
-    [ -z "$prefix" ] || rel="$prefix/$path"
-    submodule_state "$sub"
-    case $sub_state in
-      clean) ;;
-      dirty) "$fail" "$rel is a submodule with changes that would not be saved" ;;
-      *) "$fail" "the copy's submodules could not be listed" ;;
-    esac
-    walk_submodules "$sub" "$rel" "$fail"
-  done < "$list"
-}
 refuse_unsaved() {  # [fail-fn]
   local fail=${1:-refuse} wt_rc cached_rc staged
   fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" -c diff.autoRefreshIndex=false diff --quiet HEAD
@@ -232,7 +204,6 @@ refuse_unsaved() {  # [fail-fn]
       *) "$fail" "the copy's changes could not be listed" ;;
     esac
   fi
-  walk_submodules "$worktree" "" "$fail"
 }
 require_host() {
   host=$(head -n 1 "$CONFIG/salvage-host" 2>/dev/null | tr -d '[:space:]')
@@ -299,8 +270,6 @@ fi
 GIT_INDEX_FILE=$idx fm_run_timed 600 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" add -A -- . >/dev/null 2>&1 \
   || refuse "the copy's changes could not be staged in a private index"
 tree=$(GIT_INDEX_FILE=$idx g write-tree) || refuse "the snapshot tree could not be written"
-nested=$(g diff-tree -r --no-commit-id HEAD "$tree" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print; exit }')
-[ -z "$nested" ] || refuse "$nested is a nested repository whose files would not be saved"
 if [ "$tree" = "$head_tree" ] && [ "$unpushed" -eq 0 ]; then
   refuse_unsaved
   receipt salvage_branch=none salvage_commit=none snapshot=none bundle=none sha256=none second_copy=none

@@ -92,25 +92,6 @@ add_checked_out_submodule() {
     || fail "the submodule fixture could not be pushed"
 }
 
-# add_nested_submodule: a checked-out submodule inside vendor, recorded in the
-# pushed parent commit, with both checkouts clean.
-add_nested_submodule() {
-  local lib
-  add_checked_out_submodule
-  lib="$(dirname "$H")/nested.git"
-  git_q init -q "$lib"
-  printf 'nest\n' > "$lib/nest.txt"
-  git_q -C "$lib" add nest.txt
-  git_q -C "$lib" commit -q -m nest
-  git_q -c protocol.file.allow=always -C "$WT/vendor" submodule add -q "$lib" nested >/dev/null \
-    || fail "the nested submodule could not be added"
-  git_q -C "$WT/vendor" commit -q -m "add nested"
-  git_q -C "$WT" add vendor
-  git_q -C "$WT" commit -q -m "record nested"
-  git_q -C "$WT" push -q origin fm/task 2>/dev/null \
-    || fail "the nested submodule could not be pushed"
-}
-
 # stage_index_only <repo> <path>: stage a blob, then put the worktree back to
 # HEAD, so the change lives only in the index.
 stage_index_only() {
@@ -120,13 +101,15 @@ stage_index_only() {
   git -C "$repo" show "HEAD:$path" > "$repo/$path"
 }
 
-expect_submodule_refused() {  # <before-state> <what> <object-count>
+expect_submodule_refused() {  # <before-state> <what> <object-count> <index-cksum>
   expect_refused_untouched "$1" "$2"
-  assert_contains "$OUT" "vendor" "$2: the refusal does not name the submodule"
+  assert_contains "$OUT" "does not handle copies with submodules" "$2: the refusal does not say submodules are unsupported"
+  assert_contains "$OUT" "nothing was written or removed" "$2: the refusal does not say nothing was written"
   [ ! -e "$H/data/salvage/task" ] || fail "$2: a salvage directory was created"
   git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "$2: a branch was written"
   [ ! -e "$H/ssh.log" ] || fail "$2: a host was contacted"
   [ "$(object_count)" = "$3" ] || fail "$2: objects were written"
+  [ "$(index_cksum)" = "$4" ] || fail "$2: the index changed"
 }
 
 # dirty_copy: an unpushed commit, a tracked edit, a deleted tracked file, new
@@ -491,11 +474,14 @@ test_a_nested_repository_refuses() {
   printf 'inner\n' > "$WT/vendor/lib/inner.txt"
   git_q -C "$WT/vendor/lib" add inner.txt
   git_q -C "$WT/vendor/lib" commit -q -m inner
-  local before
+  git_q -C "$WT" add vendor/lib >/dev/null 2>&1
+  git_q -C "$WT" commit -q -m "add nested"
+  local before objects index
   before=$(copy_state)
+  objects=$(object_count)
+  index=$(index_cksum)
   salvage
-  expect_refused_untouched "$before" "nested repository"
-  assert_contains "$OUT" "vendor/lib" "the refusal does not name the nested repository"
+  expect_submodule_refused "$before" "nested repository" "$objects" "$index"
   pass "a nested repository whose files would not be saved refuses"
 }
 
@@ -620,66 +606,47 @@ test_a_deleted_remote_branch_does_not_count_as_pushed() {
   pass "a commit whose remote branch was deleted is saved, not treated as pushed"
 }
 
-test_an_untracked_submodule_file_refuses() {
-  new_case sub-untracked
+test_a_clean_submodule_refuses() {
+  new_case sub-clean
   add_checked_out_submodule
-  printf 'extra\n' > "$WT/vendor/new.txt"
-  local before objects
+  local before objects index
   before=$(copy_state)
   objects=$(object_count)
+  index=$(index_cksum)
   salvage
-  expect_submodule_refused "$before" "untracked submodule file" "$objects"
-  pass "an untracked file only inside a submodule is not certified saved"
+  expect_submodule_refused "$before" "clean submodule" "$objects" "$index"
+  pass "a copy with a clean submodule refuses with nothing written"
 }
 
-test_a_tracked_submodule_edit_refuses() {
-  new_case sub-tracked
+test_a_dirty_submodule_refuses() {
+  new_case sub-dirty
   add_checked_out_submodule
   printf 'changed\n' >> "$WT/vendor/lib.txt"
-  local before objects
-  before=$(copy_state)
-  objects=$(object_count)
-  salvage
-  expect_submodule_refused "$before" "tracked submodule edit" "$objects"
-  pass "a tracked edit only inside a submodule is not certified saved"
-}
-
-test_a_parent_edit_and_submodule_file_refuses() {
-  new_case sub-both
-  add_checked_out_submodule
-  printf 'edited\n' >> "$WT/a.txt"
   printf 'extra\n' > "$WT/vendor/new.txt"
-  local before objects
+  local before objects index
   before=$(copy_state)
   objects=$(object_count)
+  index=$(index_cksum)
   salvage
-  expect_submodule_refused "$before" "parent edit plus submodule file" "$objects"
-  pass "a parent edit plus an untracked submodule file is not certified saved"
+  expect_submodule_refused "$before" "dirty submodule" "$objects" "$index"
+  pass "a copy with a dirty submodule refuses with nothing written"
 }
 
-test_a_nested_submodule_file_refuses() {
-  new_case sub-nested
-  add_nested_submodule
-  printf 'secret\n' > "$WT/vendor/nested/secret.txt"
-  local before objects
-  before=$(copy_state)
-  objects=$(object_count)
-  salvage
-  expect_submodule_refused "$before" "nested submodule file" "$objects"
-  assert_contains "$OUT" "vendor/nested" "the refusal does not name the nested submodule"
-  pass "an untracked file inside a nested submodule is not certified saved"
-}
-
-test_a_staged_submodule_blob_refuses() {
-  new_case sub-staged
+test_a_moved_submodule_commit_refuses() {
+  new_case sub-moved
   add_checked_out_submodule
-  stage_index_only "$WT/vendor" lib.txt
-  local before objects
+  printf 'moved\n' >> "$WT/vendor/lib.txt"
+  git_q -C "$WT/vendor" add lib.txt
+  git_q -C "$WT/vendor" commit -q -m moved
+  git_q -C "$WT" add vendor
+  git_q -C "$WT" commit -q -m "move vendor"
+  local before objects index
   before=$(copy_state)
   objects=$(object_count)
+  index=$(index_cksum)
   salvage
-  expect_submodule_refused "$before" "staged submodule blob" "$objects"
-  pass "a staged blob only in a submodule index is not certified saved"
+  expect_submodule_refused "$before" "moved submodule commit" "$objects" "$index"
+  pass "a copy with a moved submodule commit refuses with nothing written"
 }
 
 test_a_staged_parent_blob_refuses() {
@@ -696,57 +663,6 @@ test_a_staged_parent_blob_refuses() {
   [ ! -e "$H/ssh.log" ] || fail "a host was contacted"
   [ "$(object_count)" = "$objects" ] || fail "objects were written"
   pass "a staged blob whose worktree matches HEAD is not certified saved"
-}
-
-test_a_late_submodule_file_refuses() {
-  new_case sub-late
-  add_checked_out_submodule
-  printf 'edited\n' >> "$WT/a.txt"
-  salvage FAKE_SSH_TOUCH="$WT/vendor/late.txt"
-  [ "$RC" -eq 1 ] || fail "a file created in a submodule during upload was certified: $OUT"
-  assert_contains "$OUT" "REFUSED" "no refusal message"
-  assert_contains "$OUT" "vendor" "the refusal does not name the submodule"
-  [ ! -e "$H/data/salvage/task/receipt" ] || fail "a receipt was written"
-  [ -f "$WT/vendor/late.txt" ] || fail "the upload window did not create the submodule file"
-  find "$REMOTE" \( -name '*.bundle' -o -name '*.bundle.tmp' \) | grep -q . \
-    && fail "a second copy was left behind"
-  find "$H/data/salvage/task" -name '*.stage' 2>/dev/null | grep -q . \
-    && fail "the local stage was left behind"
-  pass "an untracked submodule file created during upload is not certified saved"
-}
-
-test_a_clean_nested_submodule_needs_nothing() {
-  new_case sub-nested-clean
-  add_nested_submodule
-  local before
-  before=$(copy_state)
-  salvage
-  [ "$RC" -eq 0 ] || fail "a clean nested submodule was not nothing-to-save: $OUT"
-  [ "$(copy_state)" = "$before" ] || fail "salvage changed the copy"
-  assert_contains "$OUT" "nothing to save" "a clean nested submodule counted as work"
-  assert_equals "$(field result)" verified "receipt result"
-  assert_equals "$(field bundle)" none "bundle"
-  assert_equals "$(field salvage_branch)" none "salvage branch"
-  [ ! -e "$H/ssh.log" ] || fail "ssh was called for a clean nested submodule"
-  git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "a branch was written for a clean nested submodule"
-  pass "a clean nested submodule still needs nothing saved"
-}
-
-test_a_clean_submodule_needs_nothing() {
-  new_case sub-clean
-  add_checked_out_submodule
-  local before
-  before=$(copy_state)
-  salvage
-  [ "$RC" -eq 0 ] || fail "a clean submodule was not nothing-to-save: $OUT"
-  [ "$(copy_state)" = "$before" ] || fail "salvage changed the copy"
-  assert_contains "$OUT" "nothing to save" "a clean submodule counted as work"
-  assert_equals "$(field result)" verified "receipt result"
-  assert_equals "$(field bundle)" none "bundle"
-  assert_equals "$(field salvage_branch)" none "salvage branch"
-  [ ! -e "$H/ssh.log" ] || fail "ssh was called for a clean submodule"
-  git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "a branch was written for a clean submodule"
-  pass "a clean submodule still needs nothing saved"
 }
 
 test_an_unreachable_remote_refuses() {
@@ -777,15 +693,10 @@ fm_test_run \
   test_an_existing_salvage_branch_is_never_moved \
   test_another_tasks_pool_slot_refuses \
   test_a_nested_repository_refuses \
-  test_an_untracked_submodule_file_refuses \
-  test_a_tracked_submodule_edit_refuses \
-  test_a_parent_edit_and_submodule_file_refuses \
-  test_a_nested_submodule_file_refuses \
-  test_a_staged_submodule_blob_refuses \
+  test_a_clean_submodule_refuses \
+  test_a_dirty_submodule_refuses \
+  test_a_moved_submodule_commit_refuses \
   test_a_staged_parent_blob_refuses \
-  test_a_late_submodule_file_refuses \
-  test_a_clean_nested_submodule_needs_nothing \
-  test_a_clean_submodule_needs_nothing \
   test_a_copy_that_changes_during_salvage_refuses \
   test_a_deltified_edit_is_restored \
   test_a_staged_large_file_refuses \
