@@ -1,0 +1,26 @@
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+ok - tmux resume discovers %32 and preserves explicit metadata precedence
+ok - tmux resume discovers old_endpoint and preserves explicit metadata precedence
+ok - orca resume discovers term_new and preserves explicit metadata precedence
+ok - orca resume discovers term_explicit and preserves explicit metadata precedence
+HANDOFF v1 ts=1795913709 event=handoff_started nonce=937deb83561b80398de83fae32b4741f attempt=1 pid=3178418 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795913709 event=handoff_failed nonce=937deb83561b80398de83fae32b4741f attempt=1 pid=3178418 handle=none reason=interrupted
+ok - DRILL interrupt: one failure on stdout and log, predecessor lock retained
+HANDOFF v1 ts=1795913711 event=handoff_started nonce=49f27cc3ccc7e759a0ff67fe60ae7373 attempt=1 pid=3182388 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795913711 event=handoff_failed nonce=49f27cc3ccc7e759a0ff67fe60ae7373 attempt=1 pid=3182388 handle=none reason=error
+ok - DRILL error-exit: one failure on stdout and log, predecessor lock retained
+ok - a handoff that omits an open captain order is refused before any claim, record, or launch
+ok - a failed planned fresh start releases its Stop gate and falls back to auto-compaction
+ok - a launch interrupted before any attempt still records its failure for the surviving session
+ok - a launch interrupted while removing the earlier failure record still records its failure
+ok - supervisor endpoint metadata retains precedence and generation
+ok - a transfer that rolls back after its verdict preserves predecessor leases
+ok - a lease retirement error after commit keeps the committed transfer
+ok - an interruption during lease retirement after commit keeps the committed transfer
+ok - a transfer interrupted after its line-1 write restores predecessor ownership and leases
+ok - a second signal during transaction rollback preserves ownership and releases its locks
+ok - a sidecar-less transfer interrupted after its line-1 write restores the predecessor
+ok - discovery reports only committed endpoints across an uncommitted transfer
+ok - lock endpoints follow supervisor-target precedence for nested and inherited terminals
+not ok - only a verified transfer is a handoff the reset audit records: 

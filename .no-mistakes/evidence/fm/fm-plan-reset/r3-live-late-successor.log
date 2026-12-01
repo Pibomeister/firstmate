@@ -1,0 +1,41 @@
+=== A. timed-out successor is refused, then the armed watcher check ends only its terminal
+lock acquired: harness pid 20891
+HANDOFF v1 ts=1795921808 event=handoff_reject nonce=0123456789abcdef0123456789abcdef attempt=0 pid=27953 handle=term_late reason=missing_claim ident=14a29fdcc8e6bbbec1c966dcc8f591892243a5191a20d65165d7f3f224cc72b4
+armed check present: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-late.jdmB9z/a/state/reset-audit.check.sh
+before: owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+check run 1 (load 156.99 176.40 175.64)
+check run 2 (load 160.50 176.24 175.60)
+check run 3 (load 160.87 175.81 175.46)
+check run 4 (load 155.38 174.17 174.88)
+check run 5 (load 154.95 173.77 174.74)
+check run 6 (load 150.95 172.63 174.33)
+check run 7 (load 150.95 172.63 174.33)
+check run 8 (load 145.99 171.24 173.83)
+after:  owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+outcome: 
+lock dirs left: .lock.acquire 
+cat: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-late.jdmB9z/a/data/handoff-late/0123456789abcdef0123456789abcdef.txt: No such file or directory
+saved screen: 
+check file after sweep: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-late.jdmB9z/a/state/reset-audit.check.sh
+
+=== B. adversarial: successor exited, an unrelated job now runs in that terminal, nonce still on screen
+handoff reconcile: a late successor terminal term_late of a failed handoff attempt was left open (successor_not_proven); it can never own this home, close it by hand when it is not in use
+after: owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+outcome: 1795921881	0123456789abcdef0123456789abcdef	term_late	left	successor_not_proven
+
+=== C. late successor grabs the session lock during the close - reconciler from before-fix-895b240d
+handoff reconcile: ended the late successor terminal term_late of a failed handoff attempt; its last screen is saved at data/handoff-late/0123456789abcdef0123456789abcdef.txt
+lock change output: lock acquired: harness pid 81896
+terminal holding the session lock when the close ran: term_late
+after: owner-terminal-in-lock=term_late term_owner=DEAD term_late=DEAD closes=[close term_late ]
+outcome: 1795921937	0123456789abcdef0123456789abcdef	term_late	retired	nonce_proven
+RESULT: the live session-lock owner's process was killed
+
+=== C. late successor grabs the session lock during the close - reconciler from head-d2709b2c
+handoff reconcile: a late successor terminal term_late of a failed handoff attempt was left open (close_not_verified); it can never own this home, close it by hand when it is not in use
+lock change output: 
+terminal holding the session lock when the close ran: 
+after: owner-terminal-in-lock=term_owner term_owner=DEAD term_late=alive closes=[close term_late ]
+outcome: 1795922050	0123456789abcdef0123456789abcdef	term_late	left	close_not_verified
+RESULT: the closed terminal never owned the session lock
+exit=0

@@ -1,0 +1,75 @@
+fm-test-queue: ticket 3215, position 1: all 2 slot(s) busy
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+fm-test-queue: ticket 3215 served
+Linux x86_64
+npm install exit=0
+0.2.6
+ok - deterministic snapshots preserve the four mission inventories across both reset kinds
+ok - durable dispatch, task Done, recorded answer, and queue progress account for open work
+ok - a durably blocked goal is an accounted dispatch-ledger terminal transition
+ok - a provider switch neither breaks the dispatch ledger nor hides a lost goal
+ok - ledger tail loss cannot reuse an older dispatched event to hide a queued retry
+ok - a vanished in-flight meta fails even when the worker status says done
+ok - a lost goal fails strict mode and remains a recorded failure in report-only mode
+ok - unholding or closing a captain call without its decision record fails
+ok - a recorded release passes and its stale answer cannot conceal loss of a later hold
+ok - Done retention preserves completion and captain-answer evidence
+ok - stale archive evidence cannot hide deleted reused task IDs or captain holds
+ok - silent deletion of a queued backlog item fails with its exact ID
+ok - offline comparison, home isolation, and manifest validation fail closed
+ok - external symlink targets and unsupported backlog backends cannot escape the local audit
+ok - partial TOON, unsupported Beads layouts, and inherited adapter redirects fail closed
+ok - audit log retention is bounded and concurrent writers cannot overwrite it
+ok - durable captain orders must stay open or finish with their done or parked record across a reset
+ok - an order renamed between two directory reads is kept once, in its later state
+ok - a snapshot written before orders were inventoried still compares, and a half-written one does not
+ok - compare --at records the reset time rather than the compare time
+ok - a staged handoff becomes exactly one PASS row stamped with the time of the reset
+ok - a staged snapshot older than 30 minutes is replaced by the launcher and never recorded as a handoff
+ok - the launcher keeps a staged snapshot only when it stays fresh through the whole launch budget
+ok - a launch longer than 30 minutes still records its verified handoff exactly once
+ok - each compaction settles at its own time and a loss is one FAIL row plus one line
+ok - settle --now prints every verdict, and an unreadable reset is kept, reported once, and never recorded
+ok - at most 20 resets wait: a further snapshot is refused until one settles, and a staged handoff is still taken
+ok - settle waits out a task close in progress, respects a held row lock, and removes an orphaned one
+ok - the check is armed only while a reset or a late successor waits, stays silent on PASS, and never touches a foreign check
+ok - the lifecycle commands do nothing for directories outside this home and refuse malformed calls
+== fm-reset-audit exit=0 secs=55
+1..28
+ok - claim is opt-in, exclusive and resumable without replacing its identity
+ok - approval, scope, dependencies, decisions, quota and standing holds refuse claims; in-flight work stays owned
+ok - two claimants and two launch calls produce one worker; a lost response and late replay do not duplicate it
+tests/fm-ledger.test.sh: line 543: 1880379 Killed                  FM_HOME="$HOME_DIR" bash -c '
+    source "$1/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$FM_HOME/state/.spawn-claim-one.lock" || exit 1
+    "$1/bin/fm-ledger.sh" claim-begin claim-one "$2" "$FM_HOME/projects/alpha" || exit 1
+    kill -KILL "$$"
+  ' _ "$ROOT" "$token" > /dev/null 2>&1
+ok - a killed prelaunch dispatcher can be released without reusing its dispatch identity
+ok - a parked source order revokes the claim even when backlog and brief are unchanged
+ok - claim rejects a project symlink outside the home projects root
+ok - a hold arriving after snapshot validation refuses receipt publication
+ok - refused claim publications remove their receipt staging files
+ok - claims start only approved, unheld work recorded by a supervisor in its own home
+ok - supervisor release preserves current ownership and requires proof that a delivered endpoint is gone
+ok - unprepared items do not stall ready work and claim guidance stays inside one home
+ok - spawn claim transitions wait for concurrent claim lock without losing launch completion
+ok - a hold published after claim-launch refuses spawn before worker delivery
+ok - a crash after claim-launch forces relaunch through the delivery-point hold recheck
+ok - a claimant waits for a concurrent claim scan instead of refusing
+ok - intake files each ask as its own queued item, replays retries, and refuses unknown sources
+ok - intake replays only the same source, project, title, and id, and refuses an id that names another item
+ok - public-followup obligations in the ready listing are never counted as ready work
+ok - a failed scheduled evaluation is reported once and retried on the next sweep
+ok - plan groups each project's items by in flight, ready by priority, blocked, and held, and marks short projects
+ok - next prints the next ready item without changing the ledger and exits 3 when nothing is ready
+ok - depth reports every active project below the ready target
+ok - done items are not counted as active or blocked work
+ok - the scheduled check reports a thin ready queue once per check time in the captain's zone
+ok - unfiled lists only open orders that no ledger item records
+ok - handoff writes a self-contained document from the ledger and refuses unfiled orders and delta chains
+ok - arm installs and registers the scheduled check, and min-ready=0 disarms it
+ok - arm and disarm never replace or remove a task's check that shares the ready-depth name
+FM_TEST_COMPLETE
+== fm-ledger exit=0 secs=83

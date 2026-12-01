@@ -1,0 +1,19 @@
+### with tasks-axi on PATH
+Linux x86_64
+ok - verified successor ack transfers the lock; an unprovable predecessor endpoint stays open; discovery follows it
+--- handoff events
+HANDOFF v1 ts=1795918519 event=handoff_started nonce=3c10690bca242ca184e9c50a2ec0ac51 attempt=1 pid=122347 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795918521 event=handoff_ack nonce=3c10690bca242ca184e9c50a2ec0ac51 attempt=0 pid=123864 handle=term_lab_1 reason=lock_transferred
+--- pending reset-audit records
+1795918522-handoff-126402.json
+--- settle
+PASS kind=handoff at=1795918522
+settle exit=0
+--- reset-audit.tsv
+1795918522	handoff	PASS	-
+exit=0
+
+### same case, tasks-axi absent (the host as it is)
+tasks-axi: not found
+not ok - only a verified transfer is a handoff the reset audit records: 
+exit=1

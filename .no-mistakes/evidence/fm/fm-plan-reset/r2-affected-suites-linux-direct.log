@@ -1,0 +1,166 @@
+# Linux x86_64, HEAD d2709b2c, tasks-axi 0.2.6 from a throwaway prefix
+fm-handoff-reconcile exit=1
+fm-ledger exit=0
+fm-sessionstart-nudge exit=1
+fm-reset-audit exit=0
+reconcile-with-stat-order-swapped exit=1
+nudge-with-base-script exit=1
+fm-bootstrap exit=0
+ALLDONE
+
+=== log.fm-bootstrap
+ok - bootstrap reports treehouse lease + tasks-axi/quota-axi bootstrap contracts
+ok - bootstrap: an absent-tool case hides the tool in the fallback base path
+ok - bootstrap separates an absent no-mistakes from one below its version floor
+ok - bootstrap separates an absent gh-axi from one below its version floor
+ok - bootstrap preserves legacy Lavish boards while recommending synchronous reply support
+ok - bootstrap separates an absent tasks-axi from one below its floor or feature probe
+ok - bootstrap separates an absent quota-axi from one below its version floor
+ok - bootstrap requires git with an install instruction
+ok - bootstrap: backend=orca gates the Orca CLI without requiring it on the default backend
+ok - bootstrap: session-provider backends require their own CLI + jq + treehouse, never tmux
+ok - bootstrap: a session-provider backend gates its own CLI, never a false tmux requirement
+ok - bootstrap: Herdr manual-install guidance is never executed as a shell command
+ok - bootstrap: the bundled cmux CLI satisfies the active backend dependency
+ok - bootstrap: unknown resolved backends fail closed with an actionable diagnostic
+ok - bootstrap: JSON-emitting backends require jq (their genuine dep), never tmux
+ok - bootstrap: the treehouse lease check follows the resolved backend's worktree provider
+ok - bootstrap computes a fleet-size-aware default timeout and preserves partial fleet-sync output
+ok - bootstrap keeps the quick 20s default for small fleets
+ok - bootstrap preserves FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT as an explicit override
+ok - bootstrap treats a blank timeout override as unset
+ok - bootstrap computes the timeout before launching fleet sync
+ok - bootstrap keeps routine tasks-axi, harness, dispatch, and already-live liveness confirmations silent
+ok - bootstrap routine contract runs under system /bin/bash
+ok - bootstrap: FM_BOOTSTRAP_NETWORK partitions one run into local and network halves
+ok - bootstrap: every deferred mutating sweep rechecks fleet-lock ownership
+ok - bootstrap: each deferred network phase, secondmate, and clone records its own elapsed time
+ok - bootstrap: the tasks-axi compatibility verdict and reason travel exactly one process hop
+ok - bootstrap surfaces active crew-dispatch rules only as verbose BOOTSTRAP_INFO
+ok - bootstrap arms the PR health monitor only when config/pr-health-monitor exists
+ok - bootstrap records a staged handoff exactly once and arms the reset audit only while one waits
+ok - bootstrap validates preferred_provider with and without resolver opt-in
+ok - bootstrap gates resolver fields and additive harnesses on the typed key or a declared typesafe source
+
+=== log.fm-handoff-reconcile
+1..15
+not ok - the saved screen is owner-only (expected '600', got '  File: "/tmp/fm-handoff-reconcile.kYtCrP/retire/data/handoff-late/0123456789abcdef0123456789abcdef.txt"
+
+=== log.fm-ledger
+1..28
+ok - claim is opt-in, exclusive and resumable without replacing its identity
+ok - approval, scope, dependencies, decisions, quota and standing holds refuse claims; in-flight work stays owned
+ok - two claimants and two launch calls produce one worker; a lost response and late replay do not duplicate it
+ok - a killed prelaunch dispatcher can be released without reusing its dispatch identity
+ok - a parked source order revokes the claim even when backlog and brief are unchanged
+ok - claim rejects a project symlink outside the home projects root
+ok - a hold arriving after snapshot validation refuses receipt publication
+ok - refused claim publications remove their receipt staging files
+ok - claims start only approved, unheld work recorded by a supervisor in its own home
+ok - supervisor release preserves current ownership and requires proof that a delivered endpoint is gone
+ok - unprepared items do not stall ready work and claim guidance stays inside one home
+ok - spawn claim transitions wait for concurrent claim lock without losing launch completion
+ok - a hold published after claim-launch refuses spawn before worker delivery
+ok - a crash after claim-launch forces relaunch through the delivery-point hold recheck
+ok - a claimant waits for a concurrent claim scan instead of refusing
+ok - intake files each ask as its own queued item, replays retries, and refuses unknown sources
+ok - intake replays only the same source, project, title, and id, and refuses an id that names another item
+ok - public-followup obligations in the ready listing are never counted as ready work
+ok - a failed scheduled evaluation is reported once and retried on the next sweep
+ok - plan groups each project's items by in flight, ready by priority, blocked, and held, and marks short projects
+ok - next prints the next ready item without changing the ledger and exits 3 when nothing is ready
+ok - depth reports every active project below the ready target
+ok - done items are not counted as active or blocked work
+ok - the scheduled check reports a thin ready queue once per check time in the captain's zone
+ok - unfiled lists only open orders that no ledger item records
+ok - handoff writes a self-contained document from the ledger and refuses unfiled orders and delta chains
+ok - arm installs and registers the scheduled check, and min-ready=0 disarms it
+ok - arm and disarm never replace or remove a task's check that shares the ready-depth name
+
+=== log.fm-reset-audit
+ok - deterministic snapshots preserve the four mission inventories across both reset kinds
+ok - durable dispatch, task Done, recorded answer, and queue progress account for open work
+ok - a durably blocked goal is an accounted dispatch-ledger terminal transition
+ok - a provider switch neither breaks the dispatch ledger nor hides a lost goal
+ok - ledger tail loss cannot reuse an older dispatched event to hide a queued retry
+ok - a vanished in-flight meta fails even when the worker status says done
+ok - a lost goal fails strict mode and remains a recorded failure in report-only mode
+ok - unholding or closing a captain call without its decision record fails
+ok - a recorded release passes and its stale answer cannot conceal loss of a later hold
+ok - Done retention preserves completion and captain-answer evidence
+ok - stale archive evidence cannot hide deleted reused task IDs or captain holds
+ok - silent deletion of a queued backlog item fails with its exact ID
+ok - offline comparison, home isolation, and manifest validation fail closed
+ok - external symlink targets and unsupported backlog backends cannot escape the local audit
+ok - partial TOON, unsupported Beads layouts, and inherited adapter redirects fail closed
+ok - audit log retention is bounded and concurrent writers cannot overwrite it
+ok - durable captain orders must stay open or finish with their done or parked record across a reset
+ok - an order renamed between two directory reads is kept once, in its later state
+ok - a snapshot written before orders were inventoried still compares, and a half-written one does not
+ok - compare --at records the reset time rather than the compare time
+ok - a staged handoff becomes exactly one PASS row stamped with the time of the reset
+ok - a staged snapshot older than 30 minutes is replaced by the launcher and never recorded as a handoff
+ok - the launcher keeps a staged snapshot only when it stays fresh through the whole launch budget
+ok - a launch longer than 30 minutes still records its verified handoff exactly once
+ok - each compaction settles at its own time and a loss is one FAIL row plus one line
+ok - settle --now prints every verdict, and an unreadable reset is kept, reported once, and never recorded
+ok - at most 20 resets wait: a further snapshot is refused until one settles, and a staged handoff is still taken
+ok - settle waits out a task close in progress, respects a held row lock, and removes an orphaned one
+ok - the check is armed only while a reset or a late successor waits, stays silent on PASS, and never touches a foreign check
+ok - the lifecycle commands do nothing for directories outside this home and refuse malformed calls
+
+=== log.fm-sessionstart-nudge
+ok - fm-sessionstart-nudge: a genuine primary gets one explicitly marked instruction line
+ok - fm-sessionstart-nudge: NO_MISTAKES_GATE is silent
+ok - fm-sessionstart-nudge: .no-mistakes gate common-dir is silent
+ok - fm-sessionstart-nudge: an unmarked linked task worktree is silent
+ok - fm-sessionstart-nudge: a marked linked secondmate home is a primary
+ok - fm-sessionstart-nudge: a checkout without state is silent
+ok - fm-sessionstart-nudge: a lock holder in process ancestry is already run
+# skip: unprivileged PID namespaces are unavailable here, so the namespace pid 1 lock owner is unverified
+not ok - OpenCode exact nudge delivery: expected exit 0, got 1
+
+=== log.nudge-base
+ok - fm-sessionstart-nudge: a genuine primary gets one explicitly marked instruction line
+ok - fm-sessionstart-nudge: NO_MISTAKES_GATE is silent
+ok - fm-sessionstart-nudge: .no-mistakes gate common-dir is silent
+ok - fm-sessionstart-nudge: an unmarked linked task worktree is silent
+ok - fm-sessionstart-nudge: a marked linked secondmate home is a primary
+ok - fm-sessionstart-nudge: a checkout without state is silent
+ok - fm-sessionstart-nudge: a lock holder in process ancestry is already run
+# skip: unprivileged PID namespaces are unavailable here, so the namespace pid 1 lock owner is unverified
+not ok - OpenCode exact nudge delivery: expected exit 0, got 1
+
+=== log.rec2
+1..15
+ok - a late refused successor is ended once, with its nonce proven on screen and the screen saved
+ok - the lock owner, the caller, the captain handle, task endpoints and handoff parties are never ended
+ok - no terminal is touched while a handoff claim or a lock change is in progress
+ok - no session can become the lock owner between the reconciler's last look and its close
+ok - a claim taken after the first guard stops the close and leaves the terminal for a later run
+ok - a foreign, unproven or unclosable terminal is left open and reported once
+ok - only Orca's exact closed or unknown-handle answer is read as gone; every other failure is tried again
+ok - a run cut off between the close and its record is completed and reported by the next run
+ok - a handle refused under several attempts is judged by the newest one this home launched
+ok - refusing a late successor arms the check that ends it, and no other refusal does
+ok - only a refused successor of an attempt this home launched and never acknowledged is a candidate
+ok - a terminal whose screen still shows the nonce is closed only while it runs the refused successor
+ok - a pid reused by another process in the terminal is left alive with its terminal open
+ok - a refused successor records its own harness pid and identity with the reject
+ok - bad arguments are refused and a home with nothing to reconcile is a quiet success
+
+=== log.rec-patched
+1..15
+not ok - the dry run names the terminal it would end (missing: 'retire term_late')
+--- output ---
+
+=== log.rec-patched failure detail
+not ok - the dry run names the terminal it would end (missing: 'retire term_late')
+--- output ---
+
+=== original stat failure
+not ok - the saved screen is owner-only (expected '600', got '  File: "/tmp/fm-handoff-reconcile.kYtCrP/retire/data/handoff-late/0123456789abcdef0123456789abcdef.txt"
+    ID: 641f6f8c8750b4d9 Namelen: 255     Type: ext2/ext3
+Block size: 4096       Fundamental block size: 4096
+Blocks: Total: 241007820  Free: 30762381   Available: 18501441
+Inodes: Total: 61284352   Free: 24545811

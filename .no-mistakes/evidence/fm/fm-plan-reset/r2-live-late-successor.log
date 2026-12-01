@@ -1,0 +1,41 @@
+=== A. timed-out successor is refused, then the armed watcher check ends only its terminal
+lock acquired: harness pid 25699
+HANDOFF v1 ts=1795916340 event=handoff_reject nonce=0123456789abcdef0123456789abcdef attempt=0 pid=28913 handle=term_late reason=missing_claim ident=d794068d3b2e52e9592d824762bfcfc9b35064d96a4c246efb9eedbe7a66cca0
+armed check present: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-late.jIFizJ/a/state/reset-audit.check.sh
+before: owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+check run 1 (load 147.12 150.59 157.35)
+handoff reconcile: ended the late successor terminal term_late of a failed handoff attempt; its last screen is saved at data/handoff-late/0123456789abcdef0123456789abcdef.txt
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/live-late-successor.sh: line 69: 28913 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+after:  owner-terminal-in-lock=term_owner term_owner=alive term_late=DEAD closes=[close term_late ]
+outcome: 1795916344	0123456789abcdef0123456789abcdef	term_late	retired	nonce_proven
+lock dirs left: 
+saved screen: nonce=0123456789abcdef0123456789abcdef refused
+check file after sweep: disarmed
+
+=== B. adversarial: successor exited, an unrelated job now runs in that terminal, nonce still on screen
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/live-late-successor.sh: line 82: 46060 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+handoff reconcile: a late successor terminal term_late of a failed handoff attempt was left open (successor_not_proven); it can never own this home, close it by hand when it is not in use
+after: owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+outcome: 1795916350	0123456789abcdef0123456789abcdef	term_late	left	successor_not_proven
+
+=== C. late successor grabs the session lock during the close - reconciler from before-fix-895b240d
+handoff reconcile: ended the late successor terminal term_late of a failed handoff attempt; its last screen is saved at data/handoff-late/0123456789abcdef0123456789abcdef.txt
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/live-late-successor.sh: line 102: 58880 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+lock change output: lock acquired: harness pid 58880
+terminal holding the session lock when the close ran: term_late
+after: owner-terminal-in-lock=term_late term_owner=DEAD term_late=DEAD closes=[close term_late ]
+outcome: 1795916360	0123456789abcdef0123456789abcdef	term_late	retired	nonce_proven
+RESULT: the live session-lock owner's process was killed
+
+=== C. late successor grabs the session lock during the close - reconciler from head-d2709b2c
+handoff reconcile: ended the late successor terminal term_late of a failed handoff attempt; its last screen is saved at data/handoff-late/0123456789abcdef0123456789abcdef.txt
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/live-late-successor.sh: line 102: 80691 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+lock change output: 
+terminal holding the session lock when the close ran: term_owner
+after: owner-terminal-in-lock=term_owner term_owner=DEAD term_late=DEAD closes=[close term_late ]
+outcome: 1795916439	0123456789abcdef0123456789abcdef	term_late	retired	nonce_proven
+RESULT: the closed terminal never owned the session lock
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/live-late-successor.sh: line 118: 25699 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/live-late-successor.sh: line 118: 42406 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/live-late-successor.sh: line 118: 50504 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+exit=0

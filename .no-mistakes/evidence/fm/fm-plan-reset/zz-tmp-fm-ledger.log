@@ -1,0 +1,3 @@
+1..1
+ok - handoff writes a self-contained document from the ledger and refuses unfiled orders and delta chains
+FM_TEST_COMPLETE

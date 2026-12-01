@@ -1,0 +1,4 @@
+fm-test-queue: ticket 3171, position 3: waiting behind 2 earlier ticket(s)
+fm-test-queue: ticket 3171, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: ticket 3171, position 1: all 2 slot(s) busy
+Terminated: 15

@@ -1,0 +1,4 @@
+Read-only queries against the installed Orca 1.4.280 (no terminal created, written, or closed):
+- `orca diagnostics memory --json`: .result.worktrees[].sessions[] carries sessionId and numeric pid
+- `orca terminal show --terminal <live handle> --json`: .result.terminal has ptyId, connected=true, writable=true; ptyId matches exactly one sweep sessionId
+- `orca terminal show --terminal term_00000000-...`: ok=false, error.code=terminal_handle_stale

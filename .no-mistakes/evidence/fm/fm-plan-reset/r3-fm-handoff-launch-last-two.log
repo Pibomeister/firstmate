@@ -1,0 +1,11 @@
+HANDOFF v1 ts=1795924272 event=handoff_started nonce=0c23aae1e109b739c52790f7357505a0 attempt=1 pid=3498 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795924273 event=handoff_reject nonce=0c23aae1e109b739c52790f7357505a0 attempt=0 pid=13660 handle=term_lab_1 reason=expired_claim ident=025309cdcf0811b38d472866a3f15e041eac138bb5d474935f43b66c4c36a9fc
+HANDOFF v1 ts=1795924311 event=handoff_retry nonce=2796db1b5a88ce0061da0872a4cb0703 attempt=2 pid=3498 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795924312 event=handoff_reject nonce=2796db1b5a88ce0061da0872a4cb0703 attempt=0 pid=60051 handle=term_lab_2 reason=expired_claim ident=1468e2e5cf9ce71f140b602cde53ca199fdb505dc3d6a23f8bd9a2053bafb265
+HANDOFF v1 ts=1795924350 event=handoff_failed nonce=2796db1b5a88ce0061da0872a4cb0703 attempt=2 pid=3498 handle=none reason=deadline
+ok - DRILL expired: failed within lab deadline, retried once, predecessor lock preserved
+HANDOFF v1 ts=1795924360 event=handoff_started nonce=5c0f48811e6847a9019dd054db22f55b attempt=1 pid=116 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795924401 event=handoff_retry nonce=45fdc53a15124359575ec5b46cee2dff attempt=2 pid=116 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795924439 event=handoff_failed nonce=45fdc53a15124359575ec5b46cee2dff attempt=2 pid=116 handle=none reason=deadline
+ok - DRILL hung-launch: failed within lab deadline, retried once, predecessor lock preserved
+exit=0

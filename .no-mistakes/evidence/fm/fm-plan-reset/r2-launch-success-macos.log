@@ -1,0 +1,14 @@
+ok - verified successor ack transfers the lock; an unprovable predecessor endpoint stays open; discovery follows it
+--- launch.out
+successor: harness=claude model=default account=ambient reason=handoff verdict=unknown why=no_valid_claude_snapshot
+HANDOFF v1 ts=1795917253 event=handoff_started nonce=e5ef3af9c200ec2791865dfe88fa8da3 attempt=1 pid=79046 handle=none reason=awaiting_ack
+--- handoff events
+HANDOFF v1 ts=1795917253 event=handoff_started nonce=e5ef3af9c200ec2791865dfe88fa8da3 attempt=1 pid=79046 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795917292 event=handoff_ack nonce=e5ef3af9c200ec2791865dfe88fa8da3 attempt=0 pid=28571 handle=term_lab_1 reason=lock_transferred
+--- pending reset-audit records
+1795917301-handoff-94134.json
+--- settle
+PASS kind=handoff at=1795917301
+settle exit=0
+--- reset-audit.tsv
+1795917301	handoff	PASS	-

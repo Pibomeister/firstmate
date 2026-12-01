@@ -1,0 +1,25 @@
+=== D. slow Orca: the watcher sweep's 9s bound expires while the close is in flight - code d2709b2c
+close was in flight when the sweep bound expired: yes
+after interrupted sweep: owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+claim lock left behind: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-late.E6etcl/d-d2709b2c/state/.lock.acquire  holder alive: no
+after 3 sweeps with a responsive Orca: owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+outcome: 
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/r4-live-interrupted-close.sh: line 46: 77918 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+next session: lock acquired: harness pid 85949
+claim lock now: none
+handoff reconcile: ended the late successor terminal term_late of a failed handoff attempt; its last screen is saved at data/handoff-late/0123456789abcdef0123456789abcdef.txt
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/r4-live-interrupted-close.sh: line 88: 82490 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+after the lock change + sweeps: term_late=DEAD closes=[close term_late ]
+outcome: 1795925676	0123456789abcdef0123456789abcdef	term_late	retired	nonce_proven
+
+=== D. slow Orca: the watcher sweep's 9s bound expires while the close is in flight - code 895b240d
+close was in flight when the sweep bound expired: yes
+after interrupted sweep: owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+claim lock left behind: none  holder alive: no
+handoff reconcile: ended the late successor terminal term_late of a failed handoff attempt; its last screen is saved at data/handoff-late/0123456789abcdef0123456789abcdef.txt
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/r4-live-interrupted-close.sh: line 79: 18142 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+after 3 sweeps with a responsive Orca: owner-terminal-in-lock=term_owner term_owner=alive term_late=DEAD closes=[close term_late ]
+outcome: 1795925745	0123456789abcdef0123456789abcdef	term_late	retired	nonce_proven
+
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/r4-live-interrupted-close.sh: line 94: 85949 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1
+~/.no-mistakes/evidence/01M8JBQZHBKA8Q6GYNDDD0X0P7/r4-live-interrupted-close.sh: line 94: 15564 Killed: 9               "${clean[@]}" PATH="$W/bin:$PATH" FM_HOME=$H FAKE_ORCA=$O T=$O/$h ROOT=$ROOT N=$N FM_SESSION_ENDPOINT_META=$O/$h/endpoint FM_SUPERVISOR_TARGET=$h claude -c "$2" > /dev/null 2>&1

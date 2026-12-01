@@ -1,0 +1,2 @@
+1..1
+not ok - the late successor terminal is closed despite the dead holder's lock (expected 'term_late', got '')

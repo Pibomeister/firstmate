@@ -1,13 +1,9 @@
-1..10
-ok - a late refused successor is ended once, with its nonce proven on screen and the screen saved
-ok - the lock owner, the caller, the captain handle, task endpoints and handoff parties are never ended
-ok - no terminal is touched while a handoff claim or a lock change is in progress
-ok - a foreign, unproven or unclosable terminal is left open and reported once
-ok - only Orca's exact closed or unknown-handle answer is read as gone; every other failure is tried again
-ok - a run cut off between the close and its record is completed and reported by the next run
-ok - a handle refused under several attempts is judged by the newest one this home launched
-ok - refusing a late successor arms the check that ends it, and no other refusal does
-ok - only a refused successor of an attempt this home launched and never acknowledged is a candidate
-ok - bad arguments are refused and a home with nothing to reconcile is a quiet success
-FM_TEST_COMPLETE
-rc=0 secs=46
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+1..15
+not ok - the saved screen is owner-only (expected '600', got '  File: "/tmp/fm-handoff-reconcile.1wtMZS/retire/data/handoff-late/0123456789abcdef0123456789abcdef.txt"
+    ID: 641f6f8c8750b4d9 Namelen: 255     Type: ext2/ext3
+Block size: 4096       Fundamental block size: 4096
+Blocks: Total: 241007820  Free: 30839152   Available: 18578212
+Inodes: Total: 61284352   Free: 24546312
+600')

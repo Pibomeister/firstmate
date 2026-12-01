@@ -1,0 +1,2 @@
+ok - run wrapper: a lock owner's compact is recorded for the reset audit; a clear or a foreign compact is not
+nudge compaction case exit=0 secs=253

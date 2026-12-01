@@ -1,0 +1,21 @@
+=== A. timed-out successor is refused, then the armed watcher check ends only its terminal
+lock acquired: harness pid 52320
+HANDOFF v1 ts=1795922105 event=handoff_reject nonce=0123456789abcdef0123456789abcdef attempt=0 pid=61428 handle=term_late reason=missing_claim ident=a0b28793cc79ae37dcae246300acd6d0a35bb122523e110be0cb186db56f3a3d
+armed check present: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-late.9h8UdP/a/state/reset-audit.check.sh
+before: owner-terminal-in-lock=term_owner term_owner=alive term_late=alive closes=[]
+check run 1 (load 186.01 161.82 167.47)
+handoff reconcile: ended the late successor terminal term_late of a failed handoff attempt; its last screen is saved at data/handoff-late/0123456789abcdef0123456789abcdef.txt
+after:  owner-terminal-in-lock=term_owner term_owner=alive term_late=DEAD closes=[close term_late ]
+outcome: 1795922122	0123456789abcdef0123456789abcdef	term_late	retired	nonce_proven
+lock dirs left: 
+saved screen: nonce=0123456789abcdef0123456789abcdef refused
+check file after sweep: disarmed
+
+=== C. late successor grabs the session lock during the close - reconciler from head-d2709b2c
+handoff reconcile: ended the late successor terminal term_late of a failed handoff attempt; its last screen is saved at data/handoff-late/0123456789abcdef0123456789abcdef.txt
+lock change output: 
+terminal holding the session lock when the close ran: term_owner
+after: owner-terminal-in-lock=term_owner term_owner=DEAD term_late=DEAD closes=[close term_late ]
+outcome: 1795922189	0123456789abcdef0123456789abcdef	term_late	retired	nonce_proven
+RESULT: the closed terminal never owned the session lock
+exit=0

@@ -1,0 +1,4 @@
+1..15
+ok - a late refused successor is ended once, with its nonce proven on screen and the screen saved
+not ok - a task terminal is kept (expected 'kept task_endpoint', got '')
+reconcile mac (private TMPDIR) exit=1 secs=334

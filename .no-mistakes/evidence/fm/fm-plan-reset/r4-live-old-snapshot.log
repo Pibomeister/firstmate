@@ -1,0 +1,45 @@
+
+$ BASE 0e727125: snapshot (pre-upgrade manifest)
+[exit 0]
+manifest keys: ["backlog","evidence","goals","holds","home","tasks","version"]  evidence keys: ["done","goals","resolutions"]
+
+$ BEFORE FIX a3d4b606: compare old snapshot, intact home
+fm-reset-audit: invalid manifest orders
+[exit 2]
+
+$ HEAD: compare old snapshot, intact home
+PASS kind=handoff
+[exit 0]
+
+$ HEAD: begin claims the old staged snapshot
+[exit 0]
+
+$ HEAD: settle --now
+PASS kind=handoff at=1795925428
+[exit 0]
+
+$ HEAD: a manifest with only one of the two order lists is still refused
+fm-reset-audit: invalid manifest orders
+[exit 2]
+
+$ HEAD: compare old snapshot after the captain hold was deleted
+FAIL kind=handoff DRIFT backlog:hold-one,hold:hold-one
+[exit 1]
+
+$ HEAD: snapshot with an open captain order 1795925431-b065095e
+[exit 0]
+
+$ HEAD: compare, order still open
+PASS kind=compaction
+[exit 0]
+
+$ HEAD: compare after the order file vanished
+FAIL kind=compaction DRIFT order:1795925431-b065095e
+[exit 1]
+
+--- state/reset-audit.tsv
+1795925428	handoff	PASS	-
+1795925428	handoff	PASS	-
+1795925431	handoff	FAIL	backlog:hold-one,hold:hold-one
+1795925433	compaction	PASS	-
+1795925434	compaction	FAIL	order:1795925431-b065095e

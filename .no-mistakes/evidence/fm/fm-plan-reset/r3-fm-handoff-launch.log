@@ -1,0 +1,107 @@
+ok - tmux resume discovers %32 and preserves explicit metadata precedence
+ok - tmux resume discovers old_endpoint and preserves explicit metadata precedence
+ok - orca resume discovers term_new and preserves explicit metadata precedence
+ok - orca resume discovers term_explicit and preserves explicit metadata precedence
+HANDOFF v1 ts=1795921437 event=handoff_started nonce=3eb14ed03f9096c9c79cab711f1829ff attempt=1 pid=79103 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795921439 event=handoff_failed nonce=3eb14ed03f9096c9c79cab711f1829ff attempt=1 pid=79103 handle=none reason=interrupted
+ok - DRILL interrupt: one failure on stdout and log, predecessor lock retained
+HANDOFF v1 ts=1795921487 event=handoff_started nonce=3098f084594a3e6793faf2251cdd4294 attempt=1 pid=61088 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795921489 event=handoff_failed nonce=3098f084594a3e6793faf2251cdd4294 attempt=1 pid=61088 handle=none reason=error
+ok - DRILL error-exit: one failure on stdout and log, predecessor lock retained
+ok - a handoff that omits an open captain order is refused before any claim, record, or launch
+ok - a failed planned fresh start releases its Stop gate and falls back to auto-compaction
+ok - a launch interrupted before any attempt still records its failure for the surviving session
+ok - a launch interrupted while removing the earlier failure record still records its failure
+ok - supervisor endpoint metadata retains precedence and generation
+ok - a transfer that rolls back after its verdict preserves predecessor leases
+ok - a lease retirement error after commit keeps the committed transfer
+ok - an interruption during lease retirement after commit keeps the committed transfer
+ok - a transfer interrupted after its line-1 write restores predecessor ownership and leases
+ok - a second signal during transaction rollback preserves ownership and releases its locks
+ok - a sidecar-less transfer interrupted after its line-1 write restores the predecessor
+ok - discovery reports only committed endpoints across an uncommitted transfer
+ok - lock endpoints follow supervisor-target precedence for nested and inherited terminals
+ok - verified successor ack transfers the lock; an unprovable predecessor endpoint stays open; discovery follows it
+ok - discovery reports a pid and handle only from one unchanged snapshot
+ok - a completed handoff retires its claim, so later refused sessions emit no reject
+ok - foreign launch is refused and dead lock holders are not captain endpoints
+ok - tmux launches direct argv outside tmux in its home session and transfers the verified lock
+ok - tmux inside a session opens the successor in that session
+HANDOFF v1 ts=1795922492 event=handoff_retry nonce=4043c139f3e71c8fdd56b72c1f5c5bce attempt=2 pid=28086 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922505 event=handoff_ack nonce=4043c139f3e71c8fdd56b72c1f5c5bce attempt=0 pid=11107 handle=%9 reason=lock_transferred
+HANDOFF v1 ts=1795922509 event=predecessor_close_refused nonce=4043c139f3e71c8fdd56b72c1f5c5bce attempt=0 pid=28086 handle=orca:term_predecessor reason=endpoint_unproven
+ok - DRILL tmux-display-timeout: expired setup starts a fresh verified retry within the shared budget
+HANDOFF v1 ts=1795922573 event=handoff_retry nonce=d7bd897ec589596a0271b76f6dd76f19 attempt=2 pid=66276 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922590 event=handoff_ack nonce=d7bd897ec589596a0271b76f6dd76f19 attempt=0 pid=55154 handle=%9 reason=lock_transferred
+HANDOFF v1 ts=1795922599 event=predecessor_close_refused nonce=d7bd897ec589596a0271b76f6dd76f19 attempt=0 pid=66276 handle=orca:term_predecessor reason=endpoint_unproven
+ok - DRILL tmux-has-timeout: expired setup starts a fresh verified retry within the shared budget
+HANDOFF v1 ts=1795922636 event=handoff_started nonce=5df7d74c3a64affff9f5db307a76ca9c attempt=1 pid=96958 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922662 event=handoff_ack nonce=5df7d74c3a64affff9f5db307a76ca9c attempt=0 pid=32407 handle=term_lab_1 reason=lock_transferred
+HANDOFF v1 ts=1795922668 event=predecessor_close_refused nonce=5df7d74c3a64affff9f5db307a76ca9c attempt=0 pid=96958 handle=orca:term_predecessor reason=endpoint_unproven
+ok - DRILL interrupt-after-ack: one completion outcome, no contradictory failure
+ok - DRILL precommit: completion waits for the committed transfer, not an uncommitted read
+HANDOFF v1 ts=1795922745 event=handoff_started nonce=90824f7381bbfaa88f4281e6fa067cab attempt=1 pid=50681 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922758 event=handoff_failed nonce=90824f7381bbfaa88f4281e6fa067cab attempt=1 pid=50681 handle=none reason=interrupted
+ok - DRILL cleanup-contention: failure is reported only after the claim is fenced
+ok - DRILL cleanup-second-signal: a second signal during cleanup still emits exactly one failure
+HANDOFF v1 ts=1795922776 event=handoff_reject nonce=c79868e64ec03b1cf7fbf081265ffbc8 attempt=0 pid=0 handle=term_lab_1 reason=missing_claim
+HANDOFF v1 ts=1795922841 event=handoff_started nonce=38dbf9380e3c939f5e8d812fd1426f38 attempt=1 pid=24681 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922853 event=handoff_retry nonce=7abd989ccbf4109a446aa27424381a19 attempt=2 pid=24681 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922863 event=handoff_failed nonce=7abd989ccbf4109a446aa27424381a19 attempt=2 pid=24681 handle=none reason=deadline
+ok - DRILL slow-claim: a slow initial claim still fails within the total budget
+HANDOFF v1 ts=1795922881 event=handoff_started nonce=110a71d94e8c41cff5279067ebf9798e attempt=1 pid=47174 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922965 event=handoff_failed nonce=110a71d94e8c41cff5279067ebf9798e attempt=1 pid=47174 handle=none reason=unresolved
+HANDOFF v1 ts=1795922966 event=handoff_ack nonce=110a71d94e8c41cff5279067ebf9798e attempt=0 pid=66519 handle=term_lab_1 reason=lock_transferred
+HANDOFF v1 ts=1795922967 event=predecessor_close_refused nonce=110a71d94e8c41cff5279067ebf9798e attempt=0 pid=47174 handle=orca:term_predecessor reason=launch_failed
+ok - DRILL delayed-successor: a busy claim at the deadline is unresolved, then settled by the ack
+HANDOFF v1 ts=1795922979 event=handoff_started nonce=ccc55832353b2376260791d0086c74c2 attempt=1 pid=7726 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795922993 event=handoff_ack nonce=ccc55832353b2376260791d0086c74c2 attempt=0 pid=31104 handle=term_lab_1 reason=stale_takeover
+ok - DRILL pred-dies: the successor takes the stale lock and the log names that path
+HANDOFF v1 ts=1795923018 event=handoff_started nonce=958c4b8f208ee2b2427e679e8efa5e89 attempt=1 pid=63882 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923035 event=handoff_ack nonce=958c4b8f208ee2b2427e679e8efa5e89 attempt=0 pid=89946 handle=term_lab_1 reason=lock_transferred
+HANDOFF v1 ts=1795923041 event=predecessor_closed nonce=958c4b8f208ee2b2427e679e8efa5e89 attempt=0 pid=63882 handle=orca:term_predecessor reason=closed
+ok - DRILL close: a committed transfer closes the predecessor terminal and records one row
+ok - unsupported backends and unenforceable permission posture refuse before launch
+HANDOFF v1 ts=1795923053 event=handoff_started nonce=196236909b615485dcb2f3306a61c158 attempt=1 pid=23366 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923093 event=handoff_retry nonce=8b5d354f1b7dae049886e7e792e2d38f attempt=2 pid=23366 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923131 event=handoff_failed nonce=8b5d354f1b7dae049886e7e792e2d38f attempt=2 pid=23366 handle=none reason=deadline
+ok - DRILL exit: failed within lab deadline, retried once, predecessor lock preserved
+HANDOFF v1 ts=1795923142 event=handoff_started nonce=10648b7c43f015608f972b4a60849cfa attempt=1 pid=56250 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923179 event=handoff_retry nonce=a2a43947292c53ea0344e6dcd82df818 attempt=2 pid=56250 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923218 event=handoff_failed nonce=a2a43947292c53ea0344e6dcd82df818 attempt=2 pid=56250 handle=none reason=deadline
+zsh:1: parse error near `)'
+zsh:1: parse error near `)'
+ok - DRILL parse: failed within lab deadline, retried once, predecessor lock preserved
+HANDOFF v1 ts=1795923225 event=handoff_started nonce=e109042e054f75990eae907b025448ad attempt=1 pid=61259 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923228 event=handoff_reject nonce=none attempt=0 pid=76004 handle=term_lab_1 reason=lock_held_unbound
+HANDOFF v1 ts=1795923265 event=handoff_retry nonce=421f06489f224948deca86f1b2d03c2c attempt=2 pid=61259 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923271 event=handoff_reject nonce=none attempt=0 pid=55817 handle=term_lab_2 reason=lock_held_unbound
+HANDOFF v1 ts=1795923303 event=handoff_failed nonce=421f06489f224948deca86f1b2d03c2c attempt=2 pid=61259 handle=none reason=deadline
+ok - DRILL reject: failed within lab deadline, retried once, predecessor lock preserved
+HANDOFF v1 ts=1795923307 event=handoff_started nonce=9e45bf1bcec074ba29d4a7432fd19640 attempt=1 pid=96837 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923309 event=handoff_reject nonce=9e45bf1bcec074ba29d4a7432fd19640 attempt=0 pid=2401 handle=term_lab_1 reason=lock_held
+HANDOFF v1 ts=1795923347 event=handoff_retry nonce=5015cad1d1bcbb045690cec6fa21c3a4 attempt=2 pid=96837 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923349 event=handoff_reject nonce=5015cad1d1bcbb045690cec6fa21c3a4 attempt=0 pid=54497 handle=term_lab_2 reason=lock_held
+HANDOFF v1 ts=1795923386 event=handoff_failed nonce=5015cad1d1bcbb045690cec6fa21c3a4 attempt=2 pid=96837 handle=none reason=deadline
+ok - DRILL no-ack: failed within lab deadline, retried once, predecessor lock preserved
+HANDOFF v1 ts=1795923391 event=handoff_started nonce=af4f50a18ffe5fb4fe9a6d719d9993c8 attempt=1 pid=23079 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923393 event=handoff_reject nonce=af4f50a18ffe5fb4fe9a6d719d9993c8 attempt=0 pid=28881 handle=term_lab_1 reason=lock_held
+HANDOFF v1 ts=1795923393 event=handoff_reject nonce=af4f50a18ffe5fb4fe9a6d719d9993c8 attempt=0 pid=28881 handle=term_lab_1 reason=lock_refused ident=9f0d2758a3bff6efb54260dcbd6ca50a6ec954b2c0498cdd0bdd05239fdfc89f
+HANDOFF v1 ts=1795923431 event=handoff_retry nonce=f073ef00a935438fbcfb14e4488ffa7b attempt=2 pid=23079 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923433 event=handoff_reject nonce=f073ef00a935438fbcfb14e4488ffa7b attempt=0 pid=85803 handle=term_lab_2 reason=lock_held
+HANDOFF v1 ts=1795923433 event=handoff_reject nonce=f073ef00a935438fbcfb14e4488ffa7b attempt=0 pid=85803 handle=term_lab_2 reason=lock_refused ident=bdd96c963f2ee79ff24d7a863dba6d0bdbb8d1713e3f146499852a0eb25abe18
+HANDOFF v1 ts=1795923470 event=handoff_failed nonce=f073ef00a935438fbcfb14e4488ffa7b attempt=2 pid=23079 handle=none reason=deadline
+ok - DRILL unprovable: failed within lab deadline, retried once, predecessor lock preserved
+HANDOFF v1 ts=1795923479 event=handoff_started nonce=316b8a9fa618408fbd4526116efd3316 attempt=1 pid=37333 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923480 event=handoff_reject nonce=316b8a9fa618408fbd4526116efd3316 attempt=0 pid=48285 handle=term_lab_1 reason=hash_mismatch ident=4376b277367d40319d9a8b24faa25217a270085158c073ca7dc65bd42d9eb89b
+HANDOFF v1 ts=1795923519 event=handoff_retry nonce=5dfe265cbf08b6f485650b2814d36503 attempt=2 pid=37333 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923521 event=handoff_reject nonce=5dfe265cbf08b6f485650b2814d36503 attempt=0 pid=10715 handle=term_lab_2 reason=hash_mismatch ident=3e63a83dd4b238709f16b981a447ffca25a342f9d394f7d4cd45c0f38ced5e33
+HANDOFF v1 ts=1795923557 event=handoff_failed nonce=5dfe265cbf08b6f485650b2814d36503 attempt=2 pid=37333 handle=none reason=deadline
+ok - DRILL wrong-sha: failed within lab deadline, retried once, predecessor lock preserved
+HANDOFF v1 ts=1795923573 event=handoff_started nonce=6e49a3a950187f94dff5f75f9653ed70 attempt=1 pid=65235 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923576 event=handoff_reject nonce=00000000000000000000000000000000 attempt=0 pid=82974 handle=term_lab_1 reason=stale_nonce ident=5f0fec51ebeb603e654feb241d3358eee9a51ccdf1ad80609caa8dde86e88bd1
+HANDOFF v1 ts=1795923612 event=handoff_retry nonce=9887c4e5450b3fb100370c50b408cc7b attempt=2 pid=65235 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1795923614 event=handoff_reject nonce=00000000000000000000000000000000 attempt=0 pid=27370 handle=term_lab_2 reason=stale_nonce ident=c25796f700fd93374670ac7e0c5652bc9d6bb3d5f5f23e3c2fa48da753664a10
+HANDOFF v1 ts=1795923651 event=handoff_failed nonce=9887c4e5450b3fb100370c50b408cc7b attempt=2 pid=65235 handle=none reason=deadline
+ok - DRILL stale: failed within lab deadline, retried once, predecessor lock preserved
+Terminated: 15

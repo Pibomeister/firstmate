@@ -1,0 +1,3 @@
+1..1
+ok - a claim lock left by a dead sweep does not stop later sweeps, and a live holder still does
+FM_TEST_COMPLETE
