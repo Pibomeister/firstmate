@@ -112,6 +112,8 @@ test_stale_round_alerts_once_then_recovers() {
   runs_json "$W/runs.json" completed $((T0 - 3000)) dispatch_failed ""
   tick_at "$T0"
   assert_grep "decision=unhealthy cli=ok last-round=3000s-ago action=alert" "$W/wd.log" "stale round not judged unhealthy"
+  assert_grep "last: 50 min ago" "$W/alerts" "stale alert did not say how long ago the round finished"
+  assert_no_grep "$((T0 - 3000))" "$W/alerts" "stale alert appended the raw epoch"
   [ "$(count_lines "$W/alerts" "Orca supervision is down")" = 1 ] || fail "expected one alert, got: $(cat "$W/alerts")"
   tick_at $((T0 + 300))
   [ "$(count_lines "$W/alerts" "Orca supervision is down")" = 1 ] || fail "alert repeated within the hour"
@@ -256,56 +258,96 @@ test_dry_run_leaves_live_alert_state() {
 
 test_cli_error_with_orca_running_only_alerts() {
   setup
-  printf error > "$W/orca-mode"
+  printf hang > "$W/orca-mode"
   tick_at "$T0"
+  printf error > "$W/orca-mode"
+  FM_ORCA_WD_ALERT_REPEAT=1 tick_at $((T0 + 300))
   assert_grep "decision=cli-error main=running action=alert" "$W/wd.log" "CLI error not logged"
-  assert_no_grep open "$W/appctl-calls" "a CLI error with Orca running reopened Orca"
-  rm -f "$W/main-running"
-  tick_at $((T0 + 300))
-  touch "$W/main-running"
+  assert_grep "while Orca is running" "$W/alerts" "the alert did not say Orca is running"
+  assert_no_grep open "$W/appctl-calls" "a CLI error with Orca running opened Orca"
+  printf hang > "$W/orca-mode"
   tick_at $((T0 + 600))
-  rm -f "$W/main-running"
-  tick_at $((T0 + 900))
-  assert_no_grep "action=reopen" "$W/wd.log" "a CLI error while Orca runs did not reset the hang streak"
-  assert_no_grep open "$W/appctl-calls" "Orca reopened after a CLI error reset the streak"
+  assert_no_grep "action=restart" "$W/wd.log" "a CLI error while Orca runs did not reset the hang streak"
   pass "a CLI error while Orca runs alerts without restarting and resets the streak"
 }
 
-test_orca_down_alerts_then_reopens() {
-  setup
-  printf error > "$W/orca-mode"
-  rm -f "$W/main-running"
-  tick_at "$T0"
-  assert_grep "decision=orca-down streak=1 action=alert" "$W/wd.log" "one absent tick did not alert"
-  assert_no_grep open "$W/appctl-calls" "one absent tick reopened Orca"
-  tick_at $((T0 + 300))
-  assert_grep "decision=orca-down streak=2 action=reopen" "$W/wd.log" "two absent ticks did not reopen"
-  assert_grep opened "$W/opened" "absent Orca not reopened"
-  assert_no_grep quit "$W/appctl-calls" "quit sent to an absent Orca"
-  pass "an absent Orca alerts once, then reopens on a second tick five minutes later"
-}
-
-test_close_absent_ticks_do_not_reopen() {
-  setup
-  printf error > "$W/orca-mode"
-  rm -f "$W/main-running"
-  tick_at "$T0"
-  tick_at $((T0 + 60))
-  assert_no_grep "action=reopen" "$W/wd.log" "two absent ticks one minute apart reopened Orca"
-  assert_grep "timeout_streak=1" "$W/state/state" "absent streak advanced on a close repeat"
-  pass "absent ticks closer than the hang gap do not count as two in a row"
-}
-
-test_timeout_and_absent_share_one_streak() {
+test_absent_orca_with_failing_cli_only_alerts() {
   setup
   printf hang > "$W/orca-mode"
-  rm -f "$W/main-running"
   tick_at "$T0"
   printf error > "$W/orca-mode"
+  rm -f "$W/main-running"
+  FM_ORCA_WD_ALERT_REPEAT=1 tick_at $((T0 + 300))
+  assert_grep "decision=cli-error main=absent action=alert" "$W/wd.log" "an absent Orca did not alert"
+  assert_grep "main process is not running" "$W/alerts" "the alert did not say the main process is absent"
+  tick_at $((T0 + 600))
+  assert_no_grep open "$W/appctl-calls" "an absent Orca was opened"
+  assert_no_grep "action=reopen" "$W/wd.log" "an absent Orca was reopened"
+  assert_no_grep "action=restart" "$W/wd.log" "an absent Orca was restarted"
+  printf hang > "$W/orca-mode"
+  tick_at $((T0 + 900))
+  assert_no_grep "action=restart" "$W/wd.log" "a CLI failure while Orca was absent did not reset the hang streak"
+  assert_grep "timeout_streak=1" "$W/state/state" "the timeout after an absent CLI failure was not a first timeout"
+  pass "an absent Orca with a failing CLI alerts and never opens Orca"
+}
+
+test_fresh_round_survives_other_cli_failure() {
+  setup
+  cat > "$W/bin/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/orca-calls"
+id=
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --id ] && id=$2
+  shift
+done
+mode=$(cat "$FAKE_DIR/mode-$id")
+case "$mode" in
+  hang) exec sleep 20 ;;
+  error) exit 1 ;;
+  json) cat "$FAKE_DIR/runs-$id.json" ;;
+esac
+SH
+  chmod +x "$W/bin/orca"
+  runs_json "$W/runs-auto-a.json" completed $((T0 - 300))
+  runs_json "$W/runs-auto-b.json" completed $((T0 - 300))
+  printf hang > "$W/mode-auto-a"
+  printf json > "$W/mode-auto-b"
+  tick_at "$T0"
   tick_at $((T0 + 300))
-  assert_grep "decision=orca-down streak=2 action=reopen" "$W/wd.log" "a timeout and a later absent tick did not share the hang streak"
-  assert_grep opened "$W/opened" "shared streak did not reopen Orca"
-  pass "a CLI timeout and a later absent tick share one hang streak"
+  assert_grep "decision=healthy cli=ok last-round=300s-ago" "$W/wd.log" "a later fresh round was lost when an earlier call timed out"
+  assert_grep "last_round=$((T0 - 300))" "$W/state/state" "the fresh round was not recorded"
+  assert_no_grep open "$W/appctl-calls" "Orca restarted even though another automation finished 5 minutes ago"
+  : > "$W/wd.log"
+  : > "$W/appctl-calls"
+  printf json > "$W/mode-auto-a"
+  printf hang > "$W/mode-auto-b"
+  tick_at "$T0"
+  assert_grep "decision=healthy cli=ok last-round=300s-ago" "$W/wd.log" "a fresh round was lost when a later call timed out"
+  assert_no_grep open "$W/appctl-calls" "Orca restarted after a later call timed out"
+  : > "$W/wd.log"
+  printf error > "$W/mode-auto-b"
+  tick_at $((T0 + 60))
+  assert_grep "decision=healthy" "$W/wd.log" "a fresh round was lost when another call failed"
+  assert_no_grep "decision=cli-error" "$W/wd.log" "a fresh round was reported as a CLI error"
+  : > "$W/wd.log"
+  : > "$W/appctl-calls"
+  rm -f "$W/state/state"
+  printf error > "$W/mode-auto-a"
+  printf json > "$W/mode-auto-b"
+  tick_at "$T0"
+  assert_grep "decision=healthy" "$W/wd.log" "a later fresh round was lost when an earlier call failed"
+  assert_no_grep "decision=cli-error" "$W/wd.log" "an earlier CLI error hid a fresh round"
+  : > "$W/wd.log"
+  rm -f "$W/state/state"
+  runs_json "$W/runs-auto-b.json" completed $((T0 - 3000))
+  printf hang > "$W/mode-auto-a"
+  printf json > "$W/mode-auto-b"
+  tick_at "$T0"
+  assert_grep "decision=cli-timeout streak=1" "$W/wd.log" "a stale round plus a timeout was not a timeout"
+  assert_grep "last_round=$((T0 - 3000))" "$W/state/state" "the newest round seen was not recorded when another call timed out"
+  assert_no_grep "action=restart" "$W/wd.log" "one mixed timeout restarted Orca"
+  pass "one fresh round keeps the fleet healthy, and a stale round is still recorded"
 }
 
 test_install_and_uninstall() {
@@ -325,9 +367,11 @@ SH
   assert_present "$plist" "plist not written"
   if command -v plutil >/dev/null 2>&1; then
     plutil -lint "$plist" >/dev/null || fail "plist does not lint"
+    [ "$(plutil -extract StartInterval raw "$plist")" = 300 ] || fail "StartInterval is not 300 seconds"
+    [ "$(plutil -extract ProgramArguments.0 raw "$plist")" = /bin/bash ] || fail "agent does not run under bash"
+    [ "$(plutil -extract ProgramArguments.1 raw "$plist")" = "$W/state/bin/fm-orca-watchdog.sh" ] || fail "agent does not run the installed copy"
+    [ "$(plutil -extract ProgramArguments.2 raw "$plist")" = tick ] || fail "agent does not run tick"
   fi
-  assert_grep "<integer>300</integer>" "$plist" "plist interval is not 5 minutes"
-  assert_grep "$W/state/bin/fm-orca-watchdog.sh" "$plist" "plist does not run the installed copy"
   assert_present "$W/state/bin/fm-timeout-lib.sh" "timeout library not installed"
   assert_present "$W/state/bin/fm-bash-compat-lib.sh" "compat library not installed"
   assert_grep "AUTOMATIONS=auto-a auto-b" "$W/state/config" "automations not recorded"
@@ -460,9 +504,8 @@ fm_test_run \
   test_dry_run_acts_on_nothing \
   test_dry_run_leaves_live_alert_state \
   test_cli_error_with_orca_running_only_alerts \
-  test_orca_down_alerts_then_reopens \
-  test_close_absent_ticks_do_not_reopen \
-  test_timeout_and_absent_share_one_streak \
+  test_absent_orca_with_failing_cli_only_alerts \
+  test_fresh_round_survives_other_cli_failure \
   test_install_and_uninstall \
   test_install_refuses_without_automation \
   test_fallback_runs_when_quota_out \
