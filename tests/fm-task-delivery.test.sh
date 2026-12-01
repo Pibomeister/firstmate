@@ -515,6 +515,12 @@ test_promotion_delivers_its_instructions_exactly_once() {
   [ "$status" -ne 0 ] || fail "a re-run with a different mode should be refused"
   assert_contains "$out" "already promoted with mode=direct-PR" "the mismatched re-run did not name the recorded posture"
   grep -qx 'mode=direct-PR' "$meta" || fail "a refused re-run changed the recorded mode"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
+    --upstream-consent github.com/example/repo 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a re-run adding upstream consent should be refused"
+  assert_contains "$out" "upstream-consent=none" "the consent-mismatch refusal did not name the recorded consent"
+  ! grep -q '^upstream_consent=' "$meta" || fail "a refused re-run recorded upstream consent"
 
   id=promote-once-b
   new_scout "$id"

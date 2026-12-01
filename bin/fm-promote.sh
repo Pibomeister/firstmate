@@ -12,7 +12,8 @@
 # instructions exactly once. Re-running the same promotion command on a task this
 # script already promoted changes nothing in the task record and only delivers
 # the recorded ship-instructions.md, which is how a failed delivery is
-# retried; a re-run with a different --mode, --yolo, or branch is refused.
+# retried; a re-run with a different --mode, --yolo, branch, or
+# --upstream-consent is refused.
 # --scope-file <path> appends that file's text to the ship-time Firstmate spec in
 # both the delivered instructions and the superseded brief before delivery, for
 # the scope paragraph a supervisor adds at promotion.
@@ -288,8 +289,9 @@ if grep -qx 'kind=ship' "$META" && grep -q '^promoted_status_lines=' "$META"; th
   PROMOTED_MODE=$(sed -n 's/^mode=//p' "$META" | head -n 1)
   PROMOTED_YOLO=$(sed -n 's/^yolo=//p' "$META" | head -n 1)
   PROMOTED_BRANCH=$(sed -n 's/^branch=//p' "$META" | head -n 1)
-  if [ "$PROMOTED_MODE" != "$MODE" ] || [ "$PROMOTED_YOLO" != "$YOLO" ] || [ "$PROMOTED_BRANCH" != "$BRANCH" ]; then
-    echo "error: task $ID is already promoted with mode=$PROMOTED_MODE yolo=$PROMOTED_YOLO branch=$PROMOTED_BRANCH; a re-run only retries delivery and must repeat those values" >&2
+  PROMOTED_CONSENT=$(sed -n 's/^upstream_consent=//p' "$META" | head -n 1)
+  if [ "$PROMOTED_MODE" != "$MODE" ] || [ "$PROMOTED_YOLO" != "$YOLO" ] || [ "$PROMOTED_BRANCH" != "$BRANCH" ] || [ "$PROMOTED_CONSENT" != "$UPSTREAM_CONSENT" ]; then
+    echo "error: task $ID is already promoted with mode=$PROMOTED_MODE yolo=$PROMOTED_YOLO branch=$PROMOTED_BRANCH upstream-consent=${PROMOTED_CONSENT:-none}; a re-run only retries delivery and must repeat those values" >&2
     exit 1
   fi
   [ "$SCOPE_FILE_SET" -eq 0 ] || {
