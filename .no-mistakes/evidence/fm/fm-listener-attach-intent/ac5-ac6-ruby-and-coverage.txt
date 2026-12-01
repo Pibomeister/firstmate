@@ -1,0 +1,20 @@
+Ruby provisioning (user-local, no sudo/apt, built from source in a disposable /tmp prefix, removed after the run)
+libyaml 0.2.5 sha256 c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4
+ruby 3.3.6 sha256 8dc48fffaf270f86f1019053f28e51e4da4cce32a36760a0603a9aee67d7fd8d (cache.ruby-lang.org)
+configure --prefix=<tmp> --with-libyaml-dir=<tmp> --disable-install-doc
+ruby 3.3.6 (2024-11-05 revision 75015d4c1f) [x86_64-linux]
+10 jobs parsed from .github/workflows/ci.yml
+
+Ruby call sites in AC5/6 suites:
+tests/fm-nm-test-contract.test.sh:11:  command -v ruby >/dev/null 2>&1 \
+tests/fm-ci-workflow.test.sh:40:command -v ruby >/dev/null 2>&1 \
+tests/fm-test-run.test.sh:2403:  command -v ruby >/dev/null 2>&1 \
+
+check-coverage on base 1a27844d (pre-existing, declined earlier):
+fm-test-run: coverage guard: portable serial shard 1 holds only tests/fm-afk-preallow.test.sh at 2487700ms, above the 780000ms target; only splitting that script shrinks it
+fm-test-run: coverage guard: portable serial shard 2 holds only tests/fm-unpushed-reconcile.test.sh at 1043032ms, above the 780000ms target; only splitting that script shrinks it
+fm-test-run: coverage guard: largest portable serial shard packs 819470ms above the 780000ms target
+fm-test-run: refresh CI hints and rebalance or add shards; do not raise the job timeout: docs/fm-test-portable-shards.md
+
+no-mistakes no-mistakes version v1.106.1 (5732d1e) 2026-10-31T05:16:02Z
+head under test: 8268d704877b6ab1dad35dbad6ff36ddf5fc6821; origin/main: 11ec8740076b6d175e818a5d5d58ba375533d2b1 (branch is 1 commit behind: 11ec8740 perf(arm) #411, touches no changed file)

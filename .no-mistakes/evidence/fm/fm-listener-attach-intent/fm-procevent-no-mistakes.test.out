@@ -1,0 +1,16 @@
+ok - gate capture remains recoverable until explicit handling; reconciliation and acknowledgements are idempotent
+ok - elapsed hold reattaches without a worker turn and CI-ready returns before merge
+ok - CLI errors, unknown and empty returns wake visibly with the return status
+ok - unusable task routing refuses before a successful wait
+ok - a watcher-captured result confirms readiness without starting another attachment
+ok - a listener started without the tool on PATH runs the one the arming shell found
+ok - a tool found through a relative PATH entry is still found from the task worktree
+ok - a tool removed after arming is reported once, by path, without substitution or retry
+ok - arm without the tool refuses plainly and registers nothing
+ok - a worktree-only registration still attaches through PATH
+ok - refused attach waits on a working run and captures the refusal with the gate it reaches
+ok - a later accepted attach captures the drive return
+ok - refused attach stops waiting once the daemon is down, though the run record still says running
+ok - refused attach with no working run on this branch wakes at once as an error
+ok - refused attach returns once the ci monitor reads green or no-checks, without waiting for merge
+ok - refusal reads use the armed tool when the runner PATH does not find it
