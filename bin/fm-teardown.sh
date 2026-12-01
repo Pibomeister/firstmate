@@ -361,6 +361,9 @@
 # logs and orphaned staging files older than 30 completed days by mtime.
 # Pruning failures warn, never abort teardown, and leave other task data and
 # symlinks alone.
+# Before status, metadata, or inbox records are removed, bin/fm-task-records.sh
+# keeps a copy of them; it owns that archive and its retention, and a failure
+# only warns.
 # Opt-in config/record-export-root delegates the record archive transaction to
 # bin/fm-record-export.sh immediately before status, metadata, or inbox records
 # for the retiring task are removed. A failed commit retains those sources.
@@ -4247,6 +4250,9 @@ if [ "$KIND" != secondmate ]; then
   fi
 fi
 teardown_export_records "$STATE" "$ID" || exit 1
+# Keep a copy of the records removed below for later measurement; best effort.
+FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-task-records.sh" keep "$ID" \
+  || echo "warning: could not keep $ID's task records; cleanup continues" >&2
 if [ "$KIND" = secondmate ]; then
   [ -n "$HOME_PATH" ] || HOME_PATH=$WT
   "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1

@@ -125,9 +125,14 @@
 #
 # FM_HEARTBEAT_SNAPSHOT_SCRIPT may name a replacement snapshot producer; tests
 # use it to simulate slow reads without touching the real fleet snapshot.
-# When another fleet snapshot is running in this home (bin/fm-fleet-snapshot.sh
-# exit 75), this run publishes nothing and exits 75, so the last good ledger
-# stays in place; the watcher's ticker retries such a launch at its next poll.
+# Independent --write triggers coalesce at a per-home nonblocking entry lock;
+# only its holder collects, sweeps scratch, and publishes. Later triggers retry
+# normally, including after a writer dies. The snapshot waits for the shared
+# fleet collector lock for at most half of FM_HEARTBEAT_SNAPSHOT_TIMEOUT; if
+# another collection still holds it (bin/fm-fleet-snapshot.sh exit 75), this
+# run publishes nothing, rather than publishing a snapshot failure, and exits
+# 75, so the last good ledger stays in place and the watcher's ticker retries
+# such a launch at its next poll.
 #
 # bin/fm-watch.sh runs --write detached and single-flight from an independent
 # ticker under the cadence owned by bin/fm-watch.sh's collection scheduling
@@ -265,28 +270,26 @@ heartbeat_read() {  # <label> <function-or-command> [args...]
 
 # The background job plus wait lets a TERM reach the trap at once. A stopped run
 # leaves the job to end at its own bound, which removes its own temp file.
-# The snapshot never waits for another run in this home; exit 75 means one was
-# running and sets HEARTBEAT_SNAPSHOT_BUSY.
+# Exit 75 means another collection still held the shared collector lock after
+# the bounded wait; the caller publishes nothing (see the header).
 heartbeat_read_snapshot() {  # <dest-file>
   local dest=$1 err=$HEARTBEAT_WORK/snapshot.err rc reason snapshot_sh
   snapshot_sh="${FM_HEARTBEAT_SNAPSHOT_SCRIPT:-$SCRIPT_DIR/fm-fleet-snapshot.sh}"
   fm_run_timed "$FM_HEARTBEAT_SNAPSHOT_TIMEOUT" env \
-    FM_SNAPSHOT_IF_IDLE=1 \
     FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME="$FM_HOME" \
     FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_CONFIG_OVERRIDE="$CONFIG" FM_PROJECTS_OVERRIDE="$PROJECTS" \
     FM_SNAPSHOT_NOW="$HEARTBEAT_NOW" FM_SNAPSHOT_NOW_EPOCH="$HEARTBEAT_EPOCH" \
+    FM_SNAPSHOT_FLIGHT_WAIT=$(((FM_HEARTBEAT_SNAPSHOT_TIMEOUT + 1) / 2)) \
     "$snapshot_sh" --json > "$dest" 2>"$err" </dev/null &
   if wait "$!"; then
     return 0
   else
     rc=$?
   fi
+  [ "$rc" -ne 75 ] || return 75
   if fm_timed_out "$rc"; then
     reason="snapshot timed out after ${FM_HEARTBEAT_SNAPSHOT_TIMEOUT}s"
-  elif [ "$rc" -eq 75 ]; then
-    HEARTBEAT_SNAPSHOT_BUSY=1
-    reason="another fleet snapshot held this home"
   else
     reason=$(tail -n 1 "$err" 2>/dev/null | tr '\t\r\n' '   ' | cut -c1-300)
     [ -n "$reason" ] || reason="snapshot exit $rc"
@@ -919,32 +922,50 @@ fi
 if heartbeat_throttle_skip; then
   exit 0
 fi
-find "$STATE" -maxdepth 1 -type d -name '.heartbeat-work.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+HEARTBEAT_LOCK="$STATE/.heartbeat-refresh.lock"
+fm_lock_try_acquire "$HEARTBEAT_LOCK" || exit 0
+trap 'fm_lock_release "$HEARTBEAT_LOCK"' EXIT
+# Only abandoned publisher directories need stat calls. Walking every historical
+# task/marker here multiplies metadata I/O on large homes for no useful evidence.
+fm_epoch_seconds_to heartbeat_cleanup_now
+for heartbeat_old_work in "$STATE"/.heartbeat-work.*; do
+  [ -d "$heartbeat_old_work" ] && [ ! -L "$heartbeat_old_work" ] || continue
+  heartbeat_old_mtime=$(fm_path_mtime "$heartbeat_old_work") || continue
+  # shellcheck disable=SC2154 # fm_epoch_seconds_to assigns its named output.
+  if [ $(((heartbeat_cleanup_now - heartbeat_old_mtime) / 60)) -gt 10 ]; then
+    rm -rf -- "$heartbeat_old_work" 2>/dev/null || true
+  fi
+done
 HEARTBEAT_WORK=$(mktemp -d "$STATE/.heartbeat-work.XXXXXX" 2>/dev/null) || {
   echo "fm-heartbeat: cannot create a work directory in $STATE; nothing published" >&2
   exit 0
 }
-trap 'rm -rf "$HEARTBEAT_WORK"' EXIT
+trap 'rm -rf "$HEARTBEAT_WORK"; fm_lock_release "$HEARTBEAT_LOCK"' EXIT
 : > "$HEARTBEAT_WORK/failures"
 : > "$HEARTBEAT_WORK/rows"
 
 SNAPSHOT_FILE=$HEARTBEAT_WORK/snapshot.json
 SNAPSHOT_OK=false
 HEARTBEAT_SNAPSHOT_FAILURE=
-HEARTBEAT_SNAPSHOT_BUSY=0
 PRIMARY_JSON=$(jq -n '
   {unknown:true,reason:"primary session not read"} as $u
   | {terminal:$u,session:$u,last_turn:$u,composer_state:"unknown",context_left:$u}')
 trap heartbeat_on_signal TERM INT HUP
 
 if heartbeat_read_snapshot "$SNAPSHOT_FILE"; then
+  snapshot_rc=0
+else
+  snapshot_rc=$?
+fi
+[ "$snapshot_rc" -ne 75 ] || exit 75
+if [ "$snapshot_rc" -eq 0 ]; then
   if jq -e '.schema == "fm-fleet-snapshot.v1"' "$SNAPSHOT_FILE" >/dev/null 2>&1; then
     SNAPSHOT_OK=true
   else
     HEARTBEAT_SNAPSHOT_FAILURE='snapshot returned malformed JSON'
   fi
-elif [ "$HEARTBEAT_SNAPSHOT_BUSY" -eq 1 ]; then
-  exit 75
 fi
 [ "$SNAPSHOT_OK" = true ] || heartbeat_note_failure "snapshot: ${HEARTBEAT_SNAPSHOT_FAILURE:-read failed}"
 

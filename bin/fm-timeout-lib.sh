@@ -408,8 +408,9 @@ fm_run_external_timeout() {
   # the forwarding traps still cover a late outer stop. The short grace lets a
   # nested bound in that group finish ending its own command first; it ignores
   # TERM, INT and HUP so a caller trap that exits runs only after the kill.
+  # builtin: a caller-defined read function must not run inside this cleanup.
   recorded_rc=
-  [ ! -s "$status_file" ] || read -r recorded_rc < "$status_file"
+  [ ! -s "$status_file" ] || builtin read -r recorded_rc < "$status_file"
   if { { [ -z "$recorded_rc" ] && { [ "$runner_rc" -eq 124 ] || [ "$runner_rc" -eq 137 ]; }; } \
       || { [ "$runner_rc" -eq 124 ] && [ "${recorded_rc:-0}" -ge 128 ]; }; } \
     && kill -0 -- "-$runner_pid" 2>/dev/null; then

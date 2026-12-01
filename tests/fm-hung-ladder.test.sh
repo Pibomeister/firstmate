@@ -108,11 +108,13 @@ perm_of() {  # <path> -> octal permissions
   if [ "$(uname)" = Darwin ]; then /usr/bin/stat -f %Lp "$1"; else stat -c %a "$1"; fi
 }
 
-# An agent whose child writes a little every 20 seconds and uses almost no CPU.
+# An agent whose child keeps writing and uses almost no CPU. The writer sleeps
+# in real time while the ladder samples on a fake clock, so it must write many
+# times within any 15 fake minutes.
 WRITER="$TMP_ROOT/writer-agent"
 cat > "$WRITER" <<'EOF'
 #!/usr/bin/env bash
-perl -e 'while (1) { open(my $f, ">>", $ARGV[0]) or die; print $f "x" x 4096; close $f; sleep 20 }' "$1" &
+perl -e 'while (1) { open(my $f, ">>", $ARGV[0]) or die; print $f "x" x 4096; close $f; select(undef, undef, undef, 0.1) }' "$1" &
 wait
 EOF
 chmod +x "$WRITER"

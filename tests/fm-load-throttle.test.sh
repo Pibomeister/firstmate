@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Behavior tests for host-load throttling of the monitoring paths:
-# bin/fm-load-lib.sh load factor, bin/fm-fleet-snapshot.sh single-flight,
-# and bin/fm-heartbeat.sh skipping a publication inside the throttled
-# interval. Load is injected only through the FM_LOAD_FILE test seam.
+# bin/fm-load-lib.sh load factor, bin/fm-heartbeat.sh skipping a publication
+# inside the throttled interval, and the periodic producers skipping a cycle
+# behind another fleet collection (tests/fm-refresh-singleflight.test.sh owns
+# the snapshot single-flight itself). Load is injected only through the
+# FM_LOAD_FILE test seam.
 set -u
 
 # shellcheck source=tests/lib.sh
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-SNAPSHOT="$ROOT/bin/fm-fleet-snapshot.sh"
 HEARTBEAT="$ROOT/bin/fm-heartbeat.sh"
 SUMMARY="$ROOT/bin/fm-home-summary-refresh.sh"
 TMP_ROOT=$(fm_test_tmproot fm-load-throttle)
@@ -71,67 +72,6 @@ release_snapshot_lock_holder() {
   [ -z "$HOLDER_PID" ] || kill -KILL "$HOLDER_PID" >/dev/null 2>&1 || true
   [ -z "$HOLDER_PID" ] || wait "$HOLDER_PID" 2>/dev/null || true
   HOLDER_PID=
-}
-
-test_snapshot_single_flight() {
-  local home out rc
-  home=$(make_home single-flight)
-  hold_snapshot_lock "$home" "$TMP_ROOT/holder-ready" 30
-  out=$(FM_HOME="$home" FM_SNAPSHOT_IF_IDLE=1 "$SNAPSHOT" --json 2>"$TMP_ROOT/snapshot.err"); rc=$?
-  expect_code 75 "$rc" "a second snapshot ran while one already held the home lock"
-  assert_equals "" "$out" "the refused snapshot still printed a document"
-  assert_grep "already running" "$TMP_ROOT/snapshot.err" \
-    "the refused snapshot did not name the running one"
-  release_snapshot_lock_holder
-  out=$(FM_HOME="$home" "$SNAPSHOT" --json); rc=$?
-  expect_code 0 "$rc" "the snapshot stayed refused after the lock holder died"
-  printf '%s' "$out" | jq -e '.schema == "fm-fleet-snapshot.v1"' >/dev/null \
-    || fail "the snapshot after the lock freed did not print its document"
-  pass "a second fleet snapshot never starts while one holds the home lock"
-}
-
-test_snapshot_releases_lock_on_normal_exit() {
-  local home rc
-  home=$(make_home single-flight-release)
-  FM_HOME="$home" "$SNAPSHOT" --json >/dev/null; rc=$?
-  expect_code 0 "$rc" "the snapshot did not finish normally"
-  [ ! -e "$home/state/.fleet-observation.lock" ] && [ ! -L "$home/state/.fleet-observation.lock" ] \
-    || fail "a normal snapshot exit left the home lock behind"
-  pass "a fleet snapshot releases the home lock when it exits normally"
-}
-
-test_snapshot_unbounded_caller_waits_for_holder() {
-  local home out rc
-  home=$(make_home single-flight-unbounded)
-  hold_snapshot_lock "$home" "$TMP_ROOT/unbounded-holder-ready" 3
-  out=$(env -u FM_SNAPSHOT_IF_IDLE FM_HOME="$home" "$SNAPSHOT" --json); rc=$?
-  release_snapshot_lock_holder
-  expect_code 0 "$rc" "an interactive snapshot with no wait bound was refused behind a running one"
-  printf '%s' "$out" | jq -e '.schema == "fm-fleet-snapshot.v1"' >/dev/null \
-    || fail "the interactive snapshot that waited did not print its document"
-  pass "an interactive fleet snapshot waits for the running one instead of being refused"
-}
-
-test_snapshot_contribution_input_not_single_flight() {
-  local home out rc holder_ready
-  home=$(make_home contribution)
-  holder_ready="$TMP_ROOT/contribution-holder-ready"
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '
-    . "$1/bin/fm-wake-lib.sh"
-    fm_lock_try_acquire "$2/.fleet-observation.lock" || exit 1
-    : > "$3"
-    sleep 30
-  ' _ "$ROOT" "$home/state" "$holder_ready" &
-  HOLDER_PID=$!
-  for _ in $(seq 1 50); do [ -e "$holder_ready" ] && break; sleep 0.1; done
-  assert_present "$holder_ready" "the lock holder never acquired the snapshot lock"
-  out=$(FM_HOME="$home" "$SNAPSHOT" --contribution-input); rc=$?
-  expect_code 0 "$rc" "the cheap contribution-input mode was single-flighted"
-  assert_not_equals "" "$out" "the contribution-input mode printed nothing"
-  kill -KILL "$HOLDER_PID" >/dev/null 2>&1 || true
-  wait "$HOLDER_PID" 2>/dev/null || true
-  HOLDER_PID=
-  pass "contribution-input stays outside the snapshot single-flight lock"
 }
 
 heartbeat_fixture() {  # <name>; sets HB_HOME, COUNT_FILE, and SNAP_SCRIPT
@@ -261,9 +201,10 @@ test_heartbeat_bound_uses_launch_factor() {
 
 # Overlap of the two periodic producers: another snapshot run (here a held
 # lock standing in for a home-summary or heartbeat collection) is running when
-# the caller starts. The caller skips the cycle: the last good ledger stays,
-# and no failure, backoff, or snapshot.ok=false ledger is recorded, even when
-# the holder releases shortly before the caller's own deadline.
+# the caller starts. When the holder outlasts the caller's bounded collector
+# wait, the caller skips the cycle: the last good ledger stays, and no failure,
+# backoff, or snapshot.ok=false ledger is recorded, even when the holder
+# releases before the caller's own deadline.
 heartbeat_overlap_run() {  # <home>
   FM_HOME="$1" FM_HEARTBEAT_CYCLE_SECS=100 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=2 \
     FM_HEARTBEAT_QUOTA_TIMEOUT=1 FM_LOAD_FILE="$LOAD_FILE" \
@@ -295,8 +236,10 @@ test_heartbeat_skips_when_holder_releases_near_its_deadline() {
   set_load 10.00
   seed_ledger "$home" $((NOW_EPOCH - 10)) $((NOW_EPOCH - 10)) false
   before=$(cat "$home/state/heartbeat.json")
-  hold_snapshot_lock "$home" "$TMP_ROOT/hb-overlap-late-ready" 2
-  FM_HOME="$home" FM_HEARTBEAT_CYCLE_SECS=100 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=3 \
+  # The holder releases after the heartbeat's half-budget collector wait (3 s)
+  # but before its 6 s snapshot deadline.
+  hold_snapshot_lock "$home" "$TMP_ROOT/hb-overlap-late-ready" 5
+  FM_HOME="$home" FM_HEARTBEAT_CYCLE_SECS=100 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=6 \
     FM_HEARTBEAT_QUOTA_TIMEOUT=1 FM_LOAD_FILE="$LOAD_FILE" \
     "$HEARTBEAT" --write >/dev/null 2>&1; rc=$?
   release_snapshot_lock_holder
@@ -325,14 +268,11 @@ test_home_summary_skips_cycle_behind_running_snapshot() {
   expect_code 75 "$rc" "the watcher's summary try behind another snapshot did not report the skip for a retry"
   [ ! -e "$home/state/.home-summary-refresh.backoff" ] && [ ! -s "$home/state/.home-summary-refresh.log" ] \
     || fail "the watcher's summary try skipped behind another snapshot recorded a failure"
-  FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=3 "$SUMMARY" \
-    >/dev/null 2>"$TMP_ROOT/summary-overlap-direct.err"; rc=$?
-  expect_code 75 "$rc" "a direct summary refresh behind another snapshot did not report the skip"
-  [ ! -e "$home/state/.home-summary-refresh.backoff" ] \
-    || fail "a direct summary refresh skipped behind another snapshot entered failure backoff"
   release_snapshot_lock_holder
-  hold_snapshot_lock "$home" "$TMP_ROOT/summary-overlap-late-ready" 2
-  FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=3 "$SUMMARY" --best-effort >/dev/null 2>&1; rc=$?
+  # The holder releases after the refresh's half-budget collector wait but
+  # before its 6 s deadline.
+  hold_snapshot_lock "$home" "$TMP_ROOT/summary-overlap-late-ready" 5
+  FM_HOME="$home" FM_HOME_SUMMARY_TIMEOUT=6 "$SUMMARY" --best-effort >/dev/null 2>&1; rc=$?
   release_snapshot_lock_holder
   expect_code 0 "$rc" "the best-effort summary refresh failed behind a holder that released near its deadline"
   assert_equals '{"schema":"seed"}' "$(cat "$home/state/home-summary.json")" \
@@ -348,10 +288,6 @@ test_home_summary_skips_cycle_behind_running_snapshot() {
 
 fm_test_run \
   test_load_factor \
-  test_snapshot_single_flight \
-  test_snapshot_releases_lock_on_normal_exit \
-  test_snapshot_unbounded_caller_waits_for_holder \
-  test_snapshot_contribution_input_not_single_flight \
   test_heartbeat_skips_inside_throttled_interval \
   test_heartbeat_publishes_when_calm_or_due \
   test_heartbeat_first_hot_launch_publishes_after_calm \

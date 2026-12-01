@@ -5455,10 +5455,14 @@ fi
 # signal, it launches only when both the ledger and this watcher's last launch
 # are older than the idle gap drawn at that launch, scaled by the current load
 # factor, so a stale ledger cannot cause launches on every poll.
+# A launch due while one is still running is held as a single pending
+# follow-up that starts once the running one exits (still subject to the load
+# pacing above), so signals coalesce rather than stacking.
 # A launch that exits 75 (another fleet snapshot was running) published
 # nothing, so the next poll launches again regardless of gap or load pacing.
 # fm-home-summary-refresh.sh's header owns whether an attempt is skipped.
 HOME_SUMMARY_PID=
+HOME_SUMMARY_PENDING=0
 HOME_SUMMARY_LAST=0
 HOME_SUMMARY_GAP=$HOME_SUMMARY_INTERVAL
 HOME_SUMMARY_RETRY=0
@@ -5473,7 +5477,10 @@ home_summary_reap() {
 home_summary_refresh_detached() {
   local now factor
   home_summary_reap
-  [ -z "$HOME_SUMMARY_PID" ] || return 0
+  if [ -n "$HOME_SUMMARY_PID" ]; then
+    HOME_SUMMARY_PENDING=1
+    return 0
+  fi
   fm_watch_now now
   factor=$(fm_load_factor)
   if [ "$HOME_SUMMARY_RETRY" -eq 0 ] && [ "$factor" -gt 1 ] && [ "$HOME_SUMMARY_LAST" -gt 0 ] \
@@ -5484,6 +5491,7 @@ home_summary_refresh_detached() {
     "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
   HOME_SUMMARY_PID=$!
   HOME_SUMMARY_RETRY=0
+  HOME_SUMMARY_PENDING=0
   if [ "$HOME_SUMMARY_LAST" -eq 0 ] && [ "${FM_TEST_SEAM:-0}" = 1 ] && [ -n "${FM_WATCH_RANDOM_SEED:-}" ]; then
     RANDOM=$FM_WATCH_RANDOM_SEED
   fi
@@ -5493,7 +5501,10 @@ home_summary_refresh_detached() {
 home_summary_idle_due() {
   local now gap
   home_summary_reap
-  [ "$HOME_SUMMARY_RETRY" -eq 0 ] || [ -n "$HOME_SUMMARY_PID" ] || return 0
+  if [ "$HOME_SUMMARY_PENDING" -eq 1 ] || [ "$HOME_SUMMARY_RETRY" -eq 1 ]; then
+    [ -z "$HOME_SUMMARY_PID" ]
+    return
+  fi
   fm_watch_now now
   gap=$((HOME_SUMMARY_GAP * $(fm_load_factor)))
   [ $((now - HOME_SUMMARY_LAST)) -ge "$gap" ] \

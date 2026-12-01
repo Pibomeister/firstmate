@@ -232,6 +232,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-rsi-conflicts.sh`    | Read-only: per pull-request head, the paths that conflict with a base commit, and how many conflicted heads each path blocks, from a trial combine in a scratch object directory; the script header owns the output |
 | `fm-rsi-instrument.sh`   | Read-only: fill the review-round and intervention-free fields of an `fm-rsi-measure.sh` input from task status, steering, dispatch, and no-mistakes run records; the script header owns the sources |
 | `fm-rsi-measure.sh`      | Read-only: median open-to-land hours, aged-open class, review-round median, and intervention-free completion from one caller-supplied JSON file; the script header owns the calculation |
+| `fm-task-records.sh`     | Keep a copy of a cleaned-up task's metadata, status, and steering records under `state/task-records/` for `fm-rsi-instrument.sh`, with age-based retention; the script header owns the format |
 | `fm-pr-reviewers.sh`     | Read-only: suggest reviewers from GitHub's own author mapping of recent commits on a pull request's changed files, never requesting one |
 | `fm-self-heal-issue.sh`  | Label and file a failure-class root-cause issue on an approved repository, or comment with new evidence on the open issue for that class |
 | `fm-secret-lib.sh`       | Shared credential-pattern detection for self-heal issue input and watchdog judge evidence |
