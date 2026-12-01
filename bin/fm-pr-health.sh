@@ -22,7 +22,8 @@
 #
 # Per owned open PR, poll reads the REST single-PR endpoint, which GitHub
 # documents as starting the mergeability computation, and one GraphQL read for
-# the head's complete, paginated check rollup with each context's isRequired.
+# the head's complete, paginated check rollup with each context's isRequired,
+# the review decision, latest approving review and latest ready-for-review event.
 # It prints one line per new condition, all in one check output, so one wake:
 #   - conflict: REST mergeable is false. Null (UNKNOWN) is neither clean nor
 #     conflicting and never clears an already reported condition.
@@ -41,11 +42,12 @@
 #     green run; pending, undated and tied runs cannot be superseded.
 #     reviewDecision is neither
 #     CHANGES_REQUESTED nor REVIEW_REQUIRED (null, a repo with no review rule,
-#     counts as not blocking). It has been so since the latest of the newest
-#     reported check completion, the newest approving review and the newest
-#     ready-for-review event, all read from the forge, so a restart or a late
-#     arm still measures the true wait; a forge time that does not parse keeps
-#     the PR from counting as merge-ready. It wakes once that time is more than
+#     counts as not blocking). The wait is measured from the latest reported
+#     check completion, approving review or ready-for-review event, all read
+#     from the forge, so a restart or a late arm does not reset the clock.
+#     This is a timestamp-based estimate, not a continuous readiness history;
+#     a forge time that does not parse keeps the PR from counting as merge-ready.
+#     It wakes once that time is more than
 #     MERGE_READY_WINDOW_SECONDS (60 minutes) old, naming the elapsed time and
 #     a bin/fm-pr-merge.sh command pinned to the head with --expected-head for
 #     the first sorted owner with a current task record. With no live owning
