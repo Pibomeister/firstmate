@@ -1,0 +1,16 @@
+== real host (no seam): nproc=24 loadavg=0.68 0.84 0.79
+fm_load1=0.68 fm_load_cpus=24 threshold=96 factor=1
+== cache priming: direct call caches, then subshells reuse without reprobing (getconf shadowed after priming)
+cache=24
+after prime threshold=96 (subshell)
+nested subshell cpus=24
+== unprimed: getconf failing and sysctl absent -> fixed 200
+threshold=200
+cpus rc: 1
+== M4 Max simulation via seam: 16 CPUs, load averages 98.87 / earlier 200-300
+load=98.87 cpus=16 threshold=64 factor=4
+load=64.00 cpus=16 threshold=64 factor=1
+load=63.00 cpus=16 threshold=64 factor=1
+load=250 cpus=16 threshold=64 factor=4
+== before this change (base e23c4b0e lib) at load 98.87:
+base factor=1

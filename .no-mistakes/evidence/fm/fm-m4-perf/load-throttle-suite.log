@@ -1,0 +1,17 @@
+1..11
+ok - load factor follows the threshold and ignores an unreadable load
+ok - load threshold is four per CPU, capped at the fixed 200, and fixed when the CPU count is unreadable
+ok - heartbeat skips a publication inside the throttled interval
+ok - heartbeat throttles at the CPU-scaled load threshold
+ok - heartbeat publishes on the ordinary cadence when calm and again once a throttled interval elapses
+ok - the first launch under load publishes the extended bound and the next one skips
+ok - heartbeat stale bound counts the throttled cycle
+ok - heartbeat stale bound follows the throttle factor its launch was scheduled with
+ok - heartbeat keeps the last good ledger when another snapshot outlasts its budget
+ok - heartbeat skips rather than degrading when the holder releases near its deadline
+ok - home-summary refresh skips the cycle without failure when another snapshot outlasts its budget
+FM_TEST_COMPLETE
+
+real	0m47.603s
+user	0m10.242s
+sys	0m8.092s
