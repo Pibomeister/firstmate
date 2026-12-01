@@ -1023,9 +1023,12 @@ launch_count() {  # <name>
 }
 
 # Expensive idle collection: an unchanged home collects once per idle interval,
-# not once per poll, while the cheap watcher beat keeps the poll period.
+# not once per poll, while the liveness beacon stays fresh.
+# state/.watcher-cycle is the completed-poll clock. A stage entry recreates
+# the beacon inside one poll, so recreations are not polls.
 test_unchanged_home_collects_once_per_idle_interval() {
-  local home stub count beats=0 i gaps started elapsed max_count
+  local home stub count polls=0 i gaps started elapsed max_count
+  local start now ticks beat_m beat_age=999
   home=$(make_home watch-idle)
   rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
   stub=$(launch_log_stub watch-idle)
@@ -1039,13 +1042,32 @@ test_unchanged_home_collects_once_per_idle_interval() {
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
   i=0
   while [ "$i" -lt 10 ]; do
-    rm -f "$home/state/.last-watcher-beat"
-    wait_for_file "$home/state/.last-watcher-beat" 3 && beats=$((beats + 1))
+    start=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+    case "$start" in
+      ''|*[!0-9]*) start=0 ;;
+    esac
+    ticks=0
+    while [ "$ticks" -lt 30 ]; do
+      now=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+      case "$now" in
+        ''|*[!0-9]*) now=0 ;;
+      esac
+      if [ "$now" -gt "$start" ]; then
+        polls=$((polls + 1))
+        break
+      fi
+      sleep 0.1
+      ticks=$((ticks + 1))
+    done
     i=$((i + 1))
   done
+  if [ -e "$home/state/.last-watcher-beat" ]; then
+    beat_m=$(stat -c %Y "$home/state/.last-watcher-beat" 2>/dev/null || stat -f %m "$home/state/.last-watcher-beat")
+    beat_age=$(( $(date +%s) - beat_m ))
+  fi
   count=$(launch_count watch-idle)
   elapsed=$(( $(date +%s) - started ))
-  # Ten observed beats can take longer than ten seconds on a loaded host.
+  # Ten completed polls can take longer than ten seconds on a loaded host.
   # Bound collection by the actual observation window, allowing the initial
   # launch and one second-boundary sample, and check the launch gaps below.
   max_count=$((elapsed / 4 + 2))
@@ -1053,7 +1075,8 @@ test_unchanged_home_collects_once_per_idle_interval() {
   kill -TERM "$WATCH_PID" 2>/dev/null
   wait "$WATCH_PID" 2>/dev/null
   WATCH_PID=
-  [ "$beats" -ge 8 ] || fail "the watcher beat advanced only $beats time(s) across ten polls"
+  [ "$polls" -ge 8 ] || fail "the watcher completed only $polls poll(s) across ten waits"
+  [ "$beat_age" -le 3 ] || fail "the liveness beacon was ${beat_age}s old after completed polls"
   [ "$count" -ge 2 ] && [ "$count" -le "$max_count" ] \
     || fail "an unchanged home collected $count time(s) in ${elapsed}s at a four-second idle interval (maximum $max_count)"
   gaps=$(awk 'NR>1 && $1-p < 3 {print $1-p} {p=$1}' "$TMP_ROOT/watch-idle.runs")

@@ -204,6 +204,7 @@ state/               runtime records and signals; gitignored
   .fleet-observation.lock .fleet-contribution-input.lock .fleet-observation-<mode> .fleet-observation.*  bin/fm-fleet-snapshot.sh's per-home single-flight collector locks, last shared result per output mode, and in-progress temp files; its header owns sharing; safe to delete while no snapshot runs
   .last-watcher-beat watcher liveness beacon, touched every poll (including while absorbing benign wakes); guard scripts read it
   .watcher-stage .watcher-deferral.<name>   the watcher's current cycle stage and its record of work skipped behind a held lock; bin/fm-watch.sh writes both and bin/fm-guard.sh reads them; never touch
+  .watcher-cycle      count of the watcher's finished polls, read only by tests as a poll boundary; bin/fm-watch.sh writes it; never touch
   .subsuper-* .supervise-daemon.*   sub-supervisor internals; never touch
 .no-mistakes/        local validation state and evidence; gitignored
 ```
