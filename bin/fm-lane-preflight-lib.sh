@@ -250,7 +250,7 @@ fm_lane_check_grant() {  # <task-id> <grant-file> <copy>
 }
 
 fm_lane_check_push() {  # <project-dir>
-  local url slug out
+  local url host slug out
   url=$(git -C "$1" config --get remote.origin.url 2>/dev/null) || return 0
   case "$url" in
     git@github.com:*) url="ssh://git@github.com/${url#git@github.com:}" ;;
@@ -259,12 +259,11 @@ fm_lane_check_push() {  # <project-dir>
     https://* | http://* | ssh://*) url=${url#*://} ;;
     *) return 0 ;;
   esac
-  url=${url#*@}
-  url=${url#www.}
-  case "$url" in
-    github.com/*) slug=${url#github.com/} ;;
-    *) return 0 ;;
-  esac
+  host=${url%%/*}
+  host=${host##*@}
+  host=${host#www.}
+  [ "$host" = github.com ] || return 0
+  slug=${url#*/}
   slug=${slug%/}
   slug=${slug%.git}
   out=$(gh api "repos/$slug" --jq .permissions.push 2>/dev/null) || out=

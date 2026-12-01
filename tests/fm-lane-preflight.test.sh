@@ -502,8 +502,12 @@ SH
   write_grant "$grant" "$id" "$wt" "$(iso_in 7200)"
   # A real bash stands in for the pane's shell, so the pane reports a shell
   # name once the old agent exits.
+  # Job control gives the background stand-in its own process group (portable,
+  # unlike setsid).
+  set -m
   bash -c 'while :; do /bin/sleep 600; done' </dev/null >/dev/null 2>&1 &
   shell_pid=$!
+  set +m
   printf '%s' "$shell_pid" > "$dir/fake/pane_pid"
   ps -p "$shell_pid" -o comm= | tr -d ' \n' > "$dir/fake/shell"
   printf 'codex' > "$dir/fake/command"
@@ -528,8 +532,9 @@ SH
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' XDG_STATE_HOME='' FM_SPAWN_NO_GUARD=1 \
     FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
     "$ROOT/bin/fm-control.sh" "$id" relaunch --note 'replacement continues the same task' 2>&1) || rc=$?
-  pkill -P "$shell_pid" 2>/dev/null || :
-  kill "$shell_pid" 2>/dev/null || :
+  # The stand-in leads its own process group, so one signal ends it and its
+  # sleep together.
+  kill -- "-$shell_pid" 2>/dev/null || :
   expect_code 0 "$rc" "a relaunch of a granted lane must succeed without re-running the preflight: $out"
   assert_not_contains "$out" "blocked:" "a relaunch never holds its lane on a preflight check"
   assert_absent "$home/state/$id.lane-reserve" "a relaunch reserves no copy"
