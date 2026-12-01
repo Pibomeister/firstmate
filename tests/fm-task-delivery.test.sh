@@ -535,8 +535,15 @@ test_promotion_delivers_its_instructions_exactly_once() {
     "the scope did not reach the superseded brief a relaunch reads"
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
     --scope-file "$scope" 2>&1)
+  expect_code 0 "$?" "re-running the same scoped promotion should retry delivery: $out"
+  count=$(count_records "$id")
+  [ "$count" = 1 ] || fail "the identical scoped re-run delivered a duplicate ($count records)"
+  printf 'Also cover the empty-input case.\n' > "$TMP_ROOT/promote-once/scope-changed.md"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
+    --scope-file "$TMP_ROOT/promote-once/scope-changed.md" 2>&1)
   status=$?
   [ "$status" -ne 0 ] || fail "changing the scope after promotion should be refused"
+  assert_contains "$out" "different ship-time scope" "the changed-scope refusal did not say why"
   payload="$TMP_ROOT/promote-once/payload-b"
   delivered_payload "$home" "$id" "$payload" || fail "the scoped delivery left no readable record"
   assert_grep 'Also cover the empty-input case' "$payload" "the scope was not delivered with the instructions"

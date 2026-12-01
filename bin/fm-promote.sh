@@ -16,7 +16,8 @@
 # --upstream-consent is refused.
 # --scope-file <path> appends that file's text to the ship-time Firstmate spec in
 # both the delivered instructions and the superseded brief before delivery, for
-# the scope paragraph a supervisor adds at promotion.
+# the scope paragraph a supervisor adds at promotion; a re-run may repeat the
+# same scope file, and a different scope is refused.
 # Exit 3 means the promotion is recorded but its delivery was not confirmed;
 # re-run the same command to retry it. Those instructions carry the
 # scratch-state inventory, the clean
@@ -294,14 +295,24 @@ if grep -qx 'kind=ship' "$META" && grep -q '^promoted_status_lines=' "$META"; th
     echo "error: task $ID is already promoted with mode=$PROMOTED_MODE yolo=$PROMOTED_YOLO branch=$PROMOTED_BRANCH upstream-consent=${PROMOTED_CONSENT:-none}; a re-run only retries delivery and must repeat those values" >&2
     exit 1
   fi
-  [ "$SCOPE_FILE_SET" -eq 0 ] || {
-    echo "error: task $ID is already promoted, so its ship-time scope is fixed; send further steering with bin/fm-send.sh" >&2
-    exit 1
-  }
   [ -f "$INSTRUCTIONS" ] && [ -r "$INSTRUCTIONS" ] || {
     echo "error: task $ID is already promoted but has no readable ship instructions at $INSTRUCTIONS" >&2
     exit 1
   }
+  if [ "$SCOPE_FILE_SET" -eq 1 ]; then
+    PROMOTED_TEXT=$(cat "$INSTRUCTIONS")
+    case "$PROMOTED_TEXT" in
+      *"Additional ship-time scope:
+$SCOPE_TEXT
+
+
+# Current delivery mode contract"*) ;;
+      *)
+        echo "error: task $ID is already promoted with a different ship-time scope, which is fixed; send further steering with bin/fm-send.sh" >&2
+        exit 1
+        ;;
+    esac
+  fi
   fm_lock_release "$META_LOCK"
   META_LOCK_HELD=0
   echo "task $ID is already promoted to ship mode=$MODE yolo=$YOLO; the task record is unchanged"
