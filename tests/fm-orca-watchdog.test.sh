@@ -260,18 +260,52 @@ test_cli_error_with_orca_running_only_alerts() {
   tick_at "$T0"
   assert_grep "decision=cli-error main=running action=alert" "$W/wd.log" "CLI error not logged"
   assert_no_grep open "$W/appctl-calls" "a CLI error with Orca running reopened Orca"
-  pass "a CLI error while Orca runs alerts without restarting"
+  rm -f "$W/main-running"
+  tick_at $((T0 + 300))
+  touch "$W/main-running"
+  tick_at $((T0 + 600))
+  rm -f "$W/main-running"
+  tick_at $((T0 + 900))
+  assert_no_grep "action=reopen" "$W/wd.log" "a CLI error while Orca runs did not reset the hang streak"
+  assert_no_grep open "$W/appctl-calls" "Orca reopened after a CLI error reset the streak"
+  pass "a CLI error while Orca runs alerts without restarting and resets the streak"
 }
 
-test_orca_down_reopens() {
+test_orca_down_alerts_then_reopens() {
   setup
   printf error > "$W/orca-mode"
   rm -f "$W/main-running"
   tick_at "$T0"
-  assert_grep "decision=orca-down action=reopen" "$W/wd.log" "absent Orca not detected"
+  assert_grep "decision=orca-down streak=1 action=alert" "$W/wd.log" "one absent tick did not alert"
+  assert_no_grep open "$W/appctl-calls" "one absent tick reopened Orca"
+  tick_at $((T0 + 300))
+  assert_grep "decision=orca-down streak=2 action=reopen" "$W/wd.log" "two absent ticks did not reopen"
   assert_grep opened "$W/opened" "absent Orca not reopened"
   assert_no_grep quit "$W/appctl-calls" "quit sent to an absent Orca"
-  pass "an absent Orca is reopened"
+  pass "an absent Orca alerts once, then reopens on a second tick five minutes later"
+}
+
+test_close_absent_ticks_do_not_reopen() {
+  setup
+  printf error > "$W/orca-mode"
+  rm -f "$W/main-running"
+  tick_at "$T0"
+  tick_at $((T0 + 60))
+  assert_no_grep "action=reopen" "$W/wd.log" "two absent ticks one minute apart reopened Orca"
+  assert_grep "timeout_streak=1" "$W/state/state" "absent streak advanced on a close repeat"
+  pass "absent ticks closer than the hang gap do not count as two in a row"
+}
+
+test_timeout_and_absent_share_one_streak() {
+  setup
+  printf hang > "$W/orca-mode"
+  rm -f "$W/main-running"
+  tick_at "$T0"
+  printf error > "$W/orca-mode"
+  tick_at $((T0 + 300))
+  assert_grep "decision=orca-down streak=2 action=reopen" "$W/wd.log" "a timeout and a later absent tick did not share the hang streak"
+  assert_grep opened "$W/opened" "shared streak did not reopen Orca"
+  pass "a CLI timeout and a later absent tick share one hang streak"
 }
 
 test_install_and_uninstall() {
@@ -378,6 +412,39 @@ test_fallback_skips_when_history_unreadable() {
   pass "fallback stays off when run history cannot be read"
 }
 
+test_fallback_continues_when_quota_check_hangs() {
+  local rc=0
+  fb_setup
+  cat > "$W/bin/quota" <<'SH'
+#!/usr/bin/env bash
+exec sleep 30
+SH
+  chmod +x "$W/bin/quota"
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  runs_json "$W/runs.json" completed "$T0"
+  fm_run_timed 8 bash "$FB" --automation auto-a --quota-check "$W/bin/quota" --timeout 1 > "$W/fb.out" 2>&1 || rc=$?
+  if fm_timed_out "$rc"; then fail "the quota check ran past its 1s bound"; fi
+  [ "$rc" -eq 1 ] || fail "a hung quota check counted as out of quota (rc=$rc): $(cat "$W/fb.out")"
+  runs_json "$W/runs.json" dispatch_failed "" dispatch_failed ""
+  rc=0
+  fm_run_timed 8 bash "$FB" --automation auto-a --quota-check "$W/bin/quota" --timeout 1 > "$W/fb.out" 2>&1 || rc=$?
+  if fm_timed_out "$rc"; then fail "the quota check ran past its 1s bound before history"; fi
+  [ "$rc" -eq 0 ] || fail "a hung quota check never reached the history check (rc=$rc): $(cat "$W/fb.out")"
+  assert_grep "last 2 primary runs failed to launch" "$W/fb.out" "history result not printed after a hung quota check"
+  pass "a hung quota check is not out of quota and the history check still runs"
+}
+
+test_fallback_refuses_failures_option() {
+  local rc=0
+  fb_setup
+  printf 0 > "$W/quota-code"
+  bash "$FB" --automation auto-a --quota-check "$W/bin/quota" --failures 3 --timeout 1 > "$W/fb.out" 2>&1 || rc=$?
+  expect_code 2 "$rc" "--failures is not an option"
+  assert_grep "unknown option --failures" "$W/fb.out" "--failures was not refused"
+  pass "the launch-failure count is fixed at two"
+}
+
 fm_test_run \
   test_healthy_round_is_quiet \
   test_newest_round_across_automations_counts \
@@ -393,10 +460,14 @@ fm_test_run \
   test_dry_run_acts_on_nothing \
   test_dry_run_leaves_live_alert_state \
   test_cli_error_with_orca_running_only_alerts \
-  test_orca_down_reopens \
+  test_orca_down_alerts_then_reopens \
+  test_close_absent_ticks_do_not_reopen \
+  test_timeout_and_absent_share_one_streak \
   test_install_and_uninstall \
   test_install_refuses_without_automation \
   test_fallback_runs_when_quota_out \
   test_fallback_runs_after_two_launch_failures \
   test_fallback_skips_when_primary_launches \
-  test_fallback_skips_when_history_unreadable
+  test_fallback_skips_when_history_unreadable \
+  test_fallback_continues_when_quota_check_hangs \
+  test_fallback_refuses_failures_option

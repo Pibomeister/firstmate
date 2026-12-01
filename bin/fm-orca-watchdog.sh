@@ -19,15 +19,17 @@
 #      LaunchAgent cannot post to Slack through Orca. Alerts repeat at most
 #      every ALERT_REPEAT seconds (default 3600) while unhealthy, and one
 #      recovery notice follows when health returns.
-#   3. Restart. When the CLI times out on two consecutive ticks at least
-#      HANG_GAP seconds apart (default 240), or Orca's main process is absent
-#      while the CLI fails, it restarts Orca: a graceful quit, then TERM and
-#      KILL of the recorded main process after QUIT_GRACE seconds, then
-#      reopen. Guards: at most one restart per RESTART_MIN_GAP seconds
-#      (default 7200); never when the last round seen finished within
-#      ROUND_WINDOW; never while the kill switch file exists; never in
-#      --dry-run (which also keeps its own state file). The restart time is recorded before acting, so an
-#      interrupted restart still counts against the 2-hour limit.
+#   3. Restart. A CLI timeout and a CLI failure while Orca's main process is
+#      absent share one streak. Two such ticks at least HANG_GAP seconds apart
+#      (default 240) restart Orca. One such tick only alerts. A CLI error
+#      while the main process is running only alerts and resets the streak.
+#      The restart is a graceful quit, then TERM and KILL of the recorded main
+#      process after QUIT_GRACE seconds, then reopen. Guards: at most one
+#      restart per RESTART_MIN_GAP seconds (default 7200); never when the last
+#      round seen finished within ROUND_WINDOW; never while the kill switch
+#      file exists; never in --dry-run (which also keeps its own state file).
+#      The restart time is recorded before acting, so an interrupted restart
+#      still counts against the 2-hour limit.
 #
 # Every tick writes one decision line, and every action one more line, to the
 # log (default ~/Library/Logs/fm-orca-watchdog.log).
@@ -273,6 +275,21 @@ query_rounds() {
 
 # --- one tick -----------------------------------------------------------------
 
+note_hang_tick() {
+  local last streak
+  last=$(state_get last_timeout)
+  streak=$(state_get timeout_streak)
+  streak=${streak:-0}
+  if [ "$streak" -ge 1 ] && [ -n "$last" ] && [ $(( NOW - last )) -ge "$HANG_GAP" ]; then
+    streak=$(( streak + 1 ))
+  elif [ "$streak" -lt 1 ]; then
+    streak=1
+  fi
+  state_set timeout_streak "$streak"
+  state_set last_timeout "$NOW"
+  printf '%s\n' "$streak"
+}
+
 restart_orca() {  # <reason>
   local ident
   state_set last_restart "$NOW"
@@ -340,7 +357,7 @@ maybe_alert() {  # <healthy:0|1> <summary>
 }
 
 tick() {
-  local streak last_timeout block age main summary
+  local streak block age main summary
   NOW=$(now_epoch)
   AUTOMATIONS=$(config_get AUTOMATIONS)
   [ -n "$AUTOMATIONS" ] || die "no AUTOMATIONS in $STATE_DIR/config; run install first"
@@ -366,16 +383,7 @@ tick() {
       return 0
       ;;
     timeout)
-      last_timeout=$(state_get last_timeout)
-      streak=$(state_get timeout_streak)
-      streak=${streak:-0}
-      if [ "$streak" -ge 1 ] && [ -n "$last_timeout" ] && [ $(( NOW - last_timeout )) -ge "$HANG_GAP" ]; then
-        streak=$(( streak + 1 ))
-      elif [ "$streak" -lt 1 ]; then
-        streak=1
-      fi
-      state_set timeout_streak "$streak"
-      state_set last_timeout "$NOW"
+      streak=$(note_hang_tick)
       if [ "$streak" -lt 2 ]; then
         log_line "decision=cli-timeout streak=$streak bound=${CLI_TIMEOUT}s action=alert"
         maybe_alert 0 "The Orca CLI did not answer within ${CLI_TIMEOUT}s. Orca may be hung."
@@ -394,22 +402,29 @@ tick() {
       return 0
       ;;
     error)
-      state_set timeout_streak 0
       main=$(appctl pid)
       if [ -n "$main" ]; then
+        state_set timeout_streak 0
         log_line "decision=cli-error main=running action=alert"
         maybe_alert 0 "The Orca CLI failed while Orca is running. Supervision health is unknown."
         return 0
       fi
+      streak=$(note_hang_tick)
+      if [ "$streak" -lt 2 ]; then
+        log_line "decision=orca-down streak=$streak action=alert"
+        maybe_alert 0 "Orca is not running."
+        return 0
+      fi
       block=$(restart_block)
       if [ -n "$block" ]; then
-        log_line "decision=orca-down action=alert restart-blocked=$block"
+        log_line "decision=orca-down streak=$streak action=alert restart-blocked=$block"
         maybe_alert 0 "Orca is not running. Reopen not done: $block."
         return 0
       fi
-      log_line "decision=orca-down action=reopen"
+      log_line "decision=orca-down streak=$streak action=reopen"
       maybe_alert 0 "Orca is not running. Reopening Orca now."
       restart_orca orca-down
+      state_set timeout_streak 0
       return 0
       ;;
   esac
