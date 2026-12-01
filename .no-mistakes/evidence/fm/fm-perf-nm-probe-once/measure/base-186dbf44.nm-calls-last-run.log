@@ -1,0 +1,21 @@
+/tmp/nmprobe.OtCl0H/lab/projects/ship1	axi status
+/tmp/nmprobe.OtCl0H/lab/projects/ship3	axi status
+/tmp/nmprobe.OtCl0H/lab/projects/ship1	axi
+/tmp/nmprobe.OtCl0H/lab/projects/ship2	axi status
+/tmp/nmprobe.OtCl0H/lab/projects/ship3	axi
+/tmp/nmprobe.OtCl0H/lab/projects/ship1	axi status --run 01RD2CA3F
+/tmp/nmprobe.OtCl0H/lab/projects/ship2	axi
+/tmp/nmprobe.OtCl0H/lab/projects/ship3	axi status --run 01RA8095C
+/tmp/nmprobe.OtCl0H/lab/projects/ship2	axi status --run 01RC6417B
+/tmp/nmprobe.OtCl0H/lab/projects/ship1	axi status
+/tmp/nmprobe.OtCl0H/lab/projects/ship1	axi
+/tmp/nmprobe.OtCl0H/lab/projects/ship1	axi status --run 01RD2CA3F
+/tmp/nmprobe.OtCl0H/lab/projects/ship1	daemon status
+/tmp/nmprobe.OtCl0H/lab/projects/ship2	axi status
+/tmp/nmprobe.OtCl0H/lab/projects/ship2	axi
+/tmp/nmprobe.OtCl0H/lab/projects/ship2	axi status --run 01RC6417B
+/tmp/nmprobe.OtCl0H/lab/projects/ship2	daemon status
+/tmp/nmprobe.OtCl0H/lab/projects/ship3	axi status
+/tmp/nmprobe.OtCl0H/lab/projects/ship3	axi
+/tmp/nmprobe.OtCl0H/lab/projects/ship3	axi status --run 01RA8095C
+/tmp/nmprobe.OtCl0H/lab/projects/ship3	daemon status

@@ -1,0 +1,6 @@
+run	wall_s	cpu_s	nm_calls	daemon_status	axi_status	axi_overview	axi_status_run
+1	7.77	4.95	21	3	6	6	6
+2	7.62	4.71	21	3	6	6	6
+3	7.52	4.66	21	3	6	6	6
+4	7.51	4.91	21	3	6	6	6
+5	7.53	4.76	21	3	6	6	6
