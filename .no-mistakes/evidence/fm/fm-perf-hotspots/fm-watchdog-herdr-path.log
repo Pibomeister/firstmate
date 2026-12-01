@@ -1,0 +1,7 @@
+1..5
+ok - PATH: ~/.local/bin is placed ahead of /opt/homebrew/bin and /usr/local/bin
+ok - watchdog: a launchd PATH resolves ~/.local/bin/herdr, an explicit PATH override wins, and the rendered unit carries it
+ok - herdr: a protocol mismatch with no matching client gets one actionable line; a match, a stopped server, or an unknown verdict gets none
+ok - watchdog: a boot PATH reaches ~/.local/bin/herdr and a stale herdr server is reported with its cause
+ok - watchdog: a worker pane behind a stale herdr server is reported with the mismatch, not as gone
+FM_TEST_COMPLETE

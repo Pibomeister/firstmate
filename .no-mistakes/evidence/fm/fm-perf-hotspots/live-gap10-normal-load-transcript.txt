@@ -1,0 +1,20 @@
+[+0s] lab home with watcher pid 1378076, min gap 10s, simulated load1=1.0, real bin/fm-heartbeat.sh
+[+4s] first publication: heartbeat.json mtime=+4s launch-stamp=+0s
+[+6s] appended a burst of 3 wakes
+[+7s] heartbeat.json mtime=+4s launch-stamp=+0s
+[+8s] heartbeat.json mtime=+4s launch-stamp=+0s
+[+9s] heartbeat.json mtime=+4s launch-stamp=+0s
+[+10s] heartbeat.json mtime=+4s launch-stamp=+0s
+[+11s] heartbeat.json mtime=+4s launch-stamp=+10s
+[+12s] heartbeat.json mtime=+4s launch-stamp=+10s
+[+13s] heartbeat.json mtime=+4s launch-stamp=+10s
+[+14s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+15s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+16s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+17s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+18s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+19s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+20s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+21s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+22s] heartbeat.json mtime=+14s launch-stamp=+10s
+[+22s] launch-stamp history settled; watcher alive: yes

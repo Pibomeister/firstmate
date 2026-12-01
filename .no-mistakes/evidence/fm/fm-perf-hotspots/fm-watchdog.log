@@ -1,0 +1,138 @@
+1..218
+ok - dialogs need their structure, and each kind is told apart
+ok - feedback claim: competing stale recovery preserves the fresh owner
+ok - feedback claim: legacy owners are recovered only after they exit
+ok - feedback claim: release preserves another live owner
+ok - watchdog: primary and worker absence observations rearm uncertain dialogs with capture and do-not-touch guards
+ok - feedback dismiss: a later clear observation rearms an uncertain dismissal
+ok - feedback and bug-report dialogs: exact per-harness signatures auto-dismiss when idle without submitting, near-misses and unknown dialogs do not
+ok - mtime: native and available GNU stat give numeric ages through scan
+ok - a dismissed dialog that only remains in scrollback is not read as showing
+ok - dialog keys stop after two failures in an hour, so a misread screen is never typed into repeatedly
+ok - feedback dismiss: a statusline percentage tick does not send another key
+ok - loop verdicts: loop, rapid, near, and work-between
+ok - stall proof needs two signals and no veto; merge and deploy text is refused
+ok - frozen pane: proven by records, nudged once with a record-backed doorbell, then rate-limited
+ok - boundary: never types into a pane on the do-not-touch list
+ok - draft rows: from the prompt row to the rule, and no footer word cuts them
+ok - boundary: never accepts a merge autosuggestion, while ordinary unsent text is submitted
+ok - boundary: a draft whose whole text cannot be read never gets Enter
+ok - boundary: a quoted row inside a taller draft never earns Enter or a partial note
+ok - terminal service loss: no agent process overrides drawn Working; a live tool call stays protected
+ok - boundary: owner-reserved holds stay held; an ordinary decision is settled by a unanimous blind council
+ok - council needs unanimity; a split vote holds
+ok - council seats: the model family comes from the model name, then the harness, else unknown
+ok - decisions=act: the decision nudge, council, and ruling nudge act while the rest of the ladder stays dry-run
+ok - decisions: an unset key follows mode; decisions=dry-run holds the decision path back on its own
+ok - boundary: two seats of one model family give no ruling, call no model, and show as a gap
+ok - council: one convening per decision; a split is recorded with its dissent and held, a ruling is never re-rolled
+ok - council: no answer at all is retried later; a partial answer is final and holds
+ok - council: council-call-max-usd and council-timeout-secs apply to council seats only
+ok - council command: rules at once through the same seats and holds, replays a recorded outcome, and types nothing
+ok - council: dashed task and key fields identify distinct decisions
+ok - council: stored identity is checked for new and legacy filenames
+ok - council: write, rename, and directory-target failures cannot return a successful ruling
+ok - council: complete file and status records are checked; oversized context is refused
+ok - council: a configured judge limit never removes part of a decision prompt
+ok - council: dry-run withholds actionable prior rulings without deleting them
+ok - council: a live owner is never replaced solely because its lock is old
+ok - council: simultaneous stale readers cannot replace the winning live owner
+ok - council: concurrent decisions never share or retain a seat input file
+cat: /tmp/fm-watchdog-tests.JTT7Zl/home89/prompt.log: No such file or directory
+ok - council: failed prompt publication cannot run a seat against stale input
+ok - council: file normalization cannot hide split owner-reserved words
+ok - council: one complete metadata header owns replay identity and answers
+ok - council: replay requires a supported outcome consistent with its seat votes
+ok - council: validation covers every metadata block before the record body
+ok - council: portable paths preserve distinct identities on case-folding filesystems
+ok - council: only supported well-formed metadata fields authenticate a record
+ok - council: size validation precedes replay and preserves valid recorded outcomes
+ok - council: seats use the same required field separator as other metadata
+ok - automatic decisions: context size is checked before either recorded-outcome lookup
+ok - council command: a home whose decision path is a dry run gets no council
+ok - council: one convening of a decision at a time; a dead owner's lock is cleared
+ok - council: a no-mistakes awaiting_approval step reaches the council despite a merge word; a human-only category stays held
+ok - council: a known unreachable timing flake is put to the seats as a default approve, labeled not clean
+ok - native pointers resolve authenticated gate evidence for demand, file and automatic council paths
+ok - native pointer authentication failures and PR-caused failures stay held
+ok - native deduplication preserves non-ask-user failures on every ingestion path
+ok - flake default requires known status, a completed once-rerun, exclusivity and unreachability
+ok - unknown, pre-rerun and mixed failures receive no flake default
+ok - native PR identity is authoritative and unstructured PR precedence is preserved
+ok - automatic flake rulings qualify approvals but not reruns in nudges and status
+ok - flake rerun and owner deferrals remain unqualified across replay and revisits
+ok - human-only: a real changed behavior or shared-database write stays held, and a negation of either does not
+ok - human-only: passing changed behavior releases the flake but not a later real failure
+ok - council routes passing checks and holds an accompanying real failure
+ok - negative PR attributions release the flake without hiding genuine failures
+ok - shared classifiers route literal issue wording, negative attribution and database operations correctly
+ok - council routes passing-code flakes while prod mutations stay held
+ok - human-only: a production mention is not a write, while production mutations stay held
+ok - awaiting_approval: a plain merge or release never opens the council carve-out
+ok - awaiting_approval: genuine pipeline steps open the council carve-out, including parked-at wording
+ok - human-only: spaced, underscored, hyphenated, and joined sign-in variants stay held
+ok - council: a PR-caused failure stays held, and a negated or read-only flake still defaults to approve, not clean
+ok - council: a later contradicting order revisits a hold through --revisit, archiving the prior ruling
+ok - native revisit retries ignore elapsed parked age and retain genuine changed evidence
+ok - same-ID live failures remain visible despite obsolete snapshots and approvals
+ok - unproven duplicates remain complete and oversized records remain refused
+ok - council: a failed or refused revisit leaves the prior ruling final, so no later pass re-rolls it
+ok - decisions: the nudge names work by PR number from the record, not by a goal alias alone
+ok - boundary: judge falls back across models, logs every call, and never spends past the daily cap
+ok - with no model available, deterministic actions still run and the gap is reported
+ok - timer loop fires only with aged owed input, never on idle heartbeats
+ok - near loop: no model, the daily cap, WORK, and a bad answer all leave frozen and input recovery running
+ok - near loop: the judge sees the recent sequence, newest last, and repeats only for new evidence after the interval
+ok - near loop: a LOOP answer alone takes the existing ladder
+ok - near loop: evidence with a secret or reserved word reaches no model or record, and recovery still runs
+ok - rapid loop: a fresh burst is recovered, and an old burst needs aged input
+ok - rapid loop: a fresh burst is nudged without invented input, and its aged tail stays quiet
+ok - primary endpoint: another session's heartbeat is never typed into, and a match restores it
+ok - primary identity: an absent lock id never authenticates a heartbeat, and a recorded match restores delivery
+ok - boundary: a long running turn is not a stall and is never restarted
+ok - restart: lean handoff, new terminal, verified pickup with lock takeover; a loop stops and escalates
+ok - captain record: lock pid, real liveness, terminal, and move time; pickup moves it, a pane never proves it
+ok - captain record: a heartbeat written outside the lock owner, as by a detached away daemon, never proves a terminal
+ok - boundary: a home whose restart awaits pickup gets no action until the restart closes
+ok - boundary: a home whose restart awaits pickup gets no quota check either
+ok - boundary: a second mate's limit warning runs no check while its parent's restart awaits pickup
+ok - agent gone: a dead lock holder with a recorded anchor still restarts
+ok - restart-command: muse with --yolo, --disable-approval, or --approval-mode never is launched unchanged
+ok - restart-command: bare muse is launched with --yolo added by default
+ok - restart-command: a non-muse command still restarts unchanged
+ok - agent gone comes before every other symptom, and a dead holder's endpoint gets no typing
+ok - low context: nudge, wait, and restart only on a newer full handoff plus the request file
+ok - low context: the bounded wait ends in a lean restart and a recorded gap
+ok - low context: a fresh-start launch under way or just failed leaves the session running
+ok - low context: an old nudge does not count for a later low
+ok - low context: only a delivered nudge starts the handoff wait
+ok - restart-secs holds a sooner restart across symptoms, and only max-restarts escalates
+ok - dialog: a key that clears the dialog is recorded as done
+ok - low context: no handoff is asked for when no restart can run
+ok - a restart request that cannot run leaves frozen recovery in place
+ok - frozen: a held nudge counts toward the restart proof, and a clean draft gets Enter first
+ok - held restart: the handoff keeps a readable draft, names an unreadable one, and claims nothing unproven
+ok - context: state/context-burn.tsv is not read
+ok - dialog: the kind comes from the dialog, not the conversation above it
+ok - away permission dialog: the owner is paged once per window, the dialog is recorded, and no key is sent
+ok - an away Bash prompt with a pane-wide rule records its whole command for the pre-allow list
+ok - worker permission dialog: ship and scout panes page on their own windows, a plain pane and a question do not, and a gone endpoint is not read
+ok - a credential stop on an approval picker pages the owner without recording its pane text, even while another pass holds the worker lock
+ok - low context: a nudge that cannot be delivered does not hide frozen recovery
+ok - homes that share a basename keep separate state
+ok - dialog: reserved words hold unless a rule proves they sit outside the dialog
+ok - orca: a draft read that hangs holds the nudge
+ok - unsent input: Enter goes once in two hours, and a frozen low-context draft reaches the restart
+ok - restart request: assistant text is not a channel
+ok - sed blank classes keep a trailing t in options, homes, and verdicts
+ok - low context: a clean draft is submitted so the handoff nudge can follow
+ok - heartbeat percent counts only when fresh and for the current session
+ok - orca: a draft holds the nudge and is never submitted
+ok - decisions: a reserved task or key is held, and a refused nudge is a gap
+ok - second mate: a relaunch ends the pass for its old endpoint
+ok - second mate: a zero-exit relaunch is done only after a verified pickup, and caps hold
+ok - second mate: a relaunch is done once its session start runs under a new live lock
+ok - second mate: a session start after pickup-secs is not a pickup
+ok - model-switch dialog: reserved text is held before the judge; an ordinary one still gets its key
+ok - decisions: secret-looking text reaches no council seat, ruling, gap, or nudge; a clean decision still settles
+ok - decisions: a worker's human-step key is the owner's, never nudged or put to council; an ordinary decision still settles

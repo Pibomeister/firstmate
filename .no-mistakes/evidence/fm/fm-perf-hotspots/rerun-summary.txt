@@ -1,0 +1,4 @@
+fm-watchdog-live rc=1 secs=6
+fm-watcher-lock rc=0 secs=89
+fm-watch-open-decisions rc=0 secs=128
+fm-watch-wedge-cap rc=1 secs=256

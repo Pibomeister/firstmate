@@ -1,0 +1,9 @@
+1..5
+ok - secondmate selection reports actionable refusals without granting binding readiness
+ok - capture records numeric timestamps when BSD stat emits text before failing
+counterfactual-stuck revision=e8aa75d25bbdb89e7f064de27c513c606792bb05 grace=8 beacon_age=8 health_rc=1
+ok - a capture that stays blocked past grace is not ready
+counterfactual-progress revision=e8aa75d25bbdb89e7f064de27c513c606792bb05 records=20 sleep=0.4 captures=20 ends=20 preamble_ms=78 max_start_age_ms=1045 earliest_stale_seq=0 earliest_stale_age_ms=0 min_capture_ms=417 max_capture_ms=421 sum_capture_ms=8376 max_record_gap_ms=694 grace_ms=8000
+ok - completed records stay inside grace while their sum crosses it
+ok - supported starter surfaces the live stale-holder refusal and exits 1
+FM_TEST_COMPLETE
