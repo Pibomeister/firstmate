@@ -27,8 +27,10 @@
 #                 "SECONDMATE_HANDOFF: secondmate <id>: pending delivery: <n> item(s)",
 #                 "FMX: X mode on ..." or "FMX: X mode off ...".
 #          When a RUNNING secondmate home is fast-forwarded, its target is
-#          firstmate's own current default-branch commit. A local worktree uses
-#          a purely local fast-forward with no origin fetch; a remote route hands
+#          firstmate's own current default-branch commit. A local home never
+#          fetches origin: a linked worktree advances in the shared object
+#          store, and a standalone .git clone imports that one commit from the
+#          primary checkout. A remote route hands
 #          the same commit to its host, which imports that commit into the home
 #          without moving the host's Firstmate copy. If either placement changes
 #          its loaded instruction surface
