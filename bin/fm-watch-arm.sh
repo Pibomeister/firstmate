@@ -58,7 +58,8 @@
 # under fm_watcher_stall_bound and propagates the wake reason. That wait blocks
 # on the child rather than polling it: the wake is seen the moment the child
 # exits, and a side watchdog checks the stall bound every
-# FM_ARM_STALL_CHECK_SECS whole seconds (default 5). On attached it
+# FM_ARM_STALL_CHECK_SECS whole seconds (default 5); a check that can prove
+# the beacon younger than the bound with builtins forks nothing. On attached it
 # stays live across identity-matched successors. Once
 # attached, a stale beacon alone does not end the followed cycle: while that
 # holder is alive and the lock still names it under the same identity, the arm
@@ -247,15 +248,27 @@ case "$CYCLE_LOG_KEEP_LINES" in ''|*[!0-9]*|0) CYCLE_LOG_KEEP_LINES=1000 ;; esac
 # cannot stall an otherwise healthy watcher cycle. Take-over also uses the
 # owner's row as stop evidence; missing evidence takes the safe recovery path
 # (docs/watcher-continuity.md "Generation reuse").
-cycle_clean_field() {
-  printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-512
+#
+# cycle_clean_to <var> <value>: store <value> in <var> with tabs, CRs, and
+# newlines turned into spaces and cut to 512 characters. Builtins only, so a
+# ledger row costs no fork per field.
+cycle_clean_to() {
+  local __cycle_clean=$2
+  __cycle_clean=${__cycle_clean//$'\t'/ }
+  __cycle_clean=${__cycle_clean//$'\r'/ }
+  __cycle_clean=${__cycle_clean//$'\n'/ }
+  printf -v "$1" '%s' "${__cycle_clean:0:512}"
 }
 
-lock_snapshot() {
-  local pid identity
-  pid=$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)
-  identity=$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)
-  printf 'pid:%s|identity:%s' "$(cycle_clean_field "${pid:-none}")" "$(cycle_clean_field "${identity:-none}")"
+# lock_snapshot_to <var>: "pid:<pid>|identity:<identity>" for this home's lock
+# as it stands, each cleaned for the ledger. Both records are one line.
+lock_snapshot_to() {
+  local __lock_pid='' __lock_identity=''
+  { IFS= read -r __lock_pid < "$WATCH_LOCK/pid"; } 2>/dev/null || true
+  { IFS= read -r __lock_identity < "$WATCH_LOCK/pid-identity"; } 2>/dev/null || true
+  cycle_clean_to __lock_pid "${__lock_pid:-none}"
+  cycle_clean_to __lock_identity "${__lock_identity:-none}"
+  printf -v "$1" 'pid:%s|identity:%s' "$__lock_pid" "$__lock_identity"
 }
 
 WATCH_DELIVERY_LOG="$STATE/.watch-deliveries.log"
@@ -274,8 +287,8 @@ cycle_begin() {
   cycle_origin=$2
   cycle_watcher_identity=$3
   cycle_reason_emitted=0
-  cycle_started_at=$(date +%s)
-  cycle_lock_before=$(lock_snapshot)
+  fm_epoch_seconds_to cycle_started_at
+  lock_snapshot_to cycle_lock_before
   cycle_active=1
 }
 
@@ -284,7 +297,7 @@ cycle_refresh_lock_before() {
   if [ "$HEALTHY_PID" = "$cycle_watcher_pid" ] && [ -n "$HEALTHY_IDENTITY" ]; then
     cycle_watcher_identity=$HEALTHY_IDENTITY
   fi
-  cycle_lock_before=$(lock_snapshot)
+  lock_snapshot_to cycle_lock_before
 }
 
 cycle_signal_name() {
@@ -299,10 +312,19 @@ cycle_signal_name() {
 
 cycle_log_append() {
   local exit_code=$1 signal=$2 reason=$3 successor=$4 ended_at beacon_age lock_after size tmp raw i
+  local c_watcher c_origin c_exit c_signal c_reason c_before c_after c_successor
   [ "$cycle_active" -eq 1 ] || return 0
-  ended_at=$(date +%s)
+  fm_epoch_seconds_to ended_at
   beacon_age=$(fm_path_age "$BEAT")
-  lock_after=$(lock_snapshot)
+  lock_snapshot_to lock_after
+  cycle_clean_to c_watcher "$cycle_watcher_pid"
+  cycle_clean_to c_origin "$cycle_origin"
+  cycle_clean_to c_exit "$exit_code"
+  cycle_clean_to c_signal "$signal"
+  cycle_clean_to c_reason "$reason"
+  cycle_clean_to c_before "$cycle_lock_before"
+  cycle_clean_to c_after "$lock_after"
+  cycle_clean_to c_successor "$successor"
 
   i=0
   while ! fm_lock_try_acquire "$CYCLE_LOG_LOCK"; do
@@ -311,18 +333,9 @@ cycle_log_append() {
     i=$((i + 1))
   done
   printf 'arm_pid=%s\twatcher_pid=%s\torigin=%s\tstarted_at=%s\tended_at=%s\texit_code=%s\tsignal=%s\treason=%s\tbeacon_age=%s\tlock_before=%s\tlock_after=%s\tsuccessor=%s\n' \
-    "$ARM_PID" \
-    "$(cycle_clean_field "$cycle_watcher_pid")" \
-    "$(cycle_clean_field "$cycle_origin")" \
-    "$cycle_started_at" \
-    "$ended_at" \
-    "$(cycle_clean_field "$exit_code")" \
-    "$(cycle_clean_field "$signal")" \
-    "$(cycle_clean_field "$reason")" \
-    "$beacon_age" \
-    "$(cycle_clean_field "$cycle_lock_before")" \
-    "$(cycle_clean_field "$lock_after")" \
-    "$(cycle_clean_field "$successor")" >> "$CYCLE_LOG" 2>/dev/null || true
+    "$ARM_PID" "$c_watcher" "$c_origin" "$cycle_started_at" "$ended_at" \
+    "$c_exit" "$c_signal" "$c_reason" "$beacon_age" "$c_before" "$c_after" \
+    "$c_successor" >> "$CYCLE_LOG" 2>/dev/null || true
 
   size=$(wc -c < "$CYCLE_LOG" 2>/dev/null | tr -d '[:space:]')
   case "$size" in
@@ -361,7 +374,8 @@ cycle_mark_predecessor_successor() {
     i=$((i + 1))
   done
   tmp="$CYCLE_LOG.link.$ARM_PID"
-  awk -v target="arm_pid=$predecessor" -v replacement="successor=$(cycle_clean_field "$successor")" '
+  cycle_clean_to successor "$successor"
+  awk -v target="arm_pid=$predecessor" -v replacement="successor=$successor" '
     {
       lines[NR] = $0
       count = split($0, fields, "\t")
@@ -949,6 +963,7 @@ stop_owned_stall_watchdog() {
   kill "$OWNED_STALL_WATCHDOG" 2>/dev/null || true
   wait "$OWNED_STALL_WATCHDOG" 2>/dev/null || true
   OWNED_STALL_WATCHDOG=
+  [ -z "$OWNED_STALL_MARK" ] || rm -f "$OWNED_STALL_MARK.ref" 2>/dev/null || true
 }
 
 cleanup_child() {
@@ -1107,21 +1122,47 @@ owned_child_finished() {
 # again every STALL_CHECK seconds; on a stall it records the beacon age in
 # <mark> and sends the arm ALRM. It ends with the watcher or the arm, or on
 # TERM, and signals nothing but the arm.
+# Each check first tries to prove, with builtins only, that the beacon is
+# younger than the stall bound. The watchdog writes a witness file,
+# <mark>.ref (a real write, so its mtime is the write time on every
+# filesystem), and notes $SECONDS; a beacon that is newer than the witness
+# right now (`test -nt`) was written after it. While that witness is less than
+# the bound old, fm_watcher_stalled could only answer "not stalled", so the
+# check skips it. Any other check - no witness yet, a beacon not newer than it
+# (a same-second write, a quiet watcher, or a beacon moved back in time), or a
+# witness near the bound - runs fm_watcher_stalled exactly as before, so the
+# stall verdict and its timing are unchanged while a healthy wait forks only
+# its sleep. The witness is renewed once it is half the bound old; the next
+# beacon write proves freshness against the new one.
 owned_stall_watchdog() {
-  local mark=$1 nap=''
+  local mark=$1 nap='' ref="$1.ref" ref_at='' now
   trap - HUP INT ALRM
-  trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
+  trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; rm -f "$ref" 2>/dev/null; exit 0' TERM
   while fm_pid_alive "$child" && fm_pid_alive "$ARM_PID"; do
-    if fm_watcher_stalled "$STATE" "$WATCH" "$child" "$FM_HOME" 0 own; then
-      printf '%s\n' "$FM_WATCHER_STALL_AGE" > "$mark"
-      kill -ALRM "$ARM_PID" 2>/dev/null
-      exit 0
+    now=$SECONDS
+    # +1 covers the whole-second truncation of both clocks.
+    if [ -z "$ref_at" ] || [ ! -e "$ref" ] || [ ! "$BEAT" -nt "$ref" ] \
+      || [ $((now - ref_at + 1)) -ge "$STALL_BOUND" ]; then
+      if fm_watcher_stalled "$STATE" "$WATCH" "$child" "$FM_HOME" 0 own; then
+        printf '%s\n' "$FM_WATCHER_STALL_AGE" > "$mark"
+        rm -f "$ref" 2>/dev/null
+        kill -ALRM "$ARM_PID" 2>/dev/null
+        exit 0
+      fi
+    fi
+    if [ -z "$ref_at" ] || [ $((now - ref_at)) -ge $((STALL_BOUND / 2)) ]; then
+      if printf '%s\n' "$now" > "$ref" 2>/dev/null; then
+        ref_at=$now
+      else
+        ref_at=
+      fi
     fi
     sleep "$STALL_CHECK" &
     nap=$!
     wait "$nap"
     nap=
   done
+  rm -f "$ref" 2>/dev/null
   exit 0
 }
 
