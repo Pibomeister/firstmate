@@ -42,6 +42,7 @@ SH
 cat > "$FAKEBIN/no-mistakes" <<'SH'
 #!/usr/bin/env bash
 [ -z "${FAKE_NM_MARKER:-}" ] || : > "$FAKE_NM_MARKER"
+[ -z "${FAKE_NM_LOG:-}" ] || printf '%s\n' "$*" >> "$FAKE_NM_LOG"
 if [ "${1:-}" = daemon ]; then
   case "${FAKE_NM_DAEMON:-up}" in
     up) printf '● daemon running\n' ;;
@@ -397,6 +398,63 @@ test_daemon_answer_qualifies_executing_run() {
   assert_ledger "$home" '.tasks[0].no_mistakes_run | .run_id == "01OLD" and .active.unknown == true' \
     "a parked run claimed to be live with its daemon down"
   pass "only an answered daemon-down suppresses an active run's live claim"
+}
+
+# One heartbeat run asks the shared no-mistakes daemon once, however many reads
+# need its answer, and a task row reuses the run its snapshot crew-state read
+# already selected instead of selecting it again.
+test_one_daemon_probe_and_snapshot_run_reuse() {
+  local home log script head
+  home=$(make_home nm-probe-once)
+  log="$home/nm-calls"
+  : > "$log"
+  publish "$home" FAKE_NM_MODE=run "FAKE_NM_LOG=$log"
+  assert_ledger "$home" '.tasks[0].no_mistakes_run == {run_id:"01RUN",step:"review",active:true} and .failure == null' \
+    "the shared daemon answer changed the row"
+  [ "$(grep -cx 'daemon status' "$log")" = 1 ] \
+    || fail "one heartbeat run probed the daemon more than once: $(tr '\n' ';' < "$log")"
+  [ "$(grep -cx 'axi status' "$log")" = 1 ] && [ "$(grep -cx 'axi' "$log")" = 1 ] \
+    || fail "the row selected the run again after crew-state selected it: $(tr '\n' ';' < "$log")"
+
+  home=$(make_home nm-reuse)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  script="$home/reuse-snapshot.sh"
+  printf '#!/usr/bin/env bash\ncat "%s"\n' "$home/reuse-snapshot.json" > "$script"
+  chmod +x "$script"
+  reuse_snapshot() {  # <source> <detail>
+    jq -n --arg wt "$home/projects/ship" --arg source "$1" --arg detail "$2" '{schema:"fm-fleet-snapshot.v1",generated:"2026-10-30T12:00:00Z",
+      tasks:[{id:"task-a",branch:"fm/hb-task",harness:"codex",backend:"tmux",paths:{worktree:{path:$wt}},
+              current_state:{state:"working",source:$source,detail:$detail}},
+             {id:"task-b",branch:"fm/hb-task",harness:"codex",backend:"tmux",paths:{worktree:{path:$wt}},
+              current_state:{state:"working",source:$source,detail:$detail}}]}' > "$home/reuse-snapshot.json"
+  }
+  reuse_snapshot run-step "validating (running) · run: 01RUN"
+  : > "$log"
+  publish "$home" FAKE_NM_MODE=run "FAKE_NM_LOG=$log" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  assert_ledger "$home" '[.tasks[].no_mistakes_run] == [{run_id:"01RUN",step:"review",active:true},{run_id:"01RUN",step:"review",active:true}]' \
+    "a row did not publish the run crew-state selected"
+  if grep -qx 'axi status' "$log" || grep -qx 'axi' "$log"; then
+    fail "a row re-selected a run the snapshot already named: $(tr '\n' ';' < "$log")"
+  fi
+  [ "$(grep -cx 'axi status --run 01RUN' "$log")" = 2 ] && [ "$(grep -cx 'daemon status' "$log")" = 1 ] \
+    || fail "rows did not each re-read the run once and share one daemon answer: $(tr '\n' ';' < "$log")"
+
+  reuse_snapshot run-step "run completed · run: 01OLD · pr=https://example.invalid/pull/1"
+  : > "$log"
+  publish "$home" FAKE_NM_MODE=terminal "FAKE_NM_HEAD=$head" "FAKE_NM_LOG=$log" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  assert_ledger "$home" '.tasks[0].no_mistakes_run == {run_id:"01OLD",step:null,active:false}' \
+    "a terminal reading's run before its PR field was not reused"
+  ! grep -qx 'axi status' "$log" || fail "a terminal reading's run was selected again"
+
+  # A status-log note is the worker's own prose, and an earlier run is not the
+  # selected one, so neither is reused.
+  for detail in "status-log|blocked on review · run: 01RUN" "run-step|superseded · earlier run: 01RUN"; do
+    reuse_snapshot "${detail%%|*}" "${detail#*|}"
+    : > "$log"
+    publish "$home" FAKE_NM_MODE=run "FAKE_NM_LOG=$log" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+    grep -qx 'axi status' "$log" || fail "${detail%%|*} detail '${detail#*|}' skipped run selection"
+  done
+  pass "a heartbeat run probes the daemon once and reuses the run crew-state selected"
 }
 
 test_failed_status_is_unknown_not_no_run() {
@@ -1541,6 +1599,7 @@ test_run_head_check_is_bounded
 test_worktree_off_recorded_branch_is_unknown
 test_settled_run_binds_only_on_worktree_head
 test_daemon_answer_qualifies_executing_run
+test_one_daemon_probe_and_snapshot_run_reuse
 test_failed_status_is_unknown_not_no_run
 test_primary_unread_inbox_age_is_published
 test_transcript_fields_with_fractional_timestamps
