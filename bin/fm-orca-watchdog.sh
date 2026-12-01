@@ -26,7 +26,7 @@
 #      reopen. Guards: at most one restart per RESTART_MIN_GAP seconds
 #      (default 7200); never when the last round seen finished within
 #      ROUND_WINDOW; never while the kill switch file exists; never in
-#      --dry-run. The restart time is recorded before acting, so an
+#      --dry-run (which also keeps its own state file). The restart time is recorded before acting, so an
 #      interrupted restart still counts against the 2-hour limit.
 #
 # Every tick writes one decision line, and every action one more line, to the
@@ -104,13 +104,17 @@ now_epoch() {
   fi
 }
 
-stamp() {  # <epoch>
-  date -r "$1" '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || date -d "@$1" '+%Y-%m-%dT%H:%M:%S%z'
+stamp() {  # the fake clock when set, else the wall clock at this line
+  if [ -n "${FM_ORCA_WD_NOW:-}" ]; then
+    date -r "$FM_ORCA_WD_NOW" '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || date -d "@$FM_ORCA_WD_NOW" '+%Y-%m-%dT%H:%M:%S%z'
+  else
+    date '+%Y-%m-%dT%H:%M:%S%z'
+  fi
 }
 
 log_line() {  # <text>
   mkdir -p "$(dirname "$LOG")" || return 0
-  printf '%s %s%s\n' "$(stamp "$NOW")" "${DRY_RUN:+[dry-run] }" "$1" >> "$LOG"
+  printf '%s %s%s\n' "$(stamp)" "${DRY_RUN:+[dry-run] }" "$1" >> "$LOG"
   local lines
   lines=$(wc -l < "$LOG" 2>/dev/null | tr -d ' ')
   if [ "${lines:-0}" -gt 5000 ]; then
@@ -125,12 +129,23 @@ kv_get() {  # <file> <key>
   awk -v k="$2" 'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { if (v != "") print v }' "$1"
 }
 
+# A dry run keeps its own state file, seeded from the live one, so it can
+# follow a hang streak without changing what the live agent decides next.
+state_file() {
+  if [ -n "$DRY_RUN" ]; then
+    printf '%s/state.dry-run' "$STATE_DIR"
+  else
+    printf '%s/state' "$STATE_DIR"
+  fi
+}
+
 state_get() {  # <key>
-  kv_get "$STATE_DIR/state" "$1"
+  kv_get "$(state_file)" "$1"
 }
 
 state_set() {  # <key> <value>
-  local file="$STATE_DIR/state" tmp
+  local file tmp
+  file=$(state_file)
   mkdir -p "$STATE_DIR" || return 1
   tmp="$file.tmp.$$"
   { [ -f "$file" ] && grep -v "^$1=" "$file"; printf '%s=%s\n' "$1" "$2"; } > "$tmp" || return 1
@@ -330,6 +345,9 @@ tick() {
   AUTOMATIONS=$(config_get AUTOMATIONS)
   [ -n "$AUTOMATIONS" ] || die "no AUTOMATIONS in $STATE_DIR/config; run install first"
   mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
+  if [ -n "$DRY_RUN" ] && [ ! -f "$STATE_DIR/state.dry-run" ] && [ -f "$STATE_DIR/state" ]; then
+    cp "$STATE_DIR/state" "$STATE_DIR/state.dry-run"
+  fi
 
   query_rounds
   case "$QUERY_RESULT" in
@@ -422,7 +440,7 @@ plist_body() {  # <script-path>
   </dict>
   <key>StartInterval</key><integer>300</integer>
   <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>$(xml_escape "$LOG.stdout")</string>
   <key>StandardErrorPath</key><string>$(xml_escape "$LOG.stderr")</string>
 </dict>

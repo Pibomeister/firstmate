@@ -236,7 +236,22 @@ test_dry_run_acts_on_nothing() {
   [ ! -s "$W/alerts" ] || fail "dry-run sent an alert"
   assert_no_grep quit "$W/appctl-calls" "dry-run quit Orca"
   assert_no_grep open "$W/appctl-calls" "dry-run opened Orca"
+  assert_absent "$W/state/state" "dry-run wrote the live state"
   pass "a dry-run tick logs its decisions and acts on nothing"
+}
+
+test_dry_run_leaves_live_alert_state() {
+  setup
+  printf hang > "$W/orca-mode"
+  tick_at "$T0"
+  cp "$W/state/state" "$W/live-before"
+  printf json > "$W/orca-mode"
+  runs_json "$W/runs.json" completed "$T0"
+  tick_at $((T0 + 300)) --dry-run
+  cmp -s "$W/state/state" "$W/live-before" || fail "dry-run changed the live state"
+  tick_at $((T0 + 600))
+  [ "$(count_lines "$W/alerts" "Orca supervision recovered")" = 1 ] || fail "live recovery notice lost after a dry run"
+  pass "a dry run does not change the live agent's alert state"
 }
 
 test_cli_error_with_orca_running_only_alerts() {
@@ -376,6 +391,7 @@ fm_test_run \
   test_recent_round_blocks_restart \
   test_kill_switch_blocks_restart \
   test_dry_run_acts_on_nothing \
+  test_dry_run_leaves_live_alert_state \
   test_cli_error_with_orca_running_only_alerts \
   test_orca_down_reopens \
   test_install_and_uninstall \
