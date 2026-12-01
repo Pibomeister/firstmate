@@ -1435,7 +1435,7 @@ With the flag present, session start arms `state/pr-health.check.sh`, and the wa
 When no reported check is marked required, a failing reported check still counts, matching `bin/fm-pr-state.sh` for unprotected stacked bases.
 When a required check has reported, optional failures do not notify.
 A conflict is reported once per latest commit, and a failing check once per latest commit and check name, so a check that newly fails at an already reported commit wakes once more while an already reported check never repeats.
-A PR is merge-ready when it is open and not a draft, has no conflict, has every reported check finished with none failing, and has no GitHub review decision blocking it.
+A PR is merge-ready when it is open and not a draft, has no conflict, has at least one reported check and every one finished with none failing, and has no GitHub review decision blocking it.
 The wait is measured from the latest of its last check completion, its newest approval, and its last ready-for-review event, so a restart does not reset it.
 That notification is reported once per latest commit and names the wait and a merge command pinned to that commit, for the supervisor to merge under its merge authority or record the hold.
 A home owns a PR it recorded, linked, or observed before, and the open PR on a live task copy's current branch, drafts and adopted branches included, until the PR merges or closes.

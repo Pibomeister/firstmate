@@ -39,7 +39,8 @@
 #     counts as not blocking). It has been so since the latest of the newest
 #     latest-check completion, the newest approving review and the newest
 #     ready-for-review event, all read from the forge, so a restart or a late
-#     arm still measures the true wait. It wakes once that time is more than
+#     arm still measures the true wait; a forge time that does not parse keeps
+#     the PR from counting as merge-ready. It wakes once that time is more than
 #     MERGE_READY_WINDOW_SECONDS (60 minutes) old, naming the elapsed time and
 #     a bin/fm-pr-merge.sh command pinned to the head with --expected-head; the
 #     monitor itself never merges or enqueues.
@@ -169,8 +170,8 @@ STEP='
       | [$failing[] | select(. as $name | any($checks[]; .head == $head and .name == $name) | not)] as $new_failing
       | (($new_failing | length) > 0) as $checks_new
       | ([$ctx[].completed_at, ($g.approvals.nodes[]?.submittedAt), ($g.readyEvents.nodes[]?.createdAt)]
-         | map(select(type == "string") | sub("\\.[0-9]+"; "") | (try fromdateiso8601 catch null) | select(. != null))
-         | max) as $ready_since
+         | map(select(. != null) | if type == "string" then (sub("\\.[0-9]+"; "") | try fromdateiso8601 catch null) else null end)
+         | if any(.[]; . == null) then null else max end) as $ready_since
       | ($r.draft != true and $r.mergeable != false and ($ctx | length) > 0
          and all($ctx[]; .pending | not) and ($failing | length) == 0
          and (($g.reviewDecision // "") | IN("CHANGES_REQUESTED","REVIEW_REQUIRED") | not)

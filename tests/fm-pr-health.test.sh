@@ -263,9 +263,11 @@ test_unreadable_forge_time_does_not_silence_other_conditions() {
   arm "$home"
   expect_one "$home" 'pull/54 conflicts with its base' 'an unreadable completion time must not silence a conflict'
   set_pr "$home" 54 ".mergeable = true | .head = \"$HEAD_B\" | .checks += [{name:\"Lint\",conclusion:\"SUCCESS\",required:true,completed:\"$(ago 7200 | sed 's/Z$/.250Z/')\"}]"
+  expect_silent "$home" 'an unreadable completion time must keep the PR from counting as merge-ready'
+  set_pr "$home" 54 ".checks[0].completed = \"$(ago 7500)\""
   expect_one "$home" 'pull/54 merge-ready .* at latest commit bbbbbbb for 2h0[0-9]m' \
     'a fractional-second forge time must still measure the wait'
-  pass 'an unreadable forge time silences no condition and fractional seconds still count'
+  pass 'an unreadable forge time silences no other condition and blocks merge-ready, and fractional seconds still count'
 }
 
 test_unknown_then_dirty_wakes_once() {
