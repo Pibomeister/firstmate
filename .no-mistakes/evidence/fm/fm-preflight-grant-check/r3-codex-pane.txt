@@ -1,0 +1,30 @@
+PFTPQ47J4ATAK5HN2G/.test-phase/live/user/codex/app-server-control/app-server-control.sock
+
+Daemon used app-server:
+  path: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/liv
+e/user/codex/packages/app-server-daemon/current/bin/codex
+  version: 0.160.1
+
+Managed app-server stderr (/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5H
+N2G/.test-phase/live/user/codex/app-server-daemon/daemon.stderr.log):
+  2026-12-01T20:14:22.470143Z ERROR codex_app_server: Project-local config, hooks, and exec policies
+ are disabled in the following folders until the project is trusted, but skills still load.
+      1. /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.codex
+         To load project-local config, hooks, and exec policies, add /home/epicazo/.no-mistakes/work
+trees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G as a trusted project in /home/epicazo/.no-mistakes/wor
+ktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/user/codex/config.toml.
+
+  2026-12-01T20:14:22.470219Z ERROR codex_app_server: Codex could not find bubblewrap on PATH. Insta
+ll bubblewrap with your OS package manager. See the sandbox prerequisites: https://developers.openai
+.com/codex/concepts/sandboxing#prerequisites. Codex will use the bundled bubblewrap in the meantime.
+  Error: app-server control socket is already in use at /tmp/codex-daemon-1000/d6fd997ee733e9f351f11
+880cda23d4b38acd404cf14c76e7fe23d66f40c3bbc: failed to connect to /home/epicazo/.no-mistakes/worktre
+es/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/user/codex/app-server-control/app-server
+-control.sock: No such file or directory (os error 2)
+To work without the background server, rerun the same command with --no-daemon (including resume or
+fork and its arguments).
+
+
+
+
+Pane is dead (status 1, Tue Dec  1 21:14:32 2026)

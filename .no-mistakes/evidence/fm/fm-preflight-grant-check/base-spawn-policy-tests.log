@@ -1,0 +1,9 @@
+ok - ship and scout launches carry the unattended policy and Firstmate supervisor in both allowlist postures, overriding contrary pane values
+ok - a secondmate launch carries the unattended policy and Firstmate supervisor
+ok - the launch command sets the unattended policy on its own
+ok - inherited empty or contrary values never replace the unattended policy and Firstmate supervisor
+ok - a compound raw launch carries the unattended policy and Firstmate supervisor
+ok - only the safe raw Codex form runs through the Codex launcher, and every other raw Codex form refuses
+ok - a raw non-Codex command that names codex refuses, and one that never names it spawns
+not ok - relaunch with allowlist=absent should succeed: error: the replacement agent for relaunch-absent-a1 could not be launched on codex: warning: /tmp/fm-spawn-ak-lifecycle.a2wo9Z/relaunch-absent/home/data/relaunch-absent-a1/launch-brief.md records no ship branch; defaulting to legacy branch fm/relaunch-absent-a1 warning: /tmp/fm-spawn-ak-lifecycle.a2wo9Z/relaunch-absent/home/data/relaunch-absent-a1/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode no-mistakes - confirm its definition of done matches error: tmux pane fmses:fm-relaunch-absent-a1 did not reach a clean shell prompt before relaunch 
+error: relaunch-absent-a1's agent was stopped but the replacement did not launch; no agent is running, and its work plus the recorded progress note are preserved at /tmp/fm-spawn-ak-lifecycle.a2wo9Z/relaunch-absent/wt: expected exit 0, got 1

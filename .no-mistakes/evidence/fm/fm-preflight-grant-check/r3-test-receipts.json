@@ -1,0 +1,97 @@
+{
+  "revision": "6fc4e067f26e22a69936a9c5f276d2c8b84ff4ff",
+  "environment": "Linux-6.8.0-139-generic-x86_64-with-glibc2.39",
+  "receipts": [
+    {
+      "command": "TMPDIR=\"$PWD/.test-phase/tmp\" bash tests/fm-lane-preflight.test.sh",
+      "exit_status": 1,
+      "output": "lane-preflight-tests.log",
+      "sha256": "3e92f22eb8f473b3dd6209d849de6ae03df89dcbea22461ed9c2dc2cbf8c3eb7",
+      "note": "Fixture secondmate home cannot be inside repository; corrected with ordinary toolchain temp space."
+    },
+    {
+      "command": "env -u TMPDIR bash tests/fm-lane-preflight.test.sh",
+      "exit_status": 0,
+      "output": "r3-lane-preflight.log",
+      "sha256": "2ef7cfa4d16e39d4c8488bca34d45ff1f89a62e6a12ec6ca47037f99b0e15a71",
+      "note": ""
+    },
+    {
+      "command": "TMPDIR=\"$PWD/.test-phase/tmp\" bash tests/fm-spawn-ak-lifecycle-policy.test.sh",
+      "exit_status": 1,
+      "output": "lifecycle-policy-tests.log",
+      "sha256": "37fda904fe4f1a410293e93966a43ab299f0d4dd09dcb9ff58798c179a23985a",
+      "note": "Supervisor declaration fixture requires a path outside any repository; corrected temp setup."
+    },
+    {
+      "command": "env -u TMPDIR bash tests/fm-spawn-ak-lifecycle-policy.test.sh",
+      "exit_status": 0,
+      "output": "r3-lifecycle-policy.log",
+      "sha256": "09f4c39842773a71cf1e49d3ea6f9773afb5c644254a2d58499da70c123fca9d",
+      "note": ""
+    },
+    {
+      "command": "TMPDIR=\"$PWD/.test-phase/tmp\" FM_TEST_QUEUE_REMOTE_DISABLE=1 bin/fm-test-queue.sh run --label gate-targeted-runner-contract -- bash tests/fm-test-run.test.sh",
+      "exit_status": 1,
+      "output": "runner-contract.log",
+      "sha256": "1b7f0d03e379dcbadcd91148ad1c7ac3f348d32377f03217c4a5bedb968211ae",
+      "note": "All functions before YAML passed; stopped because Ruby was absent on PATH."
+    },
+    {
+      "command": "PATH=\"$PWD/.test-phase/ruby-local/bin:$PATH\" bin/fm-test-queue.sh run -- bash .test-phase/runner-select.sh <four remaining functions>",
+      "exit_status": 0,
+      "output": "r3-runner-focused.log",
+      "sha256": "cdfba11b664fe3848287089dfd608a63770816c62cb83d032821e6f1f1a906ff",
+      "note": "Unchanged YAML, aggregate JSON, repository coverage and Bash-version functions passed using workspace-local extracted Ruby. No system install."
+    },
+    {
+      "command": "bin/fm-test-queue.sh run -- bin/fm-test-run.sh --check-coverage",
+      "exit_status": 0,
+      "output": "r3-scheduling.log",
+      "sha256": "8942be16f6987d49e790b00bc750f33d016abc6c3d22589bc81de03d4f9b25aa",
+      "note": "Scheduling weights, not newly measured execution times."
+    },
+    {
+      "command": "bash live-preflight-driver.sh",
+      "exit_status": 0,
+      "output": "r3-live-preflight.log",
+      "sha256": "3cc7fb14ac63c7f73ac116e1d3cb3f4e1db405f19bbb1d114679833ca3cffbec",
+      "note": "Real production preflight with real Treehouse, tasks-axi and exported agent-kit main; ledger argument is isolated, no validator stub."
+    },
+    {
+      "command": "bash live-boundaries-driver.sh",
+      "exit_status": 0,
+      "output": "r3-live-boundaries.log",
+      "sha256": "f6f7cc825c6eaa3aff868206df3ff0b09c550370dec7ca700222eaf60a269bcc",
+      "note": ""
+    },
+    {
+      "command": "bash live-github-host-driver.sh",
+      "exit_status": 0,
+      "output": "r3-live-github-host.log",
+      "sha256": "7e753af89f1def8bb9594a39cdb55987f923a6ba825d91796adc996b515d2e61",
+      "note": "Instrumentation forwards unchanged argv to real gh. Deliberately invalid disposable token; no operator credentials."
+    },
+    {
+      "command": "bash live-spawn-driver.sh",
+      "exit_status": 1,
+      "output": "r3-live-spawn-refusal.log",
+      "sha256": "1c28bf2ae13d609b1e2a0476a71ea4bfb013989eb6a31417721e1d25e13f68d1",
+      "note": "Initial real CLI refusal was correct (4). Replay was refused by lab containment (3), not by preflight."
+    },
+    {
+      "command": "bash .test-phase/live-dispatch.sh",
+      "exit_status": 0,
+      "output": "r3-live-dispatch.log",
+      "sha256": "c315a6d391866241886560b571b9aa86915230992003ba2841f778b0b6dc2dc6",
+      "note": "Actual isolated Codex process started; authentication not attempted."
+    },
+    {
+      "command": "Read only the spawned Codex descendants /proc environment and cwd, inspect saved reservation/status, capture private 100x30 tmux pane",
+      "exit_status": 0,
+      "output": "r3-worker-environment.log",
+      "sha256": "a835483a45c763bffb2dfe1a39bd8a3336e5aa43bb64136b8c64301a7e37efea",
+      "note": "Actual worker has empty policy in its granted worktree and resolved status; sign-in screen prevents authenticated processing."
+    }
+  ]
+}

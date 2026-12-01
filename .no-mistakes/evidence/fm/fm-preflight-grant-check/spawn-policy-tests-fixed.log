@@ -1,0 +1,16 @@
+ok - ship and scout launches carry the unattended policy and Firstmate supervisor in both allowlist postures, overriding contrary pane values
+ok - a secondmate launch carries the unattended policy and Firstmate supervisor
+ok - the launch command sets the unattended policy on its own
+ok - inherited empty or contrary values never replace the unattended policy and Firstmate supervisor
+ok - a compound raw launch carries the unattended policy and Firstmate supervisor
+ok - only the safe raw Codex form runs through the Codex launcher, and every other raw Codex form refuses
+ok - a raw non-Codex command that names codex refuses, and one that never names it spawns
+ok - relaunch rebuilds the unattended policy and Firstmate supervisor in both allowlist postures
+ok - the declaration validator rejects trailing, embedded and blank line obligations
+ok - a launch exports the real path of a schema-valid declaration that sits outside every git repository
+ok - repeated and racing launches keep the declaration's bytes, inode and mtime, and an edited file is restored
+ok - a declaration location inside a git repository is refused with a warning and no inherited path survives
+ok - a claude worker's and secondmate's per-launch settings pin the declaration, empty when its location is refused
+ok - a declaration path that is a directory or a link to one is refused and never exported
+ok - fm-env-scrub.sh removes all three agent-kit lifecycle variables at shared process boundaries
+ok - a tmux server started by a process carrying the pair publishes neither name to later sessions

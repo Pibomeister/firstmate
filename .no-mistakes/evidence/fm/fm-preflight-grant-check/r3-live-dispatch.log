@@ -1,0 +1,64 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home
+warning: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data/lane-live/launch-brief.md records no ship branch; defaulting to legacy branch fm/lane-live
+warning: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data/lane-live/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+notice: lane-live ships mode=local-only while the standing posture for project is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+warning: agent-kit supervisor declaration: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/user is inside the git repository at /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G; set XDG_STATE_HOME to a directory outside every repository
+warning: launching lane-live without AK_LIFECYCLE_SUPERVISOR_DECLARATION (reason above), so agent-kit will refuse its unattended lifecycle runs
+spawned lane-live harness=codex kind=ship mode=local-only yolo=off window=primary:fm-lane-live worktree=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/pool/.treehouse/project-c3cf05/1/project
+dispatch_exit=0
+window=primary:fm-lane-live
+tmux_socket=/tmp/fml.Nxs0b0/tmux-1000/default
+tmux_server_pid=2906509
+tmux_server_identity=linux-starttime=481498319 cmdline-hex=746d7578002d66002f6465762f6e756c6c002d53002f746d702f666d6c2e4e78733062302f746d75782d313030302f64656661756c74006e65772d73657373696f6e002d64002d73007072696d617279002d7800313030002d79003330002d63002f686f6d652f65706963617a6f2f2e6e6f2d6d697374616b65732f776f726b74726565732f6266376339343435653631312f30314d3853455845504654505134374a344154414b35484e324700636f646578003b007365742d6f7074696f6e002d670072656d61696e2d6f6e2d65786974006f6e00
+tmux_window_id=@1
+endpoint_task_id=lane-live
+worktree=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/pool/.treehouse/project-c3cf05/1/project
+project=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/project
+harness=codex
+kind=ship
+mode=local-only
+yolo=off
+branch=fm/lane-live
+tasktmp=/tmp/fm-lane-live
+ak_grant=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/grants/lane-live.json
+model=default
+effort=default
+spawn_gen=s1796156148.3123780.9485
+
+FINAL_STATUS
+blocked [key=lane-preflight] [at=1796155961]: lane preflight: task lane-live; owner=captain; missing=tool local-secret failed; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; bin/fm-spawn.sh lane-live '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/project' --mode local-only --yolo off --dispatch-override 'use codex (investigation)' --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/grants/lane-live.json
+blocked [key=lane-preflight] [at=1796155963]: lane preflight: task lane-live; owner=captain; missing=tool waiting timed out; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; bin/fm-spawn.sh lane-live '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/project' --mode local-only --yolo off --dispatch-override 'use codex (investigation)'
+blocked [key=lane-preflight] [at=1796155963]: lane preflight: task lane-live; owner=captain; missing=tool ready failed; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; bin/fm-spawn.sh lane-live '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/project' --mode local-only --yolo off --dispatch-override 'use codex (investigation)'
+resolved [key=lane-preflight] [at=1796156150]: task lane-live dispatched successfully
+
+REAL_WORKER_PANE
+
+  Update available · 0.160.1 → 0.172.0
+  Release notes: https://github.com/openai/codex/releases/latest
+
+› 1. Update now (runs `npm install -g @openai/codex`)
+  2. Skip
+  3. Skip until next version
+
+  enter continue · esc skip
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

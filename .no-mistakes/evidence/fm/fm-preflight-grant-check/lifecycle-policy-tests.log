@@ -1,0 +1,11 @@
+not ok - a ship launched with allowlist=absent must start unattended with Firstmate as declared supervisor, in the agent and its Codex tool shells (expected 'policy=unattended
+supervisor=firstmate
+declaration=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/tmp/fm-spawn-ak-lifecycle.RJpCtb/ship-absent/home/user-home/.local/state/firstmate/agent-kit/supervisor-declaration.json
+codex-set=shell_environment_policy.set.AK_LIFECYCLE_POLICY="unattended"
+codex-set=shell_environment_policy.set.AK_LIFECYCLE_SUPERVISOR="firstmate"
+codex-set=shell_environment_policy.set.AK_LIFECYCLE_SUPERVISOR_DECLARATION="/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/tmp/fm-spawn-ak-lifecycle.RJpCtb/ship-absent/home/user-home/.local/state/firstmate/agent-kit/supervisor-declaration.json"', got 'policy=unattended
+supervisor=firstmate
+declaration=
+codex-set=shell_environment_policy.set.AK_LIFECYCLE_POLICY="unattended"
+codex-set=shell_environment_policy.set.AK_LIFECYCLE_SUPERVISOR="firstmate"
+codex-set=shell_environment_policy.set.AK_LIFECYCLE_SUPERVISOR_DECLARATION=""')

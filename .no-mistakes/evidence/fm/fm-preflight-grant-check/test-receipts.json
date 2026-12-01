@@ -1,0 +1,98 @@
+{
+  "revision": "6d69e47dfa8d99fbfb3290636ee61c3d239006ac",
+  "environment": "Linux-6.8.0-139-generic-x86_64-with-glibc2.39",
+  "attestation": "host-unattested test-phase receipts; no agent-kit or no-mistakes gates recorded",
+  "receipts": [
+    {
+      "command": "TMPDIR=\"$PWD/.test-phase/tmp\" bash tests/fm-lane-preflight.test.sh",
+      "exit_status": 1,
+      "output": "lane-preflight-tests.log",
+      "sha256": "83a44593475940d90e9c4b4939411c54c7a98da6701503793a0c8483daffdcb1",
+      "note": "Setup failure: secondmate fixture was inside a Git repository; corrected with ordinary temporary scratch."
+    },
+    {
+      "command": "env -u TMPDIR bash tests/fm-lane-preflight.test.sh",
+      "exit_status": 0,
+      "output": "lane-preflight-tests-rerun.log",
+      "sha256": "2ef7cfa4d16e39d4c8488bca34d45ff1f89a62e6a12ec6ca47037f99b0e15a71",
+      "note": ""
+    },
+    {
+      "command": "TMPDIR=\"$PWD/.test-phase/tmp\" bash tests/fm-spawn-ak-lifecycle-policy.test.sh",
+      "exit_status": 1,
+      "output": "lifecycle-policy-tests.log",
+      "sha256": "0c32d4b746e2e75f3b4e7ec1a2164ff915816af1b2ebf67c25242c10eb3b1e5e",
+      "note": "Setup failure: declaration location was inside a Git repository; corrected with ordinary temporary scratch."
+    },
+    {
+      "command": "env -u TMPDIR bash tests/fm-spawn-ak-lifecycle-policy.test.sh",
+      "exit_status": 0,
+      "output": "lifecycle-policy-tests-rerun.log",
+      "sha256": "09f4c39842773a71cf1e49d3ea6f9773afb5c644254a2d58499da70c123fca9d",
+      "note": ""
+    },
+    {
+      "command": "TMPDIR=\"$PWD/.test-phase/tmp\" bin/fm-test-queue.sh run -- bash tests/fm-test-run.test.sh",
+      "exit_status": 1,
+      "output": "runner-tests.log",
+      "sha256": "1b7f0d03e379dcbadcd91148ad1c7ac3f348d32377f03217c4a5bedb968211ae",
+      "note": "Stopped at missing Ruby. Built Ruby 3.3.6 with libyaml locally and continued unchanged remaining functions."
+    },
+    {
+      "command": "PATH=\"$PWD/.test-phase/ruby-local/bin:$PATH\" bin/fm-test-queue.sh run -- bash <remaining unchanged runner test functions>",
+      "exit_status": 1,
+      "output": "runner-continuation.log",
+      "sha256": "f97cfa51a2d3b4e3dcfd3e0ca1ef3eb878a68be364b283a1e8eeb29e0db5fb71",
+      "note": "YAML and aggregation checks passed; existing real-repository check fails: expected zero unhinted scripts, observed 16."
+    },
+    {
+      "command": "bin/fm-test-run.sh --check-coverage",
+      "exit_status": 0,
+      "output": "scheduling-admission.log",
+      "sha256": "83c06c50aa3d6dd9a15b6ad57b439c89d5eb31724174e46783542f605aa961e0",
+      "note": "Modeled packing budget passes; these are scheduling weights, not fresh execution timings."
+    },
+    {
+      "command": "bash .test-phase/live-preflight.sh",
+      "exit_status": 0,
+      "output": "live-preflight.log",
+      "sha256": "bb70cd1f5436e2d2b94b1d32fe0095c303ecbfb35773597f3d69d80b526c39f2",
+      "note": "Real library, Treehouse, tasks-axi and exported agent-kit main; adapter supplies only an isolated ledger directory."
+    },
+    {
+      "command": "bash .test-phase/live-boundaries.sh",
+      "exit_status": 0,
+      "output": "live-boundaries.log",
+      "sha256": "f6f7cc825c6eaa3aff868206df3ff0b09c550370dec7ca700222eaf60a269bcc",
+      "note": ""
+    },
+    {
+      "command": "bash .test-phase/live-github-host.sh",
+      "exit_status": 0,
+      "output": "live-github-host.log",
+      "sha256": "7e753af89f1def8bb9594a39cdb55987f923a6ba825d91796adc996b515d2e61",
+      "note": "Instrumentation forwards unchanged argv to real gh; actual API request returns 401 using a deliberately invalid disposable token."
+    },
+    {
+      "command": "bash .test-phase/live-spawn-refusal.sh",
+      "exit_status": 1,
+      "output": "live-spawn-stock.log",
+      "sha256": "1c28bf2ae13d609b1e2a0476a71ea4bfb013989eb6a31417721e1d25e13f68d1",
+      "note": "Initial real CLI refusal passed with exit 4; generated replay was refused by the gate lab path-override boundary with exit 3."
+    },
+    {
+      "command": "bash .test-phase/live-harness-probe.sh",
+      "exit_status": 0,
+      "output": "isolated-codex-primary-rerun.log",
+      "sha256": "b7c4333a6e6a75d4a1ddcc5ce876cb5728486484cbb4c36a5e6506621f0f2048",
+      "note": "Real Codex primary on a private 100x30 tmux pane reaches sign-in. No sign-in attempted; private server removed."
+    },
+    {
+      "command": ".test-phase/base/bin/fm-test-run.sh --check-coverage",
+      "exit_status": 1,
+      "output": "base-scheduling.log",
+      "sha256": "de7bc393b730f3f40a7c936c264ad867974b9bfa7e1991d33e4cb4d02c6a5091",
+      "note": "Base revision still exceeds modeled packing budget; target fixes that specific failure."
+    }
+  ]
+}

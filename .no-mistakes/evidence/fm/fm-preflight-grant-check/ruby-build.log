@@ -1,0 +1,1886 @@
+checking for ruby... false
+checking build system type... x86_64-pc-linux-gnu
+checking host system type... x86_64-pc-linux-gnu
+checking target system type... x86_64-pc-linux-gnu
+checking for gcc... gcc
+checking for ld... ld
+checking for gcc-ar... gcc-ar
+checking for g++... g++
+checking for gcc-nm... gcc-nm
+checking for gcc-ranlib... gcc-ranlib
+checking for gcc... (cached) gcc
+checking whether the C compiler works... yes
+checking for C compiler default output file name... a.out
+checking for suffix of executables... 
+checking whether we are cross compiling... no
+checking for suffix of object files... o
+checking whether the compiler supports GNU C... yes
+checking whether gcc accepts -g... yes
+checking for gcc option to enable C11 features... none needed
+checking whether the compiler supports GNU C++... yes
+checking whether g++ accepts -g... yes
+checking for g++ option to enable C++11 features... none needed
+checking how to run the C preprocessor... gcc -E
+checking for gas... no
+checking for as... as
+checking for gobjcopy... no
+checking for objcopy... objcopy
+checking for gobjdump... no
+checking for objdump... objdump
+checking for gstrip... no
+checking for strip... strip
+checking for stdio.h... yes
+checking for stdlib.h... yes
+checking for string.h... yes
+checking for inttypes.h... yes
+checking for stdint.h... yes
+checking for strings.h... yes
+checking for sys/stat.h... yes
+checking for sys/types.h... yes
+checking for unistd.h... yes
+checking for wchar.h... yes
+checking for minix/config.h... no
+checking for vfork.h... no
+checking whether it is safe to define __EXTENSIONS__... yes
+checking whether _XOPEN_SOURCE should be defined... no
+checking whether the linker is GNU ld... yes
+checking whether gcc -E accepts -o... yes
+checking for gcc-ar flags... rcD
+checking whether ln -s works... yes
+checking whether make sets $(MAKE)... yes
+checking for a BSD-compatible install... /usr/bin/install -c
+checking for a race-free mkdir -p... /usr/bin/mkdir -p
+checking for dtrace... no
+checking for dot... no
+checking for doxygen... no
+checking for pkg-config... no
+checking whether it is Android... no
+checking for cd using physical directory... cd -P
+checking whether CFLAGS is valid... yes
+checking whether LDFLAGS is valid... yes
+checking whether ELF binaries are produced... yes
+checking whether -Wl,-rpath,. is accepted as LDFLAGS... yes
+checking whether -fdeclspec is accepted as LDFLAGS... no
+checking whether -fdeclspec is accepted as CXXFLAGS... no
+checking whether -Wextra-tokens is accepted as CFLAGS... no
+checking whether -Wdeprecated-declarations is accepted as CFLAGS... yes
+checking whether -Wdivision-by-zero is accepted as CFLAGS... no
+checking whether -Wdiv-by-zero is accepted as CFLAGS... yes
+checking whether -Wduplicated-cond is accepted as CFLAGS... yes
+checking whether -Wimplicit-function-declaration is accepted as CFLAGS... yes
+checking whether -Wimplicit-int is accepted as CFLAGS... yes
+checking whether -Wpointer-arith is accepted as CFLAGS... yes
+checking whether -Wshorten-64-to-32 is accepted as CFLAGS... no
+checking whether -Wwrite-strings is accepted as CFLAGS... yes
+checking whether -Wold-style-definition is accepted as CFLAGS... yes
+checking whether -Wimplicit-fallthrough=0 is accepted as CFLAGS... yes
+checking whether -Wmissing-noreturn is accepted as CFLAGS... yes
+checking whether -Wno-cast-function-type is accepted as CFLAGS... yes
+checking whether -Wno-constant-logical-operand is accepted as CFLAGS... yes
+checking whether -Wno-long-long is accepted as CFLAGS... yes
+checking whether -Wno-missing-field-initializers is accepted as CFLAGS... yes
+checking whether -Wno-overlength-strings is accepted as CFLAGS... yes
+checking whether -Wno-packed-bitfield-compat is accepted as CFLAGS... yes
+checking whether -Wno-parentheses-equality is accepted as CFLAGS... yes
+checking whether -Wno-self-assign is accepted as CFLAGS... yes
+checking whether -Wno-tautological-compare is accepted as CFLAGS... yes
+checking whether -Wno-unused-parameter is accepted as CFLAGS... yes
+checking whether -Wno-unused-value is accepted as CFLAGS... yes
+checking whether -Wsuggest-attribute=format is accepted as CFLAGS... yes
+checking whether -Wsuggest-attribute=noreturn is accepted as CFLAGS... yes
+checking whether -Wunused-variable is accepted as CFLAGS... yes
+checking whether -diag-disable=175,188,1684,2259,2312 is accepted as CFLAGS... no
+checking whether -Wmisleading-indentation is accepted as CFLAGS... yes
+checking whether -Wundef is accepted as CFLAGS... yes
+checking whether -Wall -Wextra is accepted as CFLAGS... yes
+checking whether -Qunused-arguments is accepted as CFLAGS... no
+checking whether -O3 -D_FORTIFY_SOURCE=2 is accepted as CFLAGS... yes
+checking whether -fstack-protector-strong is accepted as CFLAGS... yes
+checking whether -fstack-protector-strong is accepted as LDFLAGS... yes
+checking for -fstack-protector... -fstack-protector-strong
+checking whether -Wl,--compress-debug-sections=zlib is accepted as LDFLAGS... yes
+checking whether -fno-strict-overflow is accepted as CFLAGS... yes
+checking whether -ggdb3 is accepted as CFLAGS... yes
+checking whether -fvisibility=hidden is accepted as CFLAGS... yes
+checking whether -fno-fast-math is accepted as CFLAGS... yes
+checking whether -fexcess-precision=standard is accepted as CFLAGS... yes
+checking whether -fp-model precise is accepted as CFLAGS... no
+checking whether compiler has statement and declarations in expressions... yes
+checking for pthread.h... yes
+checking for pthread_create in -lthr... no
+checking for pthread_create in -lpthread... yes
+checking for pthread_np.h... no
+checking thread model... pthread
+checking whether CXXFLAGS is valid... yes
+checking for crypt in -lcrypt... yes
+checking for dlopen in -ldl... yes
+checking for shutdown in -lsocket... no
+checking for dirent.h that defines DIR... yes
+checking for library containing opendir... none required
+checking for _Bool... yes
+checking for stdbool.h that conforms to C99... yes
+checking for sys/wait.h that is POSIX.1 compatible... yes
+checking for afunix.h... no
+checking for atomic.h... no
+checking for copyfile.h... no
+checking for direct.h... no
+checking for grp.h... yes
+checking for fcntl.h... yes
+checking for float.h... yes
+checking for ieeefp.h... no
+checking for intrinsics.h... no
+checking for langinfo.h... yes
+checking for limits.h... yes
+checking for locale.h... yes
+checking for malloc.h... yes
+checking for malloc/malloc.h... no
+checking for malloc_np.h... no
+checking for net/socket.h... no
+checking for process.h... no
+checking for pwd.h... yes
+checking for sanitizer/asan_interface.h... yes
+checking for sanitizer/msan_interface.h... no
+checking for setjmpex.h... no
+checking for stdalign.h... yes
+checking for stdio.h... (cached) yes
+checking for sys/attr.h... no
+checking for sys/eventfd.h... yes
+checking for sys/fcntl.h... yes
+checking for sys/file.h... yes
+checking for sys/id.h... no
+checking for sys/ioctl.h... yes
+checking for sys/mkdev.h... no
+checking for sys/param.h... yes
+checking for sys/prctl.h... yes
+checking for sys/random.h... yes
+checking for sys/resource.h... yes
+checking for sys/select.h... yes
+checking for sys/sendfile.h... yes
+checking for sys/socket.h... yes
+checking for sys/syscall.h... yes
+checking for sys/sysmacros.h... yes
+checking for sys/time.h... yes
+checking for sys/times.h... yes
+checking for sys/uio.h... yes
+checking for sys/utime.h... no
+checking for syscall.h... yes
+checking for time.h... yes
+checking for ucontext.h... yes
+checking for utime.h... yes
+checking for sys/epoll.h... yes
+checking for sys/event.h... no
+checking for stdatomic.h... yes
+checking for x86intrin.h... yes
+checking for x86intrin.h when defined(__x86_64__)... yes
+checking for gmp.h... no
+checking for special C compiler options needed for large files... no
+checking for _FILE_OFFSET_BITS value needed for large files... no
+checking whether byte ordering is bigendian... no
+checking for an ANSI C-conforming const... yes
+checking whether char is unsigned... no
+checking for inline... inline
+checking for working volatile... yes
+checking for typeof syntax and keyword spelling... typeof
+checking for C/C++ restrict keyword... __restrict__
+checking for long long... yes
+checking for off_t... yes
+checking char bit... 8
+checking size of int... 4
+checking size of short... 2
+checking size of long... 8
+checking size of long long... 8
+checking size of __int64... 0
+checking size of __int128... 16
+checking size of off_t... 8
+checking size of void*... 8
+checking size of float... 4
+checking size of double... 8
+checking size of time_t... 8
+checking size of clock_t... 8
+checking word size... 8
+checking packed struct attribute... x __attribute__((packed))
+checking whether -Wno-address-of-packed-member is accepted as CFLAGS... yes
+checking for printf prefix for long long... ll
+checking for pid_t... yes
+checking for convertible type of pid_t... INT
+checking for uid_t... yes
+checking for convertible type of uid_t... UINT
+checking for gid_t... yes
+checking for convertible type of gid_t... UINT
+checking for time_t... yes
+checking for convertible type of time_t... LONG
+checking for dev_t... yes
+checking for convertible type of dev_t... ULONG
+checking for mode_t... yes
+checking for convertible type of mode_t... UINT
+checking for rlim_t... yes
+checking for convertible type of rlim_t... ULONG
+checking for off_t... (cached) yes
+checking for convertible type of off_t... LONG
+checking for clockid_t... yes
+checking for convertible type of clockid_t... INT
+checking for variable length macro... yes
+checking if _Alignof() works... yes
+checking for CONSTFUNC function attribute... __attribute__ ((__const__)) x
+checking for PUREFUNC function attribute... __attribute__ ((__pure__)) x
+checking for NORETURN function attribute... __attribute__ ((__noreturn__)) x
+checking for DEPRECATED function attribute... __attribute__ ((__deprecated__)) x
+checking for DEPRECATED_BY function attribute... __attribute__ ((__deprecated__("by "#n))) x
+checking for NOINLINE function attribute... __attribute__ ((__noinline__)) x
+checking for ALWAYS_INLINE function attribute... __attribute__ ((__always_inline__)) x
+checking for NO_SANITIZE function attribute... __attribute__ ((__no_sanitize__(san))) x
+checking for NO_SANITIZE_ADDRESS function attribute... __attribute__ ((__no_sanitize_address__)) x
+checking for NO_ADDRESS_SAFETY_ANALYSIS function attribute... __attribute__ ((__no_address_safety_analysis__)) x
+checking for WARN_UNUSED_RESULT function attribute... __attribute__ ((__warn_unused_result__)) x
+checking for MAYBE_UNUSED function attribute... __attribute__ ((__unused__)) x
+checking for ERRORFUNC function attribute... __attribute__ ((__error__ mesg)) x
+checking for WARNINGFUNC function attribute... __attribute__ ((__warning__ mesg)) x
+checking for WEAK function attribute... __attribute__ ((__weak__)) x
+checking for __attribute__((__depreacted__(msg))) in C++... yes
+checking for std::nullptr_t... yes
+checking for FUNC_STDCALL function attribute... x
+checking for FUNC_CDECL function attribute... x
+checking for FUNC_FASTCALL function attribute... x
+checking for FUNC_UNOPTIMIZED function attribute... __attribute__ ((__optimize__("O0"))) x
+checking for FUNC_MINIMIZED function attribute... __attribute__ ((__optimize__("-Os","-fomit-frame-pointer"))) x
+checking for function alias... alias
+checking for __atomic builtins... yes
+checking for __sync builtins... yes
+checking for __builtin_unreachable... yes
+checking for __assume... no
+checking for exported function attribute... __attribute__ ((__visibility__("default")))
+checking for RUBY_FUNC_NONNULL function attribute... __attribute__ ((__nonnull__(n))) x
+checking for function name string predefined identifier... __func__
+checking if enum over int is allowed... yes
+checking for gcc options needed to detect all undeclared functions... none needed
+checking whether sys_nerr is declared... no
+checking whether getenv is declared... yes
+checking for size_t... yes
+checking size of size_t... 8
+checking size of ptrdiff_t... 8
+checking size of dev_t... 8
+checking for printf prefix for size_t... z
+checking for printf prefix for ptrdiff_t... t
+checking for struct stat.st_blksize... yes
+checking for struct stat.st_blocks... yes
+checking for struct stat.st_rdev... yes
+checking size of struct stat.st_size... SIZEOF_OFF_T
+checking size of struct stat.st_blocks... SIZEOF_OFF_T
+checking size of struct stat.st_ino... SIZEOF_LONG
+checking size of struct stat.st_dev... SIZEOF_DEV_T
+checking size of struct stat.st_rdev... SIZEOF_DEV_T
+checking for struct stat.st_atim... yes
+checking for struct stat.st_atimespec... no
+checking for struct stat.st_atimensec... no
+checking for struct stat.st_mtim... yes
+checking for struct stat.st_mtimespec... no
+checking for struct stat.st_mtimensec... no
+checking for struct stat.st_ctim... yes
+checking for struct stat.st_ctimespec... no
+checking for struct stat.st_ctimensec... no
+checking for struct stat.st_birthtimespec... no
+checking for struct statx.stx_btime... yes
+checking for struct timeval... yes
+checking size of struct timeval.tv_sec... SIZEOF_TIME_T
+checking for struct timespec... yes
+checking for struct timezone... yes
+checking for fd_mask... yes
+checking for int8_t... yes
+checking size of int8_t... 1
+checking for uint8_t... yes
+checking size of uint8_t... 1
+checking for int16_t... yes
+checking size of int16_t... 2
+checking for uint16_t... yes
+checking size of uint16_t... 2
+checking for int32_t... yes
+checking size of int32_t... 4
+checking for uint32_t... yes
+checking size of uint32_t... 4
+checking for int64_t... yes
+checking size of int64_t... 8
+checking for uint64_t... yes
+checking size of uint64_t... 8
+checking for int128_t... __int128
+checking for uint128_t... unsigned __int128
+checking for intptr_t... yes
+checking size of intptr_t... 8
+checking for uintptr_t... yes
+checking size of uintptr_t... 8
+checking for printf prefix for intptr_t... NONE
+checking for ssize_t... yes
+checking size of ssize_t... 8
+checking for printf prefix for int64_t... NONE
+checking for stack end address... __libc_stack_end
+checking for grep that handles long lines and -e... /usr/bin/grep
+checking for egrep... /usr/bin/grep -E
+checking for uid_t in sys/types.h... (cached) yes
+checking type of array argument to getgroups... gid_t
+checking for working alloca.h... yes
+checking for alloca... yes
+checking for dynamic size alloca... ok
+checking for working memcmp... yes
+checking for dup... yes
+checking for dup2... yes
+checking for acosh... yes
+checking for cbrt... yes
+checking for crypt... yes
+checking for erf... yes
+checking for explicit_bzero... yes
+checking for ffs... yes
+checking for flock... yes
+checking for hypot... yes
+checking for lgamma_r... yes
+checking for memmove... yes
+checking for nan... yes
+checking for nextafter... yes
+checking for setproctitle... no
+checking for strchr... yes
+checking for strerror... yes
+checking for strlcat... yes
+checking for strlcpy... yes
+checking for strstr... yes
+checking for tgamma... yes
+checking for sys/pstat.h... no
+checking for pid_t... (cached) yes
+checking for fork... yes
+checking for vfork... yes
+checking for working fork... yes
+checking for working vfork... (cached) yes
+checking for __syscall... no
+checking for _longjmp... yes
+checking for arc4random_buf... yes
+checking for atan2l... yes
+checking for atan2f... yes
+checking whether atomic_signal_fence is declared... yes
+checking for chmod... yes
+checking for chown... yes
+checking for chroot... yes
+checking for chsize... no
+checking for clock_gettime... yes
+checking for copy_file_range... yes
+checking for cosh... yes
+checking for crypt_r... yes
+checking for daemon... (cached) no
+checking for dirfd... yes
+checking for dl_iterate_phdr... yes
+checking for dlopen... yes
+checking for dladdr... yes
+checking for dup3... yes
+checking for eaccess... yes
+checking for endgrent... yes
+checking for eventfd... yes
+checking for execl... yes
+checking for execle... yes
+checking for execv... yes
+checking for execve... yes
+checking for explicit_memset... no
+checking for fcopyfile... no
+checking for fchdir... yes
+checking for fchmod... yes
+checking for fchown... yes
+checking for fcntl... yes
+checking for fdatasync... yes
+checking for fdopendir... yes
+checking for fgetattrlist... no
+checking for fmod... yes
+checking for fstatat... yes
+checking for fsync... yes
+checking for ftruncate... yes
+checking for ftruncate64... yes
+checking for getattrlist... no
+checking for getcwd... yes
+checking for getegid... yes
+checking for getentropy... yes
+checking for geteuid... yes
+checking for getgid... yes
+checking for getgidx... no
+checking for getgrnam... yes
+checking for getgrnam_r... yes
+checking for getgroups... yes
+checking for getlogin... yes
+checking for getlogin_r... yes
+checking for getpgid... yes
+checking for getpgrp... yes
+checking for getppid... yes
+checking for getpriority... yes
+checking for getpwnam... yes
+checking for getpwnam_r... yes
+checking for getpwuid... yes
+checking for getpwuid_r... yes
+checking for getrandom... yes
+checking for getresgid... yes
+checking for getresuid... yes
+checking for getrlimit... yes
+checking for getsid... yes
+checking for gettimeofday... yes
+checking for getuid... yes
+checking for getuidx... no
+checking for gmtime_r... yes
+checking for grantpt... yes
+checking for initgroups... yes
+checking for ioctl... yes
+checking for isfinite... no
+checking for issetugid... no
+checking for kill... yes
+checking for killpg... yes
+checking for lchmod... yes
+checking for lchown... yes
+checking for link... yes
+checking for llabs... yes
+checking for lockf... yes
+checking for log2... yes
+checking for lstat... yes
+checking for lutimes... yes
+checking for malloc_usable_size... yes
+checking for malloc_size... no
+checking for malloc_trim... yes
+checking for mblen... yes
+checking for memalign... yes
+checking for memset_s... no
+checking for writev... yes
+checking for memrchr... yes
+checking for memmem... yes
+checking for mkfifo... yes
+checking for mknod... yes
+checking for mktime... yes
+checking for mmap... yes
+checking for mremap... yes
+checking for openat... yes
+checking for pclose... yes
+checking for pipe... yes
+checking for pipe2... yes
+checking for poll... yes
+checking for popen... yes
+checking for posix_fadvise... yes
+checking for posix_madvise... yes
+checking for posix_memalign... yes
+checking for ppoll... yes
+checking for pread... yes
+checking for pwrite... yes
+checking for qsort_r... yes
+checking for qsort_s... no
+checking for readlink... yes
+checking for realpath... yes
+checking for round... yes
+checking for sched_getaffinity... yes
+checking for seekdir... yes
+checking for select_large_fdset... no
+checking for sendfile... yes
+checking for setegid... yes
+checking for setenv... yes
+checking for seteuid... yes
+checking for setgid... yes
+checking for setgroups... yes
+checking for setpgid... yes
+checking for setpgrp... yes
+checking for setregid... yes
+checking for setresgid... yes
+checking for setresuid... yes
+checking for setreuid... yes
+checking for setrgid... no
+checking for setrlimit... yes
+checking for setruid... no
+checking for setsid... yes
+checking for setuid... yes
+checking for shutdown... yes
+checking for sigaction... yes
+checking for sigaltstack... yes
+checking for sigprocmask... yes
+checking for sinh... yes
+checking for snprintf... yes
+checking for spawnv... no
+checking for symlink... yes
+checking for syscall... yes
+checking for sysconf... yes
+checking for system... yes
+checking for tanh... yes
+checking for telldir... yes
+checking for timegm... yes
+checking for times... yes
+checking for truncate... yes
+checking for truncate64... yes
+checking for tzset... yes
+checking for umask... yes
+checking for unsetenv... yes
+checking for utimensat... yes
+checking for utimes... yes
+checking for wait4... yes
+checking for waitpid... yes
+checking for __cospi... no
+checking for __sinpi... no
+checking for statx... yes
+checking if getcwd allocates buffer if NULL is given... yes
+checking for crypt.h... yes
+checking for struct crypt_data.initialized... yes
+checking for __builtin_alloca_with_align... yes
+checking for __builtin_assume_aligned... yes
+checking for __builtin_bswap16... yes
+checking for __builtin_bswap32... yes
+checking for __builtin_bswap64... yes
+checking for __builtin_popcount... yes
+checking for __builtin_popcountll... yes
+checking for __builtin_clz... yes
+checking for __builtin_clzl... yes
+checking for __builtin_clzll... yes
+checking for __builtin_ctz... yes
+checking for __builtin_ctzll... yes
+checking for __builtin_add_overflow... yes
+checking for __builtin_sub_overflow... yes
+checking for __builtin_mul_overflow... yes
+checking for __builtin_mul_overflow_p... yes
+checking for __builtin_constant_p... yes
+checking for __builtin_choose_expr... yes
+checking for __builtin_choose_expr_constant_p... yes
+checking for __builtin_types_compatible_p... yes
+checking for __builtin_trap... yes
+checking for __builtin_expect... yes
+checking for __builtin_mul_overflow with long long arguments... yes
+checking whether qsort_r is GNU version... yes
+checking whether qsort_r is BSD version... no
+checking whether atan2 handles Inf as C99... yes
+checking for clock_getres... yes
+checking for timer_create in -lrt... yes
+checking for timer_settime in -lrt... yes
+checking for unsetenv returns a value... yes
+checking whether struct tm is in sys/time.h or time.h... time.h
+checking for struct tm.tm_zone... yes
+checking for struct tm.tm_gmtoff... yes
+checking for external int daylight... yes
+checking for negative time_t for gmtime(3)... yes
+checking for localtime(3) overflow correctly... yes
+checking for sig_t... yes
+checking whether right shift preserve sign bit... yes
+checking whether _SC_CLK_TCK is supported... yes
+checking stack growing direction on x86_64... -1
+checking native coroutine implementation for x86_64-linux... amd64
+checking whether pthread_t is scalar type... yes
+checking for sched_yield... yes
+checking for pthread_attr_setinheritsched... yes
+checking for pthread_attr_get_np... no
+checking for pthread_attr_getstack... yes
+checking for pthread_attr_getguardsize... yes
+checking for pthread_get_stackaddr_np... no
+checking for pthread_get_stacksize_np... no
+checking for thr_stksegment... no
+checking for pthread_stackseg_np... no
+checking for pthread_getthrds_np... no
+checking for pthread_condattr_setclock... yes
+checking for pthread_setname_np... yes
+checking for pthread_set_name_np... no
+checking for pthread_sigmask... yes
+checking for pthread_getattr_np... yes
+checking arguments of pthread_setname_np... (pthread_self(), name)
+checking for thread-local storage sepcifier... _Thread_local
+checking if mcontext_t is a pointer... no
+checking for getcontext... yes
+checking for setcontext... yes
+checking if fork works with pthread... yes
+checking for sys/user.h... yes
+checking whether PAGE_SIZE is compile-time const... yes
+checking ioctl request type... unsigned long
+checking for elf.h... yes
+checking for elf_abi.h... no
+checking for uncompress in -lz... no
+checking for mach-o/loader.h... no
+checking whether OS depend dynamic link works... yes
+checking for backtrace... yes
+checking for broken backtrace... no
+checking for valgrind/memcheck.h... no
+checking for strip flags... -S -x
+checking whether -fPIE is accepted as CFLAGS... yes
+checking whether -pie is accepted as LDFLAGS... yes
+checking whether wrapper for LD_LIBRARY_PATH is needed... no
+checking whether dtrace USDT is available... no
+checking for __builtin_setjmp... yes with cast ()
+checking for _setjmpex as a macro or function... no
+checking for _setjmp as a macro or function... yes
+checking for sigsetjmp as a macro or function... no
+checking for setjmp type... __builtin_setjmp
+checking for rustc... no
+checking for prefix of external symbols... NONE
+checking if make is GNU make... yes
+.ext/include/x86_64-linux/ruby/config.h updated
+configure: ruby library version = 3.3.0
+configure: creating ./config.status
+config.status: creating GNUmakefile
+config.status: creating Makefile
+---
+Configuration summary for ruby version 3.3.6
+
+   * Installation prefix: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/\
+                          01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/\
+                          ../ruby-local
+   * exec prefix:         ${prefix}
+   * arch:                x86_64-linux
+   * site arch:           ${arch}
+   * RUBY_BASE_NAME:      ruby
+   * ruby lib prefix:     ${libdir}/${RUBY_BASE_NAME}
+   * site libraries path: ${rubylibprefix}/${sitearch}
+   * vendor path:         ${rubylibprefix}/vendor_ruby
+   * target OS:           linux
+   * compiler:            gcc
+   * with thread:         pthread
+   * with coroutine:      amd64
+   * enable shared libs:  no
+   * dynamic library ext: so
+   * CFLAGS:              ${optflags} ${debugflags} ${warnflags}
+   * LDFLAGS:             -L. -fstack-protector-strong -rdynamic \
+                          -Wl,-export-dynamic
+   * DLDFLAGS:            -Wl,--compress-debug-sections=zlib
+   * optflags:            -O3 -fno-fast-math
+   * debugflags:          -ggdb3
+   * warnflags:           -Wall -Wextra -Wdeprecated-declarations \
+                          -Wdiv-by-zero -Wduplicated-cond \
+                          -Wimplicit-function-declaration -Wimplicit-int \
+                          -Wpointer-arith -Wwrite-strings \
+                          -Wold-style-definition -Wimplicit-fallthrough=0 \
+                          -Wmissing-noreturn -Wno-cast-function-type \
+                          -Wno-constant-logical-operand -Wno-long-long \
+                          -Wno-missing-field-initializers \
+                          -Wno-overlength-strings \
+                          -Wno-packed-bitfield-compat \
+                          -Wno-parentheses-equality -Wno-self-assign \
+                          -Wno-tautological-compare -Wno-unused-parameter \
+                          -Wno-unused-value -Wsuggest-attribute=format \
+                          -Wsuggest-attribute=noreturn -Wunused-variable \
+                          -Wmisleading-indentation -Wundef
+   * strip command:       strip -S -x
+   * install doc:         no
+   * YJIT support:        no
+   * RJIT support:        yes
+   * man page type:       doc
+
+---
+	BASERUBY = ./tool/missing-baseruby.bat
+	CC = gcc
+	LD = ld
+	LDSHARED = gcc -shared
+	CFLAGS = -O3 -fno-fast-math -ggdb3 -Wall -Wextra -Wdeprecated-declarations -Wdiv-by-zero -Wduplicated-cond -Wimplicit-function-declaration -Wimplicit-int -Wpointer-arith -Wwrite-strings -Wold-style-definition -Wimplicit-fallthrough=0 -Wmissing-noreturn -Wno-cast-function-type -Wno-constant-logical-operand -Wno-long-long -Wno-missing-field-initializers -Wno-overlength-strings -Wno-packed-bitfield-compat -Wno-parentheses-equality -Wno-self-assign -Wno-tautological-compare -Wno-unused-parameter -Wno-unused-value -Wsuggest-attribute=format -Wsuggest-attribute=noreturn -Wunused-variable -Wmisleading-indentation -Wundef  
+	XCFLAGS = -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fno-strict-overflow -fvisibility=hidden -fexcess-precision=standard -DRUBY_EXPORT -fPIE -I. -I.ext/include/x86_64-linux -I./include -I. -I./prism -I./enc/unicode/15.0.0  
+	CPPFLAGS =   
+	DLDFLAGS = -Wl,--compress-debug-sections=zlib -fstack-protector-strong -pie  
+	SOLIBS = -lrt -lrt -ldl -lcrypt -lm -lpthread 
+	LANG = en_US.UTF-8
+	LC_ALL = C.UTF-8
+	LC_CTYPE = C.UTF-8
+	MFLAGS = -j2 --jobserver-auth=4,5
+	RUSTC = no
+	YJIT_RUSTC_ARGS = --crate-name=yjit --crate-type=staticlib --edition=2021 -g -C lto=thin -C opt-level=3 -C overflow-checks=on '--out-dir=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/yjit/target/release/' ./yjit/src/lib.rs
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Copyright (C) 2023 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+compiling dmydln.c
+compiling ./main.c
+compiling miniinit.c
+compiling dmyext.c
+making dummy probes.h
+compiling ast.c
+compiling bignum.c
+compiling class.c
+class.c: In function ‘do_include_modules_at’:
+class.c:1265:29: warning: unused variable ‘add_subclass’ [-Wunused-variable]
+ 1265 |     int method_changed = 0, add_subclass;
+      |                             ^~~~~~~~~~~~
+At top level:
+cc1: note: unrecognized command-line option ‘-Wno-self-assign’ may have been intended to silence earlier diagnostics
+cc1: note: unrecognized command-line option ‘-Wno-parentheses-equality’ may have been intended to silence earlier diagnostics
+cc1: note: unrecognized command-line option ‘-Wno-constant-logical-operand’ may have been intended to silence earlier diagnostics
+compiling compar.c
+compiling compile.c
+compiling complex.c
+compiling cont.c
+compiling debug.c
+compiling debug_counter.c
+compiling dir.c
+compiling dln_find.c
+compiling encoding.c
+compiling enum.c
+compiling enumerator.c
+compiling error.c
+compiling eval.c
+compiling file.c
+compiling gc.c
+compiling hash.c
+compiling inits.c
+compiling io.c
+compiling io_buffer.c
+compiling iseq.c
+compiling load.c
+compiling marshal.c
+compiling math.c
+compiling memory_view.c
+compiling rjit.c
+compiling rjit_c.c
+compiling node.c
+compiling node_dump.c
+compiling numeric.c
+compiling object.c
+compiling pack.c
+compiling parse.c
+compiling parser_st.c
+compiling proc.c
+compiling process.c
+compiling ractor.c
+compiling random.c
+compiling range.c
+compiling rational.c
+compiling re.c
+compiling regcomp.c
+compiling regenc.c
+compiling regerror.c
+compiling regexec.c
+compiling regparse.c
+compiling regsyntax.c
+compiling ruby.c
+compiling ruby_parser.c
+compiling scheduler.c
+compiling shape.c
+compiling signal.c
+compiling sprintf.c
+compiling st.c
+compiling strftime.c
+compiling string.c
+compiling struct.c
+compiling symbol.c
+compiling thread.c
+In file included from thread.c:269:
+thread_pthread.c: In function ‘rb_ractor_sched_sleep’:
+thread_pthread.c:1298:18: warning: variable ‘th’ might be clobbered by ‘longjmp’ or ‘vfork’ [-Wclobbered]
+ 1298 |     rb_thread_t *th = rb_ec_thread_ptr(ec);
+      |                  ^~
+compiling time.c
+thread.c: In function ‘rb_thread_wait_for_single_fd’:
+thread.c:4352:22: warning: variable ‘to’ might be clobbered by ‘longjmp’ or ‘vfork’ [-Wclobbered]
+ 4352 |         rb_hrtime_t *to, rel, end = 0;
+      |                      ^~
+thread.c:4332:66: warning: argument ‘timeout’ might be clobbered by ‘longjmp’ or ‘vfork’ [-Wclobbered]
+ 4332 | rb_thread_wait_for_single_fd(int fd, int events, struct timeval *timeout)
+      |                                                  ~~~~~~~~~~~~~~~~^~~~~~~
+At top level:
+cc1: note: unrecognized command-line option ‘-Wno-self-assign’ may have been intended to silence earlier diagnostics
+cc1: note: unrecognized command-line option ‘-Wno-parentheses-equality’ may have been intended to silence earlier diagnostics
+cc1: note: unrecognized command-line option ‘-Wno-constant-logical-operand’ may have been intended to silence earlier diagnostics
+compiling transcode.c
+compiling util.c
+compiling variable.c
+compiling version.c
+compiling vm.c
+compiling vm_backtrace.c
+compiling vm_dump.c
+compiling vm_sync.c
+compiling vm_trace.c
+compiling weakmap.c
+compiling ./missing/setproctitle.c
+compiling addr2line.c
+compiling dmyenc.c
+compiling dln.c
+compiling localeinit.c
+compiling array.c
+compiling prism/api_node.c
+compiling prism/api_pack.c
+compiling prism/diagnostic.c
+compiling prism/encoding.c
+compiling prism/extension.c
+compiling prism/node.c
+compiling prism/options.c
+compiling prism/pack.c
+compiling prism/prettyprint.c
+compiling prism/regexp.c
+compiling prism/serialize.c
+compiling prism/token_type.c
+compiling prism/util/pm_buffer.c
+compiling prism/util/pm_char.c
+compiling prism/util/pm_constant_pool.c
+compiling prism/util/pm_list.c
+compiling prism/util/pm_memchr.c
+compiling prism/util/pm_newline_list.c
+compiling prism/util/pm_state_stack.c
+compiling prism/util/pm_string.c
+compiling prism/util/pm_string_list.c
+compiling prism/util/pm_strncasecmp.c
+compiling prism/util/pm_strpbrk.c
+compiling prism/prism.c
+compiling prism_init.c
+assembling coroutine/amd64/Context.S
+compiling enc/ascii.c
+compiling enc/us_ascii.c
+compiling enc/unicode.c
+compiling enc/utf_8.c
+compiling enc/trans/newline.c
+linking miniruby
+builtin_binary.inc updated
+a5563c3c2ba6d690d66e77a4ab9e61e255d4b30909f61c433c74b1ee9e5746c2  builtin_binary.inc
+compiling builtin.c
+/bin/sh ./tool/ifchange "--timestamp=.rbconfig.time" rbconfig.rb rbconfig.tmp
+rbconfig.rb updated
+generating encdb.h
+encdb.h updated
+generating enc.mk
+creating verconf.h
+verconf.h updated
+compiling loadpath.c
+making srcs under enc
+linking static-library libruby-static.a
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Nothing to be done for 'srcs'.
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+generating transdb.h
+transdb.h updated
+generating makefiles ext/configure-ext.mk
+making enc
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+compiling ./enc/encdb.c
+ext/configure-ext.mk updated
+compiling ./enc/big5.c
+compiling ./enc/cesu_8.c
+compiling ./enc/cp949.c
+compiling ./enc/emacs_mule.c
+compiling ./enc/euc_jp.c
+compiling ./enc/euc_kr.c
+compiling ./enc/euc_tw.c
+compiling ./enc/gb2312.c
+compiling ./enc/gb18030.c
+compiling ./enc/gbk.c
+compiling ./enc/iso_8859_1.c
+making trans
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+compiling ./enc/trans/transdb.c
+compiling ./enc/iso_8859_2.c
+compiling ./enc/trans/big5.c
+compiling ./enc/iso_8859_3.c
+compiling ./enc/iso_8859_4.c
+compiling ./enc/iso_8859_5.c
+compiling ./enc/iso_8859_6.c
+compiling ./enc/iso_8859_7.c
+compiling ./enc/iso_8859_8.c
+compiling ./enc/iso_8859_9.c
+compiling ./enc/iso_8859_10.c
+compiling ./enc/iso_8859_11.c
+compiling ./enc/iso_8859_13.c
+compiling ./enc/trans/cesu_8.c
+compiling ./enc/trans/chinese.c
+compiling ./enc/iso_8859_14.c
+compiling ./enc/iso_8859_15.c
+compiling ./enc/iso_8859_16.c
+compiling ./enc/koi8_r.c
+compiling ./enc/trans/ebcdic.c
+compiling ./enc/koi8_u.c
+compiling ./enc/trans/emoji.c
+compiling ./enc/shift_jis.c
+compiling ./enc/trans/emoji_iso2022_kddi.c
+compiling ./enc/utf_16be.c
+compiling ./enc/utf_16le.c
+compiling ./enc/utf_32be.c
+compiling ./enc/trans/emoji_sjis_docomo.c
+compiling ./enc/utf_32le.c
+compiling ./enc/windows_31j.c
+compiling ./enc/trans/emoji_sjis_kddi.c
+compiling ./enc/windows_1250.c
+compiling ./enc/windows_1251.c
+compiling ./enc/trans/emoji_sjis_softbank.c
+compiling ./enc/windows_1252.c
+compiling ./enc/windows_1253.c
+compiling ./enc/windows_1254.c
+compiling ./enc/trans/escape.c
+compiling ./enc/windows_1257.c
+compiling ./enc/trans/gb18030.c
+linking encoding encdb.so
+linking encoding big5.so
+linking encoding cesu_8.so
+linking encoding cp949.so
+linking encoding emacs_mule.so
+linking encoding euc_jp.so
+linking encoding euc_kr.so
+linking encoding euc_tw.so
+linking encoding gb2312.so
+compiling ./enc/trans/gbk.c
+linking encoding gb18030.so
+linking encoding gbk.so
+linking encoding iso_8859_1.so
+linking encoding iso_8859_2.so
+linking encoding iso_8859_3.so
+linking encoding iso_8859_4.so
+linking encoding iso_8859_5.so
+linking encoding iso_8859_6.so
+linking encoding iso_8859_7.so
+linking encoding iso_8859_8.so
+linking encoding iso_8859_9.so
+linking encoding iso_8859_10.so
+linking encoding iso_8859_11.so
+linking encoding iso_8859_13.so
+linking encoding iso_8859_14.so
+linking encoding iso_8859_15.so
+linking encoding iso_8859_16.so
+linking encoding koi8_r.so
+compiling ./enc/trans/iso2022.c
+linking encoding koi8_u.so
+linking encoding shift_jis.so
+linking encoding utf_16be.so
+linking encoding utf_16le.so
+linking encoding utf_32be.so
+compiling ./enc/trans/japanese.c
+linking encoding utf_32le.so
+linking encoding windows_31j.so
+linking encoding windows_1250.so
+compiling ./enc/trans/japanese_euc.c
+linking encoding windows_1251.so
+linking encoding windows_1252.so
+linking encoding windows_1253.so
+linking encoding windows_1254.so
+linking encoding windows_1257.so
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+compiling ./enc/trans/japanese_sjis.c
+compiling ./enc/trans/korean.c
+compiling ./enc/trans/single_byte.c
+compiling ./enc/trans/utf8_mac.c
+compiling ./enc/trans/utf_16_32.c
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+configuring -test-/RUBY_ALIGNOF
+linking transcoder transdb.so
+configuring -test-/abi
+configuring -test-/arith_seq/beg_len_step
+configuring -test-/arith_seq/extract
+configuring -test-/array/concat
+linking transcoder big5.so
+configuring -test-/array/resize
+configuring -test-/bignum
+configuring -test-/bug-14834
+configuring -test-/bug-3571
+configuring -test-/bug-5832
+configuring -test-/bug_reporter
+configuring -test-/class
+configuring -test-/cxxanyargs
+linking transcoder cesu_8.so
+configuring -test-/debug
+linking transcoder chinese.so
+configuring -test-/dln/empty
+configuring -test-/econv
+configuring -test-/enumerator_kw
+configuring -test-/eval
+configuring -test-/exception
+configuring -test-/fatal
+configuring -test-/file
+linking transcoder ebcdic.so
+linking transcoder emoji.so
+linking transcoder emoji_iso2022_kddi.so
+linking transcoder emoji_sjis_docomo.so
+linking transcoder emoji_sjis_kddi.so
+linking transcoder emoji_sjis_softbank.so
+linking transcoder escape.so
+linking transcoder gb18030.so
+linking transcoder gbk.so
+linking transcoder iso2022.so
+linking transcoder japanese.so
+linking transcoder japanese_euc.so
+linking transcoder japanese_sjis.so
+linking transcoder korean.so
+linking transcoder single_byte.so
+linking transcoder utf8_mac.so
+linking transcoder utf_16_32.so
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+configuring bigdecimal
+configuring -test-/float
+configuring -test-/funcall
+configuring -test-/gvl/call_without_gvl
+configuring -test-/hash
+configuring -test-/integer
+configuring -test-/iseq_load
+configuring -test-/iter
+configuring -test-/load/dot.dot
+configuring -test-/load/protect
+configuring -test-/load/resolve_symbol_resolver
+configuring -test-/load/resolve_symbol_target
+configuring -test-/load/stringify_symbols
+configuring -test-/load/stringify_target
+configuring -test-/marshal/compat
+configuring -test-/marshal/internal_ivar
+configuring -test-/marshal/usr
+configuring -test-/memory_status
+configuring -test-/memory_view
+configuring -test-/method
+configuring -test-/notimplement
+configuring -test-/num2int
+configuring -test-/path_to_class
+configuring -test-/popen_deadlock
+configuring -test-/postponed_job
+configuring -test-/printf
+configuring -test-/proc
+configuring -test-/random
+configuring -test-/rational
+configuring -test-/rb_call_super_kw
+configuring -test-/recursion
+configuring -test-/regexp
+configuring -test-/scan_args
+configuring -test-/st/foreach
+configuring -test-/st/numhash
+configuring -test-/st/update
+configuring -test-/string
+configuring -test-/struct
+configuring -test-/symbol
+configuring -test-/thread/instrumentation
+configuring -test-/thread_fd
+configuring -test-/time
+configuring -test-/tracepoint
+configuring -test-/typeddata
+configuring -test-/vm
+configuring -test-/wait
+configuring cgi/escape
+configuring continuation
+configuring coverage
+configuring date
+configuring digest
+configuring digest/bubblebabble
+configuring digest/md5
+configuring digest/rmd160
+configuring digest/sha1
+configuring digest/sha2
+configuring erb/escape
+configuring etc
+configuring fcntl
+configuring fiddle
+configuring io/console
+configuring json
+configuring json/generator
+configuring json/parser
+configuring monitor
+configuring nkf
+configuring objspace
+configuring openssl
+configuring io/nonblock
+configuring io/wait
+configuring pathname
+configuring psych
+configuring pty
+configuring rbconfig/sizeof
+configuring ripper
+configuring rubyvm
+configuring socket
+configuring stringio
+configuring strscan
+configuring syslog
+configuring zlib
+configuring debug-1.9.2/ext/debug
+making encs
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Nothing to be done for 'encs'.
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+configuring racc-1.7.3/ext/racc/cparse
+configuring rbs-3.4.0/ext/rbs_extension
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+generating makefile exts.mk
+exts.mk updated
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/RUBY_ALIGNOF'
+compiling c.c
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/arith_seq/beg_len_step'
+compiling beg_len_step.c
+compiling cpp.cpp
+linking shared-object -test-/arith_seq/beg_len_step.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/arith_seq/beg_len_step'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/arith_seq/extract'
+compiling extract.c
+linking shared-object -test-/RUBY_ALIGNOF.so
+linking shared-object -test-/arith_seq/extract.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/RUBY_ALIGNOF'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/array/concat'
+compiling to_ary_concat.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/arith_seq/extract'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/array/resize'
+compiling resize.c
+linking shared-object -test-/array/to_ary_concat.so
+linking shared-object -test-/array/resize.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/array/concat'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bignum'
+compiling big2str.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/array/resize'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bug-14834'
+compiling bug-14384.c
+compiling bigzero.c
+linking shared-object -test-/bug_14834.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bug-14834'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bug-3571'
+compiling bug.c
+compiling div.c
+linking shared-object -test-/bug_3571.so
+compiling init.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bug-3571'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bug-5832'
+compiling bug.c
+compiling intpack.c
+linking shared-object -test-/bug_5832.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bug-5832'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bug_reporter'
+compiling bug_reporter.c
+compiling mul.c
+linking shared-object -test-/bug_reporter.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bug_reporter'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/class'
+compiling class2name.c
+compiling str2big.c
+compiling init.c
+linking shared-object -test-/class.so
+linking shared-object -test-/bignum.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/class'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/cxxanyargs'
+compiling cxxanyargs.cpp
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/bignum'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/debug'
+compiling init.c
+compiling inspector.c
+compiling profile_frames.c
+linking shared-object -test-/debug.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/debug'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/dln/empty'
+compiling empty.c
+linking shared-object -test-/dln/empty.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/dln/empty'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/econv'
+compiling append.c
+linking shared-object -test-/cxxanyargs.so
+compiling init.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/cxxanyargs'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/enumerator_kw'
+compiling enumerator_kw.c
+linking shared-object -test-/econv.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/econv'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/eval'
+compiling eval.c
+linking shared-object -test-/enumerator_kw.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/enumerator_kw'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/exception'
+compiling dataerror.c
+linking shared-object -test-/eval.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/eval'
+compiling enc_raise.c
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/fatal'
+compiling rb_fatal.c
+compiling ensured.c
+linking shared-object -test-/fatal/rb_fatal.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/fatal'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/file'
+compiling fs.c
+compiling init.c
+compiling init.c
+linking shared-object -test-/exception.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/exception'
+compiling stat.c
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/float'
+compiling init.c
+linking shared-object -test-/file.so
+compiling nextafter.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/file'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/funcall'
+compiling funcall.c
+linking shared-object -test-/float.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/float'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/gvl/call_without_gvl'
+compiling call_without_gvl.c
+linking shared-object -test-/funcall.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/funcall'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/hash'
+compiling delete.c
+linking shared-object -test-/gvl/call_without_gvl.so
+compiling init.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/gvl/call_without_gvl'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/integer'
+compiling core_ext.c
+linking shared-object -test-/hash.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/hash'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/iseq_load'
+compiling iseq_load.c
+linking shared-object -test-/iseq_load.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/iseq_load'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/iter'
+compiling break.c
+compiling init.c
+compiling init.c
+compiling yield.c
+compiling my_integer.c
+linking shared-object -test-/iter.so
+linking shared-object -test-/integer.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/iter'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/dot.dot'
+compiling dot.dot.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/integer'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/protect'
+compiling protect.c
+linking shared-object -test-/load/dot.dot.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/dot.dot'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/resolve_symbol_resolver'
+compiling resolve_symbol_resolver.c
+linking shared-object -test-/load/protect.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/protect'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/resolve_symbol_target'
+compiling resolve_symbol_target.c
+linking shared-object -test-/load/resolve_symbol_resolver.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/resolve_symbol_resolver'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/stringify_symbols'
+linking shared-object -test-/load/resolve_symbol_target.so
+compiling stringify_symbols.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/resolve_symbol_target'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/stringify_target'
+compiling stringify_target.c
+linking shared-object -test-/load/stringify_symbols.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/stringify_symbols'
+linking shared-object -test-/load/stringify_target.so
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/marshal/compat'
+compiling usrcompat.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/stringify_target'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/marshal/internal_ivar'
+compiling internal_ivar.c
+linking shared-object -test-/marshal/compat.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/marshal/compat'
+linking shared-object -test-/marshal/internal_ivar.so
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/marshal/usr'
+compiling usrmarshal.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/marshal/internal_ivar'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/memory_view'
+compiling memory_view.c
+linking shared-object -test-/marshal/usr.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/marshal/usr'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/method'
+compiling arity.c
+compiling init.c
+linking shared-object -test-/memory_view.so
+linking shared-object -test-/method.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/memory_view'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/notimplement'
+compiling bug.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/method'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/num2int'
+compiling num2int.c
+linking shared-object -test-/notimplement.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/notimplement'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/path_to_class'
+compiling path_to_class.c
+linking shared-object -test-/num2int.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/num2int'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/popen_deadlock'
+compiling infinite_loop_dlsym.c
+linking shared-object -test-/path_to_class.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/path_to_class'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/postponed_job'
+compiling postponed_job.c
+linking shared-object -test-/popen_deadlock/infinite_loop_dlsym.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/popen_deadlock'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/printf'
+compiling printf.c
+linking shared-object -test-/postponed_job.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/postponed_job'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/proc'
+compiling init.c
+compiling receiver.c
+linking shared-object -test-/printf.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/printf'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/random'
+compiling bad_version.c
+compiling super.c
+compiling init.c
+linking shared-object -test-/proc.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/proc'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/rational'
+compiling rat.c
+compiling loop.c
+linking shared-object -test-/random.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/random'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/rb_call_super_kw'
+compiling rb_call_super_kw.c
+linking shared-object -test-/rb_call_super_kw.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/rb_call_super_kw'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/recursion'
+compiling recursion.c
+linking shared-object -test-/rational.so
+linking shared-object -test-/recursion.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/recursion'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/rational'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/regexp'
+compiling init.c
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/scan_args'
+compiling scan_args.c
+compiling parse_depth_limit.c
+linking shared-object -test-/regexp.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/regexp'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/st/foreach'
+compiling foreach.c
+linking shared-object -test-/st/foreach.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/st/foreach'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/st/numhash'
+compiling numhash.c
+linking shared-object -test-/st/numhash.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/st/numhash'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/st/update'
+compiling update.c
+linking shared-object -test-/scan_args.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/scan_args'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/string'
+compiling capacity.c
+linking shared-object -test-/st/update.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/st/update'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/struct'
+compiling data.c
+compiling coderange.c
+compiling duplicate.c
+compiling cstr.c
+compiling init.c
+compiling len.c
+compiling ellipsize.c
+compiling member.c
+compiling enc_associate.c
+linking shared-object -test-/struct.so
+compiling enc_dummy.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/struct'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/symbol'
+compiling init.c
+compiling enc_str_buf_cat.c
+compiling type.c
+linking shared-object -test-/symbol.so
+compiling fstring.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/symbol'
+compiling init.c
+compiling modify.c
+compiling new.c
+compiling nofree.c
+compiling normalize.c
+compiling qsort.c
+compiling rb_interned_str.c
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/thread/instrumentation'
+compiling rb_str_dup.c
+compiling instrumentation.c
+compiling set_len.c
+linking shared-object -test-/thread/instrumentation.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/thread/instrumentation'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/thread_fd'
+compiling thread_fd.c
+linking shared-object -test-/string.so
+linking shared-object -test-/thread_fd.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/string'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/time'
+compiling init.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/thread_fd'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/tracepoint'
+compiling gc_hook.c
+compiling leap_second.c
+compiling tracepoint.c
+linking shared-object -test-/tracepoint.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/tracepoint'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/typeddata'
+compiling typeddata.c
+linking shared-object -test-/typeddata.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/typeddata'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/vm'
+compiling at_exit.c
+compiling new.c
+linking shared-object -test-/vm/at_exit.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/vm'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/wait'
+compiling wait.c
+linking shared-object -test-/time.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/time'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/bigdecimal'
+compiling bigdecimal.c
+linking shared-object -test-/wait.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/wait'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/cgi/escape'
+compiling escape.c
+linking shared-object cgi/escape.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/cgi/escape'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/continuation'
+compiling continuation.c
+linking shared-object continuation.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/continuation'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/coverage'
+compiling coverage.c
+installing default coverage libraries
+linking shared-object coverage.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/coverage'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/date'
+compiling date_core.c
+compiling missing.c
+linking shared-object bigdecimal.so
+installing default bigdecimal libraries
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/bigdecimal'
+compiling date_parse.c
+compiling date_strftime.c
+compiling date_strptime.c
+installing default date_core libraries
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest'
+compiling digest.c
+linking shared-object digest.so
+installing digest libraries
+installing default digest libraries
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/erb/escape'
+compiling escape.c
+linking shared-object date_core.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/date'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/etc'
+compiling etc.c
+linking shared-object erb/escape.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/erb/escape'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/fcntl'
+compiling fcntl.c
+linking shared-object fcntl.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/fcntl'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/console'
+compiling console.c
+linking shared-object etc.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/etc'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/nonblock'
+compiling nonblock.c
+linking shared-object io/nonblock.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/nonblock'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/wait'
+compiling wait.c
+linking shared-object io/wait.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/wait'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/json'
+linking shared-object io/console.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/json'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/monitor'
+compiling monitor.c
+installing default console libraries
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/console'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/nkf'
+compiling nkf.c
+installing default monitor libraries
+linking shared-object monitor.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/monitor'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/objspace'
+compiling object_tracing.c
+compiling objspace.c
+compiling objspace_dump.c
+linking shared-object objspace.so
+installing default objspace libraries
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/objspace'
+installing default nkf libraries
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/pathname'
+compiling pathname.c
+linking shared-object nkf.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/nkf'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych'
+compiling psych.c
+compiling psych_emitter.c
+installing default pathname libraries
+linking shared-object pathname.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/pathname'
+compiling psych_parser.c
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/pty'
+compiling pty.c
+installing default pty libraries
+linking shared-object pty.so
+compiling psych_to_ruby.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/pty'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/rbconfig/sizeof'
+compiling sizes.c
+compiling psych_yaml_tree.c
+compiling limits.c
+cd libyaml && make
+make[3]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml'
+Making all in include
+make[4]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml/include'
+make  all-am
+make[5]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml/include'
+make[5]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml/include'
+make[4]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml/include'
+Making all in src
+make[4]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml/src'
+  CC       api.lo
+linking shared-object rbconfig/sizeof.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/rbconfig/sizeof'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/ripper'
+compiling eventids1.c
+  CC       reader.lo
+compiling eventids2.c
+  CC       scanner.lo
+compiling ripper.c
+  CC       parser.lo
+  CC       loader.lo
+  CC       writer.lo
+  CC       emitter.lo
+  CC       dumper.lo
+  CCLD     libyaml.la
+ar: `u' modifier ignored since `D' is the default (see `U')
+make[4]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml/src'
+Making all in .
+make[4]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml'
+make[4]: Nothing to be done for 'all-am'.
+make[4]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml'
+Making all in tests
+make[4]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml/tests'
+  CC       run-scanner.o
+  CC       run-parser.o
+  CC       run-loader.o
+  CC       run-emitter.o
+  CC       run-dumper.o
+  CC       example-reformatter.o
+  CC       example-reformatter-alt.o
+  CC       example-deconstructor.o
+  CC       example-deconstructor-alt.o
+  CC       run-parser-test-suite.o
+  CC       run-emitter-test-suite.o
+  CCLD     run-scanner
+  CCLD     run-parser
+  CCLD     run-loader
+  CCLD     run-emitter
+  CCLD     run-dumper
+  CCLD     example-reformatter
+  CCLD     example-reformatter-alt
+  CCLD     example-deconstructor
+  CCLD     example-deconstructor-alt
+  CCLD     run-parser-test-suite
+  CCLD     run-emitter-test-suite
+make[4]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml/tests'
+make[3]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych/libyaml'
+gcc-ar rv libyaml.a libyaml/src/.libs/*.o
+/usr/bin/ar: creating libyaml.a
+a - libyaml/src/.libs/api.o
+a - libyaml/src/.libs/dumper.o
+a - libyaml/src/.libs/emitter.o
+a - libyaml/src/.libs/loader.o
+a - libyaml/src/.libs/parser.o
+a - libyaml/src/.libs/reader.o
+a - libyaml/src/.libs/scanner.o
+a - libyaml/src/.libs/writer.o
+gcc-ranlib libyaml.a
+linking shared-object psych.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/rubyvm'
+installing default libraries
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/rubyvm'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/socket'
+compiling init.c
+compiling constants.c
+compiling basicsocket.c
+compiling socket.c
+compiling ripper_init.c
+checking ../.././parse.y and ../.././ext/ripper/eventids2.c
+linking shared-object ripper.so
+installing default ripper libraries
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/ripper'
+compiling ipsocket.c
+compiling tcpsocket.c
+compiling tcpserver.c
+compiling sockssocket.c
+compiling udpsocket.c
+compiling unixsocket.c
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/stringio'
+compiling stringio.c
+compiling unixserver.c
+compiling option.c
+compiling ancdata.c
+linking shared-object stringio.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/stringio'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/strscan'
+compiling strscan.c
+compiling raddrinfo.c
+linking shared-object strscan.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/strscan'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/syslog'
+compiling syslog.c
+linking shared-object syslog.so
+installing default syslog libraries
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/syslog'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/debug-1.9.2/ext/debug'
+compiling debug.c
+compiling iseq_collector.c
+linking shared-object debug/debug.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/debug-1.9.2/ext/debug'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/racc-1.7.3/ext/racc/cparse'
+compiling cparse.c
+compiling ifaddr.c
+installing default socket libraries
+linking shared-object socket.so
+linking shared-object racc/cparse.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/racc-1.7.3/ext/racc/cparse'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/rbs-3.4.0/ext/rbs_extension'
+compiling constants.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/socket'
+compiling lexer.c
+compiling lexstate.c
+compiling location.c
+compiling main.c
+compiling parser.c
+compiling parserstate.c
+compiling ruby_objs.c
+compiling unescape.c
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/bubblebabble'
+compiling bubblebabble.c
+linking shared-object rbs_extension.so
+linking shared-object digest/bubblebabble.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/rbs-3.4.0/ext/rbs_extension'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/md5'
+compiling md5init.c
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/bubblebabble'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/rmd160'
+compiling rmd160init.c
+compiling md5.c
+compiling rmd160.c
+linking shared-object digest/md5.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/md5'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/sha1'
+compiling sha1init.c
+linking shared-object digest/rmd160.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/rmd160'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/sha2'
+compiling sha2init.c
+compiling sha1.c
+compiling sha2.c
+linking shared-object digest/sha1.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/sha1'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/json/generator'
+compiling generator.c
+linking shared-object digest/sha2.so
+installing default sha2 libraries
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/sha2'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/json/parser'
+compiling parser.c
+linking shared-object json/ext/parser.so
+linking shared-object json/ext/generator.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/json/parser'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/json/generator'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+linking ruby
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+*** Following extensions are not compiled:
+fiddle:
+	Could not be configured. It will not be installed.
+	/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/fiddle/extconf.rb:78: missing libffi. Please install libffi or use --with-libffi-source-dir with libffi source location.
+	Check ext/fiddle/mkmf.log for more details.
+openssl:
+	Could not be configured. It will not be installed.
+	/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/openssl/extconf.rb:122: OpenSSL library could not be found. You might want to use --with-openssl-dir=<dir> option to specify the prefix where OpenSSL is installed.
+	Check ext/openssl/mkmf.log for more details.
+zlib:
+	Could not be configured. It will not be installed.
+	Check ext/zlib/mkmf.log for more details.
+*** Fix the problems, then remove these directories and try again if you want.
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+generating x86_64-linux-fake.rb
+x86_64-linux-fake.rb updated
+	BASERUBY = ./tool/missing-baseruby.bat
+	CC = gcc
+	LD = ld
+	LDSHARED = gcc -shared
+	CFLAGS = -O3 -fno-fast-math -ggdb3 -Wall -Wextra -Wdeprecated-declarations -Wdiv-by-zero -Wduplicated-cond -Wimplicit-function-declaration -Wimplicit-int -Wpointer-arith -Wwrite-strings -Wold-style-definition -Wimplicit-fallthrough=0 -Wmissing-noreturn -Wno-cast-function-type -Wno-constant-logical-operand -Wno-long-long -Wno-missing-field-initializers -Wno-overlength-strings -Wno-packed-bitfield-compat -Wno-parentheses-equality -Wno-self-assign -Wno-tautological-compare -Wno-unused-parameter -Wno-unused-value -Wsuggest-attribute=format -Wsuggest-attribute=noreturn -Wunused-variable -Wmisleading-indentation -Wundef  
+	XCFLAGS = -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fno-strict-overflow -fvisibility=hidden -fexcess-precision=standard -DRUBY_EXPORT -fPIE -I. -I.ext/include/x86_64-linux -I./include -I. -I./prism -I./enc/unicode/15.0.0  
+	CPPFLAGS =   
+	DLDFLAGS = -Wl,--compress-debug-sections=zlib -fstack-protector-strong -pie  
+	SOLIBS = -lrt -lrt -ldl -lcrypt -lm -lpthread 
+	LANG = en_US.UTF-8
+	LC_ALL = C.UTF-8
+	LC_CTYPE = C.UTF-8
+	MFLAGS = 
+	RUSTC = no
+	YJIT_RUSTC_ARGS = --crate-name=yjit --crate-type=staticlib --edition=2021 -g -C lto=thin -C opt-level=3 -C overflow-checks=on '--out-dir=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/yjit/target/release/' ./yjit/src/lib.rs
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Copyright (C) 2023 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+generating enc.mk
+making srcs under enc
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Nothing to be done for 'srcs'.
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+generating transdb.h
+transdb.h unchanged
+generating makefiles ext/configure-ext.mk
+ext/configure-ext.mk updated
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+generating makefile exts.mk
+exts.mk updated
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/dot.dot'
+linking shared-object -test-/load/dot.dot.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/load/dot.dot'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/marshal/compat'
+linking shared-object -test-/marshal/compat.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/-test-/marshal/compat'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/bigdecimal'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/bigdecimal'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/coverage'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/coverage'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/date'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/date'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/sha2'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/digest/sha2'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/console'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/console'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/nonblock'
+linking shared-object io/nonblock.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/nonblock'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/wait'
+linking shared-object io/wait.so
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/io/wait'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/json'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/json'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/monitor'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/monitor'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/nkf'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/nkf'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/objspace'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/objspace'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/pathname'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/pathname'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/psych'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/pty'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/pty'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/ripper'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/ripper'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/rubyvm'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/rubyvm'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/socket'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/socket'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/syslog'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/ext/syslog'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/debug-1.9.2/ext/debug'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/debug-1.9.2/ext/debug'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/racc-1.7.3/ext/racc/cparse'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/racc-1.7.3/ext/racc/cparse'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/rbs-3.4.0/ext/rbs_extension'
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/.bundle/gems/rbs-3.4.0/ext/rbs_extension'
+make[2]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[2]: 'ruby' is up to date.
+make[2]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+*** Following extensions are not compiled:
+fiddle:
+	Could not be configured. It will not be installed.
+	Check ext/fiddle/mkmf.log for more details.
+openssl:
+	Could not be configured. It will not be installed.
+	Check ext/openssl/mkmf.log for more details.
+zlib:
+	Could not be configured. It will not be installed.
+	Check ext/zlib/mkmf.log for more details.
+*** Fix the problems, then remove these directories and try again if you want.
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+making enc
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Nothing to be done for 'enc'.
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+making trans
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Nothing to be done for './enc/trans'.
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+making encs
+make[1]: Entering directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+make[1]: Nothing to be done for 'encs'.
+make[1]: Leaving directory '/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6'
+./miniruby -I./lib -I. -I.ext/common  ./tool/runruby.rb --extout=.ext  -- --disable-gems -r./x86_64-linux-fake ./tool/rbinstall.rb --make="make" --dest-dir="" --extout=".ext" --ext-build-dir="./ext" --mflags="" --make-flags="" --data-mode=0644 --prog-mode=0755 --installed-list .installed.list --mantype="doc"  --gnumake --install=all --exclude=doc
+Installing to 
+installing binary commands:         /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/bin
+installing base libraries:          /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib
+installing arch files:              /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/3.3.0/x86_64-linux
+installing pkgconfig data:          /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/pkgconfig
+installing extension objects:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/3.3.0/x86_64-linux
+installing extension objects:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/site_ruby/3.3.0/x86_64-linux
+installing extension objects:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/vendor_ruby/3.3.0/x86_64-linux
+installing extension headers:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/include/ruby-3.3.0/x86_64-linux
+installing extension scripts:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/3.3.0
+installing extension scripts:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/site_ruby/3.3.0
+installing extension scripts:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/vendor_ruby/3.3.0
+installing extension headers:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/include/ruby-3.3.0/ruby
+installing command scripts:         /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/bin
+installing library scripts:         /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/3.3.0
+installing common headers:          /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/include/ruby-3.3.0
+installing manpages:                /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/share/man/man1
+installing default gems from lib:   /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/gems/3.3.0
+                                    abbrev 0.1.2
+                                    base64 0.2.0
+                                    benchmark 0.3.0
+                                    bundler 2.5.22
+                                    cgi 0.4.1
+                                    csv 3.2.8
+                                    delegate 0.3.1
+                                    did_you_mean 1.6.3
+                                    drb 2.2.0
+                                    english 0.8.0
+                                    erb 4.0.3
+                                    error_highlight 0.6.0
+                                    fileutils 1.7.2
+                                    find 0.2.0
+                                    forwardable 1.3.3
+                                    getoptlong 0.2.1
+                                    ipaddr 1.2.6
+                                    irb 1.13.1
+                                    logger 1.6.0
+                                    mutex_m 0.2.0
+                                    net-http 0.4.1
+                                    net-protocol 0.2.2
+                                    observer 0.1.2
+                                    open-uri 0.4.1
+                                    open3 0.2.1
+                                    optparse 0.4.0
+                                    ostruct 0.6.0
+                                    pp 0.5.0
+                                    prettyprint 0.2.0
+                                    prism 0.19.0
+                                    pstore 0.1.3
+                                    rdoc 6.6.3.1
+                                    readline 0.0.4
+                                    reline 0.5.10
+                                    resolv 0.3.0
+                                    resolv-replace 0.1.1
+                                    rinda 0.2.0
+                                    ruby2_keywords 0.0.5
+                                    securerandom 0.3.1
+                                    set 1.1.0
+                                    shellwords 0.2.0
+                                    singleton 0.2.0
+                                    syntax_suggest 2.0.1
+                                    tempfile 0.2.1
+                                    time 0.3.0
+                                    timeout 0.4.1
+                                    tmpdir 0.2.0
+                                    tsort 0.2.0
+                                    un 0.3.0
+                                    uri 0.13.1
+                                    weakref 0.1.3
+                                    yaml 0.3.0
+installing default gems from ext:   /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/gems/3.3.0
+                                    bigdecimal 3.1.5
+                                    date 3.3.4
+                                    digest 3.1.1
+                                    etc 1.4.3
+                                    fcntl 1.1.0
+                                    fiddle 1.1.2
+                                    io-console 0.7.1
+                                    io-nonblock 0.3.0
+                                    io-wait 0.3.1
+                                    json 2.7.2
+                                    nkf 0.1.3
+                                    openssl 3.2.0
+                                    pathname 0.3.0
+                                    psych 5.1.2
+                                    stringio 3.1.1
+                                    strscan 3.0.9
+                                    syslog 0.1.2
+installing bundled gems:            /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/gems/3.3.0
+                                    minitest 5.20.0
+                                    power_assert 2.0.3
+                                    rake 13.1.0
+                                    test-unit 3.6.1
+                                    rexml 3.3.9
+                                    rss 0.3.1
+                                    net-ftp 0.3.4
+                                    net-imap 0.4.9.1
+                                    net-pop 0.1.2
+                                    net-smtp 0.4.0.1
+                                    matrix 0.4.2
+                                    prime 0.1.2
+                                    rbs 3.4.0
+                                    typeprof 0.21.9
+                                    debug 1.9.2
+                                    racc 1.7.3
+installing bundled gem cache:       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/ruby-3.3.6/../ruby-local/lib/ruby/gems/3.3.0/cache

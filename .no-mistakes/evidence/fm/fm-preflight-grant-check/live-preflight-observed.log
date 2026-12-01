@@ -1,0 +1,453 @@
+/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+ok: added lane-live (ship) -> Queued
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi start lane-live --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to move it to in flight
+  - Run `tasks-axi block lane-live --by <other> --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to record a dependency
+
+$ bin/fm-spawn.sh lane-live widget --mode local-only --yolo off 
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant; issue the supervisor grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+exit=4 expected=4
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: yes
+  hold_reason: "lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant; issue the supervisor grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\\ codex\\ \\(investigation\\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json"
+  hold_kind: external
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+  hold_reason: "fm-hold-v1:bGFuZSBwcmVmbGlnaHQ6IHRhc2sgbGFuZS1saXZlOyBvd25lcj1zdXBlcnZpc29yOyBtaXNzaW5nPWFnZW50LWtpdCBncmFudDsgaXNzdWUgdGhlIHN1cGVydmlzb3IgZ3JhbnQ7IG93bmVyPWNhcHRhaW47IG1pc3Npbmc9dG9vbCBhY2Nlc3MgZmFpbGVkOyBncmFudCB0aGUgZGVjbGFyZWQgdG9vbCBhY2Nlc3M7IGlzc3VlIG9yIHJlcGFpciBncmFudDogbm9kZSAvaG9tZS9lcGljYXpvLy5uby1taXN0YWtlcy93b3JrdHJlZXMvYmY3Yzk0NDVlNjExLzAxTThTRVhFUEZUUFE0N0o0QVRBSzVITjJHL2Jpbi8uLi8uY3Vyc29yL2Jpbi9hay1nYXRlLm1qcyBieXBhc3MgZ3JhbnQgLS10YXNrIGxhbmUtbGl2ZSAtLWJ5IDxzdXBlcnZpc29yPiAtLXJlYXNvbiA8d2h5PiAtLW91dCAvaG9tZS9lcGljYXpvLy5uby1taXN0YWtlcy93b3JrdHJlZXMvYmY3Yzk0NDVlNjExLzAxTThTRVhFUEZUUFE0N0o0QVRBSzVITjJHLy50ZXN0LXNjcmF0Y2gvbGl2ZS5Za1BWa3gvZGF0YS9sYW5lLWxpdmUvYWstZ3JhbnQuanNvbiAtLXByb2plY3QgL2hvbWUvZXBpY2F6by8ubm8tbWlzdGFrZXMvd29ya3RyZWVzL2JmN2M5NDQ1ZTYxMS8wMU04U0VYRVBGVFBRNDdKNEFUQUs1SE4yRy8udGVzdC1zY3JhdGNoL2xpdmUuWWtQVmt4L3Byb2plY3RzL3dpZGdldCAtLXdvcmt0cmVlIC9ob21lL2VwaWNhem8vLm5vLW1pc3Rha2VzL3dvcmt0cmVlcy9iZjdjOTQ0NWU2MTEvMDFNOFNFWEVQRlRQUTQ3SjRBVEFLNUhOMkcvLnRlc3Qtc2NyYXRjaC9saXZlLllrUFZreC9wb29sLy50cmVlaG91c2Uvd2lkZ2V0LTdiYzgyNC8xL3dpZGdldDsgcmVzdW1lOiBGTV9IT01FPS9ob21lL2VwaWNhem8vLm5vLW1pc3Rha2VzL3dvcmt0cmVlcy9iZjdjOTQ0NWU2MTEvMDFNOFNFWEVQRlRQUTQ3SjRBVEFLNUhOMkcvLnRlc3Qtc2NyYXRjaC9saXZlLllrUFZreCBGTV9EQVRBX09WRVJSSURFPS9ob21lL2VwaWNhem8vLm5vLW1pc3Rha2VzL3dvcmt0cmVlcy9iZjdjOTQ0NWU2MTEvMDFNOFNFWEVQRlRQUTQ3SjRBVEFLNUhOMkcvLnRlc3Qtc2NyYXRjaC9saXZlLllrUFZreC9kYXRhIC9ob21lL2VwaWNhem8vLm5vLW1pc3Rha2VzL3dvcmt0cmVlcy9iZjdjOTQ0NWU2MTEvMDFNOFNFWEVQRlRQUTQ3SjRBVEFLNUhOMkcvYmluL2ZtLXRhc2tzLWF4aS5zaCB1bmhvbGQgbGFuZS1saXZlOyBGTV9IT01FPS9ob21lL2VwaWNhem8vLm5vLW1pc3Rha2VzL3dvcmt0cmVlcy9iZjdjOTQ0NWU2MTEvMDFNOFNFWEVQRlRQUTQ3SjRBVEFLNUhOMkcvLnRlc3Qtc2NyYXRjaC9saXZlLllrUFZreCBGTV9TVEFURV9PVkVSUklERT0vaG9tZS9lcGljYXpvLy5uby1taXN0YWtlcy93b3JrdHJlZXMvYmY3Yzk0NDVlNjExLzAxTThTRVhFUEZUUFE0N0o0QVRBSzVITjJHLy50ZXN0LXNjcmF0Y2gvbGl2ZS5Za1BWa3gvc3RhdGUgRk1fREFUQV9PVkVSUklERT0vaG9tZS9lcGljYXpvLy5uby1taXN0YWtlcy93b3JrdHJlZXMvYmY3Yzk0NDVlNjExLzAxTThTRVhFUEZUUFE0N0o0QVRBSzVITjJHLy50ZXN0LXNjcmF0Y2gvbGl2ZS5Za1BWa3gvZGF0YSBGTV9DT05GSUdfT1ZFUlJJREU9L2hvbWUvZXBpY2F6by8ubm8tbWlzdGFrZXMvd29ya3RyZWVzL2JmN2M5NDQ1ZTYxMS8wMU04U0VYRVBGVFBRNDdKNEFUQUs1SE4yRy8udGVzdC1zY3JhdGNoL2xpdmUuWWtQVmt4L2NvbmZpZyBiYXNoIC9ob21lL2VwaWNhem8vLm5vLW1pc3Rha2VzL3dvcmt0cmVlcy9iZjdjOTQ0NWU2MTEvMDFNOFNFWEVQRlRQUTQ3SjRBVEFLNUhOMkcvYmluL2ZtLXNwYXduLnNoIGxhbmUtbGl2ZSAvaG9tZS9lcGljYXpvLy5uby1taXN0YWtlcy93b3JrdHJlZXMvYmY3Yzk0NDVlNjExLzAxTThTRVhFUEZUUFE0N0o0QVRBSzVITjJHLy50ZXN0LXNjcmF0Y2gvbGl2ZS5Za1BWa3gvcHJvamVjdHMvd2lkZ2V0IC0tbW9kZSBsb2NhbC1vbmx5IC0teW9sbyBvZmYgLS1oYXJuZXNzIGNvZGV4IC0tYmFja2VuZCB0bXV4IC0tZGlzcGF0Y2gtb3ZlcnJpZGUgdXNlXCBjb2RleFwgXChpbnZlc3RpZ2F0aW9uXCkgLS1hay1ncmFudCAvaG9tZS9lcGljYXpvLy5uby1taXN0YWtlcy93b3JrdHJlZXMvYmY3Yzk0NDVlNjExLzAxTThTRVhFUEZUUFE0N0o0QVRBSzVITjJHLy50ZXN0LXNjcmF0Y2gvbGl2ZS5Za1BWa3gvZGF0YS9sYW5lLWxpdmUvYWstZ3JhbnQuanNvbg=="
+blocked [key=lane-preflight] [at=1796154016]: lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant; issue the supervisor grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+real treehouse reservation=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget
+A new version of treehouse is available: v3.1.4 → v3.1.8
+Run "treehouse update" to update
+
+base  main  (repository default)
+1     leased       /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget  (detached)  (held by lane-live)
+
+$ real agent-kit bypass grant (isolated ledger)
+## agent-kit bypass
+
+Bypass grant: `/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json`, authorized by lab-supervisor for task lane-live until 2026-12-01T21:40:17.031Z.
+It stands in for the typed command of super-align, super-bound, super-review full and readiness, and
+super-ship. Before starting one, run `node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.cursor/bin/ak-gate.mjs bypass check --grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --task lane-live --phase <phase>`;
+exit 0 is the start, anything else is a stop.
+Run it from the task's worktree, /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; a check from any other worktree is refused.
+It starts phases only. Every approval inside a phase stops with needs-decision for the supervisor;
+never approve your own design, spec, tickets or publish. Merge and deploy are never covered.
+Pass `--bypass /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --task lane-live` when you record review-full, review-readiness or ship-preflight.
+This grant holds in each run of the task while that run is its branch's current run, until it expires;
+the ticket's run after `open --ticket` is included, and only a new run from `open --ticket` restarts a phase
+a typed record ended.
+A typed record ends the bypass for that phase in the run.
+
+$ real agent-kit bypass check on detached reserved copy
+{
+  "mode": "bypass",
+  "grant_id": "bypass-lane-live-0bd935944bea",
+  "grant": "/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json",
+  "grant_sha256": "sha256:809d4b405d89086b186830de70bf0e8ed7dae8197fabd538f0942441975cafc5",
+  "authorized_by": "lab-supervisor",
+  "task_id": "lane-live",
+  "worktree": "/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget",
+  "phase": null,
+  "run_id": "lane-preflight-lane-live",
+  "checked_at": "2026-12-01T19:40:17.082Z",
+  "ended_grant_ids": [],
+  "held_grant_ids": [
+    "bypass-lane-live-0bd935944bea"
+  ]
+}
+ok: unhold lane-live -> cleared
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[1]:
+  - Run `tasks-axi ready --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to see dispatchable work
+
+$ bin/fm-spawn.sh lane-live widget --mode local-only --yolo off --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/task.json
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant task binding; issue a grant for this task; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+exit=4 expected=4
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant task binding; issue a grant for this task; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+ok: unhold lane-live -> cleared
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[1]:
+  - Run `tasks-axi ready --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to see dispatchable work
+
+$ bin/fm-spawn.sh lane-live widget --mode local-only --yolo off --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/phase.json
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant super-align coverage; issue a grant covering super-align; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+exit=4 expected=4
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant super-align coverage; issue a grant covering super-align; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+ok: unhold lane-live -> cleared
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[1]:
+  - Run `tasks-axi ready --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to see dispatchable work
+
+$ bin/fm-spawn.sh lane-live widget --mode local-only --yolo off --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/expiry.json
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant expiry margin; issue a fresh grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+exit=4 expected=4
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant expiry margin; issue a fresh grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+ok: unhold lane-live -> cleared
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[1]:
+  - Run `tasks-axi ready --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to see dispatchable work
+
+$ bin/fm-spawn.sh lane-live widget --mode local-only --yolo off --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=captain; missing=tool access failed; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+exit=4 expected=4
+ok: unhold lane-live -> cleared
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[1]:
+  - Run `tasks-axi ready --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to see dispatchable work
+
+$ bin/fm-spawn.sh lane-live widget --mode local-only --yolo off --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/forged.json
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit bypass check; repair the supervisor-issued grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+exit=4 expected=4
+blocked: task lane-live was not launched - lane preflight: task lane-live; owner=supervisor; missing=agent-kit bypass check; repair the supervisor-issued grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+ok: unhold lane-live -> cleared
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[1]:
+  - Run `tasks-axi ready --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to see dispatchable work
+
+$ bin/fm-spawn.sh lane-live widget --mode local-only --yolo off --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+warning: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/launch-brief.md records no ship branch; defaulting to legacy branch fm/lane-live
+warning: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+notice: lane-live ships mode=local-only while the standing posture for widget is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+spawned lane-live harness=codex kind=ship mode=local-only yolo=off window=firstmate:fm-lane-live worktree=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget
+exit=0 expected=0
+task:
+  id: lane-live
+  title: Disposable lane-live
+  state: in_flight
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+window=firstmate:fm-lane-live
+tmux_socket=/tmp/fml.FvA5z4/tmux-1000/default
+tmux_server_pid=3323343
+tmux_server_identity=linux-starttime=481293672 cmdline-hex=746d7578002d66002f6465762f6e756c6c002d53002f746d702f666d6c2e467641357a342f746d75782d313030302f64656661756c74006e65772d73657373696f6e002d64002d73007072696d617279002d7800313230002d79003335002d63002f686f6d652f65706963617a6f2f2e6e6f2d6d697374616b65732f776f726b74726565732f6266376339343435653631312f30314d3853455845504654505134374a344154414b35484e32470062617368202d2d6e6f70726f66696c65202d2d6e6f726300
+tmux_window_id=@2
+endpoint_task_id=lane-live
+worktree=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget
+project=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget
+harness=codex
+approval_mode=bypass
+kind=ship
+mode=local-only
+yolo=off
+branch=fm/lane-live
+tasktmp=/tmp/fm-lane-live
+ak_grant=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+model=default
+effort=default
+dispatch_override=use codex (investigation)
+spawn_gen=s1796154024.3335412.21238
+blocked [key=lane-preflight] [at=1796154016]: lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant; issue the supervisor grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+blocked [key=lane-preflight] [at=1796154018]: lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant task binding; issue a grant for this task; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+blocked [key=lane-preflight] [at=1796154019]: lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant super-align coverage; issue a grant covering super-align; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+blocked [key=lane-preflight] [at=1796154020]: lane preflight: task lane-live; owner=supervisor; missing=agent-kit grant expiry margin; issue a fresh grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+blocked [key=lane-preflight] [at=1796154021]: lane preflight: task lane-live; owner=captain; missing=tool access failed; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+blocked [key=lane-preflight] [at=1796154022]: lane preflight: task lane-live; owner=supervisor; missing=agent-kit bypass check; repair the supervisor-issued grant; owner=captain; missing=tool access failed; grant the declared tool access; issue or repair grant: node /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/../.cursor/bin/ak-gate.mjs bypass grant --task lane-live --by <supervisor> --reason <why> --out /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json --project /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --worktree /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-live; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-live /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\) --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+resolved [key=lane-preflight] [at=1796154026]: task lane-live dispatched successfully
+resolved [key=lane-preflight] [at=1796154026]: task lane-live dispatched successfully
+%1 bash bash 80x24
+%2 fm-lane-live node 80x24
+%0 bash bash 120x35
+worker pid=3340333 policy='' supervisor=firstmate
+worker pid=3340365 policy='' supervisor=firstmate
+worker pid=3340425 policy='' supervisor=firstmate
+simulated worker process crash: [3340425]
+
+$ bin/fm-control.sh lane-live relaunch (after worker process crash)
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+warning: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/launch-brief.md records no ship branch; defaulting to legacy branch fm/lane-live
+warning: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+notice: lane-live ships mode=local-only while the standing posture for widget is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+relaunched lane-live harness=codex from=codex model=default effort=default backend=tmux endpoint=firstmate:fm-lane-live worktree=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/1/widget
+relaunch exit=0
+ak_grant=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-live/ak-grant.json
+worker pid=3347072 policy='' supervisor=firstmate
+worker pid=3347131 policy='' supervisor=firstmate
+worker pid=3347197 policy='' supervisor=firstmate
+ok: added lane-timeout (ship) -> Queued
+task:
+  id: lane-timeout
+  title: Disposable lane-timeout
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi start lane-timeout --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to move it to in flight
+  - Run `tasks-axi block lane-timeout --by <other> --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to record a dependency
+
+$ bin/fm-spawn.sh lane-timeout widget --mode local-only --yolo off 
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+blocked: task lane-timeout was not launched - lane preflight: task lane-timeout; owner=captain; missing=tool slow timed out; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-timeout; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-timeout /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\)
+exit=4 expected=4
+blocked: task lane-timeout was not launched - lane preflight: task lane-timeout; owner=captain; missing=tool slow timed out; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-timeout; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-timeout /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode local-only --yolo off --harness codex --backend tmux --dispatch-override use\ codex\ \(investigation\)
+ok: added lane-repo (ship) -> Queued
+task:
+  id: lane-repo
+  title: Disposable lane-repo
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi start lane-repo --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to move it to in flight
+  - Run `tasks-axi block lane-repo --by <other> --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to record a dependency
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+blocked: task lane-repo was not launched - lane preflight: task lane-repo; owner=captain; missing=repository push permission; grant repository access to the gh account this host uses; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-repo; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-repo /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode no-mistakes --yolo off --harness codex --backend tmux
+gh argv: api repos/acme/widget --hostname github.com --jq .permissions.push
+blocked: task lane-repo was not launched - lane preflight: task lane-repo; owner=captain; missing=repository push permission; grant repository access to the gh account this host uses; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-repo; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-repo /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/projects/widget --mode no-mistakes --yolo off --harness codex --backend tmux
+gh argv: api repos/acme/widget --hostname github.com --jq .permissions.push
+ok: added lane-open (ship) -> Queued
+task:
+  id: lane-open
+  title: Disposable lane-open
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi start lane-open --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to move it to in flight
+  - Run `tasks-axi block lane-open --by <other> --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to record a dependency
+
+$ bin/fm-spawn.sh lane-open widget --mode local-only --yolo off 
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+warning: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-open/launch-brief.md records no ship branch; defaulting to legacy branch fm/lane-open
+warning: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/lane-open/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+notice: lane-open ships mode=local-only while the standing posture for widget is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+spawned lane-open harness=codex kind=ship mode=local-only yolo=off window=firstmate:fm-lane-open worktree=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/pool/.treehouse/widget-7bc824/2/widget
+exit=0 expected=0
+worker pid=3358591 policy='unattended' supervisor=firstmate
+worker pid=3358601 policy='unattended' supervisor=firstmate
+worker pid=3358634 policy='unattended' supervisor=firstmate
+ok: added lane-malformed (ship) -> Queued
+task:
+  id: lane-malformed
+  title: Disposable lane-malformed
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[2]:
+  - Run `tasks-axi start lane-malformed --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to move it to in flight
+  - Run `tasks-axi block lane-malformed --by <other> --file=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx/data/backlog.md` to record a dependency
+
+$ bin/fm-spawn.sh lane-malformed widget --mode local-only --yolo off 
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/live.YkPVkx
+error: config/lane-preflight line 1: margin must be whole minutes
+error: spawn refused: the lane preflight could not run (reason above); fix it so the captain's lane requirements are known and checkable (docs/configuration.md "Lane preflight")
+exit=1 expected=1
+task:
+  id: lane-malformed
+  title: Disposable lane-malformed
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+
+LIVE CHECKS COMPLETE

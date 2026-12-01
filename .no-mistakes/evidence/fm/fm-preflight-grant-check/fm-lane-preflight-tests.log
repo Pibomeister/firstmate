@@ -1,0 +1,13 @@
+ok - a project with no declaration line launches exactly as before
+ok - a missing grant reserves one clean claimed copy, holds the item with the grant command, and is reused
+ok - a valid grant launches the lane in its reserved copy with the grant named and no unattended policy
+ok - every unmet grant condition holds the lane, names the check, and keeps the reservation
+ok - failing access checks report owners and resume commands; local-only and scouts skip push reads
+ok - a declared expiry margin applies to the fixed entry phase
+ok - a failed backlog hold still immediately reports the named blocker and resume commands
+ok - encoded holds preserve parentheses and successful tool-only dispatch closes the blocker
+ok - a fresh-shell resume retains the effective configuration and its required checks
+ok - a backlog that cannot be read refuses the spawn before any check or reservation
+ok - a relaunch keeps the lane under its grant and never re-runs the preflight
+ok - a grant-requiring project on a runtime without copy adoption is held with that reason
+not ok - a secondmate spawn must not run the lane preflight: error: secondmate home cannot be inside the firstmate repo: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-scratch/fm-lane-preflight.FayW3K/secondmate/mate: expected exit 0, got 1

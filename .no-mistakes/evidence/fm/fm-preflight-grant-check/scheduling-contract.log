@@ -1,0 +1,8 @@
+fm-test-run: coverage guard: portable serial shard 1 holds only tests/fm-afk-preallow.test.sh at 2487700ms, above the 780000ms target; only splitting that script shrinks it
+fm-test-run: coverage guard: portable serial shard 2 holds only tests/fm-unpushed-reconcile.test.sh at 1043032ms, above the 780000ms target; only splitting that script shrinks it
+FM_TEST_COVERAGE ok total=451 parallel=26 parallel_max_ms=1418942 parallel_imbalance_ms=589 parallel_unhinted=0 serial=408 serial_shards=29 serial_unhinted=16 serial_max_ms=760439 serial_budget_ms=780000 serial_oversized=2 herdr=17
+coverage_exit=0
+serial_budget_contract=PASS
+runner_test_zero_unhinted_contract=FAIL
+workflow_shards=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+workflow_runner_shard_consistency=PASS

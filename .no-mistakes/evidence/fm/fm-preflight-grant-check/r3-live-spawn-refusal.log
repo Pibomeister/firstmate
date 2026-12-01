@@ -1,0 +1,44 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home
+blocked: task lane-cli-stock was not launched - lane preflight: task lane-cli-stock; owner=captain; missing=tool creds failed; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-cli-stock; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-cli-stock /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/project --mode local-only --yolo off --backend tmux --dispatch-override use\ codex\ \(investigation\)
+fm-spawn exit=4
+task:
+  id: lane-cli-stock
+  title: CLI access refusal
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: yes
+  hold_reason: "lane preflight: task lane-cli-stock; owner=captain; missing=tool creds failed; grant the declared tool access; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-cli-stock; FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_STATE_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/state FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data FM_CONFIG_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/config bash /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-spawn.sh lane-cli-stock /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/project --mode local-only --yolo off --backend tmux --dispatch-override use\\ codex\\ \\(investigation\\)"
+  hold_kind: external
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+ok: unhold lane-cli-stock -> cleared
+task:
+  id: lane-cli-stock
+  title: CLI access refusal
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "-"
+  hold_kind: "-"
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+help[1]:
+  - Run `tasks-axi ready` to see dispatchable work
+error: no-mistakes gate agent must not drive the fleet (NO_MISTAKES_GATE set)
+replayed fm-spawn exit=3

@@ -1,0 +1,12 @@
+{
+  "contract": "agent-kit/supervisor-contract@1",
+  "supervisor": "firstmate",
+  "obligations": {
+    "launch-and-watch": "Firstmate spawns each crewmate from its own home and watches its status and inbox until the task ends.",
+    "validation-gate": "The no-mistakes pipeline re-runs test and lint on the pushed head, and Firstmate reads its result before attesting.",
+    "independent-review": "Firstmate dispatches a reviewer crewmate that wrote none of the change and relays its verdict at the head.",
+    "seat-separation": "Firstmate dispatches the implementer, verifier and reviewer seats as separate crewmates with their own worktrees.",
+    "head-bound-evidence": "Every receipt and verdict Firstmate relays names the head commit it covers.",
+    "disclosure": "Firstmate opens each pull request body with the disclosure sentence as its first paragraph and checks it before the final ship record."
+  }
+}

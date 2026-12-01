@@ -1,0 +1,9 @@
+blocked: task lane-host was not launched - lane preflight: task lane-host; owner=captain; missing=repository push permission; grant repository access to the gh account this host uses; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-host; bin/fm-spawn.sh lane-host project --mode no-mistakes --yolo off
+ambient_GH_HOST=git.example.invalid
+real_gh=api repos/acme/disposable-unavailable --hostname github.com --jq .permissions.push 
+* Request to https://api.github.com/repos/acme/disposable-unavailable
+> GET /repos/acme/disposable-unavailable HTTP/1.1
+> Host: api.github.com
+< HTTP/2.0 401 Unauthorized
+host_pinned_refusal_exit=4
+real_gh_target=github.com; ambient enterprise host did not redirect the access read

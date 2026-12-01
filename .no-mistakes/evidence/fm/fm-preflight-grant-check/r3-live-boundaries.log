@@ -1,0 +1,49 @@
+Adversarial grant binding/expiry probes with the actual grant validator
+wrong-task exit=1 owner=supervisor; missing=agent-kit grant task binding; issue a grant for this task
+wrong-worktree exit=1 owner=supervisor; missing=agent-kit grant worktree binding; issue a grant bound to the reserved copy
+expired exit=1 owner=supervisor; missing=agent-kit grant expiry margin; issue a fresh grant
+margin exit=1 owner=supervisor; missing=agent-kit grant expiry margin; issue a fresh grant
+
+Repository permission refusal, real gh with an explicitly empty auth directory
+blocked: task lane-access was not launched - lane preflight: task lane-access; owner=captain; missing=repository push permission; grant repository access to the gh account this host uses; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-access; bin/fm-spawn.sh lane-access project --mode no-mistakes --yolo off
+Publishing access preflight exit=4
+task:
+  id: lane-access
+  title: Missing repository access
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: yes
+  hold_reason: "lane preflight: task lane-access; owner=captain; missing=repository push permission; grant repository access to the gh account this host uses; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-access; bin/fm-spawn.sh lane-access project --mode no-mistakes --yolo off"
+  hold_kind: external
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
+
+Unsupported runtime is blocked before reservation
+blocked: task lane-orca was not launched - lane preflight: task lane-orca; owner=supervisor; missing=pool-backed runtime; select a runtime supporting reserved copies; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-orca; bin/fm-spawn.sh lane-orca project --mode local-only --yolo off --backend orca --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data/lane-orca/ak-grant.json
+Orca preflight exit=4 reservation_exists=no
+task:
+  id: lane-orca
+  title: Unsupported runtime
+  state: queued
+  blocked: no
+  blocked_by: none
+  held: yes
+  hold_reason: "lane preflight: task lane-orca; owner=supervisor; missing=pool-backed runtime; select a runtime supporting reserved copies; resume: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home FM_DATA_OVERRIDE=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/bin/fm-tasks-axi.sh unhold lane-orca; bin/fm-spawn.sh lane-orca project --mode local-only --yolo off --backend orca --ak-grant /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SEXEPFTPQ47J4ATAK5HN2G/.test-phase/live/home/data/lane-orca/ak-grant.json"
+  hold_kind: external
+  hold_until: "-"
+  kind: ship
+  repo: "-"
+  priority: "-"
+  created: 2026-12-01
+  closed: "-"
+  deps: none
+  links: none
+  body: ""
