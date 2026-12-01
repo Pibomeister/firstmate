@@ -60,8 +60,10 @@
 # collected yet. An FM_HOME_SUMMARY_IF_IDLE try never waits, so it skips the
 # slot and cannot stand in for a queued pass. A best-effort producer waits for
 # the shared fleet collector lock for at most half of its remaining deadline; if
-# another collection still holds it, the attempt is skipped without a logged
-# failure or backoff, and the next trigger retries. Explicit synchronous callers
+# another collection still holds it (producer exit 75), the attempt is skipped
+# without a logged failure or backoff: the ledger keeps its last good summary,
+# and the command exits zero, or 75 with FM_HOME_SUMMARY_IF_IDLE=1 so the
+# watcher retries at its next poll. Explicit synchronous callers
 # keep the publication-lock wait and failure contract above.
 set -u
 
@@ -509,6 +511,9 @@ if [ "$HOME_SUMMARY_MODE" = parent ]; then
   fi
   home_summary_stage_remove "$stage_file"
   stage_file=
+  if [ "$BEST_EFFORT" -eq 1 ] && [ "$HOME_SUMMARY_IF_IDLE" -eq 1 ] && [ "$refresh_rc" -eq 75 ]; then
+    exit 75
+  fi
   if [ "$BEST_EFFORT" -eq 1 ]; then
     if [ "$refresh_rc" -eq 124 ]; then
       parent_error="refresh exceeded its ${HOME_SUMMARY_TIMEOUT}-second deadline${stage_note}"
@@ -579,6 +584,7 @@ fi
 if [ "$refresh_rc" -eq 75 ]; then
   fm_lock_release "$REFRESH_LOCK" || true
   HOME_SUMMARY_LOCK_HELD=0
+  [ "$HOME_SUMMARY_IF_IDLE" -eq 0 ] || exit 75
   exit 0
 fi
 
