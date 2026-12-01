@@ -95,13 +95,8 @@
 # report, read back from the forge; a lane that deliberately holds a draft
 # declares a paused wait instead. bin/fm-pr-check.sh refuses to arm merge
 # monitoring on a draft through the same reading bin/fm-pr-merge.sh uses.
-# fm_dod_split_original_block owns the PR-based blocks' split-diagnosis rule: a
-# lane whose diagnosis split the reported bug closes or links the earlier open
-# PR it knows of for the same report, and records which in a `note:` line just
-# before its ready or draft-hold report, so no original is left open and
-# unmentioned. The pr=manual block links through its own PR body instead,
-# because it forbids posting comments. Review-server shapes and local-only
-# carry no rule.
+# The rendered split-diagnosis contract lives in fm_dod_split_original_block
+# below; tests/fm-dod-lib.test.sh covers its delivery-shape scope.
 # This file is the one owner of the no-mistakes `--intent` contract: only the
 # brief's `## Captain's intent` subsection plus later captain words, never
 # `## Firstmate spec` and never the worker's own tradeoffs.
@@ -550,7 +545,7 @@ There is no pull request, no \`gh-axi\` call, and no forge CI result to report: 
 EOF
 }
 
-# The split-diagnosis rule for the PR-based blocks; the header owns its contract.
+# Single owner of the PR-based split-diagnosis instructions.
 fm_dod_split_original_block() {  # [manual]
   cat <<'EOF'
 If your diagnosis split the reported bug, and you know of an earlier open PR for the same report - one named in your instructions or one you met while diagnosing; no forge search is required - settle that original PR in this lane before you report ready or declare a draft hold, and never leave it open and unmentioned.
