@@ -277,6 +277,56 @@ test_merge_ready_counts_commit_statuses() {
   pass 'commit statuses block merge-ready while pending and measure the wait once passed'
 }
 
+test_merge_ready_optional_failure_then_pass() {
+  local home kind status_context
+  for kind in run status; do
+    home=$(new_home "merge-ready-optional-$kind")
+    status_context=false
+    [ "$kind" != status ] || status_context=true
+    task "$home" ship1 pr=https://github.com/o/r/pull/56
+    green_pr "$home" 56 "$HEAD_A"
+    set_pr "$home" 56 ".checks += [{name:\"Optional\",status_context:$status_context,conclusion:\"FAILURE\",required:false,completed:\"$(ago 7200)\"}]"
+    arm "$home"
+    expect_silent "$home" "an optional failing $kind blocks readiness without a failure notification"
+    set_pr "$home" 56 '.checks[1].conclusion = "SUCCESS"'
+    expect_one "$home" 'pull/56 merge-ready .* at latest commit aaaaaaa ' \
+      "the same head must alert after the optional $kind passes"
+    expect_silent "$home" "the same head must alert only once after the optional $kind passes"
+  done
+  pass 'optional failures block readiness until passing without consuming the alert'
+}
+
+test_merge_ready_unknown_mergeability_then_true() {
+  local home
+  home=$(new_home merge-ready-unknown)
+  task "$home" ship1 pr=https://github.com/o/r/pull/57
+  green_pr "$home" 57 "$HEAD_A"
+  set_pr "$home" 57 '.mergeable = null'
+  arm "$home"
+  expect_silent "$home" 'unknown mergeability must not alert'
+  expect_silent "$home" 'unknown mergeability must remain silent on a later pass'
+  set_pr "$home" 57 '.mergeable = true'
+  expect_one "$home" 'pull/57 merge-ready .* at latest commit aaaaaaa ' \
+    'confirmed mergeability must alert at the same head'
+  expect_silent "$home" 'confirmed mergeability must alert only once at the same head'
+  pass 'unknown mergeability does not consume readiness before it becomes true'
+}
+
+test_merge_ready_older_running_duplicate() {
+  local home
+  home=$(new_home merge-ready-running-duplicate)
+  task "$home" ship1 pr=https://github.com/o/r/pull/58
+  green_pr "$home" 58 "$HEAD_A"
+  set_pr "$home" 58 ".checks[0].at = \"$(ago 9000)\" | .checks += [{name:\"CI Status\",conclusion:null,required:true,at:\"$(ago 10000)\"}]"
+  arm "$home"
+  expect_silent "$home" 'a newer green duplicate must not hide an older running run'
+  set_pr "$home" 58 ".checks[1].conclusion = \"CANCELLED\" | .checks[1].completed = \"$(ago 8500)\""
+  expect_one "$home" 'pull/58 merge-ready .* at latest commit aaaaaaa ' \
+    'an older completed cancelled run must yield to its newer green replacement'
+  expect_silent "$home" 'the superseding green run must alert only once'
+  pass 'every running duplicate blocks readiness until it completes'
+}
+
 test_unreadable_forge_time_does_not_silence_other_conditions() {
   local home
   home=$(new_home merge-ready-bad-time)
@@ -761,6 +811,8 @@ for test_name in test_unknown_then_dirty_wakes_once test_dirty_again_at_same_com
   test_unsupported_provider_has_no_github_reads \
   test_merge_ready_past_window_wakes_once_per_latest_commit test_merge_ready_inside_window_or_blocked_is_silent \
   test_merge_ready_names_one_task_in_the_command test_merge_ready_fingerprint_compatibility \
+  test_merge_ready_optional_failure_then_pass test_merge_ready_unknown_mergeability_then_true \
+  test_merge_ready_older_running_duplicate \
   test_unreadable_forge_time_does_not_silence_other_conditions test_merge_ready_counts_commit_statuses; do
   ( "$test_name" ) || failures=$((failures + 1))
 done

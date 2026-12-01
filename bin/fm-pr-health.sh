@@ -32,10 +32,10 @@
 #     matching fm-pr-state.sh for unprotected stacked bases. Each name is judged
 #     by its newest run (latest_checks in fm-contributions.jq), because GitHub
 #     keeps a cancelled run beside the passing rerun that replaced it.
-#   - merge-ready: the PR is open and not a draft, REST mergeable is not false,
-#     at least one check has reported, no latest check is still pending (even
-#     an optional one) and no queued rerun without a start time waits beside
-#     it, none is failing as above, and reviewDecision is neither
+#   - merge-ready: the PR is open and not a draft, REST mergeable is true,
+#     at least one check has reported, every latest check (required or optional)
+#     is green (a COMPLETED run with SUCCESS, NEUTRAL or SKIPPED, or a SUCCESS
+#     status), no run is still pending, and reviewDecision is neither
 #     CHANGES_REQUESTED nor REVIEW_REQUIRED (null, a repo with no review rule,
 #     counts as not blocking). It has been so since the latest of the newest
 #     latest-check completion, the newest approving review and the newest
@@ -45,6 +45,8 @@
 #     MERGE_READY_WINDOW_SECONDS (60 minutes) old, naming the elapsed time and
 #     a bin/fm-pr-merge.sh command pinned to the head with --expected-head; the
 #     monitor itself never merges or enqueues.
+# These reads cannot detect required contexts that have never reported;
+# fm-pr-merge.sh checks required-context coverage before merging.
 # A conflict wakes once per latest commit, even if the base moves or the
 # condition clears and returns. A failing check wakes once per latest commit
 # and check name: a check that newly fails at an already reported commit wakes
@@ -159,9 +161,11 @@ STEP='
       | [$roll.contexts.nodes[]? | if .__typename == "CheckRun"
           then {name, started_at:.startedAt, completed_at:.completedAt, required:(.isRequired == true),
                 pending:(.status != "COMPLETED"),
+                green:(.status == "COMPLETED" and (.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED"))),
                 failing:(.status == "COMPLETED" and .conclusion != null and (.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED") | not))}
           else {name:.context, started_at:.createdAt, completed_at:.createdAt, required:(.isRequired == true),
                 pending:(.state | IN("PENDING","EXPECTED")),
+                green:(.state == "SUCCESS"),
                 failing:(.state | IN("FAILURE","ERROR"))} end]
         as $raw | ($raw | latest_checks) as $ctx
       | any($ctx[]; .required) as $has_required
@@ -173,9 +177,8 @@ STEP='
       | ([$ctx[].completed_at, ($g.approvals.nodes[]?.submittedAt), ($g.readyEvents.nodes[]?.createdAt)]
          | map(select(. != null) | if type == "string" then (sub("\\.[0-9]+"; "") | try fromdateiso8601 catch null) else null end)
          | if any(.[]; . == null) then null else max end) as $ready_since
-      | ($r.draft != true and $r.mergeable != false and ($ctx | length) > 0
-         and all($ctx[]; .pending | not) and all($raw[]; (.pending and .started_at == null) | not)
-         and ($failing | length) == 0
+      | ($r.draft != true and $r.mergeable == true and ($ctx | length) > 0
+         and all($ctx[]; .green) and all($raw[]; .pending | not)
          and (($g.reviewDecision // "") | IN("CHANGES_REQUESTED","REVIEW_REQUIRED") | not)
          and $ready_since != null) as $merge_ready
       | (if $merge_ready then ($now - $ready_since) else 0 end) as $waited
