@@ -92,6 +92,16 @@ add_checked_out_submodule() {
     || fail "the submodule fixture could not be pushed"
 }
 
+# add_embedded_repo <path>: an untracked folder in the copy that is its own
+# repository with one commit, so git add would record it as a gitlink.
+add_embedded_repo() {
+  mkdir -p "$WT/$1"
+  git_q -C "$WT/$1" init -q
+  printf 'secret\n' > "$WT/$1/secret.txt"
+  git_q -C "$WT/$1" add secret.txt
+  git_q -C "$WT/$1" commit -q -m secret
+}
+
 # stage_index_only <repo> <path>: stage a blob, then put the worktree back to
 # HEAD, so the change lives only in the index.
 stage_index_only() {
@@ -485,6 +495,69 @@ test_a_nested_repository_refuses() {
   pass "a nested repository whose files would not be saved refuses"
 }
 
+test_an_untracked_embedded_repository_refuses() {
+  local where before objects index
+  for where in top tracked beside; do
+    new_case "embedded-$where"
+    case $where in
+      top) add_embedded_repo vendor ;;
+      tracked)
+        mkdir -p "$WT/src"
+        printf 'kept\n' > "$WT/src/kept.txt"
+        git_q -C "$WT" add src/kept.txt
+        git_q -C "$WT" commit -q -m src
+        add_embedded_repo src/vendor
+        ;;
+      beside)
+        mkdir -p "$WT/extra"
+        printf 'note\n' > "$WT/extra/note.txt"
+        add_embedded_repo extra/vendor
+        ;;
+    esac
+    before=$(copy_state)
+    objects=$(object_count)
+    index=$(index_cksum)
+    salvage
+    expect_submodule_refused "$before" "embedded repository ($where)" "$objects" "$index"
+  done
+  pass "an untracked embedded repository refuses with nothing written, wherever it sits"
+}
+
+test_an_embedded_repository_made_during_the_fetch_refuses() {
+  new_case embedded-late
+  dirty_copy
+  local real_git objects index
+  real_git=$(command -v git)
+  cat > "$FAKEBIN/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  *" fetch "*)
+    if [ ! -e "$WT/late" ]; then
+      mkdir -p "$WT/late" && "$real_git" -C "$WT/late" init -q \\
+        && printf 'late\\n' > "$WT/late/secret.txt" \\
+        && "$real_git" -C "$WT/late" add secret.txt \\
+        && "$real_git" -C "$WT/late" -c user.name=t -c user.email=t@example.invalid commit -q -m late
+    fi
+    ;;
+esac
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$FAKEBIN/git"
+  objects=$(object_count)
+  index=$(index_cksum)
+  salvage
+  rm -f "$FAKEBIN/git"
+  [ "$RC" -eq 1 ] || fail "a repository made during the fetch was accepted: $OUT"
+  [ -e "$WT/late/.git" ] || fail "the fetch hook did not run, so this case proves nothing"
+  assert_contains "$OUT" "does not handle copies with submodules" "the late repository refusal does not say submodules are unsupported"
+  [ ! -e "$H/data/salvage/task" ] || fail "a salvage directory was created for a late repository"
+  if git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null; then fail "a branch was written for a late repository"; fi
+  [ ! -e "$H/ssh.log" ] || fail "a host was contacted for a late repository"
+  [ "$(object_count)" = "$objects" ] || fail "objects were written for a late repository"
+  [ "$(index_cksum)" = "$index" ] || fail "the index changed for a late repository"
+  pass "an embedded repository made while salvage fetches refuses before any write"
+}
+
 test_a_copy_that_changes_during_salvage_refuses() {
   new_case racing
   dirty_copy
@@ -696,6 +769,8 @@ fm_test_run \
   test_a_clean_submodule_refuses \
   test_a_dirty_submodule_refuses \
   test_a_moved_submodule_commit_refuses \
+  test_an_untracked_embedded_repository_refuses \
+  test_an_embedded_repository_made_during_the_fetch_refuses \
   test_a_staged_parent_blob_refuses \
   test_a_copy_that_changes_during_salvage_refuses \
   test_a_deltified_edit_is_restored \

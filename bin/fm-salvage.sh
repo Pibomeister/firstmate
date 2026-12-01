@@ -45,8 +45,9 @@
 # record or copy, a remote that cannot be fetched, a pool slot another task
 # claims, a pending merge, rebase, cherry-pick, revert or bisect, a file over
 # 50 MB, a staged or changed one included, a snapshot over 500 MB, a copy
-# with a submodule (salvage does not handle those, and nothing is written or
-# removed), an index that holds a change the worktree does not, no configured
+# with a submodule or an untracked folder that is its own repository, checked
+# again after the fetches (salvage does not handle those, and nothing is
+# written or removed), an index that holds a change the worktree does not, no configured
 # host, an existing salvage/<id> holding other content, and any failed check.
 # A refusal after the branch exists leaves the branch, because it only keeps commits.
 # A copy that is clean and whose head is on a remote needs nothing: the receipt
@@ -145,6 +146,13 @@ refuse_submodules() {
     refuse "salvage does not handle copies with submodules; nothing was written or removed"
   fi
   if [ -e "$worktree/.gitmodules" ]; then
+    refuse "salvage does not handle copies with submodules; nothing was written or removed"
+  fi
+  # Git lists an untracked folder that is its own repository as one entry
+  # ending in "/"; git add would record it as a submodule.
+  entries=$(fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-files -o --exclude-standard) \
+    || refuse "the copy's untracked files could not be listed"
+  if printf '%s\n' "$entries" | grep -q '/$'; then
     refuse "salvage does not handle copies with submodules; nothing was written or removed"
   fi
 }
@@ -247,6 +255,9 @@ receipt() {  # <fields...>
     refuse "the receipt could not be written"
   }
 }
+# Check again after the fetches, so a repository made meanwhile refuses before
+# any write.
+refuse_submodules
 mark_uncommitted
 refuse_unsaved
 if [ "$uncommitted" -eq 0 ] && [ "$unpushed" -eq 0 ]; then
