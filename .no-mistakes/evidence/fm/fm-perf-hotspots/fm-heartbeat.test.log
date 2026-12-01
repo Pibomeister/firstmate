@@ -50,8 +50,3 @@ ok - AC-14: the derived reading is unknown, with its reason, when there is no to
 ok - AC-14: the derived reading is unknown, with its reason, under a state or config directory override
 ok - heartbeat publishes weekly model allowance left and leaves a miss unknown
 ok - heartbeat tests passed
-
-real	6m3.797s
-user	2m22.421s
-sys	1m47.278s
-exit=0

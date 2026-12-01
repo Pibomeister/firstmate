@@ -1,0 +1,2 @@
+idle-only publication offsets (s): 0 6 12 18 
+stale_after in heartbeat.json: "stale_after_secs": 477

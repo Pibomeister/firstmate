@@ -1,0 +1,10 @@
+t+3s wake 1 appended
+t+5s wake 2 appended
+t+7s wake 3 appended
+t+9s wake 4 appended
+t+11s wake 5 appended
+t+13s wake 6 appended
+publication launch offsets (s from first): 0 10 20 
+total publications: 3 for 6 wakes over ~12s; heartbeat.json present: yes
+launch stamp file: 1796099535  last wrapper launch: 1796099535
+watcher alive; stderr lines: 0

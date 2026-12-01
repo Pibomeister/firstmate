@@ -1,0 +1,6 @@
+[t+0] first publication: heartbeat.json mtime=1796099470 launch-stamp=1796099466
+[t+1] appended 3 wakes
+[t+5] NEW publication launched (stamp 1796099474, 4s after first); heartbeat.json mtime=1796099470
+total publications launched: 2
+watcher still alive
+watcher stderr lines: 0
