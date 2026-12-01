@@ -60,6 +60,7 @@ config/firstmate-role  optional LOCAL, gitignored firstmate-repository publicati
 config/wait-no-turns  optional presence flag opting this home into default-off waiting-worker behavior (brief waiting section, pending-reply hold, one fire-and-forget retry ring); LOCAL, gitignored, and not inherited; see docs/configuration.md "Waiting worker spends no turns"
 config/pr-health-monitor  optional presence flag opting this home into the default-off monitor of its owned PRs, which wakes once per condition per latest commit on a definite merge conflict or a failing required check and never changes a PR; LOCAL, gitignored, and not inherited; see docs/configuration.md "PR health monitor"
 config/self-land     optional repository allowlist granting lane owners guarded self-landing through bin/fm-self-land.sh; LOCAL, gitignored, and not inherited; see docs/configuration.md "Self-landing"
+config/auto-closeout  optional first line `off` turns off this home's automatic closeout of merged ship tasks; absent means on; LOCAL, gitignored, and not inherited; see docs/configuration.md "Automatic closeout"
 config/contribution-review-bots  optional exact GitHub-login allowlist for review-bot signals on owned pull requests; LOCAL, gitignored, and not inherited; see docs/configuration.md "Contribution review bots"
 config/pipeline-spend  optional presence flag opting this home in to default-off per-task no-mistakes spend recording in data/pipeline-spend.jsonl; LOCAL, gitignored, and not inherited; see docs/configuration.md "No-mistakes pipeline spend"
 config/nm-home-resolver  optional one-line absolute path of a site-provided executable that maps a task copy to its no-mistakes home for host-side reads when NM_HOME is unset; LOCAL, gitignored, and not inherited; see docs/configuration.md "No-mistakes home resolver"
@@ -91,6 +92,7 @@ data/                personal fleet records; LOCAL, gitignored as a whole
   secondmates.md      local and remote secondmate routing table; firstmate-private, maintained by the secondmate seed helpers (section 6)
   <id>/brief.md      per-task crewmate brief, or per-secondmate charter brief when kind=secondmate
   <id>/report.md     scout task deliverable, written by the crewmate; survives teardown
+  <id>/closeout.receipt <id>/closeout.pending  closeout's receipt and the record an interrupted closeout leaves; bin/fm-closeout.sh owns both
   <id>/status.log <id>/status.<N>.log <id>/children/<child>/...  optional teardown archives; see docs/architecture.md "Task status archives"
   pipeline-spend.jsonl  optional per-task no-mistakes pipeline spend, written only when config/pipeline-spend is present; bin/fm-pipeline-spend.sh owns the schema
   orders/            durable captain orders and holds, their event log, and the sweep lock; bin/fm-order.sh owns the lifecycle
@@ -147,6 +149,7 @@ state/               runtime records and signals; gitignored
   <id>.pr-poll-merge-notified  canonical PR identity of the last merge outcome delivered for this task; bin/fm-pr-lib.sh owns the marker format and identity mechanics, while bin/fm-merge-outcome-lib.sh owns locked publication, duplicate suppression, and replacement
   self-land/           per-repository self-landing lock, pending-merge record, and circuit breaker; bin/fm-self-land.sh owns them and bin/fm-merge-authority-lib.sh owns the pending record format
   .self-land-off       stop file that halts every self-landing in this home until removed (bin/fm-self-land.sh)
+  <id>.closeout-due .closeout-due.log .closeout-due.lock .closeout-mark.lock  a merged task queued for automatic closeout, the sweep log, and the locks for the sweep and the queue; bin/fm-closeout.sh owns them
   branch-outcomes.jsonl .branch-outcomes-cursor .branch-outcomes-processed .<task>.branch-outcome-index .branch-outcome-index-ready .branch-outcomes-tail.jsonl  Pi supervision-branch durable outcome store, its read cursor, main's processed marker, bounded latest per-task status-coverage caches, their recovery marker, and a bounded display copy of the newest rows; bin/fm-branch-outcome.sh owns the formats
   branch-session/ .branch-session .branch-mirror-cursor  the branch's per-main-session conversations, the pointer to the current one, and the dialog-mirror cursor; extension-owned (docs/pi-supervision-branch.md)
   .branch-eligible-rows .branch-eligible-owner .main-eligible-rows  per-actor wake-row claims and branch-owner evidence; docs/watcher-continuity.md owns the acknowledgement contract

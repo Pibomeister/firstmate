@@ -24,6 +24,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
+| Closing merged tasks without a supervisor turn | [Automatic closeout](#automatic-closeout-configauto-closeout) |
 | Letting a lane owner land its own approved pull request | [Self-landing](#self-landing-configself-land) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
@@ -133,6 +134,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Relay guard pass status, action log, probe streaks, relay logs, and pass lock under `state/relay-guard/` (`bin/fm-relay-guard.sh`).
 - The default host-health beacon log, `state/host-health-beacon.log` (`bin/fm-host-health.sh`).
 - Self-landing records under `state/self-land/`, one directory per repository, and the stop file `state/.self-land-off` (`bin/fm-self-land.sh`).
+- Queued automatic closeouts, `state/<id>.closeout-due`, with their log and locks, `state/.closeout-due.log`, `state/.closeout-due.lock` and `state/.closeout-mark.lock` (`bin/fm-closeout.sh`).
 - Registered external lanes under `state/external-lanes/`, one record per lane that a launcher outside Firstmate started (`bin/fm-lane-register.sh`).
 - The scheduled terminal-cleanup logs, `state/terminal-reap.log` and `state/terminal-reap.err`, written by the hourly LaunchAgent that `bin/fm-terminal-reap.sh --schedule-plist` prints.
 - The current captain handle, `state/captain-handle`, that order senders resolve at send time, and this session's handoff record, `state/.order-handoff`, that the restart gate reads (`bin/fm-order.sh`), plus the verified successor record, `state/.handoff-successor`, that the handoff trigger's successor gate reads, the pending handoff claim, `state/.handoff-pending`, and the versioned handoff event log, `state/handoff-events.log` (`bin/fm-handoff-lib.sh`), and the auto-compact point, `state/compact-point`, that the handoff trigger publishes for outside context readers (`bin/fm-handoff-trigger.sh`).
@@ -1416,6 +1418,14 @@ Create `state/.self-land-off` to stop every self-landing in this home, and remov
 `bin/fm-self-land.sh` owns every refusal, its exit statuses, the checks it repeats in front of the merge command, the records under `state/self-land/`, the circuit breaker and how to reset it, and the rule that settles a merge whose forge response was lost or unexpectedly deferred.
 No setting changes how long that script waits for a merge it sent.
 The `ship-landing` skill owns when a lane owner uses it.
+The file is a home-local setting and is not inherited by secondmate homes.
+
+## Automatic closeout (config/auto-closeout)
+
+The watcher closes a merged ship task with no supervisor turn.
+This is on by default.
+Write `off` as the first line of the local, gitignored `config/auto-closeout` file to turn it off in this home.
+`bin/fm-closeout.sh` owns the conditions that keep a task, the retry timing and its environment overrides, and the closeout receipt.
 The file is a home-local setting and is not inherited by secondmate homes.
 
 ## PR health monitor (config/pr-health-monitor)

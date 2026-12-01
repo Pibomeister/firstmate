@@ -6131,6 +6131,14 @@ while :; do
   if [ "$(age_of "$STATE/.last-check")" -ge "$CHECK_INTERVAL" ]; then
     rejected_checks=
     contribution_check_output=
+    # Close merged tasks in the background: teardown can take minutes and this
+    # cycle may exit at any wake (bin/fm-closeout.sh due serializes itself).
+    for due_mark in "$STATE"/*.closeout-due; do
+      [ -e "$due_mark" ] || break
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" nohup "$SCRIPT_DIR/fm-closeout.sh" due \
+        </dev/null >>"$STATE/.closeout-due.log" 2>&1 &
+      break
+    done
     # Record each PR a task reported but nobody recorded, so its merge poll
     # below runs in this same sweep (bin/fm-pr-check.sh owns the scan).
     pr_register_reason=
@@ -6248,6 +6256,9 @@ EOF
             triage_log "published merge outcome for $id but could not retire its authority record"
             exit 1
           fi
+          # bin/fm-closeout.sh owns what happens to the queued task.
+          FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-closeout.sh" queue "$id" \
+            || triage_log "merged task $id could not be queued for closeout"
           retire_merged_pr_poll "$id"
           pr_poll_control_release || exit 1
           touch "$STATE/.last-check"
