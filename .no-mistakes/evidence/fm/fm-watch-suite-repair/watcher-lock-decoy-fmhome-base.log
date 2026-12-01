@@ -1,0 +1,3 @@
+# BASE tests/lib.sh (no unset FM_HOME), FM_HOME=decoy home with config/x-mode.env
+not ok - guard did not order neutral automatic recovery after drain
+exit=1

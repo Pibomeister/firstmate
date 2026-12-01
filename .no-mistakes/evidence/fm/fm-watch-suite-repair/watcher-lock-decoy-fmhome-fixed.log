@@ -1,0 +1,4 @@
+# fixed tests/lib.sh, FM_HOME=decoy home with config/x-mode.env
+ok - guard banner leads when down with pending wakes (repair-after-drain) and stays silent when live and fresh
+exit=0
+not-ok count: 0
