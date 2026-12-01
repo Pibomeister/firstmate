@@ -1,0 +1,276 @@
+{
+  "schema": "fm-heartbeat.v1",
+  "generated": "2026-12-01T12:47:13Z",
+  "generated_epoch": 1796129233,
+  "published_epoch": 1796129237,
+  "fm_home": "/tmp/fm-lab.RURHnD",
+  "stale_after_secs": null,
+  "throttled": false,
+  "snapshot": {
+    "ok": true,
+    "schema": "fm-fleet-snapshot.v1",
+    "generated": "2026-12-01T12:47:13Z",
+    "failure": null
+  },
+  "primary": {
+    "terminal": {
+      "backend": {
+        "unknown": true,
+        "reason": "no supervisor backend discovered"
+      },
+      "target": {
+        "unknown": true,
+        "reason": "no supervisor target discovered"
+      },
+      "present": {
+        "unknown": true,
+        "reason": "no supervisor endpoint discovered"
+      }
+    },
+    "session": {
+      "trusted_id": {
+        "unknown": true,
+        "reason": "no session recorded"
+      },
+      "anchor_pid": {
+        "unknown": true,
+        "reason": "no lock anchor read"
+      },
+      "recorded": false
+    },
+    "writer": {
+      "anchor_pid": 290013,
+      "session_id": "562618a1-a279-40f3-902c-1371e3589db9"
+    },
+    "last_turn": {
+      "unknown": true,
+      "reason": "no transcript found"
+    },
+    "unread_inbox_age_seconds": null,
+    "composer_state": "unknown",
+    "context_left": {
+      "used_tokens": {
+        "unknown": true,
+        "reason": "transcript had no token usage"
+      },
+      "remaining": {
+        "unknown": true,
+        "reason": "harness showed no context text in its pane"
+      },
+      "derived": {
+        "unknown": true,
+        "reason": "no readable transcript"
+      }
+    }
+  },
+  "tasks": [
+    {
+      "id": "t1",
+      "terminal": {
+        "backend": "tmux",
+        "target": "fmlab:t1",
+        "exists": false
+      },
+      "session": {
+        "unknown": true,
+        "reason": "no readable session for this harness and worktree"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "unknown": true,
+          "reason": "harness showed no context text in its pane"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      },
+      "stage": {
+        "state": "unknown",
+        "source": "none",
+        "detail": "backend target gone: fmlab:t1"
+      },
+      "last_commit": {
+        "sha": "738d16e0a9f4093433e4d8f9d6586f687d415e48",
+        "branch": "fm/t1"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "no local no-mistakes or origin ref for the branch"
+      },
+      "pr_head": null,
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "repo has no gate"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "no terminal or transcript activity read since this spawn"
+      },
+      "open_asks": {
+        "decisions": [],
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "no readable inbox directory"
+        }
+      }
+    },
+    {
+      "id": "t2",
+      "terminal": {
+        "backend": "tmux",
+        "target": "fmlab:t2",
+        "exists": false
+      },
+      "session": {
+        "unknown": true,
+        "reason": "no readable session for this harness and worktree"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "unknown": true,
+          "reason": "harness showed no context text in its pane"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      },
+      "stage": {
+        "state": "unknown",
+        "source": "none",
+        "detail": "backend target gone: fmlab:t2"
+      },
+      "last_commit": {
+        "sha": "738d16e0a9f4093433e4d8f9d6586f687d415e48",
+        "branch": "fm/t2"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "no local no-mistakes or origin ref for the branch"
+      },
+      "pr_head": null,
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "repo has no gate"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "no terminal or transcript activity read since this spawn"
+      },
+      "open_asks": {
+        "decisions": [],
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "no readable inbox directory"
+        }
+      }
+    },
+    {
+      "id": "t3",
+      "terminal": {
+        "backend": "tmux",
+        "target": "fmlab:t3",
+        "exists": false
+      },
+      "session": {
+        "unknown": true,
+        "reason": "no readable session for this harness and worktree"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "unknown": true,
+          "reason": "harness showed no context text in its pane"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      },
+      "stage": {
+        "state": "unknown",
+        "source": "none",
+        "detail": "backend target gone: fmlab:t3"
+      },
+      "last_commit": {
+        "sha": "738d16e0a9f4093433e4d8f9d6586f687d415e48",
+        "branch": "fm/t3"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "no local no-mistakes or origin ref for the branch"
+      },
+      "pr_head": null,
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "repo has no gate"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "no terminal or transcript activity read since this spawn"
+      },
+      "open_asks": {
+        "decisions": [],
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "no readable inbox directory"
+        }
+      }
+    }
+  ],
+  "weekly_allowance": {
+    "status": "ok",
+    "windows": [
+      {
+        "provider": "claude",
+        "id": "seven_day",
+        "percent_remaining": 8
+      },
+      {
+        "provider": "agy",
+        "id": "gemini_weekly",
+        "percent_remaining": 99
+      },
+      {
+        "provider": "agy",
+        "id": "claude_gpt_weekly",
+        "percent_remaining": 100
+      }
+    ]
+  },
+  "ready_pr_discovery": {
+    "schema": "fm-ready-pr-discovery.v1",
+    "generated_epoch": 1796129233,
+    "runs": [],
+    "unreadable": [],
+    "warnings": []
+  },
+  "failure": null
+}

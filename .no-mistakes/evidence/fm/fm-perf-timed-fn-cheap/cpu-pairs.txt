@@ -1,0 +1,12 @@
+base user=2.04 sys=1.36 wall=4.29
+branch user=1.73 sys=1.12 wall=3.54
+base user=1.94 sys=1.15 wall=3.87
+branch user=1.86 sys=1.16 wall=3.68
+base user=1.88 sys=1.03 wall=4.35
+branch user=1.83 sys=1.07 wall=3.59
+base user=1.86 sys=1.16 wall=3.73
+branch user=1.97 sys=1.14 wall=3.74
+base user=2.06 sys=1.31 wall=3.86
+branch user=1.75 sys=1.15 wall=3.55
+base mean cpu=3.158s
+branch mean cpu=2.956s

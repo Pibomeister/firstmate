@@ -1,0 +1,4 @@
+Lab home, 3 task worktrees, real fm-fleet-snapshot; bash -x trace of one heartbeat --write
+base: fm_run_timed_fn=21 fm_run_timed_cmd=0
+branch: fm_run_timed_fn=4 fm_run_timed_cmd=13
+Ledger diff base vs branch (normalized): only generated/published epochs differ
