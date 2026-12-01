@@ -302,7 +302,7 @@ test_grant_failures_hold_and_launch_nothing() {
   local variant id copy grant out rc reason_text
   make_case grant-failures
   declare_preflight 'project ak-grant'
-  for variant in other-task other-worktree no-phase expired margin gate-refuses dirty claimed control-chars not-a-slot; do
+  for variant in other-task other-worktree no-worktree no-phase expired margin gate-refuses dirty claimed control-chars not-a-slot; do
     id="lane-$variant"
     add_task "$id"
     reserve_and_release "$id"
@@ -313,6 +313,7 @@ test_grant_failures_hold_and_launch_nothing() {
     case "$variant" in
       other-task) write_grant "$grant" someone-else "$copy" "$(iso_in 7200)"; reason_text="another task" ;;
       other-worktree) write_grant "$grant" "$id" "$CASE_DIR/elsewhere" "$(iso_in 7200)"; reason_text="another worktree" ;;
+      no-worktree) write_grant "$grant" "$id" "" "$(iso_in 7200)"; reason_text="names no worktree" ;;
       no-phase) write_grant "$grant" "$id" "$copy" "$(iso_in 7200)" '["super-bound"]'; reason_text="does not cover super-align" ;;
       expired) write_grant "$grant" "$id" "$copy" "$(iso_in -60)"; reason_text="expires" ;;
       margin) write_grant "$grant" "$id" "$copy" "$(iso_in 600)"; reason_text="expires" ;;
@@ -356,6 +357,11 @@ test_access_probe_failures() {
   expect_code "$HELD_EXIT" "$rc" "a GitHub ship without push permission must be held: $out"
   assert_held_naming lane-r "push denied" "push permission" "acme/widget"
   assert_contains "$(cat "$CASE_DIR/gh.log")" "api repos/acme/widget" "the permission read names the origin repository"
+  add_task lane-r2
+  rc=0
+  out=$(FM_FAKE_GH_RC=1 spawn_ship "$CASE_DIR/unused" lane-r2) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a GitHub permission read that fails must hold the lane: $out"
+  assert_held_naming lane-r2 "push read fails" "push permission"
   rc=0
   out=$(spawn_ship "$(new_worktree lane-ok)" lane-ok) || rc=$?
   expect_code 0 "$rc" "a GitHub ship with push permission and passing probes launches: $out"
@@ -370,17 +376,20 @@ test_access_probe_failures() {
 }
 
 test_unsupported_runtime_is_named() {
-  local out rc=0
+  local out rc backend
   make_case runtime
   declare_preflight 'project ak-grant'
   # Orca and T3 Code launches need their own services, so this case calls the
   # library seam fm-spawn calls, with the backend the spawn resolved.
-  add_task lane-t
-  out=$(FM_HOME="$HOME_DIR" PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_POOL="$POOL_DIR" \
-    bash -c '. "$1/bin/fm-lane-preflight-lib.sh"; fm_lane_preflight "$2" "$3" ship t3code "" "$4" "$5" "$6" "$7"' _ \
-    "$ROOT" lane-t "$PROJ_DIR" "$HOME_DIR" "$HOME_DIR/config" "$HOME_DIR/state" "$HOME_DIR/data" 2>&1) || rc=$?
-  expect_code "$HELD_EXIT" "$rc" "an ak-grant project on T3 Code must be held: $out"
-  assert_held_naming lane-t "t3code" "not supported on this runtime"
+  for backend in t3code orca; do
+    add_task "lane-$backend"
+    rc=0
+    out=$(FM_HOME="$HOME_DIR" PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_POOL="$POOL_DIR" \
+      bash -c '. "$1/bin/fm-lane-preflight-lib.sh"; fm_lane_preflight "$2" "$3" ship "$4" "" "$5" "$6" "$7" "$8"' _ \
+      "$ROOT" "lane-$backend" "$PROJ_DIR" "$backend" "$HOME_DIR" "$HOME_DIR/config" "$HOME_DIR/state" "$HOME_DIR/data" 2>&1) || rc=$?
+    expect_code "$HELD_EXIT" "$rc" "an ak-grant project on $backend must be held: $out"
+    assert_held_naming "lane-$backend" "$backend" "not supported on this runtime"
+  done
   assert_equals 0 "$(pool_slots)" "an unsupported runtime reserves nothing"
   pass "a grant-requiring project on a runtime without copy adoption is held with that reason"
 }
