@@ -1,9 +1,5 @@
-1..13
+1..9
 ok - load factor follows the threshold and ignores an unreadable load
-ok - a second fleet snapshot never starts while one holds the home lock
-ok - a fleet snapshot releases the home lock when it exits normally
-ok - an interactive fleet snapshot waits for the running one instead of being refused
-ok - contribution-input stays outside the snapshot single-flight lock
 ok - heartbeat skips a publication inside the throttled interval
 ok - heartbeat publishes on the ordinary cadence when calm and again once a throttled interval elapses
 ok - the first launch under load publishes the extended bound and the next one skips
@@ -13,4 +9,3 @@ ok - heartbeat keeps the last good ledger when another snapshot outlasts its bud
 ok - heartbeat skips rather than degrading when the holder releases near its deadline
 ok - home-summary refresh skips the cycle without failure when another snapshot outlasts its budget
 FM_TEST_COMPLETE
-exit=0

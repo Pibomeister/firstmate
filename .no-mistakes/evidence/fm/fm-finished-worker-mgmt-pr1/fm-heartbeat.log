@@ -5,6 +5,7 @@ ok - a hung run head check is bounded, unknown, and sets failure
 ok - a worktree off its recorded branch or with an unread branch reads as unknown
 ok - a terminal or parked run binds only through the worktree head
 ok - only an answered daemon-down suppresses an active run's live claim
+ok - a heartbeat run probes the daemon once and reuses the run crew-state selected
 ok - a failed no-mistakes read is unknown and sets failure
 ok - the heartbeat publishes the oldest unread captain inbox note age
 ok - real fractional transcripts give last turn and used tokens, with remaining unknown
@@ -52,4 +53,4 @@ ok - AC-14: the derived reading is unknown, with its reason, when there is no to
 ok - AC-14: the derived reading is unknown, with its reason, under a state or config directory override
 ok - heartbeat publishes weekly model allowance left and leaves a miss unknown
 ok - heartbeat tests passed
-exit=0
+rc=0
