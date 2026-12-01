@@ -133,6 +133,11 @@ fm_nm_run() {  # <dir> <timeout_secs> <args...>
 fm_nm_daemon_answer() {  # <dir> <timeout_secs>
   local rc=0 daemon_status
   daemon_status=$(fm_nm_run_checked "$1" "$2" daemon status) || rc=$?
+  fm_nm_daemon_answer_of "$rc" "$daemon_status"
+}
+
+fm_nm_daemon_answer_of() {  # <daemon-status-exit> <daemon-status-output>
+  local rc=$1 daemon_status=$2
   case "$rc" in
     0)
       if printf '%s\n' "$daemon_status" | grep -Eq '(^|[[:space:]])daemon running([[:space:]]|$)'; then
@@ -143,6 +148,61 @@ fm_nm_daemon_answer() {  # <dir> <timeout_secs>
     124) printf 'unanswered\n' ;;
     *)   printf 'down\n' ;;
   esac
+}
+
+# One daemon answer shared by every reader of one observation pass. The daemon
+# is a single shared process, so a pass that probes once per worker pays the
+# same ~1 s `daemon status` call over and over for a single fact. The pass owner
+# creates an empty regular file named nm-daemon-answer in its private work
+# directory and hands that path to each reader (fm-heartbeat.sh passes it to its
+# rows and, through FM_CREW_STATE_NM_DAEMON_OVERRIDE, to the crew-state children
+# of its fleet snapshot). Each line is `<epoch> <up|down> nm_home=<home>`, where
+# <home> is the resolved no-mistakes home the answer came from (empty for the
+# ambient home), so a site whose resolver gives worktrees different daemons
+# never shares one daemon's answer with another's worktree. A reader takes the
+# newest line for its own home that is at most FM_NM_DAEMON_SHARED_MAX_AGE
+# seconds old and not from the future; otherwise it makes fm_nm_daemon_answer's
+# one bounded call and appends an `up` or `down` answer for the readers after
+# it. `unanswered` is never shared, because it is the probing reader's own
+# bound expiring, not a fact about the daemon, and readers use different
+# bounds. A path that is not an existing regular, non-symlink file with that
+# exact name is ignored and the reader probes for itself, so an absent,
+# removed, or stray path never suppresses a probe and nothing is ever created.
+FM_NM_DAEMON_SHARED_MAX_AGE=30
+fm_nm_daemon_answer_shared() {  # <dir> <timeout_secs> <shared-answer-file-or-empty>
+  local dir=$1 timeout_secs=$2 shared=${3:-} home key now answer='' c_epoch c_answer c_key out rc=0
+  case "$shared" in
+    nm-daemon-answer|*/nm-daemon-answer) [ -f "$shared" ] && [ ! -L "$shared" ] || shared= ;;
+    *) shared= ;;
+  esac
+  if [ -z "$shared" ]; then
+    fm_nm_daemon_answer "$dir" "$timeout_secs"
+    return
+  fi
+  home=$(fm_nm_home_resolver_home "$dir")
+  key="nm_home=${home:-${NM_HOME:-}}"
+  now=${EPOCHSECONDS:-$(date +%s)}
+  while read -r c_epoch c_answer c_key; do
+    [ "$c_key" = "$key" ] || continue
+    case "$c_answer" in up|down) ;; *) continue ;; esac
+    case "$c_epoch" in ''|*[!0-9]*) continue ;; esac
+    [ "$c_epoch" -le "$now" ] && [ $((now - c_epoch)) -le "$FM_NM_DAEMON_SHARED_MAX_AGE" ] || continue
+    answer=$c_answer
+  done < "$shared"
+  if [ -z "$answer" ]; then
+    # The home is already resolved, so the probe asks it directly rather than
+    # letting fm_nm_run_bounded call the resolver a second time.
+    if [ -n "$home" ]; then
+      out=$(NM_HOME=$home fm_nm_bounded "$dir" "$timeout_secs" no-mistakes daemon status 2>/dev/null) || rc=$?
+    else
+      out=$(fm_nm_bounded "$dir" "$timeout_secs" no-mistakes daemon status 2>/dev/null) || rc=$?
+    fi
+    answer=$(fm_nm_daemon_answer_of "$rc" "$out")
+    case "$answer" in
+      up|down) printf '%s %s %s\n' "${EPOCHSECONDS:-$(date +%s)}" "$answer" "$key" >> "$shared" 2>/dev/null || true ;;
+    esac
+  fi
+  printf '%s\n' "$answer"
 }
 
 fm_nm_trim() {
