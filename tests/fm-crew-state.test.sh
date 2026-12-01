@@ -6255,6 +6255,69 @@ branch_sync:
   pass "an unanswered daemon probe leaves a live rebased run bound"
 }
 
+# A composing pass hands its crew reads one shared daemon answer through
+# FM_CREW_STATE_NM_DAEMON_OVERRIDE. A fresh answer for this read's own
+# no-mistakes home replaces the probe; an absent, stale, future, foreign-home or
+# misnamed file - or no override at all - falls back to probing, and only an
+# answered up or down is shared with the reads after it.
+test_shared_daemon_answer_override() {
+  local probe d rebased out shared now expected probes lines
+  for probe in fresh-down fresh-up absent stale future foreign misnamed unset unanswered; do
+    reset_fakes
+    d=$(new_case "shared-daemon-$probe")
+    make_repo_on_branch "$d/wt" fm/feat-shared
+    rebased=$(make_rebased_head "$d/wt")
+    make_fakebin "$d" >/dev/null
+    fm_write_meta "$d/state/feat-shared.meta" "window=fm:fm-feat-shared" "worktree=$d/wt" "kind=ship" "harness=claude"
+    printf 'failed: earlier run failed\n' > "$d/state/feat-shared.status"
+    FM_FAKE_RUN_HEAD=$rebased
+    FM_FAKE_AXI_STATUS="$(run_running fm/feat-shared)
+branch_sync:
+  state: synced"
+    FM_FAKE_DAEMON_PROBE_LOG="$d/probes"
+    : > "$d/probes"
+    mkdir -p "$d/pass"
+    shared="$d/pass/nm-daemon-answer"
+    now=$(date +%s)
+    : > "$shared"
+    expected=working
+    probes=1
+    case "$probe" in
+      fresh-down)
+        printf '%s down nm_home=%s\n' "$now" "$NM_HOME" > "$shared"
+        expected=failed; probes=0 ;;
+      fresh-up)
+        printf '%s up nm_home=%s\n' "$now" "$NM_HOME" > "$shared"
+        FM_FAKE_DAEMON_DOWN=1; probes=0 ;;
+      absent) rm -f "$shared" ;;
+      stale) printf '%s down nm_home=%s\n' "$((now - 600))" "$NM_HOME" > "$shared" ;;
+      future) printf '%s down nm_home=%s\n' "$((now + 600))" "$NM_HOME" > "$shared" ;;
+      foreign) printf '%s down nm_home=%s\n' "$now" "$TMP_ROOT/another-home" > "$shared" ;;
+      misnamed)
+        rm -f "$shared"
+        shared="$d/pass/daemon-answer"
+        printf '%s down nm_home=%s\n' "$now" "$NM_HOME" > "$shared" ;;
+      unset) shared= ;;
+      unanswered) FM_FAKE_DAEMON_TIMEOUT=1 ;;
+    esac
+    arm_idle_record "$d/state" feat-shared
+    out=$(FM_CREW_STATE_NM_DAEMON_OVERRIDE="$shared" run_crew_state "$d" feat-shared)
+    assert_contains "$out" "state: $expected" "$probe: the shared answer decides live-run attribution"
+    lines=$(wc -l < "$d/probes" | tr -d ' ')
+    [ "$lines" = "$probes" ] || fail "$probe: expected $probes daemon probe(s), saw $lines"
+    case "$probe" in
+      absent)
+        [ ! -e "$d/pass/nm-daemon-answer" ] || fail "absent: the read created the shared answer file" ;;
+      stale|future|foreign)
+        grep -q "^[0-9][0-9]* up nm_home=$NM_HOME\$" "$shared" \
+          || fail "$probe: the fresh probe answer was not shared: $(cat "$shared")" ;;
+      unanswered)
+        [ ! -s "$shared" ] || fail "unanswered: a timed-out probe was shared: $(cat "$shared")" ;;
+    esac
+    pass "shared daemon answer: $probe"
+  done
+}
+
 # The coarse ledger row sits at this worktree's own head, so the head rule has
 # already proven its identity and exempts it from the dead-instrument verdict:
 # a dead daemon does not change what a head-tied row says about this crew.
@@ -8046,6 +8109,7 @@ test_coarse_head_tied_row_is_exempt_even_when_the_record_head_diverged
 test_unrecognised_ledger_word_keeps_the_ordinary_supersede_note
 test_daemon_probe_requires_positive_running_answer
 test_unanswered_daemon_probe_does_not_suppress_live_run
+test_shared_daemon_answer_override
 test_coarse_live_row_is_exempt_from_the_dead_daemon_verdict
 test_coarse_live_row_keeps_the_original_supersede_note
 test_coarse_live_rebased_row_is_not_attributed

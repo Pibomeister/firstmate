@@ -102,7 +102,14 @@
 #     last_push         {sha, ref}: the local no-mistakes tracking ref, else origin;
 #                       never a network read; unknown in the same branch cases
 #     pr_head           string; null when the task records no PR
-#     no_mistakes_run   {run_id, step, active} for the run fm_nm_select_run picks;
+#     no_mistakes_run   {run_id, step, active} for the run the snapshot's crew-state
+#                       read selected (the `run:` field of its run-step reading),
+#                       else for the run fm_nm_select_run picks; either way one
+#                       id-addressed read re-checks the run's id and branch and
+#                       gives its step and head; the daemon answer that qualifies
+#                       an active run is probed once per heartbeat run and
+#                       shared with the snapshot's crew-state reads
+#                       (fm_nm_daemon_answer_shared in bin/fm-nm-run-lib.sh);
 #                       null when it finds no run on the branch; unknown, not a
 #                       failure, in a repo with no gate or for a run that fails
 #                       the fm-nm-run-lib.sh attribution rule; unknown when the
@@ -281,6 +288,7 @@ heartbeat_read_snapshot() {  # <dest-file>
     FM_CONFIG_OVERRIDE="$CONFIG" FM_PROJECTS_OVERRIDE="$PROJECTS" \
     FM_SNAPSHOT_NOW="$HEARTBEAT_NOW" FM_SNAPSHOT_NOW_EPOCH="$HEARTBEAT_EPOCH" \
     FM_SNAPSHOT_FLIGHT_WAIT=$(((FM_HEARTBEAT_SNAPSHOT_TIMEOUT + 1) / 2)) \
+    FM_CREW_STATE_NM_DAEMON_OVERRIDE="$HEARTBEAT_NM_DAEMON" \
     "$snapshot_sh" --json > "$dest" 2>"$err" </dev/null &
   if wait "$!"; then
     return 0
@@ -528,53 +536,34 @@ heartbeat_last_push_json() {  # <id> <worktree> <branch>
   heartbeat_unknown "no local no-mistakes or origin ref for the branch"
 }
 
-heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty>
-  local id=$1 wt=$2 branch=$3 branch_problem=$4 out overview choice run_id rc=0 step active=false daemon=""
-  out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status </dev/null) || rc=$?
-  if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
-    heartbeat_unknown "repo has no gate"
-    return 0
-  fi
-  if [ "$rc" -ne 0 ]; then
-    heartbeat_note_failure "task $id no-mistakes status exit $rc"
-    heartbeat_unknown "no-mistakes status read failed"
-    return 0
-  fi
-  if [ -z "$branch" ]; then
-    heartbeat_unknown "task records no branch"
-    return 0
-  fi
-  if [ -n "$branch_problem" ]; then
-    heartbeat_unknown "$branch_problem"
-    return 0
-  fi
-  if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" current_branch)")" = "$branch" ] \
-    && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" runs_on_current_branch)")" = 0 ]; then
-    printf 'null\n'
-    return 0
-  fi
-  overview=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi </dev/null) || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    heartbeat_note_failure "task $id no-mistakes overview exit $rc"
-    heartbeat_unknown "no-mistakes overview read failed"
-    return 0
-  fi
-  choice=$(fm_nm_select_run "$branch" "$overview" "$wt" "$FM_HEARTBEAT_NM_TIMEOUT")
-  case "$choice" in
-    absent)
-      printf 'null\n'
+# The run crew-state already selected for this task in the snapshot pass: the
+# `run: <id>` field its run-step detail ends with, or that ends just before a
+# terminal reading's `pr=<url>` field (bin/fm-crew-state.sh owns that detail
+# contract). Only a run-step reading counts, because its detail is composed
+# entirely by crew-state; a status-log note is the worker's own prose. Prints
+# nothing when the snapshot names no selected run.
+heartbeat_snapshot_run_id() {  # <snapshot-task-json>
+  printf '%s' "$1" | jq -r '
+    if .current_state.source == "run-step" then
+      ((.current_state.detail // "") | split(" · ")
+        | if length > 1 and (last | startswith("pr=")) then .[:-1] else . end
+        | last // "")
+      | if test("^run: [0-9A-Za-z]+$") then sub("^run: "; "") else "" end
+    else "" end' 2>/dev/null || true
+}
+
+heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>]
+  local id=$1 wt=$2 branch=$3 branch_problem=$4 snapshot_run=${5:-} out run_id rc=0 step active=false daemon=""
+  if [ -n "$snapshot_run" ] && [ -n "$branch" ] && [ -z "$branch_problem" ]; then
+    # Crew-state already proved the gate, the branch's runs, and the selection
+    # in this pass; the id-addressed read below still re-checks id and branch.
+    run_id=$snapshot_run
+  else
+    if ! run_id=$(heartbeat_select_run "$id" "$wt" "$branch" "$branch_problem"); then
+      printf '%s\n' "$run_id"
       return 0
-      ;;
-    selected\|*)
-      run_id=${choice#selected|}
-      run_id=${run_id%%|*}
-      ;;
-    *)
-      heartbeat_note_failure "task $id no-mistakes run selection: ${choice#*|}"
-      heartbeat_unknown "no-mistakes run selection: ${choice#*|}"
-      return 0
-      ;;
-  esac
+    fi
+  fi
   out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status --run "$run_id" </dev/null) || rc=$?
   if [ "$rc" -ne 0 ] || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")" != "$run_id" ] \
     || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")" != "$branch" ]; then
@@ -583,7 +572,7 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
     return 0
   fi
   if fm_nm_run_is_active "$out"; then
-    daemon=$(fm_nm_daemon_answer "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" </dev/null)
+    daemon=$(fm_nm_daemon_answer_shared "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" "$HEARTBEAT_NM_DAEMON" </dev/null)
     if [ "$daemon" = unanswered ]; then
       heartbeat_note_failure "task $id no-mistakes daemon status timed out"
     fi
@@ -603,6 +592,58 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
   fi
   jq -n --arg run_id "$run_id" --arg step "$step" --argjson active "$active" \
     '{run_id:$run_id,step:(if $step == "" then null else $step end),active:$active}'
+}
+
+# Select this task's run without the snapshot's answer. Prints the run id and
+# returns 0, or prints the row's final JSON value and returns 1.
+heartbeat_select_run() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty>
+  local id=$1 wt=$2 branch=$3 branch_problem=$4 out overview choice run_id rc=0
+  out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status </dev/null) || rc=$?
+  if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
+    heartbeat_unknown "repo has no gate"
+    return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    heartbeat_note_failure "task $id no-mistakes status exit $rc"
+    heartbeat_unknown "no-mistakes status read failed"
+    return 1
+  fi
+  if [ -z "$branch" ]; then
+    heartbeat_unknown "task records no branch"
+    return 1
+  fi
+  if [ -n "$branch_problem" ]; then
+    heartbeat_unknown "$branch_problem"
+    return 1
+  fi
+  if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" current_branch)")" = "$branch" ] \
+    && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" runs_on_current_branch)")" = 0 ]; then
+    printf 'null\n'
+    return 1
+  fi
+  overview=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi </dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    heartbeat_note_failure "task $id no-mistakes overview exit $rc"
+    heartbeat_unknown "no-mistakes overview read failed"
+    return 1
+  fi
+  choice=$(fm_nm_select_run "$branch" "$overview" "$wt" "$FM_HEARTBEAT_NM_TIMEOUT")
+  case "$choice" in
+    absent)
+      printf 'null\n'
+      return 1
+      ;;
+    selected\|*)
+      run_id=${choice#selected|}
+      run_id=${run_id%%|*}
+      ;;
+    *)
+      heartbeat_note_failure "task $id no-mistakes run selection: ${choice#*|}"
+      heartbeat_unknown "no-mistakes run selection: ${choice#*|}"
+      return 1
+      ;;
+  esac
+  printf '%s\n' "$run_id"
 }
 
 heartbeat_task_row() {  # <snapshot-task-json>
@@ -688,7 +729,7 @@ heartbeat_task_row() {  # <snapshot-task-json>
     else
       last_push=$(heartbeat_last_push_json "$id" "$wt" "$branch")
     fi
-    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem")
+    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem" "$(heartbeat_snapshot_run_id "$task_json")")
   fi
   printf '%s' "$task_json" | jq -c \
     --argjson session "$session" \
@@ -945,6 +986,10 @@ HEARTBEAT_WORK=$(mktemp -d "$STATE/.heartbeat-work.XXXXXX" 2>/dev/null) || {
 trap 'rm -rf "$HEARTBEAT_WORK"; fm_lock_release "$HEARTBEAT_LOCK"' EXIT
 : > "$HEARTBEAT_WORK/failures"
 : > "$HEARTBEAT_WORK/rows"
+# One no-mistakes daemon answer for the whole run: the snapshot's crew-state
+# children and every task row share it (fm_nm_daemon_answer_shared).
+HEARTBEAT_NM_DAEMON=$HEARTBEAT_WORK/nm-daemon-answer
+: > "$HEARTBEAT_NM_DAEMON"
 
 SNAPSHOT_FILE=$HEARTBEAT_WORK/snapshot.json
 SNAPSHOT_OK=false
