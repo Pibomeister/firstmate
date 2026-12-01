@@ -1156,6 +1156,7 @@ test_jittered_idle_gaps_stay_within_the_interval() {
 
 # A relevant change - a wake any producer appends, or a status line the watcher
 # reads - collects at once, without waiting out the idle interval.
+# The minimum launch gap is off here; the gap tests below cover it.
 test_a_relevant_change_collects_without_waiting_for_idle() {
   local home stub before i poll=${1:-1}
   home=$(make_home "watch-change-$poll")
@@ -1165,7 +1166,8 @@ test_a_relevant_change_collects_without_waiting_for_idle() {
   fm_test_track_watcher_state "$home/state"
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
     FM_POLL="$poll" FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=0 \
+    FM_HEARTBEAT_BIN="$stub" \
     "$WATCH" > "$TMP_ROOT/watch-change.out" 2> "$TMP_ROOT/watch-change.err" &
   WATCH_PID=$!
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
@@ -1430,7 +1432,8 @@ test_status_change_collects_before_grace_without_a_wake() {
   fm_test_track_watcher_state "$home/state"
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
     FM_POLL=0.2 FM_SIGNAL_GRACE=60 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=0 \
+    FM_HEARTBEAT_BIN="$stub" \
     "$WATCH" > "$home/watch.out" 2> "$home/watch.err" &
   WATCH_PID=$!
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "the status-grace watcher never polled"
@@ -1456,6 +1459,109 @@ test_status_change_collects_before_grace_without_a_wake() {
   wait "$WATCH_PID" 2>/dev/null || true
   WATCH_PID=
   pass "a status-only change refreshes the heartbeat before grace without creating a wake"
+}
+
+append_test_wake() {  # <home> <reason>
+  (
+    STATE=$1/state FM_HOME=$1
+    # shellcheck source=bin/fm-wake-lib.sh
+    # shellcheck disable=SC1091
+    . "$ROOT/bin/fm-wake-lib.sh"
+    fm_wake_append check hb-test-producer "$2"
+  ) || fail "could not append a wake"
+}
+
+wait_for_launches() {  # <name> <count> <seconds>
+  local i=0
+  while [ "$(launch_count "$1")" -lt "$2" ] && [ "$i" -lt $(($3 * 10)) ]; do
+    command -p sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(launch_count "$1")" -ge "$2" ]
+}
+
+# A burst of wakes inside the minimum launch gap coalesces into one publication
+# at the first poll after the gap, instead of one collection per wake.
+test_changes_inside_the_min_gap_coalesce() {
+  local home stub first second
+  home=$(make_home watch-gap)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  stub=$(launch_log_stub watch-gap)
+  fm_test_track_watcher_state "$home/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=6 \
+    FM_HEARTBEAT_BIN="$stub" \
+    "$WATCH" > "$TMP_ROOT/watch-gap.out" 2> "$TMP_ROOT/watch-gap.err" &
+  WATCH_PID=$!
+  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "the gap watcher never polled"
+  wait_for_launches watch-gap 1 10 || fail "the gap watcher never made its first collection"
+  first=$(head -n 1 "$TMP_ROOT/watch-gap.runs")
+  append_test_wake "$home" "first wake of a burst"
+  append_test_wake "$home" "second wake of a burst"
+  append_test_wake "$home" "third wake of a burst"
+  command -p sleep 2
+  assert_equals 1 "$(launch_count watch-gap)" "a wake inside the minimum gap collected before the gap ended"
+  wait_for_launches watch-gap 2 15 \
+    || fail "the pending change never collected after the gap: $(cat "$TMP_ROOT/watch-gap.err")"
+  second=$(sed -n 2p "$TMP_ROOT/watch-gap.runs")
+  [ $((second - first)) -ge 5 ] || fail "the second collection came $((second - first))s after the first, inside a 6s gap"
+  command -p sleep 3
+  assert_equals 2 "$(launch_count watch-gap)" "a burst of three wakes collected more than once"
+  kill -0 "$WATCH_PID" 2>/dev/null || fail "the holding gap watcher exited: $(cat "$TMP_ROOT/watch-gap.out")"
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  pass "a burst of wakes inside the minimum launch gap coalesces into one collection after the gap"
+}
+
+# The gap is measured from the home's last launch by any watcher generation, so
+# a new watcher does not collect again at once; a future stamp holds nothing.
+test_min_gap_holds_across_watcher_generations() {
+  local home stub first second generation
+  home=$(make_home watch-gap-generation)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  stub=$(launch_log_stub watch-gap-generation)
+  fm_test_track_watcher_state "$home/state"
+  for generation in 1 2; do
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+      FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=6 \
+      FM_HEARTBEAT_BIN="$stub" \
+      "$WATCH" > "$TMP_ROOT/watch-gap-generation.out" 2> "$TMP_ROOT/watch-gap-generation.err" &
+    WATCH_PID=$!
+    wait_for_launches watch-gap-generation "$generation" 15 \
+      || fail "watcher generation $generation never collected: $(cat "$TMP_ROOT/watch-gap-generation.err")"
+    [ "$generation" = 2 ] || {
+      first=$(head -n 1 "$TMP_ROOT/watch-gap-generation.runs")
+      kill -TERM "$WATCH_PID" 2>/dev/null
+      wait "$WATCH_PID" 2>/dev/null
+    }
+  done
+  second=$(sed -n 2p "$TMP_ROOT/watch-gap-generation.runs")
+  [ $((second - first)) -ge 5 ] \
+    || fail "the next watcher generation collected $((second - first))s after the previous one, inside a 6s gap"
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+
+  home=$(make_home watch-gap-future)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  stub=$(launch_log_stub watch-gap-future)
+  printf '%s\n' $(($(date +%s) + 1000)) > "$home/state/.heartbeat-ledger-launch"
+  fm_test_track_watcher_state "$home/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=600 \
+    FM_HEARTBEAT_BIN="$stub" \
+    "$WATCH" > "$TMP_ROOT/watch-gap-future.out" 2> "$TMP_ROOT/watch-gap-future.err" &
+  WATCH_PID=$!
+  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "the future-stamp watcher never polled"
+  wait_for_launches watch-gap-future 1 5 || fail "a future launch stamp held back the first collection"
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  pass "the minimum gap holds across watcher generations, and a future stamp never holds a collection back"
 }
 
 assert_fractional_watcher_wait() {  # <poll|checkpoint>
@@ -1758,6 +1864,8 @@ test_rearmed_ticker_anchors_due_to_last_publication
 test_busy_heartbeat_launch_retries_at_next_poll
 test_failed_heartbeat_publications_keep_retry_interval
 test_status_change_collects_before_grace_without_a_wake
+test_changes_inside_the_min_gap_coalesce
+test_min_gap_holds_across_watcher_generations
 test_fractional_open_work_poll_wait
 test_fractional_checkpoint_poll_wait
 test_derived_context_sits_beside_the_footer
