@@ -146,7 +146,7 @@ done < <(LC_ALL=C sort -zu "$list")
 
 mark_uncommitted() {
   uncommitted=0
-  fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" diff --quiet HEAD
+  fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" -c diff.autoRefreshIndex=false diff --quiet HEAD
   case $? in
     0) ;;
     1) uncommitted=1 ;;
@@ -323,10 +323,10 @@ GIT_INDEX_FILE=$check g diff-files --quiet \
 [ -z "$(GIT_INDEX_FILE=$check g ls-files -o --exclude-standard)" ] \
   || { discard_upload; refuse "the copy has files the restored tree lacks"; }
 
-mv -f "$WORK/b" "$bundle" || { discard_upload; refuse "the bundle could not be stored"; }
 fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
   "mv -f '$rtmp' '$rpath'" </dev/null >/dev/null 2>&1 \
-  || refuse "the second copy could not be written to $host"
+  || { discard_upload; refuse "the second copy could not be written to $host"; }
+mv -f "$WORK/b" "$bundle" || refuse "the bundle could not be stored"
 receipt "salvage_branch=$BRANCH" "salvage_commit=$commit" "snapshot=$snapshot" \
   "bundle=$bundle" "sha256=$sum" "second_copy=$host:$rpath"
 echo "salvage $ID: saved on $BRANCH, bundle verified here and on $host"

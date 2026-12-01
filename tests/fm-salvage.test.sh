@@ -48,6 +48,9 @@ done
 printf '%s\n' "$1" >> "$FAKE_SSH_LOG"
 shift
 [ "${FAKE_SSH_FAIL:-}" != 1 ] || exit 255
+if [ "${FAKE_SSH_FAIL_RENAME:-}" = 1 ]; then
+  case "$*" in *'mv -f '*) exit 255 ;; esac
+fi
 [ -z "${FAKE_SSH_TOUCH:-}" ] || printf 'late\n' >> "$FAKE_SSH_TOUCH"
 cd "$FAKE_REMOTE_HOME" || exit 255
 sh -c "$*"
@@ -99,6 +102,10 @@ field() { sed -n "s/^$1=//p" "$H/data/salvage/task/receipt" 2>/dev/null | head -
 
 object_count() {
   git -C "$CLONE" count-objects -v | awk '/^(count|in-pack):/ { n += $2 } END { print n + 0 }'
+}
+
+index_cksum() {
+  cksum "$(git -C "$WT" rev-parse --path-format=absolute --git-path index)"
 }
 
 expect_refused_untouched() {  # <before-state> <what>
@@ -289,6 +296,55 @@ test_a_bad_repeat_leaves_the_verified_second_copy() {
     || fail "the verified second copy was replaced"
   [ ! -e "$rb.tmp" ] || fail "the corrupt upload was left in place"
   pass "a repeat whose upload does not match leaves the verified second copy in place"
+}
+
+test_a_stale_index_stat_is_left_unchanged() {
+  local before
+  new_case stale-clean
+  touch -t 202001010000 "$WT/a.txt"
+  before=$(index_cksum)
+  salvage
+  [ "$RC" -eq 0 ] || fail "a clean copy was not nothing-to-save: $OUT"
+  assert_contains "$OUT" "nothing to save" "a stat-only touch counted as work"
+  [ "$(index_cksum)" = "$before" ] || fail "nothing-to-save rewrote the copy's index"
+  new_case stale-nohost
+  printf 'two\n' > "$WT/b.txt"
+  git_q -C "$WT" add b.txt
+  git_q -C "$WT" commit -q -m unpushed
+  rm -f "$H/config/salvage-host"
+  touch -t 202001010000 "$WT/a.txt"
+  before=$(index_cksum)
+  salvage
+  [ "$RC" -eq 1 ] || fail "unpushed work with no host was accepted: $OUT"
+  assert_contains "$OUT" "config/salvage-host" "the refusal does not name the setting"
+  [ "$(index_cksum)" = "$before" ] || fail "a no-host refusal rewrote the copy's index"
+  pass "a stale index stat is left unchanged"
+}
+
+test_a_failed_rename_leaves_the_local_bundle() {
+  new_case rename-fail
+  dirty_copy
+  local bundle remote rb
+  salvage
+  [ "$RC" -eq 0 ] || fail "the first salvage failed: $OUT"
+  assert_equals "$(field result)" verified "the first receipt"
+  bundle=$(field bundle)
+  remote=$(field second_copy)
+  rb="$REMOTE/${remote#fleet-two:}"
+  cp "$bundle" "$TMP_ROOT/rename-fail/first.bundle"
+  cp "$H/data/salvage/task/receipt" "$TMP_ROOT/rename-fail/first.receipt"
+  cp "$rb" "$TMP_ROOT/rename-fail/first.remote"
+  salvage FAKE_SSH_FAIL_RENAME=1
+  [ "$RC" -eq 1 ] || fail "a failed rename was accepted: $OUT"
+  assert_contains "$OUT" "could not be written" "the refusal does not name the second copy"
+  cmp -s "$bundle" "$TMP_ROOT/rename-fail/first.bundle" \
+    || fail "the local bundle was replaced before the remote rename"
+  cmp -s "$H/data/salvage/task/receipt" "$TMP_ROOT/rename-fail/first.receipt" \
+    || fail "the verified receipt was rewritten"
+  cmp -s "$rb" "$TMP_ROOT/rename-fail/first.remote" \
+    || fail "the verified second copy was replaced"
+  [ ! -e "$rb.tmp" ] || fail "the upload was left in place after the rename failed"
+  pass "a failed rename leaves the local bundle and the verified second copy"
 }
 
 test_an_existing_salvage_branch_is_never_moved() {
@@ -490,6 +546,8 @@ fm_test_run \
   test_a_pending_rebase_refuses \
   test_a_checksum_mismatch_refuses \
   test_a_bad_repeat_leaves_the_verified_second_copy \
+  test_a_stale_index_stat_is_left_unchanged \
+  test_a_failed_rename_leaves_the_local_bundle \
   test_an_existing_salvage_branch_is_never_moved \
   test_another_tasks_pool_slot_refuses \
   test_a_nested_repository_refuses \
