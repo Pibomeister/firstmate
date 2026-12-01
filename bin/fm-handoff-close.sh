@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# fm-handoff-close.sh <nonce> - close the predecessor's terminal after a
-# committed verified handoff. bin/fm-handoff-ack.sh runs it once, after
-# fm-lock.sh reports handoff_takeover=verified_transfer for that nonce.
+# fm-handoff-close.sh <nonce> - the predecessor's self-exit after a committed
+# verified handoff: it closes the predecessor's own terminal, which ends the
+# predecessor session. Only the predecessor's own bin/fm-handoff-launch.sh runs
+# it, once, after it records the committed transfer in state/.handoff-successor.
+# The successor never runs it: a caller whose own terminal is the successor's
+# is refused (successor_caller), and bin/fm-handoff-ack.sh closes nothing.
+# The launcher starts it in its own session, hangup ignored, so it
+# outlives the terminal it closes and still records the result.
 # FM_HOME must name the handoff home.
 #
 # It acts only on data/handoff-ack-<nonce>.json, which the ack wrote from the
@@ -38,13 +43,14 @@
 # It emits exactly one HANDOFF v1 event (bin/fm-handoff-lib.sh owns the wire
 # format) with nonce=<nonce>, pid=<predecessor pid> and
 # handle=<backend>:<terminal> (or none):
-#   predecessor_closed reason=closed           closed and proven gone
+#   predecessor_closed reason=self_exit        closed and proven gone
 #   predecessor_close_failed reason=<token>    closed, but endpoint_present or
 #                                              predecessor_present remained
 #   predecessor_close_refused reason=<token>   nothing was closed
 # Refusal tokens: invalid_nonce, invalid_ack, not_committed, no_endpoint,
-# unsupported_backend, own_endpoint, predecessor_exited, backend_unavailable,
-# endpoint_unproven, successor_in_endpoint, launch_failed, not_completed.
+# unsupported_backend, own_endpoint, successor_caller, predecessor_exited,
+# backend_unavailable, endpoint_unproven, successor_in_endpoint, launch_failed,
+# not_completed.
 # Exit 0 after predecessor_closed, 1 after any other event.
 # Test-only: FM_TEST_SEAM=1 enables FM_HANDOFF_CLOSE_RECORD_WAIT_SECS and
 # FM_HANDOFF_CLOSE_VERIFY_SECS.
@@ -123,8 +129,10 @@ done
 [ "$endpoint" != none ] && [ "$terminal" != unknown ] || refuse no_endpoint
 case "$backend" in tmux|orca) ;; *) refuse unsupported_backend ;; esac
 [ "$terminal" != "$succ_handle" ] || refuse own_endpoint
+# The predecessor runs this from its own terminal; a run from the successor's
+# terminal would be the successor ending the predecessor, so it is refused.
 current=$(fm_handoff_endpoint_handle 2>/dev/null) || current=
-[ "$terminal" != "$current" ] || refuse own_endpoint
+[ -z "$current" ] || [ "$current" != "$succ_handle" ] || refuse successor_caller
 
 predecessor_live() {
   fm_harness_pid_alive "$pred" && [ "$(fm_session_process_start "$pred" 2>/dev/null)" = "$pred_start" ]
@@ -152,7 +160,7 @@ if [ "$backend" = tmux ]; then
   case "$target" in %*) ;; *) target= ;; esac
   case "${target#%}" in ''|*[!0-9]*) refuse endpoint_unproven ;; esac
   case "$terminal" in %*) [ "$target" = "$terminal" ] || refuse endpoint_unproven ;; esac
-  [ "$target" != "$current" ] && [ "$target" != "$succ_handle" ] || refuse own_endpoint
+  [ "$target" != "$succ_handle" ] || refuse own_endpoint
 fi
 
 # The endpoint's root process, proven to belong to this endpoint.
@@ -219,7 +227,7 @@ end=$((SECONDS + VERIFY_WAIT))
 while :; do
   gone=1
   endpoint_gone || gone=0
-  if [ "$gone" = 1 ] && ! predecessor_live; then finish predecessor_closed closed; fi
+  if [ "$gone" = 1 ] && ! predecessor_live; then finish predecessor_closed self_exit; fi
   if [ "$SECONDS" -ge "$end" ]; then
     [ "$gone" = 1 ] || finish predecessor_close_failed endpoint_present
     finish predecessor_close_failed predecessor_present

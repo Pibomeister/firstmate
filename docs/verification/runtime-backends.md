@@ -173,13 +173,15 @@ The interruption hits during the redirected backend call; the error drill fails 
 Both require exactly one failure on the original stdout and in the durable event log.
 The shared session-lock ancestry suite passed on the same host; it covers other supported primary harness identities, re-keys, task leases, and rewake ownership through their existing integration surfaces.
 
-### Predecessor close after a verified handoff
+### Predecessor self-exit after a verified handoff
 
 Verified on 2026-11-25 on macOS arm64 with Bash 3.2.57.
 `tests/fm-handoff-close.test.sh` runs the production close against real harness-shaped processes, with fake tmux and Orca CLIs that act only on fixture processes.
-The close drill in `tests/fm-handoff-launch.test.sh` runs the real launcher, acknowledgement, lock transfer, and close end to end, with a fake Orca that describes the predecessor's terminal.
+The close drill in `tests/fm-handoff-launch.test.sh` runs the real launcher, acknowledgement, lock transfer, and the predecessor's self-exit end to end, with a fake Orca that describes the predecessor's terminal.
+Its terminal close also hangs up the closing process's own ancestry, so the drill proves that the detached self-exit survives the hangup of the terminal it closes and still records its row.
 Neither test closes a real tmux pane or Orca terminal, so the live CLI close receipt rests on the existing endpoint-close evidence below.
 On 2026-11-27 `tests/fm-handoff-close.test.sh` was re-run after the close was pinned to the exact tmux pane id; its window-target line below fails on the earlier script, which closed the wrong pane, and passes on the fix.
+On 2026-11-28 both were re-run after the close moved from the successor's acknowledgement to the predecessor's own launcher; the row for a completed close now reads `predecessor_closed reason=self_exit`.
 
 Refresh both with:
 
@@ -197,8 +199,9 @@ ok - an uncommitted or unvalidated transfer closes nothing
 ok - a handoff the launcher did not complete, or reported failed, closes nothing
 ok - an expired handoff closes nothing
 ok - an unsupported backend is reported and nothing is killed
+ok - the predecessor own pane may close itself, the successor may not
 ok - DRILL delayed-successor: a busy claim at the deadline is unresolved, then settled by the ack
-ok - DRILL close: a committed transfer closes the predecessor terminal and records one row
+ok - DRILL close: a committed transfer leads the predecessor to exit itself and records one row
 ```
 
 ### Successor runtime choice and supervisor failover
