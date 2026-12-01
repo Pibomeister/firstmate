@@ -1,0 +1,131 @@
+ok - watch-arm: an arm attached to a managed-hold holder reports main's queued work and exits 0
+ok - watch-arm: an arm attached to a managed-hold holder reports a queue holding only an unsequenced row
+ok - watch-arm: an empty queue, the watchdog's own managed arm, and away mode keep following the managed-hold holder
+ok - watch-arm: a handling successor under a managed-hold holder reports only rows newer than its attach
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+ok - detach-hold: the real arm exits 0, leaves a hold on the lock, and attaches on the next call
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+ok - detach-hold: state/.afk refuses it, and a dead watcher exits with a FAILED line
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+ok - grok: one stale notice leaves a successor holding the lock, and plain, away, and quiet arms stay one-shot
+ok - grok: a holding watcher reports a second wake after a process-event wake
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <administrator@DESKTOP-80NN051.localdomain>) not allowed
+ok - grok: the real arm holds across quiet polls and the next tracked arm delivers fresh work
+ok - watch-arm: acknowledgement retries a skipped queue presentation
+Terminated                 sleep "$wait_seconds"
+ok - watch-arm: handling successor delivers fresh new inbox work after-ack (intact counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work before-ack (intact counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work after-ack (missing counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work before-ack (missing counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work after-ack (malformed counter) without consuming or looping
+ok - watch-arm: handling successor delivers fresh new inbox work before-ack (malformed counter) without consuming or looping
+ok - watch-arm: handling successor delivers identical new inbox work after-ack (missing counter) without consuming or looping
+ok - watch-arm: handling successor delivers identical new inbox work after-ack (malformed counter) without consuming or looping
+ok - watch-arm: an attached arm reports the wake its cycle delivered instead of a false failure
+ok - watch-arm: a delivered wake consumed by the handling turn still closes the attached arm cleanly
+ok - watch-arm: an unusable launch confirm window refuses to arm by name
+ok - watch-arm: a disposable validation checkout refuses to arm
+ok - watch-arm: a watcher exits when its state directory is removed
+ok - watch-arm: a watcher exits when its home is removed
+ok - watch-arm: an attached arm exits within its bound when its root is removed
+ok - watch-arm: the test reaper stops a watcher armed for a tracked temporary home
+ok - watch-arm: a cycle that delivered no wake of its own still fails loudly
+ok - watch-arm: an attached arm keeps following a slow live holder and reports its wake
+ok - watch-arm: an attached arm hands a holder stalled past the bound to its owner's replacement
+ok - owned stalled arm preserves its delivered reason and durable queue while failing
+ok - attached stalled arm preserves its delivered reason and durable queue while failing
+wait_for_exit: owned pid 4150491 exceeded 100 polls; sending TERM
+4150491 3983939 S    bash {run-worktree}/bin/fm-watch-arm.sh
+not ok - a stalled started watcher must close its arm nonzero: watcher: started pid=4150523 (beacon fresh)
+Terminated                 sleep "$wait_seconds": expected exit 1, got 124
+
+real	4m47.857s
+user	1m47.122s
+sys	1m30.073s

@@ -1,0 +1,24 @@
+wait_for_exit: owned pid 4166668 exceeded 100 polls; sending TERM
+4166668 4166549 S    bash {run-worktree}/bin/fm-watch-arm.sh
+not ok - a stalled started watcher must close its arm nonzero: watcher: started pid=4166713 (beacon fresh)
+Terminated                 sleep "$wait_seconds": expected exit 1, got 124
+
+real	0m22.150s
+user	0m6.093s
+sys	0m5.176s
+wait_for_exit: owned pid 4179221 exceeded 100 polls; sending TERM
+4179221 4179157 S    bash {run-worktree}/bin/fm-watch-arm.sh
+not ok - a stalled started watcher must close its arm nonzero: watcher: started pid=4179239 (beacon fresh)
+Terminated                 sleep "$wait_seconds": expected exit 1, got 124
+
+real	0m22.130s
+user	0m5.812s
+sys	0m5.228s
+wait_for_exit: owned pid 4188732 exceeded 100 polls; sending TERM
+4188732 4188682 S    bash {run-worktree}/bin/fm-watch-arm.sh
+not ok - a stalled started watcher must close its arm nonzero: watcher: started pid=4188747 (beacon fresh)
+Terminated                 sleep "$wait_seconds": expected exit 1, got 124
+
+real	0m22.150s
+user	0m5.947s
+sys	0m5.204s

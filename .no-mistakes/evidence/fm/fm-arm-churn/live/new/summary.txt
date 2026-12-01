@@ -1,0 +1,5 @@
+arm=1213438 watcher=1213488 first_line=watcher: started pid=1213488 (beacon fresh)
+wake->arm exit latency: 1.87s rc=0
+watcher: started pid=1213488 (beacon fresh)
+check: rearm-resurface
+watcher: none running

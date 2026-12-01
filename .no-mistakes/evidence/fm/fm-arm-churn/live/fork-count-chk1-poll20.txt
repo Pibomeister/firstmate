@@ -1,0 +1,12 @@
+== new (stall check every 1s)
+processes created in 30s (arm+watcher): 332
+watcher: started pid=37 (beacon fresh)
+arm rc=0, wake-to-exit 6224 ms; output:
+watcher: started pid=37 (beacon fresh)
+check: rearm-resurface
+== base (stall check every 1s)
+processes created in 30s (arm+watcher): 461
+watcher: started pid=26 (beacon fresh)
+arm rc=0, wake-to-exit 6365 ms; output:
+watcher: started pid=26 (beacon fresh)
+check: rearm-resurface

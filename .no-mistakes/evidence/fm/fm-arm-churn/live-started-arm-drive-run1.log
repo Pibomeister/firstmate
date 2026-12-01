@@ -1,0 +1,16 @@
+== S1 wake delivery through a started arm
+arm exit=0 latency=2.021485167s
+--- arm output:
+watcher: started pid=196013 (beacon fresh)
+signal: /tmp/fm-watch-arm-tests.JYGymy/drive/state/demo.status
+--- cycle ledger:
+arm_pid=195984	watcher_pid=196013	origin=started	started_at=1796155451	ended_at=1796155457	exit_code=0	signal=none	reason=actionable-signal	beacon_age=2	lock_before=pid:196013|identity:linux-starttime=23852903 cmdline-hex=62617368002f686f6d652f61646d696e6973747261746f722f2e6e6f2d6d697374616b65732f776f726b74726565732f6136316436333237653661642f30314d385348364a38543332534d31365947305a354b394a47442f62696e2f666d2d77617463682e736800	lock_after=pid:none|identity:none	successor=none
+fields=12
+== S2 frozen watcher stall detection
+arm exit=1 detect=6.565287186s
+--- arm output:
+watcher: started pid=209757 (beacon fresh)
+{run-worktree}/bin/fm-wake-lib.sh: line 1859: 209757 Killed                     "$WATCH" > "$child_out"
+watcher: FAILED - started watcher pid=209757 stalled (beacon 62s at or past hard bound 60s)
+arm_pid=209734	watcher_pid=209757	origin=started	started_at=1796155459	ended_at=1796155466	exit_code=unknown	signal=unknown	reason=started-holder-stalled	beacon_age=62	lock_before=pid:209757|identity:linux-starttime=23853686 cmdline-hex=62617368002f686f6d652f61646d696e6973747261746f722f2e6e6f2d6d697374616b65732f776f726b74726565732f6136316436333237653661642f30314d385348364a38543332534d31365947305a354b394a47442f62696e2f666d2d77617463682e736800	lock_after=pid:209757|identity:linux-starttime=23853686 cmdline-hex=62617368002f686f6d652f61646d696e6973747261746f722f2e6e6f2d6d697374616b65732f776f726b74726565732f6136316436333237653661642f30314d385348364a38543332534d31365947305a354b394a47442f62696e2f666d2d77617463682e736800	successor=none
+stall-ledger.tsv

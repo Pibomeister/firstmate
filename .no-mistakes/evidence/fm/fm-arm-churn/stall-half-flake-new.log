@@ -1,0 +1,4 @@
+new 1: ok - watch-arm: a started arm skips the stall probe while its beacon is fresh and still catches a stall
+new 2: not ok - a stalled started watcher must close its arm nonzero: watcher: started pid=115649 (beacon fresh)
+new 3: not ok - a stalled started watcher must close its arm nonzero: watcher: started pid=135134 (beacon fresh)
+new 4: not ok - a stalled started watcher must close its arm nonzero: watcher: started pid=145477 (beacon fresh)
