@@ -1,0 +1,24 @@
+total 112
+drwxr-xr-x@ 23 eduardopicazo  staff    736 Dec  1 00:25 [34m.[39;49m[0m
+drwxr-xr-x@  5 eduardopicazo  staff    160 Dec  1 00:24 [34m..[39;49m[0m
+-rw-------@  1 eduardopicazo  staff   1461 Dec  1 00:24 .fleet-observation-secondmate-home-summary
+-rw-------@  1 eduardopicazo  staff     25 Dec  1 00:24 .inactive-outcome-reconcile
+-rw-------@  1 eduardopicazo  staff      0 Dec  1 00:25 .last-check
+-rw-------@  1 eduardopicazo  staff      0 Dec  1 00:24 .last-heartbeat
+-rw-------@  1 eduardopicazo  staff      0 Dec  1 00:25 .last-watcher-beat
+-rw-------@  1 eduardopicazo  staff      0 Dec  1 00:24 .last-worktree-cleanup
+-rw-------@  1 eduardopicazo  staff      0 Dec  1 00:24 .nm-status-snapshot.json.lock
+-rw-------@  1 eduardopicazo  staff      0 Dec  1 00:24 .secondmate-liveness-tick
+-rw-------@  1 eduardopicazo  staff     11 Dec  1 00:24 .stall-ledger-born
+-rw-------@  1 eduardopicazo  staff     11 Dec  1 00:24 .stall-ledger-observed
+drwx------@  2 eduardopicazo  staff     64 Dec  1 00:25 [34m.watch.lock.owner.CSPcgq[39;49m[0m
+-rw-------@  1 eduardopicazo  staff     41 Dec  1 00:25 .watcher-down
+-rw-------@  1 eduardopicazo  staff     31 Dec  1 00:25 .watcher-stage
+-rw-------@  1 eduardopicazo  staff   1417 Dec  1 00:24 home-summary.json
+-rw-------@  1 eduardopicazo  staff      0 Dec  1 00:24 stall-ledger.tsv
+-rw-------@  1 eduardopicazo  staff  10259 Dec  1 00:24 task-a.check.sh
+-rw-------@  1 eduardopicazo  staff    216 Dec  1 00:25 task-a.live.json
+-rw-r--r--@  1 eduardopicazo  staff    163 Dec  1 00:24 task-a.meta
+-rw-------@  1 eduardopicazo  staff     54 Dec  1 00:24 task-a.pr-poll
+-rw-------@  1 eduardopicazo  staff    258 Dec  1 00:24 task-a.pr-poll-registration
+drwx------@  2 eduardopicazo  staff     64 Dec  1 00:24 [34mterminal-outcomes[39;49m[0m

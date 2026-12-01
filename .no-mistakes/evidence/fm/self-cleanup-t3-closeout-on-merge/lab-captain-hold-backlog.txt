@@ -1,0 +1,7 @@
+# Backlog
+
+## In flight
+## Queued
+- [ ] task-x1 - Choose a route (repo: firstmate) (kind: captain) (since 2026-12-01) (hold: fm-hold-v1:d2hpY2ggd2F5Pw==) (hold-kind: captain)
+  Captain hold set: 2026-12-01T06:19:49Z
+## Done

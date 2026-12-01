@@ -1,0 +1,1 @@
+[1]+  Terminated: 15          FM_TEST_GH_STATE=OPEN FM_TEST_GH_LOG="$dir/gh.log" run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err"

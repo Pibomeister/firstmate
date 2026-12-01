@@ -1,0 +1,4 @@
+merged_at=1796106035
+spawn_gen=closeout-test
+attempted_at=1796106038
+kept=kept: an open decision is held for the captain

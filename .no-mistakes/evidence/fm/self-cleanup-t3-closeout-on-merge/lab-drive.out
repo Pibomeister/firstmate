@@ -1,0 +1,12 @@
+PASS grace-then-close
+PASS open-decision
+PASS unlanded
+PASS stale-gen
+PASS relaunch-race
+PASS interrupted-resume
+PASS switch-off
+PASS scout-kept
+PASS unreadable-hold
+PASS captain-hold
+PASS local-only-unlanded
+LAB_FAILS=0

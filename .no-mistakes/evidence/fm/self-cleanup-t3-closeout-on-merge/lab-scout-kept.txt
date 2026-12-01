@@ -1,0 +1,14 @@
+=== scout-kept ===
+lab=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.oMh7OK
+$ queue
+exit=0
+
+
+$ due for a scout
+exit=0
+closeout kept task-x1: kept: not a ship task
+
+  ok: scout was kept
+  ok: scout worktree was kept
+  ok: due said it is not a ship task
+PASS scout-kept

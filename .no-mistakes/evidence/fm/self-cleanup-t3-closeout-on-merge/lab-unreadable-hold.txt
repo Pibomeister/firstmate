@@ -1,0 +1,14 @@
+=== unreadable-hold ===
+lab=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.ODZ59a
+$ queue
+exit=0
+
+
+$ due while the hold file cannot be read
+exit=0
+closeout kept task-x1: kept: whether a decision is held could not be read
+
+  ok: unreadable hold kept the owner record
+  ok: unreadable hold kept the worktree
+  ok: due reported the unreadable hold
+PASS unreadable-hold

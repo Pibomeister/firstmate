@@ -1,0 +1,23 @@
+=== interrupted-resume ===
+lab=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9NKIG
+$ queue
+exit=0
+
+
+$ due stopped while writing the receipt
+exit=0
+closeout kept task-x1: Backlog: task-x1 just finished (this home keeps no markdown backlog at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9NKIG/data/backlog.md). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9NKIG/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+
+  ok: closeout was stopped
+  ok: cleanup had removed the owner record
+  ok: pending record survived the stop
+  ok: mark was not dropped
+$ due resumes the pending closeout
+exit=0
+
+
+  ok: resume wrote the receipt
+  ok: resumed receipt is complete
+  ok: pending record was removed
+  ok: finished mark was removed
+PASS interrupted-resume

@@ -1,0 +1,20 @@
+closeout v1 task=task-x1
+closed_at=2026-12-01T06:15:13Z
+outcome=landed
+kind=ship
+mode=no-mistakes
+project=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9NKIG/project
+worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.B9NKIG/project/.treehouse/project-2abbbd/1/project
+tasktmp=
+backend=tmux
+target=firstmate:fm-task-x1
+branch=fm/task-x1
+head=fd4ebce02336a75a75cb41cf26ff03e107b8bd0b
+pr=https://github.com/example/repo/pull/7
+ignored 4 ignored/
+check terminal=gone
+check processes=gone
+check temp=gone
+check owner_record=gone
+check validation_run=gone
+result=complete

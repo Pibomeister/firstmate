@@ -1,0 +1,2 @@
+host=github.com
+pr view https://github.com/o/r/pull/1 --json state -q .state

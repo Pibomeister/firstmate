@@ -1,0 +1,4 @@
+merged_at=1796105415
+spawn_gen=closeout-test
+attempted_at=1796105417
+kept=kept: the task holds an open decision

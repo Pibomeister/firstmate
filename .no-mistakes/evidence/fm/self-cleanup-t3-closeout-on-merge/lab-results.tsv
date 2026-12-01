@@ -1,0 +1,11 @@
+pass	grace-then-close
+pass	open-decision
+pass	unlanded
+pass	stale-gen
+pass	relaunch-race
+pass	interrupted-resume
+pass	switch-off
+pass	scout-kept
+pass	unreadable-hold
+pass	captain-hold
+pass	local-only-unlanded

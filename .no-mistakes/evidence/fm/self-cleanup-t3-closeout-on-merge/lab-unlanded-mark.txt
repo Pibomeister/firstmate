@@ -1,0 +1,4 @@
+merged_at=1796105575
+spawn_gen=closeout-test
+attempted_at=1796105577
+kept=REFUSED: worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.7aRwYP/project/.treehouse/project-004f5d/1/project has work not on any remote and not landed.

@@ -1,0 +1,29 @@
+=== captain-hold ===
+lab=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.kFEbx1
+$ hold
+exit=0
+(node:6481) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:15316) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:22715) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+task-x1
+
+$ open
+exit=0
+
+
+  ok: captain hold is open
+$ queue
+exit=0
+
+
+$ due while a captain hold is open
+exit=0
+closeout kept task-x1: kept: an open decision is held for the captain
+
+  ok: captain hold kept the owner record
+  ok: captain hold kept the worktree
+  ok: due named the captain hold
+PASS captain-hold
