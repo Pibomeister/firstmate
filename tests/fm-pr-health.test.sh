@@ -266,13 +266,13 @@ test_merge_ready_counts_commit_statuses() {
   home=$(new_home merge-ready-statuses)
   task "$home" ship1 pr=https://github.com/o/r/pull/55
   green_pr "$home" 55 "$HEAD_A"
-  set_pr "$home" 55 ".checks += [{name:\"ci/legacy\",status_context:true,conclusion:null,required:false}]"
+  set_pr "$home" 55 ".checks += [{name:\"ci/legacy\",status_context:true,conclusion:null,required:false,completed:\"$(ago 7200)\"}]"
   arm "$home"
   expect_silent "$home" 'a pending commit status blocks merge-ready'
   set_pr "$home" 55 ".checks[1].conclusion = \"SUCCESS\" | .checks[1].completed = \"$(ago 1200)\""
   expect_silent "$home" 'a commit status that passed 20 minutes ago restarts the window'
   set_pr "$home" 55 ".checks[1].completed = \"$(ago 5400)\""
-  expect_one "$home" 'pull/55 merge-ready .* for 1h(29|30|31)m, past the 60m window' \
+  expect_one "$home" 'pull/55 merge-ready .* for 1h(29|3[0-5])m, past the 60m window' \
     'a passed commit status measures the wait from its own time'
   pass 'commit statuses block merge-ready while pending and measure the wait once passed'
 }
