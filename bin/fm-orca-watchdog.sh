@@ -164,12 +164,21 @@ state_get() {  # <key>
 }
 
 state_set() {  # <key> <value>
-  local file tmp
+  local file tmp rc=0
   file=$(state_file)
   mkdir -p "$STATE_DIR" || return 1
   tmp="$file.tmp.$$"
-  { [ -f "$file" ] && grep -v "^$1=" "$file"; printf '%s=%s\n' "$1" "$2"; } > "$tmp" || return 1
-  mv "$tmp" "$file"
+  if {
+    if [ -f "$file" ]; then
+      grep -v "^$1=" "$file"
+      rc=$?
+    fi
+    [ "$rc" -le 1 ] && printf '%s=%s\n' "$1" "$2"
+  } > "$tmp"; then
+    mv "$tmp" "$file" && return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 config_get() {  # <key>
@@ -179,6 +188,7 @@ config_get() {  # <key>
 # --- app control: the only code that touches the real Orca process -----------
 
 appctl() {  # <verb> [pid]
+  local p lstart ident pid expected current
   if [ -n "${FM_ORCA_WD_APPCTL:-}" ]; then
     "$FM_ORCA_WD_APPCTL" "$@"
     return
@@ -188,10 +198,24 @@ appctl() {  # <verb> [pid]
       # The main app process only, never its helpers or the terminal daemon.
       # Prints "<pid> <start-time>" so a later signal can check identity.
       ps -axo pid=,args= | awk -v main="$APP_MAIN" '{ pid = $1; sub(/^[ \t]*[0-9]+[ \t]+/, ""); if ($0 == main || index($0, main " ") == 1) { print pid; exit } }' \
-        | while read -r p; do printf '%s %s\n' "$p" "$(ps -p "$p" -o lstart= 2>/dev/null | tr -s ' ' '_')"; done
+        | while read -r p; do
+            lstart=$(ps -p "$p" -o lstart= 2>/dev/null | tr -s ' ' '_')
+            if [ -n "${lstart//[[:space:]_]/}" ]; then
+              printf '%s %s\n' "$p" "$lstart"
+            fi
+          done
       ;;
     alive)
-      [ "$(ps -p "${2%% *}" -o lstart= 2>/dev/null | tr -s ' ' '_')" = "${2#* }" ]
+      ident=${2:-}
+      case "$ident" in
+        *' '*) ;;
+        *) return 1 ;;
+      esac
+      pid=${ident%% *}
+      expected=${ident#* }
+      [ -n "$pid" ] && [ -n "${expected//[[:space:]_]/}" ] || return 1
+      current=$(ps -p "$pid" -o lstart= 2>/dev/null | tr -s ' ' '_')
+      [ -n "${current//[[:space:]_]/}" ] && [ "$current" = "$expected" ]
       ;;
     quit)
       fm_run_timed 20 osascript -e "tell application id \"$APP_BUNDLE_ID\" to quit" >/dev/null 2>&1
@@ -307,23 +331,32 @@ query_rounds() {
 # --- one tick -----------------------------------------------------------------
 
 note_hang_tick() {
-  local last streak
+  local last streak update_last=0
   last=$(state_get last_timeout)
   streak=$(state_get timeout_streak)
   streak=${streak:-0}
-  if [ "$streak" -ge 1 ] && [ -n "$last" ] && [ $(( NOW - last )) -ge "$HANG_GAP" ]; then
-    streak=$(( streak + 1 ))
-  elif [ "$streak" -lt 1 ]; then
+  if [ "$streak" -lt 1 ]; then
     streak=1
+    update_last=1
+  elif [ -z "$last" ]; then
+    update_last=1
+  elif [ $(( NOW - last )) -ge "$HANG_GAP" ]; then
+    streak=$(( streak + 1 ))
+    update_last=1
   fi
   state_set timeout_streak "$streak"
-  state_set last_timeout "$NOW"
+  if [ "$update_last" -eq 1 ]; then
+    state_set last_timeout "$NOW"
+  fi
   printf '%s\n' "$streak"
 }
 
 restart_orca() {  # <reason>
   local ident
-  state_set last_restart "$NOW"
+  if ! state_set last_restart "$NOW"; then
+    log_line "restart-aborted reason=$1 error=state-write-failed"
+    return 1
+  fi
   ident=$(appctl pid)
   log_line "restart-begin reason=$1 main=${ident:-absent}"
   if [ -n "$ident" ]; then
@@ -585,10 +618,11 @@ tick() {
           "Orca looks hung (CLI timed out $streak times in a row). Restart not done: $block."
         return 0
       fi
-      emit_restart "decision=hung streak=$streak action=restart" \
+      if emit_restart "decision=hung streak=$streak action=restart" \
         "Orca looks hung (CLI timed out $streak times in a row). Restarting Orca now." \
-        "cli-timeout-x$streak"
-      state_set timeout_streak 0
+        "cli-timeout-x$streak"; then
+        state_set timeout_streak 0
+      fi
       return 0
       ;;
     error)

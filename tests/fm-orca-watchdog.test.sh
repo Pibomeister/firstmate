@@ -555,13 +555,13 @@ case "$*" in
       'agy' \
       '/opt/homebrew/bin/node /tmp/server.js' \
       '/opt/homebrew/bin/node /tmp/fm-watch.sh' \
-      '/bin/bash /Users/eduardopicazo/.local/bin/fm-watch.sh --managed-hold' \
+      '/bin/bash /usr/local/bin/fm-watch.sh --managed-hold' \
       '/bin/sh /usr/libexec/fm-watch.sh' \
       '/bin/zsh -f /opt/libexec/fm-watch' \
       '/bin/bash -x /usr/local/bin/fm-watch.sh' \
       '/opt/homebrew/bin/fm-watch.sh' \
-      '/bin/bash /Users/eduardopicazo/.local/bin/fm-watch-arm.sh' \
-      '/bin/sh /Users/eduardopicazo/bin/fm-watchdog.sh run' \
+      '/bin/bash /usr/local/bin/fm-watch-arm.sh' \
+      '/bin/sh /usr/local/bin/fm-watchdog.sh run' \
       '/bin/bash /usr/bin/true' \
       '/Applications/Orca.app/Contents/MacOS/Orca --daemon --token orca-daemon-token-sentinel'
     ;;
@@ -754,6 +754,133 @@ test_fallback_refuses_failures_option() {
   pass "the launch-failure count is fixed at two"
 }
 
+test_close_timeout_does_not_slide_last_timeout_window() {
+  setup
+  printf hang > "$W/orca-mode"
+  touch "$W/quit-works"
+  tick_at "$T0"
+  tick_at $((T0 + 180))
+  assert_no_grep "action=restart" "$W/wd.log" "a close timeout restarted Orca"
+  assert_grep "timeout_streak=1" "$W/state/state" "streak advanced on a close repeat"
+  assert_grep "last_timeout=$T0" "$W/state/state" "a close timeout slid last_timeout forward"
+  tick_at $((T0 + 300))
+  assert_grep "decision=hung streak=2 action=restart" "$W/wd.log" "a timeout past HANG_GAP from the first timeout did not restart Orca"
+  assert_grep "last_timeout=$((T0 + 300))" "$W/state/state" "advancing the streak did not record the new last_timeout"
+  assert_grep opened "$W/opened" "Orca was not reopened after the streak reached two"
+  setup
+  printf hang > "$W/orca-mode"
+  touch "$W/quit-works"
+  printf 'timeout_streak=1\n' > "$W/state/state"
+  tick_at "$T0"
+  assert_no_grep "action=restart" "$W/wd.log" "a timeout with missing last_timeout restarted immediately"
+  assert_grep "timeout_streak=1" "$W/state/state" "streak changed when last_timeout was missing"
+  assert_grep "last_timeout=$T0" "$W/state/state" "missing last_timeout was not initialized"
+  tick_at $((T0 + 300))
+  assert_grep "decision=hung streak=2 action=restart" "$W/wd.log" "a later timeout after initializing missing last_timeout did not restart Orca"
+  pass "a close timeout keeps the first last_timeout and missing last_timeout initializes cleanly"
+}
+
+test_appctl_fails_closed_when_pid_exits_between_ps_calls() {
+  setup
+  mkdir -p "$W/appbin"
+  cat > "$W/appbin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *-axo*)
+    printf '%s\n' '99999999 /Applications/Orca.app/Contents/MacOS/Orca'
+    ;;
+  *-p*)
+    if [ -f "$FAKE_DIR/pid-alive" ]; then
+      printf '%s\n' 'Tue Dec  1 09:30:34 2026'
+    else
+      exit 1
+    fi
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$W/appbin/osascript" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/osascript-calls"
+case "$*" in
+  *quit*) rm -f "$FAKE_DIR/pid-alive" ;;
+esac
+exit 0
+SH
+  cat > "$W/appbin/open" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/open-calls"
+exit 0
+SH
+  chmod +x "$W/appbin/ps" "$W/appbin/osascript" "$W/appbin/open"
+  printf error > "$W/orca-mode"
+  PATH="$W/appbin:$PATH" FM_ORCA_WD_APPCTL='' tick_at "$T0"
+  assert_grep "decision=cli-error main=absent action=alert" "$W/wd.log" \
+    "a PID that exited before lstart lookup was reported as running"
+  : > "$W/wd.log"
+  printf hang > "$W/orca-mode"
+  PATH="$W/appbin:$PATH" FM_ORCA_WD_APPCTL='' tick_at $((T0 + 300))
+  PATH="$W/appbin:$PATH" FM_ORCA_WD_APPCTL='' tick_at $((T0 + 600))
+  assert_grep "restart-begin reason=cli-timeout-x2 main=absent" "$W/wd.log" \
+    "restart treated a PID with empty lstart as running"
+  assert_no_grep "restart-quit-timeout" "$W/wd.log" "restart stalled waiting on a dead PID with empty lstart"
+  assert_no_grep "restart-term-timeout" "$W/wd.log" "restart escalated to TERM on a dead PID with empty lstart"
+  assert_no_grep "restart-kill-failed" "$W/wd.log" "restart failed to wait out a dead PID with empty lstart"
+  assert_grep "restart-done reopened=yes" "$W/wd.log" "restart did not reopen Orca"
+  assert_grep "-b com.stablyai.orca" "$W/open-calls" "open was not called for Orca"
+  : > "$W/wd.log"
+  touch "$W/pid-alive"
+  PATH="$W/appbin:$PATH" FM_ORCA_WD_APPCTL='' tick_at $((T0 + 8000))
+  PATH="$W/appbin:$PATH" FM_ORCA_WD_APPCTL='' tick_at $((T0 + 8300))
+  assert_grep "restart-begin reason=cli-timeout-x2 main=99999999 Tue_Dec_1_09:30:34_2026" "$W/wd.log" \
+    "built-in appctl pid did not record valid pid and lstart"
+  assert_no_grep "restart-quit-timeout" "$W/wd.log" \
+    "built-in appctl alive stayed true after the recorded process exited"
+  assert_grep "restart-done reopened=yes" "$W/wd.log" "built-in restart did not reopen Orca"
+  pass "built-in appctl pid and alive fail closed when lstart is empty or the PID exits"
+}
+
+test_restart_aborts_when_state_write_fails_without_temp_leak() {
+  local f real_mv
+  setup
+  printf hang > "$W/orca-mode"
+  tick_at "$T0"
+  chmod 555 "$W/state"
+  tick_at $((T0 + 300))
+  chmod 755 "$W/state"
+  assert_grep "restart-aborted" "$W/wd.log" "restart did not abort when state dir was read-only"
+  assert_no_grep "restart-begin" "$W/wd.log" "restart proceeded despite failing to record last_restart"
+  assert_no_grep quit "$W/appctl-calls" "quit ran after state_set last_restart failed"
+  assert_no_grep open "$W/appctl-calls" "open ran after state_set last_restart failed"
+  for f in "$W/state"/state.tmp.*; do
+    [ ! -e "$f" ] || fail "state_set leaked temporary file $f on read-only state dir"
+  done
+  setup
+  printf hang > "$W/orca-mode"
+  tick_at "$T0"
+  real_mv=$(command -v mv)
+  mkdir -p "$W/failmv"
+  cat > "$W/failmv/mv" <<SH
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$arg" in
+    */state) exit 1 ;;
+  esac
+done
+exec "$real_mv" "\$@"
+SH
+  chmod +x "$W/failmv/mv"
+  PATH="$W/failmv:$PATH" tick_at $((T0 + 300))
+  assert_grep "restart-aborted" "$W/wd.log" "restart did not abort when atomic state rename failed"
+  assert_no_grep "restart-begin" "$W/wd.log" "restart proceeded after atomic state rename failed"
+  assert_no_grep quit "$W/appctl-calls" "quit ran after atomic state rename failed"
+  assert_no_grep open "$W/appctl-calls" "open ran after atomic state rename failed"
+  for f in "$W/state"/state.tmp.*; do
+    [ ! -e "$f" ] || fail "state_set leaked temporary file $f after write failure"
+  done
+  pass "restart_orca aborts fail-closed when state_set fails and leaves no temp file"
+}
+
 fm_test_run \
   test_healthy_round_is_quiet \
   test_newest_round_across_automations_counts \
@@ -762,6 +889,7 @@ fm_test_run \
   test_two_timeouts_restart_gracefully \
   test_restart_escalates_to_term_then_kill \
   test_close_timeouts_do_not_count_as_two \
+  test_close_timeout_does_not_slide_last_timeout_window \
   test_success_between_timeouts_resets_streak \
   test_restart_rate_limited_to_two_hours \
   test_recent_round_blocks_restart \
@@ -771,6 +899,8 @@ fm_test_run \
   test_cli_error_with_orca_running_only_alerts \
   test_absent_orca_with_failing_cli_only_alerts \
   test_fresh_round_survives_other_cli_failure \
+  test_appctl_fails_closed_when_pid_exits_between_ps_calls \
+  test_restart_aborts_when_state_write_fails_without_temp_leak \
   test_install_and_uninstall \
   test_install_refuses_without_automation \
   test_snapshot_only_when_an_alert_is_sent \
