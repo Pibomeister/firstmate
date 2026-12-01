@@ -2,7 +2,7 @@
 # Close a finished ship or scout task and prove that nothing of it survived.
 #
 # Usage:
-#   fm-closeout.sh <task-id> [--merged] [--legacy-record]
+#   fm-closeout.sh <task-id> [--merged] [--legacy-record] [--spawn-gen <gen>]
 #   fm-closeout.sh queue <task-id>
 #   fm-closeout.sh due
 #   fm-closeout.sh --help
@@ -40,6 +40,13 @@
 # "closeout kept <id>: <why>" and is retried after FM_CLOSEOUT_RETRY_SECS
 # (1800). config/auto-closeout containing "off" turns due off for the home.
 #
+# --spawn-gen closes only that launch: closeout refuses when the owner record
+# carries another spawn_gen, and passes it to teardown, which checks it again
+# under its own locks. due passes the queued entry's spawn_gen, and changes or
+# removes an entry only while it still names that launch. An entry whose owner
+# record is gone stays queued while a receipt or a pending file remains, so an
+# interrupted closeout is finished by a later sweep.
+#
 # Exit 0: closed and nothing is left. 3: closed, but a check is left or unknown.
 # Exit 1: refused. 2: usage. Any other status is teardown's own.
 set -u
@@ -65,20 +72,39 @@ valid_id() { case "$1" in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
 # entry <file> <key>
 entry() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
 
+# Every change to an entry holds this short lock; the due sweep's own lock is
+# held across whole closeouts, so queue does not wait on it.
+MARK_LOCK="$STATE/.closeout-mark.lock"
+
 queue_task() {  # <task-id>
-  local meta="$STATE/$1.meta"
+  local meta="$STATE/$1.meta" mark="$STATE/$1.closeout-due"
   local gen
   [ -f "$meta" ] || refuse "$1 has no owner record"
   gen=$(fm_meta_get "$meta" spawn_gen)
+  fm_lock_acquire_wait "$MARK_LOCK" || refuse "the closeout queue lock could not be taken"
   # An entry from an earlier launch of this id is replaced, not kept.
-  if [ -f "$STATE/$1.closeout-due" ] && [ "$(entry "$STATE/$1.closeout-due" spawn_gen)" = "$gen" ]; then
-    return 0
+  if [ ! -f "$mark" ] || [ "$(entry "$mark" spawn_gen)" != "$gen" ]; then
+    printf 'merged_at=%s\nspawn_gen=%s\n' "$(date +%s)" "$gen" > "$mark.tmp" && mv -f "$mark.tmp" "$mark"
   fi
-  printf 'merged_at=%s\nspawn_gen=%s\n' "$(date +%s)" "$gen" > "$STATE/$1.closeout-due"
+  fm_lock_release "$MARK_LOCK"
+}
+
+# settle_mark <mark> <gen> [<content>]: remove the entry, or replace it with
+# content, only while it still names launch gen.
+settle_mark() {
+  fm_lock_acquire_wait "$MARK_LOCK" || return 0
+  if [ -f "$1" ] && [ "$(entry "$1" spawn_gen)" = "$2" ]; then
+    if [ "$#" -ge 3 ]; then
+      printf '%s\n' "$3" > "$1.tmp" && mv -f "$1.tmp" "$1"
+    else
+      rm -f "$1"
+    fi
+  fi
+  fm_lock_release "$MARK_LOCK"
 }
 
 run_due() {
-  local lock="$STATE/.closeout-due.lock" mark id now merged tried out rc why
+  local lock="$STATE/.closeout-due.lock" mark id gen now merged tried out rc why
   [ "$(head -n 1 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/auto-closeout" 2>/dev/null)" != off ] || return 0
   fm_lock_try_acquire "$lock" || return 0
   trap 'fm_lock_release "$STATE/.closeout-due.lock"' EXIT
@@ -87,11 +113,13 @@ run_due() {
     id=${mark##*/}
     id=${id%.closeout-due}
     valid_id "$id" || continue
+    gen=$(entry "$mark" spawn_gen)
     if [ -f "$STATE/$id.meta" ]; then
-      [ "$(fm_meta_get "$STATE/$id.meta" spawn_gen)" = "$(entry "$mark" spawn_gen)" ] \
-        || { rm -f "$mark"; continue; }
-    else
-      [ -f "$DATA/$id/closeout.receipt" ] || { rm -f "$mark"; continue; }
+      [ "$(fm_meta_get "$STATE/$id.meta" spawn_gen)" = "$gen" ] \
+        || { settle_mark "$mark" "$gen"; continue; }
+    elif [ ! -f "$DATA/$id/closeout.receipt" ] && [ ! -f "$DATA/$id/closeout.pending" ]; then
+      settle_mark "$mark" "$gen"
+      continue
     fi
     now=$(date +%s)
     merged=$(entry "$mark" merged_at)
@@ -99,15 +127,15 @@ run_due() {
     [ "$((now - ${merged:-0}))" -ge "${FM_CLOSEOUT_GRACE_SECS:-300}" ] || continue
     [ -z "$tried" ] || [ "$((now - tried))" -ge "${FM_CLOSEOUT_RETRY_SECS:-1800}" ] || continue
     rc=0
-    out=$("${BASH_SOURCE[0]}" "$id" --merged 2>&1 </dev/null) || rc=$?
+    out=$("${BASH_SOURCE[0]}" "$id" --merged --spawn-gen "$gen" 2>&1 </dev/null) || rc=$?
     if [ "$rc" -eq 0 ]; then
-      rm -f "$mark"
+      settle_mark "$mark" "$gen"
       continue
     fi
     why=$(printf '%s\n' "$out" | grep -m 1 -E '^(REFUSED|error|kept|closeout incomplete)' \
       || printf '%s\n' "$out" | tail -n 1)
-    printf 'merged_at=%s\nspawn_gen=%s\nattempted_at=%s\nkept=%s\n' \
-      "$merged" "$(entry "$mark" spawn_gen)" "$now" "$why" > "$mark"
+    settle_mark "$mark" "$gen" "$(printf 'merged_at=%s\nspawn_gen=%s\nattempted_at=%s\nkept=%s' \
+      "$merged" "$gen" "$now" "$why")"
     printf 'closeout kept %s: %s\n' "$id" "$why"
   done
 }
@@ -131,6 +159,7 @@ keep_merged() {
 ID=
 MERGED=0
 LEGACY=()
+EXPECT_GEN=()
 case "${1:-}" in
   --help|-h) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
   queue)
@@ -144,6 +173,9 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --merged) MERGED=1; shift ;;
     --legacy-record) LEGACY=(--legacy-record); shift ;;
+    --spawn-gen)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || usage
+      EXPECT_GEN=(--expect-spawn-gen "$2"); shift 2 ;;
     *) usage ;;
   esac
 done
@@ -168,6 +200,9 @@ if [ -f "$META" ]; then
     ship|scout) ;;
     *) refuse "$ID is a ${kind:-unrecorded} task; closeout handles ship and scout tasks only" ;;
   esac
+  if [ "${#EXPECT_GEN[@]}" -gt 0 ] && [ "$(fm_meta_get "$META" spawn_gen)" != "${EXPECT_GEN[1]}" ]; then
+    refuse "$ID's owner record is not the launch this closeout was asked for (expected spawn_gen ${EXPECT_GEN[1]}); nothing was changed"
+  fi
   if [ "$MERGED" -eq 1 ] && keep_merged; then
     exit 1
   fi
@@ -227,7 +262,7 @@ if [ -f "$META" ]; then
     refuse "the pending record for $ID could not be written; nothing was changed"
   fi
 
-  "$SCRIPT_DIR/fm-teardown.sh" "$ID" ${LEGACY[@]+"${LEGACY[@]}"} || teardown_rc=$?
+  "$SCRIPT_DIR/fm-teardown.sh" "$ID" ${LEGACY[@]+"${LEGACY[@]}"} ${EXPECT_GEN[@]+"${EXPECT_GEN[@]}"} || teardown_rc=$?
   if [ -f "$META" ]; then
     rm -f "$PENDING"
     rmdir "$DATA/$ID" 2>/dev/null

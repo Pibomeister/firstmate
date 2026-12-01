@@ -380,6 +380,74 @@ test_a_relaunch_that_merges_again_is_closed() {
   pass "a later launch that merges replaces the earlier launch's entry"
 }
 
+# stop_after_cleanup: the first receipt write kills the closeout, as a crash
+# after cleanup would.
+stop_after_cleanup() {
+  local real
+  real=$(command -v mktemp)
+  cat > "$C/fakebin/mktemp" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  */.closeout.*)
+    if [ ! -e "$C/stopped" ]; then
+      : > "$C/stopped"
+      kill -KILL "\$PPID"
+      exit 1
+    fi
+    ;;
+esac
+exec "$real" "\$@"
+SH
+  chmod +x "$C/fakebin/mktemp"
+}
+
+test_a_queued_closeout_stopped_after_cleanup_is_resumed() {
+  new_case queued-interrupted
+  stop_after_cleanup
+  queue
+  due
+  assert_present "$C/stopped" "the closeout was not stopped"
+  assert_absent "$C/state/task-x1.meta" "the cleanup did not run before the stop"
+  assert_present "$C/data/task-x1/closeout.pending" "the stop left no pending record"
+  FM_CLOSEOUT_RETRY_SECS=0 due
+  assert_present "$C/data/task-x1/closeout.receipt" "the queued closeout was dropped, not resumed: $OUT"
+  has_line 'result=complete' "the resumed closeout did not complete the receipt"
+  assert_absent "$C/data/task-x1/closeout.pending" "the pending record survived the resume"
+  assert_absent "$C/$MARK" "the finished entry stayed queued"
+  pass "a queued closeout stopped after cleanup is resumed, not dropped"
+}
+
+# relaunch_during_closeout: while closeout lists the copy's ignored files, the
+# task is relaunched (a new spawn_gen) and that launch's merge is queued.
+relaunch_during_closeout() {
+  local real
+  real=$(command -v du)
+  cat > "$C/fakebin/du" <<SH
+#!/usr/bin/env bash
+if [ ! -e "$C/relaunched" ]; then
+  : > "$C/relaunched"
+  sed 's/^spawn_gen=.*/spawn_gen=a-later-launch/' "$C/state/task-x1.meta" > "$C/meta.new"
+  mv "$C/meta.new" "$C/state/task-x1.meta"
+  FM_HOME="$C/home" FM_STATE_OVERRIDE="$C/state" "$CLOSEOUT" queue task-x1 >/dev/null 2>&1
+fi
+exec "$real" "\$@"
+SH
+  chmod +x "$C/fakebin/du"
+}
+
+test_a_relaunch_during_closeout_is_not_removed() {
+  new_case relaunch-race
+  relaunch_during_closeout
+  queue
+  due
+  assert_present "$C/relaunched" "the relaunch did not happen during the closeout"
+  assert_present "$C/state/task-x1.meta" "the later launch's owner record was removed: $OUT"
+  assert_present "$W/ignored/note" "the later launch's copy was removed: $OUT"
+  assert_grep 'spawn_gen=a-later-launch' "$C/$MARK" "the later launch's entry was lost"
+  assert_no_grep 'attempted_at=' "$C/$MARK" "the earlier attempt rewrote the later launch's entry"
+  pass "a launch that starts during a closeout is kept with its own entry"
+}
+
 test_a_home_can_turn_automatic_closeout_off() {
   new_case switched-off
   printf 'off\n' > "$C/config/auto-closeout"
@@ -396,6 +464,8 @@ fm_test_run \
   test_a_relaunched_task_drops_the_old_entry \
   test_a_relaunch_that_merges_again_is_closed \
   test_a_home_can_turn_automatic_closeout_off \
+  test_a_queued_closeout_stopped_after_cleanup_is_resumed \
+  test_a_relaunch_during_closeout_is_not_removed \
   test_landed_task_leaves_nothing_and_writes_a_receipt \
   test_a_refused_cleanup_changes_nothing \
   test_survivors_are_reported_until_a_rerun_finds_them_gone \
