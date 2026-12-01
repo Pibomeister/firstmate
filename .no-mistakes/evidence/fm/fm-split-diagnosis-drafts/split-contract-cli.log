@@ -1,0 +1,136 @@
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh direct-github disposable-project --mode direct-PR
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/direct-github/brief.md (ship, mode=direct-PR; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS direct-github: emitted contract standard; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh direct-forgejo disposable-project --mode direct-PR --forge forgejo
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/direct-forgejo/brief.md (ship, mode=direct-PR forge=forgejo; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS direct-forgejo: emitted contract standard; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh pipeline-github disposable-project --mode no-mistakes
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/pipeline-github/brief.md (ship, mode=no-mistakes; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS pipeline-github: emitted contract standard; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh pipeline-forgejo disposable-project --mode no-mistakes --forge forgejo
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/pipeline-forgejo/brief.md (ship, mode=no-mistakes forge=forgejo; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS pipeline-forgejo: emitted contract standard; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh manual disposable-project --mode no-mistakes --pr manual
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/manual/brief.md (ship, mode=no-mistakes pr=manual; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS manual: emitted contract manual; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh local-only disposable-project --mode local-only
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/local-only/brief.md (ship, mode=local-only; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS local-only: emitted contract absent; rule occurrences=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh direct-gerrit disposable-project --mode direct-PR --forge gerrit
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/direct-gerrit/brief.md (ship, mode=direct-PR forge=gerrit shape=squash; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS direct-gerrit: emitted contract absent; rule occurrences=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh pipeline-gerrit disposable-project --mode no-mistakes --forge gerrit
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/pipeline-gerrit/brief.md (ship, mode=no-mistakes forge=gerrit shape=squash; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS pipeline-gerrit: emitted contract absent; rule occurrences=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh external disposable-project --mode direct-PR --forge external
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/external/brief.md (ship, mode=direct-PR forge=external; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS external: emitted contract absent; rule occurrences=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh scout disposable-project --scout
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/scout/brief.md (scout; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+PASS scout: emitted contract absent; rule occurrences=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh promote-direct disposable-project --scout
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-direct/brief.md (scout; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+$ FM_HOME=<disposable-home> git init -q /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/disposable-project
+exit=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-promote.sh promote-direct --mode direct-PR --yolo off
+promoted promote-direct to ship mode=direct-PR yolo=off (teardown protection restored)
+wrote ship instructions for mode=direct-PR: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-direct/ship-instructions.md
+next: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home bin/fm-send.sh fm-promote-direct "$(cat /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-direct/ship-instructions.md)"
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  do not start another foreground checkpoint. The Stop hook re-arms a persistent watcher or allows this turn to end. Poll a checkpoint only while it is still running, then stop.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+exit=0
+
+PASS promote-direct: emitted and persisted contract standard; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh promote-pipeline disposable-project --scout
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-pipeline/brief.md (scout; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-promote.sh promote-pipeline --mode no-mistakes --yolo off
+promoted promote-pipeline to ship mode=no-mistakes yolo=off (teardown protection restored)
+wrote ship instructions for mode=no-mistakes: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-pipeline/ship-instructions.md
+next: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home bin/fm-send.sh fm-promote-pipeline "$(cat /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-pipeline/ship-instructions.md)"
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 4s) - full banner already printed this episode.
+exit=0
+
+PASS promote-pipeline: emitted and persisted contract standard; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh promote-forgejo disposable-project --scout
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-forgejo/brief.md (scout; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-promote.sh promote-forgejo --mode no-mistakes --yolo off
+promoted promote-forgejo to ship mode=no-mistakes yolo=off forge=forgejo (teardown protection restored)
+wrote ship instructions for mode=no-mistakes forge=forgejo: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-forgejo/ship-instructions.md
+next: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home bin/fm-send.sh fm-promote-forgejo "$(cat /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-forgejo/ship-instructions.md)"
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 9s) - full banner already printed this episode.
+exit=0
+
+PASS promote-forgejo: emitted and persisted contract standard; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh promote-manual disposable-project --scout
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-manual/brief.md (scout; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-promote.sh promote-manual --mode no-mistakes --yolo off
+promoted promote-manual to ship mode=no-mistakes yolo=off pr=manual (teardown protection restored)
+wrote ship instructions for mode=no-mistakes pr=manual: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-manual/ship-instructions.md
+next: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home bin/fm-send.sh fm-promote-manual "$(cat /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-manual/ship-instructions.md)"
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 12s) - full banner already printed this episode.
+exit=0
+
+PASS promote-manual: emitted and persisted contract manual; rule occurrences=1
+
+$ FM_HOME=<disposable-home> bash bin/fm-brief.sh promote-local disposable-project --scout
+scaffolded: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-local/brief.md (scout; replace {TASK} and {FIRSTMATE_SPEC})
+exit=0
+
+$ FM_HOME=<disposable-home> bash bin/fm-promote.sh promote-local --mode local-only --yolo off
+promoted promote-local to ship mode=local-only yolo=off (teardown protection restored)
+wrote ship instructions for mode=local-only: /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-local/ship-instructions.md
+next: FM_HOME=/home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home bin/fm-send.sh fm-promote-local "$(cat /home/epicazo/.no-mistakes/worktrees/bf7c9445e611/01M8SC9FV0V824KYTS25DHZ226/.split-dod-live-elvif_9i/home/data/promote-local/ship-instructions.md)"
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 15s) - full banner already printed this episode.
+exit=0
+
+PASS promote-local: emitted and persisted contract absent; rule occurrences=0
+
+Disposable homes and project records removed on context exit.
