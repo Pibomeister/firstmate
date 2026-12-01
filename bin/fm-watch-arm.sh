@@ -55,7 +55,10 @@
 # stale-beacon or dead-pid holder either self-heals (the fresh child steals the
 # dead lock per the singleton self-eviction/steal path and is confirmed) or this
 # returns the FAILED line. On started it waits the child while its beacon stays
-# under fm_watcher_stall_bound and propagates the wake reason; on attached it
+# under fm_watcher_stall_bound and propagates the wake reason. That wait blocks
+# on the child rather than polling it: the wake is seen the moment the child
+# exits, and a side watchdog checks the stall bound every
+# FM_ARM_STALL_CHECK_SECS whole seconds (default 5). On attached it
 # stays live across identity-matched successors. Once
 # attached, a stale beacon alone does not end the followed cycle: while that
 # holder is alive and the lock still names it under the same identity, the arm
@@ -221,6 +224,14 @@ esac
 [ "$SUCCESSOR_CONFIRM_TIMEOUT" -gt 0 ] || SUCCESSOR_CONFIRM_TIMEOUT=$ARM_CONFIRM_DEFAULT
 # Poll interval while attached to an existing healthy watcher.
 ATTACH_POLL=${FM_ARM_ATTACH_POLL:-0.5}
+# Whole seconds between stall checks while the arm waits on the watcher it
+# started; that wait itself returns the moment the watcher exits.
+STALL_CHECK=${FM_ARM_STALL_CHECK_SECS:-5}
+case "$STALL_CHECK" in
+  ''|*[!0-9]*) STALL_CHECK=5 ;;
+  *) STALL_CHECK=$((10#$STALL_CHECK)) ;;
+esac
+[ "$STALL_CHECK" -gt 0 ] || STALL_CHECK=5
 # The beacon age at which the watcher's own re-arm evicts a live holder; an
 # attached arm follows a slow holder up to it (attach_and_wait).
 STALL_BOUND=$(fm_watcher_stall_bound)
@@ -930,7 +941,19 @@ fi
 # wake exit propagates out so the harness re-notifies firstmate.
 child=
 child_out=
+OWNED_STALL_WATCHDOG=
+OWNED_STALL_MARK=
+# stop_owned_stall_watchdog: end the side watchdog wait_owned_child starts.
+stop_owned_stall_watchdog() {
+  [ -n "$OWNED_STALL_WATCHDOG" ] || return 0
+  kill "$OWNED_STALL_WATCHDOG" 2>/dev/null || true
+  wait "$OWNED_STALL_WATCHDOG" 2>/dev/null || true
+  OWNED_STALL_WATCHDOG=
+}
+
 cleanup_child() {
+  stop_owned_stall_watchdog
+  [ -z "$OWNED_STALL_MARK" ] || rm -f "$OWNED_STALL_MARK" 2>/dev/null || true
   if [ -n "$child" ] && fm_pid_alive "$child"; then
     if fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$child" "$FM_HOME"; then
       cycle_watcher_identity=$FM_WATCHER_MATCHED_IDENTITY
@@ -1079,36 +1102,74 @@ owned_child_finished() {
   return "$status"
 }
 
-# owned_child_running: 0 while the started watcher has not exited. `kill -0`
-# also succeeds on an exited child this shell has not reaped yet, so read its
-# process state instead.
-owned_child_running() {
-  case "$(ps -o stat= -p "$child" 2>/dev/null)" in
-    '' | Z*) return 1 ;;
-  esac
-  return 0
+# owned_stall_watchdog <mark>: runs in its own subshell beside the arm's wait on
+# the watcher it started. It tests that watcher against the stall bound, then
+# again every STALL_CHECK seconds; on a stall it records the beacon age in
+# <mark> and sends the arm ALRM. It ends with the watcher or the arm, or on
+# TERM, and signals nothing but the arm.
+owned_stall_watchdog() {
+  local mark=$1 nap=''
+  trap - HUP INT ALRM
+  trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
+  while fm_pid_alive "$child" && fm_pid_alive "$ARM_PID"; do
+    if fm_watcher_stalled "$STATE" "$WATCH" "$child" "$FM_HOME" 0 own; then
+      printf '%s\n' "$FM_WATCHER_STALL_AGE" > "$mark"
+      kill -ALRM "$ARM_PID" 2>/dev/null
+      exit 0
+    fi
+    sleep "$STALL_CHECK" &
+    nap=$!
+    wait "$nap"
+    nap=
+  done
+  exit 0
 }
 
 # wait_owned_child: wait for the started watcher, but stop it (and everything
 # under it) once its beacon reaches the stall bound while it still holds this
 # home's lock, exactly as the attached path gives up on a stalled holder.
+# The arm blocks in one `wait`, so it spends nothing while the watcher runs and
+# sees a wake the moment the watcher exits; only the side watchdog above
+# checks the stall bound, which interrupts that wait with ALRM.
 # Returns the watcher's exit status, or exits the arm with a typed FAILED line.
 wait_owned_child() {
-  local age
-  while owned_child_running; do
-    if fm_watcher_stalled "$STATE" "$WATCH" "$child" "$FM_HOME" 0 own; then
-      age=$FM_WATCHER_STALL_AGE
-      trap - HUP TERM INT
-      cycle_log_append unknown unknown started-holder-stalled none
-      consume_child_output
-      cleanup_child
-      wait "$child" 2>/dev/null || true
-      echo "watcher: FAILED - started watcher pid=$child stalled (beacon ${age}s at or past hard bound ${STALL_BOUND}s)"
-      exit 1
+  local age mark rc
+  mark="${child_out:-$STATE/.watch-arm-output.$ARM_PID}.stall"
+  rm -f "$mark"
+  OWNED_STALL_MARK=$mark
+  # Installed before the watchdog starts, so its ALRM can never find the
+  # default action (which would end the arm).
+  trap 'OWNED_STALL_SIGNALLED=1' ALRM
+  owned_stall_watchdog "$mark" &
+  OWNED_STALL_WATCHDOG=$!
+  while :; do
+    OWNED_STALL_SIGNALLED=0
+    rc=0
+    wait "$child" || rc=$?
+    # The watchdog writes its mark before it signals, so only the mark means a
+    # stall. Any other ALRM interrupts the wait without ending the watcher.
+    [ ! -s "$mark" ] || break
+    if [ "$OWNED_STALL_SIGNALLED" != 1 ] || [ "$rc" -le 128 ] || ! fm_pid_alive "$child"; then
+      break
     fi
-    sleep "$ATTACH_POLL"
   done
-  wait "$child"
+  stop_owned_stall_watchdog
+  trap - ALRM
+  if [ -s "$mark" ]; then
+    age=$(cat "$mark" 2>/dev/null)
+    rm -f "$mark"
+    OWNED_STALL_MARK=
+    trap - HUP TERM INT
+    cycle_log_append unknown unknown started-holder-stalled none
+    consume_child_output
+    cleanup_child
+    wait "$child" 2>/dev/null || true
+    echo "watcher: FAILED - started watcher pid=$child stalled (beacon ${age}s at or past hard bound ${STALL_BOUND}s)"
+    exit 1
+  fi
+  rm -f "$mark"
+  OWNED_STALL_MARK=
+  return "$rc"
 }
 
 # Verify the outcome: poll until this child is the confirmed healthy watcher, or
