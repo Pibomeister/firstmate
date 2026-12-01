@@ -1,0 +1,203 @@
+
+======== real host status uses CPU-scaled hard cap and fixed soft defaults ========
+oracle: getconf/sysctl ncpu=16 => load_ceiling stays 16, hard_load_ceiling=32 (max of 16 and 2*ncpu) (getconf=16 sysctl_ncpu=16)
+status exit=0
+status: test-queue: slots=2 load_ceiling=16 load1=170.42 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/real-spool hard_load_ceiling=32
+independent loadavg before=170.42 after=170.42
+PASS  real status load_ceiling=16 hard_load_ceiling=32 slots=2 matches getconf/sysctl ncpu=16 => load_ceiling stays 16, hard_load_ceiling=32 (max of 16 and 2*ncpu)
+PASS  real status load1=170.42 matches an independent sysctl vm.loadavg sample
+
+======== CPU seam: hard cap is 2*cpus, soft ceiling stays 16, bad counts fall back ========
+cpus=16 exit=0 test-queue: slots=2 load_ceiling=16 load1=170.42 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/cpu-16 hard_load_ceiling=32
+PASS  cpus=16 -> load_ceiling=16 hard_load_ceiling=32
+cpus=32 exit=0 test-queue: slots=2 load_ceiling=16 load1=170.42 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/cpu-32 hard_load_ceiling=64
+PASS  cpus=32 -> load_ceiling=16 hard_load_ceiling=64
+cpus=8 exit=0 test-queue: slots=2 load_ceiling=16 load1=170.42 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/cpu-8 hard_load_ceiling=16
+PASS  cpus=8 -> load_ceiling=16 hard_load_ceiling=16
+cpus=1 exit=0 test-queue: slots=2 load_ceiling=16 load1=170.42 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/cpu-1 hard_load_ceiling=16
+PASS  cpus=1 -> load_ceiling=16 hard_load_ceiling=16
+cpus=0 exit=0 test-queue: slots=2 load_ceiling=16 load1=170.42 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/cpu-0 hard_load_ceiling=32
+PASS  cpus=0 -> load_ceiling=16 hard_load_ceiling=32
+cpus=not-a-num exit=0 test-queue: slots=2 load_ceiling=16 load1=170.42 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/cpu-not-a-num hard_load_ceiling=32
+PASS  cpus=not-a-num -> load_ceiling=16 hard_load_ceiling=32
+cpus=08 exit=0 test-queue: slots=2 load_ceiling=16 load1=170.42 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/cpu-08 hard_load_ceiling=32
+PASS  cpus=08 -> load_ceiling=16 hard_load_ceiling=32
+cpus=100000 exit=0 test-queue: slots=2 load_ceiling=16 load1=171.27 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/cpu-100000 hard_load_ceiling=32
+PASS  cpus=100000 -> load_ceiling=16 hard_load_ceiling=32
+
+======== explicit ceiling clamp and fail-closed config ========
+high load_ceiling only: test-queue: slots=2 load_ceiling=50 load1=171.27 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/clamp-spool hard_load_ceiling=50
+PASS  unset hard_load_ceiling rises to explicit load_ceiling 50
+low hard only: test-queue: slots=2 load_ceiling=10 load1=171.27 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/clamp-spool hard_load_ceiling=10
+PASS  unset load_ceiling drops to explicit hard_load_ceiling 10
+contradictory ceilings exit=125 stderr=fm-test-queue: hard_load_ceiling (10) must not be below load_ceiling (20)
+PASS  hard_load_ceiling below load_ceiling exits 125
+bad hard admit exit=125 stdout= stderr=fm-test-queue: hard_load_ceiling must be a positive number, got 'bad'
+PASS  invalid hard_load_ceiling refuses admit with exit 125
+
+======== calm admit returns immediately and does not arm the cooldown ========
+[calm] exit=0
+[calm] stdout: test-queue-admit: verdict=admit reason=ok load1=5 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+PASS  calm load 5 admits with the configured remote hosts
+PASS  a first calm admit does not stamp last-admit
+[calm2] exit=0
+[calm2] stdout: test-queue-admit: verdict=admit reason=ok load1=5 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+PASS  a second calm admit also returns immediately
+
+======== overload admit defers with exit 75 and names the configured hosts ========
+[hot] exit=75
+[hot] stdout: test-queue-admit: verdict=defer reason=load load1=40 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+[hot] stderr: fm-test-queue: deferring no-mistakes:hot: load 40 is at or above hard_load_ceiling 32; wait or route to remote_hosts (m4-pro,zflow,hetzner-test)
+PASS  load 40 defers exit 75 and names m4-pro, zflow, hetzner-test
+
+======== admit --wait times out while the host stays hot ========
+[timeout] exit=75
+[timeout] stdout: test-queue-admit: verdict=defer reason=timeout load1=40 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+[timeout] stderr: fm-test-queue: waiting to admit no-mistakes:timeout: load 40 is at or above hard_load_ceiling 32 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+fm-test-queue: timed out waiting to admit no-mistakes:timeout after 1s: load 40 is at or above hard_load_ceiling 32; route to remote_hosts (m4-pro,zflow,hetzner-test) or retry later
+timeout elapsed=1.419s
+PASS  admit --wait --timeout 1 exits 75 after about 1s while load stays at 40
+
+======== admit --wait admits once load falls below the hard cap ========
+recover exit=0 stdout=test-queue-admit: verdict=admit reason=ok load1=5 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool stderr=fm-test-queue: waiting to admit no-mistakes:recover: load 40 is at or above hard_load_ceiling 32 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+PASS  admit --wait admits when load falls from 40 to 5
+
+======== two parked waiters stagger when load falls, and a new calm admit does not ========
+release first-observation=one t_first=1796145175.007
+release-a stdout= stderr=fm-test-queue: waiting to admit release-a: load 40 is at or above hard_load_ceiling 32 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+fm-test-queue: waiting to admit release-a: admit cooldown active (2s remaining at load 10 below load_ceiling 16) (configured remote_hosts: m4-pro,zflow,hetzner-test)
+release-b stdout=test-queue-admit: verdict=admit reason=ok load1=10 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool stderr=fm-test-queue: waiting to admit release-b: load 40 is at or above hard_load_ceiling 32 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+PASS  release: only one parked waiter admitted on the releasing poll
+PASS  release: the other waiter is held by admit cooldown
+[release-fresh] exit=0
+[release-fresh] stdout: test-queue-admit: verdict=admit reason=ok load1=10 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+PASS  release: a new admit that has not waited returns immediately below load_ceiling
+release waiter exits a=0 b=0 elapsed=2.269s
+PASS  release: both parked waiters eventually admit at load 10
+equal first-observation=one t_first=1796145177.413
+equal-a stdout= stderr=fm-test-queue: waiting to admit equal-a: load 40 is at or above hard_load_ceiling 16 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+fm-test-queue: waiting to admit equal-a: admit cooldown active (2s remaining at load 10 below load_ceiling 16) (configured remote_hosts: m4-pro,zflow,hetzner-test)
+equal-b stdout=test-queue-admit: verdict=admit reason=ok load1=10 hard_load_ceiling=16 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool stderr=fm-test-queue: waiting to admit equal-b: load 40 is at or above hard_load_ceiling 16 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+PASS  equal: only one parked waiter admitted on the releasing poll
+PASS  equal: the other waiter is held by admit cooldown
+[equal-fresh] exit=0
+[equal-fresh] stdout: test-queue-admit: verdict=admit reason=ok load1=10 hard_load_ceiling=16 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+PASS  equal: a new admit that has not waited returns immediately below load_ceiling
+equal waiter exits a=0 b=0 elapsed=2.11s
+PASS  equal: both parked waiters eventually admit at load 10
+band first-observation=one t_first=1796145180.071
+band-a stdout= stderr=fm-test-queue: waiting to admit band-a: load 40 is at or above hard_load_ceiling 32 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+fm-test-queue: waiting to admit band-a: admit cooldown active (1s remaining at load 20 >= load_ceiling 16) (configured remote_hosts: m4-pro,zflow,hetzner-test)
+band-b stdout=test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool stderr=fm-test-queue: waiting to admit band-b: load 40 is at or above hard_load_ceiling 32 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+PASS  band: only one parked waiter admitted on the releasing poll
+PASS  band: the other waiter is held by admit cooldown
+[band-fresh] exit=0
+[band-fresh] stdout: test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+FAIL  band: fresh busy-band admit did not defer (rc=0 out=test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool)
+band waiter exits a=0 b=0 elapsed=3.65s
+PASS  band: both parked waiters eventually admit at load 20
+
+======== busy-band cooldown and cooldown 0 ========
+[band1] exit=0
+[band1] stdout: test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+[band2] exit=75
+[band2] stdout: test-queue-admit: verdict=defer reason=cooldown load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+[band2] stderr: fm-test-queue: deferring no-mistakes:band-second: admit cooldown active (1s remaining at load 20 >= load_ceiling 16); wait or route to remote_hosts (m4-pro,zflow,hetzner-test)
+PASS  second immediate busy-band admit defers on cooldown
+[band-wait] exit=0
+[band-wait] stdout: test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+[band-wait] stderr: fm-test-queue: waiting to admit no-mistakes:band-wait: admit cooldown active (1s remaining at load 20 >= load_ceiling 16) (configured remote_hosts: m4-pro,zflow,hetzner-test)
+PASS  waiting busy-band admit succeeds once the cooldown clears
+[noc1] exit=0
+[noc1] stdout: test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+[noc2] exit=0
+[noc2] stdout: test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+PASS  admit_cooldown=0 lets two busy-band admits through together
+
+======== broken load probe admits with a warning ========
+[probe] exit=0
+[probe] stdout: test-queue-admit: verdict=admit reason=probe-unavailable load1=unknown hard_load_ceiling=32 remote_hosts=none spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+[probe] stderr: fm-test-queue: warning: load probe failed; admitting no-mistakes:probe
+PASS  an unreadable load probe admits and warns instead of stalling
+
+======== TERM while waiting exits 143 ========
+signal exit=143
+PASS  TERM during admit --wait exits 143
+
+======== usage errors exit 2 and do not admit ========
+[usage --timeout 5] exit=2
+[usage --timeout 5] stdout: <empty>
+[usage --timeout 5] stderr: usage: fm-test-queue.sh run [--label <text>] -- <command> [args...] | admit [--wait [--timeout <secs>]] [--label <text>] | status | --help
+PASS  admit --timeout 5 exits 2
+[usage --wait --timeout nope] exit=2
+[usage --wait --timeout nope] stdout: <empty>
+[usage --wait --timeout nope] stderr: usage: fm-test-queue.sh run [--label <text>] -- <command> [args...] | admit [--wait [--timeout <secs>]] [--label <text>] | status | --help
+PASS  admit --wait --timeout nope exits 2
+[usage --bogus] exit=2
+[usage --bogus] stdout: <empty>
+[usage --bogus] stderr: usage: fm-test-queue.sh run [--label <text>] -- <command> [args...] | admit [--wait [--timeout <secs>]] [--label <text>] | status | --help
+PASS  admit --bogus exits 2
+
+======== hard cap holds even the reserved slot; the busy band stays serial ========
+PASS  a heavy run does not start while load 40 is at or above hard_load_ceiling 32
+[status-hot] exit=0
+[status-hot] stdout: test-queue: slots=2 load_ceiling=16 load1=40 serving=0 waiting=1 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/run-spool hard_load_ceiling=32
+waiting position=1 ticket=1 pid=10071 age=1s task=- label=first
+PASS  status shows the hot run waiting, with the reserved slot still closed
+PASS  the reserved slot starts once load falls below the hard cap and stays at or above the soft ceiling
+PASS  the second local slot stays closed at load 20, so high-load execution stays serial
+[status-band] exit=0
+[status-band] stdout: test-queue: slots=2 load_ceiling=16 load1=20 serving=1 waiting=1 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/run-spool hard_load_ceiling=32
+serving ticket=1 pid=10071 age=1s task=- label=first
+waiting position=1 ticket=2 pid=12460 age=0s task=- label=second
+busy-band status: test-queue: slots=2 load_ceiling=16 load1=20 serving=1 waiting=1 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/run-spool hard_load_ceiling=32
+serving ticket=1 pid=10071 age=1s task=- label=first
+waiting position=1 ticket=2 pid=12460 age=0s task=- label=second
+PASS  status shows one serving run and one waiting run inside the busy band
+PASS  the second run starts once load falls below load_ceiling
+held exits first=0 second=0
+PASS  both heavy runs finish and return their own status after the line releases them
+
+======== unlisted project cannot offload out of the hard cap ========
+FAIL  unlisted project escaped the hard cap (started=no ssh=-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 zflow bash -s -- e5f57552f7360d0f09a1a193667e15ac908e960d87040ea86129255b84abf5d2 'Eduardos-MacBook-Pro-2.local' 16251)
+unlisted stderr: fm-test-queue: no remote prepared; using local admission
+fm-test-queue: ticket 1, position 1: load 45 is not below hard_load_ceiling 32
+PASS  the unlisted project runs in its own checkout once load falls below the cap
+
+======== load above the hard cap offloads a listed project to the first reachable host ========
+offload exit=0 stdout=offloaded-under-hard-cap
+offload stderr: fm-test-queue: syncing snapshot delta to zflow
+fm-test-queue: offloading to zflow (verified snapshot of /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-admit-live.olaEhF/firstmate-repo)
+ssh hosts: unreachable
+zflow
+zflow
+zflow
+zflow
+PASS  load 45 routes a listed project to zflow after unreachable refuses, and the command output returns
+
+======== offload threshold stays 8 even when the CPU count would have scaled it ========
+load 8 on 32 cpus exit=0 stdout=held-at-8 stderr= ssh_bytes=       0
+PASS  load 8 on a 32-CPU host stays local; offload_threshold did not scale to 16
+load 9 on 32 cpus exit=0 stdout=routed-at-9 stderr=fm-test-queue: no remote prepared; using local admission
+PASS  load 9 on a 32-CPU host still tries the remote, so the threshold stayed at 8, then falls back locally
+
+======== worker brief tells a new no-mistakes run to admit, and that command waits ========
+github brief bytes=10362
+PASS  a github no-mistakes definition of done names admit --wait --timeout 300 and the exit-75 stop
+PASS  a gerrit no-mistakes definition of done names the same admit gate
+PASS  a direct-PR brief does not insert the no-mistakes admission gate
+hostile command: {run-worktree}/bin/fm-test-queue.sh admit --wait --timeout 300 --label no-mistakes:a\;touch\ pwned\$\(touch\ pwned2\) extract_rc=0
+PASS  the brief's admit command quotes a hostile task id; the semicolon and command substitution did not run
+hostile admit exit=0 stdout=test-queue-admit: verdict=admit reason=ok load1=5 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/brief-spool stderr=fm-test-queue: waiting to admit no-mistakes:a;touch pwned$(touch pwned2): load 40 is at or above hard_load_ceiling 32 (configured remote_hosts: m4-pro,zflow,hetzner-test)
+PASS  the exact admit command from the worker brief waits, then admits when load falls
+[brief-defer] exit=75
+[brief-defer] stdout: test-queue-admit: verdict=defer reason=load load1=40 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/brief-spool
+[brief-defer] stderr: fm-test-queue: deferring no-mistakes:live-task: load 40 is at or above hard_load_ceiling 32; wait or route to remote_hosts (m4-pro,zflow,hetzner-test)
+PASS  a non-waiting admit on a hot host exits 75 with a deferral line the worker is told to record
+
+======== help names admit and the hard cap ========
+PASS  fm-test-queue.sh --help documents admit and hard_load_ceiling
+
+failures=2
+LIVE_FAIL
+DRIVER_EXIT=1

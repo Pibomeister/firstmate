@@ -1,0 +1,2 @@
+test-queue-admit: verdict=defer reason=load load1=40 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool
+fm-test-queue: deferring no-mistakes:hot: load 40 is at or above hard_load_ceiling 32; wait or route to remote_hosts (m4-pro,zflow,hetzner-test)

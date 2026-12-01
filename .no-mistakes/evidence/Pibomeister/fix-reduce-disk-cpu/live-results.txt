@@ -1,0 +1,59 @@
+pass real status load_ceiling=16 hard_load_ceiling=32 slots=2 matches getconf/sysctl ncpu=16 => load_ceiling stays 16, hard_load_ceiling=32 (max of 16 and 2*ncpu)
+pass real status load1=170.42 matches an independent sysctl vm.loadavg sample
+pass cpus=16 -> load_ceiling=16 hard_load_ceiling=32
+pass cpus=32 -> load_ceiling=16 hard_load_ceiling=64
+pass cpus=8 -> load_ceiling=16 hard_load_ceiling=16
+pass cpus=1 -> load_ceiling=16 hard_load_ceiling=16
+pass cpus=0 -> load_ceiling=16 hard_load_ceiling=32
+pass cpus=not-a-num -> load_ceiling=16 hard_load_ceiling=32
+pass cpus=08 -> load_ceiling=16 hard_load_ceiling=32
+pass cpus=100000 -> load_ceiling=16 hard_load_ceiling=32
+pass unset hard_load_ceiling rises to explicit load_ceiling 50
+pass unset load_ceiling drops to explicit hard_load_ceiling 10
+pass hard_load_ceiling below load_ceiling exits 125
+pass invalid hard_load_ceiling refuses admit with exit 125
+pass calm load 5 admits with the configured remote hosts
+pass a first calm admit does not stamp last-admit
+pass a second calm admit also returns immediately
+pass load 40 defers exit 75 and names m4-pro, zflow, hetzner-test
+pass admit --wait --timeout 1 exits 75 after about 1s while load stays at 40
+pass admit --wait admits when load falls from 40 to 5
+pass release: only one parked waiter admitted on the releasing poll
+pass release: the other waiter is held by admit cooldown
+pass release: a new admit that has not waited returns immediately below load_ceiling
+pass release: both parked waiters eventually admit at load 10
+pass equal: only one parked waiter admitted on the releasing poll
+pass equal: the other waiter is held by admit cooldown
+pass equal: a new admit that has not waited returns immediately below load_ceiling
+pass equal: both parked waiters eventually admit at load 10
+pass band: only one parked waiter admitted on the releasing poll
+pass band: the other waiter is held by admit cooldown
+fail band: fresh busy-band admit did not defer (rc=0 out=test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow,hetzner-test spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-live.olaEhF/admit-spool)
+pass band: both parked waiters eventually admit at load 20
+pass second immediate busy-band admit defers on cooldown
+pass waiting busy-band admit succeeds once the cooldown clears
+pass admit_cooldown=0 lets two busy-band admits through together
+pass an unreadable load probe admits and warns instead of stalling
+pass TERM during admit --wait exits 143
+pass admit --timeout 5 exits 2
+pass admit --wait --timeout nope exits 2
+pass admit --bogus exits 2
+pass a heavy run does not start while load 40 is at or above hard_load_ceiling 32
+pass status shows the hot run waiting, with the reserved slot still closed
+pass the reserved slot starts once load falls below the hard cap and stays at or above the soft ceiling
+pass the second local slot stays closed at load 20, so high-load execution stays serial
+pass status shows one serving run and one waiting run inside the busy band
+pass the second run starts once load falls below load_ceiling
+pass both heavy runs finish and return their own status after the line releases them
+fail unlisted project escaped the hard cap (started=no ssh=-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 zflow bash -s -- e5f57552f7360d0f09a1a193667e15ac908e960d87040ea86129255b84abf5d2 'Eduardos-MacBook-Pro-2.local' 16251)
+pass the unlisted project runs in its own checkout once load falls below the cap
+pass load 45 routes a listed project to zflow after unreachable refuses, and the command output returns
+pass load 8 on a 32-CPU host stays local; offload_threshold did not scale to 16
+pass load 9 on a 32-CPU host still tries the remote, so the threshold stayed at 8, then falls back locally
+pass a github no-mistakes definition of done names admit --wait --timeout 300 and the exit-75 stop
+pass a gerrit no-mistakes definition of done names the same admit gate
+pass a direct-PR brief does not insert the no-mistakes admission gate
+pass the brief's admit command quotes a hostile task id; the semicolon and command substitution did not run
+pass the exact admit command from the worker brief waits, then admits when load falls
+pass a non-waiting admit on a hot host exits 75 with a deferral line the worker is told to record
+pass fm-test-queue.sh --help documents admit and hard_load_ceiling

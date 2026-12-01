@@ -1,0 +1,9 @@
+holder exit=0 stdout=test-queue-admit: verdict=admit reason=ok load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-retry.2u7oD9/spool
+follower exit=75 stdout=test-queue-admit: verdict=defer reason=cooldown load1=20 hard_load_ceiling=32 remote_hosts=m4-pro,zflow spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-admit-retry.2u7oD9/spool stderr=fm-test-queue: deferring follower: admit cooldown active (8s remaining at load 20 >= load_ceiling 16); wait or route to remote_hosts (m4-pro,zflow)
+PASS  a fresh admit at load 20 defers while the 8s busy-band cooldown is still active
+unlisted stderr: fm-test-queue: ticket 1, position 1: load 45 is not below hard_load_ceiling 32
+unlisted ssh log bytes=0
+PASS  webapp, which is not on the offload list, waits on the hard cap and never opens SSH
+PASS  unlisted webapp starts locally in /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-admit-retry.2u7oD9/webapp once load falls to 10
+unlisted exit=0
+failures=0

@@ -1,0 +1,5 @@
+Two FAIL lines in live-results.txt are driver setup mistakes, not product failures. Both were re-driven and passed; see live-retry.txt.
+
+1. band-fresh. The parked waiter already reported "1s remaining" on a 2s cooldown before the fresh admit ran, so the cooldown had expired and an admit at load 20 correctly returned verdict=admit. The re-drive used an 8s cooldown and the fresh admit exited 75 with reason=cooldown while 8s remained.
+
+2. unlisted project. The first run's working directory was this firstmate checkout, which is on the offload list, so SSH was attempted and then local admission waited ("no remote prepared"). The re-drive used a webapp checkout that is not on the list: the hard-cap wait was logged, the SSH log stayed empty, and the command started locally only after the load fell to 10.
