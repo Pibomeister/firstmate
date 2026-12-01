@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# fm-fmd-check.sh - upstream-sync contract check for the fmd sidecar.
+# fm-fmd-check.sh - contract check for the opt-in fmd sidecar.
 #
-# Run this for every upstream sync batch before the batch merges.
+# Run this after every change to the supervision scripts or fmd/, and
+# before any home sets config/supervision to shadow or fmd.
 # It proves three things without touching live fleet state:
-#   1. Each upstream-owned script (fm-watch.sh, fm-crew-state.sh,
+#   1. Each shared supervision script (fm-watch.sh, fm-crew-state.sh,
 #      fm-spawn.sh) carries at most one fmd seam line.
 #   2. fmd's open-decisions output matches bin/fm-classify-lib.sh's
 #      status_open_decisions on every fixture under fmd/fixtures/, once
@@ -13,7 +14,8 @@
 # Usage: bin/fm-fmd-check.sh [--home <FM_HOME>] [--build]
 #   --home   Home whose config/supervision mode is reported.
 #            Defaults to $FM_HOME, then this checkout.
-#   --build  Build fmd with cargo first (debug profile) when cargo exists.
+#   --build  Build fmd with cargo first (release profile, the one the seam
+#            prefers) when cargo exists.
 #
 # Without --build the check uses the binary fm_fmd_bin resolves.
 # Without cargo, --build is a no-op and the resolved binary is used.
@@ -21,7 +23,8 @@
 # and exits 0, because bash alone is a complete supported posture.
 # A shadow or fmd home with no usable binary fails, because that home
 # asked for fmd and silently falling back would hide the drift.
-# With cargo present and no binary, the check builds the debug binary.
+# With cargo present and no binary, the check builds the release binary.
+# A failed build prints cargo's diagnostics and exits 1.
 set -u
 
 SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)" || exit 1
@@ -32,7 +35,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --home) [ $# -ge 2 ] || { printf 'fm-fmd-check: --home needs a value\n' >&2; exit 2; }; HOME_ARG=$2; shift 2 ;;
     --build) BUILD=1; shift ;;
-    --help|-h) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --help|-h) sed -n '2,27p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) printf 'fm-fmd-check: unknown argument %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -46,7 +49,7 @@ done
 fail=0
 mode=$(fm_fmd_mode "$HOME_ARG")
 
-# 1. Seam budget on upstream-owned scripts.
+# 1. Seam budget on the shared supervision scripts.
 for script in fm-watch.sh fm-crew-state.sh fm-spawn.sh; do
   count=$(grep -c 'fm-fmd-seam' "$SCRIPT_DIR/$script" 2>/dev/null) || count=0
   if [ "$count" -gt 1 ]; then
@@ -58,7 +61,7 @@ done
 # Resolve or build the binary.
 bin_path=$(fm_fmd_bin)
 if command -v cargo >/dev/null 2>&1 && { [ "$BUILD" = 1 ] || [ -z "$bin_path" ]; }; then
-  if ! cargo build --manifest-path "$ROOT/fmd/Cargo.toml" >/dev/null 2>&1; then
+  if ! cargo build --release --manifest-path "$ROOT/fmd/Cargo.toml" >/dev/null; then
     printf 'fm-fmd-check: FAIL cargo build of fmd/\n' >&2
     exit 1
   fi

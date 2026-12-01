@@ -455,7 +455,7 @@ It selects whether the opt-in fmd Rust sidecar participates in supervision for t
 A missing file or any other value means `legacy`, so the bash watcher stays the default and the fallback.
 In `shadow`, bash stays authoritative and fmd output may be compared against it.
 In `fmd`, a bash caller may defer only when `bin/fm-fmd-seam.sh` also finds a usable fmd binary.
-`bin/fm-fmd-seam.sh` owns the reader contract for bash, and [fmd/README.md](../fmd/README.md) owns the sidecar build and its upstream-sync check.
+`bin/fm-fmd-seam.sh` owns the reader contract for bash, and [fmd/README.md](../fmd/README.md) owns the sidecar build and its contract check.
 
 ## Warm-cache compaction (config/warm-compact)
 

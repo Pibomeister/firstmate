@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Behavior tests for the fmd sidecar seam and upstream-sync check.
+# Behavior tests for the fmd sidecar seam and contract check.
 #
 # The seam (bin/fm-fmd-seam.sh) is exercised directly.
 # Parity against bin/fm-classify-lib.sh runs through the public check
@@ -11,12 +11,12 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=bin/fm-fmd-seam.sh
+. "$ROOT/bin/fm-fmd-seam.sh"
 
 test_mode_defaults_to_legacy() {
   local home mode
   home=$(mktemp -d "${TMPDIR:-/tmp}/fm-fmd-test.XXXXXX") || fail "mktemp"
-  # shellcheck source=bin/fm-fmd-seam.sh
-  . "$ROOT/bin/fm-fmd-seam.sh"
   mode=$(fm_fmd_mode "$home")
   [ "$mode" = legacy ] || fail "absent config: mode=$mode, want legacy"
   mkdir -p "$home/config"
@@ -70,8 +70,10 @@ test_bin_ignores_path() {
 }
 
 test_fmd_check_parity_or_documented_skip() {
-  local out rc
-  out=$("$ROOT/bin/fm-fmd-check.sh" --build 2>&1) && rc=0 || rc=$?
+  local home out rc
+  home=$(mktemp -d "${TMPDIR:-/tmp}/fm-fmd-test.XXXXXX") || fail "mktemp"
+  out=$(env -u FM_CONFIG_OVERRIDE "$ROOT/bin/fm-fmd-check.sh" --home "$home" --build 2>&1) && rc=0 || rc=$?
+  rm -rf "$home"
   if [ "$rc" != 0 ]; then
     fail "fm-fmd-check failed (rc=$rc): $out"
   fi

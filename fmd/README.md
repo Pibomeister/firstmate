@@ -25,36 +25,33 @@ In `shadow`, bash stays authoritative and fmd output may be compared against it.
 In `fmd`, a caller may defer to fmd only when `fm_fmd_defer` also finds a usable binary.
 When the binary is absent, callers stay on bash.
 
-## What this slice provides
+## What this provides
 
 `fmd open-decisions`, `fmd last-event`, `fmd meta`, `fmd snapshot`, `fmd beat`, and `fmd check` read `state/<id>.status`, `state/<id>.meta`, and `state/.last-watcher-beat`.
-This slice is read-only: no command writes to a home.
+Every command is read-only: none writes to a home.
 The binary counts for the seam only through `$FM_FMD_BIN` or this repo's `fmd/target/` builds, never through `PATH`.
 Parity fixtures live under `fmd/fixtures/`.
 They cover each rule where a looser reader would disagree with bash: exact correlation tokens, complete key tokens, empty `kind=`, symlinked status and meta files, CR bytes, and the `FM_CLASSIFY_*` verb and prefix overrides.
 
-## Upstream sync
+## Verification status
 
-Run `bin/fm-fmd-check.sh` for every upstream sync batch before the batch merges.
-The check bounds each upstream-owned script to at most one seam line.
+The crate has not been compiled or parity-checked on every host.
+Before any home sets `config/supervision` to `shadow` or `fmd`, run `bin/fm-fmd-check.sh --build` on that host with cargo installed and require it to pass.
+Until then, keep the default `legacy` mode.
+
+## Contract check
+
+Run `bin/fm-fmd-check.sh` after every change to the supervision scripts or to `fmd/`.
+`--build` rebuilds the release binary, the one the seam prefers, before checking.
+The check bounds each shared supervision script to at most one seam line.
 The check compares fmd output with `bin/fm-classify-lib.sh` on the same fixtures.
 The check runs `fmd check` on a fixture home, never on live fleet state.
 Do not rewrite `fm-watch.sh`, `fm-crew-state.sh`, or `fm-spawn.sh` in place.
 
-## Later slices
+## Possible later work
 
-S11 and S12 add the event-driven daemon that replaces per-home polling loops.
-S13 moves the admission gate into fmd.
-S14 compiles only the paths that run per tick, per worker, or per tool call.
-S15 adds the soak harness that scores wake precision and recall against injected events.
-Bash-only fixes such as S5, S9, and S10 stay upstream-compatible plain bash.
-S9 conditional requests use ETags on REST only, because the GraphQL API has no conditional requests.
-
-## Gates that stay in force
-
-Host caps stay at the scale plan's After-P1 numbers until fmd lands and its gate passes.
-Those numbers are M4 28 and M3 15 to 18.
-The goodword host is 20 to 24 while it also serves as the test runner.
-The P0 gate carries a Mac Studio swap target alongside its disk and record targets.
-Task teardown must kill the task's whole process group on finish.
-That teardown change belongs to the bash teardown slice, not to this scaffold.
+A later change could replace per-home polling loops with an event-driven daemon.
+Another could move dispatch admission checks into fmd.
+Only paths that run per tick, per worker, or per tool call are worth compiling.
+A soak harness could score wake precision and recall against injected events.
+Fixes that need only bash stay plain bash.

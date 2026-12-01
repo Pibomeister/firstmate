@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# fm-fmd-seam.sh - fork-only seam between the bash supervision scripts and
+# fm-fmd-seam.sh - seam between the bash supervision scripts and
 # the opt-in fmd Rust sidecar (fmd/).
 #
 # Sourced, never executed as the supervision path itself.
 # Bash remains the default and the fallback: every function here answers
 # "stay on bash" unless the home opts in and a usable fmd binary exists.
 #
-# Upstream-owned scripts (fm-watch.sh, fm-crew-state.sh, fm-spawn.sh) may
-# source this file with at most one line and ask fm_fmd_defer.
-# All seam logic lives here so an upstream port touches one line, not logic.
-# This slice adds the seam only; no upstream-owned script defers yet.
+# The shared supervision scripts (fm-watch.sh, fm-crew-state.sh, fm-spawn.sh)
+# may source this file with at most one line and ask fm_fmd_defer.
+# All seam logic lives here so a change to those scripts touches one line.
+# This change adds the seam only; no supervision script defers yet.
 #
 #   fm_fmd_mode [home]
 #       Prints legacy, shadow, or fmd from <home>/config/supervision.
