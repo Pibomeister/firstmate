@@ -505,7 +505,7 @@ This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocom
 
 A Claude primary session receives one instruction per context cycle when its context left before auto-compact falls to a set percentage.
 Auto-compaction is the routine context reset on the same harness, so the instruction is normally a capture step.
-A capture asks the session to file every piece of open work that lives only in its chat into its durable record (ledger items, dispatch log, captain holds, and orders) and then let auto-compaction run.
+A capture asks the session to file every piece of open work that lives only in its chat into its durable record (ledger items, dispatch log, captain holds, and orders) before it starts any new work, to file anything new at once after that, and then to let auto-compaction run.
 A capture never asks for a handoff, a successor, or a manual `/compact`, and it never gates a stop.
 After the compaction, the Claude `compact` session open prints a short re-entry card instead of the full re-emit ([source routing](sessionstart-nudge.md#source-routing)), and the session re-checks volatile facts from live records before acting on them.
 
@@ -514,7 +514,7 @@ The instruction is a planned fresh start, a full handoff to a new session, only 
 - the session has auto-compacted `fresh-start-after` times (default 4);
 - or the first context reading after the latest compaction is at or above `fresh-start-context-tokens` (default 135000), so each cycle is getting shorter.
 
-A handoff for a quota limit or a harness switch is a deliberate handoff that the captain or the session starts on the same path.
+A handoff for a failed compaction, a quota limit, or a harness switch is a deliberate handoff that the captain or the session starts on the same path.
 A fresh start asks the session to file its open asks, proposals, and orders as ledger items first, persist its decisions and durable knowledge, write the handoff from the ledger with `bin/fm-ledger.sh handoff` (or, when the backlog cannot be read, write the document by hand and record it with `bin/fm-order.sh handoff --doc`), and hand off to a successor.
 Anything learned after the document is recorded goes into durable records, never into an addendum file, because the successor reads only the hashed document and re-checks live records at pickup.
 A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca or tmux backend.
