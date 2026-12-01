@@ -76,6 +76,7 @@ FM_LANE_BYPASS_PHASES=" super-align super-bound super-review:full super-review:r
 # project has any line.
 fm_lane_parse() {  # <config-dir> <project-name>
   local file="$1/lane-preflight" project=$2 line n=0 name req rest word label
+  local -a words
   FM_LANE_DECLARED=0
   FM_LANE_AK=0
   FM_LANE_PHASE=super-align
@@ -97,7 +98,8 @@ fm_lane_parse() {  # <config-dir> <project-name>
     fi
     case "$req" in
       ak-grant)
-        for word in $rest; do
+        read -ra words <<<"$rest"
+        for word in ${words[@]+"${words[@]}"}; do
           case "$word" in
             phase=*)
               case "$FM_LANE_BYPASS_PHASES" in
@@ -157,8 +159,12 @@ fm_lane_reserve() {  # <task-id> <project-dir> <home> <state-dir>
   if [ -z "$wt" ]; then
     wt=$(cd "$proj" && treehouse get --lease --lease-holder "$id" 2>/dev/null) || wt=
     wt=$(printf '%s\n' "$wt" | tail -1)
-    if [ -z "$wt" ] || ! fm_treehouse_pool_slot "$proj" "$wt"; then
+    if [ -z "$wt" ]; then
       FM_LANE_FAILURES+=("agent-kit grant: could not reserve a pool copy for this lane; check the project's treehouse pool, then re-run the spawn")
+      return 1
+    fi
+    if ! fm_treehouse_pool_slot "$proj" "$wt"; then
+      FM_LANE_FAILURES+=("agent-kit grant: the pool lease returned $wt, which is not a pool slot of this project; it may stay leased, release it with treehouse return --force $wt from $proj")
       return 1
     fi
     if ! fm_treehouse_slot_owner_claim "$wt" "$id" "$home"; then
@@ -188,25 +194,23 @@ fm_lane_reserve() {  # <task-id> <project-dir> <home> <state-dir>
   FM_LANE_RESERVED_WT=$wt
 }
 
-# Check the supplied grant against the reserved copy; the chain stops at the
-# first unmet condition. Appends to FM_LANE_FAILURES and returns 1 on failure.
+# Check the supplied grant (its path already screened for control characters)
+# against the reserved copy; the chain stops at the first unmet condition. Appends to FM_LANE_FAILURES and returns 1 on failure.
 fm_lane_check_grant() {  # <task-id> <grant-file> <copy>
   local id=$1 grant=$2 wt=$3 gate fields g_task g_wt g_exp g_covers exp_s now_s
-  case "$grant" in
-    *[[:cntrl:]]*)
-      FM_LANE_FAILURES+=("agent-kit grant: the --ak-grant path contains control characters; pass a plain path")
-      return 1
-      ;;
-  esac
   case "$grant" in /*) ;; *) grant="$PWD/$grant" ;; esac
   if [ ! -f "$grant" ] || [ ! -r "$grant" ] ||
-    ! fields=$(jq -r '[(.task_id // ""), (.worktree // ""), (.expires_at // ""), ((.covers // []) | join(" "))] | @tsv' "$grant" 2>/dev/null); then
+    ! fields=$(jq -r '[(.task_id // ""), (.worktree // ""), (.expires_at // ""), ((.covers // []) | join(" "))] | join("\u001f")' "$grant" 2>/dev/null); then
     FM_LANE_FAILURES+=("agent-kit grant: $grant is not a readable grant file")
     return 1
   fi
-  IFS=$'\t' read -r g_task g_wt g_exp g_covers <<<"$fields"
+  IFS=$'\x1f' read -r g_task g_wt g_exp g_covers <<<"$fields"
   if [ "$g_task" != "$id" ]; then
     FM_LANE_FAILURES+=("agent-kit grant: $grant is for another task; issue one for $id")
+    return 1
+  fi
+  if [ -z "$g_wt" ]; then
+    FM_LANE_FAILURES+=("agent-kit grant: $grant names no worktree; issue one bound to $wt")
     return 1
   fi
   if [ "$(fm_lane_real "$g_wt")" != "$(fm_lane_real "$wt")" ]; then
@@ -274,7 +278,7 @@ fm_lane_check_tools() {  # <project-dir>
 # shellcheck disable=SC2034 # FM_LANE_RESERVED_WT and FM_LANE_GRANT are output globals read by fm-spawn.sh.
 fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home> <config> <state> <data>
   local id=$1 proj=$2 kind=$3 backend=$4 grant=$5 home=$6 config=$7 state=$8 data=$9
-  local reason held_note='' item gate
+  local reason held_note='' item gate grant_usable
   FM_LANE_RESERVED_WT=
   FM_LANE_GRANT=
   FM_LANE_FAILURES=()
@@ -290,7 +294,14 @@ fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home>
         FM_LANE_FAILURES+=("agent-kit grant: adopting a reserved copy is not supported on this runtime [$backend]; dispatch this lane on a pool-backed runtime")
         ;;
       *)
-        if fm_lane_reserve "$id" "$proj" "$home" "$state"; then
+        grant_usable=1
+        case "$grant" in
+          *[[:cntrl:]]*)
+            FM_LANE_FAILURES+=("agent-kit grant: the --ak-grant path contains control characters; pass a plain path")
+            grant_usable=0
+            ;;
+        esac
+        if fm_lane_reserve "$id" "$proj" "$home" "$state" && [ "$grant_usable" = 1 ]; then
           if [ -z "$grant" ]; then
             gate="$FM_LANE_PREFLIGHT_LIB_DIR/../.cursor/bin/ak-gate.mjs"
             FM_LANE_FAILURES+=("agent-kit grant missing: from $home run node $gate bypass grant --task $id --by <supervisor> --reason <why> --out $data/$id/ak-grant.json --project $proj --worktree $FM_LANE_RESERVED_WT, then release this hold and re-run the spawn with --ak-grant $data/$id/ak-grant.json")

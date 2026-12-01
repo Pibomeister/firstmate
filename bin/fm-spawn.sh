@@ -5104,12 +5104,7 @@ fi
 # secondmates included. Refuse a new child before any endpoint exists when that
 # total is already at a stop.
 "$SCRIPT_DIR/fm-task-budget.sh" prelaunch "$FM_HOME" || exit 1
-# Lane preflight (bin/fm-lane-preflight-lib.sh owns the contract): a project
-# declared in config/lane-preflight launches a fresh ship or scout only once its
-# supervisor-issued agent-kit grant and declared repo and tool access check out.
-# It runs before the launch brief, any endpoint, record or backlog move, under
-# the Treehouse project lock taken above; a failure holds the backlog item and
-# exits 4, a malformed declaration exits 1.
+# Lane preflight: bin/fm-lane-preflight-lib.sh owns the contract and exit codes.
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   lane_rc=0
   fm_lane_preflight "$ID" "$PROJ_ABS" "$KIND" "$BACKEND" "$AK_GRANT_ARG" \
