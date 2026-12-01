@@ -237,61 +237,37 @@
 # successful read regardless of state; exit 2 only on a usage error (no id).
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
-FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
-STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+_FM_CS_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -z "${SCRIPT_DIR:-}" ]; then
+  SCRIPT_DIR=$_FM_CS_SCRIPT_DIR
+fi
 
+# Source each library only once so in-process callers (bin/fm-fleet-snapshot.sh)
+# and standalone invocations skip redundant parses. fm-pr-lib.sh and
+# fm-dod-lib.sh are lazy-sourced only on terminal passed/done paths.
 # shellcheck source=bin/fm-tmux-lib.sh
-. "$SCRIPT_DIR/fm-tmux-lib.sh"
+declare -F fm_tmux_composer_state >/dev/null 2>&1 || . "$_FM_CS_SCRIPT_DIR/fm-tmux-lib.sh"
 # shellcheck source=bin/fm-backend.sh
-. "$SCRIPT_DIR/fm-backend.sh"
+declare -F fm_backend_of_meta >/dev/null 2>&1 || . "$_FM_CS_SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-classify-lib.sh
-. "$SCRIPT_DIR/fm-classify-lib.sh"
+declare -F status_current_line >/dev/null 2>&1 || . "$_FM_CS_SCRIPT_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
-. "$SCRIPT_DIR/fm-busy-lib.sh"
+declare -F fm_busy_classify >/dev/null 2>&1 || . "$_FM_CS_SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
-. "$SCRIPT_DIR/fm-nm-run-lib.sh"
-# shellcheck source=bin/fm-pr-lib.sh
-. "$SCRIPT_DIR/fm-pr-lib.sh"
+declare -F fm_nm_run >/dev/null 2>&1 || . "$_FM_CS_SCRIPT_DIR/fm-nm-run-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
-. "$SCRIPT_DIR/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-dod-lib.sh
-. "$SCRIPT_DIR/fm-dod-lib.sh"
+declare -F fm_run_timed >/dev/null 2>&1 || . "$_FM_CS_SCRIPT_DIR/fm-timeout-lib.sh"
 
-ID=${1:-}
-[ -n "$ID" ] || { echo "usage: fm-crew-state.sh <id>" >&2; exit 2; }
+_fm_cs_load_pr_lib() {
+  # shellcheck source=bin/fm-pr-lib.sh
+  declare -F fm_pr_url_parse >/dev/null 2>&1 || . "$_FM_CS_SCRIPT_DIR/fm-pr-lib.sh"
+}
 
-# Fleet snapshot composition supplies its captured metadata path here so every
-# state read resolves the same task generation selected by that snapshot.
-# An override is honoured only when its basename is this task's own file name.
-# An override inherited from another task's environment, for example through a
-# long-lived server started inside that task's snapshot child, names a different
-# task and must fall through to $STATE/$ID.* instead of reading another task's
-# captured generation.
-case ${FM_CREW_STATE_META_OVERRIDE:-} in
-  "$ID.meta"|*/"$ID.meta") META=$FM_CREW_STATE_META_OVERRIDE ;;
-  *) META=$STATE/$ID.meta ;;
-esac
-case ${FM_CREW_STATE_STATUS_OVERRIDE:-} in
-  "$ID.status"|*/"$ID.status") LOG=$FM_CREW_STATE_STATUS_OVERRIDE ;;
-  *) LOG=$STATE/$ID.status ;;
-esac
-NM_TIMEOUT=${FM_CREW_STATE_NM_TIMEOUT:-10}
-case "$NM_TIMEOUT" in ''|*[!0-9]*) NM_TIMEOUT=10 ;; esac
-# Each backend pane read (the readability probe and the busy-state tail) is
-# bounded: a backend CLI that hangs on a stale recorded handle, such as an Orca
-# terminal from before a restart, reports unknown instead of stalling this read.
-PANE_TIMEOUT=${FM_CREW_STATE_PANE_TIMEOUT:-3}
-case "$PANE_TIMEOUT" in ''|*[!0-9]*|0) PANE_TIMEOUT=3 ;; esac
-# How many of the most recent `no-mistakes runs` rows each ledger read
-# (fm_nm_runs_status_for_worktree in bin/fm-nm-run-lib.sh) scans for the legacy
-# fallback or an unfetched-head continuation (docs/configuration.md owns the
-# setting). Generous enough to
-# still find a branch's own run on a busy multi-crew fleet without listing the
-# entire history every call.
-FM_CREW_STATE_RUNS_LIMIT=${FM_CREW_STATE_RUNS_LIMIT:-200}
-case "$FM_CREW_STATE_RUNS_LIMIT" in ''|*[!0-9]*) FM_CREW_STATE_RUNS_LIMIT=200 ;; esac
+_fm_cs_load_dod_lib() {
+  # shellcheck source=bin/fm-dod-lib.sh
+  declare -F fm_dod_accept_ship_done >/dev/null 2>&1 || . "$_FM_CS_SCRIPT_DIR/fm-dod-lib.sh"
+}
+
 SEP=' · '
 
 # Emit the one canonical line and exit 0. Detail is optional.
@@ -310,39 +286,17 @@ emit_run() {  # <state> <detail> [pr]
   emit "$1" run-step "$detail"
 }
 
-# --- meta resolution --------------------------------------------------------
-
-[ -f "$META" ] || emit unknown none "no metadata for $ID"
-
 meta_value() {  # <key>
-  grep "^$1=" "$META" 2>/dev/null | tail -1 | cut -d= -f2- || true
+  local __fm_mv=''
+  fm_meta_get_into __fm_mv "$META" "$1"
+  printf '%s' "$__fm_mv"
 }
 
-WT=$(meta_value worktree)
-KIND=$(meta_value kind)
-HARNESS=$(meta_value harness)
-REMOTE_HOST=$(meta_value remote_host)
-[ -n "$KIND" ] || KIND=ship
+# --- status log helpers -----------------------------------------------------
 
-# A torn-down (or never-created) worktree has no current state to read. A
-# remote secondmate's recorded worktree is a path on ITS host, so the local
-# probe proves nothing for it - the remote arm below reads the true source.
-if [ -z "$REMOTE_HOST" ] && { [ -z "$WT" ] || [ ! -d "$WT" ]; }; then
-  emit unknown none "worktree gone (torn down?)"
-fi
-
-# --- status log ------------------------------------------------------------
-
-# Map a status-log verb onto a canonical state for the fallback path. `paused` is
-# the deliberate-external-wait verb (fm-classify-lib.sh's FM_CLASSIFY_PAUSED_VERB):
-# a crew with no active run and an idle pane that declared a known external wait
-# reports `paused` distinctly, so a supervisor reading this sees a declared pause
-# and its reason rather than a wedge-suspect idle.
-# A ship `done:` is not current-state done while bin/fm-dod-lib.sh refuses the
-# named-head reachability gate: that claim is blocked so a disposable copy is
-# not treated as finished-and-safe.
 emit_ship_status_done() {  # [extra-detail]
   local extra=${1:-} reason
+  _fm_cs_load_dod_lib
   if reason=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
     emit "done" status-log "$(status_line_note "$LOG_LINE")${extra:+${SEP}$extra}"
   fi
@@ -364,66 +318,6 @@ map_log_state() {  # <line>
   esac
 }
 
-LOG_LINE=$(status_current_line "$LOG" "$KIND")
-# Load relief (bin/fm-load-relief.sh) appends its own paused and resolved
-# [key=load-relief] lines without the worker's lock, so one can land just
-# after the worker's done or failed. Such a trailing bookkeeping line never
-# replaces the terminal outcome before it.
-if [ "$(_fm_decision_key "$LOG_LINE" '' 2>/dev/null)" = load-relief ]; then
-  _own_line=$(last_status_line_without_key "$LOG" load-relief)
-  case "$(status_line_verb "$_own_line")" in done|failed) LOG_LINE=$_own_line ;; esac
-fi
-LOG_VERB=$(status_line_verb "$LOG_LINE")
-
-# --- remote secondmate: the true source is the remote endpoint ---------------
-# A remote mate's recorded worktree and backend target live on its own host, so
-# the local worktree probe above and the local pane reads below would misreport
-# a healthy remote mate as gone or dead. Ask the remote host for the endpoint's
-# recovery-grade state over the same fm-on.sh transport fm-send uses, then read
-# current activity from the routed status log exactly as for a local
-# secondmate (an idle endpoint is healthy for a secondmate either way). An
-# unreachable host or unreadable endpoint is reported as unknown-remote -
-# explicitly NOT proof of death - so a transport blip never reads as a torn
-# down or dead mate; only the remote host's own dead/missing verdict may say
-# the endpoint is actually gone.
-if [ -n "$REMOTE_HOST" ]; then
-  if ! REMOTE_STATE=$(FM_BLIP_READ=1 FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$ID" \
-    fm-remote-secondmate-control.sh state "$ID" < /dev/null 2>/dev/null); then
-    REMOTE_STATE=
-  fi
-  REMOTE_STATE=$(printf '%s\n' "$REMOTE_STATE" | tail -1)
-  case "$REMOTE_STATE" in
-    alive)
-      if [ -n "$LOG_VERB" ]; then
-        LOG_STATE=$(map_log_state "$LOG_LINE")
-        if [ "$LOG_STATE" != unknown ]; then
-          emit "$LOG_STATE" status-log "$(status_line_note "$LOG_LINE")${SEP}remote endpoint alive on $REMOTE_HOST"
-        fi
-      fi
-      emit unknown remote-endpoint "alive on $REMOTE_HOST (an idle secondmate is healthy)"
-      ;;
-    dead|missing)
-      emit unknown remote-endpoint "remote endpoint $REMOTE_STATE on $REMOTE_HOST"
-      ;;
-    '')
-      emit unknown remote-endpoint "unknown-remote: $REMOTE_HOST unreachable or endpoint unreadable (not proof of death)"
-      ;;
-    *)
-      emit unknown remote-endpoint "unknown-remote: endpoint state '$REMOTE_STATE' on $REMOTE_HOST (not proof of death)"
-      ;;
-  esac
-fi
-
-# pane_readable is consulted ONLY in the no-run fallback below. The run-step path
-# stays authoritative regardless of pane liveness - judge by the run-step, not the
-# shell - so a finished crew whose endpoint has closed still reports its run-step
-# state (e.g. done) instead of being masked as unknown. Backend-aware
-# (fm_backend_of_meta defaults absent backend= to tmux, the P1 contract): a
-# herdr task is read through fm_backend_capture. tmux and orca use the shared
-# endpoint-existence predicate. Orca's predicate is one cached terminal list.
-TASK_BACKEND=$(fm_backend_of_meta "$META")
-BACKEND_TARGET=$(fm_backend_target_of_meta "$META")
-EXPECTED_LABEL="fm-$ID"
 # shellcheck disable=SC2329 # Invoked indirectly through fm_run_timed_fn.
 pane_readable() {  # <target>
   case "$TASK_BACKEND" in
@@ -432,43 +326,71 @@ pane_readable() {  # <target>
     *) fm_backend_capture "$TASK_BACKEND" "$1" 1 "$EXPECTED_LABEL" >/dev/null 2>&1 ;;
   esac
 }
-# crew_busy_verdict: the crew's semantic busy state from the one contract
-# owner (bin/fm-busy-lib.sh), as "<busy|idle|unknown> <source>". A converted
-# adapter answers from its own lifecycle record; Grok answers from its
-# isolated rendered-tail fallback; a herdr crew's native `busy` is accepted
-# when no record exists, but its native `idle` is NOT, because agent.get
-# reports generation state (idle while a crew blocks on its own long-running
-# foreground tool call) rather than turn state. The tail is captured
-# unconditionally (not just for Grok) so this authoritative read also sees
-# fm_busy_lib's launch-prompt backstop: without it, a launch parked on a
-# recognized interactive prompt would report `working` here while the
-# watcher's own poll (which always captures a tail) already classifies it
-# unknown - the exact split issue #1792 describes for a different cause.
-# A t3code crew's native busy AND idle are both accepted: the T3 server
-# reports its own session status and there is no shell in front of the agent
-# to misread.
-crew_busy_verdict() {  # <target>
+
+# Combined bounded probe + capture under one fm_run_timed_fn watchdog. Emits a
+# sentinel first line once pane_readable succeeds so a timeout during capture
+# stays distinguishable from a timeout during pane_readable.
+# shellcheck disable=SC2329 # Invoked indirectly through fm_run_timed_fn.
+pane_probe_and_capture() {  # <target>
+  pane_readable "$1" || return 2
+  printf '__FM_PANE_READABLE__\n'
+  fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null || true
+}
+
+crew_busy_verdict() {  # <target> [precaptured-tail40]
   local tail40
-  tail40=$(fm_run_timed_fn "$PANE_TIMEOUT" \
-    fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
+  if [ "$#" -ge 2 ]; then
+    tail40=$2
+  else
+    tail40=$(fm_run_timed_fn "$PANE_TIMEOUT" \
+      fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
+  fi
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
 }
 
-# --- no-mistakes run lookup (authoritative when a run matches this branch) --
-# trim, strip_quotes, the bounded nm_run call, nm_field's TOON parse, and the
-# attribution helpers below are thin wrappers over the ONE owner in
-# bin/fm-nm-run-lib.sh, shared with fm-teardown.sh's pre-teardown run abort.
+# --- no-mistakes run lookup helpers -----------------------------------------
 
-trim() { fm_nm_trim "$@"; }
-strip_quotes() { fm_nm_strip_quotes "$@"; }
+trim() {
+  local s=${1:-}
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
+
+strip_quotes() {
+  local s=${1:-}
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  case "$s" in
+    \"*\\*\") s=$(fm_nm_toon_read "$s") ;;
+    \"*\") s=${s#\"}; s=${s%\"} ;;
+  esac
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
+
 nm_run() {  # <args...>
   fm_nm_run "$WT" "$NM_TIMEOUT" "$@"
 }
 
-# Scalar value of a TOON key in the captured run output ($RUN_OUT).
+# Scalar value of a TOON key in the captured run output ($RUN_OUT), pure bash.
 RUN_OUT=""
 nm_field() {  # <key>
-  fm_nm_field "$RUN_OUT" "$1"
+  local key=$1 line
+  while IFS= read -r line; do
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in
+      "$key:"*)
+        line=${line#"$key:"}
+        line=${line#"${line%%[![:space:]]*}"}
+        printf '%s' "$line"
+        return 0
+        ;;
+    esac
+  done <<EOF_NM_F
+$RUN_OUT
+EOF_NM_F
 }
 
 pr_read_record_bounded() {  # <host> <owner> <repo> <number>
@@ -478,7 +400,7 @@ pr_read_record_bounded() {  # <host> <owner> <repo> <number>
     . "$1"
     fm_pr_github_read_record "$2" "$3" "$4" "$5" || exit 1
     printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" "$4" 2>/dev/null); then
+  ' _ "$_FM_CS_SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" "$4" 2>/dev/null); then
     return 1
   fi
   state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
@@ -496,7 +418,7 @@ mr_read_record_bounded() {  # <host> <path> <number>
     . "$1"
     fm_pr_gitlab_read_record "$2" "$3" "$4" || exit 1
     printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" 2>/dev/null); then
+  ' _ "$_FM_CS_SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" 2>/dev/null); then
     return 1
   fi
   state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
@@ -514,7 +436,7 @@ forgejo_read_record_bounded() {  # <host> <path> <number>
     . "$1"
     fm_pr_forgejo_read_record "$2" "$3" "$4" || exit 1
     printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" 2>/dev/null); then
+  ' _ "$_FM_CS_SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" 2>/dev/null); then
     return 1
   fi
   state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
@@ -532,7 +454,7 @@ change_read_record_bounded() {  # <host> <number>
     . "$1"
     fm_pr_gerrit_read_record "$2" "$3" || exit 1
     printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" 2>/dev/null); then
+  ' _ "$_FM_CS_SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" 2>/dev/null); then
     return 1
   fi
   state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
@@ -545,6 +467,7 @@ change_read_record_bounded() {  # <host> <number>
 
 passed_pr_detail() {
   local provider url host path number owner repo raw_pr state_lc
+  _fm_cs_load_pr_lib
   raw_pr=$(strip_quotes "$(nm_field pr)")
   if fm_pr_url_parse "$raw_pr"; then
     provider=$FM_PR_PROVIDER
@@ -653,10 +576,12 @@ passed_pr_detail() {
 }
 # Finding count from a findings[N]{...} table header; empty when none.
 nm_findings_count() {
+  case "$RUN_OUT" in *'findings['*) ;; *) return 0 ;; esac
   printf '%s\n' "$RUN_OUT" | grep -oE 'findings\[[0-9]+\]' | head -1 | grep -oE '[0-9]+'
 }
 nm_gate_step_row() {
   local row step rest status findings
+  case "$RUN_OUT" in *awaiting_approval*|*fix_review*) ;; *) return 0 ;; esac
   row=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_GATE_ROW_RE" | head -1)
   [ -n "$row" ] || return 0
   row=$(trim "$row")
@@ -669,6 +594,7 @@ nm_gate_step_row() {
 }
 nm_gate_status() {
   local s row
+  case "$RUN_OUT" in *awaiting_approval*|*fix_review*|*gate*) ;; *) return 0 ;; esac
   s=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_GATE_SCALAR_RE" | head -1)
   if [ -n "$s" ]; then
     s=$(strip_quotes "$(trim "${s#*:}")")
@@ -679,6 +605,7 @@ nm_gate_status() {
   [ -n "$row" ] && { row=${row#*|}; printf '%s' "${row%%|*}"; }
 }
 nm_has_gate() {
+  case "$RUN_OUT" in *gate:*) ;; *) return 1 ;; esac
   printf '%s\n' "$RUN_OUT" | grep -Eq "$FM_NM_GATE_LINE_RE"
 }
 nm_gate_line_name() {
@@ -822,6 +749,7 @@ EOF
 }
 log_reports_ci_ready() {
   [ "$LOG_VERB" = "done" ] || return 1
+  _fm_cs_load_dod_lib
   fm_dod_note_reports_ci_ready "$(status_line_note "$LOG_LINE")"
 }
 
@@ -996,6 +924,7 @@ nm_daemon_probe() {
 
 nm_ci_step_status() {
   local row rest
+  case "$RUN_OUT" in *ci,*) ;; *) return 0 ;; esac
   row=$(printf '%s\n' "$RUN_OUT" | grep -E '^[[:space:]]*ci,[[:space:]]*"?(running|fixing)"?[[:space:]]*,' | head -1)
   [ -n "$row" ] || return 0
   row=$(trim "$row")
@@ -1114,10 +1043,6 @@ runs_list_once() {
   RUNS_LIST_FETCHED=1
 }
 
-# CREW_BRANCH is empty at detached HEAD (a just-spawned crew, or a scout's
-# scratch worktree); with no branch there is no run to attribute to this crew.
-CREW_BRANCH=$(git -C "$WT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
-
 # 0 if the active axi-status run's head field matches this worktree's code
 # identity. Branch match is a precondition (caller). Rule owned by
 # fm_nm_head_matches_worktree in bin/fm-nm-run-lib.sh.
@@ -1127,7 +1052,106 @@ nm_run_head_matches_worktree() {
   fm_nm_head_matches_worktree "$WT" "$run_head"
 }
 
-HAVE_RUN=0
+# Main single-task current-state entrypoint. Runs in its own subshell when
+# invoked from bin/fm-fleet-snapshot.sh (FM_CREW_STATE_LIB_ONLY=1) so `emit`
+# exits only the subshell while inheriting all already-sourced libraries.
+fm_crew_state_main() {
+  SCRIPT_DIR=$_FM_CS_SCRIPT_DIR
+  FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$_FM_CS_SCRIPT_DIR/.." && pwd)}"
+  FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+  STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+
+  ID=${1:-}
+  [ -n "$ID" ] || { echo "usage: fm-crew-state.sh <id>" >&2; exit 2; }
+
+  case ${FM_CREW_STATE_META_OVERRIDE:-} in
+    "$ID.meta"|*/"$ID.meta") META=$FM_CREW_STATE_META_OVERRIDE ;;
+    *) META=$STATE/$ID.meta ;;
+  esac
+  case ${FM_CREW_STATE_STATUS_OVERRIDE:-} in
+    "$ID.status"|*/"$ID.status") LOG=$FM_CREW_STATE_STATUS_OVERRIDE ;;
+    *) LOG=$STATE/$ID.status ;;
+  esac
+  NM_TIMEOUT=${FM_CREW_STATE_NM_TIMEOUT:-10}
+  case "$NM_TIMEOUT" in ''|*[!0-9]*) NM_TIMEOUT=10 ;; esac
+  PANE_TIMEOUT=${FM_CREW_STATE_PANE_TIMEOUT:-3}
+  case "$PANE_TIMEOUT" in ''|*[!0-9]*|0) PANE_TIMEOUT=3 ;; esac
+  FM_CREW_STATE_RUNS_LIMIT=${FM_CREW_STATE_RUNS_LIMIT:-200}
+  case "$FM_CREW_STATE_RUNS_LIMIT" in ''|*[!0-9]*) FM_CREW_STATE_RUNS_LIMIT=200 ;; esac
+
+  [ -f "$META" ] || emit unknown none "no metadata for $ID"
+
+  # Single-pass pure-bash metadata parse (zero grep/tail/cut forks).
+  WT='' KIND='' HARNESS='' REMOTE_HOST=''
+  local _cs_line _cs_backend='' _cs_terminal='' _cs_t3='' _cs_window=''
+  while IFS= read -r _cs_line || [ -n "$_cs_line" ]; do
+    case "$_cs_line" in
+      worktree=*) WT=${_cs_line#*=} ;;
+      kind=*) KIND=${_cs_line#*=} ;;
+      harness=*) HARNESS=${_cs_line#*=} ;;
+      remote_host=*) REMOTE_HOST=${_cs_line#*=} ;;
+      backend=*) _cs_backend=${_cs_line#*=} ;;
+      terminal=*) _cs_terminal=${_cs_line#*=} ;;
+      t3_thread_id=*) _cs_t3=${_cs_line#*=} ;;
+      window=*) _cs_window=${_cs_line#*=} ;;
+    esac
+  done < "$META" 2>/dev/null || true
+  [ -n "$KIND" ] || KIND=ship
+
+  if [ -z "$REMOTE_HOST" ] && { [ -z "$WT" ] || [ ! -d "$WT" ]; }; then
+    emit unknown none "worktree gone (torn down?)"
+  fi
+
+  LOG_LINE=$(status_current_line "$LOG" "$KIND")
+  if [ "$(_fm_decision_key "$LOG_LINE" '' 2>/dev/null)" = load-relief ]; then
+    _own_line=$(last_status_line_without_key "$LOG" load-relief)
+    case "$(status_line_verb "$_own_line")" in done|failed) LOG_LINE=$_own_line ;; esac
+  fi
+  LOG_VERB=$(status_line_verb "$LOG_LINE")
+
+  if [ -n "$REMOTE_HOST" ]; then
+    if ! REMOTE_STATE=$(FM_BLIP_READ=1 FM_HOME="$FM_HOME" "$_FM_CS_SCRIPT_DIR/fm-on.sh" "$ID" \
+      fm-remote-secondmate-control.sh state "$ID" < /dev/null 2>/dev/null); then
+      REMOTE_STATE=
+    fi
+    REMOTE_STATE=$(printf '%s\n' "$REMOTE_STATE" | tail -1)
+    case "$REMOTE_STATE" in
+      alive)
+        if [ -n "$LOG_VERB" ]; then
+          LOG_STATE=$(map_log_state "$LOG_LINE")
+          if [ "$LOG_STATE" != unknown ]; then
+            emit "$LOG_STATE" status-log "$(status_line_note "$LOG_LINE")${SEP}remote endpoint alive on $REMOTE_HOST"
+          fi
+        fi
+        emit unknown remote-endpoint "alive on $REMOTE_HOST (an idle secondmate is healthy)"
+        ;;
+      dead|missing)
+        emit unknown remote-endpoint "remote endpoint $REMOTE_STATE on $REMOTE_HOST"
+        ;;
+      '')
+        emit unknown remote-endpoint "unknown-remote: $REMOTE_HOST unreachable or endpoint unreadable (not proof of death)"
+        ;;
+      *)
+        emit unknown remote-endpoint "unknown-remote: endpoint state '$REMOTE_STATE' on $REMOTE_HOST (not proof of death)"
+        ;;
+    esac
+  fi
+
+  TASK_BACKEND=${_cs_backend:-tmux}
+  if [ "$TASK_BACKEND" = orca ] && [ -n "$_cs_terminal" ]; then
+    BACKEND_TARGET=$_cs_terminal
+  elif [ "$TASK_BACKEND" = t3code ] && [ -n "$_cs_t3" ]; then
+    BACKEND_TARGET=$_cs_t3
+  else
+    BACKEND_TARGET=$_cs_window
+  fi
+  EXPECTED_LABEL="fm-$ID"
+  RUN_OUT=""
+  RUNS_LIST=""
+  RUNS_LIST_FETCHED=0
+  CREW_BRANCH=$(git -C "$WT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+
+  HAVE_RUN=0
 # RUN_SOURCE distinguishes the two ways HAVE_RUN=1 can happen: "full" means
 # $RUN_OUT is real `axi status` TOON with step/gate detail (including a
 # same-branch run the strict head rule rejected but the ledger proved is this
@@ -1153,7 +1177,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
   else
     RUN_OUT=$(nm_run axi status)
   fi
-  if [ "$(strip_quotes "$(printf '%s\n' "$RUN_OUT" | sed -n 's/^error: //p')")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
+  if [ "$(strip_quotes "$(nm_field error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
     RUN_OUT=""
   fi
   if [ -n "$RUN_OUT" ]; then
@@ -1390,7 +1414,8 @@ if [ "$HAVE_RUN" = 1 ]; then
       ci|running|fixing|awaiting_approval|fix_review) ATTRIBUTED_LEDGER_STATUS=running ;;
       *) ATTRIBUTED_LEDGER_STATUS=$status ;;
     esac
-    awaiting=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_AWAITING_AGENT_RE" | head -1 || true)
+    awaiting=""
+    case "$RUN_OUT" in *awaiting*) awaiting=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_AWAITING_AGENT_RE" | head -1 || true) ;; esac
     gate_status=$(nm_gate_status)
     has_gate=0
     nm_has_gate && has_gate=1
@@ -1625,40 +1650,28 @@ fi
 # the current state.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
 PANE_RC=0
-fm_run_timed_fn "$PANE_TIMEOUT" pane_readable "$BACKEND_TARGET" || PANE_RC=$?
+PANE_CAPTURED=0
+PANE_TAIL40=""
+if [ "$KIND" != secondmate ]; then
+  PANE_OUT=$(fm_run_timed_fn "$PANE_TIMEOUT" pane_probe_and_capture "$BACKEND_TARGET") || PANE_RC=$?
+  case "$PANE_OUT" in
+    __FM_PANE_READABLE__|__FM_PANE_READABLE__$'\n'*)
+      PANE_CAPTURED=1
+      if [ "$PANE_RC" -eq 0 ]; then
+        PANE_TAIL40=${PANE_OUT#__FM_PANE_READABLE__}
+        PANE_TAIL40=${PANE_TAIL40#$'\n'}
+      else
+        PANE_RC=0
+      fi
+      ;;
+  esac
+else
+  fm_run_timed_fn "$PANE_TIMEOUT" pane_readable "$BACKEND_TARGET" || PANE_RC=$?
+fi
 if fm_timed_out "$PANE_RC"; then
   emit unknown none "backend unreachable ($TASK_BACKEND endpoint probe timed out after ${PANE_TIMEOUT}s)"
 fi
 if [ "$PANE_RC" -ne 0 ]; then
-  # A failed probe is not itself evidence the pane is gone: the herdr CLI can
-  # error or stall under load, and tmux can fail to be executed at all (a
-  # trimmed PATH) or answer non-definitively, while the pane is alive - a busy
-  # box would otherwise score dozens of live claims dead. These backends own a
-  # recovery-grade classifier (fm_backend_agent_state), which separates the
-  # outcomes:
-  #   missing - the endpoint is authoritatively absent: herdr's pane get
-  #             answered pane_not_found; rex's process read answered a
-  #             structured not-found; tmux's successful window inventory
-  #             omitted the exact recorded window, or tmux gave one of its
-  #             definitive no-session/no-server/no-socket responses (which
-  #             fm_backend_tmux_agent_state owns as death, since fm-bootstrap
-  #             and fm-session-start depend on it to license a respawn after a
-  #             genuine server death - a socket-connection failure is NOT
-  #             covered by the unknown-never-death rule above).
-  #   dead    - the endpoint exists but confidently has no agent (herdr's agent
-  #             get answered agent_not_found, or its registration lingers over a
-  #             pane whose processes are nothing but shells - issue #4115;
-  #             tmux's readable foreground process group is nothing but
-  #             shells), still positive death evidence.
-  #   alive   - the endpoint and its agent answered and only the heavy
-  #             scrollback read failed, so the live state is classified by the
-  #             normal flow below instead of being discarded.
-  #   anything else - the cheap probes themselves failed to answer or
-  #             contradicted themselves, which is unknown, never death.
-  # t3code answers from the server's own session status through the same
-  # contract. Backends with no classifier (orca, zellij, cmux, and paseo all
-  # report unverified, and tern's classifier is not promoted to recovery grade)
-  # keep their historical capture-failure-means-gone reading.
   case "$TASK_BACKEND" in
     tmux|herdr|rex|t3code) AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET") ;;
     *) AGENT_STATE=none ;;
@@ -1681,13 +1694,12 @@ if [ "$PANE_RC" -ne 0 ]; then
   esac
 fi
 
-# Secondmates idle on their own watcher (idle pane = healthy), so the busy
-# state is not meaningful for them; read their state from the status log only.
-# Only an exact busy verdict reports working here, and only an exact idle
-# verdict permits the status-log fallback below. Missing, malformed, stale, or
-# unverified semantic state remains unknown.
 if [ "$KIND" != secondmate ]; then
-  BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
+  if [ "$PANE_CAPTURED" -eq 1 ]; then
+    BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET" "$PANE_TAIL40")
+  else
+    BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
+  fi
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;
@@ -1695,16 +1707,6 @@ if [ "$KIND" != secondmate ]; then
   esac
 fi
 
-# Fall back to the resolved status declaration, but ONLY when its verb maps to a real
-# run-state. A decision-closing event - resolved: (fm-classify-lib.sh's
-# FM_CLASSIFY_RESOLVE_VERB), and any future decision-only sibling - is NOT a state:
-# it exists solely to CLOSE a keyed decision in the durable fold, so a trailing
-# resolved: must never become the current state or leak its resolution prose as the
-# detail. Skipping it lets a just-resolved idle crew (typically a secondmate, which
-# has no busy check above) fall through to the idle default instead of rendering
-# `unknown` with the resolution note as `doing`. map_log_state is the single owner of
-# the verb->state mapping (including the configurable paused verb), so reusing its
-# `unknown` verdict as the "not a state" test needs no second verb list here.
 if [ -n "$LOG_VERB" ]; then
   if [ "$LOG_VERB" = "done" ]; then
     emit_ship_status_done
@@ -1716,3 +1718,8 @@ if [ -n "$LOG_VERB" ]; then
 fi
 
 emit unknown none "no current-state source available"
+}
+
+if [ "${FM_CREW_STATE_LIB_ONLY:-0}" != 1 ]; then
+  fm_crew_state_main "$@"
+fi
