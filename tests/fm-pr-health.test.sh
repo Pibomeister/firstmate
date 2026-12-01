@@ -53,11 +53,15 @@ case "$1 $2" in
       reviewRequests:{nodes:[range(.requests) | {requestedReviewer:{__typename:"User"}}]},
       latestReviews:{nodes:[range(.reviews) | {author:{__typename:"User",login:"reviewer"}}]},
       statusCheckRollup:(if (.checks | length) == 0 then null else {
-        contexts:{pageInfo:{hasNextPage:false},nodes:[.checks[] | {__typename:"CheckRun",name,
-          status:(if .conclusion == null then "IN_PROGRESS" else "COMPLETED" end),
-          conclusion,startedAt:(.at // "2026-10-21T00:00:00Z"),
+        contexts:{pageInfo:{hasNextPage:false},nodes:[.checks[] | if .status_context then
+          {__typename:"StatusContext",context:.name,
+           state:(if .conclusion == null then "PENDING" else .conclusion end),
+           createdAt:(.completed // (now | floor | todate)),isRequired:.required}
+        else {__typename:"CheckRun",name,
+          status:(if .conclusion == null then (if has("at") and .at == null then "QUEUED" else "IN_PROGRESS" end) else "COMPLETED" end),
+          conclusion,startedAt:(if has("at") then .at else "2026-10-21T00:00:00Z" end),
           completedAt:(if .conclusion == null then null else (.completed // (now | floor | todate)) end),
-          isRequired:.required}]}} end)}}}}]
+          isRequired:.required} end]}} end)}}}}]
       | if (.[0].data.repository.pullRequest.statusCheckRollup.contexts.nodes | length) > 100 then
           .[0] as $page | $page.data.repository.pullRequest.statusCheckRollup.contexts.nodes as $nodes
           | [$page | .data.repository.pullRequest.statusCheckRollup.contexts.nodes = $nodes[:100]
@@ -185,6 +189,7 @@ test_merge_ready_past_window_wakes_once_per_latest_commit() {
   expect_one "$home" "^pr-health: https://github.com/o/r/pull/50 merge-ready \\(checks green, mergeable, no blocking GitHub review\\) at latest commit aaaaaaa for 2h0[0-9]m, past the 60m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh ship1 https://github.com/o/r/pull/50 --expected-head $HEAD_A, or record the hold \\(task ship1\\)$" \
     'a PR merge-ready past the window must wake once'
   expect_silent "$home" 'the same merge-ready PR must not wake twice at one latest commit'
+  expect_silent "$home" 'a held merge-ready PR must stay silent on every later pass at one latest commit'
   set_pr "$home" 50 ".head = \"$HEAD_B\""
   expect_one "$home" "pull/50 merge-ready .* at latest commit bbbbbbb .*--expected-head $HEAD_B, " \
     'a new latest commit merge-ready past the window must wake once more'
@@ -204,8 +209,10 @@ test_merge_ready_inside_window_or_blocked_is_silent() {
   expect_silent "$home" 'a draft is not merge-ready'
   set_pr "$home" 51 '.draft = false | .checks += [{name:"Optional",conclusion:null,required:false}]'
   expect_silent "$home" 'a still-pending check, even an optional one, blocks merge-ready'
-  set_pr "$home" 51 '.checks[1] = {name:"Backend",conclusion:"FAILURE",required:true}'
+  set_pr "$home" 51 ".checks[1] = {name:\"Backend\",conclusion:\"FAILURE\",required:true,completed:\"$(ago 7200)\"}"
   expect_no_merge_ready "$home" 'a failing required check blocks merge-ready'
+  set_pr "$home" 51 '.checks[1] = {name:"CI Status",conclusion:null,required:true,at:null}'
+  expect_silent "$home" 'a queued rerun without a start time beside the completed run blocks merge-ready'
   set_pr "$home" 51 'del(.checks[1]) | .mergeable = false'
   expect_no_merge_ready "$home" 'a conflict blocks merge-ready'
   set_pr "$home" 51 '.mergeable = true | .review_decision = "CHANGES_REQUESTED"'
@@ -245,13 +252,29 @@ test_merge_ready_fingerprint_compatibility() {
   printf '%s\n' '{"schema":"fm-pr-health.v1","prs":{"https://github.com/o/r/pull/53":{"conflicts":[],"checks":[]}},"branches":{},"ownership_error":false}' \
     > "$home/state/pr-health.json"
   expect_one "$home" 'pull/53 merge-ready ' 'a record written before merge-ready existed must stay readable'
-  jq '.prs["https://github.com/o/r/pull/53"].ready = "broken"' "$home/state/pr-health.json" > "$home/state/next.json"
+  jq '.prs["https://github.com/o/r/pull/53"].ready = false' "$home/state/pr-health.json" > "$home/state/next.json"
   mv "$home/state/next.json" "$home/state/pr-health.json"
   out=$(pass_once "$home")
   printf '%s\n' "$out" | grep -F 'unreadable fingerprint record replaced' >/dev/null \
     || fail "a malformed merge-ready record must be reported: $out"
   [ -n "$(merge_ready_lines "$out")" ] || fail "a malformed merge-ready record must not silence the PR: $out"
   pass 'merge-ready fingerprints stay compatible and a malformed one is replaced'
+}
+
+test_merge_ready_counts_commit_statuses() {
+  local home
+  home=$(new_home merge-ready-statuses)
+  task "$home" ship1 pr=https://github.com/o/r/pull/55
+  green_pr "$home" 55 "$HEAD_A"
+  set_pr "$home" 55 ".checks += [{name:\"ci/legacy\",status_context:true,conclusion:null,required:false}]"
+  arm "$home"
+  expect_silent "$home" 'a pending commit status blocks merge-ready'
+  set_pr "$home" 55 ".checks[1].conclusion = \"SUCCESS\" | .checks[1].completed = \"$(ago 1200)\""
+  expect_silent "$home" 'a commit status that passed 20 minutes ago restarts the window'
+  set_pr "$home" 55 ".checks[1].completed = \"$(ago 5400)\""
+  expect_one "$home" 'pull/55 merge-ready .* for 1h(29|30|31)m, past the 60m window' \
+    'a passed commit status measures the wait from its own time'
+  pass 'commit statuses block merge-ready while pending and measure the wait once passed'
 }
 
 test_unreadable_forge_time_does_not_silence_other_conditions() {
@@ -738,7 +761,7 @@ for test_name in test_unknown_then_dirty_wakes_once test_dirty_again_at_same_com
   test_unsupported_provider_has_no_github_reads \
   test_merge_ready_past_window_wakes_once_per_latest_commit test_merge_ready_inside_window_or_blocked_is_silent \
   test_merge_ready_names_one_task_in_the_command test_merge_ready_fingerprint_compatibility \
-  test_unreadable_forge_time_does_not_silence_other_conditions; do
+  test_unreadable_forge_time_does_not_silence_other_conditions test_merge_ready_counts_commit_statuses; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures PR health regressions"

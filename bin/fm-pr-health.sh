@@ -34,7 +34,8 @@
 #     keeps a cancelled run beside the passing rerun that replaced it.
 #   - merge-ready: the PR is open and not a draft, REST mergeable is not false,
 #     at least one check has reported, no latest check is still pending (even
-#     an optional one), none is failing as above, and reviewDecision is neither
+#     an optional one) and no queued rerun without a start time waits beside
+#     it, none is failing as above, and reviewDecision is neither
 #     CHANGES_REQUESTED nor REVIEW_REQUIRED (null, a repo with no review rule,
 #     counts as not blocking). It has been so since the latest of the newest
 #     latest-check completion, the newest approving review and the newest
@@ -162,7 +163,7 @@ STEP='
           else {name:.context, started_at:.createdAt, completed_at:.createdAt, required:(.isRequired == true),
                 pending:(.state | IN("PENDING","EXPECTED")),
                 failing:(.state | IN("FAILURE","ERROR"))} end]
-        | latest_checks as $ctx
+        as $raw | ($raw | latest_checks) as $ctx
       | any($ctx[]; .required) as $has_required
       | ([$ctx[] | select(.failing and (.required or ($has_required | not))) | .name] | unique) as $failing
       | ($p.conflicts // []) as $conflicts | ($p.checks // []) as $checks
@@ -173,7 +174,8 @@ STEP='
          | map(select(. != null) | if type == "string" then (sub("\\.[0-9]+"; "") | try fromdateiso8601 catch null) else null end)
          | if any(.[]; . == null) then null else max end) as $ready_since
       | ($r.draft != true and $r.mergeable != false and ($ctx | length) > 0
-         and all($ctx[]; .pending | not) and ($failing | length) == 0
+         and all($ctx[]; .pending | not) and all($raw[]; (.pending and .started_at == null) | not)
+         and ($failing | length) == 0
          and (($g.reviewDecision // "") | IN("CHANGES_REQUESTED","REVIEW_REQUIRED") | not)
          and $ready_since != null) as $merge_ready
       | (if $merge_ready then ($now - $ready_since) else 0 end) as $waited
@@ -298,7 +300,7 @@ poll() {
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-pr-health.XXXXXX")
   if [ -e "$HEALTH" ] && ! jq -e '.schema == "fm-pr-health.v1" and (.prs | type == "object") and (.branches | type == "object")
     and all(.prs[]; ((.conflicts // []) | type == "array") and ((.checks // []) | type == "array" and all(.[]; type == "object"))
-      and ((.ready // []) | type == "array"))' \
+      and ((has("ready") | not) or (.ready | type == "array")))' \
     "$HEALTH" > /dev/null 2>&1; then
     printf 'pr-health: unreadable fingerprint record replaced; conditions already reported may wake once more\n'
     rm -f -- "$HEALTH"
