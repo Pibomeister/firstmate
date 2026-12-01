@@ -1,0 +1,90 @@
+git: git version 2.50.1 (Apple Git-155)
+bash: GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)
+quotePath default (isolated config): true
+base: /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-salvage-live.LfNTxt
+
+======== Untracked repository cafés/ plus a later file: salvage refuses and writes nothing ========
+quoted ls-files -o (cat -v):
+"caf\303\251s/"
+z.txt
+PRECONDITION: quoted listing has no line ending in / (the old grep would miss it)
+PRECONDITION: NUL record ends with / (cat -v follows)
+cafés/
+exit=1
+output: REFUSED: salvage does not handle copies with submodules; nothing was written or removed
+RESULT: PASS — Untracked repository cafés/ plus a later file: salvage refuses and writes nothing
+
+======== Untracked repository ven"dor/ plus a later file: salvage refuses and writes nothing ========
+quoted ls-files -o (cat -v):
+"ven\"dor/"
+z.txt
+PRECONDITION: quoted listing has no line ending in / (the old grep would miss it)
+PRECONDITION: NUL record ends with / (cat -v follows)
+ven"dor/
+exit=1
+output: REFUSED: salvage does not handle copies with submodules; nothing was written or removed
+RESULT: PASS — Untracked repository ven"dor/ plus a later file: salvage refuses and writes nothing
+
+======== Untracked repository whose name contains a newline: salvage refuses and writes nothing ========
+quoted ls-files -o (cat -v):
+"we\nird/"
+z.txt
+PRECONDITION: quoted listing has no line ending in / (the old grep would miss it)
+PRECONDITION: NUL record ends with / (cat -v follows)
+we
+ird/
+exit=1
+output: REFUSED: salvage does not handle copies with submodules; nothing was written or removed
+RESULT: PASS — Untracked repository whose name contains a newline: salvage refuses and writes nothing
+
+======== Untracked repository src/cafés/ under a tracked directory: salvage refuses and writes nothing ========
+quoted ls-files -o (cat -v):
+"src/caf\303\251s/"
+z.txt
+PRECONDITION: quoted listing has no line ending in / (the old grep would miss it)
+PRECONDITION: NUL record ends with / (cat -v follows)
+src/cafés/
+exit=1
+output: REFUSED: salvage does not handle copies with submodules; nothing was written or removed
+RESULT: PASS — Untracked repository src/cafés/ under a tracked directory: salvage refuses and writes nothing
+
+======== Repository cafés/ created while salvage fetches: refuse before any write ========
+exit=1
+output: REFUSED: salvage does not handle copies with submodules; nothing was written or removed
+quoted ls-files -o (cat -v):
+"caf\303\251s/"
+z.txt
+PRECONDITION: quoted listing has no line ending in / (the old grep would miss it)
+PRECONDITION: NUL record ends with / (cat -v follows)
+cafés/
+RESULT: PASS — Repository cafés/ created while salvage fetches: refuse before any write
+
+======== Ordinary files in quoted paths are snapshotted and restore from the second copy ========
+quoted listing of ordinary files:
+"caf\303\251s/note.txt"
+"ven\"dor/note.txt"
+exit=0
+output: salvage task: saved on salvage/task, bundle verified here and on fleet-two
+restored cafe: cafe-note
+restored quote: quote-note
+RESULT: PASS — Ordinary files in quoted paths are snapshotted and restore from the second copy
+
+======== ASCII untracked repository vendor/: salvage still refuses and writes nothing ========
+quoted ls-files -o (cat -v):
+vendor/
+z.txt
+PRECONDITION: quoted listing ends in / (the previous grep would see this ASCII marker)
+PRECONDITION: NUL record ends with /
+exit=1
+output: REFUSED: salvage does not handle copies with submodules; nothing was written or removed
+RESULT: PASS — ASCII untracked repository vendor/: salvage still refuses and writes nothing
+
+======== Dirty copy restores from the second copy and the copy stays untouched ========
+exit=0
+output: salvage task: saved on salvage/task, bundle verified here and on fleet-two
+restored new file: fresh
+receipt sha256=53a2b2d7e9f97bb1b3768b4adef4af4b3237c2a296746da1000b325be51a98be
+RESULT: PASS — Dirty copy restores from the second copy and the copy stays untouched
+
+======== summary ========
+pass=8 fail=0
