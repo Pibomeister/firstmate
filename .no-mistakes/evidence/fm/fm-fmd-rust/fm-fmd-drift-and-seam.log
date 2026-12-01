@@ -1,0 +1,11 @@
+## S5 (re-run, full output counted) drifted binary
+FAIL lines: 14 of 14 fixture runs
+  fmd:  drifted-key
+fm-fmd-check: ok
+rc=1
+
+## seam lines in shared supervision scripts (default path untouched)
+bin/fm-crew-state.sh:0
+bin/fm-watch.sh:0
+bin/fm-spawn.sh:0
+0

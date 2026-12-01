@@ -1,0 +1,51 @@
+## cargo on PATH: absent
+## S2 legacy home, no binary, --build
+$ bin/fm-fmd-check.sh --home /tmp/fmd-live.KTho7I/legacy --build
+fm-fmd-check: skip mode=legacy (no fmd binary; bash is the supported posture)
+rc=0
+
+## S3 shadow home, no binary
+$ bin/fm-fmd-check.sh --home /tmp/fmd-live.KTho7I/shadow
+fm-fmd-check: FAIL mode=shadow but no fmd binary is usable
+rc=1
+
+## S3b fmd home, FM_FMD_BIN points at missing path
+$ env FM_FMD_BIN=/tmp/fmd-live.KTho7I/nope bin/fm-fmd-check.sh --home /tmp/fmd-live.KTho7I/fmdhome
+fm-fmd-check: FAIL mode=fmd but no fmd binary is usable
+rc=1
+
+## S4 fmd home, binary matching bash fold
+$ env FM_FMD_BIN=/tmp/fmd-live.KTho7I/good-fmd bin/fm-fmd-check.sh --home /tmp/fmd-live.KTho7I/fmdhome
+fm-fmd-check: check passed home=/tmp/fm-fmd-check.afcesi/home
+fm-fmd-check: ok mode=fmd bin=/tmp/fmd-live.KTho7I/good-fmd
+rc=0
+
+## S5 drifted binary
+$ env FM_FMD_BIN=/tmp/fmd-live.KTho7I/drift-fmd bin/fm-fmd-check.sh --home /tmp/fmd-live.KTho7I/fmdhome
+fm-fmd-check: FAIL parity {run-worktree}/fmd/fixtures/empty-kind.status (defaults)
+  bash: 
+  fmd:  drifted-key
+fm-fmd-check: FAIL parity {run-worktree}/fmd/fixtures/empty-kind.status (overrides)
+  bash: 
+  fmd:  drifted-key
+rc=141
+
+## S5b binary whose fmd check fails
+$ env FM_FMD_BIN=/tmp/fmd-live.KTho7I/broken-check-fmd bin/fm-fmd-check.sh --home /tmp/fmd-live.KTho7I/fmdhome
+fm-fmd-check: FAIL fmd check on fixture home: bad state
+rc=1
+
+## S6 fmd on PATH ignored
+$ env PATH=/tmp/fmd-live.KTho7I:~/.local/opt/node/bin:~/.local/bin:~/.local/bin:~/.local/opt/node/bin:~/.local/bin:~/.local/bin:~/.local/bin:~/go/bin:~/.cargo/bin:~/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin bin/fm-fmd-check.sh --home /tmp/fmd-live.KTho7I/shadow
+fm-fmd-check: FAIL mode=shadow but no fmd binary is usable
+rc=1
+
+## S7 bad args
+$ bin/fm-fmd-check.sh --bogus
+fm-fmd-check: unknown argument --bogus
+rc=2
+
+$ bin/fm-fmd-check.sh --home
+fm-fmd-check: --home needs a value
+rc=2
+
