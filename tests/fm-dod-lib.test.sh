@@ -520,6 +520,7 @@ test_pr_based_dod_carries_split_original_rule() {
     CONFIG=$EXT_CFG fm_dod_block "$mode" dod-split-task fm/dod-split-task "$forge" > "$out" \
       || fail "$spec: DoD did not render"
     assert_no_grep 'split from <original url>' "$out" "$spec: a non-PR shape carries the split rule"
+    assert_no_grep 'If your diagnosis split the reported bug' "$out" "$spec: a non-PR shape carries the split rule's opening"
   done
   pass "PR-based DoD makes a split lane close or link the original PR before its ready report"
 }

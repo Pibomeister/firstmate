@@ -550,13 +550,7 @@ There is no pull request, no \`gh-axi\` call, and no forge CI result to report: 
 EOF
 }
 
-# The no-mistakes block for a pr=manual project, where the worker owns the PR
-# title and body. The pipeline's pr step would rewrite them on every validated
-# push, so the run skips `pr` and, with no PR for it to watch, `ci`; push stays,
-# so the validated head reaches the forge and the ready report's named-head
-# check holds unchanged. The worker then opens or updates the PR and watches its
-# checks itself. Shaped like the gerrit block: skip flags, the shared driving
-# block, then what to do once the run passes. Callers are fm_dod_block only.
+# The split-diagnosis rule for the PR-based blocks; the header owns its contract.
 fm_dod_split_original_block() {  # [manual]
   cat <<'EOF'
 If your diagnosis split the reported bug, and you know of an earlier open PR for the same report - one named in your instructions or one you met while diagnosing; no forge search is required - settle that original PR in this lane before you report ready or declare a draft hold, and never leave it open and unmentioned.
@@ -575,6 +569,13 @@ EOF
   fi
 }
 
+# The no-mistakes block for a pr=manual project, where the worker owns the PR
+# title and body. The pipeline's pr step would rewrite them on every validated
+# push, so the run skips `pr` and, with no PR for it to watch, `ci`; push stays,
+# so the validated head reaches the forge and the ready report's named-head
+# check holds unchanged. The worker then opens or updates the PR and watches its
+# checks itself. Shaped like the gerrit block: skip flags, the shared driving
+# block, then what to do once the run passes. Callers are fm_dod_block only.
 fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffix> <nm-base> <pr-base>
   local branch=$1 forge_cli=$2 draft_check=$3 suffix=$4 nm_base=$5 pr_base=$6
   cat <<EOF
