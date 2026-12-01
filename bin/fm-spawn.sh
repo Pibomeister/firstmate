@@ -5107,8 +5107,23 @@ fi
 # Lane preflight: bin/fm-lane-preflight-lib.sh owns the contract and exit codes.
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   lane_rc=0
+  printf -v lane_spawn_command 'FM_HOME=%q FM_STATE_OVERRIDE=%q FM_DATA_OVERRIDE=%q bash %q' \
+    "$FM_HOME" "$STATE" "$DATA" "$SCRIPT_DIR/fm-spawn.sh"
+  lane_skip_grant_arg=0
+  for lane_spawn_arg in "$@"; do
+    if [ "$lane_skip_grant_arg" = 1 ]; then
+      lane_skip_grant_arg=0
+      continue
+    fi
+    case "$lane_spawn_arg" in
+      --ak-grant) lane_skip_grant_arg=1; continue ;;
+      --ak-grant=*) continue ;;
+    esac
+    printf -v lane_spawn_arg ' %q' "$lane_spawn_arg"
+    lane_spawn_command="$lane_spawn_command$lane_spawn_arg"
+  done
   fm_lane_preflight "$ID" "$PROJ_ABS" "$KIND" "$BACKEND" "$AK_GRANT_ARG" \
-    "$FM_HOME" "$CONFIG" "$STATE" "$DATA" || lane_rc=$?
+    "$FM_HOME" "$CONFIG" "$STATE" "$DATA" "$MODE" "$lane_spawn_command" || lane_rc=$?
   case "$lane_rc" in
     0)
       LANE_RESERVED_WT=$FM_LANE_RESERVED_WT
