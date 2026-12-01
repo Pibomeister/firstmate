@@ -154,6 +154,7 @@ The [Orca environment source](configuration.md#orca-environment-source-configlau
 
 ```sh
 tests/fm-backend-orca.test.sh
+tests/fm-orca-buffer-cap.test.sh
 tests/fm-orca-cli-cache.test.sh
 tests/fm-spawn-orca-worktree.test.sh
 tests/fm-control.test.sh

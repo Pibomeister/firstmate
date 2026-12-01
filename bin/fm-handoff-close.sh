@@ -32,15 +32,28 @@
 #     a connected local terminal of this home, and the root is its pty session
 #     process from Orca's own process sweep.
 # It waits up to 15 seconds for that completion record before probing the
-# endpoint, then runs tmux kill-pane or Orca terminal close, and waits up to 10 seconds for the
-# endpoint and the predecessor instance to be gone.
+# endpoint. Just before the close it reads the endpoint's whole process tree
+# once: the root and every descendant except the successor and this close,
+# each kept by pid plus start time. Then
+# it runs tmux kill-pane or Orca terminal close, and waits up to 10 seconds for
+# the endpoint, the predecessor instance, and every tree member to be gone. A
+# member that outlives the close is left running and printed as one
+# `survivor pid=<pid> comm=<name>` line before the event; a reused pid never
+# counts as a survivor.
 #
 # It emits exactly one HANDOFF v1 event (bin/fm-handoff-lib.sh owns the wire
 # format) with nonce=<nonce>, pid=<predecessor pid> and
 # handle=<backend>:<terminal> (or none):
-#   predecessor_closed reason=closed           closed and proven gone
-#   predecessor_close_failed reason=<token>    closed, but endpoint_present or
-#                                              predecessor_present remained
+#   predecessor_closed reason=closed           closed, and the endpoint, the
+#                                              predecessor and its whole tree
+#                                              are proven gone
+#   predecessor_close_failed reason=<token>    closed, but endpoint_present,
+#                                              predecessor_present or
+#                                              tree_present remained, or the
+#                                              tree could not be read before
+#                                              the close by `ps -A -o pid=
+#                                              -o ppid=` nor by `ps -ef`
+#                                              (tree_unread)
 #   predecessor_close_refused reason=<token>   nothing was closed
 # Refusal tokens: invalid_nonce, invalid_ack, not_committed, no_endpoint,
 # unsupported_backend, own_endpoint, predecessor_exited, backend_unavailable,
@@ -211,6 +224,48 @@ launch_failed && refuse launch_failed
 predecessor_live || refuse predecessor_exited
 [ "$(endpoint_root 2>/dev/null)" = "$root" ] || refuse endpoint_unproven
 
+# The old session's whole process tree, read once just before the close: each
+# member is the endpoint root or a descendant, kept as "<pid> <start>" so a
+# reused pid never counts as a survivor.
+tree=
+tree_read=1
+table=$(fm_run_timed 5 ps -A -o pid= -o ppid= 2>/dev/null) || table=
+if [ -z "$table" ]; then
+  table=$(fm_run_timed 5 ps -ef 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { print $2, $3 }') || table=
+fi
+if [ -n "$table" ]; then
+  members=$(awk -v r="$root" '
+    { kids[$2] = kids[$2] " " $1 }
+    END {
+      queue[1] = r; n = 1; seen[r] = 1
+      for (i = 1; i <= n; i++) {
+        print queue[i]
+        c = split(kids[queue[i]], list, " ")
+        for (j = 1; j <= c; j++) if (!(list[j] in seen)) { seen[list[j]] = 1; queue[++n] = list[j] }
+      }
+    }' <<<"$table")
+  while read -r member; do
+    case "$member" in ''|0|1|*[!0-9]*) continue ;; esac
+    [ "$member" != "$succ" ] && [ "$member" != "$$" ] || continue
+    member_start=$(fm_session_process_start "$member" </dev/null 2>/dev/null) || continue
+    [ -n "$member_start" ] || continue
+    tree="$tree$member ${member_start//[[:space:]]/_}"$'\n'
+  done <<<"$members"
+else
+  tree_read=0
+fi
+# The members still running as the same instance, one pid per line.
+tree_survivors() {
+  local pid start now
+  while read -r pid start; do
+    [ -n "$pid" ] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    now=$(fm_session_process_start "$pid" </dev/null 2>/dev/null) || continue
+    if [ "${now//[[:space:]]/_}" = "$start" ]; then printf '%s\n' "$pid"; fi
+  done <<<"$tree"
+  return 0
+}
+
 case "$backend" in
   tmux) fm_run_timed 5 tmux kill-pane -t "$target" >/dev/null 2>&1 || true ;;
   orca) fm_backend_orca_kill "$terminal" || true ;;
@@ -219,10 +274,23 @@ end=$((SECONDS + VERIFY_WAIT))
 while :; do
   gone=1
   endpoint_gone || gone=0
-  if [ "$gone" = 1 ] && ! predecessor_live; then finish predecessor_closed closed; fi
+  survivors=
+  pl=0
+  predecessor_live && pl=1
+  if [ "$gone" = 1 ] && [ "$pl" = 0 ]; then
+    [ "$tree_read" = 1 ] || finish predecessor_close_failed tree_unread
+    survivors=$(tree_survivors)
+    [ -n "$survivors" ] || finish predecessor_closed closed
+  fi
   if [ "$SECONDS" -ge "$end" ]; then
     [ "$gone" = 1 ] || finish predecessor_close_failed endpoint_present
-    finish predecessor_close_failed predecessor_present
+    [ "$pl" = 0 ] || finish predecessor_close_failed predecessor_present
+    for pid in $survivors; do
+      comm=$(fm_run_timed 5 ps -o comm= -p "$pid" 2>/dev/null) || comm=
+      comm=${comm##*/}
+      printf 'survivor pid=%s comm=%s\n' "$pid" "$(printf '%s' "${comm:-unknown}" | tr -c 'A-Za-z0-9_.-' '_')"
+    done
+    finish predecessor_close_failed tree_present
   fi
   sleep 0.2
 done

@@ -3,12 +3,16 @@
 #
 # Usage:
 #   FM_HOME=<owning-home> fm-procevent-no-mistakes.sh arm <task-id>
-#   fm-procevent-no-mistakes.sh listen <worktree>
+#   fm-procevent-no-mistakes.sh listen <worktree> [<no-mistakes-path>]
 #   fm-procevent-no-mistakes.sh read|classify|terminal <result-file>
 #
 # arm resolves the existing task endpoint/worktree and confirms task-owned
 # completion readiness. Declare paused only after success, then end the turn.
-# listen is the runner's blocking child, never a conversational command. It
+# listen is the runner's blocking child, never a conversational command. The
+# runner may be started by a process whose PATH differs from the arming shell's,
+# so arm records the absolute path of the no-mistakes it found and listen runs
+# that one; if it is gone, the round captures the failure and does not fall back
+# to another. Without the path, listen searches its own PATH. It
 # attaches with axi run --wait 24h, without intent or gate responses. A normal
 # elapsed hold (exit 1, `error: wait of ... elapsed while driving the run`)
 # reattaches here without a worker turn, as does a successful return that shows
@@ -19,10 +23,10 @@
 #
 # The CLI refuses a bare reattach (exit 2, intent required) when the branch has
 # no active run, or when the local HEAD is neither that run's submitted head nor
-# its current head. On that refusal listen reads `axi status`: while the
-# checked-out branch's run is executing, its ci monitor does not read green or
-# no-checks, and `daemon status` does not answer down, it retries the same
-# attach every 60 seconds. Otherwise it captures the refusal with a
+# its current head. On that refusal listen reads `axi status` through the same
+# no-mistakes it attached with: while the checked-out branch's run is executing,
+# its ci monitor does not read green or no-checks, and `daemon status` does not
+# answer down, it retries the same attach every 60 seconds. Otherwise it captures the refusal with a
 # local-checkout line, a ci-checks line when that verdict ended the wait, and the
 # status output; the capture still classifies as error because the attach was
 # refused. These reads are read-only, and listen never moves the worktree.
@@ -53,7 +57,7 @@ usage() { sed -n '2,/^set -u/{ /^#/s/^# \{0,1\}//p; }' "${BASH_SOURCE[0]}"; exit
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 
 arm() {
-  local task=${1-} wt id digest='' listening=0 owner
+  local task=${1-} wt nm id digest='' listening=0 owner
   [ "$#" -eq 1 ] || usage
   case "$FM_HOME" in /*) ;; *) die 'FM_HOME must explicitly name the owning home' ;; esac
   STATE=$(fm_procevent_state_root_resolve "$STATE") || die 'owning state root is unavailable'
@@ -62,7 +66,8 @@ arm() {
   wt=$(fm_backend_meta_exact_value "$STATE/$task.meta" worktree) || die 'missing worktree'
   case "$wt" in /*) ;; *) die 'task worktree must be absolute' ;; esac
   [ -d "$wt" ] || die "task worktree is unavailable: $wt"
-  command -v no-mistakes >/dev/null 2>&1 || die 'no-mistakes is not installed'
+  nm=$(type -P no-mistakes) || die 'no-mistakes is not installed'
+  case "$nm" in /*) ;; *) nm=$PWD/$nm ;; esac
   if command -v shasum >/dev/null 2>&1; then
     digest=$(printf '%s\n%s\n' "$STATE" "$task" | shasum -a 256 | cut -c1-32)
   elif command -v sha256sum >/dev/null 2>&1; then
@@ -71,7 +76,7 @@ arm() {
   [ "${#digest}" -eq 32 ] || die 'cannot derive the source id: shasum or sha256sum is required'
   id="nm-$digest"
   "$SCRIPT_DIR/fm-procevent.sh" register-task no-mistakes "$id" "$task" -- \
-    "$SCRIPT_DIR/fm-procevent-no-mistakes.sh" listen "$wt" || return 1
+    "$SCRIPT_DIR/fm-procevent-no-mistakes.sh" listen "$wt" "$nm" || return 1
   "$SCRIPT_DIR/fm-procevent.sh" ensure-listening "$id" || listening=$?
   if [ "$listening" -eq 3 ]; then
     printf 'still-listening: %s\n' "$id"
@@ -102,10 +107,13 @@ ci_ready_state() {  # <worktree> <axi-status>
 }
 
 listen() {
-  local wt=$1 out rc branch head status status_rc ci
+  local wt=$1 nm=${2:-no-mistakes} out rc branch head status status_rc ci
+  # The refusal reads below go through the shared helpers, which run
+  # no-mistakes by name; resolve that name to the armed tool first.
+  case "$nm" in */*) local PATH="${nm%/*}:$PATH" ;; esac
   while :; do
     rc=0
-    out=$( ( cd "$wt" && no-mistakes axi run --wait 24h ) 2>&1) || rc=$?
+    out=$( ( cd "$wt" && "$nm" axi run --wait 24h ) 2>&1) || rc=$?
     if [ "$rc" -eq 1 ] && printf '%s\n' "$out" \
       | grep -Eq '^error: wait of [0-9hms.]+ elapsed while driving the run$'; then
       continue
@@ -162,7 +170,7 @@ classify() {
 
 case "${1-}" in
   arm) shift; arm "$@" ;;
-  listen) [ "$#" -eq 2 ] || usage; listen "$2" ;;
+  listen) [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage; listen "$2" "${3-}" ;;
   classify) [ "$#" -eq 2 ] || usage; classify "$2" ;;
   read) [ "$#" -eq 2 ] || usage; cat -- "$2" ;;
   terminal) [ "$#" -eq 2 ] || usage; [ -f "$2" ] ;;

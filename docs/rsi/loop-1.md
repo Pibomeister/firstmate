@@ -41,7 +41,8 @@ Where a no-mistakes run names the pull request and its review step ran, its revi
 A skipped or pending review step is not a measured review.
 Where no such run exists, the forge count stays, and the row says so.
 Intervention fields come from the task status, the steering inbox, and the dispatch ledger.
-A pull request with no surviving task record keeps null intervention fields.
+Cleanup keeps a copy of those task records that the instrument reads (`bin/fm-task-records.sh`).
+A pull request with no surviving or kept task record keeps null intervention fields.
 The measure command keeps a null instrument field out of the rate.
 
 The window-end open set is every pull request created before `2026-11-27T06:00:00Z` that was not closed before that instant.
@@ -132,8 +133,23 @@ The other rows are missing because cleanup removed their task status and steerin
 This home keeps no task status archive, so those records cannot be read again.
 The AgentKit second mate home has no task records for the window.
 That missing count is not a rate of zero.
-The figures for new work fill in only while its task records still exist.
+The figures for new work fill in from kept task records, described below.
 
 No AgentKit code change is in this loop.
 The command reads caller-supplied rows for any repository.
-Keeping task records after cleanup, and calling both commands from the goal digest, are later work.
+Calling both commands from the goal digest is later work.
+
+## Kept task records
+
+Cleanup now keeps a copy of each task's status, steering records, and metadata, so new merged rows stop being missing.
+Rows whose task was cleaned up before that change stay missing, because their records are gone.
+The instrument no longer counts a steering record whose body begins `No-mistakes advisory completion`.
+That record is the worker's own completion listener, not a supervisor, so each such delivery before green leaves the count.
+A task whose metadata has no `pr=` line resolves by the `PR <url> checks green` done line instead.
+The expected effect on `interventions_before_green` is lower counts for rows that waited on the completion listener, and zero for a ship that reached green with no decision, blocker, or supervisor steer.
+Together with ship workers starting validation themselves, such a ship counts as intervention-free.
+
+The reading uses the commands in `docs/rsi/loop-1-readings-2026-11-27.md` over a week of `merged_at` that starts after this change reaches the home.
+In the measure output, the line `intervention_free repo=Pibomeister/firstmate free=<f> completed=<c> missing=<m>` is the figure.
+Against the baseline line `intervention_free repo=Pibomeister/firstmate free=0 completed=1 missing=27`, the expected reading is `missing` falling toward rows cleaned up before the change, `completed` rising from 1, and `free` rising from 0.
+`jq '.merged[] | {number, reached_green, interventions_before_green}'` over the instrument output gives the per-row counts behind it.

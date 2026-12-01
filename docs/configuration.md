@@ -11,18 +11,20 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), and [startup memory budget](#startup-memory-budget-configstartup-memory-budget) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [early handoff trigger](#early-handoff-trigger-confighandoff-trigger), [heartbeat stale grace](#heartbeat-stale-grace-configheartbeat), [task budgets](#task-budget-enforcement-configbudget-enforcement), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [supervision sidecar mode](#supervision-sidecar-mode-configsupervision), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [early handoff trigger](#early-handoff-trigger-confighandoff-trigger), [heartbeat stale grace](#heartbeat-stale-grace-configheartbeat), [task budgets](#task-budget-enforcement-configbudget-enforcement), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Hung workers whose agent is still alive | [Hung-worker ladder](#hung-worker-ladder-confighung-ladder) |
 | Unattended stall recovery for firstmates and second mates | [Assistant watchdog](#assistant-watchdog-configwatchdog) |
 | Moving a worker or the captain off a provider that refused it | [Provider failover](#provider-failover-configfailover-order) |
 | Built-in stall check of workers and the captain | [Stall watch](#stall-watch-configstall-watch) |
 | Host memory and swap alarms | [Host memory guard](#host-memory-guard-configmemory-guard) |
+| One periodic report of disk, load, processes, working copies, and stale claims | [Host audit](#host-audit-confighost-audit) |
 | Restarting relays that go stale after a network daemon restart | [Relay guard](#relay-guard-configrelay-guard) |
 | Host identity, credential, and reachability probes for an outside watchdog | [Host-health probe](#host-health-probe) |
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
+| Closing merged tasks without a supervisor turn | [Automatic closeout](#automatic-closeout-configauto-closeout) |
 | Letting a lane owner land its own approved pull request | [Self-landing](#self-landing-configself-land) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
@@ -123,6 +125,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Private secondmate config-reread generations with their retry and quarantine state.
 - Per-task steering-inbox records under `state/<id>.inbox/`, with their append-only typed receipts in `state/<id>.inbox/receipts.jsonl` (`bin/fm-task-inbox-lib.sh`).
 - Per-task live status files, `state/<id>.live.json` ([Task live status](#task-live-status)).
+- Copies of cleaned-up tasks' metadata, status, and steering records under `state/task-records/`, read only by the RSI instrument and never by supervision (`bin/fm-task-records.sh`).
 - The home's write-once producer identity, `state/producer-identity.json` (`bin/fm-producer-identity-lib.sh`), and the fleet ledger's record counters, `state/.fleet-ledger.seq` and `state/.<id>.fleet-ledger-rev` (`bin/fm-fleet-ledger.sh`).
 - The dry-run unblocker's stall claims under `state/unblock/` and its candidate log, `state/unblock.jsonl` (`bin/fm-unblock.sh`).
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
@@ -131,6 +134,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Relay guard pass status, action log, probe streaks, relay logs, and pass lock under `state/relay-guard/` (`bin/fm-relay-guard.sh`).
 - The default host-health beacon log, `state/host-health-beacon.log` (`bin/fm-host-health.sh`).
 - Self-landing records under `state/self-land/`, one directory per repository, and the stop file `state/.self-land-off` (`bin/fm-self-land.sh`).
+- Queued automatic closeouts, `state/<id>.closeout-due`, with their log and locks, `state/.closeout-due.log`, `state/.closeout-due.lock` and `state/.closeout-mark.lock` (`bin/fm-closeout.sh`).
 - Registered external lanes under `state/external-lanes/`, one record per lane that a launcher outside Firstmate started (`bin/fm-lane-register.sh`).
 - The scheduled terminal-cleanup logs, `state/terminal-reap.log` and `state/terminal-reap.err`, written by the hourly LaunchAgent that `bin/fm-terminal-reap.sh --schedule-plist` prints.
 - The current captain handle, `state/captain-handle`, that order senders resolve at send time, and this session's handoff record, `state/.order-handoff`, that the restart gate reads (`bin/fm-order.sh`), plus the verified successor record, `state/.handoff-successor`, that the handoff trigger's successor gate reads, the pending handoff claim, `state/.handoff-pending`, and the versioned handoff event log, `state/handoff-events.log` (`bin/fm-handoff-lib.sh`), and the auto-compact point, `state/compact-point`, that the handoff trigger publishes for outside context readers (`bin/fm-handoff-trigger.sh`).
@@ -447,6 +451,15 @@ The host reads its presence at each hand-back, so enabling it needs no session r
 Removing it stops further retries and leaves the current watcher for the ordinary next park.
 [Supervision host](supervision-host.md#acknowledged-hand-back) owns the acknowledgement, retry transport, and limits.
 
+## Supervision sidecar mode (config/supervision)
+
+The optional home-local `config/supervision` file holds one line: `legacy`, `shadow`, or `fmd`.
+It selects whether the opt-in fmd Rust sidecar participates in supervision for this home.
+A missing file or any other value means `legacy`, so the bash watcher stays the default and the fallback.
+In `shadow`, bash stays authoritative and fmd output may be compared against it.
+In `fmd`, a bash caller may defer only when `bin/fm-fmd-seam.sh` also finds a usable fmd binary.
+`bin/fm-fmd-seam.sh` owns the reader contract for bash, and [fmd/README.md](../fmd/README.md) owns the sidecar build and its contract check.
+
 ## Warm-cache compaction (config/warm-compact)
 
 Create the home-local `config/warm-compact` file to compact an idle Claude primary and the supervision host's engine conversation before their prompt cache expires.
@@ -492,7 +505,7 @@ This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocom
 
 A Claude primary session receives one instruction per context cycle when its context left before auto-compact falls to a set percentage.
 Auto-compaction is the routine context reset on the same harness, so the instruction is normally a capture step.
-A capture asks the session to file every piece of open work that lives only in its chat into its durable record (ledger items, dispatch log, captain holds, and orders) and then let auto-compaction run.
+A capture asks the session to file every piece of open work that lives only in its chat into its durable record (ledger items, dispatch log, captain holds, and orders) before it starts any new work, to file anything new at once after that, and then to let auto-compaction run.
 A capture never asks for a handoff, a successor, or a manual `/compact`, and it never gates a stop.
 After the compaction, the Claude `compact` session open prints a short re-entry card instead of the full re-emit ([source routing](sessionstart-nudge.md#source-routing)), and the session re-checks volatile facts from live records before acting on them.
 
@@ -501,7 +514,7 @@ The instruction is a planned fresh start, a full handoff to a new session, only 
 - the session has auto-compacted `fresh-start-after` times (default 4);
 - or the first context reading after the latest compaction is at or above `fresh-start-context-tokens` (default 135000), so each cycle is getting shorter.
 
-A handoff for a quota limit or a harness switch is a deliberate handoff that the captain or the session starts on the same path.
+A handoff for a failed compaction, a quota limit, or a harness switch is a deliberate handoff that the captain or the session starts on the same path.
 A fresh start asks the session to file its open asks, proposals, and orders as ledger items first, persist its decisions and durable knowledge, write the handoff from the ledger with `bin/fm-ledger.sh handoff` (or, when the backlog cannot be read, write the document by hand and record it with `bin/fm-order.sh handoff --doc`), and hand off to a successor.
 Anything learned after the document is recorded goes into durable records, never into an addendum file, because the successor reads only the hashed document and re-checks live records at pickup.
 A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca or tmux backend.
@@ -1407,6 +1420,14 @@ No setting changes how long that script waits for a merge it sent.
 The `ship-landing` skill owns when a lane owner uses it.
 The file is a home-local setting and is not inherited by secondmate homes.
 
+## Automatic closeout (config/auto-closeout)
+
+The watcher closes a merged ship task with no supervisor turn.
+This is on by default.
+Write `off` as the first line of the local, gitignored `config/auto-closeout` file to turn it off in this home.
+`bin/fm-closeout.sh` owns the conditions that keep a task, the retry timing and its environment overrides, and the closeout receipt.
+The file is a home-local setting and is not inherited by secondmate homes.
+
 ## PR health monitor (config/pr-health-monitor)
 
 The optional local, gitignored `config/pr-health-monitor` presence flag opts this home into a mechanical monitor of the pull requests it owns.
@@ -1538,6 +1559,17 @@ A scratch process has no child processes and is a shell or interpreter running a
 Protected names and paths are compared without case.
 The script header owns every key and default, the sample log at `state/memory-guard.tsv`, the alarm lines, and the full protection list.
 [`tests/fm-memory-guard.test.sh`](../tests/fm-memory-guard.test.sh) exercises both readers, the protection list with fixture process tables, and the absence of any signal.
+
+## Host audit (config/host-audit)
+
+[`bin/fm-host-audit.sh`](../bin/fm-host-audit.sh) reads disk, disk growth, load, memory, processes, working copies, and stale owner claims once per run, and uses no model.
+It removes nothing.
+Each run writes one report and one heartbeat line, and a dry run writes and sends neither.
+A quiet audit wakes nobody, a wake level queues one check in the main home, and a page level also raises one durable captain order.
+A probe that fails or runs out of time reads `unknown`, never healthy.
+The optional local, gitignored `config/host-audit` sets its thresholds, its time budgets, and the directories it scans for working copies.
+The script header owns every key and default, the level rules, the report and heartbeat formats, and their location.
+[`tests/fm-host-audit.test.sh`](../tests/fm-host-audit.test.sh) exercises the levels, the unknown readings, the time bounds, and the absence of any removal.
 
 ## PR-ready line after green (config/ready-after-green)
 
@@ -3971,6 +4003,11 @@ The two read files use different parsing rules:
 
 Runtime tuning via environment variables (defaults shown):
 
+Watcher monitoring intervals follow the host-load policy in [`bin/fm-load-lib.sh`](../bin/fm-load-lib.sh).
+While load throttling applies, heartbeat ledger collections defer relevant changes to the idle deadline, and home-summary refreshes pace status-driven launches as well as idle launches.
+[`bin/fm-watch.sh`](../bin/fm-watch.sh) owns those scheduling rules; the wake heartbeat cadence is never load-scaled.
+Full fleet snapshot locking, including the periodic callers' skip, is owned by the [`bin/fm-fleet-snapshot.sh` header](../bin/fm-fleet-snapshot.sh).
+
 ```sh
 FM_HOME=                 # optional operational home for most scripts, unset means this repo root; fm-send requires it explicitly
 FM_ROOT_OVERRIDE=        # override firstmate repo root, tangle-guard target, and zellij/cmux/tern home-title hash; also legacy whole-root override when FM_HOME is unset
@@ -4010,9 +4047,10 @@ FM_TASKS_AXI_CHECK_REASON=   # internal one-hop handoff of the reason behind tha
 FM_GUARD_READ_ONLY=0    # internal/read-only guard mode: keep alarms but suppress drain, supervision repair, and checkout repair commands
 FM_GUARD_CONTINUE_LINE='This is a supervision warning only; the guarded operation WILL still run.'   # banner continuation line; fm-send.sh overrides it to name the requested message specifically
 FM_POLL=15              # seconds between watcher poll cycles
-FM_HOME_SUMMARY_INTERVAL=300   # idle refresh interval for state/home-summary.json; the watcher checks both ledger age and time since its last launch against the jittered interval, and skips a launch while a refresh is running; invalid or zero values use 300
-FM_HOME_SUMMARY_JITTER=60      # seconds each idle refresh may come before FM_HOME_SUMMARY_INTERVAL, drawn at random per refresh; invalid values use 60, and values at or above the interval use the interval less one
+FM_HOME_SUMMARY_INTERVAL=300   # base idle refresh interval for state/home-summary.json; scheduling, the single follow-up launch held while a refresh runs, and host-load pacing are owned by bin/fm-watch.sh; invalid or zero values use 300
+FM_HOME_SUMMARY_JITTER=60      # base jitter for idle refreshes, drawn per launch and load-scaled with the interval by bin/fm-watch.sh; invalid values use 60, and values at or above the base interval use the interval less one
 FM_HOME_SUMMARY_TIMEOUT=60     # shared seconds budget for home-summary lock acquisition through publication; see bin/fm-home-summary-refresh.sh's header for cleanup and diagnostic bounds; invalid or zero-prefixed values use 60
+FM_HOME_SUMMARY_IF_IDLE=   # internal input: 1 makes a --best-effort refresh skip a busy publication lock without waiting, and exit 75 when another fleet collection still held this home after the bounded collector wait, so the watcher retries at its next poll; bin/fm-watch.sh sets it and bin/fm-home-summary-refresh.sh owns its use
 FM_HOME_SUMMARY_ERROR_LOG_MAX_BYTES=65536   # approximate size cap for state/.home-summary-refresh.log before it is trimmed to the newest 200 lines; invalid or zero values use 65536
 FM_HOME_SUMMARY_FAILURE_REPORT=2   # recorded publication failures since the ledger's own last publication before session start reports a HOME_SUMMARY line; invalid or zero values use 2
 FM_SNAPSHOT_CREW_STATE_TIMEOUT=10   # seconds bounding each local per-task current-state read inside bin/fm-fleet-snapshot.sh; remote endpoint liveness is not probed on the snapshot path
@@ -4020,6 +4058,7 @@ FM_SNAPSHOT_ENDPOINT_TIMEOUT=2   # seconds bounding each local per-task endpoint
 FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=16  # maximum local tasks whose current-state/endpoint observations and task rows run concurrently during snapshot composition
 FM_SNAPSHOT_STAGE_FD=   # internal: number of an open append descriptor, opened by the refresh worker inside its deadline, that the worker and snapshot write one `<stage>\t<seconds>` line to at each stage boundary (a removed stage file is never recreated, and an unopened descriptor is ignored); bin/fm-home-summary-refresh.sh sets it per attempt so a failed refresh logs the stage it was in, "before its first stage" when the worker never got that far, or "(stage unreadable)" when reading the stage file fails or exceeds its limit (lock-wait, producer, the producer's own stages, validate, publish)
 FM_SNAPSHOT_STAGE_BASE=   # internal: caller's elapsed seconds at producer launch, added to each bin/fm-fleet-snapshot.sh stage offset so worker and producer stages share one timeline in the stage report
+FM_SNAPSHOT_FLIGHT_WAIT=   # internal: seconds a bin/fm-fleet-snapshot.sh reader waits for another pass to free the shared collector lock before exiting 75 without output; bin/fm-heartbeat.sh and best-effort bin/fm-home-summary-refresh.sh set it to half their remaining budget and skip that cycle on 75; the snapshot header owns the contract
 FM_SNAPSHOT_BUDGET=5                # one total seconds budget for all concurrent remote home-ledger reads
 FM_SNAPSHOT_CACHE_DIR=$FM_HOME/state/secondmate-summary-cache   # private parent-side cache of successfully fetched remote home ledgers
 FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS=14  # floored elapsed-day threshold at which an undated captain hold (no hold-until; age from its UTC hold-set timestamp, falling back to since for legacy unstamped holds) is projected as a Charted Next gate instead of a live Captain's Call; 0 applies once the computed age is non-negative
@@ -4027,13 +4066,15 @@ FM_RECONCILE_REQUEST_MAX_BYTES=1048576   # maximum captured Bearings or fleet sn
 FM_HEARTBEAT=600        # base seconds between heartbeat scans; attended open work is capped at 15 minutes and wakes on no change
 FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=120   # seconds bounding the fleet snapshot read inside bin/fm-heartbeat.sh; invalid or zero values use 120
-FM_HEARTBEAT_READ_TIMEOUT=3        # seconds bounding each primary and per-task read inside bin/fm-heartbeat.sh; invalid or zero values use 3
+FM_HEARTBEAT_READ_TIMEOUT=3        # seconds bounding each primary and per-task read that can block inside bin/fm-heartbeat.sh (a function reading only local files runs without it; the script header owns which reads); invalid or zero values use 3
 FM_HEARTBEAT_NM_TIMEOUT=2          # seconds bounding each no-mistakes query inside bin/fm-heartbeat.sh; invalid or zero values use 2
 FM_HEARTBEAT_QUOTA_TIMEOUT=10      # seconds bounding the one quota-axi read inside bin/fm-heartbeat.sh; invalid or zero values use 10
 FM_HEARTBEAT_DEADLINE=240           # seconds after which bin/fm-heartbeat.sh starts no new task reads and publishes unknown rows for the rest; invalid or zero values use 240
-FM_HEARTBEAT_LEDGER_IDLE_SECS=300   # idle collection interval for state/heartbeat.json; the independent ticker checks for a new wake, status signal, or idle deadline each poll, waits for any running collection, then launches; invalid or zero values use 300
+FM_HEARTBEAT_LEDGER_IDLE_SECS=300   # base idle collection interval for state/heartbeat.json; scheduling and host-load pacing are owned by bin/fm-watch.sh; invalid or zero values use 300
 FM_HEARTBEAT_LEDGER_JITTER=120      # seconds each idle collection may come before FM_HEARTBEAT_LEDGER_IDLE_SECS, drawn at random per launch; invalid values use 120, and values at or above the idle interval use it less one
+FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=120  # least seconds between this home's collection launches for a new wake or status signal, across watcher generations; a change inside the gap launches at the first poll after it, the idle collection is not gated, 0 turns the gap off, invalid values use 120, and values above FM_HEARTBEAT_LEDGER_IDLE_SECS use it
 FM_HEARTBEAT_CYCLE_SECS=            # internal input for the stale bound; bin/fm-watch.sh owns its calculation and bin/fm-heartbeat.sh owns its use
+FM_HEARTBEAT_LOAD_FACTOR=           # internal input: the host-load throttle factor the watcher's ticker used for this launch; bin/fm-watch.sh sets it and bin/fm-heartbeat.sh owns its use
 FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity threshold; locked session start also requests an immediate scan in the deferred worker
 FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan kill backstop follows one second later
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated merge polls, custom checks, or Relay dispatch)

@@ -144,17 +144,23 @@ start_fixture() {
   # shellcheck disable=SC2016 # The fixture shells expand their own variables.
   local loop='while kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null && [ "$SECONDS" -lt 300 ]; do sleep 0.2; done'
   if [ "$child" = 1 ]; then
+    # With PRED_SURVIVOR=1 the root also starts a child that ignores the
+    # hangup a close sends, as a detached tool or server of the session can.
     # shellcheck disable=SC2016 # The root shell expands its own variables.
-    (bash -c 'echo "$$" > "$1.root"; claude -c "$2" & echo "$!" > "$1.pid"; wait' fixture "$TMP_ROOT/$name" "$loop" &)
+    (bash -c 'echo "$$" > "$1.root"
+      if [ "$3" = 1 ]; then bash -c '\''trap "" HUP; echo "$$" > "$1.survivor"; eval "$2"'\'' survivor "$1" "$2" & fi
+      claude -c "$2" & echo "$!" > "$1.pid"; wait' fixture "$TMP_ROOT/$name" "$loop" "${PRED_SURVIVOR:-0}" &)
   else
     # shellcheck disable=SC2016 # The harness shell expands its own variables.
     (claude -c 'echo "$$" > "$1.root"; '"$loop" fixture "$TMP_ROOT/$name" &)
   fi
   limit=$((SECONDS + 30))
-  while { [ ! -s "$TMP_ROOT/$name.root" ] || { [ "$child" = 1 ] && [ ! -s "$TMP_ROOT/$name.pid" ]; }; } \
+  while { [ ! -s "$TMP_ROOT/$name.root" ] || { [ "$child" = 1 ] && [ ! -s "$TMP_ROOT/$name.pid" ]; } \
+    || { [ "$child" = 1 ] && [ "${PRED_SURVIVOR:-0}" = 1 ] && [ ! -s "$TMP_ROOT/$name.survivor" ]; }; } \
     && [ "$SECONDS" -lt "$limit" ]; do sleep 0.05; done
   [ -s "$TMP_ROOT/$name.root" ] || fail "fixture $name did not start"
   cat "$TMP_ROOT/$name.root" >> "$PIDS"
+  [ ! -s "$TMP_ROOT/$name.survivor" ] || cat "$TMP_ROOT/$name.survivor" >> "$PIDS"
   [ "$child" = 0 ] || cat "$TMP_ROOT/$name.pid" >> "$PIDS"
   [ "$child" = 1 ] || cp "$TMP_ROOT/$name.root" "$TMP_ROOT/$name.pid"
 }
@@ -255,6 +261,55 @@ grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 p
   || fail "the close row must name the handoff, endpoint, and result: $(cat "$STATE/handoff-events.log")"
 [ "$(grep -c ' event=predecessor_' "$STATE/handoff-events.log")" = 1 ] || fail 'one row per close'
 pass 'a committed transfer closes the recorded tmux pane and records one row'
+
+# survivor_reported <backend> <terminal> <closed-line>: the close goes ahead,
+# but a process of the old session's tree that outlives it is reported by pid
+# and left running, and the row says the tree remained.
+survivor_reported() {
+  PRED_SURVIVOR=1 setup "$1" "$2"
+  SURV=$(cat "$TMP_ROOT/pred.survivor")
+  FM_HANDOFF_CLOSE_VERIFY_SECS=2 close
+  [ "$CLOSE_RC" = 1 ] || fail "$1: a surviving tree member must not read as a clean close: $CLOSE_OUT"
+  [ "$(cat "$FAKE/closed")" = "$3" ] || fail "$1: the recorded terminal still closes: $(cat "$FAKE/closed" 2>/dev/null)"
+  wait_gone "$PRED" || fail "$1: the predecessor must be gone"
+  alive "$SUCC" || fail "$1: the successor must survive"
+  alive "$SURV" || fail "$1: the survivor is reported, never stopped"
+  [ "$(grep -c ' event=predecessor_' "$STATE/handoff-events.log")" = 1 ] || fail "$1: one row per close: $(cat "$STATE/handoff-events.log")"
+  grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_close_failed nonce=$NONCE attempt=0 pid=$PRED handle=$1:$2 reason=tree_present\$" "$STATE/handoff-events.log" \
+    || fail "$1: the row must say the old tree remained: $(cat "$STATE/handoff-events.log")"
+  assert_contains "$CLOSE_OUT" "survivor pid=$SURV " "$1: the survivor is named by pid"
+  kill "$SURV" 2>/dev/null || true
+}
+survivor_reported tmux %5 'tmux %5'
+survivor_reported orca term_pred 'orca term_pred'
+# A process table that cannot be read proves nothing about the old tree.
+setup tmux %5
+# This ps passes through, except that both whole-table reads fail.
+# shellcheck disable=SC2016 # The stub expands its own arguments.
+printf '#!/usr/bin/env bash\ncase "${1:-}" in -A|-ef) exit 1 ;; esac\nexec %q "$@"\n' "$(command -v ps)" > "$FAKEBIN/ps"
+chmod +x "$FAKEBIN/ps"
+FM_HANDOFF_CLOSE_VERIFY_SECS=2 close
+rm -f "$FAKEBIN/ps"
+[ "$CLOSE_RC" = 1 ] || fail "an unread process tree must not read as a clean close: $CLOSE_OUT"
+[ "$(cat "$FAKE/closed")" = 'tmux %5' ] || fail "the recorded pane still closes: $(cat "$FAKE/closed" 2>/dev/null)"
+grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_close_failed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:%5 reason=tree_unread\$" "$STATE/handoff-events.log" \
+  || fail "the row must say the old tree could not be read: $(cat "$STATE/handoff-events.log")"
+pass 'a process of the old session that outlives the close is reported and left running'
+
+# A whole-table read whose -o form fails, as Cygwin's ps in Git for Windows
+# has no -o option, still reads the old tree through ps -ef. Single-pid probes
+# pass through, because their own fallbacks are not under test here.
+# shellcheck disable=SC2016 # The stub expands its own arguments.
+printf '#!/usr/bin/env bash\no=0 p=0\nfor a in "$@"; do case "$a" in -o*) o=1 ;; -p*) p=1 ;; esac; done\nif [ "$o" = 1 ] && [ "$p" = 0 ]; then echo "ps: unknown option -- o" >&2; exit 1; fi\nexec %q "$@"\n' "$(command -v ps)" > "$FAKEBIN/ps"
+chmod +x "$FAKEBIN/ps"
+setup tmux %5
+close
+[ "$CLOSE_RC" = 0 ] || fail "a ps without -o must still prove a clean close: $CLOSE_OUT"
+grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:%5 reason=closed\$" "$STATE/handoff-events.log" \
+  || fail "a ps without -o must record a clean close: $(cat "$STATE/handoff-events.log")"
+survivor_reported tmux %5 'tmux %5'
+rm -f "$FAKEBIN/ps"
+pass 'a ps without -o reads the old tree through ps -ef'
 
 # The same on Orca: a connected local terminal of this home.
 setup orca term_pred

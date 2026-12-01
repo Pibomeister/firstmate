@@ -9,8 +9,12 @@ TMP_ROOT=$(fm_test_tmproot fm-pipeline-wait)
 export FM_PROCEVENT_CLAIM_ROOT="$TMP_ROOT/claims"
 FAKE=$(fm_fakebin "$TMP_ROOT/fake")
 fm_test_fake_tmux_send "$FAKE"
-export PATH="$FAKE:$PATH"
-cat > "$FAKE/no-mistakes" <<'SH'
+# The stub lives apart from the other fakes, standing in for a per-user bin
+# directory such as ~/.local/bin that a runner's environment may not search.
+USERBIN="$TMP_ROOT/userbin"
+mkdir -p "$USERBIN"
+export PATH="$USERBIN:$FAKE:$PATH"
+cat > "$USERBIN/no-mistakes" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$NM_FIXTURE_ROOT/calls"
 case "$*" in
@@ -39,7 +43,14 @@ done
 cat "$NM_FIXTURE_ROOT/return"
 exit "$(cat "$NM_FIXTURE_ROOT/exit")"
 SH
-chmod +x "$FAKE/no-mistakes"
+chmod +x "$USERBIN/no-mistakes"
+# PATH as a runner without any no-mistakes directory would see it.
+RUNNER_PATH=
+IFS=: read -r -a path_entries <<< "$PATH"
+for dir in "${path_entries[@]}"; do
+  [ -x "$dir/no-mistakes" ] || RUNNER_PATH="${RUNNER_PATH:+$RUNNER_PATH:}$dir"
+done
+PATH=$RUNNER_PATH command -v no-mistakes >/dev/null && fail 'runner PATH fixture still finds no-mistakes'
 
 adapter() { FM_HOME="$HOME_FIXTURE" "$ROOT/bin/fm-procevent-no-mistakes.sh" "$@"; }
 runner() { FM_HOME="$HOME_FIXTURE" "$ROOT/bin/fm-procevent.sh" "$@"; }
@@ -144,7 +155,8 @@ export FM_TEST_CODE_ROOT="$ROOT"
 cat > "$FAKE/bash" <<'SH'
 #!/bin/bash
 if [ "${1-}" = "$FM_TEST_CODE_ROOT/bin/fm-procevent.sh" ] && [ "${2-}" = ensure-listening ]; then
-  "$FM_TEST_REAL_BASH" "$1" reconcile >/dev/null 2>&1 || exit 91
+  [ -z "${NM_REMOVE_BEFORE_LAUNCH-}" ] || rm -f -- "$NM_REMOVE_BEFORE_LAUNCH"
+  PATH="${NM_RUNNER_PATH:-$PATH}" "$FM_TEST_REAL_BASH" "$1" reconcile >/dev/null 2>&1 || exit 91
   ready=0
   for ignored in $(seq 1 200); do
     for result in "$NM_FIXTURE_ROOT/state/procevent-inbox/"*.result; do
@@ -164,6 +176,60 @@ out=$(adapter arm ship 2>&1) || fail "an already-captured completion failed read
 [ -e "$HOME_FIXTURE/captured-before-readiness" ] || fail 'readiness race fixture did not complete before the check'
 [ "$(wc -l < "$HOME_FIXTURE/calls" | tr -d ' ')" = 1 ] || fail 'readiness restarted a completed attachment'
 pass 'a watcher-captured result confirms readiness without starting another attachment'
+
+# The watcher's reconcile, not the arming shell, starts these listeners.
+prepare runner-path
+printf 'outcome: checks-passed\n' > "$HOME_FIXTURE/return"
+: > "$HOME_FIXTURE/trigger"
+out=$(NM_RUNNER_PATH=$RUNNER_PATH adapter arm ship 2>&1) || fail "arm failed: $out"
+await_result
+[ -e "$HOME_FIXTURE/captured-before-readiness" ] || fail 'the reconcile-launched listener fixture did not run'
+[ "$(adapter classify "$RESULT")" = checks-passed ] \
+  || fail "listener without the arming PATH lost the armed tool: $(cat "$RESULT")"
+pass 'a listener started without the tool on PATH runs the one the arming shell found'
+
+prepare relative-path
+printf 'outcome: checks-passed\n' > "$HOME_FIXTURE/return"
+: > "$HOME_FIXTURE/trigger"
+out=$( (cd "$TMP_ROOT" && PATH="userbin:$FAKE:$RUNNER_PATH" NM_RUNNER_PATH=$RUNNER_PATH adapter arm ship) 2>&1) \
+  || fail "arm through a relative PATH entry failed: $out"
+await_result
+[ "$(adapter classify "$RESULT")" = checks-passed ] \
+  || fail "a relative arming PATH entry did not survive the worktree change: $(cat "$RESULT")"
+pass 'a tool found through a relative PATH entry is still found from the task worktree'
+
+prepare removed
+mkdir -p "$HOME_FIXTURE/bin"
+cp "$USERBIN/no-mistakes" "$HOME_FIXTURE/bin/no-mistakes"
+out=$(PATH="$HOME_FIXTURE/bin:$PATH" NM_RUNNER_PATH=$RUNNER_PATH \
+  NM_REMOVE_BEFORE_LAUNCH="$HOME_FIXTURE/bin/no-mistakes" adapter arm ship 2>&1) \
+  || fail "arm did not capture the missing-tool return: $out"
+await_result
+grep -x 'attachment-exit: 127' "$RESULT" >/dev/null || fail "missing tool lost its status: $(cat "$RESULT")"
+grep -F "$HOME_FIXTURE/bin/no-mistakes: No such file or directory" "$RESULT" >/dev/null \
+  || fail "missing tool was not named: $(cat "$RESULT")"
+[ "$(adapter classify "$RESULT")" = error ] || fail 'missing tool was not classified as an error'
+runner reconcile >/dev/null 2>&1
+runner reconcile >/dev/null 2>&1
+set -- "$HOME_FIXTURE/state/procevent-inbox/"*.result
+[ "$#" = 1 ] || fail 'a missing tool was retried'
+[ ! -s "$HOME_FIXTURE/calls" ] || fail 'a different no-mistakes was substituted for the removed one'
+pass 'a tool removed after arming is reported once, by path, without substitution or retry'
+
+prepare not-installed
+out=$(PATH="$FAKE:$RUNNER_PATH" adapter arm ship 2>&1) && fail 'arm without the tool was accepted'
+case "$out" in *'no-mistakes is not installed'*) ;; *) fail "unclear missing-tool refusal: $out" ;; esac
+for f in "$HOME_FIXTURE/state/procevent/"*.source; do [ ! -e "$f" ] || fail 'refused arm left a registration'; done
+pass 'arm without the tool refuses plainly and registers nothing'
+
+# Registrations published before the tool path was recorded carry only the
+# worktree and must keep attaching through PATH until their next arm.
+prepare legacy-argv
+printf 'outcome: checks-passed\n' > "$HOME_FIXTURE/return"
+: > "$HOME_FIXTURE/trigger"
+out=$(adapter listen "$HOME_FIXTURE/workdir" 2>&1) || fail "worktree-only listen failed: $out"
+case "$out" in *'outcome: checks-passed'*) ;; *) fail "worktree-only listen did not attach: $out" ;; esac
+pass 'a worktree-only registration still attaches through PATH'
 rm -f "$FAKE/bash"
 
 # A refused bare reattach is quiet only while this branch's run keeps working.
@@ -288,3 +354,13 @@ for ci in green no-checks; do
   read_only_calls
 done
 pass 'refused attach returns once the ci monitor reads green or no-checks, without waiting for merge'
+
+# The runner's PATH may lack the armed tool; the refusal reads still use it.
+prepare_refused refused-runner-path
+printf 'current_branch: fm/task\nruns_on_current_branch: 0\n' > "$HOME_FIXTURE/status"
+out=$(PATH=$RUNNER_PATH "$ROOT/bin/fm-procevent-no-mistakes.sh" listen "$HOME_FIXTURE/workdir" "$USERBIN/no-mistakes" 2>&1) \
+  || fail "refused listen without the tool on PATH failed: $out"
+case "$out" in *'runs_on_current_branch: 0'*) ;; *) fail "refusal status was not read through the armed tool: $out" ;; esac
+grep -Fx 'axi status' "$HOME_FIXTURE/calls" >/dev/null || fail 'armed tool did not serve the status read'
+read_only_calls
+pass 'refusal reads use the armed tool when the runner PATH does not find it'
