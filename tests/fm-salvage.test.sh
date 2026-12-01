@@ -53,8 +53,25 @@ if [ "${FAKE_SSH_FAIL_RENAME:-}" = 1 ]; then
 fi
 [ -z "${FAKE_SSH_TOUCH:-}" ] || printf 'late\n' >> "$FAKE_SSH_TOUCH"
 cd "$FAKE_REMOTE_HOME" || exit 255
+if [ "${FAKE_SSH_FAIL_UPLOAD:-}" = 1 ]; then
+  case "$*" in
+    *'cat > '*)
+      tmp=$(printf '%s\n' "$*" | sed -n "s/.*cat > '\\([^']*\\)'.*/\\1/p")
+      mkdir -p "$(dirname "$tmp")" || exit 1
+      printf x > "$tmp" || exit 1
+      exit 1
+      ;;
+  esac
+fi
 sh -c "$*"
 rc=$?
+if [ "$rc" -eq 0 ] && [ "${FAKE_SSH_MARK_PUBLISHED:-}" = 1 ]; then
+  case "$*" in
+    *'mv -f '*'.bundle.tmp'*)
+      find . -name '*.bundle' -exec sh -c 'printf x >> "$1"' _ {} \;
+      ;;
+  esac
+fi
 if [ "${FAKE_SSH_CORRUPT:-}" = 1 ]; then
   find . \( -name '*.bundle' -o -name '*.bundle.tmp' \) -exec sh -c 'printf x >> "$1"' _ {} \;
 fi
@@ -347,6 +364,86 @@ test_a_failed_rename_leaves_the_local_bundle() {
   pass "a failed rename leaves the local bundle and the verified second copy"
 }
 
+test_a_failed_upload_leaves_no_remote_temp() {
+  new_case upload-fail
+  dirty_copy
+  local bundle remote rb
+  salvage
+  [ "$RC" -eq 0 ] || fail "the first salvage failed: $OUT"
+  assert_equals "$(field result)" verified "the first receipt"
+  bundle=$(field bundle)
+  remote=$(field second_copy)
+  rb="$REMOTE/${remote#fleet-two:}"
+  cp "$bundle" "$TMP_ROOT/upload-fail/first.bundle"
+  cp "$H/data/salvage/task/receipt" "$TMP_ROOT/upload-fail/first.receipt"
+  cp "$rb" "$TMP_ROOT/upload-fail/first.remote"
+  salvage FAKE_SSH_FAIL_UPLOAD=1
+  [ "$RC" -eq 1 ] || fail "a failed upload was accepted: $OUT"
+  assert_contains "$OUT" "could not be written" "the refusal does not name the second copy"
+  cmp -s "$bundle" "$TMP_ROOT/upload-fail/first.bundle" \
+    || fail "the local bundle was replaced"
+  cmp -s "$H/data/salvage/task/receipt" "$TMP_ROOT/upload-fail/first.receipt" \
+    || fail "the verified receipt was rewritten"
+  cmp -s "$rb" "$TMP_ROOT/upload-fail/first.remote" \
+    || fail "the verified second copy was replaced"
+  [ ! -e "$rb.tmp" ] || fail "the failed upload was left on the host"
+  [ ! -e "$bundle.stage" ] || fail "the local staging file was left in place"
+  pass "a failed upload leaves no remote temp and keeps the verified copies"
+}
+
+test_a_failed_local_store_keeps_the_verified_copies() {
+  new_case local-store
+  dirty_copy
+  local bundle remote rb
+  salvage
+  [ "$RC" -eq 0 ] || fail "the first salvage failed: $OUT"
+  assert_equals "$(field result)" verified "the first receipt"
+  bundle=$(field bundle)
+  remote=$(field second_copy)
+  rb="$REMOTE/${remote#fleet-two:}"
+  cp "$bundle" "$TMP_ROOT/local-store/first.bundle"
+  cp "$H/data/salvage/task/receipt" "$TMP_ROOT/local-store/first.receipt"
+  cp "$rb" "$TMP_ROOT/local-store/first.remote"
+  cat > "$FAKEBIN/mv" <<'EOF'
+#!/bin/sh
+src=
+dest=
+for a in "$@"; do
+  src=$dest
+  dest=$a
+done
+case "$dest" in
+  *.bundle)
+    case "$dest" in
+      *firstmate-salvage*) ;;
+      *)
+        case "$src" in
+          *.prev) ;;
+          *) exit 1 ;;
+        esac
+        ;;
+    esac
+    ;;
+esac
+exec command -p mv "$@"
+EOF
+  chmod +x "$FAKEBIN/mv"
+  salvage FAKE_SSH_MARK_PUBLISHED=1
+  [ "$RC" -eq 1 ] || fail "a failed local store was accepted: $OUT"
+  assert_contains "$OUT" "could not be stored" "the refusal does not name the local bundle"
+  cmp -s "$bundle" "$TMP_ROOT/local-store/first.bundle" \
+    || fail "the local bundle no longer matches the verified copy"
+  cmp -s "$H/data/salvage/task/receipt" "$TMP_ROOT/local-store/first.receipt" \
+    || fail "the verified receipt was rewritten"
+  cmp -s "$rb" "$TMP_ROOT/local-store/first.remote" \
+    || fail "the second copy no longer matches the verified copy"
+  [ ! -e "$rb.tmp" ] || fail "the remote temp was left on the host"
+  [ ! -e "$rb.prev" ] || fail "the previous second copy was left aside"
+  [ ! -e "$bundle.stage" ] || fail "the local staging file was left in place"
+  [ ! -e "$bundle.prev" ] || fail "the previous local bundle was left aside"
+  pass "a failed local store leaves the verified bundle and second copy unchanged"
+}
+
 test_an_existing_salvage_branch_is_never_moved() {
   new_case existing
   dirty_copy
@@ -548,6 +645,8 @@ fm_test_run \
   test_a_bad_repeat_leaves_the_verified_second_copy \
   test_a_stale_index_stat_is_left_unchanged \
   test_a_failed_rename_leaves_the_local_bundle \
+  test_a_failed_upload_leaves_no_remote_temp \
+  test_a_failed_local_store_keeps_the_verified_copies \
   test_an_existing_salvage_branch_is_never_moved \
   test_another_tasks_pool_slot_refuses \
   test_a_nested_repository_refuses \

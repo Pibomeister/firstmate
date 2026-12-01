@@ -25,9 +25,12 @@
 # The branch is exported as a bundle of what no remote holds, to
 # data/salvage/<id>/, and copied over ssh to the host named on the first line of
 # config/salvage-host, under firstmate-salvage/<project>/ in that account's home.
-# The upload is stored under a temporary name and replaces the published file
-# only after the temporary file's SHA-256 matches the bundle; on a mismatch the
-# temporary file is removed and the published file stays.
+# The upload is stored under a temporary name. The local bundle is staged in
+# the same directory before either published file is replaced. The temporary
+# upload replaces the published file only after its SHA-256 matches; the staged
+# file then replaces the local bundle and the receipt is written last. A failed
+# step removes the temporary files and leaves the previous bundle, second copy
+# and receipt unchanged.
 # No host is chosen when none is configured: a copy with work to save refuses
 # before anything is written.
 # The bundle is then fetched into a scratch repository, every object it should
@@ -194,14 +197,18 @@ receipt() {  # <fields...>
     printf '%s\n' "$@"
     printf 'ignored=not saved; the closeout receipt lists them\n'
     printf 'result=verified\n'
-  } > "$DATA/salvage/$ID/receipt.tmp" || refuse "the receipt could not be written"
-  mv -f "$DATA/salvage/$ID/receipt.tmp" "$DATA/salvage/$ID/receipt" || refuse "the receipt could not be written"
+  } > "$DATA/salvage/$ID/receipt.tmp" || { rm -f "$DATA/salvage/$ID/receipt.tmp"; return 1; }
+  mv -f "$DATA/salvage/$ID/receipt.tmp" "$DATA/salvage/$ID/receipt" || {
+    rm -f "$DATA/salvage/$ID/receipt.tmp"
+    return 1
+  }
 }
 mark_uncommitted
 if [ "$uncommitted" -eq 0 ] && [ "$unpushed" -eq 0 ]; then
   tree=$head_tree
   mkdir -p "$DATA/salvage/$ID" || refuse "cannot create $DATA/salvage/$ID"
-  receipt salvage_branch=none salvage_commit=none snapshot=none bundle=none sha256=none second_copy=none
+  receipt salvage_branch=none salvage_commit=none snapshot=none bundle=none sha256=none second_copy=none \
+    || refuse "the receipt could not be written"
   echo "salvage $ID: nothing to save; the copy is clean and its head is on a remote"
   exit 0
 fi
@@ -222,7 +229,8 @@ tree=$(GIT_INDEX_FILE=$idx g write-tree) || refuse "the snapshot tree could not 
 nested=$(g diff-tree -r --no-commit-id HEAD "$tree" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print; exit }')
 [ -z "$nested" ] || refuse "$nested is a nested repository whose files would not be saved"
 if [ "$tree" = "$head_tree" ] && [ "$unpushed" -eq 0 ]; then
-  receipt salvage_branch=none salvage_commit=none snapshot=none bundle=none sha256=none second_copy=none
+  receipt salvage_branch=none salvage_commit=none snapshot=none bundle=none sha256=none second_copy=none \
+    || refuse "the receipt could not be written"
   echo "salvage $ID: nothing to save; the copy is clean and its head is on a remote"
   exit 0
 fi
@@ -297,36 +305,69 @@ sum=$(sha256_of "$WORK/b") || refuse "the bundle checksum could not be read"
 rdir="firstmate-salvage/$pname"
 rpath="$rdir/${bundle##*/}"
 rtmp="$rpath.tmp"
-discard_upload() {
-  fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
-    "rm -f '$rtmp'" </dev/null >/dev/null 2>&1 || true
+stage="$bundle.stage"
+upload_started=0
+remote_held=0
+local_replaced=0
+rollback_and_refuse() {
+  if [ -f "$bundle.prev" ]; then
+    mv -f "$bundle.prev" "$bundle"
+  elif [ "$local_replaced" -eq 1 ]; then
+    rm -f "$bundle"
+  fi
+  rm -f "$stage"
+  if [ "$remote_held" -eq 1 ]; then
+    fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
+      "if [ -f '$rpath.prev' ]; then mv -f '$rpath.prev' '$rpath'; else rm -f '$rpath'; fi" \
+      </dev/null >/dev/null 2>&1 || true
+  elif [ "$upload_started" -eq 1 ]; then
+    fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
+      "if [ -f '$rpath.prev' ]; then mv -f '$rpath.prev' '$rpath'; fi" \
+      </dev/null >/dev/null 2>&1 || true
+  fi
+  if [ "$upload_started" -eq 1 ]; then
+    fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
+      "rm -f '$rtmp'" </dev/null >/dev/null 2>&1 || true
+  fi
+  refuse "$1"
 }
+cp -f "$WORK/b" "$stage" || rollback_and_refuse "the bundle could not be stored"
+upload_started=1
 fm_run_timed 900 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
   "mkdir -p '$rdir' && cat > '$rtmp'" < "$WORK/b" >/dev/null 2>&1 \
-  || refuse "the second copy could not be written to $host"
+  || rollback_and_refuse "the second copy could not be written to $host"
 rsum=$(fm_run_timed 120 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
   "if command -v sha256sum >/dev/null 2>&1; then sha256sum '$rtmp'; else shasum -a 256 '$rtmp'; fi" </dev/null 2>/dev/null \
   | awk '{print $1}')
 if [ "$rsum" != "$sum" ]; then
-  discard_upload
-  refuse "the second copy's checksum on $host does not match the first"
+  rollback_and_refuse "the second copy's checksum on $host does not match the first"
 fi
 
 # Last, the copy's files as they are now must match the restored tree, so a copy
 # that changed while salvage ran is refused rather than half saved.
 check="$WORK/check-index"
 GIT_INDEX_FILE=$check g read-tree "$(git -C "$scratch" rev-parse 'refs/heads/r^{tree}')" \
-  || { discard_upload; refuse "the restored tree could not be read"; }
+  || rollback_and_refuse "the restored tree could not be read"
 GIT_INDEX_FILE=$check g update-index -q --refresh >/dev/null 2>&1 || true
 GIT_INDEX_FILE=$check g diff-files --quiet \
-  || { discard_upload; refuse "the copy's files differ from the restored tree"; }
+  || rollback_and_refuse "the copy's files differ from the restored tree"
 [ -z "$(GIT_INDEX_FILE=$check g ls-files -o --exclude-standard)" ] \
-  || { discard_upload; refuse "the copy has files the restored tree lacks"; }
+  || rollback_and_refuse "the copy has files the restored tree lacks"
 
 fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
-  "mv -f '$rtmp' '$rpath'" </dev/null >/dev/null 2>&1 \
-  || { discard_upload; refuse "the second copy could not be written to $host"; }
-mv -f "$WORK/b" "$bundle" || refuse "the bundle could not be stored"
+  "rm -f '$rpath.prev'; if [ -f '$rpath' ]; then mv -f '$rpath' '$rpath.prev' || exit 1; fi && mv -f '$rtmp' '$rpath'" \
+  </dev/null >/dev/null 2>&1 \
+  || rollback_and_refuse "the second copy could not be written to $host"
+remote_held=1
+if [ -f "$bundle" ]; then
+  mv -f "$bundle" "$bundle.prev" || rollback_and_refuse "the bundle could not be stored"
+fi
+mv -f "$stage" "$bundle" || rollback_and_refuse "the bundle could not be stored"
+local_replaced=1
 receipt "salvage_branch=$BRANCH" "salvage_commit=$commit" "snapshot=$snapshot" \
-  "bundle=$bundle" "sha256=$sum" "second_copy=$host:$rpath"
+  "bundle=$bundle" "sha256=$sum" "second_copy=$host:$rpath" \
+  || rollback_and_refuse "the receipt could not be written"
+rm -f "$bundle.prev"
+fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
+  "rm -f '$rpath.prev'" </dev/null >/dev/null 2>&1 || true
 echo "salvage $ID: saved on $BRANCH, bundle verified here and on $host"
