@@ -243,6 +243,43 @@ test_merge_ready_names_one_task_in_the_command() {
   pass 'a merge-ready PR with several owners names one task in its merge command'
 }
 
+test_merge_ready_uses_remaining_live_owner() {
+  local home
+  home=$(new_home merge-ready-live-owner)
+  task "$home" ship0
+  task "$home" ship2 pr=https://github.com/o/r/pull/62
+  task "$home" ship1 pr=https://github.com/o/r/pull/62
+  green_pr "$home" 62 "$HEAD_A"
+  set_pr "$home" 62 ".checks[0].completed = \"$(ago 1800)\""
+  arm "$home"
+  expect_silent "$home" 'both owners must be enrolled before the readiness window expires'
+  rm "$home/state/ship1.meta"
+  set_pr "$home" 62 ".checks[0].completed = \"$(ago 7200)\""
+  expect_one "$home" "bin/fm-pr-merge.sh ship2 https://github.com/o/r/pull/62 --expected-head $HEAD_A, or record the hold \\(task ship1, ship2\\)$" \
+    'the command must skip a removed first owner and unrelated live tasks while listing every owner'
+  expect_silent "$home" 'selecting the remaining live owner must still alert only once'
+  pass 'a merge-ready command uses the first remaining live owner'
+}
+
+test_merge_ready_without_live_owner_still_alerts() {
+  local home other
+  for other in false true; do
+    home=$(new_home "merge-ready-no-live-owner-$other")
+    [ "$other" = false ] || task "$home" ship0
+    task "$home" ship1 pr=https://github.com/o/r/pull/63
+    green_pr "$home" 63 "$HEAD_A"
+    set_pr "$home" 63 ".checks[0].completed = \"$(ago 1800)\""
+    arm "$home"
+    expect_silent "$home" 'durable ownership must be enrolled before its task record is removed'
+    rm "$home/state/ship1.meta"
+    set_pr "$home" 63 ".checks[0].completed = \"$(ago 7200)\""
+    expect_one "$home" '^pr-health: https://github.com/o/r/pull/63 merge-ready .*; no live owning task exists; a task record with pr=https://github.com/o/r/pull/63 must exist before bin/fm-pr-merge.sh can merge it, or record the hold \(task ship1\)$' \
+      'a durable PR without a live owning task must alert with the task-record prerequisite'
+    expect_silent "$home" 'a missing owning task must not repeat the readiness alert at the same head'
+  done
+  pass 'a merge-ready PR without live owners alerts with the missing task-record prerequisite'
+}
+
 test_merge_ready_fingerprint_compatibility() {
   local home out
   home=$(new_home merge-ready-record)
@@ -874,6 +911,7 @@ for test_name in test_unknown_then_dirty_wakes_once test_dirty_again_at_same_com
   test_unsupported_provider_has_no_github_reads \
   test_merge_ready_past_window_wakes_once_per_latest_commit test_merge_ready_inside_window_or_blocked_is_silent \
   test_merge_ready_names_one_task_in_the_command test_merge_ready_fingerprint_compatibility \
+  test_merge_ready_uses_remaining_live_owner test_merge_ready_without_live_owner_still_alerts \
   test_merge_ready_optional_failure_then_pass test_merge_ready_unknown_mergeability_then_true \
   test_merge_ready_older_running_duplicate \
   test_merge_ready_same_named_status_is_independent test_merge_ready_requires_proven_run_supersession \

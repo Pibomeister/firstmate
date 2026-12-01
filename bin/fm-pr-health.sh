@@ -47,8 +47,10 @@
 #     arm still measures the true wait; a forge time that does not parse keeps
 #     the PR from counting as merge-ready. It wakes once that time is more than
 #     MERGE_READY_WINDOW_SECONDS (60 minutes) old, naming the elapsed time and
-#     a bin/fm-pr-merge.sh command pinned to the head with --expected-head; the
-#     monitor itself never merges or enqueues.
+#     a bin/fm-pr-merge.sh command pinned to the head with --expected-head for
+#     the first sorted owner with a current task record. With no live owning
+#     task, the wake instead states that a task record with pr= is needed.
+#     Every owner remains in the suffix; the monitor never merges or enqueues.
 # These reads cannot detect required contexts that have never reported;
 # fm-pr-merge.sh checks required-context coverage before merging.
 # A conflict wakes once per latest commit, even if the base moves or the
@@ -161,6 +163,8 @@ STEP='
     else
       $r.head.sha as $head
       | ($tasks | join(", ")) as $owners
+      | ($live | split(" ")) as $live_tasks
+      | ([$tasks[] | select(. as $task | $live_tasks | index($task))] | first) as $merge_task
       | ($g.statusCheckRollup // null) as $roll
       | [$roll.contexts.nodes[]? | if .__typename == "CheckRun"
           then {name, started_at:.startedAt, completed_at:.completedAt, required:(.isRequired == true), check_run:true,
@@ -201,7 +205,10 @@ STEP='
            (select($checks_new)
             | "pr-health: \($url) has failing \(if $has_required then "required " else "" end)checks \($where): \($new_failing[:3] | join(", "))\(if ($new_failing | length) > 3 then " and \(($new_failing | length) - 3) more" else "" end) (task \($owners))"),
            (select($ready_new)
-            | "pr-health: \($url) merge-ready (checks green, mergeable, no blocking GitHub review) \($where) for \($waited / 3600 | floor)h\($waited % 3600 / 60 | floor | tostring | if length < 2 then "0" + . else . end)m, past the \($window / 60 | floor)m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh \($tasks[0]) \($url) --expected-head \($head), or record the hold (task \($owners))")])}
+            | "pr-health: \($url) merge-ready (checks green, mergeable, no blocking GitHub review) \($where) for \($waited / 3600 | floor)h\($waited % 3600 / 60 | floor | tostring | if length < 2 then "0" + . else . end)m, past the \($window / 60 | floor)m window: confirm evidence, verification and review"
+              + (if $merge_task != null then ", then merge pinned to that head with bin/fm-pr-merge.sh \($merge_task) \($url) --expected-head \($head)"
+                 else "; no live owning task exists; a task record with pr=\($url) must exist before bin/fm-pr-merge.sh can merge it" end)
+              + ", or record the hold (task \($owners))")])}
     end'
 
 read_pr() { # url deadline output-directory -> rest.json gql.json
@@ -294,7 +301,7 @@ enroll_new() { # deadline : enroll recorded and branch PRs not yet durably owned
 }
 
 poll() {
-  local deadline timeout url step pid index=0 read_dir
+  local deadline timeout url step pid index=0 read_dir live
   local pids=()
   flag_on || exit 0
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || fail 'state directory unavailable'
@@ -325,8 +332,9 @@ poll() {
     exit 0
   fi
   enroll_new "$deadline"
+  live=$(live_tasks | cut -f1 | paste -sd ' ' -)
   # Keep fingerprints and branch lookups only for what this home still owns.
-  jq --slurpfile owned "$TMP/owned.json" --arg live "$(live_tasks | cut -f1 | paste -sd ' ' -)" '
+  jq --slurpfile owned "$TMP/owned.json" --arg live "$live" '
     ($owned[0] | map(.url)) as $urls | ($live | split(" ")) as $ids
     | .ownership_error = false
     | .prs |= with_entries(select(.key | IN($urls[])))
@@ -351,6 +359,7 @@ poll() {
     read_dir="$TMP/read-$index"
     [ -f "$read_dir/ok" ] || continue
     jq -L "$SCRIPT_DIR" -n --arg url "$url" --argjson now "$(date +%s)" --argjson window "$MERGE_READY_WINDOW_SECONDS" \
+      --arg live "$live" \
       --slurpfile rest "$read_dir/rest.json" --slurpfile gql "$read_dir/gql.json" \
       --slurpfile prev <(jq --arg url "$url" '.prs[$url] // {}' "$TMP/health.json") \
       --argjson tasks "$(jq -c --arg url "$url" '[.[] | select(.url == $url) | .tasks[]] | unique' "$TMP/owned.json")" \
