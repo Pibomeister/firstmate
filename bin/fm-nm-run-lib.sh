@@ -877,12 +877,29 @@ fm_nm_runs_newest_for_branch() {  # <branch> <runs-list-output>
 # Active steps are marked quiet after <NM_HOME>/config.yaml's
 # step_quiet_warning (the CLI default 10m when absent); an unparseable or
 # non-positive value falls back to the CLI.
+# The snapshot holds only one no-mistakes database's own rows plus that
+# database's path, which every home of the same account reading the same
+# daemon shares, so it lives in bin/fm-host-cache-lib.sh's per-user directory,
+# partitioned by account (uid) and daemon (the resolved state database path);
+# every such home then shares one capture per FM_NM_SNAPSHOT_TTL. When that
+# directory is off or unusable, or no worktree names the daemon, the per-home
+# state/.nm-status-snapshot.json is used as before. This cache serves
+# observation only: a path that kills, tears down, cleans up, or relaunches
+# reads the database or the CLI fresh (FM_CREW_STATE_NO_SNAPSHOT=1 or no
+# snapshot file).
 FM_NM_SNAPSHOT_SCHEMA_VERSION=3
 FM_NM_SQLITE_USER_VERSION=0
 FM_NM_SNAPSHOT_TTL=${FM_NM_SNAPSHOT_TTL:-5}
 
-fm_nm_status_snapshot_path() {  # [state_dir]
-  if [ -n "${1:-}" ]; then
+# shellcheck source=bin/fm-host-cache-lib.sh
+. "${BASH_SOURCE[0]%/*}/fm-host-cache-lib.sh"
+
+fm_nm_status_snapshot_path() {  # [state_dir] [worktree]
+  local host_cache scope
+  if [ -n "${2:-}" ] && host_cache=$(fm_host_cache_dir); then
+    scope=$(printf '%s\n%s\n' "${UID:-$(id -u)}" "$(fm_nm_state_db "$2")" | cksum | tr -s ' ' '-')
+    printf '%s/nm-status-snapshot.%s.json\n' "$host_cache" "${scope%-}"
+  elif [ -n "${1:-}" ]; then
     printf '%s/.nm-status-snapshot.json\n' "$1"
   elif [ -n "${STATE:-}" ]; then
     printf '%s/.nm-status-snapshot.json\n' "$STATE"

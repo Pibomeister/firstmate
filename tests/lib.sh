@@ -53,6 +53,11 @@ export FM_GATE_REFUSE_BYPASS=1
 # leaked harness pin alone stays inert outside a suite.
 export FM_TEST_SEAM=1
 
+# Keep suites off the host-wide cache (bin/fm-host-cache-lib.sh), so a run never
+# shares or overwrites a real fleet's host copy. A case that covers sharing
+# points FM_HOST_CACHE_DIR at its own directory.
+export FM_HOST_CACHE_DIR=off
+
 # A real watcher publishes the heartbeat ledger detached on each poll, and that
 # run reads the same fake endpoints the watcher suites count. Keep those counts
 # to the watcher's own reads. tests/fm-heartbeat.test.sh unsets this to cover
