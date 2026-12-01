@@ -10,8 +10,9 @@
 #       one two-sample top for the user/sys/idle split. After the row is
 #       written, sample runs bin/fm-host-cleanup.sh floor. That command owns
 #       the 40 GiB early prune and deletes nothing unless free space is under
-#       its floor. A floor failure does not drop the row or change sample's
-#       exit status.
+#       its floor. Floor reads this process's FM_CLEANUP_* overrides, so a
+#       narrowed root, age, or floor is the prune. A floor failure does not
+#       drop the row or change sample's exit status.
 #   fm-host-ledger.sh report [--hours <N>]
 #       Summarize the last <N> hours (default 24): row count, peak new-pid
 #       rate, peak load1, lowest free disk, peak live workers, RSS, and
@@ -31,8 +32,11 @@
 #   fm-host-ledger.sh render-launchd
 #       Print a home-scoped LaunchAgent plist that runs sample every 60
 #       seconds with RunAtLoad and no KeepAlive retry loop, capturing HOME,
-#       PATH, and any FM_HOST_LEDGER_* overrides; stderr goes to
-#       sample.err in the ledger directory. It only renders XML and never
+#       PATH, any FM_HOST_LEDGER_* overrides, and the FM_CLEANUP_* overrides
+#       floor reads (directory, ages, target, floor, cache roots, log roots,
+#       and worktree roots), so the per-minute prune keeps that narrowed
+#       configuration. stderr goes to sample.err in the ledger directory.
+#       It only renders XML and never
 #       installs, starts, or restarts a service. Run sample once first so the
 #       ledger directory exists, save the output as
 #       ~/Library/LaunchAgents/<Label>.plist, then explicitly activate:
@@ -446,7 +450,9 @@ EOF
   </array>
   <key>EnvironmentVariables</key><dict>
 EOF
-  for key in HOME PATH FM_HOST_LEDGER_DIR FM_HOST_LEDGER_VOLUME FM_HOST_LEDGER_QUOTA_TIMEOUT FM_HOST_LEDGER_QUOTA_MAX_AGE; do
+  for key in HOME PATH FM_HOST_LEDGER_DIR FM_HOST_LEDGER_VOLUME FM_HOST_LEDGER_QUOTA_TIMEOUT FM_HOST_LEDGER_QUOTA_MAX_AGE \
+    FM_CLEANUP_DIR FM_CLEANUP_AGE_DAYS FM_CLEANUP_LOG_AGE_DAYS FM_CLEANUP_TARGET_GIB FM_CLEANUP_FLOOR_GIB \
+    FM_CLEANUP_CACHE_ROOTS FM_CLEANUP_LOG_ROOTS FM_CLEANUP_WORKTREE_ROOTS; do
     case "$key" in HOME|PATH) ;; *) [ -n "${!key:-}" ] || continue ;; esac
     printf '    <key>%s</key><string>%s</string>\n' "$key" "$(printf '%s' "${!key:-}" | xml_escape)"
   done

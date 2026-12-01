@@ -1533,6 +1533,9 @@ It does not change these warn or pause lines.
 `FM_CLEANUP_FLOOR_GIB` (default 40) is the early prune line, in GiB.
 [`bin/fm-host-cleanup.sh`](../bin/fm-host-cleanup.sh) owns the comparison, the single-flight lock, and when `floor` runs `clean --apply`.
 [`bin/fm-host-ledger.sh`](../bin/fm-host-ledger.sh) `sample` runs `floor` after each row.
+The ledger LaunchAgent records the `FM_CLEANUP_*` overrides `floor` reads: directory, ages, target, floor, cache roots, log roots, and worktree roots.
+A per-minute sample prunes with that configuration, including a narrowed cache root and a floor other than 40.
+The 6-hour LaunchAgent records the overrides `clean --apply` reads: directory, ages, target, cache roots, log roots, and worktree roots.
 The 15 GiB warn and 10 GiB pause lines stay on `bin/fm-disk-alarm.sh`.
 
 ## Host memory guard (config/memory-guard)

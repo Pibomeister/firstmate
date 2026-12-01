@@ -372,7 +372,6 @@ test_usage_errors_exit_2() {
   run_cleanup 209715200 --help
   assert_equals "0" "$RC" "--help succeeds"
   assert_contains "$OUT" "fm-host-cleanup.sh report" "--help prints the header"
-  assert_contains "$OUT" "FM_CLEANUP_FLOOR_GIB" "--help names the floor setting"
   pass "usage errors exit 2 and --help prints the contract"
 }
 

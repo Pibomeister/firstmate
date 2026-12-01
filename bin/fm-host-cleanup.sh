@@ -28,7 +28,10 @@
 #   fm-host-cleanup.sh render-launchd
 #       Print a home-scoped LaunchAgent plist that runs clean --apply every
 #       6 hours (21600 seconds) with RunAtLoad and no KeepAlive retry loop,
-#       capturing HOME, PATH, and any FM_CLEANUP_* overrides. Its stdout and
+#       capturing HOME, PATH, and the FM_CLEANUP_* overrides clean --apply
+#       reads (directory, ages, target, cache roots, log roots, and worktree
+#       roots). The floor line is recorded by the ledger LaunchAgent, which
+#       is the job that runs floor. Its stdout and
 #       stderr, the whole disk and worktree report of each run, go to
 #       cleanup-run.log beside the log below. It only renders XML and never
 #       installs, starts, or restarts a service. Create the log directory
@@ -351,7 +354,7 @@ EOF
   </array>
   <key>EnvironmentVariables</key><dict>
 EOF
-  for key in HOME PATH FM_CLEANUP_DIR FM_CLEANUP_AGE_DAYS FM_CLEANUP_LOG_AGE_DAYS FM_CLEANUP_TARGET_GIB FM_CLEANUP_FLOOR_GIB \
+  for key in HOME PATH FM_CLEANUP_DIR FM_CLEANUP_AGE_DAYS FM_CLEANUP_LOG_AGE_DAYS FM_CLEANUP_TARGET_GIB \
     FM_CLEANUP_CACHE_ROOTS FM_CLEANUP_LOG_ROOTS FM_CLEANUP_WORKTREE_ROOTS; do
     case "$key" in HOME|PATH) ;; *) [ -n "${!key:-}" ] || continue ;; esac
     printf '    <key>%s</key><string>%s</string>\n' "$key" "$(printf '%s' "${!key:-}" | xml_escape)"
