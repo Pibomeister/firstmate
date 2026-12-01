@@ -261,7 +261,7 @@ fm_lane_check_push() {  # <project-dir>
   slug=${url#*/}
   slug=${slug%/}
   slug=${slug%.git}
-  out=$(gh api "repos/$slug" --jq .permissions.push 2>/dev/null) || out=
+  out=$(gh api "repos/$slug" --hostname "$host" --jq .permissions.push 2>/dev/null) || out=
   [ "$out" = true ] && return 0
   FM_LANE_FAILURES+=("owner=captain; missing=repository push permission; grant repository access to the gh account this host uses")
 }
