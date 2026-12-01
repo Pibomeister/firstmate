@@ -52,6 +52,17 @@
 # permitted attempt epoch). A direct call without --best-effort bypasses backoff,
 # so tests and diagnostics are never deferred. This is the interim relief
 # until the producer itself is fast enough that failures stop recurring.
+# Concurrent best-effort workers coalesce at a nonblocking per-home admission
+# lock, state/.home-summary-flight.lock, inside the same whole-refresh deadline.
+# It is one waiting slot: a worker holds it only until it takes the publication
+# lock, so a trigger arriving during a collection still queues for a pass of its
+# own, and any further trigger exits zero because that queued pass has not
+# collected yet. An FM_HOME_SUMMARY_IF_IDLE try never waits, so it skips the
+# slot and cannot stand in for a queued pass. A best-effort producer waits for
+# the shared fleet collector lock for at most half of its remaining deadline; if
+# another collection still holds it, the attempt is skipped without a logged
+# failure or backoff, and the next trigger retries. Explicit synchronous callers
+# keep the publication-lock wait and failure contract above.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -77,6 +88,7 @@ HOME_SUMMARY_FAILURE_STAMP=
 HOME_SUMMARY_TMP=
 HOME_SUMMARY_ERR_TMP=
 HOME_SUMMARY_LOCK_HELD=0
+HOME_SUMMARY_FLIGHT_HELD=0
 
 # shellcheck source=bin/fm-timeout-lib.sh
 # shellcheck disable=SC1091
@@ -190,6 +202,10 @@ home_summary_cleanup() {
     fm_lock_release "$REFRESH_LOCK" || true
     HOME_SUMMARY_LOCK_HELD=0
   fi
+  if [ "$HOME_SUMMARY_FLIGHT_HELD" -eq 1 ]; then
+    fm_lock_release "$STATE/.home-summary-flight.lock" || true
+    HOME_SUMMARY_FLIGHT_HELD=0
+  fi
 }
 
 # Only a stage file under this home's state directory, named like the parent's
@@ -233,7 +249,7 @@ home_summary_fail() {
 }
 
 home_summary_refresh_once() {
-  local producer_rc producer_error validation_rc remaining
+  local producer_rc producer_error validation_rc remaining flight_wait
   if ! mkdir -p "$STATE" 2>/dev/null; then
     home_summary_fail "state directory is unavailable: $STATE"
     return 1
@@ -250,11 +266,14 @@ home_summary_refresh_once() {
   home_summary_stage producer
   remaining=$((HOME_SUMMARY_TIMEOUT - SECONDS))
   [ "$remaining" -gt 0 ] || return 124
+  flight_wait=
+  [ "$BEST_EFFORT" -ne 1 ] || flight_wait=$(((remaining + 1) / 2))
   # Nested work must also stop when this lock owner dies, even if the parent's
   # bounded descendant snapshot stalls. The Bash watchdog tracks its caller;
   # an independent external timer otherwise keeps running until its deadline.
   if fm_run_timed_fn "$remaining" env \
     FM_SNAPSHOT_STAGE_BASE="$SECONDS" \
+    FM_SNAPSHOT_FLIGHT_WAIT="$flight_wait" \
     FM_ROOT_OVERRIDE="$FM_ROOT" \
     FM_HOME="$FM_HOME" \
     FM_STATE_OVERRIDE="$STATE" \
@@ -268,6 +287,7 @@ home_summary_refresh_once() {
     producer_rc=$?
   fi
   [ "$producer_rc" -ne 124 ] || return 124
+  [ "$producer_rc" -ne 75 ] || [ "$BEST_EFFORT" -ne 1 ] || return 75
   if [ "$producer_rc" -ne 0 ]; then
     producer_error=$(tail -n 1 "$HOME_SUMMARY_ERR_TMP" 2>/dev/null \
       | tr '\t\r\n' '   ' | cut -c1-500)
@@ -529,6 +549,10 @@ trap home_summary_cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if [ "$BEST_EFFORT" -eq 1 ] && [ "$HOME_SUMMARY_IF_IDLE" -eq 0 ]; then
+  fm_lock_try_acquire "$STATE/.home-summary-flight.lock" || exit 0
+  HOME_SUMMARY_FLIGHT_HELD=1
+fi
 if [ "$HOME_SUMMARY_IF_IDLE" -eq 1 ]; then
   fm_lock_try_acquire "$REFRESH_LOCK" || exit 0
 else
@@ -538,6 +562,12 @@ else
   fm_lock_acquire_wait_bounded "$REFRESH_LOCK" "$remaining" || exit "$?"
 fi
 HOME_SUMMARY_LOCK_HELD=1
+# The admission lock is the one waiting slot, not the running pass: free it now
+# so a trigger arriving during this collection queues for a pass of its own.
+if [ "$HOME_SUMMARY_FLIGHT_HELD" -eq 1 ]; then
+  fm_lock_release "$STATE/.home-summary-flight.lock" || true
+  HOME_SUMMARY_FLIGHT_HELD=0
+fi
 backoff_active && exit 0
 if home_summary_refresh_once; then
   rm -f -- "$BACKOFF_FILE" 2>/dev/null || true
@@ -546,6 +576,11 @@ else
   refresh_rc=$?
 fi
 [ "$refresh_rc" -ne 124 ] || exit 124
+if [ "$refresh_rc" -eq 75 ]; then
+  fm_lock_release "$REFRESH_LOCK" || true
+  HOME_SUMMARY_LOCK_HELD=0
+  exit 0
+fi
 
 # A failure the worker handled itself names its stage too, like a deadline the
 # parent reports, so every failed refresh says where it stopped.
