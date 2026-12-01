@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>] [--ak-grant <file>]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>] [--ak-grant <file>]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -318,6 +318,12 @@
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A relaunch and a --secondmate spawn are never counted against
 #   capacity.
+#   Lane preflight: a fresh ship or scout of a project declared in
+#   config/lane-preflight runs bin/fm-lane-preflight-lib.sh after the capacity
+#   gates and before any brief, endpoint, record, or backlog move. --ak-grant
+#   <file> names the supervisor-issued agent-kit grant for the copy it reserved;
+#   a missing piece holds the backlog item and exits 4. That library owns the
+#   checks, the reservation, its adoption, and the hold.
 #   Disk alarm: before any lock, brief, endpoint, worktree, record, or backlog
 #   move, a fresh ship or scout runs bin/fm-disk-alarm.sh --gate crew. The human
 #   line stays on stderr and the machine line is discarded. A refusal exits 1
@@ -1117,6 +1123,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
 # shellcheck source=bin/fm-ak-supervisor-lib.sh
 . "$SCRIPT_DIR/fm-ak-supervisor-lib.sh"
+# shellcheck source=bin/fm-lane-preflight-lib.sh
+. "$SCRIPT_DIR/fm-lane-preflight-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -1147,6 +1155,8 @@ BASE_BRANCH=
 BASE_BRANCH_SET=0
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
+AK_GRANT_ARG=
+AK_GRANT_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
@@ -1240,6 +1250,10 @@ for a in "$@"; do
       UPSTREAM_CONSENT=$a
       UPSTREAM_CONSENT_SET=1
       ;;
+    ak-grant)
+      AK_GRANT_ARG=$a
+      AK_GRANT_SET=1
+      ;;
     traceparent)
       TRACEPARENT_ARG=$a
       TRACEPARENT_SET=1
@@ -1326,6 +1340,11 @@ for a in "$@"; do
     FROM_BRANCH_SET=1
     ;;
   --upstream-consent) want_value="upstream-consent" ;;
+  --ak-grant) want_value="ak-grant" ;;
+  --ak-grant=*)
+    AK_GRANT_ARG=${a#--ak-grant=}
+    AK_GRANT_SET=1
+    ;;
   --upstream-consent=*)
     UPSTREAM_CONSENT=${a#--upstream-consent=}
     UPSTREAM_CONSENT_SET=1
@@ -1395,6 +1414,10 @@ fi
 }
 [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || [ -n "$UPSTREAM_CONSENT" ] || {
   echo "error: --upstream-consent requires a non-empty <host>/<owner>/<repo> value" >&2
+  exit 1
+}
+[ "$AK_GRANT_SET" -eq 0 ] || [ -n "$AK_GRANT_ARG" ] || {
+  echo "error: --ak-grant requires a grant file path" >&2
   exit 1
 }
 [ "$TRACEPARENT_SET" -eq 0 ] || [ -n "$TRACEPARENT_ARG" ] || {
@@ -1944,6 +1967,13 @@ SPAWN_LANE_ADMISSION_LOCK=
 SPAWN_LANE_ADMISSION_LOCK_HELD=0
 SPAWN_SLOT_CLAIMED=0
 SPAWN_SLOT_RESERVED=0
+# Set when the launch adopts the copy the lane preflight reserved
+# (bin/fm-lane-preflight-lib.sh): an abort before the task record exists then
+# keeps that copy's lease, claim and reservation, because the supervisor's grant
+# names that exact copy.
+SPAWN_LANE_ADOPTED=0
+LANE_RESERVED_WT=
+LANE_GRANT=
 SPAWN_FRESH_ENDPOINT_OPENED=0
 SPAWN_FRESH_WIRING_PENDING=0
 SPAWN_TASK_TMP_CREATED=0
@@ -2287,7 +2317,8 @@ spawn_abort_cleanup() {
   # atomic replacement rather than racing it. A polytoken spawn instead retakes
   # that lock once for a later failure whose record was rolled back. The
   # release itself never removes another task's claim.
-  if { [ "$SPAWN_SLOT_CLAIMED" = 1 ] || [ "$SPAWN_SLOT_RESERVED" = 1 ]; } && [ -n "${WT:-}" ] &&
+  if [ "$SPAWN_LANE_ADOPTED" != 1 ] &&
+    { [ "$SPAWN_SLOT_CLAIMED" = 1 ] || [ "$SPAWN_SLOT_RESERVED" = 1 ]; } && [ -n "${WT:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ] &&
     fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
     SPAWN_SLOT_CLAIMED=0
@@ -5073,6 +5104,31 @@ fi
 # secondmates included. Refuse a new child before any endpoint exists when that
 # total is already at a stop.
 "$SCRIPT_DIR/fm-task-budget.sh" prelaunch "$FM_HOME" || exit 1
+# Lane preflight (bin/fm-lane-preflight-lib.sh owns the contract): a project
+# declared in config/lane-preflight launches a fresh ship or scout only once its
+# supervisor-issued agent-kit grant and declared repo and tool access check out.
+# It runs before the launch brief, any endpoint, record or backlog move, under
+# the Treehouse project lock taken above; a failure holds the backlog item and
+# exits 4, a malformed declaration exits 1.
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
+  lane_rc=0
+  fm_lane_preflight "$ID" "$PROJ_ABS" "$KIND" "$BACKEND" "$AK_GRANT_ARG" \
+    "$FM_HOME" "$CONFIG" "$STATE" "$DATA" || lane_rc=$?
+  case "$lane_rc" in
+    0)
+      LANE_RESERVED_WT=$FM_LANE_RESERVED_WT
+      LANE_GRANT=$FM_LANE_GRANT
+      ;;
+    4) exit 4 ;;
+    *)
+      echo "error: spawn refused: config/lane-preflight could not be applied (line named above); fix it so the captain's lane requirements are known (docs/configuration.md \"Lane preflight\")" >&2
+      exit 1
+      ;;
+  esac
+elif [ "$AK_GRANT_SET" -eq 1 ]; then
+  echo "error: --ak-grant applies only to a fresh ship or scout spawn" >&2
+  exit 1
+fi
 spawn_claim_transition() {
   [ "$KIND" != secondmate ] || return 0
   if [ "$RELAUNCH" -eq 1 ]; then
@@ -5324,6 +5380,9 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       fi &&
       if [ -n "$RELAUNCH_DIRTY" ]; then
         relaunch_dirty_section
+      fi &&
+      if [ -n "$LANE_GRANT" ]; then
+        printf '\n# Agent-kit grant\nThis lane runs under the supervisor-issued agent-kit bypass grant %s for task %s; pass both to every lifecycle gate check and record as its grant file and task id. The lane starts with AK_LIFECYCLE_POLICY empty, so the grant, not the unattended policy, is its authority.\n' "$LANE_GRANT" "$ID"
       fi
   } >"$BRIEF_TMP" || {
     rm -f -- "$BRIEF_TMP"
@@ -7494,7 +7553,12 @@ elif [ "$RELAUNCH" -eq 1 ]; then
   [ "$KIND" = secondmate ] || validate_spawn_worktree "relaunch" "$T"
 elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   # A t3code slot was leased and validated in its target branch above.
-  if [ "$HARNESS" = agy ]; then
+  if [ -n "$LANE_RESERVED_WT" ]; then
+    # The lane preflight already leased, claimed and verified this copy, and
+    # the supervisor's grant names it; adopt it instead of acquiring another.
+    WT=$LANE_RESERVED_WT
+    SPAWN_LANE_ADOPTED=1
+  elif [ "$HARNESS" = agy ]; then
     WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
       echo "error: could not acquire a durable Treehouse worktree for task $ID; refusing to launch" >&2
       exit 1
@@ -9107,6 +9171,10 @@ fi
 # covers the new worker again.
 rm -f -- "$STATE/.crew-stopped-$ID" ||
   echo "warning: could not clear the intentional-stop marker of $ID; the watcher will not auto-relaunch it until state/.crew-stopped-$ID is removed" >&2
+# The published record now owns the adopted copy, so the lane preflight's
+# reservation is spent.
+[ "$SPAWN_LANE_ADOPTED" != 1 ] || rm -f -- "$STATE/$ID.lane-reserve" ||
+  echo "warning: could not remove the spent lane reservation state/$ID.lane-reserve" >&2
 # A dispatch or relaunch keeps the per-task meta lock through launch delivery.
 # The backlog mutation is deliberately the final fallible commit below, so
 # teardown cannot remove a relaunched record while its replacement worker is
@@ -9514,7 +9582,15 @@ fi
 # of reading a stale file, and a harness dotenv loader that fills only missing
 # names sees it as present and leaves it empty.
 LAUNCH="export AK_LIFECYCLE_SUPERVISOR_DECLARATION=$(shell_quote "$AK_SUPERVISOR_DECLARATION"); $LAUNCH"
-LAUNCH="export AK_LIFECYCLE_POLICY=unattended; export AK_LIFECYCLE_SUPERVISOR=firstmate; $LAUNCH"
+# A lane the preflight admitted on a supervisor-issued grant starts with the
+# policy exported empty instead (agent-kit reads empty as unset, and a dotenv
+# loader sees it present), because agent-kit refuses a bypass grant while any
+# policy is set (bin/fm-lane-preflight-lib.sh).
+if [ -n "$LANE_GRANT" ]; then
+  LAUNCH="export AK_LIFECYCLE_POLICY=; export AK_LIFECYCLE_SUPERVISOR=firstmate; $LAUNCH"
+else
+  LAUNCH="export AK_LIFECYCLE_POLICY=unattended; export AK_LIFECYCLE_SUPERVISOR=firstmate; $LAUNCH"
+fi
 # Every launch also exports the absolute path of this task's steering inbox, so
 # the constant doorbell line (bin/fm-task-inbox-lib.sh) can name
 # "$FM_TASK_INBOX" instead of a path that grows with the home's depth. Like the

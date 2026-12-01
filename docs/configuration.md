@@ -2562,6 +2562,23 @@ A malformed or unreadable file refuses every fresh ship or scout spawn until it 
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 
+## Lane preflight (config/lane-preflight)
+
+The optional local, gitignored `config/lane-preflight` lists what a project's lanes need before they start, so a lane that cannot pass its first agent-kit phase or lacks access is held at dispatch instead of stopping after launch.
+A project with no line is not gated, and every fresh ship or scout spawn of a declared project runs the check before anything is created:
+
+```text
+# lanes on my-project run under a supervisor-issued agent-kit grant
+my-project ak-grant
+my-project tool aws-creds aws sts get-caller-identity
+```
+
+`ak-grant` reserves one clean pool copy for the lane, and the supervisor issues the bypass grant bound to that copy and passes it with `fm-spawn.sh --ak-grant <file>`; spawn never issues a grant, and the granted lane starts with the unattended policy cleared so the grant is its authority.
+A GitHub ship also needs push permission for the host's `gh` account, and each `tool` line must exit 0 from the project clone.
+Anything missing launches nothing: the backlog item gets an external hold naming each failed check and the resume action, the spawn exits 4, and the supervisor clears the hold once the piece is supplied, relaying any captain-only credential or approval to the captain.
+A malformed line refuses every fresh spawn of any project with exit 1 until it is fixed.
+[`bin/fm-lane-preflight-lib.sh`](../bin/fm-lane-preflight-lib.sh) owns the file format, the checks, the reservation and the hold.
+
 ## Crew dispatch profiles (config/crew-dispatch.json)
 
 `config/crew-dispatch.json` is an optional local, gitignored file containing natural-language rules that firstmate reads before dispatching a crewmate or scout.
