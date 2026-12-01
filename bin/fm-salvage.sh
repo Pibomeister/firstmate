@@ -25,7 +25,11 @@
 # The branch is exported as a bundle of what no remote holds, to
 # data/salvage/<id>/, and copied over ssh to the host named on the first line of
 # config/salvage-host, under firstmate-salvage/<project>/ in that account's home.
-# No host is chosen when none is configured: a copy with work to save refuses.
+# The upload is stored under a temporary name and replaces the published file
+# only after the temporary file's SHA-256 matches the bundle; on a mismatch the
+# temporary file is removed and the published file stays.
+# No host is chosen when none is configured: a copy with work to save refuses
+# before anything is written.
 # The bundle is then fetched into a scratch repository, every object it should
 # carry must be among the objects its own pack holds (a thin delta's base that
 # indexing borrows does not count), the second copy's SHA-256 must match the
@@ -140,8 +144,31 @@ while IFS= read -r -d '' name; do
   [ "$total" -le "$MAX_TOTAL" ] || refuse "the snapshot is over the $MAX_TOTAL-byte limit"
 done < <(LC_ALL=C sort -zu "$list")
 
-mkdir -p "$DATA/salvage/$ID" || refuse "cannot create $DATA/salvage/$ID"
-WORK=$(mktemp -d "$DATA/salvage/$ID/.work.XXXXXX") || refuse "no scratch folder"
+mark_uncommitted() {
+  uncommitted=0
+  fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" diff --quiet HEAD
+  case $? in
+    0) ;;
+    1) uncommitted=1 ;;
+    *) refuse "the copy's changes could not be listed" ;;
+  esac
+  if [ "$uncommitted" -eq 0 ]; then
+    extras=$(fm_run_timed 120 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" ls-files -o --exclude-standard) \
+      || refuse "the copy's changed files could not be listed"
+    [ -z "$extras" ] || uncommitted=1
+  fi
+}
+require_host() {
+  host=$(head -n 1 "$CONFIG/salvage-host" 2>/dev/null | tr -d '[:space:]')
+  [ -n "$host" ] || refuse "no second-copy host is configured; write an ssh destination on the first line of config/salvage-host"
+  case "$host" in -*|*[!A-Za-z0-9._@-]*) refuse "config/salvage-host names an unusable ssh destination" ;; esac
+}
+mark_uncommitted
+if [ "$uncommitted" -eq 1 ]; then
+  require_host
+fi
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-salvage.$$.XXXXXX") || refuse "no scratch folder"
 
 # A scratch repository that borrows the project's objects holds the only
 # remote-tracking refs salvage trusts, each fetched afresh with prune.
@@ -156,21 +183,8 @@ for r in $remotes; do
     "$url" "+refs/heads/*:refs/remotes/$r/*" </dev/null >/dev/null 2>&1 || refuse "remote $r could not be refreshed"
 done
 sg() { git -C "$scratch" "$@"; }
-idx="$WORK/index"
-real_index=$(g rev-parse --path-format=absolute --git-path index)
-if [ -f "$real_index" ]; then
-  cp "$real_index" "$idx" || refuse "the copy's index could not be read"
-else
-  GIT_INDEX_FILE=$idx g read-tree HEAD || refuse "the copy's head could not be read"
-fi
-GIT_INDEX_FILE=$idx fm_run_timed 600 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" add -A -- . >/dev/null 2>&1 \
-  || refuse "the copy's changes could not be staged in a private index"
-tree=$(GIT_INDEX_FILE=$idx g write-tree) || refuse "the snapshot tree could not be written"
-nested=$(g diff-tree -r --no-commit-id HEAD "$tree" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print; exit }')
-[ -z "$nested" ] || refuse "$nested is a nested repository whose files would not be saved"
-
-head_tree=$(g rev-parse "HEAD^{tree}")
 unpushed=$(sg rev-list --count "$head" --not --remotes) || refuse "the copy's unpushed commits could not be counted"
+head_tree=$(g rev-parse "HEAD^{tree}")
 receipt() {  # <fields...>
   {
     printf 'salvage v1 task=%s\n' "$ID"
@@ -183,16 +197,35 @@ receipt() {  # <fields...>
   } > "$DATA/salvage/$ID/receipt.tmp" || refuse "the receipt could not be written"
   mv -f "$DATA/salvage/$ID/receipt.tmp" "$DATA/salvage/$ID/receipt" || refuse "the receipt could not be written"
 }
+mark_uncommitted
+if [ "$uncommitted" -eq 0 ] && [ "$unpushed" -eq 0 ]; then
+  tree=$head_tree
+  mkdir -p "$DATA/salvage/$ID" || refuse "cannot create $DATA/salvage/$ID"
+  receipt salvage_branch=none salvage_commit=none snapshot=none bundle=none sha256=none second_copy=none
+  echo "salvage $ID: nothing to save; the copy is clean and its head is on a remote"
+  exit 0
+fi
+require_host
+
+mkdir -p "$DATA/salvage/$ID" || refuse "cannot create $DATA/salvage/$ID"
+pname=$(basename "${project:-project}")
+idx="$WORK/index"
+real_index=$(g rev-parse --path-format=absolute --git-path index)
+if [ -f "$real_index" ]; then
+  cp "$real_index" "$idx" || refuse "the copy's index could not be read"
+else
+  GIT_INDEX_FILE=$idx g read-tree HEAD || refuse "the copy's head could not be read"
+fi
+GIT_INDEX_FILE=$idx fm_run_timed 600 env GIT_OPTIONAL_LOCKS=0 git -C "$worktree" add -A -- . >/dev/null 2>&1 \
+  || refuse "the copy's changes could not be staged in a private index"
+tree=$(GIT_INDEX_FILE=$idx g write-tree) || refuse "the snapshot tree could not be written"
+nested=$(g diff-tree -r --no-commit-id HEAD "$tree" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print; exit }')
+[ -z "$nested" ] || refuse "$nested is a nested repository whose files would not be saved"
 if [ "$tree" = "$head_tree" ] && [ "$unpushed" -eq 0 ]; then
   receipt salvage_branch=none salvage_commit=none snapshot=none bundle=none sha256=none second_copy=none
   echo "salvage $ID: nothing to save; the copy is clean and its head is on a remote"
   exit 0
 fi
-
-host=$(head -n 1 "$CONFIG/salvage-host" 2>/dev/null | tr -d '[:space:]')
-[ -n "$host" ] || refuse "no second-copy host is configured; write an ssh destination on the first line of config/salvage-host"
-case "$host" in -*|*[!A-Za-z0-9._@-]*) refuse "config/salvage-host names an unusable ssh destination" ;; esac
-pname=$(basename "${project:-project}")
 case "$pname" in ''|.*|*[!A-Za-z0-9._-]*) pname=project ;; esac
 
 # The branch: reuse our own from an earlier run, never move one with other content.
@@ -263,24 +296,37 @@ sg rev-list --objects "$commit" --not --remotes | cut -d' ' -f1 | LC_ALL=C sort 
 sum=$(sha256_of "$WORK/b") || refuse "the bundle checksum could not be read"
 rdir="firstmate-salvage/$pname"
 rpath="$rdir/${bundle##*/}"
+rtmp="$rpath.tmp"
+discard_upload() {
+  fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
+    "rm -f '$rtmp'" </dev/null >/dev/null 2>&1 || true
+}
 fm_run_timed 900 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
-  "mkdir -p '$rdir' && cat > '$rpath.tmp' && mv -f '$rpath.tmp' '$rpath'" < "$WORK/b" >/dev/null 2>&1 \
+  "mkdir -p '$rdir' && cat > '$rtmp'" < "$WORK/b" >/dev/null 2>&1 \
   || refuse "the second copy could not be written to $host"
 rsum=$(fm_run_timed 120 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
-  "if command -v sha256sum >/dev/null 2>&1; then sha256sum '$rpath'; else shasum -a 256 '$rpath'; fi" </dev/null 2>/dev/null \
+  "if command -v sha256sum >/dev/null 2>&1; then sha256sum '$rtmp'; else shasum -a 256 '$rtmp'; fi" </dev/null 2>/dev/null \
   | awk '{print $1}')
-[ "$rsum" = "$sum" ] || refuse "the second copy's checksum on $host does not match the first"
+if [ "$rsum" != "$sum" ]; then
+  discard_upload
+  refuse "the second copy's checksum on $host does not match the first"
+fi
 
 # Last, the copy's files as they are now must match the restored tree, so a copy
 # that changed while salvage ran is refused rather than half saved.
 check="$WORK/check-index"
 GIT_INDEX_FILE=$check g read-tree "$(git -C "$scratch" rev-parse 'refs/heads/r^{tree}')" \
-  || refuse "the restored tree could not be read"
+  || { discard_upload; refuse "the restored tree could not be read"; }
 GIT_INDEX_FILE=$check g update-index -q --refresh >/dev/null 2>&1 || true
-GIT_INDEX_FILE=$check g diff-files --quiet || refuse "the copy's files differ from the restored tree"
-[ -z "$(GIT_INDEX_FILE=$check g ls-files -o --exclude-standard)" ] || refuse "the copy has files the restored tree lacks"
+GIT_INDEX_FILE=$check g diff-files --quiet \
+  || { discard_upload; refuse "the copy's files differ from the restored tree"; }
+[ -z "$(GIT_INDEX_FILE=$check g ls-files -o --exclude-standard)" ] \
+  || { discard_upload; refuse "the copy has files the restored tree lacks"; }
 
-mv -f "$WORK/b" "$bundle" || refuse "the bundle could not be stored"
+mv -f "$WORK/b" "$bundle" || { discard_upload; refuse "the bundle could not be stored"; }
+fm_run_timed 60 ssh -o BatchMode=yes -o ConnectTimeout=20 "$host" \
+  "mv -f '$rtmp' '$rpath'" </dev/null >/dev/null 2>&1 \
+  || refuse "the second copy could not be written to $host"
 receipt "salvage_branch=$BRANCH" "salvage_commit=$commit" "snapshot=$snapshot" \
   "bundle=$bundle" "sha256=$sum" "second_copy=$host:$rpath"
 echo "salvage $ID: saved on $BRANCH, bundle verified here and on $host"

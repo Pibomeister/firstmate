@@ -53,7 +53,10 @@ cd "$FAKE_REMOTE_HOME" || exit 255
 sh -c "$*"
 rc=$?
 if [ "${FAKE_SSH_CORRUPT:-}" = 1 ]; then
-  find . -name '*.bundle' -exec sh -c 'printf x >> "$1"' _ {} \;
+  find . \( -name '*.bundle' -o -name '*.bundle.tmp' \) -exec sh -c 'printf x >> "$1"' _ {} \;
+fi
+if [ "${FAKE_SSH_CORRUPT_TMP:-}" = 1 ]; then
+  find . -name '*.bundle.tmp' -exec sh -c 'printf x >> "$1"' _ {} \;
 fi
 exit "$rc"
 EOF
@@ -93,6 +96,10 @@ salvage() {  # [env assignments...]
 }
 
 field() { sed -n "s/^$1=//p" "$H/data/salvage/task/receipt" 2>/dev/null | head -n 1; }
+
+object_count() {
+  git -C "$CLONE" count-objects -v | awk '/^(count|in-pack):/ { n += $2 } END { print n + 0 }'
+}
 
 expect_refused_untouched() {  # <before-state> <what>
   [ "$RC" -eq 1 ] || fail "$2: expected exit 1, got $RC: $OUT"
@@ -187,12 +194,29 @@ test_no_configured_host_refuses() {
   new_case nohost
   dirty_copy
   rm -f "$H/config/salvage-host"
-  local before
+  local before objects
   before=$(copy_state)
+  objects=$(object_count)
   salvage
   expect_refused_untouched "$before" "no host"
   assert_contains "$OUT" "config/salvage-host" "the refusal does not name the setting"
+  [ ! -e "$H/data/salvage/task" ] || fail "a salvage directory was created"
+  [ "$(object_count)" = "$objects" ] || fail "objects were written before the host check"
   git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "a branch was made before the host check"
+  # A clean copy with only an unpushed commit is work to save too.
+  new_case nohost-unpushed
+  printf 'two\n' > "$WT/b.txt"
+  git_q -C "$WT" add b.txt
+  git_q -C "$WT" commit -q -m unpushed
+  rm -f "$H/config/salvage-host"
+  before=$(copy_state)
+  objects=$(object_count)
+  salvage
+  expect_refused_untouched "$before" "no host, unpushed only"
+  assert_contains "$OUT" "config/salvage-host" "the refusal does not name the setting"
+  [ ! -e "$H/data/salvage/task" ] || fail "a salvage directory was created for unpushed commits"
+  [ "$(object_count)" = "$objects" ] || fail "objects were written for unpushed commits with no host"
+  git -C "$CLONE" rev-parse -q --verify salvage/task >/dev/null && fail "a branch was made for unpushed commits with no host"
   pass "with no second-copy host configured, salvage refuses before it writes anything"
 }
 
@@ -241,6 +265,30 @@ test_a_checksum_mismatch_refuses() {
   salvage FAKE_SSH_FAIL=1
   expect_refused_untouched "$before" "unreachable host"
   pass "a second copy that does not match or cannot be written refuses"
+}
+
+test_a_bad_repeat_leaves_the_verified_second_copy() {
+  new_case repeat-bad
+  dirty_copy
+  local before remote rb
+  before=$(copy_state)
+  salvage
+  [ "$RC" -eq 0 ] || fail "the first salvage failed: $OUT"
+  assert_equals "$(field result)" verified "the first receipt"
+  remote=$(field second_copy)
+  rb="$REMOTE/${remote#fleet-two:}"
+  cp "$rb" "$TMP_ROOT/repeat-bad/first.bundle"
+  cp "$H/data/salvage/task/receipt" "$TMP_ROOT/repeat-bad/first.receipt"
+  salvage FAKE_SSH_CORRUPT_TMP=1
+  [ "$RC" -eq 1 ] || fail "a corrupt repeat was accepted: $OUT"
+  assert_contains "$OUT" "checksum" "the refusal does not name the checksum"
+  [ "$(copy_state)" = "$before" ] || fail "the copy changed"
+  cmp -s "$H/data/salvage/task/receipt" "$TMP_ROOT/repeat-bad/first.receipt" \
+    || fail "the verified receipt was rewritten"
+  cmp -s "$rb" "$TMP_ROOT/repeat-bad/first.bundle" \
+    || fail "the verified second copy was replaced"
+  [ ! -e "$rb.tmp" ] || fail "the corrupt upload was left in place"
+  pass "a repeat whose upload does not match leaves the verified second copy in place"
 }
 
 test_an_existing_salvage_branch_is_never_moved() {
@@ -441,6 +489,7 @@ fm_test_run \
   test_size_limits_refuse \
   test_a_pending_rebase_refuses \
   test_a_checksum_mismatch_refuses \
+  test_a_bad_repeat_leaves_the_verified_second_copy \
   test_an_existing_salvage_branch_is_never_moved \
   test_another_tasks_pool_slot_refuses \
   test_a_nested_repository_refuses \
