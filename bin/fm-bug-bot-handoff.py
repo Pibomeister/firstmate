@@ -22,6 +22,10 @@ $FM_HOME/config/bug-bot-handoff.json exists. It is one JSON object:
   slack_host        Slack workspace host (<workspace>.slack.com)
   linear_workspace  Linear workspace URL slug
   linear_team       Linear team key; issue ids are <team>-<n>
+  start_states      Linear state names that may start new work
+  followup_states   Linear state names that may receive a followup
+  required_labels   Linear labels every handled ticket must carry
+  block_labels      Linear labels that stop any handoff
   brief_rules       optional list of standing rule lines printed verbatim at
                     the end of every brief
 Keep organization-specific values only in that file.
@@ -74,11 +78,7 @@ CONFIG_SHAPE = {
     "linear_team": r"[A-Z][A-Z0-9]{0,9}",
 }
 CFG = {}
-BLOCK_LABELS = {
-    "On hold", "blocked", "Waiting for Product", "Waiting for Assets",
-    "Awaiting Dev Input", "Design needed", "PRD", "User Story",
-    "tech spike", "infrastructure", "devops",
-}
+CONFIG_LISTS = ("start_states", "followup_states", "required_labels", "block_labels")
 
 
 class Refusal(Exception):
@@ -143,7 +143,9 @@ def load_config():
         isinstance(config.get(key), str) and re.fullmatch(shape, config[key])
         for key, shape in CONFIG_SHAPE.items()), "invalid bug-bot handoff config")
     rules = config.get("brief_rules", [])
-    require(isinstance(rules, list) and all(isinstance(rule, str) for rule in rules),
+    require(all(isinstance(config.get(key), list) and config[key]
+                and all(isinstance(item, str) and item for item in config[key]) for key in CONFIG_LISTS)
+            and isinstance(rules, list) and all(isinstance(rule, str) for rule in rules),
             "invalid bug-bot handoff config")
     CFG.update(config, brief_rules=rules)
 
@@ -224,12 +226,12 @@ def linear_issue(issue, link, followup):
     state = live.get("state")
     label_data = live.get("labels")
     require(isinstance(team, dict) and team.get("key") == CFG["linear_team"], "Linear team mismatch")
-    allowed_states = ("Triage", "In Progress") if followup else ("Triage",)
+    allowed_states = CFG["followup_states"] if followup else CFG["start_states"]
     require(isinstance(state, dict) and state.get("name") in allowed_states, "Linear state changed")
     if not isinstance(label_data, dict) or not isinstance(label_data.get("nodes"), list):
         raise Refusal("invalid Linear labels")
     labels = {node.get("name") for node in label_data["nodes"] if isinstance(node, dict)}
-    require({"Bug", "bug-bot"} <= labels and not (labels & BLOCK_LABELS), "Linear labels changed")
+    require(set(CFG["required_labels"]) <= labels and not (labels & set(CFG["block_labels"])), "Linear labels changed")
     live_url = known_url(live.get("url"), "linear.app", f"/{CFG['linear_workspace']}/issue/{issue}/")
     require(link == live_url, "Linear link mismatch")
     return live_url
@@ -292,15 +294,15 @@ def validate(root, record_file, task, *, launched=False, claim_stage="claimed"):
     home = Path(os.environ.get("FM_HOME", "")).absolute()
     require(os.environ.get("FM_HOME") and TASK.fullmatch(task), "invalid task")
     state = home / "state" / f"{task}.meta"
+    attempts = all_attempts(root, issue)
+    others = [entry["task_id"] for entry in attempts if entry["task_id"] != task]
+    if others and claim_stage == "claimed":
+        require(claim.get("retry_of") == others[-1]
+                and claim.get("prior_closed") is True, "previous task not cleared")
+    require(not any(TASK.fullmatch(other) and (home / "state" / f"{other}.meta").exists()
+                    for other in set(others)), "task already in flight")
     if not launched:
         require(not state.exists(), "task already in flight")
-        attempts = all_attempts(root, issue)
-        others = [entry["task_id"] for entry in attempts if entry["task_id"] != task]
-        if others:
-            require(claim.get("retry_of") == others[-1]
-                    and claim.get("prior_closed") is True, "previous task not cleared")
-            require(not any(TASK.fullmatch(other) and (home / "state" / f"{other}.meta").exists()
-                            for other in set(others) - {others[-1]}), "task already in flight")
         require(len(recent_tasks(attempts)) < 2, "attempt cap reached")
     else:
         require(state.is_file(), "task not launched")
@@ -360,6 +362,7 @@ def finish_record(root, record_file, issue, task, source_key, state, reason=None
 def outbox_file(root, raw):
     path = Path(raw).absolute()
     require(path.parent == root / "outbox" and path.suffix == ".json", "record outside outbox")
+    safe_path(root, "outbox", file=False)
     try:
         mode = path.lstat().st_mode
     except OSError:
@@ -449,7 +452,7 @@ def main():
     try:
         root = root_path(args.root)
         if args.command in ("pending", "wake"):
-            pending = any(p.is_file() and not p.is_symlink() for p in (root / "outbox").glob("*.json"))
+            pending = any(p.is_file() and not p.is_symlink() for p in safe_path(root, "outbox", file=False).glob("*.json"))
             if args.command == "wake":
                 print("bug-bot outbox pending" if pending else "bug-bot outbox empty")
             return 0 if pending else 1

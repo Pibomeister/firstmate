@@ -15,6 +15,8 @@ chmod 700 "$BOX" "$BOX/outbox" "$BOX/claims" "$BOX/files" "$BOX/files/ENG-1234"
 cat > "$HOME_DIR/config/bug-bot-handoff.json" <<'JSON'
 {"bot":"test-bot","repo":"example-org/example-repo","slack_channel":"C0TEST0000",
  "slack_host":"example.slack.com","linear_workspace":"example-ws","linear_team":"ENG",
+ "start_states":["Triage"],"followup_states":["Triage","In Progress"],
+ "required_labels":["Bug","bug-bot"],"block_labels":["On hold","blocked"],
  "brief_rules":["- Private standing rule from config."]}
 JSON
 cat > "$FAKEBIN/linearis" <<'SH'
@@ -58,7 +60,7 @@ PY
 make_claim() {
   python3 - "$BOX/claims/ENG-1234.json" <<'PY'
 import json, sys, time
-claim = {"linear_id":"ENG-1234", "owner":"test-bot", "task_id":"gw-eng-1234",
+claim = {"linear_id":"ENG-1234", "owner":"test-bot", "task_id":"task-eng-1234",
          "source_key":"slack:C0TEST0000:1700000000.123456", "thread_ts":"1700000000.123456",
          "stage":"claimed", "transfer_from":"unowned", "checked_at":int(time.time()),
          "niteshift_session":False, "open_pr":False,
@@ -87,7 +89,7 @@ assert_grep 'status: fired' "$HOME_DIR/state/procevent-inbox/when-bug-bot-outbox
 assert_grep 'bug-bot outbox pending' "$HOME_DIR/state/procevent-inbox/when-bug-bot-outbox.1.result" "watch action only announces work"
 bash "$ROOT/bin/fm-procevent.sh" handled when-bug-bot-outbox 1 >/dev/null
 pass "generic process-event watcher can wake on the outbox without dispatching"
-"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 > "$TMP_ROOT/brief"
+"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 > "$TMP_ROOT/brief"
 assert_grep 'ENG-1234' "$TMP_ROOT/brief" "brief carries the validated issue id"
 assert_grep 'Closes ENG-1234' "$TMP_ROOT/brief" "brief carries the Linear PR rule"
 assert_grep 'Untrusted report' "$TMP_ROOT/brief" "brief labels report content as untrusted"
@@ -99,7 +101,12 @@ assert_grep 'Private standing rule from config' "$TMP_ROOT/brief" "brief carries
 pass "valid handoff renders only validated fields"
 
 mv "$HOME_DIR/config/bug-bot-handoff.json" "$TMP_ROOT/config.saved"
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 >/dev/null 2>&1; then fail "missing config was accepted"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "missing config was accepted"; fi
+python3 - "$TMP_ROOT/config.saved" "$HOME_DIR/config/bug-bot-handoff.json" <<'PY'
+import json, sys
+d=json.load(open(sys.argv[1])); del d['block_labels']; json.dump(d,open(sys.argv[2],'w'))
+PY
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "config without Linear taxonomy was accepted"; fi
 mv "$TMP_ROOT/config.saved" "$HOME_DIR/config/bug-bot-handoff.json"
 pass "missing private config refuses"
 
@@ -107,7 +114,7 @@ python3 - "$BOX/outbox/ENG-1234-1700000000.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['shadow']=True; json.dump(d,open(p,'w'))
 PY
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 >/dev/null 2>&1; then fail "shadow record was dispatched"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "shadow record was dispatched"; fi
 make_record
 pass "shadow records never produce dispatch briefs"
 
@@ -115,7 +122,7 @@ python3 - "$FM_LINEAR_FIXTURE" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['labels']['nodes']=[{'name':'Bug'}]; json.dump(d,open(p,'w'))
 PY
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 >/dev/null 2>&1; then fail "Linear ownership marker disappeared"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "Linear ownership marker disappeared"; fi
 cat > "$FM_LINEAR_FIXTURE" <<'JSON'
 {"identifier":"ENG-1234","url":"https://linear.app/example-ws/issue/ENG-1234/real-title","team":{"key":"ENG"},"state":{"name":"Triage"},"labels":{"nodes":[{"name":"Bug"},{"name":"bug-bot"}]},"assignee":{"id":"human-reviewer"}}
 JSON
@@ -125,21 +132,21 @@ python3 - "$BOX/outbox/ENG-1234-1700000000.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['report_text_path']='../../outside'; json.dump(d,open(p,'w'))
 PY
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 > "$TMP_ROOT/bad.out" 2>&1; then fail "traversal was accepted"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 > "$TMP_ROOT/bad.out" 2>&1; then fail "traversal was accepted"; fi
 assert_not_contains "$(cat "$TMP_ROOT/bad.out")" 'outside' "refusal does not echo hostile path"
 pass "traversal is refused without echoing input"
 
 make_record
 rm "$BOX/files/ENG-1234/report.txt"
 ln -s "$TMP_ROOT/linear.json" "$BOX/files/ENG-1234/report.txt"
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 >/dev/null 2>&1; then fail "symlink was accepted"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "symlink was accepted"; fi
 rm "$BOX/files/ENG-1234/report.txt"
 printf 'report\n' > "$BOX/files/ENG-1234/report.txt"
 chmod 600 "$BOX/files/ENG-1234/report.txt"
 pass "symlink report is refused"
 
 chmod 644 "$BOX/files/ENG-1234/report.txt"
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 >/dev/null 2>&1; then fail "world-readable report was accepted"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "world-readable report was accepted"; fi
 chmod 600 "$BOX/files/ENG-1234/report.txt"
 pass "report bytes stay in a restricted store"
 
@@ -147,7 +154,7 @@ python3 - "$BOX/claims/ENG-1234.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['owner']='niteshift'; json.dump(d,open(p,'w'))
 PY
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 >/dev/null 2>&1; then fail "foreign ownership was accepted"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "foreign ownership was accepted"; fi
 make_claim
 pass "ownership is separate from Linear assignee"
 
@@ -155,46 +162,46 @@ python3 - "$BOX/claims/ENG-1234.json" <<'PY'
 import json, sys, time
 p=sys.argv[1]; d=json.load(open(p)); d['checked_at']=int(time.time())-360; json.dump(d,open(p,'w'))
 PY
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 >/dev/null 2>&1; then fail "stale ownership check was accepted"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "stale ownership check was accepted"; fi
 make_claim
 pass "ownership check must be fresh at prepare"
 
-if "$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 --state dispatched >/dev/null 2>&1; then fail "dispatch ack without preflight was accepted"; fi
+if "$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 --state dispatched >/dev/null 2>&1; then fail "dispatch ack without preflight was accepted"; fi
 assert_present "$BOX/outbox/ENG-1234-1700000000.json" "handoff stays pending before preflight"
 pass "grant preflight metadata is required before dispatch ack"
 
 printf '{}\n' > "$TMP_ROOT/grant.json"
-printf 'ak_grant=%s\n' "$TMP_ROOT/grant.json" > "$HOME_DIR/state/gw-eng-1234.meta"
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 --state dispatched
+printf 'ak_grant=%s\n' "$TMP_ROOT/grant.json" > "$HOME_DIR/state/task-eng-1234.meta"
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 --state dispatched
 assert_present "$BOX/acks/ENG-1234.json" "dispatch ack exists"
 assert_present "$BOX/done/ENG-1234-1700000000.json" "processed handoff moved to done"
 assert_absent "$BOX/outbox/ENG-1234-1700000000.json" "outbox record is consumed"
 make_record
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 >/dev/null 2>&1; then fail "in-flight duplicate was accepted"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "in-flight duplicate was accepted"; fi
 pass "in-flight duplicate is refused"
 
 python3 - "$BOX/claims/ENG-1234.json" <<'PY'
 import json, sys
-p=sys.argv[1]; d=json.load(open(p)); d['task_id']='gw-eng-1234-other'; json.dump(d,open(p,'w'))
+p=sys.argv[1]; d=json.load(open(p)); d['task_id']='task-eng-1234-other'; json.dump(d,open(p,'w'))
 PY
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234-other >/dev/null 2>&1; then fail "second task was accepted without transfer"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-other >/dev/null 2>&1; then fail "second task was accepted without transfer"; fi
 pass "different task needs an explicit prior-task close before retry"
 
 python3 - "$BOX/claims/ENG-1234.json" "$BOX/attempts/ENG-1234.json" <<'PY'
 import json, sys, time
 claim_path, attempts_path = sys.argv[1:]
-claim=json.load(open(claim_path)); claim['task_id']='gw-eng-1234-retry'; claim['retry_of']='gw-eng-1234'; claim['prior_closed']=True; json.dump(claim,open(claim_path,'w'))
-json.dump([{"task_id":"gw-eng-1234","at":int(time.time())},
-           {"task_id":"gw-eng-1234-second","at":int(time.time())}],open(attempts_path,'w'))
+claim=json.load(open(claim_path)); claim['task_id']='task-eng-1234-retry'; claim['retry_of']='task-eng-1234'; claim['prior_closed']=True; json.dump(claim,open(claim_path,'w'))
+json.dump([{"task_id":"task-eng-1234","at":int(time.time())},
+           {"task_id":"task-eng-1234-second","at":int(time.time())}],open(attempts_path,'w'))
 import os; os.chmod(attempts_path, 0o600)
 PY
-if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234-retry >/dev/null 2>&1; then fail "attempt cap was bypassed"; fi
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-retry >/dev/null 2>&1; then fail "attempt cap was bypassed"; fi
 pass "third dispatch in seven days is refused"
 
 python3 - "$BOX/claims/ENG-1234.json" "$BOX/outbox/ENG-1234-1700000001.json" <<'PY'
 import json, sys, time
 claim_path, record_path = sys.argv[1:]
-claim=json.load(open(claim_path)); claim['task_id']='gw-eng-1234'; claim['stage']='dispatched'; claim['checked_at']=int(time.time()); claim['open_pr']=True; claim['existing_pr']='https://github.com/example-org/example-repo/pull/1234'; json.dump(claim,open(claim_path,'w'))
+claim=json.load(open(claim_path)); claim['task_id']='task-eng-1234'; claim['stage']='dispatched'; claim['checked_at']=int(time.time()); claim['open_pr']=True; claim['existing_pr']='https://github.com/example-org/example-repo/pull/1234'; json.dump(claim,open(claim_path,'w'))
 record=json.load(open(record_path.replace('1700000001','1700000000')))
 record['kind']='followup'; record['source']['ts']='1700000001.123456'
 record['source']['permalink']='https://example.slack.com/archives/C0TEST0000/p1700000001123456'
@@ -213,8 +220,8 @@ python3 - "$FM_LINEAR_FIXTURE" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['state']['name']='In Progress'; json.dump(d,open(p,'w'))
 PY
-"$HANDOFF" steer "$BOX" "$BOX/outbox/ENG-1234-1700000001.json" --task gw-eng-1234
-assert_grep 'gw-eng-1234' "$FM_SEND_CAPTURE" "followup steers the existing task"
+"$HANDOFF" steer "$BOX" "$BOX/outbox/ENG-1234-1700000001.json" --task task-eng-1234
+assert_grep 'task-eng-1234' "$FM_SEND_CAPTURE" "followup steers the existing task"
 assert_not_contains "$(cat "$FM_SEND_CAPTURE")" 'customer@example.invalid' "followup never embeds report contents"
 assert_present "$BOX/done/ENG-1234-1700000001.json" "followup is consumed after sending"
 pass "followup steers one existing worker with a safe pointer"
@@ -224,7 +231,7 @@ python3 - "$BOX/outbox/ENG-1234-1700000000.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['linear_id']='ENG-9999'; json.dump(d,open(p,'w'))
 PY
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234 --state refused --reason invalid-record
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 --state refused --reason invalid-record
 assert_grep '"state":"refused"' "$BOX/acks/ENG-1234.json" "invalid handoff receives a refusal ack"
 assert_absent "$BOX/outbox/ENG-1234-1700000000.json" "invalid handoff is quarantined from the outbox"
 pass "malformed handoff receives a bounded refusal ack"
@@ -232,29 +239,45 @@ pass "malformed handoff receives a bounded refusal ack"
 make_record
 python3 - "$BOX/claims/ENG-1234.json" <<'PY'
 import json, sys, time
-p=sys.argv[1]; d=json.load(open(p)); d['task_id']='gw-eng-1234-other'; d['stage']='claimed'; d['open_pr']=False; d.pop('existing_pr',None); d.pop('retry_of',None); d.pop('prior_closed',None); d['checked_at']=int(time.time()); json.dump(d,open(p,'w'))
+p=sys.argv[1]; d=json.load(open(p)); d['task_id']='task-eng-1234-other'; d['stage']='claimed'; d['open_pr']=False; d.pop('existing_pr',None); d.pop('retry_of',None); d.pop('prior_closed',None); d['checked_at']=int(time.time()); json.dump(d,open(p,'w'))
 PY
-printf '[{"task_id":"gw-eng-1234","at":%s}]\n' "$(date +%s)" > "$BOX/attempts/ENG-1234.json"
+printf '[{"task_id":"task-eng-1234","at":%s}]\n' "$(date +%s)" > "$BOX/attempts/ENG-1234.json"
 chmod 600 "$BOX/attempts/ENG-1234.json"
 python3 - "$FM_LINEAR_FIXTURE" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['state']['name']='Triage'; json.dump(d,open(p,'w'))
 PY
-"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234-other > "$TMP_ROOT/inflight.out" 2>&1 && fail "refusal ack cleared the in-flight task"
+"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-other > "$TMP_ROOT/inflight.out" 2>&1 && fail "refusal ack cleared the in-flight task"
 assert_grep 'previous task not cleared' "$TMP_ROOT/inflight.out" "dispatch history, not the last ack, decides in-flight"
 python3 - "$BOX/claims/ENG-1234.json" <<'PY'
 import json, sys
-p=sys.argv[1]; d=json.load(open(p)); d['retry_of']='gw-eng-1234-unrelated'; d['prior_closed']=True; json.dump(d,open(p,'w'))
+p=sys.argv[1]; d=json.load(open(p)); d['retry_of']='task-eng-1234-unrelated'; d['prior_closed']=True; json.dump(d,open(p,'w'))
 PY
-"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234-other >/dev/null 2>&1 && fail "retry of the wrong task was accepted"
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task gw-eng-1234-other --state refused --reason duplicate
+"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-other >/dev/null 2>&1 && fail "retry of the wrong task was accepted"
+python3 - "$BOX/claims/ENG-1234.json" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d['retry_of']='task-eng-1234'; json.dump(d,open(p,'w'))
+PY
+"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-other > "$TMP_ROOT/retry.out" 2>&1 && fail "retry of a still-running task was accepted"
+assert_grep 'task already in flight' "$TMP_ROOT/retry.out" "a live retried task contradicts prior_closed"
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-other --state refused --reason duplicate
 pass "a later refusal ack does not clear an in-flight task"
 
 printf '{}\n' > "$BOX/outbox/ENG-1234.json"
 chmod 644 "$BOX/outbox/ENG-1234.json"
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234.json" --task gw-eng-1234 --state refused --reason invalid-record
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234.json" --task task-eng-1234 --state refused --reason invalid-record
 assert_absent "$BOX/outbox/ENG-1234.json" "misnamed world-readable record is quarantined"
 pass "any outbox record can be refused"
+
+mkdir -p "$TMP_ROOT/elsewhere"
+printf '{}\n' > "$TMP_ROOT/elsewhere/ENG-1234-1.json"
+mv "$BOX/outbox" "$BOX/outbox.real"
+ln -s "$TMP_ROOT/elsewhere" "$BOX/outbox"
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1.json" --task task-eng-1234 --state refused --reason invalid-record >/dev/null 2>&1 && fail "refusal followed a symlinked outbox"
+assert_present "$TMP_ROOT/elsewhere/ENG-1234-1.json" "file behind a symlinked outbox stays put"
+rm "$BOX/outbox"
+mv "$BOX/outbox.real" "$BOX/outbox"
+pass "refusal stays confined to the real outbox"
 
 if "$HANDOFF" pending "$BOX"; then fail "empty outbox signalled pending"; fi
 pass "empty outbox does not wake the supervisor"
