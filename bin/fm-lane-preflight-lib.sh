@@ -188,10 +188,18 @@ fm_lane_real() {  # <path>
 # Sets FM_LANE_RESERVED_WT; appends to FM_LANE_FAILURES and returns 1 when the
 # copy cannot be used.
 fm_lane_reserve() {  # <task-id> <project-dir> <home> <state-dir>
-  local id=$1 proj=$2 home=$3 state=$4 record="$4/$1.lane-reserve" wt='' status tmp
+  local id=$1 proj=$2 home=$3 state=$4 record="$4/$1.lane-reserve" wt='' status unpushed tmp
   FM_LANE_RESERVED_WT=
-  if [ -f "$record" ] && [ ! -L "$record" ]; then
+  if [ -e "$record" ] || [ -L "$record" ]; then
+    if [ ! -f "$record" ] || [ -L "$record" ]; then
+      FM_LANE_FAILURES+=("owner=supervisor; missing=readable reservation record; inspect the recorded lease")
+      return 1
+    fi
     wt=$(sed -n 's/^worktree=//p' "$record" | head -1)
+    if [ -z "$wt" ]; then
+      FM_LANE_FAILURES+=("owner=supervisor; missing=usable reservation record; inspect the recorded lease")
+      return 1
+    fi
   fi
   if [ -z "$wt" ]; then
     wt=$(cd "$proj" && fm_exec_timed 120 2 treehouse get --lease --lease-holder "$id" 2>/dev/null) || wt=
@@ -200,18 +208,26 @@ fm_lane_reserve() {  # <task-id> <project-dir> <home> <state-dir>
       FM_LANE_FAILURES+=("owner=supervisor; missing=pool reservation; repair the project treehouse pool")
       return 1
     fi
+    # Persist the lease before checking membership or writing the slot claim.
+    # A failure in either check must leave a path that a retry or teardown can
+    # find, rather than taking a second invisible lease.
+    tmp="$record.tmp.${BASHPID:-$$}"
+    if ! { printf 'worktree=%s\nproject=%s\n' "$wt" "$proj" > "$tmp" && mv -f "$tmp" "$record"; }; then
+      rm -f "$tmp"
+      if fm_treehouse_pool_slot "$proj" "$wt" &&
+        status=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null) && [ -z "$status" ] &&
+        unpushed=$(git -C "$wt" log --oneline HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null) && [ -z "$unpushed" ]; then
+        (cd "$proj" && fm_exec_timed 120 2 treehouse return "$wt" --if-lease-holder "$id" --force) </dev/null >/dev/null 2>&1 || true
+      fi
+      FM_LANE_FAILURES+=("owner=supervisor; missing=reservation record; inspect the lease at $wt and repair the state directory")
+      return 1
+    fi
     if ! fm_treehouse_pool_slot "$proj" "$wt"; then
       FM_LANE_FAILURES+=("owner=supervisor; missing=pool slot membership; repair the treehouse pool reservation")
       return 1
     fi
     if ! fm_treehouse_slot_owner_claim "$wt" "$id" "$home"; then
       FM_LANE_FAILURES+=("owner=supervisor; missing=reservation claim; repair the treehouse reservation ownership")
-      return 1
-    fi
-    tmp="$record.tmp.${BASHPID:-$$}"
-    if ! { printf 'worktree=%s\nproject=%s\n' "$wt" "$proj" > "$tmp" && mv -f "$tmp" "$record"; }; then
-      rm -f "$tmp"
-      FM_LANE_FAILURES+=("owner=supervisor; missing=reservation record; repair the state directory and treehouse reservation")
       return 1
     fi
   fi
@@ -488,7 +504,11 @@ fm_lane_release() {  # <task-id> <state-dir>
     return 1
   }
   fm_treehouse_slot_owner_state "$wt" "$id"
-  if [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] && fm_treehouse_pool_slot "$proj" "$wt"; then
+  if ! fm_treehouse_pool_slot "$proj" "$wt" ||
+    { [ "$FM_TREEHOUSE_SLOT_OWNER" != mine ] && [ "$FM_TREEHOUSE_SLOT_OWNER" != absent ]; }; then
+    echo "REFUSED: task $id's recorded lease $wt has unsafe pool membership or slot ownership; its record is kept" >&2
+    rc=1
+  else
     if ! status=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null) || [ -n "$status" ]; then
       echo "REFUSED: task $id's reserved copy $wt is dirty or could not be inspected; preserve its work first; nothing was changed" >&2
       rc=1

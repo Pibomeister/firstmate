@@ -45,6 +45,7 @@ case "${1:-}" in
     n=$(( $(find "$FM_FAKE_POOL" -mindepth 1 -maxdepth 1 -type d | wc -l) + 1 ))
     mkdir -p "$FM_FAKE_POOL/$n"
     git -C "$PWD" worktree add --quiet --detach "$FM_FAKE_POOL/$n/project" >/dev/null 2>&1 || exit 1
+    [ -z "${FM_FAKE_CLAIM_BLOCK_ON_GET:-}" ] || mkdir "$FM_FAKE_POOL/$n/.fm-slot-owner"
     [ -z "${FM_FAKE_GATE_REPLACE_ON_GET:-}" ] || printf '\n// changed during reservation\n' >> "$FM_FAKE_GATE_REPLACE_ON_GET"
     printf '%s\n' "$FM_FAKE_POOL/$n/project"
     ;;
@@ -848,6 +849,30 @@ test_gate_changed_during_reservation_is_refused() {
   pass "the gate executed after reservation must still match the configured digest"
 }
 
+test_failed_claim_keeps_one_recorded_lease() {
+  local out rc=0 copy
+  make_case failed-claim lane-fc
+  declare_preflight "$(ak_line project)"
+  out=$(FM_FAKE_CLAIM_BLOCK_ON_GET=1 spawn_ship "$CASE_DIR/unused" lane-fc) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a lane whose slot claim cannot be written must be held: $out"
+  assert_present "$HOME_DIR/state/lane-fc.lane-reserve" "the leased copy remains recorded after the claim failure"
+  copy=$(reserved_copy lane-fc)
+  assert_equals 1 "$(pool_slots)" "the failed claim took exactly one lease"
+  rmdir "$(dirname "$copy")/.fm-slot-owner"
+  release_hold lane-fc
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-fc) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "retry without a grant must still hold: $out"
+  assert_equals 1 "$(pool_slots)" "retry reuses the recorded lease"
+  rc=0
+  out=$(env PATH="$FAKEBIN_DIR:$PATH" HOME="$HOME_DIR/user-home" FM_HOME="$HOME_DIR" FM_GATE_REFUSE_BYPASS=1 FM_TEST_SEAM=1 \
+    FM_FAKE_TREEHOUSE_LOG="$CASE_DIR/treehouse.log" "$ROOT/bin/fm-teardown.sh" lane-fc 2>&1) || rc=$?
+  expect_code 0 "$rc" "teardown releases the recorded lease after the claim obstacle clears: $out"
+  assert_contains "$(cat "$CASE_DIR/treehouse.log")" "treehouse return $copy --if-lease-holder lane-fc --force" "lease-holder verification guards the return"
+  assert_absent "$HOME_DIR/state/lane-fc.lane-reserve" "the released reservation record is removed"
+  pass "a failed slot claim keeps one recoverable lease that teardown can release"
+}
+
 test_undeclared_project_launches_unchanged
 test_missing_grant_reserves_one_copy_and_holds
 test_valid_grant_launches_in_reserved_copy
@@ -865,3 +890,4 @@ test_malformed_declaration_refuses
 test_unpinned_gate_bundle_holds
 test_dropped_held_lane_releases_its_copy
 test_gate_changed_during_reservation_is_refused
+test_failed_claim_keeps_one_recorded_lease
