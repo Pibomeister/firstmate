@@ -1,0 +1,8 @@
+ok - fm-pr-merge sends a matching --expected-head to each forge
+ok - automerge switch off during helper preflight refuses before forge submission
+ok - automerge record change during helper preflight refuses before forge submission
+ok - fm-pr-merge refuses before any merge write when the live head differs from --expected-head
+ok - fm-pr-merge binds the forge write to the supplied head after that head moves
+ok - fm-pr-merge does not replace --expected-head when a later preflight reads a new head
+ok - fm-pr-merge refuses a malformed, abbreviated, missing, or conflicting --expected-head before any effect
+ok - fm-pr-merge keeps draft, hold, review, check, authority, and identity refusals when --expected-head matches

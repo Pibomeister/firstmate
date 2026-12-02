@@ -32,6 +32,11 @@ ok - edited verify receipt
 ok - human changes requested
 ok - hold comment
 ok - deletion SQL
+ok - deletion SQL on added line starting with ++
+ok - deletion SQL across added lines
+ok - commented deletion SQL across added lines
+ok - DROP across added lines
+ok - TRUNCATE across added lines
 ok - unlisted code path
 ok - explicit off switch
 ok - invalid switch contents
@@ -87,4 +92,3 @@ ok - config changed before merge
 ok - record changed before merge
 ok - merge-queue placement has a distinct verdict and exit code
 FM_TEST_COMPLETE
-bash tests/fm-merge-gate.test.sh  13.28s user 17.04s system 30% cpu 1:38.62 total

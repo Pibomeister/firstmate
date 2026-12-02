@@ -1,0 +1,35 @@
+1..22
+ok - lowercase ship branch matches uppercase ticket ID
+ok - approved line naming a blocker
+ok - binary or patchless change
+ok - nonzero merge exit that reads back MERGED reports merged
+ok - nonzero merge exit without a landed readback refuses
+ok - absent switch defaults off
+ok - absent private config
+ok - clean exact-head fixture merges once
+ok - red class
+ok - stopped run
+ok - red path
+ok - rename
+ok - yellow over 100 lines
+ok - stale head
+ok - foreign pipeline run
+ok - blocked review
+ok - draft PR
+ok - hold label
+ok - late switch off
+ok - late human hold
+ok - failed required check
+ok - wrong check producer
+ok - missing pipeline attestation
+ok - bad attestation: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","steps":[{"step":"intent
+ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
+ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
+ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
+ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
+ok - waived pipeline outcome
+ok - edited verify receipt
+ok - human changes requested
+ok - hold comment
+ok - deletion SQL
+not ok - deletion SQL on added line starting with ++: merge gate accepted

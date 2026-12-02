@@ -1,0 +1,20 @@
+## S1 default: no switch file (automerge default OFF)
+$ [absent] fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
+merge-gate: refused automerge off or unreadable
+exit=1
+## S2 one-write kill switch: off
+$ [off] fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
+merge-gate: refused automerge off
+exit=1
+## S3 switch green; live PR 420 read via real gh api (922 changed lines > green limit 400)
+$ [green] fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
+merge-gate: refused PR head, shape, or hold failed
+exit=1
+## S4 PR outside configured repo
+$ fm-merge-gate.sh ENG-4619 https://github.com/other/repo/pull/1
+merge-gate: refused PR outside configured repository
+exit=1
+
+## S3 explanation: per-predicate evaluation of the same live PR JSON
+{"head_matches":true,"lowercase_branch_matches":true,"title":true,"closes_line_present":false,"attestation_head":["78cc898289a2cfd4974b01406353d97832adc768"]}
+-> refusal is correct: no 'Closes ENG-4619' line and the PR-body attestation is bound to an older head, so the gate must not merge.
