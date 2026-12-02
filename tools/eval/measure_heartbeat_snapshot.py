@@ -57,7 +57,7 @@ def clean_env(base_path: str, home_dir: Path, repo_dir: Path, claude_dir: Path, 
         if k.startswith(drop_prefixes) or k in ("TERM_PROGRAM", "CLAUDE_CONFIG_DIR"):
             continue
         env[k] = v
-    local_bin = "/home/administrator/.local/bin"
+    local_bin = os.path.expanduser("~/.local/bin")
     path_parts = [str(stubs_dir)]
     if os.path.isdir(local_bin):
         path_parts.append(local_bin)
@@ -88,7 +88,7 @@ def clean_test_env(base_path: str) -> dict[str, str]:
         if k.startswith(drop_prefixes) or k in ("TERM_PROGRAM",):
             continue
         env[k] = v
-    local_bin = "/home/administrator/.local/bin"
+    local_bin = os.path.expanduser("~/.local/bin")
     env["PATH"] = f"{local_bin}:{base_path}" if os.path.isdir(local_bin) else base_path
     return env
 

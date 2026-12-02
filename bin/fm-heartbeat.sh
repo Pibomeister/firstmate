@@ -260,6 +260,7 @@ if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then
     case "$m" in ''|*[!0-9]*) return 1 ;; esac
     printf '%s\n' "$m"
   }
+  # shellcheck disable=SC2329 # Invoked from heartbeat_worktree_transcript via heartbeat_local_read.
   file_mtime_size() {
     local m s
     IFS=' ' read -r m s <<< "$(/usr/bin/stat -f '%m %z' "$1" 2>/dev/null)" || return 1
@@ -277,6 +278,7 @@ else
     case "$m" in ''|*[!0-9]*) return 1 ;; esac
     printf '%s\n' "$m"
   }
+  # shellcheck disable=SC2329 # Invoked from heartbeat_worktree_transcript via heartbeat_local_read.
   file_mtime_size() {
     local m s
     IFS=' ' read -r m s <<< "$(stat -c '%Y %s' "$1" 2>/dev/null)" || return 1
@@ -412,14 +414,14 @@ heartbeat_transcript_facts() {  # <transcript>
     split("\n")
     | (if length > 0 and last == "" then .[:-1] else . end)
     | (
-        (.[-200:] | [ .[] | fromjson?
-          | select(.type? == "turn_ended" or .type? == "assistant")
+        (.[-200:] | [ .[] | fromjson? | select(type == "object")
+          | select(.type == "turn_ended" or .type == "assistant")
           | .timestamp // empty
           | select((type == "string") and test("[^[:space:]]"))
         ] | last) // ""
       ) as $turn
     | (
-        [ .[] | fromjson?
+        [ .[] | fromjson? | select(type == "object")
           | if .type == "system" and .subtype == "compact_boundary" then ""
             elif .type == "assistant" and (.message.usage | type) == "object" then
               ((.message.usage.input_tokens // 0)
@@ -513,11 +515,11 @@ heartbeat_primary_json() {
     fi
   fi
   if [ -f "$STATE/.lock-session" ] && [ ! -L "$STATE/.lock-session" ]; then
-    IFS= read -r session_id < "$STATE/.lock-session" 2>/dev/null || session_id=''
+    { IFS= read -r session_id || [ -n "$session_id" ]; } 2>/dev/null < "$STATE/.lock-session" || session_id=''
     case "$session_id" in *$'\r'*) session_id='' ;; esac
   fi
   if [ -f "$STATE/.lock" ]; then
-    IFS= read -r anchor_pid < "$STATE/.lock" 2>/dev/null || anchor_pid=''
+    { IFS= read -r anchor_pid || [ -n "$anchor_pid" ]; } 2>/dev/null < "$STATE/.lock" || anchor_pid=''
   fi
   # The terminal above is this writer's own; these name the session it runs in.
   writer_id_out=$(heartbeat_read "primary writer anchor" heartbeat_primary_writer_identity) || writer_id_out=''
@@ -624,9 +626,8 @@ heartbeat_spawn_epoch() {  # <spawn-gen>
 # session in the same directory and must not be attributed to this mate.
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
-  local slug file ms m s found='' found_mtime='' found_size='' spawn_epoch count=0
+  local slug file ms m s found='' found_mtime='' found_size='' spawn_epoch count=0 LC_ALL=C
   spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
-  LC_ALL=C
   slug=${1//[!A-Za-z0-9]/-}
   for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug"/*.jsonl; do
     [ -f "$file" ] || continue
@@ -718,9 +719,16 @@ EOF_PUSH_REFS
 # workers so an empty shared cache triggers at most one `daemon status` call.
 # Uses bash `set -C` (kernel O_CREAT|O_EXCL) rather than external `mkdir`,
 # because uutils coreutils 0.10.0 `mkdir` is non-atomic under concurrent races.
-heartbeat_nm_daemon_answer() {  # <worktree>
-  local wt=$1 lock="$HEARTBEAT_WORK/nm-daemon.lock" waited=0 max_wait acquired=0 ans
+heartbeat_nm_daemon_answer() (  # <worktree>
+  wt=$1
+  lock="$HEARTBEAT_WORK/nm-daemon.lock"
+  waited=0
   max_wait=$(((FM_HEARTBEAT_NM_TIMEOUT + 3) * 50))
+  acquired=0
+  trap '[ "$acquired" -eq 0 ] || rm -f -- "$lock" 2>/dev/null || true' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
   while :; do
     if (set -C; : > "$lock") 2>/dev/null; then
       acquired=1
@@ -731,9 +739,12 @@ heartbeat_nm_daemon_answer() {  # <worktree>
     waited=$((waited + 1))
   done
   ans=$(fm_nm_daemon_answer_shared "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" "$HEARTBEAT_NM_DAEMON" </dev/null)
-  [ "$acquired" -eq 0 ] || rm -f -- "$lock" 2>/dev/null || true
+  if [ "$acquired" -ne 0 ]; then
+    rm -f -- "$lock" 2>/dev/null || true
+    acquired=0
+  fi
   printf '%s\n' "$ans"
-}
+)
 
 heartbeat_nm_branch_absent_cached() {  # <worktree> <branch>
   local target="$1"$'\t'"$2" line
@@ -906,7 +917,7 @@ EOF_FACTS
       fi
     elif [ -r "$transcript" ]; then
       if [ -n "$transcript_size" ] && [ "$transcript_size" -le 262144 ]; then
-        { IFS= read -r -d '' transcript_tail || true; } < "$transcript" 2>/dev/null || transcript_tail=''
+        { IFS= read -r -d '' transcript_tail || true; } 2>/dev/null < "$transcript" || transcript_tail=''
       else
         transcript_tail=$(tail -n 400 "$transcript" 2>/dev/null || true)
       fi
@@ -1046,12 +1057,19 @@ HEARTBEAT_AUX_PIDS=()
 HEARTBEAT_TASK_STOPPED=0
 
 heartbeat_stop_workers() {
-  local pid
+  local pid any_alive=0
   for pid in ${HEARTBEAT_TASK_PIDS[@]+"${HEARTBEAT_TASK_PIDS[@]}"} ${HEARTBEAT_AUX_PIDS[@]+"${HEARTBEAT_AUX_PIDS[@]}"}; do
-    kill -TERM "$pid" 2>/dev/null || true
+    if kill -TERM "$pid" 2>/dev/null; then
+      any_alive=1
+    fi
   done
+  if [ "$any_alive" -eq 1 ]; then
+    sleep 0.05
+  fi
   for pid in ${HEARTBEAT_TASK_PIDS[@]+"${HEARTBEAT_TASK_PIDS[@]}"} ${HEARTBEAT_AUX_PIDS[@]+"${HEARTBEAT_AUX_PIDS[@]}"}; do
-    kill -KILL "$pid" 2>/dev/null || true
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
     wait "$pid" 2>/dev/null || true
   done
   HEARTBEAT_TASK_PIDS=()
@@ -1072,12 +1090,12 @@ heartbeat_merge_task_outputs() {
       def parse_tail($raw):
         ($raw | split("\n") | (if length > 0 and last == "" then .[:-1] else . end)) as $lines
         | {
-            turn:(($lines[-200:] | [ .[] | fromjson?
-              | select(.type? == "turn_ended" or .type? == "assistant")
+            turn:(($lines[-200:] | [ .[] | fromjson? | select(type == "object")
+              | select(.type == "turn_ended" or .type == "assistant")
               | .timestamp // empty
               | select((type == "string") and test("[^[:space:]]"))
             ] | last) // ""),
-            used:([ $lines[-400:][] | fromjson?
+            used:([ $lines[-400:][] | fromjson? | select(type == "object")
               | if .type == "system" and .subtype == "compact_boundary" then ""
                 elif .type == "assistant" and (.message.usage | type) == "object" then
                   ((.message.usage.input_tokens // 0)
@@ -1281,11 +1299,19 @@ heartbeat_weekly_allowance() {
   printf '%s\n' "$parsed"
 }
 
+heartbeat_rpd_is_builtin() {
+  local _l2=''
+  [ -x "$SCRIPT_DIR/fm-ready-pr-discovery.sh" ] || return 1
+  { IFS= read -r _ && IFS= read -r _l2; } 2>/dev/null < "$SCRIPT_DIR/fm-ready-pr-discovery.sh" || return 1
+  case "$_l2" in '# fm-ready-pr-discovery.sh - '*) return 0 ;; esac
+  return 1
+}
+
 # Read-only ready-PR discovery across every registered repo (bin/fm-ready-pr-discovery.sh).
 # A failure or timeout stays an explicit unknown, never a silent empty list.
 heartbeat_ready_pr_discovery() {
   local out rc=0 bound parsed
-  if [ ! -f "$DATA/projects.md" ] && [ -x "$SCRIPT_DIR/fm-ready-pr-discovery.sh" ]; then
+  if [ ! -f "$DATA/projects.md" ] && heartbeat_rpd_is_builtin; then
     printf '{"schema":"fm-ready-pr-discovery.v1","generated_epoch":%s,"runs":[],"unreadable":[],"warnings":[]}\n' "$HEARTBEAT_EPOCH"
     return 0
   fi
@@ -1551,7 +1577,7 @@ primary_pid=$!
 HEARTBEAT_AUX_PIDS[${#HEARTBEAT_AUX_PIDS[@]}]=$primary_pid
 
 ready_pr_pid=''
-if [ ! -f "$DATA/projects.md" ] && [ -x "$SCRIPT_DIR/fm-ready-pr-discovery.sh" ]; then
+if [ ! -f "$DATA/projects.md" ] && heartbeat_rpd_is_builtin; then
   printf '{"schema":"fm-ready-pr-discovery.v1","generated_epoch":%s,"runs":[],"unreadable":[],"warnings":[]}\n' \
     "$HEARTBEAT_EPOCH" > "$HEARTBEAT_WORK/ready_pr.json"
 else

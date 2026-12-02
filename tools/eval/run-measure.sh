@@ -11,7 +11,7 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     win_root="$(cygpath -m "$REPO_ROOT" 2>/dev/null || printf '%s' "$REPO_ROOT")"
     drive="${win_root%%:*}"
-    drive="$(printf '%s' "$drive" | tr 'A-Z' 'a-z')"
+    drive="$(printf '%s' "$drive" | tr '[:upper:]' '[:lower:]')"
     rest="${win_root#*:}"
     wsl_root="/mnt/${drive}${rest}"
     exec wsl.exe -- python3 "${wsl_root}/tools/eval/measure_heartbeat_snapshot.py" --repo-root "${wsl_root}" "$@"

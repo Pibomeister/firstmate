@@ -885,8 +885,8 @@ snapshot_window_drain() {
 snapshot_copy_file_fast() {  # <source> <destination> [<err-file>]
   local _scf_buf='' _scf_err=${3:-/dev/null}
   [ ! -d "$1" ] || { printf 'snapshot_copy_file_fast: %s is a directory\n' "$1" > "$_scf_err"; return 1; }
-  { IFS= read -r -d '' _scf_buf || true; } < "$1" 2>"$_scf_err" || return 1
-  printf '%s' "$_scf_buf" > "$2" 2>"$_scf_err" || return 1
+  { IFS= read -r -d '' _scf_buf || true; } 2>"$_scf_err" < "$1" || return 1
+  printf '%s' "$_scf_buf" 2>"$_scf_err" > "$2" || return 1
 }
 
 snapshot_capture_optional() {  # <source> <destination> [<preserve-mtime:0|1>]

@@ -1056,12 +1056,12 @@ fm_cs_worktree_branch_into() {  # <out-var> <wt>
   local __wt=$2 __head='' __gd='' __line=''
   printf -v "$1" ''
   if [ -f "$__wt/.git" ]; then
-    IFS= read -r __line < "$__wt/.git" 2>/dev/null || __line=''
+    { IFS= read -r __line || [ -n "$__line" ]; } 2>/dev/null < "$__wt/.git" || __line=''
     case "$__line" in
       'gitdir: '*)
         __gd=${__line#'gitdir: '}
         case "$__gd" in
-          /*) ;;
+          /*|[A-Za-z]:/*) ;;
           *) __gd="$__wt/$__gd" ;;
         esac
         __head="$__gd/HEAD"
@@ -1071,13 +1071,12 @@ fm_cs_worktree_branch_into() {  # <out-var> <wt>
     __head="$__wt/.git/HEAD"
   fi
   if [ -n "$__head" ] && [ -f "$__head" ]; then
-    IFS= read -r __line < "$__head" 2>/dev/null || __line=''
+    { IFS= read -r __line || [ -n "$__line" ]; } 2>/dev/null < "$__head" || __line=''
     case "$__line" in
       'ref: refs/heads/'*)
         printf -v "$1" '%s' "${__line#'ref: refs/heads/'}"
         return 0
         ;;
-      'ref: '*) return 0 ;;
       [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]*)
         return 0
         ;;
@@ -1162,8 +1161,7 @@ fm_crew_state_main() {
     REMOTE_STATE=$(printf '%s\n' "$REMOTE_STATE" | tail -1)
     case "$REMOTE_STATE" in
       alive)
-        cs_load_status_log_once
-if [ -n "$LOG_VERB" ]; then
+        if [ -n "$LOG_VERB" ]; then
           LOG_STATE=$(map_log_state "$LOG_LINE")
           if [ "$LOG_STATE" != unknown ]; then
             emit "$LOG_STATE" status-log "$(status_line_note "$LOG_LINE")${SEP}remote endpoint alive on $REMOTE_HOST"
