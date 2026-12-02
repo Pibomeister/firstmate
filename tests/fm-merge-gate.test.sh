@@ -295,6 +295,14 @@ test_veto_and_diff_guard_refuse() {
   expect_refusal "$dir" 'unlisted code path'
 }
 
+test_css_drop_shadow_is_allowed() {
+  local dir; dir=$(make_case css-drop-shadow)
+  jq '.[0].patch="@@ -1 +1 @@\n+filter: drop-shadow(0 1px 2px #000);"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  run_gate "$dir" || fail "CSS drop-shadow should pass: $(cat "$dir/output")"
+  [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail 'CSS drop-shadow did not reach the merge helper once'
+  pass 'CSS drop-shadow is not deletion SQL'
+}
+
 test_switch_contents_refuse() {
   local dir; dir=$(make_case switch-off)
   printf 'off\n' > "$dir/home/data/bug-bot/handoff/automerge"
@@ -508,6 +516,7 @@ fm_test_run \
   test_draft_hold_and_late_off_refuse \
   test_checks_and_attestation_refuse \
   test_veto_and_diff_guard_refuse \
+  test_css_drop_shadow_is_allowed \
   test_switch_contents_refuse \
   test_record_class_and_evidence_refuse \
   test_pr_shape_and_size_refuse \
