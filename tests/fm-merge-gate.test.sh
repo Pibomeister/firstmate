@@ -129,8 +129,9 @@ expect_refusal() {
   local dir=$1 reason=$2 want=${3:-}
   if run_gate "$dir"; then fail "$reason: merge gate accepted"; fi
   [ ! -e "$dir/merge-calls" ] || fail "$reason: merge tool was called"
-  [ "$(wc -l < "$dir/output")" -eq 1 ] && grep -q "^merge-gate: refused $want" "$dir/output" ||
+  if [ "$(wc -l < "$dir/output")" -ne 1 ] || ! grep -q "^merge-gate: refused $want" "$dir/output"; then
     fail "$reason: expected one refusal line '$want': $(cat "$dir/output")"
+  fi
   pass "$reason"
 }
 
@@ -406,11 +407,13 @@ test_mid_gate_changes_refuse() {
 }
 
 test_queued_merge_is_not_landed() {
-  local dir; dir=$(make_case merge-queued)
+  local dir rc; dir=$(make_case merge-queued)
   touch "$dir/merge-queued"
-  if run_gate "$dir"; then fail 'queued: gate reported success'; fi
-  [ "$(cat "$dir/output")" = 'merge-gate: refused merge not confirmed landed' ] || fail "queued: $(cat "$dir/output")"
-  pass 'merge-queue placement is not reported as merged'
+  run_gate "$dir"
+  rc=$?
+  expect_code 3 "$rc" 'queued: gate must return a distinct queued exit code'
+  [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "queued: $(cat "$dir/output")"
+  pass 'merge-queue placement has a distinct verdict and exit code'
 }
 
 fm_test_run \

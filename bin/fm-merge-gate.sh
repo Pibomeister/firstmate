@@ -38,7 +38,8 @@
 # red reason, a stop, or a human veto always refuse. A textual
 # path guard is defense in depth; it does not prove semantic safety.
 # Prints exactly one verdict line. Exit 0 means fm-pr-merge confirmed landing;
-# every other outcome is a refusal with no approval carried to a later call.
+# exit 3 means GitHub accepted the PR into its merge queue, which may still
+# land after this process exits. Every other outcome is a refusal.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -263,5 +264,12 @@ if ! merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_
   "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>/dev/null); then
   refuse 'pinned merge command failed'
 fi
-printf '%s\n' "$merged" | grep -Fq "verified: $PR_URL is merged (state=MERGED, merged=true," || refuse 'merge not confirmed landed'
-printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
+if printf '%s\n' "$merged" | grep -Fq "verified: $PR_URL is merged (state=MERGED, merged=true,"; then
+  printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
+  exit 0
+fi
+if printf '%s\n' "$merged" | grep -Fq "verified: $PR_URL is queued (state=OPEN, merged=false, isInMergeQueue=true)"; then
+  printf 'merge-gate: queued %s head=%s\n' "$PR_URL" "$HEAD"
+  exit 3
+fi
+refuse 'merge outcome unreadable'
