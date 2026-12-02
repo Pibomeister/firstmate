@@ -237,26 +237,48 @@ fm_lane_probe_bound() {
   printf '%s\n' "$bound"
 }
 
-# Verify the pinned gate bundle's digest. Appends to FM_LANE_FAILURES and
-# returns 1 when the bundle is missing or is not the pinned one.
-fm_lane_check_gate() {
+# Compute the digest of a gate bundle, including a private copy made for the
+# check itself. A missing or unreadable file yields an empty digest.
+fm_lane_gate_digest() {  # <path>
   local digest=''
-  if [ -f "$FM_LANE_GATE" ] && [ -r "$FM_LANE_GATE" ]; then
+  if [ -f "$1" ] && [ -r "$1" ]; then
     if command -v shasum >/dev/null 2>&1; then
-      digest=$(shasum -a 256 "$FM_LANE_GATE" 2>/dev/null | awk '{print $1}')
+      digest=$(shasum -a 256 "$1" 2>/dev/null | awk '{print $1}')
     else
-      digest=$(sha256sum "$FM_LANE_GATE" 2>/dev/null | awk '{print $1}')
+      digest=$(sha256sum "$1" 2>/dev/null | awk '{print $1}')
     fi
   fi
+  printf '%s\n' "$digest"
+}
+
+# Verify the configured path before any reservation. The later execution uses
+# its own verified copy, so changing the path during reservation cannot switch
+# the bundle that checks the grant.
+fm_lane_check_gate() {
+  local digest
+  digest=$(fm_lane_gate_digest "$FM_LANE_GATE")
   [ -n "$digest" ] && [ "$digest" = "$FM_LANE_GATE_SHA256" ] && return 0
   FM_LANE_FAILURES+=("owner=supervisor; missing=pinned agent-kit gate $FM_LANE_ADAPTER; restore the pinned gate bundle or update its pin in config/lane-preflight")
   return 1
 }
 
+fm_lane_run_pinned_gate() (  # <task-id> <grant-file> <copy> <timeout>
+  local id=$1 grant=$2 wt=$3 bound=$4 snapshot digest
+  snapshot=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-lane-gate.XXXXXX") || return 2
+  trap 'rm -f "$snapshot/ak-gate.mjs"; rmdir "$snapshot"' EXIT
+  cp "$FM_LANE_GATE" "$snapshot/ak-gate.mjs" || return 2
+  digest=$(fm_lane_gate_digest "$snapshot/ak-gate.mjs")
+  [ "$digest" = "$FM_LANE_GATE_SHA256" ] || return 2
+  cd "$wt" || return 1
+  unset AK_LIFECYCLE_POLICY
+  fm_exec_timed "$bound" 2 node "$snapshot/ak-gate.mjs" bypass check \
+    --grant "$grant" --task "$id" --project "$wt" --run "lane-preflight-$id" </dev/null
+)
+
 # Check the supplied grant (its path already screened for control characters)
 # against the reserved copy; the chain stops at the first unmet condition. Appends to FM_LANE_FAILURES and returns 1 on failure.
 fm_lane_check_grant() {  # <task-id> <grant-file> <copy>
-  local id=$1 grant=$2 wt=$3 bound fields g_task g_wt g_exp g_covers exp_s now_s
+  local id=$1 grant=$2 wt=$3 bound fields g_task g_wt g_exp g_covers exp_s now_s gate_rc=0
   case "$grant" in /*) ;; *) grant="$PWD/$grant" ;; esac
   if [ ! -f "$grant" ] || [ ! -r "$grant" ] ||
     ! fields=$(jq -r '[(.task_id // ""), (.worktree // ""), (.expires_at // ""), ((.covers // []) | join(" "))] | join("\u001f")' "$grant" 2>/dev/null); then
@@ -294,11 +316,18 @@ fm_lane_check_grant() {  # <task-id> <grant-file> <copy>
     return 1
   fi
   bound=$(fm_lane_probe_bound)
-  if ! (cd "$wt" && unset AK_LIFECYCLE_POLICY && fm_exec_timed "$bound" 2 node "$FM_LANE_GATE" bypass check \
-    --grant "$grant" --task "$id" --project "$wt" --run "lane-preflight-$id") </dev/null >/dev/null 2>&1; then
-    FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit bypass check; repair the supervisor-issued grant")
-    return 1
-  fi
+  fm_lane_run_pinned_gate "$id" "$grant" "$wt" "$bound" >/dev/null 2>&1 || gate_rc=$?
+  case "$gate_rc" in
+    0) ;;
+    2)
+      FM_LANE_FAILURES+=("owner=supervisor; missing=pinned agent-kit gate $FM_LANE_ADAPTER; restore the pinned gate bundle or update its pin in config/lane-preflight")
+      return 1
+      ;;
+    *)
+      FM_LANE_FAILURES+=("owner=supervisor; missing=agent-kit bypass check; repair the supervisor-issued grant")
+      return 1
+      ;;
+  esac
   FM_LANE_GRANT=$grant
 }
 
@@ -438,11 +467,12 @@ fm_lane_preflight() {  # <task-id> <project-dir> <kind> <backend> <grant> <home>
 }
 
 # Release the reservation of a held lane that never launched: return its clean
-# copy to the pool under the Treehouse project lock, drop this task's claim,
-# and remove state/<task>.lane-reserve. A dirty copy is refused and kept. A copy
-# no longer claimed by this task is not returned; only the record is removed.
+# copy with no commits absent from remotes under the Treehouse project lock,
+# drop this task's claim, and remove state/<task>.lane-reserve. A copy with
+# unlanded work is refused and kept. A copy no longer claimed by this task is
+# not returned; only the record is removed.
 fm_lane_release() {  # <task-id> <state-dir>
-  local id=$1 record="$2/$1.lane-reserve" wt proj lock status rc=0
+  local id=$1 record="$2/$1.lane-reserve" wt proj lock status unpushed rc=0
   if [ ! -f "$record" ] || [ -L "$record" ]; then
     echo "error: task $id has no lane reservation to release" >&2
     return 1
@@ -461,6 +491,9 @@ fm_lane_release() {  # <task-id> <state-dir>
   if [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] && fm_treehouse_pool_slot "$proj" "$wt"; then
     if ! status=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null) || [ -n "$status" ]; then
       echo "REFUSED: task $id's reserved copy $wt is dirty or could not be inspected; preserve its work first; nothing was changed" >&2
+      rc=1
+    elif ! unpushed=$(git -C "$wt" log --oneline HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null) || [ -n "$unpushed" ]; then
+      echo "REFUSED: task $id's reserved copy $wt has commits not on a remote or could not be inspected; preserve its work first; nothing was changed" >&2
       rc=1
     elif ! (cd "$proj" && fm_exec_timed 120 2 treehouse return "$wt" --if-lease-holder "$id" --force) </dev/null >/dev/null 2>&1; then
       echo "error: could not return task $id's reserved copy $wt; its claim and record are kept" >&2

@@ -45,6 +45,7 @@ case "${1:-}" in
     n=$(( $(find "$FM_FAKE_POOL" -mindepth 1 -maxdepth 1 -type d | wc -l) + 1 ))
     mkdir -p "$FM_FAKE_POOL/$n"
     git -C "$PWD" worktree add --quiet --detach "$FM_FAKE_POOL/$n/project" >/dev/null 2>&1 || exit 1
+    [ -z "${FM_FAKE_GATE_REPLACE_ON_GET:-}" ] || printf '\n// changed during reservation\n' >> "$FM_FAKE_GATE_REPLACE_ON_GET"
     printf '%s\n' "$FM_FAKE_POOL/$n/project"
     ;;
 esac
@@ -117,6 +118,7 @@ make_case() {
   printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$HOME_DIR/data/backlog.md"
   fm_git_init_commit "$PROJ_DIR"
   fm_git_add_origin "$PROJ_DIR" "$CASE_DIR/project.origin.git"
+  git -C "$PROJ_DIR" fetch --quiet origin main
   for id in "$@"; do
     add_task "$id"
   done
@@ -786,7 +788,7 @@ test_unpinned_gate_bundle_holds() {
 
 test_dropped_held_lane_releases_its_copy() {
   local out rc=0 copy reason drop
-  make_case drop lane-d lane-dd
+  make_case drop lane-d lane-dd lane-du
   declare_preflight "$(ak_line project)"
   out=$(spawn_ship "$CASE_DIR/unused" lane-d) || rc=$?
   expect_code "$HELD_EXIT" "$rc" "a lane without its grant must be held: $out"
@@ -814,7 +816,36 @@ test_dropped_held_lane_releases_its_copy() {
   assert_present "$HOME_DIR/state/lane-dd.lane-reserve" "a refused release keeps the reservation"
   assert_contains "$(cat "$(dirname "$copy")/.fm-slot-owner")" "task=lane-dd" "a refused release keeps the claim"
   assert_not_contains "$(cat "$CASE_DIR/treehouse.log")" "return $copy" "a dirty copy is never returned"
-  pass "teardown of a dropped held lane returns its clean copy, claim and record, and keeps a dirty one"
+
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-du) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a third lane is held: $out"
+  copy=$(reserved_copy lane-du)
+  printf 'unpublished\n' > "$copy/work.txt"
+  git -C "$copy" add work.txt
+  git -C "$copy" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'Unpublished work'
+  rc=0
+  out=$(env PATH="$FAKEBIN_DIR:$PATH" HOME="$HOME_DIR/user-home" FM_HOME="$HOME_DIR" FM_GATE_REFUSE_BYPASS=1 FM_TEST_SEAM=1 \
+    FM_FAKE_TREEHOUSE_LOG="$CASE_DIR/treehouse.log" "$ROOT/bin/fm-teardown.sh" lane-du 2>&1) || rc=$?
+  expect_code 1 "$rc" "a clean copy with an unpushed commit must not be returned: $out"
+  assert_present "$HOME_DIR/state/lane-du.lane-reserve" "the unpushed commit keeps its reservation"
+  assert_contains "$(cat "$(dirname "$copy")/.fm-slot-owner")" "task=lane-du" "the unpushed commit keeps its claim"
+  assert_not_contains "$(cat "$CASE_DIR/treehouse.log")" "return $copy" "an unpushed commit is never returned"
+  pass "teardown returns a pristine held copy and preserves dirty or committed work"
+}
+
+test_gate_changed_during_reservation_is_refused() {
+  local out rc=0 grant
+  make_case gate-swap lane-swap
+  declare_preflight "$(ak_line project)"
+  grant="$CASE_DIR/grants/lane-swap.json"
+  write_grant "$grant" lane-swap "$POOL_DIR/1/project" "$(iso_in 7200)"
+  out=$(FM_FAKE_GATE_REPLACE_ON_GET="$CASE_DIR/ak-gate.mjs" spawn_ship "$CASE_DIR/unused" lane-swap --ak-grant "$grant") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a gate changed during reservation must hold the lane: $out"
+  assert_held_naming lane-swap "gate changed during reservation" "missing=pinned agent-kit gate"
+  assert_not_launched lane-swap "a changed gate"
+  assert_equals '' "$(cat "$CASE_DIR/gate.log")" "a changed gate is never executed"
+  pass "the gate executed after reservation must still match the configured digest"
 }
 
 test_undeclared_project_launches_unchanged
@@ -833,3 +864,4 @@ test_secondmate_spawn_skips_the_preflight
 test_malformed_declaration_refuses
 test_unpinned_gate_bundle_holds
 test_dropped_held_lane_releases_its_copy
+test_gate_changed_during_reservation_is_refused

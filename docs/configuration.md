@@ -2576,8 +2576,8 @@ my-project tool aws-creds aws sts get-caller-identity
 
 `ak-grant` requires coverage of the fixed `super-align` entry phase, reserves one clean pool copy for the lane, and the supervisor issues the bypass grant bound to that copy and passes it with `fm-spawn.sh --ak-grant <file>`; spawn never issues a grant.
 It has no default gate: the line must pin the approved agent-kit gate bundle by absolute path, sha256 digest and adapter identity, so pin and test the approved fork, core and adapter revision before a project's lanes use it.
-Firstmate verifies that digest before every grant check and refuses rather than substitute another bundle, and a launched lane's task record keeps the gate, digest and adapter identity with its grant.
-A held lane that will not be resumed releases its reserved copy with `fm-teardown.sh <task>`, which the hold names.
+Firstmate verifies the digest before reservation and again on a private copy immediately before executing the grant check, and refuses rather than substitute another bundle; a launched lane's task record keeps the gate, digest and adapter identity with its grant.
+A held lane that will not be resumed releases its reserved copy with `fm-teardown.sh <task>`, which the hold names; release refuses uncommitted changes or commits absent from remotes.
 Anything missing launches nothing and leaves an external hold naming the task, owner, missing check and resume commands, with the same summary immediately appended as a keyed blocked event in the task status for supervisor handoff.
 If the hold cannot be written, the event still reports the task as not held.
 A malformed line refuses every fresh ship or scout spawn of any project until it is fixed.
