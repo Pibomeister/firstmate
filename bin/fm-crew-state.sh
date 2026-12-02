@@ -1052,6 +1052,53 @@ nm_run_head_matches_worktree() {
   fm_nm_head_matches_worktree "$WT" "$run_head"
 }
 
+fm_cs_worktree_branch_into() {  # <out-var> <wt>
+  local __wt=$2 __head='' __gd='' __line=''
+  printf -v "$1" ''
+  if [ -f "$__wt/.git" ]; then
+    IFS= read -r __line < "$__wt/.git" 2>/dev/null || __line=''
+    case "$__line" in
+      'gitdir: '*)
+        __gd=${__line#'gitdir: '}
+        case "$__gd" in
+          /*) ;;
+          *) __gd="$__wt/$__gd" ;;
+        esac
+        __head="$__gd/HEAD"
+        ;;
+    esac
+  elif [ -d "$__wt/.git" ]; then
+    __head="$__wt/.git/HEAD"
+  fi
+  if [ -n "$__head" ] && [ -f "$__head" ]; then
+    IFS= read -r __line < "$__head" 2>/dev/null || __line=''
+    case "$__line" in
+      'ref: refs/heads/'*)
+        printf -v "$1" '%s' "${__line#'ref: refs/heads/'}"
+        return 0
+        ;;
+      'ref: '*) return 0 ;;
+      [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]*)
+        return 0
+        ;;
+    esac
+  fi
+  __line=$(git -C "$__wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  printf -v "$1" '%s' "$__line"
+}
+
+cs_load_status_log_once() {
+  [ "$LOG_LOADED" -eq 0 ] || return 0
+  LOG_LOADED=1
+  LOG_LINE=$(status_current_line "$LOG" "$KIND")
+  if [ "$(_fm_decision_key "$LOG_LINE" '' 2>/dev/null)" = load-relief ]; then
+    local _own_line
+    _own_line=$(last_status_line_without_key "$LOG" load-relief)
+    case "$(status_line_verb "$_own_line")" in done|failed) LOG_LINE=$_own_line ;; esac
+  fi
+  LOG_VERB=$(status_line_verb "$LOG_LINE")
+}
+
 # Main single-task current-state entrypoint. Runs in its own subshell when
 # invoked from bin/fm-fleet-snapshot.sh (FM_CREW_STATE_LIB_ONLY=1) so `emit`
 # exits only the subshell while inheriting all already-sourced libraries.
@@ -1102,14 +1149,12 @@ fm_crew_state_main() {
     emit unknown none "worktree gone (torn down?)"
   fi
 
-  LOG_LINE=$(status_current_line "$LOG" "$KIND")
-  if [ "$(_fm_decision_key "$LOG_LINE" '' 2>/dev/null)" = load-relief ]; then
-    _own_line=$(last_status_line_without_key "$LOG" load-relief)
-    case "$(status_line_verb "$_own_line")" in done|failed) LOG_LINE=$_own_line ;; esac
-  fi
-  LOG_VERB=$(status_line_verb "$LOG_LINE")
+  LOG_LOADED=0
+  LOG_LINE=''
+  LOG_VERB=''
 
   if [ -n "$REMOTE_HOST" ]; then
+    cs_load_status_log_once
     if ! REMOTE_STATE=$(FM_BLIP_READ=1 FM_HOME="$FM_HOME" "$_FM_CS_SCRIPT_DIR/fm-on.sh" "$ID" \
       fm-remote-secondmate-control.sh state "$ID" < /dev/null 2>/dev/null); then
       REMOTE_STATE=
@@ -1117,7 +1162,8 @@ fm_crew_state_main() {
     REMOTE_STATE=$(printf '%s\n' "$REMOTE_STATE" | tail -1)
     case "$REMOTE_STATE" in
       alive)
-        if [ -n "$LOG_VERB" ]; then
+        cs_load_status_log_once
+if [ -n "$LOG_VERB" ]; then
           LOG_STATE=$(map_log_state "$LOG_LINE")
           if [ "$LOG_STATE" != unknown ]; then
             emit "$LOG_STATE" status-log "$(status_line_note "$LOG_LINE")${SEP}remote endpoint alive on $REMOTE_HOST"
@@ -1149,7 +1195,10 @@ fm_crew_state_main() {
   RUN_OUT=""
   RUNS_LIST=""
   RUNS_LIST_FETCHED=0
-  CREW_BRANCH=$(git -C "$WT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  CREW_BRANCH=""
+  if [ "$KIND" = ship ]; then
+    fm_cs_worktree_branch_into CREW_BRANCH "$WT"
+  fi
 
   HAVE_RUN=0
 # RUN_SOURCE distinguishes the two ways HAVE_RUN=1 can happen: "full" means
@@ -1192,6 +1241,12 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     if [ "$(strip_quotes "$(nm_field current_branch)")" = "$CREW_BRANCH" ] \
       && [ "$(strip_quotes "$(nm_field runs_on_current_branch)")" = 0 ]; then
       run_choice="status-absent"
+      if [ "$NM_SNAPSHOT_ACTIVE" = 0 ] \
+        && [ -n "${FM_CREW_STATE_NM_ABSENT_OVERRIDE:-}" ] \
+        && [ -f "$FM_CREW_STATE_NM_ABSENT_OVERRIDE" ] \
+        && [ ! -L "$FM_CREW_STATE_NM_ABSENT_OVERRIDE" ]; then
+        printf '%s\t%s\n' "$WT" "$CREW_BRANCH" >> "$FM_CREW_STATE_NM_ABSENT_OVERRIDE" 2>/dev/null || true
+      fi
     else
       overview_ok=1
       if [ "$NM_SNAPSHOT_ACTIVE" = 1 ]; then
@@ -1366,6 +1421,7 @@ fi
 # --- run-step authoritative path -------------------------------------------
 
 if [ "$HAVE_RUN" = 1 ]; then
+  cs_load_status_log_once
   RUN_STATE=working
   RUN_DETAIL=""
   RUN_PR=""
@@ -1649,6 +1705,7 @@ fi
 # verdict reports unknown rather than trusting a possibly-stale status log as
 # the current state.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
+fm_backend_source "$TASK_BACKEND" >/dev/null 2>&1 || true
 PANE_RC=0
 PANE_CAPTURED=0
 PANE_TAIL40=""
@@ -1707,6 +1764,7 @@ if [ "$KIND" != secondmate ]; then
   esac
 fi
 
+cs_load_status_log_once
 if [ -n "$LOG_VERB" ]; then
   if [ "$LOG_VERB" = "done" ]; then
     emit_ship_status_done

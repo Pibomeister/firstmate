@@ -544,6 +544,10 @@ snapshot_meta_id_into() {  # <out-var> <meta-path>
 SNAPSHOT_CREW_STATE_INPROC=0
 snapshot_load_crew_state_lib() {
   [ "$SNAPSHOT_CREW_STATE_INPROC" -eq 0 ] || return 0
+  # Pre-source default tmux adapter once before forking per-task workers so
+  # child subshells inherit it instead of re-parsing tmux.sh + 950-line
+  # fm-session-lock-lib.sh in every task observation subshell.
+  fm_backend_source tmux >/dev/null 2>&1 || true
   if [ -r "$SCRIPT_DIR/fm-crew-state.sh" ] && grep -q '^fm_crew_state_main()' "$SCRIPT_DIR/fm-crew-state.sh" 2>/dev/null; then
     # shellcheck source=bin/fm-crew-state.sh
     # shellcheck disable=SC1091
@@ -829,8 +833,13 @@ snapshot_window_reset() {
   SNAPSHOT_WINDOW_RC=0
 }
 
+SNAPSHOT_HAS_WAIT_NP=0
+if [ "${BASH_VERSINFO[0]:-0}" -gt 5 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 5 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 1 ]; }; then
+  SNAPSHOT_HAS_WAIT_NP=1
+fi
+
 snapshot_window_reap() {  # [<max-running>] - reap finished jobs; block until fewer than <max-running> run
-  local limit=${1:-1} pid kept running
+  local limit=${1:-1} pid kept running reaped
   while :; do
     kept=()
     running=0
@@ -844,7 +853,19 @@ snapshot_window_reap() {  # [<max-running>] - reap finished jobs; block until fe
     done
     SNAPSHOT_WINDOW_PIDS=(${kept[@]+"${kept[@]}"})
     [ "$running" -ge "$limit" ] || return 0
-    sleep 0.05
+    if [ "$SNAPSHOT_HAS_WAIT_NP" -eq 1 ]; then
+      reaped=''
+      wait -n -p reaped "${SNAPSHOT_WINDOW_PIDS[@]}" || SNAPSHOT_WINDOW_RC=1
+      if [ -n "$reaped" ]; then
+        kept=()
+        for pid in "${SNAPSHOT_WINDOW_PIDS[@]}"; do
+          [ "$pid" = "$reaped" ] || kept[${#kept[@]}]=$pid
+        done
+        SNAPSHOT_WINDOW_PIDS=(${kept[@]+"${kept[@]}"})
+      fi
+    else
+      sleep 0.05
+    fi
   done
 }
 
@@ -853,14 +874,29 @@ snapshot_window_add() {  # <pid>
 }
 
 snapshot_window_drain() {
-  snapshot_window_reap 1
+  local pid
+  for pid in ${SNAPSHOT_WINDOW_PIDS[@]+"${SNAPSHOT_WINDOW_PIDS[@]}"}; do
+    wait "$pid" || SNAPSHOT_WINDOW_RC=1
+  done
+  SNAPSHOT_WINDOW_PIDS=()
   return "$SNAPSHOT_WINDOW_RC"
 }
 
-snapshot_capture_optional() {  # <source> <destination>
-  local source=$1 destination=$2
+snapshot_copy_file_fast() {  # <source> <destination> [<err-file>]
+  local _scf_buf='' _scf_err=${3:-/dev/null}
+  [ ! -d "$1" ] || { printf 'snapshot_copy_file_fast: %s is a directory\n' "$1" > "$_scf_err"; return 1; }
+  { IFS= read -r -d '' _scf_buf || true; } < "$1" 2>"$_scf_err" || return 1
+  printf '%s' "$_scf_buf" > "$2" 2>"$_scf_err" || return 1
+}
+
+snapshot_capture_optional() {  # <source> <destination> [<preserve-mtime:0|1>]
+  local source=$1 destination=$2 preserve_mtime=${3:-1}
   [ -f "$source" ] || return 0
-  cp -p -- "$source" "$destination" && return 0
+  if [ "$preserve_mtime" -eq 0 ]; then
+    snapshot_copy_file_fast "$source" "$destination" && return 0
+  else
+    cp -p -- "$source" "$destination" && return 0
+  fi
   # Teardown may remove an optional observation after the existence check.
   if [ ! -e "$source" ]; then
     rm -f -- "$destination"
@@ -933,7 +969,9 @@ prefetch_task_observations() {  # <meta> <id>
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
   if [ "$generation_current" = 1 ]; then
-    snapshot_capture_optional "$status_log" "$status_capture" || current_rc=1
+    local preserve_status_mtime=0
+    [ "$kind" != secondmate ] || preserve_status_mtime=1
+    snapshot_capture_optional "$status_log" "$status_capture" "$preserve_status_mtime" || current_rc=1
     snapshot_mark_optional_present "$report_path" "$report_capture" || current_rc=1
   fi
 
@@ -942,8 +980,6 @@ prefetch_task_observations() {  # <meta> <id>
       > "$current_file" || current_rc=1
     agent_alive=unknown
   elif [ "$generation_current" = 1 ]; then
-    crew_state_fields "$id" "$meta" "$status_capture" > "$current_file" &
-    current_pid=$!
     backend=${_m_backend:-tmux}
     if [ "$backend" = orca ] && [ -n "$_m_terminal" ]; then
       target=$_m_terminal
@@ -952,7 +988,24 @@ prefetch_task_observations() {  # <meta> <id>
     else
       target=$_m_window
     fi
-    if [ -n "$target" ]; then
+    local need_probe=1
+    if [ "$SNAPSHOT_CREW_STATE_INPROC" -eq 1 ] && [ "$kind" != secondmate ] \
+      && { [ "$backend" = tmux ] || [ "$backend" = orca ]; } && [ -n "$target" ]; then
+      crew_state_fields "$id" "$meta" "$status_capture" > "$current_file" || current_rc=1
+      local _cs_line2=''
+      {
+        IFS= read -r _ || true
+        IFS= read -r _cs_line2 || true
+      } < "$current_file" 2>/dev/null || true
+      if [ "$_cs_line2" = pane ]; then
+        endpoint_exists=true
+        need_probe=0
+      fi
+    else
+      crew_state_fields "$id" "$meta" "$status_capture" > "$current_file" &
+      current_pid=$!
+    fi
+    if [ "$need_probe" -eq 1 ] && [ -n "$target" ]; then
       local probe_out='' probe_rc=0 probe_line
       probe_out=$(fm_run_timed_fn "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
         snapshot_endpoint_probe "$backend" "$target" "$id" "$kind" 2>/dev/null) || probe_rc=$?
@@ -1005,7 +1058,7 @@ prefetch_task_current_states() {
     [ -e "$meta" ] || continue
     snapshot_meta_id_into id "$meta"
     captured_meta="$SNAPSHOT_TASK_DIR/$id.meta"
-    if ! cp -- "$meta" "$captured_meta" 2>"$captured_meta.copy-error"; then
+    if ! snapshot_copy_file_fast "$meta" "$captured_meta" "$captured_meta.copy-error"; then
       # Teardown may unlink a task after the glob selected it but before cp opens
       # it. That task is no longer in the inventory; other copy failures remain
       # fatal rather than silently producing a partial snapshot.
@@ -1045,7 +1098,7 @@ task_row_append_nul() {  # <captured-meta>
   local backend='' target='' pr='' pr_head='' pr_source=meta
   local status_log report_path current_file endpoint_file observation_line line
   local current_state=unknown current_source=none current_detail='' current_raw=''
-  local status_present=false ev_raw='' ev_verb='' ev_note='' ev_epoch=null ev_age=null has_pull_url=0
+  local status_present=false ev_raw='' ev_verb='' ev_note='' ev_epoch=null ev_age=null has_pull_url=0 has_decision_verb=0
   local open_decisions_tsv='' endpoint_exists=null agent_alive=not_checked
   local report_present=false meta_present=false report_file_present=false worktree_present=false home_present=false
 
@@ -1076,6 +1129,7 @@ task_row_append_nul() {  # <captured-meta>
     esac
   done < "$meta" 2>/dev/null || true
   [ -n "$kind" ] || kind=ship
+  [ "$kind" != secondmate ] || SNAPSHOT_HAS_SECONDMATE_TASK=1
   if [ -n "$remote_host" ]; then
     backend=${remote_backend:-unknown}
     target=$remote_target
@@ -1097,6 +1151,7 @@ task_row_append_nul() {  # <captured-meta>
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in *[![:space:]]*) ev_raw=$line ;; esac
       case "$line" in *'/pull/'*) has_pull_url=1 ;; esac
+      case "$line" in *needs-decision*|*blocked*) has_decision_verb=1 ;; esac
     done < "$status_log" 2>/dev/null || true
     status_line_verb "$ev_raw" ev_verb
     status_line_note "$ev_raw" ev_note
@@ -1127,12 +1182,15 @@ task_row_append_nul() {  # <captured-meta>
   [ -n "$current_state" ] || current_state=unknown
   [ -n "$current_source" ] || current_source=none
 
-  open_decisions_tsv=$(status_open_decisions "$status_log" "$kind")
-  if [ "$kind" != secondmate ] && \
-     { { { [ "$current_source" = run-step ] || [ "$current_source" = pane ]; } \
-         && [ "$current_state" != parked ] && [ "$current_state" != blocked ]; } \
-       || { [ "$current_state" = "done" ] || [ "$current_state" = "failed" ]; }; }; then
-    open_decisions_tsv=""
+  open_decisions_tsv=""
+  if [ "$has_decision_verb" -eq 1 ]; then
+    if [ "$kind" = secondmate ] || ! {
+      { { [ "$current_source" = run-step ] || [ "$current_source" = pane ]; } \
+          && [ "$current_state" != parked ] && [ "$current_state" != blocked ]; } \
+        || { [ "$current_state" = "done" ] || [ "$current_state" = "failed" ]; }
+    }; then
+      open_decisions_tsv=$(status_open_decisions "$status_log" "$kind")
+    fi
   fi
 
   endpoint_file="$SNAPSHOT_TASK_DIR/$id.endpoint"
@@ -1241,36 +1299,6 @@ task_json_lines() {
           }
       ] | sort_by(.id)
   ' "$nul_file" || { snapshot_task_cleanup; return 1; }
-}
-
-# Main-home current-inventory validity: same orphan / unstructured-current checks
-# used by secondmate_home_summary_json, without inventing live task rows.
-# Meta inventory remains the sole source of live workers; this object only
-# discloses backlog↔task inconsistency for renderers (Bearings omitted/gates).
-main_inventory_json() {  # <backlog-json-file> <tasks-json-file>
-  jq -n \
-    --slurpfile backlog "$1" \
-    --slurpfile tasks "$2" '
-    ($backlog[0]) as $backlog
-    | ($tasks[0]) as $tasks
-    | ([ $backlog.records[]?
-       | select((.state == "in_flight" or .state == "queued") and (.structured | not)) ]) as $unstructured_current
-    | ([ $backlog.records[]?
-         | select(.state == "in_flight" and .structured and .requires_child_metadata) ]) as $owned_in_flight
-    | ([ $owned_in_flight[]
-         | select(.id as $id | [$tasks[].id] | index($id) | not)
-         | .id ]) as $orphan_in_flight
-    | (($unstructured_current | length) == 0
-       and ($orphan_in_flight | length) == 0) as $valid
-    | (if ($unstructured_current | length) > 0 then "unstructured current backlog row"
-       elif ($orphan_in_flight | length) > 0 then "in-flight backlog item has no child metadata"
-       else null end) as $reason
-    | {
-        valid:$valid,
-        reason:$reason,
-        orphan_in_flight:$orphan_in_flight,
-        unstructured_current_count:($unstructured_current | length)
-      }'
 }
 
 # Project one home's canonical structured inventory into the bounded shape a
@@ -2056,10 +2084,22 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
               parent_task:$t} ])
     | sort_by(.id)
     | {registry:$registry,records:.}' > "$union_file" || return 1
-  total_registered=$(jq '[.records[] | select(.registered)] | length' "$union_file")
-  total=$(jq '.records | length' "$union_file")
-  rows=$(jq -c --argjson cap "$FM_SNAPSHOT_SECONDMATES" '(if $cap == 0 then .records else .records[:$cap] end)[]' "$union_file")
-  shown=$(printf '%s\n' "$rows" | grep -c . || true)
+  {
+    IFS= read -r total_registered || true
+    IFS= read -r total || true
+    IFS= read -r shown || true
+  } <<EOF_SM_COUNTS
+$(jq -r --argjson cap "$FM_SNAPSHOT_SECONDMATES" '
+  ([.records[] | select(.registered)] | length) as $reg
+  | (.records | length) as $tot
+  | (if $cap == 0 then .records else .records[:$cap] end) as $shown_rows
+  | "\($reg)\n\($tot)\n\($shown_rows | length)"
+' "$union_file")
+EOF_SM_COUNTS
+  rows=
+  if [ "${shown:-0}" -gt 0 ]; then
+    rows=$(jq -c --argjson cap "$FM_SNAPSHOT_SECONDMATES" '(if $cap == 0 then .records else .records[:$cap] end)[]' "$union_file")
+  fi
   truncated=$((total - shown))
   : > "$records_file"
   if [ -n "$rows" ]; then
@@ -2271,41 +2311,20 @@ EOF
     "$records_file" > "$output_file"
 }
 
-secondmate_landed_from_current_json() {  # <secondmate-current-json-file> <output-file>
-  jq -n --slurpfile current "$1" '
-    ($current[0]) as $current
-    |
-    {records:[ $current.records[]
-      | select(.provenance.selected == "structured-home") as $mate
-      | $mate.landed[]
-      | . + {home:$mate.home,home_id:$mate.id}],
-     truncated:[ $current.records[]
-       | select(.provenance.selected == "structured-home" and (.counts.landed > (.landed | length)))
-       | .home],
-     unreadable:[ $current.records[]
-       | select(.current.state == "unknown" and .provenance.selected != "structured-home")
-       | .home // ("<" + .id + ": unavailable>")],
-     partial:[ $current.records[]
-       | select(.provenance.selected == "structured-home" and .provenance.trust == "partial-structured")
-       | .home // ("<" + .id + ": partial>")]}
-    | .records |= sort_by([(.completion.date // ""), .id]) | .records |= reverse' > "$2"
-}
-
-scout_report_lines() {
-  if [ ! -d "$DATA" ]; then
-    jq -n '[]'
-    return 0
-  fi
-  # find prints each match as <data>/<id>/report.md, so the id is the
-  # second-to-last path component.
-  LC_ALL=C find "$DATA" -mindepth 2 -maxdepth 2 -type f -name report.md -print \
-    | sort \
-    | jq -R -n '[inputs | {id:(split("/") | .[-2]), path:.}] | sort_by(.id)'
+scout_report_nul_lines() {
+  local report id
+  [ -d "$DATA" ] || return 0
+  for report in "$DATA"/*/report.md; do
+    [ -f "$report" ] && [ ! -L "$report" ] || continue
+    id=${report%/report.md}
+    id=${id##*/}
+    printf '%s\0%s\0' "$id" "$report"
+  done
 }
 
 snapshot_stage backlog
 BACKLOG_JSON=$(backlog_json) || { echo "fm-fleet-snapshot: backlog read failed" >&2; exit 1; }
-contribution_tasks_json() {
+contribution_tasks_nul() {
   local meta id merge_authority kind pr pr_head line
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] && [ ! -L "$meta" ] || continue
@@ -2323,23 +2342,22 @@ contribution_tasks_json() {
       esac
     done < "$meta" 2>/dev/null || true
     printf '%s\0%s\0%s\0%s\0%s\0' "$id" "$kind" "$pr" "$pr_head" "$merge_authority"
-  done | jq -R -s '
-    split("\u0000")[:-1] as $f
-    | [ range(0; ($f | length); 5) as $i
-        | {id:$f[$i],kind:$f[$i+1],pr:{url:$f[$i+2],head:$f[$i+3]},merge_authority:$f[$i+4]} ]
-  '
+  done
 }
 
 if [ "$OUTPUT_MODE" = contribution-input ]; then
   # Reuse the canonical backlog parser, without observing workers or other homes.
   # The backlog JSON can exceed Linux MAX_ARG_STRLEN (128 KiB) as one --argjson
   # argument, so both documents ride temp files via --slurpfile instead of argv.
-  contribution_tasks=$(contribution_tasks_json) || { echo "fm-fleet-snapshot: contribution task read failed" >&2; exit 1; }
   contribution_input_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-fleet-snapshot.contrib.XXXXXX") || { echo "fm-fleet-snapshot: contribution temp dir failed" >&2; exit 1; }
   # shellcheck disable=SC2064  # The trap resolves this invocation's directory at exit.
   trap 'rc=$?; rm -rf -- "$contribution_input_dir"; snapshot_flight_finish "$rc"' EXIT
   printf '%s' "$BACKLOG_JSON" > "$contribution_input_dir/backlog.json" || { echo "fm-fleet-snapshot: contribution backlog write failed" >&2; exit 1; }
-  printf '%s' "$contribution_tasks" > "$contribution_input_dir/tasks.json" || { echo "fm-fleet-snapshot: contribution tasks write failed" >&2; exit 1; }
+  contribution_tasks_nul | jq -R -s '
+    split("\u0000")[:-1] as $f
+    | [ range(0; ($f | length); 5) as $i
+        | {id:$f[$i],kind:$f[$i+1],pr:{url:$f[$i+2],head:$f[$i+3]},merge_authority:$f[$i+4]} ]
+  ' > "$contribution_input_dir/tasks.json" || { echo "fm-fleet-snapshot: contribution task read failed" >&2; exit 1; }
   jq -n --slurpfile backlog "$contribution_input_dir/backlog.json" --slurpfile tasks "$contribution_input_dir/tasks.json" '{backlog:$backlog[0],tasks:$tasks[0]}' || { echo "fm-fleet-snapshot: contribution input assembly failed" >&2; exit 1; }
   exit 0
 fi
@@ -2347,48 +2365,62 @@ snapshot_load_crew_state_lib
 snapshot_stage task-observation
 prefetch_task_current_states || { echo "fm-fleet-snapshot: task observation failed" >&2; exit 1; }
 snapshot_stage task-rows
-TASKS_JSON=$(task_json_lines) || { echo "fm-fleet-snapshot: task snapshot failed" >&2; exit 1; }
 
 JSON_TRANSPORT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-fleet-snapshot.XXXXXX") \
   || { echo "fm-fleet-snapshot: temporary transport directory creation failed" >&2; exit 1; }
 BACKLOG_JSON_FILE="$JSON_TRANSPORT_DIR/backlog.json"
 TASKS_JSON_FILE="$JSON_TRANSPORT_DIR/tasks.json"
-MAIN_INVENTORY_JSON_FILE="$JSON_TRANSPORT_DIR/main-inventory.json"
-SCOUT_REPORTS_JSON_FILE="$JSON_TRANSPORT_DIR/scout-reports.json"
+SCOUT_REPORTS_NUL_FILE="$JSON_TRANSPORT_DIR/scout-reports.nul"
 SECONDMATE_CURRENT_JSON_FILE="$JSON_TRANSPORT_DIR/secondmate-current.json"
-SECONDMATE_LANDED_JSON_FILE="$JSON_TRANSPORT_DIR/secondmate-landed.json"
 printf '%s\n' "$BACKLOG_JSON" > "$BACKLOG_JSON_FILE" \
   || { echo "fm-fleet-snapshot: temporary backlog file write failed" >&2; exit 1; }
-printf '%s\n' "$TASKS_JSON" > "$TASKS_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: temporary task file write failed" >&2; exit 1; }
+SNAPSHOT_HAS_SECONDMATE_TASK=0
+task_json_lines > "$TASKS_JSON_FILE" || { echo "fm-fleet-snapshot: task snapshot failed" >&2; exit 1; }
 
 snapshot_stage contributions
 CONTRIBUTIONS_JSON_FILE="$JSON_TRANSPORT_DIR/contributions.json"
-CONTRIBUTION_TASKS_JSON=$(contribution_tasks_json) \
-  || { echo "fm-fleet-snapshot: contribution task read failed" >&2; exit 1; }
-printf '%s\n' "$CONTRIBUTION_TASKS_JSON" > "$JSON_TRANSPORT_DIR/contribution-tasks.json" \
-  || { echo "fm-fleet-snapshot: contribution task staging failed" >&2; exit 1; }
-jq -n --slurpfile backlog "$BACKLOG_JSON_FILE" --slurpfile tasks "$JSON_TRANSPORT_DIR/contribution-tasks.json" \
-  '{backlog:$backlog[0],tasks:$tasks[0]}' > "$JSON_TRANSPORT_DIR/contribution-input.json"
-FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" "$SCRIPT_DIR/fm-contributions.sh" snapshot \
-  "$JSON_TRANSPORT_DIR/contribution-input.json" > "$CONTRIBUTIONS_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: contribution coverage unavailable" >&2; exit 1; }
+contribution_tasks_nul | jq -R -s --slurpfile backlog "$BACKLOG_JSON_FILE" '
+  split("\u0000")[:-1] as $f
+  | {
+      backlog:$backlog[0],
+      tasks:[ range(0; ($f | length); 5) as $i
+        | {id:$f[$i],kind:$f[$i+1],pr:{url:$f[$i+2],head:$f[$i+3]},merge_authority:$f[$i+4]} ]
+    }
+' > "$JSON_TRANSPORT_DIR/contribution-input.json" \
+  || { echo "fm-fleet-snapshot: contribution input assembly failed" >&2; exit 1; }
 
-snapshot_stage summary
 if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
+  FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" "$SCRIPT_DIR/fm-contributions.sh" snapshot \
+    "$JSON_TRANSPORT_DIR/contribution-input.json" > "$CONTRIBUTIONS_JSON_FILE" \
+    || { echo "fm-fleet-snapshot: contribution coverage unavailable" >&2; exit 1; }
+  snapshot_stage summary
   secondmate_home_summary_json "$BACKLOG_JSON_FILE" "$TASKS_JSON_FILE" \
     || { echo "fm-fleet-snapshot: secondmate home summary failed" >&2; exit 1; }
   exit 0
 fi
 
-scout_report_lines > "$SCOUT_REPORTS_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: scout report snapshot failed" >&2; exit 1; }
-main_inventory_json "$BACKLOG_JSON_FILE" "$TASKS_JSON_FILE" > "$MAIN_INVENTORY_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: main inventory summary failed" >&2; exit 1; }
-secondmate_current_json "$TASKS_JSON_FILE" "$SECONDMATE_CURRENT_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: registered secondmate aggregation failed" >&2; exit 1; }
-secondmate_landed_from_current_json "$SECONDMATE_CURRENT_JSON_FILE" "$SECONDMATE_LANDED_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: secondmate landed projection failed" >&2; exit 1; }
+SECONDMATE_CURRENT_FAST_EMPTY=0
+if [ ! -f "$DATA/secondmates.md" ] && [ "$SNAPSHOT_HAS_SECONDMATE_TASK" -eq 0 ]; then
+  FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" "$SCRIPT_DIR/fm-contributions.sh" snapshot \
+    "$JSON_TRANSPORT_DIR/contribution-input.json" > "$CONTRIBUTIONS_JSON_FILE" \
+    || { echo "fm-fleet-snapshot: contribution coverage unavailable" >&2; exit 1; }
+  snapshot_stage summary
+  scout_report_nul_lines > "$SCOUT_REPORTS_NUL_FILE" \
+    || { echo "fm-fleet-snapshot: scout report snapshot failed" >&2; exit 1; }
+  SECONDMATE_CURRENT_FAST_EMPTY=1
+  printf 'null\n' > "$SECONDMATE_CURRENT_JSON_FILE"
+else
+  FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" "$SCRIPT_DIR/fm-contributions.sh" snapshot \
+    "$JSON_TRANSPORT_DIR/contribution-input.json" > "$CONTRIBUTIONS_JSON_FILE" &
+  _contrib_pid=$!
+  snapshot_stage summary
+  scout_report_nul_lines > "$SCOUT_REPORTS_NUL_FILE" \
+    || { wait "$_contrib_pid" 2>/dev/null || true; echo "fm-fleet-snapshot: scout report snapshot failed" >&2; exit 1; }
+  secondmate_current_json "$TASKS_JSON_FILE" "$SECONDMATE_CURRENT_JSON_FILE" \
+    || { wait "$_contrib_pid" 2>/dev/null || true; echo "fm-fleet-snapshot: registered secondmate aggregation failed" >&2; exit 1; }
+  wait "$_contrib_pid" \
+    || { echo "fm-fleet-snapshot: contribution coverage unavailable" >&2; exit 1; }
+fi
 
 session_backend=unknown
 session_target=unknown
@@ -2418,7 +2450,7 @@ if [ -f "$session_side" ] && [ ! -L "$session_side" ]; then
   fi
 fi
 
-jq -n \
+jq -R -s \
   --arg generated "$SNAPSHOT_NOW" \
   --arg fm_home "$FM_HOME" \
   --arg session_backend "$session_backend" \
@@ -2428,19 +2460,53 @@ jq -n \
   --arg data "$DATA" \
   --arg config "$CONFIG" \
   --arg projects "$PROJECTS" \
+  --arg secondmate_reg_path "$DATA/secondmates.md" \
+  --argjson sm_fast_empty "$SECONDMATE_CURRENT_FAST_EMPTY" \
   --slurpfile backlog "$BACKLOG_JSON_FILE" \
   --slurpfile tasks "$TASKS_JSON_FILE" \
-  --slurpfile main_inventory "$MAIN_INVENTORY_JSON_FILE" \
   --slurpfile contributions "$CONTRIBUTIONS_JSON_FILE" \
-  --slurpfile scout_reports "$SCOUT_REPORTS_JSON_FILE" \
   --slurpfile secondmate_current "$SECONDMATE_CURRENT_JSON_FILE" \
-  --slurpfile secondmate_landed "$SECONDMATE_LANDED_JSON_FILE" \
   '($backlog[0]) as $backlog
    | ($tasks[0]) as $tasks
-   | ($main_inventory[0]) as $main_inventory
-   | ($scout_reports[0]) as $scout_reports
-   | ($secondmate_current[0]) as $secondmate_current
-   | ($secondmate_landed[0]) as $secondmate_landed
+   | (if $sm_fast_empty == 1 then
+        {registry:{present:false,available:true,complete:true,reason:null,provenance:"registered-table",
+                   path:$secondmate_reg_path,freshness:{status:"fresh",observed_at:$generated},
+                   records:[],input_truncated:false,records_truncated:false,reasons:[],
+                   lines_in_window:0,records_in_window:0},
+         records:[],total_registered:0,total:0,shown:0,truncated:0}
+      else $secondmate_current[0] end) as $secondmate_current
+   | ({records:[ $secondmate_current.records[]
+        | select(.provenance.selected == "structured-home") as $mate
+        | $mate.landed[]
+        | . + {home:$mate.home,home_id:$mate.id}],
+       truncated:[ $secondmate_current.records[]
+         | select(.provenance.selected == "structured-home" and (.counts.landed > (.landed | length)))
+         | .home],
+       unreadable:[ $secondmate_current.records[]
+         | select(.current.state == "unknown" and .provenance.selected != "structured-home")
+         | .home // ("<" + .id + ": unavailable>")],
+       partial:[ $secondmate_current.records[]
+         | select(.provenance.selected == "structured-home" and .provenance.trust == "partial-structured")
+         | .home // ("<" + .id + ": partial>")]}
+      | .records |= sort_by([(.completion.date // ""), .id]) | .records |= reverse) as $secondmate_landed
+   | ([ $backlog.records[]?
+        | select((.state == "in_flight" or .state == "queued") and (.structured | not)) ]) as $unstructured_current
+   | ([ $backlog.records[]?
+        | select(.state == "in_flight" and .structured and .requires_child_metadata) ]) as $owned_in_flight
+   | ([ $owned_in_flight[]
+        | select(.id as $id | [$tasks[].id] | index($id) | not)
+        | .id ]) as $orphan_in_flight
+   | {
+       valid:(($unstructured_current | length) == 0 and ($orphan_in_flight | length) == 0),
+       reason:(if ($unstructured_current | length) > 0 then "unstructured current backlog row"
+               elif ($orphan_in_flight | length) > 0 then "in-flight backlog item has no child metadata"
+               else null end),
+       orphan_in_flight:$orphan_in_flight,
+       unstructured_current_count:($unstructured_current | length)
+     } as $main_inventory
+   | (split("\u0000")[:-1] as $sr
+      | [ range(0; ($sr | length); 2) as $i | {id:$sr[$i], path:$sr[$i+1]} ]
+      | sort_by(.id)) as $scout_reports
    | def backlog_by_id($id): ($backlog.records[]? | select(.structured == true and .id == $id) | .) // null;
    def task_by_id($id): ($tasks[]? | select(.id == $id) | .) // null;
    def report_kind($id): (task_by_id($id).kind // backlog_by_id($id).kind // "scout");
@@ -2460,4 +2526,4 @@ jq -n \
      secondmate_guidance:{
        note:"For kind=secondmate, bearings selects validated structured state from that registered home; parent events and bounded terminal evidence are fallback-only supplements and never current-state authority."
      }
-   }'
+   }' "$SCOUT_REPORTS_NUL_FILE"
