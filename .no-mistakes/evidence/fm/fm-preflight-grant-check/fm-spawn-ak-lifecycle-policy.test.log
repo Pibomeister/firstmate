@@ -1,0 +1,21 @@
+ok - ship and scout launches carry the unattended policy and Firstmate supervisor in both allowlist postures, overriding contrary pane values
+ok - a secondmate launch carries the unattended policy and Firstmate supervisor
+ok - the launch command sets the unattended policy on its own
+ok - inherited empty or contrary values never replace the unattended policy and Firstmate supervisor
+ok - a compound raw launch carries the unattended policy and Firstmate supervisor
+ok - only the safe raw Codex form runs through the Codex launcher, and every other raw Codex form refuses
+ok - a raw non-Codex command that names codex refuses, and one that never names it spawns
+ok - relaunch rebuilds the unattended policy and Firstmate supervisor in both allowlist postures
+ok - the declaration validator rejects trailing, embedded and blank line obligations
+ok - a launch exports the real path of a schema-valid declaration that sits outside every git repository
+ok - repeated and racing launches keep the declaration's bytes, inode and mtime, and an edited file is restored
+ok - a declaration location inside a git repository is refused with a warning and no inherited path survives
+not ok - a claude ship spawn with a provisioned declaration should succeed: warning: /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-spawn-ak-lifecycle.7Wwm5O/claude-ship-provisioned/home/data/claude-ship-provisioned/launch-brief.md records no ship branch; defaulting to legacy branch fm/claude-ship-provisioned
+warning: /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-spawn-ak-lifecycle.7Wwm5O/claude-ship-provisioned/home/data/claude-ship-provisioned/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode no-mistakes - confirm its definition of done matches
+mise ERROR error parsing config file: /Users/eduardopicazo/.config/mise/config.toml
+mise ERROR Config files in /Users/eduardopicazo/.config/mise/config.toml are not trusted.
+Trust them with `mise trust`. See https://mise.en.dev/cli/trust.html for more information.
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information
+error: refusing to pre-register Claude trust: could not record trust for '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-spawn-ak-lifecycle.7Wwm5O/claude-ship-provisioned/wt' and project '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-spawn-ak-lifecycle.7Wwm5O/claude-ship-provisioned/project' in '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-spawn-ak-lifecycle.7Wwm5O/claude-ship-provisioned/home/user-home/.claude.json'
+error: could not pre-register Claude workspace trust for /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-spawn-ak-lifecycle.7Wwm5O/claude-ship-provisioned/wt; refusing to launch a claude worker that would wedge on the trust dialog; inspect window firstmate:fm-claude-ship-provisioned: expected exit 0, got 1
+exit=1
