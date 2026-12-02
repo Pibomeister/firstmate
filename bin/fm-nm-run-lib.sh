@@ -220,12 +220,19 @@ fm_nm_trim() {
 }
 
 fm_nm_strip_quotes() {
-  local s
-  s=$(fm_nm_trim "${1:-}")
+  local s=${1:-}
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
   case "$s" in
-    \"*\") s=$(fm_nm_toon_read "$s") ;;
+    \"*\\*\") s=$(fm_nm_toon_read "$s") ;;
+    \"*\")
+      s="${s#\"}"
+      s="${s%\"}"
+      ;;
   esac
-  fm_nm_trim "$s"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
 }
 
 # Path of no-mistakes' local state database as the CLI would see it from
@@ -246,7 +253,19 @@ fm_nm_state_db() {  # <worktree>
 
 # Scalar value of a TOON key in captured `axi status` output $1.
 fm_nm_field() {  # <toon-output> <key>
-  printf '%s\n' "$1" | sed -n "s/^[[:space:]]*$2:[[:space:]]*\(.*\)/\1/p" | head -1
+  local line key=${2:-} trimmed
+  [ -n "$key" ] || return 0
+  while IFS= read -r line; do
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    case "$trimmed" in
+      "${key}:"*)
+        trimmed="${trimmed#*:}"
+        trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
+        printf '%s\n' "$trimmed"
+        return 0
+        ;;
+    esac
+  done <<< "${1:-}"
 }
 
 # Full commit sha for sha-ish $2 as seen from worktree $1's own object store;
@@ -505,6 +524,10 @@ PY
 # on the current branch, another branch's run, or a CLI without branch sync.
 fm_nm_branch_sync_state() {  # <toon-output>
   local s
+  case "${1:-}" in
+    *branch_sync:*) ;;
+    *) return 0 ;;
+  esac
   s=$(printf '%s\n' "$1" \
     | sed -n '/^[[:space:]]*branch_sync:[[:space:]]*$/,/^[^[:space:]][^:]*:/s/^[[:space:]]\{1,\}state:[[:space:]]*\(.*\)/\1/p' \
     | head -1)
@@ -576,6 +599,10 @@ FM_NM_GATE_ROW_RE='^[[:space:]]*[^,]+,[[:space:]]*"?(awaiting_approval|fix_revie
 # leaves it at `running` while a run waits at a gate, so the word and the gate
 # markers routinely disagree.
 fm_nm_run_is_parked() {  # <toon-output>
+  case "${1:-}" in
+    *gate:*|*awaiting_agent:*|*awaiting_approval*|*fix_review*) ;;
+    *) return 1 ;;
+  esac
   printf '%s\n' "$1" | grep -Eq \
     "$FM_NM_GATE_LINE_RE|$FM_NM_AWAITING_AGENT_RE|$FM_NM_GATE_SCALAR_RE|$FM_NM_GATE_ROW_RE"
 }
@@ -726,6 +753,10 @@ fm_nm_runs_status_for_worktree() {  # <worktree> <branch> <runs-list-output> [ex
 # assumed; commas and escaped quotes inside a quoted cell do not split it.
 # Prints nothing when the table or column is absent.
 fm_nm_table_column() {  # <toon-output> <table> <column> [filter-column filter-value exclude]
+  case "${1:-}" in
+    *"${2}["*) ;;
+    *) return 0 ;;
+  esac
   fm_nm_toon_read "$1" "$2" "$3" "${4:-}" "${5:-}" "${6:-0}"
 }
 

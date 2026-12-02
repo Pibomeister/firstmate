@@ -853,6 +853,90 @@ def cmd_ci_log(argv) -> int:
     return 0
 
 
+def cmd_batch(argv) -> int:
+    snapshot_file, schema_ver_s, user_ver_s, ttl_s, out_dir = argv
+    expected_schema_ver = int(schema_ver_s)
+    expected_user_ver = int(user_ver_s)
+    ttl = float(ttl_s)
+    os.makedirs(out_dir, exist_ok=True)
+    quiet_cache = {}
+    snap_cache = {}
+    overview_cache = {}
+
+    for raw_line in sys.stdin:
+        line = raw_line.rstrip("\r\n")
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) != 4:
+            continue
+        key, wt, branch, database = parts
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", key) or not wt or not branch or not database:
+            continue
+        if not os.path.isfile(database) or not os.access(database, os.R_OK):
+            continue
+        try:
+            db_real = os.path.realpath(database)
+            if db_real not in quiet_cache:
+                quiet_cache[db_real] = load_step_quiet_warning(db_real)
+            step_quiet_after = quiet_cache[db_real]
+
+            git_layout = resolve_git_layout(wt)
+            candidates = get_worktree_candidates(wt, git_layout)
+            repos = repo_id = repo_runs = None
+            now = time.time()
+            cached_bundle = snap_cache.get(db_real)
+            if cached_bundle is not None:
+                c_repos, c_entries, c_now = cached_bundle
+                cid = resolve_repo_id(c_repos, candidates, git_layout)
+                if cid and cid in c_entries:
+                    repos, repo_id, repo_runs, now = c_repos, cid, c_entries[cid], c_now
+            if repo_runs is None:
+                repos, repo_id, repo_runs, now = load_or_capture_repo(
+                    wt, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl
+                )
+                if not repo_id or repo_runs is None:
+                    continue
+                if db_real not in snap_cache:
+                    snap_cache[db_real] = (repos, {}, now)
+                snap_cache[db_real][1][repo_id] = repo_runs
+
+            ov_key = (db_real, repo_id)
+            if ov_key not in overview_cache:
+                overview_cache[ov_key] = format_overview(repos[repo_id], repo_runs)
+            overview_out = overview_cache[ov_key]
+
+            branch_runs = [r for r in repo_runs if r["branch"] == branch]
+            if not branch_runs:
+                status_out = f"current_branch: {json.dumps(branch, ensure_ascii=False)}\nruns_on_current_branch: 0"
+                selected_id = ""
+                selected_out = ""
+            else:
+                selected_run = branch_runs[0]
+                selected_id = selected_run["id"]
+                selected_out = format_run_detail(selected_run, step_quiet_after, now)
+                active_branch_runs = [
+                    r for r in branch_runs
+                    if overview_status_word(r["status"]) in ("pending", "running")
+                ]
+                status_run = active_branch_runs[0] if active_branch_runs else selected_run
+                status_out = format_run_detail(status_run, step_quiet_after, now)
+
+            for suffix, val in (
+                ("status", status_out),
+                ("overview", overview_out),
+                ("selected_id", selected_id),
+                ("selected", selected_out),
+            ):
+                with open(os.path.join(out_dir, f"{key}.{suffix}"), "w", encoding="utf-8") as fh:
+                    fh.write(val)
+            with open(os.path.join(out_dir, f"{key}.ok"), "w", encoding="utf-8") as fh:
+                fh.write("1\n")
+        except Exception:
+            continue
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         return 1
@@ -867,6 +951,8 @@ def main() -> int:
             return cmd_status_run(args)
         if sub == "ci-log" and len(args) == 7:
             return cmd_ci_log(args)
+        if sub == "batch" and len(args) == 5:
+            return cmd_batch(args)
         return 1
     except Exception:
         return 1

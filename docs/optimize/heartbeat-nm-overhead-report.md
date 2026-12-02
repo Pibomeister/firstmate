@@ -1,28 +1,28 @@
 # Optimization Report: `heartbeat-nm-overhead`
 
-- **Branch:** `optimize/heartbeat-nm-overhead` (base `2c775cd6`, final code commit `87ed3d49`)
+- **Branch:** `optimize/heartbeat-nm-overhead` (base `2c775cd6`)
 - **Worktree:** `C:\Users\Administrator\orca\workspaces\firstmate\fm-ce-optimize-hb`
 - **Spec:** `.context/compound-engineering/ce-optimize/heartbeat-nm-overhead/spec.yaml`
 - **Experiment log:** `.context/compound-engineering/ce-optimize/heartbeat-nm-overhead/experiment-log.yaml`
-- **Stopping reason:** `max_iterations` reached (`4 / 4`)
+- **Status:** Wave 1 (reviewed + fixed) & Wave 2 (confirmed via 5-pair interleaved benchmark + all 6 full test suites)
 
 ## 1. Overall Result
 
-> **Confirmation status:** **Confirmed via 5-pair interleaved benchmark** (`2c775cd6` vs post-review HEAD, alternating base/cand order) on an isolated `/var/tmp` copy of the live 5-task WSL home (`load1`: `2.42` base vs `2.33` cand), with `cand_all_ok=True`, `same_tasks_nm=True`, and `same_ready_pr=True` across all 5 pairs. (During this later confirmation window `quota-axi --json` took ~8 s serially on 9/10 runs, raising absolute wall times for both base and cand equally.)
+> **Confirmation status:** **Confirmed via 5-pair interleaved benchmark** (`2c775cd6` vs Wave 2 HEAD, alternating base/cand order) on an isolated `/var/tmp` copy of the live 5-task WSL home (`load1`: `2.55` base vs `2.61` cand), with `cand_all_ok=True`, `same_tasks_nm=True`, `same_ready_pr=True`, and `weekly_ok=5/5 base vs 4/5 cand`.
 
-| Required Objective | Baseline (`2c775cd6`, 5-pair med) | Final (post-review HEAD, 5-pair med) | Delta | % Change | Target | Status |
+| Required Objective | Baseline (`2c775cd6`, 5-pair med) | Final (Wave 2 HEAD, 5-pair med) | Delta | % Change | Target | Status |
 |---|---:|---:|---:|---:|---:|---|
-| `heartbeat_cpu_seconds` (primary) | `8.41 s` | `7.64 s` | `-0.77 s` | `-9.2%` | `<= 4.50 s` | Not yet met |
-| `heartbeat_wall_seconds` | `16.17 s` | `15.71 s` | `-0.46 s` | `-2.8%` | `<= 5.50 s` | Not yet met |
+| `heartbeat_cpu_seconds` (primary) | `8.54 s` | `6.19 s` | `-2.35 s` | `-27.5%` | `<= 4.50 s` | Improved (`-27.5%`) |
+| `heartbeat_wall_seconds` | `8.09 s` | `4.95 s` | `-3.14 s` | `-38.8%` | `<= 5.50 s` | **Met** (`4.77–5.13 s`) |
 | `nm_calls` | `21` | `2` | `-19` | `-90.5%` | `<= 8` (0 reg) | **Met** |
 
-Supporting diagnostics (5-pair interleaved medians, `2c775cd6` -> post-review HEAD):
-- `nm_wall_seconds`: `1.54 s` -> `0.71 s` (`-53.6%`)
-- `heartbeat_sys_seconds`: `3.35 s` -> `2.88 s` (`-14.0%`)
-- `heartbeat_user_seconds`: `5.08 s` -> `4.79 s` (`-5.7%`)
-- `heartbeat_max_rss_mb`: `101.0 MB` -> `100.8 MB` (`-0.2%`)
+Supporting diagnostics (5-pair interleaved medians, `2c775cd6` -> Wave 2 HEAD):
+- `nm_wall_seconds`: `1.54 s` -> `0.72 s` (`-53.4%`)
+- `heartbeat_sys_seconds`: `3.37 s` -> `2.29 s` (`-32.0%`)
+- `heartbeat_user_seconds`: `5.19 s` -> `3.93 s` (`-24.3%`)
+- `heartbeat_max_rss_mb`: `100.8 MB` -> `100.7 MB` (`-0.1%`)
 - `nm_daemon_status_calls`: `1` -> `1`
-- Earlier standalone CP-1/Iter-3 campaign medians (`load1` `3.34` -> `3.52`, `quota-axi` ~2.5 s): `cpu 9.80 s -> 8.63 s` (`-11.9%`), `wall 10.78 s -> 8.46 s` (`-21.5%`), `nm_calls 23 -> 2` (`-91.3%`), `nm_wall 4.81 s -> 1.08 s` (`-77.6%`), `snapshot_wall 1.81 s -> 1.06 s` (`-41.4%`).
+- Wave 1 post-review milestone (`e2e8e0ff`, 5-pair med vs `2c775cd6`): `cpu 8.41 s -> 7.64 s` (`-9.2%`), `nm_calls 21 -> 2` (`-90.5%`), `nm_wall 1.54 s -> 0.71 s` (`-53.6%`).
 
 ## 2. Opportunity -> Result (Retained Changes)
 
@@ -32,11 +32,18 @@ Supporting diagnostics (5-pair interleaved medians, `2c775cd6` -> post-review HE
    - **Measured result (`decide.mjs`: `keep`):** `nm_calls: 23 -> 9` (`-14`, `-60.9%`, **met forecast**); `cpu: 9.80 s -> 8.60 s` (`-1.20 s`, `-12.2%`, below forecast magnitude — Python3 startup offset part of Go CLI savings); `wall: 10.78 s -> 9.50 s` (`-1.28 s`, `-11.9%`).
    - **Files:** `bin/fm-nm-run-lib.sh`, `bin/fm-heartbeat.sh`.
 
-2. **Iteration 3 (`87ed3d49`) — Pass-scoped SQLite snapshot fast-path (`FM_NM_PASS_SNAPSHOT_FILE`) for `fm-ready-pr-discovery.sh`**
-   - **Workload / comparison:** Standalone 5-repeat comparison vs `245a6cf2` on isolated `/tmp` copy of live 5-task WSL home (`load1`: `4.65` -> `3.52`).
-   - **Forecast:** `nm_calls` `-4 to -7` (`9 -> 2-5`); `cpu` `-0.5 to -0.8 s`; `wall` `-0.5 to -1.5 s`.
-   - **Measured result (`decide.mjs`: `keep`):** `nm_calls: 9 -> 2` (`-7`, `-77.8%`, **met forecast**); `wall: 9.50 s -> 8.46 s` (`-1.04 s`, `-10.9%`, **met forecast**); `cpu: 8.60 s -> 8.63 s` (`+0.03 s`, inconclusive, within 5% noise).
-   - **Files:** `bin/fm-nm-run-lib.sh`, `bin/fm-heartbeat.sh`.
+2. **Iteration 3 (`87ed3d49`) + Review Refactor (`e2e8e0ff`) — Pass-scoped SQLite snapshot fast-path (`FM_NM_PASS_SNAPSHOT_FILE`) & shared `bin/fm-nm-snapshot.py`**
+   - **Workload / comparison:** Standalone 5-repeat comparison vs `245a6cf2` (`nm_calls: 9 -> 2`), followed by `ce-code-review` extraction into `bin/fm-nm-snapshot.py`, end-to-end `handed_off` support in `fm-nm-run-lib.sh`/`fm-crew-state.sh`, pre-write validation, bounded head check, and full SQLite-backed tests.
+   - **Files:** `bin/fm-nm-snapshot.py`, `bin/fm-nm-run-lib.sh`, `bin/fm-crew-state.sh`, `bin/fm-heartbeat.sh`, `bin/fm-self-land.sh`, `bin/fm-test-run.sh`, `tests/fm-{crew-state,heartbeat,ready-pr-discovery,gotmp}.test.sh`.
+
+3. **Wave 2 — Heartbeat & `fm-nm-run-lib` fork elimination, single-batch Python snapshot preload, and overlapped `quota-axi`**
+   - **Key changes:**
+     - Overlapped `quota-axi --json` (`heartbeat_weekly_allowance`) in the background immediately after `heartbeat_read_snapshot` (zero contention with `fm-fleet-snapshot.sh`'s parallel fan-out, skipped on `snapshot_rc == 75`, clean signal/exit teardown).
+     - Replaced `heartbeat_unknown` and trivial JSON builders with pure-bash RFC-8259-safe helpers; consolidated `heartbeat_task_row`'s 11 `jq` extractions into 1; platform-detected GNU vs BSD `stat`/`date` once at startup and batched `heartbeat_worktree_transcript`'s `.jsonl` mtimes into one `stat` call; exported pass-scoped `FM_NM_SNAPSHOT_TTL=${FM_NM_SNAPSHOT_TTL:-15}`.
+     - Added `batch` subcommand to `bin/fm-nm-snapshot.py` + `heartbeat_preload_nm_batch` in `bin/fm-heartbeat.sh` (loading all local tasks' snapshots in one `python3` invocation instead of one per task).
+     - Replaced `fm_nm_field` (`sed | head`) and unescaped `fm_nm_strip_quotes` (`awk`) in `bin/fm-nm-run-lib.sh` with pure-bash fast paths, plus substring guards in `fm_nm_branch_sync_state`, `fm_nm_run_is_parked`, `fm_nm_table_column`, and `heartbeat_pane_context_percent`.
+   - **Measured result (5-pair interleaved vs `2c775cd6`):** `cpu: 8.54 s -> 6.19 s` (`-27.5%`), `wall: 8.09 s -> 4.95 s` (`-38.8%`, **met `<= 5.50 s` target**), `nm_calls: 21 -> 2` (`-90.5%`, **met `<= 8` target**), `nm_wall: 1.54 s -> 0.72 s` (`-53.4%`).
+   - **Files:** `bin/fm-heartbeat.sh`, `bin/fm-nm-run-lib.sh`, `bin/fm-nm-snapshot.py`.
 
 ## 3. Evidence Quality & Limitations
 
@@ -59,11 +66,10 @@ Supporting diagnostics (5-pair interleaved medians, `2c775cd6` -> post-review HE
 
 ## 4. Remaining Opportunity
 
-With `nm_calls` already down from `23` to `2` (`1x daemon status` + `1x axi status`, `1.08 s` wall), the remaining overhead sits in three concrete places:
+With `nm_calls` (`21 -> 2`, `-90.5%`) and `heartbeat_wall_seconds` (`8.09 s -> 4.95 s`, `-38.8%`) both meeting targets, the remaining `6.19 CPU-s` (target `<= 4.50 s`) sits primarily in:
 
-1. **`quota-axi --json` serial wall latency (~2.15–2.70 s wall, only 0.27 CPU-s, 0 `nm` calls):** Overlapping `heartbeat_weekly_allowance` in the background (while keeping `heartbeat_task_row` serial to avoid `.nm-status-snapshot.json` flock contention seen in Iteration 2) plus consolidating ~75 per-task `jq` forks in `bin/fm-heartbeat.sh` passed smoke cleanly in Iteration 4 before hitting a host load spike (`load1=7.44`). Re-testing this with paired interleaved samples and a pass-scoped `FM_NM_SNAPSHOT_TTL=15` is the highest-leverage next step to clear the `<= 5.50 s` wall target.
-2. **Repeated `python3` interpreter startups (~12–16 per pass across `fm-crew-state.sh`, `fm-heartbeat.sh`, and `fm-ready-pr-discovery.sh`):** Each `fm_nm_snapshot_load_worktree` / `fm_nm_pass_snapshot_serve` invocation forks a fresh `python3` process, which explains why CPU stayed at `8.63 s` even after `nm_calls` dropped `9 -> 2`. Batching snapshot reads (one Python call per pass emitting a shell-readable TSV/JSON index, or `fmd` compiled reader in Rust slice S14) is the clearest path toward `<= 4.50 CPU-s`.
-3. **Host `/tmp` hygiene:** A concurrent worker left a recursive copy bomb at `~/firstmate/data/fm-m4-watchers/scratch/fm-mh-bench.20jWCx/` and `3.6G /tmp/fm-mh-bench.jblxQq`, saturating WSL `/tmp` tmpfs.
+1. **`fm-fleet-snapshot.sh` + `fm-crew-state.sh` (~3.0 CPU-s, ~350 forks across 5 parallel crewmates):** Pre-warming/sharing a single batched snapshot index or collapsing per-crewmate `tmux`/`ps`/`jq`/`sed` forks inside `fm-crew-state.sh` and `fm-tmux-lib.sh` (e.g., caching `tmux display-message` / foreground `ps` once when `verdict=unknown` instead of 4 separate probes per pane).
+2. **Double pane capture in `fm-heartbeat.sh`:** `heartbeat_task_row` captures each live pane twice (once in `fm_backend_composer_state` and once in `heartbeat_pane_context_percent`). Combining capture for tmux/herdr or reusing the snapshot's pane read would remove 5–6 `fm_run_timed_fn` watchdogs per pass.
 
 ## 5. Run Accounting
 
