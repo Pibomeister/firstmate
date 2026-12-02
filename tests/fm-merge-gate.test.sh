@@ -275,6 +275,9 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case sql)
   jq '.[0].patch="+DELETE FROM users"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'deletion SQL'
+  dir=$(make_case plusplus-sql)
+  jq '.[0].patch="@@ -1 +1 @@\n+++retries; await db.query(\"DELETE FROM sessions\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'deletion SQL on added line starting with ++' 'deletion SQL in diff'
   dir=$(make_case multiline-sql)
   jq '.[0].patch="@@ -1 +1,2 @@\n+DELETE\n+FROM users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'deletion SQL across added lines'
