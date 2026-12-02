@@ -195,6 +195,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-watchdog.sh`         | Opt-in per-machine assistant outside every session that detects stalled firstmates and second mates and nudges, settles, or restarts them within hard boundaries ([behavior](watchdog.md)) |
 | `fm-watchdog-lib.sh`     | Pure watchdog detectors for dialogs, timer loops, stall proof, guarded text, and the action ledger |
 | `fm-permission-prompt.sh` | Classify a worker permission prompt as held, hard stop, trust relaunch, or a declinable tool approval for the watchdog ([behavior](watchdog.md#worker-permission-prompts)) |
+| `fm-orca-watchdog.sh`    | Opt-in launchd watchdog outside Orca for scheduled supervision rounds; its header owns health, alerts, restarts, and snapshots |
+| `fm-leash-fallback-needed.sh` | Precheck for a fallback supervision automation; its header owns the quota and failed-launch answer |
 | `fm-captain-nudge.sh`    | No-AI host-local typer that sends one fixed prompt when a configured captain is idle with open work ([behavior](captain-nudge.md), [formats](captain-nudge-spec.md)) |
 | `fm-captain-nudge-lib.sh` | Decision procedure, JSONL, `NUDGE v1` beacon line, and read-only open-work probes for the captain self-nudge |
 | `fm-relay-guard.sh`      | Single owner of a host's network-daemon-bound relays: restart relays that predate a daemon restart, are missing, or keep failing their required probe, with backoff and a cap; renders its launchd or systemd unit ([example config](examples/relay-guard)) |
@@ -239,7 +241,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-merge-outcome-lib.sh` | Publish a confirmed merge's durable, role-routed supervision outcome                 |
 | `fm-merge-authority-lib.sh` | Resolve merge authority at the gate, persist it against the accepted canonical PR, identity-check its later poll consumption, and load the self-landing grant and pending record |
 | `fm-parent-channel-lib.sh` | Resolve a secondmate home's parent channel and append a captain-facing outcome line to it at most once |
-| `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |
+| `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, deliver them to the worker once through its steering inbox, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |
 | `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, close Orca terminals in the task worktree once their session is proved dead or missing, close the task's recorded terminal when another host is running it, count path-only remote matches for that host's own cleanup, require completed scout deliverables, retire secondmate homes |
 | `fm-closeout.sh`         | Close a finished ship or scout task through teardown, then check that no terminal, stamped process, temp folder, owner record or validation run survived and write `data/<id>/closeout.receipt`; also queues and runs the automatic closeout of merged tasks |
 | `fm-task-reap.sh`        | Stop the processes a closed task left behind, matched by the task's launch stamp and never by name or path |

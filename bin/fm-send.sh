@@ -44,6 +44,11 @@
 # fire-and-forget request instead retries with its same caller-supplied delivery
 # id. A still-unconfirmed reply-bearing request keeps its reply expectation
 # preserved for the record that may have landed.
+# A local caller that may repeat one logical delivery sets FM_SEND_IDEMPOTENT=1:
+# the local enqueue then reuses an existing record with the same body, pending
+# or already handled, instead of writing a second one (bin/fm-promote.sh uses
+# it for promotion's ship instructions). Without it a repeated identical local
+# steer is a deliberate new instruction.
 # Pending-reply bookkeeping trouble after a durable enqueue NEVER exits
 # nonzero: with the recovery marker stored the watcher reconciles it silently,
 # and with both the commit and the marker lost the send prints a distinct
