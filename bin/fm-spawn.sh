@@ -1971,6 +1971,9 @@ SPAWN_SLOT_RESERVED=0
 SPAWN_LANE_ADOPTED=0
 LANE_RESERVED_WT=
 LANE_GRANT=
+LANE_GATE=
+LANE_GATE_SHA256=
+LANE_ADAPTER=
 SPAWN_FRESH_ENDPOINT_OPENED=0
 SPAWN_FRESH_WIRING_PENDING=0
 SPAWN_TASK_TMP_CREATED=0
@@ -5126,6 +5129,11 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
     0)
       LANE_RESERVED_WT=$FM_LANE_RESERVED_WT
       LANE_GRANT=$FM_LANE_GRANT
+      if [ -n "$LANE_GRANT" ]; then
+        LANE_GATE=$FM_LANE_GATE
+        LANE_GATE_SHA256=$FM_LANE_GATE_SHA256
+        LANE_ADAPTER=$FM_LANE_ADAPTER
+      fi
       ;;
     4) exit 4 ;;
     5)
@@ -5339,6 +5347,9 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     BASE_BRANCH=$(fm_meta_get "$RELAUNCH_META" base_branch)
     # A lane admitted on a supervisor-issued grant keeps running under it.
     LANE_GRANT=$(fm_meta_get "$RELAUNCH_META" ak_grant)
+    LANE_GATE=$(fm_meta_get "$RELAUNCH_META" ak_gate)
+    LANE_GATE_SHA256=$(fm_meta_get "$RELAUNCH_META" ak_gate_sha256)
+    LANE_ADAPTER=$(fm_meta_get "$RELAUNCH_META" ak_adapter)
   elif [ "$BASE_BRANCH_SET" -eq 1 ]; then
     [ -n "$BASE_BRANCH" ] || {
       echo "error: --base-branch requires a branch name" >&2
@@ -5396,7 +5407,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
         relaunch_dirty_section
       fi &&
       if [ -n "$LANE_GRANT" ]; then
-        printf '\n# Agent-kit grant\nThis lane runs under the supervisor-issued agent-kit bypass grant %s for task %s; pass both to every lifecycle gate check and record as its grant file and task id. The lane starts with AK_LIFECYCLE_POLICY empty, so the grant, not the unattended policy, is its authority.\n' "$LANE_GRANT" "$ID"
+        printf '\n# Agent-kit grant\nThis lane runs under the supervisor-issued agent-kit bypass grant %s for task %s; pass both to every lifecycle gate check and record as its grant file and task id. The lane starts with AK_LIFECYCLE_POLICY empty, so the grant, not the unattended policy, is its authority. The grant was checked by the pinned agent-kit gate %s (sha256 %s, adapter %s).\n' "$LANE_GRANT" "$ID" "$LANE_GATE" "$LANE_GATE_SHA256" "$LANE_ADAPTER"
       fi
   } >"$BRIEF_TMP" || {
     rm -f -- "$BRIEF_TMP"
@@ -8972,7 +8983,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= -v budget_owned="${SPAWN_BUDGET_RECORD:+1}" '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant ak_gate ak_gate_sha256 ak_adapter upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
       if (budget_owned) {
         split("budget_inclusive_hard budget_inclusive_stop budget_fresh_hard budget_fresh_stop budget_launch_at budget_worktree budget_log_root budget_launch_marker budget_launch_fingerprint budget_prior_inclusive budget_prior_fresh budget_started_at", budgets, " ")
@@ -9002,6 +9013,9 @@ preserve_relaunch_meta() {
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$LANE_GRANT" ] || echo "ak_grant=$LANE_GRANT"
+  [ -z "$LANE_GATE" ] || echo "ak_gate=$LANE_GATE"
+  [ -z "$LANE_GATE_SHA256" ] || echo "ak_gate_sha256=$LANE_GATE_SHA256"
+  [ -z "$LANE_ADAPTER" ] || echo "ak_adapter=$LANE_ADAPTER"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
