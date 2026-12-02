@@ -304,6 +304,7 @@ fm_nm_head_matches_worktree() {  # <worktree> <run_head>
   local wt=$1 run_head=$2 local_full run_full
   [ -n "$run_head" ] || return 1
   local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+  [ "$run_head" = "$local_full" ] && return 0
   run_full=$(fm_nm_resolve_commit "$wt" "$run_head")
   [ -n "$run_full" ] || return 1
   [ "$run_full" = "$local_full" ] && return 0
@@ -953,8 +954,24 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
   NM_SNAPSHOT_CI_LOG=""
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
   case "$runs_limit" in ''|*[!0-9]*) runs_limit=50 ;; esac
-  [ -r "$FM_NM_SNAPSHOT_PY" ] || return 1
   db_path=$(fm_nm_state_db "$wt")
+  if [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] \
+    && [ -n "${FM_NM_PRELOADED_DIR:-}" ] && [ -n "${FM_NM_PRELOADED_KEY:-}" ] \
+    && [ -f "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.ok" ] \
+    && [ -f "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.meta" ]; then
+    local pre_meta
+    pre_meta=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.meta")
+    if [ "$pre_meta" = "${wt}	${branch}	${db_path}	${runs_limit}" ]; then
+      NM_SNAPSHOT_STATUS_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.status")
+      NM_SNAPSHOT_OVERVIEW_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.overview")
+      NM_SNAPSHOT_SELECTED_ID=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected_id")
+      NM_SNAPSHOT_SELECTED_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected")
+      NM_SNAPSHOT_RUNS_LIST=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.runs_list")
+      NM_SNAPSHOT_CI_LOG=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.ci_log")
+      return 0
+    fi
+  fi
+  [ -r "$FM_NM_SNAPSHOT_PY" ] || return 1
   [ -f "$db_path" ] && [ -r "$db_path" ] || return 1
   out=$(fm_nm_bounded "$wt" "$timeout_secs" python3 "$FM_NM_SNAPSHOT_PY" load \
     "$wt" "$branch" "$runs_limit" "$snapshot_file" "$db_path" \

@@ -165,8 +165,18 @@
 # factor; a direct invocation without it probes the load once at startup.
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+_HB_DIR=${BASH_SOURCE[0]%/*}
+[ "$_HB_DIR" != "${BASH_SOURCE[0]}" ] || _HB_DIR=.
+case "$_HB_DIR" in
+  /*)
+    case "$_HB_DIR" in
+      */.|*/..|*/./*|*/../*) SCRIPT_DIR="$(cd -- "$_HB_DIR" && pwd)" ;;
+      *) SCRIPT_DIR=${_HB_DIR%/} ;;
+    esac ;;
+  *) SCRIPT_DIR="$(cd -- "$_HB_DIR" && pwd)" ;;
+esac
+unset _HB_DIR
+FM_ROOT="${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
@@ -256,6 +266,9 @@ if date -u -d '@0' +%s >/dev/null 2>&1; then
 else
   heartbeat_iso_to_epoch() { date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null; }
   heartbeat_epoch_to_iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null; }
+fi
+if [ "$(TZ=UTC printf '%(%Y-%m-%dT%H:%M:%SZ)T' 0 2>/dev/null)" = '1970-01-01T00:00:00Z' ]; then
+  heartbeat_epoch_to_iso() { TZ=UTC printf '%(%Y-%m-%dT%H:%M:%SZ)T\n' "$1" 2>/dev/null; }
 fi
 
 HEARTBEAT_NOW=${FM_HEARTBEAT_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
@@ -350,6 +363,7 @@ heartbeat_read_snapshot() {  # <dest-file>
     FM_SNAPSHOT_NOW="$HEARTBEAT_NOW" FM_SNAPSHOT_NOW_EPOCH="$HEARTBEAT_EPOCH" \
     FM_SNAPSHOT_FLIGHT_WAIT=$(((FM_HEARTBEAT_SNAPSHOT_TIMEOUT + 1) / 2)) \
     FM_CREW_STATE_NM_DAEMON_OVERRIDE="$HEARTBEAT_NM_DAEMON" \
+    FM_NM_BATCH_OUT_DIR="$HEARTBEAT_WORK/nm-batch" \
     "$snapshot_sh" --json > "$dest" 2>"$err" </dev/null &
   if wait "$!"; then
     return 0
@@ -365,6 +379,45 @@ heartbeat_read_snapshot() {  # <dest-file>
   fi
   HEARTBEAT_SNAPSHOT_FAILURE=$reason
   return 1
+}
+
+# Combined single-pass transcript scan for last_turn + used_tokens (exact
+# equivalent of tail -n 200 for last_turn and tail -n 400 for context tokens).
+# Prints "<timestamp>\t<epoch-or-empty>\t<tokens-or-empty>".
+# shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
+heartbeat_transcript_metrics() {  # <transcript>
+  local transcript=$1
+  [ -r "$transcript" ] || return 1
+  tail -n 400 "$transcript" 2>/dev/null | jq -Rrs '
+    (rtrimstr("\n") | split("\n")) as $lines
+    | ($lines[-200:] | map(try fromjson catch empty
+        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp // "") != ""))
+        | .timestamp) | last // "") as $ts
+    | ($ts | if . == "" then ""
+        else ((sub("\\.[^Z]*Z$"; "Z") | (try fromdateiso8601 catch "")) | tostring) end) as $epoch
+    | ($lines | map(try fromjson catch empty
+        | if .type == "system" and .subtype == "compact_boundary" then ""
+          elif .type == "assistant" and (.message.usage | type) == "object" then
+            ((.message.usage.input_tokens // 0) + (.message.usage.cache_read_input_tokens // 0) + (.message.usage.cache_creation_input_tokens // 0) | tostring)
+          else empty end) | last // "") as $tok
+    | "\($ts)\u001f\($epoch)\u001f\($tok)"
+  ' 2>/dev/null
+}
+
+heartbeat_turn_json_from_metrics() {  # <timestamp> <epoch-or-empty>
+  local line=$1 ts=$2 stamp age
+  [ -n "$line" ] || { heartbeat_unknown "transcript had no readable turn boundary"; return 0; }
+  case "$ts" in
+    ''|*[!0-9]*)
+      stamp=${line%%.*}
+      stamp=${stamp%Z}Z
+      ts=$(heartbeat_iso_to_epoch "$stamp") || { heartbeat_unknown "transcript had no readable turn boundary"; return 0; }
+      ;;
+  esac
+  age=$(( HEARTBEAT_EPOCH - ts ))
+  [ "$age" -ge 0 ] || age=0
+  printf '{"observed_at":%s,"age_seconds":%d,"source":"transcript"}\n' \
+    "$(heartbeat_json_str "$line")" "$age"
 }
 
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
@@ -408,10 +461,33 @@ heartbeat_pane_context_percent() {  # <backend> <target> [expected-label]
     | fm_context_footer_percent_from_text || true
 }
 
-heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [expected-label]
+# shellcheck disable=SC2329 # Invoked through heartbeat_read.
+heartbeat_tmux_composer_and_context() {  # <target> [expected-label]
+  local target=$1 label=${2:-} verdict=unknown pane='' percent='' plain=''
+  fm_backend_source tmux || { printf 'unknown\t\n'; return 0; }
+  fm_tmux_composer_state_into verdict pane "$target"
+  if [ -z "$pane" ]; then
+    pane=$(fm_backend_capture tmux "$target" 5 ${label:+"$label"} 2>/dev/null) || pane=''
+  fi
+  case "$pane" in
+    *"until auto-compact"*)
+      plain=$(printf '%s\n' "$pane" | sed $'s/\033\\[[0-9;?]*[[:alpha:]]//g')
+      percent=$(printf '%s\n' "$plain" | awk 'NF' | tail -n 5 | fm_context_footer_percent_from_text || true)
+      ;;
+  esac
+  printf '%s\t%s\n' "${verdict:-unknown}" "$percent"
+}
+
+heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [expected-label] [preloaded-percent-flag] [preloaded-percent] [preloaded-tokens-flag] [preloaded-tokens]
   local tokens='' percent='' reading derived='' why='no readable transcript'
-  [ -z "$2" ] || tokens=$(heartbeat_local_read "$1 context" fm_warm_compact_context_tokens "$2") || tokens=
-  if [ -n "${3:-}" ] && [ -n "${4:-}" ]; then
+  if [ "${8:-}" = preloaded ]; then
+    tokens=${9:-}
+  else
+    [ -z "$2" ] || tokens=$(heartbeat_local_read "$1 context" fm_warm_compact_context_tokens "$2") || tokens=
+  fi
+  if [ "${6:-}" = preloaded ]; then
+    percent=${7:-}
+  elif [ -n "${3:-}" ] && [ -n "${4:-}" ]; then
     percent=$(heartbeat_read "$1 pane context" heartbeat_pane_context_percent "$3" "$4" "${5:-}") || percent=
   fi
   # The derived reading comes from the shared context reading, which finds the
@@ -425,8 +501,16 @@ heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [
         why='state or config directory override in use'
       else
         why='no context window for this session'
-        reading=$(heartbeat_local_read "$1 derived context" fm_context_reading "$FM_HOME" "$(basename "$2" .jsonl)" "$2" '') || reading=
-        derived=$(printf '%s\n' "$reading" | sed -n 's/^footer=[^ ]* derived=\([0-9][0-9]*\) .*/\1/p')
+        local _ctx_sid=${2##*/}
+        _ctx_sid=${_ctx_sid%.jsonl}
+        reading=$(heartbeat_local_read "$1 derived context" fm_context_reading "$FM_HOME" "$_ctx_sid" "$2" '' "$tokens") || reading=
+        case "$reading" in
+          *' derived='[0-9]*' '*)
+            derived=${reading#* derived=}
+            derived=${derived%% *}
+            case "$derived" in *[!0-9]*) derived='' ;; esac
+            ;;
+        esac
       fi
     fi
   fi
@@ -457,9 +541,21 @@ heartbeat_captain_inbox_unread_age() {
   printf '%s\n' "$age"
 }
 
+# shellcheck disable=SC2329 # Invoked through heartbeat_read.
+heartbeat_primary_writer_identity() {
+  local pids='' anchor='' session=''
+  pids=$(fm_harness_ancestry_pids) || pids=''
+  anchor=$(fm_session_lock_anchor_pid "$pids") || anchor=''
+  if [ -n "$pids" ] || [ -n "${CODEX_THREAD_ID:-}" ]; then
+    session=$(fm_session_lock_trusted_session_id "$pids") || session=''
+  fi
+  printf '%s\t%s\n' "$anchor" "$session"
+}
+
 heartbeat_primary_json() {
   local backend target present composer=unknown session_id anchor_pid rc=0 transcript
-  local turn_json context_json writer_anchor writer_session unread_inbox_age
+  local turn_json context_json writer_anchor='' writer_session='' writer_pair='' unread_inbox_age
+  local pane_pair='' pane_percent='' pane_preloaded=''
   backend=$(heartbeat_read "primary backend" discover_supervisor_backend) || backend=
   target=$(heartbeat_read "primary target" discover_supervisor_target) || target=
   present=$(heartbeat_unknown "no supervisor endpoint discovered")
@@ -472,55 +568,71 @@ heartbeat_primary_json() {
     else
       present=false
     fi
-    composer=$(heartbeat_read "primary composer" fm_backend_composer_state "$backend" "$target") || composer=unknown
+    if [ "$backend" = tmux ] && [ "$present" = true ]; then
+      if pane_pair=$(heartbeat_read "primary composer" heartbeat_tmux_composer_and_context "$target"); then
+        composer=${pane_pair%%$'\t'*}
+        pane_percent=${pane_pair#*$'\t'}
+        pane_preloaded=preloaded
+      else
+        composer=unknown
+      fi
+    else
+      composer=$(heartbeat_read "primary composer" fm_backend_composer_state "$backend" "$target") || composer=unknown
+    fi
   fi
   session_id=$(heartbeat_local_read "primary session" fm_session_lock_recorded_session_id "$STATE") || session_id=
   anchor_pid=$(heartbeat_local_read "primary anchor" sed -n '1p' "$STATE/.lock") || anchor_pid=
   # The terminal above is this writer's own; these name the session it runs in.
-  writer_anchor=$(heartbeat_read "primary writer anchor" fm_session_lock_anchor_pid) || writer_anchor=
-  writer_session=$(heartbeat_read "primary writer session" fm_session_lock_trusted_session_id) || writer_session=
+  if writer_pair=$(heartbeat_read "primary writer identity" heartbeat_primary_writer_identity); then
+    writer_anchor=${writer_pair%%$'\t'*}
+    writer_session=${writer_pair#*$'\t'}
+  fi
   transcript=
   [ -z "$session_id" ] || transcript=$(heartbeat_local_read "primary transcript" fm_warm_compact_engine_transcript "$session_id") || transcript=
-  turn_json=$(heartbeat_turn_json primary "$transcript")
+  local _pt_metrics='' _pt_ts='' _pt_epoch='' _pt_tok='' _pt_preloaded=''
+  if [ -n "$transcript" ]; then
+    if _pt_metrics=$(heartbeat_local_read "primary last turn" heartbeat_transcript_metrics "$transcript"); then
+      IFS=$'\x1f' read -r _pt_ts _pt_epoch _pt_tok <<< "$_pt_metrics"
+      turn_json=$(heartbeat_turn_json_from_metrics "$_pt_ts" "$_pt_epoch")
+      _pt_preloaded=preloaded
+    else
+      turn_json=$(heartbeat_unknown "transcript had no readable turn boundary")
+    fi
+  else
+    turn_json=$(heartbeat_unknown "no transcript found")
+  fi
   unread_inbox_age=$(heartbeat_captain_inbox_unread_age)
   if [ "$present" = true ]; then
-    context_json=$(heartbeat_context_json primary "$transcript" "$backend" "$target")
+    if [ "$pane_preloaded" = preloaded ]; then
+      context_json=$(heartbeat_context_json primary "$transcript" "" "" "" preloaded "$pane_percent" "$_pt_preloaded" "$_pt_tok")
+    else
+      context_json=$(heartbeat_context_json primary "$transcript" "$backend" "$target" "" "" "" "$_pt_preloaded" "$_pt_tok")
+    fi
   else
-    context_json=$(heartbeat_context_json primary "$transcript")
+    context_json=$(heartbeat_context_json primary "$transcript" "" "" "" "" "" "$_pt_preloaded" "$_pt_tok")
   fi
-  jq -n \
-    --arg backend "$backend" \
-    --arg target "$target" \
-    --argjson present "$present" \
-    --arg composer "$composer" \
-    --arg trusted "$session_id" \
-    --arg anchor "$anchor_pid" \
-    --arg writer_anchor "$writer_anchor" \
-    --arg writer_session "$writer_session" \
-    --argjson last_turn "$turn_json" \
-    --argjson unread_inbox_age_seconds "$unread_inbox_age" \
-    --argjson context_left "$context_json" \
-    'def u(r): {unknown:true,reason:r};
-    {
-      terminal:{
-        backend:(if $backend == "" then u("no supervisor backend discovered") else $backend end),
-        target:(if $target == "" then u("no supervisor target discovered") else $target end),
-        present:$present
-      },
-      session:{
-        trusted_id:(if $trusted == "" then u("no session recorded") else $trusted end),
-        anchor_pid:(if ($anchor | test("^[0-9]+$")) then ($anchor | tonumber) else u("no lock anchor read") end),
-        recorded:($trusted != "")
-      },
-      writer:{
-        anchor_pid:(if ($writer_anchor | test("^[0-9]+$")) then ($writer_anchor | tonumber) else u("writer runs in no harness session") end),
-        session_id:(if $writer_session == "" then u("writer has no trusted session id") else $writer_session end)
-      },
-      last_turn:$last_turn,
-      unread_inbox_age_seconds:$unread_inbox_age_seconds,
-      composer_state:(if $composer == "" then "unknown" else $composer end),
-      context_left:$context_left
-    }'
+  local _pb_json _pt_json _ps_tid_json _ps_anc_json _ps_rec=false _pw_anc_json _pw_sid_json
+  [ -n "$backend" ] && _pb_json=$(heartbeat_json_str "$backend") || _pb_json='{"unknown":true,"reason":"no supervisor backend discovered"}'
+  [ -n "$target" ] && _pt_json=$(heartbeat_json_str "$target") || _pt_json='{"unknown":true,"reason":"no supervisor target discovered"}'
+  if [ -n "$session_id" ]; then
+    _ps_tid_json=$(heartbeat_json_str "$session_id")
+    _ps_rec=true
+  else
+    _ps_tid_json='{"unknown":true,"reason":"no session recorded"}'
+  fi
+  case "$anchor_pid" in
+    ''|*[!0-9]*) _ps_anc_json='{"unknown":true,"reason":"no lock anchor read"}' ;;
+    *) _ps_anc_json=$((10#$anchor_pid)) ;;
+  esac
+  case "$writer_anchor" in
+    ''|*[!0-9]*) _pw_anc_json='{"unknown":true,"reason":"writer runs in no harness session"}' ;;
+    *) _pw_anc_json=$((10#$writer_anchor)) ;;
+  esac
+  [ -n "$writer_session" ] && _pw_sid_json=$(heartbeat_json_str "$writer_session") || _pw_sid_json='{"unknown":true,"reason":"writer has no trusted session id"}'
+  printf '{"terminal":{"backend":%s,"target":%s,"present":%s},"session":{"trusted_id":%s,"anchor_pid":%s,"recorded":%s},"writer":{"anchor_pid":%s,"session_id":%s},"last_turn":%s,"unread_inbox_age_seconds":%s,"composer_state":%s,"context_left":%s}\n' \
+    "$_pb_json" "$_pt_json" "$present" "$_ps_tid_json" "$_ps_anc_json" "$_ps_rec" \
+    "$_pw_anc_json" "$_pw_sid_json" "$turn_json" "$unread_inbox_age" \
+    "$(heartbeat_json_str "${composer:-unknown}")" "$context_json"
 }
 
 heartbeat_inbox_unhandled() {  # <task-id>
@@ -551,11 +663,11 @@ heartbeat_spawn_epoch() {  # <spawn-gen>
 # task's spawn belongs to it. More than one qualifying file means another Claude
 # session in the same directory and must not be attributed to this mate.
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
-heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
-  local slug dir file m found='' spawn_epoch count=0
+heartbeat_worktree_transcript_info() {  # <worktree> <spawn-gen> -> "<mtime>\t<path>"
+  local LC_ALL=C slug dir file m found='' found_m=0 spawn_epoch count=0
   local files=()
   spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
-  slug=$(printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
+  slug=${1//[^A-Za-z0-9]/-}
   dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug"
   [ -d "$dir" ] || return 1
   for file in "$dir"/*.jsonl; do
@@ -569,6 +681,7 @@ heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
       [ "$m" -ge "$spawn_epoch" ] || continue
       count=$((count + 1))
       found=$file
+      found_m=$m
     done < <(stat -c $'%Y\t%n' -- "${files[@]}" 2>/dev/null)
   else
     while IFS=$'\t' read -r m file; do
@@ -576,27 +689,49 @@ heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
       [ "$m" -ge "$spawn_epoch" ] || continue
       count=$((count + 1))
       found=$file
+      found_m=$m
     done < <(stat -f $'%m\t%N' -- "${files[@]}" 2>/dev/null)
   fi
   [ "$count" -gt 1 ] && return 2
   [ -n "$found" ] || return 1
-  printf '%s\n' "$found"
+  printf '%s\t%s\n' "$found_m" "$found"
 }
 
-heartbeat_last_output_json() {  # <target-or-empty> <qualified-transcript-or-empty> <spawn-gen> <kind> [unknown-reason]
-  local target=$1 transcript=$2 spawn_gen=$3 kind=$4 key marker='' spawn_epoch newest=0 source='' observed_iso age f m label pair
+heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
+  local info rc=0
+  info=$(heartbeat_worktree_transcript_info "$1" "$2") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  printf '%s\n' "${info#*$'\t'}"
+}
+
+heartbeat_last_output_json() {  # <target-or-empty> <qualified-transcript-or-empty> <spawn-gen> <kind> [unknown-reason] [transcript-mtime]
+  local target=$1 transcript=$2 spawn_gen=$3 kind=$4 tr_mtime=${6:-} key spawn_epoch newest=0 source='' observed_iso age m
   if [ -n "$target" ] && [ "$kind" != secondmate ] && spawn_epoch=$(heartbeat_spawn_epoch "$spawn_gen"); then
     key=$(window_key "$target")
-    m=$(file_mtime "$STATE/.hash-$key") || m=0
-    [ "$m" -lt "$spawn_epoch" ] || marker=$STATE/.hash-$key
+    if [ -f "$STATE/.hash-$key" ]; then
+      m=$(file_mtime "$STATE/.hash-$key") || m=0
+      if [ "$m" -ge "$spawn_epoch" ] && [ "$m" -gt "$newest" ]; then
+        newest=$m
+        source=terminal
+      fi
+    fi
   fi
-  for pair in "terminal|$marker" "transcript|$transcript"; do
-    label=${pair%%|*}
-    f=${pair#*|}
-    [ -f "$f" ] || continue
-    m=$(file_mtime "$f") || continue
-    [ "$m" -le "$newest" ] || { newest=$m; source=$label; }
-  done
+  if [ -n "$transcript" ]; then
+    case "$tr_mtime" in
+      ''|*[!0-9]*)
+        if [ -f "$transcript" ]; then
+          m=$(file_mtime "$transcript") || m=0
+        else
+          m=0
+        fi
+        ;;
+      *) m=$tr_mtime ;;
+    esac
+    if [ "$m" -gt "$newest" ]; then
+      newest=$m
+      source=transcript
+    fi
+  fi
   if [ "$newest" -eq 0 ]; then
     heartbeat_unknown "${5:-no terminal or transcript activity read since this spawn}"
     return 0
@@ -626,27 +761,41 @@ heartbeat_last_push_json() {  # <id> <worktree> <branch>
   heartbeat_unknown "no local no-mistakes or origin ref for the branch"
 }
 
-heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>] [<batch-key>]
-  local id=$1 wt=$2 branch=$3 branch_problem=$4 snapshot_run=${5:-} batch_key=${6:-} out="" run_id="" rc=0 step active=false daemon=""
-  local snap_file="" snap_loaded=0 snap_choice="" batch_ok=0
+heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>] [<batch-key>] [<known-head-sha>]
+  local id=$1 wt=$2 branch=$3 branch_problem=$4 snapshot_run=${5:-} batch_key=${6:-} known_sha=${7:-} out="" run_id="" rc=0 step active=false daemon=""
+  local snap_file="" snap_loaded=0 snap_choice="" batch_ok=0 snap_head="" run_head=""
   if [ -n "$branch" ] && [ -z "$branch_problem" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
-    if [ -n "$batch_key" ] && [ -n "${HEARTBEAT_NM_BATCH_DIR:-}" ] && [ -f "$HEARTBEAT_NM_BATCH_DIR/$batch_key.ok" ]; then
-      NM_SNAPSHOT_STATUS_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.status")
-      NM_SNAPSHOT_OVERVIEW_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.overview")
-      NM_SNAPSHOT_SELECTED_ID=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.selected_id")
-      NM_SNAPSHOT_SELECTED_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.selected")
-      batch_ok=1
-    else
+    if [ -n "$batch_key" ] && [ -n "${HEARTBEAT_NM_BATCH_DIR:-}" ] \
+      && [ -f "$HEARTBEAT_NM_BATCH_DIR/$batch_key.ok" ] \
+      && [ -f "$HEARTBEAT_NM_BATCH_DIR/$batch_key.meta" ]; then
+      local _bmeta
+      _bmeta=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.meta")
+      case "$_bmeta" in
+        "${wt}	${branch}	$(fm_nm_state_db "$wt")	"*)
+          NM_SNAPSHOT_STATUS_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.status")
+          NM_SNAPSHOT_OVERVIEW_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.overview")
+          NM_SNAPSHOT_SELECTED_ID=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.selected_id")
+          NM_SNAPSHOT_SELECTED_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.selected")
+          batch_ok=1
+          ;;
+      esac
+    fi
+    if [ "$batch_ok" -eq 0 ]; then
       snap_file=$(fm_nm_status_snapshot_path "$STATE")
       if fm_nm_snapshot_load_worktree "$wt" "$branch" "$FM_HEARTBEAT_NM_TIMEOUT" 50 "$snap_file" </dev/null; then
         batch_ok=1
       fi
     fi
-    if [ "$batch_ok" -eq 1 ] \
-      && { [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT" \
-        || fm_run_timed_fn "$FM_HEARTBEAT_READ_TIMEOUT" fm_nm_head_matches_worktree "$wt" \
-          "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")" 2>/dev/null </dev/null; }; then
-      snap_loaded=1
+    if [ "$batch_ok" -eq 1 ]; then
+      if [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT"; then
+        snap_loaded=1
+      else
+        snap_head=$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")
+        if { [ -n "$known_sha" ] && [ "$snap_head" = "$known_sha" ]; } \
+          || fm_run_timed_fn "$FM_HEARTBEAT_READ_TIMEOUT" fm_nm_head_matches_worktree "$wt" "$snap_head" 2>/dev/null </dev/null; then
+          snap_loaded=1
+        fi
+      fi
     fi
   fi
   if [ "$snap_loaded" -eq 1 ]; then
@@ -708,11 +857,13 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
     fi
   fi
   if ! fm_nm_run_is_pipeline_owned_active "$out" \
-    && ! { fm_nm_run_is_executing "$out" && [ "$daemon" != down ]; } \
-    && ! heartbeat_read "task $id run head" fm_nm_head_matches_worktree "$wt" \
-      "$(fm_nm_strip_quotes "$(fm_nm_field "$out" head)")"; then
-    heartbeat_unknown "no-mistakes run code identity unverified"
-    return 0
+    && ! { fm_nm_run_is_executing "$out" && [ "$daemon" != down ]; }; then
+    run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$out" head)")
+    if { [ -z "$known_sha" ] || [ "$run_head" != "$known_sha" ]; } \
+      && ! heartbeat_read "task $id run head" fm_nm_head_matches_worktree "$wt" "$run_head"; then
+      heartbeat_unknown "no-mistakes run code identity unverified"
+      return 0
+    fi
   fi
   step=$(fm_nm_table_column "$out" active_steps step | head -1)
   if [ "$daemon" = down ]; then
@@ -778,44 +929,30 @@ heartbeat_select_run() {  # <id> <worktree> <branch> <reason the worktree branch
   printf '%s\n' "$run_id"
 }
 
-heartbeat_task_row() {  # <snapshot-task-json> [<batch-key>]
+heartbeat_task_row() {  # <tab/x1f-extracted-task-fields-line>
   local wt_branch wt_branch_rc branch_problem
-  local task_json=$1 batch_key=${2:-} id wt branch backend target exists remote harness spawn_gen kind snapshot_run='' transcript=
+  local task_fields=$1 id wt branch backend target exists remote harness spawn_gen kind snapshot_run='' transcript=
+  local terminal_json stage_json pr_head_json open_decisions_json
   local transcript_rc=0 ambiguous_transcript='' no_worktree='no worktree'
   local turn_json context_json output_json
   local pane_backend='' pane_target='' pane_label=''
   local session composer=unknown last_commit last_push nm_json sha tbase br_json
-  local _fields
-  _fields=$(printf '%s' "$task_json" | jq -r '
-    [
-      (.id // ""),
-      (.paths.worktree.path // ""),
-      (.branch // ""),
-      (.backend // ""),
-      (.endpoint.target // ""),
-      (if .endpoint.exists == null then "" else (.endpoint.exists | tostring) end),
-      (.remote.host // ""),
-      (.harness // ""),
-      (.spawn_gen // ""),
-      (.kind // ""),
-      (if .current_state.source == "run-step" then
-        ((.current_state.detail // "") | split(" · ")
-          | if length > 1 and (last | startswith("pr=")) then .[:-1] else . end
-          | last // "")
-        | if test("^run: [0-9A-Za-z]+$") then sub("^run: "; "") else "" end
-      else "" end)
-    ] | map(gsub("[\r\n\t]"; " ")) | join("\u001f")
-  ') || return 1
-  IFS=$'\x1f' read -r id wt branch backend target exists remote harness spawn_gen kind snapshot_run <<< "$_fields"
+  local _tt_metrics='' _tt_ts='' _tt_epoch='' _tt_tok='' _tt_preloaded=''
+  IFS=$'\x1f' read -r id wt branch backend target exists remote harness spawn_gen kind snapshot_run terminal_json stage_json pr_head_json open_decisions_json <<< "$task_fields"
+  [ -n "$id" ] || return 1
   if [ -n "$remote" ]; then
     wt=
     no_worktree='worktree is on remote host'
   fi
+  local transcript_info='' transcript_mtime=''
   if [ "$harness" = claude ] && [ -n "$wt" ]; then
-    transcript=$(heartbeat_local_read "task $id transcript" heartbeat_worktree_transcript "$wt" "$spawn_gen") || transcript_rc=$?
+    transcript_info=$(heartbeat_local_read "task $id transcript" heartbeat_worktree_transcript_info "$wt" "$spawn_gen") || transcript_rc=$?
     if [ "$transcript_rc" -eq 2 ]; then
       ambiguous_transcript='ambiguous transcript'
       transcript=
+    elif [ "$transcript_rc" -eq 0 ] && [ -n "$transcript_info" ]; then
+      transcript_mtime=${transcript_info%%$'\t'*}
+      transcript=${transcript_info#*$'\t'}
     fi
   fi
   if [ -n "$ambiguous_transcript" ]; then
@@ -825,20 +962,41 @@ heartbeat_task_row() {  # <snapshot-task-json> [<batch-key>]
   elif [ -n "$transcript" ]; then
     tbase=${transcript##*/}
     session=$(printf '{"id":%s}\n' "$(heartbeat_json_str "${tbase%.jsonl}")")
-    turn_json=$(heartbeat_turn_json "task $id" "$transcript")
-    output_json=$(heartbeat_last_output_json "$target" "$transcript" "$spawn_gen" "$kind")
+    if _tt_metrics=$(heartbeat_local_read "task $id last turn" heartbeat_transcript_metrics "$transcript"); then
+      IFS=$'\x1f' read -r _tt_ts _tt_epoch _tt_tok <<< "$_tt_metrics"
+      turn_json=$(heartbeat_turn_json_from_metrics "$_tt_ts" "$_tt_epoch")
+      _tt_preloaded=preloaded
+    else
+      turn_json=$(heartbeat_unknown "transcript had no readable turn boundary")
+    fi
+    output_json=$(heartbeat_last_output_json "$target" "$transcript" "$spawn_gen" "$kind" "" "$transcript_mtime")
   else
     session=$(heartbeat_unknown "no readable session for this harness and worktree")
-    turn_json=$(heartbeat_turn_json "task $id" "$transcript")
+    turn_json=$(heartbeat_unknown "no transcript found")
     output_json=$(heartbeat_last_output_json "$target" "$transcript" "$spawn_gen" "$kind")
   fi
+  local pane_pair='' pane_percent='' pane_preloaded=''
   if [ "$exists" = true ] && [ -z "$remote" ] && [ -n "$backend" ] && [ -n "$target" ]; then
-    composer=$(heartbeat_read "task $id composer" fm_backend_composer_state "$backend" "$target" "fm-$id") || composer=unknown
-    pane_backend=$backend
-    pane_target=$target
-    pane_label=fm-$id
+    if [ "$backend" = tmux ]; then
+      if pane_pair=$(heartbeat_read "task $id composer" heartbeat_tmux_composer_and_context "$target" "fm-$id"); then
+        composer=${pane_pair%%$'\t'*}
+        pane_percent=${pane_pair#*$'\t'}
+        pane_preloaded=preloaded
+      else
+        composer=unknown
+      fi
+    else
+      composer=$(heartbeat_read "task $id composer" fm_backend_composer_state "$backend" "$target" "fm-$id") || composer=unknown
+      pane_backend=$backend
+      pane_target=$target
+      pane_label=fm-$id
+    fi
   fi
-  context_json=$(heartbeat_context_json "task $id" "$transcript" "$pane_backend" "$pane_target" "$pane_label")
+  if [ "$pane_preloaded" = preloaded ]; then
+    context_json=$(heartbeat_context_json "task $id" "$transcript" "" "" "" preloaded "$pane_percent" "$_tt_preloaded" "$_tt_tok")
+  else
+    context_json=$(heartbeat_context_json "task $id" "$transcript" "$pane_backend" "$pane_target" "$pane_label" "" "" "$_tt_preloaded" "$_tt_tok")
+  fi
   if [ -n "$ambiguous_transcript" ]; then
     context_json=$(printf '%s' "$context_json" | jq --arg reason "$ambiguous_transcript" '.used_tokens = {unknown:true,reason:$reason}')
   fi
@@ -880,68 +1038,74 @@ heartbeat_task_row() {  # <snapshot-task-json> [<batch-key>]
     else
       last_push=$(heartbeat_last_push_json "$id" "$wt" "$branch")
     fi
-    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem" "$snapshot_run" "$batch_key")
+    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem" "$snapshot_run" "$id" "$sha")
   fi
-  printf '%s' "$task_json" | jq -c \
-    --argjson session "$session" \
-    --argjson last_turn "$turn_json" \
-    --arg composer "${composer:-unknown}" \
-    --argjson context_left "$context_json" \
-    --argjson last_commit "$last_commit" \
-    --argjson last_push "$last_push" \
-    --argjson no_mistakes_run "$nm_json" \
-    --argjson last_output_time "$output_json" \
-    --argjson inbox "$(heartbeat_inbox_unhandled "$id")" '
-    def u(r): {unknown:true,reason:r};
-    {
-      id:.id,
-      terminal:{
-        backend:(.backend // u("no backend recorded")),
-        target:(.endpoint.target // u("no endpoint recorded")),
-        exists:(if (.endpoint.exists | type) == "boolean" then .endpoint.exists else u("endpoint not read") end)
-      },
-      session:$session,
-      last_turn:$last_turn,
-      composer_state:$composer,
-      context_left:$context_left,
-      stage:{state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null)},
-      last_commit:$last_commit,
-      last_push:$last_push,
-      pr_head:(.pr.head // (if .pr.url then u("PR head not recorded") else null end)),
-      no_mistakes_run:$no_mistakes_run,
-      last_output_time:$last_output_time,
-      open_asks:{decisions:(.hints.open_decisions // u("open decisions not read")),inbox_unhandled:$inbox}
-    }'
+  printf '{"id":%s,"terminal":%s,"session":%s,"last_turn":%s,"composer_state":%s,"context_left":%s,"stage":%s,"last_commit":%s,"last_push":%s,"pr_head":%s,"no_mistakes_run":%s,"last_output_time":%s,"open_asks":{"decisions":%s,"inbox_unhandled":%s}}\n' \
+    "$(heartbeat_json_str "$id")" "$terminal_json" "$session" "$turn_json" \
+    "$(heartbeat_json_str "${composer:-unknown}")" "$context_json" "$stage_json" \
+    "$last_commit" "$last_push" "$pr_head_json" "$nm_json" "$output_json" \
+    "$open_decisions_json" "$(heartbeat_inbox_unhandled "$id")"
 }
 
 heartbeat_preload_nm_batch() {
-  local batch_in='' idx=0 wt branch remote db_path snap_file
+  local batch_in='' id wt branch _b _t _e remote _rest db_path snap_file
   HEARTBEAT_NM_BATCH_DIR=""
   [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
   [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
   [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
-  while IFS=$'\x1f' read -r wt branch remote; do
+  [ -f "$HEARTBEAT_WORK/task-fields" ] || return 0
+  HEARTBEAT_NM_BATCH_DIR="$HEARTBEAT_WORK/nm-batch"
+  while IFS=$'\x1f' read -r id wt branch _b _t _e remote _rest; do
     [ "$SECONDS" -lt "$FM_HEARTBEAT_DEADLINE" ] || return 0
-    if [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
+    if [ -n "$id" ] && [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
+      if [ -f "$HEARTBEAT_NM_BATCH_DIR/$id.ok" ]; then
+        continue
+      fi
       db_path=$(fm_nm_state_db "$wt")
       if [ -f "$db_path" ] && [ -r "$db_path" ]; then
-        batch_in="${batch_in}${idx}	${wt}	${branch}	${db_path}
+        batch_in="${batch_in}${id}	${wt}	${branch}	${db_path}	50
 "
       fi
     fi
-    idx=$((idx + 1))
-  done < <(jq -r '.tasks[]? | [(.paths.worktree.path // ""), (.branch // ""), (.remote.host // "")] | join("\u001f")' "$SNAPSHOT_FILE" 2>/dev/null)
+  done < "$HEARTBEAT_WORK/task-fields"
   [ -n "$batch_in" ] || return 0
   snap_file=$(fm_nm_status_snapshot_path "$STATE")
-  HEARTBEAT_NM_BATCH_DIR="$HEARTBEAT_WORK/nm-batch"
   fm_run_timed_cmd "$FM_HEARTBEAT_NM_TIMEOUT" python3 "$FM_NM_SNAPSHOT_PY" batch \
     "$snap_file" "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" \
     "$HEARTBEAT_NM_BATCH_DIR" <<< "$batch_in" >/dev/null 2>&1 || true
 }
 
 heartbeat_collect_tasks() {
-  local line row idx=0
-  jq -c '.tasks[]?' "$SNAPSHOT_FILE" > "$HEARTBEAT_WORK/task-lines" 2>/dev/null || return 0
+  local line row
+  jq -r '
+    def u(r): {unknown:true,reason:r};
+    .tasks[]? | [
+      (.id // ""),
+      (.paths.worktree.path // ""),
+      (.branch // ""),
+      (.backend // ""),
+      (.endpoint.target // ""),
+      (if .endpoint.exists == null then "" else (.endpoint.exists | tostring) end),
+      (.remote.host // ""),
+      (.harness // ""),
+      (.spawn_gen // ""),
+      (.kind // ""),
+      (if .current_state.source == "run-step" then
+        ((.current_state.detail // "") | split(" · ")
+          | if length > 1 and (last | startswith("pr=")) then .[:-1] else . end
+          | last // "")
+        | if test("^run: [0-9A-Za-z]+$") then sub("^run: "; "") else "" end
+      else "" end),
+      ({
+        backend:(.backend // u("no backend recorded")),
+        target:(.endpoint.target // u("no endpoint recorded")),
+        exists:(if (.endpoint.exists | type) == "boolean" then .endpoint.exists else u("endpoint not read") end)
+      } | tojson),
+      ({state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null)} | tojson),
+      ((.pr.head // (if .pr.url then u("PR head not recorded") else null end)) | tojson),
+      ((.hints.open_decisions // u("open decisions not read")) | tojson)
+    ] | map(gsub("[\r\n\t]"; " ")) | join("\u001f")
+  ' "$SNAPSHOT_FILE" > "$HEARTBEAT_WORK/task-fields" 2>/dev/null || return 0
   heartbeat_preload_nm_batch
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -949,13 +1113,12 @@ heartbeat_collect_tasks() {
       heartbeat_note_failure "deadline of ${FM_HEARTBEAT_DEADLINE}s hit before every task was read"
       return 0
     fi
-    if row=$(heartbeat_task_row "$line" "$idx" </dev/null); then
+    if row=$(heartbeat_task_row "$line" </dev/null); then
       printf '%s\n' "$row" >> "$HEARTBEAT_WORK/rows"
     else
       heartbeat_note_failure "a task row could not be assembled"
     fi
-    idx=$((idx + 1))
-  done < "$HEARTBEAT_WORK/task-lines"
+  done < "$HEARTBEAT_WORK/task-fields"
 }
 
 # Rows the run did not finish come from the snapshot with every read unknown, so

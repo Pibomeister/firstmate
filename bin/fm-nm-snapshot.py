@@ -862,15 +862,17 @@ def cmd_batch(argv) -> int:
     quiet_cache = {}
     snap_cache = {}
     overview_cache = {}
+    runs_list_cache = {}
 
     for raw_line in sys.stdin:
         line = raw_line.rstrip("\r\n")
         if not line:
             continue
         parts = line.split("\t")
-        if len(parts) != 4:
+        if len(parts) not in (4, 5):
             continue
-        key, wt, branch, database = parts
+        key, wt, branch, database = parts[:4]
+        runs_limit = int(parts[4]) if len(parts) == 5 and parts[4].isdigit() else 50
         if not re.fullmatch(r"[A-Za-z0-9_-]+", key) or not wt or not branch or not database:
             continue
         if not os.path.isfile(database) or not os.access(database, os.R_OK):
@@ -906,11 +908,28 @@ def cmd_batch(argv) -> int:
                 overview_cache[ov_key] = format_overview(repos[repo_id], repo_runs)
             overview_out = overview_cache[ov_key]
 
+            rl_key = (db_real, repo_id, runs_limit)
+            if rl_key not in runs_list_cache:
+                rl_lines = []
+                for r in repo_runs[:runs_limit]:
+                    ov_st = overview_status_word(r["status"])
+                    br = r["branch"]
+                    sha7 = r["head_sha"][:7]
+                    dt_str = format_created_at(r.get("created_at"))
+                    pr = (r.get("pr_url") or "").strip()
+                    if pr.startswith("https://"):
+                        rl_lines.append(f"{ov_st} {br} {sha7} {dt_str} {pr}")
+                    else:
+                        rl_lines.append(f"{ov_st} {br} {sha7} {dt_str}")
+                runs_list_cache[rl_key] = "\n".join(rl_lines)
+            runs_list_out = runs_list_cache[rl_key]
+
             branch_runs = [r for r in repo_runs if r["branch"] == branch]
             if not branch_runs:
                 status_out = f"current_branch: {json.dumps(branch, ensure_ascii=False)}\nruns_on_current_branch: 0"
                 selected_id = ""
                 selected_out = ""
+                ci_log_out = ""
             else:
                 selected_run = branch_runs[0]
                 selected_id = selected_run["id"]
@@ -921,12 +940,16 @@ def cmd_batch(argv) -> int:
                 ]
                 status_run = active_branch_runs[0] if active_branch_runs else selected_run
                 status_out = format_run_detail(status_run, step_quiet_after, now)
+                ci_log_out = read_ci_log_marker(selected_run, db_real)
 
             for suffix, val in (
                 ("status", status_out),
                 ("overview", overview_out),
                 ("selected_id", selected_id),
                 ("selected", selected_out),
+                ("runs_list", runs_list_out),
+                ("ci_log", ci_log_out),
+                ("meta", f"{wt}\t{branch}\t{database}\t{runs_limit}"),
             ):
                 with open(os.path.join(out_dir, f"{key}.{suffix}"), "w", encoding="utf-8") as fh:
                     fh.write(val)
@@ -934,6 +957,152 @@ def cmd_batch(argv) -> int:
                 fh.write("1\n")
         except Exception:
             continue
+    return 0
+
+
+def cmd_ready_pr_preload(argv) -> int:
+    snapshot_file, schema_ver_s, user_ver_s, ttl_s, out_dir = argv
+    expected_schema_ver = int(schema_ver_s)
+    expected_user_ver = int(user_ver_s)
+    ttl = float(ttl_s)
+    os.makedirs(out_dir, exist_ok=True)
+    quiet_cache = {}
+    snap_cache = {}
+    db_conns = {}
+
+    def get_repo_bundle(wt: str, db_real: str):
+        git_layout = resolve_git_layout(wt)
+        candidates = get_worktree_candidates(wt, git_layout)
+        cached_bundle = snap_cache.get(db_real)
+        if cached_bundle is not None:
+            c_repos, c_entries, c_now = cached_bundle
+            cid = resolve_repo_id(c_repos, candidates, git_layout)
+            if cid and cid in c_entries:
+                return c_repos, cid, c_entries[cid], c_now
+        repos, repo_id, repo_runs, now = load_or_capture_repo(
+            wt, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl
+        )
+        if not repo_id or repo_runs is None:
+            return None, None, None, now
+        if db_real not in snap_cache:
+            snap_cache[db_real] = (repos, {}, now)
+        snap_cache[db_real][1][repo_id] = repo_runs
+        return repos, repo_id, repo_runs, now
+
+    def preload_live_runs(run_dir: str, database: str, db_real: str, repo_runs: list,
+                          step_quiet_after: float, now: float) -> None:
+        for r in repo_runs:
+            try:
+                if overview_status_word(r["status"]) not in ("pending", "running"):
+                    continue
+                rid = r["id"]
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", rid):
+                    continue
+                if not isinstance(r.get("steps"), list):
+                    continue
+                detail = format_run_detail(r, step_quiet_after, now)
+                with open(os.path.join(out_dir, f"run.{rid}.status"), "w", encoding="utf-8") as fh:
+                    fh.write(detail)
+                with open(os.path.join(out_dir, f"run.{rid}.meta"), "w", encoding="utf-8") as fh:
+                    fh.write(f"{run_dir}\t{database}")
+                with open(os.path.join(out_dir, f"run.{rid}.status.ok"), "w", encoding="utf-8") as fh:
+                    fh.write("1\n")
+                ci_marker = read_ci_log_marker(r, db_real)
+                if ci_marker:
+                    with open(os.path.join(out_dir, f"run.{rid}.ci_log"), "w", encoding="utf-8") as fh:
+                        fh.write(ci_marker)
+                    with open(os.path.join(out_dir, f"run.{rid}.ci_log.ok"), "w", encoding="utf-8") as fh:
+                        fh.write("1\n")
+            except Exception:
+                continue
+
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.rstrip("\r\n")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 4:
+                continue
+            key, name, clone, database = parts
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", key) or not name or not clone or not database:
+                continue
+            if not os.path.isfile(database) or not os.access(database, os.R_OK):
+                continue
+            try:
+                db_real = os.path.realpath(database)
+                if db_real not in quiet_cache:
+                    quiet_cache[db_real] = load_step_quiet_warning(db_real)
+                step_quiet_after = quiet_cache[db_real]
+
+                repos, repo_id, repo_runs, now = get_repo_bundle(clone, db_real)
+                if not repo_id or repo_runs is None:
+                    continue
+                gate_repo = repos[repo_id]
+                overview_out = format_overview(gate_repo, repo_runs)
+                with open(os.path.join(out_dir, f"{key}.overview"), "w", encoding="utf-8") as fh:
+                    fh.write(overview_out)
+                with open(os.path.join(out_dir, f"{key}.meta"), "w", encoding="utf-8") as fh:
+                    fh.write(f"{clone}\t{database}")
+                with open(os.path.join(out_dir, f"{key}.ok"), "w", encoding="utf-8") as fh:
+                    fh.write("1\n")
+
+                preload_live_runs(clone, database, db_real, repo_runs, step_quiet_after, now)
+
+                if os.path.isabs(gate_repo):
+                    try:
+                        conn = db_conns.get(db_real)
+                        if conn is None:
+                            conn = connect_ro(db_real)
+                            db_conns[db_real] = conn
+                        repo_u = conn.execute(
+                            "SELECT upstream_url FROM repos WHERE working_path = ?",
+                            (gate_repo,),
+                        ).fetchall()
+                        if len(repo_u) == 1:
+                            sib_rows = conn.execute(
+                                "SELECT repos.working_path, runs.id, runs.branch, runs.status, runs.head_sha FROM runs "
+                                "JOIN repos ON repos.id = runs.repo_id WHERE repos.upstream_url = ? AND repos.working_path != ? "
+                                "AND runs.status IN ('pending', 'running') "
+                                "ORDER BY repos.working_path, runs.created_at DESC, runs.id DESC",
+                                (repo_u[0][0], gate_repo),
+                            ).fetchall()
+                            valid_sibs = True
+                            out_sibs = []
+                            sib_paths = []
+                            for row in sib_rows:
+                                if (not all(isinstance(v, str) for v in row) or not os.path.isabs(row[0])
+                                        or re.search(r"[\t\n]", row[0]) or not re.fullmatch(r"[A-Za-z0-9_-]+", row[1])
+                                        or re.search(r"[\t\n]", row[2]) or not re.fullmatch(r"[a-fA-F0-9]{7,40}", row[4])):
+                                    valid_sibs = False
+                                    break
+                                if not row[0].endswith("/projects/" + name):
+                                    out_sibs.append("\t".join(row))
+                                    if row[0] not in sib_paths:
+                                        sib_paths.append(row[0])
+                            if valid_sibs:
+                                with open(os.path.join(out_dir, f"{key}.siblings"), "w", encoding="utf-8") as fh:
+                                    fh.write("\n".join(out_sibs) + ("\n" if out_sibs else ""))
+                                with open(os.path.join(out_dir, f"{key}.siblings.ok"), "w", encoding="utf-8") as fh:
+                                    fh.write("1\n")
+                                for sp in sib_paths:
+                                    if os.path.isdir(sp):
+                                        try:
+                                            _, s_rid, s_runs, s_now = get_repo_bundle(sp, db_real)
+                                            if s_rid and s_runs is not None:
+                                                preload_live_runs(sp, database, db_real, s_runs, step_quiet_after, s_now)
+                                        except Exception:
+                                            continue
+                    except (OSError, sqlite3.Error, ValueError):
+                        pass
+            except Exception:
+                continue
+    finally:
+        for conn in db_conns.values():
+            try:
+                conn.close()
+            except Exception:
+                pass
     return 0
 
 
@@ -953,6 +1122,8 @@ def main() -> int:
             return cmd_ci_log(args)
         if sub == "batch" and len(args) == 5:
             return cmd_batch(args)
+        if sub == "ready-pr-preload" and len(args) == 5:
+            return cmd_ready_pr_preload(args)
         return 1
     except Exception:
         return 1
