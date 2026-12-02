@@ -28,7 +28,10 @@
 #
 # The stricter of intake_class and final_class decides the switch class and
 # size limits. Before merge the run must report outcome checks-passed with
-# every non-ci step completed; ci keeps monitoring the open PR.
+# every non-ci step completed; ci keeps monitoring the open PR. The run's
+# no-mistakes step records ($NM_HOME/state.sqlite, read-only) must carry no
+# override, skip or approval reason on any step. A merge-queue placement is
+# not a landing.
 #
 # The private config's positive scope and LOW-yellow limits are deliberately
 # narrow; unknown code paths go to human review. Red paths, deletion SQL, a
@@ -58,7 +61,7 @@ refuse() {
 [ "$#" -eq 2 ] || refuse 'usage: fm-merge-gate.sh <ticket-id> <PR URL>'
 TICKET_ID=$1
 PR_URL=$2
-for tool in jq gh-axi no-mistakes shasum; do
+for tool in jq gh-axi no-mistakes shasum sqlite3; do
   command -v "$tool" >/dev/null 2>&1 || refuse "missing $tool"
 done
 [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
@@ -221,23 +224,22 @@ printf '%s\n' "$pipeline" | grep -Fqx "  pr: \"$PR_URL\"" || refuse 'pipeline fo
 printf '%s\n' "$pipeline" | grep -Fqx '  status: completed' || refuse 'pipeline not complete'
 printf '%s\n' "$pipeline" | grep -Fqx 'outcome: checks-passed' || refuse 'pipeline outcome not clean'
 printf '%s\n' "$pipeline" | grep -Eq '^  findings: .*awaiting' && refuse 'pipeline has unresolved findings'
-printf '%s\n' "$pipeline" | awk '
-  /^  steps\[[0-9]+\]/ { in_steps=1; next }
-  in_steps && /^    / { n++; split($0, a, ","); if (a[1] ~ /^    ci$/) ci=1; else if (a[2] != "completed") bad=1; next }
-  in_steps { in_steps=0 }
-  END { exit !(n >= 9 && ci && !bad) }
-' || refuse 'pipeline steps incomplete or waived'
+NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
+[ -f "$NM_DB" ] || refuse 'no-mistakes step records unreadable'
+steps=$(sqlite3 -readonly "$NM_DB" "SELECT count(*), sum(step_name = 'ci'), sum(step_name != 'ci' AND status != 'completed'), sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != '') FROM step_results WHERE run_id = '$RUN_ID'" 2>/dev/null) || refuse 'no-mistakes step records unreadable'
+case "$steps" in [0-9]*'|1|0|0') [ "${steps%%|*}" -ge 9 ] || refuse 'pipeline steps incomplete or waived' ;; *) refuse 'pipeline steps incomplete or waived' ;; esac
 
 "$SCRIPT_DIR/fm-merge-review.sh" covers "$PR_URL" >/dev/null 2>&1 || refuse 'merge review not configured'
 review=$("$SCRIPT_DIR/fm-merge-review.sh" check "$PR_URL" --head "$HEAD" 2>/dev/null) || refuse 'merge review not approved'
 [ "$review" = "merge-review: approved head=$HEAD" ] || refuse 'merge review verdict not approved'
 
 read_vetoes() {
-  local reviews comments
+  local reviews comments inline
   reviews=$(api_read "$PR_API/reviews?per_page=100") || return 1
   comments=$(api_read "/repos/$REPO/issues/$PR_NUMBER/comments?per_page=100") || return 1
-  printf '%s' "$reviews" | jq -e 'type == "array" and length < 100 and all(.state != "CHANGES_REQUESTED" or .user.type == "Bot")' >/dev/null 2>&1 || return 1
-  printf '%s' "$comments" | jq -e 'type == "array" and length < 100 and all((.user.type == "Bot") or ((.body // "") | test("\\bhold\\b"; "i") | not))' >/dev/null 2>&1 || return 1
+  inline=$(api_read "$PR_API/comments?per_page=100") || return 1
+  printf '%s' "$reviews" | jq -e 'type == "array" and length < 100 and all(.user.type == "Bot" or (.state != "CHANGES_REQUESTED" and ((.body // "") | test("\\bhold\\b"; "i") | not)))' >/dev/null 2>&1 || return 1
+  printf '%s\n%s' "$comments" "$inline" | jq -e -s 'length == 2 and all(type == "array" and length < 100 and all((.user.type == "Bot") or ((.body // "") | test("\\bhold\\b"; "i") | not)))' >/dev/null 2>&1 || return 1
 }
 read_vetoes || refuse 'human review or hold veto'
 
@@ -255,10 +257,11 @@ now=$(read_switch)
 [ "$now" = "$switch" ] || refuse 'automerge changed before merge'
 [ "$(shasum -a 256 "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
 [ "$(shasum -a 256 "$record_path" | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
-if ! FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
+if ! merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
   FM_PR_MERGE_AUTOMERGE_RECORD="$record_path" FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$record_hash" \
-  "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" >/dev/null 2>&1; then
+  "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>/dev/null); then
   refuse 'pinned merge command failed'
 fi
+printf '%s\n' "$merged" | grep -Fq "verified: $PR_URL is merged (state=MERGED, merged=true," || refuse 'merge not confirmed landed'
 printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"

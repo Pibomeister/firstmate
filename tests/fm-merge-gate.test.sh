@@ -11,7 +11,7 @@ URL=https://github.com/example/repo/pull/7
 
 make_case() {
   local name=$1 dir="$TMP_ROOT/$1" hash
-  mkdir -p "$dir/bin" "$dir/fakebin" "$dir/home/config" "$dir/home/state" "$dir/home/data/bug-bot/handoff/merge" "$dir/home/data/task-1"
+  mkdir -p "$dir/bin" "$dir/fakebin" "$dir/home/config" "$dir/home/state" "$dir/home/data/bug-bot/handoff/merge" "$dir/home/data/task-1" "$dir/nm"
   cat > "$dir/home/config/merge-gate.json" <<'JSON'
 {"schema":"fm-merge-gate-config.v1","repository":"example/repo","ticket_prefix":"TKT","base_branch":"main","closing_keyword":"Closes","check_app_id":42,"checks":["ci","integration"],"red_paths":["(^|/)auth/","billing"],"allowed_paths":["^ui/.*\\.css$","^docs/.*\\.md$"],"binary_paths":[],"green_max_lines":400,"green_max_files":10,"yellow_max_lines":100,"yellow_max_files":3}
 JSON
@@ -25,7 +25,11 @@ SH
   cat > "$dir/bin/fm-pr-merge.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_CASE/merge-calls"
-echo merged
+if [ -e "$FM_TEST_CASE/merge-queued" ]; then
+  echo "verified: $2 is queued (state=OPEN, merged=false, isInMergeQueue=true)"
+else
+  echo "verified: $2 is merged (state=MERGED, merged=true, isInMergeQueue=false)"
+fi
 SH
   cat > "$dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
@@ -33,6 +37,7 @@ for arg in "$@"; do case "$arg" in /repos/*) path=$arg ;; esac; done
 case "$path" in
   */pulls/7/files*) cat "$FM_TEST_CASE/files.json" ;;
   */pulls/7/reviews*) cat "$FM_TEST_CASE/reviews.json" ;;
+  */pulls/7/comments*) cat "$FM_TEST_CASE/inline.json" ;;
   */issues/7/comments*) cat "$FM_TEST_CASE/comments.json" ;;
   */check-runs*) cat "$FM_TEST_CASE/checks.json" ;;
   */pulls/7)
@@ -85,6 +90,13 @@ JSON
 JSON
   printf '[]\n' > "$dir/reviews.json"
   printf '[]\n' > "$dir/comments.json"
+  printf '[]\n' > "$dir/inline.json"
+  sqlite3 "$dir/nm/state.sqlite" "CREATE TABLE step_results (run_id TEXT, step_name TEXT, status TEXT, override_reason TEXT, skip_reason TEXT, approval_reason TEXT);
+    INSERT INTO step_results (run_id, step_name, status) VALUES
+    ('run-1','intent','completed'),('run-1','rebase','completed'),('run-1','review','completed'),
+    ('run-1','test','completed'),('run-1','document','completed'),('run-1','lint','completed'),
+    ('run-1','push','completed'),('run-1','pr','completed'),('run-1','ci','running'),
+    ('run-2','review','completed');"
   cat > "$dir/pipeline.toon" <<TOON
 run:
   id: "run-1"
@@ -109,7 +121,7 @@ TOON
 
 run_gate() {
   local dir=$1
-  FM_TEST_CASE="$dir" FM_HOME="$dir/home" PATH="$dir/fakebin:$PATH" \
+  FM_TEST_CASE="$dir" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
     bash "$dir/bin/fm-merge-gate.sh" TKT-1 "$URL" > "$dir/output" 2>&1
 }
 
@@ -319,12 +331,21 @@ test_pipeline_state_refuses() {
   dir=$(make_case pipeline-post-merge)
   sed 's/^outcome: checks-passed$/outcome: passed/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
   expect_refusal "$dir" 'post-merge outcome is not a pre-merge pass' 'pipeline outcome not clean'
-  dir=$(make_case pipeline-step)
-  sed 's/^    lint,completed,0,1$/    lint,skipped,0,1/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
-  expect_refusal "$dir" 'non-ci step incomplete' 'pipeline steps incomplete or waived'
-  dir=$(make_case pipeline-no-ci)
-  sed '/^    ci,/d; s/steps\[9\]/steps[8]/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
-  expect_refusal "$dir" 'pipeline without ci step' 'pipeline steps incomplete or waived'
+  local sql
+  for sql in "UPDATE step_results SET status='skipped' WHERE step_name='lint'" \
+    "DELETE FROM step_results WHERE step_name='ci'" \
+    "DELETE FROM step_results WHERE run_id='run-1' AND step_name='document'" \
+    "UPDATE step_results SET override_reason='tests flaked' WHERE run_id='run-1' AND step_name='test'" \
+    "UPDATE step_results SET skip_reason='no lint' WHERE run_id='run-1' AND step_name='lint'" \
+    "UPDATE step_results SET approval_reason='approved failing test' WHERE run_id='run-1' AND step_name='test'" \
+    "DELETE FROM step_results WHERE run_id='run-1'"; do
+    dir=$(make_case "steps-$(printf '%s' "$sql" | cksum | awk '{print $1}')")
+    sqlite3 "$dir/nm/state.sqlite" "$sql"
+    expect_refusal "$dir" "step records: $sql" 'pipeline steps incomplete or waived'
+  done
+  dir=$(make_case steps-db-missing)
+  rm "$dir/nm/state.sqlite"
+  expect_refusal "$dir" 'missing step records' 'no-mistakes step records unreadable'
   dir=$(make_case review-unconfigured)
   touch "$dir/review-unconfigured"
   expect_refusal "$dir" 'merge review not configured' 'merge review not configured'
@@ -338,7 +359,18 @@ test_hold_comment_variants_refuse() {
     jq -n --arg body "$body" '[{"body":$body,"user":{"type":"User"}}]' > "$dir/comments.json"
     expect_refusal "$dir" "hold comment '$body'" 'human review or hold veto'
   done
+  dir=$(make_case review-body-hold)
+  printf '[{"state":"COMMENTED","body":"Hold, waiting on QA","user":{"type":"User"}}]\n' > "$dir/reviews.json"
+  expect_refusal "$dir" 'hold in human review body' 'human review or hold veto'
+  dir=$(make_case approved-review-hold)
+  printf '[{"state":"APPROVED","body":"LGTM but hold until Friday","user":{"type":"User"}}]\n' > "$dir/reviews.json"
+  expect_refusal "$dir" 'hold in approved review body' 'human review or hold veto'
+  dir=$(make_case inline-hold)
+  printf '[{"body":"please HOLD this line","user":{"type":"User"}}]\n' > "$dir/inline.json"
+  expect_refusal "$dir" 'hold in inline review comment' 'human review or hold veto'
   dir=$(make_case bot-hold)
+  printf '[{"state":"COMMENTED","body":"hold","user":{"type":"Bot"}}]\n' > "$dir/reviews.json"
+  printf '[{"body":"hold","user":{"type":"Bot"}}]\n' > "$dir/inline.json"
   printf '[{"body":"hold","user":{"type":"Bot"}},{"body":"holding pattern is fine","user":{"type":"User"}}]\n' > "$dir/comments.json"
   run_gate "$dir" || fail "bot hold and non-word hold: $(cat "$dir/output")"
   pass 'bot hold and holding are not human holds'
@@ -373,6 +405,14 @@ test_mid_gate_changes_refuse() {
   expect_refusal "$dir" 'record changed before merge' 'merge record changed before merge'
 }
 
+test_queued_merge_is_not_landed() {
+  local dir; dir=$(make_case merge-queued)
+  touch "$dir/merge-queued"
+  if run_gate "$dir"; then fail 'queued: gate reported success'; fi
+  [ "$(cat "$dir/output")" = 'merge-gate: refused merge not confirmed landed' ] || fail "queued: $(cat "$dir/output")"
+  pass 'merge-queue placement is not reported as merged'
+}
+
 fm_test_run \
   test_absent_switch_refuses \
   test_absent_config_refuses \
@@ -391,4 +431,5 @@ fm_test_run \
   test_pipeline_state_refuses \
   test_hold_comment_variants_refuse \
   test_red_path_case_insensitive \
-  test_mid_gate_changes_refuse
+  test_mid_gate_changes_refuse \
+  test_queued_merge_is_not_landed
