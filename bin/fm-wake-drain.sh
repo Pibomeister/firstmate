@@ -18,7 +18,7 @@
 # and liveness, then returns 124 naming phase status-open-decisions.
 # Every other presentation phase runs to completion without a bound, so a
 # large unpresented span finishes slowly rather than never.
-# Already completed sections keep their receipts; incomplete status output neve
+# Already completed sections keep their receipts; incomplete status output never
 # commits its presentation receipt. This command never acknowledges queue rows
 # without the explicit sequence/generation acknowledgement arguments.
 # Queue-lock waits retain their existing bound.
@@ -30,7 +30,7 @@
 # .wake-queue.actor-view.*) are created and removed under the queue lock, so one
 # found while taking that lock was left by a drain that died mid-write; each
 # locked drain rotates such leftovers away before doing anything else.
-# FM_STATUS_PRESENTATION_LOCK_TIMEOUT sets the positive whole-second wait fo
+# FM_STATUS_PRESENTATION_LOCK_TIMEOUT sets the positive whole-second wait for
 # presentation-path locks (default 10); queue mutation locks, acknowledgement
 # included, wait at most fm_wake_queue_lock_acquire's bound (bin/fm-wake-lib.sh)
 # and exit 1 with the state untouched past it.
@@ -41,7 +41,7 @@
 # is left intact.
 # A later drain removes a directory whose owning pid is no longer alive, which
 # covers an owner killed before its exit trap could run, unless the worker pid
-# recorded there is still alive or, with none recorded, the directory is unde
+# recorded there is still alive or, with none recorded, the directory is under
 # a minute old.
 # When the cancellable presentation runner cannot start, the drain prints a
 # WAKE DRAIN NOTE and presents without it rather than reporting a fold timeout.
@@ -97,7 +97,7 @@ case "$DRAIN_PRESENTATION_TIMEOUT" in
     ;;
 esac
 # --- per-actor consume (docs/watcher-continuity.md "Per-actor acknowledgement") --
-# main (FM_SUPERVISION_ACTOR unset or "main", via fm-lease-lib.sh's fm_lease_acto
+# main (FM_SUPERVISION_ACTOR unset or "main", via fm-lease-lib.sh's fm_lease_actor
 # - the same actor identity fm-send.sh/fm-control.sh/fm-teardown.sh already use)
 # claims every row not already granted to branch, then drains and acks only
 # that claimed set. branch (FM_SUPERVISION_ACTOR=branch, injected
@@ -113,7 +113,7 @@ esac
 # handle (the branch drains and acks exactly once per prompt, serialized by
 # its own branchChain, before the next wake can overwrite the file).
 # A row whose sequence number is not in that file is left completely
-# untouched by a branch-actor drain or ack, no matter its sequence numbe
+# untouched by a branch-actor drain or ack, no matter its sequence number
 # relative to what the branch presents or consumes - that per-row scoping,
 # not a cutoff comparison, is what makes a mixed main-only + task-local queue
 # safe to split: the branch's ack can never remove a row it was not granted,
@@ -161,7 +161,8 @@ retire_unconsumable_rows_locked() {
   [ -f "$FM_WAKE_QUEUE" ] && [ -s "$FM_WAKE_QUEUE" ] || return 0
   if DRAIN_TMP=$(mktemp "$STATE/.wake-queue.retire.XXXXXX") \
     && chmod 0600 "$DRAIN_TMP" \
-    && awk_out=$(awk -F '\t' -v keep="$DRAIN_TMP" '
+    && awk_out=$(FM_DRAIN_KEEP="$DRAIN_TMP" awk -F '\t' '
+      BEGIN { keep = ENVIRON["FM_DRAIN_KEEP"] }
       NF >= 5 && $2 ~ /^[0-9]+$/ { print > keep; kept++; next }
       { retired++; if (retired <= 20) buf = buf sprintf("wake drain:   %s\n", $0) }
       END {
@@ -268,7 +269,7 @@ consume_actor_rows_locked() {
 # ever prompts the branch (an empty eligible set means no prompt at all), and
 # the branch's own ack removes the snapshot once it consumes every granted row.
 # So a missing file with a live owner means this turn's grant was already
-# consumed, and otherwise this ran outside that handoff - a wiring bug. Eithe
+# consumed, and otherwise this ran outside that handoff - a wiring bug. Either
 # way this must fail loudly rather than silently draining or acking nothing.
 require_branch_eligible_rows() {
   rows_file_valid "$ELIGIBLE_ROWS_FILE" && return 0
@@ -316,13 +317,14 @@ esac
 # only when a guarded supervision script (fm-peek/fm-send/...) happens to run.
 # Reuse fm-guard.sh's model-aware alarm and FM_GUARD_GRACE instead of duplicating
 # its supervision verdict. Under Claude's between-turns auto-arm model, a normal
-# fire leaves a recent beacon well inside grace and stays silent mid-turn. Unde
+# fire leaves a recent beacon well inside grace and stays silent mid-turn. Under
 # the Pi extension model, a fresh beacon also stays silent during a genuinely
 # unheld-lock hand-off only while the live session proves extension ownership.
 # Persistent-watcher models still require the live identity-matched watcher.
 # Never let a guard hiccup change the drain's exit status.
 assert_watcher_liveness() {
   (
+    # shellcheck disable=SC2034 # Read by sourced bin/fm-guard.sh.
     FM_GUARD_LIB_ONLY=1
     # shellcheck source=/dev/null
     . "$SCRIPT_DIR/fm-guard.sh"
@@ -337,8 +339,10 @@ assert_watcher_liveness() {
 inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
   local cutoff=$1 prefix=$2 rows=${3:-}
   [ -s "$FM_WAKE_QUEUE" ] || return 0
-  awk -F '\t' -v cutoff="$cutoff" -v prefix="$prefix" -v rows="$rows" '
+  FM_DRAIN_PREFIX="$prefix" FM_DRAIN_ROWS="$rows" awk -F '\t' -v cutoff="$cutoff" '
     BEGIN {
+      prefix = ENVIRON["FM_DRAIN_PREFIX"]
+      rows = ENVIRON["FM_DRAIN_ROWS"]
       if (rows != "") {
         while ((getline line < rows) > 0) allowed[line] = 1
         close(rows)
@@ -597,7 +601,7 @@ EOF
 # missed. Informational `note:` lines and reserved-key resolutions are not
 # decisions; print_unread_status_section owns their one-shot surface. Runs on
 # every drain - including the empty-queue fast path - because the decision can
-# still be open even when nothing new is queued fo
+# still be open even when nothing new is queued for
 # its task this turn. The incremental wrapper bounds this scan's cost to bytes
 # appended to each task's status log since the LAST drain, not that log's whole
 # lifetime, while still never dropping an old buried decision (see
@@ -624,7 +628,7 @@ print_open_decisions_section() {
     # State the folded key on EVERY entry, "default" included. This section's
     # own hint asks the operator to pass that key to fm-send, and the note is
     # unedited worker prose that may itself carry a "[key=...]" token the key
-    # grammar reads as prose rather than a stated key. Suppressing the key fo
+    # grammar reads as prose rather than a stated key. Suppressing the key for
     # "default" left exactly one bracket token visible on such a line - the one
     # that is NOT the key - so the listing read as naming a key it had not
     # folded, and the advised command then refused. An entry must always carry
@@ -655,7 +659,7 @@ EOF
     printf 'OPEN DECISIONS: %d more omitted (byte cap)\n' "$omitted" || return 1
   fi
   # Answerer-closes hint, printed at exactly the moment an answer gets written:
-  # the send that answers a listed decision also closes it, so closure neve
+  # the send that answers a listed decision also closes it, so closure never
   # depends on the busy worker writing a matching resolved line (contract:
   # bin/fm-send.sh header).
   printf "OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'\n" || return 1
@@ -666,7 +670,7 @@ EOF
 # contradict each other - the status log says a key was resolved outright while
 # the task held for the captain is still open. Nothing here closes anything; the
 # section exists because posting the resolution alone reads as complete on the
-# status side, so the durable record can keep saying the captain owes an answe
+# status side, so the durable record can keep saying the captain owes an answer
 # with no warning at all. bin/fm-captain-hold.sh's `diverged` owns which pairs
 # count and why; this prints what it reports.
 #
@@ -728,7 +732,7 @@ EOF
 
 # Print BRANCH OUTCOMES: what the supervision host's session recorded since
 # main last drained (docs/supervision-host.md "Captain outcomes"). Off Pi this
-# presentation is what the Pi branch's transcript entries are. It runs only fo
+# presentation is what the Pi branch's transcript entries are. It runs only for
 # main, only where fm_supervision_host_outcomes_drained holds (the Pi branch
 # extension owns this path on Pi), and never while an away record exists,
 # because those outcomes wait for the return; quiet mode's record is a present
@@ -747,7 +751,7 @@ EOF
 #     mid-session cannot lose its first captain outcome. Each line names how
 #     long ago its row was recorded (the store's "recordedAgo"), because a row
 #     main never acknowledged can come back long after its situation settled
-#     (after a harness or posture switch, or an upgrade whose earlie
+#     (after a harness or posture switch, or an upgrade whose earlier
 #     presenter never advanced the read cursor), and the section asks main to
 #     check the task's current state first and reply to the captain only
 #     about outcomes still open, as if settled ones had never been listed,
@@ -764,7 +768,7 @@ EOF
 # missing, the store cannot be read or projected, the section cannot be printed, or its read
 # cursor cannot advance, the section says so on stderr and fails, and the drain exits
 # nonzero after the rest of its presentation, so a caller such as the return
-# (bin/fm-afk-return.sh) keeps its catch-up gated instead of clearing ove
+# (bin/fm-afk-return.sh) keeps its catch-up gated instead of clearing over
 # outcomes a later drain would present again.
 print_branch_outcomes_section() {
   local config rows through captain routine line seq task task_line target i
@@ -1011,7 +1015,7 @@ drain_presentation_worker() {  # [<deduped-raw-rows>]
 # A worker records its pid just after it starts, so a directory with no
 # recorded worker is removed only once it is older than a minute.
 sweep_orphan_presentation_scratch() {
-  local dir owner worke
+  local dir owner worker
   for dir in "$STATE"/.wake-drain-presentation.*.*; do
     [ -d "$dir" ] || continue
     owner=${dir#"$STATE"/.wake-drain-presentation.}
@@ -1150,8 +1154,13 @@ if [ -n "$ACK_THROUGH" ]; then
     # Delete a row only when its sequence is <= cutoff AND it is named in the
     # extension's eligible snapshot; every other row - including one whose
     # sequence is below cutoff but not in the snapshot - is kept untouched.
-    ACK_REMOVED=$(awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$ELIGIBLE_ROWS_FILE" -v out="$DRAIN_TMP" '
-      BEGIN { while ((getline line < seqs) > 0) if (line ~ /^[0-9]+$/) keep[line] = 1 }
+    ACK_REMOVED=$(FM_DRAIN_SEQS="$ELIGIBLE_ROWS_FILE" FM_DRAIN_OUT="$DRAIN_TMP" awk -F '\t' -v cutoff="$ACK_THROUGH" '
+      BEGIN {
+        seqs = ENVIRON["FM_DRAIN_SEQS"]
+        out = ENVIRON["FM_DRAIN_OUT"]
+        while ((getline line < seqs) > 0) if (line ~ /^[0-9]+$/) keep[line] = 1
+        close(seqs)
+      }
       NF < 5 || $2 !~ /^[0-9]+$/ || ($2 + 0) > (cutoff + 0) || !($2 in keep) { print > out; next }
       { removed++ }
       END { print removed + 0 }
@@ -1161,8 +1170,13 @@ if [ -n "$ACK_THROUGH" ]; then
       exit 1
     }
   else
-    ACK_REMOVED=$(awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" -v out="$DRAIN_TMP" '
-      BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
+    ACK_REMOVED=$(FM_DRAIN_SEQS="$MAIN_ROWS_FILE" FM_DRAIN_OUT="$DRAIN_TMP" awk -F '\t' -v cutoff="$ACK_THROUGH" '
+      BEGIN {
+        seqs = ENVIRON["FM_DRAIN_SEQS"]
+        out = ENVIRON["FM_DRAIN_OUT"]
+        while ((getline line < seqs) > 0) owned[line] = 1
+        close(seqs)
+      }
       NF < 5 || $2 !~ /^[0-9]+$/ || ($2 + 0) > (cutoff + 0) || !($2 in owned) { print > out; next }
       { removed++ }
       END { print removed + 0 }

@@ -1897,10 +1897,9 @@ EOF
           $rb = "" unless defined $rb;
           exit 1 unless defined($rt) && $rt ne "" && defined($ri) && $ri ne "" && defined($rp) && $rp ne "";
           exit 1 if "$rp:$rb" =~ /[^0-9:]/;
-          if (!exists $m_ident{$rt}) {
-            $m_ident{$rt} = $ri;
-            $m_backstop{$rt} = ($rb eq "" ? 0 : $rb + 0);
-          }
+          exit 1 if exists $m_ident{$rt};
+          $m_ident{$rt} = $ri;
+          $m_backstop{$rt} = ($rb eq "" ? 0 : $rb + 0);
         }
         close $mf;
       }
@@ -2581,10 +2580,9 @@ EOF
           $rb = "" unless defined $rb;
           exit 1 unless defined($rt) && $rt ne "" && defined($ri) && $ri ne "" && defined($rp) && $rp ne "";
           exit 1 if "$rp:$rb" =~ /[^0-9:]/;
-          if (!exists $m_ident{$rt}) {
-            $m_ident{$rt} = $ri;
-            $m_backstop{$rt} = ($rb eq "" ? 0 : $rb + 0);
-          }
+          exit 1 if exists $m_ident{$rt};
+          $m_ident{$rt} = $ri;
+          $m_backstop{$rt} = ($rb eq "" ? 0 : $rb + 0);
         }
         close $mf;
       }

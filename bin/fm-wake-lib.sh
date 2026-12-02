@@ -660,7 +660,7 @@ fm_lock_prepare_owner() {
   local ownerdir=$1 mypid back
   fm_current_pid mypid || return 1
   printf '%s\n' "$mypid" > "$ownerdir/pid" 2>/dev/null || return 1
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
+  IFS= read -r back < "$ownerdir/pid" 2>/dev/null || back=''
   [ "$back" = "$mypid" ] || return 1
   if [ "$_FM_LOCK_SELF_START_PID" != "$mypid" ]; then
     _FM_LOCK_SELF_START=$(fm_pid_start_time "$mypid" 2>/dev/null || true)
@@ -775,7 +775,7 @@ fm_lock_claim() {
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
+  IFS= read -r back < "$ownerdir/pid" 2>/dev/null || back=''
   if [ "$back" != "$mypid" ]; then
     fm_lock_discard_owner "$ownerdir"
     return 1
@@ -816,90 +816,9 @@ fm_lock_wait_pending_mutation() {
 }
 
 fm_lock_try_create() {
-  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir mypid
+  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir
   FM_LOCK_OWNER_DIR=
   if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
-    return 1
-  fi
-  if command -v perl >/dev/null 2>&1; then
-    fm_current_pid mypid || return 1
-    if [ "$_FM_LOCK_SELF_START_PID" != "$mypid" ]; then
-      _FM_LOCK_SELF_START=$(fm_pid_start_time "$mypid" 2>/dev/null || true)
-      _FM_LOCK_SELF_START_PID=$mypid
-    fi
-    if ownerdir=$(LC_ALL=C perl -MCwd=abs_path -MFile::Temp=tempdir -MFile::Basename=basename,dirname -e '
-      my ($lockdir, $allowed_steal, $mypid, $self_start, $scope) = @ARGV;
-      my $parent = dirname($lockdir);
-      my $base = basename($lockdir);
-      my $abs_parent = abs_path($parent);
-      exit 1 unless defined($abs_parent) && -d $abs_parent;
-      my $lock_abs = "$abs_parent/$base";
-      my $prefix = "$lock_abs.owner." . ($scope ne "" ? "$scope." : "");
-      my $ownerdir = eval { tempdir("${prefix}XXXXXX", CLEANUP => 0) };
-      exit 1 unless defined($ownerdir) && -d $ownerdir;
-      my $cleanup = sub {
-        for my $n (qw(pid fm-home pid-identity pid-start role watcher-path)) {
-          unlink "$ownerdir/$n";
-        }
-        unlink "$ownerdir/pid.tmp.$mypid";
-        rmdir $ownerdir;
-      };
-      if (-e $lockdir || -l $lockdir) { $cleanup->(); exit 1; }
-      open my $pf, ">", "$ownerdir/pid" or do { $cleanup->(); exit 1; };
-      print $pf "$mypid\n" or do { close $pf; $cleanup->(); exit 1; };
-      close $pf or do { $cleanup->(); exit 1; };
-      if ($self_start ne "") {
-        if (open my $sf, ">", "$ownerdir/pid-start") {
-          print $sf "$self_start\n";
-          close $sf;
-        }
-      }
-      if (!symlink($ownerdir, $lockdir)) {
-        my $stray = "$lockdir/" . basename($ownerdir);
-        if (-l $stray && (readlink($stray) // "") eq $ownerdir) { unlink $stray; }
-        $cleanup->();
-        exit 1;
-      }
-      if ((readlink($lockdir) // "") ne $ownerdir) {
-        $cleanup->();
-        exit 1;
-      }
-      open my $tf, ">", "$ownerdir/pid.tmp.$mypid" or do {
-        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
-        $cleanup->();
-        exit 1;
-      };
-      print $tf "$mypid\n" or do {
-        close $tf;
-        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
-        $cleanup->();
-        exit 1;
-      };
-      close $tf or do {
-        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
-        $cleanup->();
-        exit 1;
-      };
-      if (!rename("$ownerdir/pid.tmp.$mypid", "$ownerdir/pid")) {
-        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
-        $cleanup->();
-        exit 1;
-      }
-      if ((readlink($lockdir) // "") ne $ownerdir) {
-        $cleanup->();
-        exit 1;
-      }
-      my $steal = "$lockdir.steal";
-      if ((-e $steal || -l $steal) && !($allowed_steal ne "" && (readlink($steal) // "") eq $allowed_steal)) {
-        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
-        $cleanup->();
-        exit 1;
-      }
-      print "$ownerdir\n";
-    ' "$lockdir" "$allowed_steal_owner" "$mypid" "$_FM_LOCK_SELF_START" "${FM_LOCK_OWNER_SCOPE:-}" 2>/dev/null); then
-      FM_LOCK_OWNER_DIR=$ownerdir
-      return 0
-    fi
     return 1
   fi
   ownerdir=$(fm_lock_owner_dir "$lockdir") || return 1
@@ -1265,6 +1184,7 @@ fm_recovery_lock_wait() {  # <lockdir> <bound-seconds>
 _fm_recovery_marker_arm_check() {
   local marker=$1 bound=${2:-} lock line quarantine
   FM_RECOVERY_MARKER_ACTION='none'
+  # shellcheck disable=SC2034 # Retained for sourcing callers inspecting arm-check state.
   FM_RECOVERY_MARKER_QUEUED=0
   lock="${marker}.lock"
   fm_wake_queue_lock_acquire || return $?
@@ -2064,33 +1984,6 @@ fm_lock_release() {
   local lockdir=$1 pid current ownerdir
   fm_current_pid current || return 1
   if [ -L "$lockdir" ]; then
-    if command -v perl >/dev/null 2>&1; then
-      LC_ALL=C perl -MFile::Basename=dirname -e '
-        my ($lockdir, $current) = @ARGV;
-        my $owner = readlink($lockdir);
-        exit 0 unless defined($owner) && $owner ne "";
-        my $owner_path = ($owner =~ m{\A/}) ? $owner : dirname($lockdir) . "/" . $owner;
-        open my $pf, "<", "$owner_path/pid" or exit 0;
-        my $pid = <$pf>;
-        close $pf;
-        exit 0 unless defined $pid;
-        $pid =~ s/\r?\n\z//;
-        exit 0 unless $pid eq $current;
-        exit 0 unless (readlink($lockdir) // "") eq $owner;
-        unlink($lockdir) or exit 0;
-        for my $n (qw(pid fm-home pid-identity pid-start role watcher-path)) {
-          unlink "$owner_path/$n";
-        }
-        if (opendir my $dh, $owner_path) {
-          for my $e (readdir $dh) {
-            unlink "$owner_path/$e" if $e =~ /\Apid\.tmp\./;
-          }
-          closedir $dh;
-        }
-        rmdir $owner_path;
-      ' "$lockdir" "$current" 2>/dev/null || true
-      return 0
-    fi
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     [ -n "$ownerdir" ] || return 0
     IFS= read -r pid < "$ownerdir/pid" 2>/dev/null || pid=''
@@ -3822,7 +3715,7 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
       if [ "$mode" = historical ] && fm_wake_signal_reported_current "$STATE" "$path"; then
         continue
       fi
-      [ -f "$path" ] && [ -r "$path" ] && [ ! -L "$path" ] || return 1
+      [ -f "$path" ] && [ -r "$path" ] && [ ! -L "$path" ] || continue
       endpoint=
       if [ -n "$snapshot" ]; then
         task=${status_key%.status}
@@ -3841,23 +3734,23 @@ EOF
 $manifest
 EOF
     [ "${#c_files[@]}" -gt 0 ] || return 0
-    stat_out=$(_fm_status_stat_batch_lines "${c_files[@]}") || return 1
-    while IFS=$'\t' read -r dev_ino size mtime epoch birth rest; do
-      [ "$idx" -lt "${#c_files[@]}" ] || return 1
-      [ -z "${rest:-}" ] || return 1
-      size=${size//[[:space:]]/}
-      [ "$epoch" != 0 ] || birth=''
-      case "$dev_ino$birth" in *$'\t'*|*$'\n'*|'') return 1 ;; esac
-      case "$size" in ''|*[!0-9]*) return 1 ;; esac
-      if [ -n "$birth" ]; then b_ident="strong:$dev_ino:$birth"; else b_ident="weak:$dev_ino"; fi
-      c_idents+=("$b_ident")
-      c_sizes+=("$size")
-      idx=$((idx + 1))
-    done <<EOF
+    if stat_out=$(_fm_status_stat_batch_lines "${c_files[@]}"); then
+      local batch_stat_ok=1
+      while IFS=$'\t' read -r dev_ino size mtime epoch birth rest; do
+        if [ "$idx" -ge "${#c_files[@]}" ] || [ -n "${rest:-}" ]; then batch_stat_ok=0; break; fi
+        size=${size//[[:space:]]/}
+        [ "$epoch" != 0 ] || birth=''
+        case "$dev_ino$birth" in *$'\t'*|*$'\n'*|'') batch_stat_ok=0; break ;; esac
+        case "$size" in ''|*[!0-9]*) batch_stat_ok=0; break ;; esac
+        if [ -n "$birth" ]; then b_ident="strong:$dev_ino:$birth"; else b_ident="weak:$dev_ino"; fi
+        c_idents+=("$b_ident")
+        c_sizes+=("$size")
+        idx=$((idx + 1))
+      done <<EOF
 $stat_out
 EOF
-    [ "$idx" -eq "${#c_files[@]}" ] || return 1
-    LC_ALL=C perl -MFcntl=:DEFAULT -e '
+      if [ "$batch_stat_ok" -eq 1 ] && [ "$idx" -eq "${#c_files[@]}" ]; then
+        LC_ALL=C perl -MFcntl=:DEFAULT -e '
       my ($manifest, $state) = @ARGV;
       my %m_ident;
       my %m_offset;
@@ -3922,7 +3815,7 @@ EOF
           print "$prefix$hist: $skey: $l\n" or exit 1;
         }
       }
-    ' "$STATE/.status-presentation-cursor" "$STATE" <<EOF || rc=$?
+    ' "$STATE/.status-presentation-cursor" "$STATE" "${c_files[@]}" <<EOF || rc=$?
 $(
   idx=0
   while [ "$idx" -lt "${#c_files[@]}" ]; do
@@ -3931,7 +3824,9 @@ $(
   done
 )
 EOF
-    return "$rc"
+        return "$rc"
+      fi
+    fi
   fi
 
   while IFS=$(printf '\t') read -r status_key mode; do
