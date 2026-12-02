@@ -390,8 +390,8 @@ def finish_record(root, record_file, issue, task, source_key, state, reason=None
         os.link(record_file, done_path, follow_symlinks=False)
     except FileExistsError:
         raise Refusal("handoff already completed") from None
-    atomic_json(acks_dir, "records", record_file.name, ack, replace=False)
     atomic_json(root, "acks", f"{issue}.json", ack)
+    atomic_json(acks_dir, "records", record_file.name, ack, replace=False)
     record_file.unlink()
 
 
@@ -420,9 +420,10 @@ def complete(root, raw, task, state, reason):
     with os.fdopen(os.open(lock_path, flags, 0o600), "a+") as lock:
         require(stat.S_ISREG(os.fstat(lock.fileno()).st_mode), "unsafe lock")
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if os.path.lexists(root / "done" / record_file.name) or os.path.lexists(root / "acks" / "records" / record_file.name):
+        if os.path.lexists(root / "acks" / "records" / record_file.name):
             record_file.unlink()
             raise Refusal("handoff already completed; replayed outbox record cleared")
+        require(not os.path.lexists(root / "done" / record_file.name), "completion interrupted; inspect done record and acknowledgements")
         if state == "refused":
             require(reason in ("invalid-record", "ownership-changed", "duplicate", "attempt-cap", "unsafe-path"), "invalid refusal reason")
             finish_record(root, record_file, issue, task, None, state, reason)
