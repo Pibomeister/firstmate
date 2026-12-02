@@ -2059,6 +2059,32 @@ rc=1
 The refusal is a JSON error on stderr with exit 1 and empty stdout, and both client generations report `.server.compatible` and `.server.protocol` per named session, which is what the selection in `bin/backends/herdr.sh` reads.
 `tests/fm-backend-herdr.test.sh` pins the bypass, same-process same-session caching, cross-session isolation, forced reselection, and both status shapes against fakes; `tests/fm-backend-herdr-smoke.test.sh` refreshes the real status normalization against the installed binary's running lab server.
 
+The opposite order was seen on 2026-11-30 on a macOS host whose fleet server runs Herdr 0.7.4 (protocol 16, as the fleet supervisor reported it), with a newer client first on `PATH`:
+
+```sh
+which -a herdr | awk '!s[$0]++' | while read -r b; do printf '%s: ' "$b"; "$b" --version | head -1; done
+```
+
+```text
+~/.local/bin/herdr: herdr 0.8.2
+/opt/homebrew/bin/herdr: herdr 0.7.4
+```
+
+A doorbell ring was then timed with real `fm_task_inbox_ring` and the real adapter against a lab-only `herdr` stub pair: one stub refuses every operation with `protocol_mismatch` and reports `.server.compatible` false, as the 0.8.2 client was reported to, and the other maps each pane call onto a disposable tmux pane running Claude Code 2.1.332.
+The stub models the refusal shape from the measurement above; a 0.8.2 client's refusal against a 0.7.4 server was not captured here.
+Counted calls per ring, with the stale stub first on `PATH` unless noted:
+
+| Ring | Herdr calls | Calls to the stale client |
+| --- | --- | --- |
+| Before the client memo, compatible client first | 23 | 0 |
+| Before the client memo | 64 | 35 |
+| With the memo, first ring | 26 | 2 |
+| With the memo, next ring | 22 | 0 |
+
+Before the memo, every read in a command substitution lost the exported choice and paid the refusal plus two status reads again.
+On a host with a load average near 200 on 16 cores, that tripled cost pushes a ring toward its time budget.
+`tests/fm-backend-herdr.test.sh` pins the memo across subshells and processes, its `PATH` validation, its removal when reselection keeps the `PATH` client, and its absence on the happy path.
+
 ### Session directory
 
 Measured 2026-10-15 on Linux x86_64 with Herdr 0.9.5, reading only `status`: the default and an empty `sessions/probe` session under a fresh `XDG_CONFIG_HOME` with no server, then the host's running `firstmate` session.
@@ -2136,6 +2162,49 @@ FM_HERDR_SUBMIT_CONFIRM_LIVE=1 tests/fm-herdr-submit-confirm-live-e2e.test.sh
 ```text
 ok - live Herdr submit confirm: Claude Code (2.1.283 (Claude Code)) on herdr 0.9.0 proves and submits a typed /exit behind its command popup
 ```
+
+### Claude payload proof under a stalled render
+
+Measured 2026-11-30 on macOS with Claude Code 2.1.332, on a host whose load average stayed between about 190 and 300 on 16 cores.
+Claude ran in a disposable tmux server (`tmux -L fmdqlab`), and the real adapter and `fm_task_inbox_ring` reached it through the lab-only `herdr` stub described under "Client selection".
+After each `pane send-text`, the stub stopped the Claude process with `SIGSTOP` and resumed it with `SIGCONT` after a set delay, which models a render that lags behind accepted input.
+
+Observed before the fix, with a 1.5-second stop:
+
+- The single proof read, 0.3 seconds after the send, saw an empty composer.
+- The adapter pressed Ctrl+U once, read the composer as empty again, and reported `send-failed`.
+- When Claude resumed, it drew the doorbell and then applied that Ctrl+U, which deleted only the last wrapped row.
+- The head of the doorbell stayed in the composer.
+- The next ring read that head as pending text that was not its own line and skipped, so no later ring could submit it.
+
+A separate Ctrl+U into an idle, empty Claude 2.1.332 composer changed nothing on screen, so an empty read cannot show whether a press is still pending behind the draw.
+A blind clear is therefore never safe while the payload has not been drawn.
+
+Observed after the fix, with the default `FM_BACKEND_HERDR_PROOF_WAIT=3`:
+
+- With a 2-second stop, the proof re-read the composer four times over about 2.4 seconds, saw the payload, pressed Enter, and Claude started working.
+- With a 5-second stop, the proof saw no text within the wait, pressed no key, and reported `unknown`, which the ring records as rung.
+- Claude then drew the whole doorbell, and the next ring found its own complete line pending and submitted it with Enter alone.
+
+Portable regressions (they fail against the single-read proof and pass against the waiting proof):
+
+```sh
+tests/fm-backend-herdr.test.sh
+```
+
+```text
+ok - fm_backend_herdr_send_text_submit: a Claude payload drawn after an empty and a partial read is still proven and submitted
+ok - fm_backend_herdr_send_text_submit: a Claude payload never drawn within the proof wait reports unknown and presses nothing
+```
+
+The real-Herdr refresh is the fifth and sixth scenarios of the opt-in live guard, which stop the pane's Claude process just before each send.
+The fifth resumes Claude after 2 seconds; the sixth sets a 1-second proof wait and keeps Claude stopped until the composer has been checked, because on a loaded host the reads stretch the wait past any timed stop:
+
+```sh
+FM_HERDR_SUBMIT_CONFIRM_LIVE=1 tests/fm-herdr-submit-confirm-live-e2e.test.sh
+```
+
+This entry records only the tmux lab result above; refresh it with that guard's output after a real-Herdr run.
 
 ### Claude background-task exit picker
 
