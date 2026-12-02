@@ -584,7 +584,8 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
     snap_file=$(fm_nm_status_snapshot_path "$STATE")
     if fm_nm_snapshot_load_worktree "$wt" "$branch" "$FM_HEARTBEAT_NM_TIMEOUT" 50 "$snap_file" </dev/null \
       && { [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT" \
-        || fm_nm_head_matches_worktree "$wt" "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")"; }; then
+        || fm_run_timed_fn "$FM_HEARTBEAT_READ_TIMEOUT" fm_nm_head_matches_worktree "$wt" \
+          "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")" 2>/dev/null </dev/null; }; then
       snap_loaded=1
     fi
   fi

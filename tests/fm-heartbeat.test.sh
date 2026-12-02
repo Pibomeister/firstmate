@@ -1868,6 +1868,169 @@ test_weekly_allowance_reports_model_allowance_left() {
   pass "heartbeat publishes weekly model allowance left and leaves a miss unknown"
 }
 
+init_hb_nm_sqlite() {  # <db-path> <repo-path> <branch> <head> <run-id> <status> <step-name> <step-status>
+  python3 - "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" <<'PY'
+import sqlite3, sys
+db_path, repo_path, branch, head, run_id, status, step_name, step_status = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-hb', ?, 'git@example:ship.git')", (repo_path,))
+    if run_id:
+        db.execute(
+            "INSERT INTO runs VALUES (?, 'repo-hb', ?, ?, ?, '', '', '', 0, 1775000100, '')",
+            (run_id, branch, status, head),
+        )
+        if step_name:
+            db.execute(
+                "INSERT INTO step_results VALUES (?, ?, 1, ?, 100, '', '', 1775000100, 'working', '', '')",
+                (run_id, step_name, step_status),
+            )
+    db.commit()
+PY
+}
+
+test_heartbeat_no_mistakes_snapshot_reuse_and_fallbacks() {
+  local home nm log head old_head script real_git fake start elapsed
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+
+  # 1. Snapshot hit: matching snapshot_run reuses NM_SNAPSHOT_SELECTED_OUT with zero axi CLI calls.
+  home=$(make_home hb-snap-hit)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 running review running
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_DAEMON=up FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '
+    .failure == null
+    and .tasks[0].no_mistakes_run == {run_id:"01HBSNAP000000000000000001",step:"review",active:true}
+  ' "heartbeat did not reuse the SQLite snapshot for matching active run"
+  ! grep -q '^axi' "$log" || fail "heartbeat called no-mistakes axi CLI despite a valid SQLite snapshot: $(cat "$log")"
+
+  # 2. Zero-run short-circuit: branch has no runs in state.sqlite -> null with zero axi CLI calls.
+  home=$(make_home hb-snap-zero)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/other-branch "$head" \
+    01HBOTHER00000000000000001 completed review completed
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == null' \
+    "heartbeat did not short-circuit zero-run branch from SQLite snapshot"
+  ! grep -q '^axi' "$log" || fail "heartbeat called no-mistakes axi CLI for a zero-run branch in SQLite snapshot: $(cat "$log")"
+
+  # 3. snapshot_run mismatch: canned snapshot names 01OLD while SQLite has a different run -> falls back to CLI.
+  home=$(make_home hb-snap-mismatch)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 completed review completed
+  script="$home/canned-mismatch.sh"
+  jq -n --arg wt "$home/projects/ship" '{schema:"fm-fleet-snapshot.v1",generated:"2026-10-30T12:00:00Z",
+    tasks:[{id:"hb-task",branch:"fm/hb-task",harness:"claude",backend:"tmux",
+            paths:{worktree:{path:$wt}},
+            current_state:{state:"done",source:"run-step",detail:"run completed · run: 01OLD"}}]}' \
+    > "$home/canned-mismatch.json"
+  cat > "$script" <<SH
+#!/usr/bin/env bash
+cat "$home/canned-mismatch.json"
+SH
+  chmod +x "$script"
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=terminal "FAKE_NM_HEAD=$head" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == {run_id:"01OLD",step:null,active:false}' \
+    "snapshot_run mismatch did not fall back to CLI status --run"
+  grep -Fqx 'axi status --run 01OLD' "$log" || fail "snapshot_run mismatch did not invoke axi status --run via CLI: $(cat "$log")"
+
+  # 4. Active-run head mismatch falls back to CLI.
+  home=$(make_home hb-snap-head-mismatch)
+  old_head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  git -C "$home/projects/ship" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m newer
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$old_head" \
+    01HBSNAP000000000000000001 running review running
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=run "FAKE_NM_HEAD=$head" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == {run_id:"01RUN",step:"review",active:true}' \
+    "active snapshot run with mismatched head did not fall back to CLI"
+  grep -q '^axi status' "$log" || fail "active snapshot head mismatch did not call no-mistakes CLI: $(cat "$log")"
+
+  # 5. FM_CREW_STATE_NO_SNAPSHOT=1 bypasses snapshot loading in heartbeat_no_mistakes_json.
+  home=$(make_home hb-snap-bypass)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 completed review completed
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=terminal "FAKE_NM_HEAD=$head" \
+    FM_CREW_STATE_NO_SNAPSHOT=1 FM_NM_SNAPSHOT_TTL=60
+  grep -q '^axi status' "$log" || fail "FM_CREW_STATE_NO_SNAPSHOT=1 did not bypass heartbeat SQLite snapshot: $(cat "$log")"
+
+  # 6. Active-run snapshot head check is bounded by FM_HEARTBEAT_READ_TIMEOUT.
+  home=$(make_home hb-snap-head-bound)
+  old_head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  git -C "$home/projects/ship" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m newer
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$old_head" \
+    01HBSNAP000000000000000001 running review running
+  real_git=$(command -v git)
+  fake="$home/hang-git"
+  mkdir -p "$fake"
+  cat > "$fake/git" <<SH
+#!/usr/bin/env bash
+case "\$*" in *merge-base*) sleep 30 ;; esac
+exec "$real_git" "\$@"
+SH
+  chmod +x "$fake/git"
+  script="$home/canned-active.sh"
+  jq -n --arg wt "$home/projects/ship" '{schema:"fm-fleet-snapshot.v1",generated:"2026-10-30T12:00:00Z",
+    tasks:[{id:"hb-task",branch:"fm/hb-task",harness:"claude",backend:"tmux",
+            paths:{worktree:{path:$wt}},
+            current_state:{state:"working",source:"run-step",detail:"validating · run: 01RUN"}}]}' \
+    > "$home/canned-active.json"
+  cat > "$script" <<SH
+#!/usr/bin/env bash
+cat "$home/canned-active.json"
+SH
+  chmod +x "$script"
+  : > "$log"
+  start=$(date +%s)
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=run "FAKE_NM_HEAD=$old_head" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_READ_TIMEOUT=1 FM_NM_SNAPSHOT_TTL=60 "PATH=$fake:$PATH"
+  elapsed=$(( $(date +%s) - start ))
+  [ "$elapsed" -lt 15 ] || fail "active snapshot head check hung past FM_HEARTBEAT_READ_TIMEOUT (${elapsed}s)"
+  grep -Fqx 'axi status --run 01RUN' "$log" || fail "timed-out active snapshot head check did not fall back cleanly to CLI: $(cat "$log")"
+
+  pass "heartbeat SQLite snapshot reuse, zero-run short-circuit, head-check timeout bound, and CLI fallbacks work"
+}
+
 
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
@@ -1934,5 +2097,6 @@ test_derived_context_is_unknown_under_directory_overrides
 
 
 test_weekly_allowance_reports_model_allowance_left
+test_heartbeat_no_mistakes_snapshot_reuse_and_fallbacks
 
 printf 'ok - heartbeat tests passed\n'
