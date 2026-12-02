@@ -1,0 +1,23 @@
+== outbox mode 0700 (safe), one record ==
+pending exit=0
+--- watcher result when-safe-outbox ---
+when: when-safe-outbox
+status: fired
+detail: the condition held and the action exited 0
+condition_polls: 1
+action_exit: 0
+output:
+bug-bot outbox pending
+classify: fired
+
+== outbox mode 0755 (unsafe), same record ==
+handoff refused: insecure handoff permissions
+pending exit=2
+--- watcher result when-unsafe-outbox ---
+when: when-unsafe-outbox
+status: condition-error
+detail: the condition exited 2 on 2 consecutive polls; the action was not run
+condition_polls: 2
+output:
+handoff refused: insecure handoff permissions
+classify: condition-error
