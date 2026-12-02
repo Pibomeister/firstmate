@@ -11,7 +11,8 @@
 #     secondmates follow the primary's resulting commit (bin/fm-update.sh owns it).
 #   - the local-HEAD secondmate sync (bin/fm-spawn.sh on launch, bin/fm-bootstrap.sh
 #     on startup) follows the PRIMARY checkout's current default-branch commit:
-#     base_mode is that local commit, with NO fetch and no origin dependency.
+#     base_mode is that local commit, with no network or origin fetch and no
+#     origin dependency.
 #
 # A REMOTE secondmate home follows that same primary commit. Its host cannot read
 # this object store, so bin/fm-spawn.sh and bin/fm-bootstrap.sh hand the commit to
@@ -23,8 +24,9 @@
 # shared object store, so its local-HEAD sync is a purely local fast-forward
 # with no fetch. A local standalone .git clone has its own object store: when it
 # lacks the target commit, the local sync detects it explicitly and imports that
-# one commit from the primary checkout on local disk (objects only, no ref
-# mutation before safety checks) and advances under the exact same guards.
+# one commit from the primary checkout on local disk (objects only via
+# --no-write-fetch-head --refmap=, mutating neither refs nor FETCH_HEAD before
+# safety checks) and advances under the exact same guards.
 # During /updatefirstmate (base_mode "origin"), once the primary refreshes
 # origin, a local standalone clone tracking the same repository (or with no
 # origin remote) reuses that freshly fetched primary origin target locally
@@ -51,6 +53,8 @@
 SUB_HOME_MARKER="${SUB_HOME_MARKER:-.fm-secondmate-home}"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-secondmate-registry-lib.sh"
+# shellcheck source=bin/fm-role-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-role-lib.sh"
 
 # --- helpers ---------------------------------------------------------------
 
@@ -261,77 +265,15 @@ fetch_once() {
   return 1
 }
 
-# Normalize a git remote URL for same-repository comparison (local-only, no
-# network). Handles local paths, file://, https/http/ssh/git URLs, and scp-style
-# [user@]host:path so SSH and HTTPS clones of the same repository match.
-canonical_origin_identity() { # <url> <repo-dir>
-  local url=$1 repo_dir=$2 rest host path abs
-  [ -n "$url" ] || return 1
-  case "$url" in
-    file://*)
-      abs=${url#file://}
-      if [ -d "$abs" ]; then
-        abs=$(cd "$abs" 2>/dev/null && pwd -P) || true
-      fi
-      printf 'path:%s\n' "${abs%/}"
-      return 0
-      ;;
-    *://*)
-      rest=${url#*://}
-      rest=${rest%%[?#]*}
-      host=${rest%%/*}
-      [ "$host" != "$rest" ] || return 1
-      host=${host#*@}
-      host=${host%%:*}
-      path=${rest#*/}
-      while [ "$path" != "/" ] && [ "${path%/}" != "$path" ]; do
-        path=${path%/}
-      done
-      path=${path%.git}
-      [ -n "$host" ] && [ -n "$path" ] || return 1
-      printf '%s/%s\n' \
-        "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" \
-        "$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')"
-      return 0
-      ;;
-    *:*)
-      host=${url%%:*}
-      path=${url#*:}
-      case "$host" in
-        *[!A-Za-z0-9._@/-]*|*/*) ;;
-        *)
-          host=${host#*@}
-          while [ "$path" != "/" ] && [ "${path%/}" != "$path" ]; do
-            path=${path%/}
-          done
-          path=${path%.git}
-          [ -n "$host" ] && [ -n "$path" ] || return 1
-          printf '%s/%s\n' \
-            "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" \
-            "$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')"
-          return 0
-          ;;
-      esac
-      ;;
-  esac
-  case "$url" in
-    /*) abs=$url ;;
-    *) abs="$repo_dir/$url" ;;
-  esac
-  if [ -d "$abs" ]; then
-    abs=$(cd "$abs" 2>/dev/null && pwd -P) || true
-  fi
-  printf 'path:%s\n' "${abs%/}"
-}
-
 # True when <dir>'s origin URL refers to the same repository as <src>'s origin
 # URL or points directly to <src> itself (as fm-home-seed.sh creates for explicit
-# local paths).
+# local paths). Uses fm_role_remote_identity_strict so distinct ports, IPv6
+# authorities, path case, and relative local URLs never falsely collapse.
 origin_matches_import_source() { # <dir> <dir-url> <src> <src-url>
   local dir=$1 dir_url=$2 src=$3 src_url=$4 dir_id src_id src_abs
   [ -n "$dir_url" ] || return 1
   case "$dir_url" in
-    *://*|*:*)
+    *://*)
       if [ -n "$src_url" ] && [ "$dir_url" = "$src_url" ]; then
         return 0
       fi
@@ -354,23 +296,23 @@ origin_matches_import_source() { # <dir> <dir-url> <src> <src-url>
       fi
       ;;
   esac
-  dir_id=$(canonical_origin_identity "$dir_url" "$dir" || true)
+  dir_id=$(fm_role_remote_identity_strict "$dir_url" "$dir" nolocal || true)
   [ -n "$dir_id" ] || return 1
   src_abs=$(resolve_path "$src")
   [ "$dir_id" = "path:${src_abs%/}" ] && return 0
   [ -n "$src_url" ] || return 1
-  src_id=$(canonical_origin_identity "$src_url" "$src" || true)
+  src_id=$(fm_role_remote_identity_strict "$src_url" "$src" nolocal || true)
   [ -n "$src_id" ] && [ "$dir_id" = "$src_id" ]
 }
 
 # Import one commit into <dir>'s object store from local repository <src>
-# without creating or moving any branch or remote-tracking ref in <dir>
-# (objects + FETCH_HEAD only). Echoes the verified 40-char commit SHA on success.
+# without creating or moving any ref or writing FETCH_HEAD (objects only).
+# Echoes the verified 40-char commit SHA on success.
 import_local_commit() { # <dir> <src> <commit>
   local dir=$1 src=$2 commit=$3 rev src_default
   [ -n "$src" ] && [ -d "$src" ] || return 1
   ! [ "$dir" -ef "$src" ] || return 1
-  git -C "$dir" fetch --quiet --no-tags -- "$src" "$commit" >/dev/null 2>&1 || true
+  git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "$commit" >/dev/null 2>&1 || true
   rev=$(git -C "$dir" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null || true)
   if [ -n "$rev" ]; then
     printf '%s\n' "$rev"
@@ -378,10 +320,10 @@ import_local_commit() { # <dir> <src> <commit>
   fi
   # Fallback for older Git upload-pack builds that decline bare-SHA wants over
   # local transport: fetch the source default branch without a destination
-  # refspec (objects + FETCH_HEAD only) and re-verify the requested commit.
+  # refspec (objects only, no ref or FETCH_HEAD write) and re-verify the commit.
   src_default=$(default_branch "$src" 2>/dev/null || true)
   if [ -n "$src_default" ]; then
-    git -C "$dir" fetch --quiet --no-tags -- "$src" "refs/heads/$src_default" >/dev/null 2>&1 || true
+    git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "refs/heads/$src_default" >/dev/null 2>&1 || true
     rev=$(git -C "$dir" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null || true)
     if [ -n "$rev" ]; then
       printf '%s\n' "$rev"
@@ -430,10 +372,10 @@ import_fetched_origin_from() { # <dir> <src> <default> <local-rev>
   dir_url=$(git -C "$dir" remote get-url origin 2>/dev/null || true)
   if [ -z "$dir_url" ]; then
     # Origin-less standalone secondmate: import objects only without inventing a
-    # fake refs/remotes/origin/* tracking ref.
+    # fake refs/remotes/origin/* tracking ref or writing FETCH_HEAD.
     if [ "$local_rev" != "$FF_IMPORT_SRC_ORIGIN_REV" ] \
       && ! git -C "$dir" rev-parse --verify --quiet "$FF_IMPORT_SRC_ORIGIN_REV^{commit}" >/dev/null 2>&1; then
-      git -C "$dir" fetch --quiet --no-tags -- "$src" "refs/remotes/origin/$FF_IMPORT_SRC_DEFAULT" >/dev/null 2>&1 || return 1
+      git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "refs/remotes/origin/$FF_IMPORT_SRC_DEFAULT" >/dev/null 2>&1 || return 1
       git -C "$dir" rev-parse --verify --quiet "$FF_IMPORT_SRC_ORIGIN_REV^{commit}" >/dev/null 2>&1 || return 1
     fi
     FF_ORIGIN_BASE="$FF_IMPORT_SRC_ORIGIN_REV"
@@ -650,13 +592,14 @@ inspect_worktree_state() { # <dir> <ignore-seed-marker:yes|no>
 #                  path); requires an origin remote and network reachability,
 #                  unless FF_IMPORT_FROM already fetched origin in this pass and
 #                  a local standalone clone can import that exact target locally.
-#   <commit-ish> - advance to that LOCAL commit with NO origin fetch and no
+#   <commit-ish> - advance to that LOCAL commit with no origin fetch and no
 #                  network dependency (the local-HEAD secondmate sync). A linked
 #                  worktree already holds the commit in the shared object store;
 #                  when a standalone .git clone lacks it and FF_IMPORT_FROM names
 #                  the local primary checkout, that one commit is imported from
-#                  local disk (objects + FETCH_HEAD only, no ref mutation before
-#                  safety checks) and fast-forwarded under the same guards.
+#                  local disk (objects only via --no-write-fetch-head --refmap=,
+#                  mutating neither refs nor FETCH_HEAD before safety checks)
+#                  and fast-forwarded under the same guards.
 # Guards are identical in both modes: never force/merge/stash; skip a dirty or
 # wrong-branch target and leave its work untouched. An optional secondmate id
 # enables the content-equivalent divergence proof and durable marker described

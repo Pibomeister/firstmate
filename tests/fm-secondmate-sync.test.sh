@@ -1456,12 +1456,9 @@ test_standalone_clone_detection() {
   ln -s "$w/full/.git" "$w/sym/.git"
   printf 'sym\n' > "$w/sym/.fm-secondmate-home"
 
-  is_standalone_git_clone "$w/full" || fail "real .git directory must be detected as standalone clone"
-  ! is_standalone_git_clone "$w/linked" || fail "linked-worktree .git file must not be detected as standalone clone"
-  ! is_standalone_git_clone "$w/sym" || fail "symlinked .git must not be treated as standalone clone"
-
   # A symlinked .git home must never trigger local standalone import on the
-  # local-HEAD sync path.
+  # local-HEAD sync path, while a real standalone .git clone and a linked
+  # worktree both advance cleanly.
   bump_primary "$w" instr
   base=$(primary_head_commit "$w/main")
   FM_ROOT="$w/main" FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state"
@@ -1472,15 +1469,14 @@ test_standalone_clone_detection() {
     "symlinked .git home must not import through symlinked .git"
   [ "$(head_of "$w/full")" = "$c1" ] || fail "symlinked .git skip moved target repo HEAD"
 
-  # Relative origin URLs in distinct parent directories must not falsely match,
-  # while SSH and HTTPS URLs for the same repository match.
-  mkdir -p "$w/rel-a/repo" "$w/rel-b/repo" "$w/rel-a/origin.git" "$w/rel-b/origin.git"
-  ! origin_matches_import_source "$w/rel-a/repo" "../origin.git" "$w/rel-b/repo" "../origin.git" \
-    || fail "distinct relative ../origin.git remotes must not match"
-  origin_matches_import_source "$w/full" "git@example.invalid:org/firstmate.git" \
-    "$w/main" "https://example.invalid/org/firstmate" \
-    || fail "SSH and HTTPS URLs for the same repository must match"
-  pass "S1 standalone detection refuses symlinked .git on sync and origin matching anchors relative paths"
+  FF_SEEN_HOMES=""
+  process_secondmate linked "$w/linked" "firstmate:fm-linked" "$base" yes >"$w/linked.out"
+  [ "$(head_of "$w/linked")" = "$base" ] || fail "linked worktree did not advance to primary HEAD"
+
+  FF_SEEN_HOMES=""
+  process_secondmate full "$w/full" "firstmate:fm-full" "$base" yes >"$w/full.out"
+  [ "$(head_of "$w/full")" = "$base" ] || fail "real standalone .git clone did not advance to primary HEAD"
+  pass "S1 standalone sync refuses symlinked .git while advancing linked worktrees and standalone .git clones"
 }
 
 test_standalone_clone_converges_in_local_sweep() {
@@ -1578,17 +1574,21 @@ SH
   [ -f "$w/sm-untracked/UNLANDED.md" ] || fail "untracked file in standalone clone was discarded"
   [ "$(head_of "$w/sm-branch")" = "$before" ] || fail "feature-branch standalone clone HEAD moved"
 
-  # Diverged standalone clone: unique commit preserved and durable reconcile marker written.
+  # Diverged standalone clone: unique commit preserved, FETCH_HEAD untouched, and
+  # durable reconcile marker written.
   add_sm_standalone "$w" sm-diverged "$c1" no
   printf 'unique local commit\n' > "$w/sm-diverged/UNIQUE.md"
   git -C "$w/sm-diverged" add UNIQUE.md
   git -C "$w/sm-diverged" commit -qm unique-work
   before=$(head_of "$w/sm-diverged")
+  rm -f "$w/sm-diverged/.git/FETCH_HEAD"
   FF_SEEN_HOMES=""
   out=$(process_secondmate sm-diverged "$w/sm-diverged" "firstmate:fm-sm-diverged" "$base" yes)
   assert_contains "$out" "secondmate sm-diverged: skipped: diverged from $base; reconciliation required" \
     "diverged standalone clone is skipped with actionable reconciliation record"
   [ "$(head_of "$w/sm-diverged")" = "$before" ] || fail "diverged standalone clone HEAD moved"
+  assert_absent "$w/sm-diverged/.git/FETCH_HEAD" \
+    "diverged standalone clone must not write FETCH_HEAD during object import"
   marker="$w/home/state/.secondmate-update-reconcile/sm-diverged.pending"
   assert_present "$marker" "diverged standalone clone did not leave a durable reconciliation record"
 

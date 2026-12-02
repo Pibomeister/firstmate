@@ -48,7 +48,9 @@
 #   fm_role_file <config-dir>            - the role file path
 #   fm_role_scope_valid <scope>          - host/owner/repo[/subgroup] shape check
 #   fm_role_scope_norm <scope>           - canonical comparison form
-#   fm_role_remote_identity <url> [<dir>]- host/owner/repo or path:<abs> or empty
+#   fm_role_remote_identity_strict <url> [<dir>] [<nolocal>]
+#                                        - host[:port]/Owner/Repo or path:<abs> (preserves port, IPv6, path case)
+#   fm_role_remote_identity <url> [<dir>]- lowercase host[:port]/owner/repo or path:<abs> or empty
 #   fm_role_publication_target <git-dir> - identity a default publication reaches
 #   fm_role_self_repo <project> <root>   - 0 firstmate lineage, 1 not, 2 unknown
 #   fm_role_parse_file <file>            - sets FM_ROLE/FM_ROLE_SCOPE/FM_ROLE_DIAG
@@ -127,7 +129,7 @@ fm_role_abs_norm() {
 # itself reported as path:<absolute>, which keeps mutually-referencing local
 # clones from resolving each other forever.
 fm_role_local_identity() {
-  local p=$1 base=${2:-} abs inner
+  local p=$1 base=${2:-} mode=${3:-} abs inner
   case $p in
   \~/*) p=$HOME/${p#\~/} ;;
   esac
@@ -137,7 +139,11 @@ fm_role_local_identity() {
   esac
   abs=$(fm_role_abs_norm "$abs")
   if inner=$(git -C "$abs" remote get-url origin 2>/dev/null) && [ -n "$inner" ]; then
-    fm_role_remote_identity "$inner" "$abs" nolocal
+    if [ "$mode" = strict ]; then
+      fm_role_remote_identity_strict "$inner" "$abs" nolocal
+    else
+      fm_role_remote_identity "$inner" "$abs" nolocal
+    fi
     return
   fi
   printf 'path:%s\n' "$abs"
@@ -154,13 +160,14 @@ fm_role_path_identity() {
   printf 'path:%s\n' "$(fm_role_abs_norm "$abs")"
 }
 
-# fm_role_remote_identity <url> [<base-dir>] [<nolocal>] - normalize a remote
-# URL to lowercase host/owner/repo. scheme://[user@]host[:port]/owner/repo and
-# [user@]host:owner/repo both reduce; .git suffixes drop; a local-path remote
-# (absolute, relative, or file://) resolves through fm_role_local_identity,
-# except under nolocal, where it reports path:<absolute> directly.
-fm_role_remote_identity() {
-  local url=$1 base=${2:-} nolocal=${3:-} rest host path
+# fm_role_remote_identity_strict <url> [<base-dir>] [<nolocal>] - normalize a
+# remote URL to lowercase-host[:port]/Owner/Repo, preserving explicit ports,
+# bracketed IPv6 authorities, and exact repository path case. Returns empty on
+# malformed authorities so callers fail closed. Local paths (absolute, relative,
+# or file://) resolve through fm_role_local_identity (or fm_role_path_identity
+# under nolocal).
+fm_role_remote_identity_strict() {
+  local url=$1 base=${2:-} nolocal=${3:-} rest host addr after port path
   url=${url#"${url%%[![:space:]]*}"}
   url=${url%"${url##*[![:space:]]}"}
   [ -n "$url" ] || return 0
@@ -169,7 +176,7 @@ fm_role_remote_identity() {
     if [ -n "$nolocal" ]; then
       fm_role_path_identity "${url#file://}" "$base"
     else
-      fm_role_local_identity "${url#file://}" "$base"
+      fm_role_local_identity "${url#file://}" "$base" strict
     fi
     ;;
   *://*)
@@ -178,13 +185,49 @@ fm_role_remote_identity() {
     host=${rest%%/*}
     [ "$host" = "$rest" ] && return 0
     host=${host#*@}
-    host=${host%%:*}
+    case $host in
+    \[*)
+      addr=${host%%]*}
+      [ "$addr" != "$host" ] || return 0
+      after=${host#*]}
+      case $after in
+      '') ;;
+      :[0-9]*)
+        case $after in
+        :*[!0-9]*) return 0 ;;
+        esac
+        ;;
+      *) return 0 ;;
+      esac
+      host=$(printf '%s]%s' "$(printf '%s' "$addr" | tr '[:upper:]' '[:lower:]')" "$after")
+      ;;
+    *:*)
+      addr=${host%%:*}
+      port=${host#*:}
+      case $port in
+      '' | *[!0-9]*) return 0 ;;
+      esac
+      [ -n "$addr" ] || return 0
+      host=$(printf '%s:%s' "$(printf '%s' "$addr" | tr '[:upper:]' '[:lower:]')" "$port")
+      ;;
+    *)
+      host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+      ;;
+    esac
     path=${rest#*/}
     path=${path%"${path##*[!/]}"}
     path=${path%.git}
     [ -n "$host" ] && [ -n "$path" ] || return 0
-    printf '%s/%s\n' "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" \
-      "$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')"
+    printf '%s/%s\n' "$host" "$path"
+    ;;
+  \[*\]:* | *@\[*\]:*)
+    host=${url%%]:*}]
+    host=${host#*@}
+    path=${url#*]:}
+    path=${path%"${path##*[!/]}"}
+    path=${path%.git}
+    [ -n "$host" ] && [ -n "$path" ] || return 0
+    printf '%s/%s\n' "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" "$path"
     ;;
   *:*)
     # scp-style [user@]host:owner/repo
@@ -195,7 +238,7 @@ fm_role_remote_identity() {
       if [ -n "$nolocal" ]; then
         fm_role_path_identity "$url" "$base"
       else
-        fm_role_local_identity "$url" "$base"
+        fm_role_local_identity "$url" "$base" strict
       fi
       return
       ;;
@@ -204,16 +247,29 @@ fm_role_remote_identity() {
     path=${path%"${path##*[!/]}"}
     path=${path%.git}
     [ -n "$host" ] && [ -n "$path" ] || return 0
-    printf '%s/%s\n' "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" \
-      "$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')"
+    printf '%s/%s\n' "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" "$path"
     ;;
   *)
     if [ -n "$nolocal" ]; then
       fm_role_path_identity "$url" "$base"
     else
-      fm_role_local_identity "$url" "$base"
+      fm_role_local_identity "$url" "$base" strict
     fi
     ;;
+  esac
+}
+
+# fm_role_remote_identity <url> [<base-dir>] [<nolocal>] - normalize a remote
+# URL to lowercase host[:port]/owner/repo for publication-scope matching.
+# Local-path remotes resolve through fm_role_local_identity, or report
+# path:<absolute> directly under nolocal.
+fm_role_remote_identity() {
+  local id
+  id=$(fm_role_remote_identity_strict "$@")
+  [ -n "$id" ] || return 0
+  case $id in
+  path:*) printf '%s\n' "$id" ;;
+  *) printf '%s\n' "$id" | tr '[:upper:]' '[:lower:]' ;;
   esac
 }
 
