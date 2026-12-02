@@ -353,9 +353,10 @@ fm_control_backend_supports_key() {  # <backend> <key> [harness] [target] [label
               fm-?*) ;;
               *) return 1 ;;
             esac
-            if declare -F fm_backend_orca_recorded_droid >/dev/null 2>&1; then
-              fm_backend_orca_recorded_droid "${4:-}" "${5:-}" || return 1
-            fi
+            declare -F fm_backend_source >/dev/null 2>&1 || return 1
+            fm_backend_source orca || return 1
+            declare -F fm_backend_orca_recorded_droid >/dev/null 2>&1 || return 1
+            fm_backend_orca_recorded_droid "${4:-}" "${5:-}" || return 1
           fi
           return 0
           ;;

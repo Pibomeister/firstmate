@@ -615,6 +615,8 @@ test_backend_key_capability_matrix() {
     && fail "Orca Droid with an empty label must not claim composer clear"
   fm_control_backend_supports_key orca Escape droid term-1 \
     && fail "Orca Droid with an omitted label must not claim Escape"
+  fm_control_backend_supports_key orca Escape droid term-1 fm-x \
+    && fail "Orca Droid without a sourced recorded-identity check must not claim Escape"
   fm_control_backend_supports_key orca C-c || fail "orca should deliver C-c"
   fm_control_backend_supports_key orca Enter || fail "orca should deliver Enter"
   pass "fm-control-lib: the backend key matrix matches each adapter's real send-key surface"

@@ -4617,6 +4617,68 @@ test_feedback_escape_honors_backend_key_gate() {
   pass "feedback dismiss: Escape honors the backend key gate, so no Escape reaches a non-Droid Orca terminal"
 }
 
+test_feedback_escape_recorded_droid_identity() {
+  local dir state log out modal gaps mode
+  dir="$TMP_ROOT/escape-recorded-$CASE_N"
+  state="$dir/state"
+  log="$dir/sent.log"
+  recorded_run() {
+    bash -c '
+      . "$1/bin/fm-backend.sh"
+      . "$1/bin/fm-control-lib.sh"
+      shift
+      fm_backend_send_key() { printf "KEY:%s:%s\n" "$1" "$3" >> "$GATE_LOG"; }
+      rc=0; "$@" || rc=$?
+      printf "%s\n" "$rc"
+    ' _ "$ROOT" "$@"
+  }
+  rm -rf "$dir"; mkdir -p "$state"; : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=droid' 'terminal=other-term'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 5 "$out" "wrong terminal: helper return code"
+  assert_equals "" "$(cat "$log")" "wrong terminal: no key sent"
+  : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=claude' 'terminal=term-1'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 5 "$out" "wrong harness: helper return code"
+  assert_equals "" "$(cat "$log")" "wrong harness: no key sent"
+  : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=droid' 'terminal=term-1'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 0 "$out" "matching meta: helper return code"
+  assert_equals "KEY:orca:Escape" "$(cat "$log")" "matching meta: Escape is delivered"
+  modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    fm_write_meta "$H/state/t1.meta" 'harness=droid' 'terminal=other-term'
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=droid O_ID=t1 O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_wd_feedback_dialog_key() { printf "Escape\n"; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode recorded-identity Orca Droid Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode wrong meta sent no key"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode wrong meta records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode wrong meta names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode wrong meta hold says no key was pressed: $gaps"
+  done
+  pass "feedback dismiss: Orca Droid Escape follows recorded terminal identity"
+}
+
 test_feedback_escape_dry_run_holds_when_backend_cannot_deliver() {
   local modal log gaps mode
   modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
@@ -4643,6 +4705,31 @@ test_feedback_escape_dry_run_holds_when_backend_cannot_deliver() {
     assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode records no would-press Escape row: $(ledger | cut -f5-8)"
     assert_contains "$gaps" "cannot deliver" "$mode names the cannot-deliver hold: $gaps"
     assert_contains "$gaps" "no key pressed" "$mode hold says no key was pressed: $gaps"
+  done
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=droid O_ID=t1 O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_backend_source() { return 0; }
+      fm_wd_feedback_dialog_key() { printf "Escape\n"; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode unsourced Orca Droid Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode unsourced sent no key"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode unsourced records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode unsourced names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode unsourced hold says no key was pressed: $gaps"
   done
   pass "feedback dismiss: a backend that cannot deliver Escape records the same gap in act and dry-run"
 }
@@ -8571,6 +8658,7 @@ fm_test_run \
   test_earlier_tests_sessions_are_released \
   test_feedback_dialog_detection_without_a_locale \
   test_feedback_escape_honors_backend_key_gate \
+  test_feedback_escape_recorded_droid_identity \
   test_feedback_escape_dry_run_holds_when_backend_cannot_deliver \
   test_statusline_percentage_does_not_rearm_feedback_dismiss \
   test_loop_verdicts \
