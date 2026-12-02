@@ -92,8 +92,9 @@ SH
 {"schema":"fm-merge-gate.v1","task_id":"task-1","pr_url":"$URL","head_sha":"$HEAD","intake_class":"green","final_class":"green","stop":false,"red_reasons":[],"pipeline_run":"run-1","verify_head":"$HEAD","verify_receipt":"$dir/home/data/task-1/verify.json","verify_sha256":"$hash"}
 JSON
   cat > "$dir/pr.json" <<JSON
-{"state":"open","draft":false,"mergeable":true,"head":{"sha":"$HEAD","ref":"fm/TKT-1-colors"},"base":{"ref":"main"},"title":"Fix color (TKT-1)","body":"Closes TKT-1\\nno-mistakes-run: run-1","changed_files":1,"additions":2,"deletions":1,"labels":[]}
+{"state":"open","draft":false,"mergeable":true,"head":{"sha":"$HEAD","ref":"fm/TKT-1-colors"},"base":{"ref":"main"},"title":"Fix color (TKT-1)","body":"Closes TKT-1","changed_files":1,"additions":2,"deletions":1,"labels":[]}
 JSON
+  edit_json "$dir/pr.json" --arg att "$(attestation "$HEAD")" '.body += "\n\n" + $att'
   cat > "$dir/files.json" <<'JSON'
 [{"filename":"ui/theme.css","status":"modified","additions":2,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new"}]
 JSON
@@ -131,6 +132,10 @@ TOON
   printf '%s\n' "$dir"
 }
 
+attestation() {
+  printf '<!-- no-mistakes-pipeline-attestation:v1 {"head_sha":"%s","steps":[{"step":"intent","status":"completed"},{"step":"rebase","status":"%s"},{"step":"review","status":"completed"},{"step":"test","status":"completed"},{"step":"document","status":"completed"},{"step":"lint","status":"completed"},{"step":"push","status":"completed"},{"step":"pr","status":"running"},{"step":"ci","status":"pending"}],"live_validation":{"verdict":"go","live":9,"total":9}} -->' "$1" "${2:-completed}"
+}
+
 run_gate() {
   local dir=$1
   FM_TEST_CASE="$dir" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
@@ -148,8 +153,9 @@ expect_refusal() {
 }
 
 edit_json() {
-  local file=$1 filter=$2
-  jq "$filter" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+  local file=$1
+  shift
+  jq "$@" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
 }
 
 edit_record() { edit_json "$1/home/data/bug-bot/handoff/merge/TKT-1.json" "$2"; }
@@ -237,9 +243,18 @@ test_checks_and_attestation_refuse() {
   dir=$(make_case wrong-app)
   jq '.check_runs[0].app.id=999' "$dir/checks.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/checks.json"
   expect_refusal "$dir" 'wrong check producer'
-  dir=$(make_case forged-body)
-  jq '.body="Closes TKT-1"' "$dir/pr.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/pr.json"
-  expect_refusal "$dir" 'missing pipeline body reference'
+  dir=$(make_case missing-attestation)
+  edit_json "$dir/pr.json" '.body="Closes TKT-1"'
+  expect_refusal "$dir" 'missing pipeline attestation' 'PR head, shape, or hold failed'
+  local body
+  for body in "$(attestation bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)" "$(attestation "$HEAD" skipped)" \
+    "$(attestation "$HEAD")"$'\n'"$(attestation "$HEAD")" \
+    "$(attestation "$HEAD" | sed 's/"step":"test","status":"completed"/"step":"test","status":"completed","override_reason":"flaky"/')" \
+    "$(attestation "$HEAD" | sed 's/{"step":"lint","status":"completed"},//')"; do
+    dir=$(make_case "attestation-$(printf '%s' "$body" | cksum | awk '{print $1}')")
+    edit_json "$dir/pr.json" --arg b "Closes TKT-1"$'\n\n'"$body" '.body=$b'
+    expect_refusal "$dir" "bad attestation: ${body:60:60}" 'PR head, shape, or hold failed'
+  done
   dir=$(make_case waived-run)
   sed 's/^outcome: checks-passed$/outcome: passed-with-override/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
   expect_refusal "$dir" 'waived pipeline outcome'
@@ -312,7 +327,7 @@ test_pr_shape_and_size_refuse() {
   expect_refusal "$dir" 'green over 10 files' 'PR head, shape, or hold failed'
   local filter
   for filter in '.mergeable=false' '.base.ref="develop"' '.head.ref="fm/other-colors"' \
-    '.title="Fix color"' '.body="no-mistakes-run: run-1"' '.labels=[{"name":"On Hold"}]' '.labels=[{"name":"HOLD"}]'; do
+    '.title="Fix color"' '.body|=sub("Closes TKT-1"; "")' '.labels=[{"name":"On Hold"}]' '.labels=[{"name":"HOLD"}]'; do
     dir=$(make_case "shape-$(printf '%s' "$filter" | tr -c 'A-Za-z0-9' '-')")
     edit_json "$dir/pr.json" "$filter"
     expect_refusal "$dir" "PR shape $filter" 'PR head, shape, or hold failed'

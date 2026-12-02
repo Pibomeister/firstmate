@@ -27,7 +27,10 @@
 # best-effort stop, not a retroactive cancellation of an in-flight API call.
 #
 # The stricter of intake_class and final_class decides the switch class and
-# size limits. Before merge the run must report outcome checks-passed with
+# size limits. The PR body must carry exactly one no-mistakes pipeline
+# attestation block for the live head, with every step before pr completed and
+# no extra step fields; the run ID comes from the merge record, not the PR body.
+# Before merge the run must report outcome checks-passed with
 # every non-ci step completed; ci keeps monitoring the open PR. The run's
 # no-mistakes step records ($NM_HOME/state.sqlite, read-only) must carry no
 # override, skip or approval reason on any step. A merge-queue placement is
@@ -160,13 +163,20 @@ api_read() {
 PR_API="/repos/$REPO/pulls/$PR_NUMBER"
 pr=$(api_read "$PR_API") || refuse 'PR read failed'
 pr_shape() {
-  jq -e --arg head "$HEAD" --arg id "$TICKET_ID" --arg run "$RUN_ID" --arg base "$BASE_BRANCH" --arg close "$CLOSE_WORD" '
+  jq -e --arg head "$HEAD" --arg id "$TICKET_ID" --arg base "$BASE_BRANCH" --arg close "$CLOSE_WORD" '
     .state == "open" and .draft == false and .mergeable == true and
     .base.ref == $base and .head.sha == $head and
     (.head.ref | test("(^|/)" + $id + "(-|$)"; "i")) and
     (.title | endswith("(" + $id + ")")) and
     (.body | type == "string" and test("(^|\\n)" + $close + " " + $id + "(\\n|$)")) and
-    (.body | contains("no-mistakes-run: " + $run)) and
+    ([.body | match("<!-- no-mistakes-pipeline-attestation:v1 (\\{[^\n]*\\}) -->"; "g") | .captures[0].string]
+      | length == 1 and (.[0] | (try fromjson catch null) |
+        type == "object" and .head_sha == $head and (.steps | type == "array" and
+          ([.[].step] | sort) == ["ci", "document", "intent", "lint", "pr", "push", "rebase", "review", "test"] and
+          all(type == "object" and (keys - ["status", "step"] | length == 0) and
+            if .step == "pr" then .status | IN("running", "completed")
+            elif .step == "ci" then .status | IN("pending", "running", "completed")
+            else .status == "completed" end)))) and
     ((.labels // []) | all(.name | test("\\bhold\\b"; "i") | not)) and
     (.changed_files | type == "number" and . >= 1 and . <= 10) and
     (.additions | type == "number" and . >= 0) and
