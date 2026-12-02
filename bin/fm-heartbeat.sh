@@ -12,8 +12,11 @@
 # snapshot with git, no-mistakes, inbox, terminal, and transcript facts, reads
 # weekly model allowance left once from quota-axi, and never
 # guesses: unread fields carry {unknown:true,reason}. Every primary and per-task
-# read has its own bound (FM_HEARTBEAT_READ_TIMEOUT, default 3 seconds, and
-# FM_HEARTBEAT_NM_TIMEOUT, default 2). FM_HEARTBEAT_QUOTA_TIMEOUT (default 10
+# read that can block has its own bound (FM_HEARTBEAT_READ_TIMEOUT, default 3
+# seconds, and FM_HEARTBEAT_NM_TIMEOUT, default 2); a shell function that only
+# reads local files, such as a transcript tail, runs without one, and a local
+# git or file command keeps that bound in its lean form (heartbeat_local_read).
+# FM_HEARTBEAT_QUOTA_TIMEOUT (default 10
 # seconds) bounds that one quota-axi read. FM_HEARTBEAT_DEADLINE (default 240
 # seconds) stops starting new task reads. A deadline hit or a TERM, INT, or HUP
 # still publishes what was read, with unknown rows for the rest. A SIGKILL cannot
@@ -29,6 +32,7 @@
 #   fm_home           resolved operational home
 #   stale_after_secs  the stale bound: the watcher's configured cycle period
 #                     (bin/fm-watch.sh), passed as FM_HEARTBEAT_CYCLE_SECS,
+#                     scaled by this launch's load factor (see below),
 #                     never the wake heartbeat cadence,
 #                     plus the stale-grace-secs key of config/heartbeat
 #                     (default 60; docs/configuration.md), plus one whole-run cap;
@@ -37,8 +41,9 @@
 #                     + FM_HEARTBEAT_DISCOVERY_TIMEOUT (default 60)
 #                     + FM_HEARTBEAT_QUOTA_TIMEOUT + an overrun of
 #                     17 * (max(READ, NM timeout) + 1) + 5 * (5 + 1) + 3
-#                     seconds: the 17 bounded reads of the primary or of the
-#                     one task row in flight when the deadline passes, each
+#                     seconds: an allowance of 17 bounded reads (more than the
+#                     primary or the one task row in flight when the deadline
+#                     passes now makes) for that row, each
 #                     with the 1 s kill slack of bin/fm-timeout-lib.sh; the 5 s
 #                     bound of the opt-in no-mistakes home resolver
 #                     (bin/fm-nm-run-lib.sh fm_nm_bounded, a hard limit that
@@ -55,8 +60,11 @@
 #                     stale_after_secs after its last publication: that is the
 #                     detection delay, plus the verdict reader's own cadence.
 #                     With the defaults (DEADLINE 240, READ 3) the cap is 411 s,
-#                     so the watcher's default 300 s idle cycle and a 60 s
-#                     grace give a 771 s delay.
+#                     so without load throttling the watcher's default 300 s
+#                     idle cycle and a 60 s grace give a 771 s delay.
+#   throttled         true when this publication's stale_after_secs counted the
+#                     host-load throttled cycle (see the throttle paragraph
+#                     below), else false
 #   snapshot          {ok, schema, generated, failure} for the fleet snapshot read
 #   primary           supervising firstmate session (not a ship/scout task row)
 #     terminal          {backend, target, present} from this writer's environment
@@ -98,7 +106,14 @@
 #     last_push         {sha, ref}: the local no-mistakes tracking ref, else origin;
 #                       never a network read; unknown in the same branch cases
 #     pr_head           string; null when the task records no PR
-#     no_mistakes_run   {run_id, step, active} for the run fm_nm_select_run picks;
+#     no_mistakes_run   {run_id, step, active} for the run the snapshot's crew-state
+#                       read selected (the `run:` field of its run-step reading),
+#                       else for the run fm_nm_select_run picks; either way one
+#                       id-addressed read re-checks the run's id and branch and
+#                       gives its step and head; the daemon answer that qualifies
+#                       an active run is probed once per heartbeat run and
+#                       shared with the snapshot's crew-state reads
+#                       (fm_nm_daemon_answer_shared in bin/fm-nm-run-lib.sh);
 #                       null when it finds no run on the branch; unknown, not a
 #                       failure, in a repo with no gate or for a run that fails
 #                       the fm-nm-run-lib.sh attribution rule; unknown when the
@@ -121,11 +136,33 @@
 #
 # FM_HEARTBEAT_SNAPSHOT_SCRIPT may name a replacement snapshot producer; tests
 # use it to simulate slow reads without touching the real fleet snapshot.
+# Independent --write triggers coalesce at a per-home nonblocking entry lock;
+# only its holder collects, sweeps scratch, and publishes. Later triggers retry
+# normally, including after a writer dies. The snapshot waits for the shared
+# fleet collector lock for at most half of FM_HEARTBEAT_SNAPSHOT_TIMEOUT; if
+# another collection still holds it (bin/fm-fleet-snapshot.sh exit 75), this
+# run publishes nothing, rather than publishing a snapshot failure, and exits
+# 75, so the last good ledger stays in place and the watcher's ticker retries
+# such a launch at its next poll.
 #
 # bin/fm-watch.sh runs --write detached and single-flight from an independent
-# ticker on a relevant change and otherwise once per idle interval (its header
-# owns that cadence), so no read here can hold a watcher poll and no watcher
+# ticker under the cadence owned by bin/fm-watch.sh's collection scheduling
+# section, so no read here can hold a watcher poll and no watcher
 # loop work can delay a launch.
+#
+# Host-load throttle (bin/fm-load-lib.sh owns the probe and multiplier):
+# while the 1-minute load is above the throttle threshold, a launch more
+# than one base cycle short of the throttled cycle interval after the
+# previous publication's launch (its generated_epoch) exits 0 without
+# publishing or starting a snapshot. stale_after_secs counts the throttled
+# cycle and the ledger records that as throttled:true, and the guard skips
+# only after such a publication, so the first launch under load still
+# publishes the extended bound and the health verdict never reads the
+# deliberate gap as a dead publisher. A calm load restores the ordinary
+# cadence on the next launch. The load is read once per launch: the watcher
+# passes the throttle factor it used for this launch's next idle due as
+# FM_HEARTBEAT_LOAD_FACTOR, and both the guard and the stale bound use that
+# factor; a direct invocation without it probes the load once at startup.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -200,6 +237,15 @@ command -v jq >/dev/null 2>&1 || {
 # shellcheck source=bin/fm-captain-inbox-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-captain-inbox-lib.sh"
+# Host-load throttling of this periodic publication; the library owns the
+# probe, threshold, and interval multiplier.
+# shellcheck source=bin/fm-load-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-load-lib.sh"
+case "${FM_HEARTBEAT_LOAD_FACTOR:-}" in
+  '' | 0* | *[!0-9]*) HEARTBEAT_LOAD_FACTOR=$(fm_load_factor) ;;
+  *) HEARTBEAT_LOAD_FACTOR=$FM_HEARTBEAT_LOAD_FACTOR ;;
+esac
 
 HEARTBEAT_NOW=${FM_HEARTBEAT_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 HEARTBEAT_EPOCH=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$HEARTBEAT_NOW" +%s 2>/dev/null \
@@ -233,8 +279,31 @@ heartbeat_read() {  # <label> <function-or-command> [args...]
   return "$rc"
 }
 
+# The cheap path for a read that cannot block: a function here only reads
+# local files (a transcript tail, the lock sidecar, a directory listing) and
+# runs in a plain subshell with no watchdog; an external program (git
+# rev-parse or symbolic-ref on the local worktree, sed on a local file) keeps
+# the same bound through bin/fm-timeout-lib.sh's lean fm_run_timed_cmd.
+# Anything that can block - a terminal backend, no-mistakes, the forge, a
+# process walk, or a function that runs git - goes through heartbeat_read.
+heartbeat_local_read() {  # <label> <function-or-command> [args...]
+  local label=$1 rc=0
+  shift
+  if declare -F "$1" >/dev/null; then
+    ( "$@" ) 2>/dev/null </dev/null || rc=$?
+    return "$rc"
+  fi
+  fm_run_timed_cmd "$FM_HEARTBEAT_READ_TIMEOUT" "$@" 2>/dev/null </dev/null || rc=$?
+  if fm_timed_out "$rc"; then
+    heartbeat_note_failure "$label timed out after ${FM_HEARTBEAT_READ_TIMEOUT}s"
+  fi
+  return "$rc"
+}
+
 # The background job plus wait lets a TERM reach the trap at once. A stopped run
 # leaves the job to end at its own bound, which removes its own temp file.
+# Exit 75 means another collection still held the shared collector lock after
+# the bounded wait; the caller publishes nothing (see the header).
 heartbeat_read_snapshot() {  # <dest-file>
   local dest=$1 err=$HEARTBEAT_WORK/snapshot.err rc reason snapshot_sh
   snapshot_sh="${FM_HEARTBEAT_SNAPSHOT_SCRIPT:-$SCRIPT_DIR/fm-fleet-snapshot.sh}"
@@ -243,12 +312,15 @@ heartbeat_read_snapshot() {  # <dest-file>
     FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_CONFIG_OVERRIDE="$CONFIG" FM_PROJECTS_OVERRIDE="$PROJECTS" \
     FM_SNAPSHOT_NOW="$HEARTBEAT_NOW" FM_SNAPSHOT_NOW_EPOCH="$HEARTBEAT_EPOCH" \
+    FM_SNAPSHOT_FLIGHT_WAIT=$(((FM_HEARTBEAT_SNAPSHOT_TIMEOUT + 1) / 2)) \
+    FM_CREW_STATE_NM_DAEMON_OVERRIDE="$HEARTBEAT_NM_DAEMON" \
     "$snapshot_sh" --json > "$dest" 2>"$err" </dev/null &
   if wait "$!"; then
     return 0
   else
     rc=$?
   fi
+  [ "$rc" -ne 75 ] || return 75
   if fm_timed_out "$rc"; then
     reason="snapshot timed out after ${FM_HEARTBEAT_SNAPSHOT_TIMEOUT}s"
   else
@@ -259,7 +331,7 @@ heartbeat_read_snapshot() {  # <dest-file>
   return 1
 }
 
-# shellcheck disable=SC2329 # Invoked through heartbeat_read.
+# shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_last_turn_from_transcript() {  # <transcript>
   local transcript=$1 line stamp ts age
   [ -r "$transcript" ] || return 1
@@ -282,7 +354,7 @@ heartbeat_turn_json() {  # <label> <transcript-or-empty>
     heartbeat_unknown "no transcript found"
     return 0
   fi
-  heartbeat_read "$1 last turn" heartbeat_last_turn_from_transcript "$2" \
+  heartbeat_local_read "$1 last turn" heartbeat_last_turn_from_transcript "$2" \
     || heartbeat_unknown "transcript had no readable turn boundary"
 }
 
@@ -298,7 +370,7 @@ heartbeat_pane_context_percent() {  # <backend> <target> [expected-label]
 
 heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [expected-label]
   local tokens='' percent='' reading derived='' why='no readable transcript'
-  [ -z "$2" ] || tokens=$(heartbeat_read "$1 context" fm_warm_compact_context_tokens "$2") || tokens=
+  [ -z "$2" ] || tokens=$(heartbeat_local_read "$1 context" fm_warm_compact_context_tokens "$2") || tokens=
   if [ -n "${3:-}" ] && [ -n "${4:-}" ]; then
     percent=$(heartbeat_read "$1 pane context" heartbeat_pane_context_percent "$3" "$4" "${5:-}") || percent=
   fi
@@ -313,7 +385,7 @@ heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [
         why='state or config directory override in use'
       else
         why='no context window for this session'
-        reading=$(heartbeat_read "$1 derived context" fm_context_reading "$FM_HOME" "$(basename "$2" .jsonl)" "$2" '') || reading=
+        reading=$(heartbeat_local_read "$1 derived context" fm_context_reading "$FM_HOME" "$(basename "$2" .jsonl)" "$2" '') || reading=
         derived=$(printf '%s\n' "$reading" | sed -n 's/^footer=[^ ]* derived=\([0-9][0-9]*\) .*/\1/p')
       fi
     fi
@@ -352,13 +424,13 @@ heartbeat_primary_json() {
     fi
     composer=$(heartbeat_read "primary composer" fm_backend_composer_state "$backend" "$target") || composer=unknown
   fi
-  session_id=$(heartbeat_read "primary session" fm_session_lock_recorded_session_id "$STATE") || session_id=
-  anchor_pid=$(heartbeat_read "primary anchor" sed -n '1p' "$STATE/.lock") || anchor_pid=
+  session_id=$(heartbeat_local_read "primary session" fm_session_lock_recorded_session_id "$STATE") || session_id=
+  anchor_pid=$(heartbeat_local_read "primary anchor" sed -n '1p' "$STATE/.lock") || anchor_pid=
   # The terminal above is this writer's own; these name the session it runs in.
   writer_anchor=$(heartbeat_read "primary writer anchor" fm_session_lock_anchor_pid) || writer_anchor=
   writer_session=$(heartbeat_read "primary writer session" fm_session_lock_trusted_session_id) || writer_session=
   transcript=
-  [ -z "$session_id" ] || transcript=$(heartbeat_read "primary transcript" fm_warm_compact_engine_transcript "$session_id") || transcript=
+  [ -z "$session_id" ] || transcript=$(heartbeat_local_read "primary transcript" fm_warm_compact_engine_transcript "$session_id") || transcript=
   turn_json=$(heartbeat_turn_json primary "$transcript")
   unread_inbox_age=$(heartbeat_captain_inbox_unread_age)
   if [ "$present" = true ]; then
@@ -428,7 +500,7 @@ heartbeat_spawn_epoch() {  # <spawn-gen>
 # Slots are reused and transcripts outlive them, so only one written since this
 # task's spawn belongs to it. More than one qualifying file means another Claude
 # session in the same directory and must not be attributed to this mate.
-# shellcheck disable=SC2329 # Invoked through heartbeat_read.
+# shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
   local slug file m found='' spawn_epoch count=0
   spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
@@ -479,7 +551,7 @@ heartbeat_last_push_json() {  # <id> <worktree> <branch>
     return 0
   fi
   for remote in no-mistakes origin; do
-    sha=$(heartbeat_read "task $id $remote ref" git -C "$wt" rev-parse --verify --quiet \
+    sha=$(heartbeat_local_read "task $id $remote ref" git -C "$wt" rev-parse --verify --quiet \
       "refs/remotes/$remote/$branch^{commit}") || sha=
     if [ -n "$sha" ]; then
       jq -n --arg sha "$sha" --arg ref "$remote/$branch" '{sha:$sha,ref:$ref}'
@@ -489,53 +561,34 @@ heartbeat_last_push_json() {  # <id> <worktree> <branch>
   heartbeat_unknown "no local no-mistakes or origin ref for the branch"
 }
 
-heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty>
-  local id=$1 wt=$2 branch=$3 branch_problem=$4 out overview choice run_id rc=0 step active=false daemon=""
-  out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status </dev/null) || rc=$?
-  if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
-    heartbeat_unknown "repo has no gate"
-    return 0
-  fi
-  if [ "$rc" -ne 0 ]; then
-    heartbeat_note_failure "task $id no-mistakes status exit $rc"
-    heartbeat_unknown "no-mistakes status read failed"
-    return 0
-  fi
-  if [ -z "$branch" ]; then
-    heartbeat_unknown "task records no branch"
-    return 0
-  fi
-  if [ -n "$branch_problem" ]; then
-    heartbeat_unknown "$branch_problem"
-    return 0
-  fi
-  if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" current_branch)")" = "$branch" ] \
-    && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" runs_on_current_branch)")" = 0 ]; then
-    printf 'null\n'
-    return 0
-  fi
-  overview=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi </dev/null) || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    heartbeat_note_failure "task $id no-mistakes overview exit $rc"
-    heartbeat_unknown "no-mistakes overview read failed"
-    return 0
-  fi
-  choice=$(fm_nm_select_run "$branch" "$overview" "$wt" "$FM_HEARTBEAT_NM_TIMEOUT")
-  case "$choice" in
-    absent)
-      printf 'null\n'
+# The run crew-state already selected for this task in the snapshot pass: the
+# `run: <id>` field its run-step detail ends with, or that ends just before a
+# terminal reading's `pr=<url>` field (bin/fm-crew-state.sh owns that detail
+# contract). Only a run-step reading counts, because its detail is composed
+# entirely by crew-state; a status-log note is the worker's own prose. Prints
+# nothing when the snapshot names no selected run.
+heartbeat_snapshot_run_id() {  # <snapshot-task-json>
+  printf '%s' "$1" | jq -r '
+    if .current_state.source == "run-step" then
+      ((.current_state.detail // "") | split(" · ")
+        | if length > 1 and (last | startswith("pr=")) then .[:-1] else . end
+        | last // "")
+      | if test("^run: [0-9A-Za-z]+$") then sub("^run: "; "") else "" end
+    else "" end' 2>/dev/null || true
+}
+
+heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>]
+  local id=$1 wt=$2 branch=$3 branch_problem=$4 snapshot_run=${5:-} out run_id rc=0 step active=false daemon=""
+  if [ -n "$snapshot_run" ] && [ -n "$branch" ] && [ -z "$branch_problem" ]; then
+    # Crew-state already proved the gate, the branch's runs, and the selection
+    # in this pass; the id-addressed read below still re-checks id and branch.
+    run_id=$snapshot_run
+  else
+    if ! run_id=$(heartbeat_select_run "$id" "$wt" "$branch" "$branch_problem"); then
+      printf '%s\n' "$run_id"
       return 0
-      ;;
-    selected\|*)
-      run_id=${choice#selected|}
-      run_id=${run_id%%|*}
-      ;;
-    *)
-      heartbeat_note_failure "task $id no-mistakes run selection: ${choice#*|}"
-      heartbeat_unknown "no-mistakes run selection: ${choice#*|}"
-      return 0
-      ;;
-  esac
+    fi
+  fi
   out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status --run "$run_id" </dev/null) || rc=$?
   if [ "$rc" -ne 0 ] || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")" != "$run_id" ] \
     || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")" != "$branch" ]; then
@@ -544,7 +597,7 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
     return 0
   fi
   if fm_nm_run_is_active "$out"; then
-    daemon=$(fm_nm_daemon_answer "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" </dev/null)
+    daemon=$(fm_nm_daemon_answer_shared "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" "$HEARTBEAT_NM_DAEMON" </dev/null)
     if [ "$daemon" = unanswered ]; then
       heartbeat_note_failure "task $id no-mistakes daemon status timed out"
     fi
@@ -564,6 +617,58 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
   fi
   jq -n --arg run_id "$run_id" --arg step "$step" --argjson active "$active" \
     '{run_id:$run_id,step:(if $step == "" then null else $step end),active:$active}'
+}
+
+# Select this task's run without the snapshot's answer. Prints the run id and
+# returns 0, or prints the row's final JSON value and returns 1.
+heartbeat_select_run() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty>
+  local id=$1 wt=$2 branch=$3 branch_problem=$4 out overview choice run_id rc=0
+  out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status </dev/null) || rc=$?
+  if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
+    heartbeat_unknown "repo has no gate"
+    return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    heartbeat_note_failure "task $id no-mistakes status exit $rc"
+    heartbeat_unknown "no-mistakes status read failed"
+    return 1
+  fi
+  if [ -z "$branch" ]; then
+    heartbeat_unknown "task records no branch"
+    return 1
+  fi
+  if [ -n "$branch_problem" ]; then
+    heartbeat_unknown "$branch_problem"
+    return 1
+  fi
+  if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" current_branch)")" = "$branch" ] \
+    && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" runs_on_current_branch)")" = 0 ]; then
+    printf 'null\n'
+    return 1
+  fi
+  overview=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi </dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    heartbeat_note_failure "task $id no-mistakes overview exit $rc"
+    heartbeat_unknown "no-mistakes overview read failed"
+    return 1
+  fi
+  choice=$(fm_nm_select_run "$branch" "$overview" "$wt" "$FM_HEARTBEAT_NM_TIMEOUT")
+  case "$choice" in
+    absent)
+      printf 'null\n'
+      return 1
+      ;;
+    selected\|*)
+      run_id=${choice#selected|}
+      run_id=${run_id%%|*}
+      ;;
+    *)
+      heartbeat_note_failure "task $id no-mistakes run selection: ${choice#*|}"
+      heartbeat_unknown "no-mistakes run selection: ${choice#*|}"
+      return 1
+      ;;
+  esac
+  printf '%s\n' "$run_id"
 }
 
 heartbeat_task_row() {  # <snapshot-task-json>
@@ -588,7 +693,7 @@ heartbeat_task_row() {  # <snapshot-task-json>
     no_worktree='worktree is on remote host'
   fi
   if [ "$harness" = claude ] && [ -n "$wt" ]; then
-    transcript=$(heartbeat_read "task $id transcript" heartbeat_worktree_transcript "$wt" "$spawn_gen") || transcript_rc=$?
+    transcript=$(heartbeat_local_read "task $id transcript" heartbeat_worktree_transcript "$wt" "$spawn_gen") || transcript_rc=$?
     if [ "$transcript_rc" -eq 2 ]; then
       ambiguous_transcript='ambiguous transcript'
       transcript=
@@ -623,7 +728,7 @@ heartbeat_task_row() {  # <snapshot-task-json>
   if [ -n "$wt" ] && [ -d "$wt" ]; then
     wt_branch_rc=0
     branch_problem=
-    wt_branch=$(heartbeat_read "task $id worktree branch" git -C "$wt" symbolic-ref --quiet --short HEAD) || wt_branch_rc=$?
+    wt_branch=$(heartbeat_local_read "task $id worktree branch" git -C "$wt" symbolic-ref --quiet --short HEAD) || wt_branch_rc=$?
     case "$wt_branch_rc" in
       0)
         if [ -n "$branch" ] && [ "$wt_branch" != "$branch" ]; then
@@ -636,7 +741,7 @@ heartbeat_task_row() {  # <snapshot-task-json>
         branch_problem="worktree branch unread"
         ;;
     esac
-    sha=$(heartbeat_read "task $id HEAD" git -C "$wt" rev-parse --verify HEAD) || sha=
+    sha=$(heartbeat_local_read "task $id HEAD" git -C "$wt" rev-parse --verify HEAD) || sha=
     if [ -n "$sha" ]; then
       last_commit=$(jq -n --arg sha "$sha" --arg branch "$branch" --arg problem "$branch_problem" \
         '{sha:$sha,branch:(if $problem != "" then {unknown:true,reason:$problem} elif $branch == "" then null else $branch end)}')
@@ -649,7 +754,7 @@ heartbeat_task_row() {  # <snapshot-task-json>
     else
       last_push=$(heartbeat_last_push_json "$id" "$wt" "$branch")
     fi
-    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem")
+    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem" "$(heartbeat_snapshot_run_id "$task_json")")
   fi
   printf '%s' "$task_json" | jq -c \
     --argjson session "$session" \
@@ -767,11 +872,19 @@ heartbeat_ready_pr_discovery() {
 heartbeat_publish() {
   local snapshot_meta tmp=$HEARTBEAT_WORK/heartbeat.json weekly ready_pr
   local cycle=${FM_HEARTBEAT_CYCLE_SECS:-} grace stale_after=null run_cap lead read discovery published
+  local stretched throttled=false
   # HB-3 stale bound: the cycle period the watcher passed plus the FQ-5 grace
   # plus one whole-run cap (see the header). With no usable cycle period
-  # the bound is null.
+  # the bound is null. Under host-load throttling the true launch
+  # interval is the throttled one, so the cycle enters the bound throttled
+  # too.
   grace=$(_fm_context_config_value "$CONFIG/heartbeat" stale-grace-secs zero-ok) || grace=60
   case "$cycle" in '' | 0* | *[!0-9]*) cycle= ;; esac
+  if [ -n "$cycle" ]; then
+    stretched=$((cycle * HEARTBEAT_LOAD_FACTOR))
+    [ "$stretched" = "$cycle" ] || throttled=true
+    cycle=$stretched
+  fi
   lead=$FM_HEARTBEAT_DEADLINE
   [ "$FM_HEARTBEAT_SNAPSHOT_TIMEOUT" -le "$lead" ] || lead=$FM_HEARTBEAT_SNAPSHOT_TIMEOUT
   read=$FM_HEARTBEAT_READ_TIMEOUT
@@ -816,6 +929,7 @@ heartbeat_publish() {
     --arg fm_home "$FM_HOME" \
     --argjson stale_after "$stale_after" \
     --argjson published_epoch "$published" \
+    --argjson throttled "$throttled" \
     --argjson snapshot "$snapshot_meta" \
     --argjson primary "$PRIMARY_JSON" \
     --argjson weekly "$weekly" \
@@ -824,7 +938,7 @@ heartbeat_publish() {
     --rawfile failures "$HEARTBEAT_WORK/failures" \
     '($failures | split("\n") | map(select(. != ""))) as $f
     | {schema:"fm-heartbeat.v1",generated:$generated,generated_epoch:$generated_epoch,
-       published_epoch:$published_epoch,fm_home:$fm_home,stale_after_secs:$stale_after,
+       published_epoch:$published_epoch,fm_home:$fm_home,stale_after_secs:$stale_after,throttled:$throttled,
        snapshot:$snapshot,primary:$primary,tasks:$tasks[0],weekly_allowance:$weekly,ready_pr_discovery:$ready_pr,
        failure:(if ($f | length) == 0 then null else {reason:($f[:10] | join("; ")),count:($f | length)} end)}' > "$tmp" \
     && chmod 600 "$tmp" \
@@ -842,18 +956,65 @@ heartbeat_on_signal() {
   exit 0
 }
 
+# Load throttle: while the host load is above the bin/fm-load-lib.sh
+# threshold, a publication launched less than the throttled cycle interval
+# ago is still fresh enough, so this launch publishes nothing and exits 0 -
+# the snapshot fan-out it would have started is exactly the churn being
+# relieved. The guard skips only after a publication whose stale bound
+# already counted the throttled cycle (throttled:true), so the first launch
+# under load publishes that extended bound. Age is measured between
+# launches, from the prior ledger's
+# generated_epoch, and the guard skips only while that age is more than one
+# base cycle short of the throttled interval, so a launch paced about one
+# throttled interval after the prior one publishes even when startup
+# latency shifts either stamp by a few seconds. The guard needs the
+# watcher-passed cycle and a readable prior generated_epoch; without either
+# it never skips, and a calm load never skips, so the ordinary cadence returns as soon as the load falls back.
+heartbeat_throttle_skip() {
+  local cycle=${FM_HEARTBEAT_CYCLE_SECS:-} launched effective
+  case "$cycle" in '' | 0* | *[!0-9]*) return 1 ;; esac
+  [ "$HEARTBEAT_LOAD_FACTOR" -gt 1 ] || return 1
+  [ -f "$LEDGER" ] || return 1
+  launched=$(jq -r 'select(.throttled == true) | .generated_epoch // empty' "$LEDGER" 2>/dev/null) || return 1
+  case "$launched" in ''|*[!0-9]*) return 1 ;; esac
+  effective=$((cycle * HEARTBEAT_LOAD_FACTOR))
+  [ $((HEARTBEAT_EPOCH - launched)) -lt $((effective - cycle)) ]
+}
+
 if [ ! -d "$STATE" ]; then
   echo "fm-heartbeat: no state directory at $STATE; nothing published" >&2
   exit 0
 fi
-find "$STATE" -maxdepth 1 -type d -name '.heartbeat-work.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
+if heartbeat_throttle_skip; then
+  exit 0
+fi
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+HEARTBEAT_LOCK="$STATE/.heartbeat-refresh.lock"
+fm_lock_try_acquire "$HEARTBEAT_LOCK" || exit 0
+trap 'fm_lock_release "$HEARTBEAT_LOCK"' EXIT
+# Only abandoned publisher directories need stat calls. Walking every historical
+# task/marker here multiplies metadata I/O on large homes for no useful evidence.
+fm_epoch_seconds_to heartbeat_cleanup_now
+for heartbeat_old_work in "$STATE"/.heartbeat-work.*; do
+  [ -d "$heartbeat_old_work" ] && [ ! -L "$heartbeat_old_work" ] || continue
+  heartbeat_old_mtime=$(fm_path_mtime "$heartbeat_old_work") || continue
+  # shellcheck disable=SC2154 # fm_epoch_seconds_to assigns its named output.
+  if [ $(((heartbeat_cleanup_now - heartbeat_old_mtime) / 60)) -gt 10 ]; then
+    rm -rf -- "$heartbeat_old_work" 2>/dev/null || true
+  fi
+done
 HEARTBEAT_WORK=$(mktemp -d "$STATE/.heartbeat-work.XXXXXX" 2>/dev/null) || {
   echo "fm-heartbeat: cannot create a work directory in $STATE; nothing published" >&2
   exit 0
 }
-trap 'rm -rf "$HEARTBEAT_WORK"' EXIT
+trap 'rm -rf "$HEARTBEAT_WORK"; fm_lock_release "$HEARTBEAT_LOCK"' EXIT
 : > "$HEARTBEAT_WORK/failures"
 : > "$HEARTBEAT_WORK/rows"
+# One no-mistakes daemon answer for the whole run: the snapshot's crew-state
+# children and every task row share it (fm_nm_daemon_answer_shared).
+HEARTBEAT_NM_DAEMON=$HEARTBEAT_WORK/nm-daemon-answer
+: > "$HEARTBEAT_NM_DAEMON"
 
 SNAPSHOT_FILE=$HEARTBEAT_WORK/snapshot.json
 SNAPSHOT_OK=false
@@ -864,6 +1025,12 @@ PRIMARY_JSON=$(jq -n '
 trap heartbeat_on_signal TERM INT HUP
 
 if heartbeat_read_snapshot "$SNAPSHOT_FILE"; then
+  snapshot_rc=0
+else
+  snapshot_rc=$?
+fi
+[ "$snapshot_rc" -ne 75 ] || exit 75
+if [ "$snapshot_rc" -eq 0 ]; then
   if jq -e '.schema == "fm-fleet-snapshot.v1"' "$SNAPSHOT_FILE" >/dev/null 2>&1; then
     SNAPSHOT_OK=true
   else

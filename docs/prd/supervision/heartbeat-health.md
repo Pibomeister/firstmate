@@ -19,8 +19,8 @@ It changes no merge, release, or deploy gate.
 
 | Capability | Evidence in this repo | State |
 | --- | --- | --- |
-| The watcher publishes a fleet heartbeat ledger on a relevant change and otherwise once per idle interval | `bin/fm-heartbeat.sh --write` writes `state/heartbeat.json` with schema `fm-heartbeat.v1` | Present |
-| Each heartbeat read has its own time bound | `FM_HEARTBEAT_READ_TIMEOUT` defaults to 3 seconds and `FM_HEARTBEAT_NM_TIMEOUT` defaults to 2 seconds | Present |
+| The watcher publishes a fleet heartbeat ledger under the [monitoring scheduling policy](../../configuration.md#environment-variables) | `bin/fm-heartbeat.sh --write` writes `state/heartbeat.json` with schema `fm-heartbeat.v1` | Present |
+| Each heartbeat read that can block has its own time bound | `FM_HEARTBEAT_READ_TIMEOUT` defaults to 3 seconds and `FM_HEARTBEAT_NM_TIMEOUT` defaults to 2 seconds; a read of local files alone runs without one, as the `fm-heartbeat.sh` header states | Present |
 | The snapshot read is bounded at fleet scale | `FM_HEARTBEAT_SNAPSHOT_TIMEOUT` defaults to 120 seconds and `FM_HEARTBEAT_DEADLINE` defaults to 240 seconds | Present |
 | Unread fields report unknown instead of guessing | The `fm-heartbeat.sh` header states that unread fields carry `{unknown:true,reason}` | Present |
 | Backend endpoint probes are bounded | Firstmate PR #140 bounds backend endpoint probes so the fleet snapshot stops timing out | Merged |
@@ -64,7 +64,8 @@ Any requirement on that loop is a dependency to confirm with its owner, not a cl
 - HB-7: An unconfirmed lock owner reports `unconfirmed` and receives no typed signal and no restart.
 - HB-8: A captain record of `none` with open work or an away record maps to `dead`.
 - `none` with no open work and no away record reports `ok` (idle).
-- Open work means the `heartbeat_open_work` test (`bin/fm-watch.sh:3873-3888`) without its secondmate-home exclusion.
+- Open work means the `fm_health_open_work` test (`bin/fm-health-lib.sh`).
+  No arm applies a secondmate-home exclusion.
 - HB-9: An unread heartbeat field reports `unknown` for that field and never upgrades the verdict.
 - HB-10: The named record `.last-heartbeat` never feeds the verdict.
 - HB-11: Watcher polling progress comes from `state/.last-watcher-beat`, with the mid-turn and idle-home exemptions preserved.
@@ -186,7 +187,7 @@ No savings figure is stated until both windows exist.
 | F-HB-1 | FINAL opus-5-5 | Monitor `watchdog_alert` named as the one sender through the gate under class `watcher-recovery-failed`; watchdog gap always status-only and never pages | HB-13, Ownership |
 | F-HB-2 | FINAL opus-5-5 | Watchdog runs `manager-status` each pass and folds a missing unit into `unknown`; session start does the same when the watchdog is absent | HB-15, AT-HB-14 |
 | F-HB-3 | FINAL opus-5-5 | Restart budget persisted in a state marker; the service stays alive and idle while the marker exists | HB-14, AT-HB-11 |
-| F-HB-4 | FINAL opus-5-5 | `none` with no open work and no away record reports `ok` (idle); open work defined as `heartbeat_open_work` without its secondmate exclusion | HB-8, AT-HB-10 |
+| F-HB-4 | FINAL opus-5-5 | `none` with no open work and no away record reports `ok` (idle); open work defined as `fm_health_open_work` with no secondmate exclusion | HB-8, AT-HB-10 |
 | F-HB-5 | FINAL opus-5-5 | Same-session provenance required for endpoint comparison and parent-record precedence during a mismatch | HB-20, AT-HB-15, AT-HB-16 |
 
 Status: FINAL. Every BLOCKING finding from both Stage 2 reviews and the FINAL opus-5-5 review is closed above.

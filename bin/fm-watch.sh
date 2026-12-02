@@ -414,6 +414,11 @@ esac
 # The primary home's open-goal predicate is shared with watcher arming.
 # shellcheck source=bin/fm-supervision-lib.sh
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
+# Host-load throttling of the periodic monitoring collections below
+# (home-summary refreshes and the heartbeat ledger ticker); the library owns
+# the probe, threshold, and interval multiplier.
+# shellcheck source=bin/fm-load-lib.sh
+. "$SCRIPT_DIR/fm-load-lib.sh"
 
 WATCH_LOCK="$STATE/.watch.lock"
 WATCH_PATH="$SCRIPT_DIR/fm-watch.sh"
@@ -491,10 +496,11 @@ HEARTBEAT_MAX=${FM_HEARTBEAT_MAX:-7200}  # heartbeat backoff cap
 CHECK_INTERVAL=${FM_CHECK_INTERVAL:-300}  # seconds between *.check.sh sweeps
 CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
 # Expensive idle collection (the home summary and the heartbeat ledger) runs on
-# a relevant change and otherwise once per idle interval. Each idle due is drawn
+# a relevant change when calm and otherwise once per idle interval. Each idle due is drawn
 # from [interval - jitter, interval], so homes started together drift apart and
 # no idle due exceeds the interval. Cheap liveness (the watcher beat) and
-# event delivery keep the poll period.
+# event delivery keep the poll period. The collection scheduling sections below
+# own how the load policy modifies each cadence.
 watch_secs_or() {  # <output-variable> <value> <default>: a whole positive count, else the default
   case "$2" in
     ''|*[!0-9]*) printf -v "$1" '%s' "$3" ;;
@@ -515,6 +521,11 @@ watch_secs_or HOME_SUMMARY_INTERVAL "${FM_HOME_SUMMARY_INTERVAL:-}" 300
 watch_jitter_or HOME_SUMMARY_JITTER "${FM_HOME_SUMMARY_JITTER:-}" 60 "$HOME_SUMMARY_INTERVAL"
 watch_secs_or HEARTBEAT_LEDGER_IDLE "${FM_HEARTBEAT_LEDGER_IDLE_SECS:-}" 300
 watch_jitter_or HEARTBEAT_LEDGER_JITTER "${FM_HEARTBEAT_LEDGER_JITTER:-}" 120 "$HEARTBEAT_LEDGER_IDLE"
+case "${FM_HEARTBEAT_LEDGER_MIN_GAP_SECS:-}" in
+  ''|*[!0-9]*) HEARTBEAT_LEDGER_MIN_GAP=120 ;;
+  *) HEARTBEAT_LEDGER_MIN_GAP=$((10#$FM_HEARTBEAT_LEDGER_MIN_GAP_SECS)) ;;
+esac
+[ "$HEARTBEAT_LEDGER_MIN_GAP" -le "$HEARTBEAT_LEDGER_IDLE" ] || HEARTBEAT_LEDGER_MIN_GAP=$HEARTBEAT_LEDGER_IDLE
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
@@ -579,6 +590,10 @@ WATCH_HELPER_BUDGET=${FM_WATCH_HELPER_BUDGET:-}
 case "$WATCH_HELPER_BUDGET" in ''|*[!0-9]*|0) WATCH_HELPER_BUDGET=120 ;; esac
 HUNG_LADDER_SAMPLE_SECS=${FM_HUNG_LADDER_SAMPLE_SECS:-}
 case "$HUNG_LADDER_SAMPLE_SECS" in ''|*[!0-9]*|0) HUNG_LADDER_SAMPLE_SECS=60 ;; esac
+FLEET_LEDGER_HEARTBEAT_SECS=${FM_FLEET_LEDGER_HEARTBEAT_SECS:-}
+case "$FLEET_LEDGER_HEARTBEAT_SECS" in ''|*[!0-9]*|0) FLEET_LEDGER_HEARTBEAT_SECS=300 ;; esac
+LIVE_STATUS_REFRESH_SECS=${FM_LIVE_STATUS_REFRESH_SECS:-}
+case "$LIVE_STATUS_REFRESH_SECS" in ''|*[!0-9]*|0) LIVE_STATUS_REFRESH_SECS=60 ;; esac
 HUNG_LADDER_BUDGET=${FM_HUNG_LADDER_BUDGET:-}
 case "$HUNG_LADDER_BUDGET" in ''|*[!0-9]*|0) HUNG_LADDER_BUDGET=30 ;; esac
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
@@ -785,7 +800,7 @@ inbox_steer_escalate_unavailable() {  # <window> <task> <record>
     fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
     return 0
   fi
-  fm_wake_append stale "$w" "$reason" || exit 1
+  stale_wake_append "$w" "$reason" || exit 1
   if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
     echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
     exit 1
@@ -931,6 +946,13 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
 # being healthy, while an unacknowledged instruction can still be a stuck steer.
 inbox_steer_check() {  # <window> <task>
   local w=$1 task=$2 action verb rec count tail40 reason='' ring_rc backend agent_state recover_rc=1 stuck_busy=0 age dismiss_rc=0
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  # shellcheck disable=SC2016 # The inner shell expands its own arguments.
+  [ ! -s "$STATE/$task.inbox/.receipt-open" ] ||
+    fm_run_timed "$WATCH_HELPER_BUDGET" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      bash -c '. "$1/fm-classify-lib.sh" && . "$1/fm-task-inbox-lib.sh" && fm_task_inbox_receipts_sync "$2" "$3"' \
+      _ "$SCRIPT_DIR" "$STATE" "$task" 2>/dev/null || true
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -952,7 +974,7 @@ inbox_steer_check() {  # <window> <task>
         return 0
       fi
       reason="stale: $w (unread firstmate instruction: $rec is unhandled after ${age}s; reported without another interrupt)"
-      fm_wake_append stale "$w" "$reason" || exit 1
+      stale_wake_append "$w" "$reason" || exit 1
       if ! fm_task_inbox_record_age_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox age-escalation marker could not be written" >&2
         exit 1
@@ -1013,7 +1035,7 @@ inbox_steer_check() {  # <window> <task>
         fi
         if [ -d "${rec%/*}" ]; then
           reason="stale: $w (steering-inbox ladder bookkeeping unwritable: ${rec%/*}/.ring-state cannot be written while $rec stays unhandled; the doorbell cannot advance toward escalation - inspect the inbox directory)"
-          fm_wake_append stale "$w" "$reason" || exit 1
+          stale_wake_append "$w" "$reason" || exit 1
           wake "$reason"
         fi
       fi
@@ -1025,7 +1047,7 @@ inbox_steer_check() {  # <window> <task>
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
       if ! fm_task_inbox_clear_retry "$STATE" "$task" "$rec" && [ -f "$rec" ]; then
         reason="stale: $w (steering-inbox retry mark unremovable: ${rec%/*}/.retry-ring cannot be removed, so $rec would ring on every poll - inspect the inbox directory)"
-        fm_wake_append stale "$w" "$reason" || exit 1
+        stale_wake_append "$w" "$reason" || exit 1
         wake "$reason"
       fi
       triage_log "steer-inbox retry ring: $task ${rec##*/} result=$ring_rc"
@@ -1055,7 +1077,7 @@ inbox_steer_check() {  # <window> <task>
         fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
         return 0
       fi
-      fm_wake_append stale "$w" "$reason" || exit 1
+      stale_wake_append "$w" "$reason" || exit 1
       if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
         exit 1
@@ -1552,6 +1574,8 @@ secondmate_liveness_tick() {
           notify_key="secondmate-relaunch-$id-$now"
         elif [ "$FM_SM_LIVE_STATUS" = skipped ]; then
           err=$FM_SM_LIVE_REASON
+        elif [ "$FM_SM_LIVE_STATUS" = deferred ]; then
+          triage_log "secondmate $id liveness: relaunch deferred: $FM_SM_LIVE_REASON"
         else
           reason="check: secondmate $id auto-relaunch failed after $FM_SM_LIVE_CAUSE: $(fm_sm_live_first_line "$FM_SM_LIVE_OUT")"
           notify_key="secondmate-relaunch-failed-$id-$now"
@@ -1832,6 +1856,7 @@ _wedge_cap_terminal_append() {  # <win> <wkey> <reason> [guard [guard args...]]
     rm -f "$_queued"
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK" || [ "$_status" -ne 0 ] || _status=4
+  [ "$_status" -ne 0 ] || ledger_task_stalled "$_win" "$_reason"
   return "$_status"
 }
 
@@ -1934,7 +1959,7 @@ resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min
       pause_overdue_reconcile "$task" "$statusf" || return 0
     fi
   fi
-  fm_wake_append stale "$win" "$reason" || exit 1
+  stale_wake_append "$win" "$reason" || exit 1
   if [ -n "$scope" ]; then printf '%s' "$scope" > "$throttle"; else fm_watch_now > "$throttle"; fi
   wake "$reason"
 }
@@ -2572,7 +2597,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   # written ahead of a failed append outlives it, and the next sighting would then
   # absorb the retry - the one way this bound could swallow the report outright
   # rather than deliver it once.
-  fm_wake_append stale "$win" "$reason" || exit 1
+  stale_wake_append "$win" "$reason" || exit 1
   printf '%s %s' "$agent_state" "$id" > "$marker"
   clear_write_tracking "$key"
   wake "$reason"
@@ -2956,9 +2981,10 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
             return 0
           fi
           [ "$append_status" -eq 0 ] || exit 1
+          ledger_task_stalled "$win" "$reason"
           wedge_write_escalation_count "$win" "$_wkey" "$escalation_file" "$since_file" "$n"
         else
-          fm_wake_append stale "$win" "$reason" || exit 1
+          stale_wake_append "$win" "$reason" || exit 1
         fi
         # The ladder's own step, not an episode end: this pane is still wedged,
         # so the idle timer restarts for the next rung of the same escalation
@@ -3180,7 +3206,7 @@ busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-fil
         return 0
       fi
       if [ "$(cat "$STATE/.stale-$key" 2>/dev/null || true)" != "$declared" ]; then
-        fm_wake_append stale "$win" "stale: $win" || exit 1
+        stale_wake_append "$win" "stale: $win" || exit 1
         printf '%s' "$declared" > "$STATE/.stale-$key"
         wake "stale: $win"
       fi
@@ -3538,6 +3564,135 @@ hung_ladder_observe() {  # <task> <kind> <1 when the pane reads busy> <dialog> <
   printf -v "$stamp" '%s' "$now"
   printf '%s\n' "$5" | fm_run_timed "$HUNG_LADDER_BUDGET" "$BASH" "$SCRIPT_DIR/fm-hung-ladder.sh" \
     tick --task "$task" --kind "$kind" --busy "$3" --dialog "$4" >/dev/null 2>"$STATE/.hung-ladder.err" || true
+}
+
+# One shell-variable name per task slug, so per-task throttles need no file
+# read on the poll path. `_` is escaped first, then `-` and `.`.
+task_stamp_var() {  # <prefix> <task> <out-var>
+  local slug=${2//_/_5f}
+  slug=${slug//-/_2d}; slug=${slug//./_2e}
+  printf -v "$3" '%s_%s' "$1" "${slug//[!A-Za-z0-9_]/_}"
+}
+
+# Opt-in fleet activity ledger (docs/fleet-ledger.md): a busy worker whose
+# screen changed is making progress, recorded as task.started for a new
+# incarnation and task.heartbeat after that, at most once per
+# FLEET_LEDGER_HEARTBEAT_SECS per task. The last record time also lives in
+# state/.<task>.fleet-ledger-beat so a restarted watcher keeps the spacing.
+ledger_task_activity() {  # <task>
+  local task=$1 stamp last now beat
+  [ -e "$CONFIG/fleet-ledger" ] || return 0
+  [ -n "$task" ] || return 0
+  task_stamp_var LEDGER_BEAT_AT "$task" stamp
+  beat="$STATE/.$task.fleet-ledger-beat"
+  last=${!stamp:-}
+  if [ -z "$last" ]; then
+    { IFS= read -r last < "$beat"; } 2>/dev/null || last=0
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  fi
+  fm_epoch_seconds_to now
+  [ $((now - last)) -ge "$FLEET_LEDGER_HEARTBEAT_SECS" ] || { printf -v "$stamp" '%s' "$last"; return 0; }
+  printf -v "$stamp" '%s' "$now"
+  { printf '%s\n' "$now" > "$beat"; } 2>/dev/null || true
+  fm_run_timed "$WATCH_HELPER_BUDGET" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-fleet-ledger.sh" activity "$task" \
+    >/dev/null 2>&1 || true
+}
+
+# Readable per-task live status, state/<task>.live.json (docs/configuration.md
+# "Task live status" owns the schema). Built from what this poll already read
+# plus the inbox's own records: the queued steering count, the last delivery
+# attempt, and the composer verdict that attempt read (bin/fm-task-inbox-lib.sh
+# writes both), and the dialog classified from this poll's screen. The dialog is
+# reclassified only when the screen hash changed. The file is atomically
+# replaced when its content changes and at least every LIVE_STATUS_REFRESH_SECS,
+# so its ts shows the monitor is still refreshing it. Best effort.
+live_status_refresh() {  # <task> <kind> [<screen-hash> <screen>]
+  local task=$1 kind=$2 h=${3-} screen=${4-} dir f b n queued=0 oldest='' oldest_n=0 oldest_at=''
+  local line ring_msg='' ring_result='' ring_at='' comp='' comp_at='' sig_var at_var hash_var dialog_var
+  local dialog dialog_at now body last_at file
+  [ -n "$task" ] || return 0
+  # Both go into the JSON unescaped, so only plain identifier text qualifies.
+  case "$task$kind" in *[!A-Za-z0-9._-]*) return 0 ;; esac
+  dir="$STATE/$task.inbox"
+  for f in "$dir"/*.msg; do
+    [ -f "$f" ] || continue
+    b=${f##*/}
+    n=${b%.msg}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    queued=$((queued + 1))
+    if [ -z "$oldest" ] || [ "$((10#$n))" -lt "$oldest_n" ]; then
+      oldest=$b
+      oldest_n=$((10#$n))
+    fi
+  done
+  if [ -n "$oldest" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        at=*) oldest_at=${line#at=}; break ;;
+        --) break ;;
+      esac
+    done < "$dir/$oldest" 2>/dev/null
+    case "$oldest_at" in *[!0-9TZ:.-]*) oldest_at='' ;; esac
+  fi
+  { IFS=$'\t' read -r ring_msg ring_result ring_at < "$dir/.last-ring"; } 2>/dev/null || ring_msg=''
+  n=${ring_msg%.msg}
+  case "$n" in ''|*[!0-9]*) ring_msg='' ;; esac
+  case "$ring_result" in rang|composer-pending|composer-unproven|send-failed|endpoint-gone) ;; *) ring_msg='' ;; esac
+  case "$ring_at" in ''|*[!0-9]*) ring_msg='' ;; esac
+  { IFS=$'\t' read -r comp comp_at < "$dir/.composer"; } 2>/dev/null || comp=''
+  case "$comp" in empty|pending|pending-unproven|unknown) ;; *) comp='' ;; esac
+  case "$comp_at" in ''|*[!0-9]*) comp='' ;; esac
+  task_stamp_var LIVE_SIG "$task" sig_var
+  task_stamp_var LIVE_AT "$task" at_var
+  task_stamp_var LIVE_HASH "$task" hash_var
+  task_stamp_var LIVE_DIALOG "$task" dialog_var
+  fm_epoch_seconds_to now
+  if [ -z "$screen" ]; then
+    dialog=not-read
+    dialog_at=null
+  elif [ "$h" = "${!hash_var:-}" ] && [ -n "${!dialog_var:-}" ]; then
+    dialog=${!dialog_var% *}
+    dialog_at=${!dialog_var#* }
+  else
+    dialog=$(fm_wd_pane_dialog "$screen" 2>/dev/null) || dialog=none
+    case "$dialog" in feedback|permission|usage-limit|model-switch|question) ;; *) dialog=none ;; esac
+    dialog_at=$now
+    printf -v "$hash_var" '%s' "$h"
+    printf -v "$dialog_var" '%s %s' "$dialog" "$dialog_at"
+  fi
+  body="\"task\":\"$task\",\"kind\":\"$kind\""
+  if [ -n "$comp" ]; then
+    body+=",\"composer\":{\"state\":\"$comp\",\"at\":$comp_at}"
+  else
+    body+=',"composer":{"state":"not-read","at":null}'
+  fi
+  body+=",\"inbox\":{\"queued\":$queued"
+  if [ -n "$oldest" ]; then
+    body+=",\"oldest\":\"$oldest\""
+  else
+    body+=',"oldest":null'
+  fi
+  if [ -n "$oldest_at" ]; then
+    body+=",\"oldest_queued_at\":\"$oldest_at\""
+  else
+    body+=',"oldest_queued_at":null'
+  fi
+  if [ -n "$ring_msg" ]; then
+    body+=",\"last_delivery\":{\"msg\":\"$ring_msg\",\"result\":\"$ring_result\",\"at\":$ring_at}}"
+  else
+    body+=',"last_delivery":null}'
+  fi
+  body+=",\"dialog\":{\"state\":\"$dialog\",\"at\":$dialog_at}"
+  last_at=${!at_var:-0}
+  if [ "$body" = "${!sig_var:-}" ] && [ $((now - last_at)) -lt "$LIVE_STATUS_REFRESH_SECS" ]; then
+    return 0
+  fi
+  file="$STATE/$task.live.json"
+  { printf '{"v":1,"ts":%s,%s}\n' "$now" "$body" > "$file.tmp" && mv -f "$file.tmp" "$file"; } 2>/dev/null \
+    || { rm -f "$file.tmp" 2>/dev/null; return 0; }
+  printf -v "$sig_var" '%s' "$body"
+  printf -v "$at_var" '%s' "$now"
 }
 
 # Ladder records of tasks that are gone are resolved and pruned once an hour
@@ -4291,7 +4446,7 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name] [queued-reason]
   fi
   [ -z "$queued" ] || throttled=1
   if [ "$throttled" -ne 0 ]; then
-    [ -n "$queued" ] || fm_wake_append stale "$win" "$reason" || exit 1
+    [ -n "$queued" ] || stale_wake_append "$win" "$reason" || exit 1
     stale_wait_record "$key"
   fi
   printf '%s' "$h" > "$STATE/.stale-$key"
@@ -4390,7 +4545,7 @@ parked_gate_notice() {  # <window> <task> <crew-state-line>
   triage_log "parked-gate notice: $task ${rec##*/} owner=${gate%%$'\t'*} ring=$ring_rc"
   if [ "${gate%%$'\t'*}" = human ]; then
     PARKED_GATE_REASON="stale: $win (declared pause on a parked run - its no-mistakes run is parked on an ask-user finding and waits on a decision, not on anything external; the worker was pointed at the gate through its steering inbox, so expect its escalation or inspect the gate)"
-    fm_wake_append stale "$win" "$PARKED_GATE_REASON" || exit 1
+    stale_wake_append "$win" "$PARKED_GATE_REASON" || exit 1
   fi
   printf '%s' "$notice" > "$marker"
 }
@@ -5104,6 +5259,10 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
 
+# Probe the CPU count behind the load-throttle threshold once, so every later
+# load-factor read in this loop and its tickers reuses it (bin/fm-load-lib.sh).
+fm_load_cpus >/dev/null || true
+
 # FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS is validated here, at arm time, and an
 # unusable value refuses to arm. This is deliberately NOT symmetry with the
 # tunables above, which this watcher only defaults and never validates. The
@@ -5293,24 +5452,49 @@ fi
 # re-derives current state from the owning home anyway, while beacon freshness
 # is what the whole supervision chain rests on.
 #
-# A status signal launches the helper at once. Without one, it launches only
-# when both the ledger and this watcher's last launch are older than the idle
-# gap drawn at that launch, so a stale ledger cannot cause launches on every
-# poll. fm-home-summary-refresh.sh's header owns whether an attempt is skipped.
+# A status signal launches the helper at once when load is calm. Under load,
+# subsequent launches in this watcher wait at least the load-scaled minimum
+# idle gap (interval minus jitter) after its last launch. Without a status
+# signal, it launches only when both the ledger and this watcher's last launch
+# are older than the idle gap drawn at that launch, scaled by the current load
+# factor, so a stale ledger cannot cause launches on every poll.
+# A launch due while one is still running is held as a single pending
+# follow-up that starts once the running one exits (still subject to the load
+# pacing above), so signals coalesce rather than stacking.
+# A launch that exits 75 (another fleet snapshot was running) published
+# nothing, so the next poll launches again regardless of gap or load pacing.
+# fm-home-summary-refresh.sh's header owns whether an attempt is skipped.
 HOME_SUMMARY_PID=
+HOME_SUMMARY_PENDING=0
 HOME_SUMMARY_LAST=0
 HOME_SUMMARY_GAP=$HOME_SUMMARY_INTERVAL
+HOME_SUMMARY_RETRY=0
+home_summary_reap() {
+  local rc=0
+  [ -n "$HOME_SUMMARY_PID" ] || return 0
+  ! kill -0 "$HOME_SUMMARY_PID" 2>/dev/null || return 0
+  wait "$HOME_SUMMARY_PID" || rc=$?
+  HOME_SUMMARY_PID=
+  [ "$rc" -ne 75 ] || HOME_SUMMARY_RETRY=1
+}
 home_summary_refresh_detached() {
+  local now factor
+  home_summary_reap
   if [ -n "$HOME_SUMMARY_PID" ]; then
-    if kill -0 "$HOME_SUMMARY_PID" 2>/dev/null; then
-      return 0
-    fi
-    wait "$HOME_SUMMARY_PID" || true
-    HOME_SUMMARY_PID=
+    HOME_SUMMARY_PENDING=1
+    return 0
+  fi
+  fm_watch_now now
+  factor=$(fm_load_factor)
+  if [ "$HOME_SUMMARY_RETRY" -eq 0 ] && [ "$factor" -gt 1 ] && [ "$HOME_SUMMARY_LAST" -gt 0 ] \
+    && [ $((now - HOME_SUMMARY_LAST)) -lt $(((HOME_SUMMARY_INTERVAL - HOME_SUMMARY_JITTER) * factor)) ]; then
+    return 0
   fi
   FM_HOME_SUMMARY_IF_IDLE=1 \
     "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
   HOME_SUMMARY_PID=$!
+  HOME_SUMMARY_RETRY=0
+  HOME_SUMMARY_PENDING=0
   if [ "$HOME_SUMMARY_LAST" -eq 0 ] && [ "${FM_TEST_SEAM:-0}" = 1 ] && [ -n "${FM_WATCH_RANDOM_SEED:-}" ]; then
     RANDOM=$FM_WATCH_RANDOM_SEED
   fi
@@ -5318,10 +5502,16 @@ home_summary_refresh_detached() {
   watch_idle_due HOME_SUMMARY_GAP 0 "$HOME_SUMMARY_INTERVAL" "$HOME_SUMMARY_JITTER"
 }
 home_summary_idle_due() {
-  local now
+  local now gap
+  home_summary_reap
+  if [ "$HOME_SUMMARY_PENDING" -eq 1 ] || [ "$HOME_SUMMARY_RETRY" -eq 1 ]; then
+    [ -z "$HOME_SUMMARY_PID" ]
+    return
+  fi
   fm_watch_now now
-  [ $((now - HOME_SUMMARY_LAST)) -ge "$HOME_SUMMARY_GAP" ] \
-    && [ "$(age_of "$STATE/home-summary.json")" -ge "$HOME_SUMMARY_GAP" ]
+  gap=$((HOME_SUMMARY_GAP * $(fm_load_factor)))
+  [ $((now - HOME_SUMMARY_LAST)) -ge "$gap" ] \
+    && [ "$(age_of "$STATE/home-summary.json")" -ge "$gap" ]
 }
 
 # Opt-in lane capacity facts (docs/configuration.md "Lane capacity"): publish
@@ -5382,27 +5572,64 @@ load_relief_check_detached() {
 # publication when a relevant change has landed since its last launch - a new
 # wake-queue sequence from any producer, or this loop's status-signal mark - and
 # otherwise once its idle due arrives, drawn from [HEARTBEAT_LEDGER_IDLE -
-# HEARTBEAT_LEDGER_JITTER, HEARTBEAT_LEDGER_IDLE] after each launch. The larger
+# HEARTBEAT_LEDGER_JITTER, HEARTBEAT_LEDGER_IDLE] after each launch. A change
+# launches only once HEARTBEAT_LEDGER_MIN_GAP seconds (at most the idle
+# interval; 0 turns the gap off) have passed since this home's last launch by
+# any watcher generation, stamped in STATE/.heartbeat-ledger-launch; a change
+# inside the gap stays pending and launches at the first poll after the gap, so
+# a burst of wakes coalesces into one publication. The idle due is never gated,
+# so the stale bound below is unchanged. The larger
 # of POLL rounded up to whole seconds and HEARTBEAT_LEDGER_IDLE is the cycle
 # period passed to the heartbeat's stale bound (stale_after_secs, HB-3).
+# While the host load is above the bin/fm-load-lib.sh throttle threshold each
+# idle due is drawn from the throttled idle interval instead, and a relevant
+# change waits for that idle due rather than launching at once. Once calm,
+# a relevant change can launch early; without one the existing due remains.
+# The next launch draws its idle due using the current load factor. Each
+# launch reads the throttle factor once and passes it to the heartbeat as
+# FM_HEARTBEAT_LOAD_FACTOR, so its stale bound and its own too-soon guard use
+# the same factor as that launch's next idle due.
 # An in-flight publication defers the next launch until a poll sees it finish.
+# A launch that exits 75 (another fleet snapshot was running) published nothing,
+# so the next poll launches again rather than waiting for the idle due.
 # Event delivery and the watcher beat never wait on this ledger. The first launch is
-# immediate; the ticker stops when this watcher exits or no longer holds the
+# immediate unless it falls inside the gap, which leaves it pending for the
+# ticker; the ticker stops when this watcher exits or no longer holds the
 # singleton lock, and a publication already under way still completes.
 FLEET_HEARTBEAT_PID=
 FLEET_HEARTBEAT_TICKER_PID=
 FLEET_HEARTBEAT_SEEN=
 FLEET_HEARTBEAT_CHANGE_FILE=$STATE/.heartbeat-ledger-change
 FLEET_HEARTBEAT_CHANGE_GEN=0
+FLEET_HEARTBEAT_LAUNCH_FILE=$STATE/.heartbeat-ledger-launch
 FLEET_HEARTBEAT_CYCLE=$HEARTBEAT_LEDGER_IDLE
+FLEET_HEARTBEAT_FACTOR=1
 [ "$FLEET_HEARTBEAT_CYCLE" -ge "$POLL_CEILING" ] || FLEET_HEARTBEAT_CYCLE=$POLL_CEILING
 fleet_heartbeat_launch() {
   # Pass the cycle period defined above, never the wake heartbeat cadence
   # (bin/fm-heartbeat.sh stale_after_secs).
+  FLEET_HEARTBEAT_FACTOR=$(fm_load_factor)
   FM_HOME=$FM_HOME FM_ROOT_OVERRIDE=$FM_ROOT FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
-    FM_HEARTBEAT_CYCLE_SECS=$FLEET_HEARTBEAT_CYCLE \
+    FM_HEARTBEAT_CYCLE_SECS=$FLEET_HEARTBEAT_CYCLE FM_HEARTBEAT_LOAD_FACTOR=$FLEET_HEARTBEAT_FACTOR \
     "${FM_HEARTBEAT_BIN:-$SCRIPT_DIR/fm-heartbeat.sh}" --write </dev/null >/dev/null 2>&1 &
   FLEET_HEARTBEAT_PID=$!
+  local stamp
+  fm_watch_now stamp
+  { printf '%s\n' "$stamp" > "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" \
+    && mv -f "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" "$FLEET_HEARTBEAT_LAUNCH_FILE"; } 2>/dev/null \
+    || rm -f "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" 2>/dev/null || true
+}
+
+# fleet_heartbeat_in_gap <now>: true while this home's last launch, by any
+# watcher generation, is fewer than HEARTBEAT_LEDGER_MIN_GAP seconds old. A
+# missing, unreadable, or future stamp never holds a launch back.
+fleet_heartbeat_in_gap() {
+  local last=''
+  [ "$HEARTBEAT_LEDGER_MIN_GAP" -gt 0 ] || return 1
+  read -r last 2>/dev/null < "$FLEET_HEARTBEAT_LAUNCH_FILE" || return 1
+  case "$last" in ''|*[!0-9]*) return 1 ;; esac
+  last=$((10#$last))
+  [ "$last" -le "$1" ] && [ $(($1 - last)) -lt "$HEARTBEAT_LEDGER_MIN_GAP" ]
 }
 
 # fleet_heartbeat_change_token <output-variable>: the change evidence the ticker
@@ -5422,16 +5649,48 @@ fleet_heartbeat_mark_change() {
   printf '%s:%s\n' "$WATCHER_PID" "$FLEET_HEARTBEAT_CHANGE_GEN" > "$FLEET_HEARTBEAT_CHANGE_FILE" 2>/dev/null || true
 }
 
-fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the publication in flight, $2 the token it saw
-  local nap now due token
-  FLEET_HEARTBEAT_PID=$1 FLEET_HEARTBEAT_SEEN=$2
+# fleet_heartbeat_ledger_generated <output-variable>: the launch epoch of
+# the last publication whose stale bound counted the throttled cycle.
+fleet_heartbeat_ledger_generated() {
+  local v
+  [ -f "$STATE/heartbeat.json" ] || return 1
+  v=$(jq -r 'select(.throttled == true) | .generated_epoch // empty' \
+    "$STATE/heartbeat.json" 2>/dev/null) || return 1
+  case "$v" in ''|*[!0-9]*) return 1 ;; esac
+  printf -v "$1" '%s' "$((10#$v))"
+}
+
+fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the change token seen at its first launch
+  local nap now due token generated='' launch_generated='' anchor candidate rc
+  FLEET_HEARTBEAT_SEEN=$1
   trap - EXIT
   trap 'exit 0' HUP INT TERM
   if [ "${FM_TEST_SEAM:-0}" = 1 ] && [ -n "${FM_WATCH_RANDOM_SEED:-}" ]; then
     RANDOM=$FM_WATCH_RANDOM_SEED
   fi
   fm_watch_now now
-  watch_idle_due due "$now" "$HEARTBEAT_LEDGER_IDLE" "$HEARTBEAT_LEDGER_JITTER"
+  if fleet_heartbeat_in_gap "$now"; then
+    # No real change token has this value, so the pending publication
+    # launches at the first poll after the gap; the idle due below still
+    # draws from the current load factor.
+    FLEET_HEARTBEAT_SEEN=pending
+    FLEET_HEARTBEAT_FACTOR=$(fm_load_factor)
+  else
+    fleet_heartbeat_launch
+  fi
+  fm_watch_now now
+  # A re-armed ticker anchors its first due to the last actual publication,
+  # so an immediate launch that the heartbeat skips cannot move that due a
+  # full throttled interval past the publication's freshness bound.
+  anchor=$now
+  if fleet_heartbeat_ledger_generated generated && [ "$generated" -le "$now" ]; then
+    anchor=$generated
+    launch_generated=$generated
+  fi
+  watch_idle_due due "$anchor" "$((HEARTBEAT_LEDGER_IDLE * FLEET_HEARTBEAT_FACTOR))" "$HEARTBEAT_LEDGER_JITTER"
+  if [ "$due" -le "$now" ]; then
+    watch_idle_due due "$now" "$((HEARTBEAT_LEDGER_IDLE * FLEET_HEARTBEAT_FACTOR))" "$HEARTBEAT_LEDGER_JITTER"
+  fi
   while :; do
     # Sleep one poll, or only until a nearer idle due, so the idle interval is
     # the launch interval rather than the next poll after it.
@@ -5446,13 +5705,43 @@ fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the publication in
     if [ -n "$FLEET_HEARTBEAT_PID" ] && kill -0 "$FLEET_HEARTBEAT_PID" 2>/dev/null; then
       continue
     fi
+    if [ -n "$FLEET_HEARTBEAT_PID" ]; then
+      rc=0
+      wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || rc=$?
+      FLEET_HEARTBEAT_PID=
+      fm_watch_now now
+      [ "$rc" -ne 75 ] || due=$now
+      # A launch that published nothing leaves generated_epoch unchanged.
+      # Preserve the deadline anchored to that publication instead of the
+      # later full interval drawn when the skipped launch started.
+      if fleet_heartbeat_ledger_generated generated; then
+        if [ -n "$launch_generated" ] && [ "$generated" = "$launch_generated" ]; then
+          candidate=$((generated + HEARTBEAT_LEDGER_IDLE * FLEET_HEARTBEAT_FACTOR))
+          if [ "$candidate" -gt "$now" ] && [ "$candidate" -lt "$due" ]; then
+            due=$candidate
+          fi
+        fi
+        launch_generated=$generated
+      else
+        launch_generated=
+      fi
+    fi
     fleet_heartbeat_change_token token
     fm_watch_now now
-    [ "$token" != "$FLEET_HEARTBEAT_SEEN" ] || [ "$now" -ge "$due" ] || continue
+    if [ "$now" -lt "$due" ]; then
+      [ "$token" != "$FLEET_HEARTBEAT_SEEN" ] || continue
+      ! fleet_heartbeat_in_gap "$now" || continue
+      [ "$(fm_load_factor)" = 1 ] || continue
+    fi
     [ -z "$FLEET_HEARTBEAT_PID" ] || wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || true
     FLEET_HEARTBEAT_SEEN=$token
+    if fleet_heartbeat_ledger_generated generated; then
+      launch_generated=$generated
+    else
+      launch_generated=
+    fi
     fleet_heartbeat_launch
-    watch_idle_due due "$now" "$HEARTBEAT_LEDGER_IDLE" "$HEARTBEAT_LEDGER_JITTER"
+    watch_idle_due due "$now" "$((HEARTBEAT_LEDGER_IDLE * FLEET_HEARTBEAT_FACTOR))" "$HEARTBEAT_LEDGER_JITTER"
   done
 }
 
@@ -5462,12 +5751,8 @@ fleet_heartbeat_publish_detached() {
   fi
   [ -z "$FLEET_HEARTBEAT_TICKER_PID" ] || wait "$FLEET_HEARTBEAT_TICKER_PID" 2>/dev/null || true
   FLEET_HEARTBEAT_TICKER_PID=
-  if [ -z "$FLEET_HEARTBEAT_PID" ] || ! kill -0 "$FLEET_HEARTBEAT_PID" 2>/dev/null; then
-    [ -z "$FLEET_HEARTBEAT_PID" ] || wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || true
-    fleet_heartbeat_change_token FLEET_HEARTBEAT_SEEN
-    fleet_heartbeat_launch
-  fi
-  ( fleet_heartbeat_ticker "$FLEET_HEARTBEAT_PID" "$FLEET_HEARTBEAT_SEEN" ) </dev/null >/dev/null 2>&1 &
+  fleet_heartbeat_change_token FLEET_HEARTBEAT_SEEN
+  ( fleet_heartbeat_ticker "$FLEET_HEARTBEAT_SEEN" ) </dev/null >/dev/null 2>&1 &
   FLEET_HEARTBEAT_TICKER_PID=$!
 }
 
@@ -5884,6 +6169,14 @@ while :; do
   if [ "$(age_of "$STATE/.last-check")" -ge "$CHECK_INTERVAL" ]; then
     rejected_checks=
     contribution_check_output=
+    # Close merged tasks in the background: teardown can take minutes and this
+    # cycle may exit at any wake (bin/fm-closeout.sh due serializes itself).
+    for due_mark in "$STATE"/*.closeout-due; do
+      [ -e "$due_mark" ] || break
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" nohup "$SCRIPT_DIR/fm-closeout.sh" due \
+        </dev/null >>"$STATE/.closeout-due.log" 2>&1 &
+      break
+    done
     # Record each PR a task reported but nobody recorded, so its merge poll
     # below runs in this same sweep (bin/fm-pr-check.sh owns the scan).
     pr_register_reason=
@@ -6001,6 +6294,9 @@ EOF
             triage_log "published merge outcome for $id but could not retire its authority record"
             exit 1
           fi
+          # bin/fm-closeout.sh owns what happens to the queued task.
+          FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-closeout.sh" queue "$id" \
+            || triage_log "merged task $id could not be queued for closeout"
           retire_merged_pr_poll "$id"
           pr_poll_control_release || exit 1
           touch "$STATE/.last-check"
@@ -6193,15 +6489,17 @@ EOF
     # this guard: reaching it would require backlog reads for windows this gate
     # deliberately skips, putting that read on the ordinary poll hot path.
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
+      live_status_refresh "$task" "$kind"
       continue
     fi
-    watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
+    watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || { live_status_refresh "$task" "$kind"; continue; }
     tail40=$WATCHER_CAPTURE
     # The matcher is already defined in this shell. It reads the capture this
     # poll already takes, and a miss drops a name the away daemon saved.
     dialog=$(fm_composer_blocking_dialog "$tail40") || dialog=
     [ -n "$dialog" ] || clear_dialog_suffix "$task"
     h=$(printf '%s' "$tail40" | hash_pane)
+    live_status_refresh "$task" "$kind" "$h" "$tail40"
     hf="$STATE/.hash-$key"
     cf="$STATE/.count-$key"
     sf="$STATE/.stale-$key"
@@ -6264,7 +6562,7 @@ EOF
               wake "$PARKED_GATE_REASON"
             elif [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
-              fm_wake_append stale "$w" "$stale_reason" || exit 1
+              stale_wake_append "$w" "$stale_reason" || exit 1
               printf '%s' "$h" > "$sf"
               _wedge_cap_markers_clear "$key"
               wake "$stale_reason"
@@ -6317,7 +6615,7 @@ EOF
               triage_log "absorbed stale (worker's open blocker already surfaced for this status): $w"
             else
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
-              fm_wake_append stale "$w" "$stale_reason" || exit 1
+              stale_wake_append "$w" "$stale_reason" || exit 1
               stale_wait_record "$key"
               printf '%s' "$h" > "$sf"
               # Pre-cap shape kept the count here (keep-count contract).
@@ -6450,6 +6748,7 @@ EOF
       printf '%s' "$h" > "$hf"
       echo 0 > "$cf"
       paused_bound=1
+      [ "$busy_now" -ne 0 ] || ledger_task_activity "$task"
       [ "$busy_now" -ne 0 ] || clear_worker_blocker_throttle "$key"
       if [ "$busy_now" -eq 0 ] && busy_turn_over_age "$task"; then
         busy_turn_bound_check "$w" "$task" "$h" "$ssf" "$ewf" "$dialog" && paused_bound=0

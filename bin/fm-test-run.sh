@@ -467,8 +467,10 @@ family_for_basename_var() {
       ;;
     fm-check-unregister.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
     fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
-    fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
+    fm-rsi-conflicts.test.sh|fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
+    fm-task-records.test.sh|\
     fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
+    fm-closeout.test.sh|fm-task-reap.test.sh|\
     fm-x-mode.test.sh)
       REPLY_FAMILY=pr-forge
       ;;
@@ -479,7 +481,7 @@ family_for_basename_var() {
       REPLY_FAMILY=afk
       ;;
     fm-bearings-board-render.test.sh|fm-bearings-snapshot.test.sh|fm-contributions.test.sh|\
-    fm-fleet-snapshot-view.test.sh|fm-home-summary-refresh.test.sh)
+    fm-fleet-snapshot-view.test.sh|fm-home-summary-refresh.test.sh|fm-refresh-singleflight.test.sh)
       REPLY_FAMILY=snapshot-bearings
       ;;
     fm-backend-cmux.test.sh|fm-backend-cmux-smoke.test.sh)
@@ -494,7 +496,7 @@ family_for_basename_var() {
     fm-backend-zellij.test.sh|fm-backend-zellij-smoke.test.sh)
       REPLY_FAMILY=zellij
       ;;
-    fm-backend-orca.test.sh|fm-orca-cli-cache.test.sh|fm-terminal-reap.test.sh)
+    fm-backend-orca.test.sh|fm-orca-buffer-cap.test.sh|fm-orca-cli-cache.test.sh|fm-terminal-reap.test.sh)
       REPLY_FAMILY=orca
       ;;
     fm-backend-tern.test.sh|fm-backend-tern-smoke.test.sh)
@@ -509,6 +511,7 @@ family_for_basename_var() {
     fm-claude-stop-autoarm.test.sh|fm-cursor-harness.test.sh|\
     fm-dispatch-resolve.test.sh|\
     fm-extension-binding.test.sh|fm-gitignore-config.test.sh|fm-health-verdict.test.sh|\
+    fm-host-audit.test.sh|fm-host-cleanup.test.sh|fm-host-ledger.test.sh|\
     fm-no-mistakes-required.test.sh|fm-peek-remote.test.sh|\
     fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-factory.test.sh|fm-procevent-no-mistakes.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
@@ -519,7 +522,7 @@ family_for_basename_var() {
     fm-send-remote-delivery.test.sh|fm-soak-record.test.sh|fm-spawn-pool-base-freshen.test.sh|\
     fm-test-fixture-cleanup.test.sh|fm-test-fixtures.test.sh|\
     fm-voice-relay.test.sh|fm-wake-drain-open-decisions-cursor.test.sh|\
-    fm-wake-drain-open-decisions.test.sh|fm-wake-drain-outcome-backstop.test.sh)
+    fm-wake-drain-open-decisions.test.sh|fm-wake-drain-outcome-backstop.test.sh|fm-wake-drain-latency.test.sh)
       REPLY_FAMILY=standalone
       ;;
     *)
@@ -854,6 +857,7 @@ tests/fm-classify-decision-key.test.sh 4835
 tests/fm-claude-stop-autoarm-live-e2e.test.sh 68
 tests/fm-claude-stop-autoarm.test.sh 61708
 tests/fm-claude-trust.test.sh 20790
+tests/fm-closeout.test.sh 120000
 tests/fm-cmux-claude-composer-live-e2e.test.sh 84
 tests/fm-codex-catalog-live-e2e.test.sh 55
 tests/fm-codex-continuity-live-e2e.test.sh 82
@@ -917,6 +921,9 @@ tests/fm-herdr-session-cleanup.test.sh 10131
 tests/fm-herdr-submit-confirm-live-e2e.test.sh 84
 tests/fm-herdr-version-floor-live-e2e.test.sh 74
 tests/fm-home-summary-refresh.test.sh 48737
+tests/fm-host-audit.test.sh 204035
+tests/fm-host-cleanup.test.sh 2500
+tests/fm-host-ledger.test.sh 2500
 tests/fm-host-mirror-live-e2e.test.sh 70
 tests/fm-host-mirror.test.sh 14895
 tests/fm-hung-ladder.test.sh 45000
@@ -950,6 +957,7 @@ tests/fm-on.test.sh 18771
 tests/fm-opencode-abs-cwd-rail-live-e2e.test.sh 55
 tests/fm-opencode-primary-live-e2e.test.sh 69
 tests/fm-operational-input.test.sh 2856
+tests/fm-orca-buffer-cap.test.sh 26000
 tests/fm-orca-cli-cache.test.sh 32339
 tests/fm-order.test.sh 12265
 tests/fm-parent-channel-scan-exclusion.test.sh 4265
@@ -975,6 +983,7 @@ tests/fm-pr-resync.test.sh 24602
 tests/fm-pr-reviewers.test.sh 252
 tests/fm-pr-state-live-e2e.test.sh 82
 tests/fm-pr-state.test.sh 934
+tests/fm-rsi-conflicts.test.sh 4223
 tests/fm-rsi-instrument.test.sh 27571
 tests/fm-rsi-measure.test.sh 1693
 tests/fm-procevent-extension-errors.test.sh 102406
@@ -1011,6 +1020,7 @@ tests/fm-remote-secondmate-relaunch.test.sh 1037
 tests/fm-remote-secondmate-trace-context.test.sh 157409
 tests/fm-remote-transport-lanes.test.sh 77333
 tests/fm-reset-audit.test.sh 45000
+tests/fm-resume-doorbell.test.sh 6000
 tests/fm-review-check.test.sh 1931
 tests/fm-rovo-harness.test.sh 20426
 tests/fm-rovo-signals-live-e2e.test.sh 73
@@ -1072,8 +1082,10 @@ tests/fm-tangle-guard.test.sh 14296
 tests/fm-task-budget-live-e2e.test.sh 54
 tests/fm-task-budget.test.sh 43903
 tests/fm-task-delivery.test.sh 79979
+tests/fm-task-reap.test.sh 31500
 tests/fm-task-inbox-codex-busy-live-e2e.test.sh 54
 tests/fm-task-inbox.test.sh 142283
+tests/fm-task-records.test.sh 599
 tests/fm-tasks-axi.test.sh 3140
 tests/fm-teardown-endpoint-safety.test.sh 59363
 tests/fm-teardown.test.sh 374320
@@ -1894,6 +1906,7 @@ families_for_changed_path() {
       ;;
     bin/fm-blip-retry-lib.sh)
       printf '%s\n' "__script__:fm-blip-retry.test.sh"
+      printf '%s\n' "__script__:fm-orca-buffer-cap.test.sh"
       ;;
     bin/fm-on.sh)
       printf '%s\n' secondmate
@@ -2062,8 +2075,16 @@ families_for_changed_path() {
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-procevent-quota.test.sh"
       ;;
+    bin/fm-closeout.sh)
+      printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
+    bin/fm-task-reap.sh)
+      printf '%s\n' "__script__:fm-task-reap.test.sh"
+      printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
     bin/fm-teardown.sh)
       printf '%s\n' pr-forge
+      printf '%s\n' "__script__:fm-closeout.test.sh"
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
       ;;
     bin/fm-merge-review.sh)
@@ -2120,6 +2141,15 @@ families_for_changed_path() {
     bin/fm-bearings-snapshot.sh|bin/fm-fleet-snapshot.sh|bin/fm-fleet-view.sh|bin/fm-contributions.sh|bin/fm-contributions.jq|\
     bin/fm-home-summary-refresh.sh)
       printf '%s\n' snapshot-bearings
+      ;;
+    bin/fm-host-audit.sh)
+      printf '%s\n' "__script__:fm-host-audit.test.sh"
+      ;;
+    bin/fm-host-cleanup.sh)
+      printf '%s\n' "__script__:fm-host-cleanup.test.sh"
+      ;;
+    bin/fm-host-ledger.sh)
+      printf '%s\n' "__script__:fm-host-ledger.test.sh"
       ;;
     bin/fm-ci-select.sh)
       printf '%s\n' "__script__:fm-ci-select.test.sh"

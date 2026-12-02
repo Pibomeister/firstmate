@@ -227,7 +227,7 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force] [--legacy-record]
+# Usage: fm-teardown.sh <task-id> [--force] [--legacy-record] [--expect-spawn-gen <gen>]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
@@ -258,6 +258,9 @@
 #   landed-work checks. Every other windowless record, including one with a
 #   spawn_gen, a non-tmux backend, or an ambiguous field, still faces the
 #   validator and refuses.
+#   --expect-spawn-gen refuses, with nothing changed, unless the record read
+#   under the control and metadata locks still carries that spawn_gen, so a
+#   caller that decided on one launch never removes a later one.
 #
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
@@ -361,6 +364,9 @@
 # logs and orphaned staging files older than 30 completed days by mtime.
 # Pruning failures warn, never abort teardown, and leave other task data and
 # symlinks alone.
+# Before status, metadata, or inbox records are removed, bin/fm-task-records.sh
+# keeps a copy of them; it owns that archive and its retention, and a failure
+# only warns.
 # Opt-in config/record-export-root delegates the record archive transaction to
 # bin/fm-record-export.sh immediately before status, metadata, or inbox records
 # for the retiring task are removed. A failed commit retains those sources.
@@ -561,11 +567,22 @@ ID=$1
 TEARDOWN_LOST_SLOT_EXIT=4
 FORCE=
 LEGACY_RECORD_GIVEN=0
+EXPECT_SPAWN_GEN=
+EXPECT_SPAWN_GEN_GIVEN=0
 shift
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force) FORCE=--force ;;
     --legacy-record) LEGACY_RECORD_GIVEN=1 ;;
+    --expect-spawn-gen)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "error: invalid teardown request" >&2
+        exit 2
+      fi
+      EXPECT_SPAWN_GEN=$2
+      EXPECT_SPAWN_GEN_GIVEN=1
+      shift
+      ;;
     *)
       echo "error: invalid teardown request" >&2
       exit 2
@@ -707,6 +724,10 @@ fm_backlog_record_present "$META" "task record" "$STATE" || {
   echo "error: teardown refused after locking: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
 }
+if [ "$EXPECT_SPAWN_GEN_GIVEN" = 1 ] && [ "$(fm_meta_get "$META" spawn_gen)" != "$EXPECT_SPAWN_GEN" ]; then
+  echo "REFUSED: task $ID's record is not the launch this teardown was asked for (expected spawn_gen $EXPECT_SPAWN_GEN); nothing was changed" >&2
+  exit 1
+fi
 TEARDOWN_META_KIND=$(fm_meta_get "$META" kind)
 [ -n "$TEARDOWN_META_KIND" ] || TEARDOWN_META_KIND=ship
 # Retiring a persistent secondmate is main's alone in both postures; the kind
@@ -1265,7 +1286,8 @@ remote_secondmate_teardown() {
   fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE" || return 1
   rm -f -- "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
-    "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
+    "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
+    "$STATE/$ID.live.json" "$STATE/.$ID.fleet-ledger-beat" "$STATE/.$ID.fleet-ledger-rev"
   printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
   return "$rc"
 }
@@ -4246,6 +4268,9 @@ if [ "$KIND" != secondmate ]; then
   fi
 fi
 teardown_export_records "$STATE" "$ID" || exit 1
+# Keep a copy of the records removed below for later measurement; best effort.
+FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-task-records.sh" keep "$ID" \
+  || echo "warning: could not keep $ID's task records; cleanup continues" >&2
 if [ "$KIND" = secondmate ]; then
   [ -n "$HOME_PATH" ] || HOME_PATH=$WT
   "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
@@ -4322,6 +4347,7 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
   "$STATE/.$ID.branch-outcome-index" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
   "$STATE/.crew-relaunch-$ID" "$STATE/.crew-stopped-$ID" "$STATE/$ID.agent-exit" \
+  "$STATE/$ID.live.json" "$STATE/.$ID.fleet-ledger-beat" "$STATE/.$ID.fleet-ledger-rev" \
   "$STATE/$ID.provider-error" "$STATE/.failover-$ID" \
   "$STATE/$ID.failover-seen" "$STATE/$ID.failover-judged"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook

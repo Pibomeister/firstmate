@@ -33,13 +33,30 @@
 #       group, KILLs it 0.5 s later and exits, so a bound nested inside another
 #       never strands its command; GNU/BSD timeout places its command in a group
 #       of its own that an outer group signal does not reach, so there the
-#       inner deadline still applies.
+#       inner deadline still applies. After such a bound fires, the external
+#       runner KILLs what is left in its group 0.2 s later, before restoring
+#       the caller's traps.
 #
 #   fm_run_timed_fn <seconds> <function-or-command> [args...]
 #       fm_run_timed for a shell function too: the call runs in a subshell in
 #       its own process group under the bash mechanism, with the same status
 #       contract (124 when the bound fired). Variables the call sets do not
 #       reach the caller.
+#
+#   fm_run_timed_cmd <seconds> <command> [args...]
+#       The lean bound for a short local external read, such as git rev-parse
+#       on a local repository or sed on a local file: the external timeout
+#       runs the program itself with a 1 s KILL escalation, so the bound costs
+#       one process where fm_run_timed_fn's watchdog subshell costs about
+#       ten. Stdin, stdout and stderr are the caller's. Exit status is the
+#       program's own, 124 when the bound fired, or 137 when the KILL
+#       escalation fired; fm_timed_out accepts both, so a program that can
+#       itself exit 124 or 137 does not belong here. It neither forwards the
+#       caller's signals nor reaps a group a wrapper leaves behind, so a
+#       wrapper script, a network read, or a terminal backend call keeps
+#       fm_run_timed or fm_run_timed_fn. A shell function, a host with no
+#       external timeout, or FM_TIMEOUT_MECHANISM_OVERRIDE=bash runs the call
+#       through fm_run_timed_fn with the same bound instead.
 #
 #   fm_run_cancellable_fn <function-or-command> [args...]
 #       fm_run_timed_fn with no deadline: the call runs in a subshell in its
@@ -349,7 +366,7 @@ _fm_external_timeout_forward() {  # <signal>
 }
 
 fm_run_external_timeout() {
-  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal
+  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal recorded_rc
   shift 2
   status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null) || return 124
   # Run the executable path asynchronously (never a bare name: that is the omp
@@ -402,6 +419,20 @@ fm_run_external_timeout() {
       break
     fi
   done
+  # End what the bound left in the runner's group before anything else, while
+  # the forwarding traps still cover a late outer stop. The short grace lets a
+  # nested bound in that group finish ending its own command first; it ignores
+  # TERM, INT and HUP so a caller trap that exits runs only after the kill.
+  # builtin: a caller-defined read function must not run inside this cleanup.
+  recorded_rc=
+  [ ! -s "$status_file" ] || builtin read -r recorded_rc < "$status_file"
+  if { { [ -z "$recorded_rc" ] && { [ "$runner_rc" -eq 124 ] || [ "$runner_rc" -eq 137 ]; }; } \
+      || { [ "$runner_rc" -eq 124 ] && [ "${recorded_rc:-0}" -ge 128 ]; }; } \
+    && kill -0 -- "-$runner_pid" 2>/dev/null; then
+    ( trap '' TERM INT HUP
+      command -p sleep 0.2
+      kill -KILL -- "-$runner_pid" ) 2>/dev/null || true
+  fi
   _fm_external_timeout_restore_traps
   command_rc=$(cat "$status_file" 2>/dev/null || true)
   rm -f "$status_file" 2>/dev/null || true
@@ -417,10 +448,7 @@ fm_run_external_timeout() {
       ;;
   esac
   case "$runner_rc" in
-    124|137)
-      kill -KILL -- "-$runner_pid" 2>/dev/null || true
-      return 124
-      ;;
+    124|137) return 124 ;;
     *) return "$runner_rc" ;;
   esac
 }
@@ -517,6 +545,37 @@ $caller_trap"
 
 fm_run_timed_fn() {  # <seconds> <function-or-command> [args...]
   fm_run_bash_timeout "$@"
+}
+
+# The PATH walk is fm_external_timeout_path's selection (the first executable
+# timeout, else gtimeout, never a builtin of that name) done in this shell:
+# that lookup's command substitution would cost a large part of what
+# fm_run_timed_cmd saves, and callers mostly run it inside one already, where
+# a cached answer would not survive.
+_fm_run_timed_cmd_runner() {  # sets _FM_RUN_TIMED_CMD_RUNNER, or returns 1
+  local name dir dirs
+  [ -n "${PATH:-}" ] || return 1
+  IFS=: read -r -a dirs <<< "$PATH"
+  for name in timeout gtimeout; do
+    for dir in "${dirs[@]}"; do
+      dir=${dir:-.}
+      if [ -f "$dir/$name" ] && [ -x "$dir/$name" ]; then
+        _FM_RUN_TIMED_CMD_RUNNER=$dir/$name
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+fm_run_timed_cmd() {  # <seconds> <command> [args...]
+  local _FM_RUN_TIMED_CMD_RUNNER=
+  if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" = bash ] || declare -F "${2:-}" >/dev/null \
+    || ! _fm_run_timed_cmd_runner; then
+    fm_run_timed_fn "$@"
+    return
+  fi
+  "$_FM_RUN_TIMED_CMD_RUNNER" -k 1 "$@"
 }
 
 fm_run_cancellable_fn() {  # <function-or-command> [args...]

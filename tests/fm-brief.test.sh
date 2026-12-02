@@ -404,8 +404,25 @@ test_ship_mode_is_explicit_not_registry() {
   brief="$home/data/brief-explicit-a5/brief.md"
   grep -qx "Delivery contract: mode=no-mistakes" "$brief" \
     || fail "registered direct-PR posture overrode the explicit --mode"
-  assert_grep "Firstmate will then instruct you to run /no-mistakes" "$brief" \
+  assert_grep "start validation yourself in the same turn" "$brief" \
     "explicit no-mistakes brief did not render the pipeline definition of done"
+  # The worker starts its own run: no rendered no-mistakes variant leaves it
+  # waiting for a firstmate go after the implementation commit.
+  local variant
+  for variant in "" "--pr manual" "--forge gerrit"; do
+    # shellcheck disable=SC2086 # the variant is a deliberate word list
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "brief-selfstart-${variant//[^a-z]/}" direct-proj --mode no-mistakes $variant >/dev/null 2>&1 \
+      || fail "no-mistakes brief (${variant:-default}) should scaffold"
+    brief="$home/data/brief-selfstart-${variant//[^a-z]/}/brief.md"
+    assert_grep "without stopping or waiting for firstmate, start validation yourself" "$brief" \
+      "no-mistakes brief (${variant:-default}) did not hand validation to the worker"
+    assert_no_grep "Firstmate will then instruct you to run /no-mistakes" "$brief" \
+      "no-mistakes brief (${variant:-default}) still tells the worker to wait for a go"
+    # shellcheck disable=SC2016 # the backticks are literal brief text
+    assert_no_grep 'append `done [at=<epoch>]: {summary}` to the status file and stop' "$brief" \
+      "no-mistakes brief (${variant:-default}) still stops on a pre-validation done"
+  done
+  brief="$home/data/brief-explicit-a5/brief.md"
 
   # An unregistered project is not a blocker either, because nothing is looked up.
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-explicit-a6 never-registered --mode local-only >/dev/null 2>&1 \
@@ -574,6 +591,65 @@ test_no_mistakes_dod_green_detection() {
   assert_no_grep "poll \`no-mistakes axi status\` from a separate call" "$brief" \
     "no-mistakes DOD still makes a status poll the wait for the next gate or outcome"
   pass "fm-brief.sh: no-mistakes DOD detects a green PR from the drive call, not a status poll"
+}
+
+# A one-second drive budget can expire before `respond` is even sent, and both
+# pre- and post-submission expiry print the same elapsed error, so every
+# no-mistakes variant must ask for a longer wait, call the elapsed return
+# normal, and tell the two reattach cases apart by the help line.
+test_no_mistakes_dod_drive_wait_budget() {
+  local home id brief variant
+  home="$TMP_ROOT/drive-wait-home"
+  mkdir -p "$home/data"
+  for variant in default:--mode:no-mistakes manual:--pr:manual gerrit:--forge:gerrit; do
+    id="brief-drive-wait-${variant%%:*}"
+    case "$variant" in
+      default*) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode no-mistakes >/dev/null 2>&1 ;;
+      manual*) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode no-mistakes --pr manual >/dev/null 2>&1 ;;
+      gerrit*) FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode no-mistakes --forge gerrit >/dev/null 2>&1 ;;
+    esac
+    brief="$home/data/$id/brief.md"
+    assert_present "$brief" "$variant brief was not scaffolded"
+    assert_grep "answer a gate with \`--wait 60s\`, never shorter" "$brief" \
+      "$variant no-mistakes DOD must ask for a 60s drive wait"
+    assert_no_grep '--wait 1s' "$brief" \
+      "$variant no-mistakes DOD still asks for a one-second drive wait"
+    assert_grep 'elapsed` with exit 1 is the normal return while the run works, not a failure or an obstacle' "$brief" \
+      "$variant no-mistakes DOD must call the elapsed return expected"
+    assert_grep "If its help says to re-run \`no-mistakes axi run\`, the response was recorded" "$brief" \
+      "$variant no-mistakes DOD must name the after-submission reattach case"
+    assert_grep "If its help says to re-run \`no-mistakes axi respond\`, nothing was sent" "$brief" \
+      "$variant no-mistakes DOD must name the before-submission reattach case"
+    assert_grep 'that the same gate is still parked, then send the same response again' "$brief" \
+      "$variant no-mistakes DOD must resend only after confirming the gate is still parked"
+  done
+  pass "fm-brief.sh: no-mistakes DOD asks for a 60s drive wait and tells the elapsed-return cases apart"
+}
+
+# The shared-infrastructure rule reaches ship and scout briefs alike; it must
+# not claim a timed-out `respond` was already accepted, because a call can
+# expire before it sends, and must send the reader to `axi status` instead.
+test_shared_infra_rule_does_not_assume_respond_accepted() {
+  local home id brief kind
+  home="$TMP_ROOT/shared-infra-respond-home"
+  mkdir -p "$home/data"
+  for kind in ship scout; do
+    id="brief-infra-respond-$kind"
+    if [ "$kind" = ship ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode no-mistakes >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --scout >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    assert_present "$brief" "$kind brief was not scaffolded"
+    assert_no_grep "accepts \`respond\` immediately" "$brief" \
+      "$kind brief still claims the daemon accepts respond immediately"
+    assert_grep 'if it is still parked at the same gate, your response was never taken, so answer it' "$brief" \
+      "$kind brief must tell a worker to answer a still-parked gate"
+    assert_grep "\`no-mistakes axi status\` shows whether a response is still owed (gate still parked) or" "$brief" \
+      "$kind brief must send the reader to axi status to learn what is owed"
+  done
+  pass "fm-brief.sh: shared-infrastructure rule sends a timed-out respond to axi status, not an acceptance assumption"
 }
 
 # Repeat runs, not single runs, are the validation overhead: a worker that fixes
@@ -2130,6 +2206,8 @@ test_delivery_flags_are_refused_where_they_do_not_apply
 test_faster_paths_use_configured_authority_without_stacked_review
 test_no_mistakes_dod_wording
 test_no_mistakes_dod_green_detection
+test_no_mistakes_dod_drive_wait_budget
+test_shared_infra_rule_does_not_assume_respond_accepted
 test_no_mistakes_dod_convergence_lines
 test_pr_based_dod_requires_non_draft
 test_ask_user_escalation_format

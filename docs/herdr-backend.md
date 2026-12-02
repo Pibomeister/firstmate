@@ -80,15 +80,23 @@ On a `protocol_mismatch` refusal, the adapter:
 
 1. Reads `status --json --session <name>` from each distinct `herdr` on `PATH`, in order.
 2. Adopts the first one the running server reports compatible.
-3. Retries the command on it once.
+3. Retries the command on it once, through the same session-scoped CLI helper, so a caller's wrapper around that helper re-runs its checks on the retry.
 
-The choice is reused only for later calls to the same session in that process.
+The choice is exported to that process's children for later calls to the same session.
 Another session starts with the `PATH` default.
 A later mismatch forces selection again, so a changed server can return to that default.
 
+Most adapter reads run in a command substitution, so an exported choice is lost as soon as that read returns.
+Each selection therefore also records its outcome in the home's `state/.herdr-client.<session>` memo.
+The memo names the adopted client, and no memo exists while the `PATH` default stands.
+A call with no choice for its session adopts the memo only while it names an executable `herdr` in a directory on the current `PATH`.
+The long-lived `server` launch never adopts the memo, so a stopped session starts with the `PATH` default.
+A memo whose client the server later refuses is corrected by the same mismatch path.
+Without the memo, every read on a host whose `PATH` puts the stale client first paid the refusal and the selection reads again, which about tripled the herdr calls of one doorbell ring on a loaded host.
+
 Selection also follows these rules:
 
-- Ordinary adapter operations make no selection read on the happy path.
+- Ordinary adapter operations make no selection read on the happy path, and only a selection writes or removes the memo.
 - Status that supplies neither `.server.compatible` nor both client and server protocols leaves compatibility unknown.
 - No other failure triggers a reselection.
 
@@ -681,7 +689,17 @@ Dated measurement: docs/verification/runtime-backends.md "Claude exit behind the
 That comparison ignores whitespace and U+2063, the invisible mark that starts operational inputs and ends the from-firstmate label.
 It ignores U+2063 because Claude's Herdr read-back never shows it.
 
-A composer that holds a shorter suffix, or a placeholder plus a literal remainder, does not receive Enter.
+A loaded host or a busy Claude can draw typed input seconds after the pane accepted it.
+The adapter therefore re-reads the composer at the settle interval until it shows the payload or `FM_BACKEND_HERDR_PROOF_WAIT` seconds (default 3) of pauses between reads have passed.
+The wait counts only those pauses, not the reads, because on a loaded host one read can take longer than the whole wait.
+A value of 0 keeps a single read.
+
+A composer that never shows any typed text within that wait does not receive Enter or any other key, and the submit reports `unknown`.
+The text may still be drawn later, whole, and a doorbell ring then submits it as a copy of its own line ([`bin/fm-task-inbox-lib.sh`](../bin/fm-task-inbox-lib.sh) owns that rule).
+Pressing Ctrl+U into a composer that has not drawn the payload yet is unsafe: the first stale empty read stops the clear, the press then lands after the late draw, and it deletes only the last wrapped row.
+The head left behind is foreign pending text that every later doorbell ring skips, so the doorbell stays unsubmitted until someone presses Enter.
+
+A composer that shows a shorter suffix, or a placeholder plus a literal remainder, at the end of the wait does not receive Enter.
 Instead:
 
 1. The adapter presses Ctrl+U until the shared classifier reads the composer as empty.
@@ -689,6 +707,7 @@ Instead:
 
 Ctrl+C is not used for this, because Claude documents it as interrupting a running operation.
 If the composer cannot be verified empty again, the submit reports `unknown` instead, because text may still be in the composer.
+Dated measurement: docs/verification/runtime-backends.md "Claude payload proof under a stalled render".
 
 Other harnesses, and panes with no native identity, skip this proof and keep the type-then-Enter path.
 They skip it because their paste placeholders and composer shapes are not live-verified.
