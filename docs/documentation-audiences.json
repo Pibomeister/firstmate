@@ -734,6 +734,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/optimize/fleet-heartbeat-snapshot-overhead-report.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/usage-warner.md",
       "audience": "operator-current"
     },
