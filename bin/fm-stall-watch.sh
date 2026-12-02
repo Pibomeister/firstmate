@@ -493,7 +493,7 @@ sw_failover() {  # <target> <class> <now>
       FM_FAILOVER_DEADLINE=$((now + FAILOVER_TIMEOUT - 30)) \
       fm_run_timed "$FAILOVER_TIMEOUT" bash "$bin" worker "$target" --reason "$class" --state "$STATE" </dev/null 2>&1) || FO_RC=$?
   fi
-  FO_LINE=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk '/^(switched|none|bound|off|busy|skip) / { l = $0 } END { print substr(l, 1, 240) }')
+  FO_LINE=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk '/^(switched|relaunched|none|bound|off|busy|skip) / { l = $0 } END { print substr(l, 1, 240) }')
   [ -n "$FO_LINE" ] || FO_LINE=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk 'NF { l = $0 } END { print substr(l, 1, 240) }')
 }
 
@@ -527,7 +527,13 @@ sw_failover_report() {  # <target> <class> <now> -> the action word; reports whe
   # failure; only its own `none` line proves no runtime took over.
   if [ "$FO_RC" = 1 ] && [ "${FO_LINE#none }" = "$FO_LINE" ]; then outcome=failed; fi
   case "$outcome" in
-    0) sw_report "$target" "$now" "check: $target moved to the next runtime after $why (${FO_LINE#switched }) - reconcile its current state rather than relaunching it again"; printf 'failover-switched\n' ;;
+    0)
+      case "$FO_LINE" in
+        relaunched\ *waiting=launch_screen*) sw_report "$target" "$now" "check: $target was relaunched on the next runtime after $why, but the new session was not seen past its launch screen (${FO_LINE#relaunched }) - check its terminal rather than relaunching it again" ;;
+        relaunched\ *) sw_report "$target" "$now" "check: $target was relaunched on the next runtime after $why, and the new session is waiting on a prompt (${FO_LINE#relaunched }) - answer the prompt in its terminal rather than relaunching it again" ;;
+        *) sw_report "$target" "$now" "check: $target moved to the next runtime after $why (${FO_LINE#switched }) - reconcile its current state rather than relaunching it again" ;;
+      esac
+      printf 'failover-switched\n' ;;
     1) sw_report "$target" "$now" "check: $target looks stopped ($why) and no runtime in the failover order took over (${FO_LINE:-no result line}) - recover it by hand"; printf 'failover-none\n' ;;
     3) sw_report "$target" "$now" "check: $target looks stopped again ($why), and automatic failover paused at its attempt bound (${FO_LINE:-no result line}) - recover it by hand"; printf 'failover-bound\n' ;;
     5) printf 'failover-locked\n' ;;

@@ -601,7 +601,8 @@ A new context (startup, resume, clear, or compact) clears the recorded handoff, 
 ### Supervisor failover
 
 When a supervisor's pool runs short or out, `bin/fm-supervisor-failover.sh primary <handoff file>` or `FM_HOME=<home> bin/fm-supervisor-failover.sh secondmate <id>` replaces it while keeping its home, task records, and checks.
-The watchdog's quota guard nudge names these commands to the primary when a check finds a supervisor pool short or exhausted ([quota guard](watchdog.md)); the primary runs them, and nothing else does.
+The watchdog's quota guard nudge names these commands to the primary when a check finds a supervisor pool short or exhausted ([quota guard](watchdog.md)), and the primary runs them.
+The watchdog starts them itself only for a supervisor already stopped at a usage limit, and only with `supervisor-failover=on` ([watchdog supervisor failover](watchdog.md#supervisor-failover)).
 It first tries another signed-in Claude account with headroom, for a primary on tmux only, and then a comparable model on another verified runtime with measured headroom.
 Stale quota data or an applicable scope that is not measured is never headroom, as the quota guard judges it.
 For a one-snapshot supervisor pool check with bounded history, use [`bin/fm-quota-guard.sh check`](../bin/fm-quota-guard.sh); its header owns the TOON interface and the separate watchdog interface.
@@ -624,6 +625,11 @@ A Claude worker's StopFailure hook, which `bin/fm-spawn.sh` installs, records th
 For any runtime, the watcher also reads a refusal row the idle screen shows, except after a Claude turn end its hook already recorded as something else, and judges each screen once.
 On the first idle poll with either verdict, the watcher relaunches the worker in its same local copy, branch, and validation gates on the first eligible runtime in cyclic order after its current one, through `bin/fm-control.sh <id> relaunch`, with a note that carries the task's newest status events.
 It wakes firstmate with a check naming the switch, or why no runtime took over.
+After a relaunch it reads the new session's screen for a short settle window: a session waiting on a launch prompt, or still on a screen that never changed from its first read, is reported as relaunched and waiting rather than as switched, and a session that ended at launch is reported as a failed move.
+The settle window reads and checks nothing once the failover deadline has passed, and a session it could not read is reported as switched but unverified.
+The watcher and stall-watch never run provider failover for a second mate.
+The automatic route for a limit-blocked supervisor, a second mate included, is the watchdog's direct call to `bin/fm-supervisor-failover.sh` ([supervisor failover](#supervisor-failover)).
+`bin/fm-failover.sh worker <mate>` is a manual entry point for a second mate: it hands the mate to supervisor failover in the home that owns it, which keeps its home and its account pin.
 A captain-held, remote, finished, or deliberately stopped task is left alone, and each task allows 3 attempts an hour.
 The whole failover call, every relaunch included, ends strictly inside the watcher's stale grace, so a slow failover never makes the watcher itself look stopped.
 
@@ -664,7 +670,7 @@ The preflight sends one short prompt per runtime and per declared account, each 
 It buys nothing.
 
 Failover never signs in, adds funds, buys extra usage, or edits an account pin.
-A worker failover relaunches through `bin/fm-control.sh relaunch --provider-failover`, which closes a usage-limit picker by ending the endpoint without typing into it, since the task is leaving that provider anyway.
+A worker failover relaunches through `bin/fm-control.sh relaunch --provider-failover`, which closes a usage-limit picker or auto-wait footer by ending the endpoint without typing into it, since the task is leaving that provider anyway.
 An ordinary relaunch still refuses a usage-limit picker it cannot verify.
 The Claude refusal signals are live-verified in [Runtime backend verification](verification/runtime-backends.md#provider-failover-refusal-signals).
 The [stall watch](#stall-watch-configstall-watch) also calls `bin/fm-failover.sh` with `--reason api_error` for another API error that ended a turn, and with `--reason stalled` for a worker still idle with open work after one nudge.

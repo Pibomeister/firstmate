@@ -71,8 +71,9 @@
 #                                unit status, rewritten atomically each pass and by monitor-read.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
-# FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane, and
-# FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch.
+# FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane,
+# FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch,
+# and FM_WD_TEST_FAILOVER replaces bin/fm-supervisor-failover.sh.
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
@@ -176,6 +177,8 @@ wd_permission_mode() {
 
 WD_CONTROL=$SCRIPT_DIR/fm-control.sh
 if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_TEST_CONTROL:-}" ]; then WD_CONTROL=$FM_WD_TEST_CONTROL; fi
+WD_FAILOVER=$SCRIPT_DIR/fm-supervisor-failover.sh
+if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_TEST_FAILOVER:-}" ]; then WD_FAILOVER=$FM_WD_TEST_FAILOVER; fi
 
 # The mode one nudge runs under: the decision path sets WD_NUDGE_MODE for its own.
 wd_nudge_mode() { printf '%s\n' "${WD_NUDGE_MODE:-$(wd_mode)}"; }
@@ -547,7 +550,7 @@ wd_observe() {
   st=$home/state
   now=$(wd_now)
   O_HOME=$home O_PARENT=$parent O_ID=$id O_TAG=$(wd_tag "$home") O_KEY=$(wd_state_key "$home")
-  O_BACKEND='' O_TARGET='' O_HARNESS='' O_SESSION='' O_HB_AGE=unknown O_HB_DEFAULT=900 O_CTX='' O_CTX_SRC='' O_CTX_READING='' O_CTX_RESET=''
+  O_BACKEND='' O_TARGET='' O_HARNESS='' O_SPAWN_GEN='' O_SESSION='' O_HB_AGE=unknown O_HB_DEFAULT=900 O_CTX='' O_CTX_SRC='' O_CTX_READING='' O_CTX_RESET=''
   O_PANE='' O_HERDR_MISMATCH='' O_DIALOG_PANE='' O_SIG='' O_PANE_STATIC=0 O_DIALOG='' O_HUMAN_STEP='' O_AUTOWAIT=0 O_LIMIT_FOOTER=0 O_COMPOSER=unknown O_TURN=unknown
   O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none O_CPU_BUSY=unknown O_TRANSCRIPT='' O_TR_AGE=unknown O_ACT_AGE=unknown O_ACT_SRC=''
   C_BACKEND='' C_TARGET='' C_MOVED=''
@@ -597,6 +600,9 @@ EOF
   [ "$parent" = - ] || meta=$parent/state/$id.meta
   if [ -n "$meta" ] && [ -f "$meta" ]; then
     O_HARNESS=$(fm_meta_get "$meta" harness 2>/dev/null) || O_HARNESS=''
+    # The incarnation this pass observed, so a failover started later in the
+    # pass acts on that second mate only, never on a relaunched successor.
+    O_SPAWN_GEN=$(fm_meta_get "$meta" spawn_gen 2>/dev/null) || O_SPAWN_GEN=''
   fi
   if [ -z "$O_HARNESS" ] && [ -n "${FM_SESSION_LOCK_OWNER_HARNESS:-}" ]; then
     O_HARNESS=$FM_SESSION_LOCK_OWNER_HARNESS
@@ -1779,6 +1785,7 @@ wd_handle_dialog() {
       wd_page_permission ;;
     usage-limit)
       wd_quota_name_pick_rated "$(wd_id)" "${O_ID:-$O_TAG}"
+      wd_supervisor_failover usage-limit
       ;;
     model-switch)
       opts=$(fm_wd_dialog_options "$O_PANE")
@@ -2176,14 +2183,26 @@ wd_permission_prompt() {
 # or relaunches a primary. The owner is paged through the same alert channels
 # as the away permission page, at most once per nudge-secs, with no pane text.
 # The page and the gap name the worker reroute path for a manual successor:
-# bin/fm-quota-reroute.sh suggest names the pick.
+# bin/fm-quota-reroute.sh suggest names the pick. When the watchdog will try
+# supervisor failover itself, they say so and keep the manual path for a
+# refused or failed start.
+wd_will_try_failover() {
+  [ "$(cfg supervisor-failover off)" = on ] && [ "$(wd_mode)" = act ] && [ ! -f "$WD/escalated/$O_KEY" ]
+}
+
 wd_page_captain_autowait() {
-  local id summary out rc
+  local id summary out rc detail next
   fm_wd_rate_ok "$LEDGER" "$O_HOME" usage-limit-autowait page "$(cfgi nudge-secs 900)" "$(wd_now)" "$O_TAG" || return 0
   id=$(wd_id)
   if [ "$(wd_mode)" != act ]; then wd_rec "$id" usage-limit-autowait page dry-run "would page the owner; the captain session is on a usage-limit auto-wait"; return 0; fi
-  wd_rec "$id" usage-limit-autowait page pending "the captain session is on a usage-limit auto-wait; run bin/fm-quota-reroute.sh suggest for a successor pick"
-  summary="Firstmate watchdog: the captain session of $O_TAG is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually. Its captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
+  detail="run bin/fm-quota-reroute.sh suggest for a successor pick"
+  next="Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually."
+  if wd_will_try_failover; then
+    detail="the watchdog will try a successor; check the failover rows in this ledger; start one manually only if the watchdog reports that it refused or failed"
+    next="The watchdog will try a successor; check the failover rows in the ledger for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually."
+  fi
+  wd_rec "$id" usage-limit-autowait page pending "the captain session is on a usage-limit auto-wait; $detail"
+  summary="Firstmate watchdog: the captain session of $O_TAG is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. $next Its captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
   out=$(FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_CONFIG_OVERRIDE=$O_HOME/config \
     fm_run_timed 60 bash "$SCRIPT_DIR/fm-supervise-daemon.sh" page "$summary" "$LEDGER" 2>/dev/null)
   rc=$?
@@ -2199,9 +2218,112 @@ wd_page_captain_autowait() {
 }
 
 wd_handle_captain_autowait() {
-  wd_gap "usage-limit auto-wait on $O_TAG; the primary takes no turns until the reset. The watchdog does not kill or relaunch the primary. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually."
+  local next="The watchdog does not kill or relaunch the primary. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually."
+  if wd_will_try_failover; then
+    next="The watchdog will try a successor; check the failover rows in $LEDGER for the outcome. Only if the watchdog reports that it refused or failed, run bin/fm-quota-reroute.sh suggest and launch a successor manually."
+  fi
+  wd_gap "usage-limit auto-wait on $O_TAG; the primary takes no turns until the reset. $next"
   wd_page_captain_autowait
   wd_quota_guard_warning
+  wd_supervisor_failover usage-limit-autowait
+}
+
+# --- supervisor failover (bin/fm-supervisor-failover.sh) ------------------------
+# A supervisor stopped at a usage limit takes no turn until the reset. With
+# supervisor-failover=on and mode=act, the watchdog starts
+# bin/fm-supervisor-failover.sh for it once; that script owns the candidate
+# order, the quota verdicts, and the replacement, and never signs in, spends,
+# or edits an account pin. A primary is replaced through the verified handoff,
+# whose acknowledgement closes the earlier session's terminal
+# (bin/fm-handoff-close.sh owns that proof); a second mate is relaunched by its
+# parent home, bound to the spawn_gen this pass observed, so a second mate
+# replaced meanwhile is refused rather than relaunched again. The start runs to
+# its end inside this pass, bounded by relaunch-timeout-secs, whose end is
+# passed down as FM_SUPERVISOR_FAILOVER_DEADLINE so the quota reads and the
+# handoff wait inside it stop in time. One start per supervisor per failover-secs, whatever
+# its outcome, so a refused or failed attempt is not repeated in a loop.
+# A start that fails is reported like a failed restart (wd_self_heal); finding
+# no supported path is an answer, not a failure.
+# docs/watchdog.md "Supervisor failover" owns the gates and the ledger rows.
+wd_supervisor_failover() {  # <symptom>
+  local symptom=$1 id out rc=0 line acct doc orders what detail limit
+  [ "$(cfg supervisor-failover off)" = on ] || return 0
+  [ -z "${O_REC_SUBJECT:-}" ] || return 0
+  fm_wd_rate_ok "$LEDGER" "$O_HOME" '*' failover "$(cfgi failover-secs 3600)" "$(wd_now)" "$O_TAG" || return 0
+  if [ -f "$WD/escalated/$O_KEY" ]; then wd_gap "supervisor failover held; restarts of $O_TAG are escalated"; return 0; fi
+  id=$(wd_id)
+  if wd_do_not_touch "$O_HOME" "$O_TARGET"; then wd_rec "$id" "$symptom" failover refused "endpoint is on do-not-touch"; return 0; fi
+  if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" failover dry-run "would start supervisor failover"; return 0; fi
+  limit=$(cfgi relaunch-timeout-secs 900)
+  if [ "$O_PARENT" = - ]; then
+    what='the primary'
+    if [ -z "$O_LOCK_PID" ] || [ "$O_ALIVE" != 1 ]; then wd_rec "$id" "$symptom" failover refused "no live lock holder; a stopped primary is the restart path"; return 0; fi
+    case "${O_HARNESS:-unknown}" in
+      unknown) wd_rec "$id" "$symptom" failover refused "the primary's runtime is unknown, so another runtime cannot be chosen"; return 0 ;;
+    esac
+    case "$O_BACKEND" in
+      orca|tmux) ;;
+      *) wd_rec "$id" "$symptom" failover refused "no successor launcher for backend ${O_BACKEND:-none}"; return 0 ;;
+    esac
+    # These two change between passes, so neither is a ledger row that would
+    # hold the next start: a handoff already under way, or an owner that moved.
+    if fm_wd_handoff_in_progress "$O_HOME/state/.handoff-pending" "$O_LOCK_PID" "$(wd_now)" 600; then
+      wd_gap "supervisor failover held; a handoff of $O_TAG is under way"
+      return 0
+    fi
+    if ! wd_same_live_owner "$O_HOME/state"; then
+      wd_gap "supervisor failover held; the session lock of $O_TAG changed during this pass"
+      return 0
+    fi
+    acct=$(wd_primary_account) || acct=unknown
+    doc=$(wd_write_handoff "$symptom")
+    # The launcher refuses a document that omits an open captain order.
+    if ! orders=$(FM_HOME=$O_HOME fm_run_timed 60 env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE "$SCRIPT_DIR/fm-order.sh" pickup 2>/dev/null </dev/null); then
+      wd_rec "$id" "$symptom" failover refused "the open captain orders could not be read for the handoff"
+      return 0
+    fi
+    {
+      printf '\nThe earlier session stopped at a usage limit.\n'
+      printf '\nCAPTAIN ORDERS at handoff (%s):\n%s\n' "$(fm_wd_iso "$(wd_now)")" "${orders:-none open.}"
+    } >> "$doc"
+    wd_rec "$id" "$symptom" failover pending "start supervisor failover for the primary; old_pid=$O_LOCK_PID handoff=$doc"
+    WD_RESTARTED=1
+    out=$(FM_HOME=$O_HOME FM_BACKEND=$O_BACKEND FM_CAPTAIN_WATCHDOG_FAILOVER=1 FM_CAPTAIN_WATCHDOG_LOCK_PID=$O_LOCK_PID \
+      FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + limit )) fm_run_timed "$limit" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u CLAUDE_CONFIG_DIR \
+      bash "$WD_FAILOVER" primary "$doc" --from-harness "$O_HARNESS" --from-account "$acct" 2>&1 </dev/null) || rc=$?
+  else
+    what="second mate $O_ID"
+    wd_rec "$id" "$symptom" failover pending "start supervisor failover for $what through its parent"
+    WD_RESTARTED=1
+    out=$(FM_HOME=$O_PARENT FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + limit )) fm_run_timed "$limit" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+      bash "$WD_FAILOVER" secondmate "$O_ID" --expect-spawn-gen "$O_SPAWN_GEN" 2>&1 </dev/null) || rc=$?
+  fi
+  # The result line names the account store by path, so only its runtime
+  # fields reach the ledger and the status file.
+  line=$(printf '%s\n' "$out" | grep -E '^(replaced|none|busy|stale|failed) ' | tail -n 1)
+  detail=$(printf '%s\n' "$line" | tr ' ' '\n' | grep -E '^(harness|model|via|verdict|remaining|runway)=' | tr '\n' ' ' | sed 's/ $//')
+  case "$rc:$line" in
+    0:replaced\ *)
+      wd_rec "$id" "$symptom" failover "done" "replaced: $detail"
+      wd_gap "supervisor failover replaced $what ($detail)" ;;
+    1:none\ *)
+      wd_rec "$id" "$symptom" failover refused "no signed-in account or declared comparable runtime has measured headroom"
+      wd_gap "supervisor failover found no supported path for $what: no signed-in account or declared comparable runtime has measured headroom. Nothing was changed; it waits for the reset." ;;
+    5:busy\ *)
+      wd_rec "$id" "$symptom" failover refused "another failover of $what is already running"
+      wd_gap "supervisor failover held; another failover of $what is already running" ;;
+    6:stale\ *)
+      wd_rec "$id" "$symptom" failover refused "$what was relaunched after this pass observed it"
+      wd_gap "supervisor failover held; $what was relaunched after this pass observed it, so the next pass judges the new session" ;;
+    124:*)
+      wd_rec "$id" "$symptom" failover failed "no result within relaunch-timeout-secs"
+      wd_gap "supervisor failover for $what did not finish in time; it is not started again for $(( $(cfgi failover-secs 3600) / 60 ))m"
+      wd_self_heal failover "Supervisor failover of $O_TAG did not finish" "no result within relaunch-timeout-secs" ;;
+    *)
+      wd_rec "$id" "$symptom" failover failed "exit $rc${detail:+: $detail}"
+      wd_gap "supervisor failover for $what failed (exit $rc); it is not started again for $(( $(cfgi failover-secs 3600) / 60 ))m"
+      wd_self_heal failover "Supervisor failover of $O_TAG failed" "exit $rc${detail:+: $detail}" ;;
+  esac
 }
 
 # --- human-only steps ------------------------------------------------------------
@@ -3070,9 +3192,11 @@ wd_handle_subject() {
     wd_handle_captain_autowait
   elif [ "$O_PARENT" != - ] && [ "$O_LIMIT_FOOTER" = 1 ]; then
     # A second mate on the auto-wait takes no turn until the reset either, so
-    # nothing is typed into it; its footer is a limit warning, not a page.
+    # nothing is typed into it, and a supervisor failover closes its endpoint
+    # untyped; its footer is a limit warning, not a page.
     symptom='usage-limit-autowait'
     wd_quota_guard_warning
+    wd_supervisor_failover usage-limit-autowait
   elif [ -n "$O_DIALOG" ] && [ "$O_DIALOG" != unknown ]; then
     symptom=dialog
     wd_handle_dialog

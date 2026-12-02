@@ -895,6 +895,95 @@ test_secondmate_spawn_fails_closed_when_home_trust_cannot_be_recorded() {
   pass "fm-spawn.sh: a claude secondmate spawn refuses when home trust cannot be recorded"
 }
 
+# The directories a claude launch is granted with --add-dir live in the
+# firstmate home and its code root. Claude asks about that repository in a store
+# that never saw it, so the home is registered by identity, never on a caller's
+# word about a path.
+test_channel_home_is_trusted_only_as_this_home_or_this_code_root() {
+  local case_dir home other config store out before
+  case_dir="$TMP_ROOT/channel-home"
+  home="$case_dir/home"
+  other="$case_dir/other"
+  config="$case_dir/claude-config"
+  store="$config/.claude.json"
+  mkdir -p "$config" "$home" "$other"
+  git -C "$home" init -q
+  git -C "$other" init -q
+  home=$(cd "$home" && pwd -P)
+  other=$(cd "$other" && pwd -P)
+  mkdir -p "$home/state/operational-inbox"
+
+  out=$(CLAUDE_CONFIG_DIR="$config" HOME="$case_dir" FM_HOME="$home" "$TRUST" --channel-home "$home" 2>&1)
+  expect_code 0 $? "this home must be registered: $out"
+  assert_trusted "$store" "$home" "the home that holds the channel directories was not trusted"
+
+  out=$(CLAUDE_CONFIG_DIR="$config" HOME="$case_dir" FM_HOME="$home" "$TRUST" --channel-home "$ROOT" 2>&1)
+  expect_code 0 $? "the code root that holds the script must be registered: $out"
+  assert_trusted "$store" "$(cd "$ROOT" && pwd -P)" "the code root was not trusted"
+
+  out=$(CLAUDE_CONFIG_DIR="$config" HOME="$case_dir" FM_HOME="$home" "$TRUST" --channel-home "$other" 2>&1)
+  expect_code 1 $? "a checkout that is neither this home nor the code root must be refused: $out"
+  assert_not_trusted "$store" "$other" "an unrelated checkout was trusted"
+
+  out=$(CLAUDE_CONFIG_DIR="$config" HOME="$case_dir" FM_HOME="$home" "$TRUST" --channel-home "$home/state" 2>&1)
+  expect_code 1 $? "a directory inside the home must be refused: $out"
+  assert_not_trusted "$store" "$home/state" "a subdirectory of the home was trusted"
+
+  out=$(env -u FM_HOME CLAUDE_CONFIG_DIR="$config" HOME="$case_dir" "$TRUST" --channel-home "$other" 2>&1)
+  expect_code 1 $? "with no home named, only the code root is in scope: $out"
+
+  mkdir -p "$case_dir/plain"
+  out=$(CLAUDE_CONFIG_DIR="$config" HOME="$case_dir" FM_HOME="$case_dir/plain" "$TRUST" --channel-home "$case_dir/plain" 2>&1)
+  expect_code 1 $? "a home that is not a git checkout must be refused: $out"
+
+  # An entry that already trusts the home is the human's own: nothing in the
+  # store changes, not even its formatting.
+  printf '{"projects":{"%s":{"hasTrustDialogAccepted":true,"allowedTools":["Bash"]}},"keep":1}' "$home" > "$store"
+  before=$(cat "$store")
+  out=$(CLAUDE_CONFIG_DIR="$config" HOME="$case_dir" FM_HOME="$home" "$TRUST" --channel-home "$home" 2>&1)
+  expect_code 0 $? "an already trusted home must succeed: $out"
+  [ "$(cat "$store")" = "$before" ] || fail "an already trusted home's store was rewritten"
+
+  # A new entry keeps every other key and project.
+  printf '{"projects":{"/elsewhere":{"hasTrustDialogAccepted":true}},"keep":1}' > "$store"
+  out=$(CLAUDE_CONFIG_DIR="$config" HOME="$case_dir" FM_HOME="$home" "$TRUST" --channel-home "$home" 2>&1)
+  expect_code 0 $? "registering beside other entries must succeed: $out"
+  assert_trusted "$store" "$home" "the home was not trusted beside other entries"
+  assert_trusted "$store" /elsewhere "another project's entry was lost"
+  assert_store_value "$store" 1 "an unrelated key was lost" keep
+  pass "fm-claude-trust.sh: --channel-home trusts only this home or this code root, and leaves a trusted entry untouched"
+}
+
+# The spawn half: the selected store must trust the repositories that hold the
+# --add-dir directories before the worker starts, or a failover onto an account
+# that never saw this home stops on Claude's add-directory prompt.
+test_claude_spawn_pretrusts_the_home_that_holds_its_add_dirs() {
+  local case_dir home proj wt config fakebin out
+  case_dir="$TMP_ROOT/spawn-channel"
+  home="$case_dir/home"
+  proj="$case_dir/project"
+  wt="$case_dir/wt"
+  config="$case_dir/claude-config"
+  mkdir -p "$config"
+  fakebin=$(make_spawn_fakebin "$case_dir/fake" claude)
+  fm_test_spawn_home "$home" claude
+  git -C "$home" init -q
+  home=$(cd "$home" && pwd -P)
+  fm_git_worktree "$proj" "$wt" wt-channel
+  fm_test_spawn_brief "$home" channelspawn
+  out=$(FM_TEST_CLAUDE_CONFIG_DIR="$config" FM_FAKE_LAUNCH_LOG="$case_dir/launch.log" \
+    fm_test_run_spawn "$home" "$wt" "$fakebin" channelspawn "$proj" claude \
+    --mode no-mistakes --yolo off)
+  expect_code 0 $? "the claude spawn must succeed: $out"
+  assert_trusted "$config/.claude.json" "$home" \
+    "the spawn did not pre-register the home that holds its state and data channels"
+  assert_trusted "$config/.claude.json" "$(cd "$ROOT" && pwd -P)" \
+    "the spawn did not pre-register the code root that holds its skills channel"
+  assert_grep "--add-dir '$home/state/operational-inbox'" "$case_dir/launch.log" \
+    "the launch did not grant the channel the home was trusted for"
+  pass "fm-spawn.sh: a claude spawn pre-trusts the home and code root that hold its --add-dir directories"
+}
+
 test_fresh_worktree_is_trusted
 test_fresh_worktree_also_trusts_the_project_root_without_import_consent
 test_registration_carries_forward_existing_import_consent
@@ -927,3 +1016,5 @@ test_secondmate_leased_worktree_home_is_trusted
 test_secondmate_home_trust_refuses_everything_unseeded
 test_worktree_mode_still_refuses_a_secondmate_home
 test_secondmate_spawn_fails_closed_when_home_trust_cannot_be_recorded
+test_channel_home_is_trusted_only_as_this_home_or_this_code_root
+test_claude_spawn_pretrusts_the_home_that_holds_its_add_dirs
