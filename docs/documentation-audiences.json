@@ -558,6 +558,10 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": "docs/optimize/wake-drain-presentation-overhead-report.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/orca-backend.md",
       "audience": "operator-current"
     },
