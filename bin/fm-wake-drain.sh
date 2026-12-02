@@ -424,55 +424,101 @@ print_status_outcome_backstop_section() {  # <task-and-endpoint-snapshot>
   fi
 
   STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED=
-  while IFS=$(printf '\t') read -r task endpoint ident; do
-    [ -n "$task" ] || continue
-    receipt=$(status_outcome_backstop_cursor_offset "$STATE/$task.status") || { rc=1; break; }
-    [ "$receipt" -lt "$endpoint" ] || continue
-    status_snapshot_latest_event "$STATE/$task.status" "$endpoint" "$ident" || continue
-    event=$FM_STATUS_SNAPSHOT_EVENT_LINE
-    event_endpoint=$FM_STATUS_SNAPSHOT_EVENT_ENDPOINT
-    [ "$receipt" -lt "$event_endpoint" ] || continue
-    status_is_captain_relevant "$event" || continue
-    verb=$(status_line_verb "$event")
-    case "$verb" in
-      needs-decision|blocked)
-        key=$(_fm_decision_key "$event") || key=
-        # Parseable decisions belong exclusively to the durable fold. That
-        # includes reserved-key transitions the fold rejects; resurfacing one
-        # here would let a foreign writer bypass the namespace guard. A line
-        # with malformed key syntax has no fold representation, so the
-        # captain-facing backstop remains its only safe presentation path.
-        [ -z "$key" ] || continue
-        ;;
-    esac
-    load_branch_outcome_index "$task"
-    if [ "$BRANCH_OUTCOME_INDEX_STATE" != ok ]; then
-      rc=2
-      break
+  if [ -z "${FM_STATUS_IDENTITY_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ] \
+    && [ -z "${FM_STATUS_SPAN_READER:-}" ] && command -v perl >/dev/null 2>&1; then
+    local batch_events
+    if batch_events=$(status_snapshot_latest_events_batch "$STATE" "$snapshot"); then
+      while IFS=$'\t' read -r task ident event_endpoint event; do
+        [ -n "$task" ] || continue
+        status_is_captain_relevant "$event" || continue
+        status_line_verb "$event" verb
+        case "$verb" in
+          needs-decision|blocked)
+            key=$(_fm_decision_key "$event") || key=
+            [ -z "$key" ] || continue
+            ;;
+        esac
+        load_branch_outcome_index "$task"
+        if [ "$BRANCH_OUTCOME_INDEX_STATE" != ok ]; then
+          rc=2
+          break
+        fi
+        if [ -n "$BRANCH_OUTCOME_INDEX_ENDPOINT" ] \
+          && [ "$BRANCH_OUTCOME_INDEX_IDENT" = "$ident" ] \
+          && [ "$BRANCH_OUTCOME_INDEX_ENDPOINT" -ge "$event_endpoint" ]; then
+          continue
+        fi
+        line="$task $event"
+        fm_cap_line_var "$line" $((item_bytes - 1))
+        line=$FM_LINE_CAP_LINE
+        bytes=$(( ${#line} + 1 ))
+        if [ $((used + bytes)) -gt "$global_bytes" ]; then
+          omitted=$((omitted + 1))
+          continue
+        fi
+        output="$output$line
+"
+        STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint
+"
+        used=$((used + bytes))
+        shown=$((shown + 1))
+      done <<EOF
+$batch_events
+EOF
+    else
+      rc=1
     fi
-    if [ -n "$BRANCH_OUTCOME_INDEX_ENDPOINT" ] \
-      && [ "$BRANCH_OUTCOME_INDEX_IDENT" = "$ident" ] \
-      && [ "$BRANCH_OUTCOME_INDEX_ENDPOINT" -ge "$event_endpoint" ]; then
-      continue
-    fi
+  else
+    while IFS=$(printf '\t') read -r task endpoint ident; do
+      [ -n "$task" ] || continue
+      receipt=$(status_outcome_backstop_cursor_offset "$STATE/$task.status") || { rc=1; break; }
+      [ "$receipt" -lt "$endpoint" ] || continue
+      status_snapshot_latest_event "$STATE/$task.status" "$endpoint" "$ident" || continue
+      event=$FM_STATUS_SNAPSHOT_EVENT_LINE
+      event_endpoint=$FM_STATUS_SNAPSHOT_EVENT_ENDPOINT
+      [ "$receipt" -lt "$event_endpoint" ] || continue
+      status_is_captain_relevant "$event" || continue
+      verb=$(status_line_verb "$event")
+      case "$verb" in
+        needs-decision|blocked)
+          key=$(_fm_decision_key "$event") || key=
+          # Parseable decisions belong exclusively to the durable fold. That
+          # includes reserved-key transitions the fold rejects; resurfacing one
+          # here would let a foreign writer bypass the namespace guard. A line
+          # with malformed key syntax has no fold representation, so the
+          # captain-facing backstop remains its only safe presentation path.
+          [ -z "$key" ] || continue
+          ;;
+      esac
+      load_branch_outcome_index "$task"
+      if [ "$BRANCH_OUTCOME_INDEX_STATE" != ok ]; then
+        rc=2
+        break
+      fi
+      if [ -n "$BRANCH_OUTCOME_INDEX_ENDPOINT" ] \
+        && [ "$BRANCH_OUTCOME_INDEX_IDENT" = "$ident" ] \
+        && [ "$BRANCH_OUTCOME_INDEX_ENDPOINT" -ge "$event_endpoint" ]; then
+        continue
+      fi
 
-    line="$task $event"
-    fm_cap_line_var "$line" $((item_bytes - 1))
-    line=$FM_LINE_CAP_LINE
-    bytes=$(( ${#line} + 1 ))
-    if [ $((used + bytes)) -gt "$global_bytes" ]; then
-      omitted=$((omitted + 1))
-      continue
-    fi
-    output="$output$line
+      line="$task $event"
+      fm_cap_line_var "$line" $((item_bytes - 1))
+      line=$FM_LINE_CAP_LINE
+      bytes=$(( ${#line} + 1 ))
+      if [ $((used + bytes)) -gt "$global_bytes" ]; then
+        omitted=$((omitted + 1))
+        continue
+      fi
+      output="$output$line
 "
-    STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint
+      STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint
 "
-    used=$((used + bytes))
-    shown=$((shown + 1))
-  done <<EOF
+      used=$((used + bytes))
+      shown=$((shown + 1))
+    done <<EOF
 $snapshot
 EOF
+  fi
 
   if [ -e "$store" ] || [ -L "$store" ]; then fm_lock_release "$lock"; fi
   if [ "$rc" -eq 1 ]; then return 1; fi
