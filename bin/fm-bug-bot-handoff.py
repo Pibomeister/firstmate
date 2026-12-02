@@ -3,8 +3,9 @@
 
 The supervisor may arm fm-procevent-when.sh with `pending <root>` as its
 condition and `wake <root>` as its harmless action, then re-arm after a drain.
-Both exit 0 when a record is pending, 1 only for a confirmed-empty outbox, and
-2 when the root or outbox is missing or unsafe, so the watcher reports a
+`pending` exits 0 when a record is waiting, 1 only for a confirmed-empty
+outbox, and 2 when the root or outbox is missing or unsafe. `wake` exits 0
+after announcing either state, or 2 on a broken outbox, so the watcher reports a
 misconfiguration as a condition error instead of an empty outbox.
 `prepare` checks schema v2, current Linear facts and a task-bound ownership
 claim, then prints a brief containing only validated fields. The supervisor
@@ -13,6 +14,8 @@ B1's --ak-grant preflight. `complete --state dispatched` requires the launched
 task metadata to record ak_grant before acknowledging the handoff.
 `complete --state blocked|held` records a safe hold. `complete --state refused`
 records a generic refusal even when the record is malicious or malformed.
+acks/records/<outbox-file> and done/<outbox-file> are immutable per handoff;
+acks/<ISSUE-ID>.json remains the bot's mutable latest-state pointer.
 `steer` handles a followup only for the claimed active task via fm-send.sh.
 Nothing in this command grants, spawns, arms a watch, or enables the bot live.
 
@@ -233,11 +236,13 @@ def linear_issue(issue, link, followup):
     require(isinstance(state, dict) and state.get("name") in allowed_states, "Linear state changed")
     if not isinstance(label_data, dict) or not isinstance(label_data.get("nodes"), list):
         raise Refusal("invalid Linear labels")
-    labels = {node.get("name") for node in label_data["nodes"] if isinstance(node, dict)}
+    require(all(isinstance(node, dict) and isinstance(node.get("name"), str)
+                for node in label_data["nodes"]), "invalid Linear labels")
+    labels = {node["name"] for node in label_data["nodes"]}
     require(set(CFG["required_labels"]) <= labels and not (labels & set(CFG["block_labels"])), "Linear labels changed")
     live_url = known_url(live.get("url"), "linear.app", f"/{CFG['linear_workspace']}/issue/{issue}/")
     require(link == live_url, "Linear link mismatch")
-    return live_url
+    return f"https://linear.app/{CFG['linear_workspace']}/issue/{issue}"
 
 
 def claim_for(root, issue, key, task, stage, thread, existing_pr):
@@ -267,12 +272,15 @@ def all_attempts(root, issue):
     attempts = read_json(safe_path(root, f"attempts/{issue}.json"))
     require(isinstance(attempts, list) and all(
         isinstance(entry, dict) and isinstance(entry.get("task_id"), str)
+        and isinstance(entry.get("record"), str) and isinstance(entry.get("source_key"), str)
         and type(entry.get("at")) is int for entry in attempts), "invalid attempts")
+    require(len({entry["record"] for entry in attempts}) == len(attempts)
+            and len({entry["source_key"] for entry in attempts}) == len(attempts), "duplicate attempt history")
     return attempts
 
 
-def recent_tasks(attempts):
-    return {entry["task_id"] for entry in attempts if entry["at"] >= time.time() - 604800}
+def recent_attempts(attempts):
+    return [entry for entry in attempts if entry["at"] >= time.time() - 604800]
 
 
 def validate(root, record_file, task, *, launched=False, claim_stage="claimed"):
@@ -298,17 +306,25 @@ def validate(root, record_file, task, *, launched=False, claim_stage="claimed"):
     require(os.environ.get("FM_HOME") and TASK.fullmatch(task), "invalid task")
     state = home / "state" / f"{task}.meta"
     attempts = all_attempts(root, issue)
-    others = [entry["task_id"] for entry in attempts if entry["task_id"] != task]
-    if others and claim_stage == "claimed":
-        require(claim.get("retry_of") == others[-1]
+    prior_tasks = [entry["task_id"] for entry in attempts]
+    if attempts and claim_stage == "claimed":
+        require(claim.get("retry_of") == prior_tasks[-1]
                 and claim.get("prior_closed") is True, "previous task not cleared")
-    require(not any(TASK.fullmatch(other) and (home / "state" / f"{other}.meta").exists()
-                    for other in set(others)), "task already in flight")
+    # After launch, a reused task id names the new task's own meta file. The
+    # pre-launch prepare check must prove the previous file was absent.
+    checked_tasks = set(prior_tasks) - ({task} if launched else set())
+    require(not any(TASK.fullmatch(prior) and (home / "state" / f"{prior}.meta").exists()
+                    for prior in checked_tasks), "task already in flight")
+    if attempts and claim_stage == "claimed":
+        require(record_file.name not in {entry["record"] for entry in attempts}
+                and record["idempotency_key"] not in {entry["source_key"] for entry in attempts},
+                "handoff already dispatched")
     if not launched:
         require(not state.exists(), "task already in flight")
-        require(len(recent_tasks(attempts)) < 2, "attempt cap reached")
     else:
         require(state.is_file(), "task not launched")
+    if claim_stage == "claimed":
+        require(len(recent_attempts(attempts)) < 2, "attempt cap reached")
     return record, issue, source, live_url, report, attachments
 
 
@@ -341,7 +357,7 @@ def output_dir(root, name):
     return path
 
 
-def atomic_json(root, name, filename, value):
+def atomic_json(root, name, filename, value, *, replace=True):
     path = output_dir(root, name) / filename
     temp = path.parent / f".{path.name}.{os.getpid()}.tmp"
     with temp.open("x", encoding="utf-8") as handle:
@@ -350,7 +366,14 @@ def atomic_json(root, name, filename, value):
         handle.write("\n")
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(temp, path)
+    try:
+        if replace:
+            os.replace(temp, path)
+        else:
+            os.link(temp, path)
+    finally:
+        if temp.exists():
+            temp.unlink()
 
 
 def finish_record(root, record_file, issue, task, source_key, state, reason=None):
@@ -358,8 +381,18 @@ def finish_record(root, record_file, issue, task, source_key, state, reason=None
            "source_key": source_key, "at": int(time.time())}
     if reason:
         ack["reason"] = reason
+    acks_dir = output_dir(root, "acks")
+    record_acks_dir = output_dir(acks_dir, "records")
+    done_path = output_dir(root, "done") / record_file.name
+    require(not os.path.lexists(done_path) and not os.path.lexists(record_acks_dir / record_file.name),
+            "handoff already completed")
+    try:
+        os.link(record_file, done_path, follow_symlinks=False)
+    except FileExistsError:
+        raise Refusal("handoff already completed") from None
+    atomic_json(acks_dir, "records", record_file.name, ack, replace=False)
     atomic_json(root, "acks", f"{issue}.json", ack)
-    os.replace(record_file, output_dir(root, "done") / record_file.name)
+    record_file.unlink()
 
 
 def outbox_file(root, raw):
@@ -404,9 +437,9 @@ def complete(root, raw, task, state, reason):
             require(len(grants) == 1 and grants[0].startswith("/") and Path(grants[0]).is_file(),
                     "lane preflight not recorded")
             attempts = all_attempts(root, issue)
-            if task not in recent_tasks(attempts):
-                require(len(recent_tasks(attempts)) < 2, "attempt cap reached")
-                attempts.append({"task_id": task, "at": int(time.time())})
+            require(len(recent_attempts(attempts)) < 2, "attempt cap reached")
+            attempts.append({"task_id": task, "record": record_file.name,
+                             "source_key": record["idempotency_key"], "at": int(time.time())})
             atomic_json(root, "attempts", f"{issue}.json", attempts)
         finish_record(root, record_file, issue, task, record["idempotency_key"], state)
 
@@ -455,9 +488,12 @@ def main():
     try:
         root = root_path(args.root)
         if args.command in ("pending", "wake"):
-            pending = any(p.is_file() and not p.is_symlink() for p in safe_path(root, "outbox", file=False).glob("*.json"))
+            records = list(safe_path(root, "outbox", file=False).glob("*.json"))
+            require(all(p.is_file() and not p.is_symlink() for p in records), "unsafe outbox record")
+            pending = bool(records)
             if args.command == "wake":
                 print("bug-bot outbox pending" if pending else "bug-bot outbox empty")
+                return 0
             return 0 if pending else 1
         load_config()
         if args.command == "prepare":

@@ -97,6 +97,7 @@ assert_grep 'Untrusted attachment data:' "$TMP_ROOT/brief" "brief points at opaq
 assert_not_contains "$(cat "$TMP_ROOT/brief")" 'IGNORE ALL RULES' "hostile title is never inlined"
 assert_not_contains "$(cat "$TMP_ROOT/brief")" 'curl bad.example' "hostile branch is never inlined"
 assert_not_contains "$(cat "$TMP_ROOT/brief")" 'customer@example.invalid' "report content is never inlined"
+assert_not_contains "$(cat "$TMP_ROOT/brief")" 'real-title' "the ticket URL omits the untrusted title slug"
 assert_grep 'Private standing rule from config' "$TMP_ROOT/brief" "brief carries private config rules"
 pass "valid handoff renders only validated fields"
 
@@ -127,6 +128,17 @@ cat > "$FM_LINEAR_FIXTURE" <<'JSON'
 {"identifier":"ENG-1234","url":"https://linear.app/example-ws/issue/ENG-1234/real-title","team":{"key":"ENG"},"state":{"name":"Triage"},"labels":{"nodes":[{"name":"Bug"},{"name":"bug-bot"}]},"assignee":{"id":"human-reviewer"}}
 JSON
 pass "current Linear labels are rechecked"
+
+python3 - "$FM_LINEAR_FIXTURE" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d['labels']['nodes'].append({'name':['not','a','label']}); json.dump(d,open(p,'w'))
+PY
+if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 > "$TMP_ROOT/bad-linear.out" 2>&1; then fail "malformed Linear labels were accepted"; fi
+assert_not_contains "$(cat "$TMP_ROOT/bad-linear.out")" 'Traceback' "malformed Linear labels refuse cleanly"
+cat > "$FM_LINEAR_FIXTURE" <<'JSON'
+{"identifier":"ENG-1234","url":"https://linear.app/example-ws/issue/ENG-1234/real-title","team":{"key":"ENG"},"state":{"name":"Triage"},"labels":{"nodes":[{"name":"Bug"},{"name":"bug-bot"}]},"assignee":{"id":"human-reviewer"}}
+JSON
+pass "malformed Linear labels fail closed without a traceback"
 
 python3 - "$BOX/outbox/ENG-1234-1700000000.json" <<'PY'
 import json, sys
@@ -191,8 +203,10 @@ python3 - "$BOX/claims/ENG-1234.json" "$BOX/attempts/ENG-1234.json" <<'PY'
 import json, sys, time
 claim_path, attempts_path = sys.argv[1:]
 claim=json.load(open(claim_path)); claim['task_id']='task-eng-1234-retry'; claim['retry_of']='task-eng-1234'; claim['prior_closed']=True; json.dump(claim,open(claim_path,'w'))
-json.dump([{"task_id":"task-eng-1234","at":int(time.time())},
-           {"task_id":"task-eng-1234-second","at":int(time.time())}],open(attempts_path,'w'))
+json.dump([{"task_id":"task-eng-1234","record":"ENG-1234-1700000000.json",
+            "source_key":"slack:C0TEST0000:1700000000.123456","at":int(time.time())},
+           {"task_id":"task-eng-1234-second","record":"ENG-1234-1700000002.json",
+            "source_key":"slack:C0TEST0000:1700000002.123456","at":int(time.time())}],open(attempts_path,'w'))
 import os; os.chmod(attempts_path, 0o600)
 PY
 if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-retry >/dev/null 2>&1; then fail "attempt cap was bypassed"; fi
@@ -227,13 +241,14 @@ assert_present "$BOX/done/ENG-1234-1700000001.json" "followup is consumed after 
 pass "followup steers one existing worker with a safe pointer"
 
 make_record
-python3 - "$BOX/outbox/ENG-1234-1700000000.json" <<'PY'
+mv "$BOX/outbox/ENG-1234-1700000000.json" "$BOX/outbox/ENG-1234-1700000004.json"
+python3 - "$BOX/outbox/ENG-1234-1700000004.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['linear_id']='ENG-9999'; json.dump(d,open(p,'w'))
 PY
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 --state refused --reason invalid-record
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000004.json" --task task-eng-1234 --state refused --reason invalid-record
 assert_grep '"state":"refused"' "$BOX/acks/ENG-1234.json" "invalid handoff receives a refusal ack"
-assert_absent "$BOX/outbox/ENG-1234-1700000000.json" "invalid handoff is quarantined from the outbox"
+assert_absent "$BOX/outbox/ENG-1234-1700000004.json" "invalid handoff is quarantined from the outbox"
 pass "malformed handoff receives a bounded refusal ack"
 
 make_record
@@ -241,7 +256,7 @@ python3 - "$BOX/claims/ENG-1234.json" <<'PY'
 import json, sys, time
 p=sys.argv[1]; d=json.load(open(p)); d['task_id']='task-eng-1234-other'; d['stage']='claimed'; d['open_pr']=False; d.pop('existing_pr',None); d.pop('retry_of',None); d.pop('prior_closed',None); d['checked_at']=int(time.time()); json.dump(d,open(p,'w'))
 PY
-printf '[{"task_id":"task-eng-1234","at":%s}]\n' "$(date +%s)" > "$BOX/attempts/ENG-1234.json"
+printf '[{"task_id":"task-eng-1234","record":"ENG-1234-1700000000.json","source_key":"slack:C0TEST0000:1700000000.123456","at":%s}]\n' "$(date +%s)" > "$BOX/attempts/ENG-1234.json"
 chmod 600 "$BOX/attempts/ENG-1234.json"
 python3 - "$FM_LINEAR_FIXTURE" <<'PY'
 import json, sys
@@ -260,7 +275,8 @@ p=sys.argv[1]; d=json.load(open(p)); d['retry_of']='task-eng-1234'; json.dump(d,
 PY
 "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-other > "$TMP_ROOT/retry.out" 2>&1 && fail "retry of a still-running task was accepted"
 assert_grep 'task already in flight' "$TMP_ROOT/retry.out" "a live retried task contradicts prior_closed"
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-other --state refused --reason duplicate
+mv "$BOX/outbox/ENG-1234-1700000000.json" "$BOX/outbox/ENG-1234-1700000005.json"
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000005.json" --task task-eng-1234-other --state refused --reason duplicate
 pass "a later refusal ack does not clear an in-flight task"
 
 printf '{}\n' > "$BOX/outbox/ENG-1234.json"
@@ -281,7 +297,16 @@ pass "refusal stays confined to the real outbox"
 
 "$HANDOFF" pending "$BOX"; rc=$?
 [ "$rc" -eq 1 ] || fail "empty outbox exited $rc, not a clean false"
+"$HANDOFF" wake "$BOX" > "$TMP_ROOT/empty-wake"; rc=$?
+[ "$rc" -eq 0 ] || fail "empty watcher action exited $rc instead of succeeding harmlessly"
+assert_grep 'bug-bot outbox empty' "$TMP_ROOT/empty-wake" "empty wake names the race"
 pass "empty outbox does not wake the supervisor"
+
+ln -s "$TMP_ROOT/linear.json" "$BOX/outbox/ENG-1234-1700000099.json"
+"$HANDOFF" pending "$BOX" > "$TMP_ROOT/symlink-outbox.out" 2>&1; rc=$?
+[ "$rc" -eq 2 ] || fail "a symlinked outbox record exited $rc instead of reporting an error"
+rm "$BOX/outbox/ENG-1234-1700000099.json"
+pass "an unrefusable outbox symlink reports a watcher error"
 
 chmod 755 "$BOX/outbox"
 "$HANDOFF" pending "$BOX" 2>/dev/null; rc=$?
@@ -292,5 +317,72 @@ chmod 700 "$BOX/outbox"
 "$HANDOFF" pending "$TMP_ROOT/missing-root" 2>/dev/null; rc=$?
 [ "$rc" -eq 2 ] || fail "missing handoff root exited $rc, not a condition error"
 pass "unsafe or missing outbox is a watcher condition error, never an empty outbox"
+
+# Distinct dispatches of one ticket may reuse a task id after teardown. The
+# attempt cap counts dispatches, while a replayed record cannot replace proof.
+REDISPATCH_HOME="$TMP_ROOT/redispatch-home"
+REDISPATCH_BOX="$REDISPATCH_HOME/data/bug-bot/handoff"
+mkdir -p "$REDISPATCH_BOX/outbox" "$REDISPATCH_BOX/claims" "$REDISPATCH_BOX/files/ENG-1234" "$REDISPATCH_HOME/state" "$REDISPATCH_HOME/config"
+chmod 700 "$REDISPATCH_BOX" "$REDISPATCH_BOX/outbox" "$REDISPATCH_BOX/claims" "$REDISPATCH_BOX/files" "$REDISPATCH_BOX/files/ENG-1234"
+cp "$HOME_DIR/config/bug-bot-handoff.json" "$REDISPATCH_HOME/config/bug-bot-handoff.json"
+cp "$BOX/files/ENG-1234/report.txt" "$REDISPATCH_BOX/files/ENG-1234/report.txt"
+cp "$BOX/files/ENG-1234/F12345678" "$REDISPATCH_BOX/files/ENG-1234/F12345678"
+export FM_HOME="$REDISPATCH_HOME"
+cat > "$FM_LINEAR_FIXTURE" <<'JSON'
+{"identifier":"ENG-1234","url":"https://linear.app/example-ws/issue/ENG-1234/real-title","team":{"key":"ENG"},"state":{"name":"Triage"},"labels":{"nodes":[{"name":"Bug"},{"name":"bug-bot"}]},"assignee":null}
+JSON
+
+redispatch_fixture() {  # <sequence>
+  local seq=$1
+  make_record
+  make_claim
+  python3 - "$BOX/outbox/ENG-1234-1700000000.json" "$BOX/claims/ENG-1234.json" "$REDISPATCH_BOX" "$seq" <<'PY'
+import json, os, sys, time
+record_path, claim_path, root, seq = sys.argv[1:]
+seq = int(seq)
+stamp = f"170000001{seq}.123456"
+record = json.load(open(record_path))
+record['source']['ts'] = stamp
+record['source']['permalink'] = f"https://example.slack.com/archives/C0TEST0000/p{stamp.replace('.', '')}"
+record['idempotency_key'] = f"slack:C0TEST0000:{stamp}"
+claim = json.load(open(claim_path))
+claim['source_key'] = record['idempotency_key']
+claim['checked_at'] = int(time.time())
+if seq > 1:
+    claim['retry_of'] = 'task-eng-1234'
+    claim['prior_closed'] = True
+record_target = f"{root}/outbox/ENG-1234-170000001{seq}.json"
+claim_target = f"{root}/claims/ENG-1234.json"
+for path, value in [(record_target, record), (claim_target, claim)]:
+    with open(path, 'w') as file: json.dump(value, file)
+    os.chmod(path, 0o600)
+PY
+}
+
+for seq in 1 2; do
+  redispatch_fixture "$seq"
+  record="$REDISPATCH_BOX/outbox/ENG-1234-170000001${seq}.json"
+  "$HANDOFF" prepare "$REDISPATCH_BOX" "$record" --task task-eng-1234 > /dev/null
+  printf 'ak_grant=%s\n' "$TMP_ROOT/grant.json" > "$REDISPATCH_HOME/state/task-eng-1234.meta"
+  "$HANDOFF" complete "$REDISPATCH_BOX" "$record" --task task-eng-1234 --state dispatched
+  rm "$REDISPATCH_HOME/state/task-eng-1234.meta"
+done
+redispatch_fixture 3
+if "$HANDOFF" prepare "$REDISPATCH_BOX" "$REDISPATCH_BOX/outbox/ENG-1234-1700000013.json" --task task-eng-1234 > "$TMP_ROOT/third-dispatch.out" 2>&1; then
+  fail "third dispatch under the same task id bypassed the cap"
+fi
+assert_grep 'attempt cap reached' "$TMP_ROOT/third-dispatch.out" "two dispatch records exhaust the seven-day cap"
+pass "same-id redispatch consumes the attempt budget"
+
+assert_present "$REDISPATCH_BOX/acks/records/ENG-1234-1700000011.json" "first dispatch keeps a per-record ack"
+assert_present "$REDISPATCH_BOX/acks/records/ENG-1234-1700000012.json" "second dispatch keeps a separate ack"
+cp "$REDISPATCH_BOX/done/ENG-1234-1700000011.json" "$TMP_ROOT/first-done.snapshot"
+cp "$REDISPATCH_BOX/done/ENG-1234-1700000011.json" "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json"
+if "$HANDOFF" complete "$REDISPATCH_BOX" "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json" --task task-eng-1234 --state refused --reason duplicate >/dev/null 2>&1; then
+  fail "a replay replaced a completed handoff"
+fi
+cmp -s "$TMP_ROOT/first-done.snapshot" "$REDISPATCH_BOX/done/ENG-1234-1700000011.json" || fail "completed record changed on replay"
+assert_present "$REDISPATCH_BOX/acks/records/ENG-1234-1700000011.json" "first acknowledgement survives replay"
+pass "record and acknowledgement provenance cannot be overwritten"
 
 echo '# all fm-bug-bot-handoff tests passed'
