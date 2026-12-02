@@ -26,6 +26,7 @@ unset TASKS_AXI_BACKEND AK_LIFECYCLE_POLICY AK_LIFECYCLE_SUPERVISOR \
 command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 command -v node >/dev/null 2>&1 || { echo "skip: node not found"; exit 0; }
+NODE_EXECUTABLE=$(node -p 'process.execPath')
 
 TMP_ROOT=$(fm_test_tmproot fm-lane-preflight)
 HELD_EXIT=4
@@ -100,6 +101,9 @@ make_case() {
   POOL_DIR="$CASE_DIR/pool"
   mkdir -p "$CASE_DIR/grants" "$POOL_DIR"
   FAKEBIN_DIR=$(fm_test_make_spawn_fakebin "$CASE_DIR/fake" gh-axi no-mistakes)
+  # tasks-axi uses /usr/bin/env node. Pin the resolved executable so a test
+  # HOME cannot make a version-manager shim reject the operator's config.
+  ln -s "$NODE_EXECUTABLE" "$FAKEBIN_DIR/node"
   write_pool_treehouse "$FAKEBIN_DIR"
   write_fake_gh "$FAKEBIN_DIR"
   write_stub_gate "$CASE_DIR/ak-gate.mjs"
@@ -174,7 +178,9 @@ write_grant() {
 }
 
 iso_in() {  # <seconds from now, may be negative>
-  date -u -d "@$(( $(date +%s) + $1 ))" +%Y-%m-%dT%H:%M:%S.000Z
+  local epoch=$(( $(date +%s) + $1 ))
+  date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null ||
+    date -u -r "$epoch" +%Y-%m-%dT%H:%M:%S.000Z
 }
 
 assert_not_launched() {  # <id> <context>
@@ -600,6 +606,7 @@ SH
   printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/sleep"
   chmod +x "$dir/fakebin/sleep"
   fm_fake_exit0 "$dir/fakebin" gh gh-axi no-mistakes treehouse
+  ln -s "$NODE_EXECUTABLE" "$dir/fakebin/node"
   fm_git_worktree "$proj" "$wt" wt-relaunch
   fm_test_spawn_brief "$home" "$id"
   printf '%s\n' 'project ak-grant' 'project tool never false' > "$home/config/lane-preflight"
