@@ -118,6 +118,7 @@ exit 0
 SH
 cat > "$FAKEBIN/quota-axi" <<'SH'
 #!/usr/bin/env bash
+[ -z "${FAKE_QUOTA_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_QUOTA_PIDFILE"
 [ -z "${FAKE_QUOTA_DELAY:-}" ] || sleep "$FAKE_QUOTA_DELAY"
 if [ -n "${FAKE_QUOTA_JSON:-}" ]; then
   printf '%s\n' "$FAKE_QUOTA_JSON"
@@ -2031,6 +2032,182 @@ SH
   pass "heartbeat SQLite snapshot reuse, zero-run short-circuit, head-check timeout bound, and CLI fallbacks work"
 }
 
+test_term_cancels_overlapped_quota_without_orphaning() {
+  local home script marker qpidfile pid qpid start elapsed
+  home=$(make_home term-quota)
+  script=$(canned_snapshot "$home")
+  marker="$TMP_ROOT/term-quota.started"
+  qpidfile="$TMP_ROOT/term-quota.pid"
+  rm -f "$marker" "$qpidfile"
+  start=$(date +%s)
+  FM_HOME="$home" FAKE_NM_MODE=hang FAKE_NM_MARKER="$marker" \
+    FAKE_QUOTA_DELAY=30 FAKE_QUOTA_PIDFILE="$qpidfile" \
+    FM_HEARTBEAT_NM_TIMEOUT=2 FM_HEARTBEAT_QUOTA_TIMEOUT=20 \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "$HEARTBEAT" --write &
+  pid=$!
+  wait_for_file "$marker" 20 || fail "task read never started"
+  wait_for_file "$qpidfile" 10 || fail "overlapped quota-axi never started"
+  qpid=$(cat "$qpidfile")
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null
+  elapsed=$(( $(date +%s) - start ))
+  [ "$elapsed" -lt 15 ] || fail "SIGTERM waited for slow overlapped quota-axi (${elapsed}s)"
+  assert_ledger "$home" '.weekly_allowance.unknown == true and (.failure.reason | test("signal"))' \
+    "SIGTERM during slow quota-axi did not publish unknown weekly_allowance and signal failure"
+  assert_no_work_left "$home"
+  sleep 0.2
+  if kill -0 "$qpid" 2>/dev/null; then
+    kill -KILL "$qpid" 2>/dev/null || true
+    fail "overlapped quota-axi pid $qpid survived heartbeat SIGTERM cleanup"
+  fi
+  pass "SIGTERM cancels overlapped quota-axi promptly and leaves no orphan child"
+}
+
+test_colon_sgr_pane_footer_and_transcript_metrics_windows() {
+  local home script esc pane_text wt slug tdir tfile i
+  home=$(make_home colon-sgr-transcript)
+  script=$(canned_snapshot "$home")
+  jq '.tasks = [.tasks[0] + {id:"hb-task",spawn_gen:"s1000000000.1.1",endpoint:{target:"fmtest:hb",exists:true}}]' \
+    "$home/canned-snapshot.json" > "$home/live.json"
+  mv "$home/live.json" "$home/canned-snapshot.json"
+  esc=$(printf '\033')
+  pane_text="work line${esc}[0m
+${esc}[38:2::120:130:140mContext left until auto-compact: 37%${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m"
+  wt="$home/projects/ship"
+  slug=$(printf '%s' "$wt" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
+  tdir="$home/claude-cfg/projects/$slug"
+  mkdir -p "$tdir"
+  tfile="$tdir/session-window.jsonl"
+  # Place assistant usage between lines -400..-201 and turn_ended inside last 200 lines.
+  printf '{"type":"assistant","timestamp":"2026-10-30T11:50:00.000Z","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":3400,"cache_creation_input_tokens":500}}}\n' > "$tfile"
+  i=0
+  while [ "$i" -lt 210 ]; do
+    printf '{"type":"progress","n":%d}\n' "$i" >> "$tfile"
+    i=$((i + 1))
+  done
+  printf '{"type":"turn_ended","timestamp":"2026-10-30T11:59:30.250Z"}\n' >> "$tfile"
+  fm_touch_epoch 1793361600 "$tfile"
+
+  publish "$home" CLAUDE_CONFIG_DIR="$home/claude-cfg" "FAKE_PANE_TEXT=$pane_text" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z
+  assert_ledger "$home" '.tasks[0].context_left.remaining.percent == 37
+    and .tasks[0].context_left.used_tokens == 5100
+    and .tasks[0].last_turn.observed_at == "2026-10-30T11:59:30.250Z"
+    and .tasks[0].last_turn.age_seconds == 30' \
+    "colon-SGR footer or 400/200-line transcript window parse failed"
+
+  # Trailing compact_boundary resets used_tokens to unknown while preserving last_turn.
+  printf '{"type":"system","subtype":"compact_boundary","timestamp":"2026-10-30T11:59:45.000Z"}\n' >> "$tfile"
+  fm_touch_epoch 1793361600 "$tfile"
+  publish "$home" CLAUDE_CONFIG_DIR="$home/claude-cfg" "FAKE_PANE_TEXT=$pane_text" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z
+  assert_ledger "$home" '.tasks[0].context_left.used_tokens.unknown == true
+    and .tasks[0].last_turn.observed_at == "2026-10-30T11:59:30.250Z"' \
+    "compact_boundary did not reset used_tokens to unknown"
+  pass "colon-SGR pane footer stripping and 400/200-line transcript windows + compact_boundary work"
+}
+
+test_multi_task_batch_preload_and_meta_fallback() {
+  local home wt_a wt_b head_a head_b nm log predir
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+  home=$(make_home hb-multi-batch)
+  wt_a="$home/projects/ship"
+  wt_b="$home/projects/ship-b"
+  git -C "$wt_a" worktree add -q -b fm/hb-task-b "$wt_b" HEAD
+  head_a=$(git -C "$wt_a" rev-parse HEAD)
+  head_b=$(git -C "$wt_b" rev-parse HEAD)
+  fm_write_meta "$home/state/hb-task-b.meta" \
+    "window=fmtest:hb-b" \
+    "worktree=$wt_b" \
+    "branch=fm/hb-task-b" \
+    "kind=ship" \
+    "harness=claude" \
+    "spawn_gen=s1793361500.2"
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm/logs/01HBBATCHCI000000000000001"
+  printf 'CI checks passed\n' > "$nm/logs/01HBBATCHCI000000000000001/ci.log"
+  python3 - "$nm/state.sqlite" "$wt_a" "$head_a" "$head_b" "$nm/logs/01HBBATCHCI000000000000001/ci.log" <<'PY'
+import sqlite3, sys, time
+db_path, repo_path, head_a, head_b, ci_log_path = sys.argv[1:]
+now = int(time.time())
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-multi', ?, 'https://example.invalid/multi.git')", (repo_path,))
+    db.execute(
+        "INSERT INTO runs VALUES ('01HBBATCHCI000000000000001', 'repo-multi', 'fm/hb-task', 'running', ?, 'https://github.com/o/r/pull/42', '', '', 0, ?, '')",
+        (head_a, now - 60),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES ('01HBBATCHCI000000000000001', 'ci', 1, 'running', 100, '', ?, ?, 'monitoring', '', '')",
+        (ci_log_path, now),
+    )
+    db.execute(
+        "INSERT INTO runs VALUES ('01HBBATCHDONE0000000000002', 'repo-multi', 'fm/hb-task-b', 'completed', ?, 'https://github.com/o/r/pull/43', '', '', 0, ?, '')",
+        (head_b, now - 30),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES ('01HBBATCHDONE0000000000002', 'review', 1, 'completed', 100, '', '', ?, 'done', '', '')",
+        (now - 30,),
+    )
+    db.commit()
+PY
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=fail FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NO_FORGE=1
+  assert_ledger "$home" '.failure == null
+    and (.tasks | map(select(.id == "hb-task"))[0] | .stage.state == "done" and .no_mistakes_run == {run_id:"01HBBATCHCI000000000000001",step:"ci",active:true})
+    and (.tasks | map(select(.id == "hb-task-b"))[0] | .stage.state == "done" and .no_mistakes_run == {run_id:"01HBBATCHDONE0000000000002",step:null,active:false})' \
+    "multi-task batch preload did not resolve both tasks with ci_log and terminal runs"
+  if grep -qv '^daemon status$' "$log"; then
+    fail "multi-task batch preload unexpectedly invoked non-daemon no-mistakes CLI: $(cat "$log")"
+  fi
+
+  # Verify fm_nm_snapshot_load_worktree rejects mismatched .meta and bypasses preload when FM_NM_SNAPSHOT_TTL=0.
+  predir="$home/stale-pre"
+  mkdir -p "$predir"
+  printf 'STALE_STATUS' > "$predir/k.status"
+  printf 'STALE_OV' > "$predir/k.overview"
+  printf 'STALE_ID' > "$predir/k.selected_id"
+  printf 'STALE_SEL' > "$predir/k.selected"
+  printf 'STALE_RL' > "$predir/k.runs_list"
+  printf 'STALE_CI' > "$predir/k.ci_log"
+  printf '%s\t%s\t%s\t200' "$wt_a" "wrong-branch" "$nm/state.sqlite" > "$predir/k.meta"
+  printf '1\n' > "$predir/k.ok"
+  bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 50 "$5" || exit 1
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 2
+    printf "%s\t%s\t%s\t200" "$4" "fm/hb-task" "$2/state.sqlite" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=0 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 50 "$5" || exit 3
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 4
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 0 "$5" || exit 5
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "STALE_ID" ] && [ -z "$NM_SNAPSHOT_RUNS_LIST" ] || exit 6
+  ' _ "$ROOT" "$nm" "$predir" "$wt_a" "$home/state/.nm-status-snapshot.json" \
+    || fail "fm_nm_snapshot_load_worktree .meta mismatch, TTL=0 bypass, or runs_limit=0 contract failed"
+  pass "multi-task SQLite batch preload, ci_log, .meta mismatch fallback, and TTL=0 bypass work"
+}
+
 
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
@@ -2098,5 +2275,8 @@ test_derived_context_is_unknown_under_directory_overrides
 
 test_weekly_allowance_reports_model_allowance_left
 test_heartbeat_no_mistakes_snapshot_reuse_and_fallbacks
+test_term_cancels_overlapped_quota_without_orphaning
+test_colon_sgr_pane_footer_and_transcript_metrics_windows
+test_multi_task_batch_preload_and_meta_fallback
 
 printf 'ok - heartbeat tests passed\n'

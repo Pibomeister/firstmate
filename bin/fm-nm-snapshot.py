@@ -715,6 +715,62 @@ def find_run_in_snapshot(snap_path: str, db_real: str, run_id: str,
     return None, None
 
 
+def format_runs_list(repo_runs: list, runs_limit: int) -> str:
+    if runs_limit <= 0:
+        return ""
+    lines = []
+    for r in repo_runs[:runs_limit]:
+        ov_st = overview_status_word(r["status"])
+        br = r["branch"]
+        sha7 = r["head_sha"][:7]
+        dt_str = format_created_at(r.get("created_at"))
+        pr = (r.get("pr_url") or "").strip()
+        if pr.startswith("https://"):
+            lines.append(f"{ov_st} {br} {sha7} {dt_str} {pr}")
+        else:
+            lines.append(f"{ov_st} {br} {sha7} {dt_str}")
+    return "\n".join(lines)
+
+
+def select_branch_snapshot(branch: str, repo_runs: list, step_quiet_after: float, now: float, db_real: str):
+    branch_runs = [r for r in repo_runs if r["branch"] == branch]
+    if not branch_runs:
+        status_out = f"current_branch: {json.dumps(branch, ensure_ascii=False)}\nruns_on_current_branch: 0"
+        return status_out, "", "", ""
+    selected_run = branch_runs[0]
+    selected_id = selected_run["id"]
+    selected_out = format_run_detail(selected_run, step_quiet_after, now)
+    active_branch_runs = [
+        r for r in branch_runs
+        if overview_status_word(r["status"]) in ("pending", "running")
+    ]
+    status_run = active_branch_runs[0] if active_branch_runs else selected_run
+    status_out = format_run_detail(status_run, step_quiet_after, now)
+    ci_log_out = read_ci_log_marker(selected_run, db_real)
+    return status_out, selected_id, selected_out, ci_log_out
+
+
+def get_repo_bundle(wt: str, snapshot_file: str, db_real: str,
+                    expected_schema_ver: int, expected_user_ver: int, ttl: float, snap_cache: dict):
+    git_layout = resolve_git_layout(wt)
+    candidates = get_worktree_candidates(wt, git_layout)
+    cached_bundle = snap_cache.get(db_real)
+    if cached_bundle is not None:
+        c_repos, c_entries, c_now = cached_bundle
+        cid = resolve_repo_id(c_repos, candidates, git_layout)
+        if cid and cid in c_entries:
+            return c_repos, cid, c_entries[cid], c_now
+    repos, repo_id, repo_runs, now = load_or_capture_repo(
+        wt, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl
+    )
+    if not repo_id or repo_runs is None:
+        return None, None, None, now
+    if db_real not in snap_cache:
+        snap_cache[db_real] = (repos, {}, now)
+    snap_cache[db_real][1][repo_id] = repo_runs
+    return repos, repo_id, repo_runs, now
+
+
 def cmd_load(argv) -> int:
     wt, branch, runs_limit_s, snapshot_file, database, schema_ver_s, user_ver_s, ttl_s = argv
     runs_limit = int(runs_limit_s)
@@ -730,37 +786,10 @@ def cmd_load(argv) -> int:
         return 1
     repo_path = repos[repo_id]
     overview_out = format_overview(repo_path, repo_runs)
-
-    branch_runs = [r for r in repo_runs if r["branch"] == branch]
-    if not branch_runs:
-        status_out = f"current_branch: {json.dumps(branch, ensure_ascii=False)}\nruns_on_current_branch: 0"
-        selected_id = ""
-        selected_out = ""
-        ci_log_out = ""
-    else:
-        selected_run = branch_runs[0]
-        selected_id = selected_run["id"]
-        selected_out = format_run_detail(selected_run, step_quiet_after, now)
-        active_branch_runs = [
-            r for r in branch_runs
-            if overview_status_word(r["status"]) in ("pending", "running")
-        ]
-        status_run = active_branch_runs[0] if active_branch_runs else selected_run
-        status_out = format_run_detail(status_run, step_quiet_after, now)
-        ci_log_out = read_ci_log_marker(selected_run, db_real)
-
-    runs_list_lines = []
-    for r in repo_runs[:runs_limit]:
-        ov_st = overview_status_word(r["status"])
-        br = r["branch"]
-        sha7 = r["head_sha"][:7]
-        dt_str = format_created_at(r.get("created_at"))
-        pr = (r.get("pr_url") or "").strip()
-        if pr.startswith("https://"):
-            runs_list_lines.append(f"{ov_st} {br} {sha7} {dt_str} {pr}")
-        else:
-            runs_list_lines.append(f"{ov_st} {br} {sha7} {dt_str}")
-    runs_list_out = "\n".join(runs_list_lines)
+    status_out, selected_id, selected_out, ci_log_out = select_branch_snapshot(
+        branch, repo_runs, step_quiet_after, now, db_real
+    )
+    runs_list_out = format_runs_list(repo_runs, runs_limit)
 
     print("__FM_NM_SECTION_STATUS__")
     if status_out:
@@ -883,25 +912,11 @@ def cmd_batch(argv) -> int:
                 quiet_cache[db_real] = load_step_quiet_warning(db_real)
             step_quiet_after = quiet_cache[db_real]
 
-            git_layout = resolve_git_layout(wt)
-            candidates = get_worktree_candidates(wt, git_layout)
-            repos = repo_id = repo_runs = None
-            now = time.time()
-            cached_bundle = snap_cache.get(db_real)
-            if cached_bundle is not None:
-                c_repos, c_entries, c_now = cached_bundle
-                cid = resolve_repo_id(c_repos, candidates, git_layout)
-                if cid and cid in c_entries:
-                    repos, repo_id, repo_runs, now = c_repos, cid, c_entries[cid], c_now
-            if repo_runs is None:
-                repos, repo_id, repo_runs, now = load_or_capture_repo(
-                    wt, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl
-                )
-                if not repo_id or repo_runs is None:
-                    continue
-                if db_real not in snap_cache:
-                    snap_cache[db_real] = (repos, {}, now)
-                snap_cache[db_real][1][repo_id] = repo_runs
+            repos, repo_id, repo_runs, now = get_repo_bundle(
+                wt, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl, snap_cache
+            )
+            if not repo_id or repo_runs is None:
+                continue
 
             ov_key = (db_real, repo_id)
             if ov_key not in overview_cache:
@@ -910,37 +925,12 @@ def cmd_batch(argv) -> int:
 
             rl_key = (db_real, repo_id, runs_limit)
             if rl_key not in runs_list_cache:
-                rl_lines = []
-                for r in repo_runs[:runs_limit]:
-                    ov_st = overview_status_word(r["status"])
-                    br = r["branch"]
-                    sha7 = r["head_sha"][:7]
-                    dt_str = format_created_at(r.get("created_at"))
-                    pr = (r.get("pr_url") or "").strip()
-                    if pr.startswith("https://"):
-                        rl_lines.append(f"{ov_st} {br} {sha7} {dt_str} {pr}")
-                    else:
-                        rl_lines.append(f"{ov_st} {br} {sha7} {dt_str}")
-                runs_list_cache[rl_key] = "\n".join(rl_lines)
+                runs_list_cache[rl_key] = format_runs_list(repo_runs, runs_limit)
             runs_list_out = runs_list_cache[rl_key]
 
-            branch_runs = [r for r in repo_runs if r["branch"] == branch]
-            if not branch_runs:
-                status_out = f"current_branch: {json.dumps(branch, ensure_ascii=False)}\nruns_on_current_branch: 0"
-                selected_id = ""
-                selected_out = ""
-                ci_log_out = ""
-            else:
-                selected_run = branch_runs[0]
-                selected_id = selected_run["id"]
-                selected_out = format_run_detail(selected_run, step_quiet_after, now)
-                active_branch_runs = [
-                    r for r in branch_runs
-                    if overview_status_word(r["status"]) in ("pending", "running")
-                ]
-                status_run = active_branch_runs[0] if active_branch_runs else selected_run
-                status_out = format_run_detail(status_run, step_quiet_after, now)
-                ci_log_out = read_ci_log_marker(selected_run, db_real)
+            status_out, selected_id, selected_out, ci_log_out = select_branch_snapshot(
+                branch, repo_runs, step_quiet_after, now, db_real
+            )
 
             for suffix, val in (
                 ("status", status_out),
@@ -969,25 +959,6 @@ def cmd_ready_pr_preload(argv) -> int:
     quiet_cache = {}
     snap_cache = {}
     db_conns = {}
-
-    def get_repo_bundle(wt: str, db_real: str):
-        git_layout = resolve_git_layout(wt)
-        candidates = get_worktree_candidates(wt, git_layout)
-        cached_bundle = snap_cache.get(db_real)
-        if cached_bundle is not None:
-            c_repos, c_entries, c_now = cached_bundle
-            cid = resolve_repo_id(c_repos, candidates, git_layout)
-            if cid and cid in c_entries:
-                return c_repos, cid, c_entries[cid], c_now
-        repos, repo_id, repo_runs, now = load_or_capture_repo(
-            wt, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl
-        )
-        if not repo_id or repo_runs is None:
-            return None, None, None, now
-        if db_real not in snap_cache:
-            snap_cache[db_real] = (repos, {}, now)
-        snap_cache[db_real][1][repo_id] = repo_runs
-        return repos, repo_id, repo_runs, now
 
     def preload_live_runs(run_dir: str, database: str, db_real: str, repo_runs: list,
                           step_quiet_after: float, now: float) -> None:
@@ -1035,7 +1006,9 @@ def cmd_ready_pr_preload(argv) -> int:
                     quiet_cache[db_real] = load_step_quiet_warning(db_real)
                 step_quiet_after = quiet_cache[db_real]
 
-                repos, repo_id, repo_runs, now = get_repo_bundle(clone, db_real)
+                repos, repo_id, repo_runs, now = get_repo_bundle(
+                    clone, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl, snap_cache
+                )
                 if not repo_id or repo_runs is None:
                     continue
                 gate_repo = repos[repo_id]
@@ -1088,7 +1061,9 @@ def cmd_ready_pr_preload(argv) -> int:
                                 for sp in sib_paths:
                                     if os.path.isdir(sp):
                                         try:
-                                            _, s_rid, s_runs, s_now = get_repo_bundle(sp, db_real)
+                                            _, s_rid, s_runs, s_now = get_repo_bundle(
+                                                sp, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl, snap_cache
+                                            )
                                             if s_rid and s_runs is not None:
                                                 preload_live_runs(sp, database, db_real, s_runs, step_quiet_after, s_now)
                                         except Exception:

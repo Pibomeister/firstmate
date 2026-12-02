@@ -936,12 +936,34 @@ fm_nm_status_snapshot_path() {  # [state_dir]
   fi
 }
 
+fm_nm_snapshot_ttl_positive() {
+  case "${FM_NM_SNAPSHOT_TTL:-5}" in
+    ''|0|0.0|0.00|-*|*[!0-9.]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Preload a batch of worktree/branch snapshots in one python3 invocation.
+# Reads TSV lines `<key>\t<wt>\t<branch>\t<db_path>\t<runs_limit>` from stdin.
+fm_nm_snapshot_preload_batch() {  # <timeout_secs> <state_dir> <out_dir>
+  local timeout_secs=${1:-10} state_dir=$2 out_dir=$3 snap_file
+  [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
+  fm_nm_snapshot_ttl_positive || return 0
+  [ -r "$FM_NM_SNAPSHOT_PY" ] || return 0
+  case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
+  snap_file=$(fm_nm_status_snapshot_path "$state_dir")
+  fm_run_timed_cmd "$timeout_secs" python3 "$FM_NM_SNAPSHOT_PY" batch \
+    "$snap_file" "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" \
+    "$out_dir" >/dev/null 2>&1 || true
+}
+
 # Populate NM_SNAPSHOT_STATUS_OUT, NM_SNAPSHOT_OVERVIEW_OUT,
 # NM_SNAPSHOT_SELECTED_ID, NM_SNAPSHOT_SELECTED_OUT, NM_SNAPSHOT_RUNS_LIST,
 # and NM_SNAPSHOT_CI_LOG for worktree $1 and branch $2 from the read-only
-# SQLite status snapshot. Returns 0 when the snapshot is valid and matched the
-# worktree's repository, or 1 on any schema-guard or read failure so the
-# caller falls back to the no-mistakes CLI.
+# SQLite status snapshot. Passing runs_limit=0 skips reading NM_SNAPSHOT_RUNS_LIST.
+# Returns 0 when the snapshot is valid and matched the worktree's repository,
+# or 1 on any schema-guard or read failure so the caller falls back to the
+# no-mistakes CLI.
 # shellcheck disable=SC2034 # Out-parameters read by callers (fm-crew-state.sh, fm-heartbeat.sh).
 fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_limit> [snapshot_file]
   local wt=$1 branch=$2 timeout_secs=${3:-10} runs_limit=${4:-50} snapshot_file=${5:-}
@@ -956,17 +978,26 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
   case "$runs_limit" in ''|*[!0-9]*) runs_limit=50 ;; esac
   db_path=$(fm_nm_state_db "$wt")
   if [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] \
+    && fm_nm_snapshot_ttl_positive \
     && [ -n "${FM_NM_PRELOADED_DIR:-}" ] && [ -n "${FM_NM_PRELOADED_KEY:-}" ] \
     && [ -f "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.ok" ] \
     && [ -f "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.meta" ]; then
-    local pre_meta
-    pre_meta=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.meta")
-    if [ "$pre_meta" = "${wt}	${branch}	${db_path}	${runs_limit}" ]; then
+    local pre_wt='' pre_branch='' pre_db='' pre_limit=''
+    IFS=$'\t' read -r pre_wt pre_branch pre_db pre_limit < "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.meta" || true
+    case "$pre_limit" in ''|*[!0-9]*) pre_limit=-1 ;; esac
+    if [ "$pre_wt" = "$wt" ] && [ "$pre_branch" = "$branch" ] && [ "$pre_db" = "$db_path" ] \
+      && { [ "$runs_limit" -eq 0 ] || [ "$pre_limit" -ge "$runs_limit" ]; }; then
       NM_SNAPSHOT_STATUS_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.status")
       NM_SNAPSHOT_OVERVIEW_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.overview")
       NM_SNAPSHOT_SELECTED_ID=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected_id")
       NM_SNAPSHOT_SELECTED_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected")
-      NM_SNAPSHOT_RUNS_LIST=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.runs_list")
+      if [ "$runs_limit" -eq 0 ]; then
+        NM_SNAPSHOT_RUNS_LIST=""
+      elif [ "$pre_limit" -eq "$runs_limit" ]; then
+        NM_SNAPSHOT_RUNS_LIST=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.runs_list")
+      else
+        NM_SNAPSHOT_RUNS_LIST=$(head -n "$runs_limit" "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.runs_list")
+      fi
       NM_SNAPSHOT_CI_LOG=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.ci_log")
       return 0
     fi

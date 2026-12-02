@@ -420,32 +420,6 @@ heartbeat_turn_json_from_metrics() {  # <timestamp> <epoch-or-empty>
     "$(heartbeat_json_str "$line")" "$age"
 }
 
-# shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
-heartbeat_last_turn_from_transcript() {  # <transcript>
-  local transcript=$1 line stamp ts age
-  [ -r "$transcript" ] || return 1
-  line=$(tail -n 200 "$transcript" 2>/dev/null | jq -R -r '
-    fromjson? | select(.type? == "turn_ended" or .type? == "assistant") | .timestamp // empty
-  ' 2>/dev/null | awk 'NF { last=$0 } END { if (last != "") print last }')
-  [ -n "$line" ] || return 1
-  stamp=${line%%.*}
-  stamp=${stamp%Z}Z
-  ts=$(heartbeat_iso_to_epoch "$stamp") || return 1
-  age=$(( HEARTBEAT_EPOCH - ts ))
-  [ "$age" -ge 0 ] || age=0
-  printf '{"observed_at":%s,"age_seconds":%d,"source":"transcript"}\n' \
-    "$(heartbeat_json_str "$line")" "$age"
-}
-
-heartbeat_turn_json() {  # <label> <transcript-or-empty>
-  if [ -z "$2" ]; then
-    heartbeat_unknown "no transcript found"
-    return 0
-  fi
-  heartbeat_local_read "$1 last turn" heartbeat_last_turn_from_transcript "$2" \
-    || heartbeat_unknown "transcript had no readable turn boundary"
-}
-
 # Only the pane's last lines, where the harness draws its status, so a mate
 # quoting the phrase higher up in its output is not read as its own context.
 # The percent parse is fm_context_footer_percent_from_text.
@@ -471,7 +445,7 @@ heartbeat_tmux_composer_and_context() {  # <target> [expected-label]
   fi
   case "$pane" in
     *"until auto-compact"*)
-      plain=$(printf '%s\n' "$pane" | sed $'s/\033\\[[0-9;?]*[[:alpha:]]//g')
+      plain=$(printf '%s\n' "$pane" | fm_composer_strip_ansi)
       percent=$(printf '%s\n' "$plain" | awk 'NF' | tail -n 5 | fm_context_footer_percent_from_text || true)
       ;;
   esac
@@ -697,13 +671,6 @@ heartbeat_worktree_transcript_info() {  # <worktree> <spawn-gen> -> "<mtime>\t<p
   printf '%s\t%s\n' "$found_m" "$found"
 }
 
-heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
-  local info rc=0
-  info=$(heartbeat_worktree_transcript_info "$1" "$2") || rc=$?
-  [ "$rc" -eq 0 ] || return "$rc"
-  printf '%s\n' "${info#*$'\t'}"
-}
-
 heartbeat_last_output_json() {  # <target-or-empty> <qualified-transcript-or-empty> <spawn-gen> <kind> [unknown-reason] [transcript-mtime]
   local target=$1 transcript=$2 spawn_gen=$3 kind=$4 tr_mtime=${6:-} key spawn_epoch newest=0 source='' observed_iso age m
   if [ -n "$target" ] && [ "$kind" != secondmate ] && spawn_epoch=$(heartbeat_spawn_epoch "$spawn_gen"); then
@@ -765,26 +732,10 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
   local id=$1 wt=$2 branch=$3 branch_problem=$4 snapshot_run=${5:-} batch_key=${6:-} known_sha=${7:-} out="" run_id="" rc=0 step active=false daemon=""
   local snap_file="" snap_loaded=0 snap_choice="" batch_ok=0 snap_head="" run_head=""
   if [ -n "$branch" ] && [ -z "$branch_problem" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
-    if [ -n "$batch_key" ] && [ -n "${HEARTBEAT_NM_BATCH_DIR:-}" ] \
-      && [ -f "$HEARTBEAT_NM_BATCH_DIR/$batch_key.ok" ] \
-      && [ -f "$HEARTBEAT_NM_BATCH_DIR/$batch_key.meta" ]; then
-      local _bmeta
-      _bmeta=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.meta")
-      case "$_bmeta" in
-        "${wt}	${branch}	$(fm_nm_state_db "$wt")	"*)
-          NM_SNAPSHOT_STATUS_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.status")
-          NM_SNAPSHOT_OVERVIEW_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.overview")
-          NM_SNAPSHOT_SELECTED_ID=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.selected_id")
-          NM_SNAPSHOT_SELECTED_OUT=$(< "$HEARTBEAT_NM_BATCH_DIR/$batch_key.selected")
-          batch_ok=1
-          ;;
-      esac
-    fi
-    if [ "$batch_ok" -eq 0 ]; then
-      snap_file=$(fm_nm_status_snapshot_path "$STATE")
-      if fm_nm_snapshot_load_worktree "$wt" "$branch" "$FM_HEARTBEAT_NM_TIMEOUT" 50 "$snap_file" </dev/null; then
-        batch_ok=1
-      fi
+    snap_file=$(fm_nm_status_snapshot_path "$STATE")
+    if FM_NM_PRELOADED_DIR="${HEARTBEAT_NM_BATCH_DIR:-}" FM_NM_PRELOADED_KEY="$batch_key" \
+      fm_nm_snapshot_load_worktree "$wt" "$branch" "$FM_HEARTBEAT_NM_TIMEOUT" 0 "$snap_file" </dev/null; then
+      batch_ok=1
     fi
     if [ "$batch_ok" -eq 1 ]; then
       if [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT"; then
@@ -1048,9 +999,10 @@ heartbeat_task_row() {  # <tab/x1f-extracted-task-fields-line>
 }
 
 heartbeat_preload_nm_batch() {
-  local batch_in='' id wt branch _b _t _e remote _rest db_path snap_file
+  local batch_in='' id wt branch _b _t _e remote _rest db_path
   HEARTBEAT_NM_BATCH_DIR=""
   [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
+  fm_nm_snapshot_ttl_positive || return 0
   [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
   [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
   [ -f "$HEARTBEAT_WORK/task-fields" ] || return 0
@@ -1069,10 +1021,7 @@ heartbeat_preload_nm_batch() {
     fi
   done < "$HEARTBEAT_WORK/task-fields"
   [ -n "$batch_in" ] || return 0
-  snap_file=$(fm_nm_status_snapshot_path "$STATE")
-  fm_run_timed_cmd "$FM_HEARTBEAT_NM_TIMEOUT" python3 "$FM_NM_SNAPSHOT_PY" batch \
-    "$snap_file" "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" \
-    "$HEARTBEAT_NM_BATCH_DIR" <<< "$batch_in" >/dev/null 2>&1 || true
+  fm_nm_snapshot_preload_batch "$FM_HEARTBEAT_NM_TIMEOUT" "$STATE" "$HEARTBEAT_NM_BATCH_DIR" <<< "$batch_in"
 }
 
 heartbeat_collect_tasks() {
@@ -1125,14 +1074,9 @@ heartbeat_collect_tasks() {
 # a stopped run still lists each task it was told about.
 # One quota-axi read. A miss stays unknown and is not a heartbeat failure.
 # The figure is weekly model allowance left. No trust-score owner exists.
-heartbeat_weekly_allowance() {
-  local raw status=0 parsed
-  raw=$(fm_run_timed "$FM_HEARTBEAT_QUOTA_TIMEOUT" quota-axi --json </dev/null 2>/dev/null) || status=$?
-  if [ "$status" -ne 0 ] || [ -z "$raw" ]; then
-    jq -nc '{unknown:true,reason:"quota-axi could not be read"}'
-    return 0
-  fi
-  parsed=$(printf '%s\n' "$raw" | jq -c '
+heartbeat_parse_weekly_allowance() {
+  local parsed
+  parsed=$(jq -c '
     if type != "object" then
       {unknown:true, reason:"quota-axi output was not readable"}
     else
@@ -1158,10 +1102,20 @@ heartbeat_weekly_allowance() {
     end
   ' 2>/dev/null) || parsed=
   if [ -z "$parsed" ]; then
-    jq -nc '{unknown:true,reason:"quota-axi output was not readable"}'
+    printf '{"unknown":true,"reason":"quota-axi output was not readable"}\n'
     return 0
   fi
   printf '%s\n' "$parsed"
+}
+
+heartbeat_weekly_allowance() {
+  local raw status=0
+  raw=$(fm_run_timed "$FM_HEARTBEAT_QUOTA_TIMEOUT" quota-axi --json </dev/null 2>/dev/null) || status=$?
+  if [ "$status" -ne 0 ] || [ -z "$raw" ]; then
+    printf '{"unknown":true,"reason":"quota-axi could not be read"}\n'
+    return 0
+  fi
+  printf '%s\n' "$raw" | heartbeat_parse_weekly_allowance
 }
 
 # Read-only ready-PR discovery across every registered repo (bin/fm-ready-pr-discovery.sh).
@@ -1215,12 +1169,16 @@ heartbeat_publish() {
     '{'*'}') ;;
     *) ready_pr='{"unknown":true,"reason":"ready-pr discovery unreadable"}' ;;
   esac
+  local weekly_rc=1
   if [ "${HEARTBEAT_STOPPED:-0}" -eq 0 ] && [ -n "${HEARTBEAT_WEEKLY_PID:-}" ]; then
-    wait "$HEARTBEAT_WEEKLY_PID" 2>/dev/null || true
+    weekly_rc=0
+    wait "$HEARTBEAT_WEEKLY_PID" 2>/dev/null || weekly_rc=$?
     HEARTBEAT_WEEKLY_PID=
-  fi
-  if [ -n "${HEARTBEAT_WEEKLY_FILE:-}" ] && [ -s "$HEARTBEAT_WEEKLY_FILE" ]; then
-    weekly=$(< "$HEARTBEAT_WEEKLY_FILE")
+    if [ "$weekly_rc" -eq 0 ] && [ -n "${HEARTBEAT_WEEKLY_FILE:-}" ] && [ -s "$HEARTBEAT_WEEKLY_FILE.raw" ]; then
+      weekly=$(heartbeat_parse_weekly_allowance < "$HEARTBEAT_WEEKLY_FILE.raw") || weekly='{"unknown":true,"reason":"quota-axi could not be read"}'
+    else
+      weekly='{"unknown":true,"reason":"quota-axi could not be read"}'
+    fi
   elif [ "${HEARTBEAT_STOPPED:-0}" -eq 0 ]; then
     weekly=$(heartbeat_weekly_allowance) || weekly='{"unknown":true,"reason":"quota-axi could not be read"}'
   else
@@ -1382,8 +1340,10 @@ fi
 # Overlap quota-axi --json (low CPU, network wall latency, zero no-mistakes
 # interaction) with primary, task collection, and ready-pr discovery, after
 # fleet-snapshot's parallel fan-out finishes to avoid CPU contention.
-( heartbeat_weekly_allowance > "$HEARTBEAT_WEEKLY_FILE.tmp" 2>/dev/null \
-    && mv -f "$HEARTBEAT_WEEKLY_FILE.tmp" "$HEARTBEAT_WEEKLY_FILE" ) </dev/null &
+# Background fm_run_timed directly so HEARTBEAT_WEEKLY_PID holds its
+# TERM/INT/HUP forwarding trap and heartbeat_stop_weekly tears down the
+# entire timeout + quota-axi process group with no orphans.
+fm_run_timed "$FM_HEARTBEAT_QUOTA_TIMEOUT" quota-axi --json > "$HEARTBEAT_WEEKLY_FILE.raw" 2>/dev/null </dev/null &
 HEARTBEAT_WEEKLY_PID=$!
 
 if primary=$(heartbeat_primary_json); then

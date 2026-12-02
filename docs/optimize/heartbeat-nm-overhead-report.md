@@ -4,7 +4,7 @@
 - **Worktree:** `C:\Users\Administrator\orca\workspaces\firstmate\fm-ce-optimize-hb`
 - **Spec:** `.context/compound-engineering/ce-optimize/heartbeat-nm-overhead/spec.yaml`
 - **Experiment log:** `.context/compound-engineering/ce-optimize/heartbeat-nm-overhead/experiment-log.yaml`
-- **Status:** Waves 1, 2, and 3 complete — **all 3 campaign targets met** and verified via steady-state 5-pair interleaved benchmark plus 11 full test suites.
+- **Status:** Waves 1, 2, 3, and post-Wave-3 `ce-code-review` hardening complete — **all 3 campaign targets met** and verified via steady-state 5-pair interleaved benchmarks plus 14 full test suites, `fm-lint.sh --fast`, and `fm-agent-kit-pin.sh`.
 
 ## 1. Overall Result
 
@@ -59,23 +59,37 @@ Milestone progression (each confirmed via 5-pair interleaved benchmark vs `2c775
      - Zero-fork absolute `SCRIPT_DIR` resolution across hot libraries (`fm-backend.sh`, `fm-pr-lib.sh`, `fm-merge-authority-lib.sh`, `fm-secondmate-liveness-lib.sh`, `fm-crew-state.sh`, `fm-fleet-snapshot.sh`, `fm-heartbeat.sh`, `fm-contributions.sh`, `fm-ready-pr-discovery.sh`), guarded `fm_composer_strip_ansi` (`sed`) and lazy Muse catalogue normalization in `bin/fm-composer-lib.sh`, and pure-bash harness process matching in `bin/fm-session-lock-lib.sh`.
    - **Files:** `bin/fm-backend.sh`, `bin/fm-composer-lib.sh`, `bin/fm-context-reading-lib.sh`, `bin/fm-contributions.sh`, `bin/fm-crew-state.sh`, `bin/fm-fleet-snapshot.sh`, `bin/fm-heartbeat.sh`, `bin/fm-merge-authority-lib.sh`, `bin/fm-nm-run-lib.sh`, `bin/fm-nm-snapshot.py`, `bin/fm-pr-lib.sh`, `bin/fm-ready-pr-discovery.sh`, `bin/fm-secondmate-liveness-lib.sh`, `bin/fm-session-lock-lib.sh`, `bin/fm-tmux-lib.sh`.
 
-## 3. Verification Receipts (Wave 3 HEAD)
+4. **Post-Wave-3 `ce-code-review` Hardening (HEAD)**
+   - Stripped whitespace on macOS/BSD `wc -c` fallback output in `bin/fm-contributions.sh` so leading spaces never falsely reject `contributions.json`.
+   - Backgrounded `fm_run_timed "$FM_HEARTBEAT_QUOTA_TIMEOUT" quota-axi --json` directly in `bin/fm-heartbeat.sh` (parsing JSON in `heartbeat_parse_weekly_allowance` after `wait`) so `TERM`/`INT`/`HUP` forwards through `fm_run_timed`'s signal trap without orphaning `quota-axi`.
+   - Deduplicated `bin/fm-nm-snapshot.py` (`format_runs_list`, `select_branch_snapshot`, `get_repo_bundle`) and consolidated batch preload ownership + `FM_NM_SNAPSHOT_TTL <= 0` / `runs_limit=0` contracts into `fm_nm_snapshot_preload_batch` and `fm_nm_snapshot_load_worktree` in `bin/fm-nm-run-lib.sh`.
+   - Switched `heartbeat_tmux_composer_and_context` to `fm_composer_strip_ansi` (handling ITU colon-SGR sequences under `LC_ALL=C`) and removed 3 dead legacy transcript helpers.
+   - Added 4 regression tests covering SIGTERM cancellation of overlapped `quota-axi` without orphans, ITU colon-SGR footers + 400/200-line transcript windows + `compact_boundary`, multi-task SQLite batch preload + `.meta` fallback + `TTL=0` bypass, and sibling-checkout `ready-pr-preload` + fail-closed missing `ci.log`.
+   - **Files:** `bin/fm-contributions.sh`, `bin/fm-fleet-snapshot.sh`, `bin/fm-heartbeat.sh`, `bin/fm-nm-run-lib.sh`, `bin/fm-nm-snapshot.py`, `tests/fm-heartbeat.test.sh`, `tests/fm-ready-pr-discovery.test.sh`.
 
-- **Syntax & lint:**
+## 3. Verification Receipts (Post-Review HEAD)
+
+- **Syntax, pin & lint:**
   - `python3 -m py_compile bin/fm-nm-snapshot.py` — `rc=0`
-  - `bin/fm-lint.sh --fast` on all 13 modified shell scripts (`fm-heartbeat.sh`, `fm-fleet-snapshot.sh`, `fm-crew-state.sh`, `fm-ready-pr-discovery.sh`, `fm-contributions.sh`, `fm-backend.sh`, `fm-tmux-lib.sh`, `fm-pr-lib.sh`, `fm-merge-authority-lib.sh`, `fm-secondmate-liveness-lib.sh`, `fm-composer-lib.sh`, `fm-session-lock-lib.sh`, `fm-context-reading-lib.sh`) — `rc=0`
+  - `bash bin/fm-agent-kit-pin.sh` — `rc=0` (`ak` and `ak-gate.mjs` sha256 verified)
+  - `bin/fm-lint.sh --fast` on all 13 modified shell scripts + `tests/fm-ready-pr-discovery.test.sh` — `rc=0`
 - **Full test suites (all `rc=0`):**
-  - `tests/fm-ready-pr-discovery.test.sh` (9s)
-  - `tests/fm-fleet-snapshot-view.test.sh` (22s)
+  - `tests/fm-ready-pr-discovery.test.sh` (all 16 checks, 8s)
+  - `tests/fm-fleet-snapshot-view.test.sh` (23s)
+  - `tests/fm-fleet-snapshot-contribution-input.test.sh` (0s)
+  - `tests/fm-fork-free-helpers.test.sh` (8 checks, 2s)
+  - `tests/fm-tmux-agent-liveness.test.sh` (25 checks, 5s)
+  - `tests/fm-commandcode-harness.test.sh` (13s)
   - `tests/fm-gotmp.test.sh` (2s)
-  - `tests/fm-timeout-lib.test.sh` (58s)
+  - `tests/fm-timeout-lib.test.sh` (57s)
   - `tests/fm-composer-ghost.test.sh` (2s)
-  - `tests/fm-composer-lib.test.sh` (73s)
-  - `tests/fm-heartbeat.test.sh` (all 59 checks, 470s)
-  - `tests/fm-crew-state.test.sh` (all 180+ checks including remote tests, 134s)
-  - `tests/fm-contributions.test.sh` (220s)
-- **Steady-state 5-pair interleaved benchmark (`2c775cd6` vs Wave 3 HEAD):**
-  - `cand_all_ok=True`, `same_tasks_nm=True`, `same_comp=True`, `same_tok=True`, `same_out=True`, `same_ready_pr=True`, `weekly_ok=5/5 base vs 5/5 cand`.
+  - `tests/fm-composer-lib.test.sh` (66s)
+  - `tests/fm-heartbeat.test.sh` (all 62 checks, 478s)
+  - `tests/fm-crew-state.test.sh` (all checks including remote tests, 129s)
+  - `tests/fm-contributions.test.sh` (221s)
+- **Steady-state 5-pair interleaved benchmarks (`2c775cd6` vs HEAD):**
+  - Wave 3 steady-state (`load1` 1.11 vs 1.01): `cpu 8.09 -> 4.39 s (-45.7%)`, `wall 8.22 -> 3.84 s (-53.3%)`, `nm_calls 21 -> 2 (-90.5%)`, `nm_wall 1.48 -> 0.72 s (-51.2%)`.
+  - Post-review confirmation (`load1` 1.83 vs 1.81; Pair 2 calm at `load1=0.81`: `cpu 4.39 s`, `wall 3.85 s`): median `cpu 8.17 -> 4.53 s (-44.6%)`, `wall 8.08 -> 3.86 s (-52.2%)`, `nm_calls 21 -> 2 (-90.5%)`, `nm_wall 1.57 -> 0.71 s (-54.9%)`, with `cand_all_ok=True`, `same_tasks_nm=True`, `same_comp=True`, `same_tok=True`, `same_out=True`, `same_ready_pr=True`, and `weekly_ok=5/5 base vs 5/5 cand`.
 - **Limitations:**
   - No separate holdout fleet was configured (selection and reporting used an isolated copy of the live 5-task home).
   - Full repo CI via `bin/fm-test-queue.sh` should still run before merging to `main`.

@@ -265,6 +265,8 @@ esac
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-nm-run-lib.sh
+. "$SCRIPT_DIR/fm-nm-run-lib.sh"
 
 usage() {
   cat <<'EOF'
@@ -1021,15 +1023,14 @@ EOF_PROBE
 
 SNAPSHOT_NM_BATCH_DIR=
 snapshot_preload_nm_batch() {
-  local idx=0 meta id kind wt branch remote db_path nm_root batch_in='' runs_limit snap_py snap_file
+  local idx=0 meta id kind wt branch remote db_path batch_in='' runs_limit
   SNAPSHOT_NM_BATCH_DIR=
   [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
+  fm_nm_snapshot_ttl_positive || return 0
   [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
-  snap_py="$SCRIPT_DIR/fm-nm-snapshot.py"
-  [ -r "$snap_py" ] || return 0
+  [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
   runs_limit=${FM_CREW_STATE_RUNS_LIMIT:-200}
   case "$runs_limit" in ''|*[!0-9]*) runs_limit=200 ;; esac
-  nm_root=${NM_HOME:-$HOME/.no-mistakes}
   while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[idx]}
     snapshot_meta_id_into id "$meta"
@@ -1039,10 +1040,7 @@ snapshot_preload_nm_batch() {
     fm_meta_get_into wt "$meta" worktree
     fm_meta_get_into branch "$meta" branch
     if [ "$kind" = ship ] && [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
-      case "$nm_root" in
-        /*) db_path="$nm_root/state.sqlite" ;;
-        *)  db_path="$wt/$nm_root/state.sqlite" ;;
-      esac
+      db_path=$(fm_nm_state_db "$wt")
       if [ -f "$db_path" ] && [ -r "$db_path" ]; then
         batch_in="${batch_in}${id}	${wt}	${branch}	${db_path}	${runs_limit}
 "
@@ -1052,9 +1050,7 @@ snapshot_preload_nm_batch() {
   done
   [ -n "$batch_in" ] || return 0
   SNAPSHOT_NM_BATCH_DIR=${FM_NM_BATCH_OUT_DIR:-$SNAPSHOT_TASK_DIR/nm-batch}
-  snap_file="$STATE/.nm-status-snapshot.json"
-  fm_run_timed_cmd "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" python3 "$snap_py" batch \
-    "$snap_file" 3 0 "${FM_NM_SNAPSHOT_TTL:-5}" "$SNAPSHOT_NM_BATCH_DIR" <<< "$batch_in" >/dev/null 2>&1 || true
+  fm_nm_snapshot_preload_batch "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" "$STATE" "$SNAPSHOT_NM_BATCH_DIR" <<< "$batch_in"
 }
 
 # Current-state and endpoint reads are independent observations. Start each

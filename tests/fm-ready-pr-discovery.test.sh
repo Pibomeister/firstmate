@@ -609,6 +609,76 @@ PY
   pass "pass-scoped SQLite snapshot fails closed to CLI on missing/unreadable ci.log, missing steps, bad status, and bypass"
 }
 
+test_pass_snapshot_sibling_checkout_preload_and_fallback() {
+  local home=$TMP_ROOT/pass-snap-sib nm=$TMP_ROOT/pass-snap-sib-nm sib=$TMP_ROOT/pass-snap-sib-checkout snap out
+  local main_id=01M6HTBRJ0SIBMAIN000000001 sib_id=01M6HTBRJ0SIBOTHER00000001
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+  mkdir -p "$home/data" "$home/state" "$home/projects/casco" "$sib" \
+    "$nm/logs/$main_id" "$nm/logs/$sib_id"
+  printf '# Projects\n\n- casco [no-mistakes] - Casco platform (added 2026-11-04)\n' > "$home/data/projects.md"
+  printf 'CI checks passed\n' > "$nm/logs/$main_id/ci.log"
+  printf 'CI checks passed\n' > "$nm/logs/$sib_id/ci.log"
+  python3 - "$nm/state.sqlite" "$home/projects/casco" "$sib" "$main_id" "$sib_id" <<'PY'
+import sqlite3, sys
+db_path, main_path, sib_path, main_id, sib_id = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-main', ?, 'https://github.com/o/casco.git')", (main_path,))
+    db.execute("INSERT INTO repos VALUES ('repo-sib', ?, 'https://github.com/o/casco.git')", (sib_path,))
+    db.execute(
+        "INSERT INTO runs VALUES (?, 'repo-main', 'feat/main-ready', 'running', 'aaaaaaa', 'https://github.com/o/casco/pull/101', '', '', 0, 1793746900, '')",
+        (main_id,),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES (?, 'ci', 1, 'running', 100, '', '', 1793746900, 'monitoring', '', '')",
+        (main_id,),
+    )
+    db.execute(
+        "INSERT INTO runs VALUES (?, 'repo-sib', 'feat/sib-ready', 'running', 'bbbbbbb', 'https://github.com/o/casco/pull/102', '', '', 0, 1793746910, '')",
+        (sib_id,),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES (?, 'ci', 1, 'running', 100, '', '', 1793746910, 'monitoring', '', '')",
+        (sib_id,),
+    )
+    db.commit()
+PY
+  snap="$home/state/.nm-status-snapshot.json"
+  : > "$FAKE_NM_CALLS"
+  out=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  assert_contains "$out" "branch=feat/main-ready pr=https://github.com/o/casco/pull/101" \
+    "sibling preload test missed main clone run"
+  assert_contains "$out" "branch=feat/sib-ready pr=https://github.com/o/casco/pull/102" \
+    "sibling preload test missed sibling checkout run"
+  [ ! -s "$FAKE_NM_CALLS" ] || fail "sibling checkout pass-snapshot preload invoked CLI: $(cat "$FAKE_NM_CALLS")"
+
+  # Missing sibling ci.log fails closed to CLI for that ci log only.
+  rm -f "$nm/logs/$sib_id/ci.log"
+  : > "$FAKE_NM_CALLS"
+  NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact >/dev/null
+  grep -Fqx "pass-snap-sib-checkout|axi logs --step ci --run $sib_id --full" "$FAKE_NM_CALLS" \
+    || fail "missing sibling ci.log did not fail closed to CLI: $(cat "$FAKE_NM_CALLS")"
+  ! grep -Fqx 'casco|axi' "$FAKE_NM_CALLS" || fail "missing sibling ci.log should not fall back on main axi overview"
+  pass "pass-scoped SQLite sibling checkout preload serves runs with zero CLI calls and fails closed on missing ci.log"
+}
+
 fm_test_run \
   test_orphan_ready_run_is_listed \
   test_owned_run_is_marked_owned \
@@ -624,4 +694,5 @@ fm_test_run \
   test_other_checkout_gate_runs_are_listed \
   test_other_checkout_inventory_unreadable_is_reported \
   test_pass_snapshot_fast_path_serves_ready_and_gated_runs \
-  test_pass_snapshot_fast_path_fails_closed_to_cli
+  test_pass_snapshot_fast_path_fails_closed_to_cli \
+  test_pass_snapshot_sibling_checkout_preload_and_fallback

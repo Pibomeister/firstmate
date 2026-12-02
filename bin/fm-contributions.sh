@@ -270,6 +270,7 @@ read_saved() {
         sz=${sizes[idx]}
       else
         sz=$(wc -c < "${cand_files[idx]}" 2>/dev/null) || sz=1048577
+        sz=${sz//[[:space:]]/}
       fi
       case "$sz" in ''|*[!0-9]*) sz=1048577 ;; esac
       if [ "$sz" -gt 1048576 ]; then
