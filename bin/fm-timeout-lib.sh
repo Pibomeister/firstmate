@@ -35,7 +35,12 @@
 #       of its own that an outer group signal does not reach, so there the
 #       inner deadline still applies. After such a bound fires, the external
 #       runner KILLs what is left in its group 0.2 s later, before restoring
-#       the caller's traps.
+#       the caller's traps. Callers overlapping a bounded command in the
+#       background must background fm_run_timed directly (e.g.
+#       `fm_run_timed <secs> <cmd> > raw &`) rather than wrapping it inside a
+#       backgrounded shell function; an intermediate wrapper subshell has no
+#       TERM/INT/HUP forwarding trap, so cancelling the job PID kills only the
+#       wrapper and strands the bounded child.
 #
 #   fm_run_timed_fn <seconds> <function-or-command> [args...]
 #       fm_run_timed for a shell function too: the call runs in a subshell in
