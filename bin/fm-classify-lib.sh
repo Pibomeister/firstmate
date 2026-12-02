@@ -1331,12 +1331,21 @@ EOF
 # nothing. Callers compare the resolved path, never the file name, so a
 # parent-replies.status in any other home shape stays an ordinary task log.
 status_scan_parent_channel_exclude() {  # <state>
-  local state=$1 exclude
+  local state=$1 home exclude
+  case "$state" in
+    /*/*) home=${state%/*} ;;
+    */*) home=${state%/*} ;;
+    *) home=$(dirname "$state") ;;
+  esac
+  # Only a secondmate home (carrying .fm-secondmate-home) can have an outbound
+  # parent-channel status log to exclude; avoid sourcing fm-parent-channel-lib.sh
+  # (which recursively re-sources this library) on ordinary primary homes.
+  [ -e "$home/.fm-secondmate-home" ] || [ -L "$home/.fm-secondmate-home" ] || return 0
   if ! command -v fm_parent_channel_outbound_status >/dev/null 2>&1; then
     # shellcheck source=bin/fm-parent-channel-lib.sh
     . "$_FM_CLASSIFY_LIB_DIR/fm-parent-channel-lib.sh"
   fi
-  exclude=$(fm_parent_channel_outbound_status "$(dirname "$state")" "$state") || return 0
+  exclude=$(fm_parent_channel_outbound_status "$home" "$state") || return 0
   printf '%s\n' "$exclude"
 }
 

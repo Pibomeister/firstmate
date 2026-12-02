@@ -3609,7 +3609,7 @@ fm_wake_status_cursor_offset() {  # <validated-status-path> -> already-presented
 # that offset are not replayed. Prints nothing and returns 1 when no unread
 # non-blank line exists.
 fm_wake_unread_events() {  # <validated-status-path> <unused-tail-byte-cap> <min-offset> [<end-offset>]
-  local path=$1 min_offset=$3 end_offset=${4:-} result size chunk chunk_start
+  local path=$1 min_offset=$3 end_offset=${4:-} result last_line unread_body
   local LC_ALL=C
   FM_WAKE_EVENT_LINE=
   FM_WAKE_UNREAD_LINES=
@@ -3623,34 +3623,41 @@ fm_wake_unread_events() {  # <validated-status-path> <unused-tail-byte-cap> <min
     exit 1 unless $size =~ /\A\d+\z/ && $start =~ /\A\d+\z/ && $start <= $size;
     $end = $size unless length $end;
     exit 1 unless $end =~ /\A\d+\z/ && $start <= $end && $end <= $size;
+    exit 1 unless $start < $end;
     seek($file, $start, 0) or exit 1;
-    printf "%s\t", $end or exit 1;
+    my $buf = "";
     my $remaining = $end - $start;
     while ($remaining > 0) {
-      my $read = read($file, my $buffer, $remaining);
+      my $read = read($file, my $chunk, $remaining);
       exit 1 unless defined $read;
       last unless $read;
-      print $buffer or exit 1;
+      $buf .= $chunk;
       $remaining -= $read;
     }
-  ' "$path" "$min_offset" "$end_offset" 2>/dev/null) || return 1
-  size=${result%%$'\t'*}
-  chunk=${result#*$'\t'}
-  case "$size" in ''|*[!0-9]*) return 1 ;; esac
-  [ -n "$chunk" ] || return 1
-  [ "$min_offset" -lt "$size" ] || return 1
-  chunk_start=$min_offset
-  FM_WAKE_UNREAD_LINES=$(printf '%s' "$chunk" | LC_ALL=C awk -v start="$chunk_start" -v min="$min_offset" '
-    BEGIN { pos = start + 0 }
-    {
-      line_start = pos
-      pos += length($0) + 1
-      if ($0 ~ /[^[:space:]]/ && line_start >= min) print $0
+    my @lines;
+    for my $line (split /\n/, $buf) {
+      next unless $line =~ /[^\s]/;
+      push @lines, $line;
     }
-  ') || return 1
-  [ -n "$FM_WAKE_UNREAD_LINES" ] || return 1
-  FM_WAKE_EVENT_LINE=$(printf '%s\n' "$FM_WAKE_UNREAD_LINES" | tail -1)
-  FM_WAKE_EVENT_LINE=$(printf '%s' "$FM_WAKE_EVENT_LINE" | LC_ALL=C tr '\t\r' '  ')
+    exit 1 unless @lines;
+    my $last = $lines[-1];
+    $last =~ tr/\t\r/  /;
+    print "$last\n";
+    for my $line (@lines) {
+      print "$line\n";
+    }
+  ' "$path" "$min_offset" "$end_offset" 2>/dev/null) || return 1
+  [ -n "$result" ] || return 1
+  case "$result" in
+    *$'\n'*)
+      last_line=${result%%$'\n'*}
+      unread_body=${result#*$'\n'}
+      ;;
+    *) return 1 ;;
+  esac
+  [ -n "$unread_body" ] || return 1
+  FM_WAKE_EVENT_LINE=$last_line
+  FM_WAKE_UNREAD_LINES=$unread_body
 }
 
 fm_wake_latest_event() {  # <validated-status-path> <tail-byte-cap>
@@ -3679,6 +3686,7 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
       for (i = 1; i <= count; i++) print order[i] "\t" mode[order[i]]
     }
   ') || return 0
+  [ -n "$manifest" ] || return 0
 
   # Test-only latency seam for proving that queue appends remain independent of
   # a slow best-effort annotation phase.
@@ -3688,19 +3696,133 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
     *) sleep "$FM_WAKE_ENRICH_TEST_DELAY" ;;
   esac
 
+  if [ -z "${FM_STATUS_IDENTITY_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ] \
+    && [ -z "${FM_STATUS_SPAN_READER:-}" ] \
+    && command -v _fm_status_stat_batch_lines >/dev/null 2>&1 \
+    && command -v perl >/dev/null 2>&1; then
+    local -a c_keys=() c_modes=() c_eps=() c_files=() c_idents=() c_sizes=()
+    local stat_out dev_ino size mtime epoch birth rest idx=0 b_ident rc=0
+    while IFS=$'\t' read -r status_key mode; do
+      [ -n "$status_key" ] || continue
+      path="$STATE/$status_key"
+      if [ "$mode" = historical ] && fm_wake_signal_reported_current "$STATE" "$path"; then
+        continue
+      fi
+      [ -f "$path" ] && [ -r "$path" ] && [ ! -L "$path" ] || return 1
+      endpoint=
+      if [ -n "$snapshot" ]; then
+        task=${status_key%.status}
+        while IFS=$'\t' read -r snapshot_task snapshot_endpoint _snapshot_ident; do
+          if [ "$snapshot_task" = "$task" ]; then endpoint=$snapshot_endpoint; break; fi
+        done <<EOF
+$snapshot
+EOF
+        [ -n "$endpoint" ] || continue
+      fi
+      c_keys+=("$status_key")
+      c_modes+=("$mode")
+      c_eps+=("$endpoint")
+      c_files+=("$path")
+    done <<EOF
+$manifest
+EOF
+    [ "${#c_files[@]}" -gt 0 ] || return 0
+    stat_out=$(_fm_status_stat_batch_lines "${c_files[@]}") || return 1
+    while IFS=$'\t' read -r dev_ino size mtime epoch birth rest; do
+      [ "$idx" -lt "${#c_files[@]}" ] || return 1
+      [ -z "${rest:-}" ] || return 1
+      size=${size//[[:space:]]/}
+      [ "$epoch" != 0 ] || birth=''
+      case "$dev_ino$birth" in *$'\t'*|*$'\n'*|'') return 1 ;; esac
+      case "$size" in ''|*[!0-9]*) return 1 ;; esac
+      if [ -n "$birth" ]; then b_ident="strong:$dev_ino:$birth"; else b_ident="weak:$dev_ino"; fi
+      c_idents+=("$b_ident")
+      c_sizes+=("$size")
+      idx=$((idx + 1))
+    done <<EOF
+$stat_out
+EOF
+    [ "$idx" -eq "${#c_files[@]}" ] || return 1
+    LC_ALL=C perl -MFcntl=:DEFAULT -e '
+      my ($manifest, $state) = @ARGV;
+      my %m_ident;
+      my %m_offset;
+      my $has_manifest = (-e $manifest || -l $manifest) ? 1 : 0;
+      if ($has_manifest) {
+        exit 2 if -l $manifest || !-f $manifest || !-r $manifest;
+        open my $mf, "<", $manifest or exit 2;
+        while (defined(my $line = <$mf>)) {
+          $line =~ s/\r?\n\z//;
+          next if $line eq "";
+          my @f = split /\t/, $line, -1;
+          exit 2 if @f > 4;
+          my ($rt, $ri, $rp, $rb) = @f;
+          $rb = "" unless defined $rb;
+          exit 2 unless defined($rt) && $rt ne "" && defined($ri) && $ri ne "" && defined($rp) && $rp ne "";
+          exit 2 if "$rp:$rb" =~ /[^0-9:]/;
+          exit 2 if exists $m_ident{$rt};
+          $m_ident{$rt} = $ri;
+          $m_offset{$rt} = $rp + 0;
+        }
+        close $mf;
+      }
+      while (defined(my $row = <STDIN>)) {
+        $row =~ s/\r?\n\z//;
+        my ($skey, $mode, $ep, $ci, $cs) = split /\t/, $row, 5;
+        (my $task = $skey) =~ s/\.status\z//;
+        my $off = 0;
+        if ($has_manifest && exists $m_ident{$task}) {
+          $off = ($m_ident{$task} eq $ci && $m_offset{$task} <= $cs) ? $m_offset{$task} : 0;
+        }
+        next if $ep ne "" && $off >= $ep;
+        my $path = "$state/$skey";
+        sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW) or next;
+        my @st = stat $file or do { close $file; next; };
+        if (!-f _) { close $file; next; }
+        my $size = $st[7];
+        my $end = $ep ne "" ? $ep + 0 : $size;
+        if ($off > $size || $end > $size || $off >= $end) { close $file; next; }
+        if (!seek($file, $off, 0)) { close $file; next; }
+        my $buf = "";
+        my $rem = $end - $off;
+        while ($rem > 0) {
+          my $r = read($file, my $chunk, $rem);
+          last unless defined($r) && $r > 0;
+          $buf .= $chunk;
+          $rem -= $r;
+        }
+        close $file;
+        my @lines;
+        for my $l (split /\n/, $buf) {
+          next unless $l =~ /[^\s]/;
+          $l =~ tr/\t\r/  /;
+          push @lines, $l;
+        }
+        next unless @lines;
+        my $last = $lines[-1];
+        my $hist = ($mode eq "historical") ? "; historical / not necessarily the triggering event" : "";
+        for my $l (@lines) {
+          my $prefix = ($l eq $last)
+            ? "wake annotation: latest wake-EVENT observed at drain, not current state"
+            : "wake annotation: unread wake-EVENT since last drain, not current state";
+          print "$prefix$hist: $skey: $l\n" or exit 1;
+        }
+      }
+    ' "$STATE/.status-presentation-cursor" "$STATE" <<EOF || rc=$?
+$(
+  idx=0
+  while [ "$idx" -lt "${#c_files[@]}" ]; do
+    printf '%s\t%s\t%s\t%s\t%s\n' "${c_keys[$idx]}" "${c_modes[$idx]}" "${c_eps[$idx]}" "${c_idents[$idx]}" "${c_sizes[$idx]}"
+    idx=$((idx + 1))
+  done
+)
+EOF
+    return "$rc"
+  fi
+
   while IFS=$(printf '\t') read -r status_key mode; do
     [ -n "$status_key" ] || continue
     path="$STATE/$status_key"
-    # A turn-ended-only (historical) row's annotation would show unread status
-    # lines even when those bytes are fully covered by the seen marker - already
-    # surfaced to firstmate or deliberately absorbed by the signal triage.
-    # Presenting such an already-announced line again makes a bare turn-end look
-    # like fresh progress, so skip the annotation when the status file's
-    # signature still matches its marker (a proven replay). Any uncertainty -
-    # missing marker, unreadable signature - keeps the annotation with its
-    # existing historical caveat. A direct status row is annotated for every
-    # still-unread line since the last drain presentation; already-presented
-    # bytes are not replayed.
     if [ "$mode" = historical ] && fm_wake_signal_reported_current "$STATE" "$path"; then
       continue
     fi
@@ -3717,16 +3839,13 @@ EOF
     fi
     if [ -n "$endpoint" ] && [ "$offset" -ge "$endpoint" ]; then continue; fi
     if ! fm_wake_unread_events "$path" 0 "$offset" "$endpoint"; then
-      # Annotation enrichment is supplemental to the already-printed durable
-      # wake rows. A file that disappears, rotates, or becomes unreadable after
-      # the snapshot must not suppress annotations for other status files; the
-      # presentation commit will reject a changed snapshot identity.
       continue
     fi
     last_event=$FM_WAKE_EVENT_LINE
     while IFS= read -r event_line || [ -n "$event_line" ]; do
       [ -n "$event_line" ] || continue
-      event_line=$(printf '%s' "$event_line" | LC_ALL=C tr '\t\r' '  ')
+      event_line=${event_line//$'\t'/ }
+      event_line=${event_line//$'\r'/ }
       prefix="wake annotation: latest wake-EVENT observed at drain, not current state"
       if [ "$event_line" != "$last_event" ]; then
         prefix="wake annotation: unread wake-EVENT since last drain, not current state"

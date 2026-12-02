@@ -255,18 +255,20 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
-# shellcheck source=bin/fm-wake-lib.sh
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/fm-wake-lib.sh"
-# shellcheck source=bin/fm-hold-reason-lib.sh
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/fm-hold-reason-lib.sh"
-# shellcheck source=bin/fm-parent-channel-lib.sh
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/fm-parent-channel-lib.sh"
-# shellcheck source=bin/fm-afk-contract.sh
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/fm-afk-contract.sh"
+if [ "${1:-}" != diverged ]; then
+  # shellcheck source=bin/fm-wake-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  # shellcheck source=bin/fm-hold-reason-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+  # shellcheck source=bin/fm-parent-channel-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+  # shellcheck source=bin/fm-afk-contract.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/fm-afk-contract.sh"
+fi
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
@@ -298,7 +300,9 @@ captain_hold_cleanup() {
   fi
   fm_afk_contract_lock_release || true
 }
-trap captain_hold_cleanup EXIT
+if [ "${1:-}" != diverged ]; then
+  trap captain_hold_cleanup EXIT
+fi
 
 usage() {
   awk '
@@ -2214,19 +2218,98 @@ command_diverged() {
   # compatibility floor and its extra probes: a listing this parser cannot read
   # simply yields no candidates and the report stays silent.
   command -v tasks-axi >/dev/null 2>&1 || return 0
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+
+  # Fast single-pass scan across all status logs: collect candidate
+  # (origin, key) pairs only from status files that actually contain the
+  # resolve verb and at least one [key=...] token. If none exist, exit before
+  # spawning tasks-axi.
+  if command -v perl >/dev/null 2>&1; then
+    local -a status_files=()
+    for f in "$STATE"/*.status; do
+      [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
+      status_files+=("$f")
+    done
+    [ "${#status_files[@]}" -gt 0 ] || return 0
+    local cand_pairs
+    cand_pairs=$(LC_ALL=C perl -e '
+      my $resolve = shift @ARGV;
+      for my $path (@ARGV) {
+        next if -l $path || !-f $path || !-r $path;
+        open my $fh, "<", $path or next;
+        my $has_resolve = 0;
+        my %keys;
+        while (defined(my $line = <$fh>)) {
+          $has_resolve = 1 if index($line, $resolve) >= 0;
+          while ($line =~ /\[key=([A-Za-z0-9._-]*)\]/g) {
+            $keys{$1} = 1 if length($1) > 0;
+          }
+        }
+        close $fh;
+        next unless $has_resolve && %keys;
+        (my $origin = $path) =~ s{\A.*/}{};
+        $origin =~ s/\.status\z//;
+        print "$origin\t" . join("\t", sort keys %keys) . "\n";
+      }
+    ' "$resolve" "${status_files[@]}") || cand_pairs=''
+    [ -n "$cand_pairs" ] || return 0
+    ids=$(open_task_ids) || return 0
+    [ -n "$ids" ] || return 0
+    # Match (origin, id, key) in memory in exact glob/origin, open-ids, and
+    # key-preference order, then invoke status_key_closing_verb and task_show
+    # only for real candidate intersections.
+    local matches
+    matches=$(LC_ALL=C perl -e '
+      my ($ids_raw, $cands_raw) = @ARGV;
+      my @ids = grep { length($_) > 0 } split /\n/, $ids_raw;
+      for my $crow (split /\n/, $cands_raw) {
+        next unless length($crow) > 0;
+        my ($origin, @klist) = split /\t/, $crow;
+        my %has = map { $_ => 1 } @klist;
+        for my $id (@ids) {
+          my @try = ($id);
+          my $pref = "$origin-decision-";
+          if (length($id) > length($pref) && substr($id, 0, length($pref)) eq $pref) {
+            push @try, substr($id, length($pref));
+          }
+          for my $k (@try) {
+            if ($has{$k}) {
+              print "$origin\t$id\t$k\n";
+            }
+          }
+        }
+      }
+    ' "$ids" "$cand_pairs") || return 0
+    [ -n "$matches" ] || return 0
+    local prev_pair='' cur_pair
+    while IFS=$'\t' read -r origin id key; do
+      [ -n "$origin" ] && [ -n "$id" ] && [ -n "$key" ] || continue
+      cur_pair="$origin|$id"
+      [ "$cur_pair" != "$prev_pair" ] || continue
+      f="$STATE/$origin.status"
+      [ "$(status_key_closing_verb "$f" "$key")" = "$resolve" ] || continue
+      task_show "$id" || continue
+      show=$TASK_SHOW_OUTPUT
+      [ "$(show_field "$show" state)" != "done" ] || continue
+      [ "$(show_field_value "$show" hold_kind)" = captain ] || continue
+      title=$(sanitize_field "$(show_field_value "$show" title)")
+      printf '%s\t%s\t%s\t%s\n' "$id" "$origin" "$key" "$title"
+      prev_pair=$cur_pair
+    done <<EOF
+$matches
+EOF
+    return 0
+  fi
+
   ids=$(open_task_ids) || return 0
   [ -n "$ids" ] || return 0
-  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   for f in "$STATE"/*.status; do
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
-    origin=$(basename "$f"); origin=${origin%.status}
+    origin=${f##*/}; origin=${origin%.status}
     tokens=$(status_log_key_tokens "$f")
     [ -n "$tokens" ] || continue
     while IFS= read -r id; do
       [ -n "$id" ] || continue
-      # The keys that could name this task in THIS log: the collapsed identity
-      # (the key IS the task id) and, for a pre-collapse row, the legacy derived
-      # one this origin would have minted.
       keys=$id
       case "$id" in
         "$origin-decision-"?*) keys="$keys"$'\n'"${id#"$origin-decision-"}" ;;
@@ -2238,9 +2321,6 @@ command_diverged() {
         show=$TASK_SHOW_OUTPUT
         [ "$(show_field "$show" state)" != "done" ] || continue
         [ "$(show_field_value "$show" hold_kind)" = captain ] || continue
-        # The title is the only free-text field here, and the report is
-        # TAB-separated, so it goes through the same sanitizer every other
-        # emitted field uses rather than being trusted to stay one clean line.
         title=$(sanitize_field "$(show_field_value "$show" title)")
         printf '%s\t%s\t%s\t%s\n' "$id" "$origin" "$key" "$title"
         break
