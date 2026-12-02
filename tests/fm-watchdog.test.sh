@@ -4587,11 +4587,6 @@ test_dialog_keys_stop_after_two_failures() {
   pass "dialog keys stop after two failures in an hour, so a misread screen is never typed into repeatedly"
 }
 
-# Orca delivers a raw Escape byte only to a recorded Droid terminal
-# (fm_control_backend_supports_key; bin/backends/orca.sh refuses it elsewhere,
-# because it interrupts a Claude turn). The feedback dismiss path must honor
-# that gate: no Escape reaches a Claude or Codex terminal on Orca, while the
-# ordinary literal 0 still goes out and tmux still gets its Escape.
 test_feedback_escape_honors_backend_key_gate() {
   local claude_modal claude_survey codex_feedback dir state log out
   claude_modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
@@ -4629,7 +4624,41 @@ test_feedback_escape_honors_backend_key_gate() {
   out=$(GATE_LOG="$log" SCREEN='' gate_run fm_control_send_feedback_dismiss orca term-1 Escape "" claude)
   assert_equals 5 "$out" "the sender refuses Escape for Claude on Orca"
   assert_equals "" "$(cat "$log")" "the sender sends no byte for Claude on Orca"
+  rm -rf "$dir"; mkdir -p "$dir"; : > "$log"
+  out=$(GATE_LOG="$log" SCREEN='' gate_run fm_control_send_feedback_dismiss orca term-1 Escape "" droid)
+  assert_equals 5 "$out" "the sender refuses Escape for Droid on Orca without a recorded task label"
+  assert_equals "" "$(cat "$log")" "the sender sends no byte for unlabeled Droid on Orca"
   pass "feedback dismiss: Escape honors the backend key gate, so no Escape reaches a non-Droid Orca terminal"
+}
+
+test_feedback_escape_dry_run_holds_when_backend_cannot_deliver() {
+  local modal log gaps mode
+  modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=claude O_ID= O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_backend_source() { return 0; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode Orca Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode sent no key when Orca cannot deliver Escape"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode hold says no key was pressed: $gaps"
+  done
+  pass "feedback dismiss: a backend that cannot deliver Escape records the same gap in act and dry-run"
 }
 
 # Earlier tests' panes must not pile up: each held a pseudo-terminal, and a
@@ -8567,6 +8596,7 @@ fm_test_run \
   test_earlier_tests_sessions_are_released \
   test_feedback_dialog_detection_without_a_locale \
   test_feedback_escape_honors_backend_key_gate \
+  test_feedback_escape_dry_run_holds_when_backend_cannot_deliver \
   test_statusline_percentage_does_not_rearm_feedback_dismiss \
   test_loop_verdicts \
   test_stall_proof_and_text_guards \

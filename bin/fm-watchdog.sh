@@ -1758,8 +1758,12 @@ wd_handle_dialog() {
       wd_rate_open dialog key "$(cfgi key-secs 120)" "${O_REC_SUBJECT:-$O_TAG}" || return 0
       id=$(wd_id)
       if wd_do_not_touch "$O_HOME" "$O_TARGET"; then wd_rec "$id" dialog key refused "endpoint is on do-not-touch"; return 0; fi
-      if [ "$(wd_mode)" != act ]; then wd_rec "$id" dialog key dry-run "would press $key: dismiss the feedback survey"; return 0; fi
       case "${O_ID:-}" in ''|-) ;; *) label=fm-$O_ID ;; esac
+      if [ "$key" = Escape ] && ! fm_control_backend_supports_key "$O_BACKEND" Escape "${O_HARNESS:-}" "$O_TARGET" "$label"; then
+        wd_gap "feedback dialog needs $key, which the $O_BACKEND backend cannot deliver to ${O_HARNESS:-this harness}; no key pressed"
+        return 0
+      fi
+      if [ "$(wd_mode)" != act ]; then wd_rec "$id" dialog key dry-run "would press $key: dismiss the feedback survey"; return 0; fi
       fm_control_dismiss_feedback_dialog "$O_HOME/state" "$O_BACKEND" "$O_TARGET" "${O_HARNESS:-}" "$dialog_pane" "$label" "$(cfgi key-settle-secs 2)" "$(cfgi call-timeout-secs 20)" || rc=$?
       case "$rc" in
         0)
@@ -1969,9 +1973,7 @@ wd_pp_decline() {
     wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and its endpoint is on do-not-touch; nothing was answered"
     return 1
   fi
-  # A terminal that cannot take Escape for this harness (Orca outside Droid)
-  # holds before anything is recorded, so the hold names the real reason.
-  if ! fm_control_backend_supports_key "$O_BACKEND" Escape "$harness"; then
+  if ! fm_control_backend_supports_key "$O_BACKEND" Escape "$harness" "$O_TARGET" "fm-$id"; then
     wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and its $O_BACKEND terminal cannot take Escape for $harness; nothing was answered"
     return 1
   fi

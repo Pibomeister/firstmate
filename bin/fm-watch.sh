@@ -915,6 +915,10 @@ dismiss_pane_feedback_dialog() {  # <window> <screen>
       triage_log "feedback dialog still showing after dismiss ($FM_CONTROL_FEEDBACK_DIALOG_ID key=$FM_CONTROL_FEEDBACK_DISMISS_KEY): $w"
       return 2
       ;;
+    5)
+      triage_log "feedback dialog needs $FM_CONTROL_FEEDBACK_DISMISS_KEY, which the $backend backend cannot deliver to $harness; no key pressed: $w"
+      return 2
+      ;;
     *)
       return 2
       ;;

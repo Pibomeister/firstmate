@@ -334,13 +334,10 @@ fm_control_relaunch_resume_flag() {  # <harness> <registered-agent>
   return 0
 }
 
-# Which named keys a backend adapter can deliver. Every session provider
-# normalizes Enter, Ctrl+C, and the Ctrl+U composer clear. Orca accepts raw
-# Escape and Ctrl+U bytes, verified against Droid; keep that capability scoped
-# to Droid until another harness's response is proven live. T3 has no composer
-# to clear, so Ctrl+U has nothing to do there; Escape and Ctrl+C are both a
-# turn interrupt (bin/backends/t3code.sh's fm_backend_t3code_send_key).
-fm_control_backend_supports_key() {  # <backend> <key> [harness]
+# Which named keys a backend adapter can deliver.
+# T3 has no composer to clear, so Ctrl+U has nothing to do there; Escape and
+# Ctrl+C are both a turn interrupt (bin/backends/t3code.sh's fm_backend_t3code_send_key).
+fm_control_backend_supports_key() {  # <backend> <key> [harness] [target] [label]
   local backend=${1-} key=${2-}
   case "$backend" in
     tmux|herdr|zellij|cmux|paseo|rex|tern|hc)
@@ -349,7 +346,19 @@ fm_control_backend_supports_key() {  # <backend> <key> [harness]
     orca)
       case "$key" in
         Enter|C-c) return 0 ;;
-        Escape|C-u) [ "${3:-}" = droid ] && return 0 ;;
+        Escape|C-u)
+          [ "${3:-}" = droid ] || return 1
+          if [ "$#" -ge 4 ]; then
+            case "${5:-}" in
+              fm-?*) ;;
+              *) return 1 ;;
+            esac
+            if declare -F fm_backend_orca_recorded_droid >/dev/null 2>&1; then
+              fm_backend_orca_recorded_droid "${4:-}" "${5:-}" || return 1
+            fi
+          fi
+          return 0
+          ;;
       esac
       ;;
     t3code)
@@ -1233,11 +1242,9 @@ fm_control_feedback_dialog_dismiss() {  # <harness> <screen> [mode]
 # Delivers the dismiss choice resolved by fm_control_feedback_dialog_dismiss to
 # <backend>:<target> without ever pressing Enter or typing feedback text.
 # Only `0` (literal single-key skip/dismiss) and `Escape` are permitted.
-# The watchdog's tool-approval decline also sends its Escape here.
 # Escape goes only through fm_backend_send_key, and only where
 # fm_control_backend_supports_key allows it for <harness>; otherwise this
-# returns 5 and sends nothing. Callers check that gate first, because a
-# timed wrapper can report 5 as an ordinary failure.
+# returns 5 and sends nothing.
 fm_control_send_feedback_dismiss() {  # <backend> <target> <dismiss-key> [<expected-label>] [<harness>]
   local backend=${1-} target=${2-} key=${3-} label=${4-} harness=${5-} fn
   [ -n "$backend" ] && [ -n "$target" ] && [ -n "$key" ] || return 1
@@ -1246,7 +1253,7 @@ fm_control_send_feedback_dismiss() {  # <backend> <target> <dismiss-key> [<expec
   fi
   case "$key" in
     Escape)
-      fm_control_backend_supports_key "$backend" Escape "$harness" || return 5
+      fm_control_backend_supports_key "$backend" Escape "$harness" "$target" "$label" || return 5
       fm_backend_send_key "$backend" "$target" Escape "$label"
       ;;
     0)
@@ -1385,7 +1392,7 @@ fm_control_dismiss_feedback_dialog() {
   dismiss_key=${spec#*$'\t'}
   FM_CONTROL_FEEDBACK_DIALOG_ID=$dialog_id
   FM_CONTROL_FEEDBACK_DISMISS_KEY=$dismiss_key
-  if [ "$dismiss_key" = Escape ] && ! fm_control_backend_supports_key "$backend" Escape "$harness"; then
+  if [ "$dismiss_key" = Escape ] && ! fm_control_backend_supports_key "$backend" Escape "$harness" "$target" "$label"; then
     return 5
   fi
   wkey=$(fm_control_feedback_window_key "$backend" "$target")
@@ -1412,8 +1419,6 @@ fm_control_dismiss_feedback_dialog() {
     [ -n "$dialog_id" ] || return 1
     return 2
   fi
-  # The caller's screen showed no dialog, but the live pane does: it opened
-  # between the two reads. Hold, so no caller types into it.
   if [ -z "$dialog_id" ]; then
     fm_control_release_feedback_claim "$claim"
     return 2
@@ -1424,7 +1429,7 @@ fm_control_dismiss_feedback_dialog() {
   FM_CONTROL_FEEDBACK_DIALOG_ID=$dialog_id
   # shellcheck disable=SC2034
   FM_CONTROL_FEEDBACK_DISMISS_KEY=$dismiss_key
-  if [ "$dismiss_key" = Escape ] && ! fm_control_backend_supports_key "$backend" Escape "$harness"; then
+  if [ "$dismiss_key" = Escape ] && ! fm_control_backend_supports_key "$backend" Escape "$harness" "$target" "$label"; then
     fm_control_release_feedback_claim "$claim"
     return 5
   fi
