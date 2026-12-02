@@ -4,6 +4,7 @@ ok - valid handoff renders only validated fields
 ok - missing private config refuses
 ok - shadow records never produce dispatch briefs
 ok - current Linear labels are rechecked
+ok - malformed Linear labels fail closed without a traceback
 ok - traversal is refused without echoing input
 ok - symlink report is refused
 ok - report bytes stay in a restricted store
@@ -19,5 +20,8 @@ ok - a later refusal ack does not clear an in-flight task
 ok - any outbox record can be refused
 ok - refusal stays confined to the real outbox
 ok - empty outbox does not wake the supervisor
+ok - an unrefusable outbox symlink reports a watcher error
 ok - unsafe or missing outbox is a watcher condition error, never an empty outbox
+ok - same-id redispatch consumes the attempt budget
+ok - record and acknowledgement provenance cannot be overwritten
 # all fm-bug-bot-handoff tests passed
