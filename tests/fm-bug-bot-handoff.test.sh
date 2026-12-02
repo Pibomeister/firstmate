@@ -399,4 +399,36 @@ assert_present "$interrupted" "interrupted completion stays visible in the outbo
 cmp -s "$TMP_ROOT/latest-ack.snapshot" "$REDISPATCH_BOX/acks/ENG-1234.json" || fail "interrupted completion overwrote the latest acknowledgement"
 pass "record and acknowledgement provenance cannot be overwritten"
 
+# Crash cut point after the attempt ledger write and before done/ack: the
+# launched worker must not acquire a false permanent refusal on retry.
+redispatch_fixture 4
+printf '[{"task_id":"task-eng-1234","record":"ENG-1234-1700000014.json","source_key":"slack:C0TEST0000:1700000014.123456","at":%s}]\n' "$(date +%s)" > "$REDISPATCH_BOX/attempts/ENG-1234.json"
+chmod 600 "$REDISPATCH_BOX/attempts/ENG-1234.json"
+printf 'ak_grant=%s\n' "$TMP_ROOT/grant.json" > "$REDISPATCH_HOME/state/task-eng-1234.meta"
+attempt_only="$REDISPATCH_BOX/outbox/ENG-1234-1700000014.json"
+if "$HANDOFF" complete "$REDISPATCH_BOX" "$attempt_only" --task task-eng-1234 --state dispatched > "$TMP_ROOT/attempt-only.out" 2>&1; then
+  fail "an attempt-only interrupted dispatch was counted a second time"
+fi
+assert_grep 'completion interrupted' "$TMP_ROOT/attempt-only.out" "attempt-only crash gets a named refusal"
+if "$HANDOFF" complete "$REDISPATCH_BOX" "$attempt_only" --task task-eng-1234 --state refused --reason duplicate > "$TMP_ROOT/false-refusal.out" 2>&1; then
+  fail "a launched handoff received a permanent refused ack"
+fi
+assert_grep 'completion interrupted' "$TMP_ROOT/false-refusal.out" "refusal cannot hide recorded dispatch"
+assert_present "$attempt_only" "attempt-only interrupted handoff stays visible"
+assert_absent "$REDISPATCH_BOX/acks/records/ENG-1234-1700000014.json" "no false per-record ack was written"
+pass "attempt-only crash cannot become a refused handoff"
+
+# A different handoff sharing a completed file name is a collision, not a
+# replay. Keep its outbox bytes for an operator to inspect.
+printf '{"different":true}\n' > "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json"
+chmod 600 "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json"
+if "$HANDOFF" complete "$REDISPATCH_BOX" "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json" --task task-eng-1234 --state refused --reason duplicate > "$TMP_ROOT/collision.out" 2>&1; then
+  fail "a different record sharing a completed name was accepted"
+fi
+assert_grep 'collision' "$TMP_ROOT/collision.out" "different bytes get a named collision refusal"
+assert_present "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json" "colliding record is not deleted"
+cmp -s "$TMP_ROOT/first-done.snapshot" "$REDISPATCH_BOX/done/ENG-1234-1700000011.json" || fail "completed record changed on collision"
+cmp -s "$TMP_ROOT/latest-ack.snapshot" "$REDISPATCH_BOX/acks/ENG-1234.json" || fail "collision overwrote the latest acknowledgement"
+pass "a same-name collision cannot erase new or completed work"
+
 echo '# all fm-bug-bot-handoff tests passed'

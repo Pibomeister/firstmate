@@ -16,10 +16,10 @@ task metadata to record ak_grant before acknowledging the handoff.
 records a generic refusal even when the record is malicious or malformed.
 acks/records/<outbox-file> and done/<outbox-file> are immutable per handoff;
 acks/<ISSUE-ID>.json remains the bot's mutable latest-state pointer.
-Any `complete` of an outbox name that already has acks/records/<outbox-file>
-removes only the replayed outbox copy and exits 1. A done/<outbox-file> without
-that per-record ack means an interrupted completion. That `complete` exits 1 and
-leaves the outbox file for operator inspection.
+A recorded dispatch attempt or done record without its per-record ack is an
+interrupted completion: `complete` exits 1 and leaves the outbox visible for
+supervisor recovery. With a per-record ack, it removes only an identical
+replayed outbox copy. Different bytes are a collision and remain in the outbox.
 `steer` handles a followup only for the claimed active task via fm-send.sh.
 Nothing in this command grants, spawns, arms a watch, or enables the bot live.
 
@@ -399,6 +399,16 @@ def finish_record(root, record_file, issue, task, source_key, state, reason=None
     record_file.unlink()
 
 
+def same_contents(left, right):
+    with left.open("rb") as left_file, right.open("rb") as right_file:
+        while True:
+            left_chunk = left_file.read(65536)
+            if left_chunk != right_file.read(65536):
+                return False
+            if not left_chunk:
+                return True
+
+
 def outbox_file(root, raw):
     path = Path(raw).absolute()
     require(path.parent == root / "outbox" and path.suffix == ".json", "record outside outbox")
@@ -424,10 +434,19 @@ def complete(root, raw, task, state, reason):
     with os.fdopen(os.open(lock_path, flags, 0o600), "a+") as lock:
         require(stat.S_ISREG(os.fstat(lock.fileno()).st_mode), "unsafe lock")
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if os.path.lexists(root / "acks" / "records" / record_file.name):
+        record_ack = root / "acks" / "records" / record_file.name
+        done_record = root / "done" / record_file.name
+        if os.path.lexists(record_ack):
+            safe_path(root, f"acks/records/{record_file.name}")
+            require(os.path.lexists(done_record), "completion interrupted; inspect missing done record")
+            safe_path(root, f"done/{record_file.name}")
+            require(same_contents(record_file, done_record), "handoff record-name collision; inspect")
             record_file.unlink()
             raise Refusal("handoff already completed; replayed outbox record cleared")
-        require(not os.path.lexists(root / "done" / record_file.name), "completion interrupted; inspect done record and acknowledgements")
+        require(not os.path.lexists(done_record), "completion interrupted; inspect done record and acknowledgements")
+        if re.fullmatch(rf"{CFG['linear_team']}-[0-9]+-[0-9]{{1,15}}\.json", record_file.name):
+            require(not any(entry["record"] == record_file.name for entry in all_attempts(root, issue)),
+                    "completion interrupted; dispatch attempt recorded without acknowledgement")
         if state == "refused":
             require(reason in ("invalid-record", "ownership-changed", "duplicate", "attempt-cap", "unsafe-path"), "invalid refusal reason")
             finish_record(root, record_file, issue, task, None, state, reason)
