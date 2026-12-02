@@ -431,4 +431,96 @@ cmp -s "$TMP_ROOT/first-done.snapshot" "$REDISPATCH_BOX/done/ENG-1234-1700000011
 cmp -s "$TMP_ROOT/latest-ack.snapshot" "$REDISPATCH_BOX/acks/ENG-1234.json" || fail "collision overwrote the latest acknowledgement"
 pass "a same-name collision cannot erase new or completed work"
 
+# Follow-up steering has a side effect before its ack. A crash at that cut
+# point leaves delivery uncertain, and refusal must not write a false outcome.
+STEER_HOME="$TMP_ROOT/steer-home"
+STEER_BOX="$STEER_HOME/data/bug-bot/handoff"
+mkdir -p "$STEER_BOX/outbox" "$STEER_BOX/claims" "$STEER_BOX/files/ENG-1234" "$STEER_HOME/state" "$STEER_HOME/config"
+chmod 700 "$STEER_BOX" "$STEER_BOX/outbox" "$STEER_BOX/claims" "$STEER_BOX/files" "$STEER_BOX/files/ENG-1234"
+cp "$HOME_DIR/config/bug-bot-handoff.json" "$STEER_HOME/config/bug-bot-handoff.json"
+cp "$BOX/files/ENG-1234/report.txt" "$STEER_BOX/files/ENG-1234/report.txt"
+cp "$BOX/files/ENG-1234/F12345678" "$STEER_BOX/files/ENG-1234/F12345678"
+printf 'state=working\n' > "$STEER_HOME/state/task-eng-1234.meta"
+export FM_HOME="$STEER_HOME" FM_TEST_SEAM=1 FM_SEND_CAPTURE="$TMP_ROOT/steer-delivery.log"
+
+followup_fixture() {  # <digit>
+  local digit=$1
+  make_record
+  make_claim
+  python3 - "$BOX/outbox/ENG-1234-1700000000.json" "$BOX/claims/ENG-1234.json" "$STEER_BOX" "$digit" <<'PY'
+import json, os, sys, time
+record_path, claim_path, root, digit = sys.argv[1:]
+stamp = f'170000002{digit}.123456'
+record = json.load(open(record_path))
+record['kind'] = 'followup'
+record['source']['ts'] = stamp
+record['source']['permalink'] = f"https://example.slack.com/archives/C0TEST0000/p{stamp.replace('.', '')}"
+record['idempotency_key'] = f'slack:C0TEST0000:{stamp}'
+record['existing_pr'] = 'https://github.com/example-org/example-repo/pull/1234'
+claim = json.load(open(claim_path))
+claim['stage'] = 'dispatched'
+claim['open_pr'] = True
+claim['existing_pr'] = record['existing_pr']
+claim['checked_at'] = int(time.time())
+for path, value in [(f'{root}/outbox/ENG-1234-170000002{digit}.json', record),
+                    (f'{root}/claims/ENG-1234.json', claim)]:
+    with open(path, 'w') as file: json.dump(value, file)
+    os.chmod(path, 0o600)
+PY
+}
+
+followup_fixture 0
+cat > "$TMP_ROOT/send-then-crash" <<'SH'
+#!/usr/bin/env bash
+printf 'delivered\n' >> "$FM_SEND_CAPTURE"
+kill -9 "$PPID"
+SH
+chmod +x "$TMP_ROOT/send-then-crash"
+export FM_BUGBOT_SEND_BIN="$TMP_ROOT/send-then-crash"
+crashed_followup="$STEER_BOX/outbox/ENG-1234-1700000020.json"
+"$HANDOFF" steer "$STEER_BOX" "$crashed_followup" --task task-eng-1234 > "$TMP_ROOT/steer-crash.out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] || fail "the simulated post-send crash did not stop steer"
+assert_grep 'delivered' "$FM_SEND_CAPTURE" "fm-send finished before the crash"
+if "$HANDOFF" complete "$STEER_BOX" "$crashed_followup" --task task-eng-1234 --state refused --reason duplicate > "$TMP_ROOT/steer-refusal.out" 2>&1; then
+  fail "a possibly delivered follow-up received a permanent refusal"
+fi
+assert_grep 'ambiguous' "$TMP_ROOT/steer-refusal.out" "steering marker blocks a false refusal"
+assert_present "$crashed_followup" "uncertain follow-up remains visible"
+assert_absent "$STEER_BOX/acks/records/ENG-1234-1700000020.json" "no false follow-up ack was written"
+pass "a post-send crash cannot become a refused follow-up"
+
+# Hold fm-send before it returns. A concurrent refusal must wait for steer to
+# finish, then leave the successful dispatch acknowledgement intact.
+followup_fixture 1
+cat > "$TMP_ROOT/send-with-gate" <<'SH'
+#!/usr/bin/env bash
+printf 'delivered\n' >> "$FM_SEND_CAPTURE"
+touch "$FM_SEND_ENTERED"
+for _ in $(seq 1 100); do
+  [ -e "$FM_SEND_RELEASE" ] && exit 0
+  sleep 0.05
+done
+exit 4
+SH
+chmod +x "$TMP_ROOT/send-with-gate"
+export FM_BUGBOT_SEND_BIN="$TMP_ROOT/send-with-gate" FM_SEND_ENTERED="$TMP_ROOT/send-entered" FM_SEND_RELEASE="$TMP_ROOT/send-release"
+racing_followup="$STEER_BOX/outbox/ENG-1234-1700000021.json"
+( "$HANDOFF" steer "$STEER_BOX" "$racing_followup" --task task-eng-1234 > "$TMP_ROOT/race-steer.out" 2>&1; echo "$?" > "$TMP_ROOT/race-steer.rc" ) &
+steer_pid=$!
+for _ in $(seq 1 100); do
+  [ -e "$FM_SEND_ENTERED" ] && break
+  sleep 0.05
+done
+assert_present "$FM_SEND_ENTERED" "steer reached fm-send before the race"
+( "$HANDOFF" complete "$STEER_BOX" "$racing_followup" --task task-eng-1234 --state refused --reason duplicate > "$TMP_ROOT/race-refuse.out" 2>&1; echo "$?" > "$TMP_ROOT/race-refuse.rc" ) &
+refuse_pid=$!
+sleep 0.2
+touch "$FM_SEND_RELEASE"
+wait "$steer_pid" "$refuse_pid"
+[ "$(cat "$TMP_ROOT/race-steer.rc")" -eq 0 ] || fail "steer lost a race after successful delivery"
+[ "$(cat "$TMP_ROOT/race-refuse.rc")" -ne 0 ] || fail "concurrent refusal claimed a delivered follow-up"
+assert_grep '"state":"dispatched"' "$STEER_BOX/acks/records/ENG-1234-1700000021.json" "delivered follow-up keeps its dispatched ack"
+assert_absent "$racing_followup" "delivered follow-up moved out of the outbox"
+pass "steer and refusal serialize around the same handoff lock"
+
 echo '# all fm-bug-bot-handoff tests passed'

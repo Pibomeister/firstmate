@@ -21,6 +21,9 @@ interrupted completion: `complete` exits 1 and leaves the outbox visible for
 supervisor recovery. With a per-record ack, it removes only an identical
 replayed outbox copy. Different bytes are a collision and remain in the outbox.
 `steer` handles a followup only for the claimed active task via fm-send.sh.
+It holds the same lock as `complete` across delivery and acknowledgement.
+A steering marker without a per-record ack means delivery is ambiguous;
+every `complete` state leaves that outbox record visible for inspection.
 Nothing in this command grants, spawns, arms a watch, or enables the bot live.
 
 prepare, complete and steer refuse unless the private, gitignored
@@ -63,6 +66,7 @@ security boundary. Live activation requires those separate controls.
 """
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -361,6 +365,16 @@ def output_dir(root, name):
     return path
 
 
+@contextmanager
+def handoff_lock(root):
+    lock_path = root / ".lock"
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(lock_path, flags, 0o600), "a+") as lock:
+        require(stat.S_ISREG(os.fstat(lock.fileno()).st_mode), "unsafe lock")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def atomic_json(root, name, filename, value, *, replace=True):
     path = output_dir(root, name) / filename
     temp = path.parent / f".{path.name}.{os.getpid()}.tmp"
@@ -429,11 +443,7 @@ def complete(root, raw, task, state, reason):
         issue = match.group(1) if match else record_file.stem
     else:
         record_file, issue = record_path(root, raw)
-    lock_path = root / ".lock"
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(lock_path, flags, 0o600), "a+") as lock:
-        require(stat.S_ISREG(os.fstat(lock.fileno()).st_mode), "unsafe lock")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with handoff_lock(root):
         record_ack = root / "acks" / "records" / record_file.name
         done_record = root / "done" / record_file.name
         if os.path.lexists(record_ack):
@@ -444,6 +454,10 @@ def complete(root, raw, task, state, reason):
             record_file.unlink()
             raise Refusal("handoff already completed; replayed outbox record cleared")
         require(not os.path.lexists(done_record), "completion interrupted; inspect done record and acknowledgements")
+        steering_marker = root / "status" / f"{record_file.name}.steering"
+        if os.path.lexists(steering_marker):
+            safe_path(root, f"status/{record_file.name}.steering")
+            raise Refusal("followup delivery ambiguous; inspect task inbox")
         if re.fullmatch(rf"{CFG['linear_team']}-[0-9]+-[0-9]{{1,15}}\.json", record_file.name):
             require(not any(entry["record"] == record_file.name for entry in all_attempts(root, issue)),
                     "completion interrupted; dispatch attempt recorded without acknowledgement")
@@ -470,7 +484,7 @@ def complete(root, raw, task, state, reason):
         finish_record(root, record_file, issue, task, record["idempotency_key"], state)
 
 
-def steer(root, raw, task):
+def steer_locked(root, raw, task):
     record_file, issue = record_path(root, raw)
     record, _, _, _, report, attachments = validate(root, record_file, task, launched=True, claim_stage="dispatched")
     require(record["kind"] == "followup", "kind cannot steer")
@@ -496,6 +510,11 @@ def steer(root, raw, task):
         raise Refusal("followup delivery uncertain; inspect task inbox") from None
     require(result.returncode == 0, "followup delivery uncertain; inspect task inbox")
     finish_record(root, record_file, issue, task, record["idempotency_key"], "dispatched")
+
+
+def steer(root, raw, task):
+    with handoff_lock(root):
+        steer_locked(root, raw, task)
 
 
 def main():
