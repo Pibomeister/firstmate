@@ -16,6 +16,10 @@ task metadata to record ak_grant before acknowledging the handoff.
 records a generic refusal even when the record is malicious or malformed.
 acks/records/<outbox-file> and done/<outbox-file> are immutable per handoff;
 acks/<ISSUE-ID>.json remains the bot's mutable latest-state pointer.
+Any `complete` of an outbox name that already has acks/records/<outbox-file>
+removes only the replayed outbox copy and exits 1. A done/<outbox-file> without
+that per-record ack means an interrupted completion. That `complete` exits 1 and
+leaves the outbox file for operator inspection.
 `steer` handles a followup only for the claimed active task via fm-send.sh.
 Nothing in this command grants, spawns, arms a watch, or enables the bot live.
 
