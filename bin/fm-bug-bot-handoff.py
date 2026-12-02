@@ -3,6 +3,9 @@
 
 The supervisor may arm fm-procevent-when.sh with `pending <root>` as its
 condition and `wake <root>` as its harmless action, then re-arm after a drain.
+Both exit 0 when a record is pending, 1 only for a confirmed-empty outbox, and
+2 when the root or outbox is missing or unsafe, so the watcher reports a
+misconfiguration as a condition error instead of an empty outbox.
 `prepare` checks schema v2, current Linear facts and a task-bound ownership
 claim, then prints a brief containing only validated fields. The supervisor
 appends that text to its normal fm-brief.sh scaffold and uses fm-spawn.sh with
