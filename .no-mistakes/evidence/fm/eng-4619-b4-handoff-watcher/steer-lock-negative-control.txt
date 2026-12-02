@@ -1,0 +1,32 @@
+ok - pending outbox wakes the supervisor
+ok - generic process-event watcher can wake on the outbox without dispatching
+ok - valid handoff renders only validated fields
+ok - missing private config refuses
+ok - shadow records never produce dispatch briefs
+ok - current Linear labels are rechecked
+ok - malformed Linear labels fail closed without a traceback
+ok - traversal is refused without echoing input
+ok - symlink report is refused
+ok - report bytes stay in a restricted store
+ok - ownership is separate from Linear assignee
+ok - ownership check must be fresh at prepare
+ok - grant preflight metadata is required before dispatch ack
+ok - in-flight duplicate is refused
+ok - different task needs an explicit prior-task close before retry
+ok - third dispatch in seven days is refused
+ok - followup steers one existing worker with a safe pointer
+ok - malformed handoff receives a bounded refusal ack
+ok - a later refusal ack does not clear an in-flight task
+ok - any outbox record can be refused
+ok - refusal stays confined to the real outbox
+ok - empty outbox does not wake the supervisor
+ok - an unrefusable outbox symlink reports a watcher error
+ok - unsafe or missing outbox is a watcher condition error, never an empty outbox
+ok - same-id redispatch consumes the attempt budget
+ok - record and acknowledgement provenance cannot be overwritten
+ok - attempt-only crash cannot become a refused handoff
+ok - a same-name collision cannot erase new or completed work
+tests/fm-bug-bot-handoff.test.sh: line 481: 87658 Killed: 9                  "$HANDOFF" steer "$STEER_BOX" "$crashed_followup" --task task-eng-1234 > "$TMP_ROOT/steer-crash.out" 2>&1
+ok - a post-send crash cannot become a refused follow-up
+not ok - steer waits for the handoff lock before fm-send
+Terminated: 15             "$HANDOFF" steer "$STEER_BOX" "$racing_followup" --task task-eng-1234 > "$TMP_ROOT/race-steer.out" 2>&1
