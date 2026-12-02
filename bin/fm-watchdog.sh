@@ -83,8 +83,9 @@
 #                                send= word when a report did not deliver.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
-# FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane, and
-# FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch.
+# FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane,
+# FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch,
+# and FM_WD_HEALTH_ESCALATE_SECS replaces the 30s health-verdict report bound.
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
@@ -3250,7 +3251,7 @@ wd_health_ledger_state() {  # <home>
 # repeats until the mapped state changes. A failed write or report never
 # stops the pass.
 wd_health_verdict_pass() {  # <home>
-  local home=$1 prev='' prevline line new mapped rc=0 last out send trans undel_state='' undel_send=''
+  local home=$1 prev='' prevline line new mapped rc=0 last out send trans undel_state='' undel_send='' esc_bound=30
   local undelf="$1/state/watchdog/health-verdict-undelivered"
   [ "$(cfg health-verdict off)" = on ] || return 0
   last=$(wd_health_ledger_state "$home")
@@ -3300,10 +3301,16 @@ wd_health_verdict_pass() {  # <home>
   fi
   rc=0
   # 30s is three times the default 10s per-channel notifier timeout.
-  out=$(fm_run_timed 30 env -u FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE="$OWNER_HOME/config" \
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    case "${FM_WD_HEALTH_ESCALATE_SECS:-}" in
+      ''|*[!0-9]*|0) ;;
+      *) esc_bound=$FM_WD_HEALTH_ESCALATE_SECS ;;
+    esac
+  fi
+  out=$(fm_run_timed "$esc_bound" env -u FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE="$OWNER_HOME/config" \
     FM_HOME="$home" FM_NOW="$(wd_now)" \
     bash "$SCRIPT_DIR/fm-escalate.sh" report --subject health --signal health-verdict \
-    --state "$mapped" --text "$line" </dev/null 2>/dev/null) || rc=$?
+    --state "$mapped" --text "$line" --detail "home=$home" </dev/null 2>/dev/null) || rc=$?
   send=none
   trans=none
   case "$out" in

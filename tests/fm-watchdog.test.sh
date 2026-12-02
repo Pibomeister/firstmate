@@ -296,7 +296,8 @@ owe_input() {  # <age-secs>
 run_wd() {  # <offset-secs> <args>...
   local off=$1
   shift
-  FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" FM_WD_NOW=$((BASE + off)) FM_HOME="$H" bash "$WD" "$@"
+  FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" FM_WD_NOW=$((BASE + off)) FM_HOME="$H" \
+    FM_WD_HEALTH_ESCALATE_SECS="${FM_WD_HEALTH_ESCALATE_SECS:-}" bash "$WD" "$@"
 }
 
 home_key() { local c; c=$(cd -P "$H" && pwd -P); printf '%s-%s' "$(basename "$c")" "$(printf '%s' "$c" | cksum | cut -d ' ' -f 1)"; }
@@ -8309,6 +8310,8 @@ test_health_verdict_secondmate_pages_via_owner_config() {
   run_wd 0 once >/dev/null 2>&1 || fail "the owner pass over a dead secondmate failed"
   [ -s "$parent/owner-page.log" ] || fail "the secondmate dead page did not use the owner config"
   [ ! -s "$mate/mate-page.log" ] || fail "the secondmate dead page used the mate config"
+  assert_grep "home=$mate" "$parent/owner-page.log" \
+    "the page names the secondmate home"
   pass "a secondmate health-verdict page uses the owner config"
 }
 
@@ -8325,6 +8328,58 @@ test_health_verdict_pages_through_owner_config_not_override() {
   [ -s "$H/owner-page.log" ] || fail "the page did not use the owner config"
   [ ! -s "$H/leaked-page.log" ] || fail "the leaked FM_CONFIG_OVERRIDE received the page"
   pass "a leaked FM_CONFIG_OVERRIDE does not take the health-verdict page"
+}
+
+test_health_verdict_timeout_records_send_timeout() {
+  local stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  stub="$TMP_ROOT/hv-slow-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+sleep 3
+printf '%s\n' "\$1" >> "$H/delivered.log"
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_WD_HEALTH_ESCALATE_SECS=1 FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once >/dev/null 2>&1 \
+    || fail "the timed-out escalate pass failed"
+  assert_grep "health verdict dead send=timeout" "$H/data/watchdog/status.md" \
+    "a timed-out report records send=timeout"
+  assert_present "$H/state/watchdog/health-verdict-undelivered" \
+    "a timed-out report leaves the undelivered marker"
+  pass "a timed-out health-verdict report records send=timeout"
+}
+
+test_health_verdict_ledger_matches_a_backslash_home() {
+  local n new
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  new="$TMP_ROOT/hv\\home$CASE_N"
+  mv "$H" "$new"
+  H=$new
+  hv_kill_lock
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the backslash-home dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a home path with a backslash still escalates dead once"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the backslash-home repeat pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the ledger awk matches a home path that contains a backslash"
+  pass "a health-verdict ledger compare matches a home path with a backslash"
+}
+
+test_health_verdict_dry_run_hold_clears_on_routine() {
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "the dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run records the hold gap while dead"
+  hv_revive_lock
+  run_wd_hv 20 once --dry-run >/dev/null 2>&1 || fail "the revived dry-run pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "the hold gap is gone when the verdict is routine again"
+  pass "the dry-run hold gap clears when the state returns to a routine verdict"
 }
 
 test_health_verdict_idle_home_keeps_watcher_exemption() {
@@ -8588,4 +8643,7 @@ fm_test_run \
   test_health_verdict_truncated_ledger_row_is_ignored \
   test_health_verdict_secondmate_pages_via_owner_config \
   test_health_verdict_pages_through_owner_config_not_override \
+  test_health_verdict_timeout_records_send_timeout \
+  test_health_verdict_ledger_matches_a_backslash_home \
+  test_health_verdict_dry_run_hold_clears_on_routine \
   test_health_verdict_idle_home_keeps_watcher_exemption

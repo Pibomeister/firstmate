@@ -97,6 +97,12 @@ A pass that sees the same mapped state as the last reported ledger row reports n
 A second consecutive `unconfirmed` is reported as `unconfirmed-past-one-pass`.
 A missing verdict file seeds that consecutive count from the last reported health-verdict state.
 A missing monitor unit still reads `unknown`.
+After an act-mode page, flipping `mode` to `dry-run` or `health-verdict` off can let the home recover and then die again.
+The next act-mode pass is then silent, because mapped state still equals the last ledger row of the open episode.
+There is no separate close command.
+The operator closes that episode with `FM_HOME=<home> bin/fm-escalate.sh report --subject health --signal health-verdict --state cleared`.
+That report is the closer [`escalation-gate.md`](escalation-gate.md) names for every signal.
+The other remedy is to flip `mode` or `health-verdict` only while the home is healthy.
 [`escalation-gate.md`](escalation-gate.md) owns the incident keys.
 
 ## Symptoms and the action ladder
