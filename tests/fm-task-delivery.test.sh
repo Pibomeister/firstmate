@@ -210,6 +210,16 @@ EOF
   pass "fm-spawn: a scout spawn resolves no delivery posture from the registry"
 }
 
+# The message a promoted worker actually received: the body of the single record
+# promotion delivered into the task's steering inbox (pending or handled).
+delivered_payload() {  # <home> <task-id> <out-file>
+  local recs
+  recs=$(find "$1/state/$2.inbox" -maxdepth 2 -name '*.msg' 2>/dev/null | sort)
+  [ -n "$recs" ] && [ "$(printf '%s\n' "$recs" | wc -l | tr -d ' ')" = 1 ] || return 1
+  # shellcheck disable=SC2016 # Expanded by the inner bash, not here.
+  bash -c '. "$1/bin/fm-task-inbox-lib.sh" && fm_task_inbox_body "$2"' _ "$ROOT" "$recs" > "$3"
+}
+
 # Promotion is where a scout's ship contract is finally decided, so it requires the
 # same explicit values and writes them into the task's durable record.
 test_promote_requires_and_records_the_delivery_contract() {
@@ -357,20 +367,13 @@ test_promote_refuses_a_symlinked_task_record() {
 # The delivery contract only protects a worker that actually receives it. A promoted
 # scout used to get a free-form hint instead of the mode-specific Definition of done,
 # so it never saw the ask-user escalation rule or the --yes ban that every briefed
-# no-mistakes worker gets. This drives the real promotion path, then runs the delivery command it
-# prints against a capturing fm-send.sh, and asserts on the message the worker would
-# actually receive - for every supported mode.
+# no-mistakes worker gets. This drives the real promotion path, then reads the record
+# promotion delivered into the worker's steering inbox, and asserts on the message the
+# worker actually receives - for every supported mode.
 test_promotion_delivers_the_real_definition_of_done() {
-  local home meta out sendroot payload mode id brief_dod delivered_dod contract
+  local home meta out payload mode id brief_dod delivered_dod contract
   home="$TMP_ROOT/promote-dod/home"
-  sendroot="$TMP_ROOT/promote-dod/sendroot"
-  mkdir -p "$home/state" "$sendroot/bin"
-  cat > "$sendroot/bin/fm-send.sh" <<'STUB'
-#!/usr/bin/env bash
-# Capture the message a promoted worker would receive, instead of steering one.
-printf '%s' "$2" > "$FM_TEST_CAPTURE"
-STUB
-  chmod +x "$sendroot/bin/fm-send.sh"
+  mkdir -p "$home/state"
 
   for mode in no-mistakes direct-PR local-only; do
     id="promote-dod-$(printf '%s' "$mode" | tr '[:upper:]' '[:lower:]')"
@@ -386,10 +389,8 @@ STUB
     payload="$TMP_ROOT/promote-dod/payload-$id"
     # Run the delivery command promotion printed, so the assertions below are made
     # against the message the worker receives rather than the script's own text.
-    ( cd "$sendroot" \
-      && FM_TEST_CAPTURE="$payload" \
-         eval "$(printf '%s\n' "$out" | sed -n 's/^next: //p' | grep 'fm-send\.sh')" ) \
-      || fail "$mode: promotion's delivery command did not run"
+    delivered_payload "$home" "$id" "$payload" \
+      || fail "$mode: promotion did not deliver exactly one message to the worker's steering inbox"
     assert_present "$payload" "$mode: promotion delivered no message to the worker"
 
     grep -qx "Delivery contract: mode=$mode" "$payload" \
@@ -462,6 +463,100 @@ STUB
   assert_no_grep "no-mistakes axi respond" "$TMP_ROOT/promote-dod/payload-promote-dod-direct-pr" \
     "promoted direct-PR worker received the pipeline gate contract"
   pass "fm-promote: a promoted worker receives the same mode-specific delivery contract a briefed one does"
+}
+
+# Promotion itself hands the worker its ship instructions through the durable
+# steering inbox, exactly once: a re-run, even after the worker acknowledged the
+# record, lands on the same record; a supervisor's scope file reaches the worker
+# inside that one delivery.
+test_promotion_delivers_its_instructions_exactly_once() {
+  local home id meta out status inbox payload scope count
+  home="$TMP_ROOT/promote-once/home"
+  mkdir -p "$home/state"
+  count_records() {
+    find "$home/state/$1.inbox" -maxdepth 2 -name '*.msg' 2>/dev/null | wc -l | tr -d ' '
+  }
+  new_scout() {
+    printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$1" > "$home/state/$1.meta"
+    FM_HOME="$home" "$BRIEF" "$1" fixture-project --scout >/dev/null 2>&1 \
+      || fail "scout brief generation should succeed for $1"
+    fill_brief_subsections "$home/data/$1/brief.md" "Ship the found fix." "Keep the fix narrow."
+  }
+
+  id=promote-once-a
+  new_scout "$id"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off 2>&1)
+  expect_code 0 "$?" "promotion with delivery should succeed: $out"
+  assert_not_contains "$out" "next: FM_HOME" "promotion still asked the supervisor to deliver the instructions by hand"
+  count=$(count_records "$id")
+  [ "$count" = 1 ] || fail "promotion delivered $count records instead of exactly one"
+  payload="$TMP_ROOT/promote-once/payload-a"
+  delivered_payload "$home" "$id" "$payload" || fail "promotion did not deliver one readable record"
+  [ "$(cat "$payload")" = "$(cat "$home/data/$id/ship-instructions.md")" ] \
+    || fail "the delivered record does not carry the published ship instructions"
+
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off 2>&1)
+  expect_code 0 "$?" "re-running the same promotion should succeed: $out"
+  assert_contains "$out" "already promoted" "a re-run did not say the task was already promoted"
+  count=$(count_records "$id")
+  [ "$count" = 1 ] || fail "a re-run delivered a duplicate ($count records)"
+
+  inbox="$home/state/$id.inbox"
+  mv "$inbox"/*.msg "$inbox/handled/"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off 2>&1)
+  expect_code 0 "$?" "a re-run after acknowledgement should succeed: $out"
+  count=$(count_records "$id")
+  [ "$count" = 1 ] || fail "a re-run after the worker acknowledged the record delivered it again ($count records)"
+  [ -z "$(find "$inbox" -maxdepth 1 -name '*.msg')" ] || fail "a re-run re-queued an acknowledged delivery"
+
+  meta="$home/state/$id.meta"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode no-mistakes --yolo off 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a re-run with a different mode should be refused"
+  assert_contains "$out" "already promoted with mode=direct-PR" "the mismatched re-run did not name the recorded posture"
+  grep -qx 'mode=direct-PR' "$meta" || fail "a refused re-run changed the recorded mode"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
+    --upstream-consent github.com/example/repo 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a re-run adding upstream consent should be refused"
+  assert_contains "$out" "upstream-consent=none" "the consent-mismatch refusal did not name the recorded consent"
+  ! grep -q '^upstream_consent=' "$meta" || fail "a refused re-run recorded upstream consent"
+
+  id=promote-once-b
+  new_scout "$id"
+  scope="$TMP_ROOT/promote-once/scope.md"
+  printf 'Also cover the empty-input case the report flagged.\n' > "$scope"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
+    --scope-file "$scope" 2>&1)
+  expect_code 0 "$?" "a scoped promotion should succeed: $out"
+  count=$(count_records "$id")
+  [ "$count" = 1 ] || fail "the scoped promotion produced $count records instead of one"
+  assert_grep 'Also cover the empty-input case' "$home/data/$id/brief.md" \
+    "the scope did not reach the superseded brief a relaunch reads"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
+    --scope-file "$scope" 2>&1)
+  expect_code 0 "$?" "re-running the same scoped promotion should retry delivery: $out"
+  count=$(count_records "$id")
+  [ "$count" = 1 ] || fail "the identical scoped re-run delivered a duplicate ($count records)"
+  printf 'Also cover the empty-input case.\n' > "$TMP_ROOT/promote-once/scope-changed.md"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off \
+    --scope-file "$TMP_ROOT/promote-once/scope-changed.md" 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "changing the scope after promotion should be refused"
+  assert_contains "$out" "different ship-time scope" "the changed-scope refusal did not say why"
+  payload="$TMP_ROOT/promote-once/payload-b"
+  delivered_payload "$home" "$id" "$payload" || fail "the scoped delivery left no readable record"
+  assert_grep 'Also cover the empty-input case' "$payload" "the scope was not delivered with the instructions"
+  assert_grep '# Definition of done' "$payload" "the scoped delivery lost the Definition of done"
+
+  printf '   \n' > "$scope"
+  new_scout promote-once-c
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" promote-once-c --mode direct-PR --yolo off \
+    --scope-file "$scope" 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "an empty scope file should be refused"
+  assert_grep 'kind=scout' "$home/state/promote-once-c.meta" "a refused scope file still promoted the task"
+  pass "fm-promote: promotion delivers its instructions exactly once, and carries an added scope"
 }
 
 test_promotion_persists_the_selected_ship_branch() {
@@ -855,16 +950,10 @@ EOF
 }
 
 test_promotion_carries_the_pr_text_binding() {
-  local home sendroot meta out payload id
+  local home meta out payload id
   home="$TMP_ROOT/pr-manual-promote/home"
-  sendroot="$TMP_ROOT/pr-manual-promote/sendroot"
-  mkdir -p "$home/state" "$home/data" "$home/projects/proj" "$sendroot/bin"
+  mkdir -p "$home/state" "$home/data" "$home/projects/proj"
   printf '%s\n' '- proj [no-mistakes pr=manual] - fixture (added 2026-01-01)' > "$home/data/projects.md"
-  cat > "$sendroot/bin/fm-send.sh" <<'STUB'
-#!/usr/bin/env bash
-printf '%s' "$2" > "$FM_TEST_CAPTURE"
-STUB
-  chmod +x "$sendroot/bin/fm-send.sh"
 
   id="pr-manual-p1"
   meta="$home/state/$id.meta"
@@ -876,10 +965,8 @@ STUB
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode no-mistakes --yolo off 2>&1) \
     || fail "promotion should take the registered pr binding with no flag to remember: $out"
   payload="$TMP_ROOT/pr-manual-promote/payload"
-  ( cd "$sendroot" \
-    && FM_TEST_CAPTURE="$payload" \
-       eval "$(printf '%s\n' "$out" | sed -n 's/^next: //p' | grep 'fm-send\.sh')" ) \
-    || fail "promotion's delivery command did not run"
+  delivered_payload "$home" "$id" "$payload" \
+    || fail "promotion did not deliver exactly one message to the worker's steering inbox"
   grep -qx "Delivery contract: mode=no-mistakes pr=manual" "$payload" \
     || fail "the promoted worker did not receive pr=manual in its delivery contract"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
@@ -1877,16 +1964,10 @@ EOF
 # binding, so promotion takes it from the registry with no flag to remember, and
 # refuses a flag that contradicts it.
 test_promotion_carries_the_forge_binding() {
-  local home sendroot meta out payload id
+  local home meta out payload id
   home="$TMP_ROOT/forge-promote/home"
-  sendroot="$TMP_ROOT/forge-promote/sendroot"
-  mkdir -p "$home/state" "$home/data" "$home/projects/proj" "$sendroot/bin"
+  mkdir -p "$home/state" "$home/data" "$home/projects/proj"
   printf '%s\n' '- proj [no-mistakes forge=gerrit] - fixture (added 2026-01-01)' > "$home/data/projects.md"
-  cat > "$sendroot/bin/fm-send.sh" <<'STUB'
-#!/usr/bin/env bash
-printf '%s' "$2" > "$FM_TEST_CAPTURE"
-STUB
-  chmod +x "$sendroot/bin/fm-send.sh"
 
   id="forge-promote-g1"
   meta="$home/state/$id.meta"
@@ -1899,10 +1980,8 @@ STUB
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode no-mistakes --yolo off 2>&1) \
     || fail "promotion should take the registered forge with no flag to remember"
   payload="$TMP_ROOT/forge-promote/payload"
-  ( cd "$sendroot" \
-    && FM_TEST_CAPTURE="$payload" \
-       eval "$(printf '%s\n' "$out" | sed -n 's/^next: //p' | grep 'fm-send\.sh')" ) \
-    || fail "promotion's delivery command did not run"
+  delivered_payload "$home" "$id" "$payload" \
+    || fail "promotion did not deliver exactly one message to the worker's steering inbox"
   assert_present "$payload" "promotion delivered no message to the worker"
   grep -qx "Delivery contract: mode=no-mistakes forge=gerrit shape=squash" "$payload" \
     || fail "the promoted worker did not receive the forge in its delivery contract"
@@ -1931,7 +2010,7 @@ STUB
 # contract differs only in naming tea and keeping +yolo: a Forgejo pull request
 # is merged through the ordinary merge authority, not an attributed vote.
 test_forge_forgejo_rides_the_same_binding() {
-  local rec home proj fakebin out status sendroot meta payload id
+  local rec home proj fakebin out status meta payload id
   rec=$(make_home forge-forgejo "- proj [direct-PR +yolo forge=forgejo] - fixture (added 2026-01-01)")
   IFS='|' read -r home proj fakebin <<EOF
 $rec
@@ -1952,13 +2031,6 @@ EOF
   assert_not_contains "$out" "forge mismatch" "an agreeing forgejo brief and registry were reported as drift"
   assert_not_contains "$out" "--yolo on is refused" "yolo was refused on forgejo, where only gerrit deactivates it"
 
-  sendroot="$TMP_ROOT/forge-forgejo/sendroot"
-  mkdir -p "$sendroot/bin"
-  cat > "$sendroot/bin/fm-send.sh" <<'STUB'
-#!/usr/bin/env bash
-printf '%s' "$2" > "$FM_TEST_CAPTURE"
-STUB
-  chmod +x "$sendroot/bin/fm-send.sh"
   id="forge-forgejo-p1"
   meta="$home/state/$id.meta"
   printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=%s\n' "$id" "$proj" > "$meta"
@@ -1968,10 +2040,8 @@ STUB
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo on 2>&1) \
     || fail "promotion should take the forgejo binding and keep yolo: $out"
   payload="$TMP_ROOT/forge-forgejo/payload"
-  ( cd "$sendroot" \
-    && FM_TEST_CAPTURE="$payload" \
-       eval "$(printf '%s\n' "$out" | sed -n 's/^next: //p' | grep 'fm-send\.sh')" ) \
-    || fail "promotion's delivery command did not run"
+  delivered_payload "$home" "$id" "$payload" \
+    || fail "promotion did not deliver exactly one message to the worker's steering inbox"
   grep -qx "Delivery contract: mode=direct-PR forge=forgejo" "$payload" \
     || fail "the promoted worker did not receive the forgejo delivery contract"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
@@ -2092,6 +2162,7 @@ test_promote_requires_and_records_the_delivery_contract
 test_promote_names_origin_for_a_publishing_mode_in_an_opted_in_home
 test_promote_refuses_a_symlinked_task_record
 test_promotion_delivers_the_real_definition_of_done
+test_promotion_delivers_its_instructions_exactly_once
 test_promotion_persists_the_selected_ship_branch
 test_promotion_onto_a_published_branch_resyncs_first
 test_promotion_branch_command_is_shell_safe

@@ -1408,6 +1408,65 @@ test_stop_ends_the_home_watcher_and_publishes_downtime() {
   pass "watch-arm: --stop ends only this home's watcher, publishes downtime, and reports when none runs"
 }
 
+# A started arm's side watchdog checks the stall bound every
+# FM_ARM_STALL_CHECK_SECS. While the watcher keeps its beacon fresh, those
+# checks must not probe the beacon's age (each probe is a run of forked
+# subshells and a stat), and a beacon that then falls past the bound must still
+# end the arm at the next check. The probe's stat goes through PATH everywhere
+# but Darwin, which pins /usr/bin/stat, so the count is read everywhere else.
+test_started_arm_stall_checks_skip_the_probe_while_the_beacon_is_fresh() {
+  local dir state fakebin armout arm watcher probes status real_stat i
+  dir=$(make_case started-stall-probe)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  armout="$dir/arm.out"
+  real_stat=$(command -v stat)
+  cat > "$fakebin/stat" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  case "\$a" in
+    */.last-watcher-beat) printf '%s\n' "\$(ps -o args= -p "\$PPID" 2>/dev/null)" >> "$dir/beacon-probes" ;;
+  esac
+done
+exec "$real_stat" "\$@"
+SH
+  chmod +x "$fakebin/stat"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_GUARD_GRACE=30 FM_WATCHER_STALL_BOUND=60 \
+    FM_ARM_STALL_CHECK_SECS=1 FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
+    "$WATCH_ARM" > "$armout" 2>&1 &
+  arm=$!
+  wait_for_file_text "$armout" 'watcher: started pid=' "$REARM_REPORT_POLLS" \
+    || fail "the arm never started its watcher: $(cat "$armout")"
+  watcher=$(cat "$state/.watch.lock/pid")
+  # The first checks run the probe until a beacon write lands after the
+  # watchdog's witness; with a 1 s poll that is a few seconds at most.
+  sleep 4
+  : > "$dir/beacon-probes"
+  sleep 6
+  # The watcher reads its own beacon too; count only the arm's reads.
+  probes=$(grep -c 'fm-watch-arm\.sh' "$dir/beacon-probes" 2>/dev/null)
+  if [ "$(uname -s)" != Darwin ]; then
+    [ "${probes:-0}" -le 1 ] \
+      || fail "a started arm probed a fresh beacon $probes times in 6 one-second stall checks"
+  fi
+  is_live_non_zombie "$arm" || fail "the arm ended while its watcher stayed healthy: $(cat "$armout")"
+  # Freeze the watcher so it stops beating, then move the beacon and lock
+  # record past the bound, as a watcher that stopped beating long ago would
+  # leave them; the next check must catch it. Without the freeze the live
+  # watcher (FM_POLL=1) re-beats within a second and races the check.
+  kill -STOP "$watcher" 2>/dev/null || fail "could not freeze the started watcher"
+  fm_touch_epoch "$(( $(date +%s) - 61 ))" "$state/.last-watcher-beat" "$state/.watch.lock/pid"
+  wait_for_exit "$arm" 100
+  status=$?
+  kill -CONT "$watcher" 2>/dev/null || true
+  expect_code 1 "$status" "a stalled started watcher must close its arm nonzero: $(cat "$armout")"
+  assert_contains "$(cat "$armout")" "watcher: FAILED - started watcher pid=$watcher stalled" \
+    "the arm must still report the stalled watcher it started"
+  for i in "$state"/.watch-arm-output.*; do [ ! -e "$i" ] || fail "the arm left $i behind"; done
+  pass "watch-arm: a started arm skips the stall probe while its beacon is fresh and still catches a stall"
+}
+
 # --take-over stops only a watcher that the named arm itself owns. The seed
 # watcher here is this shell's child, so naming any other process leaves it
 # running and the arm attaches to it exactly as a plain arm does.
@@ -1640,8 +1699,25 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
   FM_SECONDMATE_LIVENESS_SECS=1 start_rearm_arm "$home" "$state" "$fakebin" "$dir/owner.out" "$$"
   owner=$ARM_PID
   watcher=$(cat "$state/.watch.lock/pid")
+  # Hold the owner's watcher still, outside its queue locks, while the fixture
+  # row is queued and handled. A running watcher whose poll reaches the row
+  # before the acknowledgement correctly resurfaces it and ends the cycle, so
+  # whether this fixture survived depended on the watcher's poll phase.
+  i=0
+  while :; do
+    kill -STOP "$watcher" 2>/dev/null || fail "fixture: could not freeze the owner's watcher"
+    if [ ! -e "$state/.wake-queue.lock" ] && [ ! -L "$state/.wake-queue.lock" ] \
+      && [ ! -e "$state/.watcher-down.lock" ] && [ ! -L "$state/.watcher-down.lock" ]; then
+      break
+    fi
+    kill -CONT "$watcher" 2>/dev/null || true
+    [ "$i" -lt 100 ] || fail "fixture: the owner's watcher kept its queue locks held"
+    sleep 0.05
+    i=$((i + 1))
+  done
   append_wake "$state" signal take-over "signal: fixture handled by main"
-  ack_wakes "$state" >/dev/null || fail "fixture: could not acknowledge wake"
+  ack_wakes "$state" >/dev/null || { kill -CONT "$watcher" 2>/dev/null; fail "fixture: could not acknowledge wake"; }
+  kill -CONT "$watcher" 2>/dev/null || true
   acknowledged=$(cat "$state/.watcher-down")
   real_rm=$(command -v rm)
   # Only the taking arm gets this shim. Release the real queue lock before
@@ -2682,6 +2758,7 @@ test_attached_arm_still_fails_on_a_wake_it_did_not_deliver
 test_attached_arm_follows_a_slow_live_holder
 test_attached_arm_hands_a_stalled_holder_to_its_replacement
 test_stalled_arms_preserve_delivered_wakes
+test_started_arm_stall_checks_skip_the_probe_while_the_beacon_is_fresh
 test_rearm_resurfaces_durable_queue_and_remote_open_decision
 test_empty_queue_rearm_stays_silent
 test_slow_rearm_recovery_is_still_surfaced
