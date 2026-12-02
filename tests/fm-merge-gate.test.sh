@@ -13,26 +13,38 @@ make_case() {
   local name=$1 dir="$TMP_ROOT/$1" hash
   mkdir -p "$dir/bin" "$dir/fakebin" "$dir/home/config" "$dir/home/state" "$dir/home/data/bug-bot/handoff/merge" "$dir/home/data/task-1" "$dir/nm"
   cat > "$dir/home/config/merge-gate.json" <<'JSON'
-{"schema":"fm-merge-gate-config.v1","repository":"example/repo","ticket_prefix":"TKT","base_branch":"main","closing_keyword":"Closes","check_app_id":42,"checks":["ci","integration"],"red_paths":["(^|/)auth/","billing"],"allowed_paths":["^ui/.*\\.css$","^docs/.*\\.md$"],"binary_paths":[],"green_max_lines":400,"green_max_files":10,"yellow_max_lines":100,"yellow_max_files":3}
+{"schema":"fm-merge-gate-config.v1","repository":"example/repo","ticket_prefix":"TKT","base_branch":"main","closing_keyword":"Closes","check_app_id":42,"checks":["ci","integration"],"red_paths":["(^|/)auth/","billing"],"allowed_paths":["^ui/.*\\.css$","^docs/.*\\.md$"],"green_max_lines":400,"green_max_files":10,"yellow_max_lines":100,"yellow_max_files":3}
 JSON
   cp "$GATE" "$dir/bin/fm-merge-gate.sh" || fail "$name: gate is missing"
   cat > "$dir/bin/fm-merge-review.sh" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = covers ]; then [ ! -e "$FM_TEST_CASE/review-unconfigured" ]; exit; fi
 [ ! -e "$FM_TEST_CASE/review-block" ] || { echo 'merge-review: blocked'; exit 1; }
-echo "merge-review: approved head=$4"
+if [ -e "$FM_TEST_CASE/review-blocks" ]; then
+  echo "merge-review: approved head=$4 approvals=anthropic:APPROVE,google:APPROVE blocks=xai url=$2"
+else
+  echo "merge-review: approved head=$4 approvals=anthropic:APPROVE,google:APPROVE blocks=none url=$2"
+fi
 SH
   cat > "$dir/bin/fm-pr-merge.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_CASE/merge-calls"
-if [ -e "$FM_TEST_CASE/merge-queued" ]; then
+if [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
+  echo 'gh: merge request failed' >&2
+  echo "actionable: the merge command for $2 failed, but the pull request reads back as state=MERGED, merged=true, isInMergeQueue=false" >&2
+  exit 1
+elif [ -e "$FM_TEST_CASE/merge-failed" ]; then
+  echo 'gh: merge request failed' >&2
+  exit 1
+elif [ -e "$FM_TEST_CASE/merge-queued" ]; then
   echo "verified: $2 is queued (state=OPEN, merged=false, isInMergeQueue=true)"
 else
   echo "verified: $2 is merged (state=MERGED, merged=true, isInMergeQueue=false)"
 fi
 SH
-  cat > "$dir/fakebin/gh-axi" <<'SH'
+  cat > "$dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
+[ "$1" = api ] || exit 1
 for arg in "$@"; do case "$arg" in /repos/*) path=$arg ;; esac; done
 case "$path" in
   */pulls/7/files*) cat "$FM_TEST_CASE/files.json" ;;
@@ -416,7 +428,44 @@ test_queued_merge_is_not_landed() {
   pass 'merge-queue placement has a distinct verdict and exit code'
 }
 
+test_lowercase_branch_matches_ticket() {
+  local dir; dir=$(make_case lowercase-branch)
+  edit_json "$dir/pr.json" '.head.ref="fm/tkt-1-fix"'
+  printf 'mode=no-mistakes\nbranch=fm/tkt-1-fix\npr=%s\n' "$URL" > "$dir/home/state/task-1.meta"
+  sed 's@^  branch: fm/TKT-1-colors$@  branch: fm/tkt-1-fix@' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  run_gate "$dir" || fail "lowercase branch: $(cat "$dir/output")"
+  grep -q '^merge-gate: merged ' "$dir/output" || fail 'lowercase branch: missing merged verdict'
+  pass 'lowercase ship branch matches uppercase ticket ID'
+}
+
+test_review_blocks_and_missing_patch_refuse() {
+  local dir; dir=$(make_case review-approved-with-block)
+  touch "$dir/review-blocks"
+  expect_refusal "$dir" 'approved line naming a blocker' 'merge review verdict not approved'
+  dir=$(make_case missing-patch)
+  edit_json "$dir/files.json" 'del(.[0].patch)'
+  expect_refusal "$dir" 'binary or patchless change' 'missing textual diff'
+}
+
+test_failed_merge_command_reads_back() {
+  local dir rc; dir=$(make_case merge-failed-merged)
+  touch "$dir/merge-failed-merged"
+  run_gate "$dir" || fail "failed exit then MERGED: $(cat "$dir/output")"
+  [ "$(cat "$dir/output")" = "merge-gate: merged $URL head=$HEAD" ] || fail "failed exit then MERGED: $(cat "$dir/output")"
+  pass 'nonzero merge exit that reads back MERGED reports merged'
+  dir=$(make_case merge-failed)
+  touch "$dir/merge-failed"
+  run_gate "$dir"
+  rc=$?
+  expect_code 1 "$rc" 'failed merge must refuse'
+  [ "$(cat "$dir/output")" = 'merge-gate: refused pinned merge command failed' ] || fail "failed merge: $(cat "$dir/output")"
+  pass 'nonzero merge exit without a landed readback refuses'
+}
+
 fm_test_run \
+  test_lowercase_branch_matches_ticket \
+  test_review_blocks_and_missing_patch_refuse \
+  test_failed_merge_command_reads_back \
   test_absent_switch_refuses \
   test_absent_config_refuses \
   test_clean_head_merges_once \

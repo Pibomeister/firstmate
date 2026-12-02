@@ -62,7 +62,7 @@ refuse() {
 [ "$#" -eq 2 ] || refuse 'usage: fm-merge-gate.sh <ticket-id> <PR URL>'
 TICKET_ID=$1
 PR_URL=$2
-for tool in jq gh-axi no-mistakes shasum sqlite3; do
+for tool in jq gh no-mistakes shasum sqlite3; do
   command -v "$tool" >/dev/null 2>&1 || refuse "missing $tool"
 done
 [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
@@ -76,7 +76,6 @@ jq -e '
   (.checks | type == "array" and length > 0 and all(type == "string" and length > 0)) and
   (.red_paths | type == "array" and length > 0 and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
   (.allowed_paths | type == "array" and length > 0 and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
-  (.binary_paths | type == "array" and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
   (.green_max_lines | type == "number" and . == floor and . > 0 and . <= 400) and
   (.green_max_files | type == "number" and . == floor and . > 0 and . <= 10) and
   (.yellow_max_lines | type == "number" and . == floor and . > 0 and . <= 100) and
@@ -156,7 +155,7 @@ jq -e --arg head "$HEAD" --arg run "$RUN_ID" '
 ' "$VERIFY_FILE" >/dev/null 2>&1 || refuse 'verify receipt failed or stale'
 
 api_read() {
-  gh-axi api --full "$1" 2>/dev/null || return 1
+  gh api "$1" 2>/dev/null || return 1
 }
 PR_API="/repos/$REPO/pulls/$PR_NUMBER"
 pr=$(api_read "$PR_API") || refuse 'PR read failed'
@@ -164,7 +163,7 @@ pr_shape() {
   jq -e --arg head "$HEAD" --arg id "$TICKET_ID" --arg run "$RUN_ID" --arg base "$BASE_BRANCH" --arg close "$CLOSE_WORD" '
     .state == "open" and .draft == false and .mergeable == true and
     .base.ref == $base and .head.sha == $head and
-    (.head.ref | test("(^|/)" + $id + "(-|$)")) and
+    (.head.ref | test("(^|/)" + $id + "(-|$)"; "i")) and
     (.title | endswith("(" + $id + ")")) and
     (.body | type == "string" and test("(^|\\n)" + $close + " " + $id + "(\\n|$)")) and
     (.body | contains("no-mistakes-run: " + $run)) and
@@ -197,13 +196,11 @@ while IFS= read -r encoded; do
   if printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].red_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1; then
     refuse 'red path in diff'
   fi
-  if ! printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].binary_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1; then
-    [ "$patch" != null ] || refuse 'missing textual diff'
-  fi
+  [ "$patch" != null ] || refuse 'missing textual diff'
   case "$status" in added | modified) ;; *) refuse 'deletion or rename in diff' ;; esac
   [ "$previous" = null ] || refuse 'renamed path in diff'
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
-  if [ "$patch" != null ] && printf '%s' "$patch" | grep -Eiq '(^|[^A-Za-z])(DELETE[[:space:]]+FROM|TRUNCATE|DROP[[:space:]]+TABLE)([^A-Za-z]|$)'; then
+  if printf '%s' "$patch" | grep -Eiq '(^|[^A-Za-z])(DELETE[[:space:]]+FROM|TRUNCATE|DROP[[:space:]]+TABLE)([^A-Za-z]|$)'; then
     refuse 'deletion SQL in diff'
   fi
 done < <(printf '%s' "$files" | jq -r '.[] | @base64')
@@ -232,7 +229,11 @@ case "$steps" in [0-9]*'|1|0|0') [ "${steps%%|*}" -ge 9 ] || refuse 'pipeline st
 
 "$SCRIPT_DIR/fm-merge-review.sh" covers "$PR_URL" >/dev/null 2>&1 || refuse 'merge review not configured'
 review=$("$SCRIPT_DIR/fm-merge-review.sh" check "$PR_URL" --head "$HEAD" 2>/dev/null) || refuse 'merge review not approved'
-[ "$review" = "merge-review: approved head=$HEAD" ] || refuse 'merge review verdict not approved'
+case "$review" in
+  *$'\n'*) refuse 'merge review verdict not approved' ;;
+  "merge-review: approved head=$HEAD "*" blocks=none "*) ;;
+  *) refuse 'merge review verdict not approved' ;;
+esac
 
 read_vetoes() {
   local reviews comments inline
@@ -258,18 +259,19 @@ now=$(read_switch)
 [ "$now" = "$switch" ] || refuse 'automerge changed before merge'
 [ "$(shasum -a 256 "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
 [ "$(shasum -a 256 "$record_path" | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
-if ! merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
+merge_status=0
+merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
   FM_PR_MERGE_AUTOMERGE_RECORD="$record_path" FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$record_hash" \
-  "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>/dev/null); then
-  refuse 'pinned merge command failed'
-fi
-if printf '%s\n' "$merged" | grep -Fq "verified: $PR_URL is merged (state=MERGED, merged=true,"; then
+  "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>&1) || merge_status=$?
+readback="the merge command for $PR_URL failed, but the pull request reads back as state="
+if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is merged (state=MERGED, merged=true," -e "actionable: ${readback}MERGED, merged=true,"; then
   printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
   exit 0
 fi
-if printf '%s\n' "$merged" | grep -Fq "verified: $PR_URL is queued (state=OPEN, merged=false, isInMergeQueue=true)"; then
+if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is queued (state=OPEN, merged=false, isInMergeQueue=true)" -e "actionable: ${readback}OPEN, merged=false, isInMergeQueue=true"; then
   printf 'merge-gate: queued %s head=%s\n' "$PR_URL" "$HEAD"
   exit 3
 fi
+[ "$merge_status" -eq 0 ] || refuse 'pinned merge command failed'
 refuse 'merge outcome unreadable'
