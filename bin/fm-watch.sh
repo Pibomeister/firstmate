@@ -2419,7 +2419,7 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
 # or remote task is left to the ordinary stale path. Returns 0 when it ran and
 # queued a check wake, 1 when the window is out of scope or nothing ran.
 provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
-  local w=$1 task=$2 kind=$3 screen=$4 h=$5 seen judged class src out rc=0 line key now reason
+  local w=$1 task=$2 kind=$3 screen=$4 h=$5 seen judged class src out rc=0 line detail display key now reason
   case "$kind" in ship|scout) ;; *) return 1 ;; esac
   case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   seen="$STATE/$task.failover-seen"
@@ -2448,20 +2448,23 @@ provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
     FM_FAILOVER_DEADLINE=$((now + FAILOVER_WATCH_TIMEOUT - FAILOVER_WATCH_DEADLINE_MARGIN)) \
     fm_run_timed_fn "$FAILOVER_WATCH_TIMEOUT" bash "$SCRIPT_DIR/fm-failover.sh" worker "$task" \
     --reason "$class" --state "$STATE" </dev/null 2>&1) || rc=$?
-  line=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk '/^(switched|relaunched|none|bound|off|busy|skip) / { l = $0 } END { print substr(l, 1, 240) }')
-  triage_log "provider failover ($class from $src) rc=$rc: $task ${line:-no result line}"
+  line=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk '/^(switched|relaunched|none|bound|off|busy|skip) / { l = $0 } END { print l }')
+  display=${line:0:240}
+  detail=${line#* }
+  detail=${detail:0:240}
+  triage_log "provider failover ($class from $src) rc=$rc: $task ${display:-no result line}"
   fm_watch_now now
   key="failover-$task-$now"
   case "$rc" in
     0)
       case "$line" in
-        relaunched\ *waiting=usage-limit*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is on a usage-limit screen (${line#relaunched }) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again" ;;
-        relaunched\ *waiting=launch_screen*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, but the new session was not seen past its launch screen (${line#relaunched }) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again" ;;
-        relaunched\ *) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is waiting on a prompt (${line#relaunched }) - its local copy, branch, and gates were kept; answer the prompt in its terminal rather than relaunching it again" ;;
-        *) reason="check: $task moved to the next runtime after a $class refusal from its provider (${line#switched }) - its local copy, branch, and gates were kept; reconcile its current state rather than relaunching it again" ;;
+        relaunched\ *waiting=usage-limit*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is on a usage-limit screen ($detail) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again" ;;
+        relaunched\ *waiting=launch_screen*|relaunched\ *launch=unverified*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, but the new session was not seen past its launch screen ($detail) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again" ;;
+        relaunched\ *) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is waiting on a prompt ($detail) - its local copy, branch, and gates were kept; answer the prompt in its terminal rather than relaunching it again" ;;
+        *) reason="check: $task moved to the next runtime after a $class refusal from its provider ($detail) - its local copy, branch, and gates were kept; reconcile its current state rather than relaunching it again" ;;
       esac ;;
-    1) reason="check: $task stopped on a $class refusal from its provider and no runtime in the failover order took over (${line:-no result line}) - relaunch it by hand on an available runtime, or queue it until the limit resets" ;;
-    3) reason="check: $task stopped on a $class refusal from its provider again, and automatic failover paused at its attempt bound (${line:-no result line}) - recover it by hand" ;;
+    1) reason="check: $task stopped on a $class refusal from its provider and no runtime in the failover order took over (${display:-no result line}) - relaunch it by hand on an available runtime, or queue it until the limit resets" ;;
+    3) reason="check: $task stopped on a $class refusal from its provider again, and automatic failover paused at its attempt bound (${display:-no result line}) - recover it by hand" ;;
     5) rm -f "$seen"; return 1 ;;
     6) return 1 ;;
     *) reason="check: $task stopped on a $class refusal from its provider and its automatic failover failed (exit $rc): $(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk 'NF { l = $0 } END { print substr(l, 1, 240) }') - recover it by hand, and check for unlanded work before any cleanup" ;;

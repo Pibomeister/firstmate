@@ -1132,7 +1132,34 @@ test_decided_scenarios() {
   pass 'decisions: auth and crashed escalate, model refusals fail over, nudges expire, every failover exit maps, skipped targets are recorded'
 }
 
+
+test_complete_failover_result() {
+  local id label state result expected report
+  id=$(printf '%064d' 1)
+  label=$(printf '%060d' 2)
+  for state in waiting=usage-limit waiting=launch_screen launch=unverified waiting=trust; do
+    reset_lab
+    make_worker "$id" api-error.screen
+    jev_says api_error 0.9
+    result="relaunched task=$id from=$label to=$label reason=api_error $state"
+    FM_TEST_FO_LINE="$result" sw check "$id"
+    FM_TEST_FO_LINE="$result" sw check "$id"
+    case "$state" in
+      waiting=usage-limit) expected='do not type into that usage-limit pane' ;;
+      waiting=trust) expected='answer the prompt in its terminal' ;;
+      *) expected='check its terminal' ;;
+    esac
+    report=$(cat "$LAB/state/stall-watch"/.report.*)
+    assert_contains "$report" "$expected" "stall watcher classification uses the complete $state result"
+    if [ "$state" != waiting=trust ]; then
+      assert_not_contains "$report" 'answer the prompt' "stall watcher never invents a prompt for $state"
+    fi
+  done
+  pass 'stall watcher classifies complete failover protocol lines before shortening detail'
+}
+
 fm_test_run \
+  test_complete_failover_result \
   test_screen_redacts_secrets_and_paths \
   test_deterministic_pass_skips_the_model \
   test_rendered_activity_is_not_a_rule \

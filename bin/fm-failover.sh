@@ -66,12 +66,12 @@
 # Output: one `candidate runtime=<label> ...` line per evaluated runtime, then
 # `switched task=<id> from=<label> to=<label> reason=<class>`, or `none ...`.
 # After a worker relaunch the new screen is read for up to
-# FM_FAILOVER_SETTLE_SECS (45s, every FM_FAILOVER_SETTLE_POLL 3s; 0 skips it):
+# FM_FAILOVER_SETTLE_SECS (45s, every FM_FAILOVER_SETTLE_POLL 3s):
 # a session still on a prompt, on a usage-limit auto-wait footer, on an empty
 # screen, or on a boot spinner is reported as
 # `relaunched task=<id> from=<label> to=<label> reason=<class> waiting=<kind>`
 # instead of `switched`, with exit 0, because the runtime did change; a screen
-# that could not be read adds `launch=unverified` to `switched`; a new session
+# that could not be read adds `launch=unverified` to `relaunched`; a new session
 # proven gone is `failed ... rc=launch_gone` and no switch. No key is pressed.
 # Exit 0 on a switch, 1 when no runtime took over,
 # 2 for a usage or configuration error, 3 when the attempt bound holds
@@ -572,7 +572,7 @@ launch_screen() {
   t=$(fm_backend_resolve_selector "$1" "$STATE") || return 1
   b=$(fm_backend_of_selector "$1" "$t" "$STATE") || return 1
   label=$(fm_backend_expected_label_of_selector "$1" "$STATE" 2>/dev/null || true)
-  fm_backend_capture "$b" "$t" 60 "$label"
+  fm_backend_visible_capture "$b" "$t" "$label"
 }
 
 # launch_gone <task>: 0 only when the task's endpoint is proven gone.
@@ -605,9 +605,7 @@ launch_screen_empty() {  # <screen>
 }
 
 launch_screen_boot() {  # <screen>: a boot or spinner frame, not a started session
-  printf '%s\n' "$1" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eiq '(working|thinking|processing|connecting|retrying|loading|starting|esc to interrupt)' && return 0
-  case "$1" in *⠋*|*⠙*|*⠹*|*⠸*|*⠼*|*⠴*|*⠦*|*⠧*|*⠇*|*⠏*) return 0 ;; esac
-  return 1
+  printf '%s\n' "$1" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eiq '^[[:space:]]*((⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏)([[:space:]]|$)|(working|thinking|processing|connecting|retrying|loading|starting)([[:space:]]*(\.\.\.|…)|[[:space:]]*$)|((✻|✽|✶|✢|✳|·|•|\*)[[:space:]]+)(working|thinking|processing|connecting|retrying|loading|starting)([[:space:]]*(\.\.\.|…)|[[:space:]]*$|[[:space:]]+.*\(esc to interrupt\)))'
 }
 
 launch_screen_composer() {  # <screen>
@@ -616,8 +614,8 @@ launch_screen_composer() {  # <screen>
 
 # A relaunch that returned success proved a running agent, not a session past
 # its launch screen. launch_settle <task> <harness> reads the new screen every
-# FM_FAILOVER_SETTLE_POLL seconds (3) for up to FM_FAILOVER_SETTLE_SECS (45; 0
-# skips the check), never past FM_FAILOVER_DEADLINE. It sets LAUNCH to:
+# FM_FAILOVER_SETTLE_POLL seconds (3) for up to FM_FAILOVER_SETTLE_SECS (45),
+# never past FM_FAILOVER_DEADLINE. It sets LAUNCH to:
 #   waiting=<kind>  a prompt, a usage-limit auto-wait footer, an empty screen,
 #                   or a boot spinner showed on the last read. A prompt is any
 #                   dialog fm_wd_pane_dialog names, any screen
@@ -630,7 +628,7 @@ launch_screen_composer() {  # <screen>
 # Nothing is typed. A changed screen alone never counts as started, so a
 # boot frame that moves to an auto-wait footer, to an empty screen, or to
 # another spinner frame stays waiting.
-LAUNCH=ok
+LAUNCH=unverified
 settle_left() {  # <end>
   local left=$(( $1 - $(now) ))
   [ "$left" -ge 1 ] || return 1
@@ -639,14 +637,17 @@ settle_left() {  # <end>
 }
 launch_settle() {  # <task> <harness>
   local id=$1 h=$2 settle poll end left got screen first='' prev='' seen=0 moved=0 stable=0 clear=0 dialog verdict step miss=0
-  LAUNCH=ok
+  LAUNCH=unverified
   settle=$(int_or "${FM_FAILOVER_SETTLE_SECS:-}" 45)
   poll=$(int_or "${FM_FAILOVER_SETTLE_POLL:-}" 3)
-  [ "$settle" -gt 0 ] || return 0
+  if [ "$settle" -eq 0 ] && [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    LAUNCH=ok
+    return 0
+  fi
+  [ "$settle" -gt 0 ] || settle=45
   [ "$poll" -gt 0 ] || poll=1
   end=$(( $(now) + settle ))
   [ -z "$DEADLINE" ] || [ "$end" -le "$DEADLINE" ] || end=$DEADLINE
-  LAUNCH=unverified
   while :; do
     left=$(settle_left "$end") || return 0
     got=1
@@ -700,6 +701,9 @@ launch_settle() {  # <task> <harness>
         clear=0
       fi
     else
+      LAUNCH=unverified
+      clear=0
+      prev=''
       miss=$((miss + 1))
       [ "$miss" -lt 3 ] || return 0
     fi
@@ -714,7 +718,7 @@ launch_result() {
   case "$LAUNCH" in
     ok) printf 'switched task=%s from=%s to=%s reason=%s\n' "$1" "$2" "$3" "$4" ;;
     waiting=*) printf 'relaunched task=%s from=%s to=%s reason=%s %s\n' "$1" "$2" "$3" "$4" "$LAUNCH" ;;
-    *) printf 'switched task=%s from=%s to=%s reason=%s launch=unverified\n' "$1" "$2" "$3" "$4" ;;
+    *) printf 'relaunched task=%s from=%s to=%s reason=%s launch=unverified\n' "$1" "$2" "$3" "$4" ;;
   esac
 }
 

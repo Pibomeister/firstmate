@@ -61,6 +61,7 @@ if [ -n "${FM_TEST_CONTROL_PUBLISH_GEN:-}" ]; then
 fi
 rc=$(printf '%s' "${FM_TEST_CONTROL_RCS:-0}" | cut -d, -f"$n")
 [ "${rc:-0}" = 0 ] || { echo "error: ${FM_TEST_CONTROL_MSG:-relaunch refused for the test}" >&2; exit "$rc"; }
+[ -z "${FM_TEST_CONTROL_DELAY:-}" ] || sleep "$FM_TEST_CONTROL_DELAY"
 echo "relaunched $1"
 SH
 cat > "$DELEGATES/fm-handoff-launch.sh" <<'SH'
@@ -938,7 +939,7 @@ test_worker_relaunch_launch_screen_is_not_switched() {
   printf '%s\n' 'Read the brief and started on the parser.' '' '❯ ' "You've hit your usage limit. Continuing automatically at 5pm" > "$SCREENS/w9.later"
   ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; cp "$SCREENS/w9.later" "$SCREENS/w9.screen" ) &
   local swap=$!
-  FM_FAILOVER_SETTLE_SECS=4 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
   kill "$swap" 2>/dev/null || true
   wait "$swap" 2>/dev/null || true
   expect_code 0 "$RC" "a relaunch onto an auto-wait footer is a runtime change: $OUT"
@@ -952,7 +953,7 @@ test_worker_relaunch_launch_screen_is_not_switched() {
   printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
   ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; : > "$SCREENS/w9.screen" ) &
   swap=$!
-  FM_FAILOVER_SETTLE_SECS=4 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
   kill "$swap" 2>/dev/null || true
   wait "$swap" 2>/dev/null || true
   expect_code 0 "$RC" "a relaunch onto an empty screen is a runtime change: $OUT"
@@ -968,7 +969,7 @@ test_worker_relaunch_launch_screen_is_not_switched() {
   ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done
     i=0; while [ "$i" -lt 30 ]; do cp "$SCREENS/w9.b" "$SCREENS/w9.screen"; sleep 0.4; cp "$SCREENS/w9.a" "$SCREENS/w9.screen"; sleep 0.4; i=$((i + 1)); done ) &
   swap=$!
-  FM_FAILOVER_SETTLE_SECS=4 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
   kill "$swap" 2>/dev/null || true
   wait "$swap" 2>/dev/null || true
   expect_code 0 "$RC" "a relaunch onto a changing spinner is a runtime change: $OUT"
@@ -988,7 +989,7 @@ You've hit your usage limit.
 
 Enter to confirm · Esc to cancel
 SCREEN
-  FM_FAILOVER_SETTLE_SECS=3 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  FM_FAILOVER_SETTLE_SECS=8 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
   expect_code 0 "$RC" "a relaunch onto a usage-limit picker is a runtime change: $OUT"
   assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=usage-limit' 'a usage-limit picker waits as usage-limit'
   assert_not_contains "$OUT" 'switched task=w9' 'a usage-limit picker is not reported as switched'
@@ -998,16 +999,68 @@ SCREEN
   rm -f "$SCREENS"/*
   make_worker w9 claude
   printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
-  printf '%s\n' 'Read the brief and started on the parser.' '' '❯ ' '  ? for shortcuts' > "$SCREENS/w9.later"
+  printf '%s\n' 'Finished working on the parser.' 'The spinner glyph ⠋ is transcript content.' '' '❯ ' '  ? for shortcuts' > "$SCREENS/w9.later"
   ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; cp "$SCREENS/w9.later" "$SCREENS/w9.screen" ) &
   swap=$!
-  FM_FAILOVER_SETTLE_SECS=6 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
   kill "$swap" 2>/dev/null || true
   wait "$swap" 2>/dev/null || true
   expect_code 0 "$RC" "a relaunch that reaches its composer: $OUT"
   assert_equals 'switched task=w9 from=claude to=codex reason=rate_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" 'a session past its launch screen is switched'
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  expect_code 0 "$RC" "an unreadable replacement is still a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit launch=unverified' 'failed captures never prove startup'
+  assert_not_contains "$OUT" 'switched task=w9' 'an unreadable replacement is not switched'
+
+  reset_lab
+  make_worker w9 claude
+  FM_TEST_CONTROL_PUBLISH_GEN=s2.w9 FM_TEST_CONTROL_PUBLISH_HARNESS=codex FM_TEST_CONTROL_DELAY=15 FM_FAILOVER_DEADLINE=$(( $(date +%s) + 15 )) FM_FAILOVER_MIN_RELAUNCH_SECS=1 FM_FAILOVER_SETTLE_SECS=12 fo worker w9 --reason rate_limit
+  expect_code 0 "$RC" "a replacement published at the deadline: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit launch=unverified' 'an exhausted reading budget never proves startup'
+  assert_not_contains "$OUT" 'switched task=w9' 'a deadline-limited replacement is not switched'
   rm -f "$SCREENS"/*
   pass 'worker relaunch: an auto-wait footer, an empty screen, a changing spinner, and a usage-limit picker are relaunched not switched; a session that reaches its composer is switched'
+}
+
+
+test_watcher_preserves_complete_failover_result() {
+  local id label state result expected rc report
+  id=$(printf '%064d' 1)
+  label=$(printf '%060d' 2)
+  for state in waiting=usage-limit waiting=launch_screen launch=unverified waiting=trust; do
+    reset_lab
+    make_worker "$id" claude
+    result="relaunched task=$id from=$label to=$label reason=rate_limit $state"
+    case "$state" in
+      waiting=usage-limit) expected='do not type into that usage-limit pane' ;;
+      waiting=trust) expected='answer the prompt in its terminal' ;;
+      *) expected='check its terminal' ;;
+    esac
+    rc=0
+    bash -c '
+      . "$1/bin/fm-watch.sh"
+      result=$3
+      bash() {
+        if [ "${1:-}" = "$SCRIPT_DIR/fm-failover.sh" ]; then
+          printf "%s\n" "$result"
+        else
+          command bash "$@"
+        fi
+      }
+      wake() { :; }
+      provider_failover_check test:worker "$2" ship "API Error: 429 rate limit" frame
+    ' _ "$ROOT" "$id" "$result" || rc=$?
+    expect_code 0 "$rc" "watcher accepted the $state result"
+    report=$(cat "$LAB/state/.wake-queue")
+    assert_contains "$report" "$expected" "watcher classification uses the complete $state result"
+    if [ "$state" != waiting=trust ]; then
+      assert_not_contains "$report" 'answer the prompt' "watcher never invents a prompt for $state"
+    fi
+  done
+  pass 'watcher classifies complete failover protocol lines before shortening detail'
 }
 
 fm_test_run \
@@ -1025,4 +1078,5 @@ fm_test_run \
   test_watcher_moves_an_idle_refused_captain_in_one_poll \
   test_watch_bounds_stay_inside_the_stale_grace \
   test_worker_account_identity_is_its_config_root \
-  test_worker_relaunch_launch_screen_is_not_switched
+  test_worker_relaunch_launch_screen_is_not_switched \
+  test_watcher_preserves_complete_failover_result
