@@ -91,7 +91,7 @@ The report call is bounded at 30s, three times the default 10s per-channel notif
 When `send` is `failed` or `pending`, or the call times out, the status file names that state.
 The gate does not re-send an already-appended row, so that gap repeats until the mapped state changes; there is still only one page per transition.
 When `mode` is `dry-run`, it still writes the verdict file and does not send a page.
-A dry-run hold gap is recorded only for an exception state (`dead` or `unconfirmed-past-one-pass`) that differs from the last held state.
+A dry-run hold gap is recorded every pass while an exception state (`dead` or `unconfirmed-past-one-pass`) persists, the same way a failed send stays visible.
 Routine states emit nothing.
 A pass that sees the same mapped state as the last reported ledger row reports nothing unless a previous send of that state failed or is still pending.
 A second consecutive `unconfirmed` is reported as `unconfirmed-past-one-pass`.
@@ -497,7 +497,7 @@ An absent file means dry-run on the owner home alone.
 | `quota-guard-window-until` | `08:00` | Local time the night window ends when `quota-guard-window-secs` is empty |
 | `quota-guard-timeout-secs` | `300` | Bound on one quota guard call |
 | `memory-guard` | `on` | `off` stops the host memory and swap sample on each pass |
-| `health-verdict` | `off` | `on` runs `bin/fm-health-verdict.sh --write` for each watched home on every `once` pass and, when `mode` is `act`, reports a verdict transition to `bin/fm-escalate.sh` without `--wake` through the owner home's alert config. Dry-run writes the file and records that a page was held for an exception state; it does not send a page |
+| `health-verdict` | `off` | `on` runs `bin/fm-health-verdict.sh --write` for each watched home on every `once` pass and, when `mode` is `act`, reports a verdict transition to `bin/fm-escalate.sh` without `--wake` through the owner home's alert config. Dry-run writes the file and records that a page was held every pass while an exception state persists; it does not send a page |
 | `issue-repo` | none | `owner/repo` for self-heal issues; empty reports a gap instead |
 | `interval-secs` | `120` | Seconds between passes in `run` |
 | `frozen-secs` | `900` | Quiet time that counts as frozen |

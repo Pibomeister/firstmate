@@ -8050,6 +8050,17 @@ hv_kill_lock() {
   while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
 }
 
+# hv_revive_lock: start a new lock holder so a later pass can read live again.
+hv_revive_lock() {
+  ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
+  LOCKPID=$(cat "$H/lockpid")
+  LOCK_PIDS="$LOCK_PIDS $LOCKPID"
+  printf '%s\n' "$LOCKPID" > "$H/state/.lock"
+  jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+}
+
 # enable_monitor_unit: install this home's monitor unit and a PATH-local
 # launchctl/systemctl fake so manager-status reads enabled. The fake lives
 # outside FAKEBIN so test_manager_units is unchanged.
@@ -8200,15 +8211,32 @@ EOF
     "dry-run records that a page was held for dead"
   FM_ESCALATE_DELIVER="$stub" run_wd_hv 40 once --dry-run >/dev/null 2>&1 \
     || fail "the repeat dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run repeats the hold gap while dead persists"
+  hv_revive_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 60 once --dry-run >/dev/null 2>&1 \
+    || fail "the revived dry-run pass failed"
   assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
-    "dry-run holds once per exception transition"
-  FM_ESCALATE_DELIVER="$stub" run_wd_hv 60 once >/dev/null 2>&1 \
+    "the hold gap clears when the state returns to a routine verdict"
+  hv_force_unconfirmed
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 80 once --dry-run >/dev/null 2>&1 \
+    || fail "the unconfirmed dry-run pass failed"
+  assert_equals unconfirmed "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live mismatched instance records verdict=unconfirmed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run emits no hold gap for routine unconfirmed"
+  hv_kill_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 100 once --dry-run >/dev/null 2>&1 \
+    || fail "the second dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run gaps again on a second dead episode"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 120 once >/dev/null 2>&1 \
     || fail "the act dead pass failed"
   [ -s "$H/delivered.log" ] || fail "act did not deliver a page"
   n=$(hv_dead_escalates)
   [ -n "$n" ] || n=0
   assert_equals 1 "$n" "act escalates the dead transition"
-  pass "dry-run holds once per exception; routine states emit nothing; act delivers"
+  pass "dry-run repeats the hold gap while an exception persists; routine states emit nothing; act delivers"
 }
 
 test_health_verdict_failed_delivery_gaps_without_double_page() {

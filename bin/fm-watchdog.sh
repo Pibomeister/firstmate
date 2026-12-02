@@ -76,10 +76,9 @@
 #                                bin/fm-escalate.sh without --wake when mode is
 #                                act, using the owner home's config/wedge-alarm.
 #                                Dry-run writes the file and records that a
-#                                page was held for an exception state; it does
-#                                not send a page.
-#   <watched home>/state/watchdog/health-verdict-held  last exception state
-#                                whose dry-run page was recorded as held.
+#                                page was held for an exception state, every
+#                                pass while that state persists; it does not
+#                                send a page.
 #   <watched home>/state/watchdog/health-verdict-undelivered  mapped state and
 #                                send= word when a report did not deliver.
 #
@@ -3223,7 +3222,11 @@ wd_monitor_read() {  # <home>
 wd_health_ledger_state() {  # <home>
   local ledger=$1/state/incident-ledger.tsv
   [ -f "$ledger" ] || { printf '\n'; return 0; }
-  LC_ALL=C awk -F '\t' -v home="$1" '
+  # Same sanitization as _fm_incident_field: tabs/newlines to spaces, 600 chars.
+  # ENVIRON avoids awk -v backslash-escape processing of the path.
+  _FM_HV_HOME=$(printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-600) \
+  LC_ALL=C awk -F '\t' '
+    BEGIN { home = ENVIRON["_FM_HV_HOME"] "" }
     NF != 11 || $1 !~ /^t[0-9]+$/ || $2 !~ /^[0-9]+$/ { next }
     $3 != home || $4 != "health" || $5 != "health-verdict" { next }
     { last = $6 }
@@ -3238,7 +3241,7 @@ wd_health_ledger_state() {  # <home>
 # A missing verdict file seeds the consecutive-unconfirmed count from that
 # last reported state, so a lost file does not close an open past-one-pass
 # episode. Dry-run writes the file and records that a page was held for an
-# exception state that differs from the last held one; routine states emit
+# exception state every pass while that state persists; routine states emit
 # nothing. Act reports a transition through the owner home's config, the
 # same way the memory and quota guards use the owner config. The report call
 # is bounded at 30s, three times the default 10s per-channel notifier
@@ -3247,8 +3250,7 @@ wd_health_ledger_state() {  # <home>
 # repeats until the mapped state changes. A failed write or report never
 # stops the pass.
 wd_health_verdict_pass() {  # <home>
-  local home=$1 prev='' prevline line new mapped rc=0 last out send trans held='' undel_state='' undel_send=''
-  local heldf="$1/state/watchdog/health-verdict-held"
+  local home=$1 prev='' prevline line new mapped rc=0 last out send trans undel_state='' undel_send=''
   local undelf="$1/state/watchdog/health-verdict-undelivered"
   [ "$(cfg health-verdict off)" = on ] || return 0
   last=$(wd_health_ledger_state "$home")
@@ -3278,6 +3280,15 @@ wd_health_verdict_pass() {  # <home>
   if [ "$new" = unconfirmed ] && [ "$prev" = unconfirmed ]; then
     mapped=unconfirmed-past-one-pass
   fi
+  if [ "$(wd_mode)" != act ]; then
+    rm -f "$undelf"
+    case "$mapped" in
+      dead|unconfirmed-past-one-pass)
+        wd_gap "health verdict page held by dry-run"
+        ;;
+    esac
+    return 0
+  fi
   if [ -f "$undelf" ]; then
     read -r undel_state undel_send < "$undelf" || true
   fi
@@ -3287,20 +3298,6 @@ wd_health_verdict_pass() {  # <home>
     fi
     return 0
   fi
-  if [ "$(wd_mode)" != act ]; then
-    rm -f "$undelf"
-    case "$mapped" in
-      dead|unconfirmed-past-one-pass) ;;
-      *) rm -f "$heldf"; return 0 ;;
-    esac
-    [ -f "$heldf" ] && IFS= read -r held < "$heldf" || true
-    [ "$held" = "$mapped" ] && return 0
-    wd_gap "health verdict page held by dry-run"
-    mkdir -p "$home/state/watchdog" 2>/dev/null || true
-    printf '%s\n' "$mapped" > "$heldf"
-    return 0
-  fi
-  rm -f "$heldf"
   rc=0
   # 30s is three times the default 10s per-channel notifier timeout.
   out=$(fm_run_timed 30 env -u FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE="$OWNER_HOME/config" \
