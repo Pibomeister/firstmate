@@ -91,6 +91,11 @@ export FM_FAILOVER_TEST_BIN="$DELEGATES" FM_TEST_QUOTA="$QUOTA" FM_TEST_SCRIPT_R
 export PATH="$FAKEBIN:$PATH"
 unset FM_BACKEND QUOTA_AXI_SNAPSHOT CLAUDE_CONFIG_DIR FM_CONTROL_BIN FM_TEST_CONTROL_RCS FM_TEST_CONTROL_MSG
 unset FM_TEST_HANDOFF_RC FM_FAILOVER_TEST_HARNESS FM_FAILOVER_TEST_LOCK_OWNER
+# The new session's screen comes from this directory; the launch check is off
+# unless a test turns it on.
+SCREENS="$TMP_ROOT/screens"
+mkdir -p "$SCREENS"
+export FM_FAILOVER_TEST_SCREENS="$SCREENS" FM_FAILOVER_SETTLE_SECS=0 FM_FAILOVER_SETTLE_POLL=1
 
 # quota_fixture <provider> <five-hour-left> <weekly-left> [runway]: one
 # snapshot both readers accept, the verdict reader and the preflight's
@@ -714,6 +719,16 @@ test_watcher_moves_an_idle_refused_ship_in_one_poll() {
   assert_contains "$(cat "$dir/watch.out")" 'check: fo moved to the next runtime after a usage_limit refusal' \
     'adjacent usage-limit and reset lines move the ship on its first idle poll'
 
+  dir=$(watch_case watch-usage-limit-waiting $'You\047ve hit your usage limit.\nResets at 3pm\n\n❯ \n  ⏵⏵ auto mode on')
+  printf '%s\n' 'Read the brief and started on the parser.' '' '❯ ' "You've hit your usage limit. Continuing automatically at 5pm" > "$SCREENS/fo.screen"
+  watch_once "$dir" FM_FAILOVER_SETTLE_SECS=3 FM_FAILOVER_SETTLE_POLL=1
+  assert_contains "$(cat "$dir/watch.out")" 'do not type into that usage-limit pane' \
+    'a replacement on a usage-limit screen wakes without telling a person to type into it'
+  assert_not_contains "$(cat "$dir/watch.out")" 'answer the prompt' \
+    'a usage-limit replacement is never reported with answer-the-prompt wording'
+  assert_contains "$(cat "$dir/watch.out")" 'waiting=usage-limit' 'the usage-limit replacement names its wait'
+  rm -f "$SCREENS/fo.screen"
+
   dir=$(watch_case watch-recovered $'API Error: Request rejected (429)\nRetrying in 1 second...\nRequest succeeded\n\n❯ \n  ⏵⏵ auto mode on')
   watch_once "$dir" FM_WATCH_ONCE=1
   [ ! -e "$dir/control.calls" ] || fail 'a successful retry relaunched the worker from an old refusal'
@@ -912,6 +927,89 @@ test_worker_account_identity_is_its_config_root() {
   pass 'account identity: ordinary, the home config root, and a trailing slash are one account'
 }
 
+test_worker_relaunch_launch_screen_is_not_switched() {
+  # A changed screen alone is not a started session: boot to an auto-wait
+  # footer, boot to an empty screen, and a changing boot spinner all stay
+  # relaunched and waiting, never switched.
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
+  printf '%s\n' 'Read the brief and started on the parser.' '' '❯ ' "You've hit your usage limit. Continuing automatically at 5pm" > "$SCREENS/w9.later"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; cp "$SCREENS/w9.later" "$SCREENS/w9.screen" ) &
+  local swap=$!
+  FM_FAILOVER_SETTLE_SECS=4 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a relaunch onto an auto-wait footer is a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=usage-limit' 'an auto-wait footer waits as usage-limit'
+  assert_not_contains "$OUT" 'switched task=w9' 'an auto-wait footer is not reported as switched'
+  expect_code 1 "$(control_calls)" 'no second runtime is tried for an auto-wait session'
+
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; : > "$SCREENS/w9.screen" ) &
+  swap=$!
+  FM_FAILOVER_SETTLE_SECS=4 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a relaunch onto an empty screen is a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=launch_screen' 'an empty screen waits on its launch screen'
+  assert_not_contains "$OUT" 'switched task=w9' 'an empty screen is not reported as switched'
+
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.a"
+  printf '%s\n' '⠙ Loading the new session' > "$SCREENS/w9.b"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done
+    i=0; while [ "$i" -lt 30 ]; do cp "$SCREENS/w9.b" "$SCREENS/w9.screen"; sleep 0.4; cp "$SCREENS/w9.a" "$SCREENS/w9.screen"; sleep 0.4; i=$((i + 1)); done ) &
+  swap=$!
+  FM_FAILOVER_SETTLE_SECS=4 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a relaunch onto a changing spinner is a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=launch_screen' 'a changing spinner waits on its launch screen'
+  assert_not_contains "$OUT" 'switched task=w9' 'a changing spinner is not reported as switched'
+
+  # A usage-limit picker waits as usage-limit, so its relays never tell a
+  # person to answer that prompt.
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  cat > "$SCREENS/w9.screen" <<'SCREEN'
+You've hit your usage limit.
+
+❯ 1. Wait until reset
+  2. Switch accounts
+
+Enter to confirm · Esc to cancel
+SCREEN
+  FM_FAILOVER_SETTLE_SECS=3 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  expect_code 0 "$RC" "a relaunch onto a usage-limit picker is a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=usage-limit' 'a usage-limit picker waits as usage-limit'
+  assert_not_contains "$OUT" 'switched task=w9' 'a usage-limit picker is not reported as switched'
+
+  # A session that moves past its boot frame to its composer is switched.
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
+  printf '%s\n' 'Read the brief and started on the parser.' '' '❯ ' '  ? for shortcuts' > "$SCREENS/w9.later"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; cp "$SCREENS/w9.later" "$SCREENS/w9.screen" ) &
+  swap=$!
+  FM_FAILOVER_SETTLE_SECS=6 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a relaunch that reaches its composer: $OUT"
+  assert_equals 'switched task=w9 from=claude to=codex reason=rate_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" 'a session past its launch screen is switched'
+  rm -f "$SCREENS"/*
+  pass 'worker relaunch: an auto-wait footer, an empty screen, a changing spinner, and a usage-limit picker are relaunched not switched; a session that reaches its composer is switched'
+}
+
 fm_test_run \
   test_refusal_detector \
   test_stop_failure_record \
@@ -926,4 +1024,5 @@ fm_test_run \
   test_watcher_moves_an_idle_refused_ship_in_one_poll \
   test_watcher_moves_an_idle_refused_captain_in_one_poll \
   test_watch_bounds_stay_inside_the_stale_grace \
-  test_worker_account_identity_is_its_config_root
+  test_worker_account_identity_is_its_config_root \
+  test_worker_relaunch_launch_screen_is_not_switched

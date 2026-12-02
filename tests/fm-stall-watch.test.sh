@@ -63,8 +63,9 @@ printf '%s ' "$@" > "$FM_TEST_LOGS/failover.argv.$n"
 printf '%s\n' "${FM_CAPTAIN_WATCHER_FAILOVER:-unset}" > "$FM_TEST_LOGS/failover.captain-env.$n"
 rc=${FM_TEST_FO_RC:-0}
 if [ "${FM_TEST_FO_SILENT:-0}" != 1 ]; then
-  [ "$rc" != 0 ] || echo "switched task=${2:-captain} from=claude to=codex reason=${4:-x}"
-  [ "$rc" != 1 ] || echo "none task=${2:-captain} reason=no_eligible_runtime"
+  if [ -n "${FM_TEST_FO_LINE:-}" ]; then echo "$FM_TEST_FO_LINE";
+  elif [ "$rc" = 0 ]; then echo "switched task=${2:-captain} from=claude to=codex reason=${4:-x}";
+  elif [ "$rc" = 1 ]; then echo "none task=${2:-captain} reason=no_eligible_runtime"; fi
 fi
 exit "$rc"
 SH
@@ -1064,6 +1065,14 @@ test_decided_scenarios() {
     assert_contains "$OUT" 'action=failover-switched' "a model-judged $r fails over"
   done
   assert_equals "worker m-billing --reason billing --state $LAB/state " "$(cat "$LOGS/failover.argv.3")" 'the worker failover carries the class'
+
+  make_worker ul1 api-error.screen
+  jev_says api_error 0.9
+  FM_TEST_FO_LINE='relaunched task=ul1 from=claude to=codex reason=api_error waiting=usage-limit' sw check ul1
+  FM_TEST_FO_LINE='relaunched task=ul1 from=claude to=codex reason=api_error waiting=usage-limit' sw check ul1
+  assert_contains "$OUT" 'action=failover-switched' 'a usage-limit replacement still counts as a runtime change'
+  assert_contains "$(cat "$LAB/state/stall-watch"/.report.*)" 'do not type into that usage-limit pane' 'a usage-limit replacement never tells a person to type into it'
+  assert_not_contains "$(cat "$LAB/state/stall-watch"/.report.*)" 'answer the prompt' 'a usage-limit replacement is never reported with answer-the-prompt wording'
 
   make_worker n1 stalled.screen
   jev_says idle_with_goals 0.9

@@ -625,6 +625,8 @@ A Claude worker's StopFailure hook, which `bin/fm-spawn.sh` installs, records th
 For any runtime, the watcher also reads a refusal row the idle screen shows, except after a Claude turn end its hook already recorded as something else, and judges each screen once.
 On the first idle poll with either verdict, the watcher relaunches the worker in its same local copy, branch, and validation gates on the first eligible runtime in cyclic order after its current one, through `bin/fm-control.sh <id> relaunch`, with a note that carries the task's newest status events.
 It wakes firstmate with a check naming the switch, or why no runtime took over.
+After a relaunch it reads the new session's screen for a short settle window: a session waiting on a launch prompt, a usage-limit screen, an empty screen, or a boot spinner is reported as relaunched and waiting rather than as switched, and a session that ended at launch is reported as a failed move.
+A usage-limit screen is never reported with wording that tells a person to type into that pane.
 A captain-held, remote, finished, or deliberately stopped task is left alone, and each task allows 3 attempts an hour.
 The whole failover call, every relaunch included, ends strictly inside the watcher's stale grace, so a slow failover never makes the watcher itself look stopped.
 

@@ -74,7 +74,7 @@ export FM_HOME="$LAB/home" FM_STATE_OVERRIDE="$LAB/home/state" FM_CONFIG_OVERRID
 export FM_DATA_OVERRIDE="$LAB/home/data" HOME="$LAB/user-home" PATH="$LAB/fakebin:$PATH"
 export TMUX="$SOCKET,$SERVER_PID,0" FM_SPAWN_NO_GUARD=1 FM_CONTROL_POLL=0.1
 export CLAUDE_CONFIG_DIR=''
-export FM_CONTROL_EXIT_WAIT=3 FM_CONTROL_LAUNCH_WAIT=5 FM_FAILOVER_RELAUNCH_TIMEOUT=30
+export FM_CONTROL_EXIT_WAIT=3 FM_CONTROL_LAUNCH_WAIT=5 FM_FAILOVER_RELAUNCH_TIMEOUT=30 FM_FAILOVER_SETTLE_SECS=0
 printf 'codex\n' > "$LAB/home/config/failover-order"
 
 out=$(bash "$ROOT/bin/fm-failover.sh" worker "$ID" --reason rate_limit 2>&1); rc=$?
