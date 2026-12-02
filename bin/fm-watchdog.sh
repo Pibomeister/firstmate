@@ -30,7 +30,8 @@
 # bin/fm-monitor-watchdog.sh; it changes none of them. It runs outside every
 # agent session, never in a terminal pane. docs/watchdog.md owns the behavior
 # contract (subjects, symptoms, the action ladder, hard boundaries, the status
-# file) and the config/watchdog keys. This header owns the commands and files.
+# file) and the config/watchdog keys, including health-verdict (default off).
+# This header owns the commands and files.
 #
 # Files, all under the owner home FM_HOME:
 #   config/watchdog              key=value configuration; absent means dry-run defaults.
@@ -69,6 +70,10 @@
 #                                row for each one it showed.
 #   <watched home>/state/monitor-status  one-line record of that home's monitor
 #                                unit status, rewritten atomically each pass and by monitor-read.
+#   <watched home>/state/health-verdict  one-line health verdict, rewritten each
+#                                once pass when config/watchdog health-verdict=on.
+#                                A verdict transition is reported to
+#                                bin/fm-escalate.sh without --wake.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
 # FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane, and
@@ -3199,6 +3204,53 @@ wd_monitor_read() {  # <home>
   return 1
 }
 
+# --- health verdict (bin/fm-health-verdict.sh) ----------------------------------
+
+# wd_health_verdict_pass <home>: when the owner config/watchdog key
+# health-verdict is on, write that home's verdict and report a transition to
+# the escalation gate without --wake. Off (the default) forks neither command.
+# Dry-run still writes and reports. It only skips pane typing.
+# A failed write or report is a gap and never stops the pass.
+wd_health_verdict_pass() {  # <home>
+  local home=$1 prev='' prevline line new mapped rc=0 last='' _id _epoch _h _subject signal state _rest
+  [ "$(cfg health-verdict off)" = on ] || return 0
+  if [ -f "$home/state/health-verdict" ]; then
+    IFS= read -r prevline < "$home/state/health-verdict" || true
+    case "$prevline" in
+      verdict=*) prev=${prevline#verdict=}; prev=${prev%% *} ;;
+    esac
+  fi
+  line=$(fm_run_timed 10 env -u FM_STATE_OVERRIDE FM_HOME="$home" \
+    bash "$SCRIPT_DIR/fm-health-verdict.sh" --home "$home" --write </dev/null 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    wd_gap "health verdict write failed (exit $rc)"
+    return 0
+  fi
+  case "$line" in
+    verdict=*) new=${line#verdict=}; new=${new%% *} ;;
+    *) return 0 ;;
+  esac
+  [ -n "$new" ] || return 0
+  mapped=$new
+  if [ "$new" = unconfirmed ] && [ "$prev" = unconfirmed ]; then
+    mapped=unconfirmed-past-one-pass
+  fi
+  if [ "$prev" = "$new" ]; then
+    [ "$mapped" = unconfirmed-past-one-pass ] || return 0
+    if [ -f "$home/state/incident-ledger.tsv" ]; then
+      while IFS=$'\t' read -r _id _epoch _h _subject signal state _rest || [ -n "${_id:-}" ]; do
+        [ "$_subject" = health ] && [ "$signal" = health-verdict ] && last=$state
+      done < "$home/state/incident-ledger.tsv"
+    fi
+    [ "$last" = unconfirmed-past-one-pass ] && return 0
+  fi
+  env -u FM_STATE_OVERRIDE FM_HOME="$home" FM_NOW="$(wd_now)" \
+    bash "$SCRIPT_DIR/fm-escalate.sh" report --subject health --signal health-verdict \
+    --state "$mapped" --text "$line" </dev/null >/dev/null 2>&1 || \
+    wd_gap "health verdict escalate failed"
+  return 0
+}
+
 # --- memory guard (bin/fm-memory-guard.sh) --------------------------------------
 
 # wd_memory_guard_pass: one host memory and swap sample per pass, never per
@@ -3242,6 +3294,7 @@ wd_once() {  # [home-filter]
     wd_score_activity
     WD_SYMPTOM=ok WD_RESTARTED=0
     wd_handle_subject
+    wd_health_verdict_pass "$home"
     # A home whose restart awaits pickup gets no action, quota checks included,
     # and the ledger is read again so that holds from the pass that starts it.
     if [ "$parent" = - ] && ! wd_home_awaits_restart "$home"; then

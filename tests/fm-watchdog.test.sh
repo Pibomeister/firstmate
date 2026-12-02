@@ -8020,6 +8020,121 @@ test_worker_permission_blocker_clears_on_a_human_step() {
   pass "human-only step: replacing a tool approval resolves its permission blocker without typing into the worker"
 }
 
+# hv_field <line> <name>: the value of name=value on a health-verdict line.
+hv_field() {
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"
+}
+
+# hv_dead_escalates: count of health-verdict dead escalate rows.
+hv_dead_escalates() {
+  awk -F '\t' '$5 == "health-verdict" && $6 == "dead" && $11 == "escalate"' \
+    "$H/state/incident-ledger.tsv" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# enable_monitor_unit: install this home's monitor unit and a PATH-local
+# launchctl/systemctl fake so manager-status reads enabled. The fake lives
+# outside FAKEBIN so test_manager_units is unchanged.
+enable_monitor_unit() {
+  local name
+  HV_FAKE_USER="$TMP_ROOT/mon-user-$CASE_N"
+  HV_FAKEBIN="$TMP_ROOT/mon-bin-$CASE_N"
+  mkdir -p "$HV_FAKE_USER/Library/LaunchAgents" "$HV_FAKE_USER/.config/systemd/user" "$HV_FAKEBIN"
+  name=$(FM_HOME="$H" bash "$ROOT/bin/fm-monitor-watchdog.sh" manager-name)
+  : > "$HV_FAKE_USER/Library/LaunchAgents/$name.plist"
+  : > "$HV_FAKE_USER/.config/systemd/user/$name.service"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$HV_FAKEBIN/launchctl"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$HV_FAKEBIN/systemctl"
+  chmod +x "$HV_FAKEBIN/launchctl" "$HV_FAKEBIN/systemctl"
+}
+
+restore_monitor_fakes() {
+  HV_FAKE_USER=''
+  HV_FAKEBIN=''
+}
+
+run_wd_hv() {  # <offset-secs> <args...>: once pass with the escalate deliver stub
+  local off=$1
+  shift
+  if [ -n "${HV_FAKEBIN:-}" ]; then
+    PATH="$HV_FAKEBIN:$PATH" HOME="$HV_FAKE_USER" XDG_CONFIG_HOME="$HV_FAKE_USER/.config" \
+      FM_ESCALATE_DELIVER=true run_wd "$off" "$@"
+  else
+    FM_ESCALATE_DELIVER=true run_wd "$off" "$@"
+  fi
+}
+
+test_health_verdict_off_writes_nothing() {
+  make_home $'Captain session\n> '
+  run_wd 0 once --dry-run >/dev/null 2>&1 || fail "the default once pass failed"
+  assert_absent "$H/state/health-verdict" "the default once pass writes no health-verdict file"
+  assert_absent "$H/state/incident-ledger.tsv" "the default once pass writes no incident ledger"
+  pass "health-verdict stays off unless config/watchdog sets it on"
+}
+
+test_health_verdict_on_writes_the_record() {
+  local rec
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "an enabled once pass failed"
+  assert_present "$H/state/health-verdict" "health-verdict=on writes the record"
+  rec=$(cat "$H/state/health-verdict")
+  case "$rec" in
+    verdict=*) ;;
+    *) fail "the record does not start with verdict=: $rec" ;;
+  esac
+  pass "health-verdict=on writes state/health-verdict on a once pass"
+}
+
+test_health_verdict_transition_escalates_once_without_wake() {
+  local n wake
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "the first enabled pass failed"
+  assert_present "$H/state/health-verdict" "the first pass writes the record"
+  kill "$LOCKPID" 2>/dev/null
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
+  run_wd_hv 20 once --dry-run >/dev/null 2>&1 || fail "the dead-lock pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a dead lock holder records verdict=dead"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the dead transition escalates once"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "the report does not enqueue an incident wake"
+  run_wd_hv 40 once --dry-run >/dev/null 2>&1 || fail "the repeat dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a repeat of the same dead verdict does not escalate again"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "a repeat still enqueues no incident wake"
+  pass "a health-verdict transition escalates once and never passes --wake"
+}
+
+test_health_verdict_idle_home_keeps_watcher_exemption() {
+  local now n
+  make_home $'Captain session\n> ' 'health-verdict=on
+watcher-stale-secs=120'
+  enable_monitor_unit
+  now=$(date +%s)
+  jq -n --arg t "$T" --arg s "$SID" --argjson e "$now" --argjson p "$LOCKPID" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, published_epoch:$e, stale_after_secs:3600,
+      primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+  : > "$H/state/.last-watcher-beat"
+  fm_touch_epoch "$((now - 300))" "$H/state/.last-watcher-beat"
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "the idle-home pass failed"
+  restore_monitor_fakes
+  assert_equals ok "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live lock with no open work and no away record reads ok"
+  assert_equals fresh "$(hv_field "$(cat "$H/state/health-verdict")" reason)" \
+    "an old watcher beat on that idle home is not watcher-stale"
+  n=0
+  if [ -f "$H/state/incident-ledger.tsv" ]; then
+    n=$(awk -F '\t' '$5 == "health-verdict" && $11 == "escalate"' \
+      "$H/state/incident-ledger.tsv" | wc -l | tr -d ' ')
+  fi
+  assert_equals 0 "$n" "the idle watcher exemption does not escalate"
+  pass "an idle home with an old watcher beat stays ok/fresh through the watchdog caller"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -8243,4 +8358,8 @@ fm_test_run \
   test_heartbeat_ignores_orphan_and_previous_owner_receipts \
   test_heartbeat_recovery_serializes_with_handoff_launch \
   test_heartbeat_recovery_respects_recent_wake_activity \
-  test_heartbeat_recovery_requires_a_known_activity_source
+  test_heartbeat_recovery_requires_a_known_activity_source \
+  test_health_verdict_off_writes_nothing \
+  test_health_verdict_on_writes_the_record \
+  test_health_verdict_transition_escalates_once_without_wake \
+  test_health_verdict_idle_home_keeps_watcher_exemption

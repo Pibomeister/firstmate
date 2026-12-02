@@ -84,6 +84,14 @@ The record hands the monitor unit's status on; the pass takes no action on it.
 When `FM_HOME=<home> bin/fm-watchdog.sh manager-status` does not print `manager: enabled`, a full locked session start runs the same read once, through `monitor-read`, and writes the same record.
 A lock-refused session start and a context re-emit write nothing.
 
+When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
+It reports a transition to `bin/fm-escalate.sh` without `--wake`.
+This write and report still run when `mode` is `dry-run`.
+A pass that sees the same verdict as the file already holds reports nothing.
+A second consecutive `unconfirmed` is reported as `unconfirmed-past-one-pass`.
+A missing monitor unit still reads `unknown`.
+[`escalation-gate.md`](escalation-gate.md) owns the incident keys.
+
 ## Symptoms and the action ladder
 
 Each home gets at most one symptom per pass, in this order.
@@ -482,6 +490,7 @@ An absent file means dry-run on the owner home alone.
 | `quota-guard-window-until` | `08:00` | Local time the night window ends when `quota-guard-window-secs` is empty |
 | `quota-guard-timeout-secs` | `300` | Bound on one quota guard call |
 | `memory-guard` | `on` | `off` stops the host memory and swap sample on each pass |
+| `health-verdict` | `off` | `on` runs `bin/fm-health-verdict.sh --write` for each watched home on every `once` pass and reports a verdict transition to `bin/fm-escalate.sh` without `--wake` |
 | `issue-repo` | none | `owner/repo` for self-heal issues; empty reports a gap instead |
 | `interval-secs` | `120` | Seconds between passes in `run` |
 | `frozen-secs` | `900` | Quiet time that counts as frozen |
