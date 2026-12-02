@@ -45,6 +45,7 @@ unset _FM_SESSION_LOCK_LIB_DIR
 # version-suffixed `muse-bin-<version>`, so only the bare name or that prefix
 # matches, never a substring such as amuse or musescore.
 # agy is anchored exactly too: its process name is the bare word `agy`.
+# Keep in sync with the case match in _fm_harness_process_matches_raw below.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^muse$|^muse-bin-|^agy$'
 
 # The same harnesses as exact executable names. Keep in sync with

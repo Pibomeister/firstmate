@@ -293,7 +293,7 @@ else
 fi
 
 heartbeat_json_str() {  # <string> -> JSON-quoted string (Bash 3.2 safe)
-  local s=$1
+  local LC_ALL=C s=$1
   case "$s" in
     *[$'\x01'-$'\x08'$'\x0b'$'\x0c'$'\x0e'-$'\x1f']*)
       jq -Rn --arg s "$s" '$s'
@@ -383,21 +383,21 @@ heartbeat_read_snapshot() {  # <dest-file>
 
 # Combined single-pass transcript scan for last_turn + used_tokens (exact
 # equivalent of tail -n 200 for last_turn and tail -n 400 for context tokens).
-# Prints "<timestamp>\t<epoch-or-empty>\t<tokens-or-empty>".
+# Prints "<timestamp>\x1f<epoch-or-empty>\x1f<tokens-or-empty>".
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_transcript_metrics() {  # <transcript>
   local transcript=$1
   [ -r "$transcript" ] || return 1
   tail -n 400 "$transcript" 2>/dev/null | jq -Rrs '
     (rtrimstr("\n") | split("\n")) as $lines
-    | ($lines[-200:] | map(try fromjson catch empty
-        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp // "") != ""))
+    | ($lines[-200:] | map(try fromjson catch empty | select(type == "object")
+        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp | type) == "string") and (.timestamp != ""))
         | .timestamp) | last // "") as $ts
     | ($ts | if . == "" then ""
         else ((sub("\\.[^Z]*Z$"; "Z") | (try fromdateiso8601 catch "")) | tostring) end) as $epoch
-    | ($lines | map(try fromjson catch empty
-        | if .type == "system" and .subtype == "compact_boundary" then ""
-          elif .type == "assistant" and (.message.usage | type) == "object" then
+    | ($lines | map(try fromjson catch empty | select(type == "object")
+        | if .type? == "system" and .subtype? == "compact_boundary" then ""
+          elif .type? == "assistant" and (.message | type) == "object" and (.message.usage | type) == "object" then
             ((.message.usage.input_tokens // 0) + (.message.usage.cache_read_input_tokens // 0) + (.message.usage.cache_creation_input_tokens // 0) | tostring)
           else empty end) | last // "") as $tok
     | "\($ts)\u001f\($epoch)\u001f\($tok)"
@@ -497,8 +497,8 @@ heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [
     rem_json='{"unknown":true,"reason":"harness showed no context text in its pane"}'
   else
     case "$percent" in
-      ''|*[!0-9.]*) rem_json=$(jq -nc --arg p "$percent" '{percent:($p | tonumber),source:"terminal"}') ;;
-      *) rem_json="{\"percent\":$percent,\"source\":\"terminal\"}" ;;
+      0|[1-9]|[1-9][0-9]|100) rem_json="{\"percent\":$percent,\"source\":\"terminal\"}" ;;
+      *) rem_json=$(jq -nc --arg p "$percent" '{percent:($p | tonumber),source:"terminal"}') ;;
     esac
   fi
   case "$derived" in
@@ -586,8 +586,16 @@ heartbeat_primary_json() {
     context_json=$(heartbeat_context_json primary "$transcript" "" "" "" "" "" "$_pt_preloaded" "$_pt_tok")
   fi
   local _pb_json _pt_json _ps_tid_json _ps_anc_json _ps_rec=false _pw_anc_json _pw_sid_json
-  [ -n "$backend" ] && _pb_json=$(heartbeat_json_str "$backend") || _pb_json='{"unknown":true,"reason":"no supervisor backend discovered"}'
-  [ -n "$target" ] && _pt_json=$(heartbeat_json_str "$target") || _pt_json='{"unknown":true,"reason":"no supervisor target discovered"}'
+  if [ -n "$backend" ]; then
+    _pb_json=$(heartbeat_json_str "$backend")
+  else
+    _pb_json='{"unknown":true,"reason":"no supervisor backend discovered"}'
+  fi
+  if [ -n "$target" ]; then
+    _pt_json=$(heartbeat_json_str "$target")
+  else
+    _pt_json='{"unknown":true,"reason":"no supervisor target discovered"}'
+  fi
   if [ -n "$session_id" ]; then
     _ps_tid_json=$(heartbeat_json_str "$session_id")
     _ps_rec=true
@@ -602,7 +610,11 @@ heartbeat_primary_json() {
     ''|*[!0-9]*) _pw_anc_json='{"unknown":true,"reason":"writer runs in no harness session"}' ;;
     *) _pw_anc_json=$((10#$writer_anchor)) ;;
   esac
-  [ -n "$writer_session" ] && _pw_sid_json=$(heartbeat_json_str "$writer_session") || _pw_sid_json='{"unknown":true,"reason":"writer has no trusted session id"}'
+  if [ -n "$writer_session" ]; then
+    _pw_sid_json=$(heartbeat_json_str "$writer_session")
+  else
+    _pw_sid_json='{"unknown":true,"reason":"writer has no trusted session id"}'
+  fi
   printf '{"terminal":{"backend":%s,"target":%s,"present":%s},"session":{"trusted_id":%s,"anchor_pid":%s,"recorded":%s},"writer":{"anchor_pid":%s,"session_id":%s},"last_turn":%s,"unread_inbox_age_seconds":%s,"composer_state":%s,"context_left":%s}\n' \
     "$_pb_json" "$_pt_json" "$present" "$_ps_tid_json" "$_ps_anc_json" "$_ps_rec" \
     "$_pw_anc_json" "$_pw_sid_json" "$turn_json" "$unread_inbox_age" \
@@ -741,8 +753,9 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
       if [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT"; then
         snap_loaded=1
       else
-        snap_head=$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")
-        if { [ -n "$known_sha" ] && [ "$snap_head" = "$known_sha" ]; } \
+        snap_head=$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head_sha)")
+        [ -n "$snap_head" ] || snap_head=$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")
+        if { [ -n "$known_sha" ] && [ -n "$snap_head" ] && [ "$snap_head" = "$known_sha" ]; } \
           || fm_run_timed_fn "$FM_HEARTBEAT_READ_TIMEOUT" fm_nm_head_matches_worktree "$wt" "$snap_head" 2>/dev/null </dev/null; then
           snap_loaded=1
         fi
@@ -809,8 +822,9 @@ heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree 
   fi
   if ! fm_nm_run_is_pipeline_owned_active "$out" \
     && ! { fm_nm_run_is_executing "$out" && [ "$daemon" != down ]; }; then
-    run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$out" head)")
-    if { [ -z "$known_sha" ] || [ "$run_head" != "$known_sha" ]; } \
+    run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$out" head_sha)")
+    [ -n "$run_head" ] || run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$out" head)")
+    if { [ -z "$known_sha" ] || [ -z "$run_head" ] || [ "$run_head" != "$known_sha" ]; } \
       && ! heartbeat_read "task $id run head" fm_nm_head_matches_worktree "$wt" "$run_head"; then
       heartbeat_unknown "no-mistakes run code identity unverified"
       return 0
@@ -1053,7 +1067,7 @@ heartbeat_collect_tasks() {
       ({state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null)} | tojson),
       ((.pr.head // (if .pr.url then u("PR head not recorded") else null end)) | tojson),
       ((.hints.open_decisions // u("open decisions not read")) | tojson)
-    ] | map(gsub("[\r\n\t]"; " ")) | join("\u001f")
+    ] | map(gsub("[\r\n\t\u001f]"; " ")) | join("\u001f")
   ' "$SNAPSHOT_FILE" > "$HEARTBEAT_WORK/task-fields" 2>/dev/null || return 0
   heartbeat_preload_nm_batch
   while IFS= read -r line; do
@@ -1340,10 +1354,21 @@ fi
 # Overlap quota-axi --json (low CPU, network wall latency, zero no-mistakes
 # interaction) with primary, task collection, and ready-pr discovery, after
 # fleet-snapshot's parallel fan-out finishes to avoid CPU contention.
-# Background fm_run_timed directly so HEARTBEAT_WEEKLY_PID holds its
-# TERM/INT/HUP forwarding trap and heartbeat_stop_weekly tears down the
-# entire timeout + quota-axi process group with no orphans.
-fm_run_timed "$FM_HEARTBEAT_QUOTA_TIMEOUT" quota-axi --json > "$HEARTBEAT_WEEKLY_FILE.raw" 2>/dev/null </dev/null &
+# Exec fm_exec_timed directly in the backgrounded subshell (or trap
+# fm_cancel_bash_timeout under the bash fallback) so heartbeat_stop_weekly
+# forwards TERM/INT/HUP cleanly across Bash 3.2, perl, external timeout, and
+# bash fallback mechanisms with no orphan quota-axi children.
+if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" != bash ] \
+  && { command -v perl >/dev/null 2>&1 || fm_external_timeout_path >/dev/null 2>&1; }; then
+  (
+    fm_exec_timed "$FM_HEARTBEAT_QUOTA_TIMEOUT" 1 quota-axi --json
+  ) > "$HEARTBEAT_WEEKLY_FILE.raw" 2>/dev/null </dev/null &
+else
+  (
+    trap 'fm_cancel_bash_timeout; exit 143' TERM INT HUP
+    fm_run_timed "$FM_HEARTBEAT_QUOTA_TIMEOUT" quota-axi --json
+  ) > "$HEARTBEAT_WEEKLY_FILE.raw" 2>/dev/null </dev/null &
+fi
 HEARTBEAT_WEEKLY_PID=$!
 
 if primary=$(heartbeat_primary_json); then

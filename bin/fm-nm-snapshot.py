@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Read-only no-mistakes SQLite status snapshot helper; invoked by bin/fm-nm-run-lib.sh."""
+"""Read-only no-mistakes SQLite status snapshot helper.
+
+Invoked by bin/fm-nm-run-lib.sh (load, overview, status-run, ci-log, batch) and
+bin/fm-ready-pr-discovery.sh (ready-pr-preload). Opens <NM_HOME>/state.sqlite
+strictly read-only (?mode=ro + PRAGMA query_only=ON) behind schema-version and
+required-column guards, validates every row before caching, writes private
+0600/0700 cache and preload artifacts without following symlinks, and exits
+non-zero on any guard, readability, or ambiguity failure so callers fail closed
+to the no-mistakes CLI.
+"""
 
 import datetime
 import fcntl
@@ -8,6 +17,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import time
 from contextlib import closing
 from pathlib import Path
@@ -404,19 +414,71 @@ def capture_repo_from_sqlite(db_real: str, expected_user_ver: int, candidates, g
     return repos, repo_id, runs
 
 
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def _ensure_private_dir(path: str) -> None:
+    if os.path.islink(path):
+        raise OSError(f"refusing symlinked directory: {path}")
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.path.islink(path) or not os.path.isdir(path):
+        raise OSError(f"not a regular directory: {path}")
+
+
+def _write_private_text(path: str, content: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _NOFOLLOW, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(content)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _open_private_lock(path: str):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | _NOFOLLOW, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        return os.fdopen(fd, "a+", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+
+
 def write_snapshot_atomic(snap_path: str, snap: dict) -> None:
-    if not snap_path:
+    if not snap_path or os.path.islink(snap_path):
         return
     tmp_path = ""
+    fd = -1
     try:
         parent = os.path.dirname(snap_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        tmp_path = f"{snap_path}.tmp.{os.getpid()}"
-        with open(tmp_path, "w", encoding="utf-8") as fh:
+        base = os.path.basename(snap_path) or "nm-snapshot"
+        fd, tmp_path = tempfile.mkstemp(prefix=f".{base}.tmp.", dir=parent or ".")
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
             json.dump(snap, fh, ensure_ascii=False)
         os.replace(tmp_path, snap_path)
+        tmp_path = ""
     except OSError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         if tmp_path:
             try:
                 os.unlink(tmp_path)
@@ -438,7 +500,7 @@ def load_or_capture_repo(wt: str, snapshot_file: str, db_real: str,
                 parent = os.path.dirname(snapshot_file)
                 if parent:
                     os.makedirs(parent, exist_ok=True)
-                lock_fh = open(f"{snapshot_file}.lock", "a+", encoding="utf-8")
+                lock_fh = _open_private_lock(f"{snapshot_file}.lock")
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             except OSError:
                 if lock_fh is not None:
@@ -697,21 +759,26 @@ def read_ci_log_full(run: dict, db_real: str):
     return None
 
 
-def find_run_in_snapshot(snap_path: str, db_real: str, run_id: str,
+def find_run_in_snapshot(wt: str, snap_path: str, db_real: str, run_id: str,
                          expected_schema_ver: int, expected_user_ver: int, ttl: float, now: float):
     snap = load_cached_snapshot(snap_path, db_real, expected_schema_ver, expected_user_ver)
-    if snap is None:
+    if snap is None or not is_fresh(snap.get("repos_captured_at"), ttl, now):
         return None, None
-    for entry in snap["repo_snapshots"].values():
-        if not isinstance(entry, dict) or not is_fresh(entry.get("captured_at"), ttl, now):
-            continue
-        runs_list = entry.get("runs")
-        if not isinstance(runs_list, list):
-            continue
-        for r in runs_list:
-            if isinstance(r, dict) and r.get("id") == run_id:
-                validate_repo_runs(runs_list)
-                return r, runs_list
+    git_layout = resolve_git_layout(wt)
+    candidates = get_worktree_candidates(wt, git_layout)
+    repo_id = resolve_repo_id(snap["repos"], candidates, git_layout)
+    if not repo_id:
+        return None, None
+    entry = snap["repo_snapshots"].get(repo_id)
+    if not isinstance(entry, dict) or not is_fresh(entry.get("captured_at"), ttl, now):
+        return None, None
+    runs_list = entry.get("runs")
+    if not isinstance(runs_list, list):
+        return None, None
+    for r in runs_list:
+        if isinstance(r, dict) and r.get("id") == run_id:
+            validate_repo_runs(runs_list)
+            return r, runs_list
     return None, None
 
 
@@ -833,7 +900,7 @@ def resolve_target_run(run_id: str, wt: str, snapshot_file: str, db_real: str,
                        expected_schema_ver: int, expected_user_ver: int, ttl: float):
     now = time.time()
     target_run, _ = find_run_in_snapshot(
-        snapshot_file, db_real, run_id, expected_schema_ver, expected_user_ver, ttl, now
+        wt, snapshot_file, db_real, run_id, expected_schema_ver, expected_user_ver, ttl, now
     )
     if target_run is None:
         _, repo_id, repo_runs, now = load_or_capture_repo(
@@ -887,7 +954,7 @@ def cmd_batch(argv) -> int:
     expected_schema_ver = int(schema_ver_s)
     expected_user_ver = int(user_ver_s)
     ttl = float(ttl_s)
-    os.makedirs(out_dir, exist_ok=True)
+    _ensure_private_dir(out_dir)
     quiet_cache = {}
     snap_cache = {}
     overview_cache = {}
@@ -941,10 +1008,8 @@ def cmd_batch(argv) -> int:
                 ("ci_log", ci_log_out),
                 ("meta", f"{wt}\t{branch}\t{database}\t{runs_limit}"),
             ):
-                with open(os.path.join(out_dir, f"{key}.{suffix}"), "w", encoding="utf-8") as fh:
-                    fh.write(val)
-            with open(os.path.join(out_dir, f"{key}.ok"), "w", encoding="utf-8") as fh:
-                fh.write("1\n")
+                _write_private_text(os.path.join(out_dir, f"{key}.{suffix}"), val)
+            _write_private_text(os.path.join(out_dir, f"{key}.ok"), "1\n")
         except Exception:
             continue
     return 0
@@ -955,7 +1020,7 @@ def cmd_ready_pr_preload(argv) -> int:
     expected_schema_ver = int(schema_ver_s)
     expected_user_ver = int(user_ver_s)
     ttl = float(ttl_s)
-    os.makedirs(out_dir, exist_ok=True)
+    _ensure_private_dir(out_dir)
     quiet_cache = {}
     snap_cache = {}
     db_conns = {}
@@ -972,18 +1037,13 @@ def cmd_ready_pr_preload(argv) -> int:
                 if not isinstance(r.get("steps"), list):
                     continue
                 detail = format_run_detail(r, step_quiet_after, now)
-                with open(os.path.join(out_dir, f"run.{rid}.status"), "w", encoding="utf-8") as fh:
-                    fh.write(detail)
-                with open(os.path.join(out_dir, f"run.{rid}.meta"), "w", encoding="utf-8") as fh:
-                    fh.write(f"{run_dir}\t{database}")
-                with open(os.path.join(out_dir, f"run.{rid}.status.ok"), "w", encoding="utf-8") as fh:
-                    fh.write("1\n")
+                _write_private_text(os.path.join(out_dir, f"run.{rid}.status"), detail)
+                _write_private_text(os.path.join(out_dir, f"run.{rid}.meta"), f"{run_dir}\t{database}")
+                _write_private_text(os.path.join(out_dir, f"run.{rid}.status.ok"), "1\n")
                 ci_marker = read_ci_log_marker(r, db_real)
                 if ci_marker:
-                    with open(os.path.join(out_dir, f"run.{rid}.ci_log"), "w", encoding="utf-8") as fh:
-                        fh.write(ci_marker)
-                    with open(os.path.join(out_dir, f"run.{rid}.ci_log.ok"), "w", encoding="utf-8") as fh:
-                        fh.write("1\n")
+                    _write_private_text(os.path.join(out_dir, f"run.{rid}.ci_log"), ci_marker)
+                    _write_private_text(os.path.join(out_dir, f"run.{rid}.ci_log.ok"), "1\n")
             except Exception:
                 continue
 
@@ -1013,12 +1073,9 @@ def cmd_ready_pr_preload(argv) -> int:
                     continue
                 gate_repo = repos[repo_id]
                 overview_out = format_overview(gate_repo, repo_runs)
-                with open(os.path.join(out_dir, f"{key}.overview"), "w", encoding="utf-8") as fh:
-                    fh.write(overview_out)
-                with open(os.path.join(out_dir, f"{key}.meta"), "w", encoding="utf-8") as fh:
-                    fh.write(f"{clone}\t{database}")
-                with open(os.path.join(out_dir, f"{key}.ok"), "w", encoding="utf-8") as fh:
-                    fh.write("1\n")
+                _write_private_text(os.path.join(out_dir, f"{key}.overview"), overview_out)
+                _write_private_text(os.path.join(out_dir, f"{key}.meta"), f"{clone}\t{database}")
+                _write_private_text(os.path.join(out_dir, f"{key}.ok"), "1\n")
 
                 preload_live_runs(clone, database, db_real, repo_runs, step_quiet_after, now)
 
@@ -1028,18 +1085,24 @@ def cmd_ready_pr_preload(argv) -> int:
                         if conn is None:
                             conn = connect_ro(db_real)
                             db_conns[db_real] = conn
-                        repo_u = conn.execute(
-                            "SELECT upstream_url FROM repos WHERE working_path = ?",
-                            (gate_repo,),
-                        ).fetchall()
-                        if len(repo_u) == 1:
-                            sib_rows = conn.execute(
-                                "SELECT repos.working_path, runs.id, runs.branch, runs.status, runs.head_sha FROM runs "
-                                "JOIN repos ON repos.id = runs.repo_id WHERE repos.upstream_url = ? AND repos.working_path != ? "
-                                "AND runs.status IN ('pending', 'running') "
-                                "ORDER BY repos.working_path, runs.created_at DESC, runs.id DESC",
-                                (repo_u[0][0], gate_repo),
+                        conn.execute("BEGIN")
+                        try:
+                            repo_u = conn.execute(
+                                "SELECT upstream_url FROM repos WHERE working_path = ?",
+                                (gate_repo,),
                             ).fetchall()
+                            sib_rows = None
+                            if len(repo_u) == 1:
+                                sib_rows = conn.execute(
+                                    "SELECT repos.working_path, runs.id, runs.branch, runs.status, runs.head_sha FROM runs "
+                                    "JOIN repos ON repos.id = runs.repo_id WHERE repos.upstream_url = ? AND repos.working_path != ? "
+                                    "AND runs.status IN ('pending', 'running') "
+                                    "ORDER BY repos.working_path, runs.created_at DESC, runs.id DESC",
+                                    (repo_u[0][0], gate_repo),
+                                ).fetchall()
+                        finally:
+                            conn.rollback()
+                        if sib_rows is not None:
                             valid_sibs = True
                             out_sibs = []
                             sib_paths = []
@@ -1054,10 +1117,11 @@ def cmd_ready_pr_preload(argv) -> int:
                                     if row[0] not in sib_paths:
                                         sib_paths.append(row[0])
                             if valid_sibs:
-                                with open(os.path.join(out_dir, f"{key}.siblings"), "w", encoding="utf-8") as fh:
-                                    fh.write("\n".join(out_sibs) + ("\n" if out_sibs else ""))
-                                with open(os.path.join(out_dir, f"{key}.siblings.ok"), "w", encoding="utf-8") as fh:
-                                    fh.write("1\n")
+                                _write_private_text(
+                                    os.path.join(out_dir, f"{key}.siblings"),
+                                    "\n".join(out_sibs) + ("\n" if out_sibs else ""),
+                                )
+                                _write_private_text(os.path.join(out_dir, f"{key}.siblings.ok"), "1\n")
                                 for sp in sib_paths:
                                     if os.path.isdir(sp):
                                         try:

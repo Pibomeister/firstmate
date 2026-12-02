@@ -550,7 +550,7 @@ bool_json() {
 }
 
 snapshot_json_str() {  # <string> -> JSON-quoted string (Bash 3.2 safe)
-  local s=$1
+  local LC_ALL=C s=$1
   case "$s" in
     *[$'\x01'-$'\x08'$'\x0b'$'\x0c'$'\x0e'-$'\x1f']*)
       jq -Rn --arg s "$s" '$s'
@@ -1049,7 +1049,11 @@ snapshot_preload_nm_batch() {
     idx=$((idx + 1))
   done
   [ -n "$batch_in" ] || return 0
-  SNAPSHOT_NM_BATCH_DIR=${FM_NM_BATCH_OUT_DIR:-$SNAPSHOT_TASK_DIR/nm-batch}
+  if [ -n "${FM_NM_BATCH_OUT_DIR:-}" ] && [ ! -L "$FM_NM_BATCH_OUT_DIR" ]; then
+    SNAPSHOT_NM_BATCH_DIR=$FM_NM_BATCH_OUT_DIR
+  else
+    SNAPSHOT_NM_BATCH_DIR=$SNAPSHOT_TASK_DIR/nm-batch
+  fi
   fm_nm_snapshot_preload_batch "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" "$STATE" "$SNAPSHOT_NM_BATCH_DIR" <<< "$batch_in"
 }
 
@@ -2353,7 +2357,7 @@ secondmate_landed_from_current_json() {  # <secondmate-current-json-file> <outpu
     local _raw
     _raw=$(< "$1")
     case "$_raw" in
-      *'"records":[]'*'"total":0'*)
+      *'"records":[],"total_registered":0,"total":0,"shown":0,"truncated":0}')
         printf '{"records":[],"truncated":[],"unreadable":[],"partial":[]}\n' > "$2"
         return 0
         ;;

@@ -937,10 +937,14 @@ fm_nm_status_snapshot_path() {  # [state_dir]
 }
 
 fm_nm_snapshot_ttl_positive() {
-  case "${FM_NM_SNAPSHOT_TTL:-5}" in
-    ''|0|0.0|0.00|-*|*[!0-9.]*) return 1 ;;
-    *) return 0 ;;
+  local ttl=${FM_NM_SNAPSHOT_TTL:-5}
+  case "$ttl" in
+    ''|-*|*[!0-9.]*|*.*.*) return 1 ;;
   esac
+  case "${ttl//0/}" in
+    ''|'.') return 1 ;;
+  esac
+  return 0
 }
 
 # Preload a batch of worktree/branch snapshots in one python3 invocation.
@@ -952,7 +956,7 @@ fm_nm_snapshot_preload_batch() {  # <timeout_secs> <state_dir> <out_dir>
   [ -r "$FM_NM_SNAPSHOT_PY" ] || return 0
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
   snap_file=$(fm_nm_status_snapshot_path "$state_dir")
-  fm_run_timed_cmd "$timeout_secs" python3 "$FM_NM_SNAPSHOT_PY" batch \
+  fm_nm_bounded "${state_dir:-.}" "$timeout_secs" python3 "$FM_NM_SNAPSHOT_PY" batch \
     "$snap_file" "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" \
     "$out_dir" >/dev/null 2>&1 || true
 }

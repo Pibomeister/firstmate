@@ -319,6 +319,7 @@ ready_pr_preload_batch() {  # names...
   RPR_PRELOAD_DIR=
   [ -n "${FM_NM_PASS_SNAPSHOT_FILE:-}" ] || return 0
   [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
+  fm_nm_snapshot_ttl_positive || return 0
   [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
   [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
   for name in "$@"; do
@@ -501,15 +502,17 @@ if [ "${#RPR_NAMES[@]}" -gt 0 ] && ! discovery_expired; then
 fi
 
 _rpr_idx=0
-for name in "${RPR_NAMES[@]}"; do
-  if discovery_expired; then
-    note_unreadable "$name" "discovery budget ${FM_READY_PR_TIMEOUT}s reached before this repo was read"
+if [ "${#RPR_NAMES[@]}" -gt 0 ]; then
+  for name in "${RPR_NAMES[@]}"; do
+    if discovery_expired; then
+      note_unreadable "$name" "discovery budget ${FM_READY_PR_TIMEOUT}s reached before this repo was read"
+      _rpr_idx=$((_rpr_idx + 1))
+      continue
+    fi
+    discover_repo "$name" "$_rpr_idx"
     _rpr_idx=$((_rpr_idx + 1))
-    continue
-  fi
-  discover_repo "$name" "$_rpr_idx"
-  _rpr_idx=$((_rpr_idx + 1))
-done
+  done
+fi
 
 if [ "$MODE" = json ]; then
   jq -n --argjson epoch "$NOW" --slurpfile runs "$WORK/runs.jsonl" \

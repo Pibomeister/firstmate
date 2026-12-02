@@ -578,7 +578,7 @@ PY
   grep -Fqx 'casco|axi' "$FAKE_NM_CALLS" || fail "FM_CREW_STATE_NO_SNAPSHOT=1 did not bypass pass snapshot fast path: $(cat "$FAKE_NM_CALLS")"
   assert_contains "$out" "branch=feat/orphan-ready" "FM_CREW_STATE_NO_SNAPSHOT=1 did not use CLI output"
 
-  # (g) Expired cached entry does not serve stale status-run; TTL=-1 forces refresh/miss cleanly.
+  # (g) Expired cached entry refreshes from SQLite cleanly without serving stale data.
   : > "$FAKE_NM_CALLS"
   NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
@@ -679,6 +679,24 @@ PY
   pass "pass-scoped SQLite sibling checkout preload serves runs with zero CLI calls and fails closed on missing ci.log"
 }
 
+test_empty_projects_registry_and_ttl_zero_bypass() {
+  local home=$TMP_ROOT/empty-reg out
+  mkdir -p "$home/data" "$home/state" "$home/projects"
+  printf '# Projects\n\n' > "$home/data/projects.md"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --json) \
+    || fail "empty data/projects.md failed under set -u"
+  printf '%s\n' "$out" | jq -e '.schema == "fm-ready-pr-discovery.v1" and (.runs | length) == 0 and (.unreadable | length) == 0' >/dev/null \
+    || fail "empty data/projects.md produced wrong json: $out"
+  rm -f "$home/data/projects.md"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --json) \
+    || fail "missing data/projects.md failed under set -u"
+  printf '%s\n' "$out" | jq -e '.schema == "fm-ready-pr-discovery.v1" and (.runs | length) == 0' >/dev/null \
+    || fail "missing data/projects.md produced wrong json: $out"
+  pass "empty and missing projects registry succeed cleanly under set -u"
+}
+
 fm_test_run \
   test_orphan_ready_run_is_listed \
   test_owned_run_is_marked_owned \
@@ -695,4 +713,5 @@ fm_test_run \
   test_other_checkout_inventory_unreadable_is_reported \
   test_pass_snapshot_fast_path_serves_ready_and_gated_runs \
   test_pass_snapshot_fast_path_fails_closed_to_cli \
-  test_pass_snapshot_sibling_checkout_preload_and_fallback
+  test_pass_snapshot_sibling_checkout_preload_and_fallback \
+  test_empty_projects_registry_and_ttl_zero_bypass

@@ -2033,34 +2033,44 @@ SH
 }
 
 test_term_cancels_overlapped_quota_without_orphaning() {
-  local home script marker qpidfile pid qpid start elapsed
-  home=$(make_home term-quota)
-  script=$(canned_snapshot "$home")
-  marker="$TMP_ROOT/term-quota.started"
-  qpidfile="$TMP_ROOT/term-quota.pid"
-  rm -f "$marker" "$qpidfile"
-  start=$(date +%s)
-  FM_HOME="$home" FAKE_NM_MODE=hang FAKE_NM_MARKER="$marker" \
-    FAKE_QUOTA_DELAY=30 FAKE_QUOTA_PIDFILE="$qpidfile" \
-    FM_HEARTBEAT_NM_TIMEOUT=2 FM_HEARTBEAT_QUOTA_TIMEOUT=20 \
-    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "$HEARTBEAT" --write &
-  pid=$!
-  wait_for_file "$marker" 20 || fail "task read never started"
-  wait_for_file "$qpidfile" 10 || fail "overlapped quota-axi never started"
-  qpid=$(cat "$qpidfile")
-  kill -TERM "$pid"
-  wait "$pid" 2>/dev/null
-  elapsed=$(( $(date +%s) - start ))
-  [ "$elapsed" -lt 15 ] || fail "SIGTERM waited for slow overlapped quota-axi (${elapsed}s)"
-  assert_ledger "$home" '.weekly_allowance.unknown == true and (.failure.reason | test("signal"))' \
-    "SIGTERM during slow quota-axi did not publish unknown weekly_allowance and signal failure"
-  assert_no_work_left "$home"
-  sleep 0.2
-  if kill -0 "$qpid" 2>/dev/null; then
-    kill -KILL "$qpid" 2>/dev/null || true
-    fail "overlapped quota-axi pid $qpid survived heartbeat SIGTERM cleanup"
-  fi
-  pass "SIGTERM cancels overlapped quota-axi promptly and leaves no orphan child"
+  local mode home script marker qpidfile pid qpid start elapsed
+  for mode in default bash; do
+    home=$(make_home "term-quota-$mode")
+    script=$(canned_snapshot "$home")
+    marker="$TMP_ROOT/term-quota-$mode.started"
+    qpidfile="$TMP_ROOT/term-quota-$mode.pid"
+    rm -f "$marker" "$qpidfile"
+    start=$(date +%s)
+    if [ "$mode" = bash ]; then
+      FM_HOME="$home" FAKE_NM_MODE=hang FAKE_NM_MARKER="$marker" \
+        FAKE_QUOTA_DELAY=30 FAKE_QUOTA_PIDFILE="$qpidfile" \
+        FM_TIMEOUT_MECHANISM_OVERRIDE=bash \
+        FM_HEARTBEAT_NM_TIMEOUT=2 FM_HEARTBEAT_QUOTA_TIMEOUT=20 \
+        FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "$HEARTBEAT" --write &
+    else
+      FM_HOME="$home" FAKE_NM_MODE=hang FAKE_NM_MARKER="$marker" \
+        FAKE_QUOTA_DELAY=30 FAKE_QUOTA_PIDFILE="$qpidfile" \
+        FM_HEARTBEAT_NM_TIMEOUT=2 FM_HEARTBEAT_QUOTA_TIMEOUT=20 \
+        FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "$HEARTBEAT" --write &
+    fi
+    pid=$!
+    wait_for_file "$marker" 20 || fail "task read never started ($mode)"
+    wait_for_file "$qpidfile" 10 || fail "overlapped quota-axi never started ($mode)"
+    qpid=$(cat "$qpidfile")
+    kill -TERM "$pid"
+    wait "$pid" 2>/dev/null
+    elapsed=$(( $(date +%s) - start ))
+    [ "$elapsed" -lt 15 ] || fail "SIGTERM waited for slow overlapped quota-axi (${elapsed}s, $mode)"
+    assert_ledger "$home" '.weekly_allowance.unknown == true and (.failure.reason | test("signal"))' \
+      "SIGTERM during slow quota-axi did not publish unknown weekly_allowance and signal failure ($mode)"
+    assert_no_work_left "$home"
+    sleep 0.2
+    if kill -0 "$qpid" 2>/dev/null; then
+      kill -KILL "$qpid" 2>/dev/null || true
+      fail "overlapped quota-axi pid $qpid survived heartbeat SIGTERM cleanup ($mode)"
+    fi
+  done
+  pass "SIGTERM cancels overlapped quota-axi promptly and leaves no orphan child (default and bash fallback)"
 }
 
 test_colon_sgr_pane_footer_and_transcript_metrics_windows() {
@@ -2083,8 +2093,10 @@ ${esc}[48:2::10:20:30m   ${esc}[0m"
   tdir="$home/claude-cfg/projects/$slug"
   mkdir -p "$tdir"
   tfile="$tdir/session-window.jsonl"
-  # Place assistant usage between lines -400..-201 and turn_ended inside last 200 lines.
+  # Place assistant usage between lines -400..-201, include non-object/non-string
+  # JSON lines, and place turn_ended inside last 200 lines.
   printf '{"type":"assistant","timestamp":"2026-10-30T11:50:00.000Z","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":3400,"cache_creation_input_tokens":500}}}\n' > "$tfile"
+  printf 'null\n[1,2]\n{"type":"assistant","message":"scalar","timestamp":123}\n' >> "$tfile"
   i=0
   while [ "$i" -lt 210 ]; do
     printf '{"type":"progress","n":%d}\n' "$i" >> "$tfile"
@@ -2179,6 +2191,19 @@ PY
   if grep -qv '^daemon status$' "$log"; then
     fail "multi-task batch preload unexpectedly invoked non-daemon no-mistakes CLI: $(cat "$log")"
   fi
+  [ "$(stat -c %a "$home/state/.nm-status-snapshot.json" 2>/dev/null || stat -f %Lp "$home/state/.nm-status-snapshot.json")" = 600 ] \
+    || fail "SQLite status snapshot cache is not mode 600"
+
+  # Verify standalone fm_nm_snapshot_preload_batch works without sourcing fm-timeout-lib.sh.
+  bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    out_dir="$2/standalone-batch"
+    printf "a\t%s\tfm/hb-task\t%s/state.sqlite\t50\n" "$3" "$4" \
+      | NM_HOME="$4" FM_NM_SNAPSHOT_TTL=60 fm_nm_snapshot_preload_batch 5 "$2" "$out_dir"
+    [ -f "$out_dir/a.ok" ] || exit 1
+    [ "$(stat -c %a "$out_dir/a.status" 2>/dev/null || stat -f %Lp "$out_dir/a.status")" = 600 ] || exit 2
+  ' _ "$ROOT" "$home/state" "$wt_a" "$nm" \
+    || fail "standalone fm_nm_snapshot_preload_batch failed or wrote non-0600 files"
 
   # Verify fm_nm_snapshot_load_worktree rejects mismatched .meta and bypasses preload when FM_NM_SNAPSHOT_TTL=0.
   predir="$home/stale-pre"
