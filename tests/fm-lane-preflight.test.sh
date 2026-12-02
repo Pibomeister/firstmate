@@ -10,8 +10,9 @@
 # with an origin, a real markdown backlog through tasks-axi, a fake tmux pane,
 # a pool-layout treehouse fake whose leased copies are real linked worktrees, a
 # fake gh, and a stub ak-gate that checks the grant's task, worktree and the
-# directory it runs from the way the real gate does. The real gate is not used
-# here: its grant ledger lives in the account's real home directory.
+# directory it runs from the way the real gate does, pinned in the declaration
+# by its fixture digest and adapter identity. The real gate is not used here:
+# its grant ledger lives in the account's real home directory.
 set -u
 
 # shellcheck source=tests/fixtures.sh
@@ -21,7 +22,7 @@ set -u
 
 # The runner may itself be a Firstmate launch carrying these names.
 unset TASKS_AXI_BACKEND AK_LIFECYCLE_POLICY AK_LIFECYCLE_SUPERVISOR \
-  AK_LIFECYCLE_SUPERVISOR_DECLARATION XDG_STATE_HOME FM_LANE_AK_GATE || :
+  AK_LIFECYCLE_SUPERVISOR_DECLARATION XDG_STATE_HOME || :
 
 command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
@@ -130,13 +131,32 @@ declare_preflight() {  # <line>...
   printf '%s\n' "$@" > "$HOME_DIR/config/lane-preflight"
 }
 
+FIXTURE_ADAPTER=fixture-fork@0000000/cursor
+
+gate_sha256() {  # <file>
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
+# ak_line <project> [extra options...]: an ak-grant line pinning this case's
+# fixture gate by its digest and adapter identity.
+ak_line() {
+  local project=$1
+  shift
+  printf '%s ak-grant gate=%s sha256=%s adapter=%s%s' "$project" "$CASE_DIR/ak-gate.mjs" \
+    "$(gate_sha256 "$CASE_DIR/ak-gate.mjs")" "$FIXTURE_ADAPTER" "${*:+ $*}"
+}
+
 # run_spawn <pane-path> <fm-spawn args...>
 run_spawn() {
   local pane=$1
   shift
   : > "$CASE_DIR/launch.log"
   : > "$CASE_DIR/pane.log"
-  FM_LANE_AK_GATE="$CASE_DIR/ak-gate.mjs" FM_FAKE_POOL="$POOL_DIR" \
+  FM_FAKE_POOL="$POOL_DIR" \
     FM_FAKE_TREEHOUSE_LOG="$CASE_DIR/treehouse.log" FM_FAKE_GH_LOG="$CASE_DIR/gh.log" \
     FM_FAKE_GATE_LOG="$CASE_DIR/gate.log" \
     FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" FM_FAKE_PANE_LOG="$CASE_DIR/pane.log" \
@@ -245,7 +265,7 @@ test_undeclared_project_launches_unchanged() {
   assert_no_grep "agent-kit grant" "$HOME_DIR/data/lane-a/launch-brief.md" "an undeclared lane's launch brief names no grant"
   assert_equals policy=unattended "$(emitted_policy)" "an undeclared lane keeps the unattended policy"
 
-  declare_preflight 'other-project ak-grant'
+  declare_preflight "$(ak_line other-project)"
   rc=0
   out=$(spawn_ship "$(new_worktree lane-b)" lane-b) || rc=$?
   expect_code 0 "$rc" "a declaration for another project must not gate this one: $out"
@@ -256,7 +276,7 @@ test_undeclared_project_launches_unchanged() {
 test_missing_grant_reserves_one_copy_and_holds() {
   local out rc=0 copy claim
   make_case missing-grant lane-g
-  declare_preflight 'project ak-grant'
+  declare_preflight "$(ak_line project)"
   out=$(spawn_ship "$CASE_DIR/unused" lane-g) || rc=$?
   expect_code "$HELD_EXIT" "$rc" "a lane without its grant must be held: $out"
   assert_contains "$out" "blocked:" "the refusal prints one blocked line"
@@ -268,7 +288,7 @@ test_missing_grant_reserves_one_copy_and_holds() {
   [ -z "$(git -C "$copy" status --porcelain --untracked-files=all)" ] || fail "the reserved copy must be clean"
   claim=$(cat "$POOL_DIR/1/.fm-slot-owner")
   assert_contains "$claim" "task=lane-g" "the reserved copy is claimed for the task"
-  assert_held_naming lane-g "missing grant" "owner=supervisor" "missing=agent-kit grant" "$copy" "bypass grant" "--out" "$HOME_DIR/data/lane-g/" "--mode no-mistakes --yolo off" "--ak-grant $HOME_DIR/data/lane-g/ak-grant.json"
+  assert_held_naming lane-g "missing grant" "owner=supervisor" "missing=agent-kit grant" "$copy" "node $CASE_DIR/ak-gate.mjs bypass grant" "--out" "$HOME_DIR/data/lane-g/" "--mode no-mistakes --yolo off" "--ak-grant $HOME_DIR/data/lane-g/ak-grant.json" "fm-teardown.sh lane-g"
 
   rc=0
   out=$(spawn_ship "$CASE_DIR/unused" lane-g) || rc=$?
@@ -287,7 +307,7 @@ test_missing_grant_reserves_one_copy_and_holds() {
 test_valid_grant_launches_in_reserved_copy() {
   local out rc=0 copy grant
   make_case valid-grant lane-v
-  declare_preflight 'project ak-grant'
+  declare_preflight "$(ak_line project)"
   reserve_and_release lane-v
   copy=$(reserved_copy lane-v)
   grant="$CASE_DIR/grants/lane-v.json"
@@ -324,6 +344,10 @@ test_valid_grant_launches_in_reserved_copy() {
   assert_absent "$HOME_DIR/state/lane-v.lane-reserve" "a launched lane consumes its reservation"
   assert_equals "ak_grant=$grant" "$(grep '^ak_grant=' "$HOME_DIR/state/lane-v.meta")" \
     "the task record keeps the grant so a relaunch stays under it"
+  assert_equals "ak_gate_sha256=$(gate_sha256 "$CASE_DIR/ak-gate.mjs")" "$(grep '^ak_gate_sha256=' "$HOME_DIR/state/lane-v.meta")" \
+    "the task record keeps the verified gate digest"
+  assert_equals "ak_adapter=$FIXTURE_ADAPTER" "$(grep '^ak_adapter=' "$HOME_DIR/state/lane-v.meta")" \
+    "the task record keeps the pinned adapter identity"
   assert_equals 1 "$(pool_slots)" "adopting the reserved copy leases no other"
   assert_not_contains "$(cat "$CASE_DIR/gate.log")" "--phase" "the preflight must not record a phase use for the worker"
   assert_contains "$(cat "$CASE_DIR/gate.log")" "--run lane-preflight-lane-v" "the preflight supplies an explicit run identifier"
@@ -335,7 +359,7 @@ test_valid_grant_launches_in_reserved_copy() {
 test_grant_failures_hold_and_launch_nothing() {
   local variant id copy grant out rc reason_text
   make_case grant-failures
-  declare_preflight 'project ak-grant'
+  declare_preflight "$(ak_line project)"
   for variant in unreadable bad-expiry other-task other-worktree no-worktree no-phase expired margin gate-refuses dirty claimed control-chars not-a-slot; do
     id="lane-$variant"
     add_task "$id"
@@ -437,7 +461,7 @@ test_access_probe_failures() {
   expect_code 1 "$rc" "a batch spawn must refuse --ak-grant rather than drop it: $out"
   assert_contains "$out" "single task" "the batch refusal names the single-task rule"
 
-  declare_preflight 'project ak-grant' 'project tool creds false'
+  declare_preflight "$(ak_line project)" 'project tool creds false'
   rc=0
   out=$(spawn_ship "$CASE_DIR/unused" lane-k) || rc=$?
   expect_code "$HELD_EXIT" "$rc" "a grant-requiring lane with a failing probe is held: $out"
@@ -449,7 +473,7 @@ test_access_probe_failures() {
 test_declared_margin_applies() {
   local out rc=0 copy grant
   make_case margin lane-pm
-  declare_preflight 'project ak-grant margin=5'
+  declare_preflight "$(ak_line project margin=5)"
   reserve_and_release lane-pm
   copy=$(reserved_copy lane-pm)
   grant="$CASE_DIR/grants/lane-pm.json"
@@ -533,7 +557,7 @@ test_resume_preserves_configuration_override() {
 test_unreadable_backlog_refuses_before_reserving() {
   local out rc
   make_case unreadable-backlog lane-u
-  declare_preflight 'project ak-grant'
+  declare_preflight "$(ak_line project)"
   chmod 000 "$HOME_DIR/data/backlog.md"
   rc=0
   out=$(spawn_ship "$CASE_DIR/unused" lane-u) || rc=$?
@@ -636,6 +660,9 @@ SH
     echo "yolo=off"
     echo "tasktmp=$dir/tasktmp"
     echo "ak_grant=$grant"
+    echo "ak_gate=$dir/pinned-gate.mjs"
+    echo "ak_gate_sha256=$(printf '%064d' 0)"
+    echo "ak_adapter=$FIXTURE_ADAPTER"
     echo "model=default"
     echo "effort=default"
   } > "$home/state/$id.meta"
@@ -653,6 +680,8 @@ SH
   [ -s "$dir/fake/launch" ] || fail "the relaunch sent no replacement launch command"
   assert_grep "$grant" "$home/data/$id/launch-brief.md" "a relaunched granted lane's launch brief still names its grant file"
   assert_equals "ak_grant=$grant" "$(grep '^ak_grant=' "$home/state/$id.meta")" "the republished record keeps the grant"
+  assert_equals "ak_adapter=$FIXTURE_ADAPTER" "$(grep '^ak_adapter=' "$home/state/$id.meta")" "the republished record keeps the pinned adapter identity"
+  assert_grep "$dir/pinned-gate.mjs" "$home/data/$id/launch-brief.md" "a relaunched granted lane's launch brief names its pinned gate"
   cat > "$dir/fakebin/codex" <<'SH'
 #!/bin/sh
 printf 'policy=%s\n' "${AK_LIFECYCLE_POLICY-unset}"
@@ -668,7 +697,7 @@ SH
 test_unsupported_runtime_is_named() {
   local out rc backend
   make_case runtime
-  declare_preflight 'project ak-grant'
+  declare_preflight "$(ak_line project)"
   # Orca and T3 Code launches need their own services, so this case calls the
   # library seam fm-spawn calls, with the backend the spawn resolved.
   for backend in t3code orca tmux; do
@@ -698,7 +727,7 @@ test_secondmate_spawn_skips_the_preflight() {
   printf 'charter\n' > "$sm/data/charter.md"
   printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.gitignore"
   git -C "$sm" init -q -b main
-  declare_preflight 'mate ak-grant' 'mate tool never false'
+  declare_preflight "$(ak_line mate)" 'mate tool never false'
   out=$(run_spawn "$sm" sm-lane "$sm" --secondmate) || rc=$?
   expect_code 0 "$rc" "a secondmate spawn must not run the lane preflight: $out"
   assert_equals 0 "$(pool_slots)" "a secondmate spawn reserves nothing"
@@ -708,7 +737,14 @@ test_secondmate_spawn_skips_the_preflight() {
 test_malformed_declaration_refuses() {
   local line out rc
   make_case malformed lane-m
-  for line in 'project ak-grant margin=soon' 'project teleport' 'project tool' 'project ak-grant phase=build' 'project ak-grant phase=super-bound'; do
+  local pinned
+  pinned="$(ak_line project)"
+  for line in "$pinned margin=soon" 'project teleport' 'project tool' "$pinned phase=build" "$pinned phase=super-bound" \
+    'project ak-grant' "project ak-grant sha256=$(gate_sha256 "$CASE_DIR/ak-gate.mjs") adapter=$FIXTURE_ADAPTER" \
+    "project ak-grant gate=$CASE_DIR/ak-gate.mjs adapter=$FIXTURE_ADAPTER" \
+    "project ak-grant gate=$CASE_DIR/ak-gate.mjs sha256=$(gate_sha256 "$CASE_DIR/ak-gate.mjs")" \
+    "project ak-grant gate=ak-gate.mjs sha256=$(gate_sha256 "$CASE_DIR/ak-gate.mjs") adapter=$FIXTURE_ADAPTER" \
+    "project ak-grant gate=$CASE_DIR/ak-gate.mjs sha256=abc adapter=$FIXTURE_ADAPTER"; do
     declare_preflight "$line"
     rc=0
     out=$(spawn_ship "$CASE_DIR/unused" lane-m) || rc=$?
@@ -717,7 +753,68 @@ test_malformed_declaration_refuses() {
     [ "$(row_field lane-m held)" = no ] || fail "malformed '$line' must hold nothing"
     assert_equals 0 "$(pool_slots)" "malformed '$line' must lease nothing"
   done
-  pass "a malformed declaration refuses with exit 1 and holds nothing"
+  pass "a malformed or unpinned declaration refuses with exit 1 and holds nothing"
+}
+
+test_unpinned_gate_bundle_holds() {
+  local out rc copy grant variant pinned
+  make_case gate-pin
+  pinned="$(ak_line project)"
+  for variant in changed missing; do
+    add_task "lane-$variant"
+    declare_preflight "$pinned"
+    reserve_and_release "lane-$variant"
+    copy=$(reserved_copy "lane-$variant")
+    grant="$CASE_DIR/grants/lane-$variant.json"
+    write_grant "$grant" "lane-$variant" "$copy" "$(iso_in 7200)"
+    case "$variant" in
+      changed) printf '// another bundle\n' >> "$CASE_DIR/ak-gate.mjs" ;;
+      missing) rm -f "$CASE_DIR/ak-gate.mjs" ;;
+    esac
+    : > "$CASE_DIR/gate.log"
+    rc=0
+    out=$(spawn_ship "$copy" "lane-$variant" --ak-grant "$grant") || rc=$?
+    expect_code "$HELD_EXIT" "$rc" "$variant: a gate that is not the pinned bundle must hold the lane: $out"
+    assert_not_launched "lane-$variant" "$variant gate"
+    assert_held_naming "lane-$variant" "$variant gate" "owner=supervisor" "missing=pinned agent-kit gate $FIXTURE_ADAPTER"
+    assert_not_contains "$(row_field "lane-$variant" hold_reason)" "bypass grant" "$variant: the hold never names an unverified gate for issuing grants"
+    assert_equals '' "$(cat "$CASE_DIR/gate.log")" "$variant: an unverified gate is never run"
+    write_stub_gate "$CASE_DIR/ak-gate.mjs"
+  done
+  pass "a gate bundle whose digest is not the pinned one holds the lane without running it"
+}
+
+test_dropped_held_lane_releases_its_copy() {
+  local out rc=0 copy reason drop
+  make_case drop lane-d lane-dd
+  declare_preflight "$(ak_line project)"
+  out=$(spawn_ship "$CASE_DIR/unused" lane-d) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a lane without its grant must be held: $out"
+  copy=$(reserved_copy lane-d)
+  reason=$(row_field lane-d hold_reason)
+  drop=${reason#*release the reserved copy: }
+  drop=${drop%%;*}
+  rc=0
+  out=$(env PATH="$FAKEBIN_DIR:$PATH" HOME="$HOME_DIR/user-home" FM_GATE_REFUSE_BYPASS=1 FM_TEST_SEAM=1 \
+    FM_FAKE_TREEHOUSE_LOG="$CASE_DIR/treehouse.log" bash -c "$drop" 2>&1) || rc=$?
+  expect_code 0 "$rc" "the hold's release command must release the dropped lane: $out"
+  assert_contains "$(cat "$CASE_DIR/treehouse.log")" "treehouse return $copy --if-lease-holder lane-d --force" "the lease is returned to the pool"
+  assert_absent "$POOL_DIR/1/.fm-slot-owner" "the slot claim is released"
+  assert_absent "$HOME_DIR/state/lane-d.lane-reserve" "the reservation record is removed"
+
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-dd) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a second lane is held: $out"
+  copy=$(reserved_copy lane-dd)
+  : > "$copy/work.txt"
+  rc=0
+  out=$(env PATH="$FAKEBIN_DIR:$PATH" HOME="$HOME_DIR/user-home" FM_HOME="$HOME_DIR" FM_GATE_REFUSE_BYPASS=1 FM_TEST_SEAM=1 \
+    FM_FAKE_TREEHOUSE_LOG="$CASE_DIR/treehouse.log" "$ROOT/bin/fm-teardown.sh" lane-dd 2>&1) || rc=$?
+  expect_code 1 "$rc" "a dirty reserved copy must not be released: $out"
+  assert_present "$HOME_DIR/state/lane-dd.lane-reserve" "a refused release keeps the reservation"
+  assert_contains "$(cat "$(dirname "$copy")/.fm-slot-owner")" "task=lane-dd" "a refused release keeps the claim"
+  assert_not_contains "$(cat "$CASE_DIR/treehouse.log")" "return $copy" "a dirty copy is never returned"
+  pass "teardown of a dropped held lane returns its clean copy, claim and record, and keeps a dirty one"
 }
 
 test_undeclared_project_launches_unchanged
@@ -734,3 +831,5 @@ test_relaunch_keeps_the_grant_and_skips_the_preflight
 test_unsupported_runtime_is_named
 test_secondmate_spawn_skips_the_preflight
 test_malformed_declaration_refuses
+test_unpinned_gate_bundle_holds
+test_dropped_held_lane_releases_its_copy
