@@ -662,6 +662,10 @@ plist_body() {  # <script-path>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
+    <key>FM_ORCA_WD_STATE_DIR</key><string>$(xml_escape "$STATE_DIR")</string>
+    <key>FM_ORCA_WD_LOG</key><string>$(xml_escape "$LOG")</string>
+    <key>FM_ORCA_WD_SNAPSHOT_DIR</key><string>$(xml_escape "$SNAPSHOT_DIR")</string>
+    <key>FM_ORCA_WD_KILL_SWITCH</key><string>$(xml_escape "$KILL_SWITCH")</string>
   </dict>
   <key>StartInterval</key><integer>300</integer>
   <key>RunAtLoad</key><true/>

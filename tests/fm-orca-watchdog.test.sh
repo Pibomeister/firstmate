@@ -353,7 +353,11 @@ SH
 
 test_install_and_uninstall() {
   setup
-  local agents="$W/agents" fakebin plist
+  local agents="$W/agents" fakebin plist snapshot
+  local state_dir="$W/custom state & <dir>" log="$W/custom log & <file>"
+  local snapshots="$W/custom snapshots & <dir>" kill_switch="$W/custom switch & <file>"
+  export FM_ORCA_WD_STATE_DIR="$state_dir" FM_ORCA_WD_LOG="$log" \
+    FM_ORCA_WD_SNAPSHOT_DIR="$snapshots" FM_ORCA_WD_KILL_SWITCH="$kill_switch"
   fakebin=$(fm_fakebin "$W")
   cat > "$fakebin/launchctl" <<'SH'
 #!/usr/bin/env bash
@@ -361,7 +365,6 @@ printf '%s\n' "$*" >> "$FAKE_DIR/launchctl-calls"
 SH
   cp "$W/bin/orca" "$fakebin/orca"
   chmod +x "$fakebin/launchctl" "$fakebin/orca"
-  rm -f "$W/state/config"
   PATH="$fakebin:$PATH" FM_ORCA_WD_AGENTS_DIR="$agents" FM_ORCA_WD_LAUNCHCTL="$fakebin/launchctl" \
     bash "$WD" install --automation auto-a --automation auto-b > "$W/install.out" 2>&1 || fail "install failed: $(cat "$W/install.out")"
   plist="$agents/com.firstmate.orca-watchdog.plist"
@@ -370,21 +373,53 @@ SH
     plutil -lint "$plist" >/dev/null || fail "plist does not lint"
     [ "$(plutil -extract StartInterval raw "$plist")" = 300 ] || fail "StartInterval is not 300 seconds"
     [ "$(plutil -extract ProgramArguments.0 raw "$plist")" = /bin/bash ] || fail "agent does not run under bash"
-    [ "$(plutil -extract ProgramArguments.1 raw "$plist")" = "$W/state/bin/fm-orca-watchdog.sh" ] || fail "agent does not run the installed copy"
+    [ "$(plutil -extract ProgramArguments.1 raw "$plist")" = "$state_dir/bin/fm-orca-watchdog.sh" ] || fail "agent does not run the installed copy"
     [ "$(plutil -extract ProgramArguments.2 raw "$plist")" = tick ] || fail "agent does not run tick"
   fi
-  assert_present "$W/state/bin/fm-timeout-lib.sh" "timeout library not installed"
-  assert_present "$W/state/bin/fm-bash-compat-lib.sh" "compat library not installed"
-  assert_grep "AUTOMATIONS=auto-a auto-b" "$W/state/config" "automations not recorded"
+  assert_present "$state_dir/bin/fm-timeout-lib.sh" "timeout library not installed"
+  assert_present "$state_dir/bin/fm-bash-compat-lib.sh" "compat library not installed"
+  assert_grep "AUTOMATIONS=auto-a auto-b" "$state_dir/config" "automations not recorded"
   assert_grep "bootstrap gui/" "$W/launchctl-calls" "agent not bootstrapped"
   printf json > "$W/orca-mode"
   runs_json "$W/runs.json" completed $((T0 - 60))
-  FM_ORCA_WD_NOW=$T0 bash "$W/state/bin/fm-orca-watchdog.sh" tick || fail "installed copy failed to tick"
-  assert_grep "decision=healthy" "$W/wd.log" "installed copy did not decide"
+  snapshot_fakes ok
+  (
+    unset FM_ORCA_WD_STATE_DIR FM_ORCA_WD_LOG FM_ORCA_WD_SNAPSHOT_DIR FM_ORCA_WD_KILL_SWITCH
+    FM_ORCA_WD_NOW=$T0 python3 -I - "$plist" "$state_dir" "$log" "$snapshots" "$kill_switch" <<'PY'
+import os
+import pathlib
+import plistlib
+import subprocess
+import sys
+
+with open(sys.argv[1], "rb") as stream:
+    agent = plistlib.load(stream)
+keys = ("FM_ORCA_WD_STATE_DIR", "FM_ORCA_WD_LOG",
+        "FM_ORCA_WD_SNAPSHOT_DIR", "FM_ORCA_WD_KILL_SWITCH")
+for key, expected in zip(keys, sys.argv[2:]):
+    assert key not in os.environ, f"{key} leaked from the caller"
+    assert agent["EnvironmentVariables"].get(key) == expected, f"{key} not preserved"
+env = dict(os.environ, **agent["EnvironmentVariables"])
+fixture = pathlib.Path(env["FAKE_DIR"])
+env["PATH"] = str(fixture / "snapbin") + ":" + env["PATH"]
+subprocess.run(agent["ProgramArguments"], env=env, check=True)
+pathlib.Path(sys.argv[5]).touch()
+(fixture / "orca-mode").write_text("hang")
+for offset in (3000, 3300):
+    env["FM_ORCA_WD_NOW"] = str(int(os.environ["FM_ORCA_WD_NOW"]) + offset)
+    subprocess.run(agent["ProgramArguments"], env=env, check=True)
+PY
+  ) || fail "installed agent failed with only the plist's path environment"
+  assert_grep "decision=healthy" "$log" "installed copy did not decide"
+  assert_grep "restart-blocked=kill-switch" "$log" "installed copy ignored the configured kill switch"
+  assert_no_grep open "$W/appctl-calls" "installed copy restarted despite the configured kill switch"
+  for snapshot in "$snapshots"/snapshot-*; do break; done
+  assert_present "$snapshot" "installed copy did not use the configured snapshot directory"
+  assert_snapshot_file "$snapshot"
   FM_ORCA_WD_AGENTS_DIR="$agents" FM_ORCA_WD_LAUNCHCTL="$fakebin/launchctl" bash "$WD" uninstall > /dev/null || fail "uninstall failed"
   assert_absent "$plist" "plist left after uninstall"
-  assert_absent "$W/state/bin/fm-orca-watchdog.sh" "script left after uninstall"
-  assert_present "$W/wd.log" "uninstall removed the log"
+  assert_absent "$state_dir/bin/fm-orca-watchdog.sh" "script left after uninstall"
+  assert_present "$log" "uninstall removed the log"
   assert_grep "bootout gui/" "$W/launchctl-calls" "agent not booted out"
   pass "install writes a 5-minute agent running an installed copy; uninstall removes it"
 }
