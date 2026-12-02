@@ -377,12 +377,14 @@ pass "same-id redispatch consumes the attempt budget"
 assert_present "$REDISPATCH_BOX/acks/records/ENG-1234-1700000011.json" "first dispatch keeps a per-record ack"
 assert_present "$REDISPATCH_BOX/acks/records/ENG-1234-1700000012.json" "second dispatch keeps a separate ack"
 cp "$REDISPATCH_BOX/done/ENG-1234-1700000011.json" "$TMP_ROOT/first-done.snapshot"
+cp "$REDISPATCH_BOX/acks/records/ENG-1234-1700000011.json" "$TMP_ROOT/first-ack.snapshot"
 cp "$REDISPATCH_BOX/done/ENG-1234-1700000011.json" "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json"
 if "$HANDOFF" complete "$REDISPATCH_BOX" "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json" --task task-eng-1234 --state refused --reason duplicate >/dev/null 2>&1; then
   fail "a replay replaced a completed handoff"
 fi
 cmp -s "$TMP_ROOT/first-done.snapshot" "$REDISPATCH_BOX/done/ENG-1234-1700000011.json" || fail "completed record changed on replay"
-assert_present "$REDISPATCH_BOX/acks/records/ENG-1234-1700000011.json" "first acknowledgement survives replay"
+cmp -s "$TMP_ROOT/first-ack.snapshot" "$REDISPATCH_BOX/acks/records/ENG-1234-1700000011.json" || fail "completed acknowledgement changed on replay"
+[[ ! -e "$REDISPATCH_BOX/outbox/ENG-1234-1700000011.json" ]] || fail "replayed record stayed in the outbox"
 pass "record and acknowledgement provenance cannot be overwritten"
 
 echo '# all fm-bug-bot-handoff tests passed'

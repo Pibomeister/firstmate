@@ -420,6 +420,9 @@ def complete(root, raw, task, state, reason):
     with os.fdopen(os.open(lock_path, flags, 0o600), "a+") as lock:
         require(stat.S_ISREG(os.fstat(lock.fileno()).st_mode), "unsafe lock")
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.path.lexists(root / "done" / record_file.name) or os.path.lexists(root / "acks" / "records" / record_file.name):
+            record_file.unlink()
+            raise Refusal("handoff already completed; replayed outbox record cleared")
         if state == "refused":
             require(reason in ("invalid-record", "ownership-changed", "duplicate", "attempt-cap", "unsafe-path"), "invalid refusal reason")
             finish_record(root, record_file, issue, task, None, state, reason)
@@ -437,7 +440,6 @@ def complete(root, raw, task, state, reason):
             require(len(grants) == 1 and grants[0].startswith("/") and Path(grants[0]).is_file(),
                     "lane preflight not recorded")
             attempts = all_attempts(root, issue)
-            require(len(recent_attempts(attempts)) < 2, "attempt cap reached")
             attempts.append({"task_id": task, "record": record_file.name,
                              "source_key": record["idempotency_key"], "at": int(time.time())})
             atomic_json(root, "attempts", f"{issue}.json", attempts)
