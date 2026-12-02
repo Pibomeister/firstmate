@@ -8175,7 +8175,6 @@ test_health_verdict_lost_file_keeps_past_one_pass() {
 test_health_verdict_dry_run_holds_the_page_and_act_delivers() {
   local n stub
   make_home $'Captain session\n> ' 'health-verdict=on'
-  hv_kill_lock
   stub="$TMP_ROOT/hv-deliver-$CASE_N"
   cat > "$stub" <<EOF
 #!/usr/bin/env bash
@@ -8184,6 +8183,12 @@ EOF
   chmod +x "$stub"
   : > "$H/delivered.log"
   FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once --dry-run >/dev/null 2>&1 \
+    || fail "the dry-run live pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run emits no hold gap for a routine ok verdict"
+  [ ! -s "$H/delivered.log" ] || fail "dry-run delivered a page on ok: $(cat "$H/delivered.log")"
+  hv_kill_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 20 once --dry-run >/dev/null 2>&1 \
     || fail "the dry-run dead pass failed"
   assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
     "dry-run still writes the verdict file"
@@ -8192,14 +8197,106 @@ EOF
   [ -n "$n" ] || n=0
   assert_equals 0 "$n" "dry-run writes no dead escalate row"
   assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
-    "dry-run records that a page was held"
-  FM_ESCALATE_DELIVER="$stub" run_wd_hv 20 once >/dev/null 2>&1 \
+    "dry-run records that a page was held for dead"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 40 once --dry-run >/dev/null 2>&1 \
+    || fail "the repeat dry-run dead pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run holds once per exception transition"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 60 once >/dev/null 2>&1 \
     || fail "the act dead pass failed"
   [ -s "$H/delivered.log" ] || fail "act did not deliver a page"
   n=$(hv_dead_escalates)
   [ -n "$n" ] || n=0
   assert_equals 1 "$n" "act escalates the dead transition"
-  pass "dry-run holds the health-verdict page; act delivers it"
+  pass "dry-run holds once per exception; routine states emit nothing; act delivers"
+}
+
+test_health_verdict_failed_delivery_gaps_without_double_page() {
+  local n stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  stub="$TMP_ROOT/hv-fail-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$H/delivered.log"
+exit 1
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once >/dev/null 2>&1 \
+    || fail "the failing-delivery pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a failed delivery still appends the dead escalate row"
+  assert_equals 1 "$(wc -l < "$H/delivered.log" | tr -d ' ')" \
+    "a failed delivery attempts one page"
+  assert_grep "health verdict dead send=failed" "$H/data/watchdog/status.md" \
+    "a failed delivery records a gap naming the state"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 20 once >/dev/null 2>&1 \
+    || fail "the post-fail pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a failed delivery does not append a second escalate row"
+  assert_equals 1 "$(wc -l < "$H/delivered.log" | tr -d ' ')" \
+    "a failed delivery does not send a second page"
+  assert_grep "health verdict dead send=failed" "$H/data/watchdog/status.md" \
+    "the undelivered gap repeats until the state changes"
+  pass "a failed health-verdict delivery gaps without a second page"
+}
+
+test_health_verdict_truncated_ledger_row_is_ignored() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the dead transition escalates once"
+  printf 't2\tnot-a-complete-row\n' >> "$H/state/incident-ledger.tsv"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the truncated-ledger pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a truncated ledger row is ignored and does not re-escalate"
+  pass "a truncated health-verdict ledger row is ignored"
+}
+
+test_health_verdict_secondmate_pages_via_owner_config() {
+  local parent mate
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  parent=$H
+  make_home $'Captain session\n> '
+  mate=$H
+  printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  {
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "home=$mate"
+    echo "worktree=$mate"
+    echo "model=default"
+  } > "$parent/state/ghost-mate.meta"
+  printf "command:cat >> '%s'\n" "$parent/owner-page.log" > "$parent/config/wedge-alarm"
+  printf "command:cat >> '%s'\n" "$mate/mate-page.log" > "$mate/config/wedge-alarm"
+  hv_kill_lock
+  H=$parent
+  run_wd 0 once >/dev/null 2>&1 || fail "the owner pass over a dead secondmate failed"
+  [ -s "$parent/owner-page.log" ] || fail "the secondmate dead page did not use the owner config"
+  [ ! -s "$mate/mate-page.log" ] || fail "the secondmate dead page used the mate config"
+  pass "a secondmate health-verdict page uses the owner config"
+}
+
+test_health_verdict_pages_through_owner_config_not_override() {
+  local leaked
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  printf "command:cat >> '%s'\n" "$H/owner-page.log" > "$H/config/wedge-alarm"
+  leaked="$TMP_ROOT/leaked-cfg-$CASE_N"
+  mkdir -p "$leaked"
+  printf "command:cat >> '%s'\n" "$H/leaked-page.log" > "$leaked/wedge-alarm"
+  hv_kill_lock
+  FM_CONFIG_OVERRIDE="$leaked" run_wd 0 once >/dev/null 2>&1 \
+    || fail "the leaked-override pass failed"
+  [ -s "$H/owner-page.log" ] || fail "the page did not use the owner config"
+  [ ! -s "$H/leaked-page.log" ] || fail "the leaked FM_CONFIG_OVERRIDE received the page"
+  pass "a leaked FM_CONFIG_OVERRIDE does not take the health-verdict page"
 }
 
 test_health_verdict_idle_home_keeps_watcher_exemption() {
@@ -8459,4 +8556,8 @@ fm_test_run \
   test_health_verdict_failed_escalate_retries_once \
   test_health_verdict_lost_file_keeps_past_one_pass \
   test_health_verdict_dry_run_holds_the_page_and_act_delivers \
+  test_health_verdict_failed_delivery_gaps_without_double_page \
+  test_health_verdict_truncated_ledger_row_is_ignored \
+  test_health_verdict_secondmate_pages_via_owner_config \
+  test_health_verdict_pages_through_owner_config_not_override \
   test_health_verdict_idle_home_keeps_watcher_exemption

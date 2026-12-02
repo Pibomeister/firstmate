@@ -74,8 +74,14 @@
 #                                once pass when config/watchdog health-verdict=on.
 #                                A verdict transition is reported to
 #                                bin/fm-escalate.sh without --wake when mode is
-#                                act. Dry-run writes the file and records that
-#                                a page was held; it does not send a page.
+#                                act, using the owner home's config/wedge-alarm.
+#                                Dry-run writes the file and records that a
+#                                page was held for an exception state; it does
+#                                not send a page.
+#   <watched home>/state/watchdog/health-verdict-held  last exception state
+#                                whose dry-run page was recorded as held.
+#   <watched home>/state/watchdog/health-verdict-undelivered  mapped state and
+#                                send= word when a report did not deliver.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
 # FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane, and
@@ -3210,15 +3216,19 @@ wd_monitor_read() {  # <home>
 # --- health verdict (bin/fm-health-verdict.sh) ----------------------------------
 
 # wd_health_ledger_state <home>: last health-verdict state this home reported.
-# Empty when the ledger is absent or holds no such row. The file just written
-# is not the compare source: a failed or interrupted report must retry.
+# Empty when the ledger is absent or holds no such row. Selection matches
+# the gate: eleven columns, a t<N> id, a numeric epoch, and this home.
+# Truncated or unterminated last lines are ignored. The file just written is
+# not the compare source: a failed or interrupted report must retry.
 wd_health_ledger_state() {  # <home>
-  local last='' _id _epoch _h subject signal state _rest
-  [ -f "$1/state/incident-ledger.tsv" ] || { printf '\n'; return 0; }
-  while IFS=$'\t' read -r _id _epoch _h subject signal state _rest || [ -n "${_id:-}" ]; do
-    [ "$subject" = health ] && [ "$signal" = health-verdict ] && last=$state
-  done < "$1/state/incident-ledger.tsv"
-  printf '%s\n' "$last"
+  local ledger=$1/state/incident-ledger.tsv
+  [ -f "$ledger" ] || { printf '\n'; return 0; }
+  LC_ALL=C awk -F '\t' -v home="$1" '
+    NF != 11 || $1 !~ /^t[0-9]+$/ || $2 !~ /^[0-9]+$/ { next }
+    $3 != home || $4 != "health" || $5 != "health-verdict" { next }
+    { last = $6 }
+    END { print last }
+  ' "$ledger"
 }
 
 # wd_health_verdict_pass <home>: when the owner config/watchdog key
@@ -3227,11 +3237,19 @@ wd_health_ledger_state() {  # <home>
 # Compare against the last reported ledger state so a failed report retries.
 # A missing verdict file seeds the consecutive-unconfirmed count from that
 # last reported state, so a lost file does not close an open past-one-pass
-# episode. Dry-run writes the file and records that a page was held; it does
-# not call the gate. Act reports a transition. A failed write or report is a
-# gap and never stops the pass.
+# episode. Dry-run writes the file and records that a page was held for an
+# exception state that differs from the last held one; routine states emit
+# nothing. Act reports a transition through the owner home's config, the
+# same way the memory and quota guards use the owner config. The report call
+# is bounded at 30s, three times the default 10s per-channel notifier
+# timeout. A send of failed or pending, or a timed-out call, is a gap naming
+# the state. The gate does not re-send an already-appended row, so that gap
+# repeats until the mapped state changes. A failed write or report never
+# stops the pass.
 wd_health_verdict_pass() {  # <home>
-  local home=$1 prev='' prevline line new mapped rc=0 last
+  local home=$1 prev='' prevline line new mapped rc=0 last out send trans held='' undel_state='' undel_send=''
+  local heldf="$1/state/watchdog/health-verdict-held"
+  local undelf="$1/state/watchdog/health-verdict-undelivered"
   [ "$(cfg health-verdict off)" = on ] || return 0
   last=$(wd_health_ledger_state "$home")
   if [ -f "$home/state/health-verdict" ]; then
@@ -3245,7 +3263,7 @@ wd_health_verdict_pass() {  # <home>
       unconfirmed|unconfirmed-past-one-pass) prev=unconfirmed ;;
     esac
   fi
-  line=$(fm_run_timed 10 env -u FM_STATE_OVERRIDE FM_HOME="$home" \
+  line=$(fm_run_timed 10 env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" \
     bash "$SCRIPT_DIR/fm-health-verdict.sh" --home "$home" --write </dev/null 2>/dev/null) || rc=$?
   if [ "$rc" -ne 0 ]; then
     wd_gap "health verdict write failed (exit $rc)"
@@ -3260,18 +3278,64 @@ wd_health_verdict_pass() {  # <home>
   if [ "$new" = unconfirmed ] && [ "$prev" = unconfirmed ]; then
     mapped=unconfirmed-past-one-pass
   fi
-  [ "$mapped" = "$last" ] && return 0
-  if [ "$(wd_mode)" != act ]; then
-    wd_gap "health verdict page held by dry-run"
+  if [ -f "$undelf" ]; then
+    read -r undel_state undel_send < "$undelf" || true
+  fi
+  if [ "$mapped" = "$last" ]; then
+    if [ "$undel_state" = "$mapped" ] && [ -n "$undel_send" ]; then
+      wd_gap "health verdict $mapped send=$undel_send"
+    fi
     return 0
   fi
-  rc=0
-  fm_run_timed 30 env -u FM_STATE_OVERRIDE FM_HOME="$home" FM_NOW="$(wd_now)" \
-    bash "$SCRIPT_DIR/fm-escalate.sh" report --subject health --signal health-verdict \
-    --state "$mapped" --text "$line" </dev/null >/dev/null 2>&1 || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    wd_gap "health verdict escalate failed"
+  if [ "$(wd_mode)" != act ]; then
+    rm -f "$undelf"
+    case "$mapped" in
+      dead|unconfirmed-past-one-pass) ;;
+      *) rm -f "$heldf"; return 0 ;;
+    esac
+    [ -f "$heldf" ] && IFS= read -r held < "$heldf" || true
+    [ "$held" = "$mapped" ] && return 0
+    wd_gap "health verdict page held by dry-run"
+    mkdir -p "$home/state/watchdog" 2>/dev/null || true
+    printf '%s\n' "$mapped" > "$heldf"
+    return 0
   fi
+  rm -f "$heldf"
+  rc=0
+  # 30s is three times the default 10s per-channel notifier timeout.
+  out=$(fm_run_timed 30 env -u FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE="$OWNER_HOME/config" \
+    FM_HOME="$home" FM_NOW="$(wd_now)" \
+    bash "$SCRIPT_DIR/fm-escalate.sh" report --subject health --signal health-verdict \
+    --state "$mapped" --text "$line" </dev/null 2>/dev/null) || rc=$?
+  send=none
+  trans=none
+  case "$out" in
+    *"transition="*) trans=${out#*transition=}; trans=${trans%% *} ;;
+  esac
+  case "$out" in
+    *" send="*) send=${out##* send=}; send=${send%% *} ;;
+  esac
+  if [ "$rc" -eq 124 ]; then
+    send=timeout
+  elif [ "$rc" -ne 0 ]; then
+    case "$send" in failed|pending|timeout) ;; *) send=failed ;; esac
+  fi
+  case "$send" in
+    failed|pending|timeout)
+      if [ "$trans" != none ] || [ "$send" = timeout ]; then
+        mkdir -p "$home/state/watchdog" 2>/dev/null || true
+        printf '%s %s\n' "$mapped" "$send" > "$undelf"
+      fi
+      wd_gap "health verdict $mapped send=$send"
+      ;;
+    sent)
+      rm -f "$undelf"
+      ;;
+    *)
+      rm -f "$undelf"
+      [ "$rc" -eq 0 ] || wd_gap "health verdict escalate failed"
+      ;;
+  esac
   return 0
 }
 
