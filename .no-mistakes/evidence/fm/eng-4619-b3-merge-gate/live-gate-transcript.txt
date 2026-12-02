@@ -1,0 +1,45 @@
+## Live merge-gate transcript (disposable FM_HOME, real gh/no-mistakes/sqlite3, read-only)
+$ fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/417   # empty home: no private config
+merge-gate: refused merge-gate config absent
+exit=1
+
+$ (config present, no automerge switch file)  fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/417
+merge-gate: refused automerge off or unreadable
+exit=1
+
+$ printf 'off
+' > handoff/automerge   # the one-write kill switch
+merge-gate: refused automerge off
+exit=1
+
+$ printf 'green,yellow,red
+' > handoff/automerge
+merge-gate: refused invalid automerge switch
+exit=1
+
+$ switch=green, record yellow at intake / green final
+merge-gate: refused yellow not enabled
+exit=1
+
+$ switch=green, record red final
+merge-gate: refused red final class
+exit=1
+
+$ switch=green, record stop=true
+merge-gate: refused stopped run
+exit=1
+
+$ switch=green, green record bound to live head b10292039f15ac2ab8f540bfb4c2112a90e613c2; real gh api PR read
+merge-gate: refused PR head, shape, or hold failed
+exit=1
+
+$ PR URL for a different repository
+merge-gate: refused PR outside configured repository
+exit=1
+
+$ ticket ID with wrong prefix
+merge-gate: refused invalid ticket ID
+exit=1
+
+$ automerge switch still reads:
+green

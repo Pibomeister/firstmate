@@ -1,0 +1,90 @@
+1..22
+ok - lowercase ship branch matches uppercase ticket ID
+ok - approved line naming a blocker
+ok - binary or patchless change
+ok - nonzero merge exit that reads back MERGED reports merged
+ok - nonzero merge exit without a landed readback refuses
+ok - absent switch defaults off
+ok - absent private config
+ok - clean exact-head fixture merges once
+ok - red class
+ok - stopped run
+ok - red path
+ok - rename
+ok - yellow over 100 lines
+ok - stale head
+ok - foreign pipeline run
+ok - blocked review
+ok - draft PR
+ok - hold label
+ok - late switch off
+ok - late human hold
+ok - failed required check
+ok - wrong check producer
+ok - missing pipeline attestation
+ok - bad attestation: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","steps":[{"step":"intent
+ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
+ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
+ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
+ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
+ok - waived pipeline outcome
+ok - edited verify receipt
+ok - human changes requested
+ok - hold comment
+ok - deletion SQL
+ok - unlisted code path
+ok - explicit off switch
+ok - invalid switch contents
+ok - switch with extra bytes
+ok - red intake class
+ok - recorded red reason
+ok - yellow under green-only switch
+ok - yellow intake under green-only switch
+ok - yellow intake uses LOW-yellow limits
+ok - yellow over 3 files
+ok - verification at another head
+ok - green over 400 lines
+ok - green over 10 files
+ok - PR shape .mergeable=false
+ok - PR shape .base.ref="develop"
+ok - PR shape .head.ref="fm/other-colors"
+ok - PR shape .title="Fix color"
+ok - PR shape .body|=sub("Closes TKT-1"; "")
+ok - PR shape .labels=[{"name":"On Hold"}]
+ok - PR shape .labels=[{"name":"HOLD"}]
+ok - missing required check
+ok - failed second required check
+ok - required check at another head
+ok - pipeline at another head
+ok - pipeline on another branch
+ok - pipeline still running
+ok - post-merge outcome is not a pre-merge pass
+ok - step records: UPDATE step_results SET status='skipped' WHERE step_name='lint'
+ok - step records: DELETE FROM step_results WHERE step_name='ci'
+ok - step records: DELETE FROM step_results WHERE run_id='run-1' AND step_name='document'
+ok - step records: UPDATE step_results SET override_reason='tests flaked' WHERE run_id='run-1' AND step_name='test'
+ok - step records: UPDATE step_results SET skip_reason='no lint' WHERE run_id='run-1' AND step_name='lint'
+ok - step records: UPDATE step_results SET approval_reason='approved failing test' WHERE run_id='run-1' AND step_name='test'
+ok - step records: DELETE FROM step_results WHERE run_id='run-1'
+ok - missing step records
+ok - merge review not configured
+ok - hold comment 'Hold.'
+ok - hold comment 'HOLD!'
+ok - hold comment 'hold: waiting on QA'
+ok - hold comment '/hold'
+ok - hold comment 'Please hold'
+ok - hold comment 'Putting this on hold'
+ok - hold in human review body
+ok - hold in approved review body
+ok - hold in inline review comment
+ok - bot hold and holding are not human holds
+ok - uppercase red regex matches lowercase path
+ok - lowercase red regex matches uppercase path
+ok - config changed during gate
+ok - record changed during gate
+ok - switch off before merge
+ok - config changed before merge
+ok - record changed before merge
+ok - merge-queue placement has a distinct verdict and exit code
+FM_TEST_COMPLETE
+bash tests/fm-merge-gate.test.sh  13.28s user 17.04s system 30% cpu 1:38.62 total
