@@ -26,6 +26,10 @@
 # read cannot be atomic with GitHub's merge API, so the switch is an immediate
 # best-effort stop, not a retroactive cancellation of an in-flight API call.
 #
+# The stricter of intake_class and final_class decides the switch class and
+# size limits. Before merge the run must report outcome checks-passed with
+# every non-ci step completed; ci keeps monitoring the open PR.
+#
 # The private config's positive scope and LOW-yellow limits are deliberately
 # narrow; unknown code paths go to human review. Red paths, deletion SQL, a
 # red reason, a stop, or a human veto always refuse. A textual
@@ -121,7 +125,7 @@ jq -e --arg url "$PR_URL" '
 ' "$record_path" >/dev/null 2>&1 || refuse 'invalid merge record'
 TASK_ID=$(jq -r .task_id "$record_path")
 HEAD=$(jq -r .head_sha "$record_path")
-CLASS=$(jq -r .final_class "$record_path")
+CLASS=$(jq -r 'if .intake_class == "yellow" or .final_class == "yellow" then "yellow" else .final_class end' "$record_path")
 RUN_ID=$(jq -r .pipeline_run "$record_path")
 meta_path="$FM_HOME/state/$TASK_ID.meta"
 [ -f "$meta_path" ] && [ ! -L "$meta_path" ] || refuse 'missing Firstmate task metadata'
@@ -131,7 +135,7 @@ meta_value() { awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit 
 TASK_BRANCH=$(meta_value branch)
 [[ "$TASK_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || refuse 'invalid task branch'
 [ "$(jq -r .intake_class "$record_path")" != red ] || refuse 'red intake class'
-[ "$CLASS" != red ] || refuse 'red final class'
+[ "$(jq -r .final_class "$record_path")" != red ] || refuse 'red final class'
 [ "$(jq -r .stop "$record_path")" = false ] || refuse 'stopped run'
 [ "$(jq '.red_reasons | length' "$record_path")" -eq 0 ] || refuse 'red reason recorded'
 [ "$CLASS" != yellow ] || [ "$switch" = green,yellow ] || refuse 'yellow not enabled'
@@ -160,7 +164,7 @@ pr_shape() {
     (.title | endswith("(" + $id + ")")) and
     (.body | type == "string" and test("(^|\\n)" + $close + " " + $id + "(\\n|$)")) and
     (.body | contains("no-mistakes-run: " + $run)) and
-    ((.labels // []) | all(.name | ascii_downcase != "hold")) and
+    ((.labels // []) | all(.name | test("\\bhold\\b"; "i") | not)) and
     (.changed_files | type == "number" and . >= 1 and . <= 10) and
     (.additions | type == "number" and . >= 0) and
     (.deletions | type == "number" and . >= 0)
@@ -186,16 +190,15 @@ while IFS= read -r encoded; do
   patch=$(printf '%s' "$item" | jq -r '.patch // "null"')
   [ -n "$path" ] || refuse 'invalid changed path'
   case "$path" in /* | *../* | *$'\n'* | *$'\t'*) refuse 'unsafe changed path' ;; esac
-  lower=${path,,}
-  if printf '%s' "$lower" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].red_paths[]; . as $re | $path | test($re))' >/dev/null 2>&1; then
+  if printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].red_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1; then
     refuse 'red path in diff'
   fi
-  if ! printf '%s' "$lower" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].binary_paths[]; . as $re | $path | test($re))' >/dev/null 2>&1; then
+  if ! printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].binary_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1; then
     [ "$patch" != null ] || refuse 'missing textual diff'
   fi
   case "$status" in added | modified) ;; *) refuse 'deletion or rename in diff' ;; esac
   [ "$previous" = null ] || refuse 'renamed path in diff'
-  printf '%s' "$lower" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
+  printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
   if [ "$patch" != null ] && printf '%s' "$patch" | grep -Eiq '(^|[^A-Za-z])(DELETE[[:space:]]+FROM|TRUNCATE|DROP[[:space:]]+TABLE)([^A-Za-z]|$)'; then
     refuse 'deletion SQL in diff'
   fi
@@ -216,11 +219,11 @@ printf '%s\n' "$pipeline" | grep -Fqx "  branch: $TASK_BRANCH" || refuse 'pipeli
 printf '%s\n' "$pipeline" | grep -Fqx "  head_sha: $HEAD" || refuse 'pipeline at another head'
 printf '%s\n' "$pipeline" | grep -Fqx "  pr: \"$PR_URL\"" || refuse 'pipeline for another PR'
 printf '%s\n' "$pipeline" | grep -Fqx '  status: completed' || refuse 'pipeline not complete'
-printf '%s\n' "$pipeline" | grep -Fqx 'outcome: passed' || refuse 'pipeline outcome not clean'
+printf '%s\n' "$pipeline" | grep -Fqx 'outcome: checks-passed' || refuse 'pipeline outcome not clean'
 printf '%s\n' "$pipeline" | grep -Eq '^  findings: .*awaiting' && refuse 'pipeline has unresolved findings'
 printf '%s\n' "$pipeline" | awk '
   /^  steps\[[0-9]+\]/ { in_steps=1; next }
-  in_steps && /^    / { n++; split($0, a, ","); if (a[2] != "completed") bad=1; if (a[1] ~ /^    ci$/) ci=1; next }
+  in_steps && /^    / { n++; split($0, a, ","); if (a[1] ~ /^    ci$/) ci=1; else if (a[2] != "completed") bad=1; next }
   in_steps { in_steps=0 }
   END { exit !(n >= 9 && ci && !bad) }
 ' || refuse 'pipeline steps incomplete or waived'
@@ -234,20 +237,22 @@ read_vetoes() {
   reviews=$(api_read "$PR_API/reviews?per_page=100") || return 1
   comments=$(api_read "/repos/$REPO/issues/$PR_NUMBER/comments?per_page=100") || return 1
   printf '%s' "$reviews" | jq -e 'type == "array" and length < 100 and all(.state != "CHANGES_REQUESTED" or .user.type == "Bot")' >/dev/null 2>&1 || return 1
-  printf '%s' "$comments" | jq -e 'type == "array" and length < 100 and all((.user.type == "Bot") or ((.body // "") | test("(^|\\n)[[:space:]]*hold([[:space:]]|$)"; "i") | not))' >/dev/null 2>&1 || return 1
+  printf '%s' "$comments" | jq -e 'type == "array" and length < 100 and all((.user.type == "Bot") or ((.body // "") | test("\\bhold\\b"; "i") | not))' >/dev/null 2>&1 || return 1
 }
 read_vetoes || refuse 'human review or hold veto'
 
 # The final local read closes the check/merge gap for switch, class and veto
 # changes that occur during the expensive evidence reads. GitHub still owns the
 # final head race through --expected-head and --match-head-commit.
-[ "$(read_switch)" = "$switch" ] || refuse 'automerge changed during gate'
+now=$(read_switch)
+[ "$now" = "$switch" ] || refuse 'automerge changed during gate'
 [ "$(shasum -a 256 "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
 [ "$(shasum -a 256 "$record_path" | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed during gate'
 pr=$(api_read "$PR_API") || refuse 'final PR read failed'
 printf '%s' "$pr" | pr_shape || refuse 'final PR head, shape, or hold changed'
 read_vetoes || refuse 'final human review or hold veto'
-[ "$(read_switch)" = "$switch" ] || refuse 'automerge changed before merge'
+now=$(read_switch)
+[ "$now" = "$switch" ] || refuse 'automerge changed before merge'
 [ "$(shasum -a 256 "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
 [ "$(shasum -a 256 "$record_path" | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
 if ! FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \

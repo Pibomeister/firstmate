@@ -18,6 +18,7 @@ JSON
   cp "$GATE" "$dir/bin/fm-merge-gate.sh" || fail "$name: gate is missing"
   cat > "$dir/bin/fm-merge-review.sh" <<'SH'
 #!/usr/bin/env bash
+if [ "$1" = covers ]; then [ ! -e "$FM_TEST_CASE/review-unconfigured" ]; exit; fi
 [ ! -e "$FM_TEST_CASE/review-block" ] || { echo 'merge-review: blocked'; exit 1; }
 echo "merge-review: approved head=$4"
 SH
@@ -45,6 +46,17 @@ case "$path" in
     if [ -e "$FM_TEST_CASE/race-off" ] && [ ! -e "$FM_TEST_CASE/pr-read" ]; then
       touch "$FM_TEST_CASE/pr-read"
       printf 'off\n' > "$FM_TEST_CASE/home/data/bug-bot/handoff/automerge"
+    fi
+    if [ -e "$FM_TEST_CASE/race-config" ]; then printf ' ' >> "$FM_TEST_CASE/home/config/merge-gate.json"; rm "$FM_TEST_CASE/race-config"; fi
+    if [ -e "$FM_TEST_CASE/race-record" ]; then printf ' ' >> "$FM_TEST_CASE/home/data/bug-bot/handoff/merge/TKT-1.json"; rm "$FM_TEST_CASE/race-record"; fi
+    reads=$(($(cat "$FM_TEST_CASE/pr-reads" 2>/dev/null || echo 0) + 1))
+    echo "$reads" > "$FM_TEST_CASE/pr-reads"
+    if [ "$reads" -eq 2 ] && [ -e "$FM_TEST_CASE/race-late" ]; then
+      case $(cat "$FM_TEST_CASE/race-late") in
+        off) printf 'off\n' > "$FM_TEST_CASE/home/data/bug-bot/handoff/automerge" ;;
+        config) printf ' ' >> "$FM_TEST_CASE/home/config/merge-gate.json" ;;
+        record) printf ' ' >> "$FM_TEST_CASE/home/data/bug-bot/handoff/merge/TKT-1.json" ;;
+      esac
     fi
     cat "$FM_TEST_CASE/pr.json" ;;
   *) exit 1 ;;
@@ -89,8 +101,8 @@ run:
     lint,completed,0,1
     push,completed,0,1
     pr,completed,0,1
-    ci,completed,0,1
-outcome: passed
+    ci,running,0,1
+outcome: checks-passed
 TOON
   printf '%s\n' "$dir"
 }
@@ -102,12 +114,20 @@ run_gate() {
 }
 
 expect_refusal() {
-  local dir=$1 reason=$2
+  local dir=$1 reason=$2 want=${3:-}
   if run_gate "$dir"; then fail "$reason: merge gate accepted"; fi
   [ ! -e "$dir/merge-calls" ] || fail "$reason: merge tool was called"
-  grep -q '^merge-gate: refused ' "$dir/output" || fail "$reason: missing one-line refusal: $(cat "$dir/output")"
+  [ "$(wc -l < "$dir/output")" -eq 1 ] && grep -q "^merge-gate: refused $want" "$dir/output" ||
+    fail "$reason: expected one refusal line '$want': $(cat "$dir/output")"
   pass "$reason"
 }
+
+edit_json() {
+  local file=$1 filter=$2
+  jq "$filter" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+}
+
+edit_record() { edit_json "$1/home/data/bug-bot/handoff/merge/TKT-1.json" "$2"; }
 
 test_absent_switch_refuses() {
   local dir; dir=$(make_case absent-switch)
@@ -196,7 +216,7 @@ test_checks_and_attestation_refuse() {
   jq '.body="Closes TKT-1"' "$dir/pr.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/pr.json"
   expect_refusal "$dir" 'missing pipeline body reference'
   dir=$(make_case waived-run)
-  sed 's/^outcome: passed$/outcome: passed-with-override/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  sed 's/^outcome: checks-passed$/outcome: passed-with-override/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
   expect_refusal "$dir" 'waived pipeline outcome'
   dir=$(make_case edited-receipt)
   printf 'tampered\n' >> "$dir/home/data/task-1/verify.json"
@@ -218,6 +238,141 @@ test_veto_and_diff_guard_refuse() {
   expect_refusal "$dir" 'unlisted code path'
 }
 
+test_switch_contents_refuse() {
+  local dir; dir=$(make_case switch-off)
+  printf 'off\n' > "$dir/home/data/bug-bot/handoff/automerge"
+  expect_refusal "$dir" 'explicit off switch' 'automerge off'
+  dir=$(make_case switch-invalid)
+  printf 'green yellow\n' > "$dir/home/data/bug-bot/handoff/automerge"
+  expect_refusal "$dir" 'invalid switch contents' 'invalid automerge switch'
+  dir=$(make_case switch-trailing)
+  printf 'green\n\n' > "$dir/home/data/bug-bot/handoff/automerge"
+  expect_refusal "$dir" 'switch with extra bytes' 'invalid automerge switch'
+}
+
+test_record_class_and_evidence_refuse() {
+  local dir; dir=$(make_case red-intake)
+  edit_record "$dir" '.intake_class="red"'
+  expect_refusal "$dir" 'red intake class' 'red intake class'
+  dir=$(make_case red-reason)
+  edit_record "$dir" '.red_reasons=["touches billing"]'
+  expect_refusal "$dir" 'recorded red reason' 'red reason recorded'
+  dir=$(make_case yellow-green-switch)
+  edit_record "$dir" '.intake_class="yellow" | .final_class="yellow"'
+  expect_refusal "$dir" 'yellow under green-only switch' 'yellow not enabled'
+  dir=$(make_case intake-yellow-green-switch)
+  edit_record "$dir" '.intake_class="yellow"'
+  expect_refusal "$dir" 'yellow intake under green-only switch' 'yellow not enabled'
+  dir=$(make_case intake-yellow-size)
+  edit_record "$dir" '.intake_class="yellow"'
+  printf 'green,yellow\n' > "$dir/home/data/bug-bot/handoff/automerge"
+  edit_json "$dir/pr.json" '.additions=101'
+  expect_refusal "$dir" 'yellow intake uses LOW-yellow limits' 'LOW yellow size limit exceeded'
+  dir=$(make_case yellow-files)
+  edit_record "$dir" '.final_class="yellow"'
+  printf 'green,yellow\n' > "$dir/home/data/bug-bot/handoff/automerge"
+  edit_json "$dir/pr.json" '.changed_files=4'
+  expect_refusal "$dir" 'yellow over 3 files' 'LOW yellow size limit exceeded'
+  dir=$(make_case verify-head)
+  edit_record "$dir" '.verify_head="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
+  expect_refusal "$dir" 'verification at another head' 'verification at another head'
+}
+
+test_pr_shape_and_size_refuse() {
+  local dir; dir=$(make_case green-lines)
+  edit_json "$dir/pr.json" '.additions=400'
+  expect_refusal "$dir" 'green over 400 lines' 'green size limit exceeded'
+  dir=$(make_case green-files)
+  edit_json "$dir/pr.json" '.changed_files=11'
+  expect_refusal "$dir" 'green over 10 files' 'PR head, shape, or hold failed'
+  local filter
+  for filter in '.mergeable=false' '.base.ref="develop"' '.head.ref="fm/other-colors"' \
+    '.title="Fix color"' '.body="no-mistakes-run: run-1"' '.labels=[{"name":"On Hold"}]' '.labels=[{"name":"HOLD"}]'; do
+    dir=$(make_case "shape-$(printf '%s' "$filter" | tr -c 'A-Za-z0-9' '-')")
+    edit_json "$dir/pr.json" "$filter"
+    expect_refusal "$dir" "PR shape $filter" 'PR head, shape, or hold failed'
+  done
+}
+
+test_required_checks_refuse() {
+  local dir; dir=$(make_case missing-check)
+  edit_json "$dir/checks.json" '.check_runs=[.check_runs[0]] | .total_count=1'
+  expect_refusal "$dir" 'missing required check' 'required check integration not green at head'
+  dir=$(make_case failed-second-check)
+  edit_json "$dir/checks.json" '.check_runs[1].conclusion="failure"'
+  expect_refusal "$dir" 'failed second required check' 'required check integration not green at head'
+  dir=$(make_case check-other-head)
+  edit_json "$dir/checks.json" '.check_runs[1].head_sha="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
+  expect_refusal "$dir" 'required check at another head' 'required check integration not green at head'
+}
+
+test_pipeline_state_refuses() {
+  local dir; dir=$(make_case pipeline-head)
+  sed "s/^  head_sha: $HEAD\$/  head_sha: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/" "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  expect_refusal "$dir" 'pipeline at another head' 'pipeline at another head'
+  dir=$(make_case pipeline-branch)
+  sed 's@^  branch: fm/TKT-1-colors$@  branch: fm/TKT-2-other@' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  expect_refusal "$dir" 'pipeline on another branch' 'pipeline bound to another task branch'
+  dir=$(make_case pipeline-running)
+  sed -e 's/^  status: completed$/  status: running/' -e '/^outcome:/d' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  expect_refusal "$dir" 'pipeline still running' 'pipeline not complete'
+  dir=$(make_case pipeline-post-merge)
+  sed 's/^outcome: checks-passed$/outcome: passed/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  expect_refusal "$dir" 'post-merge outcome is not a pre-merge pass' 'pipeline outcome not clean'
+  dir=$(make_case pipeline-step)
+  sed 's/^    lint,completed,0,1$/    lint,skipped,0,1/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  expect_refusal "$dir" 'non-ci step incomplete' 'pipeline steps incomplete or waived'
+  dir=$(make_case pipeline-no-ci)
+  sed '/^    ci,/d; s/steps\[9\]/steps[8]/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  expect_refusal "$dir" 'pipeline without ci step' 'pipeline steps incomplete or waived'
+  dir=$(make_case review-unconfigured)
+  touch "$dir/review-unconfigured"
+  expect_refusal "$dir" 'merge review not configured' 'merge review not configured'
+}
+
+test_hold_comment_variants_refuse() {
+  local dir body i=0
+  for body in 'Hold.' 'HOLD!' 'hold: waiting on QA' '/hold' 'Please hold' 'Putting this on hold'; do
+    i=$((i + 1))
+    dir=$(make_case "hold-comment-$i")
+    jq -n --arg body "$body" '[{"body":$body,"user":{"type":"User"}}]' > "$dir/comments.json"
+    expect_refusal "$dir" "hold comment '$body'" 'human review or hold veto'
+  done
+  dir=$(make_case bot-hold)
+  printf '[{"body":"hold","user":{"type":"Bot"}},{"body":"holding pattern is fine","user":{"type":"User"}}]\n' > "$dir/comments.json"
+  run_gate "$dir" || fail "bot hold and non-word hold: $(cat "$dir/output")"
+  pass 'bot hold and holding are not human holds'
+}
+
+test_red_path_case_insensitive() {
+  local dir; dir=$(make_case upper-red-regex)
+  edit_json "$dir/home/config/merge-gate.json" '.red_paths=["Stripe"] | .allowed_paths=["^ui/"]'
+  edit_json "$dir/files.json" '.[0].filename="ui/stripe/button.css"'
+  expect_refusal "$dir" 'uppercase red regex matches lowercase path' 'red path in diff'
+  dir=$(make_case upper-red-path)
+  edit_json "$dir/home/config/merge-gate.json" '.allowed_paths=["^ui/"]'
+  edit_json "$dir/files.json" '.[0].filename="ui/Billing/button.css"'
+  expect_refusal "$dir" 'lowercase red regex matches uppercase path' 'red path in diff'
+}
+
+test_mid_gate_changes_refuse() {
+  local dir; dir=$(make_case mid-config)
+  touch "$dir/race-config"
+  expect_refusal "$dir" 'config changed during gate' 'merge-gate config changed during gate'
+  dir=$(make_case mid-record)
+  touch "$dir/race-record"
+  expect_refusal "$dir" 'record changed during gate' 'merge record changed during gate'
+  dir=$(make_case late-off-final)
+  echo off > "$dir/race-late"
+  expect_refusal "$dir" 'switch off before merge' 'automerge off'
+  dir=$(make_case late-config)
+  echo config > "$dir/race-late"
+  expect_refusal "$dir" 'config changed before merge' 'merge-gate config changed before merge'
+  dir=$(make_case late-record)
+  echo record > "$dir/race-late"
+  expect_refusal "$dir" 'record changed before merge' 'merge record changed before merge'
+}
+
 fm_test_run \
   test_absent_switch_refuses \
   test_absent_config_refuses \
@@ -228,4 +383,12 @@ fm_test_run \
   test_head_pipeline_and_review_refuse \
   test_draft_hold_and_late_off_refuse \
   test_checks_and_attestation_refuse \
-  test_veto_and_diff_guard_refuse
+  test_veto_and_diff_guard_refuse \
+  test_switch_contents_refuse \
+  test_record_class_and_evidence_refuse \
+  test_pr_shape_and_size_refuse \
+  test_required_checks_refuse \
+  test_pipeline_state_refuses \
+  test_hold_comment_variants_refuse \
+  test_red_path_case_insensitive \
+  test_mid_gate_changes_refuse
