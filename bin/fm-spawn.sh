@@ -7188,8 +7188,12 @@ droid_trust_dialog_is_affirmative() { # <plain-pane-capture>
 }
 
 droid_capture_visible() {
-  local bound=${FM_DROID_CAPTURE_TIMEOUT:-5}
-  case "$bound" in ''|*[!0-9]*|0*) bound=5 ;; esac
+  local default_bound=5 bound
+  # Orca's --screen read can fall back to an up-to-8s provider visible snapshot
+  # wait before it renders a fresh frame, so its default bound covers that.
+  [ "$BACKEND" != orca ] || default_bound=12
+  bound=${FM_DROID_CAPTURE_TIMEOUT:-$default_bound}
+  case "$bound" in ''|*[!0-9]*|0*) bound=$default_bound ;; esac
   (
     export FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME FM_STATE_OVERRIDE="$STATE_REAL" FM_CONFIG_OVERRIDE="$CONFIG"
     export FM_DROID_TRUST_PROBE_DIR

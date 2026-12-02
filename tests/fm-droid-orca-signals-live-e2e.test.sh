@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Opt-in real Orca/Droid scout guard. Orca owns the disposable worktree and
 # terminal; Firstmate owns task metadata, hooks, steering, and teardown.
+# The cold start must pass the fresh worktree's folder-trust dialog through the
+# Orca screen capture, and the relaunch in that now-trusted worktree must start
+# without one. A failed start reports its capture stage and elapsed time, never
+# the prompt or screen payload.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -20,7 +24,10 @@ HOME_DIR="$LAB/home"
 REPORT="$HOME_DIR/data/$ID/report.md"
 export FM_HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT"
 
-fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+VERSIONS="droid $(FACTORY_DROID_AUTO_UPDATE_ENABLED=false droid --version </dev/null 2>/dev/null | head -1) orca $(orca --version </dev/null 2>/dev/null | head -1)"
+printf '# %s\n' "$VERSIONS"
+
+fail() { printf 'not ok - %s (%s)\n' "$1" "$VERSIONS" >&2; exit 1; }
 cleanup() {
   if [ "${FM_DROID_ORCA_LIVE_KEEP:-0}" = 1 ] || [ "${FM_DROID_ORCA_LIVE_DONE:-0}" != 1 ]; then
     printf '# preserved Orca lab %s task %s for evidence or guarded recovery\n' "$LAB" "$ID" >&2
@@ -55,9 +62,11 @@ For each numbered .msg, append STEER_RECEIVED and its body to the report, move i
 Do not commit, push, or publish anything.
 EOF
 
+spawn_started=$(date +%s)
 FM_SPAWN_NO_GUARD=1 "$ROOT/bin/fm-spawn.sh" "$ID" "$PROJECT" --scout \
   --harness droid --model "${FM_DROID_LIVE_MODEL:-gpt-5.6-luna}" --effort low --backend orca \
-  >"$LAB/spawn.out" 2>&1 || fail "Orca Droid scout spawn failed: $(tail -4 "$LAB/spawn.out")"
+  >"$LAB/spawn.out" 2>&1 \
+  || fail "Orca Droid cold start failed after $(($(date +%s) - spawn_started))s: $(sed -n 's/^failed[^:]*: //p' "$HOME_DIR/state/$ID.status" 2>/dev/null | tail -1)"
 
 META="$HOME_DIR/state/$ID.meta"
 grep -Fqx 'backend=orca' "$META" || fail "spawn did not record backend=orca"
@@ -82,6 +91,21 @@ orca_screen() {  # current rendered frame only
   orca terminal read --terminal "$TERMINAL" --screen --json | jq -r '
     if .result.terminal.source == "screen" then .result.terminal.tail[]? else error("Orca screen unavailable") end'
 }
+
+trust_dialogs_seen() {  # count of folder-trust prompts in the terminal stream
+  orca terminal read --terminal "$TERMINAL" --limit 10000 --json \
+    | jq -r '.result.terminal.tail[]?' | grep -cF 'Trust this folder?'
+}
+
+gen=$(sed -n 's/^busy_gen=//p' "$META")
+[ -n "$gen" ] || fail "cold start recorded no busy generation"
+grep -q "gen=$gen" "$HOME_DIR/state/$ID.busy-state" \
+  || fail "cold start was not confirmed by the current generation's prompt hook"
+cold_dialogs=$(trust_dialogs_seen) || cold_dialogs=0
+[ "$cold_dialogs" -gt 0 ] \
+  || fail "the fresh Orca worktree showed no folder-trust dialog, so the untrusted start was not exercised"
+orca_screen >/dev/null || fail "Orca did not return source=screen after the cold start"
+pass "Orca Droid cold start answered the fresh worktree's trust dialog from a screen capture and confirmed the current hook"
 
 wait_for 'brief report' "test -f '$REPORT' && grep -Fq BRIEF_RECEIVED '$REPORT'"
 wait_for 'initial turn end' "grep -q 'state=idle source=droid-hook' '$HOME_DIR/state/$ID.busy-state'"
@@ -128,13 +152,18 @@ new_gen=$(sed -n 's/^busy_gen=//p' "$META")
 grep -Fqx "model=${FM_DROID_LIVE_MODEL:-gpt-5.6-luna}" "$META" || fail "relaunch lost its model"
 grep -Fqx 'effort=low' "$META" || fail "relaunch lost its effort"
 wait_for 'relaunch turn end' "grep -q 'state=idle source=droid-hook' '$HOME_DIR/state/$ID.busy-state'" 360
+grep -q "gen=$new_gen" "$HOME_DIR/state/$ID.busy-state" \
+  || fail "relaunch was not confirmed by the current generation's hook"
+relaunch_dialogs=$(trust_dialogs_seen) || relaunch_dialogs=0
+[ "$relaunch_dialogs" -le "$cold_dialogs" ] \
+  || fail "the pre-trusted relaunch showed a new folder-trust dialog"
 DROID_LABEL=$(FACTORY_DROID_AUTO_UPDATE_ENABLED=false droid exec --help </dev/null 2>/dev/null | awk -v id="${FM_DROID_LIVE_MODEL:-gpt-5.6-luna}" '
   /^Available Models:/ { on=1; next } /^$/ { on=0 }
   on && $1 == id { sub(/^  [^ ]+ +/, ""); sub(/ [(]default[)]$/, ""); print; exit }')
 [ -n "$DROID_LABEL" ] || fail "Droid's catalog does not name model ${FM_DROID_LIVE_MODEL:-gpt-5.6-luna}"
 orca_screen | grep -Fq "$DROID_LABEL (Low)" \
   || fail "Droid's own header does not show '$DROID_LABEL (Low)' after relaunch"
-pass "Orca Droid relaunch preserved endpoint and profile with a fresh generation"
+pass "Orca Droid relaunch in the pre-trusted worktree preserved endpoint and profile with a fresh generation"
 
 if [ -n "${FM_DROID_ORCA_EVIDENCE_DIR:-}" ]; then
   mkdir -p "$FM_DROID_ORCA_EVIDENCE_DIR"
