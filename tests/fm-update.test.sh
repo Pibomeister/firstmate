@@ -841,7 +841,7 @@ test_origin_update_strict_origin_identity() {
   local w w2 out main_tip other_tip real_git
   real_git=$(command -v git)
 
-  # Part A: port, path case, relative ../origin.git, and SSH-vs-HTTPS equivalence.
+  # Part A: port, path case, relative ../origin.git, and distinct transports.
   w=$(new_world t19a)
   git clone -q --bare "$w/origin.git" "$w/other-origin.git"
   git clone -q "$w/other-origin.git" "$w/other-seed"
@@ -899,8 +899,7 @@ if [ "\$is_origin_fetch" -eq 1 ] && [ -n "\$dir" ]; then
       exec '$real_git' -C "\$dir" fetch --quiet --no-tags '$w/other-origin.git' '+refs/heads/main:refs/remotes/origin/main'
       ;;
     git@example.invalid:Org/Repo.git)
-      echo "unexpected network fetch on SSH mate that should reuse primary fetch" >&2
-      exit 1
+      exec '$real_git' -C "\$dir" fetch --quiet --no-tags '$w/other-origin.git' '+refs/heads/main:refs/remotes/origin/main'
       ;;
   esac
 fi
@@ -922,8 +921,6 @@ SH
 
   # Run 1: distinct port (:9443) and distinct path case (org/repo) must fetch
   # their own remote (landing on other_tip), never primary's :8443 Org/Repo tip.
-  # sm-ssh (:22/no-port) also differs from :8443; switch primary to default port
-  # for Run 2 to prove SSH-vs-HTTPS reuse with 0 mate network fetch.
   rm -f "$w/home/state/sm-ssh.meta"
   out=$(run_update "$w")
   assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$main_tip" "primary did not land on main_tip"
@@ -934,9 +931,6 @@ SH
   assert_equals "$(git -C "$w/rel-mate/sm-rel" rev-parse HEAD)" "$other_tip" \
     "relative ../origin.git mate in another parent dir must fetch its own remote"
 
-  # Run 2: primary switches to default-port HTTPS https://example.invalid/Org/Repo
-  # and sm-ssh (git@example.invalid:Org/Repo.git, unmapped in wrapper) reuses
-  # primary's fetch cleanly with 0 network fetch of its own.
   git -C "$w/main" remote set-url origin "https://example.invalid/Org/Repo"
   {
     printf 'window=main:fm-sm-ssh\n'
@@ -948,8 +942,8 @@ SH
     printf 'home=%s/sm-ssh\n' "$w"
   } > "$w/home/state/sm-ssh.meta"
   out=$(run_update "$w")
-  assert_equals "$(git -C "$w/sm-ssh" rev-parse HEAD)" "$main_tip" \
-    "SSH mate matching primary HTTPS repo must reuse primary fetch without network fetch"
+  assert_equals "$(git -C "$w/sm-ssh" rev-parse HEAD)" "$other_tip" \
+    "SSH mate must fetch its own origin when primary uses HTTPS"
 
   # Part B: distinct IPv6 ports ([2001:db8::1]:8443 vs [2001:db8::1]:9443) and
   # distinct relative ../origin.git when primary also uses relative ../origin.git.
@@ -1034,6 +1028,85 @@ SH
   pass "T19 fm-update origin matching preserves ports, IPv6 authorities, path case, and relative paths"
 }
 
+test_origin_update_ssh_namespaces() {
+  local w out main_tip other_tip real_git form primary_url other_url absolute_url cross_url id
+  real_git=$(command -v git)
+  for form in scp ipv6 uri; do
+    case $form in
+      scp)
+        primary_url=alice@example.invalid:repos/firstmate.git
+        other_url=bob@example.invalid:repos/firstmate.git
+        absolute_url=alice@example.invalid:/repos/firstmate.git
+        cross_url=ssh://alice@example.invalid/repos/firstmate.git
+        ;;
+      ipv6)
+        primary_url='alice@[2001:db8::1]:repos/firstmate.git'
+        other_url='bob@[2001:db8::1]:repos/firstmate.git'
+        absolute_url='alice@[2001:db8::1]:/repos/firstmate.git'
+        cross_url='ssh://alice@[2001:db8::1]/repos/firstmate.git'
+        ;;
+      uri)
+        primary_url=ssh://alice@example.invalid/repos/firstmate.git
+        other_url=ssh://bob@example.invalid/repos/firstmate.git
+        absolute_url=ssh://alice@example.invalid/~/repos/firstmate.git
+        cross_url=alice@example.invalid:repos/firstmate.git
+        ;;
+    esac
+    w=$(new_world "ssh-$form")
+    git clone -q --bare "$w/origin.git" "$w/other-origin.git"
+    git clone -q "$w/other-origin.git" "$w/other-seed"
+    for id in sm-same sm-user sm-path sm-transport; do
+      add_standalone_sm "$w" "$id"
+    done
+    git -C "$w/main" remote set-url origin "$primary_url"
+    git -C "$w/sm-same" remote set-url origin "$primary_url"
+    git -C "$w/sm-user" remote set-url origin "$other_url"
+    git -C "$w/sm-path" remote set-url origin "$absolute_url"
+    git -C "$w/sm-transport" remote set-url origin "$cross_url"
+    bump_origin "$w" instr
+    main_tip=$(git -C "$w/seed" rev-parse HEAD)
+    printf 'other SSH namespace\n' >> "$w/other-seed/README.md"
+    git -C "$w/other-seed" add README.md
+    git -C "$w/other-seed" commit -qm other-ssh-tip
+    git -C "$w/other-seed" push -q origin main
+    other_tip=$(git -C "$w/other-seed" rev-parse HEAD)
+    [ "$main_tip" != "$other_tip" ] || fail "SSH fixtures must have different tips"
+    cat > "$w/fakebin/git" <<SH
+#!/usr/bin/env bash
+dir=
+prev=
+is_origin_fetch=0
+for a in "\$@"; do
+  if [ "\$prev" = -C ]; then dir=\$a; fi
+  if [ "\$prev" = fetch ] && [ "\$a" = origin ]; then is_origin_fetch=1; fi
+  prev=\$a
+done
+if [ "\$is_origin_fetch" -eq 1 ]; then
+  printf '%s\n' "\$dir" >> '$w/origin-fetches'
+  url=\$('$real_git' -C "\$dir" remote get-url origin)
+  case \$url in
+    '$primary_url') remote='$w/origin.git' ;;
+    '$other_url' | '$absolute_url' | '$cross_url') remote='$w/other-origin.git' ;;
+    *) exit 1 ;;
+  esac
+  exec '$real_git' -C "\$dir" fetch --quiet --no-tags "\$remote" '+refs/heads/main:refs/remotes/origin/main'
+fi
+exec '$real_git' "\$@"
+SH
+    chmod +x "$w/fakebin/git"
+    out=$(run_update "$w")
+    assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$main_tip" "$form primary must reach its origin"
+    assert_equals "$(git -C "$w/sm-same" rev-parse HEAD)" "$main_tip" "$form identical origin must reuse the primary"
+    assert_not_contains "$(cat "$w/origin-fetches")" "$w/sm-same" "$form identical origin must avoid a second network fetch"
+    for id in sm-user sm-path sm-transport; do
+      assert_contains "$out" "secondmate $id: updated " "$form $id must advance"
+      assert_equals "$(git -C "$w/$id" rev-parse HEAD)" "$other_tip" "$form $id must reach its own origin"
+      assert_equals "$(git -C "$w/$id" rev-parse origin/main)" "$other_tip" "$form $id must track its own origin"
+    done
+  done
+  pass "SSH users, path namespaces, and transports keep independent origins"
+}
+
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
 test_bin_only_advance_restarts
@@ -1057,5 +1130,6 @@ test_origin_update_reuses_primary_fetch_for_standalone_clones
 test_origin_update_preserves_unlanded_standalone_clones
 test_origin_update_different_origin_standalone_fetches_own_remote
 test_origin_update_strict_origin_identity
+test_origin_update_ssh_namespaces
 
 echo "# all fm-update tests passed"

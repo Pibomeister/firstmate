@@ -267,42 +267,26 @@ fetch_once() {
 
 # True when <dir>'s origin URL refers to the same repository as <src>'s origin
 # URL or points directly to <src> itself (as fm-home-seed.sh creates for explicit
-# local paths). Uses fm_role_remote_identity_strict so distinct ports, IPv6
-# authorities, path case, and relative local URLs never falsely collapse.
+# local paths).
 origin_matches_import_source() { # <dir> <dir-url> <src> <src-url>
   local dir=$1 dir_url=$2 src=$3 src_url=$4 dir_id src_id src_abs
   [ -n "$dir_url" ] || return 1
-  case "$dir_url" in
-    *://*)
-      if [ -n "$src_url" ] && [ "$dir_url" = "$src_url" ]; then
-        return 0
-      fi
-      ;;
-    /*)
-      if [ -n "$src_url" ] && [ "$dir_url" = "$src_url" ]; then
-        return 0
-      fi
-      if [ -d "$dir_url" ] && [ "$dir_url" -ef "$src" ]; then
-        return 0
-      fi
-      if [ -n "$src_url" ]; then
-        case "$src_url" in
-          /*)
-            if [ -d "$dir_url" ] && [ -d "$src_url" ] && [ "$dir_url" -ef "$src_url" ]; then
-              return 0
-            fi
-            ;;
-        esac
-      fi
-      ;;
+  case $dir_url in
+    file://*) dir_url=${dir_url#file://} ;;
+    /* | ./* | ../*) ;;
+    *:*) [ "$dir_url" = "$src_url" ]; return ;;
   esac
-  dir_id=$(fm_role_remote_identity_strict "$dir_url" "$dir" nolocal || true)
-  [ -n "$dir_id" ] || return 1
+  dir_id=$(fm_role_path_identity "$dir_url" "$dir")
   src_abs=$(resolve_path "$src")
   [ "$dir_id" = "path:${src_abs%/}" ] && return 0
   [ -n "$src_url" ] || return 1
-  src_id=$(fm_role_remote_identity_strict "$src_url" "$src" nolocal || true)
-  [ -n "$src_id" ] && [ "$dir_id" = "$src_id" ]
+  case $src_url in
+    file://*) src_url=${src_url#file://} ;;
+    /* | ./* | ../*) ;;
+    *:*) return 1 ;;
+  esac
+  src_id=$(fm_role_path_identity "$src_url" "$src")
+  [ "$dir_id" = "$src_id" ]
 }
 
 # Import one commit into <dir>'s object store from local repository <src>
