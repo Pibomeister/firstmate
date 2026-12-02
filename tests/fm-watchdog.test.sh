@@ -223,8 +223,6 @@ SH
   fi
 }
 
-# wd_current_test: the test function on the call stack (the caller of
-# fm_test_run's dispatch), or nothing outside a test.
 wd_current_test() {
   local i
   for ((i = 1; i < ${#FUNCNAME[@]}; i++)); do
@@ -235,14 +233,7 @@ wd_current_test() {
   done
 }
 
-# Every pane holds a pseudo-terminal until its session ends, and a full run
-# builds about 180 homes. The host's PTY limit (kern.tty.ptmx_max on macOS) is
-# shared with every other terminal on the machine, so a busy host ran out
-# mid-suite: tmux printed "fork failed: Device not configured" and a later case
-# failed on an empty ledger. The first home of each test therefore ends every
-# session the earlier tests left. Only the release regression test creates a
-# session before its first home, on purpose, and no test reads another test's
-# panes.
+# tmux 3.5a kill-server left the socket file after the server pid was already dead.
 WD_HOMES_TEST=''
 wd_release_earlier_tests_sessions() {
   local current
@@ -252,11 +243,6 @@ wd_release_earlier_tests_sessions() {
   local pid waited=0
   pid=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" list-sessions -F '#{pid}' 2>/dev/null | head -n 1) || true
   "$REAL_TMUX" -f /dev/null -L "$SOCKET" kill-server >/dev/null 2>&1 || true
-  # The server exits after kill-server returns. A session started on the same
-  # socket before it has gone reaches the dying server and fails with "server
-  # exited unexpectedly", so the next home would never draw its screen. Only
-  # the process is awaited: tmux leaves its socket file behind, and the next
-  # new-session starts a fresh server on it.
   while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do
     waited=$((waited + 1))
     [ "$waited" -le 100 ] || fail "harness: the tmux server on $SOCKET did not exit after kill-server"
@@ -4594,7 +4580,7 @@ test_feedback_escape_honors_backend_key_gate() {
   codex_feedback=$'How was this?\n\n ❯ 1. bug         Crash, error message, hang, or broken UI/behavior\n   2. bad_result  Output was off-target, incorrect, incomplete, or unhelpful\n   3. other       Slowness, feature suggestion, UX feedback, or anything else\n\nPress enter to confirm or esc to go back'
   dir="$TMP_ROOT/escape-gate-$CASE_N"
   log="$dir/sent.log"
-  gate_run() {  # <fn-and-args...>; SCREEN in env
+  gate_run() {
     bash -c '
       . "$1/bin/fm-control-lib.sh"
       shift
@@ -4661,10 +4647,6 @@ test_feedback_escape_dry_run_holds_when_backend_cannot_deliver() {
   pass "feedback dismiss: a backend that cannot deliver Escape records the same gap in act and dry-run"
 }
 
-# Earlier tests' panes must not pile up: each held a pseudo-terminal, and a
-# full run on a busy host ran out of them. This runs after other tests built
-# homes, so their sessions existed; the first home here must end them, while a
-# second home in the same test keeps the first one's pane.
 test_earlier_tests_sessions_are_released() {
   local first_sess sessions
   "$REAL_TMUX" -f /dev/null -L "$SOCKET" new-session -d -s "leftover-$CASE_N" -x 80 -y 24 "sleep 100000"
@@ -4678,22 +4660,16 @@ test_earlier_tests_sessions_are_released() {
   pass "harness: earlier tests' tmux sessions end at the next test's first home, so a full run does not exhaust the host's terminals"
 }
 
-# The launchd watchdog runs with only FM_HOME and PATH, so no UTF-8 locale.
-# A C-locale awk reads a bracket of box glyphs as bytes; `─` then matches a
-# bottom-border bracket and the survey reads as stale. Detection and the
-# watchdog's own dismissal must hold with every locale variable unset.
 test_feedback_dialog_detection_without_a_locale() {
   local survey_rule survey_box boxed_stale near screen
   nolocale_lib() {
-    # shellcheck disable=SC2016 # $1 and $@ expand in the child bash, not here.
+    # shellcheck disable=SC2016
     env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE /bin/bash -c '. "$1/bin/fm-watchdog-lib.sh"; shift; "$@"' _ "$ROOT" "$@"
   }
   survey_rule=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n────────────────────────────────────────\n❯\xc2\xa0\n────────────────────────────────────────\n  [opus-4.6] workspace/firstmate · main'
   survey_box=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯\n  ? for shortcuts'
   boxed_stale=$'● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯\n● Done.\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯'
   near=$'● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good'
-  # The divergence this case guards: the UTF-8 run and the no-locale run must
-  # agree, and the no-locale environment really has no locale set.
   assert_equals "" "$(nolocale_lib printenv LANG LC_ALL LC_CTYPE)" "the no-locale environment carries no locale variable"
   for screen in "$survey_rule" "$survey_box"; do
     assert_equals $'claude-session-feedback\t0' "$(nolocale_lib fm_control_feedback_dialog_dismiss claude "$screen")" "no locale: the Claude session survey chooses 0/Dismiss: $screen"
@@ -4703,7 +4679,6 @@ test_feedback_dialog_detection_without_a_locale() {
   ! nolocale_lib fm_control_feedback_dialog_dismiss claude "$boxed_stale" || fail "no locale: a survey above a newer input box matched"
   ! nolocale_lib fm_control_feedback_dialog_dismiss claude "$near" || fail "no locale: a survey with no 0: Dismiss choice matched"
 
-  # One real watchdog pass with no locale presses 0 on the home pane's survey.
   make_home "$survey_rule"
   env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE \
     FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER=empty FM_WD_NOW="$BASE" FM_HOME="$H" /bin/bash "$WD" once >/dev/null 2>&1 \
