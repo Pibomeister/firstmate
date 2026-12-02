@@ -94,6 +94,7 @@ JSON
   cat > "$dir/pr.json" <<JSON
 {"state":"open","draft":false,"mergeable":true,"head":{"sha":"$HEAD","ref":"fm/TKT-1-colors"},"base":{"ref":"main"},"title":"Fix color (TKT-1)","body":"Closes TKT-1","changed_files":1,"additions":2,"deletions":1,"labels":[]}
 JSON
+  # shellcheck disable=SC2016 # $att is a jq variable.
   edit_json "$dir/pr.json" --arg att "$(attestation "$HEAD")" '.body += "\n\n" + $att'
   cat > "$dir/files.json" <<'JSON'
 [{"filename":"ui/theme.css","status":"modified","additions":2,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new"}]
@@ -252,6 +253,7 @@ test_checks_and_attestation_refuse() {
     "$(attestation "$HEAD" | sed 's/"step":"test","status":"completed"/"step":"test","status":"completed","override_reason":"flaky"/')" \
     "$(attestation "$HEAD" | sed 's/{"step":"lint","status":"completed"},//')"; do
     dir=$(make_case "attestation-$(printf '%s' "$body" | cksum | awk '{print $1}')")
+    # shellcheck disable=SC2016 # $b is a jq variable.
     edit_json "$dir/pr.json" --arg b "Closes TKT-1"$'\n\n'"$body" '.body=$b'
     expect_refusal "$dir" "bad attestation: ${body:60:60}" 'PR head, shape, or hold failed'
   done
