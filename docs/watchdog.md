@@ -85,10 +85,12 @@ When `FM_HOME=<home> bin/fm-watchdog.sh manager-status` does not print `manager:
 A lock-refused session start and a context re-emit write nothing.
 
 When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
-It reports a transition to `bin/fm-escalate.sh` without `--wake`.
-This write and report still run when `mode` is `dry-run`.
-A pass that sees the same verdict as the file already holds reports nothing.
+A transition is compared against the last reported health-verdict state in the incident ledger, so a failed or interrupted report retries on the next pass.
+When `mode` is `act`, it reports a transition to `bin/fm-escalate.sh` without `--wake`.
+When `mode` is `dry-run`, it still writes the verdict file, does not send a page, and records in the status file that a page was held by dry-run.
+A pass that sees the same mapped state as the last reported ledger row reports nothing.
 A second consecutive `unconfirmed` is reported as `unconfirmed-past-one-pass`.
+A missing verdict file seeds that consecutive count from the last reported health-verdict state.
 A missing monitor unit still reads `unknown`.
 [`escalation-gate.md`](escalation-gate.md) owns the incident keys.
 
@@ -490,7 +492,7 @@ An absent file means dry-run on the owner home alone.
 | `quota-guard-window-until` | `08:00` | Local time the night window ends when `quota-guard-window-secs` is empty |
 | `quota-guard-timeout-secs` | `300` | Bound on one quota guard call |
 | `memory-guard` | `on` | `off` stops the host memory and swap sample on each pass |
-| `health-verdict` | `off` | `on` runs `bin/fm-health-verdict.sh --write` for each watched home on every `once` pass and reports a verdict transition to `bin/fm-escalate.sh` without `--wake` |
+| `health-verdict` | `off` | `on` runs `bin/fm-health-verdict.sh --write` for each watched home on every `once` pass and, when `mode` is `act`, reports a verdict transition to `bin/fm-escalate.sh` without `--wake`. Dry-run writes the file and records that a page was held; it does not send a page |
 | `issue-repo` | none | `owner/repo` for self-heal issues; empty reports a gap instead |
 | `interval-secs` | `120` | Seconds between passes in `run` |
 | `frozen-secs` | `900` | Quiet time that counts as frozen |

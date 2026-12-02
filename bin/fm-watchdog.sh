@@ -73,7 +73,9 @@
 #   <watched home>/state/health-verdict  one-line health verdict, rewritten each
 #                                once pass when config/watchdog health-verdict=on.
 #                                A verdict transition is reported to
-#                                bin/fm-escalate.sh without --wake.
+#                                bin/fm-escalate.sh without --wake when mode is
+#                                act. Dry-run writes the file and records that
+#                                a page was held; it does not send a page.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
 # FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane, and
@@ -3207,18 +3209,40 @@ wd_monitor_read() {  # <home>
 
 # --- health verdict (bin/fm-health-verdict.sh) ----------------------------------
 
+# wd_health_ledger_state <home>: last health-verdict state this home reported.
+# Empty when the ledger is absent or holds no such row. The file just written
+# is not the compare source: a failed or interrupted report must retry.
+wd_health_ledger_state() {  # <home>
+  local last='' _id _epoch _h subject signal state _rest
+  [ -f "$1/state/incident-ledger.tsv" ] || { printf '\n'; return 0; }
+  while IFS=$'\t' read -r _id _epoch _h subject signal state _rest || [ -n "${_id:-}" ]; do
+    [ "$subject" = health ] && [ "$signal" = health-verdict ] && last=$state
+  done < "$1/state/incident-ledger.tsv"
+  printf '%s\n' "$last"
+}
+
 # wd_health_verdict_pass <home>: when the owner config/watchdog key
 # health-verdict is on, write that home's verdict and report a transition to
 # the escalation gate without --wake. Off (the default) forks neither command.
-# Dry-run still writes and reports. It only skips pane typing.
-# A failed write or report is a gap and never stops the pass.
+# Compare against the last reported ledger state so a failed report retries.
+# A missing verdict file seeds the consecutive-unconfirmed count from that
+# last reported state, so a lost file does not close an open past-one-pass
+# episode. Dry-run writes the file and records that a page was held; it does
+# not call the gate. Act reports a transition. A failed write or report is a
+# gap and never stops the pass.
 wd_health_verdict_pass() {  # <home>
-  local home=$1 prev='' prevline line new mapped rc=0 last='' _id _epoch _h _subject signal state _rest
+  local home=$1 prev='' prevline line new mapped rc=0 last
   [ "$(cfg health-verdict off)" = on ] || return 0
+  last=$(wd_health_ledger_state "$home")
   if [ -f "$home/state/health-verdict" ]; then
     IFS= read -r prevline < "$home/state/health-verdict" || true
     case "$prevline" in
       verdict=*) prev=${prevline#verdict=}; prev=${prev%% *} ;;
+    esac
+  fi
+  if [ -z "$prev" ]; then
+    case "$last" in
+      unconfirmed|unconfirmed-past-one-pass) prev=unconfirmed ;;
     esac
   fi
   line=$(fm_run_timed 10 env -u FM_STATE_OVERRIDE FM_HOME="$home" \
@@ -3236,19 +3260,18 @@ wd_health_verdict_pass() {  # <home>
   if [ "$new" = unconfirmed ] && [ "$prev" = unconfirmed ]; then
     mapped=unconfirmed-past-one-pass
   fi
-  if [ "$prev" = "$new" ]; then
-    [ "$mapped" = unconfirmed-past-one-pass ] || return 0
-    if [ -f "$home/state/incident-ledger.tsv" ]; then
-      while IFS=$'\t' read -r _id _epoch _h _subject signal state _rest || [ -n "${_id:-}" ]; do
-        [ "$_subject" = health ] && [ "$signal" = health-verdict ] && last=$state
-      done < "$home/state/incident-ledger.tsv"
-    fi
-    [ "$last" = unconfirmed-past-one-pass ] && return 0
+  [ "$mapped" = "$last" ] && return 0
+  if [ "$(wd_mode)" != act ]; then
+    wd_gap "health verdict page held by dry-run"
+    return 0
   fi
-  env -u FM_STATE_OVERRIDE FM_HOME="$home" FM_NOW="$(wd_now)" \
+  rc=0
+  fm_run_timed 30 env -u FM_STATE_OVERRIDE FM_HOME="$home" FM_NOW="$(wd_now)" \
     bash "$SCRIPT_DIR/fm-escalate.sh" report --subject health --signal health-verdict \
-    --state "$mapped" --text "$line" </dev/null >/dev/null 2>&1 || \
+    --state "$mapped" --text "$line" </dev/null >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
     wd_gap "health verdict escalate failed"
+  fi
   return 0
 }
 

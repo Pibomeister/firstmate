@@ -8025,10 +8025,29 @@ hv_field() {
   printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"
 }
 
+# hv_ledger_action_count <state> <action>: health-verdict rows of that pair.
+hv_ledger_action_count() {
+  awk -F '\t' -v st="$1" -v act="$2" \
+    '$5 == "health-verdict" && $6 == st && $11 == act' \
+    "$H/state/incident-ledger.tsv" 2>/dev/null | wc -l | tr -d ' '
+}
+
 # hv_dead_escalates: count of health-verdict dead escalate rows.
 hv_dead_escalates() {
-  awk -F '\t' '$5 == "health-verdict" && $6 == "dead" && $11 == "escalate"' \
-    "$H/state/incident-ledger.tsv" 2>/dev/null | wc -l | tr -d ' '
+  hv_ledger_action_count dead escalate
+}
+
+# hv_force_unconfirmed: keep the lock pid alive and break the recorded
+# instance so the captain record reads unconfirmed after observe.
+hv_force_unconfirmed() {
+  printf 'session_id=%s\nanchor_pid=%s\nanchor_start=1\n' "$SID" "$LOCKPID" \
+    > "$H/state/.lock-session"
+}
+
+# hv_kill_lock: stop the fixture lock holder and wait until it is gone.
+hv_kill_lock() {
+  kill "$LOCKPID" 2>/dev/null
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
 }
 
 # enable_monitor_unit: install this home's monitor unit and a PATH-local
@@ -8053,13 +8072,13 @@ restore_monitor_fakes() {
 }
 
 run_wd_hv() {  # <offset-secs> <args...>: once pass with the escalate deliver stub
-  local off=$1
+  local off=$1 deliver=${FM_ESCALATE_DELIVER:-true}
   shift
   if [ -n "${HV_FAKEBIN:-}" ]; then
     PATH="$HV_FAKEBIN:$PATH" HOME="$HV_FAKE_USER" XDG_CONFIG_HOME="$HV_FAKE_USER/.config" \
-      FM_ESCALATE_DELIVER=true run_wd "$off" "$@"
+      FM_ESCALATE_DELIVER="$deliver" run_wd "$off" "$@"
   else
-    FM_ESCALATE_DELIVER=true run_wd "$off" "$@"
+    FM_ESCALATE_DELIVER="$deliver" run_wd "$off" "$@"
   fi
 }
 
@@ -8087,11 +8106,10 @@ test_health_verdict_on_writes_the_record() {
 test_health_verdict_transition_escalates_once_without_wake() {
   local n wake
   make_home $'Captain session\n> ' 'health-verdict=on'
-  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "the first enabled pass failed"
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the first enabled pass failed"
   assert_present "$H/state/health-verdict" "the first pass writes the record"
-  kill "$LOCKPID" 2>/dev/null
-  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
-  run_wd_hv 20 once --dry-run >/dev/null 2>&1 || fail "the dead-lock pass failed"
+  hv_kill_lock
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the dead-lock pass failed"
   assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
     "a dead lock holder records verdict=dead"
   n=$(hv_dead_escalates)
@@ -8099,13 +8117,89 @@ test_health_verdict_transition_escalates_once_without_wake() {
   assert_equals 1 "$n" "the dead transition escalates once"
   wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
   assert_not_contains "$wake" $'\tincident\t' "the report does not enqueue an incident wake"
-  run_wd_hv 40 once --dry-run >/dev/null 2>&1 || fail "the repeat dead pass failed"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the repeat dead pass failed"
   n=$(hv_dead_escalates)
   [ -n "$n" ] || n=0
   assert_equals 1 "$n" "a repeat of the same dead verdict does not escalate again"
   wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
   assert_not_contains "$wake" $'\tincident\t' "a repeat still enqueues no incident wake"
   pass "a health-verdict transition escalates once and never passes --wake"
+}
+
+test_health_verdict_failed_escalate_retries_once() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  : > "$H/state/incident-ledger.tsv"
+  chmod a-w "$H/state/incident-ledger.tsv"
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the failing-escalate pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "the failed report still writes the verdict file"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "a failed escalate leaves no dead escalate row"
+  chmod u+w "$H/state/incident-ledger.tsv"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the retry pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the next pass retries the failed dead report"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the post-success pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a repeat after a successful report does not re-escalate"
+  pass "a failed health-verdict escalate retries once, then does not re-escalate"
+}
+
+test_health_verdict_lost_file_keeps_past_one_pass() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_force_unconfirmed
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the first unconfirmed pass failed"
+  assert_equals unconfirmed "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live mismatched instance records verdict=unconfirmed"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the second unconfirmed pass failed"
+  n=$(hv_ledger_action_count unconfirmed-past-one-pass escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a second consecutive unconfirmed escalates past-one-pass"
+  rm -f "$H/state/health-verdict"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the lost-file pass failed"
+  n=$(hv_ledger_action_count unconfirmed-past-one-pass escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a lost verdict file does not re-escalate past-one-pass"
+  n=$(hv_ledger_action_count unconfirmed closure)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "a lost verdict file does not close the past-one-pass episode"
+  pass "a lost verdict file keeps an open unconfirmed-past-one-pass episode"
+}
+
+test_health_verdict_dry_run_holds_the_page_and_act_delivers() {
+  local n stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  stub="$TMP_ROOT/hv-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$H/delivered.log"
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once --dry-run >/dev/null 2>&1 \
+    || fail "the dry-run dead pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "dry-run still writes the verdict file"
+  [ ! -s "$H/delivered.log" ] || fail "dry-run delivered a page: $(cat "$H/delivered.log")"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "dry-run writes no dead escalate row"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run records that a page was held"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 20 once >/dev/null 2>&1 \
+    || fail "the act dead pass failed"
+  [ -s "$H/delivered.log" ] || fail "act did not deliver a page"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "act escalates the dead transition"
+  pass "dry-run holds the health-verdict page; act delivers it"
 }
 
 test_health_verdict_idle_home_keeps_watcher_exemption() {
@@ -8362,4 +8456,7 @@ fm_test_run \
   test_health_verdict_off_writes_nothing \
   test_health_verdict_on_writes_the_record \
   test_health_verdict_transition_escalates_once_without_wake \
+  test_health_verdict_failed_escalate_retries_once \
+  test_health_verdict_lost_file_keeps_past_one_pass \
+  test_health_verdict_dry_run_holds_the_page_and_act_delivers \
   test_health_verdict_idle_home_keeps_watcher_exemption
