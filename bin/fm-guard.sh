@@ -71,13 +71,13 @@ CONTINUE_LINE=${FM_GUARD_CONTINUE_LINE:-This is a supervision warning only; the 
 STALE_BANNER_MARKER="$STATE/.guard-watcher-stale-banner"
 
 # shellcheck source=bin/fm-wake-lib.sh
-command -v fm_watcher_supervision_verdict >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-wake-lib.sh"
+declare -F fm_watcher_supervision_verdict >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-tangle-lib.sh
-command -v fm_primary_tangle_branch >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-tangle-lib.sh"
+declare -F fm_primary_tangle_branch >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-tangle-lib.sh"
 # shellcheck source=bin/fm-supervision-lib.sh
-command -v fm_supervision_status >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-supervision-lib.sh"
+declare -F fm_supervision_status >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-lease-lib.sh
-command -v fm_lease_actor >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-lease-lib.sh"
+declare -F fm_lease_actor >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-lease-lib.sh"
 
 # The current actor (fm_lease_actor is the one owner of that identity); a
 # malformed value is a wiring bug elsewhere, so the guard just warns as main.

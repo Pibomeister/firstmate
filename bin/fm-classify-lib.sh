@@ -1341,7 +1341,7 @@ status_scan_parent_channel_exclude() {  # <state>
   # parent-channel status log to exclude; avoid sourcing fm-parent-channel-lib.sh
   # (which recursively re-sources this library) on ordinary primary homes.
   [ -e "$home/.fm-secondmate-home" ] || [ -L "$home/.fm-secondmate-home" ] || return 0
-  if ! command -v fm_parent_channel_outbound_status >/dev/null 2>&1; then
+  if ! declare -F fm_parent_channel_outbound_status >/dev/null 2>&1; then
     # shellcheck source=bin/fm-parent-channel-lib.sh
     . "$_FM_CLASSIFY_LIB_DIR/fm-parent-channel-lib.sh"
   fi
@@ -3812,7 +3812,7 @@ crew_worktree_written_since() {  # <id> <state> <anchor-file>
 # bare turn-ended ping always used the ordinary provably-working absorb.
 _fm_secondmate_status_new_lines_routine() {  # <status-file> <state>
   local f=$1 state=$2 start=0 size chunk line verb
-  if command -v fm_wake_signal_seen_size >/dev/null 2>&1; then
+  if declare -F fm_wake_signal_seen_size >/dev/null 2>&1; then
     start=$(fm_wake_signal_seen_size "$state" "$f")
   fi
   case "$start" in ''|*[!0-9]*) start=0 ;; esac

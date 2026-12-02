@@ -772,9 +772,9 @@ print_branch_outcomes_section() {
   local routine_lines='' routine_count=0 routine_shown=0
   local -a captain_tasks=() captain_lines=() captain_line_bytes=()
   [ "$ACTOR" = main ] || return 0
+  [ -s "$STATE/branch-outcomes.jsonl" ] || return 0
   config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
   fm_supervision_host_outcomes_drained "$config" || return 0
-  [ -s "$STATE/branch-outcomes.jsonl" ] || return 0
   ! fm_afk_contract_away_present "$STATE" || return 0
   if ! command -v jq >/dev/null 2>&1; then
     printf 'BRANCH OUTCOMES SKIPPED: jq is not installed, so the outcome store cannot be presented; nothing was marked read, and these outcomes are presented once jq is back.\n' >&2
@@ -981,9 +981,15 @@ drain_presentation_worker() {  # [<deduped-raw-rows>]
   # Record this worker's own pid (Bash 3.2 has no BASHPID) so a later drain's
   # orphan sweep keeps the directory while this worker still runs. Scratch this
   # worker cannot register in is treated as scratch that could not be created.
-  [ -z "$_FM_STATUS_SCRATCH_DIR" ] \
-    || (exec /bin/sh -c 'echo "$PPID"') > "$_FM_STATUS_SCRATCH_DIR/worker.pid" 2>/dev/null \
-    || _FM_STATUS_SCRATCH_DIR=
+  if [ -n "$_FM_STATUS_SCRATCH_DIR" ]; then
+    if [ -n "${BASHPID:-}" ]; then
+      printf '%s\n' "$BASHPID" > "$_FM_STATUS_SCRATCH_DIR/worker.pid" 2>/dev/null \
+        || _FM_STATUS_SCRATCH_DIR=
+    else
+      (exec /bin/sh -c 'echo "$PPID"') > "$_FM_STATUS_SCRATCH_DIR/worker.pid" 2>/dev/null \
+        || _FM_STATUS_SCRATCH_DIR=
+    fi
+  fi
   if [ -n "$_FM_STATUS_SCRATCH_DIR" ]; then
     print_status_presentation "${1:-}" || status_rc=$?
   else

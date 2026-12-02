@@ -24,7 +24,7 @@ mkdir -p "$STATE"
 # deliberately minimal recovery fixtures and remote installations.
 # Load the classifier only when a status presentation helper is actually used.
 _fm_wake_require_classify() {
-  command -v status_observed_signature >/dev/null 2>&1 && return 0
+  declare -F status_observed_signature >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-classify-lib.sh
   . "$FM_WAKE_LIB_DIR/fm-classify-lib.sh"
 }
@@ -32,7 +32,7 @@ _fm_wake_require_classify() {
 # Load the bounded-execution owner only for callers that use the presentation
 # lock deadline. Most wake-library consumers need no timeout machinery.
 _fm_wake_require_timeout() {
-  command -v fm_run_timed >/dev/null 2>&1 && return 0
+  declare -F fm_run_timed >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$FM_WAKE_LIB_DIR/fm-timeout-lib.sh"
 }
@@ -41,7 +41,7 @@ _fm_wake_require_timeout() {
 # which read the trusted session id beside state/.lock. Sourcing it eagerly
 # would pull harness identity machinery into every wake-library consumer.
 _fm_wake_require_session_lock() {
-  command -v fm_session_lock_recorded_session_id >/dev/null 2>&1 && return 0
+  declare -F fm_session_lock_recorded_session_id >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-session-lock-lib.sh
   . "$FM_WAKE_LIB_DIR/fm-session-lock-lib.sh"
 }
@@ -82,7 +82,7 @@ fm_pid_alive() {
 _fm_proc_starttime_to() {  # <output-variable> <proc-root> <pid>
   local _fm_pst_line _fm_pst_value
   local -a _fm_pst_fields
-  _fm_pst_line=$(cat "$2/$3/stat" 2>/dev/null) || return 1
+  IFS= read -r _fm_pst_line < "$2/$3/stat" 2>/dev/null || return 1
   # After the final comm delimiter, array index 19 is proc stat field 22.
   read -r -a _fm_pst_fields <<< "${_fm_pst_line##*)}"
   [ "${#_fm_pst_fields[@]}" -ge 20 ] || return 1
@@ -469,7 +469,7 @@ fm_extension_pair_owns_supervision() {  # <state> <extension-dir> <source:marker
   # home's verdict stays exactly the local liveness test below.
   case "$session_pid" in
     win:*)
-      if ! command -v fm_harness_pid_alive >/dev/null 2>&1; then
+      if ! declare -F fm_harness_pid_alive >/dev/null 2>&1; then
         # An analysis boundary, as in fm-lease-lib.sh: the session-lock library
         # is linted in its own right, and following it here would re-analyze it
         # for every consumer of this widely sourced library.
@@ -816,8 +816,92 @@ fm_lock_wait_pending_mutation() {
 }
 
 fm_lock_try_create() {
-  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir
+  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir mypid
   FM_LOCK_OWNER_DIR=
+  if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
+    return 1
+  fi
+  if command -v perl >/dev/null 2>&1; then
+    fm_current_pid mypid || return 1
+    if [ "$_FM_LOCK_SELF_START_PID" != "$mypid" ]; then
+      _FM_LOCK_SELF_START=$(fm_pid_start_time "$mypid" 2>/dev/null || true)
+      _FM_LOCK_SELF_START_PID=$mypid
+    fi
+    if ownerdir=$(LC_ALL=C perl -MCwd=abs_path -MFile::Temp=tempdir -MFile::Basename=basename,dirname -e '
+      my ($lockdir, $allowed_steal, $mypid, $self_start, $scope) = @ARGV;
+      my $parent = dirname($lockdir);
+      my $base = basename($lockdir);
+      my $abs_parent = abs_path($parent);
+      exit 1 unless defined($abs_parent) && -d $abs_parent;
+      my $lock_abs = "$abs_parent/$base";
+      my $prefix = "$lock_abs.owner." . ($scope ne "" ? "$scope." : "");
+      my $ownerdir = eval { tempdir("${prefix}XXXXXX", CLEANUP => 0) };
+      exit 1 unless defined($ownerdir) && -d $ownerdir;
+      my $cleanup = sub {
+        for my $n (qw(pid fm-home pid-identity pid-start role watcher-path)) {
+          unlink "$ownerdir/$n";
+        }
+        unlink "$ownerdir/pid.tmp.$mypid";
+        rmdir $ownerdir;
+      };
+      if (-e $lockdir || -l $lockdir) { $cleanup->(); exit 1; }
+      open my $pf, ">", "$ownerdir/pid" or do { $cleanup->(); exit 1; };
+      print $pf "$mypid\n" or do { close $pf; $cleanup->(); exit 1; };
+      close $pf or do { $cleanup->(); exit 1; };
+      if ($self_start ne "") {
+        if (open my $sf, ">", "$ownerdir/pid-start") {
+          print $sf "$self_start\n";
+          close $sf;
+        }
+      }
+      if (!symlink($ownerdir, $lockdir)) {
+        my $stray = "$lockdir/" . basename($ownerdir);
+        if (-l $stray && (readlink($stray) // "") eq $ownerdir) { unlink $stray; }
+        $cleanup->();
+        exit 1;
+      }
+      if ((readlink($lockdir) // "") ne $ownerdir) {
+        $cleanup->();
+        exit 1;
+      }
+      open my $tf, ">", "$ownerdir/pid.tmp.$mypid" or do {
+        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
+        $cleanup->();
+        exit 1;
+      };
+      print $tf "$mypid\n" or do {
+        close $tf;
+        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
+        $cleanup->();
+        exit 1;
+      };
+      close $tf or do {
+        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
+        $cleanup->();
+        exit 1;
+      };
+      if (!rename("$ownerdir/pid.tmp.$mypid", "$ownerdir/pid")) {
+        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
+        $cleanup->();
+        exit 1;
+      }
+      if ((readlink($lockdir) // "") ne $ownerdir) {
+        $cleanup->();
+        exit 1;
+      }
+      my $steal = "$lockdir.steal";
+      if ((-e $steal || -l $steal) && !($allowed_steal ne "" && (readlink($steal) // "") eq $allowed_steal)) {
+        unlink $lockdir if (readlink($lockdir) // "") eq $ownerdir;
+        $cleanup->();
+        exit 1;
+      }
+      print "$ownerdir\n";
+    ' "$lockdir" "$allowed_steal_owner" "$mypid" "$_FM_LOCK_SELF_START" "${FM_LOCK_OWNER_SCOPE:-}" 2>/dev/null); then
+      FM_LOCK_OWNER_DIR=$ownerdir
+      return 0
+    fi
+    return 1
+  fi
   ownerdir=$(fm_lock_owner_dir "$lockdir") || return 1
   if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
     fm_lock_discard_owner "$ownerdir"
@@ -1091,6 +1175,9 @@ fm_recovery_marker_snapshot() {
   local marker=$1 lock
   FM_RECOVERY_MARKER_TOKEN=
   lock="${marker}.lock"
+  if [ ! -e "$marker" ] && [ ! -L "$marker" ] && [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+    return 0
+  fi
   fm_state_lock_acquire "$lock" || return $?
   fm_recovery_marker_read "$marker" || true
   fm_lock_release "$lock"
@@ -1977,16 +2064,43 @@ fm_lock_release() {
   local lockdir=$1 pid current ownerdir
   fm_current_pid current || return 1
   if [ -L "$lockdir" ]; then
+    if command -v perl >/dev/null 2>&1; then
+      LC_ALL=C perl -MFile::Basename=dirname -e '
+        my ($lockdir, $current) = @ARGV;
+        my $owner = readlink($lockdir);
+        exit 0 unless defined($owner) && $owner ne "";
+        my $owner_path = ($owner =~ m{\A/}) ? $owner : dirname($lockdir) . "/" . $owner;
+        open my $pf, "<", "$owner_path/pid" or exit 0;
+        my $pid = <$pf>;
+        close $pf;
+        exit 0 unless defined $pid;
+        $pid =~ s/\r?\n\z//;
+        exit 0 unless $pid eq $current;
+        exit 0 unless (readlink($lockdir) // "") eq $owner;
+        unlink($lockdir) or exit 0;
+        for my $n (qw(pid fm-home pid-identity pid-start role watcher-path)) {
+          unlink "$owner_path/$n";
+        }
+        if (opendir my $dh, $owner_path) {
+          for my $e (readdir $dh) {
+            unlink "$owner_path/$e" if $e =~ /\Apid\.tmp\./;
+          }
+          closedir $dh;
+        }
+        rmdir $owner_path;
+      ' "$lockdir" "$current" 2>/dev/null || true
+      return 0
+    fi
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     [ -n "$ownerdir" ] || return 0
-    pid=$(cat "$ownerdir/pid" 2>/dev/null || true)
+    IFS= read -r pid < "$ownerdir/pid" 2>/dev/null || pid=''
     [ "$pid" = "$current" ] || return 0
     fm_lock_points_to_owner "$lockdir" "$ownerdir" || return 0
     rm -f "$lockdir" 2>/dev/null || return 0
     fm_lock_discard_owner "$ownerdir"
     return 0
   fi
-  pid=$(cat "$lockdir/pid" 2>/dev/null || true)
+  IFS= read -r pid < "$lockdir/pid" 2>/dev/null || pid=''
   [ "$pid" = "$current" ] || return 0
   fm_lock_clean_known_files "$lockdir"
   rmdir "$lockdir" 2>/dev/null || true
@@ -2047,7 +2161,7 @@ fm_firstmate_root_home() {
   home=$(CDPATH='' cd -- "$home" 2>/dev/null && pwd -P) || return 1
   while [ -e "$home/.fm-secondmate-parent" ] || [ -L "$home/.fm-secondmate-parent" ]; do
     marker="$home/.fm-secondmate-parent"
-    if ! command -v fm_secondmate_parent_record_parse >/dev/null 2>&1; then
+    if ! declare -F fm_secondmate_parent_record_parse >/dev/null 2>&1; then
       # shellcheck source=bin/fm-secondmate-parent-lib.sh
       . "$FM_WAKE_LIB_DIR/fm-secondmate-parent-lib.sh"
     fi
@@ -3189,7 +3303,7 @@ fm_wake_restore_queue() {
 # it, like the classifier above. A missing ledger library is an error: the
 # removal stops rather than taking rows out with no ledger row.
 _fm_wake_require_ledger() {
-  command -v fm_wake_ledger_record_removal_locked >/dev/null 2>&1 && return 0
+  declare -F fm_wake_ledger_record_removal_locked >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-wake-ledger-lib.sh
   . "$FM_WAKE_LIB_DIR/fm-wake-ledger-lib.sh"
 }
@@ -3598,7 +3712,7 @@ FM_WAKE_EVENT_LINE=
 FM_WAKE_UNREAD_LINES=
 fm_wake_status_cursor_offset() {  # <validated-status-path> -> already-presented byte offset
   local path=$1 offset
-  command -v status_presentation_cursor_offset >/dev/null 2>&1 || return 1
+  declare -F status_presentation_cursor_offset >/dev/null 2>&1 || return 1
   offset=$(status_presentation_cursor_offset "$path" 2>/dev/null) || return 1
   case "$offset" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s' "$offset"
@@ -3698,7 +3812,7 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
 
   if [ -z "${FM_STATUS_IDENTITY_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ] \
     && [ -z "${FM_STATUS_SPAN_READER:-}" ] \
-    && command -v _fm_status_stat_batch_lines >/dev/null 2>&1 \
+    && declare -F _fm_status_stat_batch_lines >/dev/null 2>&1 \
     && command -v perl >/dev/null 2>&1; then
     local -a c_keys=() c_modes=() c_eps=() c_files=() c_idents=() c_sizes=()
     local stat_out dev_ino size mtime epoch birth rest idx=0 b_ident rc=0

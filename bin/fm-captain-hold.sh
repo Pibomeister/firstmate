@@ -246,9 +246,6 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 
-# shellcheck source=bin/fm-classify-lib.sh
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
@@ -256,6 +253,9 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 if [ "${1:-}" != diverged ]; then
+  # shellcheck source=bin/fm-classify-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/fm-classify-lib.sh"
   # shellcheck source=bin/fm-wake-lib.sh
   # shellcheck disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -2218,7 +2218,7 @@ command_diverged() {
   # compatibility floor and its extra probes: a listing this parser cannot read
   # simply yields no candidates and the report stays silent.
   command -v tasks-axi >/dev/null 2>&1 || return 0
-  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-${FM_CLASSIFY_RESOLVE_VERB_DEFAULT:-resolved}}
 
   # Fast single-pass scan across all status logs: collect candidate
   # (origin, key) pairs only from status files that actually contain the
@@ -2281,6 +2281,11 @@ command_diverged() {
       }
     ' "$ids" "$cand_pairs") || return 0
     [ -n "$matches" ] || return 0
+    if ! declare -F status_key_closing_verb >/dev/null 2>&1; then
+      # shellcheck source=bin/fm-classify-lib.sh
+      # shellcheck disable=SC1091
+      . "$SCRIPT_DIR/fm-classify-lib.sh"
+    fi
     local prev_pair='' cur_pair
     while IFS=$'\t' read -r origin id key; do
       [ -n "$origin" ] && [ -n "$id" ] && [ -n "$key" ] || continue
@@ -2301,6 +2306,11 @@ EOF
     return 0
   fi
 
+  if ! declare -F status_key_closing_verb >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-classify-lib.sh
+    # shellcheck disable=SC1091
+    . "$SCRIPT_DIR/fm-classify-lib.sh"
+  fi
   ids=$(open_task_ids) || return 0
   [ -n "$ids" ] || return 0
   for f in "$STATE"/*.status; do
