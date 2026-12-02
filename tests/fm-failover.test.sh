@@ -51,6 +51,12 @@ cat > "$DELEGATES/fm-control.sh" <<'SH'
 #!/usr/bin/env bash
 n=$(( $(cat "$FM_HOME/control.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FM_HOME/control.n"
+if [ -n "${FM_TEST_REPLACEMENT_REFUSAL:-}" ]; then
+  [ ! -e "$FM_HOME/state/$1.provider-error" ] || exit 91
+  gen=$(bash "$FM_TEST_SCRIPT_ROOT/bin/fm-busy-event.sh" arm "$FM_HOME/state" "$1") || exit 92
+  bash "$FM_TEST_SCRIPT_ROOT/bin/fm-busy-event.sh" apply "$FM_HOME/state" "$1" idle --gen "$gen" --source claude-hook --event stop-failure >/dev/null || exit 93
+  printf '{"error":"billing_error"}' | bash "$FM_TEST_SCRIPT_ROOT/bin/fm-failover.sh" hook "$1" --gen "$gen" --state "$FM_HOME/state" || exit 94
+fi
 printf '%s\n' "$@" > "$FM_HOME/control.argv.$n"
 printf '%s\n' "${FM_CONTROL_EXPECTED_SPAWN_GEN-unset}" > "$FM_HOME/control.gen.$n"
 if [ -n "${FM_TEST_CONTROL_PUBLISH_GEN:-}" ]; then
@@ -74,6 +80,11 @@ fi
 n=$(( $(cat "$FM_HOME/handoff.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FM_HOME/handoff.n"
 printf '%s\n' "$@" > "$FM_HOME/handoff.argv.$n"
+if [ -n "${FM_TEST_REPLACEMENT_REFUSAL:-}" ]; then
+  [ ! -e "$FM_HOME/state/captain.provider-error" ] || exit 91
+  . "$FM_TEST_SCRIPT_ROOT/bin/fm-failover-lib.sh"
+  fm_failover_record_write "$FM_HOME/state" captain billing claude-hook - billing_error || exit 94
+fi
 exit "${FM_TEST_HANDOFF_RC:-0}"
 SH
 cat > "$DELEGATES/fm-ledger.sh" <<'SH'
@@ -1063,7 +1074,95 @@ test_watcher_preserves_complete_failover_result() {
   pass 'watcher classifies complete failover protocol lines before shortening detail'
 }
 
+
+test_structured_launch_spinners() {
+  local row composer swap
+  for row in '• Working (6s • esc to interrupt)' '✶ Cogitating… (2m 14s · ↓ 3.1k tokens · esc to interrupt)' '⣾ 11s' '○ Contemplificating… esc to interrupt • 2s • ↓ 41' '✶ Cogitating…'; do
+    for composer in yes no; do
+      reset_lab
+      rm -f "$SCREENS"/*
+      make_worker spinner claude
+      printf '%s\n' '⠋ Loading the new session' > "$SCREENS/spinner.screen"
+      printf '%s\n' "$row" > "$SCREENS/spinner.later"
+      [ "$composer" = no ] || printf '\n❯ \n' >> "$SCREENS/spinner.later"
+      ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; cp "$SCREENS/spinner.later" "$SCREENS/spinner.screen" ) &
+      swap=$!
+      FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker spinner --reason rate_limit
+      kill "$swap" 2>/dev/null || true
+      wait "$swap" 2>/dev/null || true
+      expect_code 0 "$RC" "spinner $row with composer=$composer: $OUT"
+      assert_contains "$OUT" 'waiting=launch_screen' 'a structured spinner remains at launch'
+      assert_not_contains "$OUT" 'switched task=spinner' 'neither composer nor stable-screen acceptance bypasses a spinner'
+    done
+  done
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker prose claude
+  printf '%s\n' 'Finished working on the parser.' 'The status read • Working (6s • esc to interrupt).' 'The spinner glyph ⠋ is transcript content.' '' '❯ ' > "$SCREENS/prose.screen"
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker prose --reason rate_limit
+  expect_code 0 "$RC" "ordinary transcript above the composer: $OUT"
+  assert_contains "$OUT" 'switched task=prose' 'ordinary transcript is not a structured status row'
+  pass 'structured spinners block both acceptance paths while ordinary prose permits startup'
+}
+
+test_grok_launch_usage_picker() {
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker grok-limit claude
+  ln -sf "$FAKEBIN/codex" "$FAKEBIN/grok"
+  printf 'grok\n' > "$LAB/config/failover-order"
+  cat > "$SCREENS/grok-limit.screen" <<'SCREEN'
+  ┃
+  ┃  You hit your weekly limit.
+  ┃
+  ┃  1 (○) Buy more credits  Purchase credits to keep using Grok Build
+  ┃  2 (○) Try Again         Resubmit the last prompt once you have usage again
+  ┃
+  ┃  ↑/↓ navigate · y copy                                                  Enter:submit
+  ┃
+
+  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss
+SCREEN
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker grok-limit --reason rate_limit
+  expect_code 0 "$RC" "a Grok weekly-limit replacement: $OUT"
+  assert_contains "$OUT" 'to=grok reason=rate_limit waiting=usage-limit' 'the recorded Grok picker uses the shared usage-limit protocol'
+  assert_not_contains "$OUT" 'switched task=grok-limit' 'a Grok picker does not prove startup'
+  pass 'Grok weekly-limit launch emits the usage-limit token understood by both watchers'
+}
+
+test_replacement_refusal_survives_failover() {
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker fresh codex
+  mkdir -p "$ACCTS/replacement"
+  touch "$ACCTS/replacement/signed-in"
+  quota_fixture claude 80 70 > "$ACCTS/replacement/quota.json"
+  printf '%s\n' "$ACCTS/replacement" > "$LAB/config/claude-accounts"
+  printf 'claude@%s\n' "$ACCTS/replacement" > "$LAB/config/failover-order"
+  printf '%s\n' 'The replacement read the brief.' '' '❯ ' > "$SCREENS/fresh.screen"
+  stop_failure_turn fresh "$(payload rate_limit)"
+  FM_TEST_REPLACEMENT_REFUSAL=1 FM_TEST_CONTROL_PUBLISH_GEN=s2.fresh FM_TEST_CONTROL_PUBLISH_HARNESS=claude FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker fresh
+  expect_code 0 "$RC" "a replacement that publishes a record-only refusal: $OUT"
+  assert_contains "$OUT" 'switched task=fresh' 'the replacement reached its composer'
+  record_class fresh
+  expect_code 0 "$RC" 'the replacement refusal remains readable'
+  assert_equals billing "$OUT" 'the current replacement billing refusal survives settle cleanup'
+
+  captain_world
+  printf 'v1\t%s\trate_limit\tclaude-hook\t-\told\n' "$(date +%s)" > "$LAB/state/captain.provider-error"
+  FM_TEST_REPLACEMENT_REFUSAL=1 fo captain --reason rate_limit
+  expect_code 0 "$RC" "a primary replacement that publishes a fresh refusal: $OUT"
+  record_class captain
+  expect_code 0 "$RC" 'the primary replacement refusal remains readable'
+  assert_equals billing "$OUT" 'handoff cleanup preserves the primary replacement refusal'
+  unset FM_FAILOVER_TEST_LOCK_OWNER FM_FAILOVER_TEST_HARNESS
+  pass 'worker and primary failover retire old refusals before publication and preserve replacement refusals'
+}
+
 fm_test_run \
+  test_structured_launch_spinners \
+  test_grok_launch_usage_picker \
+  test_replacement_refusal_survives_failover \
   test_refusal_detector \
   test_stop_failure_record \
   test_worker_429_moves_to_the_next_runtime \

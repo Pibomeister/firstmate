@@ -139,6 +139,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-supervisor-failover-lib.sh
 . "$SCRIPT_DIR/fm-supervisor-failover-lib.sh"
+# shellcheck source=bin/fm-composer-lib.sh
+. "$SCRIPT_DIR/fm-composer-lib.sh"
 # shellcheck source=bin/fm-watchdog-lib.sh
 . "$SCRIPT_DIR/fm-watchdog-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -605,7 +607,7 @@ launch_screen_empty() {  # <screen>
 }
 
 launch_screen_boot() {  # <screen>: a boot or spinner frame, not a started session
-  printf '%s\n' "$1" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eiq '^[[:space:]]*((⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏)([[:space:]]|$)|(working|thinking|processing|connecting|retrying|loading|starting)([[:space:]]*(\.\.\.|…)|[[:space:]]*$)|((✻|✽|✶|✢|✳|·|•|\*)[[:space:]]+)(working|thinking|processing|connecting|retrying|loading|starting)([[:space:]]*(\.\.\.|…)|[[:space:]]*$|[[:space:]]+.*\(esc to interrupt\)))'
+  printf '%s\n' "$1" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eiq '^[[:space:]]*('"$FM_OMP_SPINNER_FRAMES_RE"'([[:space:]]|$)|((✻|✽|✶|✢|✳|·|•|○|\*)[[:space:]]+)?(working|thinking|processing|connecting|retrying|loading|starting)([[:space:]]*(\.\.\.|…)|[[:space:]]*$|[[:space:]]+\([0-9]+[smh][^)]*esc to interrupt\))|(✻|✽|✶|✢|✳|·|•|○|\*)[[:space:]]+[[:alpha:]][[:alpha:]-]*(\.\.\.|…)([[:space:]]*$|[[:space:]]+(\([0-9]+[smh]|esc to interrupt([[:space:]]|$))))'
 }
 
 launch_screen_composer() {  # <screen>
@@ -618,7 +620,7 @@ launch_screen_composer() {  # <screen>
 # never past FM_FAILOVER_DEADLINE. It sets LAUNCH to:
 #   waiting=<kind>  a prompt, a usage-limit auto-wait footer, an empty screen,
 #                   or a boot spinner showed on the last read. A prompt is any
-#                   dialog fm_wd_pane_dialog names, any screen
+#                   dialog fm_wd_observe_dialog names, any screen
 #                   bin/fm-permission-prompt.sh gives a verdict, any human-only
 #                   step fm_wd_human_step names, or the Codex folder-trust menu.
 #   ok              a started session: a composer row on two reads in a row, or
@@ -667,7 +669,7 @@ launch_settle() {  # <task> <harness>
       if [ -n "$prev" ] && [ "$screen" = "$prev" ]; then stable=$((stable + 1)); else stable=0; fi
       prev=$screen
       left=$(settle_left "$end") || return 0
-      dialog=$(fm_wd_pane_dialog "$screen" "$h" 2>/dev/null) || dialog=
+      dialog=$(fm_wd_observe_dialog "$screen" "$h" 2>/dev/null) || dialog=
       # shellcheck disable=SC2016 # The inner shell expands its own arguments.
       verdict=$(fm_run_timed "$left" bash -c 'printf "%s\n" "$1" | bash "$2" classify --harness "$3"' _ \
         "$screen" "$SCRIPT_DIR/fm-permission-prompt.sh" "$h" 2>/dev/null </dev/null) || verdict=
@@ -801,6 +803,7 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
       [ "$left" -ge "$rto" ] || rto=$left
     fi
     ledger_add "$ledger" attempt "$from" "$label" "$reason"
+    rm -f "$(fm_failover_record_path "$STATE" "$TARGET")"
     rc=0
     out=$(FM_HOME=$FM_HOME FM_CONTROL_EXPECTED_SPAWN_GEN=$gen fm_run_timed "$rto" "$CONTROL_BIN" "${args[@]}" </dev/null 2>&1) || rc=$?
     published_gen=$(fm_meta_get "$meta" spawn_gen)
@@ -814,7 +817,6 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
         exit 1
       fi
       ledger_add "$ledger" switched "$from" "$label" "$reason"
-      rm -f "$(fm_failover_record_path "$STATE" "$TARGET")"
       dispatch_record "$TARGET" "$from" "$label" "$reason"
       launch_result "$TARGET" "$from" "$label" "$reason"
       exit 0
@@ -919,12 +921,12 @@ cmd_captain() {
     fi
     ledger_add "$ledger" attempt "$from" "$label" "$reason"
     fm_failover_log "event=provider_failover_choice scope=primary from=$from to=$label reason=$reason $quota"
+    rm -f "$(fm_failover_record_path "$STATE" captain)"
     rc=0
     out=$(FM_HOME=$FM_HOME fm_run_timed "$rto" bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$doc" </dev/null 2>&1) || rc=$?
     printf '%s\n' "$out" | sed 's/^/  handoff: /'
     if [ "$rc" -eq 0 ]; then
       ledger_add "$ledger" switched "$from" "$label" "$reason"
-      rm -f "$(fm_failover_record_path "$STATE" captain)"
       fm_failover_log "event=provider_failover_result scope=primary from=$from to=$label result=replaced"
       dispatch_record captain "$from" "$label" "$reason"
       printf 'switched task=captain from=%s to=%s reason=%s\n' "$from" "$label" "$reason"
