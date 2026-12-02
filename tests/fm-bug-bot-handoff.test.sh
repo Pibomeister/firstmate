@@ -279,7 +279,18 @@ rm "$BOX/outbox"
 mv "$BOX/outbox.real" "$BOX/outbox"
 pass "refusal stays confined to the real outbox"
 
-if "$HANDOFF" pending "$BOX"; then fail "empty outbox signalled pending"; fi
+"$HANDOFF" pending "$BOX"; rc=$?
+[ "$rc" -eq 1 ] || fail "empty outbox exited $rc, not a clean false"
 pass "empty outbox does not wake the supervisor"
+
+chmod 755 "$BOX/outbox"
+"$HANDOFF" pending "$BOX" 2>/dev/null; rc=$?
+[ "$rc" -eq 2 ] || fail "unsafe outbox exited $rc, not a condition error"
+"$HANDOFF" wake "$BOX" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 2 ] || fail "wake on an unsafe outbox exited $rc"
+chmod 700 "$BOX/outbox"
+"$HANDOFF" pending "$TMP_ROOT/missing-root" 2>/dev/null; rc=$?
+[ "$rc" -eq 2 ] || fail "missing handoff root exited $rc, not a condition error"
+pass "unsafe or missing outbox is a watcher condition error, never an empty outbox"
 
 echo '# all fm-bug-bot-handoff tests passed'

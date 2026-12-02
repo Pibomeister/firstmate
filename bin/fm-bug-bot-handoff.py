@@ -465,7 +465,7 @@ def main():
             steer(root, args.record, args.task)
     except (Refusal, OSError) as error:
         print(f"handoff refused: {error if isinstance(error, Refusal) else 'filesystem error'}", file=sys.stderr)
-        return 1
+        return 2 if args.command in ("pending", "wake") else 1
     return 0
 
 
