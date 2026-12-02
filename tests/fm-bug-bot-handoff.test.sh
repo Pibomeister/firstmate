@@ -489,9 +489,28 @@ assert_present "$crashed_followup" "uncertain follow-up remains visible"
 assert_absent "$STEER_BOX/acks/records/ENG-1234-1700000020.json" "no false follow-up ack was written"
 pass "a post-send crash cannot become a refused follow-up"
 
-# Hold fm-send before it returns. A concurrent refusal must wait for steer to
+# Hold the handoff lock, then fm-send. Steer must not deliver while another
+# process owns the lock, and a concurrent refusal must wait for steer to
 # finish, then leave the successful dispatch acknowledgement intact.
 followup_fixture 1
+LOCK_HELD="$TMP_ROOT/lock-held" LOCK_RELEASE="$TMP_ROOT/lock-release"
+python3 - "$STEER_BOX/.lock" "$LOCK_HELD" "$LOCK_RELEASE" <<'PY' &
+import fcntl, os, sys, time
+lock_path, held, release = sys.argv[1:]
+with open(os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600), 'a+') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    open(held, 'w').close()
+    for _ in range(200):
+        if os.path.exists(release):
+            break
+        time.sleep(0.05)
+PY
+holder_pid=$!
+for _ in $(seq 1 100); do
+  [ -e "$LOCK_HELD" ] && break
+  sleep 0.05
+done
+assert_present "$LOCK_HELD" "test holder owns the handoff lock"
 cat > "$TMP_ROOT/send-with-gate" <<'SH'
 #!/usr/bin/env bash
 printf 'delivered\n' >> "$FM_SEND_CAPTURE"
@@ -507,6 +526,10 @@ export FM_BUGBOT_SEND_BIN="$TMP_ROOT/send-with-gate" FM_SEND_ENTERED="$TMP_ROOT/
 racing_followup="$STEER_BOX/outbox/ENG-1234-1700000021.json"
 ( "$HANDOFF" steer "$STEER_BOX" "$racing_followup" --task task-eng-1234 > "$TMP_ROOT/race-steer.out" 2>&1; echo "$?" > "$TMP_ROOT/race-steer.rc" ) &
 steer_pid=$!
+sleep 0.5
+assert_absent "$FM_SEND_ENTERED" "steer waits for the handoff lock before fm-send"
+touch "$LOCK_RELEASE"
+wait "$holder_pid"
 for _ in $(seq 1 100); do
   [ -e "$FM_SEND_ENTERED" ] && break
   sleep 0.05
