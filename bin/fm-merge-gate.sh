@@ -37,7 +37,8 @@
 # not a landing.
 #
 # The private config's positive scope and LOW-yellow limits are deliberately
-# narrow; unknown code paths go to human review. Red paths, deletion SQL, a
+# narrow; unknown code paths go to human review. Red paths, deletion SQL in
+# the concatenated added lines of each file, a
 # red reason, a stop, or a human veto always refuse. A textual
 # path guard is defense in depth; it does not prove semantic safety.
 # Prints exactly one verdict line. Exit 0 means fm-pr-merge confirmed landing;
@@ -210,7 +211,8 @@ while IFS= read -r encoded; do
   case "$status" in added | modified) ;; *) refuse 'deletion or rename in diff' ;; esac
   [ "$previous" = null ] || refuse 'renamed path in diff'
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
-  if printf '%s' "$patch" | grep -Eiq '(^|[^A-Za-z])(DELETE[[:space:]]+FROM|TRUNCATE|DROP[[:space:]]+TABLE)([^A-Za-z]|$)'; then
+  added=$(printf '%s\n' "$patch" | awk '/^\+\+\+/ { next } /^\+/ { sub(/^\+/, ""); printf "%s ", $0 } END { print "" }')
+  if printf '%s' "$added" | grep -Eiq '(^|[^A-Za-z])(DELETE.*FROM|TRUNCATE|DROP)([^A-Za-z]|$)'; then
     refuse 'deletion SQL in diff'
   fi
 done < <(printf '%s' "$files" | jq -r '.[] | @base64')

@@ -275,6 +275,18 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case sql)
   jq '.[0].patch="+DELETE FROM users"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'deletion SQL'
+  dir=$(make_case multiline-sql)
+  jq '.[0].patch="@@ -1 +1,2 @@\n+DELETE\n+FROM users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'deletion SQL across added lines'
+  dir=$(make_case commented-delete-sql)
+  jq '.[0].patch="@@ -1 +1,3 @@\n+DELETE\n+/* audit */\n+FROM users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'commented deletion SQL across added lines'
+  dir=$(make_case multiline-drop-sql)
+  jq '.[0].patch="@@ -1 +1,2 @@\n+DROP\n+TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'DROP across added lines'
+  dir=$(make_case multiline-truncate-sql)
+  jq '.[0].patch="@@ -1 +1,2 @@\n+TRUNCATE\n+TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'TRUNCATE across added lines'
   dir=$(make_case unknown-code)
   jq '.[0].filename="apps/api/apps/api/src/notes/notes.controller.ts"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'unlisted code path'
