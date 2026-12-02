@@ -20,7 +20,8 @@
 #      every ALERT_REPEAT seconds (default 3600) while unhealthy, and one
 #      recovery notice follows when health returns.
 #   3. Restart. Two CLI timeouts at least HANG_GAP seconds apart (default
-#      240) restart Orca. One timeout only alerts. A fast CLI failure only
+#      240) restart Orca. A closer timeout does not move the last counted
+#      timeout. One timeout only alerts. A fast CLI failure only
 #      alerts and resets that streak, whether Orca's main process is running
 #      or absent. The restart is a graceful quit, then TERM and KILL of the
 #      recorded main process after QUIT_GRACE seconds, then reopen. Guards:
@@ -29,8 +30,10 @@
 #      kill switch file exists; never in --dry-run (which also keeps its own
 #      state file). The restart time is recorded before acting, so an
 #      interrupted restart still counts against the 2-hour limit.
-#   4. Snapshot. Before an alert or a restart that this tick actually sends
-#      or performs, it writes one host snapshot under
+#      A failed state write aborts the restart. TERM and KILL require the
+#      recorded PID and a non-empty matching process start-time token.
+#   4. Snapshot. Before an unhealthy alert or a restart attempt, it writes
+#      one host snapshot under
 #      ~/Library/Logs/fm-orca-watchdog-snapshots (override with
 #      FM_ORCA_WD_SNAPSHOT_DIR). The file holds uptime and load, vm_stat,
 #      memory_pressure, the top 25 processes by CPU, the top 25 by memory,
@@ -41,7 +44,8 @@
 #      script named fm-watch or fm-watch.sh. Argument vectors are not written.
 #      A failure or a timeout writes a FAILED marker and the
 #      snapshot continues. The directory keeps the last 20 snapshots. A
-#      healthy tick writes none, and so does a suppressed repeat alert.
+#      healthy tick writes none. A suppressed repeat alert writes none unless
+#      a restart is attempted.
 #      --dry-run logs snapshot-skipped and writes none. The decision line
 #      records the snapshot path.
 #
@@ -58,7 +62,8 @@
 # install copies this script and its two libraries to
 # <state-dir>/bin, writes <state-dir>/config, writes the LaunchAgent plist
 # ~/Library/LaunchAgents/<label>.plist (StartInterval 300) and loads it with
-# launchctl bootstrap. uninstall unloads and removes the plist and the copied
+# launchctl bootstrap. The plist preserves the resolved state, log, snapshot
+# and kill-switch paths. uninstall unloads and removes the plist and the copied
 # scripts; it keeps the log, config and state.
 #
 # Config (<state-dir>/config, KEY=value lines, parsed, never sourced):
@@ -66,7 +71,7 @@
 #   ORCA_BIN      absolute orca CLI path (install records `command -v orca`)
 #   B2B_PEER      optional b2b alias to alert, with B2B_HOME and NODE_BIN
 #
-# Environment (tests and manual runs):
+# Environment (path overrides above also persist at install):
 #   FM_ORCA_WD_STATE_DIR  state dir (default ~/Library/Application Support/fm-orca-watchdog)
 #   FM_ORCA_WD_LOG        log file
 #   FM_ORCA_WD_SNAPSHOT_DIR  host snapshot directory
@@ -74,8 +79,10 @@
 #   FM_ORCA_WD_NOW        fake clock, epoch seconds
 #   FM_ORCA_WD_TIMEOUT    CLI bound in seconds (default 30)
 #   FM_ORCA_WD_APPCTL     command run as `<cmd> <verb>` instead of the real app
-#                         control (verbs: pid, quit, term <pid>, kill <pid>,
-#                         alive <pid>, open); tests use it so nothing restarts
+#                         control (verbs: pid, quit, term <identity>,
+#                         kill <identity>, alive <identity>, open); pid emits
+#                         "<pid> <start-time>" as the identity; tests use this
+#                         override so nothing restarts
 #   FM_ORCA_WD_NOTIFY     command run as `<cmd> <title> <text>` instead of the
 #                         real alert channels
 #   FM_ORCA_WD_LAUNCHCTL  launchctl stand-in for install tests
@@ -187,7 +194,7 @@ config_get() {  # <key>
 
 # --- app control: the only code that touches the real Orca process -----------
 
-appctl() {  # <verb> [pid]
+appctl() {  # <verb> [pid-identity]
   local p lstart ident pid expected current
   if [ -n "${FM_ORCA_WD_APPCTL:-}" ]; then
     "$FM_ORCA_WD_APPCTL" "$@"
