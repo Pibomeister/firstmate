@@ -219,6 +219,12 @@ case "${1:-} ${2:-}" in
           fi
         fi
         view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+        if [ -f "$view_dir/automerge-off-after-view" ]; then
+          printf 'off\n' > "$view_dir/home/data/bug-bot/handoff/automerge"
+        fi
+        if [ -f "$view_dir/automerge-record-after-view" ]; then
+          printf 'changed\n' >> "$view_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+        fi
         if [ -f "$view_dir/github-head-after-view" ]; then
           cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
           rm -f "$view_dir/github-head-after-view"
@@ -2845,6 +2851,68 @@ test_expected_head_matching_reaches_each_forge() {
     *) fail "expected-head-fj-match: the forge was not bound to the supplied head: '$merge_line'" ;;
   esac
   pass "fm-pr-merge sends a matching --expected-head to each forge"
+}
+
+test_automerge_switch_off_during_helper_preflight_refuses() {
+  local case_dir old rc config record
+  old=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-switch-off)
+  mkdir -p "$case_dir/wt" "$case_dir/home/data/bug-bot/handoff/merge"
+  add_gh_mocks "$case_dir" "$old"
+  printf 'green\n' > "$case_dir/home/data/bug-bot/handoff/automerge"
+  config="$case_dir/home/config/merge-gate.json"
+  record="$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  printf '{}\n' > "$config"
+  printf '{}\n' > "$record"
+  touch "$case_dir/automerge-off-after-view"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
+    FM_PR_MERGE_AUTOMERGE_EXPECTED=green \
+    FM_PR_MERGE_AUTOMERGE_CONFIG="$config" \
+    FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$(shasum -a 256 "$config" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_RECORD="$record" \
+    FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$(shasum -a 256 "$record" | awk '{print $1}')" \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 \
+      --expected-head "$old" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'automerge off during preflight must refuse'
+  assert_grep 'automerge switch changed before forge submission' "$case_dir/stderr" \
+    "automerge switch refusal must name the reason: $(cat "$case_dir/stderr")"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    'automerge switch off must prevent forge submission'
+  pass 'automerge switch off during helper preflight refuses before forge submission'
+}
+
+test_automerge_record_change_during_helper_preflight_refuses() {
+  local case_dir old rc config record
+  old=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-record-change)
+  mkdir -p "$case_dir/wt" "$case_dir/home/data/bug-bot/handoff/merge"
+  add_gh_mocks "$case_dir" "$old"
+  printf 'green\n' > "$case_dir/home/data/bug-bot/handoff/automerge"
+  config="$case_dir/home/config/merge-gate.json"
+  record="$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  printf '{}\n' > "$config"
+  printf '{}\n' > "$record"
+  touch "$case_dir/automerge-record-after-view"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
+    FM_PR_MERGE_AUTOMERGE_EXPECTED=green \
+    FM_PR_MERGE_AUTOMERGE_CONFIG="$config" \
+    FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$(shasum -a 256 "$config" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_RECORD="$record" \
+    FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$(shasum -a 256 "$record" | awk '{print $1}')" \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 \
+      --expected-head "$old" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'automerge record change during preflight must refuse'
+  assert_grep 'merge record changed before forge submission' "$case_dir/stderr" \
+    'automerge record refusal must name the reason'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    'automerge record change must prevent forge submission'
+  pass 'automerge record change during helper preflight refuses before forge submission'
 }
 
 test_expected_head_mismatch_refuses_before_merge() {
@@ -5866,6 +5934,8 @@ test_allow_missing_refused_on_forgejo
 test_allow_no_pipeline_merges_only_a_null_head_pipeline
 test_allow_no_pipeline_is_attended_only_and_gitlab_only
 test_expected_head_matching_reaches_each_forge
+test_automerge_switch_off_during_helper_preflight_refuses
+test_automerge_record_change_during_helper_preflight_refuses
 test_expected_head_mismatch_refuses_before_merge
 test_expected_head_push_after_verify_is_refused_by_the_forge
 test_expected_head_later_preflight_does_not_adopt_a_new_head

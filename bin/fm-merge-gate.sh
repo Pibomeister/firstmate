@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# Dormant, fail-closed bug-bot merge entrypoint.
+# Usage: fm-merge-gate.sh <ticket-id> <canonical GitHub PR URL>
+# It requires $FM_HOME/config/merge-gate.json, which names one repository,
+# ticket prefix, base branch, PR close word, required check names and app,
+# diff rules and size limits.
+# Without that private config every request refuses. It reads
+# $FM_HOME/data/bug-bot/handoff/automerge, which is off when
+# absent. The complete contents must be off, green, or green,yellow (a final
+# newline is allowed); replacing it with off is the one-write kill action.
+# Nothing in this script writes that switch or enables it. A trusted merge
+# worker, not the intake bot, owns this entrypoint and the companion record at
+# handoff/merge/<ticket-id>.json. The record schema is fm-merge-gate.v1 with
+# task_id, pr_url, head_sha, intake_class, final_class, stop, red_reasons,
+# pipeline_run, verify_head, verify_receipt, and verify_sha256. The receipt is
+# JSON in data/<task_id>/ with head_sha, pipeline_run, repro_exit_code=0 and
+# verify_exit_code=0. Both local records are worker-attested; their existence
+# is not a security boundary against a same-UID intake process. Live use must
+# wait for credential isolation and a trusted evidence producer.
+#
+# This entrypoint reads the PR, changed files, check runs and human vetoes live;
+# resolves the PR's no-mistakes run through its CLI; requires exact-head
+# merge-review PASS; then re-reads mutable policy and vetoes immediately before
+# calling fm-pr-merge.sh with --expected-head. That helper repeats its own live
+# checks and submits --match-head-commit. A remote veto after the final local
+# read cannot be atomic with GitHub's merge API, so the switch is an immediate
+# best-effort stop, not a retroactive cancellation of an in-flight API call.
+#
+# The private config's positive scope and LOW-yellow limits are deliberately
+# narrow; unknown code paths go to human review. Red paths, deletion SQL, a
+# red reason, a stop, or a human veto always refuse. A textual
+# path guard is defense in depth; it does not prove semantic safety.
+# Prints exactly one verdict line. Exit 0 means fm-pr-merge confirmed landing;
+# every other outcome is a refusal with no approval carried to a later call.
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+FM_HOME=${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}
+HANDOFF="$FM_HOME/data/bug-bot/handoff"
+CONFIG="$FM_HOME/config/merge-gate.json"
+
+case "${1:-}" in
+  -h | --help)
+    sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+esac
+
+refuse() {
+  printf 'merge-gate: refused %s\n' "$1" >&2
+  exit 1
+}
+
+[ "$#" -eq 2 ] || refuse 'usage: fm-merge-gate.sh <ticket-id> <PR URL>'
+TICKET_ID=$1
+PR_URL=$2
+for tool in jq gh-axi no-mistakes shasum; do
+  command -v "$tool" >/dev/null 2>&1 || refuse "missing $tool"
+done
+[ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
+jq -e '
+  .schema == "fm-merge-gate-config.v1" and
+  (.repository | type == "string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) and
+  (.ticket_prefix | type == "string" and test("^[A-Z][A-Z0-9]*$")) and
+  (.base_branch | type == "string" and test("^[A-Za-z0-9._/-]+$")) and
+  (.closing_keyword | type == "string" and test("^[A-Za-z]+$")) and
+  (.check_app_id | type == "number" and . == floor and . > 0) and
+  (.checks | type == "array" and length > 0 and all(type == "string" and length > 0)) and
+  (.red_paths | type == "array" and length > 0 and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
+  (.allowed_paths | type == "array" and length > 0 and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
+  (.binary_paths | type == "array" and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
+  (.green_max_lines | type == "number" and . == floor and . > 0 and . <= 400) and
+  (.green_max_files | type == "number" and . == floor and . > 0 and . <= 10) and
+  (.yellow_max_lines | type == "number" and . == floor and . > 0 and . <= 100) and
+  (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3)
+' "$CONFIG" >/dev/null 2>&1 || refuse 'invalid merge-gate config'
+CONFIG_HASH=$(shasum -a 256 "$CONFIG" | awk '{print $1}') || refuse 'merge-gate config unreadable'
+REPO=$(jq -r .repository "$CONFIG")
+PREFIX=$(jq -r .ticket_prefix "$CONFIG")
+BASE_BRANCH=$(jq -r .base_branch "$CONFIG")
+CLOSE_WORD=$(jq -r .closing_keyword "$CONFIG")
+CHECK_APP=$(jq -r .check_app_id "$CONFIG")
+[[ "$TICKET_ID" =~ ^${PREFIX}-[0-9]+$ ]] || refuse 'invalid ticket ID'
+PR_PREFIX="https://github.com/$REPO/pull/"
+case "$PR_URL" in "$PR_PREFIX"*) PR_NUMBER=${PR_URL#"$PR_PREFIX"} ;; *) refuse 'PR outside configured repository' ;; esac
+[[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || refuse 'invalid PR number'
+[ -x "$SCRIPT_DIR/fm-merge-review.sh" ] || refuse 'merge-review command unavailable'
+[ -x "$SCRIPT_DIR/fm-pr-merge.sh" ] || refuse 'pinned merge command unavailable'
+
+switch_path="$HANDOFF/automerge"
+record_path="$HANDOFF/merge/$TICKET_ID.json"
+read_switch() {
+  local value bytes
+  [ -f "$switch_path" ] && [ ! -L "$switch_path" ] || refuse 'automerge off or unreadable'
+  value=$(cat "$switch_path") || refuse 'automerge unreadable'
+  bytes=$(wc -c < "$switch_path") || refuse 'automerge unreadable'
+  [ "$bytes" -eq "${#value}" ] || [ "$bytes" -eq "$((${#value} + 1))" ] || refuse 'invalid automerge switch'
+  case "$value" in
+    green | green,yellow) printf '%s' "$value" ;;
+    off) refuse 'automerge off' ;;
+    *) refuse 'invalid automerge switch' ;;
+  esac
+}
+
+switch=$(read_switch)
+[ -f "$record_path" ] && [ ! -L "$record_path" ] || refuse 'missing merge record'
+record_hash=$(shasum -a 256 "$record_path" | awk '{print $1}') || refuse 'merge record unreadable'
+jq -e --arg url "$PR_URL" '
+  .schema == "fm-merge-gate.v1" and
+  .pr_url == $url and
+  (.task_id | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]*$")) and
+  (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and
+  (.intake_class | IN("green", "yellow", "red")) and
+  (.final_class | IN("green", "yellow", "red")) and
+  (.stop | type == "boolean") and
+  (.red_reasons | type == "array") and
+  (.pipeline_run | type == "string" and test("^[A-Za-z0-9-]+$")) and
+  (.verify_head | type == "string") and
+  (.verify_receipt | type == "string") and
+  (.verify_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+' "$record_path" >/dev/null 2>&1 || refuse 'invalid merge record'
+TASK_ID=$(jq -r .task_id "$record_path")
+HEAD=$(jq -r .head_sha "$record_path")
+CLASS=$(jq -r .final_class "$record_path")
+RUN_ID=$(jq -r .pipeline_run "$record_path")
+meta_path="$FM_HOME/state/$TASK_ID.meta"
+[ -f "$meta_path" ] && [ ! -L "$meta_path" ] || refuse 'missing Firstmate task metadata'
+meta_value() { awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' "$meta_path"; }
+[ "$(meta_value mode)" = no-mistakes ] || refuse 'task did not use no-mistakes'
+[ "$(meta_value pr)" = "$PR_URL" ] || refuse 'task bound to another PR'
+TASK_BRANCH=$(meta_value branch)
+[[ "$TASK_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || refuse 'invalid task branch'
+[ "$(jq -r .intake_class "$record_path")" != red ] || refuse 'red intake class'
+[ "$CLASS" != red ] || refuse 'red final class'
+[ "$(jq -r .stop "$record_path")" = false ] || refuse 'stopped run'
+[ "$(jq '.red_reasons | length' "$record_path")" -eq 0 ] || refuse 'red reason recorded'
+[ "$CLASS" != yellow ] || [ "$switch" = green,yellow ] || refuse 'yellow not enabled'
+[ "$(jq -r .verify_head "$record_path")" = "$HEAD" ] || refuse 'verification at another head'
+
+VERIFY_FILE=$(jq -r .verify_receipt "$record_path")
+case "$VERIFY_FILE" in *"/../"* | *"/./"* | *$'\n'*) refuse 'unsafe verify receipt path' ;; esac
+case "$VERIFY_FILE" in "$FM_HOME/data/$TASK_ID/"*) ;; *) refuse 'verify receipt outside task data' ;; esac
+[ -f "$VERIFY_FILE" ] && [ ! -L "$VERIFY_FILE" ] || refuse 'missing verify receipt'
+[ "$(shasum -a 256 "$VERIFY_FILE" | awk '{print $1}')" = "$(jq -r .verify_sha256 "$record_path")" ] || refuse 'edited verify receipt'
+jq -e --arg head "$HEAD" --arg run "$RUN_ID" '
+  .head_sha == $head and .pipeline_run == $run and
+  .repro_exit_code == 0 and .verify_exit_code == 0
+' "$VERIFY_FILE" >/dev/null 2>&1 || refuse 'verify receipt failed or stale'
+
+api_read() {
+  gh-axi api --full "$1" 2>/dev/null || return 1
+}
+PR_API="/repos/$REPO/pulls/$PR_NUMBER"
+pr=$(api_read "$PR_API") || refuse 'PR read failed'
+pr_shape() {
+  jq -e --arg head "$HEAD" --arg id "$TICKET_ID" --arg run "$RUN_ID" --arg base "$BASE_BRANCH" --arg close "$CLOSE_WORD" '
+    .state == "open" and .draft == false and .mergeable == true and
+    .base.ref == $base and .head.sha == $head and
+    (.head.ref | test("(^|/)" + $id + "(-|$)")) and
+    (.title | endswith("(" + $id + ")")) and
+    (.body | type == "string" and test("(^|\\n)" + $close + " " + $id + "(\\n|$)")) and
+    (.body | contains("no-mistakes-run: " + $run)) and
+    ((.labels // []) | all(.name | ascii_downcase != "hold")) and
+    (.changed_files | type == "number" and . >= 1 and . <= 10) and
+    (.additions | type == "number" and . >= 0) and
+    (.deletions | type == "number" and . >= 0)
+  ' >/dev/null 2>&1
+}
+printf '%s' "$pr" | pr_shape || refuse 'PR head, shape, or hold failed'
+FILE_COUNT=$(printf '%s' "$pr" | jq -r .changed_files)
+CHANGED_LINES=$(printf '%s' "$pr" | jq '.additions + .deletions')
+[ "$FILE_COUNT" -le "$(jq -r .green_max_files "$CONFIG")" ] &&
+  [ "$CHANGED_LINES" -le "$(jq -r .green_max_lines "$CONFIG")" ] || refuse 'green size limit exceeded'
+if [ "$CLASS" = yellow ]; then
+  [ "$FILE_COUNT" -le "$(jq -r .yellow_max_files "$CONFIG")" ] &&
+    [ "$CHANGED_LINES" -le "$(jq -r .yellow_max_lines "$CONFIG")" ] || refuse 'LOW yellow size limit exceeded'
+fi
+
+files=$(api_read "$PR_API/files?per_page=100") || refuse 'PR file read failed'
+printf '%s' "$files" | jq -e --argjson count "$FILE_COUNT" 'type == "array" and length == $count' >/dev/null 2>&1 || refuse 'incomplete PR file list'
+while IFS= read -r encoded; do
+  item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
+  path=$(printf '%s' "$item" | jq -r .filename)
+  status=$(printf '%s' "$item" | jq -r .status)
+  previous=$(printf '%s' "$item" | jq -r '.previous_filename // "null"')
+  patch=$(printf '%s' "$item" | jq -r '.patch // "null"')
+  [ -n "$path" ] || refuse 'invalid changed path'
+  case "$path" in /* | *../* | *$'\n'* | *$'\t'*) refuse 'unsafe changed path' ;; esac
+  lower=${path,,}
+  if printf '%s' "$lower" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].red_paths[]; . as $re | $path | test($re))' >/dev/null 2>&1; then
+    refuse 'red path in diff'
+  fi
+  if ! printf '%s' "$lower" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].binary_paths[]; . as $re | $path | test($re))' >/dev/null 2>&1; then
+    [ "$patch" != null ] || refuse 'missing textual diff'
+  fi
+  case "$status" in added | modified) ;; *) refuse 'deletion or rename in diff' ;; esac
+  [ "$previous" = null ] || refuse 'renamed path in diff'
+  printf '%s' "$lower" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
+  if [ "$patch" != null ] && printf '%s' "$patch" | grep -Eiq '(^|[^A-Za-z])(DELETE[[:space:]]+FROM|TRUNCATE|DROP[[:space:]]+TABLE)([^A-Za-z]|$)'; then
+    refuse 'deletion SQL in diff'
+  fi
+done < <(printf '%s' "$files" | jq -r '.[] | @base64')
+
+checks=$(api_read "/repos/$REPO/commits/$HEAD/check-runs?per_page=100") || refuse 'check-runs read failed'
+printf '%s' "$checks" | jq -e '.total_count == (.check_runs | length) and .total_count <= 100' >/dev/null 2>&1 || refuse 'incomplete check-run list'
+while IFS= read -r name; do
+  printf '%s' "$checks" | jq -e --arg name "$name" --arg head "$HEAD" --argjson app "$CHECK_APP" '
+    [.check_runs[] | select(.name == $name and .head_sha == $head and .app.id == $app)]
+    | length > 0 and (max_by(.id) | .status == "completed" and .conclusion == "success")
+  ' >/dev/null 2>&1 || refuse "required check $name not green at head"
+done < <(jq -r '.checks[]' "$CONFIG")
+
+pipeline=$(no-mistakes axi status --run "$RUN_ID" 2>/dev/null) || refuse 'no-mistakes run unreadable'
+printf '%s\n' "$pipeline" | grep -Fqx "  id: \"$RUN_ID\"" || refuse 'foreign pipeline run'
+printf '%s\n' "$pipeline" | grep -Fqx "  branch: $TASK_BRANCH" || refuse 'pipeline bound to another task branch'
+printf '%s\n' "$pipeline" | grep -Fqx "  head_sha: $HEAD" || refuse 'pipeline at another head'
+printf '%s\n' "$pipeline" | grep -Fqx "  pr: \"$PR_URL\"" || refuse 'pipeline for another PR'
+printf '%s\n' "$pipeline" | grep -Fqx '  status: completed' || refuse 'pipeline not complete'
+printf '%s\n' "$pipeline" | grep -Fqx 'outcome: passed' || refuse 'pipeline outcome not clean'
+printf '%s\n' "$pipeline" | grep -Eq '^  findings: .*awaiting' && refuse 'pipeline has unresolved findings'
+printf '%s\n' "$pipeline" | awk '
+  /^  steps\[[0-9]+\]/ { in_steps=1; next }
+  in_steps && /^    / { n++; split($0, a, ","); if (a[2] != "completed") bad=1; if (a[1] ~ /^    ci$/) ci=1; next }
+  in_steps { in_steps=0 }
+  END { exit !(n >= 9 && ci && !bad) }
+' || refuse 'pipeline steps incomplete or waived'
+
+"$SCRIPT_DIR/fm-merge-review.sh" covers "$PR_URL" >/dev/null 2>&1 || refuse 'merge review not configured'
+review=$("$SCRIPT_DIR/fm-merge-review.sh" check "$PR_URL" --head "$HEAD" 2>/dev/null) || refuse 'merge review not approved'
+[ "$review" = "merge-review: approved head=$HEAD" ] || refuse 'merge review verdict not approved'
+
+read_vetoes() {
+  local reviews comments
+  reviews=$(api_read "$PR_API/reviews?per_page=100") || return 1
+  comments=$(api_read "/repos/$REPO/issues/$PR_NUMBER/comments?per_page=100") || return 1
+  printf '%s' "$reviews" | jq -e 'type == "array" and length < 100 and all(.state != "CHANGES_REQUESTED" or .user.type == "Bot")' >/dev/null 2>&1 || return 1
+  printf '%s' "$comments" | jq -e 'type == "array" and length < 100 and all((.user.type == "Bot") or ((.body // "") | test("(^|\\n)[[:space:]]*hold([[:space:]]|$)"; "i") | not))' >/dev/null 2>&1 || return 1
+}
+read_vetoes || refuse 'human review or hold veto'
+
+# The final local read closes the check/merge gap for switch, class and veto
+# changes that occur during the expensive evidence reads. GitHub still owns the
+# final head race through --expected-head and --match-head-commit.
+[ "$(read_switch)" = "$switch" ] || refuse 'automerge changed during gate'
+[ "$(shasum -a 256 "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
+[ "$(shasum -a 256 "$record_path" | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed during gate'
+pr=$(api_read "$PR_API") || refuse 'final PR read failed'
+printf '%s' "$pr" | pr_shape || refuse 'final PR head, shape, or hold changed'
+read_vetoes || refuse 'final human review or hold veto'
+[ "$(read_switch)" = "$switch" ] || refuse 'automerge changed before merge'
+[ "$(shasum -a 256 "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
+[ "$(shasum -a 256 "$record_path" | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
+if ! FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
+  FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
+  FM_PR_MERGE_AUTOMERGE_RECORD="$record_path" FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$record_hash" \
+  "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" >/dev/null 2>&1; then
+  refuse 'pinned merge command failed'
+fi
+printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"

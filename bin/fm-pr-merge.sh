@@ -226,6 +226,13 @@
 # missing, blocked, or other-head review refuses with nothing recorded, and a
 # config that cannot be read refuses rather than merging unreviewed. A home
 # without that file, or a repository it does not list, keeps the behavior above.
+# A caller using bin/fm-merge-gate.sh sets FM_PR_MERGE_AUTOMERGE_SWITCH to this
+# home's data/bug-bot/handoff/automerge and FM_PR_MERGE_AUTOMERGE_EXPECTED to
+# the green or green,yellow value it verified. It also passes the SHA-256 of
+# its private config and decision record. Immediately before GitHub's forge
+# merge command, this helper re-reads those exact files and refuses when any
+# is absent, changed, symlinked, or off. This closes a local policy change
+# during this helper's own preflight; the remote API call still has a race window.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
@@ -2009,6 +2016,39 @@ case "$PROVIDER" in
         exit 1
       fi
       github_update_behind_branch || exit 1
+    fi
+    if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+      if [ "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" != "$FM_HOME/data/bug-bot/handoff/automerge" ] \
+        || [ ! -f "$FM_PR_MERGE_AUTOMERGE_SWITCH" ] \
+        || [ -L "$FM_PR_MERGE_AUTOMERGE_SWITCH" ]; then
+        echo 'error: bug-bot automerge switch is absent or not the home switch' >&2
+        exit 1
+      fi
+      case "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" in
+        green | green,yellow) ;;
+        *) echo 'error: bug-bot automerge expected value is invalid' >&2; exit 1 ;;
+      esac
+      if [ "$(cat "$FM_PR_MERGE_AUTOMERGE_SWITCH")" != "$FM_PR_MERGE_AUTOMERGE_EXPECTED" ]; then
+        echo 'error: bug-bot automerge switch changed before forge submission' >&2
+        exit 1
+      fi
+      if [ "${FM_PR_MERGE_AUTOMERGE_CONFIG:-}" != "$FM_HOME/config/merge-gate.json" ] \
+        || [ ! -f "$FM_PR_MERGE_AUTOMERGE_CONFIG" ] \
+        || [ -L "$FM_PR_MERGE_AUTOMERGE_CONFIG" ] \
+        || [ "$(shasum -a 256 "$FM_PR_MERGE_AUTOMERGE_CONFIG" | awk '{print $1}')" != "${FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256:-}" ]; then
+        echo 'error: bug-bot merge config changed before forge submission' >&2
+        exit 1
+      fi
+      case "${FM_PR_MERGE_AUTOMERGE_RECORD:-}" in
+        "$FM_HOME/data/bug-bot/handoff/merge/"*.json) ;;
+        *) echo 'error: bug-bot merge record path is invalid' >&2; exit 1 ;;
+      esac
+      if [ ! -f "$FM_PR_MERGE_AUTOMERGE_RECORD" ] \
+        || [ -L "$FM_PR_MERGE_AUTOMERGE_RECORD" ] \
+        || [ "$(shasum -a 256 "$FM_PR_MERGE_AUTOMERGE_RECORD" | awk '{print $1}')" != "${FM_PR_MERGE_AUTOMERGE_RECORD_SHA256:-}" ]; then
+        echo 'error: bug-bot merge record changed before forge submission' >&2
+        exit 1
+      fi
     fi
     merge_status=0
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
