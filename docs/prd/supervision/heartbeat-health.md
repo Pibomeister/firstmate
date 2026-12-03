@@ -29,7 +29,7 @@ It changes no merge, release, or deploy gate.
 | The watchdog detects a dead lock owner | The agent-gone row in `docs/watchdog.md` restarts only after the transcript stays quiet for `frozen-secs` | Present |
 | A watcher heartbeat older than a bound is a gap | `watcher-stale-secs` uses the per-home default in `docs/watchdog.md` | Present |
 | An outer process manager keeps one watcher arm alive | `bin/fm-monitor-watchdog.sh` runs under launchd or systemd and owns `run`, `status`, and `manager-status` | Present |
-| Outer guard restart budget with persisted backoff | `bin/fm-monitor-watchdog.sh` writes `state/.monitor-watchdog-budget` when `config/monitor-watchdog` has `restart-budget=on`; default remains the uncapped one-second loop | Present |
+| Outer guard restart budget with persisted backoff | `bin/fm-monitor-watchdog.sh` writes `state/.monitor-watchdog-budget` when `config/monitor-watchdog` has `restart-budget=on`; one free arm then five delayed re-arms; a corrupt file is exhausted; default remains the uncapped one-second loop | Present |
 | A home watchdog restores lost watchers | Firstmate PR #61 adds the home watchdog that restores lost watchers | Merged |
 | A second mate whose endpoint vanished on restart respawns on its recorded backend | `respawn_gone_mate` in `bin/fm-secondmate-restart.sh` takes the mate through the secondmate respawn path, and `bin/fm-spawn.sh --secondmate` keeps the backend its record names; Firstmate PR #158 added it | Merged |
 | The assistant watchdog recovers stalled supervisors | Firstmate PR #121 adds `bin/fm-watchdog.sh` as an opt-in per-machine watchdog | Merged |
@@ -75,7 +75,8 @@ Any requirement on that loop is a dependency to confirm with its owner, not a cl
 - The watchdog's heartbeat-age watcher gap is always status-only and never pages.
 - HB-14: The outer guard restarts under a budget with backoff.
 - The budget persists in the state marker `state/.monitor-watchdog-budget`, with `count` and `window_start`, so a service relaunch never resets it.
-- An exhausted budget writes one escalated marker, and while that marker exists the service stays alive and idle and restarts nothing until the marker clears.
+- Exhaustion reports `budget-exhausted` first, then writes `state/.monitor-watchdog-escalated`; a marker with no budget file expires from `at=` after 7200 seconds.
+- A corrupt budget file is exhausted with `reason=corrupt` and one page.
 - HB-15: Each layer is checked by exactly one layer above it, in the chain monitor unit, then watcher arm, then heartbeat, then watchdog.
 - `bin/fm-watchdog.sh` runs `fm-monitor-watchdog.sh manager-status` on each pass and folds a missing or disabled unit into `unknown` with the layer named.
 - When the watchdog is absent, session start runs the same check once.
@@ -193,4 +194,5 @@ No savings figure is stated until both windows exist.
 
 Status: FINAL.
 HB-14 is present in `bin/fm-monitor-watchdog.sh` when `config/monitor-watchdog` has `restart-budget=on` (default off).
+The first arm is free, five delayed re-arms run, report happens before the marker, and a corrupt budget file is exhausted.
 Every BLOCKING finding from both Stage 2 reviews and the FINAL opus-5-5 review is closed above.

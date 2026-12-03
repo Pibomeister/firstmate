@@ -87,15 +87,18 @@ A lock-refused session start and a context re-emit write nothing.
 The monitor unit re-arms the watcher after each completed arm.
 That loop is one second and has no cap unless `config/monitor-watchdog` sets `restart-budget=on`.
 With that key, `bin/fm-monitor-watchdog.sh` writes `count` and `window_start` to `state/.monitor-watchdog-budget`.
-It waits 15, 30, 60, 120, then 240 seconds before the next re-arm.
+The first arm is free.
+It then waits 15, 30, 60, 120, then 240 seconds and re-arms after each wait.
 Those delays total 465 seconds.
-After five delayed re-arms in a 7200 second window it writes `state/.monitor-watchdog-escalated` once.
-It reports `outer-guard-restarts` `budget-exhausted` through `bin/fm-escalate.sh` without `--wake`.
+When the fifth delayed re-arm is also unhealthy it reports `outer-guard-restarts` `budget-exhausted` through `bin/fm-escalate.sh` without `--wake`, then writes `state/.monitor-watchdog-escalated`.
+A failed send is not retried by the budget.
 The process stays running without re-arming.
-A healthy watcher during backoff, or an expired window, clears the budget and the marker.
+A healthy watcher during backoff, or an expired 7200 second window, reports `cleared` and then removes the marker before the budget file.
+A marker with no budget file expires from its `at=` timestamp after the same 7200 seconds.
 Absent config, or any value other than `on`, keeps the uncapped one-second loop.
 The budget file survives a service relaunch.
-A corrupt or unwritable budget file prints a message and does not re-arm.
+A corrupt budget file is treated as exhausted (`reason=corrupt`), pages once, and idles until the marker expires or a healthy watcher appears.
+An unwritable budget or marker file prints at most once per 60 seconds and does not re-arm.
 
 When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
 A transition is compared against the last reported health-verdict state in the incident ledger, so a failed append retries on the next pass.
