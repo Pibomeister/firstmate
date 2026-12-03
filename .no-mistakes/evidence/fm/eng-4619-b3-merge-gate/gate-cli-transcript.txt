@@ -1,28 +1,12 @@
-== Scenario: empty home (no config, no switch) ==
-$ FM_HOME=<empty lab> fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+$ FM_HOME=$LAB bin/fm-merge-gate.sh ENG-4619 https://github.com/example/repo/pull/7   # no private config
 merge-gate: refused merge-gate config absent
 exit=1
-
-$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7   # clean green PR, switch=green
-merge-gate: merged https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-exit=0 merge_helper_calls=1
-
-merge helper argv: task-1 https://github.com/example/repo/pull/7 --expected-head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 
-
-$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7   # kill switch written to off (one write)
-merge-gate: refused automerge off
-exit=1 merge_helper_calls=0
-
-$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7   # switch file absent (default off)
+$ (config present, switch absent) bin/fm-merge-gate.sh ENG-4619 <url>
 merge-gate: refused automerge off or unreadable
-exit=1 merge_helper_calls=0
-
-$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7   # final_class=red
-merge-gate: refused red final class
-exit=1 merge_helper_calls=0
-
-$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7   # stopped run
-merge-gate: refused stopped run
-exit=1 merge_helper_calls=0
-
-(receipt scenario: see gate-receipt-transcript.txt)
+exit=1
+$ bad ticket
+merge-gate: refused invalid ticket ID
+exit=1
+$ green_max_lines=401 config
+merge-gate: refused invalid merge-gate config
+exit=1

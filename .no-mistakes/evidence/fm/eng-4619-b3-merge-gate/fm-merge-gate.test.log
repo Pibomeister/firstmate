@@ -1,10 +1,11 @@
-1..43
+1..44
 ok - test_lowercase_branch_matches_ticket
 ok - test_review_blocks_and_missing_patch_refuse
 ok - test_failed_merge_command_reads_back
 ok - test_failed_merge_without_helper_marker_reads_back
 ok - test_failed_merge_on_replaced_head_refuses
 ok - test_failed_merge_queue_needs_live_confirmation
+ok - test_pre_submission_refusal_never_reports_queue
 ok - test_gh_api_uses_canonical_host
 ok - test_absent_switch_refuses
 ok - test_absent_config_refuses
@@ -43,4 +44,4 @@ ok - test_mid_gate_changes_refuse
 ok - test_config_replaced_after_validation_refuses
 ok - test_queued_merge_is_not_landed
 FM_TEST_COMPLETE
-exit=0
+bash tests/fm-merge-gate.test.sh  33.16s user 40.34s system 36% cpu 3:21.63 total
