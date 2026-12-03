@@ -333,6 +333,9 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case plusplus-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+++retries; await db.query(\"DELETE FROM sessions\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'deletion SQL on added line starting with ++' 'deletion SQL in diff'
+  dir=$(make_case large-added-text-sql)
+  jq '.[0].patch="@@ -1 +1,2 @@\n+await db.query(\"DELETE FROM sessions\")\n+const svg = \"" + ("M0 0L1 1" * 10000) + "\";"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'deletion SQL before more than 64KB of added text' 'deletion SQL in diff'
   dir=$(make_case truncate-table-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+TRUNCATE TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'TRUNCATE TABLE' 'deletion SQL in diff'

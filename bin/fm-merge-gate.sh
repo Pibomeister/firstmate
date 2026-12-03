@@ -231,7 +231,7 @@ while IFS= read -r encoded; do
   [ "$previous" = null ] || refuse 'renamed path in diff'
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
   added=$(printf '%s\n' "$patch" | awk '/^\+/ { print substr($0, 2) }')
-  if printf '%s\n' "$added" | grep -Eiq '(^|[^[:alnum:]_])((DELETE[[:space:]]+FROM|DROP[[:space:]]+(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW))([^[:alnum:]_]|$)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?["`]?[[:alpha:]_])'; then
+  if printf '%s\n' "$added" | grep -Ei '(^|[^[:alnum:]_])((DELETE[[:space:]]+FROM|DROP[[:space:]]+(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW))([^[:alnum:]_]|$)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?["`]?[[:alpha:]_])' >/dev/null; then
     refuse 'deletion SQL in diff'
   fi
 done < <(printf '%s' "$files" | jq -r '.[] | @base64')
