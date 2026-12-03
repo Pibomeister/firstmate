@@ -6,6 +6,8 @@ set -u
 
 GATE="$ROOT/bin/fm-merge-gate.sh"
 REAL_JQ=$(command -v jq) || fail 'jq is required for merge-gate fixtures'
+REAL_SHASUM=$(command -v shasum) || fail 'shasum is required for merge-gate fixtures'
+REAL_GREP=$(command -v grep) || fail 'grep is required for merge-gate fixtures'
 TMP_ROOT=$(fm_test_tmproot fm-merge-gate-tests)
 HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 BASE_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -189,13 +191,15 @@ attestation() {
 
 run_gate() {
   local dir=$1 url=${2:-$URL}
-  FM_TEST_CASE="$dir" FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_REAL_JQ="$REAL_JQ" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
+  FM_TEST_CASE="$dir" FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_SHASUM="$REAL_SHASUM" FM_TEST_REAL_GREP="$REAL_GREP" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
     bash "$dir/bin/fm-merge-gate.sh" TKT-1 "$url" > "$dir/output" 2>&1
 }
 
 expect_refusal() {
-  local dir=$1 reason=$2 want=${3:-}
-  if run_gate "$dir"; then fail "$reason: merge gate accepted"; fi
+  local dir=$1 reason=$2 want=${3:-} rc
+  run_gate "$dir"
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "$reason: expected refusal exit 1, got $rc: $(cat "$dir/output")"
   [ ! -e "$dir/merge-calls" ] || fail "$reason: merge tool was called"
   if [ "$(wc -l < "$dir/output")" -ne 1 ] || ! grep -q "^merge-gate: refused $want" "$dir/output"; then
     fail "$reason: expected one refusal line '$want': $(cat "$dir/output")"
@@ -264,6 +268,41 @@ JSON
   dir=$(make_case incomplete-compare)
   printf '{"status":"ahead","merge_base_commit":{"sha":"%s"},"files":[]}\n' "$BASE_HEAD" > "$dir/pinned-compare.json"
   expect_refusal "$dir" 'pinned compare must contain every changed file' 'incomplete pinned comparison'
+}
+
+test_policy_tool_failures_refuse() {
+  local dir; dir=$(make_case red-path-jq-error)
+  cat > "$dir/fakebin/jq" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *'red_paths[]'*) exit 2 ;; esac
+exec "$FM_TEST_REAL_JQ" "$@"
+SH
+  chmod +x "$dir/fakebin/jq"
+  expect_refusal "$dir" 'red-path evaluation error' 'red-path policy unreadable'
+
+  dir=$(make_case required-check-jq-error)
+  cat > "$dir/fakebin/jq" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *'.checks[]'*) printf 'ci\n'; exit 2 ;; esac
+exec "$FM_TEST_REAL_JQ" "$@"
+SH
+  chmod +x "$dir/fakebin/jq"
+  expect_refusal "$dir" 'partial required-check enumeration' 'required checks unreadable'
+
+  dir=$(make_case sql-grep-error)
+  cat > "$dir/fakebin/grep" <<'SH'
+#!/usr/bin/env bash
+case " $* " in *' -Ei '*) exit 2 ;; esac
+exec "$FM_TEST_REAL_GREP" "$@"
+SH
+  chmod +x "$dir/fakebin/grep"
+  expect_refusal "$dir" 'SQL scan error' 'deletion SQL scan failed'
+}
+
+test_filename_control_character_refuses() {
+  local dir; dir=$(make_case filename-trailing-newline)
+  edit_json "$dir/files.json" '.[0].filename="ui/theme.css\n"'
+  expect_refusal "$dir" 'filename ending in newline' 'unsafe changed path'
 }
 
 test_live_base_tip_stays_bound() {
@@ -350,20 +389,22 @@ test_receipt_hash_and_validation_use_same_bytes() {
   edit_record "$dir" ".verify_sha256=\"$hash\""
   cat > "$dir/fakebin/shasum" <<'SH'
 #!/usr/bin/env bash
-/usr/bin/shasum "$@"
+"$FM_TEST_REAL_SHASUM" "$@"
 if [ -e "$FM_TEST_CASE/replace-receipt-after-hash" ]; then
   for arg in "$@"; do
-    if [ "$arg" = "$FM_TEST_CASE/home/data/task-1/verify.json" ]; then
-      printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$FM_TEST_EXPECTED_HEAD" > "$arg"
-      rm "$FM_TEST_CASE/replace-receipt-after-hash"
-      break
-    fi
+    case "${arg##*/}" in
+      fm-merge-verify.*)
+        printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$FM_TEST_EXPECTED_HEAD" > "$FM_TEST_CASE/home/data/task-1/verify.json"
+        rm "$FM_TEST_CASE/replace-receipt-after-hash"
+        break ;;
+    esac
   done
 fi
 SH
   chmod +x "$dir/fakebin/shasum"
   touch "$dir/replace-receipt-after-hash"
   expect_refusal "$dir" 'receipt hash race cannot validate replacement' 'verify receipt failed or stale'
+  [ ! -e "$dir/replace-receipt-after-hash" ] || fail 'receipt hash race did not replace the live file'
 }
 
 test_veto_and_diff_guard_refuse() {
@@ -795,6 +836,8 @@ fm_test_run \
   test_red_and_stop_refuse \
   test_red_path_and_rename_refuse \
   test_file_policy_uses_pinned_compare \
+  test_policy_tool_failures_refuse \
+  test_filename_control_character_refuses \
   test_live_base_tip_stays_bound \
   test_low_yellow_boundaries \
   test_head_pipeline_and_review_refuse \

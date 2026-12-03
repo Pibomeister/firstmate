@@ -239,35 +239,40 @@ sql_separator='([[:space:]]|/\*[^*]*\*+([^/*][^*]*\*+)*/)+'
 sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'FROM|DROP'"$sql_separator"'(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`]?[[:alpha:]_])'
 while IFS= read -r encoded; do
   item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
+  printf '%s' "$item" | jq -e '.filename | type == "string" and (test("[[:cntrl:]]") | not)' >/dev/null 2>&1 || refuse 'unsafe changed path'
   path=$(printf '%s' "$item" | jq -r .filename)
   status=$(printf '%s' "$item" | jq -r .status)
   previous=$(printf '%s' "$item" | jq -r '.previous_filename // "null"')
   patch=$(printf '%s' "$item" | jq -r '.patch // "null"')
   [ -n "$path" ] || refuse 'invalid changed path'
   case "$path" in /* | *../* | *$'\n'* | *$'\t'*) refuse 'unsafe changed path' ;; esac
-  if printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].red_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1; then
-    refuse 'red path in diff'
-  fi
+  red=$(printf '%s' "$path" | jq -R --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].red_paths[]; . as $re | $path | test($re; "i"))' 2>/dev/null) || refuse 'red-path policy unreadable'
+  case "$red" in true) refuse 'red path in diff' ;; false) ;; *) refuse 'red-path policy unreadable' ;; esac
   [ "$patch" != null ] || refuse 'missing textual diff'
   case "$status" in added | modified) ;; *) refuse 'deletion or rename in diff' ;; esac
   [ "$previous" = null ] || refuse 'renamed path in diff'
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
   added=$(printf '%s\n' "$patch" | awk '/^\+/ { print substr($0, 2) }')
-  if printf '%s\n' "$added" | grep -Ei "$sql_deletion_pattern" >/dev/null; then
-    refuse 'deletion SQL in diff'
-  fi
+  sql_status=0
+  printf '%s\n' "$added" | grep -Ei "$sql_deletion_pattern" >/dev/null || sql_status=$?
+  case "$sql_status" in 0) refuse 'deletion SQL in diff' ;; 1) ;; *) refuse 'deletion SQL scan failed' ;; esac
   inspected=$((inspected + 1))
 done <<< "$encoded_files"
 [ "$inspected" -eq "$FILE_COUNT" ] || refuse 'pinned comparison file count changed'
 
 checks=$(api_read "/repos/$REPO/commits/$HEAD/check-runs?per_page=100") || refuse 'check-runs read failed'
 printf '%s' "$checks" | jq -e '.total_count == (.check_runs | length) and .total_count <= 100' >/dev/null 2>&1 || refuse 'incomplete check-run list'
+check_names=$(jq -r '.checks[]' "$CONFIG_READ") || refuse 'required checks unreadable'
+check_count=$(jq '.checks | length' "$CONFIG_READ") || refuse 'required checks unreadable'
+inspected_checks=0
 while IFS= read -r name; do
   printf '%s' "$checks" | jq -e --arg name "$name" --arg head "$HEAD" --argjson app "$CHECK_APP" '
     [.check_runs[] | select(.name == $name and .head_sha == $head and .app.id == $app)]
     | length > 0 and (max_by(.id) | .status == "completed" and .conclusion == "success")
   ' >/dev/null 2>&1 || refuse "required check $name not green at head"
-done < <(jq -r '.checks[]' "$CONFIG_READ")
+  inspected_checks=$((inspected_checks + 1))
+done <<< "$check_names"
+[ "$inspected_checks" -eq "$check_count" ] || refuse 'required checks incomplete'
 
 pipeline=$(no-mistakes axi status --run "$RUN_ID" 2>/dev/null) || refuse 'no-mistakes run unreadable'
 pipeline_field_equals() {
