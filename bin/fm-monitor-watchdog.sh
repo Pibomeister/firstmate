@@ -4,6 +4,17 @@
 # launchd/systemd owns restarting this process if it itself is killed.
 # Usage: FM_HOME=<absolute-home> fm-monitor-watchdog.sh
 #   run|status|manager-name|manager-status|render-launchd|render-systemd
+#
+# Restart budget is opt-in. config/monitor-watchdog restart-budget=on enables it.
+# Absent file or any other value keeps the one-second re-arm loop with no cap.
+# state/.monitor-watchdog-budget is count=<n> and window_start=<epoch>, rewritten
+# atomically. Delays for count 0..4 are 15, 30, 60, 120, 240 seconds (465 total).
+# The window is 7200 seconds. count>=5 writes state/.monitor-watchdog-escalated
+# once and reports signal outer-guard-restarts state budget-exhausted through
+# bin/fm-escalate.sh without --wake. The process stays running and does not
+# re-arm until a healthy watcher or window expiry clears the budget and marker.
+# A corrupt or unwritable budget file prints a message and does not re-arm.
+# FM_TEST_SEAM=1 skips the backoff sleep. FM_NOW pins fm_now under that seam.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,6 +22,8 @@ FM_HOME=${FM_HOME:?FM_HOME must name the home this owner watches}
 STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-clock-lib.sh
+. "$SCRIPT_DIR/fm-clock-lib.sh"
 
 WATCH="$SCRIPT_DIR/fm-watch.sh"
 ARM="$SCRIPT_DIR/fm-watch-arm.sh"
@@ -19,6 +32,12 @@ if [ "${FM_GATE_REFUSE_BYPASS:-}" = 1 ] && [ -n "${FM_TEST_WATCHDOG_ARM:-}" ]; t
 fi
 LOCK="$STATE/.monitor-watchdog.lock"
 ALERT="$STATE/.monitor-watchdog-alert"
+BUDGET="$STATE/.monitor-watchdog-budget"
+ESCALATED="$STATE/.monitor-watchdog-escalated"
+BUDGET_MAX=5
+BUDGET_WINDOW_SECS=7200
+BUDGET_COUNT=0
+BUDGET_WINDOW_START=
 CHILD=
 CAPTURE=
 
@@ -130,7 +149,196 @@ gui/$(id -u) <plist>. On Linux, save render-systemd as
 daemon-reload, then systemctl --user enable --now <unit>. Use manager-status
 after installation. Disable only this home's unit with launchctl bootout
 gui/$(id -u)/<label> or systemctl --user disable --now <unit>.
+
+Restart budget is off unless config/monitor-watchdog contains restart-budget=on.
+The script header owns the delays, window, state files, and escalation path.
 EOF
+}
+
+budget_enabled() {
+  local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+  local file=$config/monitor-watchdog line key val found=
+  [ -f "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ''|'#'*) continue ;;
+    esac
+    key=${line%%=*}
+    val=${line#*=}
+    val=${val%%#*}
+    case "$key" in
+      restart-budget) found=$val ;;
+    esac
+  done < "$file"
+  [ "$found" = on ]
+}
+
+budget_delay_secs() {
+  case "$1" in
+    0) printf '15\n' ;;
+    1) printf '30\n' ;;
+    2) printf '60\n' ;;
+    3) printf '120\n' ;;
+    4) printf '240\n' ;;
+    *) printf '0\n' ;;
+  esac
+}
+
+budget_load() {
+  local count='' window_start='' line key val
+  BUDGET_COUNT=0
+  BUDGET_WINDOW_START=
+  if [ -e "$BUDGET" ] && [ ! -f "$BUDGET" ]; then
+    echo 'watchdog: cannot persist restart budget' >&2
+    return 1
+  fi
+  [ -f "$BUDGET" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '') continue ;;
+    esac
+    case "$line" in
+      *=*) ;;
+      *) echo 'watchdog: budget file corrupt' >&2; return 1 ;;
+    esac
+    key=${line%%=*}
+    val=${line#*=}
+    case "$key" in
+      count) count=$val ;;
+      window_start) window_start=$val ;;
+      *) echo 'watchdog: budget file corrupt' >&2; return 1 ;;
+    esac
+  done < "$BUDGET"
+  case "$count" in ''|*[!0-9]*) echo 'watchdog: budget file corrupt' >&2; return 1 ;; esac
+  case "$window_start" in ''|*[!0-9]*) echo 'watchdog: budget file corrupt' >&2; return 1 ;; esac
+  [ "${#count}" -le 9 ] && [ "${#window_start}" -le 10 ] || {
+    echo 'watchdog: budget file corrupt' >&2
+    return 1
+  }
+  BUDGET_COUNT=$count
+  BUDGET_WINDOW_START=$window_start
+}
+
+budget_save() {
+  local tmp
+  if [ -e "$BUDGET" ] && [ ! -f "$BUDGET" ]; then
+    echo 'watchdog: cannot persist restart budget' >&2
+    return 1
+  fi
+  tmp=$(mktemp "$STATE/.monitor-watchdog-budget.XXXXXX") || {
+    echo 'watchdog: cannot persist restart budget' >&2
+    return 1
+  }
+  if ! printf 'count=%s\nwindow_start=%s\n' "$1" "$2" > "$tmp" \
+    || ! mv -f -- "$tmp" "$BUDGET" || [ ! -f "$BUDGET" ]; then
+    rm -f -- "$tmp"
+    echo 'watchdog: cannot persist restart budget' >&2
+    return 1
+  fi
+}
+
+budget_report() {
+  local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config} state=$1 out rc=0 tmp
+  tmp=$(mktemp "$STATE/.monitor-watchdog-esc.XXXXXX") || return 1
+  if [ "$#" -gt 1 ]; then
+    FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$config" \
+      bash "$SCRIPT_DIR/fm-escalate.sh" report \
+        --subject monitor --signal outer-guard-restarts --state "$state" \
+        --text "$2" --detail "home=$FM_HOME" \
+        </dev/null >"$tmp" 2>"$tmp.err" || rc=$?
+  else
+    FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$config" \
+      bash "$SCRIPT_DIR/fm-escalate.sh" report \
+        --subject monitor --signal outer-guard-restarts --state "$state" \
+        --detail "home=$FM_HOME" \
+        </dev/null >"$tmp" 2>"$tmp.err" || rc=$?
+  fi
+  out=$(cat "$tmp" 2>/dev/null || true)
+  if [ -s "$tmp.err" ]; then
+    cat "$tmp.err" >&2
+  fi
+  rm -f -- "$tmp" "$tmp.err"
+  printf 'watchdog: escalate %s rc=%s %s\n' "$state" "$rc" "$out" >&2
+  [ "$rc" -eq 0 ]
+}
+
+budget_reset() {
+  local had=0
+  [ -f "$ESCALATED" ] && had=1
+  rm -f -- "$BUDGET" "$ESCALATED"
+  BUDGET_COUNT=0
+  BUDGET_WINDOW_START=
+  if [ "$had" -eq 1 ]; then
+    budget_report cleared || echo 'watchdog: could not close restart-budget incident' >&2
+  fi
+}
+
+budget_expire_if_needed() {
+  local now
+  [ -n "$BUDGET_WINDOW_START" ] || return 0
+  now=$(fm_now) || return 1
+  if [ "$now" -lt "$BUDGET_WINDOW_START" ] \
+    || [ $((now - BUDGET_WINDOW_START)) -ge "$BUDGET_WINDOW_SECS" ]; then
+    budget_reset
+  fi
+}
+
+budget_exhaust() {
+  local now tmp
+  if [ -f "$ESCALATED" ]; then
+    return 0
+  fi
+  now=$(fm_now) || now=0
+  tmp=$(mktemp "$STATE/.monitor-watchdog-escalated.XXXXXX") || {
+    echo 'watchdog: cannot persist restart-budget marker' >&2
+    return 1
+  }
+  if ! printf 'at=%s\n' "$now" > "$tmp" || ! mv -f -- "$tmp" "$ESCALATED"; then
+    rm -f -- "$tmp"
+    echo 'watchdog: cannot persist restart-budget marker' >&2
+    return 1
+  fi
+  echo 'watchdog: restart budget exhausted' >&2
+  budget_report budget-exhausted "monitor restart budget exhausted for $FM_HOME" \
+    || echo 'watchdog: budget exhaustion page failed' >&2
+}
+
+budget_should_arm() {
+  budget_enabled || return 0
+  if [ -f "$ESCALATED" ]; then
+    if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
+      budget_reset
+      return 0
+    fi
+  fi
+  budget_load || return 1
+  budget_expire_if_needed || return 1
+  if [ -f "$ESCALATED" ] || [ "$BUDGET_COUNT" -ge "$BUDGET_MAX" ]; then
+    budget_exhaust || true
+    return 1
+  fi
+  return 0
+}
+
+budget_after_unhealthy() {
+  local delay now window_start new_count
+  budget_enabled || return 0
+  budget_load || return 1
+  budget_expire_if_needed || return 1
+  if [ -f "$ESCALATED" ] || [ "$BUDGET_COUNT" -ge "$BUDGET_MAX" ]; then
+    budget_exhaust || true
+    return 1
+  fi
+  delay=$(budget_delay_secs "$BUDGET_COUNT")
+  now=$(fm_now) || return 1
+  window_start=${BUDGET_WINDOW_START:-$now}
+  new_count=$((BUDGET_COUNT + 1))
+  budget_save "$new_count" "$window_start" || return 1
+  printf 'watchdog: restart backoff %ss\n' "$delay" >&2
+  if [ "${FM_TEST_SEAM:-}" != 1 ]; then
+    sleep "$delay"
+  fi
+  return 0
 }
 
 watchdog_alert() {  # <arm-exit-code>
@@ -177,6 +385,10 @@ watchdog_run() {
   trap watchdog_cleanup EXIT
   trap 'exit 0' TERM INT
   while :; do
+    if ! budget_should_arm; then
+      sleep 1
+      continue
+    fi
     CAPTURE=$(mktemp "$STATE/.monitor-watchdog-arm.XXXXXX") || return 1
     # This child is never fire-and-forget: the service waits for its complete
     # arm cycle and owns the next one. The watch lock still elects one watcher
@@ -188,6 +400,9 @@ watchdog_run() {
       if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
         failures=0
         [ ! -f "$ALERT" ] || rm -f -- "$ALERT"
+        if budget_enabled; then
+          budget_reset
+        fi
       fi
       sleep 1
     done
@@ -199,9 +414,19 @@ watchdog_run() {
         printf 'watchdog: arm exited %s without a healthy successor: %s\n' "$rc" "$(tail -n 1 "$CAPTURE")" >&2
         watchdog_alert "$rc" || echo 'watchdog: could not persist recovery alert' >&2
       fi
+      if ! budget_after_unhealthy; then
+        rm -f -- "$CAPTURE"
+        CAPTURE=
+        rc=0
+        sleep 1
+        continue
+      fi
     else
       failures=0
       [ ! -f "$ALERT" ] || rm -f -- "$ALERT"
+      if budget_enabled; then
+        budget_reset
+      fi
     fi
     rm -f -- "$CAPTURE"
     CAPTURE=
