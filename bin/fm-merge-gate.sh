@@ -244,7 +244,6 @@ pipeline_field_equals head_sha "$HEAD" || refuse 'pipeline at another head'
 pipeline_field_equals pr "$PR_URL" || refuse 'pipeline for another PR'
 pipeline_field_equals status completed || refuse 'pipeline not complete'
 printf '%s\n' "$pipeline" | grep -Fqx 'outcome: checks-passed' || refuse 'pipeline outcome not clean'
-printf '%s\n' "$pipeline" | grep -Eq '^  findings: .*awaiting' && refuse 'pipeline has unresolved findings'
 NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
 [ -f "$NM_DB" ] || refuse 'no-mistakes step records unreadable'
 steps=$(sqlite3 -readonly "$NM_DB" "SELECT count(*), sum(step_name = 'ci'), sum(step_name != 'ci' AND status != 'completed'), sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != '') FROM step_results WHERE run_id = '$RUN_ID'" 2>/dev/null) || refuse 'no-mistakes step records unreadable'

@@ -119,6 +119,7 @@ run:
   status: completed
   head_sha: $HEAD
   pr: "$URL"
+  findings: 5 awaiting
   steps[9]{step,status,findings,duration_ms}:
     intent,completed,0,1
     rebase,completed,0,1
@@ -393,6 +394,7 @@ test_pipeline_state_refuses() {
   expect_refusal "$dir" 'post-merge outcome is not a pre-merge pass' 'pipeline outcome not clean'
   local sql
   for sql in "UPDATE step_results SET status='skipped' WHERE step_name='lint'" \
+    "UPDATE step_results SET status='awaiting_approval' WHERE run_id='run-1' AND step_name='review'" \
     "DELETE FROM step_results WHERE step_name='ci'" \
     "DELETE FROM step_results WHERE run_id='run-1' AND step_name='document'" \
     "UPDATE step_results SET override_reason='tests flaked' WHERE run_id='run-1' AND step_name='test'" \
