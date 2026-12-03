@@ -17,10 +17,12 @@
 # 7200 seconds. budget_reset reports cleared, then removes the marker, then the
 # budget file. A healthy watcher still resets the budget count and re-arm
 # eligibility when that cleared report fails; the marker stays until cleared
-# succeeds, retried at most once per 60 seconds, and does not block re-arm.
-# Before a new exhaustion this process climbed to, the guard reports cleared
-# and then budget-exhausted so a leftover open episode cannot suppress the
-# page. A corrupt budget file is exhausted with reason=corrupt unless a
+# succeeds, retried at most once per 60 seconds, and does not block re-arm,
+# including after an expired window. Before a new exhaustion this process
+# climbed to, or a new persist hold, the guard reports cleared and then
+# budget-exhausted so a leftover open episode cannot suppress the page.
+# Recovery eligibility is cleared when a marker is written or a hold begins.
+# A corrupt budget file is exhausted with reason=corrupt unless a
 # healthy watcher is already present, in which case the file is dropped with no
 # page. A save or marker write failure sets an in-process hold: the guard idles,
 # pages once per hold, prints at most once per 60 seconds, and clears the
@@ -286,11 +288,13 @@ budget_clear_hold() {
 
 budget_hold() {
   local msg=${1:-watchdog: cannot persist restart budget}
+  BUDGET_RECOVERED=
   BUDGET_HOLD=persist-failed
   budget_note "$msg" rate
   if [ "$BUDGET_HOLD_PAGED" = 1 ]; then
     return 0
   fi
+  budget_report cleared || true
   BUDGET_HOLD_PAGED=1
   budget_report budget-exhausted "monitor restart budget persist failed for $FM_HOME" || true
 }
@@ -413,14 +417,14 @@ budget_expire_if_needed() {
   local at
   if [ -n "$BUDGET_WINDOW_START" ]; then
     if budget_window_elapsed "$BUDGET_WINDOW_START"; then
-      budget_reset || return 1
+      budget_recover
     fi
     return 0
   fi
   if [ -f "$ESCALATED" ]; then
     at=$(sed -n 's/^at=//p' "$ESCALATED" | head -n 1)
     if budget_window_elapsed "$at"; then
-      budget_reset || return 1
+      budget_recover
     fi
   fi
 }
@@ -428,6 +432,7 @@ budget_expire_if_needed() {
 budget_exhaust() {
   local reason=${1:-exhausted} now
   if [ -f "$ESCALATED" ] && [ -z "$BUDGET_CLIMBED" ]; then
+    BUDGET_RECOVERED=
     return 0
   fi
   if [ -n "$BUDGET_CLIMBED" ]; then
@@ -451,9 +456,11 @@ budget_exhaust() {
     exit 1
   fi
   if ! budget_write_marker "$now" "$reason"; then
+    BUDGET_HOLD_PAGED=1
     budget_hold 'watchdog: cannot persist restart-budget marker'
     return 1
   fi
+  BUDGET_RECOVERED=
 }
 
 budget_backoff_wait() {
