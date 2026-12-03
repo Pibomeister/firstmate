@@ -3709,6 +3709,8 @@ A changed endpoint, or a profile selected later for a watch armed without one, s
 A retired name reused for a different scope never inherits its old cursor.
 A poll that matches nothing ends as a `timeout` result, which the adapter declares silent through its `silent` command, so an idle watch never wakes firstmate and the ordinary reconcile restarts it.
 A rate-limited or failed wait ends the watch with one terminal diagnostic result, so an outage wakes firstmate once instead of on every cycle; re-arm after fixing the cause.
+The stored reason is a fixed code, the wait exit status, and the CLI output byte count.
+It never includes CLI stdout, stderr, or error message text.
 Captured board content is untrusted input: `bin/fm-procevent-board.sh read <result-file>` renders a bounded, control-stripped summary framed as data only, and no board byte is ever executed or treated as instruction or authority.
 
 For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, and `reply`.

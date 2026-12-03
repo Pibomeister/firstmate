@@ -25,8 +25,12 @@
 #            (the durable arm checkpoint is the floor), so a restart
 #            re-reads nothing and loses nothing the board still holds.
 #            Event JSON is parsed from stdout only; stderr is used only to
-#            classify a failed wait. It always exits 0 with one result
-#            document (see classify).
+#            classify a failed wait. A failed, empty, or refused wait stores
+#            only a closed reason code (timeout, rate_limited, cli_error,
+#            invalid_cursor, invalid_id, config, scope, capture), the wait
+#            exit status, and the CLI output byte count. It never stores
+#            stdout, stderr, or error-message text. It always exits 0 with
+#            one result document (see classify).
 # classify   Print message, reply, timeout, rate-limited, error, or unknown.
 #            A thread watch reports reply; a channel watch reports message.
 # terminal   Exit 0 only for error and rate-limited results: the watch
@@ -129,12 +133,12 @@ newest_cursor() {
   printf '%s\n' "$best"
 }
 
-emit_result() {  # <source-id> <status> [detail]
+emit_result() {  # <source-id> <status> [code exit bytes]
   printf 'board: %s\n' "$1"
   printf 'status: %s\n' "$2"
   target_label
   printf 'scope: %s\n' "$W_SCOPE"
-  [ -z "${3-}" ] || printf 'detail: %s\n' "$(fm_board_strip_controls "$3" 300)"
+  [ -z "${3-}" ] || printf 'detail: %s exit=%s bytes=%s\n' "$3" "${4:-0}" "${5:-0}"
   exit 0
 }
 
@@ -152,13 +156,13 @@ watch_scope() {
 
 cmd_poll() {
   parse_watch_args "$@"
-  local id target after out err rc=0 first idnum author cursor event_type excerpt
-  local wait_out wait_err class text
-  watch_scope || emit_result "${W_SOURCE_ID:-board}" error "$(printf '%s' "$BOARD_CONFIG_ERROR" | fm_board_redact)"
+  local id target after out err rc=0 idnum author cursor event_type excerpt
+  local wait_out wait_err class text cli_bytes=0
+  watch_scope || emit_result "${W_SOURCE_ID:-board}" error config 0 0
   if [ -n "$W_THREAD" ]; then target=$W_THREAD; else target=$W_CHANNEL; fi
   id=$W_SOURCE_ID
   [ -z "$W_EXPECTED_SCOPE" ] || [ "$W_EXPECTED_SCOPE" = "$W_SCOPE" ] \
-    || emit_result "${id:-board}" error "board watch scope changed; retire and re-arm explicitly"
+    || emit_result "${id:-board}" error scope 0 0
   if [ -z "$id" ]; then
     after=$W_AFTER
   else
@@ -170,21 +174,22 @@ cmd_poll() {
   [ -z "$W_MENTIONS" ] || args+=(--mentions "$W_MENTIONS")
   [ -z "$W_AS" ] || args+=(--as "$W_AS")
   wait_out=$(mktemp "${TMPDIR:-/tmp}/fm-board-wait.XXXXXX") \
-    || emit_result "${id:-board}" error "cannot capture board wait output"
+    || emit_result "${id:-board}" error capture 0 0
   wait_err=$(mktemp "${TMPDIR:-/tmp}/fm-board-wait.XXXXXX") \
-    || { rm -f "$wait_out"; emit_result "${id:-board}" error "cannot capture board wait output"; }
+    || { rm -f "$wait_out"; emit_result "${id:-board}" error capture 0 0; }
   chmod 600 "$wait_out" "$wait_err" 2>/dev/null || true
   trap 'rm -f "$wait_out" "$wait_err"' EXIT
   "$SCRIPT_DIR/fm-board.sh" "${args[@]}" >"$wait_out" 2>"$wait_err" || rc=$?
   out=$(cat "$wait_out")
   err=$(cat "$wait_err")
+  cli_bytes=$(( $(wc -c < "$wait_out") + $(wc -c < "$wait_err") ))
   rm -f "$wait_out" "$wait_err"
   if [ "$rc" -eq 0 ]; then
     cursor=$(printf '%s' "$out" | jq -er '.event.cursor | select(type == "string" and test("^[0-9]{1,18}$"))' 2>/dev/null) \
-      || emit_result "${id:-board}" error "board wait returned no valid event cursor"
+      || emit_result "${id:-board}" error invalid_cursor "$rc" "$cli_bytes"
     idnum=$(printf '%s' "$out" | jq -r '.event.message.id // empty')
     [ -z "$idnum" ] || fm_board_thread_valid "$idnum" \
-      || emit_result "${id:-board}" error "board wait returned an invalid message id"
+      || emit_result "${id:-board}" error invalid_id "$rc" "$cli_bytes"
     author=$(printf '%s' "$out" | jq -r '.event.message.author.name // .event.message.by.actor // .event.actor.name // empty')
     event_type=$(printf '%s' "$out" | jq -r '.event.type // empty')
     excerpt=$(printf '%s' "$out" | jq -r '.event.message.text // .event.type // empty')
@@ -203,24 +208,19 @@ cmd_poll() {
   [ -n "$class" ] || class=$(printf '%s' "$err" | jq -r '.error.class // .error.reason // empty' 2>/dev/null || true)
   case "$class" in
     timeout)
-      emit_result "${id:-board}" timeout "nothing matched within ${W_TIMEOUT}s" ;;
+      emit_result "${id:-board}" timeout timeout "$rc" "$cli_bytes" ;;
     rate_limit|rate-limited|429)
-      emit_result "${id:-board}" rate-limited "the board rate-limited the wait; re-arm after it clears" ;;
+      emit_result "${id:-board}" rate-limited rate_limited "$rc" "$cli_bytes" ;;
   esac
   for text in "$err" "$out"; do
     case "$text" in
       *'Nothing matched'*|*'nothing matched'*)
-        emit_result "${id:-board}" timeout "nothing matched within ${W_TIMEOUT}s" ;;
+        emit_result "${id:-board}" timeout timeout "$rc" "$cli_bytes" ;;
       *'HTTP 429'*|*'HTTP/1.1 429'*|*'Too Many Requests'*|*'rate limit'*|*'Rate limit'*|*'rate_limit'*)
-        emit_result "${id:-board}" rate-limited "the board rate-limited the wait; re-arm after it clears" ;;
+        emit_result "${id:-board}" rate-limited rate_limited "$rc" "$cli_bytes" ;;
     esac
   done
-  first=$(printf '%s' "$out" | jq -r '.error.message | select(type == "string" and length > 0)' 2>/dev/null || true)
-  if [ -z "$first" ]; then
-    first=$(printf '%s\n' "$err" | awk 'NF { line=$0 } END { print line }')
-  fi
-  [ -n "$first" ] || first=$(printf '%s\n' "$out" | awk 'NR == 1 { print; exit }')
-  emit_result "${id:-board}" error "$(printf '%s' "$first" | fm_board_redact)"
+  emit_result "${id:-board}" error cli_error "$rc" "$cli_bytes"
 }
 
 cmd_arm() {
