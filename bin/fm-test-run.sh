@@ -248,7 +248,7 @@ CHANGED_DEFAULT_TIMEOUT_SECS=1500
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
-PORTABLE_SERIAL_SHARDS=27
+PORTABLE_SERIAL_SHARDS=28
 
 # Fixed balance estimate for a portable-serial script with no measurement.
 # Replace it with a measured hint when CI timing becomes available.
@@ -1188,6 +1188,17 @@ tests/fm-wake-ledger.test.sh 25000
 tests/fm-afk-preallow.test.sh 2487700
 tests/fm-tmux-relaunch-input.test.sh 8356
 tests/fm-unpushed-reconcile.test.sh 1043032
+tests/fm-agent-pgrp.test.sh 3982
+tests/fm-enumeration-completeness.test.sh 3360
+tests/fm-failover-live-e2e.test.sh 3522
+tests/fm-failover-relaunch.test.sh 18336
+tests/fm-failover.test.sh 103911
+tests/fm-goal-digest.test.sh 82604
+tests/fm-handoff-close.test.sh 14694
+tests/fm-handoff-prompt-cap.test.sh 293
+tests/fm-stall-watch.test.sh 113499
+tests/fm-task-inbox-receipts.test.sh 24313
+tests/fm-unblock.test.sh 14828
 EOF
 }
 
