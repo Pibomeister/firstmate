@@ -366,6 +366,8 @@ merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
   FM_PR_MERGE_AUTOMERGE_RECORD="$record_path" FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$record_hash" \
+  FM_PR_MERGE_AUTOMERGE_BASE_BRANCH="$BASE_BRANCH" FM_PR_MERGE_AUTOMERGE_BASE_SHA="$BASE_SHA" \
+  FM_PR_MERGE_AUTOMERGE_RUN_ID="$RUN_ID" FM_PR_MERGE_AUTOMERGE_TASK_BRANCH="$TASK_BRANCH" \
   "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>&1) || merge_status=$?
 readback="the merge command for $PR_URL failed, but the pull request reads back as state="
 rest_readable=false

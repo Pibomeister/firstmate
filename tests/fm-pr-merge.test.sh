@@ -79,7 +79,7 @@ make_case() {
 # name is given as classic:<context> or ruleset:<context>; with no names the
 # branch is unprotected and has no rules. Args: case_dir [kind:name]...
 write_github_required() {
-  local case_dir=$1 spec contexts='' checks='' rules='' protected=false
+  local case_dir=$1 spec contexts='' checks='' rules='' protected=false tip
   shift
   for spec in "$@"; do
     case "$spec" in
@@ -94,8 +94,9 @@ write_github_required() {
       *) fail "write_github_required: unknown spec '$spec'" ;;
     esac
   done
-  printf '{"name":"main","protected":%s,"protection":{"enabled":%s,"required_status_checks":{"enforcement_level":"%s","contexts":[%s],"checks":[%s]}}}\n' \
-    "$protected" "$protected" "$([ "$protected" = true ] && echo non_admins || echo off)" "$contexts" "$checks" \
+  tip=$(git -C "$case_dir/wt" rev-parse origin/main)
+  printf '{"name":"main","commit":{"sha":"%s"},"protected":%s,"protection":{"enabled":%s,"required_status_checks":{"enforcement_level":"%s","contexts":[%s],"checks":[%s]}}}\n' \
+    "$tip" "$protected" "$protected" "$([ "$protected" = true ] && echo non_admins || echo off)" "$contexts" "$checks" \
     > "$case_dir/github-branch.json"
   printf '[{"type":"deletion"}%s]\n' "${rules:+,$rules}" > "$case_dir/github-required-rules.json"
 }
@@ -225,10 +226,28 @@ case "${1:-} ${2:-}" in
         if [ -f "$view_dir/automerge-record-after-view" ]; then
           printf 'changed\n' >> "$view_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
         fi
+        if [ -f "$view_dir/automerge-switch-extra-newline-after-view" ]; then
+          printf '\n' >> "$view_dir/home/data/bug-bot/handoff/automerge"
+        fi
+        if [ -f "$view_dir/automerge-retarget-after-view" ]; then
+          jq '.baseRefName="release"' "$view_dir/github-view.json" > "$view_dir/view.tmp"
+          mv "$view_dir/view.tmp" "$view_dir/github-view.json"
+        fi
+        if [ -f "$view_dir/automerge-base-tip-after-view" ]; then
+          jq '.commit.sha="cccccccccccccccccccccccccccccccccccccccc"' "$view_dir/github-branch.json" > "$view_dir/branch.tmp"
+          mv "$view_dir/branch.tmp" "$view_dir/github-branch.json"
+        fi
+        if [ -f "$view_dir/automerge-run-cancel-after-view" ]; then
+          sqlite3 "$NM_HOME/state.sqlite" "UPDATE runs SET status='cancelled' WHERE id='run-1'"
+        fi
         if [ -f "$view_dir/github-head-after-view" ]; then
           cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
           rm -f "$view_dir/github-head-after-view"
         fi
+        exit 0
+        ;;
+      *'headRefOid,baseRefName,baseRefOid'*)
+        cat "$FM_TEST_GH_VIEW_JSON"
         exit 0
         ;;
       *headRefOid*)
@@ -287,6 +306,12 @@ case "${1:-} ${2:-}" in
       echo 'error: could not reach the GitHub API' >&2
       exit 1
     fi
+    case " $* " in
+      *headRefOid*)
+        view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+        if [ -f "$view_dir/github-landed-head" ]; then cat "$view_dir/github-landed-head"; else cat "$FM_TEST_GH_HEAD"; fi
+        exit 0 ;;
+    esac
     cat "$FM_TEST_GH_OUTCOME"
     exit 0
     ;;
@@ -2851,6 +2876,83 @@ test_expected_head_matching_reaches_each_forge() {
     *) fail "expected-head-fj-match: the forge was not bound to the supplied head: '$merge_line'" ;;
   esac
   pass "fm-pr-merge sends a matching --expected-head to each forge"
+}
+
+prepare_automerge_case() {
+  local case_dir=$1 head=$2 base_sha
+  add_gh_mocks "$case_dir" "$head"
+  mkdir -p "$case_dir/home/data/bug-bot/handoff/merge" "$case_dir/nm"
+  printf 'green\n' > "$case_dir/home/data/bug-bot/handoff/automerge"
+  printf '{}\n' > "$case_dir/home/config/merge-gate.json"
+  printf '{"task_id":"task-x1","head_sha":"%s","pipeline_run":"run-1"}\n' "$head" > "$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  base_sha=$(git -C "$case_dir/wt" rev-parse origin/main)
+  sqlite3 "$case_dir/nm/state.sqlite" "CREATE TABLE runs (id TEXT, status TEXT, branch TEXT, head_sha TEXT, pr_url TEXT, review_approved_head_sha TEXT, last_pushed_sha TEXT, last_pushed_at INTEGER, ci_ready_at INTEGER);
+    INSERT INTO runs VALUES ('run-1','running','fm/TKT-1-colors','$head','https://github.com/example/repo/pull/201','$head','$head',100,200);
+    CREATE TABLE step_results (run_id TEXT, step_name TEXT, status TEXT, override_reason TEXT, skip_reason TEXT, approval_reason TEXT);
+    INSERT INTO step_results (run_id, step_name, status) VALUES
+      ('run-1','intent','completed'),('run-1','rebase','completed'),('run-1','review','completed'),
+      ('run-1','test','completed'),('run-1','document','completed'),('run-1','lint','completed'),
+      ('run-1','push','completed'),('run-1','pr','completed'),('run-1','ci','running');"
+  [ -n "$base_sha" ] || fail 'automerge fixture has no base SHA'
+}
+
+run_automerge_case() {
+  local case_dir=$1 head=$2 config record base_sha
+  config="$case_dir/home/config/merge-gate.json"
+  record="$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  base_sha=$(git -C "$case_dir/wt" rev-parse origin/main)
+  NM_HOME="$case_dir/nm" \
+    FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
+    FM_PR_MERGE_AUTOMERGE_EXPECTED=green \
+    FM_PR_MERGE_AUTOMERGE_CONFIG="$config" \
+    FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$(shasum -a 256 "$config" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_RECORD="$record" \
+    FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$(shasum -a 256 "$record" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_BASE_BRANCH=main \
+    FM_PR_MERGE_AUTOMERGE_BASE_SHA="$base_sha" \
+    FM_PR_MERGE_AUTOMERGE_RUN_ID=run-1 \
+    FM_PR_MERGE_AUTOMERGE_TASK_BRANCH=fm/TKT-1-colors \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 --expected-head "$head"
+}
+
+test_automerge_helper_boundary_refuses_stale_evidence() {
+  local case_dir head rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-boundary-clean)
+  prepare_automerge_case "$case_dir" "$head"
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "automerge boundary clean case: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" 'clean automerge boundary did not submit a merge'
+  for kind in retarget base-tip switch-extra-newline run-cancel wrong-landed-head; do
+    case_dir=$(make_case "automerge-boundary-$kind")
+    prepare_automerge_case "$case_dir" "$head"
+    case "$kind" in
+      retarget) touch "$case_dir/automerge-retarget-after-view" ;;
+      base-tip) touch "$case_dir/automerge-base-tip-after-view" ;;
+      switch-extra-newline) touch "$case_dir/automerge-switch-extra-newline-after-view" ;;
+      run-cancel) touch "$case_dir/automerge-run-cancel-after-view" ;;
+      wrong-landed-head) printf '%s\n' cccccccccccccccccccccccccccccccccccccccc > "$case_dir/github-landed-head" ;;
+    esac
+    set +e
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "$kind must refuse in automerge pre-submission or outcome check"
+    case "$kind" in wrong-landed-head) ;; *) assert_no_grep 'pr merge' "$case_dir/gh.log" "$kind reached forge submission" ;; esac
+  done
+  pass 'bug-bot automerge helper rechecks base, switch, run and landed head'
+}
+
+test_automerge_boundary_does_not_change_ordinary_merge() {
+  local case_dir head
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case ordinary-merge-with-retarget)
+  add_gh_mocks "$case_dir" "$head"
+  touch "$case_dir/automerge-retarget-after-view"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "ordinary merge changed: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" 'ordinary merge unexpectedly used bug-bot base guard'
+  pass 'ordinary merge behavior is unchanged without bug-bot environment'
 }
 
 test_automerge_switch_off_during_helper_preflight_refuses() {
@@ -5934,6 +6036,8 @@ test_allow_missing_refused_on_forgejo
 test_allow_no_pipeline_merges_only_a_null_head_pipeline
 test_allow_no_pipeline_is_attended_only_and_gitlab_only
 test_expected_head_matching_reaches_each_forge
+test_automerge_helper_boundary_refuses_stale_evidence
+test_automerge_boundary_does_not_change_ordinary_merge
 test_automerge_switch_off_during_helper_preflight_refuses
 test_automerge_record_change_during_helper_preflight_refuses
 test_expected_head_mismatch_refuses_before_merge
