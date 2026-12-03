@@ -126,11 +126,19 @@ assert_equals "reply" "$(pb classify "$TMP_ROOT/reply.result")" "classify reads 
 out=$(WAIT_MODE=timeout pb poll --channel fleet/onboarding --timeout 5)
 printf '%s\n' "$out" > "$TMP_ROOT/timeout.result"
 assert_equals "timeout" "$(pb classify "$TMP_ROOT/timeout.result")" "classify reads a timeout result"
+timeout_bytes=$(printf '%s\n' '{"error":{"class":"timeout","message":"Nothing matched within 5s."}}' | wc -c)
+timeout_bytes=${timeout_bytes// /}
+assert_contains "$out" "detail: timeout exit=1 bytes=$timeout_bytes" "a timeout stores the timeout code, exit, and CLI byte length"
+assert_not_contains "$out" "Nothing matched" "a timeout does not store CLI text"
 pb silent "$TMP_ROOT/timeout.result" || fail "a timeout result must be silent"
 pb terminal "$TMP_ROOT/timeout.result" && fail "a timeout result must keep the watch armed"
 out=$(WAIT_MODE=ratelimit pb poll --channel fleet/onboarding --timeout 5)
 printf '%s\n' "$out" > "$TMP_ROOT/ratelimit.result"
 assert_equals "rate-limited" "$(pb classify "$TMP_ROOT/ratelimit.result")" "classify reads a rate-limited result"
+ratelimit_bytes=$(printf '%s\n' 'HTTP 429 rate limit exceeded' | wc -c)
+ratelimit_bytes=${ratelimit_bytes// /}
+assert_contains "$out" "detail: rate_limited exit=1 bytes=$ratelimit_bytes" "a rate limit stores the rate_limited code, exit, and CLI byte length"
+assert_not_contains "$out" "HTTP 429" "a rate limit does not store CLI text"
 pb terminal "$TMP_ROOT/ratelimit.result" || fail "a rate-limited result must end the watch"
 out=$(WAIT_MODE=jsonratelimit pb poll --channel fleet/onboarding --timeout 5)
 printf '%s\n' "$out" > "$TMP_ROOT/jsonratelimit.result"
@@ -152,7 +160,10 @@ pb terminal "$TMP_ROOT/stderrratelimit.result" || fail "a stderr rate_limit resu
 out=$(WAIT_MODE=bannererror pb poll --channel fleet/onboarding --timeout 5)
 printf '%s\n' "$out" > "$TMP_ROOT/bannererror.result"
 assert_equals "error" "$(pb classify "$TMP_ROOT/bannererror.result")" "a bannered failure is still an error"
-assert_contains "$out" "connection refused" "the error detail is the real failure line"
+banner_bytes=$(printf 'Vercel CLI 1.2.3\nconnection refused\n' | wc -c)
+banner_bytes=${banner_bytes// /}
+assert_contains "$out" "detail: cli_error exit=1 bytes=$banner_bytes" "a bannered failure stores cli_error, exit, and CLI byte length"
+assert_not_contains "$out" "connection refused" "CLI error text is not the terminal reason"
 assert_not_contains "$out" "Vercel CLI" "a CLI version banner is not the terminal reason"
 mkdir -p "$TEST_HOME/state/procevent-inbox"
 out=$(WAIT_MODE=banner pb poll --source-id board-demo --channel fleet/onboarding --after 100 --timeout 5)
@@ -193,37 +204,42 @@ leftover=$(find "$WAIT_TMP" -name 'fm-board-wait.*' -print 2>/dev/null || true)
 [ -z "$leftover" ] || fail "TERM left wait capture files: $leftover"
 pass "TERM during wait leaves no wait capture files"
 
-# --- terminal reasons redact secret-shaped text --------------------------------------------
-# Each secret is short except the opaque 24-char run, so a later 24+ mask cannot
-# hide a failure of the named key or header form.
-while IFS='|' read -r label secret line; do
-  [ -n "$label" ] || continue
+# --- terminal reasons never store CLI text -------------------------------------------------
+# Each shape uses a distinct sentinel. The result must keep the sentinel out and
+# store only a closed reason code, the wait exit status, and the CLI byte count.
+assert_cli_text_stays_out() {
+  local label=$1 sentinel=$2 line=$3
+  local path out bytes
   for path in stderr json; do
     : > "$STUB_LOG"
     if [ "$path" = stderr ]; then
+      bytes=$(printf '%s\n' "$line" | wc -c)
       out=$(BOARD_STUB_SECRET="$line" WAIT_MODE=secretstderr pb poll --channel fleet/onboarding --timeout 5)
     else
+      bytes=$(jq -cn --arg m "$line" '{error:{message:$m}}' | wc -c)
       out=$(BOARD_STUB_SECRET="$line" WAIT_MODE=secretjson pb poll --channel fleet/onboarding --timeout 5)
     fi
+    bytes=${bytes// /}
     printf '%s\n' "$out" > "$TMP_ROOT/secret-$label-$path.result"
     assert_equals "error" "$(pb classify "$TMP_ROOT/secret-$label-$path.result")" \
       "$label via $path is a terminal error"
-    assert_not_contains "$out" "$secret" "$label via $path omits the secret from the result"
-    assert_contains "$out" "wait failed" "$label via $path keeps the non-secret prefix"
+    assert_not_contains "$out" "$sentinel" "$label via $path omits the sentinel from the result"
+    assert_contains "$out" "detail: cli_error exit=1 bytes=$bytes" \
+      "$label via $path stores cli_error, exit 1, and CLI byte length"
   done
-done <<'SHAPES'
-eq-token|z8Q2m|wait failed token=z8Q2m
-hdr-apikey|k4Wp9|wait failed api_key: k4Wp9
-auth-token|t7Hn3|wait failed Authorization: Token t7Hn3
-auth-basic|b9Lc1|wait failed Authorization: Basic b9Lc1
-lc-bearer|r5Yv8|wait failed bearer r5Yv8
-cookie|c3Xm6|wait failed Cookie: a=c3Xm6
-opaque|AbCdEfGhIjKlMnOpQrStUvWx|wait failed AbCdEfGhIjKlMnOpQrStUvWx
-SHAPES
+}
+assert_cli_text_stays_out json-key SENTJSONA1 '{"token":"SENTJSONA1"}'
+assert_cli_text_stays_out gh-token SENTGHB2 'GITHUB_TOKEN=SENTGHB2'
+assert_cli_text_stays_out flag-token SENTFLAGC3 '--token SENTFLAGC3'
+assert_cli_text_stays_out url-userinfo SENTURLD4 'user:SENTURLD4@host'
+assert_cli_text_stays_out cookie-pairs SENTCKE5 'Cookie: a=1; b=2; sid=SENTCKE5'
+assert_cli_text_stays_out ctrl-split SENTCTRLF6 "$(printf 'tok\1en=SENTCTRLF6')"
 out=$(WAIT_MODE=error pb poll --channel fleet/room-429 --timeout 5)
-assert_contains "$out" "connection refused" "ordinary error text stays readable"
-assert_contains "$out" "room-429" "a channel name is not treated as a secret"
-pass "terminal reasons redact secret-shaped text and keep ordinary error text"
+assert_contains "$out" "room-429" "the error names the channel that failed"
+assert_contains "$out" "cli_error" "a failed wait stores the cli_error code"
+assert_not_contains "$out" "connection refused" "CLI error text is not stored"
+assert_not_contains "$out" "wait failed for" "CLI error prefixes are not stored"
+pass "terminal reasons store a code, exit, and byte length instead of CLI text"
 
 # --- cursor continuity from captured results of exactly the same scope -------------------
 mkdir -p "$TEST_HOME/state/procevent-inbox"
@@ -263,6 +279,8 @@ for handle in @ada @julian/claude; do
 done
 out=$(WAIT_MODE=malformed pb poll --channel fleet/onboarding)
 assert_contains "$out" "status: error" "a successful wait without a cursor is refused"
+assert_contains "$out" "detail: invalid_cursor exit=0 bytes=" "a missing cursor stores invalid_cursor with the wait exit and CLI byte length"
+assert_not_contains "$out" "no valid event cursor" "a missing cursor does not store a prose CLI diagnosis"
 pass "cursor history is scope-bound and structured waits preserve profiles and mention handles"
 
 # --- read renders untrusted content as bounded data only --------------------------------------
@@ -343,6 +361,7 @@ for failure in missing permissions profile encoding; do
   expect_code 0 "$?" "poll captures $failure preparation failure instead of exiting without a result"
   printf '%s\n' "$out" > "$TMP_ROOT/preparation.result"
   assert_equals error "$(pb classify "$TMP_ROOT/preparation.result")" "$failure preparation failure produces an error result"
+  assert_contains "$out" "detail: config exit=0 bytes=0" "$failure preparation failure stores the config code without a CLI wait"
   pb terminal "$TMP_ROOT/preparation.result" || fail "$failure preparation failure is not terminal"
   if pb silent "$TMP_ROOT/preparation.result"; then fail "$failure preparation failure was declared silent"; fi
   [ ! -s "$STUB_LOG" ] || fail "failed scope preparation reached the wait CLI"
@@ -385,6 +404,7 @@ for target_kind in channel thread; do
   : > "$STUB_LOG"
   out=$(BOARD_URL="$API_URL/another" registered_poll board-checkpoint)
   assert_contains "$out" "status: error" "a changed endpoint cannot reuse the saved arm checkpoint"
+  assert_contains "$out" "detail: scope exit=0 bytes=0" "a changed endpoint stores the scope code without CLI text"
   [ ! -s "$STUB_LOG" ] || fail "scope mismatch still reached the board CLI"
   pb retire checkpoint >/dev/null
   pb arm checkpoint --channel different --after 100 >/dev/null
