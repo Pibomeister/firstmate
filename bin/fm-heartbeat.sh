@@ -448,12 +448,6 @@ heartbeat_turn_json_from_metrics_into() {  # <out-var> <timestamp> <epoch-or-emp
   printf -v "$__htj_var" '{"observed_at":%s,"age_seconds":%d,"source":"transcript"}' "$__htj_j" "$__htj_age"
 }
 
-heartbeat_turn_json_from_metrics() {  # <timestamp> <epoch-or-empty>
-  local __htj_out=''
-  heartbeat_turn_json_from_metrics_into __htj_out "$1" "$2"
-  printf '%s\n' "$__htj_out"
-}
-
 # Only the pane's last lines, where the harness draws its status, so a mate
 # quoting the phrase higher up in its output is not read as its own context.
 # The percent parse is fm_context_footer_percent_from_text.
@@ -542,12 +536,6 @@ heartbeat_context_json_into() {  # <out-var> <label> <transcript-or-empty> [back
     *) __hcj_der="{\"percent\":$((10#$__hcj_derived)),\"source\":\"transcript\"}" ;;
   esac
   printf -v "$__hcj_var" '{"used_tokens":%s,"remaining":%s,"derived":%s}' "$__hcj_used" "$__hcj_rem" "$__hcj_der"
-}
-
-heartbeat_context_json() {  # <label> <transcript-or-empty> [backend] [target] [expected-label] [preloaded-percent-flag] [preloaded-percent] [preloaded-tokens-flag] [preloaded-tokens]
-  local __hcj_out=''
-  heartbeat_context_json_into __hcj_out "$@"
-  printf '%s\n' "$__hcj_out"
 }
 
 heartbeat_captain_inbox_unread_age() {
@@ -713,12 +701,6 @@ heartbeat_spawn_epoch_into() {  # <out-var> <spawn-gen>
   printf -v "$__hse_var" '%s' "$__hse_e"
 }
 
-heartbeat_spawn_epoch() {  # <spawn-gen>
-  local __hse_out=''
-  heartbeat_spawn_epoch_into __hse_out "$1" || return 1
-  printf '%s\n' "$__hse_out"
-}
-
 # Claude keeps a worktree's transcripts in a directory named after its path,
 # with every non-alphanumeric byte replaced by a dash.
 # Slots are reused and transcripts outlive them, so only one written since this
@@ -726,9 +708,9 @@ heartbeat_spawn_epoch() {  # <spawn-gen>
 # session in the same directory and must not be attributed to this mate.
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_worktree_transcript_info() {  # <worktree> <spawn-gen> -> "<mtime>\t<path>"
-  local LC_ALL=C slug dir file m found='' found_m=0 spawn_epoch count=0
+  local LC_ALL=C slug dir file m found='' found_m=0 spawn_epoch='' count=0
   local files=()
-  spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
+  heartbeat_spawn_epoch_into spawn_epoch "$2" || return 1
   slug=${1//[^A-Za-z0-9]/-}
   dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug"
   [ -d "$dir" ] || return 1
@@ -807,12 +789,6 @@ heartbeat_last_output_json_into() {  # <out-var> <target-or-empty> <qualified-tr
   heartbeat_json_str_into __hlo_j1 "$__hlo_iso"
   heartbeat_json_str_into __hlo_j2 "$__hlo_src"
   printf -v "$__hlo_var" '{"observed_at":%s,"age_seconds":%d,"source":%s}' "$__hlo_j1" "$__hlo_age" "$__hlo_j2"
-}
-
-heartbeat_last_output_json() {  # <target-or-empty> <qualified-transcript-or-empty> <spawn-gen> <kind> [unknown-reason] [transcript-mtime] [preloaded-hash-flag] [preloaded-hash-mtime]
-  local __hlo_out=''
-  heartbeat_last_output_json_into __hlo_out "$@"
-  printf '%s\n' "$__hlo_out"
 }
 
 heartbeat_last_push_json() {  # <id> <worktree> <branch>
@@ -1176,12 +1152,6 @@ heartbeat_task_row_into() {  # <out-var> <x1f-extracted-task-fields-line> [batch
     "$open_decisions_json" "$inbox_json"
 }
 
-heartbeat_task_row() {  # <x1f-extracted-task-fields-line> [batched]
-  local __htr_out=''
-  heartbeat_task_row_into __htr_out "$@" || return 1
-  printf '%s\n' "$__htr_out"
-}
-
 heartbeat_preload_nm_batch() {
   local batch_in='' id wt branch _b _t _e remote _rest db_path fields_file="$HEARTBEAT_WORK/task-fields"
   HEARTBEAT_NM_BATCH_DIR=""
@@ -1301,16 +1271,6 @@ heartbeat_parse_weekly_allowance() {
     return 0
   fi
   printf '%s\n' "$parsed"
-}
-
-heartbeat_weekly_allowance() {
-  local raw status=0
-  raw=$(fm_run_timed "$FM_HEARTBEAT_QUOTA_TIMEOUT" quota-axi --json </dev/null 2>/dev/null) || status=$?
-  if [ "$status" -ne 0 ] || [ -z "$raw" ]; then
-    printf '{"unknown":true,"reason":"quota-axi could not be read"}\n'
-    return 0
-  fi
-  printf '%s\n' "$raw" | heartbeat_parse_weekly_allowance
 }
 
 # Read-only ready-PR discovery across every registered repo (bin/fm-ready-pr-discovery.sh).

@@ -1246,8 +1246,7 @@ snapshot_load_crew_state_lib() {
   done
   [ "$need_local" -eq 1 ] || return 0
   if [ -r "$SCRIPT_DIR/fm-crew-state.sh" ]; then
-    # shellcheck source=bin/fm-crew-state.sh
-    # shellcheck disable=SC1091
+    # shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
     FM_CREW_STATE_LIB_ONLY=1 . "$SCRIPT_DIR/fm-crew-state.sh" && SNAPSHOT_CREW_STATE_LOADED=1
   fi
 }
@@ -1293,7 +1292,7 @@ prefetch_task_current_states() {
     snapshot_meta_id_into id "$meta"
     snapshot_window_reap "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY"
     prefetch_task_observations "$meta" "$id" &
-    snapshot_window_add $!
+    snapshot_window_add "$!"
     index=$((index + 1))
   done
   snapshot_window_drain || rc=1
@@ -1571,7 +1570,7 @@ task_json_lines() {
     row_files[${#row_files[@]}]="$SNAPSHOT_TASK_DIR/rows/$id.json"
     snapshot_window_reap "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY"
     task_row_json "$meta" > "$SNAPSHOT_TASK_DIR/rows/$id.json" &
-    snapshot_window_add $!
+    snapshot_window_add "$!"
   done
   snapshot_window_drain || rc=1
   if [ "$rc" -ne 0 ]; then
