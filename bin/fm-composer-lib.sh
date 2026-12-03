@@ -2919,15 +2919,16 @@ _fm_composer_classify_pi_rows() {  # <screen> <styled>
 # `? for shortcuts` on the row below the closing rule and the busy row
 # `esc to cancel` in that place while a turn runs. agy's native status is not
 # trusted here: only its own idle footer, read from this same screen, proves
-# the composer empty. Text after the prompt glyph is pending under any footer,
-# and a busy, missing, or unrecognised footer keeps the strict unknown.
+# the composer empty. Non-placeholder text is pending under any footer;
+# otherwise a busy, missing, or unrecognised footer keeps the strict unknown.
 # AGY 1.5.22 on Herdr's Solarized theme draws the `>` glyph in Solarized Blue
 # (38;2;38;139;210, luminance 116.89) and its mode placeholder in base01
 # (38;2;101;123;131), both below the 128 ghost ceiling, so the ghost-stripped
 # row loses the glyph itself. The glyph is therefore proven from the plain
-# (ANSI-stripped) row, which no styling can erase, and any text after it
-# other than the proven mode placeholder below stays `pending` in either
-# capture form, and only when the idle footer proves the composer empty.
+# (ANSI-stripped) row, which no styling can erase. Only an exact mode
+# placeholder below is exempt from pending; extra or continuation text,
+# including muted spans, stays pending in either capture form. The idle
+# footer must still prove empty, optionally after one rewind hint.
 _fm_composer_agy_is_mode_placeholder() {  # <body-after-glyph>
   case "$1" in
     'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)') return 0 ;;

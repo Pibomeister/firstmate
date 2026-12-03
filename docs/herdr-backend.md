@@ -788,10 +788,11 @@ Identity stays a lazy second read, consulted only when a separator pair could ch
 ### Placeholder and ghost text
 
 ANSI capture preserves de-emphasized placeholder style.
-`bin/fm-composer-lib.sh` is the fleet-wide owner that strips dim or faint runs and dark truecolor placeholders while retaining bright typed input.
+Shared ghost filtering in `bin/fm-composer-lib.sh` strips dim or faint runs and dark truecolor placeholders while retaining bright typed input.
+The [AGY adapter reference](../.agents/skills/harness-adapters/references/harness/agy.md#operating-facts) owns AGY's plain-row proof, which preserves its Solarized prompt glyph and muted draft text.
 
 If the ANSI capture ever fails, the plain fallback declares itself unstyled.
-The classifier then degrades a glyph row carrying trailing text to `unknown` instead of misreading ghost suggestions as typed input.
+Generic bare-glyph handling then degrades a row carrying trailing text to `unknown` instead of misreading ghost suggestions as typed input; identified harnesses use their own composer contracts.
 That safely defers injection and eventually raises the wedge alarm.
 
 ### Away-mode injection
@@ -1004,7 +1005,7 @@ Tests use thin compatibility wrappers in `tests/herdr-test-safety.sh` and never 
 - Project groups need protocol 22 and Python, are tested offline, and were checked live once against Herdr 0.9.5 on protocol 22.
 - Mutable labels can collide; they are never placement or destructive authority.
 - A Firstmate outside Herdr cannot resolve a launcher workspace, so a colliding home label refuses new spawns until the collision is cleared.
-- Ghost and placeholder recognition uses ANSI de-emphasis when available; an unstyled glyph row carrying trailing non-idle text fails safely to `unknown`.
+- Ghost and placeholder limits depend on the identified harness; see [Placeholder and ghost text](#placeholder-and-ghost-text).
 - Supervisor transport support is separate from task-spawn support; see [away-mode supervisor configuration](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target).
 
 ## Regression entry points
