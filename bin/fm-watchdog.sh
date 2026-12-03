@@ -64,8 +64,9 @@
 #                                bound-expired-twice reports cleared. A
 #                                future-stamp or disagreement drop does not.
 #                                A pending snapshot older than twice the
-#                                effective pass interval (run --interval,
-#                                else interval-secs) does not arm. A page needs a
+#                                effective pass interval (a 1-6 digit
+#                                run --interval, else interval-secs) does
+#                                not arm. A page needs a
 #                                turn-capable source (transcript mtime,
 #                                busy-state, or turn-ended). Wake-ack and
 #                                session-lock do not count. Backends outside
@@ -117,6 +118,7 @@
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
+unset WD_PASS_INTERVAL WD_RUN_INTERVAL
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_HOME=${FM_HOME:?FM_HOME must name the watchdog owner home}
@@ -3402,8 +3404,26 @@ wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
 # bound-expired-twice reports cleared. A last/expired_at
 # disagreement or future stamp drops with no report.
 # A pending snapshot older than twice the effective pass interval
-# (run --interval, else interval-secs) does not arm.
+# (a 1-6 digit run --interval, else interval-secs) does not arm.
 # Every wd_subjects entry is eligible, including second-mate homes.
+wd_pass_interval_secs() {  # <value>
+  local n
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 6 ] || return 1
+  n=$((10#$1))
+  [ "$n" -ge 1 ] || return 1
+  printf '%s\n' "$n"
+}
+
+wd_effective_pass_interval() {
+  local v
+  v=$(wd_pass_interval_secs "${WD_RUN_INTERVAL:-}") && { printf '%s\n' "$v"; return 0; }
+  v=$(wd_pass_interval_secs "$(cfgi interval-secs 120)") && { printf '%s\n' "$v"; return 0; }
+  printf '120\n'
+}
+
 wd_input_swallow_pass() {
   [ -f "$O_HOME/config/input-swallow-bound" ] || return 0
   local bound now file accepted_at last expired_at sess lock last_turn saw_turn elapsed last_exp expired_ok interval
@@ -3467,8 +3487,8 @@ wd_input_swallow_pass() {
   fi
   if [ "$O_PREV_COMPOSER" = pending ] && [ "$O_COMPOSER" = empty ] && [ -z "$accepted_at" ]; then
     case "$O_PREV_COMPOSER_AT" in ''|*[!0-9]*) return 0 ;; esac
-    interval=${WD_PASS_INTERVAL:-$(cfgi interval-secs 120)}
-    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((interval * 2)) ]; then
+    interval=$(wd_effective_pass_interval)
+    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
       return 0
     fi
     accepted_at=$O_PREV_COMPOSER_AT
@@ -3684,9 +3704,11 @@ cmd_scan() {
 
 cmd_run() {
   local interval
-  interval=$(cfgi interval-secs 120)
-  [ "${1:-}" != --interval ] || interval=${2:?--interval needs seconds}
-  export WD_PASS_INTERVAL="$interval"
+  if [ "${1:-}" = --interval ]; then
+    interval=$(wd_pass_interval_secs "${2:?--interval needs seconds}") || interval=
+  fi
+  [ -n "${interval:-}" ] || interval=$(wd_effective_pass_interval)
+  WD_RUN_INTERVAL=$interval
   mkdir -p "$WD"
   fm_lock_try_acquire "$WD/.run.lock" || { echo "fm-watchdog: another watchdog already runs for $OWNER_HOME"; exit 0; }
   trap 'fm_lock_release "$WD/.run.lock"; exit 0' INT TERM HUP

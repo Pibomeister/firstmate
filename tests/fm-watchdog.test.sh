@@ -8673,6 +8673,24 @@ run_wd_sw() {  # <offset-secs>
     run_wd "$1" once >/dev/null 2>&1
 }
 
+# Same-process pass with the run-loop interval cmd_run would set, not env inherit.
+run_wd_sw_inrun_bin() {  # <script> <offset-secs> [run-interval]
+  local script=$1 off=$2 interval=${3-}
+  FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" \
+    FM_WD_NOW=$((BASE + off)) FM_HOME="$H" \
+    FM_ESCALATE_DELIVER="${FM_ESCALATE_DELIVER:-true}" \
+    FM_WD_ESCALATE_LOG="${FM_WD_ESCALATE_LOG:-$(sw_escalate_log)}" \
+    bash -c '
+      . "$1"
+      [ -z "${2:-}" ] || WD_RUN_INTERVAL=$2
+      wd_once
+    ' bash "$script" "$interval" >/dev/null 2>&1
+}
+
+run_wd_sw_inrun() {  # <offset-secs> [run-interval]
+  run_wd_sw_inrun_bin "$WD" "$@"
+}
+
 sw_arm() {  # pending then empty at offsets 0 and 1, turn 0
   FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
     || fail "the pending composer pass failed"
@@ -9055,14 +9073,60 @@ test_input_swallowed_cap_follows_effective_interval() {
   make_home $'Captain session\n> '
   printf '300\n' > "$H/config/input-swallow-bound"
   sw_stale_activity
-  WD_PASS_INTERVAL=200 FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_inrun 0 200 \
     || fail "the override pending pass failed"
-  WD_PASS_INTERVAL=200 FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 241 \
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_inrun 241 200 \
     || fail "the override empty pass failed"
   assert_present "$(sw_episode)" "a larger effective interval still did not arm"
   n=$(sw_n sw_rows bound-expired)
   assert_equals 0 "$n" "a larger effective interval expired inside the bound"
   pass "the pending-snapshot cap follows the effective pass interval"
+}
+
+test_input_swallowed_once_ignores_inherited_interval() {
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  WD_PASS_INTERVAL=5 WD_RUN_INTERVAL=5 \
+    FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "the inherited pending pass failed"
+  WD_PASS_INTERVAL=5 WD_RUN_INTERVAL=5 \
+    FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 11 \
+    || fail "the inherited empty pass failed"
+  assert_present "$(sw_episode)" "an inherited interval of 5 still changed once"
+  pass "once ignores an inherited pass-interval env"
+}
+
+test_input_swallowed_leading_zero_interval_does_not_abort() {
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_inrun 0 08 \
+    || fail "interval 08 aborted on the pending pass"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_inrun 1 08 \
+    || fail "interval 08 aborted on the empty pass"
+  assert_present "$(sw_episode)" "interval 08 did not arm a 1s gap"
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_inrun 0 08 \
+    || fail "interval 08 aborted on the second pending pass"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_inrun 17 08 \
+    || fail "interval 08 aborted on a 17s empty pass"
+  assert_absent "$(sw_episode)" "interval 08 was not read as 8"
+  pass "a leading-zero pass interval does not abort"
+}
+
+test_input_swallowed_zero_interval_does_not_disable_arming() {
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_inrun 0 0 \
+    || fail "interval 0 aborted on the pending pass"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_inrun 1 0 \
+    || fail "interval 0 aborted on the empty pass"
+  assert_present "$(sw_episode)" "interval 0 disabled arming"
+  pass "interval 0 does not disable arming"
 }
 
 test_input_swallowed_first_observation_at_2x() {
@@ -9734,8 +9798,8 @@ p.write_text(t.replace(old, new, 1))
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-old = """    interval=${WD_PASS_INTERVAL:-$(cfgi interval-secs 120)}
-    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((interval * 2)) ]; then
+old = """    interval=$(wd_effective_pass_interval)
+    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
       return 0
     fi
 """
@@ -9757,19 +9821,91 @@ p.write_text(t.replace(old, "", 1))
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-old = """    interval=${WD_PASS_INTERVAL:-$(cfgi interval-secs 120)}
+old = """    interval=$(wd_effective_pass_interval)
 """
 if old not in t:
     raise SystemExit("effective interval cap missing")
 p.write_text(t.replace(old, """    interval=$(cfgi interval-secs 120)
 """, 1))
 ')
-  WD_PASS_INTERVAL=200 FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
-    run_wd_sw_bin "$patched" 0 || fail "revert effective-interval pending failed"
-  WD_PASS_INTERVAL=200 FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
-    run_wd_sw_bin "$patched" 241 || fail "revert effective-interval empty failed"
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
+    run_wd_sw_inrun_bin "$patched" 0 200 \
+    || fail "revert effective-interval pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_inrun_bin "$patched" 241 200 \
+    || fail "revert effective-interval empty failed"
   assert_absent "$(sw_episode)" \
     "reverting the effective-interval cap still armed under a larger override"
+
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = "unset WD_PASS_INTERVAL WD_RUN_INTERVAL\n"
+if old not in t:
+    raise SystemExit("inherited interval unset missing")
+p.write_text(t.replace(old, "", 1))
+')
+  WD_PASS_INTERVAL=5 WD_RUN_INTERVAL=5 \
+    FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
+    run_wd_sw_bin "$patched" 0 || fail "revert inherited pending failed"
+  WD_PASS_INTERVAL=5 WD_RUN_INTERVAL=5 \
+    FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_bin "$patched" 11 || fail "revert inherited empty failed"
+  assert_absent "$(sw_episode)" \
+    "reverting the inherited-interval unset still armed once"
+
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    interval=$(wd_effective_pass_interval)
+    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
+"""
+new = """    interval=${WD_RUN_INTERVAL:-$(cfgi interval-secs 120)}
+    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((interval * 2)) ]; then
+"""
+if old not in t:
+    raise SystemExit("validated interval cap missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
+    run_wd_sw_inrun_bin "$patched" 0 08 \
+    || fail "revert leading-zero pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_inrun_bin "$patched" 1 08 \
+    || fail "revert leading-zero empty failed"
+  assert_absent "$(sw_episode)" \
+    "reverting interval validation still armed 08"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    interval=$(wd_effective_pass_interval)
+"""
+if old not in t:
+    raise SystemExit("zero interval cap missing")
+p.write_text(t.replace(old, """    interval=${WD_RUN_INTERVAL:-$(cfgi interval-secs 120)}
+""", 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
+    run_wd_sw_inrun_bin "$patched" 0 0 \
+    || fail "revert zero-interval pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_inrun_bin "$patched" 1 0 \
+    || fail "revert zero-interval empty failed"
+  assert_absent "$(sw_episode)" \
+    "reverting interval 0 validation still armed"
 
   pass "each input-swallowed behavior change fails on a patched revert"
 }
@@ -10036,6 +10172,9 @@ fm_test_run \
   test_input_swallowed_expired_pending_restart_clears \
   test_input_swallowed_stale_pending_snapshot_does_not_arm \
   test_input_swallowed_cap_follows_effective_interval \
+  test_input_swallowed_once_ignores_inherited_interval \
+  test_input_swallowed_leading_zero_interval_does_not_abort \
+  test_input_swallowed_zero_interval_does_not_disable_arming \
   test_input_swallowed_first_observation_at_2x \
   test_input_swallowed_late_turn_is_not_in_bound \
   test_input_swallowed_future_accepted_at_is_dropped \
