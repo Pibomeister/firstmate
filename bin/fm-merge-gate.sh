@@ -43,7 +43,8 @@
 # ci_ready_at must be at or after its last push, with every non-ci step
 # completed. The run's no-mistakes records ($NM_HOME/state.sqlite, read-only)
 # must carry no override, skip or approval reason on any step. This needs
-# no-mistakes v1.84.0 or a build exposing runs.ci_ready_at and
+# no-mistakes v1.84.0 or a build exposing runs.ci_ready_at, last_pushed_at,
+# last_pushed_sha and review_approved_head_sha plus
 # step_results.approval_reason; older schemas refuse before merge.
 # A merge-queue placement is not a landing.
 #
