@@ -1,0 +1,10 @@
+-- shim calibration under pipefail: DELETE FROM then 200KB --
+printf|grep exit=141; here-string exit=0
+== new gate (c28e24c2 here-string), 80KB added text after DELETE FROM ==
+run 1: gate exit=1 verdict: merge-gate: refused deletion SQL in diff | merge helper called: no
+run 2: gate exit=1 verdict: merge-gate: refused deletion SQL in diff | merge helper called: no
+run 3: gate exit=1 verdict: merge-gate: refused deletion SQL in diff | merge helper called: no
+== old gate (394da376 printf|grep), 80KB added text after DELETE FROM ==
+run 1: gate exit=1 verdict: merge-gate: refused deletion SQL scan failed | merge helper called: no
+run 2: gate exit=1 verdict: merge-gate: refused deletion SQL scan failed | merge helper called: no
+run 3: gate exit=1 verdict: merge-gate: refused deletion SQL scan failed | merge helper called: no
