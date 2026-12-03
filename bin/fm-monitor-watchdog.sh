@@ -20,8 +20,8 @@
 # new persist hold, it reports cleared and then budget-exhausted so a leftover
 # open episode cannot suppress the page. A corrupt budget file is exhausted
 # with reason=corrupt unless a healthy watcher is already present, in which
-# case the file is dropped with no page. Recovery eligibility is cleared when
-# a marker is written or a hold begins. While idling on a marker the guard
+# case the file is dropped with no page. A new marker or persist hold makes a
+# leftover marker idle the guard again. While idling on a marker the guard
 # prints a rate-limited log line and does not page or wake.
 #
 # Recovery. budget_reset reports cleared, then removes the marker, then the
@@ -563,7 +563,7 @@ budget_should_arm() {
       else
         budget_exhaust corrupt || true
       fi
-      if [ -f "$ESCALATED" ]; then
+      if [ -f "$ESCALATED" ] && [ -z "$BUDGET_RECOVERED" ]; then
         budget_idle_note
       fi
       return 1
