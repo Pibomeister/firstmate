@@ -471,6 +471,17 @@ test_pipeline_state_refuses() {
   expect_refusal "$dir" 'merge review not configured' 'merge review not configured'
 }
 
+test_no_mistakes_approval_reason_schema_floor() {
+  local dir; dir=$(make_case current-nm-schema)
+  run_gate "$dir" || fail "current no-mistakes schema should pass: $(cat "$dir/output")"
+  pass 'current no-mistakes approval_reason schema passes'
+  dir=$(make_case old-nm-schema)
+  sqlite3 "$dir/nm/state.sqlite" 'CREATE TABLE step_results_old AS SELECT run_id, step_name, status, override_reason, skip_reason FROM step_results;
+    DROP TABLE step_results;
+    ALTER TABLE step_results_old RENAME TO step_results;'
+  expect_refusal "$dir" 'old no-mistakes schema lacks approval_reason' 'no-mistakes v1.84.0+ approval_reason capability required'
+}
+
 test_pipeline_toon_scalar_quoting() {
   local dir; dir=$(make_case pipeline-unquoted-id)
   sed 's/^  id: "run-1"$/  id: run-1/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
@@ -677,6 +688,7 @@ fm_test_run \
   test_pr_shape_and_size_refuse \
   test_required_checks_refuse \
   test_pipeline_state_refuses \
+  test_no_mistakes_approval_reason_schema_floor \
   test_pipeline_toon_scalar_quoting \
   test_hold_comment_variants_refuse \
   test_red_path_case_insensitive \

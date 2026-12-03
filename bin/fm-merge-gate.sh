@@ -39,7 +39,9 @@
 # Before merge the run must report outcome checks-passed with
 # every non-ci step completed; ci keeps monitoring the open PR. The run's
 # no-mistakes step records ($NM_HOME/state.sqlite, read-only) must carry no
-# override, skip or approval reason on any step. A merge-queue placement is
+# override, skip or approval reason on any step. This needs no-mistakes
+# v1.84.0 or a build exposing step_results.approval_reason; older schemas
+# refuse before merge. A merge-queue placement is
 # not a landing.
 #
 # The private config's positive scope and LOW-yellow limits are deliberately
@@ -257,6 +259,7 @@ pipeline_field_equals status completed || refuse 'pipeline not complete'
 printf '%s\n' "$pipeline" | grep -Fqx 'outcome: checks-passed' || refuse 'pipeline outcome not clean'
 NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
 [ -f "$NM_DB" ] || refuse 'no-mistakes step records unreadable'
+sqlite3 -readonly "$NM_DB" 'SELECT approval_reason FROM step_results LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ approval_reason capability required'
 steps=$(sqlite3 -readonly "$NM_DB" "SELECT count(*), sum(step_name = 'ci'), sum(step_name != 'ci' AND status != 'completed'), sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != '') FROM step_results WHERE run_id = '$RUN_ID'" 2>/dev/null) || refuse 'no-mistakes step records unreadable'
 case "$steps" in [0-9]*'|1|0|0') [ "${steps%%|*}" -ge 9 ] || refuse 'pipeline steps incomplete or waived' ;; *) refuse 'pipeline steps incomplete or waived' ;; esac
 
