@@ -1,0 +1,6 @@
+01a23bcf-9f64-70e0-bc38-7a06c2dac79b
+anchor_pid=75567
+anchor_start=1796299731.373944
+backend=orca
+terminal=term_52428198-e0db-4b5c-be0b-a851854624f9
+worktree={run-worktree}/.validation/lab

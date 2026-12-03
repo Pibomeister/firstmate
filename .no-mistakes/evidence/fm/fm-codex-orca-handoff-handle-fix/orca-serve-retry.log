@@ -1,0 +1,53 @@
+[serve] running on orcad 0.1.0+d86f18ab1189
+2026-12-03T11:54:59.068Z [secrets] Orca's headless server seals credentials with a key kept beside them in its private credential directory, mixed with this machine ID. Anyone who can read this account's files on this host, or a backup of them, can unseal them.
+2026-12-03T11:54:59.854Z [orcad-telemetry] {"event":"profile_state_authority_selected","backend":"sqlite","classification":"neither","authority_mode":"sqlite-established","runtime":"orcad","migrated":false}
+2026-12-03T11:55:02.970Z [ws-transport] Failed to bind port 6768 (listen EADDRINUSE: 127.0.0.1:6768 already answers), trying next candidate
+2026-12-03T11:55:02.991Z [orcad] orcad is bound to 127.0.0.1 (local only). Reach it from another machine with an SSH local port-forward, or re-launch with --bind to expose it.
+2026-12-03T11:55:03.176Z [orcad] relay offline
+{"type":"orca_server_ready","schemaVersion":1,"runtimeId":"412ff2ea-e3f6-4c05-a79f-8199821f4a2a","endpoint":"ws://127.0.0.1:6770","boundEndpoint":"ws://127.0.0.1:6770","advertisedEndpoint":"ws://127.0.0.1:6770","managedWslCliReconciliation":"settled","pairing":{"available":false,"reason":"disabled_by_operator","guidance":"Restart without --no-pairing to create a client pairing offer."},"health":{"buildHash":"0db244533ccfc08f","buildVersion":"0.1.0+d86f18ab1189","nodeVersion":"24.22.3","nodeAbi":"137","platform":"darwin","arch":"arm64","pid":31723,"terminalDaemon":{"state":"live","ownsFreshSessions":true,"pid":46784,"buildVersion":"0.1.0+d86f18ab1189","entryPath":"{run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/daemon-entry.js","protocolVersion":63,"cgroupUnit":null,"processCeiling":{"state":"off","reason":"disabled"},"selfTest":{"ok":true,"coverage":"pty-spawn","verdict":"healthy","durationMs":591}},"profileStateAuthority":{"backend":"sqlite","classification":"neither","authority_mode":"sqlite-established","runtime":"orcad","migrated":false},"stopRequests":1,"previousUnexpectedExit":null}}
+2026-12-03T11:55:07.949Z [agent-session-journal] old chat journal: absent (reason none, defer none, error none, artifact unknown, keeps, unknown, chats unknown, size unknown, took unknown)
+2026-12-03T11:57:19.332Z [codex-state-db-backfill] supervising Codex index at {run-worktree}/.validation/orca-profile/codex-runtime-home/home
+2026-12-03T11:57:20.556Z [pty:history] worktreeId=28ff6050-5f5c-4328-9fd8-bae673e2a594::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/05ab8501595a110a/zsh_history fishSession=none
+2026-12-03T11:57:22.638Z [telemetry-cohort] classifier returned undefined { reason: 'store not initialized' }
+2026-12-03T11:58:13.887Z [opencode-binder] process sweep failed; skipping round Error: ps exited on timeout
+    at Llu ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4420:431)
+    at async Flu ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4418:53126)
+    at async A8n.runOpenCodeBinderRoundOnce ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4421:157850)
+2026-12-03T12:00:41.376Z [runtime] exit of pty 28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@15cc776f retires 1 terminal surface(s) (0 kept): [
+  '28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab 9fec50a7-8aae-4c9d-9584-8183ab8b3529:7b7b12c5-2b03-4353-a7c9-81878409dd6c'
+]
+2026-12-03T12:01:00.238Z [pty:history] worktreeId=28ff6050-5f5c-4328-9fd8-bae673e2a594::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/05ab8501595a110a/zsh_history fishSession=none
+2026-12-03T12:01:07.019Z [opencode-binder] process sweep failed; skipping round Error: ps exited on timeout
+    at Llu ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4420:431)
+    at async Flu ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4418:53126)
+    at async A8n.runOpenCodeBinderRoundOnce ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4421:157850)
+2026-12-03T12:01:21.989Z [pty:history] worktreeId=28ff6050-5f5c-4328-9fd8-bae673e2a594::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/05ab8501595a110a/zsh_history fishSession=none
+2026-12-03T12:02:00.669Z [auto-branch-rename] skip (folder project has no branch to rename) for 28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab
+2026-12-03T12:03:05.862Z [opencode-binder] process sweep failed; skipping round Error: ps exited on timeout
+    at Llu ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4420:431)
+    at async Flu ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4418:53126)
+    at async A8n.runOpenCodeBinderRoundOnce ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4421:157850)
+2026-12-03T12:03:51.533Z [pty:history] worktreeId=28ff6050-5f5c-4328-9fd8-bae673e2a594::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/05ab8501595a110a/zsh_history fishSession=none
+2026-12-03T12:04:35.154Z [pty:history] worktreeId=28ff6050-5f5c-4328-9fd8-bae673e2a594::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/05ab8501595a110a/zsh_history fishSession=none
+2026-12-03T12:04:52.201Z [agent-launch] the terminal agent did not become ready (running); its launch prompt was not delivered
+2026-12-03T12:08:33.684Z [pty:history] worktreeId=28ff6050-5f5c-4328-9fd8-bae673e2a594::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/05ab8501595a110a/zsh_history fishSession=none
+2026-12-03T12:08:50.633Z [pty:history] worktreeId=28ff6050-5f5c-4328-9fd8-bae673e2a594::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/05ab8501595a110a/zsh_history fishSession=none
+2026-12-03T12:09:47.573Z [runtime] exit of pty 28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@d09a6b47 retires 1 terminal surface(s) (0 kept): [
+  '28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab 5e81da27-1698-42eb-96bd-bfb7dd1f7c54:34980043-e801-4f97-881f-c5a3d3036a2a'
+]
+2026-12-03T12:09:54.399Z [runtime] exit of pty 28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@1c6159cb retires 1 terminal surface(s) (0 kept): [
+  '28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab edb1250e-1ae5-4f21-8a87-3f0c482a9903:1dbe2410-a25d-4a38-94df-f1616a0113c3'
+]
+2026-12-03T12:09:56.920Z [runtime] exit of pty 28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@a336bff0 retires 1 terminal surface(s) (0 kept): [
+  '28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab 90fd684a-b8e2-440c-a041-615a28e609ca:fd353e96-ec24-482a-a1cf-08dbf8303448'
+]
+2026-12-03T12:09:58.538Z [runtime] exit of pty 28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@d2c53c2c retires 1 terminal surface(s) (0 kept): [
+  '28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab 17c67dc1-1ff8-43a6-aeef-e54603d57572:7619ad1b-18e1-423a-adf5-ce2c877e0bb6'
+]
+2026-12-03T12:10:54.168Z [runtime] exit of pty 28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@4b5cf4c8 retires 1 terminal surface(s) (0 kept): [
+  '28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab 3169bef1-5bf4-4c5e-9393-8bb2192da224:361cbb53-9175-402a-90a8-b8aa47540097'
+]
+2026-12-03T12:11:47.787Z [runtime] exit of pty 28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@d4dfd124 retires 1 terminal surface(s) (0 kept): [
+  '28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab 5e7a0bf5-32a7-4906-bf11-18ddfa329862:d53c9b8e-e4df-47bf-8d84-6d27030459f3'
+]
+2026-12-03T12:11:48.086Z [daemon] Daemon process 46784 exited: code 0

@@ -1,0 +1,23 @@
+fm-test-queue: ticket 3917, position 3: waiting behind 2 earlier ticket(s)
+fm-test-queue: ticket 3917, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: ticket 3917 served
+fm-successor-endpoint exit=1
+1..17
+ok - a Herdr session records its pane when it takes the lock
+ok - a session with no confident endpoint records unknown
+ok - a new session records unknown instead of the predecessor terminal
+ok - the same trusted session keeps its endpoint when the new process has none
+ok - explicit endpoint metadata still outranks a live Herdr pane
+ok - a present but illegal endpoint fails publication
+not ok - herdr ack did not become ready
+fm-backend-orca exit=1
+ok - Orca card hooks: exact argv, caller state override, and each event/backend/id guard
+ok - Orca card helper: requests exactly five seconds independently of caller wall-clock latency
+not ok - pr hang must be timed out between 5 and 15 seconds, measured 19.453719999990426
+fm-handoff-launch exit=0
+fm-handoff-launch-runtime exit=1
+ok - claude to codex: verified lock transfer onto codex with the replacement and reason recorded
+ok - codex successor follows config/codex-permission-mode on tmux
+not ok - orca codex successor: handoff must complete: successor: harness=codex model=gpt-5.5 account=ambient reason=handoff verdict=unknown why=no_valid_codex_snapshot 
+fm-session-lock-ancestry exit=0
+fm-daemon exit=0

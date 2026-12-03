@@ -1,0 +1,16 @@
+#!/bin/bash
+set -eu
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+export CODEX_HOME="$ROOT/.validation/code-home"
+export FM_HOME="$ROOT/.validation/lab2"
+export ORCA_USER_DATA_PATH="$ROOT/.validation/orca-profile"
+export ORCA_CODEX_ISOLATE=0
+case "${1:-}" in
+  --help|-h|--version|login|features|app-server|exec|doctor) exec /opt/homebrew/bin/codex "$@" ;;
+esac
+if [ -f "$ROOT/.validation/remote-address" ]; then
+  set -- --remote "$(cat "$ROOT/.validation/remote-address")" "$@"
+elif [ ! -f "$ROOT/.validation/remote-enabled" ]; then
+  set -- --no-daemon "$@"
+fi
+exec /opt/homebrew/bin/codex -c project_doc_max_bytes=0 -c check_for_update_on_startup=false "$@"

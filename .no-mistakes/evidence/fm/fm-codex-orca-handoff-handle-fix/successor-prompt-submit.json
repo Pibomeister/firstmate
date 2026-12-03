@@ -1,0 +1,39 @@
+{
+  "id": "c74e646d-9233-44c3-962d-49ba917e358c",
+  "ok": true,
+  "result": {
+    "send": {
+      "handle": "term_eed163dd-56f7-404f-a9ab-376985909998",
+      "accepted": true,
+      "bytesWritten": 810,
+      "prompt": {
+        "requestId": "b30f30c5-f216-47f6-85fd-1029cbb95dc7",
+        "stages": [
+          "input_accepted"
+        ],
+        "provider": "codex",
+        "observation": "supported",
+        "processIncarnation": "95bc61f7-2827-45c1-9573-4ee102d946a4",
+        "generation": 5,
+        "baselineWorkingSequence": 2,
+        "baselineExplicitWorkingStartedAt": null,
+        "baselinePermissionSequence": 1,
+        "submit": {
+          "pastedAt": 1796299650495,
+          "renderWait": "quiet",
+          "enteredAt": 1796299652005
+        }
+      }
+    },
+    "mutation": {
+      "requestId": "b30f30c5-f216-47f6-85fd-1029cbb95dc7",
+      "replayed": false
+    },
+    "warnings": [
+      "input was accepted, but no turn start was observed yet (a send without --wait-submit does not wait for one). Confirm delivery by reissuing the exact command with --retry-request b30f30c5-f216-47f6-85fd-1029cbb95dc7 --wait-submit <seconds>; the same request ID observes this prompt instead of sending it again."
+    ]
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}

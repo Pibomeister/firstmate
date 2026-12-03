@@ -1,0 +1,1 @@
+thread=01a23bc7-f277-7e32-9421-6c6a08b831db session=01a23bc7-f277-7e32-9421-6c6a08b831db term_program= handle=term_45a694ff-9beb-4b86-88e7-48d4aa917f72 shell=45179 ppid=95512

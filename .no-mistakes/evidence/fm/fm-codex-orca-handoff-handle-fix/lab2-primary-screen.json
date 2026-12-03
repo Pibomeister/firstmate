@@ -1,0 +1,64 @@
+{
+  "id": "5bd2a3ca-4e77-47ab-9b9d-407d9a2bfc8a",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_b2993592-8e14-4041-85f8-179ecd5f9bed",
+      "status": "running",
+      "tail": [
+        "  Folder access",
+        "  {run-worktree}/.validation/lab2",
+        "  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings",
+        "  can run code automatically, even without a model request. Continue only if you trust these files. Your trust",
+        "  decision will be saved.",
+        "› 1. Trust and continue",
+        "  2. Back to Agent Command Center",
+        "  enter continue · esc back"
+      ],
+      "truncated": false,
+      "limited": false,
+      "oldestCursor": "0",
+      "nextCursor": "1",
+      "latestCursor": "1",
+      "returnedLineCount": 8,
+      "tailRows": [
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 16
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 97
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        }
+      ],
+      "source": "screen"
+    }
+  },
+  "_meta": {
+    "runtimeId": "2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a"
+  }
+}

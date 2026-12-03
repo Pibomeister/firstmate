@@ -1,0 +1,174 @@
+{
+  "id": "499c2b28-705a-4743-9304-7e9ea73def77",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_246626f3-639b-4337-a86f-6eebb7c08437",
+      "status": "running",
+      "tail": [
+        "  worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/bin/fm-handoff-ack.sh 6f1a276c86ddf017eacbd95958efbddc",
+        "  1cfe4afccb81942e26c1a4f828f002bfc417d713bd648e3cfb1410b015ad3e08 . It writes your harness pid, lock pid, terminal",
+        "  handle and document hash, and transfers the predecessor lock only after validation. If it refuses, emit no claim of",
+        "  readiness and exit; it records handoff_reject. After success run FM_HOME=~/.no-mistakes/",
+        "  worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/.validation/lab2 bash ~/.no-mistakes/",
+        "  worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/bin/fm-session-start.sh and continue the document.",
+        "  nonce=6f1a276c86ddf017eacbd95958efbddc",
+        "• I’ll run the acknowledgment first and use the using-superpowers skill before continuing the handoff.",
+        "• Ran FM_HOME={run-worktree}/.validation/lab2 bash…",
+        "  └ HANDOFF v1 ts=1796300637 event=handoff_ack nonce=6f1a276c86ddf017eacbd95958efbddc attempt=0 pid=55572 handle=term_2…",
+        "    HANDOFF v1 ts=1796300648 event=predecessor_closed nonce=6f1a276c86ddf017eacbd95958efbddc attempt=0 pid=79611 handle…",
+        "    + 2 lines (⌃t to expand)",
+        "• Explored",
+        "  └ Read SKILL.md (superpowers:using-superpowers skill)",
+        "    + Show details",
+        "• Ran shasum -a 256 handoff.md && cat handoff.md",
+        "  └ Verify this document's SHA-256, run the launcher's exact acknowledgement command, and report its result.",
+        "    Before acknowledging, run bash {run-worktree}/…",
+        "    After a successful acknowledgement, run the required session-start only for this lab home, then remain idle.",
+        "    + 6 lines (⌃t to expand)",
+        "• Explored",
+        "  └ Read codex-tools.md",
+        "    + Show details",
+        "• Waiting for background terminal (1m 25s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to …",
+        "  └ FM_HOME={run-worktree}/.validation/lab2 bash /…",
+        "  └ Tip: When goals are enabled, use /goal to set or inspect the objective for a long-running task.",
+        "› Ask Codex to do anything",
+        "  GPT-6.2-Sol default · {run-worktree}/.validation/",
+        "  lab2 · Firstmate handoff successor. Read the entire document at /U…",
+        "  ← for agents · ? for shortcuts"
+      ],
+      "truncated": true,
+      "limited": false,
+      "oldestCursor": "0",
+      "nextCursor": "1",
+      "latestCursor": "1",
+      "returnedLineCount": 30,
+      "tailRows": [
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 92
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 102
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 92
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 102
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        }
+      ],
+      "source": "screen"
+    }
+  },
+  "_meta": {
+    "runtimeId": "2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a"
+  }
+}

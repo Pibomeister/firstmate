@@ -1,0 +1,13 @@
+real_tool_shell=20325 parent=14404 thread=01a23be0-012c-7d11-a5cb-9aaaa0c6a3c7 session=01a23be0-012c-7d11-a5cb-9aaaa0c6a3c7
+ancestor pid=20325 comm=bash codex_class=session
+ancestor pid=14404 comm=/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex codex_class=daemon
+harness_ancestry=
+without_nonce target_exit=3 target= backend_exit=3 backend=
+HANDOFF v1 ts=1796301004 event=handoff_reject nonce=c4f9b20ef5744fe094a68d34e21c9d5c attempt=0 pid=0 handle=none reason=hash_mismatch
+wrong_hash_exit=1 lock_before=55572 lock_after=55572
+HANDOFF v1 ts=1796301006 event=handoff_reject nonce=c4f9b20ef5744fe094a68d34e21c9d5c attempt=0 pid=0 handle=none reason=no_harness
+wrong_handle_exit=1 lock_before=55572 lock_after=55572
+error: cannot record the session identity beside the lock; operate read-only until resolved
+HANDOFF v1 ts=1796301044 event=handoff_reject nonce=c4f9b20ef5744fe094a68d34e21c9d5c attempt=0 pid=0 handle=term_6aa4fff1-41c0-4623-840c-d12c3592c3ea reason=lock_refused
+late_publication_outage_exit=1 lock_before=55572 lock_after=55572
+probe_finished exit=0

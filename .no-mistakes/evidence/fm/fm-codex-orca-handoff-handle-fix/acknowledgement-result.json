@@ -1,0 +1,14 @@
+{
+  "time_utc": "2026-12-03T12:08:30.787652+00:00",
+  "sha256_expected": "0113536c0fa35971aeeda6a37351dc1207e843db5c46a314e69443caa1b42b41",
+  "sha256_actual": "0113536c0fa35971aeeda6a37351dc1207e843db5c46a314e69443caa1b42b41",
+  "digest_matches": true,
+  "command": "env -u ORCA_TERMINAL_HANDLE -u TERM_PROGRAM FM_HOME={run-worktree}/.validation/lab ORCA_USER_DATA_PATH={run-worktree}/.validation/orca-profile bash {run-worktree}/bin/fm-handoff-ack.sh 96ab7f1052d1916d5c94b9b22f9aad0d 0113536c0fa35971aeeda6a37351dc1207e843db5c46a314e69443caa1b42b41",
+  "identity": {
+    "CODEX_THREAD_ID": "01a23bcc-7280-7fd2-a735-a14d5702515a",
+    "CODEX_SESSION_ID": "01a23bcc-7280-7fd2-a735-a14d5702515a"
+  },
+  "stdout": "HANDOFF v1 ts=1796299728 event=handoff_reject nonce=96ab7f1052d1916d5c94b9b22f9aad0d attempt=0 pid=0 handle=none reason=lock_refused\n",
+  "stderr": "error: cannot locate harness process in ancestry\n",
+  "exit_status": 1
+}

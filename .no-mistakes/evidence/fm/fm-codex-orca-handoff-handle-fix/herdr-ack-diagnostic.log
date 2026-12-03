@@ -1,0 +1,37 @@
+not ok - herdr ack did not become ready
+
+FILE /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr/ack.out
+HANDOFF v1 ts=1796299425 event=handoff_ack nonce=ab0123456789abcd attempt=0 pid=82006 handle=fm-lab:w1:p9 reason=lock_transferred
+
+FILE /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr/lock.out
+lock acquired: harness pid 71500
+
+FILE /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr/lock.rc
+0
+
+FILE /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr/state/.lock
+82006
+
+FILE /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr/state/.lock-session
+succ-session
+anchor_pid=82006
+anchor_start=1796299402.083723
+backend=herdr
+terminal=fm-lab:w1:p9
+worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr
+
+FILE /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr/state/.handoff-pending
+{
+  "version": 1,
+  "nonce": "ab0123456789abcd",
+  "handoff": "/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr/handoff.md",
+  "sha256": "c1d73659b427ed35aa922d857055638e99574128d50e91ad2f0b28b8691865c8",
+  "predecessor_pid": 71500,
+  "predecessor_start": "1796299381.623744",
+  "deadline": 1796300001
+}
+
+FILE /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-successor-endpoint.QJa1cV/ack-herdr/state/handoff-events.log
+HANDOFF v1 ts=1796299425 event=handoff_ack nonce=ab0123456789abcd attempt=0 pid=82006 handle=fm-lab:w1:p9 reason=lock_transferred
+ 5060 71500 (sleep)
+71500 66434 claude

@@ -1,0 +1,89 @@
+{
+  "id": "9608bb4b-79c9-4c71-93d8-2e72da9607b2",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_45a694ff-9beb-4b86-88e7-48d4aa917f72",
+      "status": "running",
+      "tail": [
+        "  >_ OpenAI Codex (v0.172.0)",
+        "     ~/.no-mistakes/worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/.validation/lab",
+        "  permissions: YOLO mode",
+        "› You are a disposable validation harness. Run only bash ~/.no-mistakes/",
+        "  worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/.validation/lab/primary-driver.sh, wait for its completion, report",
+        "  the exit status, and remain idle. Do not start supervision, edit source, change credentials, install tools or run any",
+        "  other task. All tests operate only on this isolated lab home and its explicit evidence path.",
+        "• Hook failed",
+        "  └ hook timed out after 10s",
+        "• Working (17s • esc to interrupt) · Running hooks",
+        "› Ask Codex to do anything",
+        "  GPT-6.1-Sol high · main · Context 100% left · 0 in · 0 out · weekly 93% left",
+        "  ← for agents · ? for shortcuts                                                              ⚠ 4 warnings · f2 to view"
+      ],
+      "truncated": false,
+      "limited": false,
+      "oldestCursor": "0",
+      "nextCursor": "1",
+      "latestCursor": "1",
+      "returnedLineCount": 13,
+      "tailRows": [
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        }
+      ],
+      "source": "screen"
+    }
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}

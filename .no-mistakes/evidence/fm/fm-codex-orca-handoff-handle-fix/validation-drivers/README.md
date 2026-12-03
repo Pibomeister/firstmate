@@ -1,0 +1,1 @@
+Recorded driver source for the isolated live validation. These files preserve their original .validation-relative layout. They are evidence of the commands run, not a standalone launcher. Credentials, private runtime profiles, caches, and generated databases are excluded.

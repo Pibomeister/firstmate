@@ -1,0 +1,5 @@
+fm-test-queue: ticket 3922, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 3922 served
+ok - claude to codex: verified lock transfer onto codex with the replacement and reason recorded
+ok - codex successor follows config/codex-permission-mode on tmux
+not ok - orca codex successor: handoff must complete: successor: harness=codex model=gpt-5.5 account=ambient reason=handoff verdict=unknown why=no_valid_codex_snapshot 

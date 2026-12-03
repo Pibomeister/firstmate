@@ -1,0 +1,22 @@
+{
+  "id": "4772681b-b220-4abc-8431-ed71912bf5a7",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "processId": 37937,
+      "handle": "term_4a633e89-7b5d-4575-960a-9f0c872a28ea",
+      "tabId": "90fd684a-b8e2-440c-a041-615a28e609ca",
+      "paneKey": "90fd684a-b8e2-440c-a041-615a28e609ca:fd353e96-ec24-482a-a1cf-08dbf8303448",
+      "ptyId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@a336bff0",
+      "worktreeId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab",
+      "title": "fm-lab-discovery-retry",
+      "executionHostId": "local",
+      "incarnationId": "968d0fd7-de3c-4948-bfd7-6740c80f0195",
+      "hostPlatform": "darwin",
+      "surface": "background"
+    }
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}

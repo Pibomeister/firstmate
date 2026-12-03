@@ -1,0 +1,2 @@
+lock acquired: harness pid 95512
+lock_exit=0

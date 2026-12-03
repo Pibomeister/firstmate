@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "nonce": "6f1a276c86ddf017eacbd95958efbddc",
+  "sha256": "1cfe4afccb81942e26c1a4f828f002bfc417d713bd648e3cfb1410b015ad3e08",
+  "harness_pid": 55572,
+  "fm_lock_pid": 55572,
+  "harness_start": "1796300605.786861",
+  "terminal_handle": "term_246626f3-639b-4337-a86f-6eebb7c08437",
+  "handoff": "{run-worktree}/.validation/lab2/handoff.md",
+  "predecessor_pid": 79611,
+  "predecessor_start": "1796300325.143748",
+  "predecessor_backend": "orca",
+  "predecessor_terminal": "term_79781fbe-2ace-4d78-b04e-56053134d09b"
+}

@@ -1,0 +1,70 @@
+{
+  "before": [
+    {
+      "pid": 40030,
+      "ppid": 1,
+      "comm": "/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+    },
+    {
+      "pid": 40310,
+      "ppid": 33264,
+      "comm": "/Applications/Orca.app/Contents/MacOS/Orca"
+    },
+    {
+      "pid": 62787,
+      "ppid": 40310,
+      "comm": "{run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node"
+    },
+    {
+      "pid": 78058,
+      "ppid": 62787,
+      "comm": "{run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node"
+    },
+    {
+      "pid": 78304,
+      "ppid": 62787,
+      "comm": "/Applications/Orca.app/Contents/MacOS/Orca"
+    },
+    {
+      "pid": 79367,
+      "ppid": 40030,
+      "comm": "/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host"
+    },
+    {
+      "pid": 88729,
+      "ppid": 78304,
+      "comm": "/Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper"
+    },
+    {
+      "pid": 88736,
+      "ppid": 78304,
+      "comm": "/Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper"
+    },
+    {
+      "pid": 89430,
+      "ppid": 78304,
+      "comm": "/Applications/Orca.app/Contents/Frameworks/Orca Helper (Renderer).app/Contents/MacOS/Orca Helper (Renderer)"
+    },
+    {
+      "pid": 90838,
+      "ppid": 78304,
+      "comm": "/Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper"
+    },
+    {
+      "pid": 92486,
+      "ppid": 78304,
+      "comm": "/Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper"
+    }
+  ],
+  "signalled": [
+    {
+      "pid": 40030,
+      "signal": "TERM"
+    },
+    {
+      "pid": 40310,
+      "signal": "TERM"
+    }
+  ],
+  "remaining": []
+}

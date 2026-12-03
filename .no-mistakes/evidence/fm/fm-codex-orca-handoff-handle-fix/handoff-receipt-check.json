@@ -1,0 +1,8 @@
+{
+  "document_sha256": "1cfe4afccb81942e26c1a4f828f002bfc417d713bd648e3cfb1410b015ad3e08",
+  "completion_hash_matches": true,
+  "ack_hash_matches": true,
+  "ack_handle_matches_launch": true,
+  "ack_pid_matches_completion": true,
+  "native_anchor_differs_from_daemon": true
+}

@@ -1,0 +1,127 @@
+{
+  "id": "13e78f59-f9c1-46db-9bd5-9603f0800ef2",
+  "ok": true,
+  "result": {
+    "terminals": [
+      {
+        "handle": "term_45a694ff-9beb-4b86-88e7-48d4aa917f72",
+        "ptyId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@4b5cf4c8",
+        "incarnationId": "c71998d2-7aa7-4e4d-b4d4-f71bb66cd8fd",
+        "orphaned": false,
+        "worktreeId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab",
+        "worktreePath": "{run-worktree}/.validation/lab",
+        "branch": "",
+        "tabId": "3169bef1-5bf4-4c5e-9393-8bb2192da224",
+        "leafId": "361cbb53-9175-402a-90a8-b8aa47540097",
+        "title": "⠏ Run validation harness | lab",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796299756831,
+        "preview": "-…\n└ Tip: Use /permissions to control when Codex asks for confirmation.\n› Ask Codex to do anything\nGPT-6.1-Sol high · main · Context 96% left · 1.03M in · 1.36K out · weekly 93% left\n← for agents · ? for shortcuts                                                              ⚠ 6 warnings · f2 to view",
+        "executionHostId": "local",
+        "agentIdentity": "codex"
+      },
+      {
+        "handle": "term_a2492171-395f-41d4-abcc-824e6de4e145",
+        "ptyId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@1c6159cb",
+        "incarnationId": "c59f8ae2-b548-41cf-a7ab-ca6be0ee02f7",
+        "orphaned": false,
+        "worktreeId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab",
+        "worktreePath": "{run-worktree}/.validation/lab",
+        "branch": "",
+        "tabId": "edb1250e-1ae5-4f21-8a87-3f0c482a9903",
+        "leafId": "1dbe2410-a25d-4a38-94df-f1616a0113c3",
+        "title": "fm-lab-discovery",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796299408114,
+        "preview": "XQFX73VAAFY/.validation/discovery-driver.sh\neduardopicazo@Eduardos-MacBook-Pro-2 lab %",
+        "executionHostId": "local"
+      },
+      {
+        "handle": "term_eed163dd-56f7-404f-a9ab-376985909998",
+        "ptyId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@d09a6b47",
+        "incarnationId": "95bc61f7-2827-45c1-9573-4ee102d946a4",
+        "orphaned": false,
+        "worktreeId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab",
+        "worktreePath": "{run-worktree}/.validation/lab",
+        "branch": "",
+        "tabId": "5e81da27-1698-42eb-96bd-bfb7dd1f7c54",
+        "leafId": "34980043-e801-4f97-881f-c5a3d3036a2a",
+        "title": "Verify handoff digest | lab",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796299738204,
+        "preview": "ed in acknowledgement-result.json. Now idle.\nWorked for 1m 24s • 6:08 AM\n› Ask Codex to do anything\nGPT-6.1-Sol high · main · Context 94% left · 455K in · 1.66K out · weekly 93% left\n← for agents · ? for shortcuts                                                              ⚠ 5 warnings · f2 to view",
+        "executionHostId": "local",
+        "agentIdentity": "codex"
+      },
+      {
+        "handle": "term_4a633e89-7b5d-4575-960a-9f0c872a28ea",
+        "ptyId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@a336bff0",
+        "incarnationId": "968d0fd7-de3c-4948-bfd7-6740c80f0195",
+        "orphaned": false,
+        "worktreeId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab",
+        "worktreePath": "{run-worktree}/.validation/lab",
+        "branch": "",
+        "tabId": "90fd684a-b8e2-440c-a041-615a28e609ca",
+        "leafId": "fd353e96-ec24-482a-a1cf-08dbf8303448",
+        "title": "fm-lab-discovery-retry",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796299539497,
+        "preview": "XQFX73VAAFY/.validation/discovery-driver.sh\neduardopicazo@Eduardos-MacBook-Pro-2 lab %",
+        "executionHostId": "local"
+      },
+      {
+        "handle": "term_71c9daca-30db-409c-be24-3ee5b8ae5592",
+        "ptyId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@d2c53c2c",
+        "incarnationId": "148df05e-1c2b-4471-8dce-7a72fa8b4159",
+        "orphaned": false,
+        "worktreeId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab",
+        "worktreePath": "{run-worktree}/.validation/lab",
+        "branch": "",
+        "tabId": "17c67dc1-1ff8-43a6-aeef-e54603d57572",
+        "leafId": "7619ad1b-18e1-423a-adf5-ce2c877e0bb6",
+        "title": "fm-lab-baseline",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796299714641,
+        "preview": "XQFX73VAAFY/.validation/baseline-driver.sh\neduardopicazo@Eduardos-MacBook-Pro-2 lab %",
+        "executionHostId": "local"
+      },
+      {
+        "handle": "term_52428198-e0db-4b5c-be0b-a851854624f9",
+        "ptyId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab@@d4dfd124",
+        "incarnationId": "f23a05ab-2246-450e-9f53-1ef2f2257150",
+        "orphaned": false,
+        "worktreeId": "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab",
+        "worktreePath": "{run-worktree}/.validation/lab",
+        "branch": "",
+        "tabId": "5e7a0bf5-32a7-4906-bf11-18ddfa329862",
+        "leafId": "d53c9b8e-e4df-47bf-8d84-6d27030459f3",
+        "title": null,
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796299732083,
+        "preview": "idation/lab   Update available · 0.172.0 → 0.173.0  Release notes: https://github.com/openai/codex/releases/latest › 1. Update now (runs `npm install -g @openai/codex`)                                                                     2. Skip  3. Skip until next version   enter continue · esc skip",
+        "executionHostId": "local",
+        "agentIdentity": "codex"
+      }
+    ],
+    "hostScope": {
+      "hostIds": [
+        "local"
+      ],
+      "omittedHostIds": []
+    },
+    "topologyRevisions": {
+      "28ff6050-5f5c-4328-9fd8-bae673e2a594::{run-worktree}/.validation/lab": 9
+    },
+    "totalCount": 6,
+    "truncated": false
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "revision": "0fd53ce5bec0762ddf943ca04c0efa83c023a22a",
+  "successor_full_rerun": 0,
+  "codex_endpoint_regression": 0,
+  "herdr_ack_fixture_rerun": 0,
+  "runtime_orca_selector": 0,
+  "runtime_full_first_repair": 1,
+  "backend_timeout_selector": 1,
+  "live_discovery": 0,
+  "live_guard_probe": 0,
+  "live_cleanup": 0,
+  "initial_queue_exit": 1,
+  "session_lock_ancestry": 0,
+  "daemon": 0,
+  "handoff_launch": 0,
+  "runtime_full_confirmation": 0,
+  "independent_handoff_receipt_check": 0,
+  "backend_full_final_rerun": 0,
+  "latest_scoped_suite_exits": {
+    "fm-successor-endpoint": 0,
+    "fm-backend-orca": 0,
+    "fm-handoff-launch": 0,
+    "fm-handoff-launch-runtime": 0,
+    "fm-session-lock-ancestry": 0,
+    "fm-daemon": 0
+  },
+  "worktree_lab_cleanup": 0,
+  "verdict": "go"
+}

@@ -1,0 +1,22 @@
+{
+  "id": "b3e09ec2-6c11-4ee4-a4b5-10dc3e9e7a84",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "processId": 14197,
+      "handle": "term_a94b5b07-63d6-4b4f-8c41-5db0bf52c159",
+      "tabId": "38c0554f-c51d-4297-add2-37eaa2c25d8c",
+      "paneKey": "38c0554f-c51d-4297-add2-37eaa2c25d8c:2d3d3788-3c15-4d20-83ed-9dae073083ec",
+      "ptyId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@f1b31031",
+      "worktreeId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2",
+      "title": "fm-lab-shared-daemon-ancestor",
+      "executionHostId": "local",
+      "incarnationId": "f0c6c460-2932-4afd-b768-a6054c441343",
+      "hostPlatform": "darwin",
+      "surface": "background"
+    }
+  },
+  "_meta": {
+    "runtimeId": "2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a"
+  }
+}

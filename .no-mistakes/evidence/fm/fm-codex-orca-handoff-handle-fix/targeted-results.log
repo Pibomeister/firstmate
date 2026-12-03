@@ -1,0 +1,6 @@
+fm-successor-endpoint exit=1
+fm-backend-orca exit=1
+fm-handoff-launch exit=0
+fm-handoff-launch-runtime exit=1
+fm-session-lock-ancestry exit=0
+fm-daemon exit=0

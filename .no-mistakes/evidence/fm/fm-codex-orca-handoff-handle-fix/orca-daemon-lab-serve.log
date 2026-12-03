@@ -1,0 +1,38 @@
+[serve] running on orcad 0.1.0+d86f18ab1189
+2026-12-03T12:13:56.633Z [orcad-telemetry] {"event":"profile_state_authority_selected","backend":"sqlite","classification":"sqlite-only","authority_mode":"sqlite-established","runtime":"orcad","migrated":false}
+2026-12-03T12:13:58.876Z [orcad] orcad is bound to 127.0.0.1 (local only). Reach it from another machine with an SSH local port-forward, or re-launch with --bind to expose it.
+2026-12-03T12:13:58.879Z [orcad] relay offline
+{"type":"orca_server_ready","schemaVersion":1,"runtimeId":"2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a","endpoint":"ws://127.0.0.1:6770","boundEndpoint":"ws://127.0.0.1:6770","advertisedEndpoint":"ws://127.0.0.1:6770","managedWslCliReconciliation":"settled","pairing":{"available":false,"reason":"disabled_by_operator","guidance":"Restart without --no-pairing to create a client pairing offer."},"health":{"buildHash":"0db244533ccfc08f","buildVersion":"0.1.0+d86f18ab1189","nodeVersion":"24.22.3","nodeAbi":"137","platform":"darwin","arch":"arm64","pid":62787,"terminalDaemon":{"state":"live","ownsFreshSessions":true,"pid":78058,"buildVersion":"0.1.0+d86f18ab1189","entryPath":"{run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/daemon-entry.js","protocolVersion":63,"cgroupUnit":null,"processCeiling":{"state":"off","reason":"disabled"},"selfTest":{"ok":true,"coverage":"pty-spawn","verdict":"healthy","durationMs":131}},"profileStateAuthority":{"backend":"sqlite","classification":"sqlite-only","authority_mode":"sqlite-established","runtime":"orcad","migrated":false},"stopRequests":1,"previousUnexpectedExit":null}}
+2026-12-03T12:14:03.129Z [agent-session-journal] old chat journal: absent (reason none, defer none, error none, artifact unknown, keeps, unknown, chats unknown, size unknown, took unknown)
+2026-12-03T12:14:21.583Z [pty:history] worktreeId=cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/0dcd3d137992fddd/zsh_history fishSession=none
+2026-12-03T12:14:21.958Z [telemetry-cohort] classifier returned undefined { reason: 'store not initialized' }
+2026-12-03T12:16:43.610Z [pty:history] worktreeId=cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/0dcd3d137992fddd/zsh_history fishSession=none
+2026-12-03T12:16:45.285Z [agent-launch] the terminal agent started, its launch prompt was not delivered X_r [Error]: The agent's launch command exited before the agent was ready. Its output:
+{run-worktree}/.validation/toolbin/codex: line 13: extra[@]: unbound variable
+    at Tkb ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4607:121)
+    at u ({run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/0.1.0+d86f18ab1189/orcad-server.js:4607:419)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+2026-12-03T12:17:55.148Z [runtime] exit of pty cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@093b0c1e retires 1 terminal surface(s) (0 kept): [
+  'cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2 4fe995f0-5edb-4999-a1d1-86d1b6150862:b50488d2-4804-4d4c-9ff0-acd13fdecbab'
+]
+2026-12-03T12:18:44.100Z [pty:history] worktreeId=cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/0dcd3d137992fddd/zsh_history fishSession=none
+2026-12-03T12:20:07.626Z [runtime] exit of pty cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@8012bf74 retires 1 terminal surface(s) (0 kept): [
+  'cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2 a09cf981-ca48-48e1-b704-1156d6c23912:da668e4a-0e3e-4e56-951f-21c79a60727f'
+]
+2026-12-03T12:23:25.555Z [pty:history] worktreeId=cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/0dcd3d137992fddd/zsh_history fishSession=none
+2026-12-03T12:24:07.542Z [runtime] exit of pty cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@bb6623a0 retires 1 terminal surface(s) (0 kept): [
+  'cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2 aacb8002-57f1-4442-9420-71aa1d75fa05:464e3b8f-188d-4186-905c-8901989fd8ae'
+]
+2026-12-03T12:27:42.857Z [pty:history] worktreeId=cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/0dcd3d137992fddd/zsh_history fishSession=none
+2026-12-03T12:27:43.883Z [pty:history] worktreeId=cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::~/.... shell=zsh histFile={run-worktree}/.validation/orca-profile/terminal-history/0dcd3d137992fddd/zsh_history fishSession=none
+2026-12-03T12:30:39.717Z [runtime] Reclaimed orca-runtime.json from a dead runtime (pid none); republished pid 62787.
+2026-12-03T12:35:50.803Z [runtime] exit of pty cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@65c988f9 retires 1 terminal surface(s) (0 kept): [
+  'cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2 63c3db45-9bde-4297-bc99-b3b327c81625:39aa7c09-bd06-488f-8037-3018c9381836'
+]
+2026-12-03T12:35:53.571Z [runtime] exit of pty cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@f1b31031 retires 1 terminal surface(s) (0 kept): [
+  'cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2 38c0554f-c51d-4297-add2-37eaa2c25d8c:2d3d3788-3c15-4d20-83ed-9dae073083ec'
+]
+2026-12-03T12:35:55.978Z [runtime] exit of pty cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@80b775fe retires 1 terminal surface(s) (0 kept): [
+  'cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2 5543ef8b-8fc2-42e6-9e96-a1f8bd843261:8f73b57d-9780-4dd5-870f-93087798860f'
+]
+2026-12-03T12:36:29.488Z [daemon] Daemon process 78058 exited: code 0

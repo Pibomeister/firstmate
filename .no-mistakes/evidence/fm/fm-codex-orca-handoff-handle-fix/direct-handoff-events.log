@@ -1,0 +1,5 @@
+HANDOFF v1 ts=1796299429 event=handoff_started nonce=96ab7f1052d1916d5c94b9b22f9aad0d attempt=1 pid=95512 handle=term_45a694ff-9beb-4b86-88e7-48d4aa917f72 reason=awaiting_ack
+HANDOFF v1 ts=1796299728 event=handoff_reject nonce=96ab7f1052d1916d5c94b9b22f9aad0d attempt=0 pid=0 handle=none reason=lock_refused
+HANDOFF v1 ts=1796299729 event=handoff_retry nonce=454410e740c432883f4719f706e8a545 attempt=2 pid=95512 handle=term_45a694ff-9beb-4b86-88e7-48d4aa917f72 reason=awaiting_ack
+HANDOFF v1 ts=1796299846 event=handoff_ack nonce=454410e740c432883f4719f706e8a545 attempt=0 pid=75567 handle=term_52428198-e0db-4b5c-be0b-a851854624f9 reason=lock_transferred
+HANDOFF v1 ts=1796299854 event=predecessor_closed nonce=454410e740c432883f4719f706e8a545 attempt=0 pid=95512 handle=orca:term_45a694ff-9beb-4b86-88e7-48d4aa917f72 reason=closed

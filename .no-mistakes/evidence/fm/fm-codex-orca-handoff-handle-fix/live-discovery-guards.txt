@@ -1,0 +1,7 @@
+Actual Orca terminal supplied handle=term_4a633e89-7b5d-4575-960a-9f0c872a28ea shell=39617 parent=38506
+mode=strip-handle target_exit=0 target=term_4a633e89-7b5d-4575-960a-9f0c872a28ea backend_exit=0 backend=orca
+mode=strip-both target_exit=0 target=term_4a633e89-7b5d-4575-960a-9f0c872a28ea backend_exit=0 backend=orca
+mode=conflict target_exit=3 target= backend_exit=3 backend=
+mode=zellij target_exit=3 target= backend_exit=3 backend=
+mode=unreadable target_exit=3 target= backend_exit=3 backend=
+exit=0

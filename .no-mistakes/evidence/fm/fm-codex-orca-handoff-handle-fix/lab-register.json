@@ -1,0 +1,27 @@
+{
+  "id": "698d06d7-63e7-458d-89b8-739d0398595c",
+  "ok": true,
+  "result": {
+    "repo": {
+      "id": "28ff6050-5f5c-4328-9fd8-bae673e2a594",
+      "path": "{run-worktree}/.validation/lab",
+      "displayName": "lab",
+      "badgeColor": "#737373",
+      "addedAt": 1796298998068,
+      "kind": "folder",
+      "gitUsername": "",
+      "hookSettings": {
+        "mode": "auto",
+        "setupRunPolicy": "run-by-default",
+        "setupAgentStartupPolicy": "start-immediately",
+        "scripts": {
+          "setup": "",
+          "archive": ""
+        }
+      }
+    }
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}

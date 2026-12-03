@@ -1,0 +1,12 @@
+{
+  "id": "b18ab1ea-016c-4a46-8de1-0df5d361571e",
+  "ok": true,
+  "result": {
+    "closed": 3,
+    "stopped": 3,
+    "retiredSurfaces": true
+  },
+  "_meta": {
+    "runtimeId": "2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a"
+  }
+}

@@ -1,0 +1,134 @@
+{
+  "id": "83623a29-c6f0-4745-8029-1904b92d97e4",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_5d491fc4-2592-4e31-a817-fb2caeefb16a",
+      "status": "running",
+      "tail": [
+        "eduardopicazo@Eduardos-MacBook-Pro-2 lab % codex '-c' 'disable_paste_burst=true' '--dangerously-bypass-approvals-and-san",
+        "dbox'",
+        "Unsent draft:",
+        "You are a disposable live validation harness, not a supervisor. Your only task is to run bash ~/.no-m",
+        "istakes/worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/.validation/lab/primary-driver.sh from its directory, wait for",
+        " its completion, report the exit status, and then remain idle. It drives a verified handoff in this isolated lab home. R",
+        "ead no operator data, change no source, install nothing, and do not run fleet supervision or session start yourself. The",
+        " test driver and all intentional writes are confined to the lab and its explicit evidence directory. If the driver waits",
+        " for a successor, keep waiting.",
+        "Codex couldn't start because its local database appears to be damaged.",
+        "Run `codex doctor` to check your setup and get next-step guidance.",
+        "If this keeps happening, share the technical details below when asking for help.",
+        "Technical details:",
+        "  Location: {run-worktree}/.validation/orca-profile",
+        "/codex-runtime-home/home/state_5.sqlite",
+        "  Cause: timed out waiting for state db backfill at {run-worktree}",
+        "MR5YXQFX73VAAFY/.validation/orca-profile/codex-runtime-home/home after 30s (status: running)",
+        "ERROR: failed to initialize sqlite local db at {run-worktree}",
+        "QFX73VAAFY/.validation/orca-profile/codex-runtime-home/home/state_5.sqlite: timed out waiting for state db backfill at /",
+        "Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/.validation/orca-profile/codex-runtim",
+        "e-home/home after 30s (status: running)",
+        "eduardopicazo@Eduardos-MacBook-Pro-2 lab % 1;2c"
+      ],
+      "truncated": false,
+      "limited": false,
+      "oldestCursor": "0",
+      "nextCursor": "12",
+      "latestCursor": "12",
+      "returnedLineCount": 22,
+      "tailRows": [
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": true,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        }
+      ],
+      "source": "screen"
+    }
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}

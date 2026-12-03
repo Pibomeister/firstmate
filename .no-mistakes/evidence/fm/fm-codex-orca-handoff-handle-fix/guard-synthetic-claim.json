@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "nonce": "c4f9b20ef5744fe094a68d34e21c9d5c",
+  "handoff": "{run-worktree}/.validation/lab2/handoff.md",
+  "sha256": "1cfe4afccb81942e26c1a4f828f002bfc417d713bd648e3cfb1410b015ad3e08",
+  "predecessor_pid": 55572,
+  "predecessor_start": "1796300605.786861",
+  "deadline": 1796301590,
+  "successor_backend": "orca",
+  "successor_harness": "codex",
+  "predecessor_backend": "orca",
+  "predecessor_terminal": "term_246626f3-639b-4337-a86f-6eebb7c08437",
+  "successor_endpoint": {
+    "terminal": "term_6aa4fff1-41c0-4623-840c-d12c3592c3ea",
+    "pty": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@80b775fe",
+    "incarnation": "26c14768-8238-4d6b-9ef3-1d7612b53885",
+    "pid": 15246,
+    "start": "1796300864.237997"
+  }
+}

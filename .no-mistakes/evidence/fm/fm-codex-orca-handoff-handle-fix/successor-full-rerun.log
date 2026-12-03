@@ -1,0 +1,19 @@
+1..17
+ok - a Herdr session records its pane when it takes the lock
+ok - a session with no confident endpoint records unknown
+ok - a new session records unknown instead of the predecessor terminal
+ok - the same trusted session keeps its endpoint when the new process has none
+ok - explicit endpoint metadata still outranks a live Herdr pane
+ok - a present but illegal endpoint fails publication
+ok - a Herdr successor ack records its pane and leaves the predecessor alive
+ok - an acknowledgement with no endpoint does not take the lock
+ok - a stripped Orca tool shell acks the terminal that owns its session
+ok - TERM_PROGRAM=Orca with the handle stripped still resolves the owning terminal
+ok - a stripped tool shell does not ack a terminal it does not own
+ok - two live Orca terminals that own this process are not a handle
+ok - a leftover handle that is not the proved terminal is refused
+ok - an incomplete Orca terminal list is not a handle
+ok - unresolved or mismatched handoff publication preserves predecessor ownership and leases
+ok - Codex handoff accepts native and npm sessions and refuses zero, multiple, dead, mismatched or unreadable sessions
+ok - Orca discovery stops before the shared daemon but keeps local terminal ownership
+FM_TEST_COMPLETE

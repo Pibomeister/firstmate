@@ -1,0 +1,42 @@
+{
+  "id": "3037040b-d582-4784-bbce-8a1f88ecc7b5",
+  "ok": true,
+  "result": {
+    "close": {
+      "handle": "term_a2492171-395f-41d4-abcc-824e6de4e145",
+      "tabId": "edb1250e-1ae5-4f21-8a87-3f0c482a9903",
+      "ptyKilled": true
+    }
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}
+{
+  "id": "e41aa3a2-9df8-4750-aa22-a34c23d3cb40",
+  "ok": true,
+  "result": {
+    "close": {
+      "handle": "term_4a633e89-7b5d-4575-960a-9f0c872a28ea",
+      "tabId": "90fd684a-b8e2-440c-a041-615a28e609ca",
+      "ptyKilled": true
+    }
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}
+{
+  "id": "5aa70153-8cf5-4764-88cc-48e0a73e046e",
+  "ok": true,
+  "result": {
+    "close": {
+      "handle": "term_71c9daca-30db-409c-be24-3ee5b8ae5592",
+      "tabId": "17c67dc1-1ff8-43a6-aeef-e54603d57572",
+      "ptyKilled": true
+    }
+  },
+  "_meta": {
+    "runtimeId": "412ff2ea-e3f6-4c05-a79f-8199821f4a2a"
+  }
+}

@@ -1,0 +1,3 @@
+successor: harness=codex model=default account=ambient reason=handoff verdict=ok scope=all_models remaining=93 runway=projected_exhaustion
+HANDOFF v1 ts=1796300197 event=handoff_started nonce=ccd2856cd35cfbcddc3b2370c41cdbaf attempt=1 pid=2871 handle=term_b2993592-8e14-4041-85f8-179ecd5f9bed reason=awaiting_ack
+HANDOFF v1 ts=1796300209 event=handoff_failed nonce=ccd2856cd35cfbcddc3b2370c41cdbaf attempt=1 pid=2871 handle=none reason=invalid_launch

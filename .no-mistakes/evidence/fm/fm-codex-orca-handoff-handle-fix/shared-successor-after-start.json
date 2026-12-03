@@ -1,0 +1,169 @@
+{
+  "id": "13e36297-1898-48f1-81ac-a340170c2a00",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_246626f3-639b-4337-a86f-6eebb7c08437",
+      "status": "running",
+      "tail": [
+        "› Firstmate handoff successor. Read the entire document at {run-worktree}…",
+        "    + 2 lines (⌃t to expand)",
+        "• Explored",
+        "  └ Read SKILL.md (superpowers:using-superpowers skill)",
+        "    + Show details",
+        "• Ran shasum -a 256 handoff.md && cat handoff.md",
+        "  └ Verify this document's SHA-256, run the launcher's exact acknowledgement command, and report its result.",
+        "    Before acknowledging, run bash {run-worktree}/…",
+        "    After a successful acknowledgement, run the required session-start only for this lab home, then remain idle.",
+        "    + 6 lines (⌃t to expand)",
+        "• Explored",
+        "  └ Read codex-tools.md",
+        "    + Show details",
+        "• The acknowledgment transferred the lock, and handoff.md matched the expected SHA-256. Session startup has acquired the",
+        "  lock and is still running.",
+        "• Ran FM_HOME={run-worktree}/.validation/lab2 bash…",
+        "  └",
+        "    The digest above is complete for this session start. The READ-ONCE CONTRACT",
+        "    section near the top of it governs what may still be read from disk.",
+        "    + 171 lines (⌃t to expand)",
+        "• Read all of handoff.md and verified that its SHA-256 matched. The acknowledgment transferred the lock to harness PID",
+        "  55572, and the lab session started successfully.",
+        "  I ran the acknowledgment before reading the document, so I missed its pre-acknowledgment probe. The session is now",
+        "  idle.",
+        "  Worked for 1m 40s • 6:25 AM",
+        "› Ask Codex to do anything",
+        "  GPT-6.2-Sol default · {run-worktree}/.validation/",
+        "  lab2 · Firstmate handoff successor. Read the entire document at /U…",
+        "  ← for agents · ? for shortcuts"
+      ],
+      "truncated": true,
+      "limited": false,
+      "oldestCursor": "0",
+      "nextCursor": "1",
+      "latestCursor": "1",
+      "returnedLineCount": 29,
+      "tailRows": [
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 92
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 102
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 92
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 102
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 90
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 91
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        },
+        {
+          "wrapped": false,
+          "trailingSpaces": 0
+        }
+      ],
+      "source": "screen"
+    }
+  },
+  "_meta": {
+    "runtimeId": "2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a"
+  }
+}

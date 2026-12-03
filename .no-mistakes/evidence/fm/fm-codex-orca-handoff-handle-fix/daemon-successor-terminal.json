@@ -1,0 +1,30 @@
+{
+  "id": "3fc20e4f-0279-4d10-9a61-fd2b835395a7",
+  "ok": true,
+  "result": {
+    "terminal": {
+      "handle": "term_79781fbe-2ace-4d78-b04e-56053134d09b",
+      "ptyId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@bb6623a0",
+      "incarnationId": "0f6223cc-93b8-45c7-910f-ec2cd602c225",
+      "orphaned": false,
+      "worktreeId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2",
+      "worktreePath": "{run-worktree}/.validation/lab2",
+      "branch": "",
+      "tabId": "aacb8002-57f1-4442-9420-71aa1d75fa05",
+      "leafId": "464e3b8f-188d-4186-905c-8901989fd8ae",
+      "title": "Read Firstmate handoff | lab2",
+      "connected": true,
+      "writable": true,
+      "lastOutputAt": 1796300454852,
+      "preview": "orked for 1m 50s • 6:20 AM\n› Ask Codex to do anything\nGPT-6.2-Sol default · ~/.no-mistakes/worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/.validation/lab2 · Read\nFirstmate handoff\n← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view",
+      "executionHostId": "local",
+      "agentIdentity": "codex",
+      "paneRuntimeId": -1,
+      "rendererGraphEpoch": 0,
+      "agentWait": null
+    }
+  },
+  "_meta": {
+    "runtimeId": "2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a"
+  }
+}

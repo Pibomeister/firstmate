@@ -1,0 +1,26 @@
+{
+  "id": "57906a04-1ada-43fc-b944-3d0850c70b85",
+  "ok": true,
+  "result": {
+    "outcome": {
+      "kind": "terminal",
+      "handle": "term_6aa4fff1-41c0-4623-840c-d12c3592c3ea",
+      "paneKey": "5543ef8b-8fc2-42e6-9e96-a1f8bd843261:8f73b57d-9780-4dd5-870f-93087798860f"
+    },
+    "worktreeId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2",
+    "receipt": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "requested",
+      "detail": "Started a terminal agent, as requested."
+    },
+    "prompt": {
+      "delivery": "submit",
+      "outcome": "handed-to-terminal"
+    },
+    "operationId": "1796300863617-4d7d9e2f15274d03bcb6ca27d6bda84e"
+  },
+  "_meta": {
+    "runtimeId": "2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a"
+  }
+}

@@ -1,0 +1,2 @@
+Injected isolated Orca metadata outage while the transfer lease mutex was held.
+Restored isolated Orca metadata.

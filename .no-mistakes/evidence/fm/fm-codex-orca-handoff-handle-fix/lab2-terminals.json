@@ -1,0 +1,58 @@
+{
+  "id": "f0b2200d-f95f-4ae5-8f59-f5b32748b140",
+  "ok": true,
+  "result": {
+    "terminals": [
+      {
+        "handle": "term_b2993592-8e14-4041-85f8-179ecd5f9bed",
+        "ptyId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@8012bf74",
+        "incarnationId": "8e834a92-bc21-4564-90b9-9c0c4158c312",
+        "orphaned": false,
+        "worktreeId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2",
+        "worktreePath": "{run-worktree}/.validation/lab2",
+        "branch": "",
+        "tabId": "a09cf981-ca48-48e1-b704-1156d6c23912",
+        "leafId": "da668e4a-0e3e-4e56-951f-21c79a60727f",
+        "title": "⠴ Run ownership handoff validation | lab2",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796300370374,
+        "preview": "QFX73VAAFY/.validation/lab2/primary-…\n└ Tip: Coming back to a conversation? Use /recap to summarize it.\n› Ask Codex to do anything\nGPT-6.2-Sol default · ~/.no-mistakes/worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/.validation/lab2 · Run\nownership handoff validation\n← for agents · ? for shortcuts",
+        "executionHostId": "local",
+        "agentIdentity": "codex"
+      },
+      {
+        "handle": "term_79781fbe-2ace-4d78-b04e-56053134d09b",
+        "ptyId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2@@bb6623a0",
+        "incarnationId": "0f6223cc-93b8-45c7-910f-ec2cd602c225",
+        "orphaned": false,
+        "worktreeId": "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2",
+        "worktreePath": "{run-worktree}/.validation/lab2",
+        "branch": "",
+        "tabId": "aacb8002-57f1-4442-9420-71aa1d75fa05",
+        "leafId": "464e3b8f-188d-4186-905c-8901989fd8ae",
+        "title": "⠹ Read Firstmate handoff | lab2",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1796300370457,
+        "preview": "s to view · /stop to close\n› Ask Codex to do anything\nGPT-6.2-Sol default · ~/.no-mistakes/worktrees/075d7f40c28a/01M8XKYE458MR5YXQFX73VAAFY/.validation/lab2 · Read\nFirstmate handoff\n← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view",
+        "executionHostId": "local",
+        "agentIdentity": "codex"
+      }
+    ],
+    "hostScope": {
+      "hostIds": [
+        "local"
+      ],
+      "omittedHostIds": []
+    },
+    "topologyRevisions": {
+      "cfbb3c8a-e19e-4b88-aaf5-fe5992fc0d3a::{run-worktree}/.validation/lab2": 5
+    },
+    "totalCount": 2,
+    "truncated": false
+  },
+  "_meta": {
+    "runtimeId": "2eb241f8-a0b0-4fbe-a339-f6dfb325ef3a"
+  }
+}

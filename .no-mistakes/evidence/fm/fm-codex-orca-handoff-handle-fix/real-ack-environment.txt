@@ -1,0 +1,44 @@
+ack_entry pid=80330 parent=40030 term_program= handle= thread=01a23bdc-0bad-7232-b5de-a3c4b03751f9 session=01a23bdc-0bad-7232-b5de-a3c4b03751f9
+80330 40030 bash
+40030 39852 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+39852 39624 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+39624 79611 bash
+79611 79432 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+79432 79076 -/bin/zsh
+79076 78058 /usr/bin/login
+78058 62787 {run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node
+62787 40310 {run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node
+40310 33264 /Applications/Orca.app/Contents/MacOS/Orca
+ack_entry pid=59673 parent=20325 term_program= handle= thread=01a23be0-012c-7d11-a5cb-9aaaa0c6a3c7 session=01a23be0-012c-7d11-a5cb-9aaaa0c6a3c7
+59673 20325 bash
+20325 14404 bash
+14404 14343 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+14343 14197 -/bin/zsh
+14197 78058 /usr/bin/login
+78058 62787 {run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node
+62787 40310 {run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node
+40310 33264 /Applications/Orca.app/Contents/MacOS/Orca
+33264  2269 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+ 2269     1 ~/.local/bin/no-mistakes
+ack_entry pid=63126 parent=20325 term_program= handle=term_wrong_boundary thread=01a23be0-012c-7d11-a5cb-9aaaa0c6a3c7 session=01a23be0-012c-7d11-a5cb-9aaaa0c6a3c7
+63126 20325 bash
+20325 14404 bash
+14404 14343 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+14343 14197 -/bin/zsh
+14197 78058 /usr/bin/login
+78058 62787 {run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node
+62787 40310 {run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node
+40310 33264 /Applications/Orca.app/Contents/MacOS/Orca
+33264  2269 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+ 2269     1 ~/.local/bin/no-mistakes
+ack_entry pid=65821 parent=20325 term_program= handle= thread=01a23be0-012c-7d11-a5cb-9aaaa0c6a3c7 session=01a23be0-012c-7d11-a5cb-9aaaa0c6a3c7
+65821 20325 bash
+20325 14404 bash
+14404 14343 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+14343 14197 -/bin/zsh
+14197 78058 /usr/bin/login
+78058 62787 {run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node
+62787 40310 {run-worktree}/.validation/orca-profile/orcad-artifacts/darwin-arm64/runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node
+40310 33264 /Applications/Orca.app/Contents/MacOS/Orca
+33264  2269 /opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex
+ 2269     1 ~/.local/bin/no-mistakes

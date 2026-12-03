@@ -1,0 +1,5 @@
+pid=79611
+nonce=c14493b3e3a3c61d96fa7a1c5fd57af5
+handoff={run-worktree}/.validation/lab2/handoff.md
+sha256=1cfe4afccb81942e26c1a4f828f002bfc417d713bd648e3cfb1410b015ad3e08
+successor=harness=codex model=default account=ambient reason=handoff verdict=ok scope=all_models remaining=93 runway=projected_exhaustion

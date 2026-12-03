@@ -1,0 +1,2 @@
+successor: harness=codex model=default account=ambient reason=handoff verdict=ok scope=all_models remaining=93 runway=projected_exhaustion
+HANDOFF v1 ts=1796300604 event=handoff_started nonce=6f1a276c86ddf017eacbd95958efbddc attempt=1 pid=79611 handle=term_79781fbe-2ace-4d78-b04e-56053134d09b reason=awaiting_ack
