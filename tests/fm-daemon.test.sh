@@ -94,6 +94,21 @@ test_afk_start_refuses_orca_home_without_terminal() {
   dir=$(make_supercase afk-start-orca-no-terminal)
   state="$dir/state"
 
+  # An empty sweep keeps this refusal off whatever live Orca terminal the suite itself is in.
+  cat > "$dir/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-} ${2:-}" in
+  'terminal list')
+    printf '%s\n' '{"ok":true,"result":{"truncated":false,"totalCount":0,"terminals":[]}}'
+    ;;
+  'diagnostics memory')
+    printf '%s\n' '{"ok":true,"result":{"worktrees":[]}}'
+    ;;
+  *) exit 91 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/orca"
   out=$(fm_run_timed 30 env PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_PANE_ALIVE=0 FM_STATE_OVERRIDE="$state" FM_BACKEND=orca \
     FM_SUPERVISOR_BACKEND='' FM_SUPERVISOR_TARGET='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' TERM_PROGRAM='' \
     "$AFK_START" 2>&1)
@@ -3495,9 +3510,9 @@ test_fm_send_exits_nonzero_on_unproven_submit() {
 # Discovery, busy/pending dispatch, and the full inject_msg guard chain must
 # work through the herdr backend, not just tmux. Env-var prefix assignments
 # (e.g. `TMUX_PANE= HERDR_ENV=1 ... discover_supervisor_target`) neutralize
-# whatever ambient TMUX_PANE/HERDR_ENV the CURRENT dev/CI shell happens to carry
-# for the duration of that one call only, so these tests are deterministic
-# regardless of what runtime backend is running this test suite itself.
+# whatever ambient TMUX_PANE, HERDR_ENV, TERM_PROGRAM, or ORCA_TERMINAL_HANDLE
+# the current shell carries for that one call, so a suite running inside Orca
+# still tests the rule it names.
 
 test_discover_supervisor_backend_precedence() {
   local out
@@ -3513,7 +3528,9 @@ test_discover_supervisor_backend_precedence() {
   # The adapter reads its bearer from FM_BACKEND_CONFIG_DIR (pinned when
   # fm-backend.sh was sourced); pointing it at no bearer keeps the t3code rule
   # closed whatever T3 state this dev box carries.
-  if out=$(FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' FM_BACKEND_CONFIG_DIR="$TMP_ROOT/no-t3" discover_supervisor_backend); then
+  if out=$(FM_SUPERVISOR_BACKEND='' FM_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' \
+    TERM_PROGRAM='' ORCA_TERMINAL_HANDLE='' FM_BACKEND_CONFIG_DIR="$TMP_ROOT/no-t3" \
+    discover_supervisor_backend); then
     fail "bare fallback (no override, no TMUX_PANE, no HERDR_ENV, no T3 bearer) should return non-zero"
   fi
   [ "$out" = tmux ] || fail "bare fallback should still print tmux: $out"
@@ -3535,7 +3552,9 @@ test_discover_supervisor_target_herdr() {
   out=$(FM_SUPERVISOR_TARGET='' TMUX_PANE='' HERDR_ENV=1 HERDR_PANE_ID=w1:p9 HERDR_SESSION=iso1 discover_supervisor_target)
   [ "$out" = "iso1:w1:p9" ] || fail "herdr target should use an explicit HERDR_SESSION: $out"
 
-  if out=$(FM_SUPERVISOR_TARGET='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' FM_BACKEND_CONFIG_DIR="$TMP_ROOT/no-t3" discover_supervisor_target); then
+  if out=$(FM_SUPERVISOR_TARGET='' FM_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' \
+    TERM_PROGRAM='' ORCA_TERMINAL_HANDLE='' FM_BACKEND_CONFIG_DIR="$TMP_ROOT/no-t3" \
+    discover_supervisor_target); then
     fail "bare fallback should return non-zero"
   fi
   [ "$out" = "firstmate:0" ] || fail "bare fallback should still print firstmate:0: $out"
@@ -3582,17 +3601,39 @@ orca_discovery_cases() {  # <case-dir>; run with the neutral discovery env prefi
   [ "$rc" = 3 ] && [ -z "$out" ] || fail "Zellij inside an Orca terminal must refuse the backend with status 3, got $rc '$out'"
 
   # Explicit orca selection with no Orca terminal refuses too, from env or config.
+  # The stub is an empty sweep, so a live Orca terminal around the suite cannot satisfy it.
+  cat > "$dir/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-} ${2:-}" in
+  'terminal list')
+    printf '%s\n' '{"ok":true,"result":{"truncated":false,"totalCount":0,"terminals":[]}}'
+    ;;
+  'diagnostics memory')
+    printf '%s\n' '{"ok":true,"result":{"worktrees":[]}}'
+    ;;
+  *) exit 91 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/orca"
   for selection in env config; do
     rc=0
     if [ "$selection" = env ]; then
-      out=$(FM_BACKEND=orca TERM_PROGRAM='' discover_supervisor_target) || rc=$?
+      out=$(PATH="$dir/fakebin:$PATH" FM_BACKEND=orca TERM_PROGRAM='' discover_supervisor_target) || rc=$?
     else
       printf 'orca\n' > "$dir/config/backend"
-      out=$(TERM_PROGRAM='' discover_supervisor_target) || rc=$?
-      rm -f "$dir/config/backend"
+      out=$(PATH="$dir/fakebin:$PATH" TERM_PROGRAM='' discover_supervisor_target) || rc=$?
     fi
     [ "$rc" = 3 ] || fail "an explicit orca selection ($selection) without an Orca terminal must refuse with status 3, got $rc"
     [ -z "$out" ] || fail "an explicit orca selection ($selection) must print no target, got '$out'"
+    rc=0
+    if [ "$selection" = env ]; then
+      out=$(PATH="$dir/fakebin:$PATH" FM_BACKEND=orca TERM_PROGRAM='' discover_supervisor_backend) || rc=$?
+    else
+      out=$(PATH="$dir/fakebin:$PATH" TERM_PROGRAM='' discover_supervisor_backend) || rc=$?
+      rm -f "$dir/config/backend"
+    fi
+    [ "$rc" = 3 ] && [ -z "$out" ] || fail "an explicit orca selection ($selection) must refuse the backend with status 3 and no name, got $rc '$out'"
   done
   assert_contains "$(FM_BACKEND=orca TERM_PROGRAM='' fm_supervisor_orca_refusal)" "backend orca is selected but this process runs in no Orca terminal" \
     "the refusal must name the missing Orca terminal"
@@ -3612,6 +3653,7 @@ test_discover_supervisor_orca_terminal() {
   mkdir -p "$dir/config"
   FM_HOME="$dir" FM_BACKEND_CONFIG_DIR="$dir/config" FM_BACKEND='' ZELLIJ='' \
     FM_SUPERVISOR_TARGET='' FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' \
+    TERM_PROGRAM='' ORCA_TERMINAL_HANDLE='' \
     orca_discovery_cases "$dir"
   pass "discover_supervisor_*: an Orca terminal resolves after env, tmux, herdr, rex, and T3; an Orca home without one refuses instead of falling back to firstmate:0"
 }
@@ -3762,6 +3804,7 @@ test_discover_supervisor_t3code_after_env_tmux_and_herdr() {
     t3_discovery_stub
     export FM_FAKE_T3_CALLS="$dir/calls" FM_FAKE_T3_THREAD=thread-captain
     export FM_HOME="$dir" FM_BACKEND_CONFIG_DIR="$dir/config" FM_T3CODE_ORIGIN=http://127.0.0.1:9 FM_BACKEND=
+    export TERM_PROGRAM='' ORCA_TERMINAL_HANDLE=''
     local out
     if out=$(FM_SUPERVISOR_TARGET='' FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' discover_supervisor_target); then
       fail "T3 supervisor discovery must require explicit backend selection"
