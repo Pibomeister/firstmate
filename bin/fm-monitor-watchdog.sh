@@ -18,8 +18,9 @@
 # budget file. A corrupt budget file is exhausted with reason=corrupt unless a
 # healthy watcher is already present, in which case the file is dropped with no
 # page. A save or marker write failure sets an in-process hold: the guard idles,
-# pages once per process, prints at most once per 60 seconds, and clears the
-# hold on a healthy watcher or a process restart. A directory at the marker path
+# pages once per hold, prints at most once per 60 seconds, and clears the
+# hold on a healthy watcher or a process restart. A healthy watcher reports
+# cleared when that hold had paged. A directory at the marker path
 # is a write failure. now < window_start does not expire the window. FM_TEST_SEAM=1
 # skips the backoff sleep unless FM_BUDGET_TEST_DELAY is set. FM_NOW pins fm_now
 # under that seam.
@@ -264,6 +265,14 @@ budget_load() {
   BUDGET_WINDOW_START=$window_start
 }
 
+budget_clear_hold() {
+  if [ "$BUDGET_HOLD_PAGED" = 1 ]; then
+    budget_report cleared || true
+  fi
+  BUDGET_HOLD=
+  BUDGET_HOLD_PAGED=
+}
+
 budget_hold() {
   local msg=${1:-watchdog: cannot persist restart budget}
   BUDGET_HOLD=persist-failed
@@ -277,8 +286,10 @@ budget_hold() {
 
 budget_save() {
   local tmp
-  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_BUDGET_SAVE_FAIL:-}" = 1 ]; then
-    return 1
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    if [ "${FM_BUDGET_SAVE_FAIL:-}" = 1 ] || [ -f "$STATE/.budget-save-fail" ]; then
+      return 1
+    fi
   fi
   if [ -e "$BUDGET" ] && [ ! -f "$BUDGET" ]; then
     return 1
@@ -337,7 +348,7 @@ budget_report() {
 }
 
 budget_reset() {
-  BUDGET_HOLD=
+  budget_clear_hold
   if [ -f "$ESCALATED" ]; then
     if ! budget_report cleared; then
       budget_note 'watchdog: could not close restart-budget incident' rate
@@ -384,19 +395,16 @@ budget_exhaust() {
   fi
   now=$(fm_now) || now=0
   now=$(budget_uint "$now") || now=0
-  if [ "$BUDGET_HOLD_PAGED" != 1 ]; then
-    case "$reason" in
-      corrupt)
-        budget_note 'watchdog: budget file corrupt' once
-        budget_report budget-exhausted "monitor restart budget corrupt for $FM_HOME" || true
-        ;;
-      *)
-        echo 'watchdog: restart budget exhausted' >&2
-        budget_report budget-exhausted "monitor restart budget exhausted for $FM_HOME" || true
-        ;;
-    esac
-    BUDGET_HOLD_PAGED=1
-  fi
+  case "$reason" in
+    corrupt)
+      budget_note 'watchdog: budget file corrupt' once
+      budget_report budget-exhausted "monitor restart budget corrupt for $FM_HOME" || true
+      ;;
+    *)
+      echo 'watchdog: restart budget exhausted' >&2
+      budget_report budget-exhausted "monitor restart budget exhausted for $FM_HOME" || true
+      ;;
+  esac
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_BUDGET_CRASH_AT:-}" = after-report ]; then
     echo 'watchdog: crash after exhaustion report' >&2
     exit 1
@@ -439,7 +447,7 @@ budget_should_arm() {
   budget_enabled || return 0
   if [ -n "$BUDGET_HOLD" ]; then
     if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
-      BUDGET_HOLD=
+      budget_clear_hold
     else
       budget_note 'watchdog: cannot persist restart budget' rate
       return 1
@@ -452,7 +460,7 @@ budget_should_arm() {
   budget_load || rc=$?
   case "$rc" in
     1)
-      budget_note 'watchdog: cannot persist restart budget' rate
+      budget_hold
       return 1
       ;;
     2)
@@ -487,7 +495,7 @@ budget_after_unhealthy() {
   budget_load || rc=$?
   case "$rc" in
     1)
-      budget_note 'watchdog: cannot persist restart budget' rate
+      budget_hold
       return 1
       ;;
     2)
