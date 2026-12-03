@@ -1,4 +1,4 @@
-1..29
+1..30
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
@@ -84,6 +84,8 @@ ok - step records: UPDATE step_results SET approval_reason='approved failing tes
 ok - step records: DELETE FROM step_results WHERE run_id='run-1'
 ok - missing step records
 ok - merge review not configured
+ok - current no-mistakes approval_reason schema passes
+ok - old no-mistakes schema lacks approval_reason
 ok - unquoted TOON run ID binds to the same run
 ok - quoted TOON head SHA binds to the same commit
 ok - hold comment 'Hold.'
@@ -109,4 +111,3 @@ ok - merge-queue placement has a distinct verdict and exit code
 ok - cancelled queue after a successful helper response refuses
 ok - queue that lands before readback reports merged
 FM_TEST_COMPLETE
-bash tests/fm-merge-gate.test.sh  19.13s user 22.22s system 36% cpu 1:54.74 total

@@ -1,0 +1,8 @@
+$ FM_HOME=<fresh lab home> bin/fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
+merge-gate: refused merge-gate config absent
+exit=1
+$ ls data/bug-bot/handoff (switch file present?)
+ls: /var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T//fm-lab.QkZzr2/data/bug-bot/handoff: No such file or directory
+$ bin/fm-merge-gate.sh ENG-4619   # wrong arity
+merge-gate: refused usage: fm-merge-gate.sh <ticket-id> <PR URL>
+exit=1
