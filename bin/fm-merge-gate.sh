@@ -23,9 +23,10 @@
 # wait for credential isolation and a trusted evidence producer.
 #
 # This entrypoint reads the PR and human vetoes live, then reads changed files
-# from GitHub's immutable base-SHA...head-SHA comparison (a PR behind its base
-# refuses, since its evidence was not gathered on the current base; rebase and
-# re-validate); resolves the PR's no-mistakes run through its CLI; requires exact-head
+# from GitHub's immutable base-SHA...head-SHA comparison. The captured base
+# SHA must also equal the live base-branch tip before and after policy checks;
+# a behind-base PR refuses until it is rebased and re-validated. The gate
+# resolves the PR's no-mistakes run through its CLI; requires exact-head
 # merge-review PASS; then re-reads mutable policy and vetoes immediately before
 # calling fm-pr-merge.sh with --expected-head. That helper repeats its own live
 # checks and submits --match-head-commit. A remote veto after the final local
@@ -180,6 +181,15 @@ PR_API="/repos/$REPO/pulls/$PR_NUMBER"
 pr=$(api_read "$PR_API") || refuse 'PR read failed'
 BASE_SHA=$(printf '%s' "$pr" | jq -r '.base.sha // empty')
 [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse 'invalid PR base head'
+BASE_PATH=$(printf '%s' "$BASE_BRANCH" | jq -sRr @uri)
+read_live_base_tip() {
+  local branch tip
+  branch=$(api_read "/repos/$REPO/branches/$BASE_PATH") || refuse 'live base branch unreadable'
+  tip=$(printf '%s' "$branch" | jq -r '.commit.sha // empty')
+  [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || refuse 'live base branch unreadable'
+  [ "$tip" = "$BASE_SHA" ] || refuse "base moved, rebase and re-validate live=$tip expected=$BASE_SHA"
+}
+read_live_base_tip
 pr_shape() {
   jq -e --arg head "$HEAD" --arg id "$TICKET_ID" --arg base "$BASE_BRANCH" --arg base_sha "$BASE_SHA" --arg close "$CLOSE_WORD" '
     .state == "open" and .draft == false and .mergeable == true and
@@ -291,6 +301,7 @@ now=$(read_switch)
 pr=$(api_read "$PR_API") || refuse 'final PR read failed'
 printf '%s' "$pr" | pr_shape || refuse 'final PR head, shape, or hold changed'
 read_vetoes || refuse 'final human review or hold veto'
+read_live_base_tip
 now=$(read_switch)
 [ "$now" = "$switch" ] || refuse 'automerge changed before merge'
 [ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'

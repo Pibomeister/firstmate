@@ -68,6 +68,7 @@ for arg in "$@"; do
 done
 for arg in "$@"; do case "$arg" in /repos/*) path=$arg ;; esac; done
 case "$path" in
+  */branches/*) printf '{"commit":{"sha":"%s"}}\n' "$(cat "$FM_TEST_CASE/base-tip")" ;;
   */compare/*)
     if [ -f "$FM_TEST_CASE/pinned-compare.json" ]; then
       cat "$FM_TEST_CASE/pinned-compare.json"
@@ -102,6 +103,7 @@ case "$path" in
         off) printf 'off\n' > "$FM_TEST_CASE/home/data/bug-bot/handoff/automerge" ;;
         config) printf ' ' >> "$FM_TEST_CASE/home/config/merge-gate.json" ;;
         record) printf ' ' >> "$FM_TEST_CASE/home/data/bug-bot/handoff/merge/TKT-1.json" ;;
+        base-tip) printf '%s\n' cccccccccccccccccccccccccccccccccccccccc > "$FM_TEST_CASE/base-tip" ;;
       esac
     fi
     if [ -e "$FM_TEST_CASE/merge-calls" ] && [ -e "$FM_TEST_CASE/merge-failed-merged-no-live-state" ]; then
@@ -123,6 +125,7 @@ SH
   chmod +x "$dir/bin"/*.sh "$dir/fakebin"/*
   printf 'green\n' > "$dir/home/data/bug-bot/handoff/automerge"
   printf '%s\n' "$BASE_HEAD" > "$dir/base-head"
+  printf '%s\n' "$BASE_HEAD" > "$dir/base-tip"
   printf 'mode=no-mistakes\nbranch=fm/TKT-1-colors\npr=%s\n' "$URL" > "$dir/home/state/task-1.meta"
   printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$HEAD" > "$dir/home/data/task-1/verify.json"
   hash=$(shasum -a 256 "$dir/home/data/task-1/verify.json" | awk '{print $1}')
@@ -253,6 +256,18 @@ JSON
   dir=$(make_case incomplete-compare)
   printf '{"status":"ahead","merge_base_commit":{"sha":"%s"},"files":[]}\n' "$BASE_HEAD" > "$dir/pinned-compare.json"
   expect_refusal "$dir" 'pinned compare must contain every changed file' 'incomplete pinned comparison'
+}
+
+test_live_base_tip_stays_bound() {
+  local dir; dir=$(make_case live-base-matches)
+  run_gate "$dir" || fail "matching live base tip should pass: $(cat "$dir/output")"
+  pass 'matching live base tip passes'
+  dir=$(make_case live-base-advanced)
+  printf '%s\n' "$OTHER_HEAD" > "$dir/base-tip"
+  expect_refusal "$dir" 'advanced live base tip' 'base moved, rebase and re-validate'
+  dir=$(make_case live-base-moves-during-gate)
+  printf 'base-tip\n' > "$dir/race-late"
+  expect_refusal "$dir" 'live base tip moving during gate' 'base moved, rebase and re-validate'
 }
 
 test_low_yellow_boundaries() {
@@ -677,6 +692,7 @@ fm_test_run \
   test_red_and_stop_refuse \
   test_red_path_and_rename_refuse \
   test_file_policy_uses_pinned_compare \
+  test_live_base_tip_stays_bound \
   test_low_yellow_boundaries \
   test_head_pipeline_and_review_refuse \
   test_draft_hold_and_late_off_refuse \
