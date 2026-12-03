@@ -86,6 +86,8 @@
 #                       unknown, and always unknown while a state or config directory
 #                       override is in use; no window size is ever assumed
 #   tasks[]           one row per snapshot task id, sorted by id
+#                     Local reads preserve the exact worktree pathname.
+#                     A NUL in the pathname leaves the task unread.
 #     id
 #     terminal          {backend, target, exists} from snapshot endpoint
 #                       (a remote task's worktree path names its own host, so it
@@ -93,6 +95,8 @@
 #                       last_commit, last_push and no_mistakes_run are unknown)
 #     session           {id} from the worktree's one Claude transcript written since
 #                       the spawn_gen epoch; unknown with no such transcript or epoch,
+#                       or when the path contains control characters that make the
+#                       Claude directory slug unsafe for transcript attribution,
 #                       and "ambiguous transcript" when more than one qualifies, which
 #                       also blanks last_turn and used_tokens; context_left.remaining
 #                       and a terminal last_output_time stay, and last_output_time
