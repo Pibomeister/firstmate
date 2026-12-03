@@ -57,6 +57,15 @@ fm_merge_gate_vetoes() { # <owner/repo> <PR number>
     || { FM_MERGE_GATE_ERROR='human review or hold veto'; return 1; }
 }
 
+fm_merge_gate_hold_labels() { # <owner/repo> <PR number> <head>
+  local pr
+  pr=$(gh api --hostname github.com "/repos/$1/pulls/$2" 2>/dev/null) \
+    || { FM_MERGE_GATE_ERROR='final PR head, shape, or hold changed'; return 1; }
+  printf '%s' "$pr" | jq -e --arg head "$3" '
+    .head.sha == $head and ((.labels // []) | all(.name | test("\\bhold\\b"; "i") | not))
+  ' >/dev/null 2>&1 || { FM_MERGE_GATE_ERROR='final PR head, shape, or hold changed'; return 1; }
+}
+
 fm_merge_gate_pipeline_evidence() { # <db> <run> <branch> <head> <PR URL>
   local db=$1 run=$2 branch=$3 head=$4 url=$5 evidence ready count ci_running unfinished waived
   [ -f "$db" ] || { FM_MERGE_GATE_ERROR='no-mistakes step records unreadable'; return 1; }
@@ -86,9 +95,19 @@ fm_merge_gate_hash_matches() { # <path> <expected hash>
 fm_merge_gate_pre_submit() { # <switch> <value> <config> <config-hash> <record> <record-hash> <receipt> <receipt-hash> <repo> <PR number> <head> <db> <run> <branch> <PR URL>
   local switch_path=$1 value=$2 config=$3 config_hash=$4 record=$5 record_hash=$6
   local receipt=$7 receipt_hash=$8 repo=$9 number=${10} head=${11} db=${12}
-  local run=${13} branch=${14} url=${15}
+  local run=${13} branch=${14} url=${15} config_read snapshot_hash
   FM_MERGE_GATE_ERROR=
-  fm_merge_gate_required_checks "$repo" "$head" "$config" || return 1
+  config_read=$(mktemp "${TMPDIR:-/tmp}/fm-merge-config.XXXXXX" 2>/dev/null) \
+    || { FM_MERGE_GATE_ERROR='merge-gate config snapshot unavailable'; return 1; }
+  cp "$config" "$config_read" 2>/dev/null \
+    || { rm -f "$config_read"; FM_MERGE_GATE_ERROR='merge-gate config unreadable'; return 1; }
+  snapshot_hash=$(shasum -a 256 "$config_read" 2>/dev/null | awk '{print $1}') \
+    || { rm -f "$config_read"; FM_MERGE_GATE_ERROR='merge-gate config unreadable'; return 1; }
+  [ "$snapshot_hash" = "$config_hash" ] \
+    || { rm -f "$config_read"; FM_MERGE_GATE_ERROR='merge-gate config changed before merge'; return 1; }
+  if ! fm_merge_gate_required_checks "$repo" "$head" "$config_read"; then rm -f "$config_read"; return 1; fi
+  rm -f "$config_read"
+  fm_merge_gate_hold_labels "$repo" "$number" "$head" || return 1
   fm_merge_gate_vetoes "$repo" "$number" || { FM_MERGE_GATE_ERROR='final human review or hold veto'; return 1; }
   fm_merge_gate_read_switch "$switch_path" || return 1
   [ "$FM_MERGE_GATE_SWITCH" != off ] || { FM_MERGE_GATE_ERROR='automerge off'; return 1; }

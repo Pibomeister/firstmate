@@ -323,6 +323,8 @@ merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPEC
 readback="the merge command for $PR_URL failed, but the pull request reads back as state="
 rest_readable=false
 if [ "$merge_status" -ne 0 ]; then
+  grep -Fqx 'fm-pr-merge: forge submission attempted' <<< "$merged" \
+    || refuse 'pinned merge command refused before submission'
   if outcome_pr=$(api_read "$PR_API"); then
     rest_readable=true
     actual_head=$(printf '%s' "$outcome_pr" | jq -r '.head.sha // empty')

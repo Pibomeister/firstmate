@@ -41,6 +41,11 @@ SH
 printf '%s\n' "$*" >> "$FM_TEST_CASE/merge-calls"
 printf '%s\n' "$@" > "$FM_TEST_CASE/merge-argv"
 printf '%s\n' "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256:-}" > "$FM_TEST_CASE/merge-env"
+if [ -e "$FM_TEST_CASE/merge-pre-submit-refused" ]; then
+  echo 'fm-pr-merge: pre-submission refusal' >&2
+  exit 1
+fi
+echo 'fm-pr-merge: forge submission attempted' >&2
 if [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
   echo 'gh: merge request failed' >&2
   echo "actionable: the merge command for $2 failed, but the pull request reads back as state=MERGED, merged=true, isInMergeQueue=false" >&2
@@ -996,6 +1001,16 @@ test_failed_merge_queue_needs_live_confirmation() {
   pass "${FUNCNAME[0]}"
 }
 
+test_pre_submission_refusal_never_reports_queue() {
+  local dir rc; dir=$(make_case pre-submit-refusal-with-concurrent-queue)
+  touch "$dir/merge-pre-submit-refused" "$dir/queue-live-true"
+  run_gate "$dir"
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "pre-submission refusal was reported as queued: exit=$rc output=$(cat "$dir/output")"
+  [ "$(cat "$dir/output")" = 'merge-gate: refused pinned merge command refused before submission' ] || fail "pre-submission refusal verdict: $(cat "$dir/output")"
+  pass "${FUNCNAME[0]}"
+}
+
 test_gh_api_uses_canonical_host() {
   local dir; dir=$(make_case canonical-host)
   touch "$dir/require-canonical-host"
@@ -1010,6 +1025,7 @@ fm_test_run \
   test_failed_merge_without_helper_marker_reads_back \
   test_failed_merge_on_replaced_head_refuses \
   test_failed_merge_queue_needs_live_confirmation \
+  test_pre_submission_refusal_never_reports_queue \
   test_gh_api_uses_canonical_host \
   test_absent_switch_refuses \
   test_absent_config_refuses \

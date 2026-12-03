@@ -39,6 +39,7 @@ FJ_STALE_HEAD=dddddddddddddddddddddddddddddddddddddddd
 
 JQ_BIN=$(command -v jq) || fail "these tests read glab's JSON with the real jq, which was not found"
 REAL_MV=$(command -v mv) || fail "these tests need mv to simulate a failed poll publish"
+REAL_SHASUM=$(command -v shasum) || fail 'these tests need shasum for merge evidence'
 
 # Build a fresh sandbox for one test case: a state dir with task metadata and a
 # directory for its forge-command mocks. Echoes the case directory.
@@ -182,6 +183,12 @@ SH
   cat > "$case_dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
+view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+printf '%s\n' "${GH_HOST:-}" >> "$view_dir/github-hosts"
+if [ -f "$view_dir/require-canonical-host" ] && [ "${GH_HOST:-}" != github.com ]; then
+  echo 'error: wrong GitHub host' >&2
+  exit 1
+fi
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
@@ -344,6 +351,9 @@ case "${1:-} ${2:-}" in
       *" /repos/"*"/pulls/"*"/comments?"*)
         cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-inline.json"
         exit $? ;;
+      *" /repos/"*"/pulls/"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-pr.json"
+        exit $? ;;
       *" repos/"*"/compare/"*)
         view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
         [ ! -e "$view_dir/review-compare-fail" ] || exit 1
@@ -407,6 +417,7 @@ case "${1:-} ${2:-}" in
             record) printf 'changed\n' >> "$view_dir/home/data/bug-bot/handoff/merge/TKT-1.json" ;;
             check) jq '.check_runs[0].conclusion="neutral"' "$view_dir/github-runs.json" > "$view_dir/runs.tmp" && mv "$view_dir/runs.tmp" "$view_dir/github-runs.json" ;;
             hold) printf '[{"body":"hold","user":{"type":"User"}}]\n' > "$view_dir/github-comments.json" ;;
+            label) jq '.labels=[{"name":"hold"}]' "$view_dir/github-pr.json" > "$view_dir/pr.tmp" && mv "$view_dir/pr.tmp" "$view_dir/github-pr.json" ;;
             run) sqlite3 "$NM_HOME/state.sqlite" "UPDATE runs SET status='cancelled' WHERE id='run-1'" ;;
           esac
           rm "$view_dir/automerge-flip-during-base-tip"
@@ -851,6 +862,9 @@ run_pr_merge() {
   FM_TEST_AWAY_MUTATE_RC="$case_dir/away-mutate-rc" \
   FM_TEST_AWAY_WORDS_AT_MERGE="$case_dir/away-words-at-merge" \
   FM_TEST_REAL_MV="$REAL_MV" \
+  FM_TEST_REAL_SHASUM="$REAL_SHASUM" \
+  FM_TEST_REAL_JQ="$JQ_BIN" \
+  FM_TEST_CASE="$case_dir" \
   FM_TEST_GLAB_LOG="$case_dir/glab.log" \
   FM_TEST_GLAB_JSON="$case_dir/mr.json" \
   FM_TEST_TEA_LOG="$case_dir/tea.log" \
@@ -2935,6 +2949,7 @@ prepare_automerge_case() {
   printf '[]\n' > "$case_dir/github-reviews.json"
   printf '[]\n' > "$case_dir/github-comments.json"
   printf '[]\n' > "$case_dir/github-inline.json"
+  printf '{"head":{"sha":"%s"},"labels":[]}\n' "$head" > "$case_dir/github-pr.json"
   base_sha=$(git -C "$case_dir/wt" rev-parse origin/main)
   sqlite3 "$case_dir/nm/state.sqlite" "CREATE TABLE runs (id TEXT, status TEXT, branch TEXT, head_sha TEXT, pr_url TEXT, review_approved_head_sha TEXT, last_pushed_sha TEXT, last_pushed_at INTEGER, ci_ready_at INTEGER);
     INSERT INTO runs VALUES ('run-1','running','fm/TKT-1-colors','$head','https://github.com/example/repo/pull/201','$head','$head',100,200);
@@ -2976,8 +2991,9 @@ test_automerge_helper_boundary_refuses_stale_evidence() {
   run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "automerge boundary clean case: $(cat "$case_dir/stderr")"
   assert_grep 'pr merge' "$case_dir/gh.log" 'clean automerge boundary did not submit a merge'
+  assert_grep 'fm-pr-merge: forge submission attempted' "$case_dir/stderr" 'clean automerge boundary did not report its forge attempt'
   for kind in retarget base-tip switch-extra-newline run-cancel receipt switch-during-base \
-    config-during-base record-during-base check-neutral human-hold run-during-base wrong-landed-head; do
+    config-during-base record-during-base check-neutral human-hold hold-label run-during-base wrong-landed-head; do
     case_dir=$(make_case "automerge-boundary-$kind")
     prepare_automerge_case "$case_dir" "$head"
     case "$kind" in
@@ -2991,6 +3007,7 @@ test_automerge_helper_boundary_refuses_stale_evidence() {
       record-during-base) printf 'record\n' > "$case_dir/automerge-flip-during-base-tip" ;;
       check-neutral) printf 'check\n' > "$case_dir/automerge-flip-during-base-tip" ;;
       human-hold) printf 'hold\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      hold-label) printf 'label\n' > "$case_dir/automerge-flip-during-base-tip" ;;
       run-during-base) printf 'run\n' > "$case_dir/automerge-flip-during-base-tip" ;;
       wrong-landed-head) printf '%s\n' cccccccccccccccccccccccccccccccccccccccc > "$case_dir/github-landed-head" ;;
     esac
@@ -3002,8 +3019,11 @@ test_automerge_helper_boundary_refuses_stale_evidence() {
     case "$kind" in
       wrong-landed-head)
         assert_grep 'pr merge' "$case_dir/gh.log" 'wrong-head fixture never reached forge submission'
+        assert_grep 'fm-pr-merge: forge submission attempted' "$case_dir/stderr" 'wrong-head fixture lacks forge-attempt result'
         assert_grep 'merged head differs from reviewed head' "$case_dir/stderr" 'wrong-head fixture refused before the landed-head check' ;;
-      *) assert_no_grep 'pr merge' "$case_dir/gh.log" "$kind reached forge submission" ;;
+      *)
+        assert_no_grep 'pr merge' "$case_dir/gh.log" "$kind reached forge submission"
+        assert_no_grep 'fm-pr-merge: forge submission attempted' "$case_dir/stderr" "$kind falsely reported a forge attempt" ;;
     esac
     if [ -e "$case_dir/automerge-flip-during-base-tip" ]; then
       fail "$kind did not flip evidence during the helper base-tip read"
@@ -3018,10 +3038,67 @@ test_automerge_boundary_does_not_change_ordinary_merge() {
   case_dir=$(make_case ordinary-merge-with-retarget)
   add_gh_mocks "$case_dir" "$head"
   touch "$case_dir/automerge-retarget-after-view"
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 --expected-head "$head" \
+  GH_HOST=enterprise.invalid run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "ordinary merge changed: $(cat "$case_dir/stderr")"
   assert_grep 'pr merge' "$case_dir/gh.log" 'ordinary merge unexpectedly used bug-bot base guard'
+  assert_no_grep 'fm-pr-merge: forge submission attempted' "$case_dir/stderr" 'ordinary caller emitted a bug-bot forge-attempt result'
+  [ "$(sort -u "$case_dir/github-hosts")" = enterprise.invalid ] || fail 'ordinary caller lost its selected GitHub host'
   pass 'ordinary merge behavior is unchanged without bug-bot environment'
+}
+
+test_automerge_pins_canonical_github_host() {
+  local case_dir head
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-canonical-host)
+  prepare_automerge_case "$case_dir" "$head"
+  touch "$case_dir/require-canonical-host"
+  GH_HOST=enterprise.invalid run_automerge_case "$case_dir" "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "automerge did not pin GitHub.com: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" 'canonical-host automerge did not reach forge submission'
+  [ "$(sort -u "$case_dir/github-hosts")" = github.com ] || fail 'automerge GitHub calls did not all use the canonical host'
+  pass 'bug-bot automerge pins GitHub.com without changing ordinary callers'
+}
+
+test_automerge_config_snapshot_keeps_required_checks() {
+  local case_dir head rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-config-snapshot)
+  prepare_automerge_case "$case_dir" "$head"
+  jq '.checks=["ci","integration"]' "$case_dir/home/config/merge-gate.json" > "$case_dir/config.tmp"
+  mv "$case_dir/config.tmp" "$case_dir/home/config/merge-gate.json"
+  cp "$case_dir/home/config/merge-gate.json" "$case_dir/original-config.json"
+  jq --arg head "$head" '.total_count=2 | .check_runs += [{"id":2,"name":"integration","head_sha":$head,"status":"completed","conclusion":"neutral","app":{"id":42}}]' "$case_dir/github-runs.json" > "$case_dir/runs.tmp"
+  mv "$case_dir/runs.tmp" "$case_dir/github-runs.json"
+  cat > "$case_dir/fakebin/shasum" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = "$FM_TEST_CASE/home/config/merge-gate.json" ] && [ -e "$FM_TEST_CASE/restore-config-on-live-hash" ]; then
+    cp "$FM_TEST_CASE/original-config.json" "$arg"
+    rm "$FM_TEST_CASE/restore-config-on-live-hash"
+  fi
+done
+"$FM_TEST_REAL_SHASUM" "$@"
+for arg in "$@"; do
+  case "${arg##*/}" in
+    fm-merge-config.*)
+      if [ -e "$FM_TEST_CASE/swap-config-on-snapshot-hash" ]; then
+        "$FM_TEST_REAL_JQ" '.checks=["ci"]' "$FM_TEST_CASE/home/config/merge-gate.json" > "$FM_TEST_CASE/config.tmp"
+        mv "$FM_TEST_CASE/config.tmp" "$FM_TEST_CASE/home/config/merge-gate.json"
+        mv "$FM_TEST_CASE/swap-config-on-snapshot-hash" "$FM_TEST_CASE/restore-config-on-live-hash"
+      fi ;;
+  esac
+done
+SH
+  chmod +x "$case_dir/fakebin/shasum"
+  touch "$case_dir/swap-config-on-snapshot-hash"
+  set +e
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'transient config must not hide neutral integration check'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'transient config reached forge submission'
+  [ ! -e "$case_dir/swap-config-on-snapshot-hash" ] || fail 'config swap hook did not run'
+  pass 'automerge uses the hashed config snapshot for required checks'
 }
 
 test_automerge_switch_off_during_helper_preflight_refuses() {
@@ -6079,6 +6156,8 @@ test_allow_no_pipeline_is_attended_only_and_gitlab_only
 test_expected_head_matching_reaches_each_forge
 test_automerge_helper_boundary_refuses_stale_evidence
 test_automerge_boundary_does_not_change_ordinary_merge
+test_automerge_pins_canonical_github_host
+test_automerge_config_snapshot_keeps_required_checks
 test_automerge_switch_off_during_helper_preflight_refuses
 test_automerge_record_change_during_helper_preflight_refuses
 test_expected_head_mismatch_refuses_before_merge

@@ -230,10 +230,11 @@
 # home's data/bug-bot/handoff/automerge and FM_PR_MERGE_AUTOMERGE_EXPECTED to
 # the green or green,yellow value it verified. It also passes the SHA-256 of
 # its private config and decision record, the expected base branch and SHA,
-# and the bound no-mistakes run and task branch. Immediately before GitHub's
-# forge merge command, this helper re-reads those files, the live base and run,
-# and refuses any mismatch. After a confirmed merge it checks the landed head.
-# This only applies to the bug-bot caller; the remote API still has a race window.
+# and the bound no-mistakes run and task branch. For that caller only, GH_HOST
+# is pinned to github.com and bin/fm-merge-gate-preconditions.sh rechecks the
+# bound evidence immediately before forge submission. An exact attempt marker
+# distinguishes a pre-submission refusal from an uncertain forge outcome.
+# After a confirmed merge it checks the landed head; remote APIs still race.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
@@ -298,6 +299,11 @@ PR_NUMBER=$FM_PR_NUMBER
 # per-call host handling.
 if [ "$PROVIDER" = github ]; then
   fm_pr_github_host_export "$PR_HOST"
+  if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+    [ "$PR_HOST" = github.com ] || { echo 'error: bug-bot automerge requires github.com' >&2; exit 1; }
+    GH_HOST=github.com
+    export GH_HOST
+  fi
 fi
 # glab resolves the instance from the project URL passed to -R, so the host is
 # rebuilt from the parsed identity rather than read from any ambient default.
@@ -2073,6 +2079,9 @@ case "$PROVIDER" in
       fi
     fi
     merge_status=0
+    if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ]; then
+      printf 'fm-pr-merge: forge submission attempted\n' >&2
+    fi
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
       --match-head-commit "$FM_PR_MERGE_HEAD" \
       "${merge_args[@]+"${merge_args[@]}"}" "$@" 2>&1) || merge_status=$?
