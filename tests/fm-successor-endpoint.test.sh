@@ -516,7 +516,28 @@ test_daemon_served_codex_handoff_uses_verified_launch() {
   fixture=$TMP_ROOT/codex-launch
   install_codex_process_fixture "$fixture"
   ln -s "$fixture/codex" "$fixture/codex-code-mode-host"
-  for mode in success dead missing mismatch read-failure late-read-failure; do
+  mkdir -p "$fixture/node_modules/@openai/codex/bin" "$fixture/node_modules/@openai/codex/vendor/codex"
+  ln -s "$fixture/codex" "$fixture/node_modules/@openai/codex/vendor/codex/codex"
+  cat > "$fixture/node_modules/@openai/codex/bin/codex.js" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const {spawn} = require("child_process");
+const home = process.env.FM_HOME;
+const native = path.join(process.env.FM_CODEX_FIXTURE, "node_modules/@openai/codex/vendor/codex/codex");
+const zero = process.env.FM_CODEX_CASE === "zero-sessions";
+const child = spawn(zero ? "/bin/bash" : native, zero ? [home + "/tool.sh"] : ["resume", "session-B"], {
+  stdio:"inherit", env:{...process.env, FM_TEST_CODEX_BODY:home + "/tool.sh"}
+});
+fs.writeFileSync(home + "/session-B.pid", String(child.pid) + "\n");
+child.on("exit", code => { process.exitCode = code || 0; });
+if (process.env.FM_CODEX_CASE === "two-sessions") {
+  const other = spawn(native, ["resume", "session-C"], {
+    stdio:"inherit", env:{...process.env, FM_TEST_CODEX_BODY:"", CODEX_THREAD_ID:"session-C", CODEX_SESSION_ID:"session-C"}
+  });
+  fs.appendFileSync(process.env.FM_TEST_PIDS, String(other.pid) + "\n");
+}
+JS
+  for mode in success npm-direct zero-sessions two-sessions dead missing mismatch read-failure late-read-failure; do
     home=$(new_home "codex-launch-$mode")
     git init -q "$home"
     mkdir -p "$home/bin"
@@ -558,19 +579,36 @@ sha=$(jq -r .sha256 "$FM_HOME/state/.handoff-pending")
 bash "$ROOT/bin/fm-handoff-ack.sh" "$nonce" "$sha" > "$FM_HOME/ack.out" 2>&1
 printf '%s\n' "$?" > "$FM_HOME/ack.rc"
 touch "$FM_HOME/ack.ready"
+if [ "$FM_CODEX_CASE" = npm-direct ]; then
+  while kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null && [ "$SECONDS" -lt 600 ]; do sleep 1; done
+fi
 SH
     cat > "$home/bin/orca" <<'SH'
 #!/usr/bin/env bash
 set -eu
 case "$1 $2" in
   'agent launch')
-    FM_TEST_CODEX_BODY= CODEX_THREAD_ID=session-B CODEX_SESSION_ID=session-B \
-      "$FM_CODEX_FIXTURE/codex" resume session-B > "$FM_HOME/tui.out" 2>&1 &
-    printf '%s\n' "$!" > "$FM_HOME/session-B.pid"
-    printf '%s\n' "$!" >> "$FM_TEST_PIDS"
-    FM_TEST_CODEX_BODY="$FM_HOME/session-A.sh" "$FM_CODEX_FIXTURE/codex" resume session-A \
-      > "$FM_HOME/daemon.out" 2>&1 &
-    printf '%s\n' "$!" >> "$FM_TEST_PIDS"
+    case "$FM_CODEX_CASE" in
+      npm-direct|zero-sessions|two-sessions)
+        CODEX_THREAD_ID=session-B CODEX_SESSION_ID=session-B \
+          node "$FM_CODEX_FIXTURE/node_modules/@openai/codex/bin/codex.js" > "$FM_HOME/tui.out" 2>&1 &
+        printf '%s\n' "$!" > "$FM_HOME/session-B-root.pid"
+        printf '%s\n' "$!" >> "$FM_TEST_PIDS"
+        FM_TEST_CODEX_BODY= "$FM_CODEX_FIXTURE/codex" resume session-A > "$FM_HOME/daemon.out" 2>&1 &
+        printf '%s\n' "$!" > "$FM_HOME/session-A.pid"
+        printf '%s\n' "$!" >> "$FM_TEST_PIDS"
+        ;;
+      *)
+        FM_TEST_CODEX_BODY= CODEX_THREAD_ID=session-B CODEX_SESSION_ID=session-B \
+          "$FM_CODEX_FIXTURE/codex" resume session-B > "$FM_HOME/tui.out" 2>&1 &
+        printf '%s\n' "$!" > "$FM_HOME/session-B.pid"
+        printf '%s\n' "$!" > "$FM_HOME/session-B-root.pid"
+        printf '%s\n' "$!" >> "$FM_TEST_PIDS"
+        FM_TEST_CODEX_BODY="$FM_HOME/session-A.sh" "$FM_CODEX_FIXTURE/codex" resume session-A \
+          > "$FM_HOME/daemon.out" 2>&1 &
+        printf '%s\n' "$!" >> "$FM_TEST_PIDS"
+        ;;
+    esac
     limit=$((SECONDS + 120))
     while [ ! -e "$FM_HOME/ack.started" ] && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
     [ -e "$FM_HOME/ack.started" ] || exit 1
@@ -595,7 +633,7 @@ case "$1 $2" in
         worktreePath:$wt,executionHostId:"local",agentIdentity:"codex",connected:$connected,writable:$connected}}}'
     ;;
   'diagnostics memory')
-    jq -n --argjson a "$(cat "$FM_HOME/session-A.pid")" --argjson b "$(cat "$FM_HOME/session-B.pid")" \
+    jq -n --argjson a "$(cat "$FM_HOME/session-A.pid")" --argjson b "$(cat "$FM_HOME/session-B-root.pid")" \
       '{ok:true,result:{worktrees:[{sessions:[{sessionId:"pty-A",pid:$a},{sessionId:"pty-B",pid:$b}]}]}}'
     ;;
   'terminal list')
@@ -618,13 +656,17 @@ SH
     [ -e "$home/ack.ready" ] || [ -e "$home/launch.ready" ] \
       || fail "$mode handoff stalled: $(cat "$home/ack.out" "$home/launch.out" 2>/dev/null)"
     wait_ready "$home/ack.ready" "$mode daemon-served acknowledgement"
-    if [ "$mode" = success ]; then
+    if [ "$mode" = success ] || [ "$mode" = npm-direct ]; then
       wait_ready "$home/launch.ready" "daemon-served launch completion"
       assert_equals 0 "$(cat "$home/launch.rc")" "daemon-served launch refused: $(cat "$home/launch.out" "$home/ack.out")"
       assert_equals "$(cat "$home/session-B.pid")" "$(cat "$home/state/.lock")" "the verified B TUI owns the lock"
       assert_equals term_B "$(sidecar_terminal "$home")" "session A is never selected"
       assert_equals session-B "$(head -n 1 "$home/state/.lock-session")" "the trusted B thread is recorded"
       [ -f "$home/state/.handoff-successor" ] || fail "the real launcher did not record completion"
+      if [ "$mode" = npm-direct ]; then
+        assert_equals "$(cat "$home/session-B-root.pid")" "$(ps -o ppid= -p "$(cat "$home/session-B.pid")" | tr -d '[:space:]')" \
+          "the native session must be a child of the real Node npm shim"
+      fi
     else
       [ ! -f "$home/ack.rc" ] || assert_equals 1 "$(cat "$home/ack.rc")" "$mode acknowledgement must refuse"
       kill -TERM "$(cat "$home/launcher.pid")" 2>/dev/null || true
@@ -640,7 +682,7 @@ SH
       [ ! -e "$home/state/$guard" ] && [ ! -L "$home/state/$guard" ] || fail "$mode retained $guard"
     done
   done
-  pass "daemon-served Codex uses its verified launch and refuses dead, missing, mismatched or unreadable endpoints"
+  pass "Codex handoff accepts native and npm sessions and refuses zero, multiple, dead, mismatched or unreadable sessions"
 }
 
 test_orca_discovery_respects_shared_daemon_boundary() {

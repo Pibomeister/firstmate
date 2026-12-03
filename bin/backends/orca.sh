@@ -814,8 +814,9 @@ process.stdout.write(JSON.stringify({terminal:t.handle, pty:t.ptyId, incarnation
   root=$(fm_backend_orca_session_pid "$pty") || return 1
   tree=$(fm_backend_orca_process_tree "$root") || return 1
   while IFS=$'\t' read -r pid comm; do
-    args=$(fm_ps_args "$pid") || return 1
+    args=$(fm_ps_args "$pid") || continue
     if fm_harness_process_matches "$comm" "$args" "$pid" && [ "$FM_HARNESS_IS_CODEX" = 1 ]; then
+      case "${comm##*/}" in node|nodejs) continue ;; esac
       [ -z "$anchor" ] || return 1
       anchor=$pid
     fi
