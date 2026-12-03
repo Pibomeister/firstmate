@@ -71,6 +71,37 @@ fm_handoff_endpoint_handle() {
   printf '%s' "$target"
 }
 
+fm_handoff_orca_successor() {
+  local nonce=${FM_HANDOFF_NONCE:-} claim="$STATE/.handoff-pending" endpoint live anchor context
+  [ -n "$nonce" ] || return 1
+  [ -f "$claim" ] && [ ! -L "$claim" ] || return 2
+  context=$(jq -er '[(.successor_backend // ""), (.successor_harness // "")] | join(":")' "$claim") || return 2
+  [ "$context" = orca:codex ] || return 1
+  case "$nonce" in *[!a-f0-9]*) return 2 ;; esac
+  fm_handoff_claim_live "$nonce" || return 2
+  fm_session_lock_trusted_codex_session_id >/dev/null || return 2
+  endpoint=$(jq -ce '.successor_endpoint | select(type == "object")' "$claim") || return 2
+  local terminal
+  terminal=$(printf '%s' "$endpoint" | jq -er '.terminal | select(type == "string" and test("^[A-Za-z0-9_.:%-]+$"))') || return 2
+  [ -z "${ORCA_TERMINAL_HANDLE:-}" ] || [ "$ORCA_TERMINAL_HANDLE" = "$terminal" ] || return 2
+  fm_supervisor_load_backend && fm_backend_source orca || return 2
+  live=$(fm_backend_orca_handoff_terminal "$terminal" "$FM_HOME") || return 2
+  jq -en --argjson expected "$endpoint" --argjson live "$live" '$expected == $live' >/dev/null || return 2
+  anchor=$(printf '%s' "$live" | jq -er .pid) || return 2
+  fm_handoff_claim_live "$nonce" || return 2
+  printf '%s\t%s' "$terminal" "$anchor"
+}
+
+fm_handoff_anchor_pid() {
+  local proof rc=0
+  proof=$(fm_handoff_orca_successor) || rc=$?
+  case "$rc" in
+    0) printf '%s\n' "${proof#*$'\t'}" ;;
+    1) fm_session_lock_anchor_pid ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_handoff_event() { # <event> <nonce> <attempt> <pid> <handle> <reason>
   local line handle=$5 nonce=$2 pid=$4
   case "$handle" in ''|*[!A-Za-z0-9_.:%-]*) handle=none ;; esac

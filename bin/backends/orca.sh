@@ -794,6 +794,40 @@ emit(["ok", connected, kind, str(t.executionHostId), str(t.ptyId), str(t.worktre
 ' "$terminal" "$rc"
 }
 
+fm_backend_orca_handoff_terminal() {
+  local out info pty root tree pid comm args anchor='' start
+  out=$(FM_ORCA_CLI_CACHE=0 fm_orca_cli terminal show --terminal "$1" --json 2>/dev/null) || return 1
+  info=$(printf '%s' "$out" | node -e '
+const fs = require("fs");
+let d;
+try { d = JSON.parse(fs.readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
+const t = d && d.result && d.result.terminal;
+if (!d || d.ok === false || !t || t.handle !== process.argv[1] || t.worktreePath !== process.argv[2] ||
+    t.executionHostId !== "local" || t.agentIdentity !== "codex" ||
+    t.connected !== true || t.writable !== true) process.exit(1);
+for (const key of ["handle", "ptyId", "incarnationId"]) {
+  if (typeof t[key] !== "string" || !t[key] || /[\x00-\x1f]/.test(t[key])) process.exit(1);
+}
+process.stdout.write(JSON.stringify({terminal:t.handle, pty:t.ptyId, incarnation:t.incarnationId}));
+' "$1" "${2%/}") || return 1
+  pty=$(printf '%s' "$info" | jq -er .pty) || return 1
+  root=$(fm_backend_orca_session_pid "$pty") || return 1
+  tree=$(fm_backend_orca_process_tree "$root") || return 1
+  while IFS=$'\t' read -r pid comm; do
+    args=$(fm_ps_args "$pid") || return 1
+    if fm_harness_process_matches "$comm" "$args" "$pid" && [ "$FM_HARNESS_IS_CODEX" = 1 ]; then
+      [ -z "$anchor" ] || return 1
+      anchor=$pid
+    fi
+  done <<TREE
+$tree
+TREE
+  [ -n "$anchor" ] && fm_harness_pid_alive "$anchor" || return 1
+  start=$(fm_session_process_start "$anchor") || return 1
+  jq -cn --argjson endpoint "$info" --argjson pid "$anchor" --arg start "$start" \
+    '$endpoint + {pid:$pid,start:$start}'
+}
+
 # fm_backend_orca_session_pid: the local process that roots pty session
 # <pty-id>, from Orca's own process sweep. Exit 0 prints the pid; exit 1 means
 # the sweep was read and lists no such session; exit 2 means the sweep could

@@ -190,6 +190,12 @@ fm_supervisor_try_orca_recovery() {
 #      session is named differently). Returns 1 so the caller can warn.
 discover_supervisor_target() {
   local t3_thread recovered rc=0
+  if [ -n "${FM_HANDOFF_NONCE:-}" ] && command -v fm_handoff_orca_successor >/dev/null 2>&1; then
+    recovered=$(fm_handoff_orca_successor) || rc=$?
+    if [ "$rc" -eq 0 ]; then printf '%s' "${recovered%%$'\t'*}"; return 0; fi
+    [ "$rc" -eq 1 ] || return 3
+    rc=0
+  fi
   if [ -n "${FM_SUPERVISOR_TARGET:-}" ]; then
     printf '%s' "$FM_SUPERVISOR_TARGET"
     return 0
@@ -267,6 +273,12 @@ discover_supervisor_t3code_thread() {
 #   6. FM_SUPERVISOR_BACKEND_DEFAULT (tmux) - matches the target fallback. Returns 1.
 discover_supervisor_backend() {
   local rc=0
+  if [ -n "${FM_HANDOFF_NONCE:-}" ] && command -v fm_handoff_orca_successor >/dev/null 2>&1; then
+    fm_handoff_orca_successor >/dev/null || rc=$?
+    if [ "$rc" -eq 0 ]; then printf orca; return 0; fi
+    [ "$rc" -eq 1 ] || return 3
+    rc=0
+  fi
   if [ -n "${FM_SUPERVISOR_BACKEND:-}" ]; then
     printf '%s' "$FM_SUPERVISOR_BACKEND"
     return 0

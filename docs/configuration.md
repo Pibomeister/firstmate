@@ -1021,6 +1021,10 @@ For tmux, accepted targets are `%pane-id`, `@window-id`, `session:@window-id`, a
 For herdr, the target is `"<session>:<pane-id>"`; for Rex it is `<session-uuid>:<block-uuid>`, with both kind prefixes removed; for t3code it is the thread id; and for Orca it is the `term_<uuid>` terminal handle.
 Without overrides, backend detection uses `$TMUX_PANE` first, then `HERDR_ENV=1` with `HERDR_PANE_ID`, then `TERM_PROGRAM=rex` with both `REX_SESSION` and `REX_BLOCK`, then a cwd match over T3's live threads only when T3 Code is explicitly selected, then `TERM_PROGRAM=Orca` with `ORCA_TERMINAL_HANDLE` outside Zellij.
 When that pair is missing on an explicit Orca home, or `TERM_PROGRAM` is Orca and the handle is missing, `bin/fm-supervisor-target-lib.sh` resolves the one local terminal whose session root is in this process's ancestry below any shared Codex daemon, and refuses when that proof is missing, ambiguous, or conflicts with a leftover handle.
+Daemon-served Codex handoffs use the nonce-authenticated launch boundary because the successor terminal is outside the tool shell's ancestry.
+`bin/fm-handoff-launch.sh` binds the launched backend, harness, terminal, PTY, terminal incarnation, and Codex process instance to the pending claim before acknowledgement can proceed.
+Discovery verifies that Orca still reports that same local, connected, writable Codex terminal in this home, and uses its live Codex session process as the shared acknowledgement and lock anchor.
+A missing, dead, replaced, mismatched, or unreadable terminal refuses the handoff; endpoint publication must match the acknowledgement before ownership commits.
 A handle inherited under Zellij or another terminal is not taken from the environment.
 Detection then falls back to `tmux` only off an Orca home.
 T3 discovery requires explicit `FM_BACKEND=t3code` or `config/backend=t3code` and the `config/t3code-token` credential from the [T3 sign-in](t3code-backend.md#sign-in) under the effective config directory before making a T3 call.

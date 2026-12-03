@@ -482,18 +482,25 @@ SH
   pass "unresolved or mismatched handoff publication preserves predecessor ownership and leases"
 }
 
-test_orca_discovery_respects_shared_daemon_boundary() {
-  local home shape root_kind expected_target expected_rc axis out rc
-  home=$(new_home daemon-boundary)
-  cat > "$home/codex.c" <<'C'
+install_codex_process_fixture() {
+  mkdir -p "$1"
+  cat > "$1/codex.c" <<'C'
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <signal.h>
 int main(void) {
+  const char *body = getenv("FM_TEST_CODEX_BODY");
+  if (!body || !*body) {
+    const char *suite = getenv("FM_TEST_SUITE_PID");
+    pid_t owner = suite ? (pid_t)atoi(suite) : getppid();
+    for (int seconds = 0; seconds < 600 && kill(owner, 0) == 0; seconds++) sleep(1);
+    return 0;
+  }
   pid_t child = fork();
   if (child < 0) return 1;
   if (!child) {
-    execl("/bin/bash", "bash", getenv("FM_TEST_CODEX_BODY"), (char *)0);
+    execl("/bin/bash", "bash", body, (char *)0);
     _exit(127);
   }
   int status;
@@ -501,7 +508,145 @@ int main(void) {
   return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 C
-  cc "$home/codex.c" -o "$home/codex" || fail "cannot compile the daemon argv fixture"
+  cc "$1/codex.c" -o "$1/codex" || fail "cannot compile the daemon argv fixture"
+}
+
+test_daemon_served_codex_handoff_uses_verified_launch() {
+  local fixture home mode guard limit
+  fixture=$TMP_ROOT/codex-launch
+  install_codex_process_fixture "$fixture"
+  ln -s "$fixture/codex" "$fixture/codex-code-mode-host"
+  for mode in success dead missing mismatch read-failure late-read-failure; do
+    home=$(new_home "codex-launch-$mode")
+    git init -q "$home"
+    mkdir -p "$home/bin"
+    printf 'orca\n' > "$home/config/backend"
+    printf 'handoff\n' > "$home/handoff.md"
+    printf '#!/bin/sh\nexit 1\n' > "$home/bin/quota-axi"
+    chmod +x "$home/bin/quota-axi"
+    cat > "$home/launch-holder.sh" <<'SH'
+#!/usr/bin/env bash
+export CLAUDE_CODE_SESSION_ID=launch-predecessor CLAUDE_PID=$$
+bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/lock.out" 2>&1 || exit 1
+printf '%s\n' "$$" > "$FM_HOME/holder.pid"
+cp "$FM_HOME/state/.lock-session" "$FM_HOME/session.before"
+printf 'holder=%s\n' "$$" > "$FM_HOME/state/.lease-task-a"
+cp "$FM_HOME/state/.lease-task-a" "$FM_HOME/lease.before"
+bash "$ROOT/bin/fm-handoff-launch.sh" --harness codex "$FM_HOME/handoff.md" > "$FM_HOME/launch.out" 2>&1 &
+printf '%s\n' "$!" > "$FM_HOME/launcher.pid"
+wait "$!"
+printf '%s\n' "$?" > "$FM_HOME/launch.rc"
+touch "$FM_HOME/launch.ready"
+while kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null && [ "$SECONDS" -lt 600 ]; do sleep 1; done
+SH
+    cat > "$home/session-A.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$PPID" > "$FM_HOME/session-A.pid"
+FM_TEST_CODEX_BODY="$FM_HOME/host.sh" "$FM_CODEX_FIXTURE/codex" app-server --listen unix:// --managed-daemon
+SH
+    cat > "$home/host.sh" <<'SH'
+#!/usr/bin/env bash
+FM_TEST_CODEX_BODY="$FM_HOME/tool.sh" "$FM_CODEX_FIXTURE/codex-code-mode-host"
+SH
+    cat > "$home/tool.sh" <<'SH'
+#!/usr/bin/env bash
+export CODEX_THREAD_ID=session-B CODEX_SESSION_ID=session-B
+unset ORCA_TERMINAL_HANDLE TERM_PROGRAM CLAUDE_PID CLAUDE_CODE_SESSION_ID
+touch "$FM_HOME/ack.started"
+nonce=$(jq -r .nonce "$FM_HOME/state/.handoff-pending")
+sha=$(jq -r .sha256 "$FM_HOME/state/.handoff-pending")
+bash "$ROOT/bin/fm-handoff-ack.sh" "$nonce" "$sha" > "$FM_HOME/ack.out" 2>&1
+printf '%s\n' "$?" > "$FM_HOME/ack.rc"
+touch "$FM_HOME/ack.ready"
+SH
+    cat > "$home/bin/orca" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$1 $2" in
+  'agent launch')
+    FM_TEST_CODEX_BODY= CODEX_THREAD_ID=session-B CODEX_SESSION_ID=session-B \
+      "$FM_CODEX_FIXTURE/codex" resume session-B > "$FM_HOME/tui.out" 2>&1 &
+    printf '%s\n' "$!" > "$FM_HOME/session-B.pid"
+    printf '%s\n' "$!" >> "$FM_TEST_PIDS"
+    FM_TEST_CODEX_BODY="$FM_HOME/session-A.sh" "$FM_CODEX_FIXTURE/codex" resume session-A \
+      > "$FM_HOME/daemon.out" 2>&1 &
+    printf '%s\n' "$!" >> "$FM_TEST_PIDS"
+    limit=$((SECONDS + 120))
+    while [ ! -e "$FM_HOME/ack.started" ] && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
+    [ -e "$FM_HOME/ack.started" ] || exit 1
+    printf '%s\n' '{"ok":true,"result":{"outcome":{"kind":"terminal","handle":"term_B"}}}'
+    ;;
+  'terminal show')
+    [ "${4:-}" = term_B ] || exit 91
+    count=0
+    [ ! -f "$FM_HOME/shows" ] || count=$(cat "$FM_HOME/shows")
+    count=$((count + 1)); printf '%s\n' "$count" > "$FM_HOME/shows"
+    case "$FM_CODEX_CASE:$count" in
+      read-failure:2|late-read-failure:6) touch "$FM_HOME/read.failed"; exit 1 ;;
+    esac
+    case "$FM_CODEX_CASE" in
+      missing) printf '%s\n' '{"ok":false,"error":{"code":"terminal_handle_stale"}}'; exit 1 ;;
+      dead) connected=false; handle=term_B ;;
+      mismatch) connected=true; handle=term_A ;;
+      *) connected=true; handle=term_B ;;
+    esac
+    jq -n --arg handle "$handle" --arg wt "$FM_HOME" --argjson connected "$connected" \
+      '{ok:true,result:{terminal:{handle:$handle,ptyId:"pty-B",incarnationId:"incarnation-B",
+        worktreePath:$wt,executionHostId:"local",agentIdentity:"codex",connected:$connected,writable:$connected}}}'
+    ;;
+  'diagnostics memory')
+    jq -n --argjson a "$(cat "$FM_HOME/session-A.pid")" --argjson b "$(cat "$FM_HOME/session-B.pid")" \
+      '{ok:true,result:{worktrees:[{sessions:[{sessionId:"pty-A",pid:$a},{sessionId:"pty-B",pid:$b}]}]}}'
+    ;;
+  'terminal list')
+    printf '%s\n' '{"ok":true,"result":{"truncated":false,"totalCount":2,"terminals":[{"handle":"term_A","ptyId":"pty-A","executionHostId":"local"},{"handle":"term_B","ptyId":"pty-B","executionHostId":"local"}]}}'
+    ;;
+  *) exit 91 ;;
+esac
+SH
+    chmod +x "$home/bin/orca"
+    env -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u FM_HANDOFF_NONCE -u FM_SESSION_ENDPOINT_META \
+      -u FM_SUPERVISOR_TARGET -u FM_SUPERVISOR_BACKEND -u TMUX_PANE -u ZELLIJ \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_ROOT_OVERRIDE="$ROOT" FM_CONFIG_OVERRIDE="$home/config" \
+      ROOT="$ROOT" FM_CODEX_FIXTURE="$fixture" FM_CODEX_CASE="$mode" FM_TEST_PIDS="$PIDS" \
+      FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS=600 FM_HANDOFF_CLOSE_RECORD_WAIT_SECS=0 \
+      TERM_PROGRAM=Orca ORCA_TERMINAL_HANDLE=term_pred PATH="$home/bin:$FAKEBIN:$PATH" \
+      claude "$home/launch-holder.sh" &
+    printf '%s\n' "$!" >> "$PIDS"
+    limit=$((SECONDS + 180))
+    while [ ! -e "$home/ack.ready" ] && [ ! -e "$home/launch.ready" ] && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
+    [ -e "$home/ack.ready" ] || [ -e "$home/launch.ready" ] \
+      || fail "$mode handoff stalled: $(cat "$home/ack.out" "$home/launch.out" 2>/dev/null)"
+    wait_ready "$home/ack.ready" "$mode daemon-served acknowledgement"
+    if [ "$mode" = success ]; then
+      wait_ready "$home/launch.ready" "daemon-served launch completion"
+      assert_equals 0 "$(cat "$home/launch.rc")" "daemon-served launch refused: $(cat "$home/launch.out" "$home/ack.out")"
+      assert_equals "$(cat "$home/session-B.pid")" "$(cat "$home/state/.lock")" "the verified B TUI owns the lock"
+      assert_equals term_B "$(sidecar_terminal "$home")" "session A is never selected"
+      assert_equals session-B "$(head -n 1 "$home/state/.lock-session")" "the trusted B thread is recorded"
+      [ -f "$home/state/.handoff-successor" ] || fail "the real launcher did not record completion"
+    else
+      [ ! -f "$home/ack.rc" ] || assert_equals 1 "$(cat "$home/ack.rc")" "$mode acknowledgement must refuse"
+      kill -TERM "$(cat "$home/launcher.pid")" 2>/dev/null || true
+      wait_ready "$home/launch.ready" "$mode launch refusal"
+      assert_equals 1 "$(cat "$home/launch.rc")" "$mode launcher must refuse"
+      assert_equals "$(cat "$home/holder.pid")" "$(cat "$home/state/.lock")" "$mode keeps the predecessor lock"
+      cmp -s "$home/session.before" "$home/state/.lock-session" || fail "$mode changed the predecessor endpoint"
+      cmp -s "$home/lease.before" "$home/state/.lease-task-a" || fail "$mode retired the predecessor lease"
+      assert_absent "$home/state/.handoff-successor" "$mode must not record completion"
+      case "$mode" in *read-failure) [ -e "$home/read.failed" ] || fail "$mode did not exercise the failed read" ;; esac
+    fi
+    for guard in .lock.acquire .fm-lease-command.lock .handoff-launch.lock; do
+      [ ! -e "$home/state/$guard" ] && [ ! -L "$home/state/$guard" ] || fail "$mode retained $guard"
+    done
+  done
+  pass "daemon-served Codex uses its verified launch and refuses dead, missing, mismatched or unreadable endpoints"
+}
+
+test_orca_discovery_respects_shared_daemon_boundary() {
+  local home shape root_kind expected_target expected_rc axis out rc
+  home=$(new_home daemon-boundary)
+  install_codex_process_fixture "$home"
   cat > "$home/discover.sh" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -563,4 +708,5 @@ fm_test_run \
   test_stripped_orca_ack_refuses_conflicting_handle \
   test_stripped_orca_ack_refuses_truncated_list \
   test_stripped_orca_ack_rolls_back_unproved_publication \
+  test_daemon_served_codex_handoff_uses_verified_launch \
   test_orca_discovery_respects_shared_daemon_boundary
