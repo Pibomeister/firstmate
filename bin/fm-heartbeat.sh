@@ -678,16 +678,26 @@ heartbeat_task_row() {  # <snapshot-task-json>
   local turn_json context_json output_json
   local pane_backend='' pane_target='' pane_label=''
   local session composer=unknown last_commit last_push nm_json sha
-  id=$(printf '%s' "$task_json" | jq -r '.id')
-  wt=$(printf '%s' "$task_json" | jq -r '.paths.worktree.path // ""')
-  branch=$(printf '%s' "$task_json" | jq -r '.branch // ""')
-  backend=$(printf '%s' "$task_json" | jq -r '.backend // ""')
-  target=$(printf '%s' "$task_json" | jq -r '.endpoint.target // ""')
-  exists=$(printf '%s' "$task_json" | jq -r '.endpoint.exists // ""')
-  remote=$(printf '%s' "$task_json" | jq -r '.remote.host // ""')
-  harness=$(printf '%s' "$task_json" | jq -r '.harness // ""')
-  spawn_gen=$(printf '%s' "$task_json" | jq -r '.spawn_gen // ""')
-  kind=$(printf '%s' "$task_json" | jq -r '.kind // ""')
+  # Read the row once. NUL framing keeps tabs, carriage returns and embedded
+  # newlines in observation targets. Match the former shell substitutions:
+  # Bash removes NUL bytes and trailing newlines from each decoded value.
+  {
+    IFS= read -r -d '' id &&
+    IFS= read -r -d '' wt &&
+    IFS= read -r -d '' branch &&
+    IFS= read -r -d '' backend &&
+    IFS= read -r -d '' target &&
+    IFS= read -r -d '' exists &&
+    IFS= read -r -d '' remote &&
+    IFS= read -r -d '' harness &&
+    IFS= read -r -d '' spawn_gen &&
+    IFS= read -r -d '' kind
+  } < <(jq -j '
+    (.id, (.paths.worktree.path // ""), (.branch // ""), (.backend // ""),
+      (.endpoint.target // ""), (.endpoint.exists // ""), (.remote.host // ""),
+      (.harness // ""), (.spawn_gen // ""), (.kind // ""))
+    | tostring | gsub("\u0000"; "") | sub("\n+$"; "") | . + "\u0000"
+  ' <<< "$task_json") || return 1
   if [ -n "$remote" ]; then
     wt=
     no_worktree='worktree is on remote host'
@@ -722,9 +732,6 @@ heartbeat_task_row() {  # <snapshot-task-json>
   if [ -n "$ambiguous_transcript" ]; then
     context_json=$(printf '%s' "$context_json" | jq --arg reason "$ambiguous_transcript" '.used_tokens = {unknown:true,reason:$reason}')
   fi
-  last_commit=$(heartbeat_unknown "$no_worktree")
-  last_push=$(heartbeat_unknown "$no_worktree")
-  nm_json=$(heartbeat_unknown "$no_worktree")
   if [ -n "$wt" ] && [ -d "$wt" ]; then
     wt_branch_rc=0
     branch_problem=
@@ -755,6 +762,10 @@ heartbeat_task_row() {  # <snapshot-task-json>
       last_push=$(heartbeat_last_push_json "$id" "$wt" "$branch")
     fi
     nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem" "$(heartbeat_snapshot_run_id "$task_json")")
+  else
+    last_commit=$(heartbeat_unknown "$no_worktree")
+    last_push=$last_commit
+    nm_json=$last_commit
   fi
   printf '%s' "$task_json" | jq -c \
     --argjson session "$session" \

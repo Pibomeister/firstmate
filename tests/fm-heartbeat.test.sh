@@ -831,6 +831,30 @@ test_local_reads_take_the_cheap_path() {
 
 # A local git read keeps its bound through the external timeout itself, not
 # the watchdog subshell; the hung-git cases above prove that bound still fires.
+test_observes_exact_worktree_path_with_control_characters() {
+  local home script original target expected alternate
+  home=$(make_home worktree-field-framing)
+  script=$(canned_snapshot "$home")
+  original="$home/projects/ship"
+  target="$home/projects/"$'sh\rip'
+  mv "$original" "$target"
+  expected=$(git -C "$target" rev-parse HEAD)
+  git clone -q "$target" "$original"
+  git -C "$original" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    commit --allow-empty -qm 'distinct checkout'
+  alternate=$(git -C "$original" rev-parse HEAD)
+  jq --arg target "$target" '.tasks[0].paths.worktree.path = $target' \
+    "$home/canned-snapshot.json" > "$home/canned-snapshot.next"
+  mv "$home/canned-snapshot.next" "$home/canned-snapshot.json"
+
+  publish "$home" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  jq -e --arg expected "$expected" --arg alternate "$alternate" '
+    ([.tasks[] | select(.id == "task-a") | .last_commit.sha] == [$expected])
+    and ([.tasks[] | select(.id == "task-b") | .last_commit.sha] == [$alternate])
+  ' "$(ledger "$home")" >/dev/null || fail "heartbeat read a different checkout from the one recorded"
+  pass "heartbeat reads the exact worktree recorded for each task"
+}
+
 test_local_git_reads_take_the_lean_bound() {
   local home script real_git fake runner log parents
   runner=$(type -P timeout || type -P gtimeout) || {
@@ -1900,6 +1924,7 @@ test_unreadable_fields_report_unknown
 test_slow_snapshot_is_bounded
 test_hung_primary_reads_are_bounded
 test_local_reads_take_the_cheap_path
+test_observes_exact_worktree_path_with_control_characters
 test_local_git_reads_take_the_lean_bound
 test_deadline_publishes_unread_tasks_as_unknown
 test_term_during_snapshot_still_publishes
