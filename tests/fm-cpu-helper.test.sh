@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/fm-cpu-helper.test.sh - behavioral contract tests for bin/fm-cpu-helper.py
-# and the CPU optimization fast paths across session-lock, PR read, and composer
-# libraries.
+# and the CPU optimization fast paths across session-lock, PR read, nm-run,
+# and composer libraries.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -11,13 +11,17 @@ TMP_ROOT=$(fm_test_tmproot fm-cpu-helper)
 HELPER="$ROOT/bin/fm-cpu-helper.py"
 
 test_python_syntax() {
-  python3 -m py_compile "$HELPER" "$ROOT/bin/fm-nm-snapshot.py" \
-    || fail "python syntax compilation failed"
-  pass "python helpers compile cleanly"
+  python3 -B - "$HELPER" "$ROOT/bin/fm-nm-snapshot.py" <<'PY' \
+    || fail "python syntax validation failed"
+import ast, sys
+for p in sys.argv[1:]:
+    ast.parse(open(p, "r", encoding="utf-8").read(), filename=p)
+PY
+  pass "python helpers parse cleanly without mutating the repo tree"
 }
 
 test_git_batch_refs_packed_worktree_detached() {
-  local repo="$TMP_ROOT/repo" wt="$TMP_ROOT/wt" out="$TMP_ROOT/git-batch.tsv"
+  local repo="$TMP_ROOT/repo" linked_wt="$TMP_ROOT/wt" out="$TMP_ROOT/git-batch.tsv"
   mkdir -p "$repo"
   git -C "$repo" init -q -b main
   git -C "$repo" config user.email test@example.com
@@ -39,42 +43,65 @@ test_git_batch_refs_packed_worktree_detached() {
   git -C "$repo" update-ref refs/remotes/no-mistakes/fm/packed-branch "$sha_wt"
   git -C "$repo" pack-refs --all --prune
   git -C "$repo" checkout -q --detach "$sha_main"
-  git -C "$repo" worktree add -q "$wt" fm/packed-branch
+  git -C "$repo" worktree add -q "$linked_wt" fm/packed-branch
 
-  # Verify git-batch on detached HEAD main repo + packed linked worktree.
-  python3 "$HELPER" git-batch "$out" "$repo" "$wt" \
+  # Verify git-batch CLI on detached HEAD main repo + packed linked worktree.
+  python3 -B "$HELPER" git-batch "$out" "$repo" "$linked_wt" \
     || fail "git-batch exited non-zero"
 
   local got_repo got_wt
   got_repo=$(awk -F '\t' -v p="$repo" '$1 == p { print $2 "|" $3 }' "$out")
-  got_wt=$(awk -F '\t' -v p="$wt" '$1 == p { print $2 "|" $3 }' "$out")
+  got_wt=$(awk -F '\t' -v p="$linked_wt" '$1 == p { print $2 "|" $3 }' "$out")
   [ "$got_repo" = "|$sha_main" ] \
     || fail "detached repo git-batch mismatch: got '$got_repo', want '|$sha_main'"
   [ "$got_wt" = "fm/packed-branch|$sha_wt" ] \
     || fail "packed linked worktree git-batch mismatch: got '$got_wt', want 'fm/packed-branch|$sha_wt'"
 
-  # Verify read_worktree_git prefers no-mistakes remote over origin for push ref.
-  local push_pair
-  push_pair=$(python3 - "$HELPER" "$wt" <<'PY'
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("h", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-info = mod.read_worktree_git(sys.argv[2], "fm/packed-branch", {}, with_push=True)
-print(f"{info['push_ref']}|{info['push_sha']}|{info['branch_rc']}")
-PY
-  ) || fail "read_worktree_git failed"
-  [ "$push_pair" = "no-mistakes/fm/packed-branch|$sha_wt|0" ] \
-    || fail "push ref precedence mismatch: got '$push_pair'"
+  # Verify fm_nm_worktree_git_preloaded_into preserves empty branch on detached HEAD
+  # (consecutive tabs must not collapse head_sha into branch).
+  local preload_check
+  preload_check=$(
+    # shellcheck source=bin/fm-nm-run-lib.sh
+    . "$ROOT/bin/fm-nm-run-lib.sh"
+    FM_GIT_PRELOAD_FILE="$out"
+    b1=unset h1=unset b2=unset h2=unset
+    fm_nm_worktree_git_preloaded_into "$repo" b1 h1 || exit 1
+    fm_nm_worktree_git_preloaded_into "$linked_wt" b2 h2 || exit 2
+    printf '%s|%s|%s|%s\n' "$b1" "$h1" "$b2" "$h2"
+  ) || fail "fm_nm_worktree_git_preloaded_into failed"
+  [ "$preload_check" = "|$sha_main|fm/packed-branch|$sha_wt" ] \
+    || fail "preloaded detached-HEAD tab parsing mismatch: got '$preload_check'"
 
-  pass "git-batch and read_worktree_git handle loose, packed, detached, and linked worktree refs"
+  # Verify heartbeat-batch CLI prefers no-mistakes remote over origin for push ref.
+  local snap="$TMP_ROOT/hb-snap.json" hb_cfg="$TMP_ROOT/hb-cfg.json" hb_out="$TMP_ROOT/hb-batch"
+  cat > "$snap" <<EOF
+{"schema":"fm-fleet-snapshot.v1","generated":"2026-12-03T12:00:00Z","tasks":[{"id":"t1","branch":"fm/packed-branch","backend":"tmux","harness":"claude","kind":"ship","paths":{"worktree":{"path":"$linked_wt"}},"endpoint":{"exists":false},"current_state":{"state":"working","source":"status-log","detail":"ok"}}]}
+EOF
+  cat > "$hb_cfg" <<EOF
+{"claude_dir":"$TMP_ROOT/no-claude","state":"$TMP_ROOT","read_timeout":3,"deadline_secs":30,"primary_session_id":"","snapshot_ok":true,"snapshot_file":"$snap"}
+EOF
+  python3 -B "$HELPER" heartbeat-batch "$hb_cfg" "$hb_out" \
+    || fail "heartbeat-batch failed"
+  python3 -B - "$hb_out/tasks.tsv" "$sha_wt" <<'PY' || fail "heartbeat-batch push ref check failed"
+import sys
+line = open(sys.argv[1], "r", encoding="utf-8").readline().rstrip("\n")
+fields = line.split("\x1f")
+# fields[23..27] = git_br, git_br_rc, git_sha, push_ref, push_sha
+assert fields[23] == "fm/packed-branch", fields[23:28]
+assert fields[24] == "0", fields[23:28]
+assert fields[25] == sys.argv[2], fields[23:28]
+assert fields[26] == "no-mistakes/fm/packed-branch", fields[23:28]
+assert fields[27] == sys.argv[2], fields[23:28]
+PY
+
+  pass "git-batch, heartbeat-batch, and preloaded lookup handle loose, packed, detached, and linked worktree refs"
 }
 
 test_backlog_parse_parity_and_holds() {
   local bl="$TMP_ROOT/backlog.md" cfg="$TMP_ROOT/prep.json" out_bl="$TMP_ROOT/bl.json"
   local b64_reason
-  # "Needs captain sign-off — café" encoded as UTF-8 base64
-  b64_reason=$(python3 -c 'import base64; print(base64.b64encode("Needs captain sign-off — café".encode("utf-8")).decode("ascii"))')
+  # Encode a UTF-8 hold reason (contains em dash and accented character) as base64.
+  b64_reason=$(python3 -B -c 'import base64; print(base64.b64encode("Needs captain sign-off — café".encode("utf-8")).decode("ascii"))')
   cat > "$bl" <<EOF
 # Backlog
 
@@ -101,9 +128,9 @@ EOF
   cat > "$cfg" <<EOF
 {"backlog_path":"$bl","today":"2026-12-03","now":"2026-12-03T12:00:00Z","age_days":14,"out_backlog":"$out_bl"}
 EOF
-  python3 "$HELPER" snapshot-prep "$cfg" || fail "snapshot-prep failed"
+  python3 -B "$HELPER" snapshot-prep "$cfg" || fail "snapshot-prep failed"
 
-  python3 - "$out_bl" <<'PY' || fail "backlog assertions failed"
+  python3 -B - "$out_bl" <<'PY' || fail "backlog assertions failed"
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 assert data["present"] is True
@@ -138,31 +165,34 @@ PY
 test_atomic_private_write_and_symlink_refusal() {
   local ddir="$TMP_ROOT/data-dir" real_sub="$TMP_ROOT/real-sub"
   local link_target="$TMP_ROOT/symlink-target.json" link_out="$TMP_ROOT/symlink-out.json"
-  local safe_out="$TMP_ROOT/safe-out.json"
+  local safe_out="$TMP_ROOT/safe-ledger.json" primary_file="$TMP_ROOT/primary.json"
+  local pub_cfg="$TMP_ROOT/pub-cfg.json" pub_link_cfg="$TMP_ROOT/pub-link-cfg.json"
   mkdir -p "$ddir" "$real_sub"
   printf '# report\n' > "$real_sub/report.md"
   ln -s "$real_sub" "$ddir/linked-scout"
   printf 'keep-me\n' > "$link_target"
   ln -s "$link_target" "$link_out"
+  printf '{"composer_state":"unknown"}\n' > "$primary_file"
 
-  # 1. _atomic_write_private must write 0600 and refuse symlink destinations.
-  python3 - "$HELPER" "$safe_out" "$link_out" <<'PY' || fail "atomic write security check failed"
-import importlib.util, os, stat, sys
-spec = importlib.util.spec_from_file_location("h", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-mod._atomic_write_private(sys.argv[2], '{"ok":true}\n')
-mode = stat.S_IMODE(os.stat(sys.argv[2]).st_mode)
+  # 1. heartbeat-publish CLI writes mode 0600 and refuses symlink destinations.
+  cat > "$pub_cfg" <<EOF
+{"generated":"2026-12-03T12:00:00Z","generated_epoch":1796299200,"fm_home":"$TMP_ROOT","stale_after_secs":null,"throttled":false,"snapshot_ok":false,"snapshot_file":"","snapshot_failure":"none","primary_file":"$primary_file","rows_file":"","ready_pr_file":"","weekly_raw_file":"","stopped":false,"failures_file":"","ledger_path":"$safe_out"}
+EOF
+  python3 -B "$HELPER" heartbeat-publish "$pub_cfg" || fail "heartbeat-publish failed on regular path"
+  python3 -B - "$safe_out" <<'PY' || fail "heartbeat-publish mode check failed"
+import json, os, stat, sys
+mode = stat.S_IMODE(os.stat(sys.argv[1]).st_mode)
 assert mode == 0o600, f"expected 0600, got {oct(mode)}"
-
-refused = False
-try:
-    mod._atomic_write_private(sys.argv[3], '{"pwn":true}\n')
-except OSError:
-    refused = True
-assert refused, "symlink target was not refused"
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["schema"] == "fm-heartbeat.v1"
 PY
+
+  cat > "$pub_link_cfg" <<EOF
+{"generated":"2026-12-03T12:00:00Z","generated_epoch":1796299200,"fm_home":"$TMP_ROOT","stale_after_secs":null,"throttled":false,"snapshot_ok":false,"snapshot_file":"","snapshot_failure":"none","primary_file":"$primary_file","rows_file":"","ready_pr_file":"","weekly_raw_file":"","stopped":false,"failures_file":"","ledger_path":"$link_out"}
+EOF
+  if python3 -B "$HELPER" heartbeat-publish "$pub_link_cfg" 2>/dev/null; then
+    fail "heartbeat-publish did not refuse symlink ledger destination"
+  fi
   [ "$(cat "$link_target")" = "keep-me" ] || fail "symlink target content was modified"
 
   # 2. scout_reports in assemble-final must ignore symlinked directories under data_dir.
@@ -187,13 +217,13 @@ PY
   "contributions_file":"$contrib"
 }
 EOF
-  python3 "$HELPER" assemble-final "$cfg" > "$out_snap" || fail "assemble-final failed"
-  python3 - "$out_snap" <<'PY' || fail "symlinked data_dir leaked into scout_reports"
+  python3 -B "$HELPER" assemble-final "$cfg" > "$out_snap" || fail "assemble-final failed"
+  python3 -B - "$out_snap" <<'PY' || fail "symlinked data_dir leaked into scout_reports"
 import json, sys
 snap = json.load(open(sys.argv[1], encoding="utf-8"))
 assert snap["scout_reports"] == [], f"expected empty scout_reports, got {snap['scout_reports']}"
 PY
-  pass "private 0600 atomic writes refuse symlinks and scout_reports ignores symlinked dirs"
+  pass "private 0600 atomic publish refuses symlinks and scout_reports ignores symlinked dirs"
 }
 
 test_session_lock_proc_fake_ps_guard() {
@@ -209,19 +239,23 @@ esac
 SH
   chmod +x "$fake_bin/ps"
 
-  # Source library with real PATH first (priming cache), then prepend fake_bin.
+  # Call public fm_ps_comm with real PATH first (priming cache), verify vanished
+  # PID does not abort under set -u, then prepend fake_bin.
   local out orig_path=$PATH
   out=$(
+    set -u
     # shellcheck source=bin/fm-session-lock-lib.sh
     . "$ROOT/bin/fm-session-lock-lib.sh"
-    _fm_ps_use_proc >/dev/null 2>&1 || true
+    fm_ps_comm "$$" >/dev/null 2>&1 || true
+    fm_ps_comm "99999999" >/dev/null 2>&1 || true
+    fm_ps_args "99999999" >/dev/null 2>&1 || true
     # shellcheck disable=SC2030
     PATH="$fake_bin:$orig_path"
     printf '%s|%s\n' "$(fm_ps_comm "$$")" "$(fm_ps_ppid "$$")"
   ) || fail "fm-session-lock-lib fake-ps check failed"
   [ "$out" = "fake-comm-sentinel|99999" ] \
     || fail "fake ps earlier in PATH did not bypass /proc cache: got '$out'"
-  pass "fm-session-lock-lib /proc cache invalidates on PATH change and respects fake ps"
+  pass "fm-session-lock-lib /proc cache invalidates on PATH change, respects fake ps, and survives set -u missing pid"
 }
 
 test_pr_lib_gh_auth_short_circuit() {
@@ -306,7 +340,7 @@ test_composer_unicode_and_ghost_strip_parity() {
     printf 'lone%sXesc dropped\n' "$esc"
   } > "$cases_file"
 
-  python3 - "$HELPER" "$cases_file" "$py_out" <<'PY' || fail "python ghost strip failed"
+  python3 -B - "$HELPER" "$cases_file" "$py_out" <<'PY' || fail "python ghost strip failed"
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("h", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)

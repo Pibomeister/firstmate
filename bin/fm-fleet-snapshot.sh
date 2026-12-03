@@ -601,11 +601,6 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
   local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
   local js_state='' js_source='' js_detail='' js_raw=''
   if [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 1 ]; then
-    local _cs_nm_t=${FM_CREW_STATE_NM_TIMEOUT:-10} _cs_pane_t=${FM_CREW_STATE_PANE_TIMEOUT:-3}
-    case "$_cs_nm_t" in ''|*[!0-9]*) _cs_nm_t=10 ;; esac
-    case "$_cs_pane_t" in ''|*[!0-9]*|0) _cs_pane_t=3 ;; esac
-    [ "$_cs_nm_t" -le "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" ] || _cs_nm_t=$FM_SNAPSHOT_CREW_STATE_TIMEOUT
-    [ "$_cs_pane_t" -le "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" ] || _cs_pane_t=$FM_SNAPSHOT_CREW_STATE_TIMEOUT
     raw=$(
       FM_ROOT_OVERRIDE="$FM_ROOT" \
       FM_HOME="$FM_HOME" \
@@ -615,14 +610,12 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_DATA_OVERRIDE="$DATA" \
       FM_PROJECTS_OVERRIDE="$PROJECTS" \
       FM_CONFIG_OVERRIDE="$CONFIG" \
-      FM_CREW_STATE_NM_TIMEOUT="$_cs_nm_t" \
-      FM_CREW_STATE_PANE_TIMEOUT="$_cs_pane_t" \
       FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
       FM_NM_PRELOADED_KEY="$id" \
       FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
       FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
       FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
-      fm_crew_state_exec "$id" 2>/dev/null || true
+      fm_run_timed_fn "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" fm_crew_state_exec "$id" 2>/dev/null || true
     )
   else
     raw=$(
@@ -1199,9 +1192,9 @@ snapshot_preload_git_batch() {
       if [ -z "$remote" ]; then
         fm_meta_get_into wt "$meta" worktree
         if [ -n "$wt" ] && [ -d "$wt" ]; then
-          local _found=0 _gl _gw _gb _gh
-          while IFS=$'\t' read -r _gw _gb _gh; do
-            if [ "$_gw" = "$wt" ]; then _found=1; break; fi
+          local _found=0 _gl
+          while IFS= read -r _gl || [ -n "$_gl" ]; do
+            if [ "${_gl%%$'\t'*}" = "$wt" ]; then _found=1; break; fi
           done < "$SNAPSHOT_PRE_GIT_FILE"
           if [ "$_found" -eq 0 ]; then pre_ok=0; break; fi
         fi
@@ -2764,7 +2757,7 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
       snapshot_json_str_into _js_nm_sc "$FM_NM_SNAPSHOT_PY"
       snapshot_json_str_into _js_nm_sf "$(fm_nm_status_snapshot_path "$STATE")"
       snapshot_json_str_into _js_nm_od "$_pre_nm_dir"
-      _nm_block="{\"script\":${_js_nm_sc},\"snapshot_file\":${_js_nm_sf},\"schema_ver\":${FM_NM_SNAPSHOT_SCHEMA_VERSION},\"user_ver\":${FM_NM_SQLITE_USER_VERSION},\"ttl\":${FM_NM_SNAPSHOT_TTL},\"out_dir\":${_js_nm_od},\"lines\":[${_nm_lines_json}]}"
+      _nm_block="{\"script\":${_js_nm_sc},\"snapshot_file\":${_js_nm_sf},\"schema_ver\":${FM_NM_SNAPSHOT_SCHEMA_VERSION},\"user_ver\":${FM_NM_SQLITE_USER_VERSION},\"ttl\":\"${FM_NM_SNAPSHOT_TTL}\",\"out_dir\":${_js_nm_od},\"lines\":[${_nm_lines_json}]}"
     fi
     _tmux_block='null'
     if [ "$_need_pre_tmux" -eq 1 ]; then
@@ -2772,10 +2765,10 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
       snapshot_json_str_into _js_tt "$_pre_tail_dir"
       _tmux_block="{\"out_panes\":${_js_tp},\"tail40_dir\":${_js_tt},\"endpoint_timeout\":${FM_SNAPSHOT_ENDPOINT_TIMEOUT},\"pane_timeout\":${_pre_pane_t},\"targets\":[${_tmux_tgts_json}]}"
     fi
-    printf '{"backlog_path":%s,"today":%s,"now":%s,"age_days":%d,"out_backlog":%s,"out_git":%s,"worktrees":[%s],"nm_batch":%s,"tmux":%s}\n' \
-      "$_js_bl" "$_js_td" "$_js_nw" "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" \
+    printf '{"backlog_path":%s,"today":%s,"now":%s,"age_days":%d,"deadline_secs":%d,"out_backlog":%s,"out_git":%s,"worktrees":[%s],"nm_batch":%s,"tmux":%s}\n' \
+      "$_js_bl" "$_js_td" "$_js_nw" "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" \
       "$_js_ob" "$_js_og" "$_wt_json" "$_nm_block" "$_tmux_block" > "$_prep_cfg"
-    if python3 "$SCRIPT_DIR/fm-cpu-helper.py" snapshot-prep "$_prep_cfg" 2>/dev/null \
+    if fm_run_timed_cmd "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" python3 "$SCRIPT_DIR/fm-cpu-helper.py" snapshot-prep "$_prep_cfg" 2>/dev/null \
         && [ -f "$BACKLOG_JSON_FILE" ]; then
       _backlog_inited=1
       [ ! -f "$_pre_git" ] || SNAPSHOT_PRE_GIT_FILE=$_pre_git
@@ -2912,7 +2905,7 @@ if [ -n "$_merged_manifest" ]; then
     "$(snapshot_json_str "$DATA")" "$(snapshot_json_str "$CONFIG")" "$(snapshot_json_str "$PROJECTS")" \
     "$(snapshot_json_str "$BACKLOG_JSON_FILE")" "$(snapshot_json_str "$_merged_manifest")" \
     "$(snapshot_json_str "$CONTRIBUTIONS_JSON_FILE")" > "$FINAL_CFG_FILE"
-  if python3 "$SCRIPT_DIR/fm-cpu-helper.py" assemble-final "$FINAL_CFG_FILE"; then
+  if python3 "$SCRIPT_DIR/fm-cpu-helper.py" assemble-final "$FINAL_CFG_FILE" 2>/dev/null; then
     exit 0
   fi
   TASKS_JSON=$(task_json_lines) || { echo "fm-fleet-snapshot: task snapshot failed" >&2; exit 1; }
@@ -2925,7 +2918,7 @@ secondmate_current_json "$TASKS_JSON_FILE" "$SECONDMATE_CURRENT_JSON_FILE" \
 secondmate_landed_from_current_json "$SECONDMATE_CURRENT_JSON_FILE" "$SECONDMATE_LANDED_JSON_FILE" \
   || { echo "fm-fleet-snapshot: secondmate landed projection failed" >&2; exit 1; }
 
-if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
+if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1 && _snapshot_jq_is_real; then
   FINAL_CFG_FILE="$JSON_TRANSPORT_DIR/final-cfg.json"
   printf '{"generated":%s,"fm_home":%s,"session_backend":%s,"session_target":%s,"fm_root":%s,"state":%s,"data":%s,"config":%s,"projects":%s,"backlog_file":%s,"tasks_file":%s,"contributions_file":%s,"secondmate_current_file":%s,"secondmate_landed_file":%s}\n' \
     "$(snapshot_json_str "$SNAPSHOT_NOW")" "$(snapshot_json_str "$FM_HOME")" \
@@ -2936,7 +2929,7 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
     "$(snapshot_json_str "$CONTRIBUTIONS_JSON_FILE")" \
     "$(snapshot_json_str "$SECONDMATE_CURRENT_JSON_FILE")" \
     "$(snapshot_json_str "$SECONDMATE_LANDED_JSON_FILE")" > "$FINAL_CFG_FILE"
-  if python3 "$SCRIPT_DIR/fm-cpu-helper.py" assemble-final "$FINAL_CFG_FILE"; then
+  if python3 "$SCRIPT_DIR/fm-cpu-helper.py" assemble-final "$FINAL_CFG_FILE" 2>/dev/null; then
     exit 0
   fi
 fi

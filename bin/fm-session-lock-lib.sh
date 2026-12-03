@@ -122,9 +122,9 @@ _fm_ps_use_proc() {
 }
 
 fm_ps_comm() {  # <pid> -> executable name or path
-  local pid=$1 out
+  local pid=$1 out=''
   if _fm_ps_use_proc && [ -r "/proc/$pid/comm" ]; then
-    IFS= read -r out < "/proc/$pid/comm" || true
+    IFS= read -r out < "/proc/$pid/comm" 2>/dev/null || true
     if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
   fi
   out=$(ps -o comm= -p "$pid" 2>/dev/null) && [ -n "$out" ] && { printf '%s' "$out"; return 0; }
@@ -134,7 +134,7 @@ fm_ps_comm() {  # <pid> -> executable name or path
 }
 
 fm_ps_args() {  # <pid> -> full command line
-  local pid=$1 out='' tok
+  local pid=$1 out='' tok=''
   if _fm_ps_use_proc && [ -r "/proc/$pid/cmdline" ]; then
     while IFS= read -r -d '' tok; do
       out="${out:+$out }$tok"

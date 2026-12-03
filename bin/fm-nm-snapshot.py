@@ -1213,7 +1213,7 @@ def _rpr_project_mode(projects_md: str):
             if after != "" and not after.startswith(" [") and not after.startswith(" - "):
                 continue
             if after.startswith(" ["):
-                parts = after.split(" ")
+                parts = after.split()
                 btoks = []
                 for p in parts:
                     if not p:
@@ -1227,7 +1227,7 @@ def _rpr_project_mode(projects_md: str):
                 if s.endswith("]"):
                     s = s[:-1]
                 mode_set = False
-                for tok in s.split(" "):
+                for tok in s.split():
                     if not tok:
                         continue
                     if tok == "+yolo":
@@ -1365,37 +1365,47 @@ def cmd_ready_pr_discover(argv) -> int:
                 break
             r = by_id.get(rid)
             if not r:
-                warnings_out.append(f"repo {repo_name}: run {rid} unreadable")
-                continue
+                return False
             raw_st = r.get("status") or ""
             branch = r.get("branch") or ""
             run_head = (r.get("head_sha") or "")[:8]
             run_pr = (r.get("pr_url") or "").strip()
-            steps = r.get("steps") or []
+            steps = r.get("steps")
+            if not isinstance(steps, list):
+                return False
             gates_json = r.get("gates_json") or ""
 
             gate_step = ""
             gate_status = ""
             for s in steps:
+                if not isinstance(s, dict):
+                    return False
+                sname = s.get("step_name") or ""
                 sst = s.get("status") or ""
-                if sst in GATE_STEP_STATUSES:
-                    gate_step = s.get("step_name") or ""
+                if sst not in KNOWN_STEP_STATUSES or not sname or not isinstance(s.get("findings_count"), int):
+                    return False
+                if not gate_step and sst in GATE_STEP_STATUSES:
+                    gate_step = sname
                     gate_status = sst
-                    break
             if not gate_step and gates_json and gates_json not in ("{}", "[]"):
                 try:
                     gdata = json.loads(gates_json)
-                    if isinstance(gdata, dict):
-                        gate_step = str(gdata.get("step") or "")
-                        gate_status = str(gdata.get("status") or "")
                 except Exception:
-                    pass
+                    return False
+                if isinstance(gdata, dict):
+                    gate_step = str(gdata.get("step") or "")
+                    gate_status = str(gdata.get("status") or "")
 
+            try:
+                awaiting = int(r.get("awaiting_agent_since") or 0)
+            except (TypeError, ValueError):
+                awaiting = 0
             is_terminal = raw_st in TERMINAL_RUN_STATUSES
             is_parked = (not is_terminal) and (
                 bool(gate_step)
                 or gate_status in GATE_STEP_STATUSES
                 or raw_st in GATE_STEP_STATUSES
+                or awaiting > 0
             )
             kind = ""
             gate = ""
@@ -1494,55 +1504,56 @@ def cmd_ready_pr_discover(argv) -> int:
                     "reason": f"discovery budget {rpr_timeout}s reached; gates of other checkouts not read",
                 })
                 continue
-            if os.path.isabs(gate_repo):
-                conn = db_conns.get(db_real)
-                if conn is None:
-                    conn = connect_ro(db_real)
-                    db_conns[db_real] = conn
-                conn.execute("BEGIN")
-                try:
-                    repo_u = conn.execute(
-                        "SELECT upstream_url FROM repos WHERE working_path = ?",
-                        (gate_repo,),
-                    ).fetchall()
-                    if len(repo_u) != 1:
-                        return 2
-                    sib_rows = conn.execute(
-                        "SELECT repos.working_path, runs.id, runs.branch, runs.status, runs.head_sha FROM runs "
-                        "JOIN repos ON repos.id = runs.repo_id WHERE repos.upstream_url = ? AND repos.working_path != ? "
-                        "AND runs.status IN ('pending', 'running') "
-                        "ORDER BY repos.working_path, runs.created_at DESC, runs.id DESC",
-                        (repo_u[0][0], gate_repo),
-                    ).fetchall()
-                finally:
-                    conn.rollback()
-                sib_by_path = {}
-                sib_path_order = []
-                for row in sib_rows:
-                    if (not all(isinstance(v, str) for v in row) or not os.path.isabs(row[0])
-                            or re.search(r"[\t\n]", row[0]) or not re.fullmatch(r"[A-Za-z0-9_-]+", row[1])
-                            or re.search(r"[\t\n]", row[2]) or not re.fullmatch(r"[a-fA-F0-9]{7,40}", row[4])):
-                        return 2
-                    if row[0].endswith("/projects/" + name):
-                        continue
-                    if row[0] not in sib_by_path:
-                        sib_by_path[row[0]] = []
-                        sib_path_order.append(row[0])
-                    sib_by_path[row[0]].append(row[1])
-                for sp in sib_path_order:
-                    if not os.path.isdir(sp):
-                        unreadable_out.append({
-                            "repo": name,
-                            "reason": f"live runs recorded for missing checkout {sp} were not read",
-                        })
-                        continue
-                    _, s_rid, s_runs, _ = get_repo_bundle(
-                        sp, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl, snap_cache
-                    )
-                    if not s_rid or s_runs is None:
-                        return 2
-                    if not process_runs(name, sp, s_runs, sib_by_path[sp], db_real):
-                        return 2
+            if not os.path.isabs(gate_repo):
+                return 2
+            conn = db_conns.get(db_real)
+            if conn is None:
+                conn = connect_ro(db_real)
+                db_conns[db_real] = conn
+            conn.execute("BEGIN")
+            try:
+                repo_u = conn.execute(
+                    "SELECT upstream_url FROM repos WHERE working_path = ?",
+                    (gate_repo,),
+                ).fetchall()
+                if len(repo_u) != 1:
+                    return 2
+                sib_rows = conn.execute(
+                    "SELECT repos.working_path, runs.id, runs.branch, runs.status, runs.head_sha FROM runs "
+                    "JOIN repos ON repos.id = runs.repo_id WHERE repos.upstream_url = ? AND repos.working_path != ? "
+                    "AND runs.status IN ('pending', 'running') "
+                    "ORDER BY repos.working_path, runs.created_at DESC, runs.id DESC",
+                    (repo_u[0][0], gate_repo),
+                ).fetchall()
+            finally:
+                conn.rollback()
+            sib_by_path = {}
+            sib_path_order = []
+            for row in sib_rows:
+                if (not all(isinstance(v, str) for v in row) or not os.path.isabs(row[0])
+                        or re.search(r"[\t\n]", row[0]) or not re.fullmatch(r"[A-Za-z0-9_-]+", row[1])
+                        or re.search(r"[\t\n]", row[2]) or not re.fullmatch(r"[a-fA-F0-9]{7,40}", row[4])):
+                    return 2
+                if row[0].endswith("/projects/" + name):
+                    continue
+                if row[0] not in sib_by_path:
+                    sib_by_path[row[0]] = []
+                    sib_path_order.append(row[0])
+                sib_by_path[row[0]].append(row[1])
+            for sp in sib_path_order:
+                if not os.path.isdir(sp):
+                    unreadable_out.append({
+                        "repo": name,
+                        "reason": f"live runs recorded for missing checkout {sp} were not read",
+                    })
+                    continue
+                _, s_rid, s_runs, _ = get_repo_bundle(
+                    sp, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl, snap_cache
+                )
+                if not s_rid or s_runs is None:
+                    return 2
+                if not process_runs(name, sp, s_runs, sib_by_path[sp], db_real):
+                    return 2
     finally:
         for conn in db_conns.values():
             try:

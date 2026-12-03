@@ -318,13 +318,22 @@ fm_nm_resolve_commit() {  # <worktree> <sha-ish>
 # fm_nm_select_run below owns identity-aware selection for current-state reads;
 # fm_nm_runs_status_for_worktree owns the coarse ledger fallback.
 # Look up preloaded worktree branch and HEAD SHA from FM_GIT_PRELOAD_FILE
-# (<wt>\t<branch>\t<head_sha>). Returns 0 iff the worktree is present.
+# (<wt>\t<branch>\t<head_sha>). Uses IFS= read + parameter expansion so
+# consecutive tabs (detached HEAD with empty branch) never collapse.
 fm_nm_worktree_git_preloaded_into() {  # <wt> <branch-var> <head-var>
   local __wt=$1 __bvar=$2 __hvar=$3 __gfile=${FM_GIT_PRELOAD_FILE:-}
-  local __row_wt __row_br __row_hd
+  local __row __row_wt __row_rest __row_br __row_hd
   [ -n "$__wt" ] && [ -n "$__gfile" ] && [ -f "$__gfile" ] && [ ! -L "$__gfile" ] && [ -r "$__gfile" ] || return 1
-  while IFS=$'\t' read -r __row_wt __row_br __row_hd; do
-    if [ "$__row_wt" = "$__wt" ]; then
+  while IFS= read -r __row || [ -n "$__row" ]; do
+    __row_wt=${__row%%$'\t'*}
+    if [ "$__row_wt" = "$__wt" ] && [ "$__row_wt" != "$__row" ]; then
+      __row_rest=${__row#*$'\t'}
+      __row_br=${__row_rest%%$'\t'*}
+      if [ "$__row_br" != "$__row_rest" ]; then
+        __row_hd=${__row_rest#*$'\t'}
+      else
+        __row_hd=''
+      fi
       printf -v "$__bvar" '%s' "$__row_br"
       printf -v "$__hvar" '%s' "$__row_hd"
       return 0
@@ -334,22 +343,26 @@ fm_nm_worktree_git_preloaded_into() {  # <wt> <branch-var> <head-var>
 }
 
 fm_nm_head_matches_worktree() {  # <worktree> <run_head>
-  local wt=$1 run_head=$2 local_full='' run_full _pre_br=''
+  local wt=$1 run_head=$2 local_full='' run_full _pre_br='' _preloaded=0
   [ -n "$run_head" ] || return 1
-  if ! fm_nm_worktree_git_preloaded_into "$wt" _pre_br local_full || [ -z "$local_full" ]; then
+  if fm_nm_worktree_git_preloaded_into "$wt" _pre_br local_full && [ -n "$local_full" ]; then
+    _preloaded=1
+  else
     local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
   fi
   [ "$run_head" = "$local_full" ] && return 0
-  case "$run_head" in
-    *[!0-9a-f]*) ;;
-    *)
-      if [ "${#run_head}" -ge 7 ] && [ "${#run_head}" -lt 40 ]; then
-        case "$local_full" in
-          "${run_head}"*) return 0 ;;
-        esac
-      fi
-      ;;
-  esac
+  if [ "$_preloaded" -eq 1 ]; then
+    case "$run_head" in
+      *[!0-9a-f]*) ;;
+      *)
+        if [ "${#run_head}" -ge 7 ] && [ "${#run_head}" -lt 40 ]; then
+          case "$local_full" in
+            "${run_head}"*) return 0 ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
   run_full=$(fm_nm_resolve_commit "$wt" "$run_head")
   [ -n "$run_full" ] || return 1
   [ "$run_full" = "$local_full" ] && return 0

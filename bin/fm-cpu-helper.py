@@ -1,9 +1,23 @@
 #!/usr/bin/env python3
-"""Read-only local batch helper for Firstmate CPU optimization.
+"""Local Python batch helper for Firstmate fleet snapshot and heartbeat scripts.
 
-Consolidates repetitive fork/exec work (local git ref reads, fleet snapshot
-task/inventory/report/final JSON assembly, and heartbeat local batch reads)
-using Python 3 stdlib only, with zero external dependencies.
+Invoked by bin/fm-fleet-snapshot.sh and bin/fm-heartbeat.sh using Python 3
+stdlib only (zero external dependencies).
+
+Subcommands:
+  snapshot-prep <cfg.json>          Parse backlog, preload git refs, nm-batch, and tmux panes/tails.
+  snapshot-init <bl> <d> <now> <age> <out> [<git-tsv> <wt...>]
+                                    Parse backlog and optional git batch.
+  git-batch <out.tsv> <wt...>       Batch local git branch/HEAD reads.
+  assemble-tasks <manifest> <out>   Assemble task JSON rows from captured observations.
+  assemble-final <cfg.json>         Assemble fm-fleet-snapshot.v1 JSON to stdout.
+  heartbeat-batch <cfg.json> <dir>  Preload transcripts, git refs, inbox counts, tmux panes, and ps.
+  heartbeat-publish <cfg.json>      Atomically publish fm-heartbeat.v1 ledger to cfg["ledger_path"].
+
+Write & failure contract:
+  - All file writes use _atomic_write_private (mode 0600, refuses symlink targets, atomic os.replace).
+  - All private directories use _ensure_private_dir (mode 0700, refuses symlinks).
+  - Fails closed with non-zero exit so shell callers fall back to their legacy bash/jq paths.
 """
 
 import base64
@@ -32,17 +46,41 @@ FOOTER_RE_2 = re.compile(r"^([0-9]{1,3})% until auto-compact.*")
 FOOTER_RE_3 = re.compile(r".*until auto-compact: ([0-9]{1,3})%.*")
 
 
+def _safe_task_id(tid: str) -> bool:
+    return bool(tid) and "/" not in tid and "\\" not in tid and ".." not in tid and tid not in (".", "..")
+
+
+def _ensure_private_dir(path: str) -> None:
+    if os.path.islink(path):
+        raise OSError(f"refusing symlink directory: {path}")
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.path.islink(path) or not os.path.isdir(path):
+        raise OSError(f"refusing non-directory or symlink: {path}")
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
 def _atomic_write_private(path: str, data: str) -> None:
     parent = os.path.dirname(os.path.abspath(path))
     if os.path.islink(path):
         raise OSError(f"refusing symlink target: {path}")
     fd, tmp = tempfile.mkstemp(prefix=".fm-cpu-", dir=parent)
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+        fd = -1
+        with fh:
             fh.write(data)
         os.replace(tmp, path)
     except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp)
         except OSError:
@@ -152,6 +190,8 @@ def _git_fallback(wt: str, args: list, timeout: float = 3.0) -> tuple:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
@@ -571,33 +611,42 @@ def cmd_snapshot_prep(args: list) -> int:
             nm_out_dir = ""
 
     tmux_cfg = cfg.get("tmux")
+    deadline_secs = float(cfg.get("deadline_secs") or 0)
+    deadline_at = (time.monotonic() + deadline_secs) if deadline_secs > 0 else None
     if tmux_cfg and tmux_cfg.get("out_panes"):
         ep_timeout = float(tmux_cfg.get("endpoint_timeout") or 2)
         pane_timeout = float(tmux_cfg.get("pane_timeout") or 3)
         try:
-            p = subprocess.run(
-                [
-                    "tmux", "list-panes", "-a", "-F",
-                    "#{session_name}|#{window_id}|#{window_index}|#{window_name}|#{pane_id}|#{pane_index}",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=ep_timeout,
-                check=False,
-            )
-            pane_lines = [ln for ln in p.stdout.splitlines() if ln] if p.returncode == 0 else []
+            rem_ep = ep_timeout if deadline_at is None else min(ep_timeout, max(0.1, deadline_at - time.monotonic()))
+            if deadline_at is None or time.monotonic() < deadline_at:
+                p = subprocess.run(
+                    [
+                        "tmux", "list-panes", "-a", "-F",
+                        "#{session_name}|#{window_id}|#{window_index}|#{window_name}|#{pane_id}|#{pane_index}",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=rem_ep,
+                    check=False,
+                )
+            else:
+                p = None
+            pane_lines = [ln for ln in p.stdout.splitlines() if ln] if (p is not None and p.returncode == 0) else []
             if pane_lines and pane_lines[0].count("|") >= 5:
                 _atomic_write_private(tmux_cfg["out_panes"], "\n".join(pane_lines) + "\n")
                 tail_dir = tmux_cfg.get("tail40_dir") or ""
                 targets = tmux_cfg.get("targets") or []
                 if tail_dir and targets:
-                    os.makedirs(tail_dir, mode=0o700, exist_ok=True)
-                    os.chmod(tail_dir, 0o700)
+                    _ensure_private_dir(tail_dir)
                     for item in targets:
+                        if deadline_at is not None and time.monotonic() >= deadline_at:
+                            break
                         tid = item.get("id") or ""
                         tgt = item.get("target") or ""
-                        if not tid or not tgt or not _tmux_target_in_panes(tgt, pane_lines):
+                        if not _safe_task_id(tid) or not tgt or not _tmux_target_in_panes(tgt, pane_lines):
                             continue
                         # Skip pane tail capture if nm-batch already selected a run for this ship task
                         if nm_out_dir:
@@ -611,12 +660,15 @@ def cmd_snapshot_prep(args: list) -> int:
                                 except OSError:
                                     pass
                         try:
+                            rem_p = pane_timeout if deadline_at is None else min(pane_timeout, max(0.1, deadline_at - time.monotonic()))
                             cp = subprocess.run(
                                 ["tmux", "capture-pane", "-p", "-t", tgt, "-S", "-40"],
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL,
                                 text=True,
-                                timeout=pane_timeout,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=rem_p,
                                 check=False,
                             )
                             if cp.returncode == 0:
@@ -1045,7 +1097,7 @@ def _tail_lines(path: str, n: int) -> list:
                 fh.seek(pos)
                 buf = fh.read(step) + buf
         text = buf.decode("utf-8", errors="replace")
-        lines = text.splitlines()
+        lines = text.rstrip("\n").split("\n") if text else []
         return lines[-n:] if len(lines) > n else lines
     except OSError:
         return []
@@ -1099,11 +1151,14 @@ def _transcript_metrics(path: str) -> tuple:
             if isinstance(msg, dict):
                 usage = msg.get("usage")
                 if isinstance(usage, dict):
-                    total = (
-                        int(usage.get("input_tokens") or 0)
-                        + int(usage.get("cache_read_input_tokens") or 0)
-                        + int(usage.get("cache_creation_input_tokens") or 0)
-                    )
+                    try:
+                        total = (
+                            int(usage.get("input_tokens") or 0)
+                            + int(usage.get("cache_read_input_tokens") or 0)
+                            + int(usage.get("cache_creation_input_tokens") or 0)
+                        )
+                    except (ValueError, TypeError):
+                        continue
                     tok = str(total)
     return ts, epoch, tok
 
@@ -1294,10 +1349,12 @@ def cmd_heartbeat_batch(args: list) -> int:
     with open(cfg_path, "r", encoding="utf-8") as fh:
         cfg = json.load(fh)
 
-    os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    _ensure_private_dir(out_dir)
     claude_dir = cfg.get("claude_dir") or ""
     state_dir = cfg.get("state") or ""
     read_timeout = int(cfg.get("read_timeout") or 3)
+    deadline_secs = float(cfg.get("deadline_secs") or 0)
+    deadline_at = (time.monotonic() + deadline_secs) if deadline_secs > 0 else None
     primary_sid = cfg.get("primary_session_id") or ""
 
     # 1. Primary transcript metrics
@@ -1330,42 +1387,49 @@ def cmd_heartbeat_batch(args: list) -> int:
         for t in tasks
     )
     tmux_meta = {}
-    if need_tmux:
+    if need_tmux and (deadline_at is None or time.monotonic() < deadline_at):
         try:
+            rem_t = read_timeout if deadline_at is None else min(read_timeout, max(0.1, deadline_at - time.monotonic()))
             p = subprocess.run(
                 [
                     "tmux", "list-panes", "-a", "-F",
-                    "#{session_name}:#{window_name}|#{window_id}|#{pane_id}|#{cursor_y}|#{pane_tty}|#{pane_current_command}",
+                    "#{session_name}:#{window_name}|#{window_id}|#{pane_id}|#{pane_active}|#{cursor_y}|#{pane_tty}|#{pane_current_command}",
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
-                timeout=read_timeout,
+                encoding="utf-8",
+                errors="replace",
+                timeout=rem_t,
                 check=False,
             )
             if p.returncode == 0:
                 for raw in p.stdout.splitlines():
                     parts = raw.split("|")
-                    if len(parts) == 6:
-                        sw, wid, pid, cy, tty, cmd = parts
+                    if len(parts) == 7:
+                        sw, wid, pid, active, cy, tty, cmd = parts
                         info = (cy, tty, cmd)
-                        tmux_meta.setdefault(sw, info)
-                        tmux_meta.setdefault(wid, info)
-                        tmux_meta.setdefault(pid, info)
+                        tmux_meta[pid] = info
+                        if active == "1":
+                            tmux_meta[sw] = info
+                            tmux_meta[wid] = info
         except Exception:
             pass
 
     ps_by_tty = {}
-    if tmux_meta and shutil.which("ps") in ("/bin/ps", "/usr/bin/ps"):
+    if tmux_meta and shutil.which("ps") in ("/bin/ps", "/usr/bin/ps") and (deadline_at is None or time.monotonic() < deadline_at):
         ttys = sorted({info[1][5:] for info in tmux_meta.values() if info[1].startswith("/dev/") and len(info[1]) > 5})
         if ttys:
             try:
+                rem_t = read_timeout if deadline_at is None else min(read_timeout, max(0.1, deadline_at - time.monotonic()))
                 pp = subprocess.run(
                     ["ps", "-t", ",".join(ttys), "-o", "tty=,pid=,pgid=,tpgid=,comm="],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
-                    timeout=read_timeout,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=rem_t,
                     check=False,
                     env={**os.environ, "LC_ALL": "C"},
                 )
@@ -1376,7 +1440,11 @@ def cmd_heartbeat_batch(args: list) -> int:
                         parts = pline.split(None, 4)
                         if len(parts) == 5:
                             ptty, ppid, ppgid, ptpgid, pcomm = parts
-                            key = "/dev/" + ptty if not ptty.startswith("/dev/") else ptty
+                            key = ptty if ptty.startswith("/dev/") else "/dev/" + ptty
+                            if key not in ps_by_tty and not ptty.startswith(("/dev/", "tty")):
+                                alt = "/dev/tty" + ptty
+                                if alt in ps_by_tty:
+                                    key = alt
                             if key in ps_by_tty:
                                 ps_by_tty[key].append(f"{ppid} {ppgid} {ptpgid} {pcomm}")
             except Exception:
@@ -1494,7 +1562,8 @@ def cmd_heartbeat_batch(args: list) -> int:
 
         # Tmux pane capture + metadata + context footer percent
         pane_file, pane_cy, pane_tty, pane_cmd, pane_pct, pane_timeout = "", "", "", "", "", "0"
-        if ep_exists is True and not remote and backend == "tmux" and target:
+        if ep_exists is True and not remote and backend == "tmux" and target and _safe_task_id(tid) \
+                and (deadline_at is None or time.monotonic() < deadline_at):
             tkey = target.lstrip("=")
             if ":" in tkey:
                 s_part, w_part = tkey.split(":", 1)
@@ -1503,12 +1572,15 @@ def cmd_heartbeat_batch(args: list) -> int:
             if meta_info:
                 pane_cy, pane_tty, pane_cmd = meta_info
                 try:
+                    rem_t = read_timeout if deadline_at is None else min(read_timeout, max(0.1, deadline_at - time.monotonic()))
                     cap = subprocess.run(
                         ["tmux", "capture-pane", "-e", "-p", "-t", target, "-S", "0", "-E", "-"],
                         stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,
                         text=True,
-                        timeout=read_timeout,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=rem_t,
                         check=False,
                     )
                     if cap.returncode == 0:
@@ -1517,9 +1589,9 @@ def cmd_heartbeat_batch(args: list) -> int:
                         plain_text = ANSI_CSI_RE.sub("", cap.stdout)
                         _atomic_write_private(pf + ".plain", plain_text)
                         _atomic_write_private(pf + ".ghost", _strip_ghost_screen(cap.stdout))
-                        if pane_tty in ps_by_tty:
-                            ps_lines = ps_by_tty[pane_tty]
-                            _atomic_write_private(pf + ".ps", ("\n".join(ps_lines) + "\n") if ps_lines else "")
+                        ps_lines = ps_by_tty.get(pane_tty) or []
+                        if ps_lines:
+                            _atomic_write_private(pf + ".ps", "\n".join(ps_lines) + "\n")
                         pane_file = pf
                         pane_pct = _footer_percent_from_pane(cap.stdout)
                 except subprocess.TimeoutExpired:

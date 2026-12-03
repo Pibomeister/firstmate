@@ -1055,7 +1055,8 @@ heartbeat_task_row_into() {  # <out-var> <x1f-extracted-task-fields-line> [batch
         composer=unknown
         pane_percent=''
         pane_preloaded=preloaded
-      elif [ "$is_batched" = 1 ] && [ -n "$_b_pane_file" ] && [ -r "$_b_pane_file" ]; then
+      elif [ "$is_batched" = 1 ] && [ -n "$_b_pane_file" ] && [ -r "$_b_pane_file" ] \
+        && [ -n "$_b_pane_tty" ] && [ -n "$_b_pane_cmd" ] && [ -f "${_b_pane_file}.ps" ]; then
         FM_TMUX_PRELOADED_TARGET="$target" \
         FM_TMUX_PRELOADED_PANE_FILE="$_b_pane_file" \
         FM_TMUX_PRELOADED_CURSOR_Y="$_b_pane_cy" \
@@ -1559,16 +1560,19 @@ HEARTBEAT_WEEKLY_PID=$!
 HEARTBEAT_PRIMARY_SESSION_ID=$(fm_session_lock_recorded_session_id "$STATE" 2>/dev/null || true)
 HEARTBEAT_BATCH_DIR=
 if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
-  _bj_cd='' _bj_st='' _bj_sid='' _bj_sf=''
-  heartbeat_json_str_into _bj_cd "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  heartbeat_json_str_into _bj_st "$STATE"
-  heartbeat_json_str_into _bj_sid "$HEARTBEAT_PRIMARY_SESSION_ID"
-  heartbeat_json_str_into _bj_sf "$SNAPSHOT_FILE"
-  printf '{"claude_dir":%s,"state":%s,"read_timeout":%d,"primary_session_id":%s,"snapshot_ok":%s,"snapshot_file":%s}\n' \
-    "$_bj_cd" "$_bj_st" "$FM_HEARTBEAT_READ_TIMEOUT" "$_bj_sid" "$SNAPSHOT_OK" "$_bj_sf" > "$HEARTBEAT_WORK/hb-batch-cfg.json"
-  if python3 "$SCRIPT_DIR/fm-cpu-helper.py" heartbeat-batch "$HEARTBEAT_WORK/hb-batch-cfg.json" "$HEARTBEAT_WORK/hb-batch" 2>/dev/null \
-    && [ -f "$HEARTBEAT_WORK/hb-batch/primary.tsv" ]; then
-    HEARTBEAT_BATCH_DIR="$HEARTBEAT_WORK/hb-batch"
+  _bj_rem=$((FM_HEARTBEAT_DEADLINE - SECONDS))
+  if [ "$_bj_rem" -gt 0 ]; then
+    _bj_cd='' _bj_st='' _bj_sid='' _bj_sf=''
+    heartbeat_json_str_into _bj_cd "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    heartbeat_json_str_into _bj_st "$STATE"
+    heartbeat_json_str_into _bj_sid "$HEARTBEAT_PRIMARY_SESSION_ID"
+    heartbeat_json_str_into _bj_sf "$SNAPSHOT_FILE"
+    printf '{"claude_dir":%s,"state":%s,"read_timeout":%d,"deadline_secs":%d,"primary_session_id":%s,"snapshot_ok":%s,"snapshot_file":%s}\n' \
+      "$_bj_cd" "$_bj_st" "$FM_HEARTBEAT_READ_TIMEOUT" "$_bj_rem" "$_bj_sid" "$SNAPSHOT_OK" "$_bj_sf" > "$HEARTBEAT_WORK/hb-batch-cfg.json"
+    fm_run_timed_cmd "$_bj_rem" python3 "$SCRIPT_DIR/fm-cpu-helper.py" heartbeat-batch "$HEARTBEAT_WORK/hb-batch-cfg.json" "$HEARTBEAT_WORK/hb-batch" 2>/dev/null </dev/null &
+    if wait "$!" && [ -f "$HEARTBEAT_WORK/hb-batch/primary.tsv" ]; then
+      HEARTBEAT_BATCH_DIR="$HEARTBEAT_WORK/hb-batch"
+    fi
   fi
 fi
 
