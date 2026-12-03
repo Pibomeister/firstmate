@@ -1,0 +1,10 @@
+Run 01M8YV1S45RHV7C2ECAPWF0KF7
+Host DESKTOP-80NN051
+Base a5c6b8a085ddd30df3d0f93807c38ab3a89ac500 exit=1
+fm-test-run: coverage guard: portable serial shard 1 holds only tests/fm-afk-preallow.test.sh at 2487700ms, above the 780000ms target; only splitting that script shrinks it
+fm-test-run: coverage guard: portable serial shard 2 holds only tests/fm-unpushed-reconcile.test.sh at 1043032ms, above the 780000ms target; only splitting that script shrinks it
+fm-test-run: coverage guard: largest portable serial shard packs 824874ms above the 780000ms target
+fm-test-run: refresh CI hints and rebalance or add shards; do not raise the job timeout: docs/fm-test-portable-shards.md
+Target 2e1c6ab12974ded1f8db87557195ab6beb9724f6 exit=0
+FM_TEST_COVERAGE ok total=453 parallel=26 parallel_max_ms=1418942 parallel_imbalance_ms=589 parallel_unhinted=0 serial=410 serial_shards=27 serial_unhinted=0 serial_max_ms=771798 serial_budget_ms=780000 serial_oversized=0 herdr=17
+All four top-level lane inventories and the lane list match base.
