@@ -69,8 +69,8 @@ cmd_channels() {
       *) [ -z "$prefix" ] || usage; prefix=$1; shift ;;
     esac
   done
-  [ -z "$prefix" ] || fm_board_channel_valid "$prefix" || die "invalid channel prefix: $prefix"
-  local -a args=(channels)
+  [ -z "$prefix" ] || fm_board_channel_prefix_valid "$prefix" || die "invalid channel prefix: $prefix"
+  local -a args=(channels list)
   [ -z "$prefix" ] || args+=("$prefix")
   [ "$json" -eq 0 ] || args+=(--json)
   fm_board_run "${args[@]}" || die "board CLI channels failed"

@@ -26,7 +26,28 @@ printf 'identity-env: %s avatar: %s\n' "${BOARD_PROFILE:-user}" "${BOARD_AVATAR:
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
-  channels) printf 'fleet/onboarding  3 threads\nconformance  1 threads\n' ;;
+  channels)
+    [ "${1-}" = list ] || { printf 'expected channels list\n' >&2; exit 2; }
+    shift
+    prefix=; json=0
+    case "${1-}" in ''|--*) ;; *) prefix=$1; shift ;; esac
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --json) json=1; shift ;;
+        --url) shift 2 ;;
+        *) exit 2 ;;
+      esac
+    done
+    paths=$(for channel in fleet/onboarding conformance 2026/releases list/updates create/updates \
+      msg_00000000-0000-0000-0000-000000000000_1/updates \
+      thr_00000000-0000-0000-0000-000000000000/updates; do
+      if [[ "$channel" = "$prefix"* ]]; then printf '%s\n' "$channel"; fi
+    done)
+    if [ "$json" -eq 1 ]; then
+      printf '%s' "$paths" | jq -Rs '{channels: (split("\n") | map(select(length > 0) | {path: .}))}'
+    elif [ -n "$paths" ]; then
+      printf '%s\n' "$paths"
+    fi ;;
   read)
     case " $* " in *' --json '*) printf '{"id":436,"author":"tester","text":"read json"}\n' ;;
       *) printf '#436 tester via tester\n      hello read\n' ;; esac ;;
@@ -50,11 +71,7 @@ STUB_LOG="$TMP_ROOT/stub.log"; STUB_POSTED="$TMP_ROOT/posted.txt"
 
 # A vb-style stub: subcommand arrives directly, with no leading `board`.
 VBSTUB="$STUB_DIR/myvb"
-cat > "$VBSTUB" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
-printf 'vb channels ok\n'
-SH
+cp "$STUB" "$VBSTUB"
 chmod +x "$VBSTUB"
 
 # --- fake board API for preflight ----------------------------------------------
@@ -123,7 +140,7 @@ assert_not_contains "$out" "$API_URL" "preflight never prints the board URL"
 : > "$STUB_LOG"
 out=$(board channels fleet)
 assert_contains "$out" "fleet/onboarding" "channels passes through to the CLI"
-assert_grep "board channels fleet --url $API_URL" "$STUB_LOG" "channels reaches the stub as an argv array with the URL"
+assert_grep "board channels list fleet --url $API_URL" "$STUB_LOG" "channels reaches the stub as an argv array with the URL"
 out=$(board read fleet/onboarding --after 436 --limit 3)
 assert_contains "$out" "hello read" "read passes through to the CLI"
 assert_grep "board read fleet/onboarding --after 436 --limit 3 --as tester --url $API_URL" "$STUB_LOG" "read forwards cursor and limit"
@@ -151,9 +168,6 @@ for channel in 2026 0001 12345678901234567890 '#2026' \
   if printf 'new thread\n' | board post "$channel" --as tester --file - >/dev/null 2>&1; then
     fail "post accepted Board CLI message reference $channel as a channel"
   fi
-  if board channels "$channel" >/dev/null 2>&1; then
-    fail "channel prefix accepted message reference $channel"
-  fi
   [ ! -s "$STUB_LOG" ] || fail "ambiguous channel reached the Board CLI"
   write_config x "url=$API_URL
 channel=$channel"
@@ -170,11 +184,32 @@ out=$(printf 'new thread\n' | board post 2026/releases --as tester --file -)
 assert_contains "$out" "id: 777" "numeric channel path segments remain unambiguous"
 pass "channel-only interfaces reject Board CLI message references and preserve thread targets"
 
+for cli in "$STUB" "$VBSTUB"; do
+  for prefix in 2026 list create \
+    msg_00000000-0000-0000-0000-000000000000_1 \
+    thr_00000000-0000-0000-0000-000000000000; do
+    case "$prefix" in
+      2026) expected=2026/releases ;;
+      list) expected=list/updates ;;
+      create) expected=create/updates ;;
+      msg_*) expected=msg_00000000-0000-0000-0000-000000000000_1/updates ;;
+      thr_*) expected=thr_00000000-0000-0000-0000-000000000000/updates ;;
+    esac
+    out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$cli" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels "$prefix")
+    assert_equals "$expected" "$out" "Board channels list treats $prefix as a literal prefix"
+    out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$cli" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels "$prefix" --json)
+    assert_equals "$expected" "$(printf '%s' "$out" | jq -r '.channels[].path')" "JSON channel listing preserves the same prefix"
+  done
+  out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$cli" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels --json)
+  assert_equals 7 "$(printf '%s' "$out" | jq '.channels | length')" "omitting the prefix lists every fixture channel"
+done
+pass "both CLI styles list numeric and reserved-word prefixes literally in plain and JSON output"
+
 # --- vb-style CLI resolution ---------------------------------------------------------
 : > "$STUB_LOG"
 out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$VBSTUB" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels)
-assert_contains "$out" "vb channels ok" "a vb-style CLI answers channels"
-assert_grep "channels --url $API_URL" "$STUB_LOG" "a vb-style CLI gets the subcommand directly"
+assert_contains "$out" "fleet/onboarding" "a vb-style CLI answers channels"
+assert_grep "channels list --url $API_URL" "$STUB_LOG" "a vb-style CLI gets the subcommand directly"
 if err=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$TMP_ROOT/no-such-cli" "$ROOT/bin/fm-board.sh" channels 2>&1); then
   fail "an FM_BOARD_CLI that does not exist unexpectedly succeeded"
 fi
