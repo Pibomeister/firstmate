@@ -1547,13 +1547,13 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
   local s w_id w_idx w_name p_id p_idx session selector base pane_index
   case "$target" in
     %*)
-      while IFS=$'\x1f' read -r s w_id w_idx w_name p_id p_idx; do
+      while IFS='|' read -r s w_id w_idx w_name p_id p_idx; do
         [ "$p_id" = "$target" ] && return 0
       done < "$pfile"
       return 1
       ;;
     @*)
-      while IFS=$'\x1f' read -r s w_id w_idx w_name p_id p_idx; do
+      while IFS='|' read -r s w_id w_idx w_name p_id p_idx; do
         [ "$w_id" = "$target" ] && return 0
       done < "$pfile"
       return 1
@@ -1569,13 +1569,13 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
       [ -n "$session" ] && [ -n "$selector" ] || return 1
       case "$selector" in
         @*)
-          while IFS=$'\x1f' read -r s w_id w_idx w_name p_id p_idx; do
+          while IFS='|' read -r s w_id w_idx w_name p_id p_idx; do
             [ "$s" = "$session" ] && [ "$w_id" = "$selector" ] && return 0
           done < "$pfile"
           return 1
           ;;
         *[!0-9]*)
-          while IFS=$'\x1f' read -r s w_id w_idx w_name p_id p_idx; do
+          while IFS='|' read -r s w_id w_idx w_name p_id p_idx; do
             [ "$s" = "$session" ] && [ "$w_name" = "$selector" ] && return 0
           done < "$pfile"
           case "$selector" in
@@ -1584,7 +1584,7 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
               pane_index=${selector##*.}
               case "$base" in ''|*[!0-9]*) return 1 ;; esac
               case "$pane_index" in ''|*[!0-9]*) return 1 ;; esac
-              while IFS=$'\x1f' read -r s w_id w_idx w_name p_id p_idx; do
+              while IFS='|' read -r s w_id w_idx w_name p_id p_idx; do
                 [ "$s" = "$session" ] && [ "$w_idx" = "$base" ] && [ "$p_idx" = "$pane_index" ] && return 0
               done < "$pfile"
               return 1
@@ -1593,7 +1593,7 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
           esac
           ;;
         *)
-          while IFS=$'\x1f' read -r s w_id w_idx w_name p_id p_idx; do
+          while IFS='|' read -r s w_id w_idx w_name p_id p_idx; do
             [ "$s" = "$session" ] && [ "$w_idx" = "$selector" ] && return 0
           done < "$pfile"
           return 1
@@ -1604,7 +1604,7 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
       session=$target
       case "$session" in =*) session=${session#=} ;; esac
       [ -n "$session" ] || return 1
-      while IFS=$'\x1f' read -r s w_id w_idx w_name p_id p_idx; do
+      while IFS='|' read -r s w_id w_idx w_name p_id p_idx; do
         [ "$s" = "$session" ] && return 0
       done < "$pfile"
       return 1
@@ -1613,7 +1613,7 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
 }
 
 fm_backend_target_exists() {  # <backend> <target> [expected-label]
-  local backend=$1 target=$2 expected_label=${3:-} session pane orca_exists_rc preload_rc=2
+  local backend=$1 target=$2 expected_label=${3:-} session pane orca_exists_rc preload_rc=0
   case "$backend" in
     tmux)
       fm_tmux_preload_target_exists "$target" || preload_rc=$?

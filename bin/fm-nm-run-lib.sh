@@ -272,6 +272,19 @@ fm_nm_field() {  # <toon-output> <key>
 # empty when the object is absent or ambiguous. Read-only: never fetches,
 # never moves refs or custody.
 fm_nm_resolve_commit() {  # <worktree> <sha-ish>
+  local __pre_br='' __pre_hd='' __sha=${2:-}
+  case "$__sha" in
+    ''|*[!0-9a-f]*) ;;
+    *)
+      if [ "${#__sha}" -ge 7 ] && [ "${#__sha}" -le 40 ] \
+        && fm_nm_worktree_git_preloaded_into "$1" __pre_br __pre_hd \
+        && [ -n "$__pre_hd" ]; then
+        case "$__pre_hd" in
+          "${__sha}"*) printf '%s\n' "$__pre_hd"; return 0 ;;
+        esac
+      fi
+      ;;
+  esac
   git -C "$1" rev-parse --verify --quiet "${2}^{commit}" 2>/dev/null || true
 }
 
@@ -300,11 +313,39 @@ fm_nm_resolve_commit() {  # <worktree> <sha-ish>
 # Head compatibility alone does not establish precedence between runs.
 # fm_nm_select_run below owns identity-aware selection for current-state reads;
 # fm_nm_runs_status_for_worktree owns the coarse ledger fallback.
+# Look up preloaded worktree branch and HEAD SHA from FM_GIT_PRELOAD_FILE
+# (<wt>\t<branch>\t<head_sha>). Returns 0 iff the worktree is present.
+fm_nm_worktree_git_preloaded_into() {  # <wt> <branch-var> <head-var>
+  local __wt=$1 __bvar=$2 __hvar=$3 __gfile=${FM_GIT_PRELOAD_FILE:-}
+  local __row_wt __row_br __row_hd
+  [ -n "$__wt" ] && [ -n "$__gfile" ] && [ -f "$__gfile" ] && [ ! -L "$__gfile" ] && [ -r "$__gfile" ] || return 1
+  while IFS=$'\t' read -r __row_wt __row_br __row_hd; do
+    if [ "$__row_wt" = "$__wt" ]; then
+      printf -v "$__bvar" '%s' "$__row_br"
+      printf -v "$__hvar" '%s' "$__row_hd"
+      return 0
+    fi
+  done < "$__gfile"
+  return 1
+}
+
 fm_nm_head_matches_worktree() {  # <worktree> <run_head>
-  local wt=$1 run_head=$2 local_full run_full
+  local wt=$1 run_head=$2 local_full='' run_full _pre_br=''
   [ -n "$run_head" ] || return 1
-  local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+  if ! fm_nm_worktree_git_preloaded_into "$wt" _pre_br local_full || [ -z "$local_full" ]; then
+    local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+  fi
   [ "$run_head" = "$local_full" ] && return 0
+  case "$run_head" in
+    *[!0-9a-f]*) ;;
+    *)
+      if [ "${#run_head}" -ge 7 ] && [ "${#run_head}" -lt 40 ]; then
+        case "$local_full" in
+          "${run_head}"*) return 0 ;;
+        esac
+      fi
+      ;;
+  esac
   run_full=$(fm_nm_resolve_commit "$wt" "$run_head")
   [ -n "$run_full" ] || return 1
   [ "$run_full" = "$local_full" ] && return 0
@@ -706,9 +747,11 @@ fm_nm_runs_row_valid() {  # <status> <branch> <sha> <day> <clock> <pr> <extra>
 # Read-only: git reads resolve objects in place; custody never changes.
 fm_nm_runs_status_for_worktree() {  # <worktree> <branch> <runs-list-output> [expected-head]
   local wt=$1 branch=$2 list=$3 expected_head=${4:-}
-  local local_full row_full row st br sha day clock pr extra pending_st=''
+  local local_full='' _pre_br='' row_full row st br sha day clock pr extra pending_st=''
   local decided=''
-  local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 0
+  if ! fm_nm_worktree_git_preloaded_into "$wt" _pre_br local_full || [ -z "$local_full" ]; then
+    local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 0
+  fi
   [ -n "$list" ] || return 0
   while IFS= read -r row; do
     row=$(fm_nm_trim "$row")
