@@ -582,16 +582,6 @@ case "$PARKED_GATE_READ_TIMEOUT" in ''|*[!0-9]*|0) PARKED_GATE_READ_TIMEOUT=10 ;
 # (fm_wake_queue_lock_acquire) carries its bound; a timeout defers that work.
 WATCH_LOCK_WAIT=${FM_WATCH_LOCK_WAIT:-}
 case "$WATCH_LOCK_WAIT" in ''|*[!0-9]*|0) WATCH_LOCK_WAIT=10 ;; esac
-# Bounded retries for the one-shot pid-identity publication at singleton
-# claim: under host load a single identity probe can come back empty, and an
-# empty record would make every later health check reject this live watcher
-# permanently, so the claim retries a bounded number of times and fails
-# without publishing instead of ever writing an empty pid-identity.
-WATCH_IDENTITY_ATTEMPTS=${FM_WATCH_IDENTITY_ATTEMPTS:-}
-case "$WATCH_IDENTITY_ATTEMPTS" in
-  ''|*[!0-9]*|0) WATCH_IDENTITY_ATTEMPTS=5 ;;
-  *) WATCH_IDENTITY_ATTEMPTS=$((10#$WATCH_IDENTITY_ATTEMPTS)) ;;
-esac
 # Bound for a helper script the poll loop runs synchronously (fleet ledger,
 # stall ledger, Herdr groups, process-event reconcile, inactive-outcome scan);
 # each already tolerates failure, so a helper stopped at the bound is skipped
@@ -5331,6 +5321,7 @@ pr_poll_publish_release() {
 
 watcher_cleanup() {
   local cleanup_status=0 owns_lock=0 transition=release-lock
+  fm_lock_release "$WATCH_LOCK.steal"
   pr_poll_publish_release || cleanup_status=1
   pr_poll_control_release || cleanup_status=1
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "${WATCHER_PID:-}" ]; then
@@ -5411,20 +5402,27 @@ while ! fm_lock_try_acquire "$WATCH_LOCK" "$STARTUP_LOCK_BOUND"; do
   fi
   exit 0
 done
+if ! fm_lock_acquire_wait_max "$WATCH_LOCK.steal" "$STARTUP_LOCK_BOUND"; then
+  echo "watcher: FAILED - could not serialize pid identity publication"
+  exit 1
+fi
+if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" != "$WATCHER_PID" ]; then
+  exit 1
+fi
 printf '%s\n' "$FM_HOME" > "$WATCH_LOCK/fm-home" || true
 printf '%s\n' "$WATCH_PATH" > "$WATCH_LOCK/watcher-path" || true
 # shellcheck disable=SC2034 # Consumed by wake() in the separately linted transition owner.
 FM_WATCH_DELIVERY_PID=$WATCHER_PID
 FM_WATCH_DELIVERY_IDENTITY=
 WATCH_IDENTITY_ATTEMPT=0
-while [ "$WATCH_IDENTITY_ATTEMPT" -lt "$WATCH_IDENTITY_ATTEMPTS" ]; do
+while [ "$WATCH_IDENTITY_ATTEMPT" -lt 5 ]; do
   WATCH_IDENTITY_ATTEMPT=$((WATCH_IDENTITY_ATTEMPT + 1))
   FM_WATCH_DELIVERY_IDENTITY=$(fm_pid_identity "$WATCHER_PID" 2>/dev/null || true)
   [ -n "$FM_WATCH_DELIVERY_IDENTITY" ] && break
-  [ "$WATCH_IDENTITY_ATTEMPT" -lt "$WATCH_IDENTITY_ATTEMPTS" ] && sleep 0.2
+  [ "$WATCH_IDENTITY_ATTEMPT" -lt 5 ] && sleep 0.2
 done
 if [ -z "$FM_WATCH_DELIVERY_IDENTITY" ]; then
-  echo "watcher: FAILED - could not read own pid identity after $WATCH_IDENTITY_ATTEMPTS attempts; releasing the singleton lock for a clean relaunch"
+  echo "watcher: FAILED - could not read own pid identity after 5 attempts; releasing the singleton lock for a clean relaunch"
   exit 1
 fi
 if ! printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>/dev/null \
@@ -5437,6 +5435,8 @@ if ! printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>
     exit 1
   fi
 fi
+
+fm_lock_release "$WATCH_LOCK.steal"
 
 if [ -n "$EVICTED_PID" ]; then
   echo "watcher: replaced stalled pid $EVICTED_PID (beacon ${EVICTED_BEAT_AGE}s past hard bound ${WATCHER_STALL_BOUND}s)"

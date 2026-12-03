@@ -2733,8 +2733,8 @@ test_attached_arm_reports_unsequenced_row_under_managed_hold() {
 # health check, so the arm must positively verify that pid is this home's
 # fm-watch.sh, replace it, and start a healthy successor.
 test_arm_replaces_live_watcher_with_empty_identity() {
-  local dir home state fakebin out armout i new_pid identity recorded status
-  dir=$(make_case empty-identity-recovery)
+  local dir home state fakebin out armout i new_pid identity recorded status mode=${1:-arm}
+  dir=$(make_case "empty-identity-recovery-$mode")
   home="$dir/home"
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -2766,8 +2766,16 @@ test_arm_replaces_live_watcher_with_empty_identity() {
   PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
     FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
-    "$WATCH_ARM" > "$armout" 2>&1 &
+    "$WATCH_ARM" "--$mode" > "$armout" 2>&1 &
   ARM_PID=$!
+  if [ "$mode" = stop ]; then
+    wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" || fail "stop failed: $(cat "$armout")"
+    grep -qF "watcher: stopped pid=$SEED_PID" "$armout" || fail "stop did not name its watcher"
+    ! is_live_non_zombie "$SEED_PID" || fail "empty-identity watcher survived stop"
+    [ ! -e "$state/.watch.lock/pid" ] || fail "stop retained the dead watcher lock"
+    pass "watch-arm: stop recovers an empty-identity watcher"
+    return
+  fi
   i=0
   while [ "$i" -lt "$REARM_REPORT_POLLS" ]; do
     grep -q '^watcher: started ' "$armout" 2>/dev/null && break
@@ -2834,6 +2842,196 @@ test_arm_refuses_unrelated_pid_with_empty_identity() {
   wait "$unrelated" 2>/dev/null || true
   pass "watch-arm: an empty-identity lock naming an unrelated live pid is refused without signalling it"
 }
+
+test_arm_empty_identity_recovery_modes() {
+  local mode
+  for mode in stop restart detach-hold; do
+    test_arm_replaces_live_watcher_with_empty_identity "$mode"
+  done
+}
+
+test_arm_empty_identity_proof_refusals() {
+  local variant dir home state fakebin holder owner status proc_override
+  for variant in foreign-home stale-start missing-start missing-environment ps-foreign-home; do
+    dir=$(make_case "empty-identity-$variant")
+    home="$dir/home"
+    state="$dir/state"
+    fakebin="$dir/fakebin"
+    mkdir -p "$home"
+    PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+      FM_POLL=5 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+      "$WATCH" > "$dir/watch.out" 2>&1 &
+    holder=$!
+    wait_for_file_text "$state/.watch.lock/pid" "$holder" || fail "watcher did not claim lock"
+    local i=0
+    while [ "$i" -lt 200 ]; do
+      [ -s "$state/.watch.lock/pid-identity" ] && [ -e "$state/.last-watcher-beat" ] && break
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -s "$state/.watch.lock/pid-identity" ] || fail "watcher did not publish identity"
+    owner=$(readlink "$state/.watch.lock")
+    proc_override=${FM_PROC_ROOT_OVERRIDE:-/proc}
+    case "$variant" in
+      foreign-home|ps-foreign-home)
+        mkdir -p "$dir/other-state"
+        cp -R "$owner" "$dir/other-state/.watch.lock.owner.fixture"
+        state="$dir/other-state"
+        owner="$state/.watch.lock.owner.fixture"
+        ln -s "$owner" "$state/.watch.lock"
+        home="$dir/other-home"
+        mkdir -p "$home"
+        printf '%s\n' "$home" > "$owner/fm-home"
+        case "$(uname)" in Darwin) printf 'previous-holder-generation\n' > "$owner/pid-start" ;; esac
+        ;;
+      stale-start) printf 'not-the-holder-generation\n' > "$owner/pid-start" ;;
+      missing-start) rm -f "$owner/pid-start" ;;
+      missing-environment)
+        if [ ! -r "/proc/$holder/stat" ] || [ ! -r "/proc/$holder/cmdline" ]; then
+          kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+          pass "proc environment proof skipped: proc files unavailable"
+          continue
+        fi
+        proc_override="$dir/proc"
+        mkdir -p "$proc_override/$holder"
+        cp "/proc/$holder/stat" "/proc/$holder/cmdline" "$proc_override/$holder/"
+        : > "$proc_override/$holder/environ"
+        ;;
+    esac
+    if [ "$variant" = ps-foreign-home ]; then
+      if ! /bin/ps eww -o command= -p "$holder" >/dev/null 2>&1; then
+        kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+        pass "ps environment proof skipped: required fields unavailable"
+        continue
+      fi
+      proc_override="$dir/no-proc"
+      case "$(uname)" in
+        Darwin) printf 'previous-holder-generation\n' > "$owner/pid-start" ;;
+        *) FM_PROC_ROOT_OVERRIDE="$proc_override" FM_STATE_OVERRIDE="$state" bash -c \
+          '. "$1"; fm_pid_start_time "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$holder" > "$owner/pid-start" ;;
+      esac
+    fi
+    printf '\n' > "$owner/pid-identity"
+    PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+      FM_PROC_ROOT_OVERRIDE="$proc_override" FM_ARM_CONFIRM_TIMEOUT=3 \
+      "$WATCH_ARM" --stop > "$dir/arm.out" 2>&1 &
+    ARM_PID=$!
+    wait_for_exit "$ARM_PID" 200
+    status=$?
+    [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "unsafe proof accepted: $variant: $(cat "$dir/arm.out")"
+    is_live_non_zombie "$holder" || fail "unsafe proof signalled watcher: $variant"
+    [ "$(cat "$state/.watch.lock/pid")" = "$holder" ] || fail "unsafe proof removed lock: $variant"
+    kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+    pass "watch-arm: empty identity refuses $variant proof"
+  done
+}
+
+test_arm_preserves_identity_published_during_recovery() {
+  local dir home state fakebin holder identity real_cat
+  dir=$(make_case identity-published-during-recovery)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  mkdir -p "$home"
+  FM_HOME="$home" start_seed_watcher "$state" "$fakebin" "$dir/watch.out"
+  holder=$SEED_PID
+  identity=$(cat "$state/.watch.lock/pid-identity")
+  [ -n "$identity" ] || fail "watcher did not publish identity"
+  printf '%s\n' "$identity" > "$dir/saved-identity"
+  printf '\n' > "$state/.watch.lock/pid-identity"
+  real_cat=$(command -v cat)
+  cat > "$fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "$*" = "$FM_STATE_OVERRIDE/.watch.lock/pid-identity" ] \
+  && [ -e "$FM_STATE_OVERRIDE/.watch.lock.steal/pid" ] \
+  && [ ! -e "$FM_RACE_DIR/restored" ]; then
+  "$FM_REAL_CAT" "$FM_RACE_DIR/saved-identity" > "$FM_STATE_OVERRIDE/.watch.lock/pid-identity"
+  touch "$FM_RACE_DIR/restored"
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+  chmod +x "$fakebin/cat"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_REAL_CAT="$real_cat" FM_RACE_DIR="$dir" \
+    "$WATCH_ARM" --detach-hold > "$dir/arm.out" 2>&1 &
+  ARM_PID=$!
+  wait_for_exit "$ARM_PID" 300 || fail "arm did not preserve completed startup: $(cat "$dir/arm.out")"
+  [ -e "$dir/restored" ] || fail "fixture never published the competing identity"
+  is_live_non_zombie "$holder" || fail "completed startup watcher was killed"
+  [ "$(cat "$state/.watch.lock/pid")" = "$holder" ] || fail "completed startup lock removed"
+  [ "$(cat "$state/.watch.lock/pid-identity")" = "$identity" ] || fail "completed identity lost"
+  grep -qF "pid=$holder" "$dir/arm.out" || fail "arm did not confirm the preserved holder"
+  kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+  pass "watch-arm: completed identity publication survives recovery"
+}
+
+test_arm_ps_empty_identity_recovery() {
+  if ! /bin/ps eww -o command= -p "$$" >/dev/null 2>&1 \
+    || ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+    pass "ps recovery skipped: required fields unavailable"
+    return
+  fi
+  FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-proc" test_arm_replaces_live_watcher_with_empty_identity
+}
+
+test_arm_preserves_successor_after_marker_publication() {
+  local dir home state fakebin holder owner successor real_mv status
+  dir=$(make_case recovery-successor-after-marker)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  owner="$state/.watch.lock.owner.old"
+  successor="$state/.watch.lock.owner.successor"
+  mkdir -p "$home" "$owner" "$successor"
+  sleep 300 &
+  holder=$!
+  printf '%s\n' "$holder" > "$owner/pid"
+  printf '%s\n' "$home" > "$owner/fm-home"
+  printf '%s\n' "$WATCH" > "$owner/watcher-path"
+  printf 'old-generation\n' > "$owner/pid-identity"
+  cp "$owner/pid" "$successor/pid"
+  printf 'successor-generation\n' > "$successor/pid-identity"
+  ln -s "$owner" "$state/.watch.lock"
+  real_mv=$(command -v mv)
+  cat > "$fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+"$FM_REAL_MV" "$@" || exit $?
+for arg in "$@"; do
+  if [ "$arg" = "$FM_STATE_OVERRIDE/.watcher-down" ]; then
+    rm -f "$FM_STATE_OVERRIDE/.watch.lock"
+    ln -s "$FM_SUCCESSOR" "$FM_STATE_OVERRIDE/.watch.lock"
+    touch "$FM_RACE_DIR/replaced"
+  fi
+ done
+SH
+  chmod +x "$fakebin/mv"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_REAL_MV="$real_mv" FM_SUCCESSOR="$successor" FM_RACE_DIR="$dir" \
+    "$WATCH_ARM" --stop > "$dir/arm.out" 2>&1 &
+  ARM_PID=$!
+  wait_for_exit "$ARM_PID" 300
+  status=$?
+  [ "$status" -ne 124 ] || fail "recovery stalled during marker publication"
+  [ -e "$dir/replaced" ] || fail "fixture did not replace lock during publication"
+  [ "$(readlink "$state/.watch.lock")" = "$successor" ] || fail "recovery removed successor lock"
+  [ "$(cat "$successor/pid-identity")" = successor-generation ] || fail "successor evidence removed"
+  is_live_non_zombie "$holder" || fail "recovery signalled unrelated reused pid"
+  kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+  pass "watch-arm: recovery preserves a successor published during marker write"
+}
+
+if [ "$#" -gt 0 ]; then
+  for test_name in "$@"; do
+    case "$test_name" in test_*) "$test_name" || exit 1 ;; *) exit 2 ;; esac
+  done
+  exit 0
+fi
+
+test_arm_ps_empty_identity_recovery
+test_arm_preserves_successor_after_marker_publication
+test_arm_empty_identity_recovery_modes
+test_arm_empty_identity_proof_refusals
+test_arm_preserves_identity_published_during_recovery
 
 test_arm_replaces_live_watcher_with_empty_identity
 test_arm_refuses_unrelated_pid_with_empty_identity

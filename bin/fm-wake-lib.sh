@@ -1919,7 +1919,12 @@ fm_watcher_stop_tree() {  # <pid> <identity> <grace-seconds>
     return 0
   fi
   ledger=$(mktemp "${TMPDIR:-/tmp}/fm-stop-tree.XXXXXX") || return 1
-  printf '%s\t%s\n' "$pid" "$(fm_pid_identity_line "$pid")" > "$ledger"
+  if [ -z "$identity" ]; then
+    identity=$(fm_pid_identity "$pid" 2>/dev/null) || { rm -f "$ledger"; return 1; }
+  fi
+  [ -n "$identity" ] || { rm -f "$ledger"; return 1; }
+  identity=$(printf '%s\n' "$identity" | tr '\t\n' '  ' | sed 's/ *$//')
+  printf '%s\t%s\n' "$pid" "$identity" > "$ledger"
   fm_snapshot_descendants "$pid" "$ledger"
   fm_reap_ledger "$ledger" "$grace"
   while IFS= read -r line; do

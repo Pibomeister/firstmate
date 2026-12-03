@@ -2318,6 +2318,11 @@ SH
 
 test_watch_identity_transient_empty_recovers() {
   local dir state fakebin out pid i identity recorded count
+  if ! /bin/ps -ww -o args= -p "$$" >/dev/null 2>&1 \
+    || ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+    pass "ps identity fault injection skipped: required fields unavailable"
+    return
+  fi
   dir=$(make_case identity-transient-empty)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -2355,6 +2360,11 @@ test_watch_identity_transient_empty_recovers() {
 
 test_watch_identity_all_empty_fails_without_empty_record() {
   local dir state fakebin out pid status
+  if ! /bin/ps -ww -o args= -p "$$" >/dev/null 2>&1 \
+    || ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+    pass "ps identity fault injection skipped: required fields unavailable"
+    return
+  fi
   dir=$(make_case identity-all-empty)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -2385,6 +2395,43 @@ test_watch_identity_all_empty_fails_without_empty_record() {
   pass "watcher fails cleanly and releases its lock when every pid-identity read is empty"
 }
 
+test_stop_tree_preserves_verified_identity() {
+  local dir holder real_ps status
+  if ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+    pass "stop identity race skipped: required ps fields unavailable"
+    return
+  fi
+  dir=$(make_case stop-tree-identity-race)
+  sleep 300 &
+  holder=$!
+  real_ps=$(command -v ps)
+  cat > "$dir/fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *lstart=*command=*)
+    if [ ! -e "$FM_RACE_DIR/checked" ]; then
+      touch "$FM_RACE_DIR/checked"
+      printf 'verified-generation\n'
+    else
+      printf 'recycled-generation\n'
+    fi
+    exit 0
+    ;;
+esac
+exec "$FM_REAL_PS" "$@"
+SH
+  chmod +x "$dir/fakebin/ps"
+  PATH="$dir/fakebin:$PATH" FM_PROC_ROOT_OVERRIDE="$dir/no-proc" \
+    FM_STATE_OVERRIDE="$dir/state" FM_REAL_PS="$real_ps" FM_RACE_DIR="$dir" \
+    bash -c '. "$1"; fm_watcher_stop_tree "$2" verified-generation 0' _ "$LIB" "$holder"
+  status=$?
+  [ "$status" -eq 0 ] || fail "identity mismatch did not safely stand down"
+  [ -e "$dir/checked" ] || fail "fixture never verified the original identity"
+  is_live_non_zombie "$holder" || fail "stop tree authorized a recycled identity"
+  kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+  pass "stop tree retains verified identity when process identity changes before signalling"
+}
+
 # Optional function names allow focused regression verification without running
 # unrelated watcher scenarios.
 if [ "$#" -gt 0 ]; then
@@ -2402,6 +2449,7 @@ test_pid_identity_is_terminal_width_invariant
 test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
 test_msys_pid_identity_uses_proc
 test_stale_watch_lock_reclaimed
+test_stop_tree_preserves_verified_identity
 test_watch_identity_transient_empty_recovers
 test_watch_identity_all_empty_fails_without_empty_record
 test_ack_before_startup_arm_check_stays_silent
