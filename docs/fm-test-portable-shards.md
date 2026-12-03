@@ -45,7 +45,9 @@ The hints round up from those maxima to leave room for local variation.
 The old 2487700 ms and 1043032 ms local hints came from a macOS host at a one-minute load average between about 70 and 180 and each reserved one whole shard.
 The same checkout and WSL host, with GNU sleep on PATH, supplied provisional hints for 18 previously unhinted serial scripts.
 Run those scripts as explicit paths with `bash bin/fm-test-run.sh --jobs 1 --per-script-timeout-secs 600 --json <timing-json> <scripts...>`.
-All 18 completed without a capability skip in 289-291424 ms per script, and each recorded hint rounds its sample up to the next 5000 ms.
+All 18 suites exited successfully in 289-291424 ms per script, with zero suite-level gate skips.
+`tests/fm-goal-digest.test.sh` skipped its optional Bash 3.2 case because the binary was unavailable.
+Each recorded hint rounds its sample up to the next 5000 ms.
 Replace these provisional Linux weights with successful Ubuntu CI timing-artifact maxima when available.
 Former provisional local hints for polytoken, approval-failover, Kimi live-guard skip, tap-verify, read-repetition, Antigravity primary, worktree-cleanup, order, and watchdog-live now use Ubuntu timing-artifact maxima from the 2026-11-03 refresh.
 `tests/fm-watchdog.test.sh` is 527813 ms from that refresh.
