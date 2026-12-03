@@ -17,8 +17,8 @@
 # handoff/merge/<ticket-id>.json. The record schema is fm-merge-gate.v1 with
 # task_id, pr_url, head_sha, intake_class, final_class, stop, red_reasons,
 # pipeline_run, verify_head, verify_receipt, and verify_sha256. The receipt is
-# JSON in data/<task_id>/ with head_sha, pipeline_run, repro_exit_code=0 and
-# verify_exit_code=0. Both local records are worker-attested; their existence
+# exactly one JSON object in data/<task_id>/ with head_sha, pipeline_run,
+# repro_exit_code=0 and verify_exit_code=0; appended retry objects refuse. Both local records are worker-attested; their existence
 # is not a security boundary against a same-UID intake process. Live use must
 # wait for credential isolation and a trusted evidence producer.
 # The record and receipt are each hashed and validated from one snapshot, then
