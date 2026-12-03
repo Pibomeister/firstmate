@@ -21,10 +21,12 @@
 # pages once per hold, prints at most once per 60 seconds, and clears the
 # hold on a healthy watcher or a process restart. A healthy watcher reports
 # cleared when that hold had paged. A directory at the budget path with a
-# healthy watcher does not hold or page. A directory at the marker path
+# healthy watcher does not hold or page. budget_reset does not remove a
+# directory at the budget path. A failed cleared report is retried at most
+# once per 60 seconds and the marker is kept. A directory at the marker path
 # is a write failure. now < window_start does not expire the window. FM_TEST_SEAM=1
 # skips the backoff sleep unless FM_BUDGET_TEST_DELAY is set. FM_NOW pins fm_now
-# under that seam.
+# under that seam. FM_BUDGET_CLEAR_RETRY_SECS shortens the cleared retry.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,6 +56,7 @@ BUDGET_NOTE_AT=0
 BUDGET_NOTE_MSG=
 BUDGET_HOLD=
 BUDGET_HOLD_PAGED=
+BUDGET_CLEAR_RETRY_AT=0
 CHILD=
 SLEEP_PID=
 CAPTURE=
@@ -318,9 +321,12 @@ budget_write_marker() {
 
 budget_report() {
   local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config} state=$1 out rc=0 tmp send=none
-  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_BUDGET_REPORT_FAIL:-}" = "$state" ]; then
-    printf 'watchdog: escalate %s rc=1 send=failed\n' "$state" >&2
-    return 1
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    if [ "${FM_BUDGET_REPORT_FAIL:-}" = "$state" ] \
+      && [ ! -f "$STATE/.budget-cleared-ok" ]; then
+      printf 'watchdog: escalate %s rc=1 send=failed\n' "$state" >&2
+      return 1
+    fi
   fi
   tmp=$(mktemp "$STATE/.monitor-watchdog-esc.XXXXXX") || return 1
   if [ "$#" -gt 1 ]; then
@@ -349,15 +355,30 @@ budget_report() {
 }
 
 budget_reset() {
+  local now retry=60
   budget_clear_hold
   if [ -f "$ESCALATED" ]; then
+    now=$(fm_now) || now=0
+    now=$(budget_uint "$now") || now=0
+    if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_BUDGET_CLEAR_RETRY_SECS:-}" ]; then
+      retry=$(budget_uint "$FM_BUDGET_CLEAR_RETRY_SECS") || retry=60
+    fi
+    if [ "$BUDGET_CLEAR_RETRY_AT" -ne 0 ] \
+      && [ "$now" -ge "$BUDGET_CLEAR_RETRY_AT" ] \
+      && [ $((now - BUDGET_CLEAR_RETRY_AT)) -lt "$retry" ]; then
+      return 1
+    fi
     if ! budget_report cleared; then
+      BUDGET_CLEAR_RETRY_AT=$now
       budget_note 'watchdog: could not close restart-budget incident' rate
       return 1
     fi
+    BUDGET_CLEAR_RETRY_AT=0
     rm -f -- "$ESCALATED"
   fi
-  rm -f -- "$BUDGET"
+  if [ ! -d "$BUDGET" ]; then
+    rm -f -- "$BUDGET"
+  fi
   BUDGET_COUNT=0
   BUDGET_WINDOW_START=
 }
