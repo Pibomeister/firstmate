@@ -1,0 +1,2 @@
+budget-exhausted pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-budget-exhausted from=grok to=codex reason=rate_limit launch=unverified

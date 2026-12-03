@@ -1,0 +1,26 @@
+blank-scrollback pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-blank-scrollback from=grok to=codex reason=rate_limit waiting=launch_screen
+radio-usage-picker pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-radio-usage-picker from=grok to=codex reason=rate_limit waiting=usage-limit
+spinner-no-composer pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-spinner-no-composer from=grok to=codex reason=rate_limit waiting=launch_screen
+watch-long-usage pass 0 check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again
+
+1796259159	1	check	failover-w000000000000000000000000000000000000000000000000000000000000000-1796259159	check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again
+stall-long-usage pass 0 stall-watch target=s000000000000000000000000000000000000000000000000000000000000000 verdict=progress stalled=no source=fingerprint confidence=- latency_ms=- cost_usd=- action=none
+stall-watch target=s000000000000000000000000000000000000000000000000000000000000000 verdict=api_error stalled=yes source=jev confidence=0.99 latency_ms=0 cost_usd=- action=failover-switched note=jev-tokens=1/1
+
+1796259159	1	check	failover-w000000000000000000000000000000000000000000000000000000000000000-1796259159	check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again
+1796259216	2	check	stall-s000000000000000000000000000000000000000000000000000000000000000-1796259166	check: s000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.99), and the new session is on a usage-limit screen (task=s000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=api_error waiting=usage-limit) - do not type into that usage-limit pane; queue until reset or relaunch onto another runtime rather than relaunching it again
+fresh-refusal pass 0 candidate runtime=codex eligible verdict=ok scope=all_models remaining=77 runway=projected_exhaustion
+switched task=lab-fresh-refusal from=grok to=codex reason=rate_limit
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/live_followup.py", line 228, in <module>
+    scenario('capture-unreadable','Loading…','launch=unverified',unreadable=True)
+  File "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/live_followup.py", line 150, in scenario
+    p.wait(timeout=150)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1189, in wait
+    return self._wait(timeout=timeout)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1909, in _wait
+    raise TimeoutExpired(self.args, timeout)
+subprocess.TimeoutExpired: Command '['bash', '{run-worktree}/bin/fm-failover.sh', 'worker', 'lab-capture-unreadable', '--reason', 'rate_limit']' timed out after 150 seconds

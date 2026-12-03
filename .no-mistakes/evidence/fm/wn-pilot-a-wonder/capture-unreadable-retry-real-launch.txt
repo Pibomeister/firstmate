@@ -1,0 +1,42 @@
+Installed Codex launched by real fm-control -> fm-spawn
+[(68644, '/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex')]
+bash-3.2$ cd -- '{run-worktree}/.validation-failover-diagnose/lab-capture-unreada
+ble-retry'
+bash-3.2$ export GOTMPDIR=/tmp/fm-lab-capture-unreadable-retry/gotmp
+bash-3.2$ export COMPACT_ADVISER_DISABLE=1
+bash-3.2$ export FM_TASK_ID=lab-capture-unreadable-retry
+bash-3.2$ . '/tmp/fm-lab-capture-unreadable-retry+562ad801d1b7c9cb6a5ee95b6d058217ccd4ae64bad7b561c758a9a9547cc3c0/launch.s1796259611.44405.18484.sh'
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,24 @@
+1..31
+ok - stall watcher classifies complete failover protocol lines before shortening detail
+ok - screen: tokens, keys, URL credentials, private keys, and user paths are redacted; leftovers withheld
+ok - deterministic pass: rule refusals, dialogs, and no open work never reach a model
+ok - rendered activity: a busy footer reaches the classifier instead of a rule
+ok - decisions: auth and crashed escalate, model refusals fail over, nudges expire, every failover exit maps, skipped targets are recorded
+ok - model judge: Jev alone handles answers, failures, floor, and secret key delivery
+ok - unavailable Jev: repeated ambiguity remains unknown without action
+ok - unavailable Jev: source failures keep distinct result notes
+ok - Jev transport: only HTTPS or loopback HTTP receives a screen
+ok - captain endpoint: stale owner is not captured, checked, or nudged
+ok - captain: a terminal API error reaches recovery without open work
+ok - worker turnover: stale failover and nudge are suppressed
+ok - runtime turnover: prior nudge and acted state do not carry over
+ok - captain turnover: an old verdict sends no nudge
+ok - captain: overdue probe failure reaches the classifier
+ok - fingerprint: error status changes count as progress, timer counters do not
+ok - redaction boundary: Jev receives no planted secret or private path
+ok - guard: only an unchanged screen, HEAD, and status reach the judge; busy is working
+ok - actions: failover, nudge then failover, escalation, rule refusals left alone, once per screen
+ok - target lock: direct and tick checks cannot act concurrently
+not ok - a captain idle with workers running and nothing owed is waiting on its watcher (missing: 'verdict=idle_done stalled=no source=supervision')
+--- output ---
+stall-watch target=captain verdict=capture-failed stalled=unsure source=none confidence=- latency_ms=- cost_usd=- action=none

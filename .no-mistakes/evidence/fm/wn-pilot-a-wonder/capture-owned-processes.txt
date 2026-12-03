@@ -1,0 +1,2 @@
+26506 44385 26506 Ss         02:10 /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+32867 26506 26506 S          02:00 bash

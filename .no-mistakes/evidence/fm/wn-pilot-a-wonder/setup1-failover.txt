@@ -1,0 +1,4 @@
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=lab-empty-history to=codex rc=1 detail=error:_Claude-specific_tooling_present__/Users/eduardopicazo/.claude/settings.json_.hooks___refusing_to_move_lab-empty-history_off_Claude
+candidate runtime=codex skip=refused_in_window
+none task=lab-empty-history from=claude reason=rate_limit why=every_relaunch_failed

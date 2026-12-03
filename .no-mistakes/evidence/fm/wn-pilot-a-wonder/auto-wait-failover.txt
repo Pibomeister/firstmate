@@ -1,0 +1,2 @@
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-auto-wait from=grok to=codex reason=rate_limit waiting=usage-limit

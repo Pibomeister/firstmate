@@ -1,0 +1,47 @@
+1..1
+WATCH elapsed=66 rc=0 owner=alive
+WATCH elapsed=27 rc=0 owner=alive
+WATCH elapsed=103 rc=124 owner=gone
+wait_for_exit: owned pid 21894 exceeded 300 polls; sending TERM
+21894 34499 S    bash {run-worktree}/bin/fm-watch.sh
+not ok - the watcher hands off a rate_limit refusal from an idle captain pane (missing: 'check: captain moved to the next runtime after a rate_limit refusal')
+--- output ---
+
+Fixture owner=51837
+  PID ELAPSED COMM
+Fixture=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-failover.LNeWuN/captain-rate_limit
+total 128
+drwxr-xr-x@ 24 eduardopicazo  staff   768 Dec  2 18:50 .
+drwxr-xr-x@ 14 eduardopicazo  staff   448 Dec  2 18:47 ..
+-rw-------@  1 eduardopicazo  staff  1448 Dec  2 18:48 .fleet-observation-secondmate-home-summary
+-rw-r--r--@  1 eduardopicazo  staff    11 Dec  2 18:49 .heartbeat-ledger-launch
+-rw-------@  1 eduardopicazo  staff    25 Dec  2 18:48 .inactive-outcome-reconcile
+-rw-------@  1 eduardopicazo  staff    25 Dec  2 18:47 .inactive-outcome-reconcile.uuNo3C
+-rw-r--r--@  1 eduardopicazo  staff     0 Dec  2 18:48 .last-check
+-rw-r--r--@  1 eduardopicazo  staff     0 Dec  2 18:47 .last-heartbeat
+-rw-r--r--@  1 eduardopicazo  staff     0 Dec  2 18:50 .last-watcher-beat
+-rw-r--r--@  1 eduardopicazo  staff     0 Dec  2 18:48 .last-worktree-cleanup
+-rw-r--r--@  1 eduardopicazo  staff     6 Dec  2 18:47 .lock
+-rw-r--r--@  1 eduardopicazo  staff   203 Dec  2 18:47 .lock-session
+-rw-r--r--@  1 eduardopicazo  staff   237 Dec  2 18:47 .seen-fo_status
+-rw-r--r--@  1 eduardopicazo  staff    11 Dec  2 18:47 .stall-ledger-born
+-rw-r--r--@  1 eduardopicazo  staff    11 Dec  2 18:50 .stall-ledger-observed
+-rw-------@  1 eduardopicazo  staff    41 Dec  2 18:50 .watcher-down
+-rw-------@  1 eduardopicazo  staff    32 Dec  2 18:50 .watcher-stage
+-rw-r--r--@  1 eduardopicazo  staff    80 Dec  2 18:47 dispatch-log.tsv
+-rw-r--r--@  1 eduardopicazo  staff   218 Dec  2 18:49 fo.live.json
+-rw-r--r--@  1 eduardopicazo  staff   172 Dec  2 18:47 fo.meta
+-rw-r--r--@  1 eduardopicazo  staff    27 Dec  2 18:47 fo.status
+-rw-------@  1 eduardopicazo  staff  1404 Dec  2 18:48 home-summary.json
+-rw-r--r--@  1 eduardopicazo  staff     0 Dec  2 18:47 stall-ledger.tsv
+drwxr-xr-x@  2 eduardopicazo  staff    64 Dec  2 18:47 terminal-outcomes
+
+/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-failover.LNeWuN/captain-rate_limit/watch.out
+
+/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-failover.LNeWuN/captain-rate_limit/state/.lock-session
+test-session
+anchor_pid=51837
+anchor_start=1796258822.727058
+backend=tmux
+terminal=test:fm-fo
+worktree=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-failover.LNeWuN/captain-rate_limit/home

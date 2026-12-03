@@ -1,0 +1,64 @@
+[
+  {
+    "name": "blank-scrollback",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-blank-scrollback from=grok to=codex reason=rate_limit waiting=launch_screen\n",
+    "viewport": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "waiting=launch_screen",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "radio-usage-picker",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-radio-usage-picker from=grok to=codex reason=rate_limit waiting=usage-limit\n",
+    "viewport": "  \u2503\n  \u2503  You hit your weekly limit.\n  \u2503\n  \u2503  1 (\u25cb) Buy more credits  Purchase credits to keep using Grok Build\n  \u2503  2 (\u25cb) Try Again         Resubmit the last prompt once you have usage again\n  \u2503\n  \u2503  \u2191/\u2193 navigate \u00b7 y copy                                      Enter:submit\n  \u2503\n\n  Tab:next answer  \u2502  Esc:scrollback  \u2502  Shift+x:dismiss\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "waiting=usage-limit",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "spinner-no-composer",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-spinner-no-composer from=grok to=codex reason=rate_limit waiting=launch_screen\n",
+    "viewport": "\u2736 Cogitating\u2026 (2m 14s \u00b7 \u2193 3.1k tokens \u00b7 esc to interrupt)\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "waiting=launch_screen",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "watch-long-usage",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again\n\n1796259159\t1\tcheck\tfailover-w000000000000000000000000000000000000000000000000000000000000000-1796259159\tcheck: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again\n",
+    "viewport": "Ready.\n\n\u276f\nYou've hit your usage limit. Continuing automatically at 5pm\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "do not type into that usage-limit pane",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam.",
+    "protocol_line_over_240": true
+  },
+  {
+    "name": "stall-long-usage",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "stall-watch target=s000000000000000000000000000000000000000000000000000000000000000 verdict=progress stalled=no source=fingerprint confidence=- latency_ms=- cost_usd=- action=none\nstall-watch target=s000000000000000000000000000000000000000000000000000000000000000 verdict=api_error stalled=yes source=jev confidence=0.99 latency_ms=0 cost_usd=- action=failover-switched note=jev-tokens=1/1\n\n1796259159\t1\tcheck\tfailover-w000000000000000000000000000000000000000000000000000000000000000-1796259159\tcheck: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again\n1796259216\t2\tcheck\tstall-s000000000000000000000000000000000000000000000000000000000000000-1796259166\tcheck: s000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.99), and the new session is on a usage-limit screen (task=s000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=api_error waiting=usage-limit) - do not type into that usage-limit pane; queue until reset or relaunch onto another runtime rather than relaunching it again\n",
+    "viewport": "Ready.\n\n\u276f\nYou've hit your usage limit. Continuing automatically at 5pm\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "do not type into that usage-limit pane",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam.",
+    "protocol_line_over_240": true
+  },
+  {
+    "name": "fresh-refusal",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=ok scope=all_models remaining=77 runway=projected_exhaustion\nswitched task=lab-fresh-refusal from=grok to=codex reason=rate_limit\n",
+    "viewport": "Finished working.\n\n\u276f\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "switched task=lab-fresh-refusal",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  }
+]

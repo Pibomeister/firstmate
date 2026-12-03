@@ -1,0 +1,9 @@
+{
+  "known_cli_pids_still_matching": {},
+  "lab_cleanup": {
+    "followup-cleanup.txt": "lab teardown exit=0",
+    "live-cleanup.txt": "lab teardown exit=0",
+    "bounded-retry/followup-cleanup.txt": "lab teardown exit=0"
+  },
+  "remaining_disposable_paths": []
+}

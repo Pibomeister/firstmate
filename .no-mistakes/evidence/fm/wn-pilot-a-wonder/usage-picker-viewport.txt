@@ -1,0 +1,40 @@
+You've hit your usage limit.
+
+❯ 1. Stop and wait for limit to reset
+  2. Switch to extra usage
+
+Enter to confirm · Esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,72 @@
+[
+  {
+    "name": "empty-history",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-empty-history from=grok to=codex reason=rate_limit waiting=launch_screen\n",
+    "viewport": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "relaunched task=lab-empty-history from=grok to=codex reason=rate_limit waiting=launch_screen",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "auto-wait",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-auto-wait from=grok to=codex reason=rate_limit waiting=usage-limit\n",
+    "viewport": "Read the brief.\n\n\u276f\nYou've hit your usage limit. Continuing automatically at 5pm\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "waiting=usage-limit",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "spinner",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-spinner from=grok to=codex reason=rate_limit waiting=launch_screen\n",
+    "viewport": "\u2022 Working (6s \u2022 esc to interrupt)\n\n\u276f\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "waiting=launch_screen",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "prose-ready",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nswitched task=lab-prose-ready from=grok to=codex reason=rate_limit\n",
+    "viewport": "Finished working on the parser.\nThe spinner glyph \u280b is transcript content.\n\n\u276f\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "switched task=lab-prose-ready",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "usage-picker",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-usage-picker from=grok to=codex reason=rate_limit waiting=usage-limit\n",
+    "viewport": "You've hit your usage limit.\n\n\u276f 1. Stop and wait for limit to reset\n  2. Switch to extra usage\n\nEnter to confirm \u00b7 Esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "waiting=usage-limit",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "trust",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-trust from=grok to=codex reason=rate_limit waiting=trust\n",
+    "viewport": "\u203a 1. Trust and continue\n  2. Quit\n\nenter continue \u00b7 esc back\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "waiting=trust",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  },
+  {
+    "name": "gone",
+    "result": "pass",
+    "live": true,
+    "exit_code": 1,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nfailed task=lab-gone to=codex rc=launch_gone detail=the_new_session_ended_at_launch\nnone task=lab-gone from=grok reason=rate_limit why=replacement_ended_at_launch\n",
+    "viewport": "(endpoint removed)\n",
+    "oracle": "rc=launch_gone",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  }
+]

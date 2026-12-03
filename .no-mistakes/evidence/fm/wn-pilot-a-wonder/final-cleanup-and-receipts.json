@@ -1,0 +1,24 @@
+{
+  "known_codex_pids_still_matching": [],
+  "remaining_disposable_worktree_paths": [],
+  "lab_teardowns": {
+    "live-cleanup.txt": "lab teardown exit=0",
+    "followup-cleanup.txt": "lab teardown exit=0",
+    "diagnose-cleanup.txt": "lab teardown exit=0",
+    "budget-cleanup.txt": "lab teardown exit=0"
+  },
+  "required_child_results": {
+    "targeted_initial": 1,
+    "captain_fixture_probe": 1,
+    "real_relaunch_suite": 0,
+    "stall_initial": 1,
+    "failover_remaining": 0,
+    "stall_remaining": 0,
+    "live_driver": 0,
+    "followup_driver": 1,
+    "capture_diagnose": 1,
+    "budget_driver": 0,
+    "timeout_probe": 0,
+    "timeout_trace": 0
+  }
+}

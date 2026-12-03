@@ -1,0 +1,1 @@
+v1	1796261928	billing	claude-hook	g1796261925.77304.1354	billing_error

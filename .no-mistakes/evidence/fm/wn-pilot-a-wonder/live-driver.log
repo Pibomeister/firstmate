@@ -1,0 +1,15 @@
+empty-history pass 0 candidate runtime=codex eligible verdict=ok scope=all_models remaining=77 runway=projected_exhaustion
+relaunched task=lab-empty-history from=grok to=codex reason=rate_limit waiting=launch_screen
+auto-wait pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-auto-wait from=grok to=codex reason=rate_limit waiting=usage-limit
+spinner pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-spinner from=grok to=codex reason=rate_limit waiting=launch_screen
+prose-ready pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=lab-prose-ready from=grok to=codex reason=rate_limit
+usage-picker pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-usage-picker from=grok to=codex reason=rate_limit waiting=usage-limit
+trust pass 0 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-trust from=grok to=codex reason=rate_limit waiting=trust
+gone pass 1 candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=lab-gone to=codex rc=launch_gone detail=the_new_session_ended_at_launch
+none task=lab-gone from=grok reason=rate_limit why=replacement_ended_at_launch

@@ -1,0 +1,27 @@
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/live_driver.py", line 153, in <module>
+    scenario('empty-history','','relaunched task=lab-empty-history from=grok to=codex reason=rate_limit waiting=launch_screen',history=True)
+  File "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/live_driver.py", line 100, in scenario
+    if not codexes: raise RuntimeError(f'{name}: no real Codex process in lab pane')
+RuntimeError: empty-history: no real Codex process in lab pane
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/live_driver.py", line 161, in <module>
+    cleanup()
+  File "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/live_driver.py", line 46, in cleanup
+    shutil.rmtree(SCRATCH)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/shutil.py", line 718, in rmtree
+    _rmtree_safe_fd(fd, path, onerror)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/shutil.py", line 655, in _rmtree_safe_fd
+    _rmtree_safe_fd(dirfd, fullname, onerror)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/shutil.py", line 655, in _rmtree_safe_fd
+    _rmtree_safe_fd(dirfd, fullname, onerror)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/shutil.py", line 655, in _rmtree_safe_fd
+    _rmtree_safe_fd(dirfd, fullname, onerror)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/shutil.py", line 675, in _rmtree_safe_fd
+    onerror(os.unlink, fullname, sys.exc_info())
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/shutil.py", line 673, in _rmtree_safe_fd
+    os.unlink(entry.name, dir_fd=topfd)
+PermissionError: [Errno 13] Permission denied: 'pre-rebase'

@@ -1,0 +1,3 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-failover-live/home
+error: the replacement agent for lab-empty-history could not be launched on codex: fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-failover-live/home error: {run-worktree}/.validation-failover-live/home/data/lab-empty-history/brief.md must contain nonempty ## Captain's intent and ## Firstmate spec subsections (or a nonempty legacy # Task body) before spawn 
+error: lab-empty-history's agent was stopped but the replacement did not launch; no agent is running, and its work plus the recorded progress note are preserved at {run-worktree}/.validation-failover-live/lab-empty-history

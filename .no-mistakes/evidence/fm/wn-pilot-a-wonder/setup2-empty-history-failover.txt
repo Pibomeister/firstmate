@@ -1,0 +1,4 @@
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=lab-empty-history to=codex rc=1 detail=error:_lab-empty-history_s_agent_was_stopped_but_the_replacement_did_not_launch__no_agent_is_running__and_its_work_plus_the_recorded_progress_note_are_preserved_at_/Users/eduardopicazo/.no-mistakes/wo
+candidate runtime=codex skip=refused_in_window
+none task=lab-empty-history from=grok reason=rate_limit why=every_relaunch_failed

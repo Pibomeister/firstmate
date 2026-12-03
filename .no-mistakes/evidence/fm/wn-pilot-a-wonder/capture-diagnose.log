@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/capture_diagnose.py", line 223, in <module>
+    scenario('capture-unreadable-retry','Loading…','launch=unverified',unreadable=True)
+  File "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/capture_diagnose.py", line 151, in scenario
+    p.wait(timeout=65)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1189, in wait
+    return self._wait(timeout=timeout)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1909, in _wait
+    raise TimeoutExpired(self.args, timeout)
+subprocess.TimeoutExpired: Command '['bash', '-c', 'exec 7>"$1"; export BASH_XTRACEFD=7; shift; exec bash -x "$@"', '_', '~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/capture-unreadable-xtrace.txt', '{run-worktree}/bin/fm-failover.sh', 'worker', 'lab-capture-unreadable-retry', '--reason', 'rate_limit']' timed out after 65 seconds

@@ -1,0 +1,893 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Failover test evidence</title><style>
+:root{color-scheme:light dark;--bg:#FAF9F5;--surface:#F0EEE6;--border:#E8E6DC;--text:#141413;--muted:#5E5D59;--accent:#D97757}@media(prefers-color-scheme:dark){:root{--bg:#1F1E1D;--surface:#262624;--border:#3D3D3A;--text:#FAF9F5;--muted:#B7B5A9}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,sans-serif}main{max-width:1080px;margin:auto;padding:32px 24px 64px}h1,h2{font-family:Georgia,serif;line-height:1.2}h1{font-size:36px}h2{font-size:25px}p{max-width:68ch}.context{color:var(--muted)}section{margin-top:48px;padding:24px;background:var(--surface);border:1px solid var(--border);border-radius:12px}pre{font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);padding:16px;border:1px solid var(--border);border-radius:6px}.result{color:var(--accent);font-weight:650}summary{cursor:pointer}a{color:var(--accent)}</style><main><h1>Failover test evidence</h1><p><strong>TL;DR.</strong> This report records the isolated Test phase for <code>fm/wn-pilot-a-wonder</code> at <code>9cb3e02392300f5091ba8526f2bd4fa40875291c</code>. The result is <strong>GO</strong>. The transcripts below show actual CLI output and persisted operator messages. No decision is required in this report.</p><p class="context">The live runs execute Firstmate’s failover, control, spawn and terminal-backend paths in marked disposable homes. Installed Codex runs in private 150×40 tmux terminals. Its owned process is paused before synthetic screen bytes are sent over its PTY. These are local synthetic-input checks, not real provider-refusal or quota checks. The stall watcher uses its real HTTP client against a localhost classifier emulator. The two declined findings are outside this test repair scope.</p><section><h2>empty-history</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>relaunched task=lab-empty-history from=grok to=codex reason=rate_limit waiting=launch_screen</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-empty-history from=grok to=codex reason=rate_limit waiting=launch_screen
+</pre><details><summary>Captured visible viewport</summary><pre>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Captured scrollback</summary><pre>Finished working on the parser. ❯ 20
+Finished working on the parser. ❯ 21
+Finished working on the parser. ❯ 22
+Finished working on the parser. ❯ 23
+Finished working on the parser. ❯ 24
+Finished working on the parser. ❯ 25
+Finished working on the parser. ❯ 26
+Finished working on the parser. ❯ 27
+Finished working on the parser. ❯ 28
+Finished working on the parser. ❯ 29
+Finished working on the parser. ❯ 30
+Finished working on the parser. ❯ 31
+Finished working on the parser. ❯ 32
+Finished working on the parser. ❯ 33
+Finished working on the parser. ❯ 34
+Finished working on the parser. ❯ 35
+Finished working on the parser. ❯ 36
+Finished working on the parser. ❯ 37
+Finished working on the parser. ❯ 38
+Finished working on the parser. ❯ 39
+Finished working on the parser. ❯ 40
+Finished working on the parser. ❯ 41
+Finished working on the parser. ❯ 42
+Finished working on the parser. ❯ 43
+Finished working on the parser. ❯ 44
+Finished working on the parser. ❯ 45
+Finished working on the parser. ❯ 46
+Finished working on the parser. ❯ 47
+Finished working on the parser. ❯ 48
+Finished working on the parser. ❯ 49
+Finished working on the parser. ❯ 50
+Finished working on the parser. ❯ 51
+Finished working on the parser. ❯ 52
+Finished working on the parser. ❯ 53
+Finished working on the parser. ❯ 54
+Finished working on the parser. ❯ 55
+Finished working on the parser. ❯ 56
+Finished working on the parser. ❯ 57
+Finished working on the parser. ❯ 58
+Finished working on the parser. ❯ 59
+Finished working on the parser. ❯ 60
+Finished working on the parser. ❯ 61
+Finished working on the parser. ❯ 62
+Finished working on the parser. ❯ 63
+Finished working on the parser. ❯ 64
+Finished working on the parser. ❯ 65
+Finished working on the parser. ❯ 66
+Finished working on the parser. ❯ 67
+Finished working on the parser. ❯ 68
+Finished working on the parser. ❯ 69
+Finished working on the parser. ❯ 70
+Finished working on the parser. ❯ 71
+Finished working on the parser. ❯ 72
+Finished working on the parser. ❯ 73
+Finished working on the parser. ❯ 74
+Finished working on the parser. ❯ 75
+Finished working on the parser. ❯ 76
+Finished working on the parser. ❯ 77
+Finished working on the parser. ❯ 78
+Finished working on the parser. ❯ 79
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-empty-history&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>auto-wait</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>waiting=usage-limit</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-auto-wait from=grok to=codex reason=rate_limit waiting=usage-limit
+</pre><details><summary>Captured visible viewport</summary><pre>Read the brief.
+
+❯
+You&#x27;ve hit your usage limit. Continuing automatically at 5pm
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-auto-wait&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>spinner</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>waiting=launch_screen</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-spinner from=grok to=codex reason=rate_limit waiting=launch_screen
+</pre><details><summary>Captured visible viewport</summary><pre>• Working (6s • esc to interrupt)
+
+❯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-spinner&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>prose-ready</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>switched task=lab-prose-ready</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=lab-prose-ready from=grok to=codex reason=rate_limit
+</pre><details><summary>Captured visible viewport</summary><pre>Finished working on the parser.
+The spinner glyph ⠋ is transcript content.
+
+❯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-prose-ready&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>usage-picker</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>waiting=usage-limit</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-usage-picker from=grok to=codex reason=rate_limit waiting=usage-limit
+</pre><details><summary>Captured visible viewport</summary><pre>You&#x27;ve hit your usage limit.
+
+❯ 1. Stop and wait for limit to reset
+  2. Switch to extra usage
+
+Enter to confirm · Esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-usage-picker&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>trust</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>waiting=trust</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-trust from=grok to=codex reason=rate_limit waiting=trust
+</pre><details><summary>Captured visible viewport</summary><pre>› 1. Trust and continue
+  2. Quit
+
+enter continue · esc back
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-trust&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>gone</h2><p class="result">PASS · local live execution · exit 1</p><p>Expected observable output: <code>rc=launch_gone</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=lab-gone to=codex rc=launch_gone detail=the_new_session_ended_at_launch
+none task=lab-gone from=grok reason=rate_limit why=replacement_ended_at_launch
+</pre><details><summary>Captured visible viewport</summary><pre>(endpoint removed)
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-gone&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>blank-scrollback</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>waiting=launch_screen</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-blank-scrollback from=grok to=codex reason=rate_limit waiting=launch_screen
+</pre><details><summary>Captured visible viewport</summary><pre>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Captured scrollback</summary><pre>Finished working on the parser. ❯ 20
+Finished working on the parser. ❯ 21
+Finished working on the parser. ❯ 22
+Finished working on the parser. ❯ 23
+Finished working on the parser. ❯ 24
+Finished working on the parser. ❯ 25
+Finished working on the parser. ❯ 26
+Finished working on the parser. ❯ 27
+Finished working on the parser. ❯ 28
+Finished working on the parser. ❯ 29
+Finished working on the parser. ❯ 30
+Finished working on the parser. ❯ 31
+Finished working on the parser. ❯ 32
+Finished working on the parser. ❯ 33
+Finished working on the parser. ❯ 34
+Finished working on the parser. ❯ 35
+Finished working on the parser. ❯ 36
+Finished working on the parser. ❯ 37
+Finished working on the parser. ❯ 38
+Finished working on the parser. ❯ 39
+Finished working on the parser. ❯ 40
+Finished working on the parser. ❯ 41
+Finished working on the parser. ❯ 42
+Finished working on the parser. ❯ 43
+Finished working on the parser. ❯ 44
+Finished working on the parser. ❯ 45
+Finished working on the parser. ❯ 46
+Finished working on the parser. ❯ 47
+Finished working on the parser. ❯ 48
+Finished working on the parser. ❯ 49
+Finished working on the parser. ❯ 50
+Finished working on the parser. ❯ 51
+Finished working on the parser. ❯ 52
+Finished working on the parser. ❯ 53
+Finished working on the parser. ❯ 54
+Finished working on the parser. ❯ 55
+Finished working on the parser. ❯ 56
+Finished working on the parser. ❯ 57
+Finished working on the parser. ❯ 58
+Finished working on the parser. ❯ 59
+Finished working on the parser. ❯ 60
+Finished working on the parser. ❯ 61
+Finished working on the parser. ❯ 62
+Finished working on the parser. ❯ 63
+Finished working on the parser. ❯ 64
+Finished working on the parser. ❯ 65
+Finished working on the parser. ❯ 66
+Finished working on the parser. ❯ 67
+Finished working on the parser. ❯ 68
+Finished working on the parser. ❯ 69
+Finished working on the parser. ❯ 70
+Finished working on the parser. ❯ 71
+Finished working on the parser. ❯ 72
+Finished working on the parser. ❯ 73
+Finished working on the parser. ❯ 74
+Finished working on the parser. ❯ 75
+Finished working on the parser. ❯ 76
+Finished working on the parser. ❯ 77
+Finished working on the parser. ❯ 78
+Finished working on the parser. ❯ 79
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-blank-scrollback&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>radio-usage-picker</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>waiting=usage-limit</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=ok scope=all_models remaining=76 runway=projected_exhaustion
+relaunched task=lab-radio-usage-picker from=grok to=codex reason=rate_limit waiting=usage-limit
+</pre><details><summary>Captured visible viewport</summary><pre>  ┃
+  ┃  You hit your weekly limit.
+  ┃
+  ┃  1 (○) Buy more credits  Purchase credits to keep using Grok Build
+  ┃  2 (○) Try Again         Resubmit the last prompt once you have usage again
+  ┃
+  ┃  ↑/↓ navigate · y copy                                      Enter:submit
+  ┃
+
+  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-radio-usage-picker&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>spinner-no-composer</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>waiting=launch_screen</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=ok scope=all_models remaining=76 runway=projected_exhaustion
+relaunched task=lab-spinner-no-composer from=grok to=codex reason=rate_limit waiting=launch_screen
+</pre><details><summary>Captured visible viewport</summary><pre>✶ Cogitating… (2m 14s · ↓ 3.1k tokens · esc to interrupt)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-spinner-no-composer&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>watch-long-usage</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>do not type into that usage-limit pane</code></p><h3>Actual CLI output and persisted wake</h3><pre>check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again
+
+1796261769	1	check	failover-w000000000000000000000000000000000000000000000000000000000000000-1796261769	check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again
+</pre><details><summary>Captured visible viewport</summary><pre>Ready.
+
+❯
+You&#x27;ve hit your usage limit. Continuing automatically at 5pm
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/w000000000000000000000000000000000000000000000000000000000000000&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details><details><summary>Persisted watcher message</summary><pre>1796261769	1	check	failover-w000000000000000000000000000000000000000000000000000000000000000-1796261769	check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again
+</pre></details></section><section><h2>stall-long-usage</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>do not type into that usage-limit pane</code></p><h3>Actual CLI output and persisted wake</h3><pre>stall-watch target=s000000000000000000000000000000000000000000000000000000000000000 verdict=progress stalled=no source=fingerprint confidence=- latency_ms=- cost_usd=- action=none
+stall-watch target=s000000000000000000000000000000000000000000000000000000000000000 verdict=api_error stalled=yes source=jev confidence=0.99 latency_ms=1000 cost_usd=- action=failover-switched note=jev-tokens=1/1
+
+1796261769	1	check	failover-w000000000000000000000000000000000000000000000000000000000000000-1796261769	check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again
+1796261857	2	check	stall-s000000000000000000000000000000000000000000000000000000000000000-1796261778	check: s000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.99), and the new session is on a usage-limit screen (task=s000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=api_error waiting=usage-limit) - do not type into that usage-limit pane; queue until reset or relaunch onto another runtime rather than relaunching it again
+</pre><details><summary>Captured visible viewport</summary><pre>Ready.
+
+❯
+You&#x27;ve hit your usage limit. Continuing automatically at 5pm
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/s000000000000000000000000000000000000000000000000000000000000000&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details><details><summary>Stall watcher operator message</summary><pre>check: s000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.99), and the new session is on a usage-limit screen (task=s000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=api_error waiting=usage-limit) - do not type into that usage-limit pane; queue until reset or relaunch onto another runtime rather than relaunching it again
+</pre></details><details><summary>Persisted watcher message</summary><pre>1796261769	1	check	failover-w000000000000000000000000000000000000000000000000000000000000000-1796261769	check: w000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is on a usage-limit screen (task=w000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=rate_limit waiting=usage-limit) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again
+1796261857	2	check	stall-s000000000000000000000000000000000000000000000000000000000000000-1796261778	check: s000000000000000000000000000000000000000000000000000000000000000 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev, confidence 0.99), and the new session is on a usage-limit screen (task=s000000000000000000000000000000000000000000000000000000000000000 from=grok:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to=codex:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb reason=api_error waiting=usage-limit) - do not type into that usage-limit pane; queue until reset or relaunch onto another runtime rather than relaunching it again
+</pre></details></section><section><h2>fresh-refusal</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>switched task=lab-fresh-refusal</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=lab-fresh-refusal from=grok to=codex reason=rate_limit
+</pre><details><summary>Captured visible viewport</summary><pre>Finished working.
+
+❯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-fresh-refusal&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details><details><summary>Replacement refusal record</summary><pre>v1	1796261928	billing	claude-hook	g1796261925.77304.1354	billing_error
+</pre></details></section><section><h2>budget-exhausted</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>launch=unverified</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-budget-exhausted from=grok to=codex reason=rate_limit launch=unverified
+</pre><details><summary>Captured visible viewport</summary><pre>Loading…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-budget-exhausted&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>capture-unreadable-retry</h2><p class="result">PASS · local live execution · exit 0</p><p>Expected observable output: <code>launch=unverified</code></p><h3>Actual CLI output and persisted wake</h3><pre>candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+relaunched task=lab-capture-unreadable-retry from=grok to=codex reason=rate_limit launch=unverified
+</pre><details><summary>Captured visible viewport</summary><pre>Loading…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</pre></details><p>One run returned 19.78 seconds after the private backend was paused. The configured settle window was 18 seconds; the driver allowed 35 seconds for observation and process cleanup.</p><details><summary>Retained work and gates</summary><pre>{
+  &quot;worktree_retained&quot;: true,
+  &quot;branch&quot;: &quot;fm/lab-capture-unreadable-retry&quot;,
+  &quot;work&quot;: &quot;unfinished task work\n&quot;,
+  &quot;gate&quot;: &quot;retained gate receipt\n&quot;,
+  &quot;mode&quot;: &quot;local-only&quot;
+}</pre></details></section><section><h2>Observation setup correction</h2><p>The first paused-backend attempt observed the loading screen before the server was paused. It returned waiting=launch_screen within the bound. That attempt did not establish the no-successful-capture condition required for its unverified oracle. The controlled retry held the completed real control call, paused only the private server, and released control before observation. Its output and timing are shown above. The original attempt is retained in followup-results.json.</p></section><section><h2>Required targeted checks</h2><p><code>bash bin/fm-test-queue.sh run --label failover-round2-fm-failover.test.sh -- bash tests/fm-failover.test.sh</code> — exit 0</p><p><code>bash bin/fm-test-queue.sh run --label failover-round2-fm-stall-watch.test.sh -- bash tests/fm-stall-watch.test.sh</code> — exit 0</p><p><code>bash bin/fm-test-queue.sh run --label failover-round2-fm-failover-relaunch.test.sh -- bash tests/fm-failover-relaunch.test.sh</code> — exit 0</p></section></main></html>

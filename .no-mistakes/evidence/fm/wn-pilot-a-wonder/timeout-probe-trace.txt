@@ -1,0 +1,104 @@
++ . {run-worktree}/bin/fm-timeout-lib.sh
++++ d={run-worktree}/bin
++++ '[' {run-worktree}/bin '!=' {run-worktree}/bin/fm-timeout-lib.sh ']'
++++ CDPATH=
++++ cd -- {run-worktree}/bin
++++ pwd
+++ . {run-worktree}/bin/fm-bash-compat-lib.sh
++++ fm_bash_compat_apply
++++ local verdict=unaffected
++++ fm_bash_heredoc_affected
++++ local ostype major minor patch
++++ '[' 0 -ge 4 ']'
++++ '[' '' = 1 ']'
++++ ostype=darwin25
++++ major=3
++++ minor=2
++++ patch=57
++++ case "$ostype" in
++++ case "$major$minor$patch" in
++++ '[' 3 -eq 5 ']'
++++ return 1
++++ '[' '' = 1 ']'
+++ set -u
++ fm_run_timed_fn 2 tmux list-sessions
++ fm_run_bash_timeout 2 tmux list-sessions
++ local seconds=2 _FM_BASH_TIMEOUT_STATUS_FILE= _FM_BASH_TIMEOUT_DEADLINE_FILE=
++ local _FM_BASH_TIMEOUT_CHILD_PID= _FM_BASH_TIMEOUT_WATCHDOG_PID= command_rc recorded_rc monitor_was_on=0 caller
++ local _FM_BASH_TIMEOUT_LAUNCHING= _FM_BASH_TIMEOUT_PREVIOUS_JOB= _FM_BASH_TIMEOUT_LAST_JOB=
++ shift
+++ exec /bin/sh -c 'echo "$PPID"'
++ caller=50839
+++ command -p mktemp /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.XXXXXX
++ _FM_BASH_TIMEOUT_STATUS_FILE=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.czr4PU
++ _FM_BASH_TIMEOUT_DEADLINE_FILE=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.czr4PU.deadline
++ case $- in
++ set -m
++ _fm_bash_timeout_last_job
++ local nounset=0
++ case $- in
++ nounset=1
++ set +u
++ _FM_BASH_TIMEOUT_LAST_JOB=
++ '[' 1 -eq 0 ']'
++ set -u
++ _FM_BASH_TIMEOUT_PREVIOUS_JOB=
++ _FM_BASH_TIMEOUT_LAUNCHING=child
++ fm_timeout_background fm_bash_timeout_child /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.czr4PU tmux list-sessions
++ fm_timeout_stdin_is_redirected
++ '[' '!' -t 0 ']'
++ _FM_BASH_TIMEOUT_CHILD_PID=50888
++ _FM_BASH_TIMEOUT_PREVIOUS_JOB=50888
++ _FM_BASH_TIMEOUT_LAUNCHING=watchdog
++ _FM_BASH_TIMEOUT_WATCHDOG_PID=50890
++ _FM_BASH_TIMEOUT_LAUNCHING=
++ '[' 0 -eq 1 ']'
++ set +m
++ wait 50888
++ set +m
++ case "$seconds" in
++ i=0
++ '[' 0 -lt 2 ']'
++ _fm_bash_timeout_caller_alive 50839 0
++ kill -0 50839
++ '[' 0 -gt 0 ']'
++ return 0
++ command -p sleep 1
++ sleep 1
++ fm_bash_timeout_child /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.czr4PU tmux list-sessions
++ local status_file=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.czr4PU command_rc
++ shift
++ set +m
++ tmux list-sessions
++ i=1
++ '[' 1 -lt 2 ']'
++ _fm_bash_timeout_caller_alive 50839 1
++ kill -0 50839
++ '[' 1 -gt 0 ']'
++ case "$(command -p ps -o stat= -p "$1" 2>/dev/null)" in
+++ command -p ps -o stat= -p 50839
++ return 0
++ command -p sleep 1
++ sleep 1
++ i=2
++ '[' 2 -lt 2 ']'
++ printf 'expired\n'
++ kill -TERM -- -50888
++ command -p sleep 1
++ sleep 1
++ command_rc=143
++ '[' -s /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.czr4PU.deadline ']'
++ wait 50890
++ kill -KILL -- -50888
++ true
++ exit 124
++ true
++ _FM_BASH_TIMEOUT_WATCHDOG_PID=
++ _FM_BASH_TIMEOUT_CHILD_PID=
++ command_rc=124
++ command -p rm -f /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.czr4PU /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-bash-timeout-command.czr4PU.deadline
++ return 124
++ rc=124
++ echo AFTER_TIMEOUT_RC=124
+AFTER_TIMEOUT_RC=124
++ exit 124

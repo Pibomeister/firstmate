@@ -1,0 +1,21 @@
+{
+  "independent_oracle": "User intent requires usage-limit guidance without typing, and failover must retain task work and gates.",
+  "stall_report_target": "s000000000000000000000000000000000000000000000000000000000000000",
+  "stall_own_report_correct": true,
+  "retained_state_checked": [
+    "fresh-refusal-persisted-state.json",
+    "usage-picker-persisted-state.json",
+    "blank-scrollback-persisted-state.json",
+    "spinner-no-composer-persisted-state.json",
+    "spinner-persisted-state.json",
+    "prose-ready-persisted-state.json",
+    "stall-long-usage-persisted-state.json",
+    "auto-wait-persisted-state.json",
+    "watch-long-usage-persisted-state.json",
+    "capture-unreadable-persisted-state.json",
+    "empty-history-persisted-state.json",
+    "trust-persisted-state.json",
+    "radio-usage-picker-persisted-state.json",
+    "gone-persisted-state.json"
+  ]
+}

@@ -1,0 +1,8 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-failover-followup/home
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-failover-followup/home
+warning: {run-worktree}/.validation-failover-followup/home/data/lab-fresh-refusal/launch-brief.md records no ship branch; defaulting to legacy branch fm/lab-fresh-refusal
+warning: {run-worktree}/.validation-failover-followup/home/data/lab-fresh-refusal/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+notice: lab-fresh-refusal ships mode=local-only while the standing posture for project is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+warning: agent-kit supervisor declaration: {run-worktree}/.validation-failover-followup/user is inside the git repository at {run-worktree}; set XDG_STATE_HOME to a directory outside every repository
+warning: launching lab-fresh-refusal without AK_LIFECYCLE_SUPERVISOR_DECLARATION (reason above), so agent-kit will refuse its unattended lifecycle runs
+relaunched lab-fresh-refusal harness=codex from=grok model=default effort=default backend=tmux endpoint=fm-lab:fm-lab-fresh-refusal worktree={run-worktree}/.validation-failover-followup/lab-fresh-refusal

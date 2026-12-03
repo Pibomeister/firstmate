@@ -1,0 +1,13 @@
+1..11
+ok - captain: idle and owing nothing is healthy; owed work comes from overdue goals or old wakes; nudge then one escalation, never a stalled failover
+ok - declared status: the verb stays local and status prose is not sent
+ok - nudge: a commit or status line ends it; a screen change alone does not
+ok - status content: equal-length changes reset the nudge
+ok - refusal rows: left to the watcher unless the Claude hook recorded an ordinary stop, which makes them history
+ok - tick: opt-in, interval, single-flight, config validation, and one report per invalid file
+ok - successful checks: direct and tick EXIT handlers release their locks
+ok - tick lock: concurrent stale reclaim is single-flight
+ok - tick lock: an unpublished fresh owner is not stolen
+ok - timing configuration: check and tick reject nonnumeric values
+ok - watcher: starts the tick detached at most once a minute while opted in and delivers each report once
+FM_TEST_COMPLETE

@@ -1,0 +1,63 @@
+{
+  "revision": "9cb3e02392300f5091ba8526f2bd4fa40875291c",
+  "required_tests": [
+    {
+      "command": [
+        "bash",
+        "bin/fm-test-queue.sh",
+        "run",
+        "--label",
+        "failover-round2-fm-failover.test.sh",
+        "--",
+        "bash",
+        "tests/fm-failover.test.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1198.9005414169999
+    },
+    {
+      "command": [
+        "bash",
+        "bin/fm-test-queue.sh",
+        "run",
+        "--label",
+        "failover-round2-fm-stall-watch.test.sh",
+        "--",
+        "bash",
+        "tests/fm-stall-watch.test.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 825.099348167
+    },
+    {
+      "command": [
+        "bash",
+        "bin/fm-test-queue.sh",
+        "run",
+        "--label",
+        "failover-round2-fm-failover-relaunch.test.sh",
+        "--",
+        "bash",
+        "tests/fm-failover-relaunch.test.sh"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 156.52609758299968
+    }
+  ],
+  "live_driver_exit_codes": {
+    "live_driver.py": 0,
+    "live_followup.py": 0,
+    "bounded-retry/live_bounded.py": 0
+  },
+  "test_orchestrator_exit_code": 0,
+  "worktree_clean": true,
+  "known_cli_pids_still_matching": {},
+  "test_orchestrator_stopped": true,
+  "remaining_disposable_paths": [],
+  "lab_teardowns": {
+    "followup-cleanup.txt": "lab teardown exit=0",
+    "live-cleanup.txt": "lab teardown exit=0",
+    "bounded-retry/followup-cleanup.txt": "lab teardown exit=0"
+  },
+  "evidence_report": "~/.no-mistakes/evidence/01M8WC3MY6931FJHFQ8J6V4ADY/round2/failover-live-evidence.html"
+}

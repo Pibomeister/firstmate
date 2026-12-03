@@ -1,0 +1,2 @@
+candidate runtime=codex eligible verdict=ok scope=all_models remaining=77 runway=projected_exhaustion
+switched task=lab-fresh-refusal from=grok to=codex reason=rate_limit

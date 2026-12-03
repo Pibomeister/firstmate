@@ -1,0 +1,1751 @@
++ set -eu
++ umask 077
++++ dirname /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-failover.sh
+++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++ pwd
++ SCRIPT_DIR=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/..
+++ pwd
++ FM_ROOT=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY
++ CMD=worker
++ case "$CMD" in
++ shift
++ TARGET=
++ case "$CMD" in
++ TARGET=lab-capture-unreadable-retry
++ '[' -n lab-capture-unreadable-retry ']'
++ shift
++ CLASS=
++ GEN=
++ STATE_ARG=
++ '[' 2 -gt 0 ']'
++ case "$1" in
++ '[' -n rate_limit ']'
++ CLASS=rate_limit
++ shift 2
++ '[' 0 -gt 0 ']'
++ FM_HOME=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home
++ export FM_HOME
++ STATE=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
++ CONFIG=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config
++ DATA=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/data
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-timeout-lib.sh
++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-timeout-lib.sh ']'
++++ CDPATH=
++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-bash-compat-lib.sh
++++ fm_bash_compat_apply
++++ local verdict=unaffected
++++ fm_bash_heredoc_affected
++++ local ostype major minor patch
++++ '[' 0 -ge 4 ']'
++++ '[' '' = 1 ']'
++++ ostype=darwin25
++++ major=3
++++ minor=2
++++ patch=57
++++ case "$ostype" in
++++ case "$major$minor$patch" in
++++ '[' 3 -eq 5 ']'
++++ return 1
++++ '[' '' = 1 ']'
+++ set -u
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-backend.sh
+++ FM_BACKEND_SCRIPT=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-backend.sh
+++++ dirname /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-backend.sh
++++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ FM_BACKEND_LIB_DIR=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++ unset FM_BACKEND_SCRIPT
++++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/..
++++ pwd
+++ FM_BACKEND_DEFAULT_ROOT=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY
+++ FM_ROOT=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY
+++ FM_HOME=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home
+++ FM_BACKEND_CONFIG_DIR=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config
+++ FM_BACKEND_KNOWN='tmux herdr zellij orca cmux paseo rex t3code tern hc'
+++ FM_BACKEND_SPAWN='tmux herdr zellij orca cmux paseo rex t3code tern hc'
+++ FM_BACKEND_CMUX_BUNDLE_ID=com.cmuxterm.app
+++ FM_BACKEND_VISIBLE_CAPTURE='tmux herdr zellij rex tern hc'
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-quota-axi-lib.sh
++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-quota-axi-lib.sh ']'
++++ CDPATH=
++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-bash-compat-lib.sh
++++ fm_bash_compat_apply
++++ local verdict=unaffected
++++ fm_bash_heredoc_affected
++++ local ostype major minor patch
++++ '[' 0 -ge 4 ']'
++++ '[' '' = 1 ']'
++++ ostype=darwin25
++++ major=3
++++ minor=2
++++ patch=57
++++ case "$ostype" in
++++ case "$major$minor$patch" in
++++ '[' 3 -eq 5 ']'
++++ return 1
++++ '[' '' = 1 ']'
+++ FM_QUOTA_AXI_MIN=0.1.51
+++ FM_QUOTA_PROVIDER_ID_RE='^[a-z0-9]+(-[a-z0-9]+)*\z'
+++ FM_QUOTA_ROW_JQ='
+  def quota_lane($harness; $model):
+    if $harness == "codex" then "codex-home"
+    elif ($harness == "pi" or $harness == "pi-signed") and (($model // "") | contains("/"))
+    then ($model | split("/") | first | if . == "codex-native" then "codex-home" else . end)
+    else "" end;
+  def quota_row($snapshot; $provider; $lane):
+    ([$snapshot.providers[]? | select(.provider == $provider)]) as $rows |
+    if $snapshot.schemaVersion == 6 then
+      (([$rows[] | select(.accountKey == $lane)] | first) //
+       ([$rows[] | select(.accountKey == "default")] | first) // null)
+    else ($rows | first) // null
+    end;
+  def cursor_pool($model):
+    ($model | sub("^model:"; "") | ascii_downcase) as $t |
+    if $t == "" or $t == "default" or $t == "auto" or $t == "composer" or ($t | startswith("composer-")) then "auto"
+    elif ($t | test("^grok-4\\.7(-|$)|^cursor-grok-4\\.[56](-|$)")) then "auto"
+    elif ($t | test("^(cursor-)?grok-")) then "grok"
+    elif ($t | test("^(claude|gpt|gemini|o[0-9])")) then "api"
+    else null end;
+  def agy_group($model):
+    (($model // "") | sub("^model:"; "") | ascii_downcase) as $t |
+    if ($t | test("^gemini-4-argon(-|$)")) then "argon"
+    elif ($t | test("^gemini-4-carbon(-|$)")) then "carbon"
+    elif ($t | startswith("gemini-")) then "gemini"
+    elif ($t | startswith("claude-")) or ($t | test("^gpt-oss(-|$)")) then "claude_gpt"
+    else null end;
+  def quota_scope_name($scope):
+    ($scope | ascii_downcase | sub("^(model|product):"; ""));
+  def cursor_api_pool_floor: 5;
+  def cursor_pool_row($p; $pool):
+    ([($p.quotaSemantics.effectiveAvailability // [])[]
+      | select(.scope == "pool:\($pool)")] | first) as $explicit |
+    if $explicit != null then $explicit
+    elif ([($p.quotaSemantics.effectiveAvailability // [])[]
+      | select(.scope == "all_models" and .status == "known")] | length) == 0 then null
+    elif $pool == "grok" then cursor_pool_row($p; "api")
+    else
+      ({auto: ["auto_usage", "included_usage"], api: ["api_usage"]}[$pool // ""] // []) as $ids |
+      [($p.windows // [])[] | select(.id as $id | $ids | index($id)) | select((.percentRemaining | type) == "number")] as $ws |
+      if ($ws | map(select(.id == $ids[0])) | length) == 0 then null
+      else ($ws | map(.percentRemaining) | min) as $min |
+        {scope: ("pool:" + $pool), status: "known", effectivePercentRemaining: $min,
+         selection: {spendPriority: ($min / 100)},
+         runway: {status: (if $min <= 0 then "exhausted_now" else "unknown" end)},
+         limitingWindowIds: ($ws | map(select(.percentRemaining == $min) | .id))}
+      end
+    end;
+  def quota_applicable($p; $model):
+    (($model // "") | sub("^model:"; "")) as $model_token |
+    [($p.quotaSemantics.effectiveAvailability // [])[] | select(.scope as $scope |
+      $scope == "all_models" or $scope == "all_products" or
+      ($model_token != "" and $model_token != "default" and
+       (($scope | startswith("model:")) or ($scope | startswith("product:"))) and
+       ($model_token == ($scope | sub("^(model|product):"; ""))))
+    )] as $base |
+    if $p.provider == "agy" then
+      agy_group($model_token) as $group |
+      if $group == null then $base
+      else
+        ($base | map(select(.scope != "all_models" and .scope != "all_products"))) as $group_base |
+        if $group == "argon" or $group == "carbon" then
+          ([($p.quotaSemantics.effectiveAvailability // [])[]
+            | select(quota_scope_name(.scope) as $n | $n == ("gemini_" + $group) or $n == $group)]) as $dedicated |
+          if (($group_base + $dedicated) | length) > 0 then $group_base + $dedicated
+          else [{scope: ("model:gemini_" + $group), status: "unknown"}]
+          end
+        else
+          $group_base + [($p.quotaSemantics.effectiveAvailability // [])[]
+            | select(quota_scope_name(.scope) == $group)
+            | select(.scope as $s | ($group_base | map(.scope) | index($s)) == null)]
+        end
+      end
+    elif $p.provider != "cursor" then $base
+    else cursor_pool($model_token) as $pool |
+      cursor_pool_row($p; $pool) as $pr |
+      (if $pr == null then $base
+       else ($base | map(select(.scope != "all_models"))) + [$pr]
+       end) |
+      if $pool == "auto" then .
+      else map(if .scope == "all_models" or (.scope | startswith("pool:"))
+               then . + {poolFloor: cursor_api_pool_floor} else . end)
+      end
+    end;
+  def quota_scope_rows($p; $model; $scope):
+    (if $p.provider != "cursor" then null
+     elif $scope == "all_models" then cursor_pool_row($p; cursor_pool($model))
+     elif ($scope | startswith("pool:")) then cursor_pool_row($p; $scope | ltrimstr("pool:"))
+     else null end) as $pr |
+    if $pr != null then [$pr]
+    else [($p.quotaSemantics.effectiveAvailability // [])[] | select(.scope == $scope)]
+    end;
+  def quota_provider_rows($p):
+    if $p.provider == "cursor" then quota_applicable($p; "default")
+    else $p.quotaSemantics.effectiveAvailability // []
+    end;
+  def quota_below_pool_floor($r):
+    $r.poolFloor != null and $r.status == "known" and $r.effectivePercentRemaining < $r.poolFloor;
+'
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-worker-account-lib.sh
+++++ dirname /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-worker-account-lib.sh
++++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-timeout-lib.sh
+++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-timeout-lib.sh ']'
+++++ CDPATH=
+++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++++ pwd
++++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-bash-compat-lib.sh
+++++ fm_bash_compat_apply
+++++ local verdict=unaffected
+++++ fm_bash_heredoc_affected
+++++ local ostype major minor patch
+++++ '[' 0 -ge 4 ']'
+++++ '[' '' = 1 ']'
+++++ ostype=darwin25
+++++ major=3
+++++ minor=2
+++++ patch=57
+++++ case "$ostype" in
+++++ case "$major$minor$patch" in
+++++ '[' 3 -eq 5 ']'
+++++ return 1
+++++ '[' '' = 1 ']'
++++ set -u
+++ FM_WORKER_ACCOUNT_CHECK_SECONDS=30
+++ FM_WORKER_ACCOUNT_CLAUDE_SHED='CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_MANTLE ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_PROFILE ANTHROPIC_FEDERATION_RULE_ID'
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-supervisor-failover-lib.sh
+++ FM_FAILOVER_QUOTA_SECONDS=2
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-composer-lib.sh
+++ FM_COMPOSER_UNICODE_SPACES=()
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0302\0205'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0302\0240'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0341\0232\0200'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0200'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0201'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0202'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0203'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0204'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0205'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0206'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0207'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0210'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0211'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0212'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0250'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0251'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0200\0257'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0342\0201\0237'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ for _fm_composer_space_octal in ''\''\0302\0205'\''' ''\''\0302\0240'\''' ''\''\0341\0232\0200'\''' ''\''\0342\0200\0200'\''' ''\''\0342\0200\0201'\''' ''\''\0342\0200\0202'\''' ''\''\0342\0200\0203'\''' ''\''\0342\0200\0204'\''' ''\''\0342\0200\0205'\''' ''\''\0342\0200\0206'\''' ''\''\0342\0200\0207'\''' ''\''\0342\0200\0210'\''' ''\''\0342\0200\0211'\''' ''\''\0342\0200\0212'\''' ''\''\0342\0200\0250'\''' ''\''\0342\0200\0251'\''' ''\''\0342\0200\0257'\''' ''\''\0342\0201\0237'\''' ''\''\0343\0200\0200'\'''
+++ printf -v _fm_composer_space_utf8 %b '\0343\0200\0200'
+++ FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+++ unset -v _fm_composer_space_octal _fm_composer_space_utf8
+++ FM_DELIVERY_BUSY_REGEX_DEFAULT='esc (to )?interrupt|Working(\.\.\.|…)|Ctrl\+c:cancel|ctrl\+c to stop|esc[[:space:]]+to[[:space:]]+cancel|esc twice to interrupt|^[[:space:]]*❭ Guide Devin while it works$|^[[:space:]]*›[[:space:]]+Kiro is working'
+++ FM_DELIVERY_CLAUDE_BUSY_REGEX_DEFAULT='esc to interrupt|…[[:space:]]+\([0-9]+[smh]'
+++ FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT='esc twice to interrupt|^[[:space:]]*❭ Guide Devin while it works$'
+++ FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT='\(esc to interrupt\)|Type to queue message\.\.\.|Type to queue next message'
+++ FM_DELIVERY_COMMANDCODE_BUSY_REGEX_DEFAULT='esc to interrupt|•[[:space:]]+[0-9]+[smh]([[:space:]]+[0-9]+[smh])*[[:space:]]+•'
+++ FM_DELIVERY_CODEX_BUSY_REGEX_DEFAULT='esc to interrupt'
+++ FM_DELIVERY_OPENCODE_BUSY_REGEX_DEFAULT='esc interrupt'
+++ FM_DELIVERY_PI_BUSY_REGEX_DEFAULT='Working\.\.\.'
+++ FM_OMP_SPINNER_FRAMES_RE='(⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⢿|⡿|⣟|⣯|⣷)'
+++ FM_DELIVERY_OMP_BUSY_REGEX_DEFAULT='Working…|^[[:space:]]*(⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⢿|⡿|⣟|⣯|⣷)[[:space:]]+[0-9]+[smh]'
+++ FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT='Ctrl\+c:cancel'
+++ FM_DELIVERY_CURSOR_BUSY_REGEX_DEFAULT='ctrl\+c to stop'
+++ FM_DELIVERY_AGY_BUSY_REGEX_DEFAULT='esc[[:space:]]+to[[:space:]]+cancel'
+++ FM_DELIVERY_DROID_BUSY_REGEX_DEFAULT='^[[:space:]]*[^[:space:]]+[[:space:]]+(Thinking|Executing|Streaming)\.\.\.[[:space:]]+\(Press ESC to stop\)'
+++ FM_DELIVERY_POLYTOKEN_BUSY_REGEX_DEFAULT='^[[:space:]]*Running for [0-9]+([.][0-9]+)?s'
+++ FM_DELIVERY_KIRO_BUSY_REGEX_DEFAULT='^[[:space:]]*›[[:space:]]+Kiro is working'
+++ FM_DELIVERY_KIMI_BUSY_REGEX_DEFAULT='^[[:space:]]*(🌑|🌒|🌓|🌔|🌕|🌖|🌗|🌘)[[:space:]]+·[[:space:]]+'
++++ printf '%s\n' $'�\235�' $'�\200�' $'�\237�' $'�\206\222' $'�\235\255'
+++ FM_COMPOSER_AGENT_PROMPT_GLYPHS='❯
+›
+⟩
+→
+❭'
++++ printf '%s\n' '>' '$' % '#'
+++ FM_COMPOSER_SHELL_PROMPT_GLYPHS='>
+$
+%
+#'
+++ FM_COMPOSER_IDLE_RE_DEFAULT='^Type a message\.\.\.$|^Ask anything(\.\.\.|…)|^Plan, search, build anything$|^Add a follow-up$|^Ask Devin to build features, fix bugs, or work on your code$|^Ask your question\.\.\.$|^Type your message\.\.\.$|^Type to queue message\.\.\.$'
+++ FM_COMPOSER_HINTED_IDLE_RE_DEFAULT='^ask a question or describe a task ↵$'
+++ FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT='^(Build|Plan)[[:space:]]+·[[:space:]]+'
+++ FM_COMPOSER_MODE_HINT_RE_DEFAULT='^[[:space:]]*(⏵|⏸)'
+++ FM_COMPOSER_GROK_HINT_RE_DEFAULT='^(Enter:send now|Ctrl\+;:queue|[A-Z][A-Za-z]*(\+[A-Za-z.]+)*:[a-z]*)([[:space:]]+│[[:space:]]+(Enter:send now|Ctrl\+;:queue|[A-Z][A-Za-z]*(\+[A-Za-z.]+)*:[a-z]*))+$'
+++ FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)[[:space:]]+·[[:space:]]|^[[:space:]]*(⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⢿|⡿|⣟|⣯|⣷)[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+K'
+++ FM_COMPOSER_KIMI_CONTEXT_RE_DEFAULT='^[[:space:]]*context:[[:space:]]*[0-9]+(\.[0-9]+)?%[[:space:]]*\([0-9]+(\.[0-9]+)?[kKmM]?/[0-9]+(\.[0-9]+)?[kKmM]?\)[[:space:]]*$'
+++ FM_COMPOSER_CODEX_WARNINGS_RE_DEFAULT='⚠[[:space:]]+[0-9]+ warnings?[[:space:]]+·[[:space:]]+f2 to view'
+++ FM_COMPOSER_CODEX_FOOTER_RE_DEFAULT='^[[:space:]]*(([^[:space:]·]+[[:space:]]+(none|minimal|low|medium|high|xhigh|max)[[:space:]]+·[[:space:]]+([^[:space:]·]+[[:space:]]+·[[:space:]]+)?)Context [0-9]+% left([[:space:]]+·[[:space:]]+[0-9]+(\.[0-9]+)?[KMB]?[[:space:]]+(in|out))*([[:space:]]+·[[:space:]]+weekly [0-9]+% left)?|(← for agents[[:space:]]+·[[:space:]]+)?\? for shortcuts([[:space:]]+⚠[[:space:]]+[0-9]+ warnings?[[:space:]]+·[[:space:]]+f2 to view)?|⚠[[:space:]]+[0-9]+ warnings?[[:space:]]+·[[:space:]]+f2 to view)[[:space:]]*$'
++++ printf '%s\t%s\n' $'�\200�' 'Ask Codex to do anything'
+++ FM_COMPOSER_BARE_PLACEHOLDERS_DEFAULT='›	Ask Codex to do anything'
++++ printf '%s\n' 'Type @ to search and insert workspace file paths' 'Start a message with ! to run a shell command yourself' 'Paste an image with Ctrl+V' 'Press Alt+V to dictate instead of typing' 'Tab queues or steers while a run is active' 'Press ? on an empty composer to see keyboard shortcuts' 'Press Ctrl+O to expand collapsed tool output' '/side asks a quick question without touching this thread' '/fork branches the conversation from the latest point' '/goal pins a session objective with a progress bar' '/resume reopens a past session (--last for the latest)' 'Ask to '\''use a workflow'\'' to fan out parallel agents on big tasks' 'Say '\''use a workflow'\'' to fan out agents on big tasks' 'Ask to monitor a running build or log and get pinged on changes' '/agent opens the subagent command center' '/tasks shows workflows, subagents and terminals in one place' '/loop 10m <prompt> schedules a recurring prompt' 'Ctrl+B sends the selected task to the background queue' '/skills browses ready-made skills for repeatable procedures' '/plugins marketplace installs new commands and skills' '/effort adjusts reasoning depth vs speed' '/usage shows this session'\''s token usage' '/export saves the conversation to a text file'
+++ FM_COMPOSER_MUSE_SUGGESTIONS_DEFAULT='Type @ to search and insert workspace file paths
+Start a message with ! to run a shell command yourself
+Paste an image with Ctrl+V
+Press Alt+V to dictate instead of typing
+Tab queues or steers while a run is active
+Press ? on an empty composer to see keyboard shortcuts
+Press Ctrl+O to expand collapsed tool output
+/side asks a quick question without touching this thread
+/fork branches the conversation from the latest point
+/goal pins a session objective with a progress bar
+/resume reopens a past session (--last for the latest)
+Ask to '\''use a workflow'\'' to fan out parallel agents on big tasks
+Say '\''use a workflow'\'' to fan out agents on big tasks
+Ask to monitor a running build or log and get pinged on changes
+/agent opens the subagent command center
+/tasks shows workflows, subagents and terminals in one place
+/loop 10m <prompt> schedules a recurring prompt
+Ctrl+B sends the selected task to the background queue
+/skills browses ready-made skills for repeatable procedures
+/plugins marketplace installs new commands and skills
+/effort adjusts reasoning depth vs speed
+/usage shows this session'\''s token usage
+/export saves the conversation to a text file'
++++ _fm_composer_muse_normalize 'Type @ to search and insert workspace file paths
+Start a message with ! to run a shell command yourself
+Paste an image with Ctrl+V
+Press Alt+V to dictate instead of typing
+Tab queues or steers while a run is active
+Press ? on an empty composer to see keyboard shortcuts
+Press Ctrl+O to expand collapsed tool output
+/side asks a quick question without touching this thread
+/fork branches the conversation from the latest point
+/goal pins a session objective with a progress bar
+/resume reopens a past session (--last for the latest)
+Ask to '\''use a workflow'\'' to fan out parallel agents on big tasks
+Say '\''use a workflow'\'' to fan out agents on big tasks
+Ask to monitor a running build or log and get pinged on changes
+/agent opens the subagent command center
+/tasks shows workflows, subagents and terminals in one place
+/loop 10m <prompt> schedules a recurring prompt
+Ctrl+B sends the selected task to the background queue
+/skills browses ready-made skills for repeatable procedures
+/plugins marketplace installs new commands and skills
+/effort adjusts reasoning depth vs speed
+/usage shows this session'\''s token usage
+/export saves the conversation to a text file'
++++ local text
+++++ printf %s 'Type @ to search and insert workspace file paths
+Start a message with ! to run a shell command yourself
+Paste an image with Ctrl+V
+Press Alt+V to dictate instead of typing
+Tab queues or steers while a run is active
+Press ? on an empty composer to see keyboard shortcuts
+Press Ctrl+O to expand collapsed tool output
+/side asks a quick question without touching this thread
+/fork branches the conversation from the latest point
+/goal pins a session objective with a progress bar
+/resume reopens a past session (--last for the latest)
+Ask to '\''use a workflow'\'' to fan out parallel agents on big tasks
+Say '\''use a workflow'\'' to fan out agents on big tasks
+Ask to monitor a running build or log and get pinged on changes
+/agent opens the subagent command center
+/tasks shows workflows, subagents and terminals in one place
+/loop 10m <prompt> schedules a recurring prompt
+Ctrl+B sends the selected task to the background queue
+/skills browses ready-made skills for repeatable procedures
+/plugins marketplace installs new commands and skills
+/effort adjusts reasoning depth vs speed
+/usage shows this session'\''s token usage
+/export saves the conversation to a text file'
+++++ tr '[:upper:]' '[:lower:]'
++++ text='type @ to search and insert workspace file paths
+start a message with ! to run a shell command yourself
+paste an image with ctrl+v
+press alt+v to dictate instead of typing
+tab queues or steers while a run is active
+press ? on an empty composer to see keyboard shortcuts
+press ctrl+o to expand collapsed tool output
+/side asks a quick question without touching this thread
+/fork branches the conversation from the latest point
+/goal pins a session objective with a progress bar
+/resume reopens a past session (--last for the latest)
+ask to '\''use a workflow'\'' to fan out parallel agents on big tasks
+say '\''use a workflow'\'' to fan out agents on big tasks
+ask to monitor a running build or log and get pinged on changes
+/agent opens the subagent command center
+/tasks shows workflows, subagents and terminals in one place
+/loop 10m <prompt> schedules a recurring prompt
+ctrl+b sends the selected task to the background queue
+/skills browses ready-made skills for repeatable procedures
+/plugins marketplace installs new commands and skills
+/effort adjusts reasoning depth vs speed
+/usage shows this session'\''s token usage
+/export saves the conversation to a text file'
++++ text='type @ to search and insert workspace file paths
+start a message with ! to run a shell command yourself
+paste an image with ctrl+v
+press alt+v to dictate instead of typing
+tab queues or steers while a run is active
+press ? on an empty composer to see keyboard shortcuts
+press ctrl+o to expand collapsed tool output
+/side asks a quick question without touching this thread
+/fork branches the conversation from the latest point
+/goal pins a session objective with a progress bar
+/resume reopens a past session (--last for the latest)
+ask to '\''use a workflow'\'' to fan out parallel agents on big tasks
+say '\''use a workflow'\'' to fan out agents on big tasks
+ask to monitor a running build or log and get pinged on changes
+/agent opens the subagent command center
+/tasks shows workflows, subagents and terminals in one place
+/loop 10m <prompt> schedules a recurring prompt
+ctrl+b sends the selected task to the background queue
+/skills browses ready-made skills for repeatable procedures
+/plugins marketplace installs new commands and skills
+/effort adjusts reasoning depth vs speed
+/usage shows this session'\''s token usage
+/export saves the conversation to a text file'
++++ text='type @ to search and insert workspace file paths
+start a message with ! to run a shell command yourself
+paste an image with ctrl+v
+press alt+v to dictate instead of typing
+tab queues or steers while a run is active
+press ? on an empty composer to see keyboard shortcuts
+press ctrl+o to expand collapsed tool output
+/side asks a quick question without touching this thread
+/fork branches the conversation from the latest point
+/goal pins a session objective with a progress bar
+/resume reopens a past session (--last for the latest)
+ask to '\''use a workflow'\'' to fan out parallel agents on big tasks
+say '\''use a workflow'\'' to fan out agents on big tasks
+ask to monitor a running build or log and get pinged on changes
+/agent opens the subagent command center
+/tasks shows workflows, subagents and terminals in one place
+/loop 10m <prompt> schedules a recurring prompt
+ctrl+b sends the selected task to the background queue
+/skills browses ready-made skills for repeatable procedures
+/plugins marketplace installs new commands and skills
+/effort adjusts reasoning depth vs speed
+/usage shows this session'\''s token usage
+/export saves the conversation to a text file'
++++ printf %s 'type @ to search and insert workspace file paths
+start a message with ! to run a shell command yourself
+paste an image with ctrl+v
+press alt+v to dictate instead of typing
+tab queues or steers while a run is active
+press ? on an empty composer to see keyboard shortcuts
+press ctrl+o to expand collapsed tool output
+/side asks a quick question without touching this thread
+/fork branches the conversation from the latest point
+/goal pins a session objective with a progress bar
+/resume reopens a past session (--last for the latest)
+ask to '\''use a workflow'\'' to fan out parallel agents on big tasks
+say '\''use a workflow'\'' to fan out agents on big tasks
+ask to monitor a running build or log and get pinged on changes
+/agent opens the subagent command center
+/tasks shows workflows, subagents and terminals in one place
+/loop 10m <prompt> schedules a recurring prompt
+ctrl+b sends the selected task to the background queue
+/skills browses ready-made skills for repeatable procedures
+/plugins marketplace installs new commands and skills
+/effort adjusts reasoning depth vs speed
+/usage shows this session'\''s token usage
+/export saves the conversation to a text file'
+++ FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED='type @ to search and insert workspace file paths
+start a message with ! to run a shell command yourself
+paste an image with ctrl+v
+press alt+v to dictate instead of typing
+tab queues or steers while a run is active
+press ? on an empty composer to see keyboard shortcuts
+press ctrl+o to expand collapsed tool output
+/side asks a quick question without touching this thread
+/fork branches the conversation from the latest point
+/goal pins a session objective with a progress bar
+/resume reopens a past session (--last for the latest)
+ask to '\''use a workflow'\'' to fan out parallel agents on big tasks
+say '\''use a workflow'\'' to fan out agents on big tasks
+ask to monitor a running build or log and get pinged on changes
+/agent opens the subagent command center
+/tasks shows workflows, subagents and terminals in one place
+/loop 10m <prompt> schedules a recurring prompt
+ctrl+b sends the selected task to the background queue
+/skills browses ready-made skills for repeatable procedures
+/plugins marketplace installs new commands and skills
+/effort adjusts reasoning depth vs speed
+/usage shows this session'\''s token usage
+/export saves the conversation to a text file'
+++ FM_COMPOSER_PI_STATUS_RE_DEFAULT='^\$[0-9]+(\.[0-9]+)?([[:space:]]|$)'
+++ FM_COMPOSER_CAPTURE_LINES=20
+++ FM_COMPOSER_PI_MAX_LINES=8
+++ FM_COMPOSER_GROK_TITLE_OVERHANG=3
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-watchdog-lib.sh
+++ FM_WD_REFUSED_TEXT_RE='(^|[^be])merg|[rd]emerg|deploy|releas|publish|(^|[^a-z])forced?.?push|push.*[[:space:]]["'\'']?((--force|-[a-z]*f[a-z]*)([^a-z]|$)|\+[^[:space:]])'
+++ FM_WD_RESERVED_RE='(^|[^be])merg|[rd]emerg|deploy|releas|publish|(^|[^a-z])forced?.?push|push.*[[:space:]]["'\'']?((--force|-[a-z]*f[a-z]*)([^a-z]|$)|\+[^[:space:]])|(^|[^a-z])(spend|spent|money|budget|billing|invoice|payment|sign-?in|log-?in|login|credential|secret|password|api.?key|security|production|pii|delet|destroy|wipe)'
+++ FM_WD_TIMER_TOOL_RE='^(ScheduleWakeup|CronCreate|CronList|CronDelete|Monitor|TaskOutput|BashOutput|Wait)$'
+++ FM_WD_TIMER_BASH_RE='(^|[^a-z])(sleep|fm-watch|fm-wake|wake|timer|until)([^a-z]|$)'
+++ FM_WD_USAGE_LIMIT_RE='^[^a-z]*(you( have|.{1,3}ve)? (hit your ([a-z0-9-]+ ){0,2}limit|reached your ([a-z0-9-]+ ){0,5}usage limit)|([a-z0-9-]+ )?(usage|rate)[- ]?limit (hit|reached|reset)|(you( are|.{1,3}re) )?out of credits|waiting on a rate[- ]limit)'
+++ FM_WD_MODEL_SWITCH_RE='^[^a-z]*(switch (to )?((a|another) )?model|switch to another account)'
+++ FM_WD_QUOTA_STATUS_RE='quota (floor|exhausted|is exhausted|at 0|limit|wall)|(hit|reached|at) (the |a |its )?quota|rate.?limited|rate limit (hit|reached)|usage limit (hit|reached)|out of (credits|quota)|credits (are )?(exhausted|at 0|empty)'
+++ FM_WD_RATE_LIMIT_ERROR_RE='^[^a-z0-9+-]*(((api|stream) error|unexpected status)[^0-9]*(\(|[[:space:]]|[=_:])429([^0-9]|$)|(api|stream) error[[:space:]]*(:|\().*(rate[_ -]?limit|too many requests)|error[[:space:]]*:[[:space:]]*rate[_ -]?limit[_ -]?(exceeded|reached))'
+++ FM_WD_BILLING_ERROR_RE='^[^a-z0-9+-]*(credit balance (is )?too low[[:space:]]*([^a-z[:space:]]|$)|claude code can.t use your claude subscription|you( are|.{1,3}re) out of extra usage|your account is on hold|your org(anization)? is out of usage|((api|stream) )?error[[:space:]]*(:|\().*(insufficient_quota|exceeded your current quota)|((api|stream) error[[:space:]]*(:|\()|unexpected status).*(billing|credit balance|past due))'
+++ FM_WD_PROVIDER_LIMIT_HINT_RE='reset|try again|upgrade|purchase|more credits|extra.usage|rate-limit-options'
+++ FM_WD_PROVIDER_RETRY_RE='retrying in|\(attempt [0-9]+/[0-9]+\)|retry succeeded|retry successful|request succeeded'
+++ FM_WD_HUMAN_ONLY_RE='deploy|publish|(^|[^a-z])(spend|spent|money|budget|billing|invoice|payment|sign[[:space:]_-]*in|log[[:space:]_-]*in|credential|secret|password|api.?key|security|pii|e-?mail|sms|messages? to|delet|destroy|wipe|forced?.?push)|push.*[[:space:]]["'\'']?((--force|-[a-z]*f[a-z]*)([^a-z]|$)|\+[^[:space:]])'
+++ FM_WD_PR_FAILURE_RE='changed[[:space:]]+behavio|modified by this pr|added in this pr|introduced by this pr|code (this|the) pr (changed|modified|added)|pr.s own changed'
+++ FM_WD_PROMPT_RE='^((│|┃|[|]) )?(❯|›|⟩|→|❭|>)( | |$)'
+++ FM_WD_BOUNDARY_AWK='
+  function bordered(r) { return r ~ /^(│|┃) / }
+  function box_closed(g) {
+    for (box_top = g - 1; box_top > 0 && bordered(row[box_top]); box_top--) ;
+    for (box_bottom = g + 1; box_bottom <= NR && bordered(row[box_bottom]); box_bottom++) ;
+    return row[box_top] ~ /^(╭|┌)/ && row[box_bottom] ~ /^(╰|└)/
+  }
+  function rule_len(r, t, n) { t = r; n = gsub(/─|━/, "", t); return (t ~ /^[ \t]*$/ && r !~ /^[ \t]/) ? n : 0 }'
+++ declare -F fm_control_feedback_dialog_dismiss
+++++ dirname /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-watchdog-lib.sh
++++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-control-lib.sh
++++ FM_CONTROL_FEEDBACK_DIALOG_ID=
++++ FM_CONTROL_FEEDBACK_DISMISS_KEY=
++++ FM_CONTROL_FEEDBACK_AFTER_PANE=
+++ FM_WD_PICKER_FOOTER_RE='(Enter to (confirm|select|submit|continue)|Esc to (cancel|exit|go back)|↑/↓ to (navigate|select)|Tab:next answer)'
+++ FM_WD_HS_CAPTCHA_RE='captcha|verify (that )?you.{0,4}(are|re) (a )?human|i.{0,3}m not a robot'
+++ FM_WD_HS_OTP_RE='one.?time (pass(word|code)|code)|(^|[^a-z0-9])(otp|2fa|mfa)([^a-z0-9]|$)|two.?factor|multi.?factor|authenticator app'
+++ FM_WD_HS_CODE_RE='(verification|confirmation|security|authori[sz]ation|device|login|sign.?in|pairing) code|(^|[^a-z])(enter|paste|type|input) (the |your |this )?([0-9]+.digit )?code|code sent to'
+++ FM_WD_HS_APPROVAL_RE='waiting for (your |the )?approval|approve (this|the|your) (sign.?in|log.?in|login|request|device|session|connection)|(sign.?in|log.?in|login|device) approval|approval (is )?required|(check|open) your (phone|device|email|inbox|app) to (approve|confirm|continue|sign)'
+++ FM_WD_HS_SIGNIN_RE='(^|[^a-z])(sign|log).?in (to|with|required|again|via|using)|(^|[^a-z])signing in|(not|no longer) (signed|logged) in|log.?in required|authenticat(e|ion) (is )?required|authenticate to continue|waiting for (the )?(browser )?(authentication|auth|sign.?in|log.?in)|select (a |your )?login method|run /login'
+++ FM_WD_HS_AUTH_ERROR_RE='^[^a-z]*(not logged in|invalid api key|oauth token (has )?expired|please run /login|login expired|failed to authenticate: oauth session expired|api error: 401|authentication (error|failed))'
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-busy-lib.sh
++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-busy-lib.sh ']'
++++ CDPATH=
++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-bash-compat-lib.sh
++++ fm_bash_compat_apply
++++ local verdict=unaffected
++++ fm_bash_heredoc_affected
++++ local ostype major minor patch
++++ '[' 0 -ge 4 ']'
++++ '[' '' = 1 ']'
++++ ostype=darwin25
++++ major=3
++++ minor=2
++++ patch=57
++++ case "$ostype" in
++++ case "$major$minor$patch" in
++++ '[' 3 -eq 5 ']'
++++ return 1
++++ '[' '' = 1 ']'
++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-busy-lib.sh ']'
++++ CDPATH=
++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-lock-lib.sh
+++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-lock-lib.sh ']'
+++++ CDPATH=
+++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++++ pwd
++++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-bash-compat-lib.sh
+++++ fm_bash_compat_apply
+++++ local verdict=unaffected
+++++ fm_bash_heredoc_affected
+++++ local ostype major minor patch
+++++ '[' 0 -ge 4 ']'
+++++ '[' '' = 1 ']'
+++++ ostype=darwin25
+++++ major=3
+++++ minor=2
+++++ patch=57
+++++ case "$ostype" in
+++++ case "$major$minor$patch" in
+++++ '[' 3 -eq 5 ']'
+++++ return 1
+++++ '[' '' = 1 ']'
+++ FM_BUSY_LIB_VERSION=v1
+++ FM_BUSY_KIMI_VERIFIED_VERSIONS=
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-failover-lib.sh
+++ FM_FAILOVER_DEFAULT_ORDER='codex host=hetzner
+codex
+droid
+claude@next'
+++ FM_FAILOVER_RECORD_MAX_AGE=1800
+++ FM_FO_SEP=$'\037'
++ DELEGATE_BIN=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++ '[' '' = 1 ']'
++ CONTROL_BIN=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/capture-control
+++ int_or 180 300
+++ case "${1:-}" in
+++ printf '%s\n' 180
++ RELAUNCH_TIMEOUT=180
+++ int_or '' 900
+++ case "${1:-}" in
+++ printf '%s\n' 900
++ HANDOFF_TIMEOUT=900
+++ int_or '' 90
+++ case "${1:-}" in
+++ printf '%s\n' 90
++ CALL_TIMEOUT=90
+++ int_or '' 3600
+++ case "${1:-}" in
+++ printf '%s\n' 3600
++ WINDOW_SECS=3600
+++ int_or '' 43200
+++ case "${1:-}" in
+++ printf '%s\n' 43200
++ PREFLIGHT_MAX_AGE=43200
++ PREFLIGHT_FILE=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/failover-preflight.tsv
+++ int_or '' ''
+++ case "${1:-}" in
+++ printf '%s\n' ''
++ DEADLINE=
++ min_relaunch_default=30
++ '[' -n '' ']'
+++ int_or '' 30
+++ case "${1:-}" in
+++ printf '%s\n' 30
++ MIN_RELAUNCH_SECS=30
++ CAND=()
++ LOCK=
++ PROBE_PROMPT='Reply with the single word OK.'
++ LAUNCH=unverified
++ case "$CMD" in
++ cmd_worker
++ local meta kind wt from_h from_m from_a run_a backend from gen published_gen published_h reason ledger max attempts statusf last branch note row h m a label quota out rc detail rto left why
++ valid_target lab-capture-unreadable-retry
++ '[' lab-capture-unreadable-retry = captain ']'
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-pr-lib.sh
++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-pr-lib.sh ']'
++++ CDPATH=
++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-bash-compat-lib.sh
++++ fm_bash_compat_apply
++++ local verdict=unaffected
++++ fm_bash_heredoc_affected
++++ local ostype major minor patch
++++ '[' 0 -ge 4 ']'
++++ '[' '' = 1 ']'
++++ ostype=darwin25
++++ major=3
++++ minor=2
++++ patch=57
++++ case "$ostype" in
++++ case "$major$minor$patch" in
++++ '[' 3 -eq 5 ']'
++++ return 1
++++ '[' '' = 1 ']'
+++++ dirname /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-pr-lib.sh
++++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/..
++++ pwd
+++ _FM_PR_LIB_ROOT=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY
+++ FM_PR_PROVIDER=
+++ FM_PR_URL=
+++ FM_PR_HOST=
+++ FM_PR_PATH=
+++ FM_PR_OWNER=
+++ FM_PR_REPO=
+++ FM_PR_NUMBER=
+++ FM_PR_DATA_PROVIDER=
+++ FM_PR_DATA_URL=
+++ FM_PR_DATA_HOST=
+++ FM_PR_DATA_PATH=
+++ FM_PR_DATA_NUMBER=
+++ FM_PR_META_PROVIDER=
+++ FM_PR_META_URL=
+++ FM_PR_META_HOST=
+++ FM_PR_META_PATH=
+++ FM_PR_META_NUMBER=
+++ FM_PR_REG_ID=
+++ FM_PR_REG_PROVIDER=
+++ FM_PR_REG_URL=
+++ FM_PR_REG_HOST=
+++ FM_PR_REG_PATH=
+++ FM_PR_REG_NUMBER=
+++ FM_PR_REG_DATA_HASH=
+++ FM_PR_REG_TEMPLATE_HASH=
+++ FM_PR_REG_DATA_IDENTITY=
+++ FM_PR_REG_CHECK_IDENTITY=
+++ FM_PR_POLL_DATA_TMP=
+++ FM_PR_POLL_CHECK_TMP=
+++ FM_PR_POLL_REG_TMP=
+++ FM_PR_POLL_DATA_DEST=
+++ FM_PR_POLL_CHECK_DEST=
+++ FM_PR_POLL_REG_DEST=
+++ FM_PR_POLL_EXPECT_ID=
+++ FM_PR_POLL_EXPECT_PROVIDER=
+++ FM_PR_POLL_EXPECT_URL=
+++ FM_PR_POLL_EXPECT_HOST=
+++ FM_PR_POLL_EXPECT_PATH=
+++ FM_PR_POLL_EXPECT_NUMBER=
+++ FM_PR_POLL_EXPECT_DATA_HASH=
+++ FM_PR_POLL_EXPECT_TEMPLATE_HASH=
+++ FM_PR_POLL_EXPECT_DATA_IDENTITY=
+++ FM_PR_POLL_EXPECT_CHECK_IDENTITY=
+++ FM_PR_POLL_TEMPLATE=
+++ FM_PR_POLL_STATE_DEVICE=
+++ FM_PR_POLL_SNAPSHOT_ID=
+++ FM_PR_POLL_SNAPSHOT_PROVIDER=
+++ FM_PR_POLL_SNAPSHOT_URL=
+++ FM_PR_POLL_SNAPSHOT_HOST=
+++ FM_PR_POLL_SNAPSHOT_PATH=
+++ FM_PR_POLL_SNAPSHOT_NUMBER=
+++ FM_PR_POLL_SNAPSHOT_DATA_HASH=
+++ FM_PR_POLL_SNAPSHOT_TEMPLATE_HASH=
+++ FM_PR_POLL_SNAPSHOT_DATA_IDENTITY=
+++ FM_PR_POLL_SNAPSHOT_CHECK_IDENTITY=
+++ FM_PR_POLL_SNAPSHOT_REG_HASH=
+++ FM_PR_POLL_SNAPSHOT_REG_IDENTITY=
+++ FM_PR_POLL_REARM_DATA_IDENTITY=
+++ FM_PR_POLL_REARM_CHECK_IDENTITY=
+++ FM_PR_RETIRE_ID=
+++ FM_PR_RETIRE_PROVIDER=
+++ FM_PR_RETIRE_URL=
+++ FM_PR_RETIRE_HOST=
+++ FM_PR_RETIRE_PATH=
+++ FM_PR_RETIRE_NUMBER=
+++ FM_PR_RETIRE_DATA_HASH=
+++ FM_PR_RETIRE_TEMPLATE_HASH=
+++ FM_PR_RETIRE_DATA_IDENTITY=
+++ FM_PR_RETIRE_CHECK_IDENTITY=
+++ FM_PR_RETIRE_REG_HASH=
+++ FM_PR_RETIRE_REG_IDENTITY=
+++ FM_PR_RETIRE_RECEIPT_HASH=
+++ FM_PR_RETIRE_RECEIPT_IDENTITY=
+++ FM_PR_RECORD_STATE=
+++ FM_PR_RECORD_MERGED=
+++ FM_PR_POLL_RETIREMENT_REJECTED=
+++ FM_PR_FORGEJO_LOGIN_JQ='
+  if type == "array" then
+    [ .[]
+      | select(type == "object" and (.name | type) == "string" and (.name | length) > 0
+               and (.url | type) == "string")
+      | select((.url
+                | sub("^[A-Za-z][A-Za-z0-9+.-]*://"; "")
+                | sub("[/?#].*$"; "")
+                | sub("^.*@"; "")
+                | sub(":[0-9]+$"; "")) == $h)
+      | .name ]
+    | if length == 1 then .[0] else error("not exactly one matching login") end
+  else
+    error("login list is not an array")
+  end'
++ fm_task_id_creation_valid lab-capture-unreadable-retry
++ local id=lab-capture-unreadable-retry
++ fm_pr_task_id_valid lab-capture-unreadable-retry
++ local id=lab-capture-unreadable-retry
++ fm_task_id_path_safe lab-capture-unreadable-retry
++ local id=lab-capture-unreadable-retry
++ local LC_ALL=C
++ case "$id" in
++ '[' 28 -le 64 ']'
++ '[' lab-capture-unreadable-retry '!=' captain ']'
++ load_order
++ local err
+++ fm_failover_order_load /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config
+++ local cfg=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order body line runtime host extra harness model account has_at n=0
+++ FM_FO_ENTRIES=()
+++ FM_FO_SOURCE=default
+++ '[' -e /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order ']'
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order ']'
+++ '[' -r /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order ']'
++++ cat /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order
+++ body=codex
+++ FM_FO_SOURCE=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order
+++ IFS=
+++ read -r line
+++ n=1
+++ line=codex
+++ case "$line" in
++++ sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
++++ printf %s codex
+++ line=codex
+++ case "$line" in
+++ runtime=
+++ host=
+++ extra=
+++ read -r runtime host extra
+++ '[' -z '' ']'
+++ case "$host" in
+++ case "$host" in
+++ account=
+++ has_at=0
+++ case "$runtime" in
+++ harness=codex
+++ model=
+++ '[' codex = codex ']'
+++ case "$harness" in
+++ '[' codex '!=' codex ']'
+++ '[' 0 = 1 ']'
+++ FM_FO_ENTRIES+=("$harness$FM_FO_SEP$model$FM_FO_SEP$account$FM_FO_SEP$host")
+++ IFS=
+++ read -r line
+++ '[' -n '' ']'
+++ return 0
++ err=
++ fm_failover_order_load /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config
++ local cfg=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order body line runtime host extra harness model account has_at n=0
++ FM_FO_ENTRIES=()
++ FM_FO_SOURCE=default
++ '[' -e /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order ']'
++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order ']'
++ '[' -r /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order ']'
+++ cat /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order
++ body=codex
++ FM_FO_SOURCE=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config/failover-order
++ IFS=
++ read -r line
++ n=1
++ line=codex
++ case "$line" in
+++ printf %s codex
+++ sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
++ line=codex
++ case "$line" in
++ runtime=
++ host=
++ extra=
++ read -r runtime host extra
++ '[' -z '' ']'
++ case "$host" in
++ case "$host" in
++ account=
++ has_at=0
++ case "$runtime" in
++ harness=codex
++ model=
++ '[' codex = codex ']'
++ case "$harness" in
++ '[' codex '!=' codex ']'
++ '[' 0 = 1 ']'
++ FM_FO_ENTRIES+=("$harness$FM_FO_SEP$model$FM_FO_SEP$account$FM_FO_SEP$host")
++ IFS=
++ read -r line
++ '[' -n '' ']'
++ return 0
+++ expand_entries 1 ''
+++ local all=1 current= entry harness model account host listed a
+++ awk -F $'\037' '($5 in acct) && acct[$5] != $3 { print $5; exit } { acct[$5] = $3 }'
++++ fm_worker_account_list claude /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config
+++ listed=
+++ for entry in '${FM_FO_ENTRIES[@]+"${FM_FO_ENTRIES[@]}"}'
+++ IFS=$'\037'
+++ read -r harness model account host
+++ '[' '' = next ']'
++++ fm_failover_label codex '' ''
++++ local label=codex account=
++++ '[' -z '' ']'
++++ '[' -n '' ']'
++++ label=codex
++++ printf '%s\n' codex
+++ printf '%s%s%s%s%s\n' codex '' '' '' codex
++ err=
++ '[' -z '' ']'
++ meta=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta
++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
++ '[' '!' -L /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta kind
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta kind
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s ship
+++ printf %s ship
++ kind=ship
++ case "$kind" in
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta remote_host
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta remote_host
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s ''
+++ printf %s ''
++ '[' -z '' ']'
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-classify-lib.sh
++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-classify-lib.sh ']'
++++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ _FM_CLASSIFY_LIB_DIR=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ uname -s
+++ _FM_CLASSIFY_UNAME_S=Darwin
+++ FM_CREW_STATE_BIN=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-crew-state.sh
+++ case $- in
+++ _fm_classify_nounset=on
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-timeout-lib.sh
+++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-timeout-lib.sh ']'
+++++ CDPATH=
+++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++++ pwd
++++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-bash-compat-lib.sh
+++++ fm_bash_compat_apply
+++++ local verdict=unaffected
+++++ fm_bash_heredoc_affected
+++++ local ostype major minor patch
+++++ '[' 0 -ge 4 ']'
+++++ '[' '' = 1 ']'
+++++ ostype=darwin25
+++++ major=3
+++++ minor=2
+++++ patch=57
+++++ case "$ostype" in
+++++ case "$major$minor$patch" in
+++++ '[' 3 -eq 5 ']'
+++++ return 1
+++++ '[' '' = 1 ']'
++++ set -u
+++ '[' on = on ']'
+++ unset _fm_classify_nounset
+++ FM_CLASSIFY_CAPTAIN_RE_DEFAULT='done:|needs-decision:|blocked:|failed:|PR ready|checks green|ready in branch|merged'
+++ FM_CLASSIFY_PAUSED_VERB_DEFAULT=paused
+++ FM_PAUSE_RESURFACE_SECS_DEFAULT=14400
+++ FM_PAUSE_UNDATED_MAX_SECS_DEFAULT=86400
+++ FM_CLASSIFY_RESOLVE_VERB_DEFAULT=resolved
+++ FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT=captain-held
+++ FM_CLASSIFY_EVENT_WINDOW_LINES=200
+++ FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT='pending-reply- claim-refuted-'
+++ FM_OPEN_DECISIONS_FOLD_VERSION=9
+++ FM_STATUS_SNAPSHOT_EVENT_LINE=
+++ FM_STATUS_SNAPSHOT_EVENT_MTIME=
+++ FM_STATUS_SNAPSHOT_EVENT_ENDPOINT=
+++ STATUS_PRESENTATION_REPORTED=
+++ STATUS_PRESENTATION_CLASSIFIED=
+++ _FM_CLASSIFY_KEYLESS_PHASE=$'\036default'
+++ FM_GATE_HUMAN_DECISION='ask-user: authority decision'
+++ FM_WORKTREE_WRITE_PRUNE='.git node_modules .venv venv __pycache__ .mypy_cache .pytest_cache .ruff_cache .tox target dist build .next .cache vendor'
+++ FM_WORKTREE_WRITE_MAXDEPTH=6
+++ FM_WORKTREE_WRITE_TIMEOUT=10
++ statusf=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.status
+++ last_status_line /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.status
+++ local f=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.status scan=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.status ']'
+++ '[' -r /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.status ']'
+++ '[' 1 -gt 1 ']'
++++ tail -n 200 /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.status
++++ _fm_status_event_scan
++++ local line last= prev= fallback= legacy_re
++++ legacy_re='^[[:space:]]*(done:|needs-decision:|blocked:|failed:|PR ready|checks green|ready in branch|merged)'
++++ IFS=
++++ read -r line
++++ case "$line" in
++++ fallback='working: unfinished isolated lab task'
++++ _fm_status_line_is_event 'working: unfinished isolated lab task' '^[[:space:]]*(done:|needs-decision:|blocked:|failed:|PR ready|checks green|ready in branch|merged)'
++++ local verb unstamped
++++ case "$1" in
++++ status_line_verb 'working: unfinished isolated lab task' verb
++++ local v=working out= word
++++ v=working
++++ v=working
++++ v=working
++++ case "$v" in
++++ out=working
++++ '[' 2 -gt 1 ']'
++++ printf -v verb %s working
++++ _fm_status_verb_recognized working
++++ case "$1" in
++++ return 0
++++ return 0
++++ prev=
++++ last='working: unfinished isolated lab task'
++++ IFS=
++++ read -r line
++++ '[' -n '' ']'
++++ printf '%s\n%s\n' '' 'working: unfinished isolated lab task'
++++ '[' -n 'working: unfinished isolated lab task' ']'
+++ scan='
+working: unfinished isolated lab task'
+++ '[' 1 -lt 2 ']'
+++ printf '%s\n' 'working: unfinished isolated lab task'
++ last='working: unfinished isolated lab task'
++ status_is_terminal_verb 'working: unfinished isolated lab task'
++ local 'line=working: unfinished isolated lab task' verb
++ '[' -n 'working: unfinished isolated lab task' ']'
+++ status_line_verb 'working: unfinished isolated lab task'
+++ local v=working out= word
+++ v=working
+++ v=working
+++ v=working
+++ case "$v" in
+++ out=working
+++ '[' 1 -gt 1 ']'
+++ printf %s working
++ verb=working
++ case "$verb" in
++ return 1
++ '[' -e /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.crew-stopped-lab-capture-unreadable-retry ']'
++ '[' -L /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.crew-stopped-lab-capture-unreadable-retry ']'
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta worktree
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta worktree
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/lab-capture-unreadable-retry
+++ printf %s /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/lab-capture-unreadable-retry
++ wt=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/lab-capture-unreadable-retry
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta harness
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta harness
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s grok
+++ printf %s grok
++ from_h=grok
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta model
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta model
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s default
+++ printf %s default
++ from_m=default
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta account
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta account
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s ''
+++ printf %s ''
++ from_a=
+++ fm_backend_of_meta /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta
++ backend=tmux
++ backend=tmux
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta spawn_gen
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta spawn_gen
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s s1.lab-capture-unreadable-retry
+++ printf %s s1.lab-capture-unreadable-retry
++ gen=s1.lab-capture-unreadable-retry
+++ fm_failover_label grok default ''
+++ local label=grok account=
+++ '[' -z default ']'
+++ '[' default = default ']'
+++ '[' -n '' ']'
+++ label=grok
+++ printf '%s\n' grok
++ from=grok
+++ reason_or_record lab-capture-unreadable-retry
+++ '[' -n rate_limit ']'
+++ fm_failover_class_valid rate_limit
+++ case "${1:-}" in
+++ return 0
+++ printf '%s\n' rate_limit
+++ return 0
++ reason=rate_limit
++ take_lock /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++ command -v fm_lock_try_acquire
++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-wake-lib.sh
++++ d=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-wake-lib.sh ']'
++++ CDPATH=
++++ cd -- /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
++++ pwd
+++ FM_WAKE_LIB_DIR=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-bash-compat-lib.sh
++++ fm_bash_compat_apply
++++ local verdict=unaffected
++++ fm_bash_heredoc_affected
++++ local ostype major minor patch
++++ '[' 0 -ge 4 ']'
++++ '[' '' = 1 ']'
++++ ostype=darwin25
++++ major=3
++++ minor=2
++++ patch=57
++++ case "$ostype" in
++++ case "$major$minor$patch" in
++++ '[' 3 -eq 5 ']'
++++ return 1
++++ '[' '' = 1 ']'
++++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/..
++++ pwd
+++ FM_WAKE_DEFAULT_ROOT=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY
+++ FM_ROOT=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY
+++ FM_HOME=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home
+++ STATE=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
+++ FM_WAKE_QUEUE=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.wake-queue
+++ FM_WAKE_QUEUE_LOCK=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.wake-queue.lock
+++ FM_LOCK_STALE_AFTER=2
+++ . /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-path-lib.sh
++++ uname
+++ _FM_UNAME=Darwin
+++ mkdir -p /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
+++ '[' 3 -gt 4 ']'
+++ '[' 3 -eq 4 ']'
+++ FM_WATCHER_MATCHED_IDENTITY=
+++ FM_WATCHER_HEALTHY_PID=
+++ FM_WATCHER_HEALTHY_IDENTITY=
+++ FM_WATCHER_VERDICT_OK=false
+++ FM_WATCHER_VERDICT_REASON=stale-beacon
+++ _FM_LOCK_SELF_START_PID=
+++ _FM_LOCK_SELF_START=
+++ FM_RECOVERY_MARKER_TOKEN=
+++ FM_RECOVERY_MARKER_ACTION=none
+++ FM_RECOVERY_MARKER_WRITTEN_TOKEN=
+++ FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
+++ FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
+++ FM_RECOVERY_HELD_LOCK=
+++ FM_RECOVERY_HELD_PID=
+++ FM_RECOVERY_HANDOVER_TOKEN=
+++ FM_RECOVERY_HANDOVER_SEQ=
+++ FM_WAKE_STATUS_KEY=
+++ FM_WAKE_STATUS_HISTORICAL=false
+++ FM_WAKE_EVENT_LINE=
+++ FM_WAKE_UNREAD_LINES=
++ mkdir -p /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
++ fm_lock_try_acquire /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++ local lockdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock marker_publish_bound= pid steal cur rc steal_owner primary_owner current
++ FM_LOCK_HELD_PID=
++ FM_LOCK_HELD_PATH=
++ FM_LOCK_OWNER_DIR=
++ FM_LOCK_RECOVERED_PID=
++ fm_lock_try_create /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++ local lockdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock allowed_steal_owner= ownerdir
++ FM_LOCK_OWNER_DIR=
+++ fm_lock_owner_dir /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
+++ local lockdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock lock_abs
++++ fm_lock_abs_path /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++++ local path=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock dir base
++++ fm_dirname_to dir /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++++ local fm_path=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++++ case "$fm_path" in
++++ fm_path=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++++ case "$fm_path" in
++++ fm_path=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
++++ fm_path=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
++++ '[' -n /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state ']'
++++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state '!=' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state ']'
++++ printf -v dir %s /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
++++ fm_basename_to base /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++++ local fm_path=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++++ case "$fm_path" in
++++ fm_path=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++++ fm_path=.failover-lab-capture-unreadable-retry.lock
++++ '[' .failover-lab-capture-unreadable-retry.lock '!=' .failover-lab-capture-unreadable-retry.lock ']'
++++ printf -v base %s .failover-lab-capture-unreadable-retry.lock
+++++ cd /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
+++++ pwd -P
++++ dir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state
++++ printf '%s/%s\n' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state .failover-lab-capture-unreadable-retry.lock
+++ lock_abs=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
+++ mktemp -d /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.XXXXXX
++ ownerdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG
++ '[' -e /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock ']'
++ '[' -L /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock ']'
++ fm_lock_prepare_owner /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG
++ local ownerdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG mypid back
++ fm_current_pid mypid
++ local fm_pid
+++ exec sh -c 'printf "%s\n" "$PPID"'
++ fm_pid=32867
++ case "$fm_pid" in
++ '[' 1 -gt 0 ']'
++ printf -v mypid %s 32867
++ printf '%s\n' 32867
+++ cat /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG/pid
++ back=32867
++ '[' 32867 = 32867 ']'
++ '[' '' '!=' 32867 ']'
+++ fm_pid_start_time 32867
++ _FM_LOCK_SELF_START='Thu Dec  3 00:59:37 2026'
++ _FM_LOCK_SELF_START_PID=32867
++ '[' -z 'Thu Dec  3 00:59:37 2026' ']'
++ printf '%s\n' 'Thu Dec  3 00:59:37 2026'
++ ln -s /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++ fm_lock_points_to_owner /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG
++ local lockdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock ownerdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG actual
+++ readlink /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++ actual=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG
++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG = /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG ']'
++ fm_lock_claim /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG ''
++ local lockdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock ownerdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG allowed_steal_owner= mypid back
++ fm_current_pid mypid
++ local fm_pid
+++ exec sh -c 'printf "%s\n" "$PPID"'
++ fm_pid=32867
++ case "$fm_pid" in
++ '[' 1 -gt 0 ']'
++ printf -v mypid %s 32867
+++ cat /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG/pid
++ back=32867
++ '[' 32867 '!=' 32867 ']'
++ fm_lock_points_to_owner /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG
++ local lockdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock ownerdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG actual
+++ readlink /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++ actual=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG
++ '[' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG = /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG ']'
++ fm_lock_claim_blocked_by_steal /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock ''
++ local lockdir=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock allowed_steal_owner= steal
++ steal=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.steal
++ '[' -e /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.steal ']'
++ '[' -L /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.steal ']'
++ return 1
++ return 0
++ FM_LOCK_OWNER_DIR=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock.owner.vMgOiG
++ return 0
++ return 0
++ LOCK=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock
++ trap 'fm_lock_release "$LOCK" 2>/dev/null || true' EXIT
++ ledger=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry
+++ int_or '' 3
+++ case "${1:-}" in
+++ printf '%s\n' 3
++ max=3
+++ ledger_attempts /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry
+++ local cutoff
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry ']'
+++ printf '0\n'
+++ return 0
++ attempts=0
++ '[' 0 -ge 3 ']'
++ run_a=
++ '[' grok '!=' claude ']'
++ evaluate worker grok default '' tmux /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry
++ local scope=worker from_h=grok from_m=default from_a= backend=tmux ledger=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry h m a host label pv why quota rc root rows current=0 index=0
++ CAND=()
++ FM_EVALUATE_DEADLINE=
+++ expand_entries 1 ''
+++ local all=1 current= entry harness model account host listed a
++++ fm_worker_account_list claude /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/config
+++ listed=
+++ for entry in '${FM_FO_ENTRIES[@]+"${FM_FO_ENTRIES[@]}"}'
+++ IFS=$'\037'
+++ read -r harness model account host
+++ '[' '' = next ']'
++++ fm_failover_label codex '' ''
++++ local label=codex account=
++++ '[' -z '' ']'
++++ '[' -n '' ']'
++++ label=codex
++++ printf '%s\n' codex
+++ printf '%s%s%s%s%s\n' codex '' '' '' codex
++ rows=$'codex\037\037\037\037codex'
++ IFS=$'\037'
++ read -r h m a host label
++ '[' -n codex ']'
++ index=1
++ '[' -z '' ']'
++ '[' codex = grok ']'
++ continue
++ IFS=$'\037'
++ read -r h m a host label
++ '[' 0 -gt 0 ']'
++ IFS=$'\037'
++ read -r h m a host label
++ '[' -n codex ']'
++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry ']'
++ '[' codex = claude ']'
++ '[' -n '' ']'
++ '[' codex = grok ']'
+++ preflight_verdict codex
+++ local cutoff
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/failover-preflight.tsv ']'
+++ return 1
++ pv=
++ '[' worker = primary ']'
++ case "$backend" in
++ command -v codex
++ root=
++ '[' -n '' ']'
++ '[' -n '' ']'
++ rc=0
+++ fm_failover_quota_check codex default ''
+++ local harness=codex model=default root= snap why line
++++ mktemp /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-failover-quota.XXXXXX
+++ snap=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-failover-quota.KT0A4R
++++ fm_failover_quota_read codex /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-failover-quota.KT0A4R ''
++++ local harness=codex out=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-failover-quota.KT0A4R root= provider
+++++ fm_quota_single_provider_for_harness codex
+++++ local harness provider found=
+++++ read -r harness provider
++++++ fm_quota_single_provider_table
++++++ printf '%s\n' 'claude claude' 'codex codex' 'grok grok' 'kimi kimi' 'cursor cursor' 'agy agy' 'muse meta'
+++++ '[' -z '' ']'
+++++ '[' claude = codex ']'
+++++ :
+++++ read -r harness provider
+++++ '[' -z '' ']'
+++++ '[' codex = codex ']'
+++++ found=codex
+++++ read -r harness provider
+++++ '[' -z codex ']'
+++++ :
+++++ read -r harness provider
+++++ '[' -z codex ']'
+++++ :
+++++ read -r harness provider
+++++ '[' -z codex ']'
+++++ :
+++++ read -r harness provider
+++++ '[' -z codex ']'
+++++ :
+++++ read -r harness provider
+++++ '[' -z codex ']'
+++++ :
+++++ read -r harness provider
+++++ '[' -n codex ']'
+++++ printf '%s\n' codex
++++ provider=codex
++++ command -v quota-axi
++++ '[' codex = claude ']'
++++ fm_run_timed 2 quota-axi --provider codex --json
++++ true
++++ fm_quota_json_valid
++++ jq -se --arg provider_re '^[a-z0-9]+(-[a-z0-9]+)*\z' '
+    length == 1 and
+    (.[0] | type) == "object" and
+    (.[0] |
+      (.providers | type) == "array" and
+      (if .schemaVersion == 5 then
+         (([.providers[].provider] | length) == ([.providers[].provider] | unique | length))
+       elif .schemaVersion == 6 then
+         all(.providers[];
+           (.accountKey | type) == "string" and
+           (.accountKey | length) > 0 and
+           ((.accountKey | test("\\s")) | not)) and
+         (([.providers[] | [.provider, .accountKey]] | length) ==
+          ([.providers[] | [.provider, .accountKey]] | unique | length))
+       else false
+       end) and
+      all(.providers[];
+      (.provider | type) == "string" and
+      (.provider | test($provider_re)) and
+      (.quotaSemantics | type) == "object" and
+      (.quotaSemantics.status as $semantics_status |
+        (["known", "partial", "unknown"] | index($semantics_status)) != null and
+        (.quotaSemantics.effectiveAvailability | type) == "array" and
+        (if $semantics_status == "known" then
+           ((.quotaSemantics.effectiveAvailability | length) > 0 and
+            all(.quotaSemantics.effectiveAvailability[];
+              .status == "known" or .status == "unknown"
+            ))
+         elif $semantics_status == "unknown" then
+           all(.quotaSemantics.effectiveAvailability[]; .status == "unknown")
+         else true
+         end) and
+        all(.quotaSemantics.effectiveAvailability[];
+          type == "object" and
+          (.scope | type) == "string" and
+          (.scope | length) > 0 and
+          ((.scope | test("^\\s|\\s$")) | not) and
+          ((.status == "known" and
+            (.runway.status as $runway_status |
+            ((.effectivePercentRemaining | type) == "number" and
+             .effectivePercentRemaining >= 0 and
+             .effectivePercentRemaining <= 100 and
+             (.runway | type) == "object" and
+             ($runway_status | type) == "string" and
+             (["through_reset", "projected_exhaustion", "exhausted_now", "unknown"] |
+               index($runway_status)) != null))) or
+           (.status == "unknown" and
+            (has("effectivePercentRemaining") | not) and
+            ((has("runway") | not) or
+             ((.runway | type) == "object" and
+              (.runway.status as $unknown_runway_status |
+               (["unknown", "exhausted_now"] | index($unknown_runway_status)) != null)))))
+        )
+      )
+    )
+    )
+  '
++++ printf '%s\n' no_valid_codex_snapshot
++++ return 1
+++ why=no_valid_codex_snapshot
+++ line='verdict=unknown why=no_valid_codex_snapshot'
+++ rm -f /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-failover-quota.KT0A4R
+++ printf '%s\n' 'verdict=unknown why=no_valid_codex_snapshot'
+++ case "$line" in
+++ return 2
++ quota='verdict=unknown why=no_valid_codex_snapshot'
++ rc=2
++ '[' 2 -eq 1 ']'
++ printf 'candidate runtime=%s eligible %s\n' codex 'verdict=unknown why=no_valid_codex_snapshot'
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
++ CAND+=("$h$FM_FO_SEP$m$FM_FO_SEP$a$FM_FO_SEP$label$FM_FO_SEP$quota")
++ break
++ '[' 1 -eq 0 ']'
+++ git -C /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/lab-capture-unreadable-retry rev-parse --abbrev-ref HEAD
++ branch=fm/lab-capture-unreadable-retry
++ '[' 1 -gt 0 ']'
++ row='codexcodexverdict=unknown why=no_valid_codex_snapshot'
++ IFS=$'\037'
++ read -r h m a label quota
+++ why_text rate_limit
+++ case "$1" in
+++ printf 'ended its turn on a %s refusal from its provider' rate_limit
++++ now
++++ date +%s
+++ iso 1796259583
+++ date -u -r 1796259583 +%Y-%m-%dT%H:%M:%SZ
+++ tail -n 5 /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.status
+++ sed 's/^/    /'
++ note='Provider failover: your previous runtime (grok) ended its turn on a rate_limit refusal from its provider at 2026-12-03T00:59:43Z, so firstmate relaunched this task on codex in the same local copy.
+The local copy, its branch fm/lab-capture-unreadable-retry, its commits, and any uncommitted changes are exactly as the previous worker left them.
+Its newest status events, oldest first:
+    working: unfinished isolated lab task
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, whose gates carry over, then continue from that checkpoint.'
++ args=("$TARGET" relaunch --harness "$h")
++ local -a args
++ '[' -z '' ']'
++ '[' -z '' ']'
++ args+=(--provider-failover --note "$note")
++ rto=180
++ '[' -n '' ']'
++ ledger_add /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry attempt grok codex rate_limit
+++ now
+++ date +%s
++ printf '%s\t%s\t%s\t%s\t%s\n' 1796259583 attempt grok codex rate_limit
+++ fm_failover_record_path /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state lab-capture-unreadable-retry
+++ printf '%s/%s.provider-error\n' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state lab-capture-unreadable-retry
++ rm -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.provider-error
++ rc=0
+++ FM_HOME=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home
+++ FM_CONTROL_EXPECTED_SPAWN_GEN=s1.lab-capture-unreadable-retry
+++ fm_run_timed 180 /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/capture-control lab-capture-unreadable-retry relaunch --harness codex --provider-failover --note 'Provider failover: your previous runtime (grok) ended its turn on a rate_limit refusal from its provider at 2026-12-03T00:59:43Z, so firstmate relaunched this task on codex in the same local copy.
+The local copy, its branch fm/lab-capture-unreadable-retry, its commits, and any uncommitted changes are exactly as the previous worker left them.
+Its newest status events, oldest first:
+    working: unfinished isolated lab task
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, whose gates carry over, then continue from that checkpoint.'
++ out='++ local seconds=180 timeout_path
+++ shift
+++ case "$(fm_timeout_mechanism)" in
++++ fm_timeout_mechanism
++++ local timeout_path
++++ '\''['\'' '\'''\'' = bash '\'']'\''
+++++ fm_external_timeout_path
+++++ local name timeout_path
+++++ for name in timeout gtimeout
++++++ type -P timeout
+++++ timeout_path=/opt/homebrew/bin/timeout
+++++ '\''['\'' -n /opt/homebrew/bin/timeout '\'']'\''
+++++ '\''['\'' -x /opt/homebrew/bin/timeout '\'']'\''
+++++ printf '\''%s\n'\'' /opt/homebrew/bin/timeout
+++++ return 0
++++ timeout_path=/opt/homebrew/bin/timeout
++++ printf '\''%s\n'\'' timeout
++++ fm_external_timeout_path
++++ local name timeout_path
++++ for name in timeout gtimeout
+++++ type -P timeout
++++ timeout_path=/opt/homebrew/bin/timeout
++++ '\''['\'' -n /opt/homebrew/bin/timeout '\'']'\''
++++ '\''['\'' -x /opt/homebrew/bin/timeout '\'']'\''
++++ printf '\''%s\n'\'' /opt/homebrew/bin/timeout
++++ return 0
+++ timeout_path=/opt/homebrew/bin/timeout
+++ fm_run_external_timeout /opt/homebrew/bin/timeout 180 /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/capture-control lab-capture-unreadable-retry relaunch --harness codex --provider-failover --note '\''Provider failover: your previous runtime (grok) ended its turn on a rate_limit refusal from its provider at 2026-12-03T00:59:43Z, so firstmate relaunched this task on codex in the same local copy.
+The local copy, its branch fm/lab-capture-unreadable-retry, its commits, and any uncommitted changes are exactly as the previous worker left them.
+Its newest status events, oldest first:
+    working: unfinished isolated lab task
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, whose gates carry over, then continue from that checkpoint.'\''
+++ local runner=/opt/homebrew/bin/timeout seconds=180 status_file runner_pid runner_rc command_rc signal recorded_rc
+++ shift 2
++++ mktemp /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.XXXXXX
+++ status_file=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.lRUhiE
+++ fm_timeout_background /opt/homebrew/bin/timeout -k 1 180 bash -c '\''
+    status_file=$1
+    shift
+    "$@"
+    command_rc=$?
+    printf "%s\n" "$command_rc" > "$status_file"
+    exit "$command_rc"
+  '\'' _ /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.lRUhiE /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/capture-control lab-capture-unreadable-retry relaunch --harness codex --provider-failover --note '\''Provider failover: your previous runtime (grok) ended its turn on a rate_limit refusal from its provider at 2026-12-03T00:59:43Z, so firstmate relaunched this task on codex in the same local copy.
+The local copy, its branch fm/lab-capture-unreadable-retry, its commits, and any uncommitted changes are exactly as the previous worker left them.
+Its newest status events, oldest first:
+    working: unfinished isolated lab task
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, whose gates carry over, then continue from that checkpoint.'\''
+++ fm_timeout_stdin_is_redirected
+++ '\''['\'' '\''!'\'' -t 0 '\'']'\''
+++ /opt/homebrew/bin/timeout -k 1 180 bash -c '\''
+    status_file=$1
+    shift
+    "$@"
+    command_rc=$?
+    printf "%s\n" "$command_rc" > "$status_file"
+    exit "$command_rc"
+  '\'' _ /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.lRUhiE /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/capture-control lab-capture-unreadable-retry relaunch --harness codex --provider-failover --note '\''Provider failover: your previous runtime (grok) ended its turn on a rate_limit refusal from its provider at 2026-12-03T00:59:43Z, so firstmate relaunched this task on codex in the same local copy.
+The local copy, its branch fm/lab-capture-unreadable-retry, its commits, and any uncommitted changes are exactly as the previous worker left them.
+Its newest status events, oldest first:
+    working: unfinished isolated lab task
+Re-read your instructions, check `git status` and `git log`, check `no-mistakes axi status` for any run on this branch, whose gates carry over, then continue from that checkpoint.'\''
+++ runner_pid=37056
+++ _FM_EXTERNAL_TIMEOUT_SIGNALS=
+++ _FM_EXTERNAL_TIMEOUT_TRAPS='\''
+'\''
+++ _FM_EXTERNAL_TIMEOUT_PID=37056
+++ _FM_EXTERNAL_TIMEOUT_STATUS=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.lRUhiE
+++ trap - KILL
+++ for signal in INT TERM HUP
++++ trap -p INT
+++ '\''['\'' -z '\'''\'' '\'']'\''
+++ _FM_EXTERNAL_TIMEOUT_SIGNALS='\'' INT'\''
+++ trap '\''_fm_external_timeout_forward INT'\'' INT
++++ trap -p INT
+++ _FM_EXTERNAL_TIMEOUT_TRAPS='\''
+trap -- '\''\'\'''\''_fm_external_timeout_forward INT'\''\'\'''\'' SIGINT
+'\''
+++ for signal in INT TERM HUP
++++ trap -p TERM
+++ '\''['\'' -z '\'''\'' '\'']'\''
+++ _FM_EXTERNAL_TIMEOUT_SIGNALS='\'' INT TERM'\''
+++ trap '\''_fm_external_timeout_forward TERM'\'' TERM
++++ trap -p TERM
+++ _FM_EXTERNAL_TIMEOUT_TRAPS='\''
+trap -- '\''\'\'''\''_fm_external_timeout_forward INT'\''\'\'''\'' SIGINT
+trap -- '\''\'\'''\''_fm_external_timeout_forward TERM'\''\'\'''\'' SIGTERM
+'\''
+++ for signal in INT TERM HUP
++++ trap -p HUP
+++ '\''['\'' -z '\'''\'' '\'']'\''
+++ _FM_EXTERNAL_TIMEOUT_SIGNALS='\'' INT TERM HUP'\''
+++ trap '\''_fm_external_timeout_forward HUP'\'' HUP
++++ trap -p HUP
+++ _FM_EXTERNAL_TIMEOUT_TRAPS='\''
+trap -- '\''\'\'''\''_fm_external_timeout_forward INT'\''\'\'''\'' SIGINT
+trap -- '\''\'\'''\''_fm_external_timeout_forward TERM'\''\'\'''\'' SIGTERM
+trap -- '\''\'\'''\''_fm_external_timeout_forward HUP'\''\'\'''\'' SIGHUP
+'\''
+++ :
+++ wait 37056
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home
+warning: /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/data/lab-capture-unreadable-retry/launch-brief.md records no ship branch; defaulting to legacy branch fm/lab-capture-unreadable-retry
+warning: /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/data/lab-capture-unreadable-retry/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+notice: lab-capture-unreadable-retry ships mode=local-only while the standing posture for project is no-mistakes - less rigor than the captain'\''s standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+warning: agent-kit supervisor declaration: /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/user is inside the git repository at /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY; set XDG_STATE_HOME to a directory outside every repository
+warning: launching lab-capture-unreadable-retry without AK_LIFECYCLE_SUPERVISOR_DECLARATION (reason above), so agent-kit will refuse its unattended lifecycle runs
+relaunched lab-capture-unreadable-retry harness=codex from=grok model=default effort=default backend=tmux endpoint=fm-lab:fm-lab-capture-unreadable-retry worktree=/Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/lab-capture-unreadable-retry
+++ runner_rc=0
+++ '\''['\'' 0 -le 128 '\'']'\''
+++ break
+++ recorded_rc=
+++ '\''['\'' '\''!'\'' -s /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.lRUhiE '\'']'\''
+++ builtin read -r recorded_rc
+++ '\''['\'' -z 0 '\'']'\''
+++ '\''['\'' 0 -eq 124 '\'']'\''
+++ _fm_external_timeout_restore_traps
+++ local signal current
+++ for signal in '\''${_FM_EXTERNAL_TIMEOUT_SIGNALS:-}'\''
++++ trap -p INT
+++ current='\''trap -- '\''\'\'''\''_fm_external_timeout_forward INT'\''\'\'''\'' SIGINT'\''
+++ '\''['\'' -n '\''trap -- '\''\'\'''\''_fm_external_timeout_forward INT'\''\'\'''\'' SIGINT'\'' '\'']'\''
+++ case "${_FM_EXTERNAL_TIMEOUT_TRAPS:-}" in
+++ trap - INT
+++ for signal in '\''${_FM_EXTERNAL_TIMEOUT_SIGNALS:-}'\''
++++ trap -p TERM
+++ current='\''trap -- '\''\'\'''\''_fm_external_timeout_forward TERM'\''\'\'''\'' SIGTERM'\''
+++ '\''['\'' -n '\''trap -- '\''\'\'''\''_fm_external_timeout_forward TERM'\''\'\'''\'' SIGTERM'\'' '\'']'\''
+++ case "${_FM_EXTERNAL_TIMEOUT_TRAPS:-}" in
+++ trap - TERM
+++ for signal in '\''${_FM_EXTERNAL_TIMEOUT_SIGNALS:-}'\''
++++ trap -p HUP
+++ current='\''trap -- '\''\'\'''\''_fm_external_timeout_forward HUP'\''\'\'''\'' SIGHUP'\''
+++ '\''['\'' -n '\''trap -- '\''\'\'''\''_fm_external_timeout_forward HUP'\''\'\'''\'' SIGHUP'\'' '\'']'\''
+++ case "${_FM_EXTERNAL_TIMEOUT_TRAPS:-}" in
+++ trap - HUP
+++ _FM_EXTERNAL_TIMEOUT_SIGNALS=
+++ _FM_EXTERNAL_TIMEOUT_TRAPS=
+++ _FM_EXTERNAL_TIMEOUT_PID=
+++ _FM_EXTERNAL_TIMEOUT_STATUS=
++++ cat /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.lRUhiE
+++ command_rc=0
+++ rm -f /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-timeout-status.lRUhiE
+++ case "$command_rc" in
+++ '\''['\'' 0 -le 255 '\'']'\''
+++ case "$runner_rc" in
+++ return 0'
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta spawn_gen
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta spawn_gen
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s s1796259611.44405.18484
+++ printf %s s1796259611.44405.18484
++ published_gen=s1796259611.44405.18484
+++ fm_meta_get /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta harness
+++ local __fm_mg_value
+++ fm_meta_get_into __fm_mg_value /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta harness
+++ local __fm_mgi_line __fm_mgi_value=
+++ '[' -f /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/lab-capture-unreadable-retry.meta ']'
+++ printf -v __fm_mg_value %s codex
+++ printf %s codex
++ published_h=codex
++ '[' 0 -eq 0 ']'
++ launch_settle lab-capture-unreadable-retry codex
++ local id=lab-capture-unreadable-retry h=codex settle poll end left got screen first= prev= seen=0 moved=0 stable=0 clear=0 dialog verdict step miss=0
++ LAUNCH=unverified
+++ int_or 18 45
+++ case "${1:-}" in
+++ printf '%s\n' 18
++ settle=18
+++ int_or 1 3
+++ case "${1:-}" in
+++ printf '%s\n' 1
++ poll=1
++ '[' 18 -eq 0 ']'
++ '[' 18 -gt 0 ']'
++ '[' 1 -gt 0 ']'
+++ now
+++ date +%s
++ end=1796259652
++ '[' -z '' ']'
++ :
+++ settle_left 1796259652
++++ now
++++ date +%s
+++ local left=18
+++ '[' 18 -ge 1 ']'
+++ '[' 18 -le 10 ']'
+++ left=10
+++ printf '%s\n' 10
++ left=10
++ got=1
+++ fm_run_timed_fn 10 launch_screen lab-capture-unreadable-retry
++ screen=$'Loading�\200�'
+++ settle_left 1796259652
++++ now
++++ date +%s
+++ local left=18
+++ '[' 18 -ge 1 ']'
+++ '[' 18 -le 10 ']'
+++ left=10
+++ printf '%s\n' 10
++ left=10
++ fm_run_timed_fn 10 launch_gone lab-capture-unreadable-retry
++ '[' 1 = 1 ']'
++ miss=0
++ '[' 0 = 0 ']'
++ first=$'Loading�\200�'
++ seen=1
++ '[' -n '' ']'
++ stable=0
++ prev=$'Loading�\200�'
+++ settle_left 1796259652
++++ now
++++ date +%s
+++ local left=17
+++ '[' 17 -ge 1 ']'
+++ '[' 17 -le 10 ']'
+++ left=10
+++ printf '%s\n' 10
++ left=10
+++ fm_wd_observe_dialog $'Loading�\200�' codex
++ dialog=
++ dialog=
+++ fm_run_timed 10 bash -c 'printf "%s\n" "$1" | bash "$2" classify --harness "$3"' _ $'Loading�\200�' /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/bin/fm-permission-prompt.sh codex
++ verdict=
++ verdict=
+++ fm_wd_human_step $'Loading�\200�'
++ step=
++ step=
++ codex_trust_screen $'Loading�\200�'
++ printf '%s\n' $'Loading�\200�'
++ fm_wd_strip_ansi
++ LC_ALL=C
++ sed -e 's/\[[0-9;?<>=]*[ -\/]*[@-~]//g' -e 's/\][^]*//g' -e $'s/\r//g'
++ LC_ALL=C
++ awk '
+    NF { r[++n] = $0 }
+    END {
+      if (r[n] !~ /^[ \t]*enter continue · esc back[ \t]*$/) exit 1
+      for (i = n - 1; i > 0 && i >= n - 4; i--) if (r[i] ~ /^[ \t]*((›|>)[ \t]*)?1\. Trust and continue[ \t]*$/) exit 0
+      exit 1
+    }'
++ '[' -n '' ']'
++ fm_wd_usage_limit_autowait $'Loading�\200�'
++ local tag row
++ '[' -n $'Loading�\200�' ']'
+++ awk -v 'glyph=^((│|┃|[|]) )?(❯|›|⟩|→|❭|>)( | |$)' '
+    { row[NR] = $0; if ($0 ~ glyph) g = NR }
+    END {
+      if (!g) exit
+      for (i = 1; i <= NR; i++) {
+        if (tolower(row[i]) !~ /continuing automatically( at|:)[ \t]*[^ \t]/) continue
+        print (i > g ? "below" : "above") "\t" row[i]
+      }
+    }'
++ IFS='	'
++ read -r tag row
+++ _fm_wd_tail_rows $'Loading�\200�' 10
+++ printf '%s\n' $'Loading�\200�'
+++ fm_wd_strip_ansi
+++ LC_ALL=C
+++ sed -e 's/\[[0-9;?<>=]*[ -\/]*[@-~]//g' -e 's/\][^]*//g' -e $'s/\r//g'
+++ awk 'NF { rows[++n] = $0 } END { s = n - 10 + 1; if (s < 1) s = 1; for (i = s; i <= n; i++) print rows[i] }'
++ return 1
++ launch_screen_empty $'Loading�\200�'
++ printf %s $'Loading�\200�'
++ fm_wd_strip_ansi
++ LC_ALL=C
++ sed -e 's/\[[0-9;?<>=]*[ -\/]*[@-~]//g' -e 's/\][^]*//g' -e $'s/\r//g'
++ LC_ALL=C
++ grep -q '[^[:space:]]'
++ launch_screen_boot $'Loading�\200�'
++ printf '%s\n' $'Loading�\200�'
++ fm_wd_strip_ansi
++ LC_ALL=C
++ sed -e 's/\[[0-9;?<>=]*[ -\/]*[@-~]//g' -e 's/\][^]*//g' -e $'s/\r//g'
++ tail -n 12
++ LC_ALL=C
++ grep -Eiq '^[[:space:]]*((⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⢿|⡿|⣟|⣯|⣷)([[:space:]]|$)|((✻|✽|✶|✢|✳|·|•|○|\*)[[:space:]]+)?(working|thinking|processing|connecting|retrying|loading|starting)([[:space:]]*(\.\.\.|…)|[[:space:]]*$|[[:space:]]+\([0-9]+[smh][^)]*esc to interrupt\))|(✻|✽|✶|✢|✳|·|•|○|\*)[[:space:]]+[[:alpha:]][[:alpha:]-]*(\.\.\.|…)([[:space:]]*$|[[:space:]]+(\([0-9]+[smh]|esc to interrupt([[:space:]]|$))))'
++ LAUNCH=waiting=launch_screen
++ clear=0
+++ now
+++ date +%s
++ '[' 1796259638 -le 1796259652 ']'
++ sleep 1
++ :
+++ settle_left 1796259652
++++ now
++++ date +%s
+++ local left=14
+++ '[' 14 -ge 1 ']'
+++ '[' 14 -le 10 ']'
+++ left=10
+++ printf '%s\n' 10
++ left=10
++ got=1
+++ fm_run_timed_fn 10 launch_screen lab-capture-unreadable-retry
++ screen=
+++ fm_lock_release /Users/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8WC3MY6931FJHFQ8J6V4ADY/.validation-failover-diagnose/home/state/.failover-lab-capture-unreadable-retry.lock

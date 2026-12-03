@@ -1,0 +1,12 @@
+[
+  {
+    "name": "budget-exhausted",
+    "result": "pass",
+    "live": true,
+    "exit_code": 0,
+    "output": "candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot\nrelaunched task=lab-budget-exhausted from=grok to=codex reason=rate_limit launch=unverified\n",
+    "viewport": "Loading\u2026\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "oracle": "launch=unverified",
+    "stimulus": "Synthetic terminal bytes over the private PTY of real installed Codex; real failover/control/spawn/backend paths, no launch/screen test seam."
+  }
+]

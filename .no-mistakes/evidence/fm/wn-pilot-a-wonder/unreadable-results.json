@@ -1,0 +1,12 @@
+[
+  {
+    "name": "capture-unreadable",
+    "result": "fail",
+    "live": true,
+    "exit_code": "driver timed out; CLI stopped during teardown",
+    "oracle": "relaunched with launch=unverified within the configured settle bound",
+    "output": "candidate runtime=codex eligible verdict=ok scope=all_models remaining=77 runway=projected_exhaustion\n\nThe CLI had published a complete real control transaction but returned no final result before the driver stopped waiting after 150 seconds. A fresh lab reproduced the same block with a 65-second driver bound. Both labs used FM_FAILOVER_SETTLE_SECS=18 and a SIGSTOP only on their private tmux server. All run-owned processes were stopped during teardown.\n",
+    "viewport": "Viewport unavailable while the private tmux server is stopped. The supplied terminal stimulus was Loading\u2026; the installed Codex process had been started by the real lifecycle.",
+    "stimulus": "Real private tmux server paused with SIGSTOP. Real Firstmate scripts and installed Codex; no launch or capture test seam."
+  }
+]

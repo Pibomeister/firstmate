@@ -1,0 +1,7 @@
+1..5
+ok - watcher: idle captain 429, billing, and usage-limit screens with open goals hand off in one poll
+ok - watch bounds: the failover call, its deadline, and each relaunch stay inside every stale grace
+ok - account identity: ordinary, the home config root, and a trailing slash are one account
+ok - worker relaunch: an auto-wait footer, an empty screen, a changing spinner, and a usage-limit picker are relaunched not switched; a session that reaches its composer is switched
+ok - watcher classifies complete failover protocol lines before shortening detail
+FM_TEST_COMPLETE

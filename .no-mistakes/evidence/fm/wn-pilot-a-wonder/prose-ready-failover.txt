@@ -1,0 +1,2 @@
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+switched task=lab-prose-ready from=grok to=codex reason=rate_limit

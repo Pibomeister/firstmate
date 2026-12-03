@@ -1,0 +1,3 @@
+candidate runtime=codex eligible verdict=unknown why=no_valid_codex_snapshot
+failed task=lab-gone to=codex rc=launch_gone detail=the_new_session_ended_at_launch
+none task=lab-gone from=grok reason=rate_limit why=replacement_ended_at_launch

@@ -1,0 +1,22 @@
+1..20
+ok - an unresponsive tmux backend returns unverified within the settle bound
+ok - structured spinners block both acceptance paths while ordinary prose permits startup
+ok - Grok weekly-limit launch emits the usage-limit token understood by both watchers
+ok - worker and primary failover retire old refusals before publication and preserve replacement refusals
+ok - detector: 429, rate-limit, usage-limit, billing, past-due, subscription, and quota rows class; prose, tool errors, digit substrings, retry rows, diff rows, and old rows do not
+ok - record: the StopFailure hook records 429, usage-limit, and billing for the current turn end only, and nothing else
+ok - worker 429: relaunched on codex in the same local copy, branch, and gates, recorded, nothing lost
+ok - worker billing: relaunched on the next runtime after its own, recorded, nothing lost
+ok - worker stall-check classes: api_error and stalled relaunch with an accurate note; unknown reasons refused
+ok - walk: a failed relaunch moves on, a pre-stop refusal, an unverified usage-limit picker, or the deadline stops
+ok - candidates and skips: quota, night plan, sign-in, accounts, finished, stopped, remote, secondmate, bound, lock
+ok - captain 429 and billing: a handoff and a verified successor on the next runtime, recorded; refused without the lock, work, or every order
+ok - captain hook: a 429 or billing StopFailure in the primary checkout hands off to a successor in one step; elsewhere, without the lock, or for another error it does nothing
+ok - preflight: a real call and the 5h and weekly windows per runtime and account set the night plan
+ok - watcher: an idle ship refused by its provider moves on its first idle poll, from the screen or the hook record; prose and a hook-recorded ordinary stop do not
+ok - watcher: idle captain 429, billing, and usage-limit screens with open goals hand off in one poll
+ok - watch bounds: the failover call, its deadline, and each relaunch stay inside every stale grace
+ok - account identity: ordinary, the home config root, and a trailing slash are one account
+ok - worker relaunch: an auto-wait footer, an empty screen, a changing spinner, and a usage-limit picker are relaunched not switched; a session that reaches its composer is switched
+ok - watcher classifies complete failover protocol lines before shortening detail
+FM_TEST_COMPLETE
