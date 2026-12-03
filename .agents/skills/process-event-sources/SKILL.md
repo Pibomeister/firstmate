@@ -61,7 +61,7 @@ bin/fm-procevent-board.sh arm <name> --channel <channel> [--after <cursor>] [--m
 bin/fm-procevent-board.sh arm <name> --thread <thread-id> [--after <cursor>] [--as <profile>] [--timeout <secs>]
 ```
 
-It needs the private `config/board`, whose schema and the watch's operating contract [`docs/configuration.md`](../../../docs/configuration.md#process-to-event-sources-stateprocevent) owns.
+It needs the private `config/board`, whose schema and the watch's operating contract [`docs/configuration.md`](../../../docs/configuration.md#process-to-event-sources-stateprocevent) owns, including numeric cursor and id spelling and the same-scope `--after` floor on re-arm.
 A watch that matches nothing stays silent and keeps watching; a rate-limited or failed wait stops the watch with one terminal diagnostic.
 
 For a recurring mid-task quota check, arm the quota adapter:

@@ -24,7 +24,9 @@
 #            newest cursor captured for this source and target scope
 #            (the durable arm checkpoint is the floor), so a restart
 #            re-reads nothing and loses nothing the board still holds.
-#            It always exits 0 with one result document (see classify).
+#            Event JSON is parsed from stdout only; stderr is used only to
+#            classify a failed wait. It always exits 0 with one result
+#            document (see classify).
 # classify   Print message, reply, timeout, rate-limited, error, or unknown.
 #            A thread watch reports reply; a channel watch reports message.
 # terminal   Exit 0 only for error and rate-limited results: the watch
@@ -111,11 +113,13 @@ parse_watch_args() {
 target_label() { if [ -n "$W_THREAD" ]; then printf 'thread: %s\n' "$W_THREAD"; else printf 'channel: %s\n' "$W_CHANNEL"; fi }
 
 newest_cursor() {
-  local id=$1 floor=${2-} inbox result best='' cur=''
+  local id=$1 floor=${2-} inbox result best='' cur='' status
   inbox=$(fm_procevent_inbox_dir "$STATE")
   best=$floor
   for result in "$inbox/$id".*.result; do
     [ -f "$result" ] || continue
+    status=$(result_field "$result" status)
+    case "$status" in message|reply) ;; *) continue ;; esac
     [ "$(result_field "$result" scope)" = "$W_SCOPE" ] || continue
     cur=$(awk '/^cursor: / { sub(/^cursor: /, ""); print; exit }' "$result")
     case "$cur" in ''|*[!0-9]*) continue ;; esac
@@ -148,7 +152,8 @@ watch_scope() {
 
 cmd_poll() {
   parse_watch_args "$@"
-  local id target after out rc=0 first idnum author cursor event_type excerpt
+  local id target after out err rc=0 first idnum author cursor event_type excerpt
+  local wait_out wait_err class text
   watch_scope || emit_result "${W_SOURCE_ID:-board}" error "$(printf '%s' "$BOARD_CONFIG_ERROR" | fm_board_redact)"
   if [ -n "$W_THREAD" ]; then target=$W_THREAD; else target=$W_CHANNEL; fi
   id=$W_SOURCE_ID
@@ -164,8 +169,17 @@ cmd_poll() {
   [ -z "$after" ] || args+=(--after "$after")
   [ -z "$W_MENTIONS" ] || args+=(--mentions "$W_MENTIONS")
   [ -z "$W_AS" ] || args+=(--as "$W_AS")
-  out=$("$SCRIPT_DIR/fm-board.sh" "${args[@]}" 2>&1) || rc=$?
-  first=$(printf '%s\n' "$out" | head -1)
+  wait_out=$(mktemp "${TMPDIR:-/tmp}/fm-board-wait.XXXXXX") \
+    || emit_result "${id:-board}" error "cannot capture board wait output"
+  wait_err=$(mktemp "${TMPDIR:-/tmp}/fm-board-wait.XXXXXX") \
+    || { rm -f "$wait_out"; emit_result "${id:-board}" error "cannot capture board wait output"; }
+  chmod 600 "$wait_out" "$wait_err" 2>/dev/null || true
+  "$SCRIPT_DIR/fm-board.sh" "${args[@]}" >"$wait_out" 2>"$wait_err" || rc=$?
+  out=$(cat "$wait_out")
+  err=$(cat "$wait_err")
+  rm -f "$wait_out" "$wait_err"
+  first=$(printf '%s\n' "$err" | head -1)
+  [ -n "$first" ] || first=$(printf '%s\n' "$out" | head -1)
   if [ "$rc" -eq 0 ]; then
     cursor=$(printf '%s' "$out" | jq -er '.event.cursor | select(type == "string" and test("^[0-9]{1,18}$"))' 2>/dev/null) \
       || emit_result "${id:-board}" error "board wait returned no valid event cursor"
@@ -186,14 +200,22 @@ cmd_poll() {
     printf 'excerpt: %s\n' "$(fm_board_strip_controls "$excerpt" "$MAX_EXCERPT")"
     exit 0
   fi
-  case "$out" in
-    *'Nothing matched'*|*'nothing matched'*)
+  class=$(printf '%s' "$out" | jq -r '.error.class // .error.reason // empty' 2>/dev/null || true)
+  case "$class" in
+    timeout)
       emit_result "${id:-board}" timeout "nothing matched within ${W_TIMEOUT}s" ;;
-    *'429'*|*'rate limit'*|*'Rate limit'*|*'Too Many Requests'*)
+    rate_limit|rate-limited|429)
       emit_result "${id:-board}" rate-limited "the board rate-limited the wait; re-arm after it clears" ;;
-    *)
-      emit_result "${id:-board}" error "$(printf '%s' "$first" | fm_board_redact)" ;;
   esac
+  for text in "$err" "$out"; do
+    case "$text" in
+      *'Nothing matched'*|*'nothing matched'*)
+        emit_result "${id:-board}" timeout "nothing matched within ${W_TIMEOUT}s" ;;
+      *'HTTP 429'*|*'HTTP/1.1 429'*|*'Too Many Requests'*|*'rate limit'*|*'Rate limit'*)
+        emit_result "${id:-board}" rate-limited "the board rate-limited the wait; re-arm after it clears" ;;
+    esac
+  done
+  emit_result "${id:-board}" error "$(printf '%s' "$first" | fm_board_redact)"
 }
 
 cmd_arm() {

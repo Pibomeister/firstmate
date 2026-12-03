@@ -23,8 +23,10 @@
 # reply      Reply in a thread, with the same text and identity rules.
 #
 # The CLI is resolved by bin/fm-board-lib.sh: FM_BOARD_CLI wins, then
-# config/board cli=, then vb, then vercel. Every invocation passes the
-# configured board URL with --url as an argv element; nothing is eval'd.
+# config/board cli=, then vb, then vercel. Basename board is vb style.
+# When both FM_BOARD_CLI and cli= are set, cli= selects only the style.
+# Every invocation passes the configured board URL with --url as an argv
+# element; nothing is eval'd.
 # docs/configuration.md owns the config/board schema.
 set -u
 

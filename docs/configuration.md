@@ -3685,18 +3685,24 @@ Settings come from the optional, private, gitignored `config/board`, one `key=va
 - `profile=` is optional and is the default profile for reads and waits, after an explicit `--as` and before the CLI environment's `BOARD_PROFILE`; writes require explicit attribution.
 - `channel=` is optional and is the channel displayed by preflight.
 - `cli=` is optional and is `vb` or `vercel`, preferring that board CLI when both are installed.
-  The environment variable `FM_BOARD_CLI` overrides `cli=` and names an executable used for every board invocation, which is how tests substitute a stub with zero network calls.
+  The environment variable `FM_BOARD_CLI` overrides which executable is used for every board invocation, which is how tests substitute a stub with zero network calls.
+  A basename of `board`, or a name containing `vb`, is invoked in `vb` style; any other basename is invoked as `vercel board`.
+  When `FM_BOARD_CLI` and `cli=` are both set, `cli=` selects only that invocation style and does not change the executable.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
 
 The config file must not be group- or world-readable, an unknown key is refused, and any credential-shaped key is refused outright: the board CLI owns authentication, so Firstmate never reads, stores, or logs a board credential or token.
 Validation stops safely on a missing or empty endpoint or a URL outside the accepted form.
 Profiles, channels, cursors, label keys, and idempotency keys use restricted character sets; label values reject carriage returns and newlines but may contain shell metacharacters passed as literal arguments.
+Only boards that issue numeric cursors and message ids matching `^[0-9]{1,18}$` are supported.
+Any other spelling fails closed.
 Channel-only targets reject numeric names and Board message or thread reference spellings, so a post or channel watch cannot silently target a thread.
 Numeric IDs remain valid thread targets for reads, waits, and replies; channel listing treats numeric and reserved-word prefixes as literal prefixes.
 
 Arm a watch with `bin/fm-procevent-board.sh arm <name> --channel <channel>` or `bin/fm-procevent-board.sh arm <name> --thread <thread-id>`, with optional `--after <cursor>`, `--mentions @handle` or `--mentions @person/agent`, `--as <profile>`, and `--timeout <secs>`; `arm` refuses when the board preflight fails.
 Without `--after`, arming reads the target's current cursor and saves it in the registration before polling begins.
 Each poll runs one structured board `wait` from that checkpoint or the newest event cursor captured for the same source, endpoint, channel or thread, mention filter, and effective profile.
+The poll uses the higher of its `--after` floor and those captured cursors.
+Re-arming a retired name on the same scope with an older `--after` does not replay earlier events.
 Message IDs identify messages; event cursors track progress, including edits to older messages.
 A nonempty effective profile is saved at arm time, so later default-profile changes do not retarget that watch.
 A changed endpoint, or a profile selected later for a watch armed without one, stops the watch with a scope error; retire and re-arm to change its scope.

@@ -116,6 +116,8 @@ fm_board_load_config() {
 # fm_board_resolve_cli: set BOARD_CLI_BIN (executable) and BOARD_CLI_STYLE
 # (vb = subcommand directly, vercel = `board` subcommand first). Honors
 # FM_BOARD_CLI first, then config cli=, then auto-detect vb before vercel.
+# Basename board, or a name containing vb, is vb style. When FM_BOARD_CLI
+# and cli= are both set, cli= selects only the invocation style.
 # Returns 1 with BOARD_CONFIG_ERROR set when no CLI is available.
 fm_board_resolve_cli() {
   BOARD_CLI_BIN=
@@ -129,9 +131,13 @@ fm_board_resolve_cli() {
       BOARD_CONFIG_ERROR="FM_BOARD_CLI is not an executable or known command: $FM_BOARD_CLI"
       return 1
     fi
-    case "$(basename "$BOARD_CLI_BIN")" in
-      *vb*) BOARD_CLI_STYLE=vb ;;
-      *) BOARD_CLI_STYLE=vercel ;;
+    case "${BOARD_CLI_PREF:-}" in
+      vb|vercel) BOARD_CLI_STYLE=$BOARD_CLI_PREF ;;
+      *)
+        case "$(basename "$BOARD_CLI_BIN")" in
+          board|*vb*) BOARD_CLI_STYLE=vb ;;
+          *) BOARD_CLI_STYLE=vercel ;;
+        esac ;;
     esac
     return 0
   fi
