@@ -58,10 +58,14 @@ kimi_trust_dialog_is_visible() {
   while IFS= read -r line; do
     line=${line#"${line%%[![:space:]]*}"}
     line=${line%"${line##*[![:space:]]}"}
+    # The shell launch preamble can contain option-like rows.
+    if [ -z "$title" ]; then
+      case "$line" in 'Trust this folder?' | 'Trust this project?') title=$line ;; esac
+      continue
+    fi
     case "$line" in
       'Trust this folder?' | 'Trust this project?')
-        [ -z "$title" ] || return 1
-        title=$line
+        return 1
         ;;
       '❯ Trust this folder' | '❯ Trust and continue')
         [ "$navigate$select_hint" = 11 ] && [ -z "$affirmative$negative" ] || return 1
@@ -81,7 +85,7 @@ kimi_trust_dialog_is_visible() {
             *) return 1 ;;
           esac
         fi
-        if [ -n "$title" ] && [ -z "$affirmative" ]; then
+        if [ -z "$affirmative" ]; then
           case "$line" in *'↑↓ navigate'*) navigate=1 ;; esac
           case "$line" in *'Enter select'*) select_hint=1 ;; esac
         fi

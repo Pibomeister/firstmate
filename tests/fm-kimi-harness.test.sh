@@ -88,8 +88,10 @@ fake_screen() {
     trust-wrapped)
       printf 'Trust this folder?\n↑↓ navigate ·        \nEnter select · Esc   \nexit                 \n%s\n ❯ Trust and continue  \n   Exit         \n' "$FM_FAKE_PANE_PATH"
       ;;
-    trust-legacy)
-      printf 'Trust this folder?\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nEnable project MCP servers. Remembered for this folder.\n\nDon'"'"'t trust\n' "$FM_FAKE_PANE_PATH"
+    trust-legacy|trust-29-mixed)
+      title='Trust this folder?'
+      [ "$state" = trust-legacy ] || title='Trust this project?'
+      printf '%s\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nEnable project MCP servers. Remembered for this folder.\n\nDon'"'"'t trust\n' "$title" "$FM_FAKE_PANE_PATH"
       ;;
     trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged)
       # Recorded from Kimi Code CLI 2.3.0; tests/captures/kimi-code-2.3.0/README.md
@@ -107,19 +109,17 @@ fake_screen() {
       case "$state" in
         trust-29) sed "s|{WORKDIR}|$FM_FAKE_PANE_PATH|g" "$FM_FAKE_KIMI_29_CAPTURES/fixture.pane" ;;
         trust-29-partial) printf 'Welcome to Kimi Code!\n  Trust this project?  \n' ;;
-        trust-29-mixed) printf 'Trust this project?\n↑↓ navigate · Enter select · Esc exit\n❯ Trust this folder\nDon'"'"'t trust\n' ;;
         trust-29-negative) printf 'Trust this project?\n↑↓ navigate · Enter select · Esc exit\n  Trust and continue\n❯ Exit\n' ;;
       esac
       ;;
     trust-preamble|trust-renamed)
-      # Verbatim 80x24 viewport of a real Kimi 2.4.0 tmux spawn live-captured
-      # 2026-10-29: the wrapped treehouse shell preamble and launch line sit
-      # above the dialog's box (user, host, and paths vary). trust-renamed
-      # swaps the negative option for one no verified Kimi version shows.
+      # Based on an 80x24 Kimi 2.4.0 tmux capture from 2026-10-29.
+      # A wrapped path ending in /Exit leaves an option-like row above the
+      # dialog. trust-renamed also swaps the dialog's actual negative option.
       negative=Exit
       [ "$state" = trust-preamble ] || negative=Quit
       rule=' ──────────────────────────────────────────────────────────────────────────────'
-      printf 'export FM_TASK_ID=fake-task\nuser@host wt %% export COMPACT_ADVISER_DIS\nABLE=1\nexport FM_TASK_ID=fake-task\nuser@host wt %% export FM_TASK_ID=fake-tas\nk\nuser@host wt %% . '"'"'/tmp/fm-fake-task+0123456789abcdef0123456789abcdef0123456789ab\ncdef/launch.s1793266373.29604.14955.sh'"'"'\n%s\n  Trust this folder?\n  ↑↓ navigate · Enter select · Esc exit\n\n  %s\n\n  Load project instructions\n    Check: AGENTS.md · .agents/skills/\n\n  Trust is remembered for this folder, including future project config changes.\n  Tool approvals follow your permission settings.\n\n   ❯ Trust and continue\n     %s\n%s\n' "$rule" "$FM_FAKE_PANE_PATH" "$negative" "$rule"
+      printf 'export FM_TASK_ID=fake-task\nuser@host wt %% export COMPACT_ADVISER_DIS\nABLE=1\nexport FM_TASK_ID=fake-task\nuser@host wt %% export FM_TASK_ID=fake-tas\nk\nuser@host wt %% . '"'"'/tmp/fm-fake-task+0123456789abcdef0123456789abcdef0123456789ab\ncdef/launch.s1793266373.29604.14955.sh'"'"'\nExit\n%s\n  Trust this folder?\n  ↑↓ navigate · Enter select · Esc exit\n\n  %s\n\n  Load project instructions\n    Check: AGENTS.md · .agents/skills/\n\n  Trust is remembered for this folder, including future project config changes.\n  Tool approvals follow your permission settings.\n\n   ❯ Trust and continue\n     %s\n%s\n' "$rule" "$FM_FAKE_PANE_PATH" "$negative" "$rule"
       ;;
     trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged)
       # Recorded from Kimi Code CLI 2.3.0; tests/captures/kimi-code-2.3.0/README.md
