@@ -1,0 +1,17 @@
+$ FM_HOME=<lab> bin/fm-merge-gate.sh   # usage
+merge-gate: refused usage: fm-merge-gate.sh <ticket-id> <PR URL>
+exit=1
+$ FM_HOME=<lab> bin/fm-merge-gate.sh ENG-4619 https://github.com/example/repo/pull/7   # fresh home: no switch, no config
+merge-gate: refused merge-gate config absent
+exit=1
+$ (switch=green, config absent)
+merge-gate: refused merge-gate config absent
+exit=1
+$ (switch=on, an invalid value)
+merge-gate: refused merge-gate config absent
+exit=1
+$ (switch=off, kill action)
+merge-gate: refused merge-gate config absent
+exit=1
+$ ls data/bug-bot/handoff in tracked repo (nothing enables the switch)
+0

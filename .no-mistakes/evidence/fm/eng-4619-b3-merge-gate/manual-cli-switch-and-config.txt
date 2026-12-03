@@ -1,0 +1,19 @@
+# lab home with valid private config
+$ automerge=<absent>
+merge-gate: refused automerge off or unreadable
+exit=1
+$ automerge=off
+merge-gate: refused automerge off
+exit=1
+$ automerge=on
+merge-gate: refused invalid automerge switch
+exit=1
+$ automerge=green,yellow,red
+merge-gate: refused invalid automerge switch
+exit=1
+$ automerge=green (no merge record)
+merge-gate: refused missing merge record
+exit=1
+$ automerge=green, config green_max_lines=5000
+merge-gate: refused invalid merge-gate config
+exit=1

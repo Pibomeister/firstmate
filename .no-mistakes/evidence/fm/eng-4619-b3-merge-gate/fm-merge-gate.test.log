@@ -1,4 +1,4 @@
-1..31
+1..34
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
@@ -40,6 +40,8 @@ ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"inte
 ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
 ok - waived pipeline outcome
 ok - edited verify receipt
+ok - receipt changes after verification
+ok - receipt hash race cannot validate replacement
 ok - human changes requested
 ok - hold comment
 ok - deletion SQL
@@ -50,10 +52,15 @@ ok - DROP TABLE
 ok - ALTER TABLE DROP COLUMN
 ok - lowercase multi-space DELETE FROM
 ok - unlisted code path
+ok - DELETE block comment FROM
 ok - non-SQL frontend code is not deletion SQL
 ok - explicit off switch
 ok - invalid switch contents
 ok - switch with extra bytes
+ok - switch with NUL byte
+ok - exact switch bytes without a final newline pass
+ok - partial file enumeration
+ok - GraphQL queue readback uses string owner and repository
 ok - red intake class
 ok - recorded red reason
 ok - yellow under green-only switch
@@ -114,5 +121,4 @@ ok - merge-queue placement has a distinct verdict and exit code
 ok - cancelled queue after a successful helper response refuses
 ok - queue that lands before readback reports merged
 FM_TEST_COMPLETE
-bash tests/fm-merge-gate.test.sh  21.07s user 24.88s system 32% cpu 2:21.03 total
-exit=0
+bash tests/fm-merge-gate.test.sh  22.59s user 26.01s system 37% cpu 2:10.54 total
