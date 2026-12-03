@@ -1,0 +1,37 @@
+[
+  {
+    "name": "Local watcher retries two transient empty OS identity reads and becomes healthy",
+    "result": "pass",
+    "live": true,
+    "evidence": "live-transcript.log",
+    "reason": "Real local watcher/arm processes in marked disposable homes; inputs and any injected OS-read faults are described in the transcript."
+  },
+  {
+    "name": "Local watcher exhausts five empty OS reads, exits nonzero, releases its lock, and relaunches",
+    "result": "pass",
+    "live": true,
+    "evidence": "live-transcript.log",
+    "reason": "Real local watcher/arm processes in marked disposable homes; inputs and any injected OS-read faults are described in the transcript."
+  },
+  {
+    "name": "Local arm, restart, detach-hold, and stop recover an empty identity with default home state",
+    "result": "pass",
+    "live": true,
+    "evidence": "live-transcript.log",
+    "reason": "Real local watcher/arm processes in marked disposable homes; inputs and any injected OS-read faults are described in the transcript."
+  },
+  {
+    "name": "Local stop refuses unrelated process trees, foreign watcher generations, and missing/stale generation evidence",
+    "result": "pass",
+    "live": true,
+    "evidence": "live-transcript.log",
+    "reason": "Real local watcher/arm processes in marked disposable homes; inputs and any injected OS-read faults are described in the transcript."
+  },
+  {
+    "name": "Local concurrent arm preserves a watcher that finishes identity publication",
+    "result": "pass",
+    "live": true,
+    "evidence": "live-transcript.log",
+    "reason": "Real local watcher/arm processes in marked disposable homes; inputs and any injected OS-read faults are described in the transcript."
+  }
+]

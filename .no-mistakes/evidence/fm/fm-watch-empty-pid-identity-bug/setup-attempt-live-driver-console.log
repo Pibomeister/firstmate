@@ -1,0 +1,27 @@
+
+SCENARIO Local watcher retries two transient empty OS identity reads and becomes healthy
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/transient
+{run-worktree}/.validation/live/transient
+[exit 0]
+watcher pid=22011; identity=Thu Dec  3 05:46:44 2026     bash bin/fm-watch.sh
+health=ready after two empty OS identity reads; probes:
+probe pid=22011 remaining=2
+probe pid=22011 remaining=1
+probe pid=22011 remaining=0
+probe pid=22011 remaining=0
+$ bin/fm-watch-arm.sh --stop
+watcher: FAILED - pid=22011 did not stop
+[exit 1]
+FAIL AssertionError('watcher: FAILED - pid=22011 did not stop\n')
+All driver-owned child processes waited and stopped.
+Traceback (most recent call last):
+  File "{run-worktree}/.validation/live.py", line 141, in <module>
+    scenario('Local watcher retries two transient empty OS identity reads and becomes healthy',transient)
+  File "{run-worktree}/.validation/live.py", line 56, in scenario
+    try:fn(); results.append(dict(name=name,result='pass',live=True,evidence='live-transcript.log',reason='Real local watcher/arm processes in marked disposable homes; inputs and any injected OS-read faults are described in the transcript.'))
+  File "{run-worktree}/.validation/live.py", line 78, in transient
+    stop(h,e);p.wait(timeout=15);save(h)
+  File "{run-worktree}/.validation/live.py", line 48, in stop
+    p=run(['bin/fm-watch-arm.sh','--stop'],e); assert p.returncode==0,p.stdout
+AssertionError: watcher: FAILED - pid=22011 did not stop
+

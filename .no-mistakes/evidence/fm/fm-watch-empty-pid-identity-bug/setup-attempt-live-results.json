@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Local watcher retries two transient empty OS identity reads and becomes healthy",
+    "result": "fail",
+    "live": true,
+    "evidence": "live-transcript.log",
+    "reason": "watcher: FAILED - pid=22011 did not stop\n"
+  }
+]

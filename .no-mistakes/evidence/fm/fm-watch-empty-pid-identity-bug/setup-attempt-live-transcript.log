@@ -1,0 +1,16 @@
+
+SCENARIO Local watcher retries two transient empty OS identity reads and becomes healthy
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/transient
+{run-worktree}/.validation/live/transient
+[exit 0]
+watcher pid=22011; identity=Thu Dec  3 05:46:44 2026     bash bin/fm-watch.sh
+health=ready after two empty OS identity reads; probes:
+probe pid=22011 remaining=2
+probe pid=22011 remaining=1
+probe pid=22011 remaining=0
+probe pid=22011 remaining=0
+$ bin/fm-watch-arm.sh --stop
+watcher: FAILED - pid=22011 did not stop
+[exit 1]
+FAIL AssertionError('watcher: FAILED - pid=22011 did not stop\n')
+All driver-owned child processes waited and stopped.

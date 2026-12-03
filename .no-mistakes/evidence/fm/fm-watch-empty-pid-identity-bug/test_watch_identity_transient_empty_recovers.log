@@ -1,0 +1,5 @@
+$ bash tests/fm-watcher-lock.test.sh test_watch_identity_transient_empty_recovers
+ok - disposable watcher refuses inherited state outside its marked lab
+ok - watcher recovers from a transient empty pid-identity read via bounded retry
+
+exit=0

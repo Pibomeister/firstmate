@@ -1,0 +1,1 @@
+watcher: FAILED - could not read own pid identity after 5 attempts; releasing the singleton lock for a clean relaunch

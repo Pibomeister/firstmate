@@ -1,0 +1,4 @@
+$ bash tests/fm-watch-arm.test.sh test_arm_preserves_successor_after_marker_publication
+ok - watch-arm: recovery preserves a successor published during marker write
+
+exit=0

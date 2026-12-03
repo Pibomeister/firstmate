@@ -1,0 +1,20 @@
+{
+  "target": "7a6d84c6bbe6a7f2802c170ad9b4e2b8b86497f3",
+  "base": "cf6aff5cbf0f6a14db2215ae4e799aa09c581944",
+  "platform": "Darwin 25.6.0 arm64",
+  "base_regression": {
+    "command": "TMPDIR=\"$PWD/.validation/tmp\" bash .validation/red/tests/fm-watcher-lock.test.sh test_watch_identity_transient_empty_recovers",
+    "exit": 1,
+    "fixture": "base fm-watch.sh with target dependencies and regression test",
+    "observable": "watcher left an empty pid-identity after a transient identity failure"
+  },
+  "queued_full_files": {
+    "workloads_started": false,
+    "wrapper_exits": [
+      143,
+      143
+    ],
+    "replacement": "individual focused selectors"
+  },
+  "source_changes": false
+}

@@ -1,0 +1,18 @@
+$ bash -c . "$1"; fm_pid_identity "$2" _ {run-worktree}/bin/fm-wake-lib.sh 74170
+Thu Dec  3 05:47:53 2026     /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python {run-worktree}/.validation/tree/root.py {run-worktree}/.validation/tree/generation-change
+rc=0
+root=74170 child=74966; verified root identity=Thu Dec  3 05:47:53 2026     /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python {run-worktree}/.validation/tree/root.py {run-worktree}/.validation/tree/generation-change
+$ bash -c . "$1"; fm_watcher_stop_tree "$2" "$3" 0 _ {run-worktree}/bin/fm-wake-lib.sh 74170 Thu Dec  3 05:47:53 2026     /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python {run-worktree}/.validation/tree/root.py {run-worktree}/.validation/tree/generation-change
+rc=0
+$ bash -c . "$1"; fm_pid_identity "$2" _ {run-worktree}/bin/fm-wake-lib.sh 74170
+Thu Dec  3 05:47:53 2026     /bin/sleep 300
+rc=0
+actual root identity changed to Thu Dec  3 05:47:53 2026     /bin/sleep 300; root and child survived; no snapshot signals authorized
+$ bash -c . "$1"; fm_pid_identity "$2" _ {run-worktree}/bin/fm-wake-lib.sh 79809
+Thu Dec  3 05:47:58 2026     /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python {run-worktree}/.validation/tree/root.py {run-worktree}/.validation/tree/stable-generation
+rc=0
+root=79809 child=80390; verified root identity=Thu Dec  3 05:47:58 2026     /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python {run-worktree}/.validation/tree/root.py {run-worktree}/.validation/tree/stable-generation
+$ bash -c . "$1"; fm_watcher_stop_tree "$2" "$3" 0 _ {run-worktree}/bin/fm-wake-lib.sh 79809 Thu Dec  3 05:47:58 2026     /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python {run-worktree}/.validation/tree/root.py {run-worktree}/.validation/tree/stable-generation
+rc=0
+stable verified root and descendant both stopped
+All tree roots waited; no test descendant survives.

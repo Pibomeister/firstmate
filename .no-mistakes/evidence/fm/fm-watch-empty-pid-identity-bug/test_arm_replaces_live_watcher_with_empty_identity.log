@@ -1,0 +1,4 @@
+$ bash tests/fm-watch-arm.test.sh test_arm_replaces_live_watcher_with_empty_identity
+ok - watch-arm: a live watcher with an empty pid-identity is verified and replaced cleanly
+
+exit=0

@@ -1,0 +1,80 @@
+[
+  {
+    "command": "bash tests/fm-watcher-lock.test.sh test_watch_identity_transient_empty_recovers",
+    "exit": 0,
+    "seconds": 41.7,
+    "log": "test_watch_identity_transient_empty_recovers.log"
+  },
+  {
+    "command": "bash tests/fm-watcher-lock.test.sh test_watch_identity_all_empty_fails_without_empty_record",
+    "exit": 0,
+    "seconds": 32.7,
+    "log": "test_watch_identity_all_empty_fails_without_empty_record.log"
+  },
+  {
+    "command": "bash tests/fm-watcher-lock.test.sh test_stop_tree_preserves_verified_identity",
+    "exit": 0,
+    "seconds": 28.1,
+    "log": "test_stop_tree_preserves_verified_identity.log"
+  },
+  {
+    "command": "bash tests/fm-watcher-lock.test.sh test_stop_tree_stops_verified_descendants",
+    "exit": 0,
+    "seconds": 26.5,
+    "log": "test_stop_tree_stops_verified_descendants.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_replaces_live_watcher_with_empty_identity",
+    "exit": 0,
+    "seconds": 57.9,
+    "log": "test_arm_replaces_live_watcher_with_empty_identity.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_empty_identity_recovery_modes",
+    "exit": 0,
+    "seconds": 121.6,
+    "log": "test_arm_empty_identity_recovery_modes.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_empty_identity_proof_refusals",
+    "exit": 0,
+    "seconds": 75.9,
+    "log": "test_arm_empty_identity_proof_refusals.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_preserves_identity_published_during_recovery",
+    "exit": 0,
+    "seconds": 28.9,
+    "log": "test_arm_preserves_identity_published_during_recovery.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_preserves_successor_after_marker_publication",
+    "exit": 0,
+    "seconds": 14.5,
+    "log": "test_arm_preserves_successor_after_marker_publication.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_recovers_effective_home_state_defaults",
+    "exit": 0,
+    "seconds": 108.1,
+    "log": "test_arm_recovers_effective_home_state_defaults.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_stop_refusal_is_bounded",
+    "exit": 0,
+    "seconds": 150.2,
+    "log": "test_arm_stop_refusal_is_bounded.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_refuses_unrelated_pid_with_empty_identity",
+    "exit": 0,
+    "seconds": 18.7,
+    "log": "test_arm_refuses_unrelated_pid_with_empty_identity.log"
+  },
+  {
+    "command": "bash tests/fm-watch-arm.test.sh test_arm_ps_empty_identity_recovery",
+    "exit": 0,
+    "seconds": 41.3,
+    "log": "test_arm_ps_empty_identity_recovery.log"
+  }
+]

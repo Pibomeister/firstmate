@@ -1,0 +1,5 @@
+All executed check children returned with recorded exit statuses.
+Scoped process-table audit: no remaining command process from this worktree.
+Private tmux probe exit=1: no server running on .validation/lab.sock
+Disposable .validation fixtures removed.
+Git worktree clean; target revision unchanged.

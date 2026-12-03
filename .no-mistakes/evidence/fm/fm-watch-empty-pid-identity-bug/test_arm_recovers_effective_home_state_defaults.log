@@ -1,0 +1,8 @@
+$ bash tests/fm-watch-arm.test.sh test_arm_recovers_effective_home_state_defaults
+ok - watch-arm: effective home/state proof handles home-only
+ok - watch-arm: effective home/state proof handles root-only
+ok - watch-arm: effective home/state proof handles code-root
+ok - watch-arm: effective home/state proof handles wrong-home
+ok - watch-arm: effective home/state proof handles wrong-state
+
+exit=0

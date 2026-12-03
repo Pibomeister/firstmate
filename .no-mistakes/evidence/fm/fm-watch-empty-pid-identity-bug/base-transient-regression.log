@@ -1,0 +1,2 @@
+ok - disposable watcher refuses inherited state outside its marked lab
+not ok - watcher left an empty pid-identity after a transient identity failure

@@ -1,0 +1,5 @@
+$ bash tests/fm-watcher-lock.test.sh test_watch_identity_all_empty_fails_without_empty_record
+ok - disposable watcher refuses inherited state outside its marked lab
+ok - watcher fails cleanly and releases its lock when every pid-identity read is empty
+
+exit=0

@@ -1,0 +1,8 @@
+$ bash tests/fm-watch-arm.test.sh test_arm_empty_identity_proof_refusals
+ok - watch-arm: empty identity refuses foreign-home proof
+ok - watch-arm: empty identity refuses stale-start proof
+ok - watch-arm: empty identity refuses missing-start proof
+ok - proc environment proof skipped: proc files unavailable
+ok - watch-arm: empty identity refuses ps-foreign-home proof
+
+exit=0

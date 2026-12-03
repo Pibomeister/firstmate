@@ -1,0 +1,5 @@
+$ bash tests/fm-watcher-lock.test.sh test_stop_tree_stops_verified_descendants
+ok - disposable watcher refuses inherited state outside its marked lab
+ok - stop tree stops the root and descendants when the root generation remains verified
+
+exit=0

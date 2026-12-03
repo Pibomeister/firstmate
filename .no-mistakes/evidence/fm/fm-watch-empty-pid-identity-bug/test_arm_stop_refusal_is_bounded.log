@@ -1,0 +1,7 @@
+$ bash tests/fm-watch-arm.test.sh test_arm_stop_refusal_is_bounded
+ok - watch-arm: stop bounds a refused stop after complete publication
+ok - watch-arm: stop bounds a refused stop after during-recovery publication
+ok - watch-arm: restart bounds a refused stop after complete publication
+ok - watch-arm: restart bounds a refused stop after during-recovery publication
+
+exit=0

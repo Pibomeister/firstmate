@@ -1,0 +1,6 @@
+$ bash tests/fm-watcher-lock.test.sh test_stop_tree_preserves_verified_identity
+ok - disposable watcher refuses inherited state outside its marked lab
+ok - stop tree rejects a reused root generation with childless topology
+ok - stop tree rejects a reused root generation with unrelated-descendant topology
+
+exit=0

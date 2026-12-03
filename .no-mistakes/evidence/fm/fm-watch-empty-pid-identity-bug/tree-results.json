@@ -1,0 +1,16 @@
+[
+  {
+    "name": "Local stop-tree discards descendants when the real root exec changes identity during snapshot",
+    "result": "pass",
+    "live": true,
+    "evidence": "tree-transcript.log",
+    "reason": "Unmodified production stop-tree library with real OS processes. The race uses an OS process-table wrapper to synchronize an actual exec; process identities are read from real ps output."
+  },
+  {
+    "name": "Local stop-tree stops a stable verified root and its real descendant",
+    "result": "pass",
+    "live": true,
+    "evidence": "tree-transcript.log",
+    "reason": "Unmodified production stop-tree library with real OS processes. The race uses an OS process-table wrapper to synchronize an actual exec; process identities are read from real ps output."
+  }
+]

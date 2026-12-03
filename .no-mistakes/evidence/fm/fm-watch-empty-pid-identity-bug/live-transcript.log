@@ -1,0 +1,115 @@
+
+SCENARIO Local watcher retries two transient empty OS identity reads and becomes healthy
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/transient
+{run-worktree}/.validation/live/transient
+[exit 0]
+watcher pid=55569; identity=Thu Dec  3 05:49:30 2026     bash {run-worktree}/bin/fm-watch.sh
+health=ready after two empty OS identity reads; probes:
+probe pid=55569 remaining=2
+probe pid=55569 remaining=1
+probe pid=55569 remaining=0
+probe pid=55569 remaining=0
+$ bin/fm-watch-arm.sh --stop
+watcher: stopped pid=55569
+[exit 0]
+
+SCENARIO Local watcher exhausts five empty OS reads, exits nonzero, releases its lock, and relaunches
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/permanent
+{run-worktree}/.validation/live/permanent
+[exit 0]
+watcher failure exit=1; watcher: FAILED - could not read own pid identity after 5 attempts; releasing the singleton lock for a clean relaunch
+singleton lock released; no empty pid-identity persisted
+watcher pid=16227; identity=Thu Dec  3 05:50:40 2026     bash {run-worktree}/bin/fm-watch.sh
+subsequent ordinary launch is healthy
+$ bin/fm-watch-arm.sh --stop
+watcher: stopped pid=16227
+[exit 0]
+
+SCENARIO Local arm, restart, detach-hold, and stop recover an empty identity with default home state
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/recover-arm
+{run-worktree}/.validation/live/recover-arm
+[exit 0]
+watcher pid=54528; identity=Thu Dec  3 05:51:26 2026     bash {run-worktree}/bin/fm-watch.sh
+mode=arm; default state=$FM_HOME/state; abandoned pid=54528; pid-identity bytes=1
+successor pid=83249; health=ready; predecessor stopped
+$ bin/fm-watch-arm.sh --stop
+watcher: stopped pid=83249
+[exit 0]
+watcher: started pid=83249 (beacon fresh)
+watcher: FAILED - watcher cycle exited 143 without an actionable reason
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/recover-restart
+{run-worktree}/.validation/live/recover-restart
+[exit 0]
+watcher pid=96747; identity=Thu Dec  3 05:52:20 2026     bash {run-worktree}/bin/fm-watch.sh
+mode=restart; default state=$FM_HOME/state; abandoned pid=96747; pid-identity bytes=1
+successor pid=20037; health=ready; predecessor stopped
+$ bin/fm-watch-arm.sh --stop
+watcher: stopped pid=20037
+[exit 0]
+watcher: started pid=20037 (beacon fresh)
+watcher: FAILED - watcher cycle exited 143 without an actionable reason
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/recover-detach-hold
+{run-worktree}/.validation/live/recover-detach-hold
+[exit 0]
+watcher pid=34247; identity=Thu Dec  3 05:53:13 2026     bash {run-worktree}/bin/fm-watch.sh
+mode=detach-hold; default state=$FM_HOME/state; abandoned pid=34247; pid-identity bytes=1
+successor pid=58191; health=ready; predecessor stopped
+$ bin/fm-watch-arm.sh --stop
+watcher: stopped pid=58191
+[exit 0]
+watcher: started pid=58191
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/recover-stop
+{run-worktree}/.validation/live/recover-stop
+[exit 0]
+watcher pid=67505; identity=Thu Dec  3 05:54:01 2026     bash {run-worktree}/bin/fm-watch.sh
+mode=stop; default state=$FM_HOME/state; abandoned pid=67505; pid-identity bytes=1
+watcher: stopped pid=67505
+
+SCENARIO Local stop refuses unrelated process trees, foreign watcher generations, and missing/stale generation evidence
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/refuse-unrelated-tree
+{run-worktree}/.validation/live/refuse-unrelated-tree
+[exit 0]
+$ bash -c . "$1"; fm_pid_start_time "$2" _ {run-worktree}/bin/fm-wake-lib.sh 98766
+Thu Dec  3 05:54:39 2026
+[exit 0]
+$ bin/fm-watch-arm.sh --stop
+watcher: FAILED - stale watcher recovery state could not be persisted
+[exit 1]
+unrelated-tree: holder 98766 and child 98854 survived; refused lock retained
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/refuse-foreign-watcher
+{run-worktree}/.validation/live/refuse-foreign-watcher
+[exit 0]
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/actual-foreign-home
+{run-worktree}/.validation/live/actual-foreign-home
+[exit 0]
+watcher pid=2626; identity=Thu Dec  3 05:54:45 2026     bash {run-worktree}/bin/fm-watch.sh
+$ bin/fm-watch-arm.sh --stop
+watcher: FAILED - stale watcher recovery state could not be persisted
+[exit 1]
+foreign-watcher: holder 2626 survived; refused lock retained
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/refuse-stale-generation
+{run-worktree}/.validation/live/refuse-stale-generation
+[exit 0]
+watcher pid=17377; identity=Thu Dec  3 05:55:04 2026     bash {run-worktree}/bin/fm-watch.sh
+$ bin/fm-watch-arm.sh --stop
+watcher: FAILED - stale watcher recovery state could not be persisted
+[exit 1]
+stale-generation: holder 17377 survived; refused lock retained
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/refuse-missing-generation
+{run-worktree}/.validation/live/refuse-missing-generation
+[exit 0]
+watcher pid=33308; identity=Thu Dec  3 05:55:25 2026     bash {run-worktree}/bin/fm-watch.sh
+$ bin/fm-watch-arm.sh --stop
+watcher: FAILED - stale watcher recovery state could not be persisted
+[exit 1]
+missing-generation: holder 33308 survived; refused lock retained
+
+SCENARIO Local concurrent arm preserves a watcher that finishes identity publication
+$ bin/fm-lab-home.sh create {run-worktree}/.validation/live/concurrent-publication
+{run-worktree}/.validation/live/concurrent-publication
+[exit 0]
+arm raced incomplete publication and preserved the original healthy holder; watcher: started pid=45920
+$ bin/fm-watch-arm.sh --stop
+watcher: stopped pid=45920
+[exit 0]
+All driver-owned child processes waited and stopped.
