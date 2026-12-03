@@ -22,7 +22,9 @@ DELEGATES="$TMP_ROOT/delegates"
 LOGS="$TMP_ROOT/logs"
 mkdir -p "$FAKEBIN" "$DELEGATES" "$LOGS" "$TMP_ROOT/user"
 ln -s "$(command -v sleep)" "$TMP_ROOT/claude"
-"$TMP_ROOT/claude" 600 &
+# Keep the fixture's session owner alive through the suite on loaded hosts.
+# The EXIT trap above stops and reaps it.
+"$TMP_ROOT/claude" 1800 &
 CAPTAIN_OWNER=$!
 
 # curl stand-in: keeps argv, the body, and the fd-3 header; writes the reply

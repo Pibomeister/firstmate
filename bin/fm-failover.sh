@@ -577,6 +577,17 @@ launch_screen() {
   fm_backend_visible_capture "$b" "$t" "$label"
 }
 
+# tmux passes its output descriptor to the server. A stopped server can keep
+# a command-substitution pipe open after the timeout kills the client. Capture
+# into a file so that only this shell holds the pipe the caller waits on.
+launch_screen_bounded() (  # <seconds> <task>
+  local capture
+  capture=$(mktemp "${TMPDIR:-/tmp}/fm-failover-screen.XXXXXX") || return 1
+  trap 'rm -f "$capture"' EXIT
+  fm_run_timed_fn "$1" launch_screen "$2" > "$capture" || return $?
+  cat "$capture"
+)
+
 # launch_gone <task>: 0 only when the task's endpoint is proven gone.
 launch_gone() {
   local meta="$STATE/$1.meta" b t
@@ -653,7 +664,7 @@ launch_settle() {  # <task> <harness>
   while :; do
     left=$(settle_left "$end") || return 0
     got=1
-    screen=$(fm_run_timed_fn "$left" launch_screen "$id" 2>/dev/null </dev/null) || got=0
+    screen=$(launch_screen_bounded "$left" "$id" 2>/dev/null </dev/null) || got=0
     left=$(settle_left "$end") || return 0
     if fm_run_timed_fn "$left" launch_gone "$id" >/dev/null 2>&1 </dev/null; then
       LAUNCH=gone

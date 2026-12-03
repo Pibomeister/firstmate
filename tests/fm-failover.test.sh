@@ -802,7 +802,9 @@ test_watcher_moves_an_idle_refused_captain_in_one_poll() {
     fi
     dir=$(watch_case "captain-$class" "$err"$'\n\n❯ \n  ⏵⏵ auto mode on')
     ln -s "$(command -v sleep)" "$dir/$owner_h"
-    "$dir/$owner_h" 120 &
+    # The rate-limit case runs several watcher cycles before the handoff.
+    # Keep its lock owner alive on loaded hosts; each case explicitly reaps it.
+    "$dir/$owner_h" 1800 &
     owner=$!
     FAKE_OWNER=$owner
     start=$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$owner") || fail 'the owner process has no identity'
@@ -1159,7 +1161,77 @@ test_replacement_refusal_survives_failover() {
   pass 'worker and primary failover retire old refusals before publication and preserve replacement refusals'
 }
 
+test_worker_unresponsive_backend_is_bounded() {
+  reset_lab
+  make_worker timeout claude
+  # The settle contract requires unverified when no observation completes.
+  # A real stopped tmux server must not retain a pipe that defeats the bound.
+  python3 - "$ROOT" "$LAB" "$TMP_ROOT" <<'PY' || fail 'unresponsive backend exceeded the settle bound'
+import os, pathlib, signal, subprocess, sys
+
+root, home, scratch = map(pathlib.Path, sys.argv[1:])
+lab = scratch / 'timeout-lab'
+server = None
+worker = None
+
+def lab_command(*args):
+    return subprocess.run(
+        ['bash', str(root / 'bin/fm-lab-home.sh'), *map(str, args)],
+        check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+
+def tmux(*args):
+    return lab_command('tmux', lab, *args)
+
+try:
+    lab_command('create', lab)
+    tmux('new-session', '-d', '-s', 'fm-lab-timeout', 'sleep 120')
+    server = int(tmux('display-message', '-p', '#{pid}'))
+    socket = tmux('display-message', '-p', '#{socket_path}')
+    meta = home / 'state/timeout.meta'
+    meta.write_text(meta.read_text().replace('window=fm:fm-timeout', 'window=fm-lab-timeout:0'))
+    control = scratch / 'pause-control'
+    control.write_text('#!/usr/bin/env bash\n'
+                       'bash "$FM_FAILOVER_TEST_BIN/fm-control.sh" "$@" || exit $?\n'
+                       'kill -STOP "$FM_TEST_TMUX_SERVER_PID"\n')
+    control.chmod(0o700)
+    env = os.environ.copy()
+    env.pop('FM_FAILOVER_TEST_SCREENS', None)
+    env.update(TMUX=f'{socket},{server},0', FM_CONTROL_BIN=str(control),
+               FM_TEST_TMUX_SERVER_PID=str(server), FM_FAILOVER_SETTLE_SECS='4',
+               FM_FAILOVER_SETTLE_POLL='1')
+    output = scratch / 'timeout-output'
+    with output.open('w') as log:
+        worker = subprocess.Popen(
+            ['bash', str(root / 'bin/fm-failover.sh'), 'worker', 'timeout', '--reason', 'rate_limit'],
+            env=env, stdout=log, stderr=subprocess.STDOUT)
+        worker.wait(timeout=15)
+    assert worker.returncode == 0, output.read_text()
+    result = output.read_text()
+    assert 'relaunched task=timeout from=claude to=codex reason=rate_limit launch=unverified' in result, result
+    assert 'switched task=' not in result, result
+finally:
+    if server is not None:
+        os.kill(server, signal.SIGCONT)
+    if worker is not None and worker.poll() is None:
+        try:
+            worker.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
+    if server is not None:
+        tmux('kill-server')
+    lab_command('teardown', lab)
+PY
+  pass 'an unresponsive tmux backend returns unverified within the settle bound'
+}
+
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
+
 fm_test_run \
+  test_worker_unresponsive_backend_is_bounded \
   test_structured_launch_spinners \
   test_grok_launch_usage_picker \
   test_replacement_refusal_survives_failover \
