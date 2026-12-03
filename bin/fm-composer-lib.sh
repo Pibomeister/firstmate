@@ -341,9 +341,14 @@ fm_composer_kiro_scope() {
 # LC_ALL=C makes awk walk bytes, so multibyte glyphs (e.g. ❯) and de-emphasised
 # runs alike pass through or drop intact without locale-dependent classes.
 fm_composer_strip_ghost() {
-  local grayscope=0
+  local grayscope=0 text='' esc=$'\033'
+  IFS= read -r -d '' text || true
+  case "$text" in
+    *"$esc"*) ;;
+    *) printf '%s' "$text"; return 0 ;;
+  esac
   fm_composer_kiro_scope && grayscope=1
-  LC_ALL=C awk -v lumamax="${FM_COMPOSER_GHOST_LUMA_MAX:-128}" -v grayscope="$grayscope" \
+  printf '%s' "$text" | LC_ALL=C awk -v lumamax="${FM_COMPOSER_GHOST_LUMA_MAX:-128}" -v grayscope="$grayscope" \
     -v graylumamax="${FM_COMPOSER_GHOST_GRAY_LUMA_MAX:-180}" \
     -v grayspreadmax="${FM_COMPOSER_GHOST_GRAY_SPREAD_MAX:-12}" '
     function sgr_code(v, b) {
@@ -1636,12 +1641,13 @@ fm_composer_row_has_edge() {  # <trimmed-row>
 # defeat the blankness proof, then every remaining ASCII-printable is mapped to
 # a space; any other residue fails the proof.
 fm_composer_geometry_spaces() {  # <content-inner> -> spaces
-  local content=$1 glyph
+  local LC_ALL=C content=$1 glyph
   fm_composer_normalize_spaces_var content
   if fm_composer_leading_prompt_glyph_var glyph "$content"; then
     content=${content/"$glyph"/ }
   fi
-  content=$(printf '%s' "$content" | LC_ALL=C sed 's/[!-~]/ /g')
+  content=${content//!/ }
+  content=${content//[\"-~]/ }
   case "$content" in
     *[![:space:]]*) return 1 ;;
   esac
@@ -1650,7 +1656,16 @@ fm_composer_geometry_spaces() {  # <content-inner> -> spaces
 
 # _fm_composer_screen_row: print row <n> (zero-based) of <screen>.
 _fm_composer_screen_row() {  # <n> <screen>
-  printf '%s\n' "$2" | sed -n "$(($1 + 1))p"
+  local target=$1 idx=0 line
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$idx" -eq "$target" ]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+    idx=$((idx + 1))
+  done <<EOF
+$2
+EOF
 }
 
 # _fm_composer_row_content: extract the classification content of one raw row:
@@ -1985,7 +2000,12 @@ _fm_composer_leftbar_cwd_start() {  # <screen> <first-row> <last-row>
   local screen=$1 first=$2 last=$3
   local plain row raw rest frag indent len width=0 top_frag='' start=-1
   local footer_re=${FM_COMPOSER_LEFTBAR_FOOTER_RE:-$FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT}
-  plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  if [ -n "${FM_COMPOSER_PRELOADED_PLAIN_FILE:-}" ] \
+    && [ -f "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ] && [ ! -L "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ] && [ -r "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ]; then
+    plain=$(<"$FM_COMPOSER_PRELOADED_PLAIN_FILE")
+  else
+    plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  fi
   # The footer row is the region's LAST row (the same rule the classification
   # loop applies); the furniture run ends on the row above it, and a last row
   # that is not the footer leaves the region without such furniture.
@@ -2475,7 +2495,12 @@ fm_composer_extract_selected_content() {  # <caps> <screen>
   done <<EOF
 $caps
 EOF
-  plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  if [ -n "${FM_COMPOSER_PRELOADED_PLAIN_FILE:-}" ] \
+    && [ -f "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ] && [ ! -L "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ] && [ -r "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ]; then
+    plain=$(<"$FM_COMPOSER_PRELOADED_PLAIN_FILE")
+  else
+    plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  fi
   _fm_composer_scan_screen "$plain" '' 1
   # Muse's container is not selected by the generic cursorless rules
   # (its top rule is titled, so the separator pair never closes over
@@ -2705,7 +2730,12 @@ EOF
     _fm_composer_hermes_state "$screen" "$styled"
     return
   fi
-  plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  if [ -n "${FM_COMPOSER_PRELOADED_PLAIN_FILE:-}" ] \
+    && [ -f "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ] && [ ! -L "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ] && [ -r "$FM_COMPOSER_PRELOADED_PLAIN_FILE" ]; then
+    plain=$(<"$FM_COMPOSER_PRELOADED_PLAIN_FILE")
+  else
+    plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  fi
   _fm_composer_scan_screen "$plain" "$cy" '' "$cortex_proven"
   # The lazy Cortex identity pass: only a caller that asked for it
   # (cortex=ask), has not yet supplied an identity, and sees a titled rounded

@@ -169,12 +169,19 @@ EOF
 fm_tmux_composer_state_into() {  # <verdict-var> <pane-var> <target>
   local __fm_tcs_vvar=$1 __fm_tcs_pvar=$2 __fm_tcs_target=$3 __fm_tcs_cy __fm_tcs_pane='' __fm_tcs_verdict=unknown __fm_tcs_identity=''
   local __fm_tcs_tty='' __fm_tcs_ps='' __fm_tcs_cmd='' __fm_tcs_pid __fm_tcs_pgid __fm_tcs_tpgid __fm_tcs_comm __fm_tcs_args __fm_tcs_argv0
-  local __fm_tcs_cursor=0 __fm_tcs_cortex=0 __fm_tcs_cc=0
-  __fm_tcs_cy=$(fm_tmux_composer_cursor_row "$__fm_tcs_target") || {
-    printf -v "$__fm_tcs_vvar" '%s' unknown
-    printf -v "$__fm_tcs_pvar" '%s' ''
-    return 0
-  }
+  local __fm_tcs_cursor=0 __fm_tcs_cortex=0 __fm_tcs_cc=0 __fm_tcs_preloaded=0
+  if [ "${FM_TMUX_PRELOADED_TARGET:-}" = "$__fm_tcs_target" ] \
+    && [ -n "${FM_TMUX_PRELOADED_PANE_FILE:-}" ] \
+    && [ -f "$FM_TMUX_PRELOADED_PANE_FILE" ] && [ ! -L "$FM_TMUX_PRELOADED_PANE_FILE" ] && [ -r "$FM_TMUX_PRELOADED_PANE_FILE" ]; then
+    __fm_tcs_preloaded=1
+    __fm_tcs_cy=${FM_TMUX_PRELOADED_CURSOR_Y:-}
+  else
+    __fm_tcs_cy=$(fm_tmux_composer_cursor_row "$__fm_tcs_target") || {
+      printf -v "$__fm_tcs_vvar" '%s' unknown
+      printf -v "$__fm_tcs_pvar" '%s' ''
+      return 0
+    }
+  fi
   case "$__fm_tcs_cy" in
     ''|*[!0-9]*)
       printf -v "$__fm_tcs_vvar" '%s' unknown
@@ -182,12 +189,24 @@ fm_tmux_composer_state_into() {  # <verdict-var> <pane-var> <target>
       return 0
       ;;
   esac
-  __fm_tcs_pane=$(fm_tmux_composer_capture "$__fm_tcs_target") || {
-    printf -v "$__fm_tcs_vvar" '%s' unknown
-    printf -v "$__fm_tcs_pvar" '%s' ''
-    return 0
-  }
-  __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy")
+  if [ "$__fm_tcs_preloaded" -eq 1 ]; then
+    __fm_tcs_pane=$(<"$FM_TMUX_PRELOADED_PANE_FILE") || {
+      printf -v "$__fm_tcs_vvar" '%s' unknown
+      printf -v "$__fm_tcs_pvar" '%s' ''
+      return 0
+    }
+  else
+    __fm_tcs_pane=$(fm_tmux_composer_capture "$__fm_tcs_target") || {
+      printf -v "$__fm_tcs_vvar" '%s' unknown
+      printf -v "$__fm_tcs_pvar" '%s' ''
+      return 0
+    }
+  fi
+  if [ "$__fm_tcs_preloaded" -eq 1 ] && [ -f "${FM_TMUX_PRELOADED_PANE_FILE}.plain" ] && [ ! -L "${FM_TMUX_PRELOADED_PANE_FILE}.plain" ]; then
+    __fm_tcs_verdict=$(FM_COMPOSER_PRELOADED_PLAIN_FILE="${FM_TMUX_PRELOADED_PANE_FILE}.plain" fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy")
+  else
+    __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy")
+  fi
   if [ "$__fm_tcs_verdict" = need-identity ]; then
     if ! __fm_tcs_identity=$(fm_tmux_composer_identity "$__fm_tcs_target") || [ -z "$__fm_tcs_identity" ]; then
       __fm_tcs_identity='probe-absent'
@@ -196,7 +215,11 @@ fm_tmux_composer_state_into() {  # <verdict-var> <pane-var> <target>
     [ "$__fm_tcs_verdict" != need-identity ] || __fm_tcs_verdict=unknown
   fi
   if [ "$__fm_tcs_verdict" = unknown ]; then
-    __fm_tcs_tty=$(tmux display-message -p -t "$__fm_tcs_target" '#{pane_tty}' 2>/dev/null) || __fm_tcs_tty=
+    if [ "$__fm_tcs_preloaded" -eq 1 ] && [ -n "${FM_TMUX_PRELOADED_TTY:-}" ]; then
+      __fm_tcs_tty=$FM_TMUX_PRELOADED_TTY
+    else
+      __fm_tcs_tty=$(tmux display-message -p -t "$__fm_tcs_target" '#{pane_tty}' 2>/dev/null) || __fm_tcs_tty=
+    fi
     case "$__fm_tcs_tty" in
       /dev/*)
         __fm_tcs_ps=$(LC_ALL=C ps -t "${__fm_tcs_tty#/dev/}" -o pid=,pgid=,tpgid=,comm= 2>/dev/null) || __fm_tcs_ps=
@@ -227,7 +250,11 @@ EOF
       __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" '')
     fi
     if [ "$__fm_tcs_verdict" = unknown ]; then
-      __fm_tcs_cmd=$(tmux display-message -p -t "$__fm_tcs_target" '#{pane_current_command}' 2>/dev/null) || __fm_tcs_cmd=
+      if [ "$__fm_tcs_preloaded" -eq 1 ] && [ -n "${FM_TMUX_PRELOADED_CMD:-}" ]; then
+        __fm_tcs_cmd=$FM_TMUX_PRELOADED_CMD
+      else
+        __fm_tcs_cmd=$(tmux display-message -p -t "$__fm_tcs_target" '#{pane_current_command}' 2>/dev/null) || __fm_tcs_cmd=
+      fi
       if [ "$__fm_tcs_cmd" = droid ]; then
         __fm_tcs_verdict=$(fm_tmux_droid_composer_state "$__fm_tcs_pane")
       fi

@@ -101,8 +101,24 @@ fm_session_process_start() {
 #   ps -f -p PID  UID PID PPID TTY STIME COMMAND               (full argv)
 # A genuinely dead or inaccessible pid still fails both paths, so this widens
 # nothing: it only stops a supported platform from failing on ps syntax alone.
+# Use Linux /proc directly when ps is the standard system binary (never bypass a
+# test-injected fake ps earlier in PATH).
+_fm_ps_use_proc() {
+  [ -r /proc/self/stat ] || return 1
+  local _ps_path
+  _ps_path=$(command -v ps 2>/dev/null) || return 1
+  case "$_ps_path" in
+    /bin/ps|/usr/bin/ps) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_ps_comm() {  # <pid> -> executable name or path
   local pid=$1 out
+  if _fm_ps_use_proc && [ -r "/proc/$pid/comm" ]; then
+    IFS= read -r out < "/proc/$pid/comm" || true
+    if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+  fi
   out=$(ps -o comm= -p "$pid" 2>/dev/null) && [ -n "$out" ] && { printf '%s' "$out"; return 0; }
   out=$(ps -p "$pid" 2>/dev/null | awk 'NR == 2 { for (i = 8; i <= NF; i++) printf "%s%s", (i > 8 ? " " : ""), $i; exit }')
   [ -n "$out" ] || return 1
@@ -110,7 +126,14 @@ fm_ps_comm() {  # <pid> -> executable name or path
 }
 
 fm_ps_args() {  # <pid> -> full command line
-  local pid=$1 out
+  local pid=$1 out='' tok
+  if _fm_ps_use_proc && [ -r "/proc/$pid/cmdline" ]; then
+    while IFS= read -r -d '' tok; do
+      out="${out:+$out }$tok"
+    done < "/proc/$pid/cmdline" 2>/dev/null || true
+    [ -n "$tok" ] && out="${out:+$out }$tok"
+    if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+  fi
   out=$(ps -o args= -p "$pid" 2>/dev/null) && [ -n "$out" ] && { printf '%s' "$out"; return 0; }
   out=$(ps -f -p "$pid" 2>/dev/null | awk 'NR == 2 { for (i = 6; i <= NF; i++) printf "%s%s", (i > 6 ? " " : ""), $i; exit }')
   [ -n "$out" ] || return 1
@@ -118,7 +141,17 @@ fm_ps_args() {  # <pid> -> full command line
 }
 
 fm_ps_ppid() {  # <pid> -> parent pid
-  local pid=$1 out
+  local pid=$1 out stat_line _st _ppid=''
+  if _fm_ps_use_proc && [ -r "/proc/$pid/stat" ]; then
+    if IFS= read -r stat_line < "/proc/$pid/stat" 2>/dev/null; then
+      stat_line=${stat_line##*') '}
+      read -r _st _ppid _ <<< "$stat_line"
+      case "$_ppid" in
+        ''|*[!0-9]*) ;;
+        *) printf '%s' "$_ppid"; return 0 ;;
+      esac
+    fi
+  fi
   if out=$(ps -o ppid= -p "$pid" 2>/dev/null); then
     out=${out//[[:space:]]/}
     if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
