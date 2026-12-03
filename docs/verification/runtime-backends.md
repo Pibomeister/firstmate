@@ -1374,11 +1374,10 @@ Rerun the scout spawn above to refresh the complete spawn and installer evidence
 ### 2026-12-02 Kimi Code CLI 2.8 echoed pointer and wrapped footer
 
 Verified on 2026-12-02 on macOS arm64.
-A Kimi Code CLI 2.8.0 spawn on Herdr passed readiness and then failed with `kimi brief pointer delivery was not confirmed`.
-Its 54-column visible pane, recorded before submission, carried a `✦` (U+2726) model notice and a footer whose context cell wrapped onto its own row below the cut status row.
-The shared composer classifier reads that pane `empty` on every backend profile.
+The [capture provenance](../../tests/captures/kimi-code-2.8/README.md) identifies the Kimi Code CLI 2.8.0 Herdr ready pane and the 2.8.1 tmux submission frames.
+`test_matrix_kimi_280_wrapped_footer_frames` in [fm-composer-lib.test.sh](../../tests/fm-composer-lib.test.sh) reads the ready pane `empty` on the tmux, Herdr, Zellij, and cmux/Orca capability profiles.
 
-Kimi Code CLI 2.8.1 (`kimi --version` prints `2.8.1`) was then driven in a private tmux 3.6a server at 54x24, from a scratch directory, with a brief that asked only for the reply `OK`:
+Kimi Code CLI 2.8.1 (`kimi --version` prints `2.8.1`) was driven in a private tmux 3.6a server at 54x24, from a scratch directory, with a brief that asked only for the reply `OK`:
 
 ```text
 $ tmux -L <private> new-session -d -s p -x 54 -y 24 -c <scratch-dir> "kimi --auto"
@@ -1403,11 +1402,11 @@ One second after Enter, the pane showed:
 ```
 
 The echoed message opens with `❯` (U+276F), not the `✨` (U+2728) that delivery confirmation had required.
-The context cell stayed at `0%` until the turn ended 7 seconds later, when it read `context: 4% (35k/1M)`.
+In this probe, the context cell stayed at `0%` until the turn ended 7 seconds later, when it read `context: 4% (35k/1M)`.
 About a second after Enter, Kimi printed its loaded skill list, which pushed the echo above a 24-row viewport, so the delivery read must include scrollback: Herdr's `pane read --source recent` and tmux's history capture both do.
 A shell left behind by an exited agent with a `❯` prompt also reads `empty` to the shared classifier, so `kimi_pane_echoes_pointer` in [fm-spawn.sh](../../bin/fm-spawn.sh) counts an echo only above Kimi's own anchored context cell.
-`tests/captures/kimi-code-2.8/README.md` owns the recorded frames.
-`test_matrix_kimi_280_wrapped_footer_frames` in `tests/fm-composer-lib.test.sh` and the `test_kimi_280_*` cases in `tests/fm-kimi-harness.test.sh` replay them.
+The `test_kimi_280_*` cases in [fm-kimi-harness.test.sh](../../tests/fm-kimi-harness.test.sh) replay the delivery frames, including refusal when only the model notice remains or the pointer is still pending.
+`test_kimi_delivery_deadline_includes_backend_reads` in that suite pins rejection of confirmation after the 20-second acceptance window, including time spent reading the backend and classifying the composer.
 The live probe submits a prompt, so it is not part of a token-free guard: rerun it after a Kimi upgrade to refresh this evidence.
 
 ### 2026-10-14 opencode 1.19.0 de-emphasised mode/footer row in the left-bar composer
