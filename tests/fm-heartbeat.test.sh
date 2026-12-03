@@ -850,7 +850,7 @@ test_observes_exact_worktree_path_with_control_characters() {
   printf '%s\n' '{"type":"assistant","timestamp":"2026-10-30T11:59:00.123Z","message":{"usage":{"input_tokens":90000}}}' \
     > "${transcript%/*}-/sess-dash.jsonl"
   endpoint=$'%7\n'
-  touch "$home/state/.hash-$endpoint"
+  touch "$home/state/.hash-%7"
   jq --arg target "$target" --arg original "$original" --arg spawn_gen "$spawn_gen" --arg endpoint "$endpoint" '
     .tasks[0].paths.worktree.path = $target
     | .tasks[0].spawn_gen = $spawn_gen

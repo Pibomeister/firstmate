@@ -505,7 +505,7 @@ heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
   local slug file m found='' spawn_epoch count=0
   [[ "$1" != *[[:cntrl:]]* ]] || return 1
   spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
-  slug=$(printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
+  slug=$(printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
   for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug"/*.jsonl; do
     [ -f "$file" ] || continue
     m=$(file_mtime "$file") || continue
@@ -521,8 +521,7 @@ heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
 heartbeat_last_output_json() {  # <target-or-empty> <qualified-transcript-or-empty> <spawn-gen> <kind> [unknown-reason]
   local target=$1 transcript=$2 spawn_gen=$3 kind=$4 key marker='' spawn_epoch newest=0 source='' observed_iso age f m label pair
   if [ -n "$target" ] && [ "$kind" != secondmate ] && spawn_epoch=$(heartbeat_spawn_epoch "$spawn_gen"); then
-    key=$(window_key "$target" && printf /)
-    key=${key%/}
+    key=$(window_key "$target")
     m=$(file_mtime "$STATE/.hash-$key") || m=0
     [ "$m" -lt "$spawn_epoch" ] || marker=$STATE/.hash-$key
   fi
