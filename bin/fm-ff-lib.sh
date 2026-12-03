@@ -265,9 +265,12 @@ fetch_once() {
   return 1
 }
 
-# True when <dir>'s origin URL refers to the same repository as <src>'s origin
-# URL or points directly to <src> itself (as fm-home-seed.sh creates for explicit
-# local paths).
+# Conservative equivalence check for reusing <src>'s fetched origin target.
+# Network URLs must match byte for byte: publication-scope normalization drops
+# SSH login and path namespace details that can select a different repository.
+# Local origins resolve relative to their own checkout and must name the same
+# path as <src>'s origin or <src> itself (as fm-home-seed.sh can create).
+# Unproven equivalence falls back to fetching <dir>'s own origin.
 origin_matches_import_source() { # <dir> <dir-url> <src> <src-url>
   local dir=$1 dir_url=$2 src=$3 src_url=$4 dir_id src_id src_abs
   [ -n "$dir_url" ] || return 1

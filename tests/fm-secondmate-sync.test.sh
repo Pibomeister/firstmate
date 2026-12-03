@@ -1321,12 +1321,14 @@ remote_nudge_bootstrap() {  # <w> -> bootstrap output
   local w=$1 fakebin
   fakebin=$(make_remote_leg_ssh_stub "$w")
   fm_fake_exit0 "$fakebin" gh treehouse tmux node
+  # Keep the nudge fixture's config list empty.
+  # Whitespace overrides the library's default list without declaring any items.
   PATH="$fakebin:$BASE_PATH" \
     FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/main" \
     FM_BOOTSTRAP_NETWORK=only \
     FM_SSH_BIN="$fakebin/fake-ssh" FM_REMOTE_CODE_ROOT="$w/coderoot" \
     FM_TEST_REPO_ROOT="$ROOT" \
-    FM_INHERITABLE_CONFIG='' FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_SEND_SETTLE=0 \
+    FM_INHERITABLE_CONFIG=' ' FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_SEND_SETTLE=0 \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1
 }
 

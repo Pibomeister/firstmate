@@ -1969,9 +1969,8 @@ Each seed writes an `.fm-secondmate-home` identity marker at the home root, alon
 The tracked root `.gitignore` ignores both markers, so validation can read them without making a freshly seeded home appear dirty to porcelain-based safety checks.
 
 This does not relax protection for any other untracked file.
-An existing linked-worktree home that predates this rule advances through its marker-only state during its next bootstrap or spawn local sync, after which Git ignores the marker normally.
-
-A local standalone-clone home imports the primary's commit locally from the primary checkout during that same bootstrap or spawn sync (still with no network fetch) and advances through its marker-only state under the same guards.
+An existing linked-worktree or standalone-clone home that predates this rule advances through its marker-only state during its next bootstrap or spawn local sync, after which Git ignores the marker normally.
+The [secondmate-provisioning skill](../.agents/skills/secondmate-provisioning/SKILL.md#charter-and-seed) owns the guarded sync contract for both home types.
 
 ## Linked-worktree primary home (.fm-primary-home)
 
