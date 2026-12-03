@@ -288,6 +288,12 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case multiline-drop-sql)
   jq '.[0].patch="@@ -1 +1,2 @@\n+DROP\n+TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'DROP across added lines'
+  dir=$(make_case drop-column-sql)
+  jq '.[0].patch="@@ -1 +1 @@\n+await db.query(\"ALTER TABLE users DROP COLUMN email\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'ALTER TABLE DROP COLUMN' 'deletion SQL in diff'
+  dir=$(make_case drop-constraint-sql)
+  jq '.[0].patch="@@ -1 +1 @@\n+alter table users drop constraint users_email_key;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'lowercase DROP CONSTRAINT' 'deletion SQL in diff'
   dir=$(make_case multiline-truncate-sql)
   jq '.[0].patch="@@ -1 +1,2 @@\n+TRUNCATE\n+TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'TRUNCATE across added lines'
