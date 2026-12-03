@@ -90,6 +90,7 @@
 #
 # Input swallowed:
 #   Off unless config/input-swallow-bound is a positive integer.
+#   docs/configuration.md owns the bound-file format.
 #   Act-mode only.
 #   Dry-run never arms, expires, or pages.
 #   The escalate call never passes --wake.

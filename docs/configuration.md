@@ -1102,12 +1102,9 @@ Do not copy a bound from this page.
 Absent file, empty file, `0`, a non-integer, a value longer than nine digits, or a second value line means detection is off.
 Blank lines and `#` comments are ignored.
 The bound takes effect only while `config/watchdog` `mode=act`.
-Dry-run never arms, expires, or pages.
 A report is sent without a wake.
 Backends `orca`, `herdr`, `rex`, `t3code`, and `tern` can give a turn signal here.
 tmux is unknown and never pages.
-Paging also needs turn evidence from a transcript, a busy state, or a turn-ended record.
-A primary without one never pages. That miss is safe.
 The script header in [`bin/fm-watchdog.sh`](../bin/fm-watchdog.sh) owns the mechanics.
 See [`watchdog.md`](watchdog.md) for the operator-visible check.
 
