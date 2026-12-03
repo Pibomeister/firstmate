@@ -23,8 +23,9 @@
 # wait for credential isolation and a trusted evidence producer.
 #
 # This entrypoint reads the PR and human vetoes live, then reads changed files
-# from GitHub's immutable base-SHA...head-SHA comparison;
-# resolves the PR's no-mistakes run through its CLI; requires exact-head
+# from GitHub's immutable base-SHA...head-SHA comparison (a PR behind its base
+# refuses, since its evidence was not gathered on the current base; rebase and
+# re-validate); resolves the PR's no-mistakes run through its CLI; requires exact-head
 # merge-review PASS; then re-reads mutable policy and vetoes immediately before
 # calling fm-pr-merge.sh with --expected-head. That helper repeats its own live
 # checks and submits --match-head-commit. A remote veto after the final local
