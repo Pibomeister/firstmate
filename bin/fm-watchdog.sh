@@ -46,12 +46,17 @@
 #   state/watchdog/human-step/<home-basename>-<path-cksum>[-worker_<id>]  epoch TAB kind
 #                                of the first pass that saw the human-only step still showing.
 #   state/watchdog/input-swallow/<home-basename>-<path-cksum>
-#                                accepted_at and last reported input-swallowed
-#                                state for one supervisor subject. Written only
-#                                while that home's config/input-swallow-bound is
-#                                a positive integer. docs/configuration.md owns
-#                                the file. This header owns the episode and the
-#                                escalate call, which never passes --wake.
+#                                accepted_at, expired_at, last, session, and
+#                                lock_pid for one supervisor subject. Written
+#                                only while that home's config/input-swallow-bound
+#                                is a positive integer and config/watchdog
+#                                mode=act. docs/configuration.md owns the file.
+#                                This header owns the episode and the escalate
+#                                call, which never passes --wake. The second
+#                                expiry is one bound after expired_at, not 2x
+#                                from accepted_at. An episode whose session or
+#                                lock pid changes, or whose accepted_at is more
+#                                than one bound in the future, is dropped.
 #   state/watchdog/last-read     epoch of the last ack-read.
 #   state/night-score/supervisor-gap.tsv  append-only supervisor-gap record of every watched home; docs/watchdog.md owns its rows.
 #   state/night-score/supervisor-activity.tsv  append-only activity-source record of every watched home; docs/watchdog.md owns its rows.
@@ -93,7 +98,9 @@
 # FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane,
 # FM_WD_TEST_TURN replaces the turn-running verdict (1, 0, or unknown),
 # FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch,
-# and FM_WD_HEALTH_ESCALATE_SECS replaces the 30s health-verdict report bound.
+# FM_WD_HEALTH_ESCALATE_SECS replaces the 30s health-verdict report bound,
+# and FM_WD_ESCALATE_LOG appends each input-swallowed state passed to
+# fm-escalate.sh.
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
@@ -577,7 +584,7 @@ wd_observe() {
   O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none O_CPU_BUSY=unknown O_TRANSCRIPT='' O_TR_AGE=unknown O_ACT_AGE=unknown O_ACT_SRC=''
   C_BACKEND='' C_TARGET='' C_MOVED=''
   O_LOOP=none O_LOOP_N=0 O_EVENTS='' O_RESTART_REQ=0 O_OWED_N=0 O_OWED_AGE=0
-  O_AFK=0 O_DAEMON=unknown O_PREV_COMPOSER='' O_PREV_SIG='' O_COMPOSER_TEXT='' O_COMPOSER_ABOVE='' O_DRAFT=''
+  O_AFK=0 O_DAEMON=unknown O_PREV_COMPOSER='' O_PREV_COMPOSER_AT='' O_PREV_SIG='' O_COMPOSER_TEXT='' O_COMPOSER_ABOVE='' O_DRAFT=''
   hb=$st/heartbeat.json
   hb_sid='' ctx=''
   if [ -f "$hb" ] && row=$(jq -r --argjson now "$now" '
@@ -662,14 +669,15 @@ EOF
     fi
   fi
   prev=$WD/subjects/$O_KEY
-  local p_sig='' p_since='' p_cpu='' p_at='' p_comp='' p_term='' p_term_owner=''
+  local p_sig='' p_since='' p_cpu='' p_at='' p_comp='' p_comp_at='' p_term='' p_term_owner=''
   if [ -f "$prev" ]; then
     p_sig=$(fm_wd_conf_get "$prev" sig '') p_since=$(fm_wd_conf_get "$prev" since '')
     p_cpu=$(fm_wd_conf_get "$prev" cpu '') p_at=$(fm_wd_conf_get "$prev" cpu_at '')
     p_comp=$(fm_wd_conf_get "$prev" composer '')
+    p_comp_at=$(fm_wd_conf_get "$prev" composer_at '')
     p_term=$(fm_wd_conf_get "$prev" term '') p_term_owner=$(fm_wd_conf_get "$prev" term_owner '')
   fi
-  O_PREV_COMPOSER=$p_comp O_PREV_SIG=$p_sig
+  O_PREV_COMPOSER=$p_comp O_PREV_COMPOSER_AT=$p_comp_at O_PREV_SIG=$p_sig
   local cpu=''
   if [ "$O_ALIVE" = 1 ]; then
     cpu=$(wd_cpu_seconds "$O_LOCK_PID")
@@ -752,7 +760,7 @@ EOF
   wd_publish_captain "$st" watchdog "$cb" "$ct" "$p_term" "$p_term_owner"
   [ -z "$C_TARGET" ] || p_term=$C_BACKEND:$C_TARGET p_term_owner=$C_OWNER
   mkdir -p "$WD/subjects"
-  printf 'sig=%s\nsince=%s\ncpu=%s\ncpu_at=%s\ncomposer=%s\nterm=%s\nterm_owner=%s\n' "$O_SIG" "${p_since:-$now}" "$cpu" "$now" "$O_COMPOSER" "$p_term" "$p_term_owner" > "$prev.tmp" && mv "$prev.tmp" "$prev"
+  printf 'sig=%s\nsince=%s\ncpu=%s\ncpu_at=%s\ncomposer=%s\ncomposer_at=%s\nterm=%s\nterm_owner=%s\n' "$O_SIG" "${p_since:-$now}" "$cpu" "$now" "$O_COMPOSER" "$now" "$p_term" "$p_term_owner" > "$prev.tmp" && mv "$prev.tmp" "$prev"
 }
 
 wd_print_observation() {
@@ -3286,16 +3294,34 @@ wd_input_swallow_bound() {
   printf '%s\n' "$val"
 }
 
-wd_input_swallow_write() {  # <accepted_at> <last>
+wd_input_swallow_write() {  # <accepted_at> <last> <expired_at> <session> <lock_pid>
   mkdir -p "$WD/input-swallow" || return 1
-  printf 'accepted_at=%s\nlast=%s\n' "$1" "$2" > "$WD/input-swallow/$O_KEY.tmp" \
+  printf 'accepted_at=%s\nlast=%s\nexpired_at=%s\nsession=%s\nlock_pid=%s\n' \
+    "$1" "$2" "$3" "$4" "$5" > "$WD/input-swallow/$O_KEY.tmp" \
     && mv "$WD/input-swallow/$O_KEY.tmp" "$WD/input-swallow/$O_KEY"
+}
+
+# Last proven turn epoch from transcript mtime or activity age, or empty
+# when neither signal exists. Empty is unknown and never pages.
+wd_input_swallow_last_turn_at() {  # <now>
+  local now=$1 last= age at
+  for age in "$O_TR_AGE" "$O_ACT_AGE"; do
+    case "$age" in ''|unknown|*[!0-9]*) continue ;; esac
+    at=$((now - age))
+    if [ -z "$last" ] || [ "$at" -gt "$last" ]; then
+      last=$at
+    fi
+  done
+  printf '%s\n' "$last"
 }
 
 # Report one input-swallowed state without --wake. 0 when the gate ran.
 wd_input_swallow_report() {  # <state>
   local state=$1 subj=$O_ID rc=0
   [ "$subj" != - ] || subj=primary
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_ESCALATE_LOG:-}" ]; then
+    printf '%s\n' "$state" >> "$FM_WD_ESCALATE_LOG"
+  fi
   fm_run_timed 30 env -u FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE="$OWNER_HOME/config" \
     FM_HOME="$O_HOME" FM_NOW="$(wd_now)" \
     bash "$SCRIPT_DIR/fm-escalate.sh" report --subject "$subj" --signal input-swallowed \
@@ -3303,59 +3329,112 @@ wd_input_swallow_report() {  # <state>
   [ "$rc" -eq 0 ]
 }
 
+# Close an episode because a turn ran after accepted_at. In-bound turns are
+# turn-started-in-bound. A turn first seen after the bound is bound-expired
+# then cleared, never turn-started-in-bound.
+wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
+  local accepted_at=$1 last=$2 bound=$3 now=$4 elapsed
+  elapsed=$((now - accepted_at))
+  [ "$elapsed" -ge 0 ] || elapsed=0
+  if [ "$last" = bound-expired ] || [ "$last" = bound-expired-twice ]; then
+    wd_input_swallow_report cleared || return 1
+  elif [ "$elapsed" -lt "$bound" ]; then
+    wd_input_swallow_report turn-started-in-bound || return 1
+  else
+    wd_input_swallow_report bound-expired || return 1
+    wd_input_swallow_report cleared || return 1
+  fi
+  return 0
+}
+
 # Detect accepted input that starts no turn inside the swallow bound.
-# Composer pending then empty is accepted input. A running turn never counts
-# as swallowed. An unknown turn signal never pages. Act mode only. The bound
-# file is required and has no default. Escalation never passes --wake.
+# The bound file is the first check so a home without it forks nothing.
+# Composer pending then empty is accepted input only when a prior pending
+# sample timestamp exists. A transcript mtime or activity age newer than
+# that stamp is a turn. No such signal is unknown and never pages, including
+# a hand-deleted draft. A running turn never counts as swallowed. Act mode
+# only. The bound file is required and has no default. The second expiry is
+# one bound after expired_at. Escalation never passes --wake.
 wd_input_swallow_pass() {
-  local bound now file accepted_at last elapsed
-  [ "$(wd_mode)" = act ] || return 0
+  [ -f "$O_HOME/config/input-swallow-bound" ] || return 0
+  local bound now file accepted_at last expired_at sess lock last_turn saw_turn elapsed
   bound=$(wd_input_swallow_bound)
   [ -n "$bound" ] || return 0
-  wd_home_awaits_restart "$O_HOME" && return 0
-  [ "$O_TURN" != unknown ] || return 0
-  now=$(wd_now)
+  [ "$(wd_mode)" = act ] || return 0
   file=$WD/input-swallow/$O_KEY
+  now=$(wd_now)
+  if [ "${WD_RESTARTED:-0}" = 1 ] || [ -z "$O_SESSION" ] || [ "$O_ALIVE" != 1 ] \
+    || wd_home_awaits_restart "$O_HOME"; then
+    rm -f "$file"
+    return 0
+  fi
   accepted_at=$(fm_wd_conf_get "$file" accepted_at '')
   last=$(fm_wd_conf_get "$file" last '')
+  expired_at=$(fm_wd_conf_get "$file" expired_at '')
+  sess=$(fm_wd_conf_get "$file" session '')
+  lock=$(fm_wd_conf_get "$file" lock_pid '')
   case "$accepted_at" in ''|*[!0-9]*) accepted_at= ;; esac
+  case "$expired_at" in ''|*[!0-9]*) expired_at= ;; esac
   case "$last" in
     bound-expired|bound-expired-twice|turn-started-in-bound|cleared) ;;
     *) last= ;;
   esac
-  if [ "$O_TURN" = 1 ]; then
-    [ -n "$accepted_at" ] || return 0
-    if [ "$last" = bound-expired ] || [ "$last" = bound-expired-twice ]; then
-      wd_input_swallow_report cleared || return 0
-    elif [ -z "$last" ]; then
-      wd_input_swallow_report turn-started-in-bound || return 0
+  if [ -n "$accepted_at" ]; then
+    if { [ -n "$sess" ] && [ "$sess" != "$O_SESSION" ]; } \
+      || { [ -n "$lock" ] && [ "$lock" != "$O_LOCK_PID" ]; }; then
+      rm -f "$file"
+      return 0
     fi
-    rm -f "$file"
-    return 0
+    if [ "$accepted_at" -gt $((now + bound)) ]; then
+      rm -f "$file"
+      return 0
+    fi
+  fi
+  [ "$O_TURN" != unknown ] || return 0
+  last_turn=$(wd_input_swallow_last_turn_at "$now")
+  saw_turn=0
+  if [ -n "$accepted_at" ]; then
+    [ "$O_TURN" = 1 ] && saw_turn=1
+    if [ -n "$last_turn" ] && [ "$last_turn" -gt "$accepted_at" ]; then
+      saw_turn=1
+    fi
+    if [ "$saw_turn" = 1 ]; then
+      wd_input_swallow_note_turn "$accepted_at" "$last" "$bound" "$now" || return 0
+      rm -f "$file"
+      return 0
+    fi
   fi
   if [ "$O_PREV_COMPOSER" = pending ] && [ "$O_COMPOSER" = empty ] && [ -z "$accepted_at" ]; then
-    wd_input_swallow_write "$now" '' || return 0
-    accepted_at=$now
+    case "$O_PREV_COMPOSER_AT" in ''|*[!0-9]*) return 0 ;; esac
+    accepted_at=$O_PREV_COMPOSER_AT
+    if [ "$O_TURN" = 1 ]; then
+      return 0
+    fi
+    if [ -n "$last_turn" ] && [ "$last_turn" -gt "$accepted_at" ]; then
+      wd_input_swallow_note_turn "$accepted_at" '' "$bound" "$now" || return 0
+      return 0
+    fi
+    [ -n "$last_turn" ] || return 0
+    wd_input_swallow_write "$accepted_at" '' '' "$O_SESSION" "$O_LOCK_PID" || return 0
     last=
+    expired_at=
   fi
   [ -n "$accepted_at" ] || return 0
+  [ -n "$last_turn" ] || return 0
   elapsed=$((now - accepted_at))
   [ "$elapsed" -ge 0 ] || elapsed=0
-  if [ "$elapsed" -ge $((bound * 2)) ]; then
-    if [ "$last" != bound-expired ] && [ "$last" != bound-expired-twice ]; then
-      wd_input_swallow_report bound-expired || return 0
-      last="bound-expired"
-      wd_input_swallow_write "$accepted_at" "$last" || return 0
-    fi
-    if [ "$last" != bound-expired-twice ]; then
-      wd_input_swallow_report bound-expired-twice || return 0
-      wd_input_swallow_write "$accepted_at" "bound-expired-twice" || return 0
-    fi
-  elif [ "$elapsed" -ge "$bound" ]; then
-    if [ "$last" != bound-expired ] && [ "$last" != bound-expired-twice ]; then
-      wd_input_swallow_report bound-expired || return 0
-      wd_input_swallow_write "$accepted_at" "bound-expired" || return 0
-    fi
+  if [ -z "$expired_at" ] && [ "$elapsed" -ge "$bound" ] \
+    && [ "$last" != bound-expired ] && [ "$last" != bound-expired-twice ]; then
+    wd_input_swallow_report bound-expired || return 0
+    last="bound-expired"
+    expired_at=$now
+    wd_input_swallow_write "$accepted_at" "$last" "$expired_at" "$O_SESSION" "$O_LOCK_PID" || return 0
+    return 0
+  fi
+  if [ -n "$expired_at" ] && [ "$last" = bound-expired ] \
+    && [ $((now - expired_at)) -ge "$bound" ]; then
+    wd_input_swallow_report bound-expired-twice || return 0
+    wd_input_swallow_write "$accepted_at" "bound-expired-twice" "$expired_at" "$O_SESSION" "$O_LOCK_PID" || return 0
   fi
   return 0
 }

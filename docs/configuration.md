@@ -1101,9 +1101,15 @@ That value is required and has no default.
 Do not copy a bound from this page.
 Absent file, empty file, `0`, a non-integer, a value longer than nine digits, or a second value line means detection is off.
 Blank lines and `#` comments are ignored.
+The bound takes effect only while `config/watchdog` `mode=act`.
+Dry-run never arms, expires, or pages.
 `bin/fm-watchdog.sh` owns detection for supervisor sessions with a proven turn signal.
 A harness whose turn signal is not proven is `unknown` and never pages.
 A running turn is never swallowed.
+Before any expiry, a transcript mtime or activity age newer than the accept stamp is a turn.
+With no such signal the result is `unknown` and nothing pages.
+The second expiry is one bound after the first expiry stamp, not twice the bound from accept.
+An episode is dropped when its session or lock pid changes, the session is gone, or this pass restarted that subject.
 The script header owns the episode file and the `bin/fm-escalate.sh` call, which never passes `--wake`.
 See [`watchdog.md`](watchdog.md) for the operator-visible check.
 

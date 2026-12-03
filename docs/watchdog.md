@@ -153,6 +153,8 @@ Its health line reads `NO-ENDPOINT` instead of `ok`, and the status file lists t
 These checks run on every pass as well:
 
 - When the watched home's `config/input-swallow-bound` holds a positive integer, accepted input that starts no turn inside that bound reports `input-swallowed` through `bin/fm-escalate.sh` without `--wake`.
+  The bound takes effect only with `config/watchdog` `mode=act`.
+  Dry-run is unchanged.
   Composer pending then empty is accepted input.
   The first expiry writes `bound-expired`.
   A second expiry writes `bound-expired-twice` and pages.
@@ -162,7 +164,7 @@ These checks run on every pass as well:
   A harness whose turn signal is not proven is unknown and does not page.
   The bound has no default.
   Detection stays off until that file is valid.
-  [`configuration.md`](configuration.md#input-swallowed-bound-configinput-swallow-bound) owns the file.
+  [`configuration.md`](configuration.md#input-swallowed-bound-configinput-swallow-bound) owns the file, including the `mode=act` gate, the accept proof, session binding, and the second-expiry stamp.
   The script header in [`bin/fm-watchdog.sh`](../bin/fm-watchdog.sh) owns the episode and the escalate call.
 - An away record with a dead away daemon gets a nudge to re-arm it.
 - A watcher heartbeat older than `watcher-stale-secs` is reported as a gap.
