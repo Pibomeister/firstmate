@@ -8,7 +8,7 @@
 #
 # Every function takes one plain pane capture as $1.
 # Only kimi_trust_dialog_missing prints output: one line per missing element.
-# The wordings recognized here were recorded from the real CLI:
+# Supported wordings:
 #   2.0.0 (2026-09-17): the options read `❯ Trust this folder` and
 #     `Don't trust`.
 #   2.3.0 (2026-10-23): the options read `❯ Trust and continue` and `Exit`,
@@ -16,17 +16,20 @@
 #     or in `.kimi-code/mcp.json`, announces them above the options as
 #     `Start N MCP server(s) automatically` over `Config: <declaring file>`.
 #     tests/captures/kimi-code-2.3.0/README.md owns those captures.
+#   2.9: the title reads `Trust this project?`, with the same options as 2.3.0.
 # A prompt that announces project servers is never answered: answering it
 # starts those servers, and Kimi's per-folder trust is not a consent decision
 # that covers them.
-# Pane text is matched with case patterns rather than regexes because the
-# captures carry multibyte glyphs that bash patterns compare byte for byte.
 
 # kimi_trust_dialog_missing <plain-pane-capture>
 # Print each required dialog element the capture lacks; print nothing when complete.
 kimi_trust_dialog_missing() { # <plain-pane-capture>
   local pane=$1
-  case "$pane" in *'Trust this folder?'*) ;; *) printf '%s\n' "title 'Trust this folder?'" ;; esac
+  kimi_trust_dialog_is_visible "$pane" && return 0
+  case "$pane" in
+    *'Trust this folder?'* | *'Trust this project?'*) ;;
+    *) printf '%s\n' "title 'Trust this folder?' or 'Trust this project?'" ;;
+  esac
   case "$pane" in *'↑↓ navigate'*) ;; *) printf '%s\n' "navigation hint '↑↓ navigate'" ;; esac
   case "$pane" in *'Enter select'*) ;; *) printf '%s\n' "navigation hint 'Enter select'" ;; esac
   if [ "${pane#*'❯ Trust and continue'}" != "$pane" ]; then
@@ -36,32 +39,58 @@ kimi_trust_dialog_missing() { # <plain-pane-capture>
     case "$pane" in *"Don't trust"*) ;; *) printf '%s\n' "negative option \"Don't trust\" beside selected 'Trust this folder'" ;; esac
   else
     printf '%s\n' "selected affirmative option ('❯ Trust and continue' or '❯ Trust this folder')"
+    return
   fi
 }
 
 # kimi_trust_dialog_is_visible <plain-pane-capture>
 # True only for the complete prompt: its title, both navigation-hint tokens
 # (matched separately, so a hint wrapped in a narrow pane still counts), and
-# one recognized affirmative-then-negative option pair. On success
-# KIMI_TRUST_AFFIRMATIVE and KIMI_TRUST_NEGATIVE name the pair that was seen,
-# so a diagnostic can quote the wording the pane actually showed.
+# one recognized affirmative-then-negative option pair. On success the
+# KIMI_TRUST_* outputs name the observed title and pair.
 # shellcheck disable=SC2034 # Output globals read by the sourcing caller.
 kimi_trust_dialog_is_visible() {
-  local pane=$1
+  local line title='' affirmative='' negative='' navigate=0 select_hint=0
+  KIMI_TRUST_TITLE=''
   KIMI_TRUST_AFFIRMATIVE=''
   KIMI_TRUST_NEGATIVE=''
-  [ -z "$(kimi_trust_dialog_missing "$pane")" ] || return 1
-  case "$pane" in
-    *'❯ Trust this folder'*"Don't trust"*)
-      KIMI_TRUST_AFFIRMATIVE='Trust this folder'
-      KIMI_TRUST_NEGATIVE="Don't trust"
-      ;;
-    *'❯ Trust and continue'*'Exit'*)
-      KIMI_TRUST_AFFIRMATIVE='Trust and continue'
-      KIMI_TRUST_NEGATIVE='Exit'
-      ;;
+  while IFS= read -r line; do
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    case "$line" in
+      'Trust this folder?' | 'Trust this project?')
+        [ -z "$title" ] || return 1
+        title=$line
+        ;;
+      '❯ Trust this folder' | '❯ Trust and continue')
+        [ "$navigate$select_hint" = 11 ] && [ -z "$affirmative$negative" ] || return 1
+        affirmative=${line#'❯ '}
+        ;;
+      "Don't trust" | Exit)
+        [ -n "$affirmative" ] && [ -z "$negative" ] || return 1
+        negative=$line
+        ;;
+      "❯ Don't trust" | '❯ Exit' | 'Trust this folder' | 'Trust and continue')
+        return 1
+        ;;
+      *)
+        [ -z "$affirmative" ] || [ -n "$negative" ] || return 1
+        if [ -n "$title" ] && [ -z "$affirmative" ]; then
+          case "$line" in *'↑↓ navigate'*) navigate=1 ;; esac
+          case "$line" in *'Enter select'*) select_hint=1 ;; esac
+        fi
+        ;;
+    esac
+  done <<< "$1"
+  case "$title/$affirmative/$negative" in
+    "Trust this folder?/Trust this folder/Don't trust" | \
+    'Trust this folder?/Trust and continue/Exit' | \
+    'Trust this project?/Trust and continue/Exit') ;;
     *) return 1 ;;
   esac
+  KIMI_TRUST_TITLE=$title
+  KIMI_TRUST_AFFIRMATIVE=$affirmative
+  KIMI_TRUST_NEGATIVE=$negative
 }
 
 # kimi_trust_marker_is_present <plain-pane-capture>
@@ -73,7 +102,7 @@ kimi_trust_dialog_is_visible() {
 # too ordinary to withhold readiness on.
 kimi_trust_marker_is_present() {
   case "$1" in
-    *'Trust this folder'* | *"Don't trust"* | *'Trust and continue'*) return 0 ;;
+    *'Trust this folder'* | *'Trust this project?'* | *"Don't trust"* | *'Trust and continue'*) return 0 ;;
   esac
   return 1
 }
