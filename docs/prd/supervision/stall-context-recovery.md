@@ -30,13 +30,14 @@ It changes no merge, release, or deploy gate.
 | Lifecycle actions run through one control plane | `bin/fm-control.sh` owns `interrupt`, `exit`, and `relaunch` with a verified postcondition | Present |
 | Current state reads reconcile the status log | `bin/fm-crew-state.sh` reads the run step or pane instead of the tail of the status log | Present |
 | The external auto-compact percentage is recorded each turn | Firstmate PR #102 records the footer percentage and alerts on fast context burn | Merged |
+| `input-swallowed` is detected when accepted input starts no turn within the swallow bound | `bin/fm-watchdog.sh` reports through `bin/fm-escalate.sh` without `--wake` when `config/input-swallow-bound` holds a positive integer, as [`configuration.md`](../../configuration.md#input-swallowed-bound-configinput-swallow-bound) states | Present (opt-in, default off) |
 
 ## Gaps
 
 | Gap | Consequence |
 | --- | --- |
-| No signal covers a harness that accepts input and never starts a turn | The input reads as delivered while no work starts |
-| That state has no name, no bound, and no owner | Each supervisor improvises a wait or a restart |
+| No signal covers a harness that accepts input and never starts a turn | Closed for supervisor sessions with a proven turn signal when `config/input-swallow-bound` is set |
+| That state has no name, no bound, and no owner | Closed as name `input-swallowed`, bound `config/input-swallow-bound`, owner `bin/fm-watchdog.sh` for supervisor sessions |
 | Two context readings can disagree with no stated winner | A handoff fires too late or a healthy session restarts early |
 | The watchdog restart path and the early handoff trigger use different context sources | The two paths can act on different percentages in the same session |
 | Successor liveness is proven at stop time only | A successor that dies right after the stop leaves no session running |
@@ -69,7 +70,10 @@ The status-line percentage never gates anything.
 ## Requirements
 
 - SC-1: `input-swallowed` is detected when accepted input starts no turn within the swallow bound.
-- SC-2: The default swallow bound is stated in one config owner and applies per harness.
+- SC-2: The swallow bound is the required `config/input-swallow-bound` file, a positive integer number of seconds with no default, as [`configuration.md`](../../configuration.md#input-swallowed-bound-configinput-swallow-bound) states.
+  Absent or invalid means detection is off.
+  The bound is the operator's choice.
+  Do not ship a default.
 - SC-3: Detection reads harness turn activity, not pane motion alone.
 - SC-4: A running turn never counts as swallowed, frozen, or looped.
 - SC-5: The first recovery step is one nudge through the record-backed input path.

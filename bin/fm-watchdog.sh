@@ -45,6 +45,13 @@
 #   state/watchdog/permission/<home-basename>-<path-cksum>-<task>.declined  checksums of the worker prompts it declined.
 #   state/watchdog/human-step/<home-basename>-<path-cksum>[-worker_<id>]  epoch TAB kind
 #                                of the first pass that saw the human-only step still showing.
+#   state/watchdog/input-swallow/<home-basename>-<path-cksum>
+#                                accepted_at and last reported input-swallowed
+#                                state for one supervisor subject. Written only
+#                                while that home's config/input-swallow-bound is
+#                                a positive integer. docs/configuration.md owns
+#                                the file. This header owns the episode and the
+#                                escalate call, which never passes --wake.
 #   state/watchdog/last-read     epoch of the last ack-read.
 #   state/night-score/supervisor-gap.tsv  append-only supervisor-gap record of every watched home; docs/watchdog.md owns its rows.
 #   state/night-score/supervisor-activity.tsv  append-only activity-source record of every watched home; docs/watchdog.md owns its rows.
@@ -84,6 +91,7 @@
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
 # FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane,
+# FM_WD_TEST_TURN replaces the turn-running verdict (1, 0, or unknown),
 # FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch,
 # and FM_WD_HEALTH_ESCALATE_SECS replaces the 30s health-verdict report bound.
 #
@@ -327,6 +335,10 @@ wd_observe_dialog() {  # <backend> <target> [expected-label] [harness]
 
 wd_turn_running() {  # <backend> <target> <screen> -> 1|0|unknown
   local b=$1 t=$2 screen=$3 v
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_TEST_TURN:-}" ]; then
+    printf '%s\n' "$FM_WD_TEST_TURN"
+    return 0
+  fi
   if printf '%s\n' "$screen" | fm_wd_strip_ansi | awk 'NF { r[++n] = $0 } END { for (i = n - 7; i <= n; i++) if (i > 0 && tolower(r[i]) ~ /(esc|ctrl\+c) to (interrupt|cancel)/) f = 1; exit !f }'; then
     printf '1\n'; return 0
   fi
@@ -3247,6 +3259,107 @@ wd_health_ledger_state() {  # <home>
   ' "$ledger"
 }
 
+# wd_input_swallow_bound: the watched home's swallow bound in seconds, or
+# empty when config/input-swallow-bound is absent or invalid. The file must
+# hold exactly one positive integer of at most nine digits. There is no
+# default. Comments and blank lines are ignored. A second value line is
+# invalid.
+wd_input_swallow_bound() {
+  local file=$O_HOME/config/input-swallow-bound line val=
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%%#*}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [ -n "$line" ] || continue
+    if [ -n "$val" ]; then
+      return 0
+    fi
+    case "$line" in
+      ''|*[!0-9]*) return 0 ;;
+    esac
+    [ "${#line}" -le 9 ] || return 0
+    val=$((10#$line))
+    [ "$val" -ge 1 ] || return 0
+  done < "$file"
+  [ -n "$val" ] || return 0
+  printf '%s\n' "$val"
+}
+
+wd_input_swallow_write() {  # <accepted_at> <last>
+  mkdir -p "$WD/input-swallow" || return 1
+  printf 'accepted_at=%s\nlast=%s\n' "$1" "$2" > "$WD/input-swallow/$O_KEY.tmp" \
+    && mv "$WD/input-swallow/$O_KEY.tmp" "$WD/input-swallow/$O_KEY"
+}
+
+# Report one input-swallowed state without --wake. 0 when the gate ran.
+wd_input_swallow_report() {  # <state>
+  local state=$1 subj=$O_ID rc=0
+  [ "$subj" != - ] || subj=primary
+  fm_run_timed 30 env -u FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE="$OWNER_HOME/config" \
+    FM_HOME="$O_HOME" FM_NOW="$(wd_now)" \
+    bash "$SCRIPT_DIR/fm-escalate.sh" report --subject "$subj" --signal input-swallowed \
+    --state "$state" --detail "home=$O_HOME" </dev/null >/dev/null 2>/dev/null || rc=$?
+  [ "$rc" -eq 0 ]
+}
+
+# Detect accepted input that starts no turn inside the swallow bound.
+# Composer pending then empty is accepted input. A running turn never counts
+# as swallowed. An unknown turn signal never pages. Act mode only. The bound
+# file is required and has no default. Escalation never passes --wake.
+wd_input_swallow_pass() {
+  local bound now file accepted_at last elapsed
+  [ "$(wd_mode)" = act ] || return 0
+  bound=$(wd_input_swallow_bound)
+  [ -n "$bound" ] || return 0
+  wd_home_awaits_restart "$O_HOME" && return 0
+  [ "$O_TURN" != unknown ] || return 0
+  now=$(wd_now)
+  file=$WD/input-swallow/$O_KEY
+  accepted_at=$(fm_wd_conf_get "$file" accepted_at '')
+  last=$(fm_wd_conf_get "$file" last '')
+  case "$accepted_at" in ''|*[!0-9]*) accepted_at= ;; esac
+  case "$last" in
+    bound-expired|bound-expired-twice|turn-started-in-bound|cleared) ;;
+    *) last= ;;
+  esac
+  if [ "$O_TURN" = 1 ]; then
+    [ -n "$accepted_at" ] || return 0
+    if [ "$last" = bound-expired ] || [ "$last" = bound-expired-twice ]; then
+      wd_input_swallow_report cleared || return 0
+    elif [ -z "$last" ]; then
+      wd_input_swallow_report turn-started-in-bound || return 0
+    fi
+    rm -f "$file"
+    return 0
+  fi
+  if [ "$O_PREV_COMPOSER" = pending ] && [ "$O_COMPOSER" = empty ] && [ -z "$accepted_at" ]; then
+    wd_input_swallow_write "$now" '' || return 0
+    accepted_at=$now
+    last=
+  fi
+  [ -n "$accepted_at" ] || return 0
+  elapsed=$((now - accepted_at))
+  [ "$elapsed" -ge 0 ] || elapsed=0
+  if [ "$elapsed" -ge $((bound * 2)) ]; then
+    if [ "$last" != bound-expired ] && [ "$last" != bound-expired-twice ]; then
+      wd_input_swallow_report bound-expired || return 0
+      last="bound-expired"
+      wd_input_swallow_write "$accepted_at" "$last" || return 0
+    fi
+    if [ "$last" != bound-expired-twice ]; then
+      wd_input_swallow_report bound-expired-twice || return 0
+      wd_input_swallow_write "$accepted_at" "bound-expired-twice" || return 0
+    fi
+  elif [ "$elapsed" -ge "$bound" ]; then
+    if [ "$last" != bound-expired ] && [ "$last" != bound-expired-twice ]; then
+      wd_input_swallow_report bound-expired || return 0
+      wd_input_swallow_write "$accepted_at" "bound-expired" || return 0
+    fi
+  fi
+  return 0
+}
+
 # wd_health_verdict_pass <home>: when the owner config/watchdog key
 # health-verdict is on, write that home's verdict and report a transition to
 # the escalation gate without --wake. Off (the default) forks neither command.
@@ -3398,6 +3511,7 @@ wd_once() {  # [home-filter]
     wd_score_activity
     WD_SYMPTOM=ok WD_RESTARTED=0
     wd_handle_subject
+    wd_input_swallow_pass
     wd_health_verdict_pass "$home"
     # A home whose restart awaits pickup gets no action, quota checks included,
     # and the ledger is read again so that holds from the pass that starts it.

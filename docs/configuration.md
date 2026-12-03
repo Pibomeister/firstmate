@@ -1093,6 +1093,20 @@ See [`watchdog.md`](watchdog.md) for the watched homes, symptoms, action ladder,
 That page owns the `health-verdict` key, which defaults to `off`.
 A muse `restart-command` with no approval-off flag gets `--yolo` added by default; the `restart-command` row in [`watchdog.md`](watchdog.md) owns the exact rule.
 
+## Input swallowed bound (config/input-swallow-bound)
+
+The optional local, gitignored `config/input-swallow-bound` file opts this home into accepted-without-a-turn detection.
+The file holds a positive integer number of seconds, the swallow bound.
+That value is required and has no default.
+Do not copy a bound from this page.
+Absent file, empty file, `0`, a non-integer, a value longer than nine digits, or a second value line means detection is off.
+Blank lines and `#` comments are ignored.
+`bin/fm-watchdog.sh` owns detection for supervisor sessions with a proven turn signal.
+A harness whose turn signal is not proven is `unknown` and never pages.
+A running turn is never swallowed.
+The script header owns the episode file and the `bin/fm-escalate.sh` call, which never passes `--wake`.
+See [`watchdog.md`](watchdog.md) for the operator-visible check.
+
 ## Monitor watchdog restart budget (config/monitor-watchdog)
 
 `config/monitor-watchdog` is local and gitignored, with one `key=value` per line.

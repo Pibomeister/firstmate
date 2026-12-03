@@ -8639,6 +8639,173 @@ watcher-stale-secs=120'
   pass "an idle home with an old watcher beat stays ok/fresh through the watchdog caller"
 }
 
+# sw_rows <state>: input-swallowed ledger rows in that state.
+sw_rows() {
+  awk -F '\t' -v st="$1" '$5 == "input-swallowed" && $6 == st' \
+    "$H/state/incident-ledger.tsv" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# sw_action_rows <state> <action>: input-swallowed rows of that pair.
+sw_action_rows() {
+  awk -F '\t' -v st="$1" -v act="$2" \
+    '$5 == "input-swallowed" && $6 == st && $11 == act' \
+    "$H/state/incident-ledger.tsv" 2>/dev/null | wc -l | tr -d ' '
+}
+
+run_wd_sw() {  # <offset-secs>
+  FM_ESCALATE_DELIVER="${FM_ESCALATE_DELIVER:-true}" run_wd "$1" once >/dev/null 2>&1
+}
+
+sw_arm() {  # pending then empty at offsets 0 and 1, turn 0
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "the pending composer pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 1 \
+    || fail "the accepted empty composer pass failed"
+}
+
+test_input_swallowed_off_without_config() {
+  make_home $'Captain session\n> '
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 30 \
+    || fail "the later empty pass failed"
+  assert_absent "$H/state/incident-ledger.tsv" "no config still wrote an incident ledger"
+  assert_absent "$H/state/watchdog/input-swallow/$(home_key)" "no config still wrote an episode file"
+  pass "input-swallowed stays off when config/input-swallow-bound is absent"
+}
+
+test_input_swallowed_off_when_config_is_invalid() {
+  local sample
+  make_home $'Captain session\n> '
+  for sample in 0 -3 12.5 nope $'5\n6' ''; do
+    printf '%s\n' "$sample" > "$H/config/input-swallow-bound"
+    sw_arm
+    FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 30 \
+      || fail "invalid $(printf '%s' "$sample" | tr '\n' '/') pass failed"
+    assert_absent "$H/state/incident-ledger.tsv" \
+      "invalid bound $(printf '%s' "$sample" | tr '\n' '/') still wrote an incident ledger"
+    rm -f "$H/state/watchdog/input-swallow/$(home_key)"
+  done
+  pass "input-swallowed stays off when config/input-swallow-bound is invalid"
+}
+
+test_input_swallowed_bound_expired_once() {
+  local n wake
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the bound-expired pass failed"
+  n=$(sw_rows bound-expired)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "accepted input with no turn in the bound writes one bound-expired record"
+  n=$(sw_rows bound-expired-twice)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "the first expiry also wrote bound-expired-twice"
+  n=$(sw_action_rows bound-expired escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "bound-expired escalated"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "bound-expired enqueued an incident wake"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 7 \
+    || fail "the repeat bound-expired pass failed"
+  n=$(sw_rows bound-expired)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a repeat inside the first bound wrote another bound-expired row"
+  pass "accepted input with no turn in the bound writes one bound-expired record"
+}
+
+test_input_swallowed_turn_started_in_bound() {
+  local n
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=1 run_wd_sw 3 \
+    || fail "the in-bound turn pass failed"
+  n=$(sw_rows turn-started-in-bound)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a turn that starts inside the bound writes turn-started-in-bound"
+  n=$(sw_rows bound-expired)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "an in-bound turn also wrote bound-expired"
+  n=$(sw_action_rows turn-started-in-bound escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "turn-started-in-bound escalated"
+  pass "a turn that starts inside the bound writes the routine turn-started-in-bound record"
+}
+
+test_input_swallowed_bound_expired_twice_pages() {
+  local n wake
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the first expiry pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 11 \
+    || fail "the second expiry pass failed"
+  n=$(sw_rows bound-expired)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the ladder lost the first bound-expired record"
+  n=$(sw_action_rows bound-expired-twice escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "bound-expired-twice did not page once"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "bound-expired-twice enqueued an incident wake"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 12 \
+    || fail "the repeat twice pass failed"
+  n=$(sw_action_rows bound-expired-twice escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a repeat bound-expired-twice paged again"
+  pass "a second bound expiry pages bound-expired-twice once and never passes --wake"
+}
+
+test_input_swallowed_cleared_when_turn_starts() {
+  local n
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the expiry pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=1 run_wd_sw 7 \
+    || fail "the clearing turn pass failed"
+  n=$(sw_rows bound-expired)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the expiry record was lost"
+  n=$(sw_rows cleared)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a later turn start did not write cleared"
+  pass "a turn that starts after bound-expired writes cleared"
+}
+
+test_input_swallowed_running_turn_never_swallowed() {
+  local n
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=1 run_wd_sw 0 \
+    || fail "the pending running-turn pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=1 run_wd_sw 1 \
+    || fail "the empty running-turn pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=1 run_wd_sw 20 \
+    || fail "the later running-turn pass failed"
+  assert_absent "$H/state/incident-ledger.tsv" "a running turn still wrote an incident ledger"
+  n=$(sw_rows bound-expired)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "a running turn wrote bound-expired"
+  pass "a running turn is never swallowed"
+}
+
+test_input_swallowed_unknown_turn_never_pages() {
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=unknown run_wd_sw 0 \
+    || fail "the pending unknown-turn pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=unknown run_wd_sw 1 \
+    || fail "the empty unknown-turn pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=unknown run_wd_sw 20 \
+    || fail "the later unknown-turn pass failed"
+  assert_absent "$H/state/incident-ledger.tsv" "an unknown turn signal still wrote an incident ledger"
+  pass "an unknown turn signal never pages"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -8881,4 +9048,12 @@ fm_test_run \
   test_health_verdict_timeout_records_send_timeout \
   test_health_verdict_ledger_matches_a_backslash_home \
   test_health_verdict_dry_run_hold_clears_on_routine \
-  test_health_verdict_idle_home_keeps_watcher_exemption
+  test_health_verdict_idle_home_keeps_watcher_exemption \
+  test_input_swallowed_off_without_config \
+  test_input_swallowed_off_when_config_is_invalid \
+  test_input_swallowed_bound_expired_once \
+  test_input_swallowed_turn_started_in_bound \
+  test_input_swallowed_bound_expired_twice_pages \
+  test_input_swallowed_cleared_when_turn_starts \
+  test_input_swallowed_running_turn_never_swallowed \
+  test_input_swallowed_unknown_turn_never_pages
