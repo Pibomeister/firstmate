@@ -153,6 +153,8 @@ fm_supervisor_try_orca_recovery() {
 }
 
 # discover_supervisor_target: resolve the endpoint running firstmate. Priority:
+#   0. Nonce-bound Orca Codex successor proof, when fm-handoff-lib.sh is loaded.
+#      That library owns the binding; invalid proof returns 3 before overrides.
 #   1. FM_SUPERVISOR_TARGET env (explicit override) - uses the exact tmux target
 #      forms owned by bin/fm-backend.sh's fm_backend_target_exists header, a
 #      herdr "<session>:<pane-id>" target, or a T3 thread id (paired with
@@ -181,9 +183,10 @@ fm_supervisor_try_orca_recovery() {
 #   4d. TERM_PROGRAM=Orca + $ORCA_TERMINAL_HANDLE (fm_supervisor_in_orca) - the
 #      captain's Orca terminal handle.
 #   4e. One live local Orca terminal whose session root is in this process's
-#      ancestry (fm_supervisor_try_orca_recovery), when the env handle was
-#      stripped on an Orca home or under TERM_PROGRAM=Orca. Zero, ambiguous, or
-#      conflicting proof returns 3 and prints nothing.
+#      ancestry below any shared Codex daemon (fm_supervisor_try_orca_recovery),
+#      when the env handle was stripped on an Orca home or under TERM_PROGRAM=Orca.
+#      Zellij excludes recovery. Missing, unreadable, ambiguous, or conflicting
+#      proof returns 3 and prints nothing.
 #   5. On an Orca home (fm_supervisor_orca_refusal) - print nothing and return 3;
 #      the caller refuses with that function's reason.
 #   6. FM_SUPERVISOR_TARGET_DEFAULT - legacy tmux fallback (may not resolve if the
@@ -257,6 +260,7 @@ discover_supervisor_t3code_thread() {
 # of the target string so an explicit FM_SUPERVISOR_TARGET override still knows
 # which primitives (tmux, herdr, rex, hc, t3code, or orca) to dispatch through. Priority mirrors
 # discover_supervisor_target and bin/fm-backend.sh's fm_backend_detect:
+#   0. Nonce-bound successor proof as above - orca; invalid proof returns 3.
 #   1. FM_SUPERVISOR_BACKEND env (explicit override).
 #   2. $TMUX_PANE set - tmux.
 #   3. $HERDR_ENV=1 (with $HERDR_PANE_ID present) - herdr.
@@ -267,8 +271,8 @@ discover_supervisor_t3code_thread() {
 #   4c. A live T3 thread in this home - t3code (stderr quiet here; the target
 #      resolver reports an ambiguity once).
 #   4d. TERM_PROGRAM=Orca (with $ORCA_TERMINAL_HANDLE present) - orca.
-#   4e. The same proved Orca session as the target resolver - orca. A miss
-#      there returns 3, so the two resolvers cannot disagree.
+#   4e. The same Orca recovery rule as the target resolver - orca. Each call
+#      reads fresh proof and returns 3 if it cannot resolve one terminal.
 #   5. An Orca home - print nothing and return 3, matching the target resolver.
 #   6. FM_SUPERVISOR_BACKEND_DEFAULT (tmux) - matches the target fallback. Returns 1.
 discover_supervisor_backend() {

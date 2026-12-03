@@ -2,16 +2,27 @@
 # Shared verified-handoff contract. Callers source session-lock-lib and wake-lib.
 # Pending claim: state/.handoff-pending JSON version=1, nonce, handoff, sha256,
 # predecessor_pid/start, deadline (Unix seconds), successor (the launcher's
-# runtime choice and quota verdict, informational), and predecessor_backend/
-# predecessor_terminal (the predecessor's own endpoint, or null). Only the
-# owning predecessor creates it. The successor reads the document and calls
-# fm-handoff-ack.sh.
+# runtime choice and quota verdict, informational), successor_backend,
+# successor_harness, and predecessor_backend/predecessor_terminal (the
+# predecessor's own endpoint, or null). Only the owning predecessor creates it.
+# For orca:codex it holds .lock.acquire through launch and binds
+# successor_endpoint={terminal,pty,incarnation,pid,start} before releasing it.
+# The endpoint names the local, connected, writable Codex terminal in this
+# home and its one native Codex session process instance; a Node npm shim is
+# not a second session, and unrelated short-lived descendants need not survive.
+# A nonce-bound successor with a trusted Codex session id must revalidate the
+# full binding before using it as its terminal and lock anchor, even when its
+# tool shell descends from a shared daemon outside that terminal's ancestry.
+# Missing, replaced, ambiguous, conflicting, or unreadable proof refuses.
+# The successor reads the document and calls fm-handoff-ack.sh.
 # Ack: data/handoff-ack-<nonce>.json version=1, nonce, harness_pid, fm_lock_pid,
 # harness_start, terminal_handle, sha256, plus the claim's handoff and
 # predecessor fields for bin/fm-handoff-close.sh. fm_lock_pid is the proposed anchor;
 # it becomes authoritative only after fm-lock.sh validates it under .lock.acquire
-# and .fm-lease-command.lock and replaces the predecessor. An ack alone never
-# clears the Stop gate. Expired/nonmatching claims cannot transfer a live lock.
+# and .fm-lease-command.lock and replaces the predecessor. Endpoint publication
+# must name a supported backend and the ack's terminal before ownership commits;
+# failed publication rolls back the transfer. An ack alone never clears the
+# Stop gate. Expired/nonmatching claims cannot transfer a live lock.
 # The completed state/.handoff-successor carries pid, nonce, handoff, sha256,
 # and the same informational successor line.
 #

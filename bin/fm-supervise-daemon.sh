@@ -2138,12 +2138,8 @@ fm_super_main() {
   fi
 
   # --- auto-discover the supervisor BACKEND (tmux, herdr, rex, t3code, or orca)
-  # Priority: FM_SUPERVISOR_BACKEND override > $TMUX_PANE (tmux) > $HERDR_ENV=1
-  # (herdr) > TERM_PROGRAM=rex (rex) > a live T3 thread in this home (t3code) >
-  # TERM_PROGRAM=Orca (orca) > one proved Orca session when that handle is
-  # missing > refusal on an Orca home > tmux fallback. Resolved before the target below, since target discovery
-  # composes a herdr "<session>:<pane-id>" string using the same
-  # $HERDR_PANE_ID/$HERDR_SESSION markers this checks. Exporting the result
+  # bin/fm-supervisor-target-lib.sh owns discovery precedence and refusal.
+  # Resolve the backend before the target below. Exporting the result
   # into FM_SUPERVISOR_BACKEND makes inject_msg/pane_is_busy/pane_input_pending
   # (which read that env var) dispatch through the right backend without an
   # extra global thread-through.
@@ -2195,15 +2191,9 @@ fm_super_main() {
   fi
 
   # --- auto-discover the supervisor target (the endpoint running firstmate) ---
-  # Priority: FM_SUPERVISOR_TARGET override > $TMUX_PANE (tmux; inherited from
-  # the pane that launched the daemon, normally firstmate's own) >
-  # $HERDR_PANE_ID (herdr, composed into "<session>:<pane-id>") >
-  # $REX_SESSION/$REX_BLOCK (rex, composed into "<session-uuid>:<block-uuid>") >
-  # the live T3 thread in this home (t3code) > $ORCA_TERMINAL_HANDLE (orca) >
-  # one proved Orca session when that handle is missing >
-  # refusal on an Orca home > firstmate:0 fallback. Exporting
-  # the result into FM_SUPERVISOR_TARGET makes inject_msg (which reads that env
-  # var) use the discovered endpoint without an extra global.
+  # The same discovery owner resolves the target. Exporting the result into
+  # FM_SUPERVISOR_TARGET makes inject_msg (which reads that env var) use the
+  # discovered endpoint without an extra global.
   local discovered target_source resolved=1 target_rc=0
   discovered=$(discover_supervisor_target) || { target_rc=$?; resolved=0; }
   # Backend discovery refused an Orca home above unless an override named the

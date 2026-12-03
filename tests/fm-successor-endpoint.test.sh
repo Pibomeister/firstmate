@@ -51,7 +51,8 @@ cat > "$TMP_ROOT/ack.sh" <<'EOF'
 set -u
 export CLAUDE_CODE_SESSION_ID=${FM_LOCK_SESSION:?}
 export CLAUDE_PID=$$
-bash "$ROOT/bin/fm-handoff-ack.sh" "$FM_ACK_NONCE" "$FM_ACK_SHA" > "$FM_HOME/ack.out" 2>&1
+# This fixture has no launcher to publish a completion record for close.
+FM_HANDOFF_CLOSE_RECORD_WAIT_SECS=0 bash "$ROOT/bin/fm-handoff-ack.sh" "$FM_ACK_NONCE" "$FM_ACK_SHA" > "$FM_HOME/ack.out" 2>&1
 echo $? > "$FM_HOME/ack.rc"
 echo $$ > "$FM_HOME/succ.pid"
 touch "$FM_HOME/ack.ready"
