@@ -1,0 +1,46 @@
+1..43
+ok - test_lowercase_branch_matches_ticket
+ok - test_review_blocks_and_missing_patch_refuse
+ok - test_failed_merge_command_reads_back
+ok - test_failed_merge_without_helper_marker_reads_back
+ok - test_failed_merge_on_replaced_head_refuses
+ok - test_failed_merge_queue_needs_live_confirmation
+ok - test_gh_api_uses_canonical_host
+ok - test_absent_switch_refuses
+ok - test_absent_config_refuses
+ok - test_snapshot_allocation_emits_one_refusal
+ok - test_clean_head_merges_once
+ok - test_receipt_path_json_escaped
+ok - test_red_and_stop_refuse
+ok - test_red_path_and_rename_refuse
+ok - test_file_policy_uses_pinned_compare
+ok - test_policy_tool_failures_refuse
+ok - test_filename_control_character_refuses
+ok - test_live_base_tip_stays_bound
+ok - test_low_yellow_boundaries
+ok - test_head_pipeline_and_review_refuse
+ok - test_draft_hold_and_late_off_refuse
+ok - test_checks_and_attestation_refuse
+ok - test_receipt_hash_and_validation_use_same_bytes
+ok - test_record_hash_and_validation_use_same_bytes
+ok - test_receipt_parent_symlink_refuses
+ok - test_veto_and_diff_guard_refuse
+ok - test_non_sql_frontend_code_is_allowed
+ok - test_switch_contents_refuse
+ok - test_changed_file_enumeration_failure_refuses
+ok - test_graphql_string_variables
+ok - test_record_class_and_evidence_refuse
+ok - test_pr_shape_and_size_refuse
+ok - test_required_checks_refuse
+ok - test_pipeline_state_refuses
+ok - test_ci_readiness_binding_refuses
+ok - test_sqlite_output_is_headerless
+ok - test_no_mistakes_approval_reason_schema_floor
+ok - test_pipeline_toon_scalar_quoting
+ok - test_hold_comment_variants_refuse
+ok - test_red_path_case_insensitive
+ok - test_mid_gate_changes_refuse
+ok - test_config_replaced_after_validation_refuses
+ok - test_queued_merge_is_not_landed
+FM_TEST_COMPLETE
+PATH="$NODEDIR:$PATH" bash tests/fm-merge-gate.test.sh  30.78s user 36.04s system 37% cpu 2:58.52 total
