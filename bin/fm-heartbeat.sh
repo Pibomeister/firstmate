@@ -503,6 +503,7 @@ heartbeat_spawn_epoch() {  # <spawn-gen>
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
   local slug file m found='' spawn_epoch count=0
+  [[ "$1" != *[[:cntrl:]]* ]] || return 1
   spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
   slug=$(printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
   for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug"/*.jsonl; do

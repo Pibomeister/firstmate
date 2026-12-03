@@ -843,10 +843,12 @@ test_observes_exact_worktree_path_with_control_characters() {
   git -C "$original" -c user.name=Fixture -c user.email=fixture@example.invalid \
     commit --allow-empty -qm 'distinct checkout'
   alternate=$(git -C "$original" rev-parse HEAD)
+  git clone -q "$original" "$original-"
   spawn_gen="s$(date +%s).1.1"
   transcript=$(task_transcript "$home")
   mkdir -p "${transcript%/*}-"
-  touch "$transcript" "${transcript%/*}-/sess-exact.jsonl"
+  printf '%s\n' '{"type":"assistant","timestamp":"2026-10-30T11:59:00.123Z","message":{"usage":{"input_tokens":90000}}}' \
+    > "${transcript%/*}-/sess-dash.jsonl"
   endpoint=$'%7\n'
   touch "$home/state/.hash-$endpoint"
   jq --arg target "$target" --arg original "$original" --arg spawn_gen "$spawn_gen" --arg endpoint "$endpoint" '
@@ -859,10 +861,12 @@ test_observes_exact_worktree_path_with_control_characters() {
     "$home/canned-snapshot.json" > "$home/canned-snapshot.next"
   mv "$home/canned-snapshot.next" "$home/canned-snapshot.json"
 
-  publish "$home" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
   jq -e --arg expected "$expected" --arg alternate "$alternate" --arg endpoint "$endpoint" '
     ([.tasks[] | select(.id == "task-a") | .last_commit.sha] == [$expected])
-    and ([.tasks[] | select(.id == "task-a") | .session.id] == ["sess-exact"])
+    and ([.tasks[] | select(.id == "task-a") |
+      [.session.unknown,.last_turn.unknown,.last_output_time.unknown,.context_left.used_tokens.unknown]] ==
+      [[true,true,true,true]])
     and ([.tasks[] | select(.id == "task-b") | .last_commit.sha] == [$alternate])
     and ([.tasks[] | select(.id == "task-b") | [.terminal.target,.last_output_time.source]] ==
       [[$endpoint,"terminal"]])
