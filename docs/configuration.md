@@ -626,7 +626,10 @@ A ship or scout is detected two ways.
 A Claude worker's StopFailure hook, which `bin/fm-spawn.sh` installs, records the refusal for that turn end.
 For any runtime, the watcher also reads a refusal row the idle screen shows, except after a Claude turn end its hook already recorded as something else, and judges each screen once.
 On the first idle poll with either verdict, the watcher relaunches the worker in its same local copy, branch, and validation gates on the first eligible runtime in cyclic order after its current one, through `bin/fm-control.sh <id> relaunch`, with a note that carries the task's newest status events.
-It wakes firstmate with a check naming the switch, or why no runtime took over.
+It wakes firstmate with a check naming the runtime change, or why no runtime took over.
+After a relaunch it reads the new session's screen for a short settle window: a session waiting on a launch prompt, a usage-limit screen, an empty screen, or a boot spinner is reported as relaunched and waiting rather than as switched, and a session that ended at launch is reported as a failed move.
+If startup cannot be verified within the reading budget, it reports the session as relaunched with startup unverified and asks firstmate to check its terminal.
+A usage-limit screen is never reported with wording that tells a person to type into that pane.
 A captain-held, remote, finished, or deliberately stopped task is left alone, and each task allows 3 attempts an hour.
 The whole failover call, every relaunch included, ends strictly inside the watcher's stale grace, so a slow failover never makes the watcher itself look stopped.
 
@@ -752,7 +755,7 @@ A verdict from a worker or captain runtime that changed after screen capture is 
 - `waiting_on_human`, `auth`, `crashed`, a nudge that could not be delivered, and a screen judged `unsure` on two checks in a row each wake firstmate with one `check: <target> ...` notification; a captain waiting on its owner and an unknown result from unavailable Jev are recorded only.
 - `working`, `idle_done`, and a rule-recognized refusal do nothing.
 
-A failover that switched, found no eligible runtime, reached its attempt bound, or failed also wakes firstmate with one notification, and a failover lock held by another call is retried on the next check.
+A failover outcome also wakes firstmate with one notification under the [provider failover contract](#provider-failover-configfailover-order), and a failover lock held by another call is retried on the next check.
 
 Each check appends one row to `state/stall-watch.tsv` with its verdict, source, confidence, action, latency, and reported cost; per-target memory lives in `state/stall-watch/`.
 `bin/fm-stall-watch.sh check <task-id|captain> --dry-run` judges one target now without acting or recording, and `classify` judges a screen on stdin for evaluating recorded screens.
