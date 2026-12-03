@@ -5,35 +5,49 @@
 # Usage: FM_HOME=<absolute-home> fm-monitor-watchdog.sh
 #   run|status|manager-name|manager-status|render-launchd|render-systemd
 #
-# Restart budget is opt-in. config/monitor-watchdog restart-budget=on enables it.
+# Opt-in. config/monitor-watchdog restart-budget=on enables the restart budget.
 # Absent file or any other value keeps the one-second re-arm loop with no cap.
-# state/.monitor-watchdog-budget is count=<n> and window_start=<epoch>, rewritten
-# atomically. Delays for count 0..4 are 15, 30, 60, 120, 240 seconds (465 total).
-# The first arm is free. After each of those five delays the guard re-arms, and
-# only when the fifth delayed re-arm is also unhealthy does it report
+# Inline # comments in that file are honoured.
+#
+# Delays. state/.monitor-watchdog-budget is count=<n> and window_start=<epoch>,
+# rewritten atomically. Delays for count 0..4 are 15, 30, 60, 120, 240 seconds
+# (465 total). The first arm is free.
+#
+# Exhaustion. When the fifth delayed re-arm is also unhealthy the guard reports
 # outer-guard-restarts budget-exhausted through bin/fm-escalate.sh without --wake
-# and then write state/.monitor-watchdog-escalated (at= and reason=). A failed
-# send is not retried. A marker with no budget file expires from its at= after
-# 7200 seconds. budget_reset reports cleared, then removes the marker, then the
+# and then writes state/.monitor-watchdog-escalated (at= and reason=). A failed
+# send is not retried. Before a new exhaustion this process climbed to, or a
+# new persist hold, it reports cleared and then budget-exhausted so a leftover
+# open episode cannot suppress the page. A corrupt budget file is exhausted
+# with reason=corrupt unless a healthy watcher is already present, in which
+# case the file is dropped with no page. Recovery eligibility is cleared when
+# a marker is written or a hold begins. While idling on a marker the guard
+# prints a rate-limited log line and does not page or wake.
+#
+# Recovery. budget_reset reports cleared, then removes the marker, then the
 # budget file. A healthy watcher still resets the budget count and re-arm
-# eligibility when that cleared report fails; the marker stays until cleared
+# eligibility when that cleared report fails. The marker stays until cleared
 # succeeds, retried at most once per 60 seconds, and does not block re-arm,
-# including after an expired window. Before a new exhaustion this process
-# climbed to, or a new persist hold, the guard reports cleared and then
-# budget-exhausted so a leftover open episode cannot suppress the page.
-# Recovery eligibility is cleared when a marker is written or a hold begins.
-# A corrupt budget file is exhausted with reason=corrupt unless a
-# healthy watcher is already present, in which case the file is dropped with no
-# page. A save or marker write failure sets an in-process hold: the guard idles,
-# pages once per hold, prints at most once per 60 seconds, and clears the
-# hold on a healthy watcher or a process restart. A healthy watcher reports
-# cleared when that hold had paged. A directory at the budget path with a
-# healthy watcher does not hold or page. budget_reset does not remove a
-# directory at the budget path. A directory at the marker path is a write
-# failure. A window_start or marker at= at most 7200 seconds ahead of now is
-# kept. A start more than 7200 seconds ahead is elapsed. FM_TEST_SEAM=1
-# skips the backoff sleep unless FM_BUDGET_TEST_DELAY is set. FM_NOW pins fm_now
-# under that seam. FM_BUDGET_CLEAR_RETRY_SECS shortens the cleared retry.
+# including after an expired window. A marker with no budget file expires from
+# its at= after 7200 seconds.
+#
+# Persist failure. A save or marker write failure sets an in-process hold.
+# The guard idles, pages once per hold, prints at most once per 60 seconds,
+# and clears the hold on a healthy watcher or a process restart. A healthy
+# watcher reports cleared when that hold had paged. A directory at the budget
+# path with a healthy watcher does not hold or page. budget_reset does not
+# remove a directory at the budget path. A directory at the marker path is a
+# write failure. In hold mode the page rate follows how often the watcher flaps.
+#
+# Clock. A clock that jumps backward by at most 7200 seconds keeps state. A
+# window_start or marker at= at most 7200 seconds ahead of now is kept. A start
+# more than 7200 seconds ahead is elapsed.
+#
+# Test seams. FM_TEST_SEAM=1 skips the backoff sleep unless FM_BUDGET_TEST_DELAY
+# is set. FM_NOW pins fm_now. FM_BUDGET_CLEAR_RETRY_SECS shortens the cleared
+# retry. FM_BUDGET_SAVE_FAIL=1 or state/.budget-save-fail forces a save failure.
+# FM_BUDGET_REPORT_FAIL=<state> fails that report unless state/.budget-cleared-ok
+# exists. FM_BUDGET_CRASH_AT=after-report exits after the exhaustion report.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -233,6 +247,23 @@ budget_note() {
   echo "$msg" >&2
   BUDGET_NOTE_MSG=$msg
   BUDGET_NOTE_AT=$now
+}
+
+budget_idle_note() {
+  local now start=0 at until_at
+  now=$(fm_now) || now=0
+  now=$(budget_uint "$now") || now=0
+  if [ -n "$BUDGET_WINDOW_START" ]; then
+    start=$BUDGET_WINDOW_START
+  elif [ -f "$ESCALATED" ]; then
+    at=$(sed -n 's/^at=//p' "$ESCALATED" | head -n 1)
+    start=$(budget_uint "$at") || start=0
+  fi
+  if [ "$start" -eq 0 ]; then
+    start=$now
+  fi
+  until_at=$((start + BUDGET_WINDOW_SECS))
+  budget_note "watchdog: restart budget exhausted; idling until $until_at; remove state/.monitor-watchdog-escalated and state/.monitor-watchdog-budget to clear" rate
 }
 
 budget_delay_secs() {
@@ -532,11 +563,15 @@ budget_should_arm() {
       else
         budget_exhaust corrupt || true
       fi
+      if [ -f "$ESCALATED" ]; then
+        budget_idle_note
+      fi
       return 1
       ;;
   esac
   budget_expire_if_needed || return 1
   if [ -f "$ESCALATED" ] && [ -z "$BUDGET_RECOVERED" ]; then
+    budget_idle_note
     return 1
   fi
   return 0
@@ -632,6 +667,9 @@ watchdog_run() {
       continue
     fi
     CAPTURE=$(mktemp "$STATE/.monitor-watchdog-arm.XXXXXX") || return 1
+    # This child is never fire-and-forget: the service waits for its complete
+    # arm cycle and owns the next one. The watch lock still elects one watcher
+    # if a Stop-hook arm or supervision host is active at the same time.
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_WATCH_MANAGED_HOLD=1 \
       bash "$ARM" >"$CAPTURE" 2>&1 &
     CHILD=$!

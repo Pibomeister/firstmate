@@ -74,11 +74,9 @@ Any requirement on that loop is a dependency to confirm with its owner, not a cl
 - HB-13: The monitor's `watchdog_alert` in `bin/fm-monitor-watchdog.sh` is the one sender for watcher freshness, routed through the escalation gate under class `watcher-recovery-failed`, and no second path pages for the same signal.
 - The watchdog's heartbeat-age watcher gap is always status-only and never pages.
 - HB-14: The outer guard restarts under a budget with backoff.
-- The budget persists in the state marker `state/.monitor-watchdog-budget`, with `count` and `window_start`, so a service relaunch never resets it.
-- Exhaustion reports `budget-exhausted` first, then writes `state/.monitor-watchdog-escalated`; a later climb reports `cleared` and then `budget-exhausted` so a leftover open episode cannot suppress the page.
-- A marker with no budget file expires from `at=` after 7200 seconds, and a `window_start` or marker `at=` more than 7200 seconds ahead of now is treated as elapsed.
-- A corrupt budget file is exhausted with `reason=corrupt` and one page, unless a healthy watcher is already present.
-- A save or marker write failure idles on an in-process hold, pages once per hold, and rate-limits the message; a healthy watcher or a restart clears the hold, and a healthy watcher reports `cleared` when that hold had paged, and still resets the budget and re-arm eligibility if that report fails.
+- The budget persists in `state/.monitor-watchdog-budget` so a service relaunch never resets it.
+- Exhaustion reports `budget-exhausted` then writes `state/.monitor-watchdog-escalated`.
+- The marker can expire after the 7200 second window.
 - HB-15: Each layer is checked by exactly one layer above it, in the chain monitor unit, then watcher arm, then heartbeat, then watchdog.
 - `bin/fm-watchdog.sh` runs `fm-monitor-watchdog.sh manager-status` on each pass and folds a missing or disabled unit into `unknown` with the layer named.
 - When the watchdog is absent, session start runs the same check once.
@@ -190,11 +188,11 @@ No savings figure is stated until both windows exist.
 | HB-F5 | B gemini-argon | Heartbeat naming the lock session updates the captain record only when its writer runs inside the lock owner, and a writer outside the owner updates no terminal | HB-19, HB-20 |
 | F-HB-1 | FINAL opus-5-5 | Monitor `watchdog_alert` named as the one sender through the gate under class `watcher-recovery-failed`; watchdog gap always status-only and never pages | HB-13, Ownership |
 | F-HB-2 | FINAL opus-5-5 | Watchdog runs `manager-status` each pass and folds a missing unit into `unknown`; session start does the same when the watchdog is absent | HB-15, AT-HB-14 |
-| F-HB-3 | FINAL opus-5-5 | Restart budget persisted in a state marker; the service stays alive and idle while the marker exists | HB-14, AT-HB-11 |
+| F-HB-3 | FINAL opus-5-5 | Restart budget persisted in a state marker; the service stays alive and idle while the marker exists, and the marker can expire after the 7200 s window | HB-14, AT-HB-11 |
 | F-HB-4 | FINAL opus-5-5 | `none` with no open work and no away record reports `ok` (idle); open work defined as `fm_health_open_work` with no secondmate exclusion | HB-8, AT-HB-10 |
 | F-HB-5 | FINAL opus-5-5 | Same-session provenance required for endpoint comparison and parent-record precedence during a mismatch | HB-20, AT-HB-15, AT-HB-16 |
 
 Status: FINAL.
 HB-14 is present in `bin/fm-monitor-watchdog.sh` when `config/monitor-watchdog` has `restart-budget=on` (default off).
-The first arm is free, five delayed re-arms run, report happens before the marker, and a persist failure idles in-process with one page.
+The script header owns the delays, window, files, and escalation path.
 Every BLOCKING finding from both Stage 2 reviews and the FINAL opus-5-5 review is closed above.
