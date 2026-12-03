@@ -411,6 +411,17 @@ test_pipeline_state_refuses() {
   expect_refusal "$dir" 'merge review not configured' 'merge review not configured'
 }
 
+test_pipeline_toon_scalar_quoting() {
+  local dir; dir=$(make_case pipeline-unquoted-id)
+  sed 's/^  id: "run-1"$/  id: run-1/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  run_gate "$dir" || fail "unquoted run ID should pass: $(cat "$dir/output")"
+  pass 'unquoted TOON run ID binds to the same run'
+  dir=$(make_case pipeline-quoted-head)
+  sed "s/^  head_sha: $HEAD\$/  head_sha: \"$HEAD\"/" "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  run_gate "$dir" || fail "quoted head SHA should pass: $(cat "$dir/output")"
+  pass 'quoted TOON head SHA binds to the same commit'
+}
+
 test_hold_comment_variants_refuse() {
   local dir body i=0
   for body in 'Hold.' 'HOLD!' 'hold: waiting on QA' '/hold' 'Please hold' 'Putting this on hold'; do
@@ -547,6 +558,7 @@ fm_test_run \
   test_pr_shape_and_size_refuse \
   test_required_checks_refuse \
   test_pipeline_state_refuses \
+  test_pipeline_toon_scalar_quoting \
   test_hold_comment_variants_refuse \
   test_red_path_case_insensitive \
   test_mid_gate_changes_refuse \

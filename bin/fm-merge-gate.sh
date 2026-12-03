@@ -235,11 +235,14 @@ while IFS= read -r name; do
 done < <(jq -r '.checks[]' "$CONFIG_READ")
 
 pipeline=$(no-mistakes axi status --run "$RUN_ID" 2>/dev/null) || refuse 'no-mistakes run unreadable'
-printf '%s\n' "$pipeline" | grep -Fqx "  id: \"$RUN_ID\"" || refuse 'foreign pipeline run'
-printf '%s\n' "$pipeline" | grep -Fqx "  branch: $TASK_BRANCH" || refuse 'pipeline bound to another task branch'
-printf '%s\n' "$pipeline" | grep -Fqx "  head_sha: $HEAD" || refuse 'pipeline at another head'
-printf '%s\n' "$pipeline" | grep -Fqx "  pr: \"$PR_URL\"" || refuse 'pipeline for another PR'
-printf '%s\n' "$pipeline" | grep -Fqx '  status: completed' || refuse 'pipeline not complete'
+pipeline_field_equals() {
+  printf '%s\n' "$pipeline" | grep -Fqx -e "  $1: $2" -e "  $1: \"$2\""
+}
+pipeline_field_equals id "$RUN_ID" || refuse 'foreign pipeline run'
+pipeline_field_equals branch "$TASK_BRANCH" || refuse 'pipeline bound to another task branch'
+pipeline_field_equals head_sha "$HEAD" || refuse 'pipeline at another head'
+pipeline_field_equals pr "$PR_URL" || refuse 'pipeline for another PR'
+pipeline_field_equals status completed || refuse 'pipeline not complete'
 printf '%s\n' "$pipeline" | grep -Fqx 'outcome: checks-passed' || refuse 'pipeline outcome not clean'
 printf '%s\n' "$pipeline" | grep -Eq '^  findings: .*awaiting' && refuse 'pipeline has unresolved findings'
 NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
