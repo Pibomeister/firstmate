@@ -22,6 +22,7 @@ make_case() {
 {"schema":"fm-merge-gate-config.v1","repository":"example/repo","ticket_prefix":"TKT","base_branch":"main","closing_keyword":"Closes","check_app_id":42,"checks":["ci","integration"],"red_paths":["(^|/)auth/","billing"],"allowed_paths":["^ui/.*\\.css$","^docs/.*\\.md$"],"green_max_lines":400,"green_max_files":10,"yellow_max_lines":100,"yellow_max_files":3}
 JSON
   cp "$GATE" "$dir/bin/fm-merge-gate.sh" || fail "$name: gate is missing"
+  cp "$ROOT/bin/fm-merge-gate-preconditions.sh" "$dir/bin/" || fail "$name: shared preconditions are missing"
   cat > "$dir/bin/fm-merge-review.sh" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = covers ]; then [ ! -e "$FM_TEST_CASE/review-unconfigured" ]; exit; fi
@@ -39,7 +40,7 @@ SH
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_CASE/merge-calls"
 printf '%s\n' "$@" > "$FM_TEST_CASE/merge-argv"
-printf '%s\n' "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" > "$FM_TEST_CASE/merge-env"
+printf '%s\n' "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256:-}" > "$FM_TEST_CASE/merge-env"
 if [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
   echo 'gh: merge request failed' >&2
   echo "actionable: the merge command for $2 failed, but the pull request reads back as state=MERGED, merged=true, isInMergeQueue=false" >&2
@@ -280,7 +281,7 @@ test_clean_head_merges_once() {
   run_gate "$dir" || fail "clean: $(cat "$dir/output")"
   [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail 'clean: expected one merge call'
   [ "$(cat "$dir/merge-argv")" = "$(printf '%s\n' task-1 "$URL" --expected-head "$HEAD")" ] || fail 'clean: merge helper arguments were not separate and pinned'
-  [ "$(cat "$dir/merge-env")" = "$(printf '%s\n' main "$BASE_HEAD" run-1 fm/TKT-1-colors)" ] || fail 'clean: helper did not receive bound base and run evidence'
+  [ "$(cat "$dir/merge-env")" = "$(printf '%s\n' main "$BASE_HEAD" run-1 fm/TKT-1-colors "$dir/home/data/task-1/verify.json" "$(shasum -a 256 "$dir/home/data/task-1/verify.json" | awk '{print $1}')")" ] || fail 'clean: helper did not receive bound base, run and receipt evidence'
   grep -q '^merge-gate: merged ' "$dir/output" || fail 'clean: missing merged verdict'
   pass "${FUNCNAME[0]}"
 }

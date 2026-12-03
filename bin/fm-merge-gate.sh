@@ -63,6 +63,8 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=bin/fm-merge-gate-preconditions.sh
+. "$SCRIPT_DIR/fm-merge-gate-preconditions.sh"
 FM_HOME=${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}
 HANDOFF="$FM_HOME/data/bug-bot/handoff"
 CONFIG="$FM_HOME/config/merge-gate.json"
@@ -114,7 +116,6 @@ PR_REPO=${REPO#*/}
 PREFIX=$(jq -r .ticket_prefix "$CONFIG_READ")
 BASE_BRANCH=$(jq -r .base_branch "$CONFIG_READ")
 CLOSE_WORD=$(jq -r .closing_keyword "$CONFIG_READ")
-CHECK_APP=$(jq -r .check_app_id "$CONFIG_READ")
 [[ "$TICKET_ID" =~ ^${PREFIX}-[0-9]+$ ]] || refuse 'invalid ticket ID'
 PR_PREFIX="https://github.com/$REPO/pull/"
 case "$PR_URL" in "$PR_PREFIX"*) PR_NUMBER=${PR_URL#"$PR_PREFIX"} ;; *) refuse 'PR outside configured repository' ;; esac
@@ -124,20 +125,9 @@ case "$PR_URL" in "$PR_PREFIX"*) PR_NUMBER=${PR_URL#"$PR_PREFIX"} ;; *) refuse '
 
 switch_path="$HANDOFF/automerge"
 record_path="$HANDOFF/merge/$TICKET_ID.json"
-read_switch() {
-  local encoded
-  [ -f "$switch_path" ] && [ ! -L "$switch_path" ] || refuse 'automerge off or unreadable'
-  encoded=$(base64 < "$switch_path") || refuse 'automerge unreadable'
-  # These are the exact bytes for each value, with or without one newline.
-  case "$encoded" in
-    Z3JlZW4= | Z3JlZW4K) printf green ;;
-    Z3JlZW4seWVsbG93 | Z3JlZW4seWVsbG93Cg==) printf green,yellow ;;
-    b2Zm | b2ZmCg==) refuse 'automerge off' ;;
-    *) refuse 'invalid automerge switch' ;;
-  esac
-}
-
-switch=$(read_switch)
+fm_merge_gate_read_switch "$switch_path" || refuse "$(fm_merge_gate_error)"
+switch=$FM_MERGE_GATE_SWITCH
+[ "$switch" != off ] || refuse 'automerge off'
 [ -f "$record_path" ] && [ ! -L "$record_path" ] || refuse 'missing merge record'
 RECORD_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-record.XXXXXX" 2>/dev/null) || refuse 'merge record snapshot unavailable'
 cp "$record_path" "$RECORD_READ" 2>/dev/null || refuse 'merge record unreadable'
@@ -272,22 +262,7 @@ while IFS= read -r encoded; do
 done <<< "$encoded_files"
 [ "$inspected" -eq "$FILE_COUNT" ] || refuse 'pinned comparison file count changed'
 
-check_names=$(jq -r '.checks[]' "$CONFIG_READ") || refuse 'required checks unreadable'
-check_count=$(jq '.checks | length' "$CONFIG_READ") || refuse 'required checks unreadable'
-read_required_checks() {
-  local checks name inspected_checks=0
-  checks=$(api_read "/repos/$REPO/commits/$HEAD/check-runs?per_page=100") || refuse 'check-runs read failed'
-  printf '%s' "$checks" | jq -e '.total_count == (.check_runs | length) and .total_count <= 100' >/dev/null 2>&1 || refuse 'incomplete check-run list'
-  while IFS= read -r name; do
-    printf '%s' "$checks" | jq -e --arg name "$name" --arg head "$HEAD" --argjson app "$CHECK_APP" '
-      [.check_runs[] | select(.name == $name and .head_sha == $head and .app.id == $app)]
-      | length > 0 and (max_by(.id) | .status == "completed" and .conclusion == "success")
-    ' >/dev/null 2>&1 || refuse "required check $name not green at head"
-    inspected_checks=$((inspected_checks + 1))
-  done <<< "$check_names"
-  [ "$inspected_checks" -eq "$check_count" ] || refuse 'required checks incomplete'
-}
-read_required_checks
+fm_merge_gate_required_checks "$REPO" "$HEAD" "$CONFIG_READ" || refuse "$(fm_merge_gate_error)"
 
 pipeline=$(no-mistakes axi status --run "$RUN_ID" 2>/dev/null) || refuse 'no-mistakes run unreadable'
 pipeline_field_equals() {
@@ -303,22 +278,7 @@ NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
 sqlite_read() { sqlite3 -readonly -batch -noheader -separator '|' -init /dev/null "$NM_DB" "$1"; }
 sqlite_read 'SELECT approval_reason FROM step_results LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ approval_reason capability required'
 sqlite_read 'SELECT ci_ready_at, last_pushed_at, last_pushed_sha, review_approved_head_sha FROM runs LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ CI readiness capability required'
-check_pipeline_evidence() {
-  local evidence ready count ci_running unfinished waived
-  evidence=$(sqlite_read "SELECT
-    (SELECT count(*) FROM runs WHERE id = '$RUN_ID' AND status = 'running' AND branch = '$TASK_BRANCH' AND head_sha = '$HEAD' AND pr_url = '$PR_URL' AND review_approved_head_sha = '$HEAD' AND last_pushed_sha = '$HEAD' AND last_pushed_at > 0 AND ci_ready_at >= last_pushed_at),
-    count(*),
-    coalesce(sum(step_name = 'ci' AND status = 'running'), 0),
-    coalesce(sum(step_name != 'ci' AND status != 'completed'), 0),
-    coalesce(sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != ''), 0)
-    FROM step_results WHERE run_id = '$RUN_ID'" 2>/dev/null) || refuse 'no-mistakes step records unreadable'
-  case "$evidence" in '' | *$'\n'*) refuse 'no-mistakes step records unreadable' ;; esac
-  IFS='|' read -r ready count ci_running unfinished waived <<< "$evidence"
-  [ "$ready" = 1 ] || refuse 'pipeline not CI-ready at head'
-  [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -ge 9 ] || refuse 'pipeline steps incomplete or waived'
-  [ "$ci_running|$unfinished|$waived" = '1|0|0' ] || refuse 'pipeline steps incomplete or waived'
-}
-check_pipeline_evidence
+fm_merge_gate_pipeline_evidence "$NM_DB" "$RUN_ID" "$TASK_BRANCH" "$HEAD" "$PR_URL" || refuse "$(fm_merge_gate_error)"
 
 "$SCRIPT_DIR/fm-merge-review.sh" covers "$PR_URL" >/dev/null 2>&1 || refuse 'merge review not configured'
 read_merge_review() {
@@ -332,40 +292,30 @@ read_merge_review() {
 }
 read_merge_review
 
-read_vetoes() {
-  local reviews comments inline
-  reviews=$(api_read "$PR_API/reviews?per_page=100") || return 1
-  comments=$(api_read "/repos/$REPO/issues/$PR_NUMBER/comments?per_page=100") || return 1
-  inline=$(api_read "$PR_API/comments?per_page=100") || return 1
-  printf '%s' "$reviews" | jq -e 'type == "array" and length < 100 and all(.user.type == "Bot" or (.state != "CHANGES_REQUESTED" and ((.body // "") | test("\\bhold\\b"; "i") | not)))' >/dev/null 2>&1 || return 1
-  printf '%s\n%s' "$comments" "$inline" | jq -e -s 'length == 2 and all(type == "array" and length < 100 and all((.user.type == "Bot") or ((.body // "") | test("\\bhold\\b"; "i") | not)))' >/dev/null 2>&1 || return 1
-}
-read_vetoes || refuse 'human review or hold veto'
-
-read_required_checks
+fm_merge_gate_vetoes "$REPO" "$PR_NUMBER" || refuse "$(fm_merge_gate_error)"
 read_merge_review
 
 # The final local read closes the check/merge gap for switch, class and veto
 # changes that occur during the expensive evidence reads. GitHub still owns the
 # final head race through --expected-head and --match-head-commit.
-now=$(read_switch)
+fm_merge_gate_read_switch "$switch_path" || refuse "$(fm_merge_gate_error)"
+now=$FM_MERGE_GATE_SWITCH
+[ "$now" != off ] || refuse 'automerge off'
 [ "$now" = "$switch" ] || refuse 'automerge changed during gate'
 [ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
 [ "$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed during gate'
 pr=$(api_read "$PR_API") || refuse 'final PR read failed'
 printf '%s' "$pr" | pr_shape || refuse 'final PR head, shape, or hold changed'
-read_vetoes || refuse 'final human review or hold veto'
 read_live_base_tip
-now=$(read_switch)
-[ "$now" = "$switch" ] || refuse 'automerge changed before merge'
-[ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
-[ "$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
-[ "$(shasum -a 256 "$VERIFY_FILE" 2>/dev/null | awk '{print $1}')" = "$VERIFY_HASH" ] || refuse 'verify receipt changed before merge'
-check_pipeline_evidence
+fm_merge_gate_pre_submit "$switch_path" "$switch" "$CONFIG" "$CONFIG_HASH" \
+  "$record_path" "$record_hash" "$VERIFY_FILE" "$VERIFY_HASH" "$REPO" \
+  "$PR_NUMBER" "$HEAD" "$NM_DB" "$RUN_ID" "$TASK_BRANCH" "$PR_URL" \
+  || refuse "$(fm_merge_gate_error)"
 merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
   FM_PR_MERGE_AUTOMERGE_RECORD="$record_path" FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$record_hash" \
+  FM_PR_MERGE_AUTOMERGE_VERIFY_FILE="$VERIFY_FILE" FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256="$VERIFY_HASH" \
   FM_PR_MERGE_AUTOMERGE_BASE_BRANCH="$BASE_BRANCH" FM_PR_MERGE_AUTOMERGE_BASE_SHA="$BASE_SHA" \
   FM_PR_MERGE_AUTOMERGE_RUN_ID="$RUN_ID" FM_PR_MERGE_AUTOMERGE_TASK_BRANCH="$TASK_BRANCH" \
   "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>&1) || merge_status=$?

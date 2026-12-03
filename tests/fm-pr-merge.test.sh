@@ -240,6 +240,19 @@ case "${1:-} ${2:-}" in
         if [ -f "$view_dir/automerge-run-cancel-after-view" ]; then
           sqlite3 "$NM_HOME/state.sqlite" "UPDATE runs SET status='cancelled' WHERE id='run-1'"
         fi
+        if [ -f "$view_dir/automerge-receipt-after-view" ]; then
+          printf 'changed\n' >> "$view_dir/home/data/task-x1/verify.json"
+        fi
+        if [ -f "$view_dir/automerge-config-after-view" ]; then
+          printf 'changed\n' >> "$view_dir/home/config/merge-gate.json"
+        fi
+        if [ -f "$view_dir/automerge-check-neutral-after-view" ]; then
+          jq '.check_runs[0].conclusion="neutral"' "$view_dir/github-runs.json" > "$view_dir/runs.tmp"
+          mv "$view_dir/runs.tmp" "$view_dir/github-runs.json"
+        fi
+        if [ -f "$view_dir/automerge-human-hold-after-view" ]; then
+          printf '[{"body":"hold","user":{"type":"User"}}]\n' > "$view_dir/github-comments.json"
+        fi
         if [ -f "$view_dir/github-head-after-view" ]; then
           cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
           rm -f "$view_dir/github-head-after-view"
@@ -319,6 +332,18 @@ case "${1:-} ${2:-}" in
     # The required-check reads: the branch itself, and its rules read without
     # the merge-queue filter the queue reader below applies.
     case " $* " in
+      *" /repos/"*"/commits/"*"/check-runs"*)
+        cat "$FM_TEST_GH_RUNS"
+        exit $? ;;
+      *" /repos/"*"/pulls/"*"/reviews?"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-reviews.json"
+        exit $? ;;
+      *" /repos/"*"/issues/"*"/comments?"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-comments.json"
+        exit $? ;;
+      *" /repos/"*"/pulls/"*"/comments?"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-inline.json"
+        exit $? ;;
       *" repos/"*"/compare/"*)
         view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
         [ ! -e "$view_dir/review-compare-fail" ] || exit 1
@@ -371,6 +396,24 @@ case "${1:-} ${2:-}" in
           exit 1
         fi
         cat "$FM_TEST_GH_BRANCH"
+        view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+        branch_reads=$(($(cat "$view_dir/branch-reads" 2>/dev/null || echo 0) + 1))
+        printf '%s\n' "$branch_reads" > "$view_dir/branch-reads"
+        if [ "$branch_reads" -ge 2 ] && [ -f "$view_dir/automerge-flip-during-base-tip" ]; then
+          case $(cat "$view_dir/automerge-flip-during-base-tip") in
+            receipt) printf 'changed\n' >> "$view_dir/home/data/task-x1/verify.json" ;;
+            switch) printf 'off\n' > "$view_dir/home/data/bug-bot/handoff/automerge" ;;
+            config) printf 'changed\n' >> "$view_dir/home/config/merge-gate.json" ;;
+            record) printf 'changed\n' >> "$view_dir/home/data/bug-bot/handoff/merge/TKT-1.json" ;;
+            check) jq '.check_runs[0].conclusion="neutral"' "$view_dir/github-runs.json" > "$view_dir/runs.tmp" && mv "$view_dir/runs.tmp" "$view_dir/github-runs.json" ;;
+            hold) printf '[{"body":"hold","user":{"type":"User"}}]\n' > "$view_dir/github-comments.json" ;;
+            run) sqlite3 "$NM_HOME/state.sqlite" "UPDATE runs SET status='cancelled' WHERE id='run-1'" ;;
+          esac
+          rm "$view_dir/automerge-flip-during-base-tip"
+        fi
+        if [ -f "$view_dir/automerge-switch-off-during-base-tip" ]; then
+          printf 'off\n' > "$view_dir/home/data/bug-bot/handoff/automerge"
+        fi
         exit 0
         ;;
     esac
@@ -2879,12 +2922,19 @@ test_expected_head_matching_reaches_each_forge() {
 }
 
 prepare_automerge_case() {
-  local case_dir=$1 head=$2 base_sha
+  local case_dir=$1 head=$2 base_sha receipt_hash
   add_gh_mocks "$case_dir" "$head"
-  mkdir -p "$case_dir/home/data/bug-bot/handoff/merge" "$case_dir/nm"
+  mkdir -p "$case_dir/home/data/bug-bot/handoff/merge" "$case_dir/home/data/task-x1" "$case_dir/nm"
   printf 'green\n' > "$case_dir/home/data/bug-bot/handoff/automerge"
-  printf '{}\n' > "$case_dir/home/config/merge-gate.json"
-  printf '{"task_id":"task-x1","head_sha":"%s","pipeline_run":"run-1"}\n' "$head" > "$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  printf '{"schema":"fm-merge-gate-config.v1","repository":"example/repo","check_app_id":42,"checks":["ci"]}\n' > "$case_dir/home/config/merge-gate.json"
+  printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$head" > "$case_dir/home/data/task-x1/verify.json"
+  receipt_hash=$(shasum -a 256 "$case_dir/home/data/task-x1/verify.json" | awk '{print $1}')
+  printf '{"task_id":"task-x1","head_sha":"%s","pipeline_run":"run-1","verify_receipt":"%s","verify_sha256":"%s"}\n' \
+    "$head" "$case_dir/home/data/task-x1/verify.json" "$receipt_hash" > "$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  printf '{"total_count":1,"check_runs":[{"id":1,"name":"ci","head_sha":"%s","status":"completed","conclusion":"success","app":{"id":42}}]}\n' "$head" > "$case_dir/github-runs.json"
+  printf '[]\n' > "$case_dir/github-reviews.json"
+  printf '[]\n' > "$case_dir/github-comments.json"
+  printf '[]\n' > "$case_dir/github-inline.json"
   base_sha=$(git -C "$case_dir/wt" rev-parse origin/main)
   sqlite3 "$case_dir/nm/state.sqlite" "CREATE TABLE runs (id TEXT, status TEXT, branch TEXT, head_sha TEXT, pr_url TEXT, review_approved_head_sha TEXT, last_pushed_sha TEXT, last_pushed_at INTEGER, ci_ready_at INTEGER);
     INSERT INTO runs VALUES ('run-1','running','fm/TKT-1-colors','$head','https://github.com/example/repo/pull/201','$head','$head',100,200);
@@ -2897,9 +2947,10 @@ prepare_automerge_case() {
 }
 
 run_automerge_case() {
-  local case_dir=$1 head=$2 config record base_sha
+  local case_dir=$1 head=$2 config record receipt base_sha
   config="$case_dir/home/config/merge-gate.json"
   record="$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  receipt="$case_dir/home/data/task-x1/verify.json"
   base_sha=$(git -C "$case_dir/wt" rev-parse origin/main)
   NM_HOME="$case_dir/nm" \
     FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
@@ -2908,6 +2959,8 @@ run_automerge_case() {
     FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$(shasum -a 256 "$config" | awk '{print $1}')" \
     FM_PR_MERGE_AUTOMERGE_RECORD="$record" \
     FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$(shasum -a 256 "$record" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_VERIFY_FILE="$receipt" \
+    FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256="$(shasum -a 256 "$receipt" | awk '{print $1}')" \
     FM_PR_MERGE_AUTOMERGE_BASE_BRANCH=main \
     FM_PR_MERGE_AUTOMERGE_BASE_SHA="$base_sha" \
     FM_PR_MERGE_AUTOMERGE_RUN_ID=run-1 \
@@ -2923,7 +2976,8 @@ test_automerge_helper_boundary_refuses_stale_evidence() {
   run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "automerge boundary clean case: $(cat "$case_dir/stderr")"
   assert_grep 'pr merge' "$case_dir/gh.log" 'clean automerge boundary did not submit a merge'
-  for kind in retarget base-tip switch-extra-newline run-cancel wrong-landed-head; do
+  for kind in retarget base-tip switch-extra-newline run-cancel receipt switch-during-base \
+    config-during-base record-during-base check-neutral human-hold run-during-base wrong-landed-head; do
     case_dir=$(make_case "automerge-boundary-$kind")
     prepare_automerge_case "$case_dir" "$head"
     case "$kind" in
@@ -2931,14 +2985,29 @@ test_automerge_helper_boundary_refuses_stale_evidence() {
       base-tip) touch "$case_dir/automerge-base-tip-after-view" ;;
       switch-extra-newline) touch "$case_dir/automerge-switch-extra-newline-after-view" ;;
       run-cancel) touch "$case_dir/automerge-run-cancel-after-view" ;;
+      receipt) printf 'receipt\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      switch-during-base) printf 'switch\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      config-during-base) printf 'config\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      record-during-base) printf 'record\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      check-neutral) printf 'check\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      human-hold) printf 'hold\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      run-during-base) printf 'run\n' > "$case_dir/automerge-flip-during-base-tip" ;;
       wrong-landed-head) printf '%s\n' cccccccccccccccccccccccccccccccccccccccc > "$case_dir/github-landed-head" ;;
     esac
     set +e
     run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
     rc=$?
     set -e
-    expect_code 1 "$rc" "$kind must refuse in automerge pre-submission or outcome check"
-    case "$kind" in wrong-landed-head) ;; *) assert_no_grep 'pr merge' "$case_dir/gh.log" "$kind reached forge submission" ;; esac
+    [ "$rc" -eq 1 ] || fail "$kind must refuse in automerge pre-submission or outcome check: exit=$rc stderr=$(cat "$case_dir/stderr")"
+    case "$kind" in
+      wrong-landed-head)
+        assert_grep 'pr merge' "$case_dir/gh.log" 'wrong-head fixture never reached forge submission'
+        assert_grep 'merged head differs from reviewed head' "$case_dir/stderr" 'wrong-head fixture refused before the landed-head check' ;;
+      *) assert_no_grep 'pr merge' "$case_dir/gh.log" "$kind reached forge submission" ;;
+    esac
+    if [ -e "$case_dir/automerge-flip-during-base-tip" ]; then
+      fail "$kind did not flip evidence during the helper base-tip read"
+    fi
   done
   pass 'bug-bot automerge helper rechecks base, switch, run and landed head'
 }
@@ -2956,64 +3025,36 @@ test_automerge_boundary_does_not_change_ordinary_merge() {
 }
 
 test_automerge_switch_off_during_helper_preflight_refuses() {
-  local case_dir old rc config record
-  old=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  local case_dir head rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   case_dir=$(make_case automerge-switch-off)
-  mkdir -p "$case_dir/wt" "$case_dir/home/data/bug-bot/handoff/merge"
-  add_gh_mocks "$case_dir" "$old"
-  printf 'green\n' > "$case_dir/home/data/bug-bot/handoff/automerge"
-  config="$case_dir/home/config/merge-gate.json"
-  record="$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
-  printf '{}\n' > "$config"
-  printf '{}\n' > "$record"
+  prepare_automerge_case "$case_dir" "$head"
   touch "$case_dir/automerge-off-after-view"
   set +e
-  FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
-    FM_PR_MERGE_AUTOMERGE_EXPECTED=green \
-    FM_PR_MERGE_AUTOMERGE_CONFIG="$config" \
-    FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$(shasum -a 256 "$config" | awk '{print $1}')" \
-    FM_PR_MERGE_AUTOMERGE_RECORD="$record" \
-    FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$(shasum -a 256 "$record" | awk '{print $1}')" \
-    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 \
-      --expected-head "$old" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
   expect_code 1 "$rc" 'automerge off during preflight must refuse'
   assert_grep 'automerge switch changed before forge submission' "$case_dir/stderr" \
     "automerge switch refusal must name the reason: $(cat "$case_dir/stderr")"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    'automerge switch off must prevent forge submission'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'automerge switch off must prevent forge submission'
   pass 'automerge switch off during helper preflight refuses before forge submission'
 }
 
 test_automerge_record_change_during_helper_preflight_refuses() {
-  local case_dir old rc config record
-  old=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  local case_dir head rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   case_dir=$(make_case automerge-record-change)
-  mkdir -p "$case_dir/wt" "$case_dir/home/data/bug-bot/handoff/merge"
-  add_gh_mocks "$case_dir" "$old"
-  printf 'green\n' > "$case_dir/home/data/bug-bot/handoff/automerge"
-  config="$case_dir/home/config/merge-gate.json"
-  record="$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
-  printf '{}\n' > "$config"
-  printf '{}\n' > "$record"
+  prepare_automerge_case "$case_dir" "$head"
   touch "$case_dir/automerge-record-after-view"
   set +e
-  FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
-    FM_PR_MERGE_AUTOMERGE_EXPECTED=green \
-    FM_PR_MERGE_AUTOMERGE_CONFIG="$config" \
-    FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$(shasum -a 256 "$config" | awk '{print $1}')" \
-    FM_PR_MERGE_AUTOMERGE_RECORD="$record" \
-    FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$(shasum -a 256 "$record" | awk '{print $1}')" \
-    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 \
-      --expected-head "$old" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
   expect_code 1 "$rc" 'automerge record change during preflight must refuse'
   assert_grep 'merge record changed before forge submission' "$case_dir/stderr" \
     'automerge record refusal must name the reason'
-  assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    'automerge record change must prevent forge submission'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'automerge record change must prevent forge submission'
   pass 'automerge record change during helper preflight refuses before forge submission'
 }
 

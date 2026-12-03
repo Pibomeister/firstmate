@@ -257,6 +257,8 @@ case "${1:-}" in
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-merge-gate-preconditions.sh
+. "$SCRIPT_DIR/fm-merge-gate-preconditions.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -2029,30 +2031,12 @@ case "$PROVIDER" in
         green | green,yellow) ;;
         *) echo 'error: bug-bot automerge expected value is invalid' >&2; exit 1 ;;
       esac
-      switch_bytes=$(base64 < "$FM_PR_MERGE_AUTOMERGE_SWITCH" 2>/dev/null) || { echo 'error: bug-bot automerge switch unreadable before forge submission' >&2; exit 1; }
-      expected_bytes=$(printf '%s' "$FM_PR_MERGE_AUTOMERGE_EXPECTED" | base64)
-      expected_newline_bytes=$(printf '%s\n' "$FM_PR_MERGE_AUTOMERGE_EXPECTED" | base64)
-      if [ "$switch_bytes" != "$expected_bytes" ] && [ "$switch_bytes" != "$expected_newline_bytes" ]; then
-        echo 'error: bug-bot automerge switch changed before forge submission' >&2
-        exit 1
-      fi
-      if [ "${FM_PR_MERGE_AUTOMERGE_CONFIG:-}" != "$FM_HOME/config/merge-gate.json" ] \
-        || [ ! -f "$FM_PR_MERGE_AUTOMERGE_CONFIG" ] \
-        || [ -L "$FM_PR_MERGE_AUTOMERGE_CONFIG" ] \
-        || [ "$(shasum -a 256 "$FM_PR_MERGE_AUTOMERGE_CONFIG" | awk '{print $1}')" != "${FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256:-}" ]; then
-        echo 'error: bug-bot merge config changed before forge submission' >&2
-        exit 1
-      fi
+      [ "${FM_PR_MERGE_AUTOMERGE_CONFIG:-}" = "$FM_HOME/config/merge-gate.json" ] \
+        || { echo 'error: bug-bot merge config path is invalid' >&2; exit 1; }
       case "${FM_PR_MERGE_AUTOMERGE_RECORD:-}" in
         "$FM_HOME/data/bug-bot/handoff/merge/"*.json) ;;
         *) echo 'error: bug-bot merge record path is invalid' >&2; exit 1 ;;
       esac
-      if [ ! -f "$FM_PR_MERGE_AUTOMERGE_RECORD" ] \
-        || [ -L "$FM_PR_MERGE_AUTOMERGE_RECORD" ] \
-        || [ "$(shasum -a 256 "$FM_PR_MERGE_AUTOMERGE_RECORD" | awk '{print $1}')" != "${FM_PR_MERGE_AUTOMERGE_RECORD_SHA256:-}" ]; then
-        echo 'error: bug-bot merge record changed before forge submission' >&2
-        exit 1
-      fi
       [[ "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
         && [[ "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
         && [[ "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" =~ ^[A-Za-z0-9-]+$ ]] \
@@ -2072,24 +2056,21 @@ case "$PROVIDER" in
         || { echo 'error: bug-bot base branch unreadable before forge submission' >&2; exit 1; }
       [ "$base_tip" = "$FM_PR_MERGE_AUTOMERGE_BASE_SHA" ] \
         || { echo 'error: bug-bot base tip changed before forge submission' >&2; exit 1; }
-      record_run=$(jq -r '.pipeline_run // empty' "$FM_PR_MERGE_AUTOMERGE_RECORD" 2>/dev/null)
-      record_head=$(jq -r '.head_sha // empty' "$FM_PR_MERGE_AUTOMERGE_RECORD" 2>/dev/null)
-      [ "$record_run" = "$FM_PR_MERGE_AUTOMERGE_RUN_ID" ] && [ "$record_head" = "$FM_PR_MERGE_HEAD" ] \
-        || { echo 'error: bug-bot merge record run binding changed before forge submission' >&2; exit 1; }
       nm_db="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
-      [ -f "$nm_db" ] || { echo 'error: bug-bot no-mistakes run unreadable before forge submission' >&2; exit 1; }
-      run_evidence=$(sqlite3 -readonly -batch -noheader -separator '|' -init /dev/null "$nm_db" "SELECT
-        (SELECT count(*) FROM runs WHERE id = '$FM_PR_MERGE_AUTOMERGE_RUN_ID' AND status = 'running' AND branch = '$FM_PR_MERGE_AUTOMERGE_TASK_BRANCH' AND head_sha = '$FM_PR_MERGE_HEAD' AND pr_url = '$URL' AND review_approved_head_sha = '$FM_PR_MERGE_HEAD' AND last_pushed_sha = '$FM_PR_MERGE_HEAD' AND last_pushed_at > 0 AND ci_ready_at >= last_pushed_at),
-        count(*),
-        coalesce(sum(step_name = 'ci' AND status = 'running'), 0),
-        coalesce(sum(step_name != 'ci' AND status != 'completed'), 0),
-        coalesce(sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != ''), 0)
-        FROM step_results WHERE run_id = '$FM_PR_MERGE_AUTOMERGE_RUN_ID'" 2>/dev/null) \
-        || { echo 'error: bug-bot no-mistakes run unreadable before forge submission' >&2; exit 1; }
-      IFS='|' read -r run_ready step_count ci_running unfinished waived <<< "$run_evidence"
-      [ "$run_ready" = 1 ] && [[ "$step_count" =~ ^[0-9]+$ ]] && [ "$step_count" -ge 9 ] \
-        && [ "$ci_running|$unfinished|$waived" = '1|0|0' ] \
-        || { echo 'error: bug-bot no-mistakes run is no longer CI-ready before forge submission' >&2; exit 1; }
+      if ! fm_merge_gate_pre_submit "$FM_PR_MERGE_AUTOMERGE_SWITCH" "$FM_PR_MERGE_AUTOMERGE_EXPECTED" \
+        "$FM_PR_MERGE_AUTOMERGE_CONFIG" "$FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256" \
+        "$FM_PR_MERGE_AUTOMERGE_RECORD" "$FM_PR_MERGE_AUTOMERGE_RECORD_SHA256" \
+        "$FM_PR_MERGE_AUTOMERGE_VERIFY_FILE" "$FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256" \
+        "$PR_OWNER/$PR_REPO" "$PR_NUMBER" "$FM_PR_MERGE_HEAD" "$nm_db" \
+        "$FM_PR_MERGE_AUTOMERGE_RUN_ID" "$FM_PR_MERGE_AUTOMERGE_TASK_BRANCH" "$URL"; then
+        case "$(fm_merge_gate_error)" in
+          automerge*) echo 'error: bug-bot automerge switch changed before forge submission' >&2 ;;
+          'merge-gate config changed before merge') echo 'error: bug-bot merge config changed before forge submission' >&2 ;;
+          'merge record changed before merge') echo 'error: bug-bot merge record changed before forge submission' >&2 ;;
+          *) printf 'error: bug-bot merge gate refused %s before forge submission\n' "$(fm_merge_gate_error)" >&2 ;;
+        esac
+        exit 1
+      fi
     fi
     merge_status=0
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
