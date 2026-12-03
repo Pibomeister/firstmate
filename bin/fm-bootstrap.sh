@@ -1005,13 +1005,18 @@ treehouse_supports_lease() {
 # never assumed current, so a development or vendored build cannot pass a floor
 # it was never checked against.
 tool_version_parts() {  # <tool>
-  local tool=$1 output parts major minor patch extra
+  local tool=$1 output line re='([0-9]+)\.([0-9]+)\.([0-9]+)'
   command -v "$tool" >/dev/null 2>&1 || return 1
   output=$("$tool" --version 2>/dev/null) || return 1
-  parts=$(printf '%s\n' "$output" | sed -nE 's/.*[vV]?([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p' | head -n 1)
-  IFS=' ' read -r major minor patch extra <<< "$parts"
-  [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] && [ -z "$extra" ] || return 1
-  printf '%s %s %s\n' "$major" "$minor" "$patch"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $re ]]; then
+      printf '%s %s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+      return 0
+    fi
+  done <<EOF
+$output
+EOF
+  return 1
 }
 
 version_parts_at_least() {  # <major minor patch> <min-version>
@@ -1462,23 +1467,30 @@ backlog_record_reconcile() {
   # A home that owns no records has nothing to pair, so it never pays for a
   # backlog read. A pending close remains authoritative even when replay failed:
   # the record sweep below must not start that item while its marker survives.
+  local -a meta_files=()
+  local meta_kind meta_cleanup meta_line
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || [ -L "$meta" ] || continue
-    if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
-      return 2
-    fi
-    has_record=1
-    break
+    meta_files+=("$meta")
   done
-  [ "$has_record" = 1 ] || return 0
-  for meta in "$STATE"/*.meta; do
-    [ -e "$meta" ] || [ -L "$meta" ] || continue
-    if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
-      return 2
+  [ "${#meta_files[@]}" -gt 0 ] || return 0
+  if ! fm_backlog_records_present_batch "task record" "$STATE" "${meta_files[@]}"; then
+    echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
+    return 2
+  fi
+  local sweep_data=''
+  if sweep_data=$(fm_backlog_data_absolute "$DATA") && fm_backlog_source_present "$sweep_data" "$DATA"; then
+    FM_BACKLOG_SWEEP_DATA=$DATA
+    FM_BACKLOG_SWEEP_ROOT=$FM_BACKLOG_LAST_ROOT
+    if [ "${FM_BACKLOG_LAST_BACKEND:-}" = markdown ]; then
+      FM_BACKLOG_SWEEP_FILE=$FM_BACKLOG_LAST_FILE
+    else
+      FM_BACKLOG_SWEEP_FILE=
     fi
-    id=$(basename "$meta" .meta)
+  fi
+  for meta in "${meta_files[@]}"; do
+    id=${meta##*/}
+    id=${id%.meta}
     meta_lock=$(fm_meta_lock_path "$meta") || continue
     fm_lock_try_acquire "$meta_lock" || continue
     if [ -e "$STATE/$id.backlog-close" ] || [ -L "$STATE/$id.backlog-close" ]; then
@@ -1490,8 +1502,15 @@ backlog_record_reconcile() {
       fm_lock_release "$meta_lock"
       return 2
     fi
-    if [ "$(fm_meta_get "$meta" kind)" != secondmate ] \
-       && [ "$(fm_meta_get "$meta" cleanup_recovery)" != orca ]; then
+    meta_kind=''
+    meta_cleanup=''
+    while IFS= read -r meta_line || [ -n "$meta_line" ]; do
+      case "$meta_line" in
+        kind=*) meta_kind=${meta_line#kind=} ;;
+        cleanup_recovery=*) meta_cleanup=${meta_line#cleanup_recovery=} ;;
+      esac
+    done < "$meta"
+    if [ "$meta_kind" != secondmate ] && [ "$meta_cleanup" != orca ]; then
       row=
       if fm_backlog_row_probe "$DATA" "$id"; then
         row=$FM_BACKLOG_ROW_STATE
@@ -1511,6 +1530,9 @@ backlog_record_reconcile() {
     fi
     fm_lock_release "$meta_lock"
   done
+  FM_BACKLOG_SWEEP_DATA=
+  FM_BACKLOG_SWEEP_ROOT=
+  FM_BACKLOG_SWEEP_FILE=
 }
 
 startup_memory_budget_setup() {
@@ -1634,9 +1656,10 @@ detect_local_tools() {
   if command -v gh-axi >/dev/null 2>&1 && ! tool_version_at_least gh-axi "$GH_AXI_MIN"; then
     echo "OUTDATED: gh-axi (installed: $(tool_version gh-axi); requires $GH_AXI_MIN; upgrade: $(upgrade_cmd gh-axi))"
   fi
-  if ! tool_version_at_least lavish-axi "$LAVISH_AXI_BOARD_MIN"; then
+  local lavish_parts=''
+  if ! lavish_parts=$(tool_version_parts lavish-axi) || ! version_parts_at_least "$lavish_parts" "$LAVISH_AXI_BOARD_MIN"; then
     echo "PRESENTATION_UNAVAILABLE: lavish-axi (requires >=$LAVISH_AXI_BOARD_MIN; install: $(install_cmd lavish-axi)) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish"
-  elif ! tool_version_at_least lavish-axi "$LAVISH_AXI_MIN"; then
+  elif ! version_parts_at_least "$lavish_parts" "$LAVISH_AXI_MIN"; then
     echo "BOOTSTRAP_INFO: lavish-axi >=$LAVISH_AXI_MIN enables confirmed board replies; this older compatible version retains the legacy reply path, but upgrade to prevent handing back a board before its reply is accepted"
   fi
   if command -v quota-axi >/dev/null 2>&1 && ! fm_quota_axi_compatible; then
@@ -1661,7 +1684,10 @@ detect_local_config() {
     fi
   fi
   crew=
-  [ -f "$CONFIG/crew-harness" ] && crew=$(tr -d '[:space:]' < "$CONFIG/crew-harness" || true)
+  if [ -f "$CONFIG/crew-harness" ]; then
+    IFS= read -r crew < "$CONFIG/crew-harness" 2>/dev/null || crew=
+    crew=${crew//[[:space:]]/}
+  fi
   if [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" = 1 ] && [ -n "$crew" ] && [ "$crew" != "default" ]; then
     echo "BOOTSTRAP_INFO: crew harness override active: $crew"
   fi

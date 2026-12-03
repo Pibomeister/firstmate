@@ -246,8 +246,9 @@ load_config() {
     case "$line" in *=*) ;; *) continue ;; esac
     key=${line%%=*}
     val=${line#*=}
-    key=$(printf '%s' "$key" | tr -d '[:space:]')
-    val=$(printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    key=${key//[[:space:]]/}
+    val=${val#"${val%%[![:space:]]*}"}
+    val=${val%"${val##*[![:space:]]}"}
     case "$key" in
       min-ready)
         case "$val" in '' | *[!0-9]*) ;; *) MIN_READY=$((10#$val)) ;; esac
@@ -1161,9 +1162,11 @@ cmd_arm() {
 # carries this command's ownership mark. The check id is also a valid task id,
 # so a task's own check (such as its PR monitor) may hold the same path.
 ledger_check_owned_or_absent() {
-  local check="$STATE/$CHECK_ID.check.sh"
+  local check="$STATE/$CHECK_ID.check.sh" _line1='' line2=''
   [ -e "$check" ] || [ -L "$check" ] || return 0
-  [ -f "$check" ] && [ ! -L "$check" ] && sed -n 2p "$check" 2>/dev/null | grep -qxF -- "$CHECK_MARK"
+  [ -f "$check" ] && [ ! -L "$check" ] || return 1
+  { IFS= read -r _line1 && IFS= read -r line2; } < "$check" 2>/dev/null || return 1
+  [ "$line2" = "$CHECK_MARK" ]
 }
 
 cmd_disarm() {
