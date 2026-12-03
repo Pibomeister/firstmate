@@ -415,7 +415,7 @@ test_budget_delays_grow_and_sum() {
     || fail "delays were not 15 30 60 120 240: $(printf '%s' "$lines" | tr '\n' ',')"
   sum=0
   for n in $lines; do sum=$((sum + n)); done
-  [ "$sum" -ge 300 ] || fail "backoff total $sum is below 300"
+  [ "$sum" -eq 465 ] || fail "backoff total $sum is not 465"
   pass 'restart backoff delays grow 15 30 60 120 240 and sum to 465'
 }
 
@@ -485,6 +485,8 @@ test_budget_exhaustion_one_marker_one_page() {
     || fail "repeated passes sent another page"
   [ "$(cat "$home/state/attempts")" = "$attempts" ] \
     || fail "exhausted owner kept re-arming: $(cat "$home/state/attempts")"
+  [ "$attempts" = 6 ] \
+    || fail "five delayed re-arms should be six attempts, got $attempts"
   stop_owner
   [ -f "$marker" ] || fail "stop removed the marker"
   : > "$home/escalate.log"
@@ -497,6 +499,61 @@ test_budget_exhaustion_one_marker_one_page() {
     || fail "relaunch after exhaustion re-armed: was $attempts now $(cat "$home/state/attempts")"
   stop_owner
   pass 'exhaustion writes one marker and one page and relaunch stays idle'
+}
+
+test_budget_comment_config_enables() {
+  local home arm
+  home=$(make_case budget-comment-config)
+  mkdir -p "$home/config"
+  printf '  restart-budget = on # opt in\n' > "$home/config/monitor-watchdog"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'restart backoff 15s' \
+    || fail "commented config did not enable the budget: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ -f "$home/state/.monitor-watchdog-budget" ] \
+    || fail "commented config did not persist a budget count"
+  pass 'restart-budget=on still wins with spaces and a trailing comment'
+}
+
+test_budget_clears_after_exhaustion_when_healthy() {
+  local home arm marker extra_arm
+  home=$(make_case budget-exhaust-healthy)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  marker="$home/state/.monitor-watchdog-escalated"
+  wait_grep "$home/watchdog.out" 'restart budget exhausted' \
+    || fail "exhaustion was not logged: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    [ -f "$marker" ] && break
+    sleep 0.1
+  done
+  [ -f "$marker" ] || fail "exhaustion left no marker"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  wait_healthy "$home" >/dev/null \
+    || fail "independent arm did not start a watcher: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=cleared' \
+    || fail "healthy recovery did not close the incident: $(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    [ ! -f "$marker" ] && [ ! -f "$home/state/.monitor-watchdog-budget" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  kill -TERM "$extra_arm" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  [ ! -f "$marker" ] || fail "healthy watcher left the exhaustion marker"
+  [ ! -f "$home/state/.monitor-watchdog-budget" ] \
+    || fail "healthy watcher left a budget file: $(cat "$home/state/.monitor-watchdog-budget")"
+  pass 'a healthy watcher after exhaustion clears the marker and closes the incident'
 }
 
 test_budget_resets_after_healthy() {
@@ -625,6 +682,8 @@ case "${1:-all}" in
   budget-persist) test_budget_persists_across_relaunch ;;
   budget-exhaust) test_budget_exhaustion_one_marker_one_page ;;
   budget-healthy) test_budget_resets_after_healthy ;;
+  budget-comment) test_budget_comment_config_enables ;;
+  budget-exhaust-healthy) test_budget_clears_after_exhaustion_when_healthy ;;
   budget-window) test_budget_window_expiry_resets ;;
   budget-fail-closed) test_budget_corrupt_and_unwritable_fail_closed ;;
   all)
@@ -645,6 +704,8 @@ case "${1:-all}" in
     test_budget_persists_across_relaunch
     test_budget_exhaustion_one_marker_one_page
     test_budget_resets_after_healthy
+    test_budget_comment_config_enables
+    test_budget_clears_after_exhaustion_when_healthy
     test_budget_window_expiry_resets
     test_budget_corrupt_and_unwritable_fail_closed ;;
   *) fail "unknown case: $1" ;;
