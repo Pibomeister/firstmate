@@ -530,21 +530,7 @@ nm_field() {  # <key>
 }
 
 pr_read_record_bounded() {  # <host> <owner> <repo> <number>
-  local record state merged
-  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
-  if ! record=$(fm_run_timed 5 bash -c '
-    . "$1"
-    fm_pr_github_read_record "$2" "$3" "$4" "$5" || exit 1
-    printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" "$4" 2>/dev/null); then
-    return 1
-  fi
-  state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
-  merged=$(printf '%s\n' "$record" | sed -n 's/^merged=//p' | head -1)
-  [ -n "$state" ] || return 1
-  [ "$merged" = true ] || [ "$merged" = false ] || return 1
-  FM_PR_RECORD_STATE=$state
-  FM_PR_RECORD_MERGED=$merged
+  fm_pr_github_read_record "$1" "$2" "$3" "$4" 5
 }
 
 mr_read_record_bounded() {  # <host> <path> <number>

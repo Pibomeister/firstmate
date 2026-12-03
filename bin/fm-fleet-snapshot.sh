@@ -931,7 +931,11 @@ snapshot_window_add() {  # <pid>
 }
 
 snapshot_window_drain() {
-  snapshot_window_reap 1
+  local pid
+  for pid in ${SNAPSHOT_WINDOW_PIDS[@]+"${SNAPSHOT_WINDOW_PIDS[@]}"}; do
+    wait "$pid" || SNAPSHOT_WINDOW_RC=1
+  done
+  SNAPSHOT_WINDOW_PIDS=()
   return "$SNAPSHOT_WINDOW_RC"
 }
 
@@ -1130,10 +1134,34 @@ snapshot_preload_tmux_panes() {
   fi
 }
 
+SNAPSHOT_PRE_GIT_FILE=
 snapshot_preload_git_batch() {
   local idx=0 meta remote wt out_file="$SNAPSHOT_TASK_DIR/git-heads.tsv"
   local -a wts=()
   SNAPSHOT_GIT_PRELOAD_FILE=
+  if [ -n "$SNAPSHOT_PRE_GIT_FILE" ] && [ -f "$SNAPSHOT_PRE_GIT_FILE" ]; then
+    local pre_ok=1
+    while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+      meta=${SNAPSHOT_TASK_METAS[idx]}
+      fm_meta_get_into remote "$meta" remote_host
+      if [ -z "$remote" ]; then
+        fm_meta_get_into wt "$meta" worktree
+        if [ -n "$wt" ] && [ -d "$wt" ]; then
+          local _found=0 _gl _gw _gb _gh
+          while IFS=$'\t' read -r _gw _gb _gh; do
+            if [ "$_gw" = "$wt" ]; then _found=1; break; fi
+          done < "$SNAPSHOT_PRE_GIT_FILE"
+          if [ "$_found" -eq 0 ]; then pre_ok=0; break; fi
+        fi
+      fi
+      idx=$((idx + 1))
+    done
+    if [ "$pre_ok" -eq 1 ]; then
+      SNAPSHOT_GIT_PRELOAD_FILE=$SNAPSHOT_PRE_GIT_FILE
+      return 0
+    fi
+    idx=0
+  fi
   [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1 || return 0
   while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[idx]}
@@ -1424,6 +1452,41 @@ task_row_json() {  # <captured-meta>
 # lands in its own file under rows/, apart from the per-task observation files
 # that share the task id as a prefix, and the sort by id keeps the output order
 # deterministic.
+write_tasks_manifest() {  # <manifest-path>
+  local manifest=$1 meta id index=0
+  local kind remote_host backend target status_log event_json open_decisions_tsv sep=''
+  {
+    printf '{"state":%s,"data":%s,"task_dir":%s,"observed_at":%s,"tasks":[' \
+      "$(snapshot_json_str "$STATE")" "$(snapshot_json_str "$DATA")" \
+      "$(snapshot_json_str "$SNAPSHOT_TASK_DIR")" "$(snapshot_json_str "$SNAPSHOT_NOW")"
+    while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+      meta=${SNAPSHOT_TASK_METAS[index]}
+      index=$((index + 1))
+      snapshot_meta_id_into id "$meta"
+      fm_meta_get_into kind "$meta" kind
+      [ -n "$kind" ] || kind=ship
+      fm_meta_get_into remote_host "$meta" remote_host
+      if [ -n "$remote_host" ]; then
+        fm_meta_get_into backend "$meta" remote_backend
+        [ -n "$backend" ] || backend=unknown
+        fm_meta_get_into target "$meta" remote_target
+      else
+        backend=$(fm_backend_of_meta "$meta")
+        target=$(fm_backend_target_of_meta "$meta")
+      fi
+      status_log="$SNAPSHOT_TASK_DIR/$id.status"
+      event_json=$(status_event_json "$status_log" "$STATE/$id.status")
+      open_decisions_tsv=$(status_open_decisions "$status_log" "$kind")
+      printf '%s{"id":%s,"captured_meta":%s,"backend":%s,"target":%s,"event":%s,"open_decisions_tsv":%s}' \
+        "$sep" "$(snapshot_json_str "$id")" "$(snapshot_json_str "$meta")" \
+        "$(snapshot_json_str "$backend")" "$(snapshot_json_str "$target")" \
+        "$event_json" "$(snapshot_json_str "$open_decisions_tsv")"
+      sep=','
+    done
+    printf ']}\n'
+  } > "$manifest"
+}
+
 task_json_lines() {
   local meta id index=0 rc=0
   if [ "$SNAPSHOT_TASK_META_COUNT" -eq 0 ]; then
@@ -1432,37 +1495,7 @@ task_json_lines() {
   fi
   if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
     local manifest="$SNAPSHOT_TASK_DIR/tasks-manifest.json" tasks_out="$SNAPSHOT_TASK_DIR/tasks-assembled.json"
-    local kind remote_host backend target status_log event_json open_decisions_tsv sep=''
-    {
-      printf '{"state":%s,"data":%s,"task_dir":%s,"observed_at":%s,"tasks":[' \
-        "$(snapshot_json_str "$STATE")" "$(snapshot_json_str "$DATA")" \
-        "$(snapshot_json_str "$SNAPSHOT_TASK_DIR")" "$(snapshot_json_str "$SNAPSHOT_NOW")"
-      while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
-        meta=${SNAPSHOT_TASK_METAS[index]}
-        index=$((index + 1))
-        snapshot_meta_id_into id "$meta"
-        fm_meta_get_into kind "$meta" kind
-        [ -n "$kind" ] || kind=ship
-        fm_meta_get_into remote_host "$meta" remote_host
-        if [ -n "$remote_host" ]; then
-          fm_meta_get_into backend "$meta" remote_backend
-          [ -n "$backend" ] || backend=unknown
-          fm_meta_get_into target "$meta" remote_target
-        else
-          backend=$(fm_backend_of_meta "$meta")
-          target=$(fm_backend_target_of_meta "$meta")
-        fi
-        status_log="$SNAPSHOT_TASK_DIR/$id.status"
-        event_json=$(status_event_json "$status_log" "$STATE/$id.status")
-        open_decisions_tsv=$(status_open_decisions "$status_log" "$kind")
-        printf '%s{"id":%s,"captured_meta":%s,"backend":%s,"target":%s,"event":%s,"open_decisions_tsv":%s}' \
-          "$sep" "$(snapshot_json_str "$id")" "$(snapshot_json_str "$meta")" \
-          "$(snapshot_json_str "$backend")" "$(snapshot_json_str "$target")" \
-          "$event_json" "$(snapshot_json_str "$open_decisions_tsv")"
-        sep=','
-      done
-      printf ']}\n'
-    } > "$manifest"
+    write_tasks_manifest "$manifest"
     if python3 "$SCRIPT_DIR/fm-cpu-helper.py" assemble-tasks "$manifest" "$tasks_out" 2>/dev/null && [ -f "$tasks_out" ]; then
       cat "$tasks_out"
       return 0
@@ -2561,8 +2594,53 @@ scout_report_lines() {
     | jq -R -n '[inputs | {id:(split("/") | .[-2]), path:.}] | sort_by(.id)'
 }
 
+JSON_TRANSPORT_DIR=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-snapshot.XXXXXX") \
+  || { echo "fm-fleet-snapshot: temporary transport directory creation failed" >&2; exit 1; }
+BACKLOG_JSON_FILE="$JSON_TRANSPORT_DIR/backlog.json"
+TASKS_JSON_FILE="$JSON_TRANSPORT_DIR/tasks.json"
+MAIN_INVENTORY_JSON_FILE="$JSON_TRANSPORT_DIR/main-inventory.json"
+SCOUT_REPORTS_JSON_FILE="$JSON_TRANSPORT_DIR/scout-reports.json"
+SECONDMATE_CURRENT_JSON_FILE="$JSON_TRANSPORT_DIR/secondmate-current.json"
+SECONDMATE_LANDED_JSON_FILE="$JSON_TRANSPORT_DIR/secondmate-landed.json"
+
 snapshot_stage backlog
-BACKLOG_JSON=$(backlog_json) || { echo "fm-fleet-snapshot: backlog read failed" >&2; exit 1; }
+_backlog_inited=0
+if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
+  if [ "$OUTPUT_MODE" = contribution-input ]; then
+    if python3 "$SCRIPT_DIR/fm-cpu-helper.py" snapshot-init \
+        "$BACKLOG" "$SNAPSHOT_TODAY" "$SNAPSHOT_NOW" "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" \
+        "$BACKLOG_JSON_FILE" 2>/dev/null && [ -f "$BACKLOG_JSON_FILE" ]; then
+      _backlog_inited=1
+    fi
+  else
+    _init_wts=()
+    _init_rem=''
+    _init_wt=''
+    for _init_meta in "$STATE"/*.meta; do
+      [ -f "$_init_meta" ] || continue
+      fm_meta_get_into _init_rem "$_init_meta" remote_host
+      if [ -z "$_init_rem" ]; then
+        fm_meta_get_into _init_wt "$_init_meta" worktree
+        if [ -n "$_init_wt" ] && [ -d "$_init_wt" ]; then
+          _init_wts[${#_init_wts[@]}]=$_init_wt
+        fi
+      fi
+    done
+    _pre_git="$JSON_TRANSPORT_DIR/git-heads.tsv"
+    if python3 "$SCRIPT_DIR/fm-cpu-helper.py" snapshot-init \
+        "$BACKLOG" "$SNAPSHOT_TODAY" "$SNAPSHOT_NOW" "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" \
+        "$BACKLOG_JSON_FILE" "$_pre_git" ${_init_wts[@]+"${_init_wts[@]}"} 2>/dev/null \
+        && [ -f "$BACKLOG_JSON_FILE" ]; then
+      _backlog_inited=1
+      [ ! -f "$_pre_git" ] || SNAPSHOT_PRE_GIT_FILE=$_pre_git
+    fi
+  fi
+fi
+if [ "$_backlog_inited" -eq 0 ]; then
+  BACKLOG_JSON=$(backlog_json) || { echo "fm-fleet-snapshot: backlog read failed" >&2; exit 1; }
+  printf '%s\n' "$BACKLOG_JSON" > "$BACKLOG_JSON_FILE" \
+    || { echo "fm-fleet-snapshot: temporary backlog file write failed" >&2; exit 1; }
+fi
 contribution_tasks_json() {
   local meta id merge_authority kind pr pr_head out='[' sep=''
   for meta in "$STATE"/*.meta; do
@@ -2586,38 +2664,47 @@ if [ "$OUTPUT_MODE" = contribution-input ]; then
   # The backlog JSON can exceed Linux MAX_ARG_STRLEN (128 KiB) as one --argjson
   # argument, so both documents ride temp files via --slurpfile instead of argv.
   contribution_tasks=$(contribution_tasks_json) || { echo "fm-fleet-snapshot: contribution task read failed" >&2; exit 1; }
-  contribution_input_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-fleet-snapshot.contrib.XXXXXX") || { echo "fm-fleet-snapshot: contribution temp dir failed" >&2; exit 1; }
-  # shellcheck disable=SC2064  # The trap resolves this invocation's directory at exit.
-  trap 'rc=$?; rm -rf -- "$contribution_input_dir"; snapshot_flight_finish "$rc"' EXIT
-  printf '%s' "$BACKLOG_JSON" > "$contribution_input_dir/backlog.json" || { echo "fm-fleet-snapshot: contribution backlog write failed" >&2; exit 1; }
-  printf '%s' "$contribution_tasks" > "$contribution_input_dir/tasks.json" || { echo "fm-fleet-snapshot: contribution tasks write failed" >&2; exit 1; }
-  jq -n --slurpfile backlog "$contribution_input_dir/backlog.json" --slurpfile tasks "$contribution_input_dir/tasks.json" '{backlog:$backlog[0],tasks:$tasks[0]}' || { echo "fm-fleet-snapshot: contribution input assembly failed" >&2; exit 1; }
+  printf '%s' "$contribution_tasks" > "$JSON_TRANSPORT_DIR/contrib-tasks.json" || { echo "fm-fleet-snapshot: contribution tasks write failed" >&2; exit 1; }
+  jq -n --slurpfile backlog "$BACKLOG_JSON_FILE" --slurpfile tasks "$JSON_TRANSPORT_DIR/contrib-tasks.json" '{backlog:$backlog[0],tasks:$tasks[0]}' || { echo "fm-fleet-snapshot: contribution input assembly failed" >&2; exit 1; }
   exit 0
 fi
 snapshot_stage task-observation
 prefetch_task_current_states || { echo "fm-fleet-snapshot: task observation failed" >&2; exit 1; }
-snapshot_stage task-rows
-TASKS_JSON=$(task_json_lines) || { echo "fm-fleet-snapshot: task snapshot failed" >&2; exit 1; }
 
-JSON_TRANSPORT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-fleet-snapshot.XXXXXX") \
-  || { echo "fm-fleet-snapshot: temporary transport directory creation failed" >&2; exit 1; }
-BACKLOG_JSON_FILE="$JSON_TRANSPORT_DIR/backlog.json"
-TASKS_JSON_FILE="$JSON_TRANSPORT_DIR/tasks.json"
-MAIN_INVENTORY_JSON_FILE="$JSON_TRANSPORT_DIR/main-inventory.json"
-SCOUT_REPORTS_JSON_FILE="$JSON_TRANSPORT_DIR/scout-reports.json"
-SECONDMATE_CURRENT_JSON_FILE="$JSON_TRANSPORT_DIR/secondmate-current.json"
-SECONDMATE_LANDED_JSON_FILE="$JSON_TRANSPORT_DIR/secondmate-landed.json"
-printf '%s\n' "$BACKLOG_JSON" > "$BACKLOG_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: temporary backlog file write failed" >&2; exit 1; }
-printf '%s\n' "$TASKS_JSON" > "$TASKS_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: temporary task file write failed" >&2; exit 1; }
+_has_secondmates=0
+if [ -f "$DATA/secondmates.md" ]; then
+  _has_secondmates=1
+else
+  _sm_i=0
+  _sm_k=''
+  while [ "$_sm_i" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+    fm_meta_get_into _sm_k "${SNAPSHOT_TASK_METAS[_sm_i]}" kind
+    if [ "$_sm_k" = secondmate ]; then _has_secondmates=1; break; fi
+    _sm_i=$((_sm_i + 1))
+  done
+fi
+
+_merged_manifest=''
+snapshot_stage task-rows
+if [ "$OUTPUT_MODE" = json ] && [ "$_has_secondmates" -eq 0 ] \
+    && [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
+  _merged_manifest="$SNAPSHOT_TASK_DIR/tasks-manifest.json"
+  write_tasks_manifest "$_merged_manifest"
+else
+  TASKS_JSON=$(task_json_lines) || { echo "fm-fleet-snapshot: task snapshot failed" >&2; exit 1; }
+  printf '%s\n' "$TASKS_JSON" > "$TASKS_JSON_FILE" \
+    || { echo "fm-fleet-snapshot: temporary task file write failed" >&2; exit 1; }
+fi
 
 snapshot_stage contributions
 CONTRIBUTIONS_JSON_FILE="$JSON_TRANSPORT_DIR/contributions.json"
 CONTRIBUTION_TASKS_JSON=$(contribution_tasks_json) \
   || { echo "fm-fleet-snapshot: contribution task read failed" >&2; exit 1; }
-printf '{"backlog":%s,"tasks":%s}\n' "$BACKLOG_JSON" "$CONTRIBUTION_TASKS_JSON" \
-  > "$JSON_TRANSPORT_DIR/contribution-input.json" \
+{
+  printf '{"backlog":'
+  cat "$BACKLOG_JSON_FILE"
+  printf ',"tasks":%s}\n' "$CONTRIBUTION_TASKS_JSON"
+} > "$JSON_TRANSPORT_DIR/contribution-input.json" \
   || { echo "fm-fleet-snapshot: contribution input staging failed" >&2; exit 1; }
 FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" FM_CONTRIBUTIONS_NOW_EPOCH="$SNAPSHOT_EPOCH" \
   "$SCRIPT_DIR/fm-contributions.sh" snapshot \
@@ -2630,11 +2717,6 @@ if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
     || { echo "fm-fleet-snapshot: secondmate home summary failed" >&2; exit 1; }
   exit 0
 fi
-
-secondmate_current_json "$TASKS_JSON_FILE" "$SECONDMATE_CURRENT_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: registered secondmate aggregation failed" >&2; exit 1; }
-secondmate_landed_from_current_json "$SECONDMATE_CURRENT_JSON_FILE" "$SECONDMATE_LANDED_JSON_FILE" \
-  || { echo "fm-fleet-snapshot: secondmate landed projection failed" >&2; exit 1; }
 
 session_backend=unknown
 session_target=unknown
@@ -2665,6 +2747,28 @@ if [ -f "$session_side" ] && [ ! -L "$session_side" ]; then
     esac
   fi
 fi
+
+if [ -n "$_merged_manifest" ]; then
+  FINAL_CFG_FILE="$JSON_TRANSPORT_DIR/final-cfg.json"
+  printf '{"generated":%s,"fm_home":%s,"session_backend":%s,"session_target":%s,"fm_root":%s,"state":%s,"data":%s,"config":%s,"projects":%s,"backlog_file":%s,"tasks_manifest_file":%s,"contributions_file":%s,"secondmate_current_file":"","secondmate_landed_file":""}\n' \
+    "$(snapshot_json_str "$SNAPSHOT_NOW")" "$(snapshot_json_str "$FM_HOME")" \
+    "$(snapshot_json_str "$session_backend")" "$(snapshot_json_str "$session_target")" \
+    "$(snapshot_json_str "$FM_ROOT")" "$(snapshot_json_str "$STATE")" \
+    "$(snapshot_json_str "$DATA")" "$(snapshot_json_str "$CONFIG")" "$(snapshot_json_str "$PROJECTS")" \
+    "$(snapshot_json_str "$BACKLOG_JSON_FILE")" "$(snapshot_json_str "$_merged_manifest")" \
+    "$(snapshot_json_str "$CONTRIBUTIONS_JSON_FILE")" > "$FINAL_CFG_FILE"
+  if python3 "$SCRIPT_DIR/fm-cpu-helper.py" assemble-final "$FINAL_CFG_FILE"; then
+    exit 0
+  fi
+  TASKS_JSON=$(task_json_lines) || { echo "fm-fleet-snapshot: task snapshot failed" >&2; exit 1; }
+  printf '%s\n' "$TASKS_JSON" > "$TASKS_JSON_FILE" \
+    || { echo "fm-fleet-snapshot: temporary task file write failed" >&2; exit 1; }
+fi
+
+secondmate_current_json "$TASKS_JSON_FILE" "$SECONDMATE_CURRENT_JSON_FILE" \
+  || { echo "fm-fleet-snapshot: registered secondmate aggregation failed" >&2; exit 1; }
+secondmate_landed_from_current_json "$SECONDMATE_CURRENT_JSON_FILE" "$SECONDMATE_LANDED_JSON_FILE" \
+  || { echo "fm-fleet-snapshot: secondmate landed projection failed" >&2; exit 1; }
 
 if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
   FINAL_CFG_FILE="$JSON_TRANSPORT_DIR/final-cfg.json"

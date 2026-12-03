@@ -81,6 +81,26 @@ command -v jq >/dev/null 2>&1 || { echo 'fm-ready-pr-discovery: jq is required' 
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 
+DISCOVERY_START=${EPOCHSECONDS:-$(date +%s)}
+if [ -n "${FM_NM_PASS_SNAPSHOT_FILE:-}" ] \
+  && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] \
+  && fm_nm_snapshot_ttl_positive \
+  && [ ! -f "$CONFIG/nm-home-resolver" ] \
+  && [ -r "${FM_NM_SNAPSHOT_PY:-}" ]; then
+  _rpr_db=$(fm_nm_state_db "$FM_HOME")
+  if [ -f "$_rpr_db" ] && [ -r "$_rpr_db" ]; then
+    _rpr_fast_out=$(fm_run_timed_cmd "$NM_TIMEOUT" python3 "$FM_NM_SNAPSHOT_PY" ready-pr-discover \
+      "$MODE" "$NOW" "$DATA" "$PROJECTS" "$STATE" \
+      "$FM_NM_PASS_SNAPSHOT_FILE" "$_rpr_db" \
+      "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" \
+      "$FM_NM_SNAPSHOT_TTL" "$DISCOVERY_START" "$NM_TIMEOUT" "${FM_READY_PR_TIMEOUT:-0}" 2>/dev/null) \
+      && {
+        [ -z "$_rpr_fast_out" ] || printf '%s\n' "$_rpr_fast_out"
+        exit 0
+      }
+  fi
+fi
+
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-ready-pr-discovery.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
 : > "$WORK/runs.jsonl"

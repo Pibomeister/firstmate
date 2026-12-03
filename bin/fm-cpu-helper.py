@@ -6,8 +6,10 @@ task/inventory/report/final JSON assembly, and heartbeat local batch reads)
 using Python 3 stdlib only, with zero external dependencies.
 """
 
+import base64
 import datetime
 import json
+import math
 import os
 import re
 import subprocess
@@ -214,6 +216,303 @@ def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: 
     }
 
 
+_BL_SECTION_RE = re.compile(r"^##[ \t]+")
+_BL_ROW_CHECK_RE = re.compile(r"^[-*][ \t]+\[(?P<check>[ xX])\][ \t]+(?P<id>[^ \t]+)[ \t]+-[ \t]+(?P<rest>.*)$")
+_BL_ROW_BOLD_RE = re.compile(r"^[-*][ \t]+\*\*(?P<id>[^*]+)\*\*[ \t]+-[ \t]+(?P<rest>.*)$")
+_BL_URL_RE = re.compile(r'https?://[^\s\)"<>]+')
+_BL_WRAPPED_URL_RE = re.compile(r'<?https?://[^\s\)"<>]+>?')
+_BL_TRAILING_META_RE = re.compile(
+    r"[ \t]*\([ \t]*(?:(?:repo|kind|priority|hold|hold-kind|hold-until):[ \t]*[^)]*|(?:since|merged|reported|done)[ \t]+[^)]*)[ \t]*\)[ \t]*$"
+)
+_BL_ART_1_RE = re.compile(r"[ \t]+-[ \t]+data/[^\s)]+/report\.md$")
+_BL_ART_2_RE = re.compile(r"[ \t]+data/[^\s)]+/report\.md$")
+_BL_ART_3_RE = re.compile(r"[ \t]+-[ \t]+local main$")
+_BL_ART_4_RE = re.compile(r"[ \t]+local main$")
+_BL_ART_5_RE = re.compile(r"[ \t]+-[ \t]*$")
+_BL_BLOCKED_REASON_STRIP_RE = re.compile(r"[ \t]*blocked-by:[ \t]+[^\s)]+[ \t]+-[ \t]+.*$")
+_BL_BLOCKED_TOKEN_STRIP_RE = re.compile(r"[ \t]*blocked-by:[ \t]+[^\s]+")
+_BL_BLOCKED_IDS_RE = re.compile(r"blocked-by:[ \t]+([^\s)]+)")
+_BL_BLOCKED_BY_RE = re.compile(r".*blocked-by:[ \t]*(?P<v>[^\s)]+).*")
+_BL_BLOCKED_REASON_RE = re.compile(r".*blocked-by:[ \t]*[^\s)]+[ \t]+-[ \t]*(?P<v>.*)$")
+_BL_HOLD_META_RE = re.compile(r".*\(hold:[ \t]*(?P<v>[^)]*)")
+_BL_LOCAL_NOTE_RE = re.compile(r".*(?:^|[ \t]+-[ \t]+|[ \t])(?P<v>local main)$")
+_BL_REPORT_PATH_RE = re.compile(r".*(?P<v>data/[^\s)]+/report\.md).*")
+_BL_SCOUT_PREFIX_RE = re.compile(r"^SCOUT(?![A-Za-z0-9_])")
+_BL_SHIP_PREFIX_RE = re.compile(r"^SHIP(?![A-Za-z0-9_])")
+_BL_HOLD_SET_RE = re.compile(r"^Captain hold set:[ \t]*(?P<v>[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?)$")
+_BL_RES_REC_RE = re.compile(r"^Resolution recorded by fm-(?:captain|decision)-hold\.$")
+_BL_PULL_RE = re.compile(r"/pull/[0-9]+")
+_BL_WS_RE = re.compile(r"[ \t]+")
+_BL_META_CACHE = {}
+_BL_META_WORD_CACHE = {}
+
+
+def _bl_cap(text: str, pat) -> object:
+    m = pat.search(text)
+    if not m:
+        return None
+    return m.group("v").strip()
+
+
+def _bl_metadata(rest: str, key: str):
+    pat = _BL_META_CACHE.get(key)
+    if pat is None:
+        pat = re.compile(r".*(?:\(|,[ \t]*)" + re.escape(key) + r":[ \t]*(?P<v>[^,)]*)")
+        _BL_META_CACHE[key] = pat
+    return _bl_cap(rest, pat)
+
+
+def _bl_metadata_word(rest: str, key: str):
+    pat = _BL_META_WORD_CACHE.get(key)
+    if pat is None:
+        pat = re.compile(r".*(?:\(|,[ \t]*)" + re.escape(key) + r"[ \t]+(?P<v>[^,)]*)")
+        _BL_META_WORD_CACHE[key] = pat
+    return _bl_cap(rest, pat)
+
+
+def _bl_strip_trailing_metadata(s: str) -> str:
+    for _ in range(20):
+        ns = _BL_TRAILING_META_RE.sub("", s)
+        if ns == s:
+            break
+        s = ns
+    return s
+
+
+def _bl_clean_title(s: str) -> str:
+    s = _bl_strip_trailing_metadata(s)
+    s = _BL_ART_1_RE.sub("", s)
+    s = _BL_ART_2_RE.sub("", s)
+    s = _BL_ART_3_RE.sub("", s)
+    s = _BL_ART_4_RE.sub("", s)
+    s = _BL_ART_5_RE.sub("", s)
+    s = _BL_WS_RE.sub(" ", s)
+    return s.strip()
+
+
+def _bl_timestamp_epoch(d):
+    if not isinstance(d, str):
+        return None
+    try:
+        if "T" in d:
+            dt = datetime.datetime.strptime(d, "%Y-%m-%dT%H:%M:%SZ")
+        else:
+            dt = datetime.datetime.strptime(d + "T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ")
+        return int(dt.replace(tzinfo=datetime.timezone.utc).timestamp())
+    except ValueError:
+        return None
+
+
+def _bl_decode_hold_reason(value):
+    if not isinstance(value, str) or not value.startswith("fm-hold-v1:"):
+        return value
+    payload = value[len("fm-hold-v1:"):]
+    try:
+        raw = base64.b64decode(payload, validate=True)
+        if base64.b64encode(raw).decode("ascii") != payload:
+            return value
+        return raw.decode("utf-8")
+    except Exception:
+        return value
+
+
+def parse_backlog(backlog_path: str, snapshot_today: str, snapshot_now: str, age_days: int) -> dict:
+    if not os.path.isfile(backlog_path):
+        return {"path": backlog_path, "present": False, "records": []}
+    records = []
+    section = None
+    order = 0
+    sec_map = {"In flight": "in_flight", "Queued": "queued", "Done": "done"}
+    with open(backlog_path, "r", encoding="utf-8", errors="replace") as fh:
+        for raw_line in fh:
+            line = raw_line.rstrip("\n")
+            if _BL_SECTION_RE.match(line):
+                sec_name = _BL_SECTION_RE.sub("", line).strip()
+                section = sec_map.get(sec_name)
+                continue
+            if section is None or line.strip() == "":
+                continue
+            m = _BL_ROW_CHECK_RE.match(line)
+            if m:
+                check = m.group("check")
+                rid = m.group("id").strip()
+                rest = m.group("rest")
+            else:
+                m2 = _BL_ROW_BOLD_RE.match(line)
+                if m2:
+                    check = " "
+                    rid = m2.group("id").strip()
+                    rest = m2.group("rest")
+                else:
+                    m = None
+            if m or (not m and 'm2' in locals() and m2):
+                order += 1
+                kind = _bl_metadata(rest, "kind")
+                if kind is None:
+                    if _BL_SCOUT_PREFIX_RE.match(rest):
+                        kind = "scout"
+                    elif _BL_SHIP_PREFIX_RE.match(rest):
+                        kind = "ship"
+                links = _BL_URL_RE.findall(rest)
+                pr_url = next((u for u in links if _BL_PULL_RE.search(u)), None)
+                merged = _bl_metadata_word(rest, "merged")
+                reported = _bl_metadata_word(rest, "reported")
+                done = _bl_metadata_word(rest, "done")
+                if merged is not None:
+                    comp = {"verb": "merged", "date": merged}
+                elif reported is not None:
+                    comp = {"verb": "reported", "date": reported}
+                elif done is not None:
+                    comp = {"verb": "done", "date": done}
+                else:
+                    comp = {"verb": None, "date": None}
+                t = _BL_WRAPPED_URL_RE.sub("", rest)
+                t = _BL_BLOCKED_REASON_STRIP_RE.sub("", t)
+                t = _BL_BLOCKED_TOKEN_STRIP_RE.sub("", t)
+                title = _bl_clean_title(t)
+                b_ids = []
+                for bid in _BL_BLOCKED_IDS_RE.findall(rest):
+                    if bid not in b_ids:
+                        b_ids.append(bid)
+                br_raw = _bl_cap(rest, _BL_BLOCKED_REASON_RE)
+                if br_raw is None:
+                    br = None
+                else:
+                    br_c = _bl_clean_title(br_raw)
+                    br = br_c if br_c != "" else None
+                rec = {
+                    "order": order,
+                    "state": section,
+                    "structured": True,
+                    "id": rid,
+                    "checked": check in ("x", "X"),
+                    "title": title,
+                    "repo": _bl_metadata(rest, "repo"),
+                    "kind": kind,
+                    "priority": _bl_metadata(rest, "priority"),
+                    "hold_reason": _bl_cap(rest, _BL_HOLD_META_RE),
+                    "hold_kind": _bl_metadata(rest, "hold-kind"),
+                    "hold_until": _bl_metadata(rest, "hold-until"),
+                    "hold_set": None,
+                    "blocked_by": _bl_cap(rest, _BL_BLOCKED_BY_RE),
+                    "blocked_by_ids": b_ids,
+                    "blocked_reason": br,
+                    "since": _bl_metadata_word(rest, "since"),
+                    "merged": merged,
+                    "reported": reported,
+                    "done": done,
+                    "completion": comp,
+                    "links": links,
+                    "pr_url": pr_url,
+                    "report_path": _bl_cap(rest, _BL_REPORT_PATH_RE),
+                    "local_note": _bl_cap(_bl_strip_trailing_metadata(rest), _BL_LOCAL_NOTE_RE),
+                    "raw": line,
+                    "body_lines": [],
+                    "body_excerpt": None,
+                }
+                records.append(rec)
+                m2 = None
+            elif records and records[-1]["structured"] is True and line[:1] in (" ", "\t"):
+                body = line.strip()
+                if body:
+                    records[-1]["body_lines"].append(body)
+            else:
+                order += 1
+                records.append({
+                    "order": order,
+                    "state": section,
+                    "structured": False,
+                    "id": None,
+                    "raw": line,
+                    "body_lines": [],
+                    "body_excerpt": None,
+                })
+
+    for rec in records:
+        blines = rec["body_lines"]
+        if blines:
+            rec["hold_set"] = _bl_cap(blines[0], _BL_HOLD_SET_RE)
+            if rec.get("local_note") is None:
+                if not any(_BL_RES_REC_RE.search(b) for b in blines):
+                    if blines[-1] == "local main":
+                        rec["local_note"] = "local main"
+            rec["body_excerpt"] = " ".join(blines)[:240]
+
+    resolved_ids = {}
+    for rec in records:
+        if rec["structured"]:
+            rid = rec["id"]
+            resolved_ids[rid] = resolved_ids.get(rid, True) and (rec["state"] == "done")
+
+    now_epoch = _bl_timestamp_epoch(snapshot_now)
+    for rec in records:
+        if rec["structured"]:
+            unres = [b for b in rec["blocked_by_ids"] if resolved_ids.get(b) is not True]
+            rec["unresolved_blocker_ids"] = unres
+            st = rec["state"]
+            if st == "in_flight" and rec["hold_reason"] is not None and rec["hold_kind"] is not None:
+                role = "held"
+            elif st == "in_flight" and rec["kind"] == "program":
+                role = "program"
+            elif st == "in_flight":
+                role = "worker"
+            elif st == "queued":
+                role = "queued"
+            else:
+                role = "done"
+            rec["current_role"] = role
+            rec["requires_child_metadata"] = (role == "worker")
+            from_ts = rec["hold_set"] if rec["hold_set"] is not None else rec["since"]
+            from_epoch = _bl_timestamp_epoch(from_ts)
+            if from_epoch is None or now_epoch is None:
+                age = None
+            else:
+                age = math.floor((now_epoch - from_epoch) / 86400)
+            rec["hold_age_days"] = age
+            if rec["hold_kind"] != "captain" or rec["hold_reason"] is None or st == "done":
+                bucket = None
+            elif len(unres) > 0:
+                bucket = "blocked"
+            elif rec["hold_until"] is not None and rec["hold_until"] > snapshot_today:
+                bucket = "dated"
+            elif rec["hold_until"] is None and age is not None and age >= age_days:
+                bucket = "aged"
+            else:
+                bucket = "live"
+            rec["hold_bucket"] = bucket
+            rec["captain_actionable"] = (bucket == "live")
+            if rec["hold_reason"] is not None:
+                rec["hold_reason"] = _bl_decode_hold_reason(rec["hold_reason"])
+
+    return {"path": backlog_path, "present": True, "records": records}
+
+
+def cmd_snapshot_init(args: list) -> int:
+    # snapshot-init <backlog_path> <today> <now> <age_days> <out_backlog_json> [<out_git_tsv> <wt...>]
+    if len(args) < 5:
+        return 2
+    backlog_path, today, now, age_days_s, out_backlog = args[:5]
+    bl = parse_backlog(backlog_path, today, now, int(age_days_s))
+    _atomic_write_private(out_backlog, json.dumps(bl, ensure_ascii=False, separators=(",", ":")) + "\n")
+    if len(args) >= 6 and args[5]:
+        out_git = args[5]
+        wts = args[6:]
+        packed_cache = {}
+        lines = []
+        seen = set()
+        for wt in wts:
+            if not wt or wt in seen or not os.path.isdir(wt):
+                continue
+            seen.add(wt)
+            info = read_worktree_git(wt, "", packed_cache, with_push=False)
+            b = info["branch"].replace("\t", " ").replace("\n", "")
+            h = info["head_sha"].replace("\t", " ").replace("\n", "")
+            if h or b:
+                lines.append(f"{wt}\t{b}\t{h}\n")
+        _atomic_write_private(out_git, "".join(lines))
+    return 0
+
+
 def cmd_git_batch(args: list) -> int:
     if len(args) < 1:
         return 2
@@ -295,13 +594,7 @@ def _parse_open_decisions(tsv: str) -> list:
     return out
 
 
-def cmd_assemble_tasks(args: list) -> int:
-    if len(args) != 2:
-        return 2
-    manifest_path, out_tasks_path = args
-    with open(manifest_path, "r", encoding="utf-8") as fh:
-        manifest = json.load(fh)
-
+def _build_tasks_list(manifest: dict) -> list:
     state_dir = manifest["state"]
     data_dir = manifest["data"]
     task_dir = manifest["task_dir"]
@@ -441,6 +734,16 @@ def cmd_assemble_tasks(args: list) -> int:
         tasks.append(row)
 
     tasks.sort(key=lambda r: r["id"])
+    return tasks
+
+
+def cmd_assemble_tasks(args: list) -> int:
+    if len(args) != 2:
+        return 2
+    manifest_path, out_tasks_path = args
+    with open(manifest_path, "r", encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    tasks = _build_tasks_list(manifest)
     _atomic_write_private(out_tasks_path, json.dumps(tasks, separators=(",", ":")) + "\n")
     return 0
 
@@ -453,14 +756,45 @@ def cmd_assemble_final(args: list) -> int:
 
     with open(cfg["backlog_file"], "r", encoding="utf-8") as fh:
         backlog = json.load(fh)
-    with open(cfg["tasks_file"], "r", encoding="utf-8") as fh:
-        tasks = json.load(fh)
+    if cfg.get("tasks_manifest_file"):
+        with open(cfg["tasks_manifest_file"], "r", encoding="utf-8") as fh:
+            tasks = _build_tasks_list(json.load(fh))
+    else:
+        with open(cfg["tasks_file"], "r", encoding="utf-8") as fh:
+            tasks = json.load(fh)
     with open(cfg["contributions_file"], "r", encoding="utf-8") as fh:
         contributions = json.load(fh)
-    with open(cfg["secondmate_current_file"], "r", encoding="utf-8") as fh:
-        sm_current = json.load(fh)
-    with open(cfg["secondmate_landed_file"], "r", encoding="utf-8") as fh:
-        sm_landed = json.load(fh)
+    if cfg.get("secondmate_current_file"):
+        with open(cfg["secondmate_current_file"], "r", encoding="utf-8") as fh:
+            sm_current = json.load(fh)
+    else:
+        sm_current = {
+            "registry": {
+                "present": False,
+                "available": True,
+                "complete": True,
+                "reason": None,
+                "provenance": "registered-table",
+                "path": os.path.join(cfg["data"], "secondmates.md"),
+                "freshness": {"status": "fresh", "observed_at": cfg["generated"]},
+                "records": [],
+                "input_truncated": False,
+                "records_truncated": False,
+                "reasons": [],
+                "lines_in_window": 0,
+                "records_in_window": 0,
+            },
+            "records": [],
+            "total_registered": 0,
+            "total": 0,
+            "shown": 0,
+            "truncated": 0,
+        }
+    if cfg.get("secondmate_landed_file"):
+        with open(cfg["secondmate_landed_file"], "r", encoding="utf-8") as fh:
+            sm_landed = json.load(fh)
+    else:
+        sm_landed = {"records": [], "truncated": [], "unreadable": [], "partial": []}
 
     records = backlog.get("records") or []
     task_ids = {t["id"] for t in tasks}
@@ -1075,6 +1409,8 @@ def main() -> int:
     if len(sys.argv) < 2:
         return 2
     sub = sys.argv[1]
+    if sub == "snapshot-init":
+        return cmd_snapshot_init(sys.argv[2:])
     if sub == "git-batch":
         return cmd_git_batch(sys.argv[2:])
     if sub == "assemble-tasks":
