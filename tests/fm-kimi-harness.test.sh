@@ -1077,8 +1077,11 @@ test_kimi_delivery_deadline_includes_backend_reads() {
   # confirm delivery, even when they return otherwise valid evidence.
   rc=0
   (
+    # shellcheck source=/dev/null
     . "$gate"
+    # shellcheck disable=SC2329 # Called by the extracted delivery gate.
     kimi_capture() { sleep 11; printf 'submitted pointer\n'; }
+    # shellcheck disable=SC2329 # Called by the extracted delivery gate.
     kimi_delivery_is_confirmed() { sleep 11; return 0; }
     FM_KIMI_DELIVERY_POLLS=2 FM_KIMI_POLL_INTERVAL=0 kimi_wait_for_delivery
   ) || rc=$?
