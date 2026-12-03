@@ -414,7 +414,7 @@ test_kimi_launch_then_send_is_verified() {
     "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
     --model kimi-code/k3 --effort high)
   rc=$?
-  expect_code 0 "$rc" "verified kimi launch-then-send should succeed"
+  expect_code 0 "$rc" "verified kimi launch-then-send should succeed: $out"
   assert_contains "$out" "spawned $id harness=kimi" "kimi spawn did not report success"
 
   launch=$(cat "$CASE_DIR/launch.log")
@@ -1066,6 +1066,24 @@ test_kimi_280_delivery_gate_stays_fail_closed() {
     || fail "the dead-shell frame no longer reads empty, so it cannot exercise the echo placement"
   kimi_280_expect_refused "pointer echoed by a dead shell" shell280 kimi-shell-z3 "$shell" 25
   pass "fm-spawn: kimi 2.8 delivery stays refused for a dropped, pending, blank, or dead-shell pane"
+}
+
+test_kimi_delivery_deadline_includes_backend_reads() {
+  local gate rc
+  gate="$TMP_ROOT/kimi-delivery-gate.sh"
+  sed -n '/^kimi_wait_for_delivery() {/,/^}/p' "$SPAWN" > "$gate"
+  # Execute the production gate at its backend boundaries. The required
+  # 20-second acceptance window is the oracle: two 11-second reads must not
+  # confirm delivery, even when they return otherwise valid evidence.
+  rc=0
+  (
+    . "$gate"
+    kimi_capture() { sleep 11; printf 'submitted pointer\n'; }
+    kimi_delivery_is_confirmed() { sleep 11; return 0; }
+    FM_KIMI_DELIVERY_POLLS=2 FM_KIMI_POLL_INTERVAL=0 kimi_wait_for_delivery
+  ) || rc=$?
+  expect_code 1 "$rc" "kimi must refuse confirmation after 22 seconds of backend reads"
+  pass "fm-spawn: kimi delivery refuses evidence after the 20-second deadline, including backend reads"
 }
 
 test_kimi_gate_failure_keeps_the_record_when_the_close_is_unproven() {
@@ -1879,6 +1897,7 @@ test_kimi_unconfirmed_delivery_fails_loudly
 test_kimi_280_echoed_pointer_confirms_delivery
 test_kimi_280_wrapped_nonzero_context_confirms_delivery
 test_kimi_280_delivery_gate_stays_fail_closed
+test_kimi_delivery_deadline_includes_backend_reads
 test_kimi_gate_failure_keeps_the_record_when_the_close_is_unproven
 test_gate_cleanup_unprovable_close_status_keeps_the_record
 test_gate_cleanup_proven_close_reports_still_trusted

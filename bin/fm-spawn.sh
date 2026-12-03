@@ -6871,11 +6871,17 @@ kimi_delivery_is_confirmed() { # <plain-pane-capture>
 
 kimi_wait_for_delivery() {
   local pane i=0 max=${FM_KIMI_DELIVERY_POLLS:-40} interval=${FM_KIMI_POLL_INTERVAL:-0.5}
-  while [ "$i" -lt "$max" ]; do
+  # Capture and composer classification spend the same 20-second acceptance
+  # window as polling sleeps. A slow backend must never confirm late evidence.
+  local deadline=$((SECONDS + 20))
+  while [ "$i" -lt "$max" ] && [ "$SECONDS" -lt "$deadline" ]; do
     pane=$(kimi_capture)
-    kimi_delivery_is_confirmed "$pane" && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    if kimi_delivery_is_confirmed "$pane" && [ "$SECONDS" -lt "$deadline" ]; then
+      return 0
+    fi
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || [ "$SECONDS" -ge "$deadline" ] || sleep "$interval"
   done
   return 1
 }
