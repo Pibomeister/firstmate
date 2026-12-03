@@ -29,7 +29,7 @@ It changes no merge, release, or deploy gate.
 | The watchdog detects a dead lock owner | The agent-gone row in `docs/watchdog.md` restarts only after the transcript stays quiet for `frozen-secs` | Present |
 | A watcher heartbeat older than a bound is a gap | `watcher-stale-secs` uses the per-home default in `docs/watchdog.md` | Present |
 | An outer process manager keeps one watcher arm alive | `bin/fm-monitor-watchdog.sh` runs under launchd or systemd and owns `run`, `status`, and `manager-status` | Present |
-| Outer guard restart budget with persisted backoff | `bin/fm-monitor-watchdog.sh` writes `state/.monitor-watchdog-budget` when `config/monitor-watchdog` has `restart-budget=on`; one free arm then five delayed re-arms; a corrupt file is exhausted; default remains the uncapped one-second loop | Present |
+| Outer guard restart budget | The `bin/fm-monitor-watchdog.sh` header owns the opt-in budget whose default is the uncapped one-second loop | Present |
 | A home watchdog restores lost watchers | Firstmate PR #61 adds the home watchdog that restores lost watchers | Merged |
 | A second mate whose endpoint vanished on restart respawns on its recorded backend | `respawn_gone_mate` in `bin/fm-secondmate-restart.sh` takes the mate through the secondmate respawn path, and `bin/fm-spawn.sh --secondmate` keeps the backend its record names; Firstmate PR #158 added it | Merged |
 | The assistant watchdog recovers stalled supervisors | Firstmate PR #121 adds `bin/fm-watchdog.sh` as an opt-in per-machine watchdog | Merged |
@@ -76,7 +76,7 @@ Any requirement on that loop is a dependency to confirm with its owner, not a cl
 - HB-14: The outer guard restarts under a budget with backoff.
 - The budget persists in `state/.monitor-watchdog-budget` so a service relaunch never resets it.
 - Exhaustion reports `budget-exhausted` then writes `state/.monitor-watchdog-escalated`.
-- The marker can expire after the 7200 second window.
+- AT-HB-11 and F-HB-3 own idle-while-the-marker-exists and window expiry.
 - HB-15: Each layer is checked by exactly one layer above it, in the chain monitor unit, then watcher arm, then heartbeat, then watchdog.
 - `bin/fm-watchdog.sh` runs `fm-monitor-watchdog.sh manager-status` on each pass and folds a missing or disabled unit into `unknown` with the layer named.
 - When the watchdog is absent, session start runs the same check once.
