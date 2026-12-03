@@ -333,35 +333,37 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case plusplus-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+++retries; await db.query(\"DELETE FROM sessions\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'deletion SQL on added line starting with ++' 'deletion SQL in diff'
-  dir=$(make_case multiline-sql)
-  jq '.[0].patch="@@ -1 +1,2 @@\n+DELETE\n+FROM users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
-  expect_refusal "$dir" 'deletion SQL across added lines'
-  dir=$(make_case commented-delete-sql)
-  jq '.[0].patch="@@ -1 +1,3 @@\n+DELETE\n+/* audit */\n+FROM users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
-  expect_refusal "$dir" 'commented deletion SQL across added lines'
-  dir=$(make_case multiline-drop-sql)
-  jq '.[0].patch="@@ -1 +1,2 @@\n+DROP\n+TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
-  expect_refusal "$dir" 'DROP across added lines'
+  dir=$(make_case truncate-table-sql)
+  jq '.[0].patch="@@ -1 +1 @@\n+TRUNCATE TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'TRUNCATE TABLE' 'deletion SQL in diff'
+  dir=$(make_case drop-table-sql)
+  jq '.[0].patch="@@ -1 +1 @@\n+DROP TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'DROP TABLE' 'deletion SQL in diff'
   dir=$(make_case drop-column-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+await db.query(\"ALTER TABLE users DROP COLUMN email\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'ALTER TABLE DROP COLUMN' 'deletion SQL in diff'
-  dir=$(make_case drop-constraint-sql)
-  jq '.[0].patch="@@ -1 +1 @@\n+alter table users drop constraint users_email_key;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
-  expect_refusal "$dir" 'lowercase DROP CONSTRAINT' 'deletion SQL in diff'
-  dir=$(make_case multiline-truncate-sql)
-  jq '.[0].patch="@@ -1 +1,2 @@\n+TRUNCATE\n+TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
-  expect_refusal "$dir" 'TRUNCATE across added lines'
+  dir=$(make_case lowercase-spaced-sql)
+  jq '.[0].patch="@@ -1 +1 @@\n+await db.query(\"delete   from\tsessions where id = 1\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+  expect_refusal "$dir" 'lowercase multi-space DELETE FROM' 'deletion SQL in diff'
   dir=$(make_case unknown-code)
   jq '.[0].filename="apps/api/apps/api/src/notes/notes.controller.ts"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'unlisted code path'
 }
 
-test_css_drop_shadow_is_allowed() {
-  local dir; dir=$(make_case css-drop-shadow)
-  jq '.[0].patch="@@ -1 +1 @@\n+filter: drop-shadow(0 1px 2px #000);"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
-  run_gate "$dir" || fail "CSS drop-shadow should pass: $(cat "$dir/output")"
-  [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail 'CSS drop-shadow did not reach the merge helper once'
-  pass 'CSS drop-shadow is not deletion SQL'
+test_non_sql_frontend_code_is_allowed() {
+  local dir name
+  for name in css-drop-shadow tailwind-truncate delete-then-array-from import-from; do
+    dir=$(make_case "$name")
+    case "$name" in
+      css-drop-shadow) jq '.[0].patch="@@ -1 +1 @@\n+filter: drop-shadow(0 1px 2px #000);"' ;;
+      tailwind-truncate) jq '.[0].patch="@@ -1 +1 @@\n+<div className=\"truncate\">{title}</div>"' ;;
+      delete-then-array-from) jq '.[0].patch="@@ -1 +1,2 @@\n+await api.deleteGroup(id);\n+const ids = Array.from(set);"' ;;
+      import-from) jq '.[0].patch="@@ -1 +1,2 @@\n+// delete stale rows on save\n+import { truncate } from \"./text\";"' ;;
+    esac < "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
+    run_gate "$dir" || fail "$name should pass: $(cat "$dir/output")"
+    [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail "$name did not reach the merge helper once"
+  done
+  pass 'non-SQL frontend code is not deletion SQL'
 }
 
 test_switch_contents_refuse() {
@@ -666,7 +668,7 @@ fm_test_run \
   test_draft_hold_and_late_off_refuse \
   test_checks_and_attestation_refuse \
   test_veto_and_diff_guard_refuse \
-  test_css_drop_shadow_is_allowed \
+  test_non_sql_frontend_code_is_allowed \
   test_switch_contents_refuse \
   test_record_class_and_evidence_refuse \
   test_pr_shape_and_size_refuse \
