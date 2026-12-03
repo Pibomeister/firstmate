@@ -22,15 +22,20 @@
 # that covers them.
 
 kimi_trust_title_is_present() {
-  printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Trust this (folder|project)\?[[:space:]]*$'
+  local title_re=$'(^|\n)[[:space:]]*Trust this (folder|project)\\?[[:space:]]*(\n|$)'
+  [[ $1 =~ $title_re ]]
 }
 
 # kimi_trust_dialog_missing <plain-pane-capture>
 # Print individually missing elements of a rejected dialog.
 kimi_trust_dialog_missing() { # <plain-pane-capture>
   local pane=$1
-  kimi_trust_title_is_present "$pane" ||
+  if kimi_trust_title_is_present "$pane"; then
+    pane=${pane#*"${BASH_REMATCH[0]}"}
+  else
     printf '%s\n' "title 'Trust this folder?' or 'Trust this project?'"
+    pane=''
+  fi
   case "$pane" in *'↑↓ navigate'*) ;; *) printf '%s\n' "navigation hint '↑↓ navigate'" ;; esac
   case "$pane" in *'Enter select'*) ;; *) printf '%s\n' "navigation hint 'Enter select'" ;; esac
   if [ "${pane#*'❯ Trust and continue'}" != "$pane" ]; then
@@ -59,14 +64,13 @@ kimi_trust_dialog_is_visible() {
     line=${line#"${line%%[![:space:]]*}"}
     line=${line%"${line##*[![:space:]]}"}
     # The shell launch preamble can contain option-like rows.
-    if [ -z "$title" ]; then
-      case "$line" in 'Trust this folder?' | 'Trust this project?') title=$line ;; esac
+    if kimi_trust_title_is_present "$line"; then
+      [ -z "$title" ] || return 1
+      title=$line
       continue
     fi
+    [ -n "$title" ] || continue
     case "$line" in
-      'Trust this folder?' | 'Trust this project?')
-        return 1
-        ;;
       '❯ Trust this folder' | '❯ Trust and continue')
         [ "$navigate$select_hint" = 11 ] && [ -z "$affirmative$negative" ] || return 1
         affirmative=${line#'❯ '}
