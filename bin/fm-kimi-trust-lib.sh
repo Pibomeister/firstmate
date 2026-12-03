@@ -26,10 +26,9 @@ kimi_trust_title_is_present() {
 }
 
 # kimi_trust_dialog_missing <plain-pane-capture>
-# Print each required dialog element the capture lacks; print nothing when complete.
+# Print individually missing elements of a rejected dialog.
 kimi_trust_dialog_missing() { # <plain-pane-capture>
   local pane=$1
-  kimi_trust_dialog_is_visible "$pane" && return 0
   kimi_trust_title_is_present "$pane" ||
     printf '%s\n' "title 'Trust this folder?' or 'Trust this project?'"
   case "$pane" in *'↑↓ navigate'*) ;; *) printf '%s\n' "navigation hint '↑↓ navigate'" ;; esac
@@ -76,7 +75,12 @@ kimi_trust_dialog_is_visible() {
         return 1
         ;;
       *)
-        [ -z "$affirmative" ] || [ -n "$negative" ] || return 1
+        if [ -n "$affirmative" ] && [ -z "$negative" ]; then
+          case "$affirmative/$line" in
+            'Trust this folder/' | 'Trust this folder/Enable project MCP servers. Remembered for this folder.') ;;
+            *) return 1 ;;
+          esac
+        fi
         if [ -n "$title" ] && [ -z "$affirmative" ]; then
           case "$line" in *'↑↓ navigate'*) navigate=1 ;; esac
           case "$line" in *'Enter select'*) select_hint=1 ;; esac

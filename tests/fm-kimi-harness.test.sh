@@ -89,7 +89,7 @@ fake_screen() {
       printf 'Trust this folder?\n↑↓ navigate ·        \nEnter select · Esc   \nexit                 \n%s\n ❯ Trust and continue  \n   Exit         \n' "$FM_FAKE_PANE_PATH"
       ;;
     trust-legacy)
-      printf 'Trust this folder?\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nDon'"'"'t trust\n' "$FM_FAKE_PANE_PATH"
+      printf 'Trust this folder?\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nEnable project MCP servers. Remembered for this folder.\n\nDon'"'"'t trust\n' "$FM_FAKE_PANE_PATH"
       ;;
     trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged)
       # Recorded from Kimi Code CLI 2.3.0; tests/captures/kimi-code-2.3.0/README.md
@@ -105,7 +105,7 @@ fake_screen() {
       ;;
     trust-29*)
       case "$state" in
-        trust-29) sed "s|{WORKDIR}|$FM_FAKE_PANE_PATH|g" "$FM_FAKE_KIMI_CAPTURES/../kimi-code-2.9/fixture.pane" ;;
+        trust-29) sed "s|{WORKDIR}|$FM_FAKE_PANE_PATH|g" "$FM_FAKE_KIMI_29_CAPTURES/fixture.pane" ;;
         trust-29-partial) printf 'Welcome to Kimi Code!\n  Trust this project?  \n' ;;
         trust-29-mixed) printf 'Trust this project?\n↑↓ navigate · Enter select · Esc exit\n❯ Trust this folder\nDon'"'"'t trust\n' ;;
         trust-29-negative) printf 'Trust this project?\n↑↓ navigate · Enter select · Esc exit\n  Trust and continue\n❯ Exit\n' ;;
@@ -398,6 +398,7 @@ run_spawn() {
     FM_FAKE_WINDOW_NAME="fm-$id" \
     FM_FAKE_TMUX_CALL_LOG="$case_dir/tmux-calls.log" \
     FM_FAKE_KIMI_CAPTURES="$ROOT/tests/captures/kimi-code-2.3.0" \
+    FM_FAKE_KIMI_29_CAPTURES="$ROOT/tests/captures/kimi-code-2.9" \
     FM_FAKE_MCP_MARKER_LOG="$case_dir/marker.log" \
     FM_FAKE_BRIEF_REAL="$(cd "$home/data/$id" && pwd -P)/launch-brief.md" \
     FM_KIMI_READY_POLLS="${FM_KIMI_READY_POLLS:-2}" FM_KIMI_DELIVERY_POLLS=2 FM_KIMI_POLL_INTERVAL=0 \
