@@ -60,6 +60,9 @@ state=$(cat "$FM_FAKE_KIMI_STATE" 2>/dev/null || true)
 fake_screen() {
   case "$state" in
     ready)
+      if [ "${FM_FAKE_KIMI_TRUST:-}" = 29 ]; then
+        printf 'Starting Kimi in /projects/Trust this project?/worktree\n'
+      fi
       printf 'Welcome to Kimi Code!\ncontext: 0%% (0/256k)\n╭────────────────────────────────╮\n│ >                              │\n╰────────────────────────────────╯\n'
       ;;
     trust)
@@ -103,7 +106,7 @@ fake_screen() {
     trust-29*)
       case "$state" in
         trust-29) sed "s|{WORKDIR}|$FM_FAKE_PANE_PATH|g" "$FM_FAKE_KIMI_CAPTURES/../kimi-code-2.9/fixture.pane" ;;
-        trust-29-partial) printf 'Trust this project?\n' ;;
+        trust-29-partial) printf 'Welcome to Kimi Code!\n  Trust this project?  \n' ;;
         trust-29-mixed) printf 'Trust this project?\n↑↓ navigate · Enter select · Esc exit\n❯ Trust this folder\nDon'"'"'t trust\n' ;;
         trust-29-negative) printf 'Trust this project?\n↑↓ navigate · Enter select · Esc exit\n  Trust and continue\n❯ Exit\n' ;;
       esac
@@ -1842,6 +1845,7 @@ test_kimi_29_project_prompt_requires_a_complete_selected_layout() {
     else
       [ "$rc" -ne 0 ] || fail "Kimi accepted an invalid $variant project prompt"
       [ ! -s "$CASE_DIR/trust-enter.log" ] || fail "Kimi sent Enter to an invalid $variant project prompt"
+      [ ! -s "$CASE_DIR/pointer.log" ] || fail "Kimi sent the brief pointer to an invalid $variant project prompt"
       assert_contains "$out" "trust dialog text stayed on screen without the complete dialog" \
         "Kimi did not diagnose the invalid $variant project prompt"
     fi

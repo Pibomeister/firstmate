@@ -21,15 +21,17 @@
 # starts those servers, and Kimi's per-folder trust is not a consent decision
 # that covers them.
 
+kimi_trust_title_is_present() {
+  printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Trust this (folder|project)\?[[:space:]]*$'
+}
+
 # kimi_trust_dialog_missing <plain-pane-capture>
 # Print each required dialog element the capture lacks; print nothing when complete.
 kimi_trust_dialog_missing() { # <plain-pane-capture>
   local pane=$1
   kimi_trust_dialog_is_visible "$pane" && return 0
-  case "$pane" in
-    *'Trust this folder?'* | *'Trust this project?'*) ;;
-    *) printf '%s\n' "title 'Trust this folder?' or 'Trust this project?'" ;;
-  esac
+  kimi_trust_title_is_present "$pane" ||
+    printf '%s\n' "title 'Trust this folder?' or 'Trust this project?'"
   case "$pane" in *'↑↓ navigate'*) ;; *) printf '%s\n' "navigation hint '↑↓ navigate'" ;; esac
   case "$pane" in *'Enter select'*) ;; *) printf '%s\n' "navigation hint 'Enter select'" ;; esac
   if [ "${pane#*'❯ Trust and continue'}" != "$pane" ]; then
@@ -102,9 +104,9 @@ kimi_trust_dialog_is_visible() {
 # too ordinary to withhold readiness on.
 kimi_trust_marker_is_present() {
   case "$1" in
-    *'Trust this folder'* | *'Trust this project?'* | *"Don't trust"* | *'Trust and continue'*) return 0 ;;
+    *'Trust this folder'* | *"Don't trust"* | *'Trust and continue'*) return 0 ;;
   esac
-  return 1
+  kimi_trust_title_is_present "$1"
 }
 
 # kimi_trust_prompt_is_paged <plain-pane-capture>
