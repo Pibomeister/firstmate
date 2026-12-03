@@ -1,0 +1,11 @@
+## fresh home, no config, no switch
+merge-gate: refused merge-gate config absent
+exit=1
+## switch file written as 'off'
+merge-gate: refused merge-gate config absent
+exit=1
+## wrong arg count
+merge-gate: refused usage: fm-merge-gate.sh <ticket-id> <PR URL>
+exit=1
+## gate never wrote the switch:
+off
