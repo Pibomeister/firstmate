@@ -1,0 +1,5 @@
+ok - automerge switch off during helper preflight refuses before forge submission
+ok - automerge record change during helper preflight refuses before forge submission
+ok - fm-pr-merge sends a matching --expected-head to each forge
+ok - fm-pr-merge refuses before any merge write when the live head differs from --expected-head
+FOCUSED_COMPLETE

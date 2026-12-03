@@ -1,0 +1,13 @@
+receipt contents (two-objects):
+{"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":1}
+{"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7   # receipt two-objects, record hash matches the file
+merge-gate: refused verify receipt failed or stale
+exit=1 merge_helper_calls=0
+
+receipt contents (single-success):
+{"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7   # receipt single-success, record hash matches the file
+merge-gate: merged https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+exit=0 merge_helper_calls=1
+
