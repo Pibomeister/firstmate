@@ -89,6 +89,7 @@ That loop is one second and has no cap unless `config/monitor-watchdog` sets `re
 With that key the unit delays, then stops re-arming after a budget of failed starts, reports `outer-guard-restarts` `budget-exhausted` without `--wake`, and writes `state/.monitor-watchdog-escalated`.
 That page means the outer guard has used its restart budget and is idling until the window expires or a healthy watcher appears.
 Clear it by hand by removing `state/.monitor-watchdog-escalated` and `state/.monitor-watchdog-budget`.
+A later restart-budget page can fire after that hand-clear.
 The script header in [`bin/fm-monitor-watchdog.sh`](../bin/fm-monitor-watchdog.sh) owns the delays, window, files, and escalation path.
 
 When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
