@@ -637,15 +637,18 @@ test_budget_corrupt_and_unwritable_fail_closed() {
 }
 
 test_budget_directory_at_budget_file() {
-  local home arm got msgs
+  local home arm got msgs pages
   home=$(make_case budget-dir-at-budget)
   mkdir -p "$home/config" "$home/state/.monitor-watchdog-budget"
   enable_restart_budget "$home"
   arm="$home/failing-arm.sh"
   install_counting_arm "$arm"
+  : > "$home/escalate.log"
   start_budget_owner "$home" "$arm"
   wait_grep "$home/watchdog.out" 'watchdog: cannot persist restart budget' \
     || fail "directory at BUDGET was silent: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "directory at BUDGET did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
   sleep 2
   stop_owner
   got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
@@ -653,7 +656,9 @@ test_budget_directory_at_budget_file() {
     || fail "directory at BUDGET kept re-arming: $got"
   msgs=$(grep -c 'watchdog: cannot persist restart budget' "$home/watchdog.out" || true)
   [ "$msgs" -eq 1 ] || fail "directory-at-BUDGET messages=$msgs out=$(cat "$home/watchdog.out")"
-  pass 'a directory at the budget path idles and rate-limits the persist message'
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 1 ] || fail "directory at BUDGET pages=$pages log=$(cat "$home/escalate.log")"
+  pass 'a directory at the budget path idles, pages once, and rate-limits the persist message'
 }
 
 test_budget_save_failure_holds() {
@@ -676,6 +681,88 @@ test_budget_save_failure_holds() {
   pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
   [ "$pages" -eq 1 ] || fail "save failure pages=$pages log=$(cat "$home/escalate.log")"
   pass 'a save failure holds with one page and no uncapped re-arm'
+}
+
+test_budget_two_exhaustions_page_twice() {
+  local home arm extra_arm pages pid
+  home=$(make_case budget-two-exhaust)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'restart budget exhausted' \
+    || fail "first exhaustion was not logged: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "first exhaustion did not page: $(cat "$home/escalate.log")"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not start a watcher: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=cleared' \
+    || fail "healthy recovery did not close the first incident: $(cat "$home/escalate.log")"
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 2 ] \
+    || fail "expected two exhaustion pages in one process, got $pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  pass 'exhaust, healthy, exhaust again pages twice in one process'
+}
+
+test_budget_hold_then_exhaust_still_pages() {
+  local home arm extra_arm pages pid
+  home=$(make_case budget-hold-then-exhaust)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  : > "$home/state/.budget-save-fail"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "persist-failed hold did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  rm -f -- "$home/state/.budget-save-fail"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not clear the hold: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=cleared' \
+    || fail "healthy recovery did not close the persist-failed incident: $(cat "$home/escalate.log")"
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  wait_grep "$home/watchdog.out" 'restart budget exhausted' \
+    || fail "later exhaustion was not logged: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 2 ] \
+    || fail "later exhaustion did not page after a persist hold, pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  pass 'a persist-failed hold that a healthy watcher clears still pages a later exhaustion'
 }
 
 test_budget_marker_directory_idles() {
@@ -919,6 +1006,8 @@ case "${1:-all}" in
   budget-fail-closed) test_budget_corrupt_and_unwritable_fail_closed ;;
   budget-dir-budget) test_budget_directory_at_budget_file ;;
   budget-save-fail) test_budget_save_failure_holds ;;
+  budget-two-exhaust) test_budget_two_exhaustions_page_twice ;;
+  budget-hold-then-exhaust) test_budget_hold_then_exhaust_still_pages ;;
   budget-marker-dir) test_budget_marker_directory_idles ;;
   budget-clock-back) test_budget_backward_clock_keeps_marker ;;
   budget-corrupt-healthy) test_budget_corrupt_healthy_clears_silently ;;
@@ -951,6 +1040,8 @@ case "${1:-all}" in
     test_budget_corrupt_and_unwritable_fail_closed
     test_budget_directory_at_budget_file
     test_budget_save_failure_holds
+    test_budget_two_exhaustions_page_twice
+    test_budget_hold_then_exhaust_still_pages
     test_budget_marker_directory_idles
     test_budget_backward_clock_keeps_marker
     test_budget_corrupt_healthy_clears_silently
