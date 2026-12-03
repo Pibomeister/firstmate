@@ -93,12 +93,14 @@ Those delays total 465 seconds.
 When the fifth delayed re-arm is also unhealthy it reports `outer-guard-restarts` `budget-exhausted` through `bin/fm-escalate.sh` without `--wake`, then writes `state/.monitor-watchdog-escalated`.
 A failed send is not retried by the budget.
 The process stays running without re-arming.
-A healthy watcher during backoff, or an expired 7200 second window, reports `cleared` and then removes the marker before the budget file.
+A healthy watcher during backoff clears the budget file and reports `cleared` only when a marker exists.
+An expired 7200 second window reports `cleared` and then removes the marker before the budget file.
 A marker with no budget file expires from its `at=` timestamp after the same 7200 seconds.
+A clock that jumps backward, or a `window_start` still in the future, keeps the open budget and marker and does not send `cleared`.
 Absent config, or any value other than `on`, keeps the uncapped one-second loop.
 The budget file survives a service relaunch.
-A corrupt budget file is treated as exhausted (`reason=corrupt`), pages once, and idles until the marker expires or a healthy watcher appears.
-An unwritable budget or marker file prints at most once per 60 seconds and does not re-arm.
+A corrupt budget file is treated as exhausted (`reason=corrupt`), pages once, and idles until the marker expires or a healthy watcher appears, unless a healthy watcher is already present, in which case the file is dropped with no page.
+A save or marker write failure, including a directory at the marker path, idles on an in-process hold, pages once per process, prints at most once per 60 seconds, and clears that hold on a healthy watcher or a process restart.
 
 When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
 A transition is compared against the last reported health-verdict state in the incident ledger, so a failed append retries on the next pass.
