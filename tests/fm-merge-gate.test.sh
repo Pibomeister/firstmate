@@ -39,6 +39,10 @@ if [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
 elif [ -e "$FM_TEST_CASE/merge-failed" ]; then
   echo 'gh: merge request failed' >&2
   exit 1
+elif [ -e "$FM_TEST_CASE/merge-failed-queued" ]; then
+  echo 'gh: merge request failed' >&2
+  echo "actionable: the merge command for $2 failed, but the pull request reads back as state=OPEN, merged=false, isInMergeQueue=true" >&2
+  exit 1
 elif [ -e "$FM_TEST_CASE/merge-queued" ]; then
   echo "verified: $2 is queued (state=OPEN, merged=false, isInMergeQueue=true)"
 else
@@ -51,6 +55,17 @@ SH
 if [ -e "$FM_TEST_CASE/require-canonical-host" ]; then
   case " $* " in *' --hostname github.com '*) ;; *) exit 1 ;; esac
 fi
+for arg in "$@"; do
+  if [ "$arg" = graphql ]; then
+    if [ -e "$FM_TEST_CASE/queue-live-merged" ]; then
+      printf '{"data":{"repository":{"pullRequest":{"state":"MERGED","merged":true,"isInMergeQueue":false,"headRefOid":"%s"}}}}\n' "$FM_TEST_EXPECTED_HEAD"
+      exit 0
+    fi
+    if [ -e "$FM_TEST_CASE/queue-live-true" ] || { [ -e "$FM_TEST_CASE/merge-queued" ] && [ ! -e "$FM_TEST_CASE/queue-live-false" ]; }; then queued=true; else queued=false; fi
+    printf '{"data":{"repository":{"pullRequest":{"state":"OPEN","merged":false,"isInMergeQueue":%s,"headRefOid":"%s"}}}}\n' "$queued" "$FM_TEST_EXPECTED_HEAD"
+    exit 0
+  fi
+done
 for arg in "$@"; do case "$arg" in /repos/*) path=$arg ;; esac; done
 case "$path" in
   */compare/*)
@@ -163,7 +178,7 @@ attestation() {
 
 run_gate() {
   local dir=$1
-  FM_TEST_CASE="$dir" FM_TEST_REAL_JQ="$REAL_JQ" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
+  FM_TEST_CASE="$dir" FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_REAL_JQ="$REAL_JQ" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
     bash "$dir/bin/fm-merge-gate.sh" TKT-1 "$URL" > "$dir/output" 2>&1
 }
 
@@ -545,6 +560,18 @@ test_queued_merge_is_not_landed() {
   expect_code 3 "$rc" 'queued: gate must return a distinct queued exit code'
   [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "queued: $(cat "$dir/output")"
   pass 'merge-queue placement has a distinct verdict and exit code'
+  dir=$(make_case queued-then-cancelled)
+  touch "$dir/merge-queued" "$dir/queue-live-false"
+  run_gate "$dir"
+  rc=$?
+  expect_code 1 "$rc" 'cancelled queue must not remain queued'
+  [ "$(cat "$dir/output")" = 'merge-gate: refused merge queue not confirmed' ] || fail "cancelled queue: $(cat "$dir/output")"
+  pass 'cancelled queue after a successful helper response refuses'
+  dir=$(make_case queued-then-landed)
+  touch "$dir/merge-queued" "$dir/queue-live-merged"
+  run_gate "$dir" || fail "queue landed before readback: $(cat "$dir/output")"
+  [ "$(cat "$dir/output")" = "merge-gate: merged $URL head=$HEAD" ] || fail "queue landed verdict: $(cat "$dir/output")"
+  pass 'queue that lands before readback reports merged'
 }
 
 test_lowercase_branch_matches_ticket() {
@@ -597,6 +624,23 @@ test_failed_merge_on_replaced_head_refuses() {
   pass 'failed merge action text without live landed state refuses'
 }
 
+test_failed_merge_queue_needs_live_confirmation() {
+  local dir rc; dir=$(make_case failed-queued-live)
+  touch "$dir/merge-failed-queued" "$dir/queue-live-true" "$dir/require-canonical-host"
+  run_gate "$dir"
+  rc=$?
+  expect_code 3 "$rc" 'failed merge with confirmed live queue must report queued'
+  [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "confirmed queue: $(cat "$dir/output")"
+  pass 'failed merge with live queue confirmation reports queued'
+  dir=$(make_case failed-queued-cancelled)
+  touch "$dir/merge-failed-queued"
+  run_gate "$dir"
+  rc=$?
+  expect_code 1 "$rc" 'failed merge with cancelled queue must refuse'
+  [ "$(cat "$dir/output")" = 'merge-gate: refused merge queue not confirmed' ] || fail "cancelled queue: $(cat "$dir/output")"
+  pass 'failed merge with cancelled queue does not claim queued'
+}
+
 test_gh_api_uses_canonical_host() {
   local dir; dir=$(make_case canonical-host)
   touch "$dir/require-canonical-host"
@@ -609,6 +653,7 @@ fm_test_run \
   test_review_blocks_and_missing_patch_refuse \
   test_failed_merge_command_reads_back \
   test_failed_merge_on_replaced_head_refuses \
+  test_failed_merge_queue_needs_live_confirmation \
   test_gh_api_uses_canonical_host \
   test_absent_switch_refuses \
   test_absent_config_refuses \

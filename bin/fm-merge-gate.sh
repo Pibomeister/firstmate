@@ -97,6 +97,8 @@ jq -e '
   (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3)
 ' "$CONFIG_READ" >/dev/null 2>&1 || refuse 'invalid merge-gate config'
 REPO=$(jq -r .repository "$CONFIG_READ")
+PR_OWNER=${REPO%%/*}
+PR_REPO=${REPO#*/}
 PREFIX=$(jq -r .ticket_prefix "$CONFIG_READ")
 BASE_BRANCH=$(jq -r .base_branch "$CONFIG_READ")
 CLOSE_WORD=$(jq -r .closing_keyword "$CONFIG_READ")
@@ -309,6 +311,18 @@ if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is merged (state=MER
   exit 0
 fi
 if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is queued (state=OPEN, merged=false, isInMergeQueue=true)" -e "actionable: ${readback}OPEN, merged=false, isInMergeQueue=true"; then
+  # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
+  queue=$(gh api --hostname github.com graphql \
+    -f 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged isInMergeQueue headRefOid}}}' \
+    -F "owner=$PR_OWNER" -F "repo=$PR_REPO" -F "number=$PR_NUMBER" 2>/dev/null) || refuse 'merge queue unreadable'
+  if printf '%s' "$queue" | jq -e --arg head "$HEAD" \
+    '.data.repository.pullRequest | .state == "MERGED" and .merged == true and .headRefOid == $head' >/dev/null 2>&1; then
+    printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
+    exit 0
+  fi
+  printf '%s' "$queue" | jq -e --arg head "$HEAD" \
+    '.data.repository.pullRequest | .state == "OPEN" and .merged == false and .isInMergeQueue == true and .headRefOid == $head' \
+    >/dev/null 2>&1 || refuse 'merge queue not confirmed'
   printf 'merge-gate: queued %s head=%s\n' "$PR_URL" "$HEAD"
   exit 3
 fi
