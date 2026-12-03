@@ -52,8 +52,10 @@
 #              account, or exhausted by quota-axi (unmeasured quota is
 #              disclosed and does not skip). A failed relaunch moves on to the
 #              next runtime.
-#              Records each switch with bin/fm-dispatch-log.sh failover and in
-#              state/.failover-<task-id>, and removes the task's record.
+#              Removes the prior provider-error record before attempting the
+#              relaunch. Records each runtime takeover with
+#              bin/fm-dispatch-log.sh failover and in state/.failover-<task-id>,
+#              including a replacement still waiting or unverified at launch.
 #   captain    Writes a handoff with bin/fm-ledger.sh handoff and starts a
 #              successor on the first eligible primary runtime (claude, codex,
 #              or agy; a Claude account switch on tmux only) through
@@ -64,16 +66,19 @@
 #              Records the switch like worker, in state/.failover-captain.
 #
 # Output: one `candidate runtime=<label> ...` line per evaluated runtime, then
-# `switched task=<id> from=<label> to=<label> reason=<class>`, or `none ...`.
-# After a worker relaunch the new screen is read for up to
+# `switched task=<id> from=<label> to=<label> reason=<class>`,
+# `relaunched ...`, or `none ...`.
+# After a worker relaunch the new visible screen is read for up to
 # FM_FAILOVER_SETTLE_SECS (45s, every FM_FAILOVER_SETTLE_POLL 3s):
 # a session still on a prompt, on a usage-limit auto-wait footer, on an empty
 # screen, or on a boot spinner is reported as
 # `relaunched task=<id> from=<label> to=<label> reason=<class> waiting=<kind>`
-# instead of `switched`, with exit 0, because the runtime did change; a screen
-# that could not be read adds `launch=unverified` to `relaunched`; a new session
-# proven gone is `failed ... rc=launch_gone` and no switch. No key is pressed.
-# Exit 0 on a switch, 1 when no runtime took over,
+# instead of `switched`, with exit 0, because the runtime did change.
+# An unreadable screen or a reading budget that ends before a launch verdict
+# adds `launch=unverified` to `relaunched`; a new session proven gone emits
+# `failed ... rc=launch_gone` then `none ...` with exit 1. No key is pressed.
+# Exit 0 when a runtime took over, including waiting or unverified launches;
+# 1 when no runtime took over,
 # 2 for a usage or configuration error, 3 when the attempt bound holds
 # (FM_FAILOVER_MAX_ATTEMPTS, default 3, captain 2, inside
 # FM_FAILOVER_WINDOW_SECS, default 3600), 5 when
@@ -637,7 +642,8 @@ launch_screen_composer() {  # <screen>
 #   ok              a started session: a composer row on two reads in a row, or
 #                   a non-boot screen that changed and then held still.
 #   gone            the new endpoint is proven gone.
-#   unverified      no screen could be read; three failed reads end it early.
+#   unverified      no launch verdict completed before the deadline, or the
+#                   screen could not be read; three failed reads end it early.
 # Nothing is typed. A changed screen alone never counts as started, so a
 # boot frame that moves to an auto-wait footer, to an empty screen, or to
 # another spinner frame stays waiting.
