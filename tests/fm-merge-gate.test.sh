@@ -52,11 +52,18 @@ SH
   cat > "$dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 [ "$1" = api ] || exit 1
+if [ -e "$FM_TEST_CASE/change-receipt-at-pr-read" ] && [[ " $* " == *"/pulls/7 "* ]]; then
+  printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":1,"verify_exit_code":0}\n' "$FM_TEST_EXPECTED_HEAD" > "$FM_TEST_CASE/home/data/task-1/verify.json"
+  rm "$FM_TEST_CASE/change-receipt-at-pr-read"
+fi
 if [ -e "$FM_TEST_CASE/require-canonical-host" ]; then
   case " $* " in *' --hostname github.com '*) ;; *) exit 1 ;; esac
 fi
 for arg in "$@"; do
   if [ "$arg" = graphql ]; then
+    if [ -e "$FM_TEST_CASE/require-graphql-string-variables" ]; then
+      case " $* " in *' -f owner=example -f repo=true -F number=7 '*) ;; *) exit 1 ;; esac
+    fi
     if [ -e "$FM_TEST_CASE/queue-live-merged" ]; then
       printf '{"data":{"repository":{"pullRequest":{"state":"MERGED","merged":true,"isInMergeQueue":false,"headRefOid":"%s"}}}}\n' "$FM_TEST_EXPECTED_HEAD"
       exit 0
@@ -180,9 +187,9 @@ attestation() {
 }
 
 run_gate() {
-  local dir=$1
+  local dir=$1 url=${2:-$URL}
   FM_TEST_CASE="$dir" FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_REAL_JQ="$REAL_JQ" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
-    bash "$dir/bin/fm-merge-gate.sh" TKT-1 "$URL" > "$dir/output" 2>&1
+    bash "$dir/bin/fm-merge-gate.sh" TKT-1 "$url" > "$dir/output" 2>&1
 }
 
 expect_refusal() {
@@ -333,6 +340,32 @@ test_checks_and_attestation_refuse() {
   dir=$(make_case edited-receipt)
   printf 'tampered\n' >> "$dir/home/data/task-1/verify.json"
   expect_refusal "$dir" 'edited verify receipt'
+  dir=$(make_case receipt-changes-during-gate)
+  touch "$dir/change-receipt-at-pr-read"
+  expect_refusal "$dir" 'receipt changes after verification' 'verify receipt changed before merge'
+}
+
+test_receipt_hash_and_validation_use_same_bytes() {
+  local dir hash; dir=$(make_case receipt-hash-race)
+  edit_json "$dir/home/data/task-1/verify.json" '.repro_exit_code=1'
+  hash=$(shasum -a 256 "$dir/home/data/task-1/verify.json" | awk '{print $1}')
+  edit_record "$dir" ".verify_sha256=\"$hash\""
+  cat > "$dir/fakebin/shasum" <<'SH'
+#!/usr/bin/env bash
+/usr/bin/shasum "$@"
+if [ -e "$FM_TEST_CASE/replace-receipt-after-hash" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "$FM_TEST_CASE/home/data/task-1/verify.json" ]; then
+      printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$FM_TEST_EXPECTED_HEAD" > "$arg"
+      rm "$FM_TEST_CASE/replace-receipt-after-hash"
+      break
+    fi
+  done
+fi
+SH
+  chmod +x "$dir/fakebin/shasum"
+  touch "$dir/replace-receipt-after-hash"
+  expect_refusal "$dir" 'receipt hash race cannot validate replacement' 'verify receipt failed or stale'
 }
 
 test_veto_and_diff_guard_refuse() {
@@ -366,6 +399,9 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case unknown-code)
   jq '.[0].filename="apps/api/apps/api/src/notes/notes.controller.ts"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'unlisted code path'
+  dir=$(make_case commented-delete-from)
+  edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+await db.query(\"DELETE/*reason*/FROM users\")"'
+  expect_refusal "$dir" 'DELETE block comment FROM' 'deletion SQL in diff'
 }
 
 test_non_sql_frontend_code_is_allowed() {
@@ -394,6 +430,43 @@ test_switch_contents_refuse() {
   dir=$(make_case switch-trailing)
   printf 'green\n\n' > "$dir/home/data/bug-bot/handoff/automerge"
   expect_refusal "$dir" 'switch with extra bytes' 'invalid automerge switch'
+  dir=$(make_case switch-nul)
+  printf 'green\0' > "$dir/home/data/bug-bot/handoff/automerge"
+  expect_refusal "$dir" 'switch with NUL byte' 'invalid automerge switch'
+  dir=$(make_case switch-allowed-without-newline)
+  printf green > "$dir/home/data/bug-bot/handoff/automerge"
+  run_gate "$dir" || fail "switch without newline should pass: $(cat "$dir/output")"
+  pass 'exact switch bytes without a final newline pass'
+}
+
+test_changed_file_enumeration_failure_refuses() {
+  local dir; dir=$(make_case partial-enumeration)
+  edit_json "$dir/pr.json" '.changed_files=2'
+  edit_json "$dir/files.json" '. += [.[0] | .filename="ui/second.css"]'
+  cat > "$dir/fakebin/jq" <<'SH'
+#!/usr/bin/env bash
+if [ "${*: -1}" = '.[] | @base64' ]; then
+  "$FM_TEST_REAL_JQ" "$@" | head -n 1
+  exit 1
+fi
+exec "$FM_TEST_REAL_JQ" "$@"
+SH
+  chmod +x "$dir/fakebin/jq"
+  expect_refusal "$dir" 'partial file enumeration' 'pinned comparison files unreadable'
+}
+
+test_graphql_string_variables() {
+  local dir rc url=https://github.com/example/true/pull/7
+  dir=$(make_case graphql-string-repo)
+  edit_json "$dir/home/config/merge-gate.json" '.repository="example/true"'
+  edit_record "$dir" ".pr_url=\"$url\""
+  printf 'mode=no-mistakes\nbranch=fm/TKT-1-colors\npr=%s\n' "$url" > "$dir/home/state/task-1.meta"
+  sed "s@${URL}@${url}@" "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  touch "$dir/merge-queued" "$dir/require-graphql-string-variables"
+  run_gate "$dir" "$url"
+  rc=$?
+  [ "$rc" -eq 3 ] || fail "GraphQL owner/repo must be string variables: exit=$rc output=$(cat "$dir/output")"
+  pass 'GraphQL queue readback uses string owner and repository'
 }
 
 test_record_class_and_evidence_refuse() {
@@ -697,9 +770,12 @@ fm_test_run \
   test_head_pipeline_and_review_refuse \
   test_draft_hold_and_late_off_refuse \
   test_checks_and_attestation_refuse \
+  test_receipt_hash_and_validation_use_same_bytes \
   test_veto_and_diff_guard_refuse \
   test_non_sql_frontend_code_is_allowed \
   test_switch_contents_refuse \
+  test_changed_file_enumeration_failure_refuses \
+  test_graphql_string_variables \
   test_record_class_and_evidence_refuse \
   test_pr_shape_and_size_refuse \
   test_required_checks_refuse \

@@ -21,6 +21,8 @@
 # verify_exit_code=0. Both local records are worker-attested; their existence
 # is not a security boundary against a same-UID intake process. Live use must
 # wait for credential isolation and a trusted evidence producer.
+# The receipt is hashed and validated from one snapshot, then the live hash is
+# compared again immediately before invoking the merge helper.
 #
 # This entrypoint reads the PR and human vetoes live, then reads changed files
 # from GitHub's immutable base-SHA...head-SHA comparison. The captured base
@@ -76,12 +78,13 @@ refuse() {
 [ "$#" -eq 2 ] || refuse 'usage: fm-merge-gate.sh <ticket-id> <PR URL>'
 TICKET_ID=$1
 PR_URL=$2
-for tool in jq gh no-mistakes shasum sqlite3; do
+for tool in jq gh no-mistakes shasum sqlite3 base64; do
   command -v "$tool" >/dev/null 2>&1 || refuse "missing $tool"
 done
 [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
 CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX") || refuse 'merge-gate config snapshot unavailable'
-trap 'rm -f "$CONFIG_READ"' EXIT
+VERIFY_READ=
+trap 'rm -f "$CONFIG_READ" "$VERIFY_READ"' EXIT
 cp "$CONFIG" "$CONFIG_READ" 2>/dev/null || refuse 'merge-gate config unreadable'
 CONFIG_HASH=$(shasum -a 256 "$CONFIG_READ" 2>/dev/null | awk '{print $1}') || refuse 'merge-gate config unreadable'
 [ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
@@ -117,14 +120,14 @@ case "$PR_URL" in "$PR_PREFIX"*) PR_NUMBER=${PR_URL#"$PR_PREFIX"} ;; *) refuse '
 switch_path="$HANDOFF/automerge"
 record_path="$HANDOFF/merge/$TICKET_ID.json"
 read_switch() {
-  local value bytes
+  local encoded
   [ -f "$switch_path" ] && [ ! -L "$switch_path" ] || refuse 'automerge off or unreadable'
-  value=$(cat "$switch_path") || refuse 'automerge unreadable'
-  bytes=$(wc -c < "$switch_path") || refuse 'automerge unreadable'
-  [ "$bytes" -eq "${#value}" ] || [ "$bytes" -eq "$((${#value} + 1))" ] || refuse 'invalid automerge switch'
-  case "$value" in
-    green | green,yellow) printf '%s' "$value" ;;
-    off) refuse 'automerge off' ;;
+  encoded=$(base64 < "$switch_path") || refuse 'automerge unreadable'
+  # These are the exact bytes for each value, with or without one newline.
+  case "$encoded" in
+    Z3JlZW4= | Z3JlZW4K) printf green ;;
+    Z3JlZW4seWVsbG93 | Z3JlZW4seWVsbG93Cg==) printf green,yellow ;;
+    b2Zm | b2ZmCg==) refuse 'automerge off' ;;
     *) refuse 'invalid automerge switch' ;;
   esac
 }
@@ -168,11 +171,14 @@ VERIFY_FILE=$(jq -r .verify_receipt "$record_path")
 case "$VERIFY_FILE" in *"/../"* | *"/./"* | *$'\n'*) refuse 'unsafe verify receipt path' ;; esac
 case "$VERIFY_FILE" in "$FM_HOME/data/$TASK_ID/"*) ;; *) refuse 'verify receipt outside task data' ;; esac
 [ -f "$VERIFY_FILE" ] && [ ! -L "$VERIFY_FILE" ] || refuse 'missing verify receipt'
-[ "$(shasum -a 256 "$VERIFY_FILE" 2>/dev/null | awk '{print $1}')" = "$(jq -r .verify_sha256 "$record_path")" ] || refuse 'edited verify receipt'
+VERIFY_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-verify.XXXXXX") || refuse 'verify receipt snapshot unavailable'
+cp "$VERIFY_FILE" "$VERIFY_READ" 2>/dev/null || refuse 'verify receipt unreadable'
+VERIFY_HASH=$(shasum -a 256 "$VERIFY_READ" 2>/dev/null | awk '{print $1}') || refuse 'verify receipt unreadable'
+[ "$VERIFY_HASH" = "$(jq -r .verify_sha256 "$record_path")" ] || refuse 'edited verify receipt'
 jq -e --arg head "$HEAD" --arg run "$RUN_ID" '
   .head_sha == $head and .pipeline_run == $run and
   .repro_exit_code == 0 and .verify_exit_code == 0
-' "$VERIFY_FILE" >/dev/null 2>&1 || refuse 'verify receipt failed or stale'
+' "$VERIFY_READ" >/dev/null 2>&1 || refuse 'verify receipt failed or stale'
 
 api_read() {
   gh api --hostname github.com "$1" 2>/dev/null || return 1
@@ -227,6 +233,8 @@ printf '%s' "$comparison" | jq -e --arg base "$BASE_SHA" --argjson count "$FILE_
   (.files | type == "array" and length == $count)
 ' >/dev/null 2>&1 || refuse 'incomplete pinned comparison'
 files=$(printf '%s' "$comparison" | jq -c .files) || refuse 'pinned comparison files unreadable'
+encoded_files=$(printf '%s' "$files" | jq -r '.[] | @base64') || refuse 'pinned comparison files unreadable'
+inspected=0
 while IFS= read -r encoded; do
   item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
   path=$(printf '%s' "$item" | jq -r .filename)
@@ -243,10 +251,12 @@ while IFS= read -r encoded; do
   [ "$previous" = null ] || refuse 'renamed path in diff'
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
   added=$(printf '%s\n' "$patch" | awk '/^\+/ { print substr($0, 2) }')
-  if printf '%s\n' "$added" | grep -Ei '(^|[^[:alnum:]_])((DELETE[[:space:]]+FROM|DROP[[:space:]]+(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW))([^[:alnum:]_]|$)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?["`]?[[:alpha:]_])' >/dev/null; then
+  if printf '%s\n' "$added" | grep -Ei '(^|[^[:alnum:]_])((DELETE([[:space:]]|/\*[^*]*\*+([^/*][^*]*\*+)*/)+FROM|DROP[[:space:]]+(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW))([^[:alnum:]_]|$)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?["`]?[[:alpha:]_])' >/dev/null; then
     refuse 'deletion SQL in diff'
   fi
-done < <(printf '%s' "$files" | jq -r '.[] | @base64')
+  inspected=$((inspected + 1))
+done <<< "$encoded_files"
+[ "$inspected" -eq "$FILE_COUNT" ] || refuse 'pinned comparison file count changed'
 
 checks=$(api_read "/repos/$REPO/commits/$HEAD/check-runs?per_page=100") || refuse 'check-runs read failed'
 printf '%s' "$checks" | jq -e '.total_count == (.check_runs | length) and .total_count <= 100' >/dev/null 2>&1 || refuse 'incomplete check-run list'
@@ -306,6 +316,7 @@ now=$(read_switch)
 [ "$now" = "$switch" ] || refuse 'automerge changed before merge'
 [ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
 [ "$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
+[ "$(shasum -a 256 "$VERIFY_FILE" 2>/dev/null | awk '{print $1}')" = "$VERIFY_HASH" ] || refuse 'verify receipt changed before merge'
 merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
@@ -329,7 +340,7 @@ if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is queued (state=OPE
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
   queue=$(gh api --hostname github.com graphql \
     -f 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged isInMergeQueue headRefOid}}}' \
-    -F "owner=$PR_OWNER" -F "repo=$PR_REPO" -F "number=$PR_NUMBER" 2>/dev/null) || refuse 'merge queue unreadable'
+    -f "owner=$PR_OWNER" -f "repo=$PR_REPO" -F "number=$PR_NUMBER" 2>/dev/null) || refuse 'merge queue unreadable'
   if printf '%s' "$queue" | jq -e --arg head "$HEAD" \
     '.data.repository.pullRequest | .state == "MERGED" and .merged == true and .headRefOid == $head' >/dev/null 2>&1; then
     printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
