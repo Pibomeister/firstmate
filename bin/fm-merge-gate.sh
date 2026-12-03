@@ -85,7 +85,8 @@ done
 [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
 CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX") || refuse 'merge-gate config snapshot unavailable'
 VERIFY_READ=
-trap 'rm -f "$CONFIG_READ" "$VERIFY_READ"' EXIT
+RECORD_READ=
+trap 'rm -f "$CONFIG_READ" "$VERIFY_READ" "$RECORD_READ"' EXIT
 cp "$CONFIG" "$CONFIG_READ" 2>/dev/null || refuse 'merge-gate config unreadable'
 CONFIG_HASH=$(shasum -a 256 "$CONFIG_READ" 2>/dev/null | awk '{print $1}') || refuse 'merge-gate config unreadable'
 [ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
@@ -135,7 +136,9 @@ read_switch() {
 
 switch=$(read_switch)
 [ -f "$record_path" ] && [ ! -L "$record_path" ] || refuse 'missing merge record'
-record_hash=$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}') || refuse 'merge record unreadable'
+RECORD_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-record.XXXXXX") || refuse 'merge record snapshot unavailable'
+cp "$record_path" "$RECORD_READ" 2>/dev/null || refuse 'merge record unreadable'
+record_hash=$(shasum -a 256 "$RECORD_READ" 2>/dev/null | awk '{print $1}') || refuse 'merge record unreadable'
 jq -e --arg url "$PR_URL" '
   .schema == "fm-merge-gate.v1" and
   .pr_url == $url and
@@ -149,11 +152,11 @@ jq -e --arg url "$PR_URL" '
   (.verify_head | type == "string") and
   (.verify_receipt | type == "string") and
   (.verify_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
-' "$record_path" >/dev/null 2>&1 || refuse 'invalid merge record'
-TASK_ID=$(jq -r .task_id "$record_path")
-HEAD=$(jq -r .head_sha "$record_path")
-CLASS=$(jq -r 'if .intake_class == "yellow" or .final_class == "yellow" then "yellow" else .final_class end' "$record_path")
-RUN_ID=$(jq -r .pipeline_run "$record_path")
+' "$RECORD_READ" >/dev/null 2>&1 || refuse 'invalid merge record'
+TASK_ID=$(jq -r .task_id "$RECORD_READ")
+HEAD=$(jq -r .head_sha "$RECORD_READ")
+CLASS=$(jq -r 'if .intake_class == "yellow" or .final_class == "yellow" then "yellow" else .final_class end' "$RECORD_READ")
+RUN_ID=$(jq -r .pipeline_run "$RECORD_READ")
 meta_path="$FM_HOME/state/$TASK_ID.meta"
 [ -f "$meta_path" ] && [ ! -L "$meta_path" ] || refuse 'missing Firstmate task metadata'
 meta_value() { awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' "$meta_path"; }
@@ -161,21 +164,24 @@ meta_value() { awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit 
 [ "$(meta_value pr)" = "$PR_URL" ] || refuse 'task bound to another PR'
 TASK_BRANCH=$(meta_value branch)
 [[ "$TASK_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || refuse 'invalid task branch'
-[ "$(jq -r .intake_class "$record_path")" != red ] || refuse 'red intake class'
-[ "$(jq -r .final_class "$record_path")" != red ] || refuse 'red final class'
-[ "$(jq -r .stop "$record_path")" = false ] || refuse 'stopped run'
-[ "$(jq '.red_reasons | length' "$record_path")" -eq 0 ] || refuse 'red reason recorded'
+[ "$(jq -r .intake_class "$RECORD_READ")" != red ] || refuse 'red intake class'
+[ "$(jq -r .final_class "$RECORD_READ")" != red ] || refuse 'red final class'
+[ "$(jq -r .stop "$RECORD_READ")" = false ] || refuse 'stopped run'
+[ "$(jq '.red_reasons | length' "$RECORD_READ")" -eq 0 ] || refuse 'red reason recorded'
 [ "$CLASS" != yellow ] || [ "$switch" = green,yellow ] || refuse 'yellow not enabled'
-[ "$(jq -r .verify_head "$record_path")" = "$HEAD" ] || refuse 'verification at another head'
+[ "$(jq -r .verify_head "$RECORD_READ")" = "$HEAD" ] || refuse 'verification at another head'
 
-VERIFY_FILE=$(jq -r .verify_receipt "$record_path")
+VERIFY_FILE=$(jq -r .verify_receipt "$RECORD_READ")
 case "$VERIFY_FILE" in *"/../"* | *"/./"* | *$'\n'*) refuse 'unsafe verify receipt path' ;; esac
 case "$VERIFY_FILE" in "$FM_HOME/data/$TASK_ID/"*) ;; *) refuse 'verify receipt outside task data' ;; esac
 [ -f "$VERIFY_FILE" ] && [ ! -L "$VERIFY_FILE" ] || refuse 'missing verify receipt'
+TASK_DATA_REAL=$(cd -P "$FM_HOME/data/$TASK_ID" 2>/dev/null && pwd -P) || refuse 'task data unreadable'
+VERIFY_DIR_REAL=$(cd -P "$(dirname "$VERIFY_FILE")" 2>/dev/null && pwd -P) || refuse 'verify receipt directory unreadable'
+case "$VERIFY_DIR_REAL" in "$TASK_DATA_REAL" | "$TASK_DATA_REAL"/*) ;; *) refuse 'verify receipt outside task data' ;; esac
 VERIFY_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-verify.XXXXXX") || refuse 'verify receipt snapshot unavailable'
 cp "$VERIFY_FILE" "$VERIFY_READ" 2>/dev/null || refuse 'verify receipt unreadable'
 VERIFY_HASH=$(shasum -a 256 "$VERIFY_READ" 2>/dev/null | awk '{print $1}') || refuse 'verify receipt unreadable'
-[ "$VERIFY_HASH" = "$(jq -r .verify_sha256 "$record_path")" ] || refuse 'edited verify receipt'
+[ "$VERIFY_HASH" = "$(jq -r .verify_sha256 "$RECORD_READ")" ] || refuse 'edited verify receipt'
 jq -e --arg head "$HEAD" --arg run "$RUN_ID" '
   .head_sha == $head and .pipeline_run == $run and
   .repro_exit_code == 0 and .verify_exit_code == 0
@@ -237,7 +243,7 @@ files=$(printf '%s' "$comparison" | jq -c .files) || refuse 'pinned comparison f
 encoded_files=$(printf '%s' "$files" | jq -r '.[] | @base64') || refuse 'pinned comparison files unreadable'
 inspected=0
 sql_separator='([[:space:]]|/\*[^*]*\*+([^/*][^*]*\*+)*/)+'
-sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'FROM|DROP'"$sql_separator"'(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`]?[[:alpha:]_])'
+sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'FROM|DROP'"$sql_separator"'(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW|MATERIALIZED'"$sql_separator"'VIEW))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`]?[[:alpha:]_])'
 while IFS= read -r encoded; do
   item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
   printf '%s' "$item" | jq -e '.filename | type == "string" and (test("[[:cntrl:]]") | not)' >/dev/null 2>&1 || refuse 'unsafe changed path'
@@ -338,11 +344,15 @@ if [ "$merge_status" -ne 0 ]; then
   actual_head=$(printf '%s' "$outcome_pr" | jq -r '.head.sha // empty')
   [[ "$actual_head" =~ ^[0-9a-f]{40}$ ]] || refuse 'failed merge head unreadable'
   [ "$actual_head" = "$HEAD" ] || refuse "merge outcome head changed actual=$actual_head expected=$HEAD"
+  if printf '%s' "$outcome_pr" | jq -e '.state == "closed" and .merged == true' >/dev/null 2>&1; then
+    printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
+    exit 0
+  fi
   if printf '%s\n' "$merged" | grep -Fq "actionable: ${readback}MERGED, merged=true,"; then
-    printf '%s' "$outcome_pr" | jq -e '.state == "closed" and .merged == true' >/dev/null 2>&1 || refuse 'failed merge not confirmed landed'
+    refuse 'failed merge not confirmed landed'
   fi
 fi
-if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is merged (state=MERGED, merged=true," -e "actionable: ${readback}MERGED, merged=true,"; then
+if [ "$merge_status" -eq 0 ] && printf '%s\n' "$merged" | grep -Fq "verified: $PR_URL is merged (state=MERGED, merged=true,"; then
   printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
   exit 0
 fi

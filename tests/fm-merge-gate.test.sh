@@ -38,6 +38,9 @@ if [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
   echo 'gh: merge request failed' >&2
   echo "actionable: the merge command for $2 failed, but the pull request reads back as state=MERGED, merged=true, isInMergeQueue=false" >&2
   exit 1
+elif [ -e "$FM_TEST_CASE/merge-failed-after-landing" ]; then
+  echo 'gh: merge outcome read failed' >&2
+  exit 1
 elif [ -e "$FM_TEST_CASE/merge-failed" ]; then
   echo 'gh: merge request failed' >&2
   exit 1
@@ -80,6 +83,7 @@ case "$path" in
   */branches/*) printf '{"commit":{"sha":"%s"}}\n' "$(cat "$FM_TEST_CASE/base-tip")" ;;
   */compare/*)
     if [ -f "$FM_TEST_CASE/pinned-compare.json" ]; then
+      [ "$path" = "/repos/example/repo/compare/$FM_TEST_EXPECTED_BASE...$FM_TEST_EXPECTED_HEAD?per_page=100" ] || exit 1
       cat "$FM_TEST_CASE/pinned-compare.json"
     else
       printf '{"status":"ahead","merge_base_commit":{"sha":"%s"},"files":%s}\n' \
@@ -91,6 +95,10 @@ case "$path" in
   */issues/7/comments*) cat "$FM_TEST_CASE/comments.json" ;;
   */check-runs*) cat "$FM_TEST_CASE/checks.json" ;;
   */pulls/7)
+    if [ -e "$FM_TEST_CASE/restore-record-at-pr-read" ]; then
+      cp "$FM_TEST_CASE/stopped-record.json" "$FM_TEST_CASE/home/data/bug-bot/handoff/merge/TKT-1.json"
+      rm "$FM_TEST_CASE/restore-record-at-pr-read"
+    fi
     if [ -e "$FM_TEST_CASE/race-hold" ]; then
       if [ -e "$FM_TEST_CASE/pr-read" ]; then
         printf '[{"body":"hold","user":{"type":"User"}}]\n' > "$FM_TEST_CASE/comments.json"
@@ -119,7 +127,7 @@ case "$path" in
       cat "$FM_TEST_CASE/pr.json"
     elif [ -e "$FM_TEST_CASE/merge-calls" ] && [ -e "$FM_TEST_CASE/merge-failed-other-head" ]; then
       "$FM_TEST_REAL_JQ" --arg head cccccccccccccccccccccccccccccccccccccccc '.head.sha=$head | .state="closed" | .merged=true' "$FM_TEST_CASE/pr.json"
-    elif [ -e "$FM_TEST_CASE/merge-calls" ] && [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
+    elif [ -e "$FM_TEST_CASE/merge-calls" ] && { [ -e "$FM_TEST_CASE/merge-failed-merged" ] || [ -e "$FM_TEST_CASE/merge-failed-after-landing" ]; }; then
       "$FM_TEST_REAL_JQ" '.state="closed" | .merged=true' "$FM_TEST_CASE/pr.json"
     else
       cat "$FM_TEST_CASE/pr.json"
@@ -191,7 +199,7 @@ attestation() {
 
 run_gate() {
   local dir=$1 url=${2:-$URL}
-  FM_TEST_CASE="$dir" FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_SHASUM="$REAL_SHASUM" FM_TEST_REAL_GREP="$REAL_GREP" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
+  FM_TEST_CASE="$dir" FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_EXPECTED_BASE="$BASE_HEAD" FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_SHASUM="$REAL_SHASUM" FM_TEST_REAL_GREP="$REAL_GREP" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
     bash "$dir/bin/fm-merge-gate.sh" TKT-1 "$url" > "$dir/output" 2>&1
 }
 
@@ -204,7 +212,6 @@ expect_refusal() {
   if [ "$(wc -l < "$dir/output")" -ne 1 ] || ! grep -q "^merge-gate: refused $want" "$dir/output"; then
     fail "$reason: expected one refusal line '$want': $(cat "$dir/output")"
   fi
-  pass "$reason"
 }
 
 edit_json() {
@@ -219,12 +226,14 @@ test_absent_switch_refuses() {
   local dir; dir=$(make_case absent-switch)
   rm "$dir/home/data/bug-bot/handoff/automerge"
   expect_refusal "$dir" 'absent switch defaults off'
+  pass "${FUNCNAME[0]}"
 }
 
 test_absent_config_refuses() {
   local dir; dir=$(make_case absent-config)
   rm "$dir/home/config/merge-gate.json"
   expect_refusal "$dir" 'absent private config'
+  pass "${FUNCNAME[0]}"
 }
 
 test_clean_head_merges_once() {
@@ -233,7 +242,7 @@ test_clean_head_merges_once() {
   [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail 'clean: expected one merge call'
   grep -q -- "--expected-head $HEAD" "$dir/merge-calls" || fail 'clean: head was not pinned'
   grep -q '^merge-gate: merged ' "$dir/output" || fail 'clean: missing merged verdict'
-  pass 'clean exact-head fixture merges once'
+  pass "${FUNCNAME[0]}"
 }
 
 test_red_and_stop_refuse() {
@@ -243,6 +252,7 @@ test_red_and_stop_refuse() {
   dir=$(make_case stopped)
   jq '.stop=true' "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
   expect_refusal "$dir" 'stopped run'
+  pass "${FUNCNAME[0]}"
 }
 
 test_red_path_and_rename_refuse() {
@@ -252,6 +262,7 @@ test_red_path_and_rename_refuse() {
   dir=$(make_case renamed)
   jq '.[0].status="renamed" | .[0].previous_filename="apps/api/src/auth/session.ts"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'rename'
+  pass "${FUNCNAME[0]}"
 }
 
 test_file_policy_uses_pinned_compare() {
@@ -268,6 +279,7 @@ JSON
   dir=$(make_case incomplete-compare)
   printf '{"status":"ahead","merge_base_commit":{"sha":"%s"},"files":[]}\n' "$BASE_HEAD" > "$dir/pinned-compare.json"
   expect_refusal "$dir" 'pinned compare must contain every changed file' 'incomplete pinned comparison'
+  pass "${FUNCNAME[0]}"
 }
 
 test_policy_tool_failures_refuse() {
@@ -297,24 +309,26 @@ exec "$FM_TEST_REAL_GREP" "$@"
 SH
   chmod +x "$dir/fakebin/grep"
   expect_refusal "$dir" 'SQL scan error' 'deletion SQL scan failed'
+  pass "${FUNCNAME[0]}"
 }
 
 test_filename_control_character_refuses() {
   local dir; dir=$(make_case filename-trailing-newline)
   edit_json "$dir/files.json" '.[0].filename="ui/theme.css\n"'
   expect_refusal "$dir" 'filename ending in newline' 'unsafe changed path'
+  pass "${FUNCNAME[0]}"
 }
 
 test_live_base_tip_stays_bound() {
   local dir; dir=$(make_case live-base-matches)
   run_gate "$dir" || fail "matching live base tip should pass: $(cat "$dir/output")"
-  pass 'matching live base tip passes'
   dir=$(make_case live-base-advanced)
   printf '%s\n' "$OTHER_HEAD" > "$dir/base-tip"
   expect_refusal "$dir" 'advanced live base tip' 'base moved, rebase and re-validate'
   dir=$(make_case live-base-moves-during-gate)
   printf 'base-tip\n' > "$dir/race-late"
   expect_refusal "$dir" 'live base tip moving during gate' 'base moved, rebase and re-validate'
+  pass "${FUNCNAME[0]}"
 }
 
 test_low_yellow_boundaries() {
@@ -325,6 +339,7 @@ test_low_yellow_boundaries() {
   rm "$dir/merge-calls"
   jq '.additions=101' "$dir/pr.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/pr.json"
   expect_refusal "$dir" 'yellow over 100 lines'
+  pass "${FUNCNAME[0]}"
 }
 
 test_head_pipeline_and_review_refuse() {
@@ -337,6 +352,7 @@ test_head_pipeline_and_review_refuse() {
   dir=$(make_case blocked-review)
   touch "$dir/review-block"
   expect_refusal "$dir" 'blocked review'
+  pass "${FUNCNAME[0]}"
 }
 
 test_draft_hold_and_late_off_refuse() {
@@ -352,6 +368,7 @@ test_draft_hold_and_late_off_refuse() {
   dir=$(make_case late-hold)
   touch "$dir/race-hold"
   expect_refusal "$dir" 'late human hold'
+  pass "${FUNCNAME[0]}"
 }
 
 test_checks_and_attestation_refuse() {
@@ -380,6 +397,7 @@ test_checks_and_attestation_refuse() {
   dir=$(make_case receipt-changes-during-gate)
   touch "$dir/change-receipt-at-pr-read"
   expect_refusal "$dir" 'receipt changes after verification' 'verify receipt changed before merge'
+  pass "${FUNCNAME[0]}"
 }
 
 test_receipt_hash_and_validation_use_same_bytes() {
@@ -405,6 +423,44 @@ SH
   touch "$dir/replace-receipt-after-hash"
   expect_refusal "$dir" 'receipt hash race cannot validate replacement' 'verify receipt failed or stale'
   [ ! -e "$dir/replace-receipt-after-hash" ] || fail 'receipt hash race did not replace the live file'
+  pass "${FUNCNAME[0]}"
+}
+
+test_record_hash_and_validation_use_same_bytes() {
+  local dir; dir=$(make_case record-hash-race)
+  edit_record "$dir" '.stop=true'
+  cp "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" "$dir/stopped-record.json"
+  jq '.stop=false' "$dir/stopped-record.json" > "$dir/eligible-record.json"
+  cat > "$dir/fakebin/shasum" <<'SH'
+#!/usr/bin/env bash
+"$FM_TEST_REAL_SHASUM" "$@"
+if [ -e "$FM_TEST_CASE/replace-record-after-hash" ]; then
+  for arg in "$@"; do
+    case "${arg##*/}" in
+      TKT-1.json | fm-merge-record.*)
+        cp "$FM_TEST_CASE/eligible-record.json" "$FM_TEST_CASE/home/data/bug-bot/handoff/merge/TKT-1.json"
+        rm "$FM_TEST_CASE/replace-record-after-hash"
+        break ;;
+    esac
+  done
+fi
+SH
+  chmod +x "$dir/fakebin/shasum"
+  touch "$dir/replace-record-after-hash" "$dir/restore-record-at-pr-read"
+  expect_refusal "$dir" 'record hash race cannot validate replacement' 'stopped run'
+  [ ! -e "$dir/replace-record-after-hash" ] || fail 'record hash race did not replace the live file'
+  pass "${FUNCNAME[0]}"
+}
+
+test_receipt_parent_symlink_refuses() {
+  local dir; dir=$(make_case receipt-parent-symlink)
+  mkdir -p "$dir/outside"
+  cp "$dir/home/data/task-1/verify.json" "$dir/outside/verify.json"
+  ln -s "$dir/outside" "$dir/home/data/task-1/out"
+  # shellcheck disable=SC2016 # $p is a jq variable.
+  edit_json "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" --arg p "$dir/home/data/task-1/out/verify.json" '.verify_receipt=$p'
+  expect_refusal "$dir" 'receipt parent symlink escapes task data' 'verify receipt outside task data'
+  pass "${FUNCNAME[0]}"
 }
 
 test_veto_and_diff_guard_refuse() {
@@ -429,6 +485,12 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case drop-table-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+DROP TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'DROP TABLE' 'deletion SQL in diff'
+  dir=$(make_case drop-materialized-view)
+  edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+DROP MATERIALIZED VIEW old_users;"'
+  expect_refusal "$dir" 'DROP MATERIALIZED VIEW' 'deletion SQL in diff'
+  dir=$(make_case commented-drop-materialized-view)
+  edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+DROP/*reason*/MATERIALIZED/*reason*/VIEW old_users;"'
+  expect_refusal "$dir" 'comment-separated DROP MATERIALIZED VIEW' 'deletion SQL in diff'
   dir=$(make_case commented-drop-table)
   edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+DROP/*reason*/TABLE users;"'
   expect_refusal "$dir" 'DROP block comment TABLE' 'deletion SQL in diff'
@@ -447,6 +509,7 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case commented-delete-from)
   edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+await db.query(\"DELETE/*reason*/FROM users\")"'
   expect_refusal "$dir" 'DELETE block comment FROM' 'deletion SQL in diff'
+  pass "${FUNCNAME[0]}"
 }
 
 test_non_sql_frontend_code_is_allowed() {
@@ -462,7 +525,7 @@ test_non_sql_frontend_code_is_allowed() {
     run_gate "$dir" || fail "$name should pass: $(cat "$dir/output")"
     [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail "$name did not reach the merge helper once"
   done
-  pass 'non-SQL frontend code is not deletion SQL'
+  pass "${FUNCNAME[0]}"
 }
 
 test_switch_contents_refuse() {
@@ -481,7 +544,7 @@ test_switch_contents_refuse() {
   dir=$(make_case switch-allowed-without-newline)
   printf green > "$dir/home/data/bug-bot/handoff/automerge"
   run_gate "$dir" || fail "switch without newline should pass: $(cat "$dir/output")"
-  pass 'exact switch bytes without a final newline pass'
+  pass "${FUNCNAME[0]}"
 }
 
 test_changed_file_enumeration_failure_refuses() {
@@ -498,6 +561,7 @@ exec "$FM_TEST_REAL_JQ" "$@"
 SH
   chmod +x "$dir/fakebin/jq"
   expect_refusal "$dir" 'partial file enumeration' 'pinned comparison files unreadable'
+  pass "${FUNCNAME[0]}"
 }
 
 test_graphql_string_variables() {
@@ -512,7 +576,7 @@ test_graphql_string_variables() {
   run_gate "$dir" "$url"
   rc=$?
   [ "$rc" -eq 3 ] || fail "GraphQL owner/repo must be string variables: exit=$rc output=$(cat "$dir/output")"
-  pass 'GraphQL queue readback uses string owner and repository'
+  pass "${FUNCNAME[0]}"
 }
 
 test_record_class_and_evidence_refuse() {
@@ -541,6 +605,7 @@ test_record_class_and_evidence_refuse() {
   dir=$(make_case verify-head)
   edit_record "$dir" '.verify_head="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
   expect_refusal "$dir" 'verification at another head' 'verification at another head'
+  pass "${FUNCNAME[0]}"
 }
 
 test_pr_shape_and_size_refuse() {
@@ -557,6 +622,7 @@ test_pr_shape_and_size_refuse() {
     edit_json "$dir/pr.json" "$filter"
     expect_refusal "$dir" "PR shape $filter" 'PR head, shape, or hold failed'
   done
+  pass "${FUNCNAME[0]}"
 }
 
 test_required_checks_refuse() {
@@ -569,6 +635,7 @@ test_required_checks_refuse() {
   dir=$(make_case check-other-head)
   edit_json "$dir/checks.json" '.check_runs[1].head_sha="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
   expect_refusal "$dir" 'required check at another head' 'required check integration not green at head'
+  pass "${FUNCNAME[0]}"
 }
 
 test_pipeline_state_refuses() {
@@ -604,6 +671,7 @@ test_pipeline_state_refuses() {
   dir=$(make_case review-unconfigured)
   touch "$dir/review-unconfigured"
   expect_refusal "$dir" 'merge review not configured' 'merge review not configured'
+  pass "${FUNCNAME[0]}"
 }
 
 test_ci_readiness_binding_refuses() {
@@ -627,28 +695,28 @@ test_ci_readiness_binding_refuses() {
     DROP TABLE runs;
     ALTER TABLE runs_old RENAME TO runs;'
   expect_refusal "$dir" 'old no-mistakes schema lacks CI readiness field' 'no-mistakes v1.84.0+ CI readiness capability required'
+  pass "${FUNCNAME[0]}"
 }
 
 test_no_mistakes_approval_reason_schema_floor() {
   local dir; dir=$(make_case current-nm-schema)
   run_gate "$dir" || fail "current no-mistakes schema should pass: $(cat "$dir/output")"
-  pass 'current no-mistakes approval_reason schema passes'
   dir=$(make_case old-nm-schema)
   sqlite3 "$dir/nm/state.sqlite" 'CREATE TABLE step_results_old AS SELECT run_id, step_name, status, override_reason, skip_reason FROM step_results;
     DROP TABLE step_results;
     ALTER TABLE step_results_old RENAME TO step_results;'
   expect_refusal "$dir" 'old no-mistakes schema lacks approval_reason' 'no-mistakes v1.84.0+ approval_reason capability required'
+  pass "${FUNCNAME[0]}"
 }
 
 test_pipeline_toon_scalar_quoting() {
   local dir; dir=$(make_case pipeline-unquoted-id)
   sed 's/^  id: "run-1"$/  id: run-1/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
   run_gate "$dir" || fail "unquoted run ID should pass: $(cat "$dir/output")"
-  pass 'unquoted TOON run ID binds to the same run'
   dir=$(make_case pipeline-quoted-head)
   sed "s/^  head_sha: $HEAD\$/  head_sha: \"$HEAD\"/" "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
   run_gate "$dir" || fail "quoted head SHA should pass: $(cat "$dir/output")"
-  pass 'quoted TOON head SHA binds to the same commit'
+  pass "${FUNCNAME[0]}"
 }
 
 test_hold_comment_variants_refuse() {
@@ -673,7 +741,7 @@ test_hold_comment_variants_refuse() {
   printf '[{"body":"hold","user":{"type":"Bot"}}]\n' > "$dir/inline.json"
   printf '[{"body":"hold","user":{"type":"Bot"}},{"body":"holding pattern is fine","user":{"type":"User"}}]\n' > "$dir/comments.json"
   run_gate "$dir" || fail "bot hold and non-word hold: $(cat "$dir/output")"
-  pass 'bot hold and holding are not human holds'
+  pass "${FUNCNAME[0]}"
 }
 
 test_red_path_case_insensitive() {
@@ -685,6 +753,7 @@ test_red_path_case_insensitive() {
   edit_json "$dir/home/config/merge-gate.json" '.allowed_paths=["^ui/"]'
   edit_json "$dir/files.json" '.[0].filename="ui/Billing/button.css"'
   expect_refusal "$dir" 'lowercase red regex matches uppercase path' 'red path in diff'
+  pass "${FUNCNAME[0]}"
 }
 
 test_mid_gate_changes_refuse() {
@@ -706,6 +775,7 @@ test_mid_gate_changes_refuse() {
   dir=$(make_case late-record)
   echo record > "$dir/race-late"
   expect_refusal "$dir" 'record changed before merge' 'merge record changed before merge'
+  pass "${FUNCNAME[0]}"
 }
 
 test_config_replaced_after_validation_refuses() {
@@ -724,6 +794,7 @@ SH
   chmod +x "$dir/fakebin/jq"
   touch "$dir/change-config-after-jq"
   expect_refusal "$dir" 'config replaced after validation' 'merge-gate config changed during gate'
+  pass "${FUNCNAME[0]}"
 }
 
 test_queued_merge_is_not_landed() {
@@ -733,19 +804,17 @@ test_queued_merge_is_not_landed() {
   rc=$?
   expect_code 3 "$rc" 'queued: gate must return a distinct queued exit code'
   [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "queued: $(cat "$dir/output")"
-  pass 'merge-queue placement has a distinct verdict and exit code'
   dir=$(make_case queued-then-cancelled)
   touch "$dir/merge-queued" "$dir/queue-live-false"
   run_gate "$dir"
   rc=$?
   expect_code 1 "$rc" 'cancelled queue must not remain queued'
   [ "$(cat "$dir/output")" = 'merge-gate: refused merge queue not confirmed' ] || fail "cancelled queue: $(cat "$dir/output")"
-  pass 'cancelled queue after a successful helper response refuses'
   dir=$(make_case queued-then-landed)
   touch "$dir/merge-queued" "$dir/queue-live-merged"
   run_gate "$dir" || fail "queue landed before readback: $(cat "$dir/output")"
   [ "$(cat "$dir/output")" = "merge-gate: merged $URL head=$HEAD" ] || fail "queue landed verdict: $(cat "$dir/output")"
-  pass 'queue that lands before readback reports merged'
+  pass "${FUNCNAME[0]}"
 }
 
 test_lowercase_branch_matches_ticket() {
@@ -756,7 +825,7 @@ test_lowercase_branch_matches_ticket() {
   sqlite3 "$dir/nm/state.sqlite" "UPDATE runs SET branch='fm/tkt-1-fix' WHERE id='run-1'"
   run_gate "$dir" || fail "lowercase branch: $(cat "$dir/output")"
   grep -q '^merge-gate: merged ' "$dir/output" || fail 'lowercase branch: missing merged verdict'
-  pass 'lowercase ship branch matches uppercase ticket ID'
+  pass "${FUNCNAME[0]}"
 }
 
 test_review_blocks_and_missing_patch_refuse() {
@@ -766,6 +835,7 @@ test_review_blocks_and_missing_patch_refuse() {
   dir=$(make_case missing-patch)
   edit_json "$dir/files.json" 'del(.[0].patch)'
   expect_refusal "$dir" 'binary or patchless change' 'missing textual diff'
+  pass "${FUNCNAME[0]}"
 }
 
 test_failed_merge_command_reads_back() {
@@ -773,14 +843,21 @@ test_failed_merge_command_reads_back() {
   touch "$dir/merge-failed-merged"
   run_gate "$dir" || fail "failed exit then MERGED: $(cat "$dir/output")"
   [ "$(cat "$dir/output")" = "merge-gate: merged $URL head=$HEAD" ] || fail "failed exit then MERGED: $(cat "$dir/output")"
-  pass 'nonzero merge exit that reads back MERGED reports merged'
   dir=$(make_case merge-failed)
   touch "$dir/merge-failed"
   run_gate "$dir"
   rc=$?
   expect_code 1 "$rc" 'failed merge must refuse'
   [ "$(cat "$dir/output")" = 'merge-gate: refused pinned merge command failed' ] || fail "failed merge: $(cat "$dir/output")"
-  pass 'nonzero merge exit without a landed readback refuses'
+  pass "${FUNCNAME[0]}"
+}
+
+test_failed_merge_without_helper_marker_reads_back() {
+  local dir; dir=$(make_case merge-failed-after-landing)
+  touch "$dir/merge-failed-after-landing"
+  run_gate "$dir" || fail "failed helper read after landing: $(cat "$dir/output")"
+  [ "$(cat "$dir/output")" = "merge-gate: merged $URL head=$HEAD" ] || fail "failed helper read after landing: $(cat "$dir/output")"
+  pass "${FUNCNAME[0]}"
 }
 
 test_failed_merge_on_replaced_head_refuses() {
@@ -789,14 +866,13 @@ test_failed_merge_on_replaced_head_refuses() {
   if run_gate "$dir"; then fail 'failed merge at a replacement head was reported as our merge'; fi
   grep -Fq "$OTHER_HEAD" "$dir/output" || fail "replacement head was not named: $(cat "$dir/output")"
   grep -q '^merge-gate: refused ' "$dir/output" || fail "replacement head was not refused: $(cat "$dir/output")"
-  pass 'failed merge readback refuses a different landed head'
   dir=$(make_case failed-merge-not-landed)
   touch "$dir/merge-failed-merged" "$dir/merge-failed-merged-no-live-state"
   run_gate "$dir"
   local rc=$?
   expect_code 1 "$rc" 'failed merge action text without live landed state must refuse'
   [ "$(cat "$dir/output")" = 'merge-gate: refused failed merge not confirmed landed' ] || fail "failed merge live state: $(cat "$dir/output")"
-  pass 'failed merge action text without live landed state refuses'
+  pass "${FUNCNAME[0]}"
 }
 
 test_failed_merge_queue_needs_live_confirmation() {
@@ -806,27 +882,27 @@ test_failed_merge_queue_needs_live_confirmation() {
   rc=$?
   expect_code 3 "$rc" 'failed merge with confirmed live queue must report queued'
   [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "confirmed queue: $(cat "$dir/output")"
-  pass 'failed merge with live queue confirmation reports queued'
   dir=$(make_case failed-queued-cancelled)
   touch "$dir/merge-failed-queued"
   run_gate "$dir"
   rc=$?
   expect_code 1 "$rc" 'failed merge with cancelled queue must refuse'
   [ "$(cat "$dir/output")" = 'merge-gate: refused merge queue not confirmed' ] || fail "cancelled queue: $(cat "$dir/output")"
-  pass 'failed merge with cancelled queue does not claim queued'
+  pass "${FUNCNAME[0]}"
 }
 
 test_gh_api_uses_canonical_host() {
   local dir; dir=$(make_case canonical-host)
   touch "$dir/require-canonical-host"
   GH_HOST=enterprise.invalid run_gate "$dir" || fail "canonical host was not selected: $(cat "$dir/output")"
-  pass 'GitHub API reads stay on the canonical PR host'
+  pass "${FUNCNAME[0]}"
 }
 
 fm_test_run \
   test_lowercase_branch_matches_ticket \
   test_review_blocks_and_missing_patch_refuse \
   test_failed_merge_command_reads_back \
+  test_failed_merge_without_helper_marker_reads_back \
   test_failed_merge_on_replaced_head_refuses \
   test_failed_merge_queue_needs_live_confirmation \
   test_gh_api_uses_canonical_host \
@@ -844,6 +920,8 @@ fm_test_run \
   test_draft_hold_and_late_off_refuse \
   test_checks_and_attestation_refuse \
   test_receipt_hash_and_validation_use_same_bytes \
+  test_record_hash_and_validation_use_same_bytes \
+  test_receipt_parent_symlink_refuses \
   test_veto_and_diff_guard_refuse \
   test_non_sql_frontend_code_is_allowed \
   test_switch_contents_refuse \
