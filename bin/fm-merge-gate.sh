@@ -185,9 +185,10 @@ VERIFY_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-verify.XXXXXX" 2>/dev/null) || re
 cp "$VERIFY_FILE" "$VERIFY_READ" 2>/dev/null || refuse 'verify receipt unreadable'
 VERIFY_HASH=$(shasum -a 256 "$VERIFY_READ" 2>/dev/null | awk '{print $1}') || refuse 'verify receipt unreadable'
 [ "$VERIFY_HASH" = "$(jq -r .verify_sha256 "$RECORD_READ")" ] || refuse 'edited verify receipt'
-jq -e --arg head "$HEAD" --arg run "$RUN_ID" '
-  .head_sha == $head and .pipeline_run == $run and
-  .repro_exit_code == 0 and .verify_exit_code == 0
+jq -e -s --arg head "$HEAD" --arg run "$RUN_ID" '
+  length == 1 and (.[0] |
+    type == "object" and .head_sha == $head and .pipeline_run == $run and
+    .repro_exit_code == 0 and .verify_exit_code == 0)
 ' "$VERIFY_READ" >/dev/null 2>&1 || refuse 'verify receipt failed or stale'
 
 api_read() {

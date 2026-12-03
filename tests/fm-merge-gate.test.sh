@@ -417,7 +417,7 @@ test_draft_hold_and_late_off_refuse() {
 }
 
 test_checks_and_attestation_refuse() {
-  local dir; dir=$(make_case failed-check)
+  local dir hash; dir=$(make_case failed-check)
   jq '.check_runs[0].conclusion="failure"' "$dir/checks.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/checks.json"
   expect_refusal "$dir" 'failed required check'
   dir=$(make_case wrong-app)
@@ -439,6 +439,12 @@ test_checks_and_attestation_refuse() {
   dir=$(make_case edited-receipt)
   printf 'tampered\n' >> "$dir/home/data/task-1/verify.json"
   expect_refusal "$dir" 'edited verify receipt'
+  dir=$(make_case multiple-verify-objects)
+  edit_json "$dir/home/data/task-1/verify.json" '.repro_exit_code=1'
+  printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$HEAD" >> "$dir/home/data/task-1/verify.json"
+  hash=$(shasum -a 256 "$dir/home/data/task-1/verify.json" | awk '{print $1}')
+  edit_record "$dir" ".verify_sha256=\"$hash\""
+  expect_refusal "$dir" 'multiple verification receipt objects' 'verify receipt failed or stale'
   dir=$(make_case receipt-changes-during-gate)
   touch "$dir/change-receipt-at-pr-read"
   expect_refusal "$dir" 'receipt changes after verification' 'verify receipt changed before merge'
