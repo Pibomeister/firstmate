@@ -1,9 +1,14 @@
-1..26
+1..29
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
 ok - nonzero merge exit that reads back MERGED reports merged
 ok - nonzero merge exit without a landed readback refuses
+ok - failed merge readback refuses a different landed head
+ok - failed merge action text without live landed state refuses
+ok - failed merge with live queue confirmation reports queued
+ok - failed merge with cancelled queue does not claim queued
+ok - GitHub API reads stay on the canonical PR host
 ok - absent switch defaults off
 ok - absent private config
 ok - clean exact-head fixture merges once
@@ -36,14 +41,13 @@ ok - human changes requested
 ok - hold comment
 ok - deletion SQL
 ok - deletion SQL on added line starting with ++
-ok - deletion SQL across added lines
-ok - commented deletion SQL across added lines
-ok - DROP across added lines
+ok - deletion SQL before more than 64KB of added text
+ok - TRUNCATE TABLE
+ok - DROP TABLE
 ok - ALTER TABLE DROP COLUMN
-ok - lowercase DROP CONSTRAINT
-ok - TRUNCATE across added lines
+ok - lowercase multi-space DELETE FROM
 ok - unlisted code path
-ok - CSS drop-shadow is not deletion SQL
+ok - non-SQL frontend code is not deletion SQL
 ok - explicit off switch
 ok - invalid switch contents
 ok - switch with extra bytes
@@ -102,6 +106,7 @@ ok - config changed before merge
 ok - record changed before merge
 ok - config replaced after validation
 ok - merge-queue placement has a distinct verdict and exit code
+ok - cancelled queue after a successful helper response refuses
+ok - queue that lands before readback reports merged
 FM_TEST_COMPLETE
-bash tests/fm-merge-gate.test.sh  17.56s user 20.60s system 34% cpu 1:52.06 total
-exit=0
+bash tests/fm-merge-gate.test.sh  19.13s user 22.22s system 36% cpu 1:54.74 total

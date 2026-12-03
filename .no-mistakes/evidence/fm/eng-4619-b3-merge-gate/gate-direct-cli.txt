@@ -1,0 +1,16 @@
+$ fm-merge-gate.sh  (no args)
+merge-gate: refused usage: fm-merge-gate.sh <ticket-id> <PR URL>
+exit=1
+$ fm-merge-gate.sh ENG-1 https://github.com/o/r/pull/1  (empty home: no config, no switch)
+merge-gate: refused merge-gate config absent
+exit=1
+$ same, with invalid config present
+merge-gate: refused invalid merge-gate config
+exit=1
+$ ls switch path (gate must never create it)
+ls: /var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T//fm-lab.YQ7j9J/data/bug-bot/handoff/automerge: No such file or directory
+$ --help (first lines)
+Dormant, fail-closed bug-bot merge entrypoint.
+Usage: fm-merge-gate.sh <ticket-id> <canonical GitHub PR URL>
+It requires $FM_HOME/config/merge-gate.json, schema fm-merge-gate-config.v1,
+with keys repository, ticket_prefix, base_branch, closing_keyword,
