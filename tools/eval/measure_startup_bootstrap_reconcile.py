@@ -59,13 +59,38 @@ PRIMARY_CONTRACT_TESTS = [
     "tests/fm-supervision-instructions.test.sh",
     "tests/fm-session-start-drift.test.sh",
     "tests/fm-harness-precedence.test.sh",
+    "tests/fm-startup-memory-budget.test.sh",
     "tests/fm-backlog-read-bound.test.sh",
+    "tests/fm-inactive-reconcile.test.sh",
+    "tests/fm-bootstrap-network-parallel.test.sh",
+    "tests/fm-quota-guard.test.sh",
 ]
 
 HOLDOUT_EXTRA_CONTRACT_TESTS = [
-    "tests/fm-inactive-reconcile.test.sh",
-    "tests/fm-bootstrap-network-parallel.test.sh",
+    "tests/fm-cursor-harness.test.sh",
+    "tests/fm-procevent-quota.test.sh",
 ]
+
+BASH4_CONSTRUCT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("declare -A (associative array)", re.compile(r"\bdeclare\s+-[a-zA-Z]*A\b")),
+    ("declare -n (nameref)", re.compile(r"\bdeclare\s+-[a-zA-Z]*n\b")),
+    ("mapfile/readarray", re.compile(r"\b(?:mapfile|readarray)\b")),
+    ("printf '%(%' time format", re.compile(r"""printf\s+(?:-v\s+\S+\s+)?['"][^'"]*%\(""")),
+    ("$EPOCHSECONDS/$EPOCHREALTIME", re.compile(r"\$\{?EPOCH(?:SECONDS|REALTIME)\b")),
+    ("Bash 4+ case conversion (${var,,}/${var^^})", re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?:\^\^|,,)[^}]*\}")),
+    ("|& pipe stderr shorthand", re.compile(r"(?:^|[^|])\|&")),
+    ("&>> append both shorthand", re.compile(r"&>>")),
+    ("wait -n", re.compile(r"\bwait\s+-n\b")),
+]
+
+UUTILS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("closed-stdout cat >&-", re.compile(r"\bcat\b[^\n]*>&-")),
+    ("raw mkdir lock pattern", re.compile(r"(?:\bif\s+mkdir\b|\bmkdir\b[^\n]*lock)")),
+]
+
+STAT_C_RE = re.compile(r"\bstat\b[^\n]*-c\b")
+STAT_F_RE = re.compile(r"\bstat\b[^\n]*-f\b")
+HEREDOC_START_RE = re.compile(r"<<-?\s*'([A-Za-z_][A-Za-z0-9_]*)'")
 
 DROP_PREFIXES = (
     "FM_",
@@ -624,10 +649,15 @@ def check_session_start_parity(
 
 
 def check_inactive_reconcile_parity(
+    repo: Path,
     home: Path,
+    fakebin: Path,
+    env: dict[str, str],
     ir_startup_rc: int,
+    ir_startup_out: str,
     ir_startup_err: str,
     ir_poll_rc: int,
+    ir_poll_out: str,
     ir_poll_err: str,
 ) -> tuple[bool, str]:
     """Verify strict functional parity of fm-inactive-reconcile.sh."""
@@ -635,14 +665,183 @@ def check_inactive_reconcile_parity(
         return False, f"scan --startup exited {ir_startup_rc}: {ir_startup_err[:200]}"
     if ir_poll_rc != 0:
         return False, f"scan exited {ir_poll_rc}: {ir_poll_err[:200]}"
+    if ir_startup_out.strip() != "":
+        return False, f"unexpected stdout on clean scan --startup: {ir_startup_out[:200]}"
+    if ir_poll_out.strip() != "":
+        return False, f"unexpected stdout on clean steady-state scan: {ir_poll_out[:200]}"
+
     marker = home / "state" / ".inactive-outcome-reconcile"
     if not marker.is_file():
         return False, "missing state/.inactive-outcome-reconcile marker after scan"
     mtxt = marker.read_text(encoding="utf-8")
-    if not re.search(r"^epoch=[0-9]+$", mtxt, re.M):
+    m_ep = re.search(r"^epoch=([0-9]+)$", mtxt, re.M)
+    if not m_ep:
         return False, f"invalid epoch= in scan marker: {mtxt[:120]}"
+    now = int(time.time())
+    if abs(now - int(m_ep.group(1))) > 300:
+        return False, f"stale/bogus epoch= in scan marker: {m_ep.group(1)} vs now={now}"
     if not re.search(r"^cursor=", mtxt, re.M):
         return False, f"missing cursor= in scan marker: {mtxt[:120]}"
+
+    # Positive actionable detection + durable record + wake-queue + dedup probe
+    probe_home = home.parent / "home-ir-positive-probe"
+    if probe_home.exists():
+        shutil.rmtree(probe_home)
+    for sub in ("state", "data", "config", "projects"):
+        (probe_home / sub).mkdir(parents=True, exist_ok=True)
+    proj_dir = probe_home / "projects" / "dead-child"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(proj_dir)], check=True)
+    subprocess.run(["git", "-C", str(proj_dir), "config", "user.email", "bench@example.com"], check=True)
+    subprocess.run(["git", "-C", str(proj_dir), "config", "user.name", "Bench"], check=True)
+    subprocess.run(["git", "-C", str(proj_dir), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    sha = subprocess.check_output(["git", "-C", str(proj_dir), "rev-parse", "HEAD"], text=True).strip()
+    subprocess.run(["git", "-C", str(proj_dir), "update-ref", "refs/remotes/origin/main", sha], check=True)
+
+    aged_ts = now - 180
+    meta_p = probe_home / "state" / "dead-child.meta"
+    status_p = probe_home / "state" / "dead-child.status"
+    turn_p = probe_home / "state" / "dead-child.turn-ended"
+    meta_p.write_text(
+        f"window=firstmate:fm-dead-child\n"
+        f"worktree={proj_dir}\n"
+        f"project={proj_dir}\n"
+        f"harness=codex\n"
+        f"kind=ship\n"
+        f"mode=no-mistakes\n"
+        f"yolo=off\n"
+        f"spawn_gen=s{aged_ts}.1\n"
+        f"pr=https://example.test/owner/repo/pull/1\n"
+        f"pr_head={sha}\n",
+        encoding="utf-8",
+    )
+    status_p.write_text("working: running tests\n", encoding="utf-8")
+    turn_p.write_text("", encoding="utf-8")
+    for fp in (meta_p, status_p, turn_p):
+        os.utime(fp, (aged_ts, aged_ts))
+
+    fake_cs = probe_home / "fake-crew-state.sh"
+    fake_cs.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf 'state: failed · source: fake\\n'\n",
+        encoding="utf-8",
+    )
+    fake_cs.chmod(fake_cs.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    probe_env = clean_env(probe_home, repo, fakebin)
+    probe_env["FM_INACTIVE_RECONCILE_SECS"] = "60"
+    probe_env["FM_INACTIVE_CREW_STATE_BIN"] = str(fake_cs)
+
+    p1 = subprocess.run(
+        ["bash", str(repo / "bin" / "fm-inactive-reconcile.sh"), "scan", "--startup"],
+        env=probe_env,
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if p1.returncode != 0:
+        return False, f"positive probe scan --startup exited {p1.returncode}: {p1.stderr[:200]}"
+    if "actionable: inactive terminal outcome" not in p1.stdout or "dead-child" not in p1.stdout or "state=failed" not in p1.stdout:
+        return False, f"positive probe missed actionable alert: stdout={p1.stdout[:220]}"
+
+    pending_files = list((probe_home / "state" / "terminal-outcomes").glob("*.pending"))
+    if len(pending_files) != 1:
+        return False, f"positive probe expected 1 pending outcome record, found {len(pending_files)}"
+    ptxt = pending_files[0].read_text(encoding="utf-8")
+    if "task_id=dead-child" not in ptxt or "state=failed" not in ptxt:
+        return False, f"positive probe pending record missing fields: {ptxt[:200]}"
+
+    wq = probe_home / "state" / ".wake-queue"
+    if not wq.is_file():
+        return False, "positive probe did not append wake to state/.wake-queue"
+    wq_lines_1 = [ln for ln in wq.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if not any("inactive-outcome:" in ln for ln in wq_lines_1):
+        return False, f"positive probe wake-queue missing inactive-outcome entry: {wq_lines_1[:3]}"
+
+    # Second startup scan must deduplicate (no second actionable line or wake)
+    p2 = subprocess.run(
+        ["bash", str(repo / "bin" / "fm-inactive-reconcile.sh"), "scan", "--startup"],
+        env=probe_env,
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if p2.returncode != 0:
+        return False, f"positive probe 2nd scan exited {p2.returncode}: {p2.stderr[:200]}"
+    if p2.stdout.strip() != "":
+        return False, f"positive probe 2nd scan emitted duplicate alert: {p2.stdout[:200]}"
+    wq_lines_2 = [ln for ln in wq.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if len(wq_lines_2) != len(wq_lines_1):
+        return False, f"positive probe 2nd scan duplicated wake-queue rows ({len(wq_lines_1)} -> {len(wq_lines_2)})"
+
+    return True, ""
+
+
+def check_portability_guard(repo: Path) -> tuple[bool, str]:
+    """Static Bash 3.2 / macOS / Ubuntu 26.04 uutils portability + bash -n syntax guard."""
+    violations: list[str] = []
+    for rel in MUTABLE_SHELL_FILES:
+        fpath = repo / rel
+        if not fpath.is_file():
+            violations.append(f"{rel}: file missing")
+            continue
+
+        # 1. Verify bash -n syntax parse (covers Darwin stat -f / Linux stat -c branches too)
+        pn = subprocess.run(["bash", "-n", str(fpath)], capture_output=True, text=True, timeout=15)
+        if pn.returncode != 0:
+            violations.append(f"{rel}: bash -n syntax error: {(pn.stderr or pn.stdout).strip()[:160]}")
+            continue
+
+        lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_quoted_heredoc: str | None = None
+        has_stat_c = False
+        has_stat_f = False
+        recent_nonempty: list[str] = []
+
+        for lineno, raw_line in enumerate(lines, 1):
+            if in_quoted_heredoc is not None:
+                if raw_line.lstrip("\t") == in_quoted_heredoc:
+                    in_quoted_heredoc = None
+                continue
+
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+
+            # Detect start of single-quoted heredoc (e.g. <<'EOF' / <<'PERL') after scanning this shell line
+            hd_match = HEREDOC_START_RE.search(raw_line)
+
+            # Strip trailing inline comment outside quotes crudely (only after whitespace + #)
+            code_part = re.split(r"(?<=\s)#", raw_line, maxsplit=1)[0]
+
+            if STAT_C_RE.search(code_part):
+                has_stat_c = True
+            if STAT_F_RE.search(code_part):
+                has_stat_f = True
+
+            # Check BASH_VERSINFO guard on current line or within preceding 6 non-empty code lines
+            guarded = ("BASH_VERSINFO" in code_part) or any("BASH_VERSINFO" in prev for prev in recent_nonempty[-6:])
+
+            if not guarded:
+                for label, rx in BASH4_CONSTRUCT_PATTERNS:
+                    if rx.search(code_part):
+                        violations.append(f"{rel}:{lineno}: unguarded Bash 4+/5+ construct ({label})")
+
+            for label, rx in UUTILS_PATTERNS:
+                if rx.search(code_part):
+                    violations.append(f"{rel}:{lineno}: Ubuntu 26.04 uutils hazard ({label})")
+
+            recent_nonempty.append(code_part)
+            if hd_match:
+                in_quoted_heredoc = hd_match.group(1)
+
+        if has_stat_c and not has_stat_f:
+            violations.append(f"{rel}: uses GNU 'stat -c' without a matching Darwin 'stat -f' branch")
+
+    if violations:
+        return False, "; ".join(violations[:5])
     return True, ""
 
 
@@ -689,7 +888,7 @@ def run_contract_tests(repo: Path, test_list: list[str]) -> tuple[bool, dict[str
         except subprocess.TimeoutExpired:
             return rel, False, "timeout (>120s)"
 
-    with ThreadPoolExecutor(max_workers=min(4, max(1, len(test_list)))) as ex:
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(test_list)))) as ex:
         futs = [ex.submit(run_one, rel) for rel in test_list]
         for f in as_completed(futs):
             rel, ok, reason = f.result()
@@ -753,12 +952,12 @@ def measure(repo_root: Path, *, mode: str, skip_tests: bool = False) -> dict[str
         ir_home = base / "home-inactive-reconcile"
         build_home_fixture(ir_home, mode=mode)
         ir_env = clean_env(ir_home, repo, fakebin)
-        ir_s_rc, _ir_s_out, ir_s_err, ir_s_wall, ir_s_cpu = run_timed(
+        ir_s_rc, ir_s_out, ir_s_err, ir_s_wall, ir_s_cpu = run_timed(
             ["bash", str(repo / "bin" / "fm-inactive-reconcile.sh"), "scan", "--startup"],
             ir_env,
             repo,
         )
-        ir_p_rc, _ir_p_out, ir_p_err, ir_p_wall, ir_p_cpu = run_timed(
+        ir_p_rc, ir_p_out, ir_p_err, ir_p_wall, ir_p_cpu = run_timed(
             ["bash", str(repo / "bin" / "fm-inactive-reconcile.sh"), "scan"],
             ir_env,
             repo,
@@ -785,10 +984,17 @@ def measure(repo_root: Path, *, mode: str, skip_tests: bool = False) -> dict[str
         if not ss_ok:
             worst_cases.append({"case_id": "parity_session_start", "score": "fail", "reason": ss_reason[:240]})
 
-        ir_ok, ir_reason = check_inactive_reconcile_parity(ir_home, ir_s_rc, ir_s_err, ir_p_rc, ir_p_err)
+        ir_ok, ir_reason = check_inactive_reconcile_parity(
+            repo, ir_home, fakebin, ir_env, ir_s_rc, ir_s_out, ir_s_err, ir_p_rc, ir_p_out, ir_p_err
+        )
         cases["parity_inactive_reconcile"] = ir_ok
         if not ir_ok:
             worst_cases.append({"case_id": "parity_inactive_reconcile", "score": "fail", "reason": ir_reason[:240]})
+
+        port_ok, port_reason = check_portability_guard(repo)
+        cases["portability_guard_mutable"] = port_ok
+        if not port_ok:
+            worst_cases.append({"case_id": "portability_guard_mutable", "score": "fail", "reason": port_reason[:240]})
 
         sc_ok, sc_reason = check_shellcheck(repo)
         cases["shellcheck_mutable"] = sc_ok
@@ -825,6 +1031,7 @@ def measure(repo_root: Path, *, mode: str, skip_tests: bool = False) -> dict[str
             "bootstrap_parity_passed": 1 if boot_ok else 0,
             "session_start_parity_passed": 1 if ss_ok else 0,
             "inactive_reconcile_parity_passed": 1 if ir_ok else 0,
+            "portability_guard_passed": 1 if port_ok else 0,
             "contract_tests_passed": 1 if tests_ok else 0,
             "shellcheck_passed": 1 if sc_ok else 0,
             "contract_tests_count": len(test_cases),
