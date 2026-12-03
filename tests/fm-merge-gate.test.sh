@@ -25,6 +25,9 @@ JSON
   cat > "$dir/bin/fm-merge-review.sh" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = covers ]; then [ ! -e "$FM_TEST_CASE/review-unconfigured" ]; exit; fi
+if [ -e "$FM_TEST_CASE/race-review-block" ]; then
+  if [ -e "$FM_TEST_CASE/review-read" ]; then touch "$FM_TEST_CASE/review-block"; else touch "$FM_TEST_CASE/review-read"; fi
+fi
 [ ! -e "$FM_TEST_CASE/review-block" ] || { echo 'merge-review: blocked'; exit 1; }
 if [ -e "$FM_TEST_CASE/review-blocks" ]; then
   echo "merge-review: approved head=$4 approvals=anthropic:APPROVE,google:APPROVE blocks=xai url=$2"
@@ -35,6 +38,7 @@ SH
   cat > "$dir/bin/fm-pr-merge.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_CASE/merge-calls"
+printf '%s\n' "$@" > "$FM_TEST_CASE/merge-argv"
 if [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
   echo 'gh: merge request failed' >&2
   echo "actionable: the merge command for $2 failed, but the pull request reads back as state=MERGED, merged=true, isInMergeQueue=false" >&2
@@ -97,8 +101,18 @@ case "$path" in
   */pulls/7/reviews*) cat "$FM_TEST_CASE/reviews.json" ;;
   */pulls/7/comments*) cat "$FM_TEST_CASE/inline.json" ;;
   */issues/7/comments*) cat "$FM_TEST_CASE/comments.json" ;;
-  */check-runs*) cat "$FM_TEST_CASE/checks.json" ;;
+  */check-runs*)
+    if [ -e "$FM_TEST_CASE/race-check-neutral" ]; then
+      if [ -e "$FM_TEST_CASE/check-read" ]; then
+        "$FM_TEST_REAL_JQ" '.check_runs[1].conclusion="neutral"' "$FM_TEST_CASE/checks.json" > "$FM_TEST_CASE/checks.tmp"
+        mv "$FM_TEST_CASE/checks.tmp" "$FM_TEST_CASE/checks.json"
+      else
+        touch "$FM_TEST_CASE/check-read"
+      fi
+    fi
+    cat "$FM_TEST_CASE/checks.json" ;;
   */pulls/7)
+    if [ -e "$FM_TEST_CASE/merge-calls" ] && [ -e "$FM_TEST_CASE/rest-readback-fails" ]; then exit 1; fi
     if [ -e "$FM_TEST_CASE/restore-record-at-pr-read" ]; then
       cp "$FM_TEST_CASE/stopped-record.json" "$FM_TEST_CASE/home/data/bug-bot/handoff/merge/TKT-1.json"
       rm "$FM_TEST_CASE/restore-record-at-pr-read"
@@ -254,7 +268,7 @@ test_clean_head_merges_once() {
   local dir; dir=$(make_case clean)
   run_gate "$dir" || fail "clean: $(cat "$dir/output")"
   [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail 'clean: expected one merge call'
-  grep -q -- "--expected-head $HEAD" "$dir/merge-calls" || fail 'clean: head was not pinned'
+  [ "$(cat "$dir/merge-argv")" = "$(printf '%s\n' task-1 "$URL" --expected-head "$HEAD")" ] || fail 'clean: merge helper arguments were not separate and pinned'
   grep -q '^merge-gate: merged ' "$dir/output" || fail 'clean: missing merged verdict'
   pass "${FUNCNAME[0]}"
 }
@@ -812,6 +826,12 @@ test_mid_gate_changes_refuse() {
   dir=$(make_case late-pipeline-abort)
   touch "$dir/race-pipeline-abort"
   expect_refusal "$dir" 'CI monitor aborted before merge' 'pipeline not CI-ready at head'
+  dir=$(make_case late-check-neutral)
+  touch "$dir/race-check-neutral"
+  expect_refusal "$dir" 'required check rerun becomes neutral' 'required check integration not green at head'
+  dir=$(make_case late-review-block)
+  touch "$dir/race-review-block"
+  expect_refusal "$dir" 'merge-review verdict becomes blocked' 'merge review not approved'
   pass "${FUNCNAME[0]}"
 }
 
@@ -925,6 +945,16 @@ test_failed_merge_queue_needs_live_confirmation() {
   rc=$?
   [ "$rc" -eq 3 ] || fail "queue readback without helper marker: exit=$rc output=$(cat "$dir/output")"
   [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "unmarked queue: $(cat "$dir/output")"
+  dir=$(make_case failed-queued-rest-unreadable)
+  touch "$dir/merge-failed-queued-no-marker" "$dir/queue-live-true" "$dir/rest-readback-fails"
+  run_gate "$dir"
+  rc=$?
+  [ "$rc" -eq 3 ] || fail "REST failure hid confirmed queue: exit=$rc output=$(cat "$dir/output")"
+  [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "REST failure queue verdict: $(cat "$dir/output")"
+  dir=$(make_case failed-merged-rest-unreadable)
+  touch "$dir/merge-failed-queued-no-marker" "$dir/queue-live-merged" "$dir/rest-readback-fails"
+  run_gate "$dir" || fail "REST failure hid confirmed landing: $(cat "$dir/output")"
+  [ "$(cat "$dir/output")" = "merge-gate: merged $URL head=$HEAD" ] || fail "REST failure merged verdict: $(cat "$dir/output")"
   dir=$(make_case failed-queued-cancelled)
   touch "$dir/merge-failed-queued"
   run_gate "$dir"

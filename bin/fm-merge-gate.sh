@@ -268,19 +268,22 @@ while IFS= read -r encoded; do
 done <<< "$encoded_files"
 [ "$inspected" -eq "$FILE_COUNT" ] || refuse 'pinned comparison file count changed'
 
-checks=$(api_read "/repos/$REPO/commits/$HEAD/check-runs?per_page=100") || refuse 'check-runs read failed'
-printf '%s' "$checks" | jq -e '.total_count == (.check_runs | length) and .total_count <= 100' >/dev/null 2>&1 || refuse 'incomplete check-run list'
 check_names=$(jq -r '.checks[]' "$CONFIG_READ") || refuse 'required checks unreadable'
 check_count=$(jq '.checks | length' "$CONFIG_READ") || refuse 'required checks unreadable'
-inspected_checks=0
-while IFS= read -r name; do
-  printf '%s' "$checks" | jq -e --arg name "$name" --arg head "$HEAD" --argjson app "$CHECK_APP" '
-    [.check_runs[] | select(.name == $name and .head_sha == $head and .app.id == $app)]
-    | length > 0 and (max_by(.id) | .status == "completed" and .conclusion == "success")
-  ' >/dev/null 2>&1 || refuse "required check $name not green at head"
-  inspected_checks=$((inspected_checks + 1))
-done <<< "$check_names"
-[ "$inspected_checks" -eq "$check_count" ] || refuse 'required checks incomplete'
+read_required_checks() {
+  local checks name inspected_checks=0
+  checks=$(api_read "/repos/$REPO/commits/$HEAD/check-runs?per_page=100") || refuse 'check-runs read failed'
+  printf '%s' "$checks" | jq -e '.total_count == (.check_runs | length) and .total_count <= 100' >/dev/null 2>&1 || refuse 'incomplete check-run list'
+  while IFS= read -r name; do
+    printf '%s' "$checks" | jq -e --arg name "$name" --arg head "$HEAD" --argjson app "$CHECK_APP" '
+      [.check_runs[] | select(.name == $name and .head_sha == $head and .app.id == $app)]
+      | length > 0 and (max_by(.id) | .status == "completed" and .conclusion == "success")
+    ' >/dev/null 2>&1 || refuse "required check $name not green at head"
+    inspected_checks=$((inspected_checks + 1))
+  done <<< "$check_names"
+  [ "$inspected_checks" -eq "$check_count" ] || refuse 'required checks incomplete'
+}
+read_required_checks
 
 pipeline=$(no-mistakes axi status --run "$RUN_ID" 2>/dev/null) || refuse 'no-mistakes run unreadable'
 pipeline_field_equals() {
@@ -314,12 +317,16 @@ check_pipeline_evidence() {
 check_pipeline_evidence
 
 "$SCRIPT_DIR/fm-merge-review.sh" covers "$PR_URL" >/dev/null 2>&1 || refuse 'merge review not configured'
-review=$("$SCRIPT_DIR/fm-merge-review.sh" check "$PR_URL" --head "$HEAD" 2>/dev/null) || refuse 'merge review not approved'
-case "$review" in
-  *$'\n'*) refuse 'merge review verdict not approved' ;;
-  "merge-review: approved head=$HEAD "*" blocks=none "*) ;;
-  *) refuse 'merge review verdict not approved' ;;
-esac
+read_merge_review() {
+  local review
+  review=$("$SCRIPT_DIR/fm-merge-review.sh" check "$PR_URL" --head "$HEAD" 2>/dev/null) || refuse 'merge review not approved'
+  case "$review" in
+    *$'\n'*) refuse 'merge review verdict not approved' ;;
+    "merge-review: approved head=$HEAD "*" blocks=none "*) ;;
+    *) refuse 'merge review verdict not approved' ;;
+  esac
+}
+read_merge_review
 
 read_vetoes() {
   local reviews comments inline
@@ -348,23 +355,28 @@ now=$(read_switch)
 [ "$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
 [ "$(shasum -a 256 "$VERIFY_FILE" 2>/dev/null | awk '{print $1}')" = "$VERIFY_HASH" ] || refuse 'verify receipt changed before merge'
 check_pipeline_evidence
+read_required_checks
+read_merge_review
 merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
   FM_PR_MERGE_AUTOMERGE_RECORD="$record_path" FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$record_hash" \
   "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>&1) || merge_status=$?
 readback="the merge command for $PR_URL failed, but the pull request reads back as state="
+rest_readable=false
 if [ "$merge_status" -ne 0 ]; then
-  outcome_pr=$(api_read "$PR_API") || refuse 'failed merge outcome unreadable'
-  actual_head=$(printf '%s' "$outcome_pr" | jq -r '.head.sha // empty')
-  [[ "$actual_head" =~ ^[0-9a-f]{40}$ ]] || refuse 'failed merge head unreadable'
-  [ "$actual_head" = "$HEAD" ] || refuse "merge outcome head changed actual=$actual_head expected=$HEAD"
-  if printf '%s' "$outcome_pr" | jq -e '.state == "closed" and .merged == true' >/dev/null 2>&1; then
-    printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
-    exit 0
-  fi
-  if printf '%s\n' "$merged" | grep -Fq "actionable: ${readback}MERGED, merged=true,"; then
-    refuse 'failed merge not confirmed landed'
+  if outcome_pr=$(api_read "$PR_API"); then
+    rest_readable=true
+    actual_head=$(printf '%s' "$outcome_pr" | jq -r '.head.sha // empty')
+    [[ "$actual_head" =~ ^[0-9a-f]{40}$ ]] || refuse 'failed merge head unreadable'
+    [ "$actual_head" = "$HEAD" ] || refuse "merge outcome head changed actual=$actual_head expected=$HEAD"
+    if printf '%s' "$outcome_pr" | jq -e '.state == "closed" and .merged == true' >/dev/null 2>&1; then
+      printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
+      exit 0
+    fi
+    if printf '%s\n' "$merged" | grep -Fq "actionable: ${readback}MERGED, merged=true,"; then
+      refuse 'failed merge not confirmed landed'
+    fi
   fi
 fi
 if [ "$merge_status" -eq 0 ] && printf '%s\n' "$merged" | grep -Fq "verified: $PR_URL is merged (state=MERGED, merged=true,"; then
@@ -375,7 +387,7 @@ queue_reported=false
 if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is queued (state=OPEN, merged=false, isInMergeQueue=true)" -e "actionable: ${readback}OPEN, merged=false, isInMergeQueue=true"; then
   queue_reported=true
 fi
-if [ "$queue_reported" = true ] || { [ "$merge_status" -ne 0 ] && printf '%s' "$outcome_pr" | jq -e '.state == "open" and .merged == false' >/dev/null 2>&1; }; then
+if [ "$queue_reported" = true ] || { [ "$merge_status" -ne 0 ] && { [ "$rest_readable" = false ] || printf '%s' "$outcome_pr" | jq -e '.state == "open" and .merged == false' >/dev/null 2>&1; }; }; then
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
   queue=$(gh api --hostname github.com graphql \
     -f 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged isInMergeQueue headRefOid}}}' \
@@ -391,6 +403,7 @@ if [ "$queue_reported" = true ] || { [ "$merge_status" -ne 0 ] && printf '%s' "$
     printf 'merge-gate: queued %s head=%s\n' "$PR_URL" "$HEAD"
     exit 3
   fi
+  if [ "$merge_status" -ne 0 ] && [ "$rest_readable" = false ]; then refuse 'failed merge outcome unreadable'; fi
   [ "$queue_reported" = false ] || refuse 'merge queue not confirmed'
 fi
 [ "$merge_status" -eq 0 ] || refuse 'pinned merge command failed'
