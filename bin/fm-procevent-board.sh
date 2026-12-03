@@ -174,12 +174,11 @@ cmd_poll() {
   wait_err=$(mktemp "${TMPDIR:-/tmp}/fm-board-wait.XXXXXX") \
     || { rm -f "$wait_out"; emit_result "${id:-board}" error "cannot capture board wait output"; }
   chmod 600 "$wait_out" "$wait_err" 2>/dev/null || true
+  trap 'rm -f "$wait_out" "$wait_err"' EXIT
   "$SCRIPT_DIR/fm-board.sh" "${args[@]}" >"$wait_out" 2>"$wait_err" || rc=$?
   out=$(cat "$wait_out")
   err=$(cat "$wait_err")
   rm -f "$wait_out" "$wait_err"
-  first=$(printf '%s\n' "$err" | head -1)
-  [ -n "$first" ] || first=$(printf '%s\n' "$out" | head -1)
   if [ "$rc" -eq 0 ]; then
     cursor=$(printf '%s' "$out" | jq -er '.event.cursor | select(type == "string" and test("^[0-9]{1,18}$"))' 2>/dev/null) \
       || emit_result "${id:-board}" error "board wait returned no valid event cursor"
@@ -201,6 +200,7 @@ cmd_poll() {
     exit 0
   fi
   class=$(printf '%s' "$out" | jq -r '.error.class // .error.reason // empty' 2>/dev/null || true)
+  [ -n "$class" ] || class=$(printf '%s' "$err" | jq -r '.error.class // .error.reason // empty' 2>/dev/null || true)
   case "$class" in
     timeout)
       emit_result "${id:-board}" timeout "nothing matched within ${W_TIMEOUT}s" ;;
@@ -211,10 +211,15 @@ cmd_poll() {
     case "$text" in
       *'Nothing matched'*|*'nothing matched'*)
         emit_result "${id:-board}" timeout "nothing matched within ${W_TIMEOUT}s" ;;
-      *'HTTP 429'*|*'HTTP/1.1 429'*|*'Too Many Requests'*|*'rate limit'*|*'Rate limit'*)
+      *'HTTP 429'*|*'HTTP/1.1 429'*|*'Too Many Requests'*|*'rate limit'*|*'Rate limit'*|*'rate_limit'*)
         emit_result "${id:-board}" rate-limited "the board rate-limited the wait; re-arm after it clears" ;;
     esac
   done
+  first=$(printf '%s' "$out" | jq -r '.error.message | select(type == "string" and length > 0)' 2>/dev/null || true)
+  if [ -z "$first" ]; then
+    first=$(printf '%s\n' "$err" | awk 'NF { line=$0 } END { print line }')
+  fi
+  [ -n "$first" ] || first=$(printf '%s\n' "$out" | awk 'NR == 1 { print; exit }')
   emit_result "${id:-board}" error "$(printf '%s' "$first" | fm_board_redact)"
 }
 
