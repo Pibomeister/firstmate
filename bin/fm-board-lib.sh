@@ -3,15 +3,8 @@
 # adapters (bin/fm-board.sh and bin/fm-procevent-board.sh).
 # Usage: . bin/fm-board-lib.sh   (requires FM_HOME to be resolvable by caller)
 #
-# Operator config lives in the private, gitignored `config/board` under
-# FM_HOME, one `key=value` per line:
-#   url=<board-api-url>        required, http or https, host[:port][/path]
-#   profile=<profile>          optional default --as profile
-#   channel=<channel>          optional default channel
-#   cli=<vb|vercel>            optional CLI preference
-# BOARD_URL overrides url=, and FM_BOARD_CLI overrides cli=. The board CLI
-# owns authentication; this library never reads, stores, or logs a credential.
-# docs/configuration.md owns the schema.
+# docs/configuration.md's Board section owns the config/board schema,
+# environment overrides, and credential boundary.
 
 # fm_board_config_file: print the config path for the current FM_HOME.
 fm_board_config_file() { printf '%s/config/board\n' "${FM_HOME:-}"; }

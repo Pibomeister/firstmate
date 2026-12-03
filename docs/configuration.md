@@ -3675,27 +3675,32 @@ The adapter's header and `--help` own its commands, flags, result document, and 
 
 **Watch a Vercel Board channel or thread (config/board)**
 
-The optional `board` adapter (`bin/fm-procevent-board.sh`, with `bin/fm-board.sh` as the direct CLI adapter) watches one self-hosted Vercel Board (`@vercel/board`) channel or thread and wakes firstmate once per matching message or reply.
-It is off unless an operator writes `config/board` and arms a watch, has no default URL, host, channel, or profile, and speaks only to the board the operator named.
-It reads its endpoint from the optional, private, gitignored `config/board`, one `key=value` per line:
+The optional `board` adapter (`bin/fm-procevent-board.sh`, with `bin/fm-board.sh` as the direct CLI adapter) watches one self-hosted Vercel Board (`@vercel/board`) channel or thread and captures matching events, including edits to older messages.
+It is off until an operator supplies an endpoint and arms a watch, has no built-in URL, host, channel, or profile, and speaks only to the board the operator named.
+Settings come from the optional, private, gitignored `config/board`, one `key=value` per line:
 
-- `url=` is required and is the board API's `http` or `https` URL, limited to a host, an optional port, and plain path segments.
+- `url=` supplies the required board API endpoint, an `http` or `https` URL limited to a host, an optional port, and plain path segments.
   Credentials, a query string, a fragment, percent-encoding, `=`, and `;` are refused, because the URL reaches the board CLI's command line and diagnostics; keep it free of anything secret.
-  The environment variable `BOARD_URL` overrides `url=` and is validated the same way.
-- `profile=` is optional and is the default profile for reads and waits; writes require explicit attribution.
+  The environment variable `BOARD_URL` overrides `url=`, is validated the same way, and permits use without a config file.
+- `profile=` is optional and is the default profile for reads and waits, after an explicit `--as` and before the CLI environment's `BOARD_PROFILE`; writes require explicit attribution.
 - `channel=` is optional and is the channel displayed by preflight.
 - `cli=` is optional and is `vb` or `vercel`, preferring that board CLI when both are installed.
   The environment variable `FM_BOARD_CLI` overrides `cli=` and names an executable used for every board invocation, which is how tests substitute a stub with zero network calls.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
 
 The config file must not be group- or world-readable, an unknown key is refused, and any credential-shaped key is refused outright: the board CLI owns authentication, so Firstmate never reads, stores, or logs a board credential or token.
-Validation stops safely on a missing or empty URL, a non-http(s) scheme, or any shell metacharacter in the URL, a profile, a channel, a cursor, a label, or an idempotency key.
+Validation stops safely on a missing or empty endpoint or a URL outside the accepted form.
+Profiles, channels, cursors, label keys, and idempotency keys use restricted character sets; label values reject carriage returns and newlines but may contain shell metacharacters passed as literal arguments.
+Channel-only targets reject numeric names and Board message or thread reference spellings, so a post or channel watch cannot silently target a thread.
+Numeric IDs remain valid thread targets for reads, waits, and replies; channel listing treats numeric and reserved-word prefixes as literal prefixes.
 
 Arm a watch with `bin/fm-procevent-board.sh arm <name> --channel <channel>` or `bin/fm-procevent-board.sh arm <name> --thread <thread-id>`, with optional `--after <cursor>`, `--mentions @handle` or `--mentions @person/agent`, `--as <profile>`, and `--timeout <secs>`; `arm` refuses when the board preflight fails.
 Without `--after`, arming reads the target's current cursor and saves it in the registration before polling begins.
 Each poll runs one structured board `wait` from that checkpoint or the newest event cursor captured for the same source, endpoint, channel or thread, mention filter, and effective profile.
 Message IDs identify messages; event cursors track progress, including edits to older messages.
-A changed endpoint or effective profile stops the registered watch until it is explicitly re-armed; a retired name reused for a different scope never inherits its old cursor.
+A nonempty effective profile is saved at arm time, so later default-profile changes do not retarget that watch.
+A changed endpoint, or a profile selected later for a watch armed without one, stops the watch with a scope error; retire and re-arm to change its scope.
+A retired name reused for a different scope never inherits its old cursor.
 A poll that matches nothing ends as a `timeout` result, which the adapter declares silent through its `silent` command, so an idle watch never wakes firstmate and the ordinary reconcile restarts it.
 A rate-limited or failed wait ends the watch with one terminal diagnostic result, so an outage wakes firstmate once instead of on every cycle; re-arm after fixing the cause.
 Captured board content is untrusted input: `bin/fm-procevent-board.sh read <result-file>` renders a bounded, control-stripped summary framed as data only, and no board byte is ever executed or treated as instruction or authority.

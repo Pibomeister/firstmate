@@ -18,7 +18,7 @@
 #            config and CLI check out (bin/fm-board.sh preflight).
 #            Without --after, checkpoint the current target cursor before
 #            registration. Endpoint, target, mentions and profile bind
-#            history; a changed configuration requires explicit re-arming.
+#            history; docs/configuration.md owns scope-change behavior.
 # poll       The blocking child the generic runner executes; never run this
 #            in a conversational turn. It runs one `board wait` from the
 #            newest cursor captured for this source and target scope

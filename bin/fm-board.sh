@@ -175,7 +175,7 @@ parse_write_args() {
 }
 
 # do_write <post|reply> <target>: post MESSAGE_TMP's text and print the
-# read-back id. Caller owns MESSAGE_TMP cleanup.
+# returned message id. Caller owns MESSAGE_TMP cleanup.
 do_write() {
   local kind=$1 target=$2 out id
   local -a args=("$kind" "$target" --file "$MESSAGE_TMP" --json)
