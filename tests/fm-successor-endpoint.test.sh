@@ -432,6 +432,71 @@ test_stripped_orca_ack_refuses_truncated_list() {
   pass "an incomplete Orca terminal list is not a handle"
 }
 
+test_orca_discovery_respects_shared_daemon_boundary() {
+  local home shape root_kind expected_target expected_rc axis out rc
+  home=$(new_home daemon-boundary)
+  cat > "$home/codex.c" <<'C'
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/wait.h>
+int main(void) {
+  pid_t child = fork();
+  if (child < 0) return 1;
+  if (!child) {
+    execl("/bin/bash", "bash", getenv("FM_TEST_CODEX_BODY"), (char *)0);
+    _exit(127);
+  }
+  int status;
+  if (waitpid(child, &status, 0) < 0) return 1;
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+C
+  cc "$home/codex.c" -o "$home/codex" || fail "cannot compile the daemon argv fixture"
+  cat > "$home/discover.sh" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "$FM_TEST_ROOT_KIND" in
+  daemon) printf '%s\n' "$PPID" ;;
+  ancestor) printf '%s\n' "$FM_TEST_SUITE_PID" ;;
+  local) printf '%s\n' "$$" ;;
+esac > "$FM_ORCA_OWNER_FILE"
+. "$ROOT/bin/fm-supervisor-target-lib.sh"
+"discover_supervisor_$FM_TEST_AXIS"
+SH
+  orca_list_json 1 term_owned pty_owned > "$home/list.json"
+  install_owning_orca "$home" '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty_owned","pid":OWNER_PID}]}]}}'
+  for shape in direct daemon; do
+    for root_kind in daemon ancestor local; do
+      expected_target=term_owned
+      expected_rc=0
+      if [ "$shape" = daemon ] && [ "$root_kind" != local ]; then
+        expected_target=''
+        expected_rc=3
+      fi
+      for axis in target backend; do
+        rc=0
+        out=$(env -u ORCA_TERMINAL_HANDLE -u TERM_PROGRAM -u TMUX_PANE -u ZELLIJ \
+          -u HERDR_ENV -u HERDR_PANE_ID -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET \
+          -u FM_SUPERVISOR_TARGET -u FM_SUPERVISOR_BACKEND \
+          FM_HOME="$home" FM_BACKEND=orca ROOT="$ROOT" \
+          FM_ORCA_LIST_JSON="$home/list.json" FM_ORCA_MEM_TEMPLATE="$home/memory.template" \
+          FM_ORCA_OWNER_FILE="$home/owner.pid" FM_TEST_SUITE_PID="$$" \
+          FM_TEST_CODEX_BODY="$home/discover.sh" FM_TEST_ROOT_KIND="$root_kind" FM_TEST_AXIS="$axis" \
+          PATH="$home/bin:$FAKEBIN:$PATH" \
+          "$home/codex" "$([ "$shape" = daemon ] && printf app-server || printf resume)" \
+          --listen unix:// --managed-daemon) || rc=$?
+        assert_equals "$expected_rc" "$rc" "$shape $root_kind $axis status"
+        if [ "$axis" = backend ] && [ "$expected_rc" = 0 ]; then
+          assert_equals orca "$out" "$shape $root_kind backend"
+        else
+          assert_equals "$expected_target" "$out" "$shape $root_kind $axis output"
+        fi
+      done
+    done
+  done
+  pass "Orca discovery stops before the shared daemon but keeps local terminal ownership"
+}
+
 fm_test_run \
   test_herdr_session_records_its_pane \
   test_undiscoverable_session_records_unknown \
@@ -446,4 +511,5 @@ fm_test_run \
   test_stripped_orca_ack_refuses_unrelated_owner \
   test_stripped_orca_ack_refuses_two_owners \
   test_stripped_orca_ack_refuses_conflicting_handle \
-  test_stripped_orca_ack_refuses_truncated_list
+  test_stripped_orca_ack_refuses_truncated_list \
+  test_orca_discovery_respects_shared_daemon_boundary

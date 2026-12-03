@@ -88,14 +88,12 @@ fm_supervisor_orca_refusal() {
   fi
 }
 
-# fm_supervisor_orca_walk: print <pid> and each ancestor until pid 1, at most
-# 64 steps. This walk does not stop at a harness or a Codex app-server, because
-# the Orca session root sits above both.
 fm_supervisor_orca_walk() {
   local pid=$1 ppid hops=0
   while [ "$hops" -lt 64 ]; do
     case "$pid" in ''|*[!0-9]*) return 0 ;; esac
     [ "$pid" -gt 1 ] || return 0
+    fm_codex_pid_is_daemon "$pid" && return 0
     printf '%s\n' "$pid"
     ppid=$(ps -o ppid= -p "$pid" 2>/dev/null) || return 0
     ppid=$(printf '%s' "$ppid" | tr -d '[:space:]')
@@ -103,22 +101,6 @@ fm_supervisor_orca_walk() {
     pid=$ppid
     hops=$((hops + 1))
   done
-}
-
-# fm_supervisor_orca_ancestry: pids that may be the Orca session root for this
-# process. The shell's own chain covers a tool still parented inside the
-# terminal. The session anchor's chain covers a Codex tool shell parented by
-# the shared app-server, whose anchor is the TUI above that daemon.
-fm_supervisor_orca_ancestry() {
-  local anchor=''
-  fm_supervisor_orca_walk "$$"
-  if command -v fm_session_lock_anchor_pid >/dev/null 2>&1; then
-    anchor=$(fm_session_lock_anchor_pid 2>/dev/null) || anchor=''
-    case "$anchor" in
-      ''|*[!0-9]*) ;;
-      *) fm_supervisor_orca_walk "$anchor" ;;
-    esac
-  fi
 }
 
 # fm_supervisor_orca_should_recover: the env fast path missed, and a live Orca
@@ -148,7 +130,7 @@ fm_supervisor_orca_recover() {
   local ancestry handle rc=0
   fm_supervisor_load_backend || return 2
   fm_backend_source orca || return 2
-  ancestry=$(fm_supervisor_orca_ancestry) || return 2
+  ancestry=$(fm_supervisor_orca_walk "$$") || return 2
   [ -n "$ancestry" ] || return 2
   handle=$(printf '%s\n' "$ancestry" | fm_backend_orca_owning_terminal) || rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
@@ -198,8 +180,8 @@ fm_supervisor_try_orca_recovery() {
 #      selected and a T3 credential is configured.
 #   4d. TERM_PROGRAM=Orca + $ORCA_TERMINAL_HANDLE (fm_supervisor_in_orca) - the
 #      captain's Orca terminal handle.
-#   4e. One live local Orca terminal whose session root is this process or its
-#      session anchor (fm_supervisor_try_orca_recovery), when the env handle was
+#   4e. One live local Orca terminal whose session root is in this process's
+#      ancestry (fm_supervisor_try_orca_recovery), when the env handle was
 #      stripped on an Orca home or under TERM_PROGRAM=Orca. Zero, ambiguous, or
 #      conflicting proof returns 3 and prints nothing.
 #   5. On an Orca home (fm_supervisor_orca_refusal) - print nothing and return 3;
