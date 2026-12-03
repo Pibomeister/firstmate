@@ -1,4 +1,4 @@
-1..34
+1..35
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
@@ -38,7 +38,6 @@ ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"inte
 ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
 ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
 ok - bad attestation: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"step":"intent
-ok - waived pipeline outcome
 ok - edited verify receipt
 ok - receipt changes after verification
 ok - receipt hash race cannot validate replacement
@@ -49,6 +48,8 @@ ok - deletion SQL on added line starting with ++
 ok - deletion SQL before more than 64KB of added text
 ok - TRUNCATE TABLE
 ok - DROP TABLE
+ok - DROP block comment TABLE
+ok - TRUNCATE block comment TABLE
 ok - ALTER TABLE DROP COLUMN
 ok - lowercase multi-space DELETE FROM
 ok - unlisted code path
@@ -82,10 +83,11 @@ ok - failed second required check
 ok - required check at another head
 ok - pipeline at another head
 ok - pipeline on another branch
-ok - pipeline still running
-ok - post-merge outcome is not a pre-merge pass
+ok - active monitor without CI readiness
+ok - terminal run is not an active pre-merge monitor
 ok - step records: UPDATE step_results SET status='skipped' WHERE step_name='lint'
 ok - step records: UPDATE step_results SET status='awaiting_approval' WHERE run_id='run-1' AND step_name='review'
+ok - step records: UPDATE step_results SET status='failed' WHERE run_id='run-1' AND step_name='ci'
 ok - step records: DELETE FROM step_results WHERE step_name='ci'
 ok - step records: DELETE FROM step_results WHERE run_id='run-1' AND step_name='document'
 ok - step records: UPDATE step_results SET override_reason='tests flaked' WHERE run_id='run-1' AND step_name='test'
@@ -94,6 +96,14 @@ ok - step records: UPDATE step_results SET approval_reason='approved failing tes
 ok - step records: DELETE FROM step_results WHERE run_id='run-1'
 ok - missing step records
 ok - merge review not configured
+ok - ready-before-push
+ok - wrong-pushed-head
+ok - wrong-approved-head
+ok - wrong-run-pr
+ok - wrong-run-branch
+ok - wrong-run-head
+ok - inactive-run
+ok - old no-mistakes schema lacks CI readiness field
 ok - current no-mistakes approval_reason schema passes
 ok - old no-mistakes schema lacks approval_reason
 ok - unquoted TOON run ID binds to the same run
@@ -121,4 +131,4 @@ ok - merge-queue placement has a distinct verdict and exit code
 ok - cancelled queue after a successful helper response refuses
 ok - queue that lands before readback reports merged
 FM_TEST_COMPLETE
-bash tests/fm-merge-gate.test.sh  22.59s user 26.01s system 37% cpu 2:10.54 total
+bash tests/fm-merge-gate.test.sh  25.51s user 30.47s system 33% cpu 2:45.50 total

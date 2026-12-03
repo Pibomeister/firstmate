@@ -50,7 +50,7 @@ ok - fm-pr-merge refuses to claim a merge when poll recording fails
 ok - fm-pr-merge accepts and accurately reports a GitHub merge-queue entry
 ok - fm-pr-merge explains how to retry with the required GitHub merge queue method
 ok - fm-pr-merge refuses branch deletion unless --attended-override is passed
-fatal: cannot change to '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-pr-merge-tests.P6NI0t/missing-meta/wt': No such file or directory
+fatal: cannot change to '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-pr-merge-tests.z9L3wt/missing-meta/wt': No such file or directory
 ok - fm-pr-merge refuses before merging when task meta is missing
 ok - fm-pr-merge refuses malformed PR URLs before calling gh-axi
 ok - fm-pr-merge --help and -h print the header usage and exit 0
@@ -140,3 +140,23 @@ ok - fm-pr-merge refuses when the required checks cannot be read, and tells a pl
 ok - fm-pr-merge --allow-missing waives only its named unreported check
 ok - fm-pr-merge --allow-missing is single use, attended-only, and GitHub-only like --allow-red
 ok - fm-pr-merge enforces required producer identity and named waivers
+ok - fm-pr-merge evaluates required producers when check runs exceed the argv string limit
+ok - fm-pr-merge matches an app-bound required commit status by name
+ok - fm-pr-merge reports known missing checks and all independent read errors
+ok - fm-pr-merge refuses --allow-red on Forgejo
+ok - fm-pr-merge refuses --allow-missing on Forgejo
+ok - fm-pr-merge --allow-no-pipeline waives only a null GitLab head pipeline and keeps every other condition
+ok - fm-pr-merge --allow-no-pipeline is attended-only, takes no value, and applies only to GitLab
+ok - fm-pr-merge sends a matching --expected-head to each forge
+ok - automerge switch off during helper preflight refuses before forge submission
+ok - automerge record change during helper preflight refuses before forge submission
+ok - fm-pr-merge refuses before any merge write when the live head differs from --expected-head
+ok - fm-pr-merge binds the forge write to the supplied head after that head moves
+ok - fm-pr-merge does not replace --expected-head when a later preflight reads a new head
+ok - fm-pr-merge refuses a malformed, abbreviated, missing, or conflicting --expected-head before any effect
+ok - fm-pr-merge keeps draft, hold, review, check, authority, and identity refusals when --expected-head matches
+ok - a covered repository merges only with an approved two-model review at --expected-head
+ok - the merge-review gate leaves unlisted repositories alone and refuses on a malformed config
+ok - review approval follows the live merge base, without invalidating an unchanged diff on a base-branch advance
+ok - GitLab and Forgejo refuse a changed review base and accept the exact reviewed diff
+env PATH="$HOME/.local/share/mise/installs/node/24.22.0/bin:$PATH" bash   290.28s user 394.91s system 69% cpu 16:32.53 total
