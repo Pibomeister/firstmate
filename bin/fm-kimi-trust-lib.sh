@@ -57,6 +57,7 @@ kimi_trust_dialog_missing() { # <plain-pane-capture>
 # shellcheck disable=SC2034 # Output globals read by the sourcing caller.
 kimi_trust_dialog_is_visible() {
   local line title='' affirmative='' negative='' navigate=0 select_hint=0
+  local legacy_description=''
   KIMI_TRUST_TITLE=''
   KIMI_TRUST_AFFIRMATIVE=''
   KIMI_TRUST_NEGATIVE=''
@@ -77,6 +78,10 @@ kimi_trust_dialog_is_visible() {
         ;;
       "Don't trust" | Exit)
         [ -n "$affirmative" ] && [ -z "$negative" ] || return 1
+        case "$legacy_description" in
+          '' | 'Enable project MCP servers. Remembered for this folder.') ;;
+          *) return 1 ;;
+        esac
         negative=$line
         ;;
       "❯ Don't trust" | '❯ Exit' | 'Trust this folder' | 'Trust and continue')
@@ -84,10 +89,10 @@ kimi_trust_dialog_is_visible() {
         ;;
       *)
         if [ -n "$affirmative" ] && [ -z "$negative" ]; then
-          case "$affirmative/$line" in
-            'Trust this folder/' | 'Trust this folder/Enable project MCP servers. Remembered for this folder.') ;;
-            *) return 1 ;;
-          esac
+          [ "$affirmative" = 'Trust this folder' ] || return 1
+          if [ -n "$line" ]; then
+            legacy_description=${legacy_description:+$legacy_description }$line
+          fi
         fi
         if [ -z "$affirmative" ]; then
           case "$line" in *'↑↓ navigate'*) navigate=1 ;; esac

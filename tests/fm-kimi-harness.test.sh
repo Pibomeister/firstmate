@@ -91,7 +91,7 @@ fake_screen() {
     trust-legacy|trust-29-mixed)
       title='Trust this folder?'
       [ "$state" = trust-legacy ] || title='Trust this project?'
-      printf '%s\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nEnable project MCP servers. Remembered for this folder.\n\nDon'"'"'t trust\n' "$title" "$FM_FAKE_PANE_PATH"
+      printf '%s\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nEnable project MCP servers.\nRemembered for this folder.\n\nDon'"'"'t trust\n' "$title" "$FM_FAKE_PANE_PATH"
       ;;
     trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged)
       # Recorded from Kimi Code CLI 2.3.0; tests/captures/kimi-code-2.3.0/README.md
@@ -1638,10 +1638,10 @@ test_kimi_answers_a_legacy_trust_dialog() {
   rc=0
   out=$(FM_KIMI_READY_POLLS=6 FM_FAKE_KIMI_TRUST=legacy run_spawn \
     "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
-  expect_code 0 "$rc" "the pre-2.3.1 complete trust dialog should still be answered"
+  expect_code 0 "$rc" "the legacy trust dialog with a wrapped option description should be answered"
   assert_contains "$out" "spawned $id harness=kimi" \
     "Kimi spawn did not survive the legacy trust dialog"
-  pass "fm-spawn: the legacy complete Kimi trust dialog is still answered"
+  pass "fm-spawn: the legacy Kimi trust dialog with a wrapped option description is answered"
 }
 
 test_kimi_detection_uses_ancestry_after_markers() {
