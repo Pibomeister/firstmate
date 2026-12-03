@@ -28,9 +28,20 @@
 # The receipt binds the terminal observation to the canonical registration and
 # lets a restart finish fixed-path removal without executing state-file bytes.
 
+_FM_PR_LIB_DIR=${BASH_SOURCE[0]%/*}
+[ "$_FM_PR_LIB_DIR" != "${BASH_SOURCE[0]}" ] || _FM_PR_LIB_DIR=.
+case "$_FM_PR_LIB_DIR" in
+  /*)
+    case "$_FM_PR_LIB_DIR" in
+      */.|*/..|*/./*|*/../*) _FM_PR_LIB_DIR="$(CDPATH='' cd -- "$_FM_PR_LIB_DIR" && pwd)" ;;
+      *) _FM_PR_LIB_DIR=${_FM_PR_LIB_DIR%/} ;;
+    esac ;;
+  *) _FM_PR_LIB_DIR="$(CDPATH='' cd -- "${_FM_PR_LIB_DIR:-/}" && pwd)" ;;
+esac
 # shellcheck source=bin/fm-bash-compat-lib.sh
-. "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CDPATH='' cd -- "${d:-/}" && pwd)/fm-bash-compat-lib.sh"
-_FM_PR_LIB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$_FM_PR_LIB_DIR/fm-bash-compat-lib.sh"
+_FM_PR_LIB_ROOT="${_FM_PR_LIB_DIR%/*}"
+unset _FM_PR_LIB_DIR
 
 FM_PR_PROVIDER=
 FM_PR_URL=

@@ -204,8 +204,12 @@
 # includes ':' so an ITU colon-form SGR (38:2::r:g:b) is stripped whole, not left
 # with a dangling tail.
 fm_composer_strip_ansi() {
-  local esc; esc=$(printf '\033')
-  LC_ALL=C sed "s/${esc}\\[[0-9;:?]*[[:alpha:]]//g"
+  local text='' esc=$'\033'
+  IFS= read -r -d '' text || true
+  case "$text" in
+    *"$esc"*) printf '%s' "$text" | LC_ALL=C sed "s/${esc}\\[[0-9;:?]*[[:alpha:]]//g" ;;
+    *) printf '%s' "$text" ;;
+  esac
 }
 
 # Every code point Unicode gives the property White_Space=Yes that lies OUTSIDE
@@ -798,19 +802,21 @@ FM_COMPOSER_MUSE_SUGGESTIONS_DEFAULT=$(printf '%s\n' \
 # _fm_composer_muse_normalize: print <text> lowercased with Muse's
 # rendered Alt key spellings folded to `alt+`.
 _fm_composer_muse_normalize() {  # <text>
-  local text
-  text=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  local text=$1
+  case "$text" in
+    *[A-Z]*) text=$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]') ;;
+  esac
   text=${text//"alt(option)+"/alt+}
   text=${text//"option+"/alt+}
   printf '%s' "$text"
 }
 
-FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED=$(_fm_composer_muse_normalize "$FM_COMPOSER_MUSE_SUGGESTIONS_DEFAULT")
-
-# _fm_composer_muse_suggestion_matches: 0 when <body> is exactly one of
-# Muse's catalogue suggestions after normalization (see above).
+FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED=''
 _fm_composer_muse_suggestion_matches() {  # <body>
   local entry body_norm
+  if [ -z "$FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED" ]; then
+    FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED=$(_fm_composer_muse_normalize "$FM_COMPOSER_MUSE_SUGGESTIONS_DEFAULT")
+  fi
   body_norm=$(_fm_composer_muse_normalize "$1")
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue

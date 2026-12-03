@@ -148,8 +148,18 @@ cleanup_json_files() {
   rm -rf -- "$JSON_TRANSPORT_DIR"
 }
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+_FS_DIR=${BASH_SOURCE[0]%/*}
+[ "$_FS_DIR" != "${BASH_SOURCE[0]}" ] || _FS_DIR=.
+case "$_FS_DIR" in
+  /*)
+    case "$_FS_DIR" in
+      */.|*/..|*/./*|*/../*) SCRIPT_DIR="$(cd -- "$_FS_DIR" && pwd)" ;;
+      *) SCRIPT_DIR=${_FS_DIR%/} ;;
+    esac ;;
+  *) SCRIPT_DIR="$(cd -- "$_FS_DIR" && pwd)" ;;
+esac
+unset _FS_DIR
+FM_ROOT="${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
@@ -255,6 +265,8 @@ esac
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-nm-run-lib.sh
+. "$SCRIPT_DIR/fm-nm-run-lib.sh"
 
 usage() {
   cat <<'EOF'
@@ -537,11 +549,26 @@ bool_json() {
   if [ "$1" = 1 ]; then printf 'true'; else printf 'false'; fi
 }
 
+snapshot_json_str() {  # <string> -> JSON-quoted string (Bash 3.2 safe)
+  local LC_ALL=C s=$1
+  case "$s" in
+    *[$'\x01'-$'\x08'$'\x0b'$'\x0c'$'\x0e'-$'\x1f']*)
+      jq -Rn --arg s "$s" '$s'
+      return
+      ;;
+  esac
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '"%s"' "$s"
+}
+
 path_present_json() {  # <contract-path> [<observed-path>]
-  local path=$1 observed=${2:-$1} present=0
-  [ -e "$observed" ] && present=1
-  jq -n --arg path "$path" --argjson present "$(bool_json "$present")" \
-    '{path:$path,present:$present}'
+  local path=$1 observed=${2:-$1} present=false
+  [ -e "$observed" ] && present=true
+  printf '{"path":%s,"present":%s}\n' "$(snapshot_json_str "$path")" "$present"
 }
 
 # Task id of a <dir>/<id>.meta path into <out-var>: the bytes
@@ -553,8 +580,15 @@ snapshot_meta_id_into() {  # <out-var> <meta-path>
 }
 
 last_nonempty_line() {  # <file>
+  local line last=''
   [ -f "$1" ] || return 1
-  grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *[![:space:]]*) last=$line ;;
+    esac
+  done < "$1"
+  [ -n "$last" ] || return 0
+  printf '%s\n' "$last"
 }
 
 # A local crew-state read is bounded so one slow child cannot extend this
@@ -572,6 +606,8 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_DATA_OVERRIDE="$DATA" \
       FM_PROJECTS_OVERRIDE="$PROJECTS" \
       FM_CONFIG_OVERRIDE="$CONFIG" \
+      FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
+      FM_NM_PRELOADED_KEY="$id" \
       "$SCRIPT_DIR/fm-crew-state.sh" "$id" 2>/dev/null || true
   )
   raw=${raw%%$'\n'*}
@@ -590,8 +626,9 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       esac
       ;;
   esac
-  jq -n --arg raw "$raw" --arg state "$state" --arg source "$source" --arg detail "$detail" \
-    '{state:$state,source:$source,detail:$detail,raw:$raw}'
+  printf '{"state":%s,"source":%s,"detail":%s,"raw":%s}\n' \
+    "$(snapshot_json_str "$state")" "$(snapshot_json_str "$source")" \
+    "$(snapshot_json_str "$detail")" "$(snapshot_json_str "$raw")"
 }
 
 status_event_json() {  # <observed-status-log> [<contract-path>]
@@ -606,14 +643,10 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
       age=$((SNAPSHOT_EPOCH - epoch))
     fi
   fi
-  jq -n \
-    --arg path "$path" \
-    --arg raw "$raw" \
-    --arg verb "$verb" \
-    --arg note "$note" \
-    --argjson age "$age" \
-    --argjson present "$present" \
-    '{path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:$note,raw:$raw,age_seconds:$age}}'
+  printf '{"path":%s,"present":%s,"kind":"event_history","last_event":{"state":%s,"note":%s,"raw":%s,"age_seconds":%s}}\n' \
+    "$(snapshot_json_str "$path")" "$present" \
+    "$(snapshot_json_str "$verb")" "$(snapshot_json_str "$note")" \
+    "$(snapshot_json_str "$raw")" "$age"
 }
 
 first_pr_url_in_file() {  # <file>
@@ -623,15 +656,15 @@ first_pr_url_in_file() {  # <file>
 
 # Isolate this read-only projection from the fleet collector's shell state.
 backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
-  local backlog=${1:-$BACKLOG}
+  local backlog=${1:-$BACKLOG} raw
   if [ ! -f "$backlog" ]; then
-    jq -n --arg path "$backlog" '{path:$path,present:false,records:[]}'
+    printf '{"path":%s,"present":false,"records":[]}\n' "$(snapshot_json_str "$backlog")"
     return 0
   fi
 
   set -o pipefail
   # shellcheck disable=SC2094
-  jq -Rn --arg path "$backlog" --arg today "$SNAPSHOT_TODAY" --arg now "$SNAPSHOT_NOW" \
+  raw=$(jq -Rn --arg path "$backlog" --arg today "$SNAPSHOT_TODAY" --arg now "$SNAPSHOT_NOW" \
     --argjson age_days "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" '
     def trim: gsub("^[[:space:]]+|[[:space:]]+$"; "");
     def timestamp_epoch($d):
@@ -812,7 +845,11 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
           | .captain_actionable = (.hold_bucket == "live")
         else . end)
     | del(.section,.order)
-  ' < "$backlog" | fm_hold_reason_decode_stream json
+  ' < "$backlog") || return 1
+  case "$raw" in
+    *fm-hold-v1:*) printf '%s\n' "$raw" | fm_hold_reason_decode_stream json ;;
+    *) printf '%s\n' "$raw" ;;
+  esac
 )
 
 SNAPSHOT_TASK_DIR=
@@ -937,7 +974,7 @@ prefetch_task_observations() {  # <meta> <id>
   fi
 
   if [ -n "$remote_host" ]; then
-    jq -n '{state:"unknown",source:"none",detail:"remote endpoint liveness not collected by fleet snapshot",raw:""}' \
+    printf '{"state":"unknown","source":"none","detail":"remote endpoint liveness not collected by fleet snapshot","raw":""}\n' \
       > "$current_file" || current_rc=1
     agent_alive=unknown
   elif [ "$generation_current" = 1 ]; then
@@ -965,7 +1002,7 @@ EOF_PROBE
       fi
     fi
   else
-    jq -n '{state:"unknown",source:"none",detail:"task generation changed during snapshot",raw:""}' \
+    printf '{"state":"unknown","source":"none","detail":"task generation changed during snapshot","raw":""}\n' \
       > "$current_file" || current_rc=1
     agent_alive=unknown
   fi
@@ -975,13 +1012,49 @@ EOF_PROBE
   # the manifest. If teardown/relaunch raced any read, discard the whole sample.
   if ! snapshot_task_generation_is_current "$meta" "$id"; then
     rm -f -- "$status_capture" "$report_capture"
-    jq -n '{state:"unknown",source:"none",detail:"task generation changed during snapshot",raw:""}' \
+    printf '{"state":"unknown","source":"none","detail":"task generation changed during snapshot","raw":""}\n' \
       > "$current_file" || current_rc=1
     endpoint_exists=null
     agent_alive=unknown
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
   return "$current_rc"
+}
+
+SNAPSHOT_NM_BATCH_DIR=
+snapshot_preload_nm_batch() {
+  local idx=0 meta id kind wt branch remote db_path batch_in='' runs_limit
+  SNAPSHOT_NM_BATCH_DIR=
+  [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
+  fm_nm_snapshot_ttl_positive || return 0
+  [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
+  [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
+  runs_limit=${FM_CREW_STATE_RUNS_LIMIT:-200}
+  case "$runs_limit" in ''|*[!0-9]*) runs_limit=200 ;; esac
+  while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+    meta=${SNAPSHOT_TASK_METAS[idx]}
+    snapshot_meta_id_into id "$meta"
+    fm_meta_get_into kind "$meta" kind
+    [ -n "$kind" ] || kind=ship
+    fm_meta_get_into remote "$meta" remote_host
+    fm_meta_get_into wt "$meta" worktree
+    fm_meta_get_into branch "$meta" branch
+    if [ "$kind" = ship ] && [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
+      db_path=$(fm_nm_state_db "$wt")
+      if [ -f "$db_path" ] && [ -r "$db_path" ]; then
+        batch_in="${batch_in}${id}	${wt}	${branch}	${db_path}	${runs_limit}
+"
+      fi
+    fi
+    idx=$((idx + 1))
+  done
+  [ -n "$batch_in" ] || return 0
+  if [ -n "${FM_NM_BATCH_OUT_DIR:-}" ] && [ ! -L "$FM_NM_BATCH_OUT_DIR" ]; then
+    SNAPSHOT_NM_BATCH_DIR=$FM_NM_BATCH_OUT_DIR
+  else
+    SNAPSHOT_NM_BATCH_DIR=$SNAPSHOT_TASK_DIR/nm-batch
+  fi
+  fm_nm_snapshot_preload_batch "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" "$STATE" "$SNAPSHOT_NM_BATCH_DIR" <<< "$batch_in"
 }
 
 # Current-state and endpoint reads are independent observations. Start each
@@ -1015,6 +1088,7 @@ prefetch_task_current_states() {
     SNAPSHOT_TASK_METAS[SNAPSHOT_TASK_META_COUNT]=$captured_meta
     SNAPSHOT_TASK_META_COUNT=$((SNAPSHOT_TASK_META_COUNT + 1))
   done
+  snapshot_preload_nm_batch
   snapshot_window_reset
   while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[index]}
@@ -1082,9 +1156,19 @@ task_row_json() {  # <captured-meta>
     return 1
   }
   event_json=$(status_event_json "$status_log" "$STATE/$id.status")
-  read -r current_state current_source < <(
-    printf '%s' "$current_json" | jq -r '[.state // "", .source // ""] | @tsv'
-  )
+  case "$current_json" in
+    '{"state":"'*'","source":"'*'","detail":'*)
+      local _cj_rest=${current_json#'{"state":"'}
+      current_state=${_cj_rest%%'","source":"'*}
+      _cj_rest=${_cj_rest#*'","source":"'}
+      current_source=${_cj_rest%%'","detail":'*}
+      ;;
+    *)
+      read -r current_state current_source < <(
+        printf '%s' "$current_json" | jq -r '[.state // "", .source // ""] | @tsv'
+      )
+      ;;
+  esac
 
   # Durable keyed open-decision set: fold the WHOLE status stream
   # (fm-classify-lib.sh's status_open_decisions) so a later unrelated event can
@@ -2038,6 +2122,19 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
   local activity_scan activities decisions reconciliation provenance freshness reason summary_file summary_sampled summary_valid summary_invalidity state terminal terminal_contradiction contradiction
   local summary_source summary_age summary_observed summary_freshness cache_path collection_status collection_slot summary_index=0
   local seen_homes=''
+  if [ ! -f "$DATA/secondmates.md" ]; then
+    local _sm_idx=0 _sm_kind _sm_any=0
+    while [ "$_sm_idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+      fm_meta_get_into _sm_kind "${SNAPSHOT_TASK_METAS[_sm_idx]}" kind
+      if [ "$_sm_kind" = secondmate ]; then _sm_any=1; break; fi
+      _sm_idx=$((_sm_idx + 1))
+    done
+    if [ "$_sm_any" -eq 0 ]; then
+      printf '{"registry":{"present":false,"available":true,"complete":true,"reason":null,"provenance":"registered-table","path":%s,"freshness":{"status":"fresh","observed_at":%s},"records":[],"input_truncated":false,"records_truncated":false,"reasons":[],"lines_in_window":0,"records_in_window":0},"records":[],"total_registered":0,"total":0,"shown":0,"truncated":0}\n' \
+        "$(snapshot_json_str "$DATA/secondmates.md")" "$(snapshot_json_str "$SNAPSHOT_NOW")" > "$output_file"
+      return 0
+    fi
+  fi
   registry_file="$JSON_TRANSPORT_DIR/secondmate-registry.json"
   union_file="$JSON_TRANSPORT_DIR/secondmate-union.json"
   records_file="$JSON_TRANSPORT_DIR/secondmate-records.jsonl"
@@ -2256,6 +2353,16 @@ EOF
 }
 
 secondmate_landed_from_current_json() {  # <secondmate-current-json-file> <output-file>
+  if [ -f "$1" ]; then
+    local _raw
+    _raw=$(< "$1")
+    case "$_raw" in
+      *'"records":[],"total_registered":0,"total":0,"shown":0,"truncated":0}')
+        printf '{"records":[],"truncated":[],"unreadable":[],"partial":[]}\n' > "$2"
+        return 0
+        ;;
+    esac
+  fi
   jq -n --slurpfile current "$1" '
     ($current[0]) as $current
     |
@@ -2276,13 +2383,19 @@ secondmate_landed_from_current_json() {  # <secondmate-current-json-file> <outpu
 }
 
 scout_report_lines() {
+  local found
   if [ ! -d "$DATA" ]; then
-    jq -n '[]'
+    printf '[]\n'
     return 0
   fi
   # find prints each match as <data>/<id>/report.md, so the id is the
   # second-to-last path component.
-  LC_ALL=C find "$DATA" -mindepth 2 -maxdepth 2 -type f -name report.md -print \
+  found=$(LC_ALL=C find "$DATA" -mindepth 2 -maxdepth 2 -type f -name report.md -print)
+  if [ -z "$found" ]; then
+    printf '[]\n'
+    return 0
+  fi
+  printf '%s\n' "$found" \
     | sort \
     | jq -R -n '[inputs | {id:(split("/") | .[-2]), path:.}] | sort_by(.id)'
 }
@@ -2290,7 +2403,7 @@ scout_report_lines() {
 snapshot_stage backlog
 BACKLOG_JSON=$(backlog_json) || { echo "fm-fleet-snapshot: backlog read failed" >&2; exit 1; }
 contribution_tasks_json() {
-  local meta id merge_authority kind pr pr_head
+  local meta id merge_authority kind pr pr_head out='[' sep=''
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] && [ ! -L "$meta" ] || continue
     snapshot_meta_id_into id "$meta"
@@ -2301,10 +2414,10 @@ contribution_tasks_json() {
     fm_meta_get_into kind "$meta" kind
     fm_meta_get_into pr "$meta" pr
     fm_meta_get_into pr_head "$meta" pr_head
-    jq -n --arg id "$id" --arg kind "$kind" \
-      --arg url "$pr" --arg head "$pr_head" \
-      --arg merge_authority "$merge_authority" '{id:$id,kind:$kind,pr:{url:$url,head:$head},merge_authority:$merge_authority}'
-  done | jq -s .
+    out="${out}${sep}{\"id\":$(snapshot_json_str "$id"),\"kind\":$(snapshot_json_str "$kind"),\"pr\":{\"url\":$(snapshot_json_str "$pr"),\"head\":$(snapshot_json_str "$pr_head")},\"merge_authority\":$(snapshot_json_str "$merge_authority")}"
+    sep=','
+  done
+  printf '%s]\n' "$out"
 }
 
 if [ "$OUTPUT_MODE" = contribution-input ]; then
@@ -2346,7 +2459,8 @@ printf '%s\n' "$CONTRIBUTION_TASKS_JSON" > "$JSON_TRANSPORT_DIR/contribution-tas
   || { echo "fm-fleet-snapshot: contribution task staging failed" >&2; exit 1; }
 jq -n --slurpfile backlog "$BACKLOG_JSON_FILE" --slurpfile tasks "$JSON_TRANSPORT_DIR/contribution-tasks.json" \
   '{backlog:$backlog[0],tasks:$tasks[0]}' > "$JSON_TRANSPORT_DIR/contribution-input.json"
-FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" "$SCRIPT_DIR/fm-contributions.sh" snapshot \
+FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" FM_CONTRIBUTIONS_NOW_EPOCH="$SNAPSHOT_EPOCH" \
+  "$SCRIPT_DIR/fm-contributions.sh" snapshot \
   "$JSON_TRANSPORT_DIR/contribution-input.json" > "$CONTRIBUTIONS_JSON_FILE" \
   || { echo "fm-fleet-snapshot: contribution coverage unavailable" >&2; exit 1; }
 
@@ -2370,9 +2484,16 @@ session_backend=unknown
 session_target=unknown
 session_side="$STATE/.lock-session"
 if [ -f "$session_side" ] && [ ! -L "$session_side" ]; then
-  session_backend_raw=$(sed -n 's/^backend=//p' "$session_side")
-  session_target_raw=$(sed -n 's/^terminal=//p' "$session_side")
-  session_worktree=$(sed -n 's/^worktree=//p' "$session_side")
+  session_backend_raw=''
+  session_target_raw=''
+  session_worktree=''
+  while IFS= read -r _ss_line || [ -n "$_ss_line" ]; do
+    case "$_ss_line" in
+      backend=*)  session_backend_raw="${session_backend_raw:+$session_backend_raw$'\n'}${_ss_line#backend=}" ;;
+      terminal=*) session_target_raw="${session_target_raw:+$session_target_raw$'\n'}${_ss_line#terminal=}" ;;
+      worktree=*) session_worktree="${session_worktree:+$session_worktree$'\n'}${_ss_line#worktree=}" ;;
+    esac
+  done < "$session_side"
   if [ "$session_worktree" = "${FM_HOME%/}" ]; then
     case "$session_backend_raw" in
       ''|unknown|*[!A-Za-z0-9_-]*) ;;
