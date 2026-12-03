@@ -20,7 +20,8 @@
 # page. A save or marker write failure sets an in-process hold: the guard idles,
 # pages once per hold, prints at most once per 60 seconds, and clears the
 # hold on a healthy watcher or a process restart. A healthy watcher reports
-# cleared when that hold had paged. A directory at the marker path
+# cleared when that hold had paged. A directory at the budget path with a
+# healthy watcher does not hold or page. A directory at the marker path
 # is a write failure. now < window_start does not expire the window. FM_TEST_SEAM=1
 # skips the backoff sleep unless FM_BUDGET_TEST_DELAY is set. FM_NOW pins fm_now
 # under that seam.
@@ -460,6 +461,9 @@ budget_should_arm() {
   budget_load || rc=$?
   case "$rc" in
     1)
+      if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
+        return 0
+      fi
       budget_hold
       return 1
       ;;
