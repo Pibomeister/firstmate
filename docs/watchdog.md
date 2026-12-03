@@ -91,12 +91,15 @@ The first arm is free.
 It then waits 15, 30, 60, 120, then 240 seconds and re-arms after each wait.
 Those delays total 465 seconds.
 When the fifth delayed re-arm is also unhealthy it reports `outer-guard-restarts` `budget-exhausted` through `bin/fm-escalate.sh` without `--wake`, then writes `state/.monitor-watchdog-escalated`.
+A later exhaustion that this process climbed to reports `cleared` and then `budget-exhausted`, so a leftover open episode cannot suppress the page.
 A failed send is not retried by the budget.
 The process stays running without re-arming.
-A healthy watcher during backoff clears the budget file and reports `cleared` only when a marker exists.
+A healthy watcher resets the budget count and re-arm eligibility even when the `cleared` report fails.
+A failed `cleared` report is retried at most once per 60 seconds while the marker remains, and it does not block re-arm.
 An expired 7200 second window reports `cleared` and then removes the marker before the budget file.
 A marker with no budget file expires from its `at=` timestamp after the same 7200 seconds.
-A clock that jumps backward, or a `window_start` still in the future, keeps the open budget and marker and does not send `cleared`.
+A clock that jumps backward, or a `window_start` or marker `at=` at most 7200 seconds ahead of now, keeps the open budget and marker and does not send `cleared`.
+A `window_start` or marker `at=` more than 7200 seconds ahead of now is treated as elapsed.
 Absent config, or any value other than `on`, keeps the uncapped one-second loop.
 The budget file survives a service relaunch.
 A corrupt budget file is treated as exhausted (`reason=corrupt`), pages once, and idles until the marker expires or a healthy watcher appears, unless a healthy watcher is already present, in which case the file is dropped with no page.
