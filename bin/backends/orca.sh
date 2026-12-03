@@ -820,6 +820,76 @@ process.stdout.write(String(pids[0]));
 ' "$pty"
 }
 
+# fm_backend_orca_owning_terminal: the one local terminal whose pty session
+# root is a pid on stdin (one pid per line). Exit 0 prints that handle. Exit 1
+# means a complete sweep names no such terminal. Exit 2 means the sweep cannot
+# be trusted, names more than one handle, or disagrees with a leftover
+# ORCA_TERMINAL_HANDLE. Both reads bypass the Orca CLI cache.
+fm_backend_orca_owning_terminal() {
+  local list_file mem_file rc=0
+  command -v orca >/dev/null 2>&1 || return 2
+  command -v node >/dev/null 2>&1 || return 2
+  command -v fm_orca_cli >/dev/null 2>&1 || return 2
+  list_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-list.XXXXXX") || return 2
+  mem_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-mem.XXXXXX") || { rm -f "$list_file"; return 2; }
+  if ! FM_ORCA_CLI_CACHE=0 fm_orca_cli terminal list --json --limit 100000 >"$list_file" 2>/dev/null; then
+    rm -f "$list_file" "$mem_file"
+    return 2
+  fi
+  if ! FM_ORCA_CLI_CACHE=0 fm_orca_cli diagnostics memory --json >"$mem_file" 2>/dev/null; then
+    rm -f "$list_file" "$mem_file"
+    return 2
+  fi
+  # shellcheck disable=SC2016
+  node -e '
+const fs = require("fs");
+function readJson(p) {
+  try { return JSON.parse(fs.readFileSync(p, "utf8")); }
+  catch (err) { process.exit(2); }
+}
+const data = readJson(process.argv[1]);
+const mem = readJson(process.argv[2]);
+if (!data || data.ok === false || !data.result || !Array.isArray(data.result.terminals)) process.exit(2);
+if (!mem || mem.ok === false || !mem.result || !Array.isArray(mem.result.worktrees)) process.exit(2);
+const terms = data.result.terminals;
+if (data.result.truncated !== false) process.exit(2);
+const rawTotal = data.result.totalCount != null ? data.result.totalCount : data.result.total_count;
+if (rawTotal != null && Number(rawTotal) !== terms.length) process.exit(2);
+const pidOf = new Map();
+for (const wt of mem.result.worktrees) {
+  if (!wt || !Array.isArray(wt.sessions)) continue;
+  for (const s of wt.sessions) {
+    if (!s || typeof s.sessionId !== "string") continue;
+    if (pidOf.has(s.sessionId)) process.exit(2);
+    pidOf.set(s.sessionId, s.pid);
+  }
+}
+const ancestry = new Set();
+for (const line of fs.readFileSync(0, "utf8").split("\n")) {
+  if (!/^[1-9][0-9]*$/.test(line)) continue;
+  const n = Number(line);
+  if (Number.isInteger(n) && n > 1) ancestry.add(n);
+}
+const handles = [];
+for (const t of terms) {
+  if (!t || typeof t !== "object") continue;
+  if ((t.executionHostId || "local") !== "local") continue;
+  if (typeof t.handle !== "string" || !/^[A-Za-z0-9_.:%-]+$/.test(t.handle)) continue;
+  if (typeof t.ptyId !== "string" || t.ptyId === "") continue;
+  const sp = pidOf.get(t.ptyId);
+  if (!Number.isInteger(sp) || sp <= 1 || !ancestry.has(sp)) continue;
+  if (handles.indexOf(t.handle) === -1) handles.push(t.handle);
+}
+if (handles.length === 0) process.exit(1);
+if (handles.length !== 1) process.exit(2);
+const leftover = process.env.ORCA_TERMINAL_HANDLE || "";
+if (leftover && leftover !== handles[0]) process.exit(2);
+process.stdout.write(handles[0]);
+' "$list_file" "$mem_file" || rc=$?
+  rm -f "$list_file" "$mem_file" || true
+  return "$rc"
+}
+
 # fm_backend_orca_pid_absent: whether <pid> is absent from one complete read of
 # the process table. Exit 0 means the table was read, lists this shell, and
 # does not list <pid>; exit 1 means it lists <pid>; exit 2 means no complete

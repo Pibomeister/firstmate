@@ -2140,7 +2140,8 @@ fm_super_main() {
   # --- auto-discover the supervisor BACKEND (tmux, herdr, rex, t3code, or orca)
   # Priority: FM_SUPERVISOR_BACKEND override > $TMUX_PANE (tmux) > $HERDR_ENV=1
   # (herdr) > TERM_PROGRAM=rex (rex) > a live T3 thread in this home (t3code) >
-  # TERM_PROGRAM=Orca (orca) > refusal on an Orca home > tmux fallback. Resolved before the target below, since target discovery
+  # TERM_PROGRAM=Orca (orca) > one proved Orca session when that handle is
+  # missing > refusal on an Orca home > tmux fallback. Resolved before the target below, since target discovery
   # composes a herdr "<session>:<pane-id>" string using the same
   # $HERDR_PANE_ID/$HERDR_SESSION markers this checks. Exporting the result
   # into FM_SUPERVISOR_BACKEND makes inject_msg/pane_is_busy/pane_input_pending
@@ -2170,6 +2171,8 @@ fm_super_main() {
       backend_source="T3_THREAD"
     elif fm_supervisor_in_orca; then
       backend_source="TERM_PROGRAM(Orca)"
+    elif [ "$discovered_backend" = orca ]; then
+      backend_source="ORCA_SESSION"
     else
       backend_source="FALLBACK($FM_SUPERVISOR_BACKEND_DEFAULT)"
     fi
@@ -2197,6 +2200,7 @@ fm_super_main() {
   # $HERDR_PANE_ID (herdr, composed into "<session>:<pane-id>") >
   # $REX_SESSION/$REX_BLOCK (rex, composed into "<session-uuid>:<block-uuid>") >
   # the live T3 thread in this home (t3code) > $ORCA_TERMINAL_HANDLE (orca) >
+  # one proved Orca session when that handle is missing >
   # refusal on an Orca home > firstmate:0 fallback. Exporting
   # the result into FM_SUPERVISOR_TARGET makes inject_msg (which reads that env
   # var) use the discovered endpoint without an extra global.
@@ -2220,8 +2224,10 @@ fm_super_main() {
       target_source="HERDR_ENV(HERDR_PANE_ID)"
     elif fm_supervisor_in_rex; then
       target_source="TERM_PROGRAM(REX_BLOCK)"
-    elif [ "$resolved" = 1 ] && fm_supervisor_in_orca && [ "$discovered" = "$ORCA_TERMINAL_HANDLE" ]; then
+    elif [ "$resolved" = 1 ] && fm_supervisor_in_orca && [ "$discovered" = "${ORCA_TERMINAL_HANDLE:-}" ]; then
       target_source="ORCA_TERMINAL_HANDLE"
+    elif [ "$resolved" = 1 ] && [ "$BACKEND" = orca ]; then
+      target_source="ORCA_SESSION"
     elif [ "$resolved" = 1 ]; then
       target_source="T3_THREAD"
     else

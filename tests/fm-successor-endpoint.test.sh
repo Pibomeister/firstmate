@@ -59,6 +59,82 @@ while kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null && [ "$SECONDS" -lt 120 ]; do sle
 EOF
 chmod +x "$TMP_ROOT/hold.sh" "$TMP_ROOT/ack.sh"
 
+# A tool shell whose Orca markers were stripped. The session root is this
+# script's pid, which parents the ack and is the only process the fake sweep
+# may treat as an owner. Other commands exit 91 so a live orca is never used.
+cat > "$TMP_ROOT/ack-orca.sh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+export CLAUDE_CODE_SESSION_ID=${FM_LOCK_SESSION:?}
+export CLAUDE_PID=$$
+printf '%s\n' "$$" > "$FM_HOME/ack.shell.pid"
+bash "$ROOT/bin/fm-handoff-ack.sh" "$FM_ACK_NONCE" "$FM_ACK_SHA" > "$FM_HOME/ack.out" 2>&1
+echo $? > "$FM_HOME/ack.rc"
+echo $$ > "$FM_HOME/succ.pid"
+touch "$FM_HOME/ack.ready"
+while kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null && [ "$SECONDS" -lt 120 ]; do sleep 1; done
+EOF
+chmod +x "$TMP_ROOT/ack-orca.sh"
+
+cat > "$FAKEBIN/orca" <<'EOF'
+#!/usr/bin/env bash
+printf 'unexpected orca %s\n' "$*" >&2
+exit 91
+EOF
+chmod +x "$FAKEBIN/orca"
+
+install_owning_orca() { # <home> <memory-template>
+  local bin=$1/bin
+  mkdir -p "$bin"
+  printf '%s\n' "$2" > "$1/memory.template"
+  cat > "$bin/orca" <<'EOF'
+#!/usr/bin/env bash
+set -u
+case "${1:-} ${2:-}" in
+  'terminal list') cat "${FM_ORCA_LIST_JSON:?}" ;;
+  'diagnostics memory')
+    owner=$(cat "${FM_ORCA_OWNER_FILE:?}")
+    awk -v owner="$owner" -v suite="${FM_TEST_SUITE_PID:-0}" \
+      '{gsub(/OWNER_PID/, owner); gsub(/SUITE_PID/, suite); print}' \
+      "${FM_ORCA_MEM_TEMPLATE:?}"
+    ;;
+  *) printf 'unexpected orca %s\n' "$*" >&2; exit 91 ;;
+esac
+EOF
+  chmod +x "$bin/orca"
+}
+
+orca_list_json() { # <count> then handle pty pairs are appended by the caller via args
+  local count=$1 handle pty i=0 terms=""
+  shift
+  while [ "$#" -ge 2 ]; do
+    handle=$1 pty=$2
+    shift 2
+    [ "$i" -eq 0 ] || terms="$terms,"
+    terms="$terms{\"handle\":\"$handle\",\"ptyId\":\"$pty\",\"executionHostId\":\"local\",\"connected\":true}"
+    i=$((i + 1))
+  done
+  printf '{"ok":true,"result":{"truncated":false,"totalCount":%s,"terminals":[%s]}}\n' "$count" "$terms"
+}
+
+start_stripped_ack() { # <home> <nonce> <sha> then extra env
+  local home=$1 nonce=$2 sha=$3
+  shift 3
+  env -u ORCA_TERMINAL_HANDLE -u TMUX -u TMUX_PANE -u ZELLIJ \
+    -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION \
+    -u FM_SUPERVISOR_TARGET -u FM_SUPERVISOR_BACKEND -u FM_SESSION_ENDPOINT_META \
+    -u FM_BACKEND -u FM_CONFIG_OVERRIDE -u FM_BACKEND_CONFIG_DIR \
+    -u TERM_PROGRAM \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_ROOT_OVERRIDE="$ROOT" \
+    ROOT="$ROOT" FM_LOCK_SESSION=succ-session FM_ACK_NONCE="$nonce" FM_ACK_SHA="$sha" \
+    FM_HANDOFF_CLOSE_RECORD_WAIT_SECS=0 \
+    FM_ORCA_LIST_JSON="$home/list.json" FM_ORCA_MEM_TEMPLATE="$home/memory.template" \
+    FM_ORCA_OWNER_FILE="$home/ack.shell.pid" \
+    PATH="$home/bin:$FAKEBIN:$PATH" \
+    "$@" claude "$TMP_ROOT/ack-orca.sh" &
+  echo $! >> "$PIDS"
+}
+
 new_home() {
   local home=$TMP_ROOT/$1
   rm -rf "$home"
@@ -241,6 +317,121 @@ test_ack_without_an_endpoint_refuses() {
   pass "an acknowledgement with no endpoint does not take the lock"
 }
 
+prepare_orca_predecessor() { # <name> <nonce> -> PREP_HOME PREP_SHA
+  local nonce=$2
+  PREP_HOME=$(new_home "$1")
+  printf 'orca\n' > "$PREP_HOME/config/backend"
+  start_holder "$PREP_HOME" pred-session TERM_PROGRAM=Orca ORCA_TERMINAL_HANDLE=term_pred
+  wait_ready "$PREP_HOME/ready" "$1 predecessor"
+  assert_equals term_pred "$(sidecar_terminal "$PREP_HOME")" "the predecessor records its own terminal"
+  PREP_SHA=$(write_claim "$PREP_HOME" "$nonce")
+}
+
+test_stripped_orca_ack_resolves_owning_terminal() {
+  local home nonce sha ack
+  nonce=ee0123456789abcd
+  prepare_orca_predecessor stripped-own "$nonce"
+  home=$PREP_HOME
+  sha=$PREP_SHA
+  orca_list_json 1 term_owned pty_owned > "$home/list.json"
+  install_owning_orca "$home" '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty_owned","pid":OWNER_PID}]}]}}'
+  start_stripped_ack "$home" "$nonce" "$sha"
+  wait_ready "$home/ack.ready" "stripped orca ack"
+  assert_equals 0 "$(cat "$home/ack.rc")" "stripped orca ack refused: $(cat "$home/ack.out")"
+  ack=$home/data/handoff-ack-$nonce.json
+  assert_equals term_owned "$(jq -r .terminal_handle "$ack")" "the ack names the owning Orca terminal"
+  assert_equals term_owned "$(sidecar_terminal "$home")" "the committed sidecar names that terminal"
+  assert_contains "$(cat "$home/state/.lock-session")" "backend=orca" "the successor backend is orca"
+  kill -0 "$(cat "$home/holder.pid")" || fail "the predecessor must stay alive"
+  assert_not_contains "$(cat "$home/state/.lock-session")" "term_pred" "the predecessor handle is not the successor endpoint"
+  pass "a stripped Orca tool shell acks the terminal that owns its session"
+}
+
+test_partial_strip_orca_ack_resolves_owning_terminal() {
+  local home nonce sha
+  nonce=ef0123456789abcd
+  home=$(new_home partial-strip)
+  start_holder "$home" pred-session TERM_PROGRAM=Orca ORCA_TERMINAL_HANDLE=term_pred
+  wait_ready "$home/ready" "partial-strip predecessor"
+  sha=$(write_claim "$home" "$nonce")
+  orca_list_json 1 term_owned pty_owned > "$home/list.json"
+  install_owning_orca "$home" '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty_owned","pid":OWNER_PID}]}]}}'
+  start_stripped_ack "$home" "$nonce" "$sha" TERM_PROGRAM=Orca
+  wait_ready "$home/ack.ready" "partial-strip ack"
+  assert_equals 0 "$(cat "$home/ack.rc")" "partial-strip ack refused: $(cat "$home/ack.out")"
+  assert_equals term_owned "$(jq -r .terminal_handle "$home/data/handoff-ack-$nonce.json")" \
+    "TERM_PROGRAM=Orca with no handle still names the owning terminal"
+  pass "TERM_PROGRAM=Orca with the handle stripped still resolves the owning terminal"
+}
+
+test_stripped_orca_ack_refuses_unrelated_owner() {
+  local home nonce sha sleeper
+  nonce=f00123456789abcd
+  prepare_orca_predecessor stripped-other "$nonce"
+  home=$PREP_HOME
+  sha=$PREP_SHA
+  sleep 30 &
+  sleeper=$!
+  echo "$sleeper" >> "$PIDS"
+  orca_list_json 1 term_other pty_other > "$home/list.json"
+  install_owning_orca "$home" "{\"ok\":true,\"result\":{\"worktrees\":[{\"sessions\":[{\"sessionId\":\"pty_other\",\"pid\":$sleeper}]}]}}"
+  start_stripped_ack "$home" "$nonce" "$sha"
+  wait_ready "$home/ack.ready" "unrelated orca ack"
+  assert_equals 1 "$(cat "$home/ack.rc")" "an unrelated Orca session must not ack: $(cat "$home/ack.out")"
+  assert_contains "$(cat "$home/ack.out")" "reason=no_terminal" "the refusal is no terminal"
+  assert_equals "$(cat "$home/holder.pid")" "$(cat "$home/state/.lock")" "the predecessor keeps the lock"
+  assert_equals term_pred "$(sidecar_terminal "$home")" "the predecessor endpoint stays"
+  pass "a stripped tool shell does not ack a terminal it does not own"
+}
+
+test_stripped_orca_ack_refuses_two_owners() {
+  local home nonce sha
+  nonce=f10123456789abcd
+  prepare_orca_predecessor stripped-two "$nonce"
+  home=$PREP_HOME
+  sha=$PREP_SHA
+  orca_list_json 2 term_owned pty_owned term_suite pty_suite > "$home/list.json"
+  install_owning_orca "$home" '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty_owned","pid":OWNER_PID},{"sessionId":"pty_suite","pid":SUITE_PID}]}]}}'
+  start_stripped_ack "$home" "$nonce" "$sha"
+  wait_ready "$home/ack.ready" "two-owner orca ack"
+  assert_equals 1 "$(cat "$home/ack.rc")" "two owning terminals must not ack: $(cat "$home/ack.out")"
+  assert_contains "$(cat "$home/ack.out")" "reason=no_terminal" "the refusal is no terminal"
+  assert_equals "$(cat "$home/holder.pid")" "$(cat "$home/state/.lock")" "the predecessor keeps the lock"
+  pass "two live Orca terminals that own this process are not a handle"
+}
+
+test_stripped_orca_ack_refuses_conflicting_handle() {
+  local home nonce sha
+  nonce=f20123456789abcd
+  prepare_orca_predecessor stripped-conflict "$nonce"
+  home=$PREP_HOME
+  sha=$PREP_SHA
+  orca_list_json 1 term_owned pty_owned > "$home/list.json"
+  install_owning_orca "$home" '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty_owned","pid":OWNER_PID}]}]}}'
+  start_stripped_ack "$home" "$nonce" "$sha" ORCA_TERMINAL_HANDLE=term_other
+  wait_ready "$home/ack.ready" "conflicting orca ack"
+  assert_equals 1 "$(cat "$home/ack.rc")" "a conflicting leftover handle must not ack: $(cat "$home/ack.out")"
+  assert_contains "$(cat "$home/ack.out")" "reason=no_terminal" "the refusal is no terminal"
+  assert_equals term_pred "$(sidecar_terminal "$home")" "the predecessor endpoint stays"
+  pass "a leftover handle that is not the proved terminal is refused"
+}
+
+test_stripped_orca_ack_refuses_truncated_list() {
+  local home nonce sha
+  nonce=f30123456789abcd
+  prepare_orca_predecessor stripped-trunc "$nonce"
+  home=$PREP_HOME
+  sha=$PREP_SHA
+  printf '%s\n' '{"ok":true,"result":{"truncated":true,"totalCount":1,"terminals":[{"handle":"term_owned","ptyId":"pty_owned","executionHostId":"local","connected":true}]}}' > "$home/list.json"
+  install_owning_orca "$home" '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty_owned","pid":OWNER_PID}]}]}}'
+  start_stripped_ack "$home" "$nonce" "$sha"
+  wait_ready "$home/ack.ready" "truncated orca ack"
+  assert_equals 1 "$(cat "$home/ack.rc")" "a truncated terminal list must not ack: $(cat "$home/ack.out")"
+  assert_contains "$(cat "$home/ack.out")" "reason=no_terminal" "the refusal is no terminal"
+  assert_equals "$(cat "$home/holder.pid")" "$(cat "$home/state/.lock")" "the predecessor keeps the lock"
+  pass "an incomplete Orca terminal list is not a handle"
+}
+
 fm_test_run \
   test_herdr_session_records_its_pane \
   test_undiscoverable_session_records_unknown \
@@ -249,4 +440,10 @@ fm_test_run \
   test_explicit_metadata_outranks_a_live_herdr_pane \
   test_illegal_live_target_fails_publication \
   test_herdr_ack_records_the_successor_pane \
-  test_ack_without_an_endpoint_refuses
+  test_ack_without_an_endpoint_refuses \
+  test_stripped_orca_ack_resolves_owning_terminal \
+  test_partial_strip_orca_ack_resolves_owning_terminal \
+  test_stripped_orca_ack_refuses_unrelated_owner \
+  test_stripped_orca_ack_refuses_two_owners \
+  test_stripped_orca_ack_refuses_conflicting_handle \
+  test_stripped_orca_ack_refuses_truncated_list
