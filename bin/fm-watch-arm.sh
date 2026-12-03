@@ -397,19 +397,21 @@ cycle_mark_predecessor_successor() {
 }
 
 watcher_pid_is_home_watcher() {
-  local pid=$1 proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc} args token env_lines
+  local pid=$1 proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc} args token env_lines live_home live_state live_root
   if [ -r "$proc_root/$pid/cmdline" ]; then
     args=$(tr '\000' ' ' < "$proc_root/$pid/cmdline" 2>/dev/null) || return 1
     [ -r "$proc_root/$pid/environ" ] || return 1
     env_lines=$(tr '\000' '\n' < "$proc_root/$pid/environ" 2>/dev/null) || return 1
-    printf '%s\n' "$env_lines" | grep -Fxq "FM_HOME=$FM_HOME" || return 1
-    printf '%s\n' "$env_lines" | grep -Fxq "FM_STATE_OVERRIDE=$STATE" || return 1
+    live_home=$(printf '%s\n' "$env_lines" | sed -n 's/^FM_HOME=//p')
+    live_root=$(printf '%s\n' "$env_lines" | sed -n 's/^FM_ROOT_OVERRIDE=//p')
+    live_state=$(printf '%s\n' "$env_lines" | sed -n 's/^FM_STATE_OVERRIDE=//p')
+    live_home=${live_home:-${live_root:-$FM_WAKE_DEFAULT_ROOT}}
+    live_state=${live_state:-$live_home/state}
+    [ "$live_home" = "$FM_HOME" ] && [ "$live_state" = "$STATE" ] || return 1
   elif [ "$_FM_UNAME" = Darwin ]; then
     args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || return 1
   else
-    args=$(ps eww -o command= -p "$pid" 2>/dev/null) || return 1
-    case " $args " in *" FM_HOME=$FM_HOME "*) ;; *) return 1 ;; esac
-    case " $args " in *" FM_STATE_OVERRIDE=$STATE "*) ;; *) return 1 ;; esac
+    return 1
   fi
   [ -n "$args" ] || return 1
   for token in $args; do
@@ -912,29 +914,31 @@ stop_home_watcher() {
     fi
     return 0
   fi
-  if fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
-    identity=$FM_WATCHER_MATCHED_IDENTITY
-    fm_watcher_stop_tree "$lock_pid" "$identity" 5 || true
-    STOPPED_PID=$lock_pid
-    if ! fm_pid_alive "$lock_pid"; then
-      watcher_cleanup_complete "$lock_pid" "$identity" || rc=1
-      if [ "$mode" = stop ] || [ "$rc" -ne 0 ]; then
-        cycle_begin "$lock_pid" attached "$identity"
-        consume_cycle_delivery || true
-      fi
-      [ "$mode" != stop ] || return "$rc"
+  if ! fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
+    if ! clear_stale_recorded_watcher_lock; then
+      echo "watcher: FAILED - stale watcher recovery state could not be persisted" >&2
+      return 1
+    fi
+    if [ -n "$EMPTY_IDENTITY_REPLACED_PID" ]; then
+      STOPPED_PID=$EMPTY_IDENTITY_REPLACED_PID
       return 0
     fi
-  elif ! clear_stale_recorded_watcher_lock; then
-    echo "watcher: FAILED - stale watcher recovery state could not be persisted" >&2
+    fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME" || return 0
+  fi
+  identity=$FM_WATCHER_MATCHED_IDENTITY
+  fm_watcher_stop_tree "$lock_pid" "$identity" 5 || true
+  STOPPED_PID=$lock_pid
+  if fm_pid_alive "$lock_pid"; then
+    echo "watcher: FAILED - pid=$lock_pid did not stop"
     return 1
   fi
-  if [ -n "$EMPTY_IDENTITY_REPLACED_PID" ]; then
-    STOPPED_PID=$EMPTY_IDENTITY_REPLACED_PID
-  elif fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
-    stop_home_watcher
-    return $?
+  watcher_cleanup_complete "$lock_pid" "$identity" || rc=1
+  if [ "$mode" = stop ] || [ "$rc" -ne 0 ]; then
+    cycle_begin "$lock_pid" attached "$identity"
+    consume_cycle_delivery || true
   fi
+  [ "$mode" != stop ] || return "$rc"
+  return 0
 }
 
 if [ "$mode" = restart ]; then

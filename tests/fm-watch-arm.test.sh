@@ -2966,6 +2966,10 @@ SH
 }
 
 test_arm_ps_empty_identity_recovery() {
+  if [ "$(uname)" != Darwin ]; then
+    pass "ps recovery skipped: kernel environment proof required on this host"
+    return
+  fi
   if ! /bin/ps eww -o command= -p "$$" >/dev/null 2>&1 \
     || ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
     pass "ps recovery skipped: required fields unavailable"
@@ -3020,6 +3024,150 @@ SH
   pass "watch-arm: recovery preserves a successor published during marker write"
 }
 
+test_arm_recovers_effective_home_state_defaults() {
+  local variant dir home state fakebin watch arm holder i status envfile
+  for variant in home-only root-only code-root wrong-home wrong-state; do
+    dir=$(make_case "effective-defaults-$variant")
+    home="$dir/home"
+    state="$home/state"
+    fakebin="$dir/fakebin"
+    watch=$WATCH
+    arm=$WATCH_ARM
+    mkdir -p "$state" "$dir/config"
+    envfile="$dir/process-env"
+    case "$variant" in
+      code-root)
+        mkdir -p "$home"
+        cp -R "$ROOT/bin" "$home/bin"
+        watch="$home/bin/fm-watch.sh"
+        arm="$home/bin/fm-watch-arm.sh"
+        : > "$envfile"
+        ;;
+      home-only) printf 'FM_HOME=%s\0' "$home" > "$envfile" ;;
+      *) printf 'FM_ROOT_OVERRIDE=%s\0' "$home" > "$envfile" ;;
+    esac
+    (
+      unset FM_HOME FM_STATE_OVERRIDE FM_ROOT_OVERRIDE
+      case "$variant" in
+        home-only) export FM_HOME="$home" ;;
+        code-root) ;;
+        *) export FM_ROOT_OVERRIDE="$home" ;;
+      esac
+      export PATH="$fakebin:$PATH" FM_CONFIG_OVERRIDE="$dir/config"
+      export FM_POLL=5 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999
+      exec "$watch"
+    ) > "$dir/watch.out" 2>&1 &
+    holder=$!
+    i=0
+    while [ "$i" -lt 300 ]; do
+      [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$holder" ] \
+        && [ -s "$state/.watch.lock/pid-identity" ] \
+        && [ -e "$state/.last-watcher-beat" ] && break
+      is_live_non_zombie "$holder" || break
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -s "$state/.watch.lock/pid-identity" ] || fail "default watcher failed startup: $(cat "$dir/watch.out")"
+    mkdir -p "$dir/proc/$holder"
+    {
+      printf '%s (watcher) S' "$holder"
+      for ((i=0; i<18; i++)); do printf ' 0'; done
+      printf ' 424242\n'
+    } > "$dir/proc/$holder/stat"
+    printf 'bash\0%s\0' "$watch" > "$dir/proc/$holder/cmdline"
+    cp "$envfile" "$dir/proc/$holder/environ"
+    case "$variant" in
+      wrong-home) printf 'FM_ROOT_OVERRIDE=%s\0' "$dir/foreign-home" > "$dir/proc/$holder/environ" ;;
+      wrong-state) printf 'FM_STATE_OVERRIDE=%s\0' "$dir/foreign-state" >> "$dir/proc/$holder/environ" ;;
+    esac
+    printf 'proc-starttime=424242\n' > "$state/.watch.lock/pid-start"
+    printf '\n' > "$state/.watch.lock/pid-identity"
+    PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+      FM_PROC_ROOT_OVERRIDE="$dir/proc" FM_CONFIG_OVERRIDE="$dir/config" \
+      "$arm" --stop > "$dir/arm.out" 2>&1 &
+    ARM_PID=$!
+    wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS"
+    status=$?
+    case "$variant" in
+      wrong-*)
+        [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "foreign effective value accepted: $variant"
+        is_live_non_zombie "$holder" || fail "foreign effective value was signalled: $variant"
+        [ "$(cat "$state/.watch.lock/pid")" = "$holder" ] || fail "foreign effective lock removed"
+        kill -TERM "$holder"
+        ;;
+      *)
+        [ "$status" -eq 0 ] || fail "effective defaults refused: $variant: $(cat "$dir/arm.out")"
+        ! is_live_non_zombie "$holder" || fail "default watcher survived stop: $variant"
+        grep -qF "watcher: stopped pid=$holder" "$dir/arm.out" || fail "default stop lost holder outcome"
+        ;;
+    esac
+    wait "$holder" 2>/dev/null || true
+    pass "watch-arm: effective home/state proof handles $variant"
+  done
+}
+
+test_arm_stop_refusal_is_bounded() {
+  local mode publication dir home state fakebin holder status attempts real_cat
+  for mode in stop restart; do
+    for publication in complete during-recovery; do
+      dir=$(make_case "stop-refusal-$mode-$publication")
+      home="$dir/home"
+      state="$dir/state"
+      fakebin="$dir/fakebin"
+      mkdir -p "$home"
+      FM_HOME="$home" start_seed_watcher "$state" "$fakebin" "$dir/watch.out"
+      holder=$SEED_PID
+      cp "$state/.watch.lock/pid-identity" "$dir/saved-identity"
+      if [ "$publication" = during-recovery ]; then
+        printf '\n' > "$state/.watch.lock/pid-identity"
+        real_cat=$(command -v cat)
+        cat > "$fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "$*" = "$FM_STATE_OVERRIDE/.watch.lock/pid-identity" ] \
+  && [ -e "$FM_STATE_OVERRIDE/.watch.lock.steal/pid" ] \
+  && [ ! -e "$FM_RACE_DIR/restored" ]; then
+  "$FM_REAL_CAT" "$FM_RACE_DIR/saved-identity" > "$FM_STATE_OVERRIDE/.watch.lock/pid-identity"
+  touch "$FM_RACE_DIR/restored"
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+        chmod +x "$fakebin/cat"
+      else
+        real_cat=$(command -v cat)
+      fi
+      cat > "$dir/refuse-signals" <<'SH'
+kill() {
+  case "${1:-}:${2:-}" in
+    "-TERM:$FM_REFUSE_PID"|"-KILL:$FM_REFUSE_PID")
+      printf '%s\n' "$1" >> "$FM_RACE_DIR/signals"
+      return 1
+      ;;
+  esac
+  builtin kill "$@"
+}
+SH
+      PATH="$fakebin:$PATH" BASH_ENV="$dir/refuse-signals" \
+        FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_REFUSE_PID="$holder" \
+        FM_RACE_DIR="$dir" FM_REAL_CAT="$real_cat" \
+        "$WATCH_ARM" "--$mode" > "$dir/arm.out" 2>&1 &
+      ARM_PID=$!
+      wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS"
+      status=$?
+      [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "$mode did not fail within its stop budget: $(cat "$dir/arm.out")"
+      grep -qF "watcher: FAILED - pid=$holder did not stop" "$dir/arm.out" || fail "$mode lost the failed-stop outcome"
+      attempts=$(wc -l < "$dir/signals" | tr -d '[:space:]')
+      [ "$attempts" -eq 2 ] || fail "$mode repeated TERM/KILL after a surviving holder: $attempts signals"
+      is_live_non_zombie "$holder" || fail "fixture did not preserve the uninterruptible holder"
+      if [ "$publication" = during-recovery ]; then
+        [ -e "$dir/restored" ] || fail "fixture did not publish identity during recovery"
+      fi
+      kill -TERM "$holder"
+      wait "$holder" 2>/dev/null || true
+      pass "watch-arm: $mode bounds a refused stop after $publication publication"
+    done
+  done
+}
+
 if [ "$#" -gt 0 ]; then
   for test_name in "$@"; do
     case "$test_name" in test_*) "$test_name" || exit 1 ;; *) exit 2 ;; esac
@@ -3027,6 +3175,8 @@ if [ "$#" -gt 0 ]; then
   exit 0
 fi
 
+test_arm_recovers_effective_home_state_defaults
+test_arm_stop_refusal_is_bounded
 test_arm_ps_empty_identity_recovery
 test_arm_preserves_successor_after_marker_publication
 test_arm_empty_identity_recovery_modes
