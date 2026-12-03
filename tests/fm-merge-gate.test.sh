@@ -9,6 +9,7 @@ REAL_JQ=$(command -v jq) || fail 'jq is required for merge-gate fixtures'
 TMP_ROOT=$(fm_test_tmproot fm-merge-gate-tests)
 HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 BASE_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+OTHER_HEAD=cccccccccccccccccccccccccccccccccccccccc
 URL=https://github.com/example/repo/pull/7
 
 make_case() {
@@ -47,6 +48,9 @@ SH
   cat > "$dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 [ "$1" = api ] || exit 1
+if [ -e "$FM_TEST_CASE/require-canonical-host" ]; then
+  case " $* " in *' --hostname github.com '*) ;; *) exit 1 ;; esac
+fi
 for arg in "$@"; do case "$arg" in /repos/*) path=$arg ;; esac; done
 case "$path" in
   */compare/*)
@@ -85,7 +89,15 @@ case "$path" in
         record) printf ' ' >> "$FM_TEST_CASE/home/data/bug-bot/handoff/merge/TKT-1.json" ;;
       esac
     fi
-    cat "$FM_TEST_CASE/pr.json" ;;
+    if [ -e "$FM_TEST_CASE/merge-calls" ] && [ -e "$FM_TEST_CASE/merge-failed-merged-no-live-state" ]; then
+      cat "$FM_TEST_CASE/pr.json"
+    elif [ -e "$FM_TEST_CASE/merge-calls" ] && [ -e "$FM_TEST_CASE/merge-failed-other-head" ]; then
+      "$FM_TEST_REAL_JQ" --arg head cccccccccccccccccccccccccccccccccccccccc '.head.sha=$head | .state="closed" | .merged=true' "$FM_TEST_CASE/pr.json"
+    elif [ -e "$FM_TEST_CASE/merge-calls" ] && [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
+      "$FM_TEST_REAL_JQ" '.state="closed" | .merged=true' "$FM_TEST_CASE/pr.json"
+    else
+      cat "$FM_TEST_CASE/pr.json"
+    fi ;;
   *) exit 1 ;;
 esac
 SH
@@ -569,10 +581,35 @@ test_failed_merge_command_reads_back() {
   pass 'nonzero merge exit without a landed readback refuses'
 }
 
+test_failed_merge_on_replaced_head_refuses() {
+  local dir; dir=$(make_case failed-merge-other-head)
+  touch "$dir/merge-failed-merged" "$dir/merge-failed-other-head"
+  if run_gate "$dir"; then fail 'failed merge at a replacement head was reported as our merge'; fi
+  grep -Fq "$OTHER_HEAD" "$dir/output" || fail "replacement head was not named: $(cat "$dir/output")"
+  grep -q '^merge-gate: refused ' "$dir/output" || fail "replacement head was not refused: $(cat "$dir/output")"
+  pass 'failed merge readback refuses a different landed head'
+  dir=$(make_case failed-merge-not-landed)
+  touch "$dir/merge-failed-merged" "$dir/merge-failed-merged-no-live-state"
+  run_gate "$dir"
+  local rc=$?
+  expect_code 1 "$rc" 'failed merge action text without live landed state must refuse'
+  [ "$(cat "$dir/output")" = 'merge-gate: refused failed merge not confirmed landed' ] || fail "failed merge live state: $(cat "$dir/output")"
+  pass 'failed merge action text without live landed state refuses'
+}
+
+test_gh_api_uses_canonical_host() {
+  local dir; dir=$(make_case canonical-host)
+  touch "$dir/require-canonical-host"
+  GH_HOST=enterprise.invalid run_gate "$dir" || fail "canonical host was not selected: $(cat "$dir/output")"
+  pass 'GitHub API reads stay on the canonical PR host'
+}
+
 fm_test_run \
   test_lowercase_branch_matches_ticket \
   test_review_blocks_and_missing_patch_refuse \
   test_failed_merge_command_reads_back \
+  test_failed_merge_on_replaced_head_refuses \
+  test_gh_api_uses_canonical_host \
   test_absent_switch_refuses \
   test_absent_config_refuses \
   test_clean_head_merges_once \

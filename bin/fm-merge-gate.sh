@@ -168,7 +168,7 @@ jq -e --arg head "$HEAD" --arg run "$RUN_ID" '
 ' "$VERIFY_FILE" >/dev/null 2>&1 || refuse 'verify receipt failed or stale'
 
 api_read() {
-  gh api "$1" 2>/dev/null || return 1
+  gh api --hostname github.com "$1" 2>/dev/null || return 1
 }
 PR_API="/repos/$REPO/pulls/$PR_NUMBER"
 pr=$(api_read "$PR_API") || refuse 'PR read failed'
@@ -294,6 +294,15 @@ merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPEC
   FM_PR_MERGE_AUTOMERGE_RECORD="$record_path" FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$record_hash" \
   "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>&1) || merge_status=$?
 readback="the merge command for $PR_URL failed, but the pull request reads back as state="
+if [ "$merge_status" -ne 0 ]; then
+  outcome_pr=$(api_read "$PR_API") || refuse 'failed merge outcome unreadable'
+  actual_head=$(printf '%s' "$outcome_pr" | jq -r '.head.sha // empty')
+  [[ "$actual_head" =~ ^[0-9a-f]{40}$ ]] || refuse 'failed merge head unreadable'
+  [ "$actual_head" = "$HEAD" ] || refuse "merge outcome head changed actual=$actual_head expected=$HEAD"
+  if printf '%s\n' "$merged" | grep -Fq "actionable: ${readback}MERGED, merged=true,"; then
+    printf '%s' "$outcome_pr" | jq -e '.state == "closed" and .merged == true' >/dev/null 2>&1 || refuse 'failed merge not confirmed landed'
+  fi
+fi
 if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is merged (state=MERGED, merged=true," -e "actionable: ${readback}MERGED, merged=true,"; then
   printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
   exit 0
