@@ -1,0 +1,5 @@
+board: board-effective-profile
+status: error
+channel: fleet/watch
+scope: 
+detail: invalid effective board profile

@@ -1,0 +1,5 @@
+board: board-channel
+status: timeout
+channel: lifecycle/channel
+scope: ["http://127.0.0.1:62970/api/board","lifecycle/channel","","","firstmate"]
+detail: nothing matched within 1s

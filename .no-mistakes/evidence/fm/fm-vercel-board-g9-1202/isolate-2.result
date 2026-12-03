@@ -1,0 +1,9 @@
+board: board-isolate
+status: message
+channel: isolation/b
+scope: ["http://127.0.0.1:56616/api/board","isolation/b","","","firstmate"]
+id: 2
+cursor: 2
+event: message.posted
+author: firstmate
+excerpt: older B message

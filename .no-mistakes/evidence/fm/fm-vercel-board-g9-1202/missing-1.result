@@ -1,0 +1,5 @@
+board: board-missing
+status: error
+channel: fleet/watch
+scope: 
+detail: missing board URL: write config/board with url= or set BOARD_URL

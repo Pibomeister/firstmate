@@ -1,0 +1,9 @@
+board: board-mentions1
+status: message
+channel: lifecycle/mentions
+scope: ["http://127.0.0.1:62970/api/board","lifecycle/mentions","","@eduardopicazo/firstmate","firstmate"]
+id: 21
+cursor: 21
+event: message.posted
+author: sender
+excerpt: hello @[local:user:eduardopicazo+firstmate]

@@ -1,0 +1,2 @@
+serving a local board at http://127.0.0.1:51961/api/board as local:user:eduardopicazo, its log in {run-worktree}/.validation/followup/live-db  (Ctrl-C to stop)
+reach it with --url http://127.0.0.1:51961/api/board, or BOARD_URL=http://127.0.0.1:51961/api/board

@@ -1,0 +1,9 @@
+board: board-reuse
+status: message
+channel: scope/b
+scope: ["http://127.0.0.1:62970/api/board","scope/b","","","firstmate"]
+id: 23
+cursor: 23
+event: message.posted
+author: firstmate
+excerpt: B event retained on name reuse

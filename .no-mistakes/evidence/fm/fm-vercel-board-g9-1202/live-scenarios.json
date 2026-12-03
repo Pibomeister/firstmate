@@ -1,0 +1,51 @@
+[
+  {
+    "name": "Local Board setup and literal channel prefixes through vb and installed vercel",
+    "live": true,
+    "evidence": "live-board-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  },
+  {
+    "name": "Local Board safe attributed post/reply, idempotent retry, dry run, and ambiguous-target refusal",
+    "live": true,
+    "evidence": "live-board-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data. AssertionError()",
+    "result": "fail"
+  },
+  {
+    "name": "Local channel watch checkpoints idle time, captures gap arrival and edited old message once, and emits acknowledgable wakes",
+    "live": true,
+    "evidence": "live-board-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  },
+  {
+    "name": "Local thread watch checkpoints before polling and captures a reply posted before its first listener",
+    "live": true,
+    "evidence": "live-board-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  },
+  {
+    "name": "Local mention watches preserve person and person/agent handles and explicit profile filters",
+    "live": true,
+    "evidence": "live-board-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  },
+  {
+    "name": "Local watch history stays isolated across target/filter/profile/endpoint changes and retired-name reuse",
+    "live": true,
+    "evidence": "live-board-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  },
+  {
+    "name": "Local invalid/private config and unavailable Board stop watches with one durable terminal diagnostic",
+    "live": true,
+    "evidence": "live-board-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  }
+]

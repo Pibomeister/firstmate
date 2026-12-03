@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Local Board safe attributed post/reply, idempotent retry, dry run, and ambiguous-target refusal",
+    "live": true,
+    "evidence": "followup-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  }
+]

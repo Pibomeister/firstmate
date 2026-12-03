@@ -1,0 +1,4 @@
+All five owned Board server processes exited with status 0.
+No members remain in their process groups.
+The HTTP fault proxy was shut down and its thread joined.
+Both queued targeted suites returned status 0.

@@ -1,0 +1,9 @@
+board: board-channel
+status: message
+channel: lifecycle/channel
+scope: ["http://127.0.0.1:62970/api/board","lifecycle/channel","","","firstmate"]
+id: 11
+cursor: 13
+event: message.edited
+author: firstmate
+excerpt: edited old message

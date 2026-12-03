@@ -1,0 +1,5 @@
+board: board-rate
+status: rate-limited
+channel: rate/demo
+scope: ["http://127.0.0.1:55208/api/board","rate/demo","","","firstmate"]
+detail: the board rate-limited the wait; re-arm after it clears

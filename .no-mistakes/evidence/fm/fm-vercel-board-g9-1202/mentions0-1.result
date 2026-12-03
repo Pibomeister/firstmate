@@ -1,0 +1,5 @@
+board: board-mentions0
+status: timeout
+channel: lifecycle/mentions
+scope: ["http://127.0.0.1:62970/api/board","lifecycle/mentions","","@eduardopicazo","firstmate"]
+detail: nothing matched within 1s

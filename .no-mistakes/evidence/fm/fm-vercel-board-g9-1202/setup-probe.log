@@ -1,0 +1,26 @@
+API {"version":"0.57.1","url":"http://127.0.0.1:61274/api/board","audience":"http://127.0.0.1:61274/api/board","team_id":null,"project_id":null,"sync":[]}
+CMD ['{run-worktree}/bin/fm-board.sh', 'preflight'] EXIT 0 STDOUT ok: board API reachable (version 0.57.1)
+cli: vb (style vb)
+profile: firstmate
+ STDERR 
+CMD ['{run-worktree}/bin/fm-board.sh', 'post', 'demo', '--as', 'firstmate', '--file', '-'] EXIT 0 STDOUT id: 2
+ STDERR 
+CMD ['{run-worktree}/bin/fm-board.sh', 'read', 'demo', '--json'] EXIT 0 STDOUT {"threads":[{"message":{"id":"2","channel":"demo","text":"hello local demo","re":null,"replyTo":null,"thread":"93768f53-12b8-400c-bb77-06c3a7e37c65","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:34:50.113Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":2,"revision":2,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":0,"last":null}],"cursor":"2","older":null}
+ STDERR 
+CMD ['{run-worktree}/.validation/board-runtime/node_modules/.bin/vb', 'read', '1', '--url', 'http://127.0.0.1:61274/api/board', '--json'] EXIT 1 STDOUT  STDERR {"status":"error","reason":"message_not_found","message":"Couldn't find message #1.","data":{"error":{"code":"message_not_found","message":"message not found: #1","status":404}}}
+
+CMD ['{run-worktree}/.validation/board-runtime/node_modules/.bin/vb', 'wait', 'demo', '--after', '0', '--timeout', '1s', '--url', 'http://127.0.0.1:61274/api/board', '--json'] EXIT 0 STDOUT {"event":{"cursor":"2","type":"message.posted","createdAt":"2026-12-03T09:34:50.113Z","payload":{"channel":"demo","text":"hello local demo","re":null,"replyTo":null,"thread":"93768f53-12b8-400c-bb77-06c3a7e37c65","labels":{},"noSync":false,"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"origin":null,"from":null},"message":{"id":"2","channel":"demo","text":"hello local demo","re":null,"replyTo":null,"thread":"93768f53-12b8-400c-bb77-06c3a7e37c65","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:34:50.113Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":2,"revision":2,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"actor":{"id":"local:user:eduardopicazo+firstmate","kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true}}}
+ STDERR 
+CMD ['{run-worktree}/bin/fm-procevent-board.sh', 'poll', '--channel', 'demo', '--after', '0', '--timeout', '1'] EXIT 0 STDOUT board: board
+status: message
+channel: demo
+scope: ["http://127.0.0.1:61274/api/board","demo","","","firstmate"]
+id: 2
+cursor: 2
+event: message.posted
+author: firstmate
+excerpt: hello local demo
+ STDERR 
+server exit 0 serving a local board at http://127.0.0.1:61274/api/board as local:user:eduardopicazo, its log in {run-worktree}/.validation/db  (Ctrl-C to stop)
+reach it with --url http://127.0.0.1:61274/api/board, or BOARD_URL=http://127.0.0.1:61274/api/board
+

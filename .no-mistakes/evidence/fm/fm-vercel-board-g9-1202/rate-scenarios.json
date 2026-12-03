@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Real Board CLI receives injected localhost HTTP 429 and retires its watch with one durable rate-limit diagnostic",
+    "live": true,
+    "evidence": "rate-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  }
+]

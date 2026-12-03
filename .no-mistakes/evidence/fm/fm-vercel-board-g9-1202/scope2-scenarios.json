@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Strengthened local watch scope isolation rejects a foreign high-water cursor on every identity axis",
+    "live": true,
+    "evidence": "scope2-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.",
+    "result": "pass"
+  }
+]

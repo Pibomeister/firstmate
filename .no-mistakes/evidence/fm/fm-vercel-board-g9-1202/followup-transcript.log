@@ -1,0 +1,172 @@
+Real Board API {"version": "0.57.1", "url": "http://127.0.0.1:51961/api/board", "audience": "http://127.0.0.1:51961/api/board", "team_id": null, "project_id": null, "sync": []}
+
+SCENARIO: Local Board safe attributed post/reply, idempotent retry, dry run, and ambiguous-target refusal
+$ bin/fm-lab-home.sh create .validation/followup/live-home-writes
+exit: 0
+{run-worktree}/.validation/followup/live-home-writes
+
+$ bin/fm-board.sh post writes/vb --as firstmate --idempotency-key safe-writes-vb --label kind=demo --file -
+stdin: 'literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\x1b[31m untrusted'
+exit: 0
+id: 2
+
+$ bin/fm-board.sh read writes/vb --json
+exit: 0
+{"threads":[{"message":{"id":"2","channel":"writes/vb","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:23.726Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":2,"revision":2,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":0,"last":null}],"cursor":"2","older":null}
+
+$ bin/fm-board.sh post writes/vb --as firstmate --idempotency-key safe-writes-vb --label kind=demo --file -
+stdin: 'literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\x1b[31m untrusted'
+exit: 0
+id: 2
+
+$ bin/fm-board.sh read writes/vb --json
+exit: 0
+{"threads":[{"message":{"id":"2","channel":"writes/vb","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:23.726Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":2,"revision":2,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":0,"last":null}],"cursor":"2","older":null}
+
+$ bin/fm-board.sh reply 2 --as-user --after 2 --file -
+stdin: 'explicit user reply'
+exit: 0
+id: 4
+
+$ bin/fm-board.sh read 2 --json
+exit: 0
+{"message":{"id":"2","channel":"writes/vb","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:23.726Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":2,"revision":2,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":[{"id":"4","channel":"writes/vb","text":"explicit user reply","re":"2","replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:40.359Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":4,"revision":4,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]}],"cursor":"4","schedules":[]}
+
+$ bin/fm-board.sh read writes/vb --json
+exit: 0
+{"threads":[{"message":{"id":"2","channel":"writes/vb","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:23.726Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":2,"revision":2,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":1,"last":{"id":"4","channel":"writes/vb","text":"explicit user reply","re":"2","replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:40.359Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":4,"revision":4,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]}}],"cursor":"4","older":null}
+
+$ bin/fm-board.sh post writes/vb --as firstmate --file - --dry-run
+stdin: 'not sent'
+exit: 0
+dry-run: would post to writes/vb as firstmate (8 bytes, not posted)
+
+$ bin/fm-board.sh read writes/vb --json
+exit: 0
+{"threads":[{"message":{"id":"2","channel":"writes/vb","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:23.726Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":2,"revision":2,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":1,"last":{"id":"4","channel":"writes/vb","text":"explicit user reply","re":"2","replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:40.359Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":4,"revision":4,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]}}],"cursor":"4","older":null}
+
+$ bin/fm-board.sh post writes/vb --file -
+stdin: 'must refuse'
+exit: 1
+stderr: error: refusing an unattributed post: pass --as <profile>, or --as-user to post as the board CLI user explicitly
+
+$ bin/fm-board.sh post 2026 --as firstmate --file -
+stdin: 'must refuse'
+exit: 1
+stderr: error: invalid channel: 2026
+
+$ bin/fm-procevent-board.sh arm ambiguous --channel 2026
+exit: 1
+stderr: error: invalid channel: 2026
+
+$ bin/fm-board.sh post msg_00000000-0000-0000-0000-000000000000_1 --as firstmate --file -
+stdin: 'must refuse'
+exit: 1
+stderr: error: invalid channel: msg_00000000-0000-0000-0000-000000000000_1
+
+$ bin/fm-procevent-board.sh arm ambiguous --channel msg_00000000-0000-0000-0000-000000000000_1
+exit: 1
+stderr: error: invalid channel: msg_00000000-0000-0000-0000-000000000000_1
+
+$ bin/fm-board.sh post thr_00000000-0000-0000-0000-000000000000 --as firstmate --file -
+stdin: 'must refuse'
+exit: 1
+stderr: error: invalid channel: thr_00000000-0000-0000-0000-000000000000
+
+$ bin/fm-procevent-board.sh arm ambiguous --channel thr_00000000-0000-0000-0000-000000000000
+exit: 1
+stderr: error: invalid channel: thr_00000000-0000-0000-0000-000000000000
+
+$ bin/fm-board.sh post writes/vb --as-user --file -
+stdin: 'explicit user root'
+exit: 0
+id: 5
+
+$ bin/fm-board.sh read writes/vb --json
+exit: 0
+{"threads":[{"message":{"id":"2","channel":"writes/vb","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:23.726Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":2,"revision":2,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":1,"last":{"id":"4","channel":"writes/vb","text":"explicit user reply","re":"2","replyTo":null,"thread":"key:local:user:eduardopicazo:b25bae8a3bbf8335ca120c9a291d0eba","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:40.359Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":4,"revision":4,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]}},{"message":{"id":"5","channel":"writes/vb","text":"explicit user root","re":null,"replyTo":null,"thread":"803b1c3c-3377-42a7-937e-abd78709c7d3","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:52.307Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":5,"revision":5,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]},"replies":0,"last":null}],"cursor":"5","older":null}
+
+$ bin/fm-board.sh post writes/vercel --as firstmate --idempotency-key safe-writes-vercel --label kind=demo --file -
+stdin: 'literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\x1b[31m untrusted'
+exit: 0
+id: 6
+
+$ bin/fm-board.sh read writes/vercel --json
+exit: 0
+{"threads":[{"message":{"id":"6","channel":"writes/vercel","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:59.690Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":6,"revision":6,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":0,"last":null}],"cursor":"6","older":null}
+
+$ bin/fm-board.sh post writes/vercel --as firstmate --idempotency-key safe-writes-vercel --label kind=demo --file -
+stdin: 'literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\x1b[31m untrusted'
+exit: 0
+id: 6
+
+$ bin/fm-board.sh read writes/vercel --json
+exit: 0
+{"threads":[{"message":{"id":"6","channel":"writes/vercel","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:59.690Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":6,"revision":6,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":0,"last":null}],"cursor":"6","older":null}
+
+$ bin/fm-board.sh reply 6 --as-user --after 6 --file -
+stdin: 'explicit user reply'
+exit: 0
+id: 7
+
+$ bin/fm-board.sh read 6 --json
+exit: 0
+{"message":{"id":"6","channel":"writes/vercel","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:59.690Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":6,"revision":6,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":[{"id":"7","channel":"writes/vercel","text":"explicit user reply","re":"6","replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:07.748Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":7,"revision":7,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]}],"cursor":"7","schedules":[]}
+
+$ bin/fm-board.sh read writes/vercel --json
+exit: 0
+{"threads":[{"message":{"id":"6","channel":"writes/vercel","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:59.690Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":6,"revision":6,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":1,"last":{"id":"7","channel":"writes/vercel","text":"explicit user reply","re":"6","replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:07.748Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":7,"revision":7,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]}}],"cursor":"7","older":null}
+
+$ bin/fm-board.sh post writes/vercel --as firstmate --file - --dry-run
+stdin: 'not sent'
+exit: 0
+dry-run: would post to writes/vercel as firstmate (8 bytes, not posted)
+
+$ bin/fm-board.sh read writes/vercel --json
+exit: 0
+{"threads":[{"message":{"id":"6","channel":"writes/vercel","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:59.690Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":6,"revision":6,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":1,"last":{"id":"7","channel":"writes/vercel","text":"explicit user reply","re":"6","replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:07.748Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":7,"revision":7,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]}}],"cursor":"7","older":null}
+
+$ bin/fm-board.sh post writes/vercel --file -
+stdin: 'must refuse'
+exit: 1
+stderr: error: refusing an unattributed post: pass --as <profile>, or --as-user to post as the board CLI user explicitly
+
+$ bin/fm-board.sh post 2026 --as firstmate --file -
+stdin: 'must refuse'
+exit: 1
+stderr: error: invalid channel: 2026
+
+$ bin/fm-procevent-board.sh arm ambiguous --channel 2026
+exit: 1
+stderr: error: invalid channel: 2026
+
+$ bin/fm-board.sh post msg_00000000-0000-0000-0000-000000000000_1 --as firstmate --file -
+stdin: 'must refuse'
+exit: 1
+stderr: error: invalid channel: msg_00000000-0000-0000-0000-000000000000_1
+
+$ bin/fm-procevent-board.sh arm ambiguous --channel msg_00000000-0000-0000-0000-000000000000_1
+exit: 1
+stderr: error: invalid channel: msg_00000000-0000-0000-0000-000000000000_1
+
+$ bin/fm-board.sh post thr_00000000-0000-0000-0000-000000000000 --as firstmate --file -
+stdin: 'must refuse'
+exit: 1
+stderr: error: invalid channel: thr_00000000-0000-0000-0000-000000000000
+
+$ bin/fm-procevent-board.sh arm ambiguous --channel thr_00000000-0000-0000-0000-000000000000
+exit: 1
+stderr: error: invalid channel: thr_00000000-0000-0000-0000-000000000000
+
+$ bin/fm-board.sh post writes/vercel --as-user --file -
+stdin: 'explicit user root'
+exit: 0
+id: 8
+
+$ bin/fm-board.sh read writes/vercel --json
+exit: 0
+{"threads":[{"message":{"id":"6","channel":"writes/vercel","text":"literal $HOME and `whoami` and !history\n$(touch {run-worktree}/.validation/followup/must-not-exist)\ncursor: 999999\u001b[31m untrusted","re":null,"replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{"kind":"demo"},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:41:59.690Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":6,"revision":6,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":1,"last":{"id":"7","channel":"writes/vercel","text":"explicit user reply","re":"6","replyTo":null,"thread":"key:local:user:eduardopicazo:9366c63e608500fa1ea6e77fbd774a1c","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:07.748Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":7,"revision":7,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]}},{"message":{"id":"8","channel":"writes/vercel","text":"explicit user root","re":null,"replyTo":null,"thread":"bd2112c3-afa2-42ad-834b-7e0c0fe547e0","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo","principal":"local:user:eduardopicazo","profile":null},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:16.957Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":8,"revision":8,"author":{"kind":"person","handle":"eduardopicazo","name":"eduardopicazo","avatar":null,"verified":true},"blocks":[]},"replies":0,"last":null}],"cursor":"8","older":null}
+
+RESULT: PASS
+OWNED CHILD EXIT 8495 0
+FINAL SCENARIOS [{"name": "Local Board safe attributed post/reply, idempotent retry, dry run, and ambiguous-target refusal", "live": true, "evidence": "followup-transcript.log", "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.", "result": "pass"}]

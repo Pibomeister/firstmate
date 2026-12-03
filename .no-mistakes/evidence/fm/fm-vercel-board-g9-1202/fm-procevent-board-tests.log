@@ -1,0 +1,15 @@
+fm-test-queue: ticket 3891, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: no remote prepared; using local admission
+fm-test-queue: ticket 3891 served
+ok - help renders and source ids are derived safely
+ok - poll classifies message, reply, timeout, rate-limited, error, and unknown
+ok - cursor history is scope-bound and structured waits preserve profiles and mention handles
+ok - read renders board content as bounded, unexecuted data
+ok - arm, list, and retire flow through the generic runner
+ok - channel watches reject ambiguous message references without blocking thread watches
+not-autohandled: board-preparation (left for the handler; still unacknowledged)
+ok - scope preparation failures are captured, non-silent, terminal results
+ok - channel and thread checkpoints survive timeout, crash, and retired name reuse
+ok - arm refuses without config/board and registers nothing
+fm-procevent-board: all scenarios passed

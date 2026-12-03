@@ -1,0 +1,40 @@
+Real Board API {"version": "0.57.1", "url": "http://127.0.0.1:55102/api/board", "audience": "http://127.0.0.1:55102/api/board", "team_id": null, "project_id": null, "sync": []}
+
+SCENARIO: Real Board CLI receives injected localhost HTTP 429 and retires its watch with one durable rate-limit diagnostic
+$ bin/fm-lab-home.sh create .validation/rate-followup/live-home-rate
+exit: 0
+{run-worktree}/.validation/rate-followup/live-home-rate
+
+Synthetic proxy GET /api/board mode=forward
+$ bin/fm-procevent-board.sh arm rate --channel rate/demo --after 0 --timeout 1
+exit: 0
+registered: board-rate (board)
+armed: board-rate
+channel: rate/demo
+timeout: 1s
+
+Synthetic proxy GET /api/board/events?channel=rate%2Fdemo&after=0&wait=1 mode=429
+$ bin/fm-procevent.sh start board-rate
+exit: 0
+retired: board-rate (adapter classified the captured result terminal)
+captured: {run-worktree}/.validation/rate-followup/live-home-rate/state/procevent-inbox/board-rate.1.result
+stderr: not-autohandled: board-rate (left for the handler; still unacknowledged)
+
+PERSISTED .validation/rate-followup/live-home-rate/state/procevent-inbox/board-rate.1.result
+board: board-rate
+status: rate-limited
+channel: rate/demo
+scope: ["http://127.0.0.1:55208/api/board","rate/demo","","","firstmate"]
+detail: the board rate-limited the wait; re-arm after it clears
+
+$ bin/fm-procevent-board.sh terminal .validation/rate-followup/live-home-rate/state/procevent-inbox/board-rate.1.result
+exit: 0
+
+$ bin/fm-procevent.sh list
+exit: 0
+no sources registered
+
+RESULT: PASS
+Fault proxy stopped
+OWNED CHILD EXIT 6564 0
+FINAL SCENARIOS [{"name": "Real Board CLI receives injected localhost HTTP 429 and retires its watch with one durable rate-limit diagnostic", "live": true, "evidence": "rate-transcript.log", "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data.", "result": "pass"}]

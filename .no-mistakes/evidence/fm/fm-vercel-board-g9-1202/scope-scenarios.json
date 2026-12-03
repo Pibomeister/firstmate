@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Strengthened local watch scope isolation rejects a foreign high-water cursor on every identity axis",
+    "live": true,
+    "evidence": "scope-transcript.log",
+    "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data. AssertionError(('thread', {'board': 'board-isolate', 'status': 'reply', 'thread': '3', 'scope': '[\"http://127.0.0.1:54526/api/board\",\"\",\"3\",\"\",\"firstmate\"]', 'id': '3', 'cursor': '3', 'event': 'message.posted', 'author': 'firstmate', 'excerpt': 'older A root'}, '4'))",
+    "result": "fail"
+  }
+]

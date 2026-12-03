@@ -1,0 +1,89 @@
+Real Board API {"version": "0.57.1", "url": "http://127.0.0.1:54526/api/board", "audience": "http://127.0.0.1:54526/api/board", "team_id": null, "project_id": null, "sync": []}
+
+SCENARIO: Strengthened local watch scope isolation rejects a foreign high-water cursor on every identity axis
+$ bin/fm-lab-home.sh create .validation/scope-followup/live-home-scope-strong
+exit: 0
+{run-worktree}/.validation/scope-followup/live-home-scope-strong
+
+$ bin/fm-board.sh post isolation/b --as firstmate --file -
+stdin: 'older B message'
+exit: 0
+id: 2
+
+$ bin/fm-board.sh post isolation/a --as firstmate --file -
+stdin: 'older A root'
+exit: 0
+id: 3
+
+$ bin/fm-board.sh reply 3 --as firstmate --file -
+stdin: 'older thread reply'
+exit: 0
+id: 4
+
+$ bin/fm-board.sh read 3 --json
+exit: 0
+{"message":{"id":"3","channel":"isolation/a","text":"older A root","re":null,"replyTo":null,"thread":"f618f620-fc92-4a21-a238-0f7053df43e3","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:31.942Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":3,"revision":3,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":[{"id":"4","channel":"isolation/a","text":"older thread reply","re":"3","replyTo":null,"thread":"f618f620-fc92-4a21-a238-0f7053df43e3","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:34.180Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":4,"revision":4,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]}],"cursor":"4","schedules":[]}
+
+$ bin/fm-board.sh read isolation/a --json
+exit: 0
+{"threads":[{"message":{"id":"3","channel":"isolation/a","text":"older A root","re":null,"replyTo":null,"thread":"f618f620-fc92-4a21-a238-0f7053df43e3","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:31.942Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":3,"revision":3,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":1,"last":{"id":"4","channel":"isolation/a","text":"older thread reply","re":"3","replyTo":null,"thread":"f618f620-fc92-4a21-a238-0f7053df43e3","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:34.180Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":4,"revision":4,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]}}],"cursor":"4","older":null}
+
+$ bin/fm-board.sh post isolation/a --as firstmate --file -
+stdin: 'older mention @eduardopicazo/firstmate'
+exit: 0
+id: 5
+
+$ bin/fm-board.sh read isolation/a --json
+exit: 0
+{"threads":[{"message":{"id":"3","channel":"isolation/a","text":"older A root","re":null,"replyTo":null,"thread":"f618f620-fc92-4a21-a238-0f7053df43e3","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:31.942Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":3,"revision":3,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":1,"last":{"id":"4","channel":"isolation/a","text":"older thread reply","re":"3","replyTo":null,"thread":"f618f620-fc92-4a21-a238-0f7053df43e3","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:34.180Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":4,"revision":4,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]}},{"message":{"id":"5","channel":"isolation/a","text":"older mention @[local:user:eduardopicazo+firstmate]","re":null,"replyTo":null,"thread":"9d99db7d-7cb6-444b-a851-5370d5752252","labels":{},"reactions":{},"by":{"actor":"local:user:eduardopicazo+firstmate","principal":"local:user:eduardopicazo","profile":"firstmate"},"noSync":false,"origin":null,"from":null,"createdAt":"2026-12-03T09:42:42.901Z","editedAt":null,"deleted":false,"undelivered":{},"attachments":[],"links":[],"version":5,"revision":5,"author":{"kind":"agent","handle":"eduardopicazo/firstmate","name":"firstmate","avatar":null,"via":{"name":"eduardopicazo","environment":null},"verified":true},"blocks":[]},"replies":0,"last":null}],"cursor":"5","older":null}
+
+$ bin/fm-board.sh post isolation/a --as firstmate --file -
+stdin: 'newest unfiltered message'
+exit: 0
+id: 6
+
+$ bin/fm-procevent-board.sh poll --source-id board-isolate --channel isolation/a --after 5 --timeout 1
+exit: 0
+board: board-isolate
+status: message
+channel: isolation/a
+scope: ["http://127.0.0.1:54526/api/board","isolation/a","","","firstmate"]
+id: 6
+cursor: 6
+event: message.posted
+author: firstmate
+excerpt: newest unfiltered message
+
+$ bin/fm-procevent-board.sh poll --source-id board-isolate --channel isolation/b --after 0 --timeout 1
+exit: 0
+board: board-isolate
+status: message
+channel: isolation/b
+scope: ["http://127.0.0.1:54526/api/board","isolation/b","","","firstmate"]
+id: 2
+cursor: 2
+event: message.posted
+author: firstmate
+excerpt: older B message
+
+$ bin/fm-procevent-board.sh poll --source-id board-isolate --thread 3 --after 0 --timeout 1
+exit: 0
+board: board-isolate
+status: reply
+thread: 3
+scope: ["http://127.0.0.1:54526/api/board","","3","","firstmate"]
+id: 3
+cursor: 3
+event: message.posted
+author: firstmate
+excerpt: older A root
+
+RESULT: FAIL Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M8XFB70MXTFQTB6CZC5VFB21/scope-driver.py", line 28, in scenario
+    try:yield;row['result']='pass';note('RESULT: PASS')
+  File "~/.no-mistakes/evidence/01M8XFB70MXTFQTB6CZC5VFB21/scope-driver.py", line 92, in <module>
+    assert f.get('id')==expected,(axis,f,expected)
+AssertionError: ('thread', {'board': 'board-isolate', 'status': 'reply', 'thread': '3', 'scope': '["http://127.0.0.1:54526/api/board","","3","","firstmate"]', 'id': '3', 'cursor': '3', 'event': 'message.posted', 'author': 'firstmate', 'excerpt': 'older A root'}, '4')
+
+OWNED CHILD EXIT 92054 0
+FINAL SCENARIOS [{"name": "Strengthened local watch scope isolation rejects a foreign high-water cursor on every identity axis", "live": true, "evidence": "scope-transcript.log", "reason": "Executed Firstmate adapters and the real Board CLI against @vercel/board 0.57.1 on localhost with disposable SQLite data. AssertionError(('thread', {'board': 'board-isolate', 'status': 'reply', 'thread': '3', 'scope': '[\"http://127.0.0.1:54526/api/board\",\"\",\"3\",\"\",\"firstmate\"]', 'id': '3', 'cursor': '3', 'event': 'message.posted', 'author': 'firstmate', 'excerpt': 'older A root'}, '4'))", "result": "fail"}]

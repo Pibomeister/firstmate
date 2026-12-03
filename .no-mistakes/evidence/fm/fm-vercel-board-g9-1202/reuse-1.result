@@ -1,0 +1,9 @@
+board: board-reuse
+status: message
+channel: scope/a
+scope: ["http://127.0.0.1:62970/api/board","scope/a","","","firstmate"]
+id: 22
+cursor: 22
+event: message.posted
+author: firstmate
+excerpt: A high cursor

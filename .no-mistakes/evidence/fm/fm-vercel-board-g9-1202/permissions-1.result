@@ -1,0 +1,5 @@
+board: board-permissions
+status: error
+channel: fleet/watch
+scope: 
+detail: config/board must not be group- or world-readable (chmod 600)

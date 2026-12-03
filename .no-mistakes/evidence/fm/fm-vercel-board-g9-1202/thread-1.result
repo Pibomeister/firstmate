@@ -1,0 +1,9 @@
+board: board-thread
+status: reply
+thread: 14
+scope: ["http://127.0.0.1:62970/api/board","","14","","firstmate"]
+id: 15
+cursor: 15
+event: message.posted
+author: firstmate
+excerpt: reply after checkpoint, before poll

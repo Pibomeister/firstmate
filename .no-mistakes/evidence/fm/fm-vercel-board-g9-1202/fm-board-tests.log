@@ -1,0 +1,10 @@
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+ok - help renders only the header
+ok - missing, malformed, credential-bearing, and world-readable configs fail closed
+ok - preflight, channels, read, and wait work read-only through the stub
+ok - channel-only interfaces reject Board CLI message references and preserve thread targets
+ok - both CLI styles list numeric and reserved-word prefixes literally in plain and JSON output
+ok - vb and vercel CLI styles both resolve, and a bad FM_BOARD_CLI fails closed
+ok - posting enforces attribution, never expands stdin text, and dry-run posts nothing
+fm-board: all scenarios passed

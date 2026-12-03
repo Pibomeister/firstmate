@@ -1,0 +1,5 @@
+board: board-thread
+status: timeout
+thread: 14
+scope: ["http://127.0.0.1:62970/api/board","","14","","firstmate"]
+detail: nothing matched within 1s
