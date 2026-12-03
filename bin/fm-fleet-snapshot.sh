@@ -594,22 +594,51 @@ last_nonempty_line() {  # <file>
 # A local crew-state read is bounded so one slow child cannot extend this
 # snapshot without limit. Remote secondmate endpoint liveness is never read here.
 # A local read that hits the bound folds to state unknown.
+SNAPSHOT_CREW_STATE_LOADED=0
+SNAPSHOT_TMUX_PANES_FILE=
 crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
   local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
-  raw=$(
-    fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" \
-      env FM_ROOT_OVERRIDE="$FM_ROOT" \
-      FM_HOME="$FM_HOME" \
-      FM_STATE_OVERRIDE="$STATE" \
-      FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
-      FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
-      FM_DATA_OVERRIDE="$DATA" \
-      FM_PROJECTS_OVERRIDE="$PROJECTS" \
-      FM_CONFIG_OVERRIDE="$CONFIG" \
-      FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
-      FM_NM_PRELOADED_KEY="$id" \
-      "$SCRIPT_DIR/fm-crew-state.sh" "$id" 2>/dev/null || true
-  )
+  if [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 1 ]; then
+    local _cs_nm_t=${FM_CREW_STATE_NM_TIMEOUT:-10} _cs_pane_t=${FM_CREW_STATE_PANE_TIMEOUT:-3}
+    case "$_cs_nm_t" in ''|*[!0-9]*) _cs_nm_t=10 ;; esac
+    case "$_cs_pane_t" in ''|*[!0-9]*|0) _cs_pane_t=3 ;; esac
+    [ "$_cs_nm_t" -le "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" ] || _cs_nm_t=$FM_SNAPSHOT_CREW_STATE_TIMEOUT
+    [ "$_cs_pane_t" -le "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" ] || _cs_pane_t=$FM_SNAPSHOT_CREW_STATE_TIMEOUT
+    raw=$(
+      (
+        FM_ROOT_OVERRIDE="$FM_ROOT" \
+        FM_HOME="$FM_HOME" \
+        FM_STATE_OVERRIDE="$STATE" \
+        FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
+        FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+        FM_DATA_OVERRIDE="$DATA" \
+        FM_PROJECTS_OVERRIDE="$PROJECTS" \
+        FM_CONFIG_OVERRIDE="$CONFIG" \
+        FM_CREW_STATE_NM_TIMEOUT="$_cs_nm_t" \
+        FM_CREW_STATE_PANE_TIMEOUT="$_cs_pane_t" \
+        FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
+        FM_NM_PRELOADED_KEY="$id" \
+        FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
+        fm_crew_state_exec "$id"
+      ) 2>/dev/null || true
+    )
+  else
+    raw=$(
+      fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" \
+        env FM_ROOT_OVERRIDE="$FM_ROOT" \
+        FM_HOME="$FM_HOME" \
+        FM_STATE_OVERRIDE="$STATE" \
+        FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
+        FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+        FM_DATA_OVERRIDE="$DATA" \
+        FM_PROJECTS_OVERRIDE="$PROJECTS" \
+        FM_CONFIG_OVERRIDE="$CONFIG" \
+        FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
+        FM_NM_PRELOADED_KEY="$id" \
+        FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
+        "$SCRIPT_DIR/fm-crew-state.sh" "$id" 2>/dev/null || true
+    )
+  fi
   raw=${raw%%$'\n'*}
   sep=' · '
   state=unknown
@@ -984,21 +1013,32 @@ prefetch_task_observations() {  # <meta> <id>
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
     if [ -n "$target" ]; then
-      local probe_out='' probe_rc=0 probe_line
-      probe_out=$(fm_run_timed_fn "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
-        snapshot_endpoint_probe "$backend" "$target" "$id" "$kind" 2>/dev/null) || probe_rc=$?
-      if fm_timed_out "$probe_rc"; then
-        endpoint_exists=null
-        [ "$kind" != secondmate ] || agent_alive=unknown
-      else
-        while IFS= read -r probe_line; do
-          case "$probe_line" in
-            endpoint_exists=true|endpoint_exists=false) endpoint_exists=${probe_line#*=} ;;
-            agent_alive=*) agent_alive=${probe_line#*=} ;;
-          esac
-        done <<EOF_PROBE
+      if [ "$backend" = tmux ] && [ "$kind" != secondmate ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
+        local _pre_rc=2
+        fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || _pre_rc=$?
+        if [ "$_pre_rc" -eq 0 ]; then
+          endpoint_exists=true
+        elif [ "$_pre_rc" -eq 1 ]; then
+          endpoint_exists=false
+        fi
+      fi
+      if [ "$endpoint_exists" = null ]; then
+        local probe_out='' probe_rc=0 probe_line
+        probe_out=$(fm_run_timed_fn "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
+          snapshot_endpoint_probe "$backend" "$target" "$id" "$kind" 2>/dev/null) || probe_rc=$?
+        if fm_timed_out "$probe_rc"; then
+          endpoint_exists=null
+          [ "$kind" != secondmate ] || agent_alive=unknown
+        else
+          while IFS= read -r probe_line; do
+            case "$probe_line" in
+              endpoint_exists=true|endpoint_exists=false) endpoint_exists=${probe_line#*=} ;;
+              agent_alive=*) agent_alive=${probe_line#*=} ;;
+            esac
+          done <<EOF_PROBE
 $probe_out
 EOF_PROBE
+        fi
       fi
     fi
   else
@@ -1057,6 +1097,56 @@ snapshot_preload_nm_batch() {
   fm_nm_snapshot_preload_batch "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" "$STATE" "$SNAPSHOT_NM_BATCH_DIR" <<< "$batch_in"
 }
 
+snapshot_preload_tmux_panes() {
+  local idx=0 meta remote backend need_tmux=0 us=$'\x1f' out_file="$SNAPSHOT_TASK_DIR/tmux-panes.list"
+  SNAPSHOT_TMUX_PANES_FILE=
+  while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+    meta=${SNAPSHOT_TASK_METAS[idx]}
+    fm_meta_get_into remote "$meta" remote_host
+    if [ -z "$remote" ]; then
+      backend=$(fm_backend_of_meta "$meta")
+      if [ "$backend" = tmux ]; then
+        need_tmux=1
+        break
+      fi
+    fi
+    idx=$((idx + 1))
+  done
+  [ "$need_tmux" -eq 1 ] || return 0
+  if fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
+    tmux list-panes -a -F "#{session_name}${us}#{window_id}${us}#{window_index}${us}#{window_name}${us}#{pane_id}${us}#{pane_index}" \
+    > "$out_file" 2>/dev/null; then
+    local first_line=''
+    IFS= read -r first_line < "$out_file" || true
+    case "$first_line" in
+      *"$us"*"$us"*"$us"*"$us"*"$us"*) SNAPSHOT_TMUX_PANES_FILE=$out_file ;;
+      *) rm -f -- "$out_file" ;;
+    esac
+  else
+    rm -f -- "$out_file"
+  fi
+}
+
+snapshot_load_crew_state_lib() {
+  local idx=0 meta remote need_local=0
+  [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 0 ] || return 0
+  while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+    meta=${SNAPSHOT_TASK_METAS[idx]}
+    fm_meta_get_into remote "$meta" remote_host
+    if [ -z "$remote" ]; then
+      need_local=1
+      break
+    fi
+    idx=$((idx + 1))
+  done
+  [ "$need_local" -eq 1 ] || return 0
+  if [ -r "$SCRIPT_DIR/fm-crew-state.sh" ]; then
+    # shellcheck source=bin/fm-crew-state.sh
+    # shellcheck disable=SC1091
+    FM_CREW_STATE_LIB_ONLY=1 . "$SCRIPT_DIR/fm-crew-state.sh" && SNAPSHOT_CREW_STATE_LOADED=1
+  fi
+}
+
 # Current-state and endpoint reads are independent observations. Start each
 # task's pair together so five local workers pay one slow no-mistakes response
 # window rather than five in series, while every command bound remains owned by
@@ -1089,6 +1179,8 @@ prefetch_task_current_states() {
     SNAPSHOT_TASK_META_COUNT=$((SNAPSHOT_TASK_META_COUNT + 1))
   done
   snapshot_preload_nm_batch
+  snapshot_preload_tmux_panes
+  snapshot_load_crew_state_lib
   snapshot_window_reset
   while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[index]}

@@ -242,32 +242,37 @@ _CS_DIR=${BASH_SOURCE[0]%/*}
 case "$_CS_DIR" in
   /*)
     case "$_CS_DIR" in
-      */.|*/..|*/./*|*/../*) SCRIPT_DIR="$(cd -- "$_CS_DIR" && pwd)" ;;
-      *) SCRIPT_DIR=${_CS_DIR%/} ;;
+      */.|*/..|*/./*|*/../*) _FM_CREW_STATE_SCRIPT_DIR="$(cd -- "$_CS_DIR" && pwd)" ;;
+      *) _FM_CREW_STATE_SCRIPT_DIR=${_CS_DIR%/} ;;
     esac ;;
-  *) SCRIPT_DIR="$(cd -- "$_CS_DIR" && pwd)" ;;
+  *) _FM_CREW_STATE_SCRIPT_DIR="$(cd -- "$_CS_DIR" && pwd)" ;;
 esac
 unset _CS_DIR
+
+# Source shared libraries once; callers sourcing fm-crew-state.sh in library mode
+# skip re-parsing libraries already present in the shell.
+# shellcheck source=bin/fm-tmux-lib.sh
+declare -F fm_tmux_composer_state >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-tmux-lib.sh"
+# shellcheck source=bin/fm-backend.sh
+declare -F fm_backend_target_exists >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+declare -F status_current_line >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-busy-lib.sh
+declare -F fm_busy_classify >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-nm-run-lib.sh
+declare -F fm_nm_run >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-nm-run-lib.sh"
+# shellcheck source=bin/fm-pr-lib.sh
+declare -F fm_pr_url_parse >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+declare -F fm_run_timed >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-dod-lib.sh
+declare -F fm_dod_accept_ship_done >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-dod-lib.sh"
+
+fm_crew_state_exec() {
+SCRIPT_DIR=$_FM_CREW_STATE_SCRIPT_DIR
 FM_ROOT="${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
-
-# shellcheck source=bin/fm-tmux-lib.sh
-. "$SCRIPT_DIR/fm-tmux-lib.sh"
-# shellcheck source=bin/fm-backend.sh
-. "$SCRIPT_DIR/fm-backend.sh"
-# shellcheck source=bin/fm-classify-lib.sh
-. "$SCRIPT_DIR/fm-classify-lib.sh"
-# shellcheck source=bin/fm-busy-lib.sh
-. "$SCRIPT_DIR/fm-busy-lib.sh"
-# shellcheck source=bin/fm-nm-run-lib.sh
-. "$SCRIPT_DIR/fm-nm-run-lib.sh"
-# shellcheck source=bin/fm-pr-lib.sh
-. "$SCRIPT_DIR/fm-pr-lib.sh"
-# shellcheck source=bin/fm-timeout-lib.sh
-. "$SCRIPT_DIR/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-dod-lib.sh
-. "$SCRIPT_DIR/fm-dod-lib.sh"
 
 ID=${1:-}
 [ -n "$ID" ] || { echo "usage: fm-crew-state.sh <id>" >&2; exit 2; }
@@ -497,8 +502,13 @@ pane_readable() {  # <target>
 # to misread.
 crew_busy_verdict() {  # <target>
   local tail40
-  tail40=$(fm_run_timed_fn "$PANE_TIMEOUT" \
-    fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
+  if [ "$TASK_BACKEND" = tmux ]; then
+    tail40=$(fm_run_timed_cmd "$PANE_TIMEOUT" \
+      tmux capture-pane -p -t "$1" -S -40 2>/dev/null) || tail40=''
+  else
+    tail40=$(fm_run_timed_fn "$PANE_TIMEOUT" \
+      fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
+  fi
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
 }
 
@@ -1683,7 +1693,11 @@ fi
 # the current state.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
 PANE_RC=0
-fm_run_timed_fn "$PANE_TIMEOUT" pane_readable "$BACKEND_TARGET" || PANE_RC=$?
+if [ "$TASK_BACKEND" = tmux ] && [ -n "${FM_TMUX_PANES_PRELOAD_FILE:-}" ] && [ -f "$FM_TMUX_PANES_PRELOAD_FILE" ] && [ ! -L "$FM_TMUX_PANES_PRELOAD_FILE" ] && [ -r "$FM_TMUX_PANES_PRELOAD_FILE" ]; then
+  fm_tmux_preload_target_exists "$BACKEND_TARGET" "$FM_TMUX_PANES_PRELOAD_FILE" || PANE_RC=$?
+else
+  fm_run_timed_fn "$PANE_TIMEOUT" pane_readable "$BACKEND_TARGET" || PANE_RC=$?
+fi
 if fm_timed_out "$PANE_RC"; then
   emit unknown none "backend unreachable ($TASK_BACKEND endpoint probe timed out after ${PANE_TIMEOUT}s)"
 fi
@@ -1774,3 +1788,8 @@ if [ -n "$LOG_VERB" ]; then
 fi
 
 emit unknown none "no current-state source available"
+}
+
+if [ "${FM_CREW_STATE_LIB_ONLY:-0}" != 1 ]; then
+  fm_crew_state_exec "$@"
+fi
