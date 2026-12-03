@@ -1,0 +1,26 @@
+$ # green record pinned to stale head; real gh reads live PR #428
+merge-gate: refused PR head, shape, or hold failed
+exit=1
+$ # red intake class
+merge-gate: refused red intake class
+exit=1
+$ # red-by-diff final class
+merge-gate: refused red final class
+exit=1
+$ # stopped run
+merge-gate: refused stopped run
+exit=1
+$ # red reason recorded
+merge-gate: refused red reason recorded
+exit=1
+$ # LOW yellow under green-only switch
+merge-gate: refused yellow not enabled
+exit=1
+$ # LOW yellow with green,yellow switch -> proceeds to live checks (stale head)
+merge-gate: refused PR head, shape, or hold failed
+exit=1
+$ # one-write kill: switch=off
+merge-gate: refused automerge off
+exit=1
+$ gh pr view 428 after all runs:
+state=OPEN mergedAt=null

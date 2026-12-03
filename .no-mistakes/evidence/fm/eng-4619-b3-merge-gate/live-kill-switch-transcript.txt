@@ -1,0 +1,22 @@
+$ # S1 fresh home: no switch, no config (default OFF)
+$ FM_HOME=$LAB bin/fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/428
+merge-gate: refused merge-gate config absent
+exit=1
+$ # S1b: config present, switch absent
+merge-gate: refused automerge off or unreadable
+exit=1
+$ # switch=off
+merge-gate: refused automerge off
+exit=1
+$ # switch=green|x
+merge-gate: refused invalid automerge switch
+exit=1
+$ # switch=on
+merge-gate: refused invalid automerge switch
+exit=1
+$ # switch=green, no merge record for ticket
+merge-gate: refused missing merge record
+exit=1
+$ # bad args
+merge-gate: refused usage: fm-merge-gate.sh <ticket-id> <PR URL>
+exit=1
