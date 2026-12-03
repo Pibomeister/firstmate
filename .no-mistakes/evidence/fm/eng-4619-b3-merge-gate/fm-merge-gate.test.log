@@ -1,4 +1,4 @@
-1..24
+1..25
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
@@ -68,6 +68,7 @@ ok - pipeline on another branch
 ok - pipeline still running
 ok - post-merge outcome is not a pre-merge pass
 ok - step records: UPDATE step_results SET status='skipped' WHERE step_name='lint'
+ok - step records: UPDATE step_results SET status='awaiting_approval' WHERE run_id='run-1' AND step_name='review'
 ok - step records: DELETE FROM step_results WHERE step_name='ci'
 ok - step records: DELETE FROM step_results WHERE run_id='run-1' AND step_name='document'
 ok - step records: UPDATE step_results SET override_reason='tests flaked' WHERE run_id='run-1' AND step_name='test'
@@ -76,6 +77,8 @@ ok - step records: UPDATE step_results SET approval_reason='approved failing tes
 ok - step records: DELETE FROM step_results WHERE run_id='run-1'
 ok - missing step records
 ok - merge review not configured
+ok - unquoted TOON run ID binds to the same run
+ok - quoted TOON head SHA binds to the same commit
 ok - hold comment 'Hold.'
 ok - hold comment 'HOLD!'
 ok - hold comment 'hold: waiting on QA'
@@ -96,4 +99,5 @@ ok - record changed before merge
 ok - config replaced after validation
 ok - merge-queue placement has a distinct verdict and exit code
 FM_TEST_COMPLETE
-bash tests/fm-merge-gate.test.sh  14.69s user 16.88s system 35% cpu 1:28.11 total
+bash tests/fm-merge-gate.test.sh  16.91s user 20.84s system 34% cpu 1:49.81 total
+exit=0
