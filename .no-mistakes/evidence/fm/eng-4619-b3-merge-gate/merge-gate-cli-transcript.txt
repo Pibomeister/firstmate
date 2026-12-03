@@ -1,0 +1,31 @@
+clean green PR                               exit=0 calls=1 | merge-gate: merged https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 
+   merge call: task-1 https://github.com/example/repo/pull/7 --expected-head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+switch absent (default off)                  exit=1 calls=0 | merge-gate: refused automerge off or unreadable 
+switch written off (kill)                    exit=1 calls=0 | merge-gate: refused automerge off 
+no private config                            exit=1 calls=0 | merge-gate: refused merge-gate config absent 
+final_class red                              exit=1 calls=0 | merge-gate: refused red final class 
+stopped run                                  exit=1 calls=0 | merge-gate: refused stopped run 
+red-by-diff reason                           exit=1 calls=0 | merge-gate: refused red reason recorded 
+red path billing                             exit=1 calls=0 | merge-gate: refused red path in diff 
+unsupported path (positive scope)            exit=1 calls=0 | merge-gate: refused diff outside configured positive scope 
+DELETE FROM in diff                          exit=1 calls=0 | merge-gate: refused deletion SQL in diff 
+lowercase TRUNCATE TABLE                     exit=1 calls=0 | merge-gate: refused deletion SQL in diff 
+DROP TABLE                                   exit=1 calls=0 | merge-gate: refused deletion SQL in diff 
+@apply truncate (ruled refuse)               exit=1 calls=0 | merge-gate: refused deletion SQL in diff 
+frontend truncate/delete/from/drop-shadow    exit=0 calls=1 | merge-gate: merged https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 
+>64KB added after DELETE FROM                exit=1 calls=0 | merge-gate: refused deletion SQL in diff 
+yellow when switch=green                     exit=1 calls=0 | merge-gate: refused yellow not enabled 
+LOW yellow when switch=green,yellow          exit=0 calls=1 | merge-gate: merged https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 
+draft PR                                     exit=1 calls=0 | merge-gate: refused PR head, shape, or hold failed 
+no Linear ID                                 exit=1 calls=0 | merge-gate: refused PR head, shape, or hold failed 
+hold label                                   exit=1 calls=0 | merge-gate: refused PR head, shape, or hold failed 
+hold comment                                 exit=1 calls=0 | merge-gate: refused human review or hold veto 
+human changes requested                      exit=1 calls=0 | merge-gate: refused human review or hold veto 
+required ci failed                           exit=1 calls=0 | merge-gate: refused required check ci not green at head 
+Integration check on other head              exit=1 calls=0 | merge-gate: refused required check integration not green at head 
+independent review blocked                   exit=1 calls=0 | merge-gate: refused merge review not approved 
+no two-model review configured               exit=1 calls=0 | merge-gate: refused merge review not configured 
+pipeline step skipped/waived                 exit=1 calls=0 | merge-gate: refused pipeline steps incomplete or waived 
+kill switch flipped just before merge        exit=1 calls=0 | merge-gate: refused automerge off 
+base moved just before merge                 exit=1 calls=0 | merge-gate: refused base moved, rebase and re-validate live=cccccccccccccccccccccccccccccccccccccccc expected=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 
+merge-queue placement                        exit=3 calls=1 | merge-gate: queued https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 
