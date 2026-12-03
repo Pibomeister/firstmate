@@ -84,7 +84,7 @@ for tool in jq gh no-mistakes shasum sqlite3 base64; do
   command -v "$tool" >/dev/null 2>&1 || refuse "missing $tool"
 done
 [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
-CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX") || refuse 'merge-gate config snapshot unavailable'
+CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX" 2>/dev/null) || refuse 'merge-gate config snapshot unavailable'
 VERIFY_READ=
 RECORD_READ=
 trap 'rm -f "$CONFIG_READ" "$VERIFY_READ" "$RECORD_READ"' EXIT
@@ -137,7 +137,7 @@ read_switch() {
 
 switch=$(read_switch)
 [ -f "$record_path" ] && [ ! -L "$record_path" ] || refuse 'missing merge record'
-RECORD_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-record.XXXXXX") || refuse 'merge record snapshot unavailable'
+RECORD_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-record.XXXXXX" 2>/dev/null) || refuse 'merge record snapshot unavailable'
 cp "$record_path" "$RECORD_READ" 2>/dev/null || refuse 'merge record unreadable'
 record_hash=$(shasum -a 256 "$RECORD_READ" 2>/dev/null | awk '{print $1}') || refuse 'merge record unreadable'
 jq -e --arg url "$PR_URL" '
@@ -179,7 +179,7 @@ case "$VERIFY_FILE" in "$FM_HOME/data/$TASK_ID/"*) ;; *) refuse 'verify receipt 
 TASK_DATA_REAL=$(cd -P "$FM_HOME/data/$TASK_ID" 2>/dev/null && pwd -P) || refuse 'task data unreadable'
 VERIFY_DIR_REAL=$(cd -P "$(dirname "$VERIFY_FILE")" 2>/dev/null && pwd -P) || refuse 'verify receipt directory unreadable'
 case "$VERIFY_DIR_REAL" in "$TASK_DATA_REAL" | "$TASK_DATA_REAL"/*) ;; *) refuse 'verify receipt outside task data' ;; esac
-VERIFY_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-verify.XXXXXX") || refuse 'verify receipt snapshot unavailable'
+VERIFY_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-verify.XXXXXX" 2>/dev/null) || refuse 'verify receipt snapshot unavailable'
 cp "$VERIFY_FILE" "$VERIFY_READ" 2>/dev/null || refuse 'verify receipt unreadable'
 VERIFY_HASH=$(shasum -a 256 "$VERIFY_READ" 2>/dev/null | awk '{print $1}') || refuse 'verify receipt unreadable'
 [ "$VERIFY_HASH" = "$(jq -r .verify_sha256 "$RECORD_READ")" ] || refuse 'edited verify receipt'
@@ -260,7 +260,11 @@ while IFS= read -r encoded; do
   case "$status" in added | modified) ;; *) refuse 'deletion or rename in diff' ;; esac
   [ "$previous" = null ] || refuse 'renamed path in diff'
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
-  added=$(printf '%s\n' "$patch" | awk '/^\+/ { print substr($0, 2) }')
+  added=$(printf '%s\n' "$patch" | awk '/^\+/ {
+    line = substr($0, 2)
+    if (line ~ /^[[:space:]]*@apply[[:space:]]+truncate([[:space:]]+[-[:alnum:]_:-]+)*[[:space:]]*;[[:space:]]*$/) sub(/truncate/, "", line)
+    print line
+  }')
   sql_status=0
   printf '%s\n' "$added" | grep -Ei "$sql_deletion_pattern" >/dev/null || sql_status=$?
   case "$sql_status" in 0) refuse 'deletion SQL in diff' ;; 1) ;; *) refuse 'deletion SQL scan failed' ;; esac
@@ -293,12 +297,25 @@ pipeline_field_equals pr "$PR_URL" || refuse 'pipeline for another PR'
 pipeline_field_equals status running || refuse 'pipeline not in CI-ready monitor'
 NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
 [ -f "$NM_DB" ] || refuse 'no-mistakes step records unreadable'
-sqlite3 -readonly "$NM_DB" 'SELECT approval_reason FROM step_results LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ approval_reason capability required'
-sqlite3 -readonly "$NM_DB" 'SELECT ci_ready_at, last_pushed_at, last_pushed_sha, review_approved_head_sha FROM runs LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ CI readiness capability required'
-ready=$(sqlite3 -readonly "$NM_DB" "SELECT count(*) FROM runs WHERE id = '$RUN_ID' AND status = 'running' AND branch = '$TASK_BRANCH' AND head_sha = '$HEAD' AND pr_url = '$PR_URL' AND review_approved_head_sha = '$HEAD' AND last_pushed_sha = '$HEAD' AND last_pushed_at > 0 AND ci_ready_at >= last_pushed_at" 2>/dev/null) || refuse 'no-mistakes readiness unreadable'
-[ "$ready" = 1 ] || refuse 'pipeline not CI-ready at head'
-steps=$(sqlite3 -readonly "$NM_DB" "SELECT count(*), sum(step_name = 'ci' AND status = 'running'), sum(step_name != 'ci' AND status != 'completed'), sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != '') FROM step_results WHERE run_id = '$RUN_ID'" 2>/dev/null) || refuse 'no-mistakes step records unreadable'
-case "$steps" in [0-9]*'|1|0|0') [ "${steps%%|*}" -ge 9 ] || refuse 'pipeline steps incomplete or waived' ;; *) refuse 'pipeline steps incomplete or waived' ;; esac
+sqlite_read() { sqlite3 -readonly -batch -noheader -separator '|' -init /dev/null "$NM_DB" "$1"; }
+sqlite_read 'SELECT approval_reason FROM step_results LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ approval_reason capability required'
+sqlite_read 'SELECT ci_ready_at, last_pushed_at, last_pushed_sha, review_approved_head_sha FROM runs LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ CI readiness capability required'
+check_pipeline_evidence() {
+  local evidence ready count ci_running unfinished waived
+  evidence=$(sqlite_read "SELECT
+    (SELECT count(*) FROM runs WHERE id = '$RUN_ID' AND status = 'running' AND branch = '$TASK_BRANCH' AND head_sha = '$HEAD' AND pr_url = '$PR_URL' AND review_approved_head_sha = '$HEAD' AND last_pushed_sha = '$HEAD' AND last_pushed_at > 0 AND ci_ready_at >= last_pushed_at),
+    count(*),
+    coalesce(sum(step_name = 'ci' AND status = 'running'), 0),
+    coalesce(sum(step_name != 'ci' AND status != 'completed'), 0),
+    coalesce(sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != ''), 0)
+    FROM step_results WHERE run_id = '$RUN_ID'" 2>/dev/null) || refuse 'no-mistakes step records unreadable'
+  case "$evidence" in '' | *$'\n'*) refuse 'no-mistakes step records unreadable' ;; esac
+  IFS='|' read -r ready count ci_running unfinished waived <<< "$evidence"
+  [ "$ready" = 1 ] || refuse 'pipeline not CI-ready at head'
+  [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -ge 9 ] || refuse 'pipeline steps incomplete or waived'
+  [ "$ci_running|$unfinished|$waived" = '1|0|0' ] || refuse 'pipeline steps incomplete or waived'
+}
+check_pipeline_evidence
 
 "$SCRIPT_DIR/fm-merge-review.sh" covers "$PR_URL" >/dev/null 2>&1 || refuse 'merge review not configured'
 review=$("$SCRIPT_DIR/fm-merge-review.sh" check "$PR_URL" --head "$HEAD" 2>/dev/null) || refuse 'merge review not approved'
@@ -334,6 +351,7 @@ now=$(read_switch)
 [ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
 [ "$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
 [ "$(shasum -a 256 "$VERIFY_FILE" 2>/dev/null | awk '{print $1}')" = "$VERIFY_HASH" ] || refuse 'verify receipt changed before merge'
+check_pipeline_evidence
 merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
@@ -357,7 +375,11 @@ if [ "$merge_status" -eq 0 ] && printf '%s\n' "$merged" | grep -Fq "verified: $P
   printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
   exit 0
 fi
+queue_reported=false
 if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is queued (state=OPEN, merged=false, isInMergeQueue=true)" -e "actionable: ${readback}OPEN, merged=false, isInMergeQueue=true"; then
+  queue_reported=true
+fi
+if [ "$queue_reported" = true ] || { [ "$merge_status" -ne 0 ] && printf '%s' "$outcome_pr" | jq -e '.state == "open" and .merged == false' >/dev/null 2>&1; }; then
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
   queue=$(gh api --hostname github.com graphql \
     -f 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged isInMergeQueue headRefOid}}}' \
@@ -367,11 +389,13 @@ if printf '%s\n' "$merged" | grep -Fq -e "verified: $PR_URL is queued (state=OPE
     printf 'merge-gate: merged %s head=%s\n' "$PR_URL" "$HEAD"
     exit 0
   fi
-  printf '%s' "$queue" | jq -e --arg head "$HEAD" \
+  if printf '%s' "$queue" | jq -e --arg head "$HEAD" \
     '.data.repository.pullRequest | .state == "OPEN" and .merged == false and .isInMergeQueue == true and .headRefOid == $head' \
-    >/dev/null 2>&1 || refuse 'merge queue not confirmed'
-  printf 'merge-gate: queued %s head=%s\n' "$PR_URL" "$HEAD"
-  exit 3
+    >/dev/null 2>&1; then
+    printf 'merge-gate: queued %s head=%s\n' "$PR_URL" "$HEAD"
+    exit 3
+  fi
+  [ "$queue_reported" = false ] || refuse 'merge queue not confirmed'
 fi
 [ "$merge_status" -eq 0 ] || refuse 'pinned merge command failed'
 refuse 'merge outcome unreadable'

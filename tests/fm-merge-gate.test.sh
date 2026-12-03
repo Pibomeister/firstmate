@@ -8,6 +8,7 @@ GATE="$ROOT/bin/fm-merge-gate.sh"
 REAL_JQ=$(command -v jq) || fail 'jq is required for merge-gate fixtures'
 REAL_SHASUM=$(command -v shasum) || fail 'shasum is required for merge-gate fixtures'
 REAL_GREP=$(command -v grep) || fail 'grep is required for merge-gate fixtures'
+REAL_SQLITE3=$(command -v sqlite3) || fail 'sqlite3 is required for merge-gate fixtures'
 TMP_ROOT=$(fm_test_tmproot fm-merge-gate-tests)
 HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 BASE_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -40,6 +41,9 @@ if [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
   exit 1
 elif [ -e "$FM_TEST_CASE/merge-failed-after-landing" ]; then
   echo 'gh: merge outcome read failed' >&2
+  exit 1
+elif [ -e "$FM_TEST_CASE/merge-failed-queued-no-marker" ]; then
+  echo 'gh: queue outcome read failed' >&2
   exit 1
 elif [ -e "$FM_TEST_CASE/merge-failed" ]; then
   echo 'gh: merge request failed' >&2
@@ -115,6 +119,10 @@ case "$path" in
     if [ -e "$FM_TEST_CASE/race-vanish" ]; then rm "$FM_TEST_CASE/home/config/merge-gate.json" "$FM_TEST_CASE/race-vanish"; fi
     reads=$(($(cat "$FM_TEST_CASE/pr-reads" 2>/dev/null || echo 0) + 1))
     echo "$reads" > "$FM_TEST_CASE/pr-reads"
+    if [ "$reads" -eq 2 ] && [ -e "$FM_TEST_CASE/race-pipeline-abort" ]; then
+      "$FM_TEST_REAL_SQLITE3" "$FM_TEST_CASE/nm/state.sqlite" "UPDATE runs SET status='cancelled' WHERE id='run-1'"
+      rm "$FM_TEST_CASE/race-pipeline-abort"
+    fi
     if [ "$reads" -eq 2 ] && [ -e "$FM_TEST_CASE/race-late" ]; then
       case $(cat "$FM_TEST_CASE/race-late") in
         off) printf 'off\n' > "$FM_TEST_CASE/home/data/bug-bot/handoff/automerge" ;;
@@ -150,7 +158,7 @@ SH
 {"schema":"fm-merge-gate.v1","task_id":"task-1","pr_url":"$URL","head_sha":"$HEAD","intake_class":"green","final_class":"green","stop":false,"red_reasons":[],"pipeline_run":"run-1","verify_head":"$HEAD","verify_receipt":"$dir/home/data/task-1/verify.json","verify_sha256":"$hash"}
 JSON
   cat > "$dir/pr.json" <<JSON
-{"state":"open","draft":false,"mergeable":true,"head":{"sha":"$HEAD","ref":"fm/TKT-1-colors"},"base":{"ref":"main","sha":"$BASE_HEAD"},"title":"Fix color (TKT-1)","body":"Closes TKT-1","changed_files":1,"additions":2,"deletions":1,"labels":[]}
+{"state":"open","merged":false,"draft":false,"mergeable":true,"head":{"sha":"$HEAD","ref":"fm/TKT-1-colors"},"base":{"ref":"main","sha":"$BASE_HEAD"},"title":"Fix color (TKT-1)","body":"Closes TKT-1","changed_files":1,"additions":2,"deletions":1,"labels":[]}
 JSON
   # shellcheck disable=SC2016 # $att is a jq variable.
   edit_json "$dir/pr.json" --arg att "$(attestation "$HEAD")" '.body += "\n\n" + $att'
@@ -199,7 +207,7 @@ attestation() {
 
 run_gate() {
   local dir=$1 url=${2:-$URL}
-  FM_TEST_CASE="$dir" FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_EXPECTED_BASE="$BASE_HEAD" FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_SHASUM="$REAL_SHASUM" FM_TEST_REAL_GREP="$REAL_GREP" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
+  FM_TEST_CASE="$dir" FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_EXPECTED_BASE="$BASE_HEAD" FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_SHASUM="$REAL_SHASUM" FM_TEST_REAL_GREP="$REAL_GREP" FM_TEST_REAL_SQLITE3="$REAL_SQLITE3" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
     bash "$dir/bin/fm-merge-gate.sh" TKT-1 "$url" > "$dir/output" 2>&1
 }
 
@@ -233,6 +241,12 @@ test_absent_config_refuses() {
   local dir; dir=$(make_case absent-config)
   rm "$dir/home/config/merge-gate.json"
   expect_refusal "$dir" 'absent private config'
+  pass "${FUNCNAME[0]}"
+}
+
+test_snapshot_allocation_emits_one_refusal() {
+  local dir; dir=$(make_case missing-temp-directory)
+  TMPDIR="$dir/missing" expect_refusal "$dir" 'unavailable snapshot directory' 'merge-gate config snapshot unavailable'
   pass "${FUNCNAME[0]}"
 }
 
@@ -514,11 +528,12 @@ test_veto_and_diff_guard_refuse() {
 
 test_non_sql_frontend_code_is_allowed() {
   local dir name
-  for name in css-drop-shadow tailwind-truncate delete-then-array-from import-from; do
+  for name in css-drop-shadow tailwind-truncate tailwind-apply delete-then-array-from import-from; do
     dir=$(make_case "$name")
     case "$name" in
       css-drop-shadow) jq '.[0].patch="@@ -1 +1 @@\n+filter: drop-shadow(0 1px 2px #000);"' ;;
       tailwind-truncate) jq '.[0].patch="@@ -1 +1 @@\n+<div className=\"truncate\">{title}</div>"' ;;
+      tailwind-apply) jq '.[0].patch="@@ -1 +1 @@\n+@apply truncate font-bold;"' ;;
       delete-then-array-from) jq '.[0].patch="@@ -1 +1,2 @@\n+await api.deleteGroup(id);\n+const ids = Array.from(set);"' ;;
       import-from) jq '.[0].patch="@@ -1 +1,2 @@\n+// delete stale rows on save\n+import { truncate } from \"./text\";"' ;;
     esac < "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
@@ -698,6 +713,23 @@ test_ci_readiness_binding_refuses() {
   pass "${FUNCNAME[0]}"
 }
 
+test_sqlite_output_is_headerless() {
+  local dir; dir=$(make_case sqlite-user-profile)
+  mkdir -p "$dir/sqlite-home"
+  printf '.headers on\n.mode csv\n.separator ;\n' > "$dir/sqlite-home/.sqliterc"
+  cat > "$dir/fakebin/sqlite3" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *' -init /dev/null '*) ;;
+  *) case "$*" in *'SELECT count('* ) printf 'count(*)\n' ;; esac ;;
+esac
+exec "$FM_TEST_REAL_SQLITE3" "$@"
+SH
+  chmod +x "$dir/fakebin/sqlite3"
+  HOME="$dir/sqlite-home" run_gate "$dir" || fail "SQLite user profile changed eligibility: $(cat "$dir/output")"
+  pass "${FUNCNAME[0]}"
+}
+
 test_no_mistakes_approval_reason_schema_floor() {
   local dir; dir=$(make_case current-nm-schema)
   run_gate "$dir" || fail "current no-mistakes schema should pass: $(cat "$dir/output")"
@@ -775,6 +807,9 @@ test_mid_gate_changes_refuse() {
   dir=$(make_case late-record)
   echo record > "$dir/race-late"
   expect_refusal "$dir" 'record changed before merge' 'merge record changed before merge'
+  dir=$(make_case late-pipeline-abort)
+  touch "$dir/race-pipeline-abort"
+  expect_refusal "$dir" 'CI monitor aborted before merge' 'pipeline not CI-ready at head'
   pass "${FUNCNAME[0]}"
 }
 
@@ -882,6 +917,12 @@ test_failed_merge_queue_needs_live_confirmation() {
   rc=$?
   expect_code 3 "$rc" 'failed merge with confirmed live queue must report queued'
   [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "confirmed queue: $(cat "$dir/output")"
+  dir=$(make_case failed-queued-no-marker)
+  touch "$dir/merge-failed-queued-no-marker" "$dir/queue-live-true"
+  run_gate "$dir"
+  rc=$?
+  [ "$rc" -eq 3 ] || fail "queue readback without helper marker: exit=$rc output=$(cat "$dir/output")"
+  [ "$(cat "$dir/output")" = "merge-gate: queued $URL head=$HEAD" ] || fail "unmarked queue: $(cat "$dir/output")"
   dir=$(make_case failed-queued-cancelled)
   touch "$dir/merge-failed-queued"
   run_gate "$dir"
@@ -908,6 +949,7 @@ fm_test_run \
   test_gh_api_uses_canonical_host \
   test_absent_switch_refuses \
   test_absent_config_refuses \
+  test_snapshot_allocation_emits_one_refusal \
   test_clean_head_merges_once \
   test_red_and_stop_refuse \
   test_red_path_and_rename_refuse \
@@ -932,6 +974,7 @@ fm_test_run \
   test_required_checks_refuse \
   test_pipeline_state_refuses \
   test_ci_readiness_binding_refuses \
+  test_sqlite_output_is_headerless \
   test_no_mistakes_approval_reason_schema_floor \
   test_pipeline_toon_scalar_quoting \
   test_hold_comment_variants_refuse \
