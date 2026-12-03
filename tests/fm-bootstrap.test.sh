@@ -170,6 +170,7 @@ make_fake_fleet_sync_root() {
 #!/usr/bin/env bash
 if [ -n "${FM_FAKE_ORIGIN_LOOKUP_RECORD:-}" ] &&
   [ "$(sort "$FM_FAKE_ORIGIN_LOOKUP_RECORD")" != $'repo-01\nrepo-02\nrepo-03' ]; then
+  : > "$FM_FAKE_ORIGIN_LOOKUP_RECORD.early-start"
   printf '%s\n' 'fleet: STUCK: started before all three project origin lookups completed'
   exit 1
 fi
@@ -221,10 +222,18 @@ run_bootstrap_timeout_case() {
     }
     # shellcheck disable=SC2317,SC2329 # Exported and invoked by the bootstrap subprocess.
     git() {
+      local tries
       # Observe origin lookups on project clones, the inputs to the timeout.
       if [ -n "${FM_FAKE_ORIGIN_LOOKUP_RECORD:-}" ] &&
         [ "$#" -eq 5 ] && [ "$1" = -C ] && [[ "$2" == "$FM_HOME/projects/"* ]] &&
         [ "$3 $4 $5" = 'remote get-url origin' ]; then
+        if [ "$2" = "$FM_HOME/projects/repo-03" ]; then
+          tries=0
+          while [ "$tries" -lt 50 ] && [ ! -e "$FM_FAKE_ORIGIN_LOOKUP_RECORD.early-start" ]; do
+            command sleep 0.01
+            tries=$((tries + 1))
+          done
+        fi
         command git "$@" || return "$?"
         printf '%s\n' "${2##*/}" >> "$FM_FAKE_ORIGIN_LOOKUP_RECORD"
         return
