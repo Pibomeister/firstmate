@@ -3053,9 +3053,9 @@ test_arm_recovers_effective_home_state_defaults() {
         code-root) ;;
         *) export FM_ROOT_OVERRIDE="$home" ;;
       esac
-      export PATH="$fakebin:$PATH" FM_CONFIG_OVERRIDE="$dir/config"
+      export FM_CONFIG_OVERRIDE="$dir/config"
       export FM_POLL=5 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999
-      exec "$watch"
+      PATH="$fakebin:$PATH" exec "$watch"
     ) > "$dir/watch.out" 2>&1 &
     holder=$!
     i=0
