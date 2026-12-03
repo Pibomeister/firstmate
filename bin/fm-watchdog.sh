@@ -63,8 +63,9 @@
 #                                restart, or gone drop of bound-expired or
 #                                bound-expired-twice reports cleared. A
 #                                future-stamp or disagreement drop does not.
-#                                A pending snapshot older than twice
-#                                interval-secs does not arm. A page needs a
+#                                A pending snapshot older than twice the
+#                                effective pass interval (run --interval,
+#                                else interval-secs) does not arm. A page needs a
 #                                turn-capable source (transcript mtime,
 #                                busy-state, or turn-ended). Wake-ack and
 #                                session-lock do not count. Backends outside
@@ -3400,7 +3401,8 @@ wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
 # A session, restart, or gone drop of bound-expired or
 # bound-expired-twice reports cleared. A last/expired_at
 # disagreement or future stamp drops with no report.
-# A pending snapshot older than twice interval-secs does not arm.
+# A pending snapshot older than twice the effective pass interval
+# (run --interval, else interval-secs) does not arm.
 # Every wd_subjects entry is eligible, including second-mate homes.
 wd_input_swallow_pass() {
   [ -f "$O_HOME/config/input-swallow-bound" ] || return 0
@@ -3465,7 +3467,7 @@ wd_input_swallow_pass() {
   fi
   if [ "$O_PREV_COMPOSER" = pending ] && [ "$O_COMPOSER" = empty ] && [ -z "$accepted_at" ]; then
     case "$O_PREV_COMPOSER_AT" in ''|*[!0-9]*) return 0 ;; esac
-    interval=$(cfgi interval-secs 120)
+    interval=${WD_PASS_INTERVAL:-$(cfgi interval-secs 120)}
     if [ $((now - O_PREV_COMPOSER_AT)) -gt $((interval * 2)) ]; then
       return 0
     fi
@@ -3684,6 +3686,7 @@ cmd_run() {
   local interval
   interval=$(cfgi interval-secs 120)
   [ "${1:-}" != --interval ] || interval=${2:?--interval needs seconds}
+  export WD_PASS_INTERVAL="$interval"
   mkdir -p "$WD"
   fm_lock_try_acquire "$WD/.run.lock" || { echo "fm-watchdog: another watchdog already runs for $OWNER_HOME"; exit 0; }
   trap 'fm_lock_release "$WD/.run.lock"; exit 0' INT TERM HUP

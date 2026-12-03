@@ -1112,7 +1112,10 @@ A wake-ack or session-lock stamp is not turn proof.
 With no turn-capable source the result is `unknown` and nothing pages.
 Composer pending then empty is the accept proxy.
 The accept stamp is that previous pending observation.
-A stamp older than twice `interval-secs` (default 120) does not arm.
+The cap is twice the effective pass interval: `run --interval` when set, otherwise `interval-secs` (default 120).
+Detection needs the real cadence, sleep plus pass duration, to stay under that cap.
+A slower cadence does not arm, which is a missed page, never a false page.
+A transient unreadable lock or session file on one pass drops an expired episode and its pending second-expiry page.
 There is no durable captain-composer submit stamp to require instead.
 A Ctrl+U clear or a hand-deleted draft with a stale Claude transcript can still reach the page.
 The bound is opt-in and the escalate call never passes `--wake`.

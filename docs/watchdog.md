@@ -165,7 +165,7 @@ These checks run on every pass as well:
   A harness whose turn signal is not proven is unknown and does not page.
   The bound has no default.
   Detection stays off until that file is valid.
-  [`configuration.md`](configuration.md#input-swallowed-bound-configinput-swallow-bound) owns the file, including the `mode=act` gate, the accept proof, the pending-snapshot age cap, turn-capable sources, session binding, the second-expiry stamp, and the residual Ctrl+U or hand-deleted-draft case.
+  [`configuration.md`](configuration.md#input-swallowed-bound-configinput-swallow-bound) owns the file, including the `mode=act` gate, the accept proof, the effective-interval age cap, turn-capable sources, session binding, the second-expiry stamp, the residual Ctrl+U or hand-deleted-draft case, and a one-pass unreadable lock or session drop.
   The script header in [`bin/fm-watchdog.sh`](../bin/fm-watchdog.sh) owns the episode and the escalate call.
 - An away record with a dead away daemon gets a nudge to re-arm it.
 - A watcher heartbeat older than `watcher-stale-secs` is reported as a gap.

@@ -9040,6 +9040,31 @@ test_input_swallowed_stale_pending_snapshot_does_not_arm() {
   pass "a pending snapshot older than twice interval-secs does not arm"
 }
 
+test_input_swallowed_cap_follows_effective_interval() {
+  local n
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "the no-override pending pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 241 \
+    || fail "the no-override empty pass failed"
+  assert_absent "$(sw_episode)" "without an override the 241s gap still armed"
+  assert_absent "$H/state/incident-ledger.tsv" \
+    "without an override the 241s gap still wrote an incident ledger"
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  WD_PASS_INTERVAL=200 FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "the override pending pass failed"
+  WD_PASS_INTERVAL=200 FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 241 \
+    || fail "the override empty pass failed"
+  assert_present "$(sw_episode)" "a larger effective interval still did not arm"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 0 "$n" "a larger effective interval expired inside the bound"
+  pass "the pending-snapshot cap follows the effective pass interval"
+}
+
 test_input_swallowed_first_observation_at_2x() {
   local n
   make_home $'Captain session\n> '
@@ -9709,7 +9734,7 @@ p.write_text(t.replace(old, new, 1))
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-old = """    interval=$(cfgi interval-secs 120)
+old = """    interval=${WD_PASS_INTERVAL:-$(cfgi interval-secs 120)}
     if [ $((now - O_PREV_COMPOSER_AT)) -gt $((interval * 2)) ]; then
       return 0
     fi
@@ -9724,6 +9749,27 @@ p.write_text(t.replace(old, "", 1))
     || fail "revert stale-stamp empty failed"
   n=$(sw_n sw_rows bound-expired)
   assert_equals 1 "$n" "reverting the pending-snapshot age cap still did not expire"
+
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    interval=${WD_PASS_INTERVAL:-$(cfgi interval-secs 120)}
+"""
+if old not in t:
+    raise SystemExit("effective interval cap missing")
+p.write_text(t.replace(old, """    interval=$(cfgi interval-secs 120)
+""", 1))
+')
+  WD_PASS_INTERVAL=200 FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
+    run_wd_sw_bin "$patched" 0 || fail "revert effective-interval pending failed"
+  WD_PASS_INTERVAL=200 FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_bin "$patched" 241 || fail "revert effective-interval empty failed"
+  assert_absent "$(sw_episode)" \
+    "reverting the effective-interval cap still armed under a larger override"
 
   pass "each input-swallowed behavior change fails on a patched revert"
 }
@@ -9989,6 +10035,7 @@ fm_test_run \
   test_input_swallowed_expired_gone_session_clears \
   test_input_swallowed_expired_pending_restart_clears \
   test_input_swallowed_stale_pending_snapshot_does_not_arm \
+  test_input_swallowed_cap_follows_effective_interval \
   test_input_swallowed_first_observation_at_2x \
   test_input_swallowed_late_turn_is_not_in_bound \
   test_input_swallowed_future_accepted_at_is_dropped \
