@@ -2063,6 +2063,25 @@ test_matrix_agy_solarized_prompt_glyph_and_mode_placeholder() {
     "$rule" "$rewind" "$footer")
   assert_screen "agy placeholder plus extra text is pending" pending "$caps_styled" "$screen" '' "$agy_idle"
   assert_screen "agy placeholder plus extra text plain is pending" pending "$caps_plain" "$screen" '' "$agy_idle"
+  local draft caps cursor_row
+  for draft in \
+    "${ESC}[38;2;101;123;131mextra ${ESC}[0mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)" \
+    "Auto mode: edits & ${ESC}[38;2;101;123;131mextra ${ESC}[0msafe commands auto-approved (shift+tab to cycle)" \
+    "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)${ESC}[38;2;101;123;131m extra${ESC}[0m"; do
+    screen=$(printf 'transcript\n%s\n%s %s\n%s\n%s' "$rule" "$empty_row" "$draft" "$rule" "$footer")
+    for caps in "$caps_styled" "$caps_plain" "$caps_tmux"; do
+      cursor_row=''
+      [ "$caps" != "$caps_tmux" ] || cursor_row=2
+      assert_screen "agy muted draft around placeholder remains pending" pending "$caps" "$screen" "$cursor_row" "$agy_idle"
+    done
+  done
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$auto_full" \
+    "${ESC}[38;2;101;123;131mextra${ESC}[0m" "$rule" "$footer")
+  for caps in "$caps_styled" "$caps_plain" "$caps_tmux"; do
+    cursor_row=''
+    [ "$caps" != "$caps_tmux" ] || cursor_row=3
+    assert_screen "agy muted continuation remains pending" pending "$caps" "$screen" "$cursor_row" "$agy_idle"
+  done
   # Busy, missing, and unrecognized footers keep the strict unknown.
   screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$busy_footer")
   assert_screen "agy busy footer stays unknown" unknown "$caps_styled" "$screen" '' "$agy_working"

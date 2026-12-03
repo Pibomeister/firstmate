@@ -2937,14 +2937,13 @@ _fm_composer_agy_is_mode_placeholder() {  # <body-after-glyph>
   return 1
 }
 
-_fm_composer_agy_verdict() {  # <screen> <styled>
-  local screen=$1 styled=$2 row raw content plain footer footer_row
-  local glyph_seen=0 pending_seen=0 is_first=1 body_plain body_content
+_fm_composer_agy_verdict() {  # <screen>
+  local screen=$1 row raw plain footer footer_row
+  local glyph_seen=0 pending_seen=0 is_first=1 body_plain
   [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || { printf 'unknown'; return 0; }
   row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
     plain=$(_fm_composer_row_content "$raw" 0)
     if [ "$is_first" = 1 ]; then
       is_first=0
@@ -2954,20 +2953,13 @@ _fm_composer_agy_verdict() {  # <screen> <styled>
       esac
       body_plain=${plain#>}
       fm_composer_normalize_trim_var body_plain
-      body_content=$content
-      case "$body_content" in
-        '>'*) body_content=${body_content#>} ;;
-      esac
-      fm_composer_normalize_trim_var body_content
-      if _fm_composer_agy_is_mode_placeholder "$body_plain" \
-         || _fm_composer_agy_is_mode_placeholder "$body_content"; then
+      if _fm_composer_agy_is_mode_placeholder "$body_plain"; then
         :
-      elif [ -n "$body_content" ] || [ -n "$body_plain" ]; then
+      elif [ -n "$body_plain" ]; then
         pending_seen=1
       fi
     else
-      fm_composer_normalize_trim_var content
-      if [ -n "$content" ] || [ -n "$plain" ]; then
+      if [ -n "$plain" ]; then
         pending_seen=1
       fi
     fi
@@ -3046,7 +3038,7 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   agent=${identity%%$'\t'*}
   agent_status=${identity#*$'\t'}
   if [ "$agent" = agy ]; then
-    _fm_composer_agy_verdict "$screen" "$styled"
+    _fm_composer_agy_verdict "$screen"
     return 0
   fi
   # polytoken is the second verified owner of the separated shape (verified
