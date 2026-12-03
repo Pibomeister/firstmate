@@ -20,7 +20,7 @@ fm_board_config_file() { printf '%s/config/board\n' "${FM_HOME:-}"; }
 FM_BOARD_URL_RE='^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
 FM_BOARD_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
 FM_BOARD_CHANNEL_RE='^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$'
-FM_BOARD_CURSOR_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+FM_BOARD_CURSOR_RE='^[0-9]{1,18}$'
 FM_BOARD_KEY_RE='^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$'
 
 fm_board_url_valid() {  # <url>
@@ -33,6 +33,11 @@ fm_board_url_valid() {  # <url>
 }
 
 fm_board_profile_valid() { [[ "${1-}" =~ $FM_BOARD_NAME_RE ]]; }
+
+fm_board_mention_valid() {
+  local re='^@[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(/[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?)?$'
+  [[ "${1-}" =~ $re ]]
+}
 
 fm_board_channel_valid() {  # <channel>: slash path, no dot segments
   local c=${1-}
@@ -57,14 +62,14 @@ fm_board_file_private() {
 }
 
 # fm_board_load_config: load config/board (+ BOARD_URL override) into
-# BOARD_URL_RESOLVED, BOARD_PROFILE, BOARD_CHANNEL, BOARD_CLI_PREF.
+# BOARD_URL_RESOLVED, BOARD_DEFAULT_PROFILE, BOARD_CHANNEL, BOARD_CLI_PREF.
 # Returns 1 with BOARD_CONFIG_ERROR set on any refusal.
 fm_board_load_config() {
   local cfg key value
   cfg=$(fm_board_config_file)
   BOARD_CONFIG_ERROR=
   BOARD_URL_RESOLVED=
-  BOARD_PROFILE=
+  BOARD_DEFAULT_PROFILE=
   BOARD_CHANNEL=
   BOARD_CLI_PREF=
   if [ -n "${BOARD_URL:-}" ]; then
@@ -77,7 +82,7 @@ fm_board_load_config() {
       case "$key" in
         ''|'#'*) ;;
         url) [ -z "$BOARD_URL_RESOLVED" ] && BOARD_URL_RESOLVED=${value%/} ;;
-        profile) BOARD_PROFILE=$value ;;
+        profile) BOARD_DEFAULT_PROFILE=$value ;;
         channel) BOARD_CHANNEL=$value ;;
         cli) BOARD_CLI_PREF=$value ;;
         *token*|*Token*|*TOKEN*|*secret*|*Secret*|*SECRET*|*password*|*Password*|*credential*|*Credential*|*auth*|*Auth*)
@@ -97,7 +102,7 @@ fm_board_load_config() {
   fi
   fm_board_url_valid "$BOARD_URL_RESOLVED" \
     || { BOARD_CONFIG_ERROR='board URL must be an http or https URL of the form scheme://host[:port][/path] with plain path segments only, no credentials, query, or shell metacharacters'; return 1; }
-  [ -z "$BOARD_PROFILE" ] || fm_board_profile_valid "$BOARD_PROFILE" \
+  [ -z "$BOARD_DEFAULT_PROFILE" ] || fm_board_profile_valid "$BOARD_DEFAULT_PROFILE" \
     || { BOARD_CONFIG_ERROR='config/board profile= is not a valid profile name'; return 1; }
   [ -z "$BOARD_CHANNEL" ] || fm_board_channel_valid "$BOARD_CHANNEL" \
     || { BOARD_CONFIG_ERROR='config/board channel= is not a valid channel'; return 1; }
@@ -165,7 +170,7 @@ fm_board_run() {
 
 # fm_board_strip_controls <text>: remove control characters, cap length $2.
 fm_board_strip_controls() {
-  printf '%s' "${1-}" | LC_ALL=C tr -d '\000-\010\013-\037\177' | cut -c "1-${2:-300}"
+  printf '%s' "${1-}" | LC_ALL=C tr -d '\000-\010\013-\037\177' | tr '\n\t' '  ' | cut -c "1-${2:-300}"
 }
 
 # fm_board_redact: replace home paths and token-shaped runs in stdin.

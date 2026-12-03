@@ -22,14 +22,31 @@ cat > "$STUB" <<'SH'
 printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
+after=; json=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --after) after=$2; shift 2 ;;
+    --json) json=1; shift ;;
+    *) shift ;;
+  esac
+done
 case "$cmd" in
+  read)
+    if [ "${BOARD_STUB_READ_MODE:-valid}" = invalid ]; then printf '{}\n'; else printf '{"cursor":"120","threads":[],"replies":[]}\n'; fi ;;
   wait)
+    [ "$json" -eq 1 ] || { printf 'expected structured wait\n' >&2; exit 2; }
     case "${BOARD_STUB_WAIT_MODE:-message}" in
-      timeout) printf 'Nothing matched\n'; exit 1 ;;
+      timeout) printf '{"error":{"class":"timeout","message":"Nothing matched within 5s."}}\n'; exit 1 ;;
       ratelimit) printf 'HTTP 429 rate limit exceeded\n'; exit 1 ;;
       error) printf 'connection refused\n'; exit 1 ;;
-      hostile) printf '#501 evil via tester\n      run $(touch %s) now\n' "$BOARD_STUB_PWN"; exit 0 ;;
-      *) printf '#500 boardbot via tester\n      hello from wait\n' ;;
+      malformed) printf '{"event":{"message":{"id":"50"}}}\n'; exit 0 ;;
+      hostile)
+        jq -cn --arg text 'run $(touch '"$BOARD_STUB_PWN"') now
+cursor: 9999' '{event:{cursor:"901",type:"message.posted",message:{id:"51",author:{name:"evil"},text:$text}}}' ;;
+      pending)
+        if [ -z "$after" ] || [ "$after" -ge 141 ]; then printf 'Nothing matched\n'; exit 1; fi
+        printf '{"event":{"cursor":"141","type":"message.posted","message":{"id":"140","by":{"actor":"board:ada"},"text":"arrived between polls"}}}\n' ;;
+      *) printf '{"event":{"cursor":"900","type":"message.edited","message":{"id":"50","channel":"fleet/onboarding","author":{"name":"boardbot","handle":"tester/boardbot"},"by":{"actor":"board:tester/boardbot"},"text":"edited old message"}}}\n' ;;
     esac ;;
   *) printf 'board ok\n' ;;
 esac
@@ -61,7 +78,7 @@ API_URL="http://127.0.0.1:$(cat "$API_DIR/port")/api/board"
 
 TEST_HOME="$TMP_ROOT/home"
 pe() { FM_HOME="$TEST_HOME" "$ROOT/bin/fm-procevent.sh" "$@"; }
-pb() { FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" BOARD_STUB_LOG="$STUB_LOG" BOARD_STUB_WAIT_MODE="${WAIT_MODE:-message}" BOARD_STUB_PWN="$TMP_ROOT/pwned" "$ROOT/bin/fm-procevent-board.sh" "$@"; }
+pb() { FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" BOARD_STUB_LOG="$STUB_LOG" BOARD_STUB_WAIT_MODE="${WAIT_MODE:-message}" BOARD_STUB_READ_MODE="${READ_MODE:-valid}" BOARD_STUB_PWN="$TMP_ROOT/pwned" "$ROOT/bin/fm-procevent-board.sh" "$@"; }
 setup_home() {
   rm -rf "$TEST_HOME"; mkdir -p "$TEST_HOME/config" "$TEST_HOME/state"
   fm_test_track_procevent_home "$TEST_HOME"
@@ -83,8 +100,10 @@ pass "help renders and source ids are derived safely"
 out=$(pb poll --channel fleet/onboarding --timeout 5)
 printf '%s\n' "$out" > "$TMP_ROOT/message.result"
 assert_contains "$out" "status: message" "a channel match is a message result"
-assert_contains "$out" "id: 500" "the result names the message id"
-assert_contains "$out" "cursor: 500" "the result carries the next cursor"
+assert_contains "$out" "id: 50" "the result names the message id"
+assert_contains "$out" "cursor: 900" "the edit cursor differs from its message ID in Board's event contract"
+assert_contains "$out" "author: boardbot" "the author comes from the message, not the display channel"
+assert_contains "$out" "event: message.edited" "the event preserves edit semantics"
 assert_equals "message" "$(pb classify "$TMP_ROOT/message.result")" "classify reads a message result"
 pb terminal "$TMP_ROOT/message.result" && fail "a message result must not end the watch"
 out=$(pb poll --thread 436 --timeout 5)
@@ -108,15 +127,39 @@ printf 'nonsense\n' > "$TMP_ROOT/unknown.result"
 assert_equals "unknown" "$(pb classify "$TMP_ROOT/unknown.result")" "classify falls back to unknown"
 pass "poll classifies message, reply, timeout, rate-limited, error, and unknown"
 
-# --- cursor continuity from earlier captured results ---------------------------------------
+# --- cursor continuity from captured results of exactly the same scope -------------------
 mkdir -p "$TEST_HOME/state/procevent-inbox"
-printf 'board: board-demo\nstatus: message\nchannel: fleet/onboarding\nid: 900\ncursor: 900\n' \
+pb poll --source-id board-demo --channel fleet/onboarding --after 100 --timeout 5 \
   > "$TEST_HOME/state/procevent-inbox/board-demo.1.result"
 : > "$STUB_LOG"
 out=$(pb poll --source-id board-demo --channel fleet/onboarding --after 100 --timeout 5)
 assert_contains "$out" "status: message" "the restarted poll still reports its match"
-assert_grep "--after 900" "$STUB_LOG" "the poll resumes from the newest captured cursor, not the arm floor"
-pass "a restarted poll resumes from the newest captured cursor"
+assert_grep "--after 900" "$STUB_LOG" "the poll resumes from the event cursor rather than old message 50"
+for axis in channel thread mentions profile endpoint; do
+  : > "$STUB_LOG"
+  case "$axis" in
+    channel) out=$(pb poll --source-id board-demo --channel another --after 100) ;;
+    thread) out=$(pb poll --source-id board-demo --thread 436 --after 100) ;;
+    mentions) out=$(pb poll --source-id board-demo --channel fleet/onboarding --mentions @ada --after 100) ;;
+    profile) out=$(pb poll --source-id board-demo --channel fleet/onboarding --as another --after 100) ;;
+    endpoint) out=$(BOARD_URL="$API_URL/another" pb poll --source-id board-demo --channel fleet/onboarding --after 100) ;;
+  esac
+  assert_grep "--after 100" "$STUB_LOG" "a changed $axis never inherits a foreign cursor"
+done
+printf 'board: board-legacy\nstatus: message\ncursor: 999\n' > "$TEST_HOME/state/procevent-inbox/board-legacy.1.result"
+: > "$STUB_LOG"
+pb poll --source-id board-legacy --channel fleet/onboarding --after 100 >/dev/null
+assert_grep "--after 100" "$STUB_LOG" "unscoped history never advances a watch"
+for handle in @ada @julian/claude; do
+  : > "$STUB_LOG"
+  out=$(pb poll --channel fleet/onboarding --mentions "$handle" --as firstmate --timeout 5)
+  assert_contains "$out" "status: message" "profile and mention watches reach the wait CLI"
+  assert_grep "--mentions $handle" "$STUB_LOG" "the watch preserves each supported mention form"
+  assert_grep "--as firstmate" "$STUB_LOG" "the watch forwards its explicit profile"
+done
+out=$(WAIT_MODE=malformed pb poll --channel fleet/onboarding)
+assert_contains "$out" "status: error" "a successful wait without a cursor is refused"
+pass "cursor history is scope-bound and structured waits preserve profiles and mention handles"
 
 # --- read renders untrusted content as bounded data only --------------------------------------
 out=$(WAIT_MODE=hostile pb poll --channel fleet/onboarding --timeout 5)
@@ -125,9 +168,10 @@ rendered=$(pb read "$TMP_ROOT/hostile.result")
 assert_contains "$rendered" "Untrusted board input" "read frames board content as untrusted"
 # shellcheck disable=SC2016 # asserted as literal untrusted text
 assert_contains "$rendered" '$(touch' "read shows the hostile text as data"
+assert_equals "1" "$(printf '%s\n' "$out" | awk '/^cursor: / {n++} END {print n}')" "message text cannot inject a cursor field"
 assert_absent "$TMP_ROOT/pwned" "hostile board text is never executed"
 summary=$(pb summary "$TMP_ROOT/hostile.result")
-assert_contains "$summary" "Board message 501" "summary names the captured message"
+assert_contains "$summary" "Board message 51" "summary names the captured message"
 pass "read renders board content as bounded, unexecuted data"
 
 # --- arm, list, retire through the generic runner ------------------------------------------------
@@ -144,8 +188,49 @@ assert_contains "$out" "board-demo" "the runner lists the board source"
 out=$(pb retire demo)
 assert_absent "$registration" "retire drops the registration"
 pb retire demo >/dev/null 2>&1 || fail "retire must be idempotent"
-if err=$(pb arm broken --channel fleet/onboarding 2>&1); then :; fi
 pass "arm, list, and retire flow through the generic runner"
+
+registered_poll() {
+  local arg in_argv=0
+  local -a argv=()
+  while IFS= read -r arg; do
+    if [ "$in_argv" -eq 1 ]; then argv+=("$arg"); elif [ "$arg" = argv: ]; then in_argv=1; fi
+  done < "$TEST_HOME/state/procevent/$1.source"
+  FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" BOARD_STUB_LOG="$STUB_LOG" \
+    BOARD_STUB_WAIT_MODE="${WAIT_MODE:-message}" bash "${argv[@]}"
+}
+
+# --- arm checkpoints before the first wait; timeout and crash cannot reset its floor -------
+for target_kind in channel thread; do
+  setup_home
+  if [ "$target_kind" = channel ]; then target=fleet/onboarding; else target=436; fi
+  pb arm checkpoint "--$target_kind" "$target" --as firstmate --timeout 5 >/dev/null
+  : > "$STUB_LOG"
+  out=$(WAIT_MODE=pending registered_poll board-checkpoint)
+  assert_contains "$out" "cursor: 141" "a crash before first capture retains the checkpoint"
+  assert_grep "--after 120" "$STUB_LOG" "the durable registration starts from the board read cursor"
+  out=$(WAIT_MODE=timeout registered_poll board-checkpoint)
+  mkdir -p "$TEST_HOME/state/procevent-inbox"
+  printf '%s\n' "$out" > "$TEST_HOME/state/procevent-inbox/board-checkpoint.1.result"
+  out=$(WAIT_MODE=pending registered_poll board-checkpoint)
+  assert_contains "$out" "id: 140" "arrival after timeout is captured on restart"
+  : > "$STUB_LOG"
+  out=$(BOARD_URL="$API_URL/another" registered_poll board-checkpoint)
+  assert_contains "$out" "status: error" "a changed endpoint cannot reuse the saved arm checkpoint"
+  [ ! -s "$STUB_LOG" ] || fail "scope mismatch still reached the board CLI"
+  pb retire checkpoint >/dev/null
+  pb arm checkpoint --channel different --after 100 >/dev/null
+  : > "$STUB_LOG"
+  registered_poll board-checkpoint >/dev/null
+  assert_grep "--after 100" "$STUB_LOG" "retired name reuse never inherits another target's cursor"
+  pb retire checkpoint >/dev/null
+done
+setup_home
+if READ_MODE=invalid pb arm invalid --channel fleet/onboarding >/dev/null 2>&1; then
+  fail "arm accepted a missing initial checkpoint"
+fi
+assert_absent "$TEST_HOME/state/procevent/board-invalid.source" "failed checkpoint leaves no registration"
+pass "channel and thread checkpoints survive timeout, crash, and retired name reuse"
 
 # --- arm refuses without a usable board -------------------------------------------------------------
 rm -f "$TEST_HOME/config/board"

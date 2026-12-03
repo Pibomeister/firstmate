@@ -22,6 +22,7 @@ STUB="$STUB_DIR/fake-vercel"
 cat > "$STUB" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
+printf 'identity-env: %s avatar: %s\n' "${BOARD_PROFILE:-user}" "${BOARD_AVATAR:-none}" >> "$BOARD_STUB_LOG"
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -85,7 +86,7 @@ write_config() { printf '%s\n' "$2" > "$TEST_HOME/config/board"; chmod "${3:-600
 # --- help -----------------------------------------------------------------------
 TEST_HOME="$TMP_ROOT/h-init"; mkdir -p "$TEST_HOME/config" "$TEST_HOME/state"
 if help=$(board --help 2>&1); then fail "help unexpectedly exited zero"; fi
-assert_contains "$help" "fm-board.sh publish-status" "help names publish-status"
+assert_contains "$help" "fm-board.sh post" "help names post"
 assert_not_contains "$help" "set -u" "help leaks executable source"
 pass "help renders only the header"
 
@@ -125,12 +126,22 @@ assert_contains "$out" "fleet/onboarding" "channels passes through to the CLI"
 assert_grep "board channels fleet --url $API_URL" "$STUB_LOG" "channels reaches the stub as an argv array with the URL"
 out=$(board read fleet/onboarding --after 436 --limit 3)
 assert_contains "$out" "hello read" "read passes through to the CLI"
-assert_grep "board read fleet/onboarding --after 436 --limit 3 --url $API_URL" "$STUB_LOG" "read forwards cursor and limit"
+assert_grep "board read fleet/onboarding --after 436 --limit 3 --as tester --url $API_URL" "$STUB_LOG" "read forwards cursor and limit"
 if err=$(board read 'fleet/../secret' 2>&1); then fail "read with a dot-segment channel unexpectedly succeeded"; fi
 assert_contains "$err" "invalid channel" "a dot-segment channel is refused"
 out=$(WAIT_MODE=timeout board wait fleet/onboarding --timeout 3 2>&1); rc=$?
 expect_code 1 "$rc" "a timed-out wait propagates the CLI exit"
 assert_contains "$out" "Nothing matched" "the wait timeout text passes through"
+for handle in @ada @julian/claude; do
+  : > "$STUB_LOG"
+  board wait fleet/onboarding --mentions "$handle" --as firstmate --timeout 3 >/dev/null
+  assert_grep "--mentions $handle" "$STUB_LOG" "wait preserves the mention handle"
+  assert_grep "--as firstmate" "$STUB_LOG" "wait forwards the selected profile"
+done
+if board wait fleet/onboarding --mentions ada >/dev/null 2>&1; then fail "bare mention unexpectedly accepted"; fi
+out=$(board read 436 --as firstmate --json)
+assert_contains "$out" '"id":436' "thread reads still return CLI JSON"
+assert_grep "read 436 --json --as firstmate" "$STUB_LOG" "checkpoint reads forward the selected profile"
 pass "preflight, channels, read, and wait work read-only through the stub"
 
 # --- vb-style CLI resolution ---------------------------------------------------------
@@ -174,25 +185,15 @@ assert_grep "--after 430" "$STUB_LOG" "reply carries its after cursor"
 if err=$(board reply notanumber --as tester --file - </dev/null 2>&1); then
   fail "reply with a non-numeric thread unexpectedly succeeded"
 fi
+for kind in post reply; do
+  if [ "$kind" = post ]; then target=fleet/onboarding; else target=436; fi
+  : > "$STUB_LOG"
+  out=$(printf 'user attribution\n' | BOARD_PROFILE=inherited BOARD_AVATAR=avatar board "$kind" "$target" --as-user --file -)
+  assert_contains "$out" "id: 777" "explicit user writes succeed with inherited profiles"
+  assert_grep "identity-env: user avatar: none" "$STUB_LOG" "explicit user writes clear CLI profile overrides"
+  out=$(printf 'profile attribution\n' | BOARD_PROFILE=inherited board "$kind" "$target" --as firstmate --file -)
+  assert_grep "--as firstmate" "$STUB_LOG" "explicit profile writes still select the profile"
+done
 pass "posting enforces attribution, never expands stdin text, and dry-run posts nothing"
-
-# --- publish-status ---------------------------------------------------------------------
-new_home status
-write_config x "url=$API_URL"
-printf 'kind=ship\nbranch=fm/demo-one\nworktree=%s/private/path\n' "$TEST_HOME" > "$TEST_HOME/state/demo-one.meta"
-printf 'kind=scout\nbranch=fm/demo-two\n' > "$TEST_HOME/state/demo-two.meta"
-: > "$STUB_LOG"
-out=$(board publish-status fleet/onboarding --as tester --dry-run)
-assert_contains "$out" "Firstmate home status snapshot" "publish-status composes a snapshot"
-assert_contains "$out" "tasks recorded: 2" "publish-status counts durable task records"
-assert_contains "$out" "demo-one" "publish-status names recorded tasks"
-assert_not_contains "$out" "$TEST_HOME" "publish-status redacts private home paths"
-assert_not_contains "$out" "private/path" "publish-status never leaks a worktree path"
-assert_contains "$out" "dry-run: would publish-status to fleet/onboarding as tester" "publish-status dry-run says what would happen"
-[ -s "$STUB_LOG" ] && fail "publish-status dry-run invoked the board CLI"
-out=$(board publish-status fleet/onboarding --as tester)
-assert_contains "$out" "id: 777" "publish-status prints the read-back id on a real post"
-assert_grep "kind=ship" "$STUB_POSTED" "the posted snapshot carries the durable facts"
-pass "publish-status is factual, redacted, dry-run safe, and prints its read-back id"
 
 printf 'fm-board: all scenarios passed\n'

@@ -16,10 +16,13 @@
 # arm        Register a non-blocking watch through bin/fm-procevent.sh
 #            register; source id board-<name>. Refuses unless the board
 #            config and CLI check out (bin/fm-board.sh preflight).
+#            Without --after, checkpoint the current target cursor before
+#            registration. Endpoint, target, mentions and profile bind
+#            history; a changed configuration requires explicit re-arming.
 # poll       The blocking child the generic runner executes; never run this
 #            in a conversational turn. It runs one `board wait` from the
-#            newest cursor any earlier captured result of this source
-#            reported (the arm --after cursor is the floor), so a restart
+#            newest cursor captured for this source and target scope
+#            (the durable arm checkpoint is the floor), so a restart
 #            re-reads nothing and loses nothing the board still holds.
 #            It always exits 0 with one result document (see classify).
 # classify   Print message, reply, timeout, rate-limited, error, or unknown.
@@ -80,14 +83,15 @@ positive_int() { case "${1-}" in ''|*[!0-9]*|0) return 1 ;; *) return 0 ;; esac 
 # is required. --source-id is poll-internal: arm bakes the canonical source
 # id into the registered argv so a restarted poll shares one cursor history.
 parse_watch_args() {
-  W_CHANNEL=; W_THREAD=; W_AFTER=; W_MENTIONS=; W_AS=; W_TIMEOUT=$DEFAULT_TIMEOUT; W_SOURCE_ID=
+  W_CHANNEL=; W_THREAD=; W_AFTER=; W_MENTIONS=; W_AS=; W_TIMEOUT=$DEFAULT_TIMEOUT; W_SOURCE_ID=; W_EXPECTED_SCOPE=
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --scope) [ -n "${2-}" ] || die "--scope needs a value"; W_EXPECTED_SCOPE=$2; shift 2 ;;
       --source-id) [ -n "${2-}" ] || die "--source-id needs a value"; W_SOURCE_ID=$2; shift 2 ;;
       --channel) [ -n "${2-}" ] || die "--channel needs a value"; fm_board_channel_valid "$2" || die "invalid channel: $2"; W_CHANNEL=$2; shift 2 ;;
       --thread) [ -n "${2-}" ] || die "--thread needs a value"; fm_board_thread_valid "$2" || die "invalid thread id: $2"; W_THREAD=$2; shift 2 ;;
       --after) [ -n "${2-}" ] || die "--after needs a value"; fm_board_cursor_valid "$2" || die "invalid cursor: $2"; W_AFTER=$2; shift 2 ;;
-      --mentions) [ -n "${2-}" ] || die "--mentions needs a value"; fm_board_profile_valid "$2" || die "invalid handle: $2"; W_MENTIONS=$2; shift 2 ;;
+      --mentions) [ -n "${2-}" ] || die "--mentions needs a value"; fm_board_mention_valid "$2" || die "invalid handle: $2"; W_MENTIONS=$2; shift 2 ;;
       --as) [ -n "${2-}" ] || die "--as needs a value"; fm_board_profile_valid "$2" || die "invalid profile: $2"; W_AS=$2; shift 2 ;;
       --timeout) [ -n "${2-}" ] || die "--timeout needs a value"; positive_int "$2" || die "--timeout needs a positive integer (seconds)"; W_TIMEOUT=$2; shift 2 ;;
       *) usage ;;
@@ -106,14 +110,13 @@ parse_watch_args() {
 
 target_label() { if [ -n "$W_THREAD" ]; then printf 'thread: %s\n' "$W_THREAD"; else printf 'channel: %s\n' "$W_CHANNEL"; fi }
 
-# newest_cursor <source-id> <floor>: print the greatest numeric cursor any
-# earlier captured result of this source reported, or the floor when none.
 newest_cursor() {
   local id=$1 floor=${2-} inbox result best='' cur=''
   inbox=$(fm_procevent_inbox_dir "$STATE")
   best=$floor
   for result in "$inbox/$id".*.result; do
     [ -f "$result" ] || continue
+    [ "$(result_field "$result" scope)" = "$W_SCOPE" ] || continue
     cur=$(awk '/^cursor: / { sub(/^cursor: /, ""); print; exit }' "$result")
     case "$cur" in ''|*[!0-9]*) continue ;; esac
     if [ -z "$best" ]; then best=$cur;
@@ -126,41 +129,58 @@ emit_result() {  # <source-id> <status> [detail]
   printf 'board: %s\n' "$1"
   printf 'status: %s\n' "$2"
   target_label
+  printf 'scope: %s\n' "$W_SCOPE"
   [ -z "${3-}" ] || printf 'detail: %s\n' "$(fm_board_strip_controls "$3" 300)"
   exit 0
 }
 
+watch_scope() {
+  fm_board_load_config || die "$BOARD_CONFIG_ERROR"
+  W_AS=${W_AS:-${BOARD_DEFAULT_PROFILE:-${BOARD_PROFILE:-}}}
+  [ -z "$W_AS" ] || fm_board_profile_valid "$W_AS" || die "invalid profile: $W_AS"
+  W_SCOPE=$(jq -cn --arg url "$BOARD_URL_RESOLVED" --arg channel "$W_CHANNEL" \
+    --arg thread "$W_THREAD" --arg mentions "$W_MENTIONS" --arg profile "$W_AS" \
+    '[$url, $channel, $thread, $mentions, $profile]') || die "cannot encode watch scope"
+}
+
 cmd_poll() {
   parse_watch_args "$@"
-  local id target after out rc=0 first idnum author
+  local id target after out rc=0 first idnum author cursor event_type excerpt
+  watch_scope
   if [ -n "$W_THREAD" ]; then target=$W_THREAD; else target=$W_CHANNEL; fi
   id=$W_SOURCE_ID
+  [ -z "$W_EXPECTED_SCOPE" ] || [ "$W_EXPECTED_SCOPE" = "$W_SCOPE" ] \
+    || emit_result "${id:-board}" error "board watch scope changed; retire and re-arm explicitly"
   if [ -z "$id" ]; then
     after=$W_AFTER
   else
     fm_procevent_source_id_valid "$id" || die "source id is not path-safe: $id"
     after=$(newest_cursor "$id" "$W_AFTER")
   fi
-  local -a args=(wait "$target" --timeout "$W_TIMEOUT")
+  local -a args=(wait "$target" --timeout "$W_TIMEOUT" --json)
   [ -z "$after" ] || args+=(--after "$after")
   [ -z "$W_MENTIONS" ] || args+=(--mentions "$W_MENTIONS")
   [ -z "$W_AS" ] || args+=(--as "$W_AS")
   out=$("$SCRIPT_DIR/fm-board.sh" "${args[@]}" 2>&1) || rc=$?
   first=$(printf '%s\n' "$out" | head -1)
   if [ "$rc" -eq 0 ]; then
-    idnum=$(printf '%s' "$first" | sed -n 's/^#\([0-9][0-9]*\).*/\1/p' | head -1)
-    if [ -z "$idnum" ]; then
-      idnum=$(printf '%s' "$out" | jq -r '.id // .message.id // empty' 2>/dev/null | head -1)
-    fi
-    case "$idnum" in *[!0-9]*|'') idnum= ;; esac
-    author=$(printf '%s' "$first" | awk '{print $2}')
+    cursor=$(printf '%s' "$out" | jq -er '.event.cursor | select(type == "string" and test("^[0-9]{1,18}$"))' 2>/dev/null) \
+      || emit_result "${id:-board}" error "board wait returned no valid event cursor"
+    idnum=$(printf '%s' "$out" | jq -r '.event.message.id // empty')
+    [ -z "$idnum" ] || fm_board_thread_valid "$idnum" \
+      || emit_result "${id:-board}" error "board wait returned an invalid message id"
+    author=$(printf '%s' "$out" | jq -r '.event.message.author.name // .event.message.by.actor // .event.actor.name // empty')
+    event_type=$(printf '%s' "$out" | jq -r '.event.type // empty')
+    excerpt=$(printf '%s' "$out" | jq -r '.event.message.text // .event.type // empty')
     printf 'board: %s\n' "${id:-board}"
     if [ -n "$W_THREAD" ]; then printf 'status: reply\n'; else printf 'status: message\n'; fi
     target_label
+    printf 'scope: %s\n' "$W_SCOPE"
     [ -z "$idnum" ] || printf 'id: %s\n' "$idnum"
-    [ -z "$idnum" ] || printf 'cursor: %s\n' "$idnum"
+    printf 'cursor: %s\n' "$cursor"
+    printf 'event: %s\n' "$(fm_board_strip_controls "$event_type" 64)"
     [ -z "$author" ] || printf 'author: %s\n' "$(fm_board_strip_controls "$author" 64)"
-    printf 'excerpt: %s\n' "$(fm_board_strip_controls "$(printf '%s' "$out" | tr '\n' ' ')" "$MAX_EXCERPT")"
+    printf 'excerpt: %s\n' "$(fm_board_strip_controls "$excerpt" "$MAX_EXCERPT")"
     exit 0
   fi
   case "$out" in
@@ -181,7 +201,17 @@ cmd_arm() {
   id=$(source_id_for "$name") || exit 1
   parse_watch_args "$@"
   "$SCRIPT_DIR/fm-board.sh" preflight >/dev/null || die "board preflight failed; fix config/board or the board CLI first"
-  local -a poll_args=(poll --source-id "$id")
+  watch_scope
+  if [ -z "$W_AFTER" ]; then
+    local target head
+    if [ -n "$W_THREAD" ]; then target=$W_THREAD; else target=$W_CHANNEL; fi
+    local -a read_args=(read "$target" --limit 1 --json)
+    [ -z "$W_AS" ] || read_args+=(--as "$W_AS")
+    head=$("$SCRIPT_DIR/fm-board.sh" "${read_args[@]}") || die "cannot checkpoint the board watch"
+    W_AFTER=$(printf '%s' "$head" | jq -er '.cursor | select(type == "string" and test("^[0-9]{1,18}$"))') \
+      || die "board read returned no valid checkpoint cursor"
+  fi
+  local -a poll_args=(poll --source-id "$id" --scope "$W_SCOPE")
   [ -z "$W_CHANNEL" ] || poll_args+=(--channel "$W_CHANNEL")
   [ -z "$W_THREAD" ] || poll_args+=(--thread "$W_THREAD")
   [ -z "$W_AFTER" ] || poll_args+=(--after "$W_AFTER")
