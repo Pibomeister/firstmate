@@ -40,8 +40,9 @@ fm_board_mention_valid() {
 }
 
 fm_board_channel_valid() {  # <channel>: slash path, no dot segments
-  local c=${1-}
+  local c=${1-} message_ref_re='^([0-9]+|msg_[0-9a-f-]{36}_[1-9][0-9]*|thr_[0-9a-f-]{36})$'
   [[ "$c" =~ $FM_BOARD_CHANNEL_RE ]] || return 1
+  if [[ "$c" =~ $message_ref_re ]]; then return 1; fi
   case "/$c/" in *'/./'*|*'/../'*|*'//'*) return 1 ;; esac
   case "$c" in */|.*) return 1 ;; esac
   return 0

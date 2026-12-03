@@ -135,18 +135,21 @@ emit_result() {  # <source-id> <status> [detail]
 }
 
 watch_scope() {
-  fm_board_load_config || die "$BOARD_CONFIG_ERROR"
+  W_SCOPE=
+  fm_board_load_config || return 1
   W_AS=${W_AS:-${BOARD_DEFAULT_PROFILE:-${BOARD_PROFILE:-}}}
-  [ -z "$W_AS" ] || fm_board_profile_valid "$W_AS" || die "invalid profile: $W_AS"
+  [ -z "$W_AS" ] || fm_board_profile_valid "$W_AS" \
+    || { BOARD_CONFIG_ERROR='invalid effective board profile'; return 1; }
   W_SCOPE=$(jq -cn --arg url "$BOARD_URL_RESOLVED" --arg channel "$W_CHANNEL" \
     --arg thread "$W_THREAD" --arg mentions "$W_MENTIONS" --arg profile "$W_AS" \
-    '[$url, $channel, $thread, $mentions, $profile]') || die "cannot encode watch scope"
+    '[$url, $channel, $thread, $mentions, $profile]') \
+    || { BOARD_CONFIG_ERROR='cannot encode watch scope'; return 1; }
 }
 
 cmd_poll() {
   parse_watch_args "$@"
   local id target after out rc=0 first idnum author cursor event_type excerpt
-  watch_scope
+  watch_scope || emit_result "${W_SOURCE_ID:-board}" error "$(printf '%s' "$BOARD_CONFIG_ERROR" | fm_board_redact)"
   if [ -n "$W_THREAD" ]; then target=$W_THREAD; else target=$W_CHANNEL; fi
   id=$W_SOURCE_ID
   [ -z "$W_EXPECTED_SCOPE" ] || [ "$W_EXPECTED_SCOPE" = "$W_SCOPE" ] \
@@ -201,7 +204,7 @@ cmd_arm() {
   id=$(source_id_for "$name") || exit 1
   parse_watch_args "$@"
   "$SCRIPT_DIR/fm-board.sh" preflight >/dev/null || die "board preflight failed; fix config/board or the board CLI first"
-  watch_scope
+  watch_scope || die "$BOARD_CONFIG_ERROR"
   if [ -z "$W_AFTER" ]; then
     local target head
     if [ -n "$W_THREAD" ]; then target=$W_THREAD; else target=$W_CHANNEL; fi

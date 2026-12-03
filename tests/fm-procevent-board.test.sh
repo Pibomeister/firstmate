@@ -200,6 +200,70 @@ registered_poll() {
     BOARD_STUB_WAIT_MODE="${WAIT_MODE:-message}" bash "${argv[@]}"
 }
 
+for channel in 2026 0001 12345678901234567890 '#2026' \
+  msg_00000000-0000-0000-0000-000000000000_1 \
+  thr_00000000-0000-0000-0000-000000000000; do
+  : > "$STUB_LOG"
+  if pb arm ambiguous --channel "$channel" >/dev/null 2>&1; then
+    fail "watch accepted Board CLI message reference $channel as a channel"
+  fi
+  if pb poll --channel "$channel" >/dev/null 2>&1; then
+    fail "poll accepted Board CLI message reference $channel as a channel"
+  fi
+  assert_absent "$TEST_HOME/state/procevent/board-ambiguous.source" "ambiguous channels leave no registration"
+  [ ! -s "$STUB_LOG" ] || fail "ambiguous channel reached a checkpoint or wait"
+done
+out=$(pb poll --thread 2026 --timeout 5)
+assert_contains "$out" "status: reply" "numeric thread watches remain available"
+out=$(pb poll --channel 2026/releases --timeout 5)
+assert_contains "$out" "status: message" "numeric path segments remain channel watches"
+pass "channel watches reject ambiguous message references without blocking thread watches"
+
+JQ_FAIL_DIR="$TMP_ROOT/jq-failure"; mkdir -p "$JQ_FAIL_DIR"
+cat > "$JQ_FAIL_DIR/jq" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+chmod +x "$JQ_FAIL_DIR/jq"
+for failure in missing permissions profile encoding; do
+  setup_home
+  printf 'url=%s\n' "$API_URL" > "$TEST_HOME/config/board"
+  BOARD_PROFILE= pb arm preparation --channel fleet/onboarding --after 100 >/dev/null
+  : > "$STUB_LOG"
+  case "$failure" in
+    missing) rm "$TEST_HOME/config/board"; out=$(registered_poll board-preparation 2>/dev/null) ;;
+    permissions) chmod 644 "$TEST_HOME/config/board"; out=$(registered_poll board-preparation 2>/dev/null) ;;
+    profile) out=$(BOARD_PROFILE='invalid profile' registered_poll board-preparation 2>/dev/null) ;;
+    encoding) out=$(PATH="$JQ_FAIL_DIR:$PATH" registered_poll board-preparation 2>/dev/null) ;;
+  esac
+  expect_code 0 "$?" "poll captures $failure preparation failure instead of exiting without a result"
+  printf '%s\n' "$out" > "$TMP_ROOT/preparation.result"
+  assert_equals error "$(pb classify "$TMP_ROOT/preparation.result")" "$failure preparation failure produces an error result"
+  pb terminal "$TMP_ROOT/preparation.result" || fail "$failure preparation failure is not terminal"
+  if pb silent "$TMP_ROOT/preparation.result"; then fail "$failure preparation failure was declared silent"; fi
+  [ ! -s "$STUB_LOG" ] || fail "failed scope preparation reached the wait CLI"
+  case "$failure" in
+    profile)
+      if BOARD_PROFILE='invalid profile' pb arm refused --channel fleet/onboarding --after 100 >/dev/null 2>&1; then
+        fail "arm accepted an invalid effective profile"
+      fi ;;
+    encoding)
+      if PATH="$JQ_FAIL_DIR:$PATH" pb arm refused --channel fleet/onboarding --after 100 >/dev/null 2>&1; then
+        fail "arm accepted scope encoding failure"
+      fi ;;
+  esac
+  assert_absent "$TEST_HOME/state/procevent/board-refused.source" "failed arm never registers a watch"
+  pb retire preparation >/dev/null
+done
+setup_home
+pb arm preparation --channel fleet/onboarding --after 100 >/dev/null
+rm "$TEST_HOME/config/board"
+pe start board-preparation >/dev/null || fail "generic runner could not capture the preparation failure"
+assert_present "$TEST_HOME/state/procevent-inbox/board-preparation.1.result" "the runner durably captures preparation errors"
+assert_equals error "$(pb classify "$TEST_HOME/state/procevent-inbox/board-preparation.1.result")" "the durable failure is an error"
+assert_absent "$TEST_HOME/state/procevent/board-preparation.source" "the runner retires a failed watch instead of silently retrying"
+pass "scope preparation failures are captured, non-silent, terminal results"
+
 # --- arm checkpoints before the first wait; timeout and crash cannot reset its floor -------
 for target_kind in channel thread; do
   setup_home

@@ -144,6 +144,32 @@ assert_contains "$out" '"id":436' "thread reads still return CLI JSON"
 assert_grep "read 436 --json --as firstmate" "$STUB_LOG" "checkpoint reads forward the selected profile"
 pass "preflight, channels, read, and wait work read-only through the stub"
 
+for channel in 2026 0001 12345678901234567890 '#2026' \
+  msg_00000000-0000-0000-0000-000000000000_1 \
+  thr_00000000-0000-0000-0000-000000000000; do
+  : > "$STUB_LOG"
+  if printf 'new thread\n' | board post "$channel" --as tester --file - >/dev/null 2>&1; then
+    fail "post accepted Board CLI message reference $channel as a channel"
+  fi
+  if board channels "$channel" >/dev/null 2>&1; then
+    fail "channel prefix accepted message reference $channel"
+  fi
+  [ ! -s "$STUB_LOG" ] || fail "ambiguous channel reached the Board CLI"
+  write_config x "url=$API_URL
+channel=$channel"
+  if board preflight >/dev/null 2>&1; then fail "config accepted ambiguous channel $channel"; fi
+done
+write_config x "url=$API_URL
+profile=tester
+channel=fleet/onboarding"
+out=$(board read 2026 --json)
+assert_contains "$out" '"id":436' "numeric targets still use the direct thread read interface"
+out=$(board wait 2026 --timeout 3)
+assert_contains "$out" "hello from wait" "numeric thread waits remain available"
+out=$(printf 'new thread\n' | board post 2026/releases --as tester --file -)
+assert_contains "$out" "id: 777" "numeric channel path segments remain unambiguous"
+pass "channel-only interfaces reject Board CLI message references and preserve thread targets"
+
 # --- vb-style CLI resolution ---------------------------------------------------------
 : > "$STUB_LOG"
 out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$VBSTUB" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels)
