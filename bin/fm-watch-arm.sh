@@ -421,6 +421,13 @@ watcher_pid_is_home_watcher() {
 }
 
 EMPTY_IDENTITY_REPLACED_PID=
+# Recovery and startup identity publication share the steal mutex. Without it,
+# an arm could clear a holder whose identity became valid after its first read.
+# The held helper binds an empty record to the lock owner's pid-start before
+# trusting the command path (shared by homes on macOS); /proc also proves the
+# effective home/state, including defaults. Capture identity before that proof
+# and recheck it before stopping, then recheck the lock generation after marker
+# publication so neither PID reuse nor a successor authorizes stale cleanup.
 clear_stale_recorded_watcher_lock() {
   local rc
   EMPTY_IDENTITY_REPLACED_PID=
@@ -1030,10 +1037,9 @@ if [ "$mode" = arm ] && healthy_watcher; then
   exit $?
 fi
 
-# A lock whose pid-identity is empty names a live watcher no health check
-# will ever accept, and its pid-liveness keeps a fresh child out, so recover
-# it here exactly as --restart/--stop do before starting a child that would
-# only be refused by that holder. An unverifiable live pid is refused.
+# An empty pid-identity fails health checks but pid-liveness keeps a fresh child
+# out. Use the shared recovery boundary before launching another child; it also
+# preserves a holder that completes identity publication during this race.
 if [ "$mode" = arm ] && [ -e "$WATCH_LOCK/pid" ] \
   && [ -z "$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)" ]; then
   if ! clear_stale_recorded_watcher_lock; then
