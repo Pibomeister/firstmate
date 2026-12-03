@@ -1,0 +1,27 @@
+# Live run of bin/fm-merge-gate.sh at 3b4315bfb28341792dcda2b7bcf1e1e6eef103e3 against real GitHub PR https://github.com/Pibomeister/firstmate/pull/428 (read-only GETs), disposable FM_HOME
+$ [switch absent (default off)] bin/fm-merge-gate.sh ENG-1 https://github.com/Pibomeister/firstmate/pull/428
+merge-gate: refused automerge off or unreadable
+exit=1
+
+$ [switch=off (one-write kill)] bin/fm-merge-gate.sh ENG-1 https://github.com/Pibomeister/firstmate/pull/428
+merge-gate: refused automerge off
+exit=1
+
+$ [switch=green, record final_class=red] bin/fm-merge-gate.sh ENG-1 https://github.com/Pibomeister/firstmate/pull/428
+merge-gate: refused red final class
+exit=1
+
+$ [switch=green, yellow record] bin/fm-merge-gate.sh ENG-1 https://github.com/Pibomeister/firstmate/pull/428
+merge-gate: refused yellow not enabled
+exit=1
+
+$ [switch=green, green record, real PR whose base is behind main] bin/fm-merge-gate.sh ENG-1 https://github.com/Pibomeister/firstmate/pull/428
+merge-gate: refused base moved, rebase and re-validate live=12636f1af5419be579dd48991530aee7782b8a76 expected=ffc1f3793e7e6dca9019b04518b09c7fa6ec7b24
+exit=1
+
+$ [switch with unknown value] bin/fm-merge-gate.sh ENG-1 https://github.com/Pibomeister/firstmate/pull/428
+merge-gate: refused invalid automerge switch
+exit=1
+
+--- PR state after runs:
+{"head":"6ee81c51fe1ea12068c2fc97f7078ba66f56f8cf","merged":false,"state":"open"}
