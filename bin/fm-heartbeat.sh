@@ -505,16 +505,18 @@ heartbeat_context_json_into() {  # <out-var> <label> <transcript-or-empty> [back
         __hcj_why='state or config directory override in use'
       else
         __hcj_why='no context window for this session'
-        __hcj_sid=${__hcj_tr##*/}
-        __hcj_sid=${__hcj_sid%.jsonl}
-        __hcj_reading=$(heartbeat_local_read "$__hcj_label derived context" fm_context_reading "$FM_HOME" "$__hcj_sid" "$__hcj_tr" '' "$__hcj_tokens") || __hcj_reading=
-        case "$__hcj_reading" in
-          *' derived='[0-9]*' '*)
-            __hcj_derived=${__hcj_reading#* derived=}
-            __hcj_derived=${__hcj_derived%% *}
-            case "$__hcj_derived" in *[!0-9]*) __hcj_derived='' ;; esac
-            ;;
-        esac
+        if [ -f "$FM_HOME/state/compact-point" ] || [ -f "$FM_HOME/config/handoff-trigger" ]; then
+          __hcj_sid=${__hcj_tr##*/}
+          __hcj_sid=${__hcj_sid%.jsonl}
+          __hcj_reading=$(heartbeat_local_read "$__hcj_label derived context" fm_context_reading "$FM_HOME" "$__hcj_sid" "$__hcj_tr" '' "$__hcj_tokens") || __hcj_reading=
+          case "$__hcj_reading" in
+            *' derived='[0-9]*' '*)
+              __hcj_derived=${__hcj_reading#* derived=}
+              __hcj_derived=${__hcj_derived%% *}
+              case "$__hcj_derived" in *[!0-9]*) __hcj_derived='' ;; esac
+              ;;
+          esac
+        fi
       fi
     fi
   fi
@@ -803,106 +805,122 @@ heartbeat_last_push_json() {  # <id> <worktree> <branch>
   heartbeat_unknown "no local no-mistakes or origin ref for the branch"
 }
 
-heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>] [<batch-key>] [<known-head-sha>]
-  local id=$1 wt=$2 branch=$3 branch_problem=$4 snapshot_run=${5:-} batch_key=${6:-} known_sha=${7:-} out="" run_id="" rc=0 step active=false daemon=""
-  local snap_file="" snap_loaded=0 snap_choice="" batch_ok=0 snap_head="" run_head=""
-  if [ -n "$branch" ] && [ -z "$branch_problem" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
-    snap_file=$(fm_nm_status_snapshot_path "$STATE")
-    if FM_NM_PRELOADED_DIR="${HEARTBEAT_NM_BATCH_DIR:-}" FM_NM_PRELOADED_KEY="$batch_key" \
-      fm_nm_snapshot_load_worktree "$wt" "$branch" "$FM_HEARTBEAT_NM_TIMEOUT" 0 "$snap_file" </dev/null; then
-      batch_ok=1
+_hb_head_matches_known_sha() {  # <known-full-sha> <run-head>
+  local __kh=$1 __rh=$2
+  [ -n "$__kh" ] && [ -n "$__rh" ] || return 1
+  [ "$__rh" = "$__kh" ] && return 0
+  case "$__rh" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  if [ "${#__rh}" -ge 7 ] && [ "${#__rh}" -lt 40 ]; then
+    case "$__kh" in
+      "${__rh}"*) return 0 ;;
+    esac
+  fi
+  return 1
+}
+
+heartbeat_no_mistakes_json_into() {  # <out-var> <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>] [<batch-key>] [<known-head-sha>]
+  local __hnm_out=$1 __hnm_id=$2 __hnm_wt=$3 __hnm_branch=$4 __hnm_bp=$5 __hnm_srun=${6:-} __hnm_bkey=${7:-} __hnm_ksha=${8:-}
+  local __hnm_t_out="" __hnm_rid="" __hnm_rc=0 __hnm_step="" __hnm_active=false __hnm_daemon=""
+  local __hnm_sfile="" __hnm_sloaded=0 __hnm_schoice="" __hnm_bok=0 __hnm_shead="" __hnm_rhead=""
+  local __hnm_rj="" __hnm_sj=null
+  if [ -n "$__hnm_branch" ] && [ -z "$__hnm_bp" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
+    __hnm_sfile=$(fm_nm_status_snapshot_path "$STATE")
+    if FM_NM_PRELOADED_DIR="${HEARTBEAT_NM_BATCH_DIR:-}" FM_NM_PRELOADED_KEY="$__hnm_bkey" \
+      fm_nm_snapshot_load_worktree "$__hnm_wt" "$__hnm_branch" "$FM_HEARTBEAT_NM_TIMEOUT" 0 "$__hnm_sfile" </dev/null; then
+      __hnm_bok=1
     fi
-    if [ "$batch_ok" -eq 1 ]; then
+    if [ "$__hnm_bok" -eq 1 ]; then
       if [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT"; then
-        snap_loaded=1
+        __hnm_sloaded=1
       else
-        snap_head=$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head_sha)")
-        [ -n "$snap_head" ] || snap_head=$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")
-        if { [ -n "$known_sha" ] && [ -n "$snap_head" ] && [ "$snap_head" = "$known_sha" ]; } \
-          || fm_run_timed_fn "$FM_HEARTBEAT_READ_TIMEOUT" fm_nm_head_matches_worktree "$wt" "$snap_head" 2>/dev/null </dev/null; then
-          snap_loaded=1
+        __hnm_shead=$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head_sha)")
+        [ -n "$__hnm_shead" ] || __hnm_shead=$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")
+        if _hb_head_matches_known_sha "$__hnm_ksha" "$__hnm_shead" \
+          || fm_run_timed_fn "$FM_HEARTBEAT_READ_TIMEOUT" fm_nm_head_matches_worktree "$__hnm_wt" "$__hnm_shead" 2>/dev/null </dev/null; then
+          __hnm_sloaded=1
         fi
       fi
     fi
   fi
-  if [ "$snap_loaded" -eq 1 ]; then
-    if [ -n "$snapshot_run" ]; then
-      run_id=$snapshot_run
-      if [ "$snapshot_run" = "$NM_SNAPSHOT_SELECTED_ID" ] && [ -n "$NM_SNAPSHOT_SELECTED_OUT" ]; then
-        out=$NM_SNAPSHOT_SELECTED_OUT
+  if [ "$__hnm_sloaded" -eq 1 ]; then
+    if [ -n "$__hnm_srun" ]; then
+      __hnm_rid=$__hnm_srun
+      if [ "$__hnm_srun" = "$NM_SNAPSHOT_SELECTED_ID" ] && [ -n "$NM_SNAPSHOT_SELECTED_OUT" ]; then
+        __hnm_t_out=$NM_SNAPSHOT_SELECTED_OUT
       fi
     elif [ -z "$NM_SNAPSHOT_SELECTED_ID" ] \
-      && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" current_branch)")" = "$branch" ] \
+      && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" current_branch)")" = "$__hnm_branch" ] \
       && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" runs_on_current_branch)")" = 0 ]; then
-      printf 'null\n'
+      printf -v "$__hnm_out" 'null'
       return 0
     else
-      snap_choice=$(fm_nm_select_run "$branch" "$NM_SNAPSHOT_OVERVIEW_OUT" "$wt" "$FM_HEARTBEAT_NM_TIMEOUT")
-      case "$snap_choice" in
+      __hnm_schoice=$(fm_nm_select_run "$__hnm_branch" "$NM_SNAPSHOT_OVERVIEW_OUT" "$__hnm_wt" "$FM_HEARTBEAT_NM_TIMEOUT")
+      case "$__hnm_schoice" in
         absent)
-          printf 'null\n'
+          printf -v "$__hnm_out" 'null'
           return 0
           ;;
         selected\|*)
-          run_id=${snap_choice#selected|}
-          run_id=${run_id%%|*}
-          if [ "$run_id" = "$NM_SNAPSHOT_SELECTED_ID" ] && [ -n "$NM_SNAPSHOT_SELECTED_OUT" ]; then
-            out=$NM_SNAPSHOT_SELECTED_OUT
+          __hnm_rid=${__hnm_schoice#selected|}
+          __hnm_rid=${__hnm_rid%%|*}
+          if [ "$__hnm_rid" = "$NM_SNAPSHOT_SELECTED_ID" ] && [ -n "$NM_SNAPSHOT_SELECTED_OUT" ]; then
+            __hnm_t_out=$NM_SNAPSHOT_SELECTED_OUT
           fi
           ;;
         *)
-          run_id=""
+          __hnm_rid=""
           ;;
       esac
     fi
   fi
-  if [ -z "$run_id" ]; then
-    if [ -n "$snapshot_run" ] && [ -n "$branch" ] && [ -z "$branch_problem" ]; then
+  if [ -z "$__hnm_rid" ]; then
+    if [ -n "$__hnm_srun" ] && [ -n "$__hnm_branch" ] && [ -z "$__hnm_bp" ]; then
       # Crew-state already proved the gate, the branch's runs, and the selection
       # in this pass; the id-addressed read below still re-checks id and branch.
-      run_id=$snapshot_run
+      __hnm_rid=$__hnm_srun
     else
-      if ! run_id=$(heartbeat_select_run "$id" "$wt" "$branch" "$branch_problem"); then
-        printf '%s\n' "$run_id"
+      if ! __hnm_rid=$(heartbeat_select_run "$__hnm_id" "$__hnm_wt" "$__hnm_branch" "$__hnm_bp"); then
+        printf -v "$__hnm_out" '%s' "$__hnm_rid"
         return 0
       fi
     fi
   fi
-  if [ -z "$out" ]; then
-    out=$(fm_nm_run_checked "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status --run "$run_id" </dev/null) || rc=$?
+  if [ -z "$__hnm_t_out" ]; then
+    __hnm_t_out=$(fm_nm_run_checked "$__hnm_wt" "$FM_HEARTBEAT_NM_TIMEOUT" axi status --run "$__hnm_rid" </dev/null) || __hnm_rc=$?
   fi
-  if [ "$rc" -ne 0 ] || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")" != "$run_id" ] \
-    || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")" != "$branch" ]; then
-    heartbeat_note_failure "task $id no-mistakes selected run $run_id unreadable"
-    heartbeat_unknown "no-mistakes selected run unreadable"
+  if [ "$__hnm_rc" -ne 0 ] || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$__hnm_t_out" id)")" != "$__hnm_rid" ] \
+    || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$__hnm_t_out" branch)")" != "$__hnm_branch" ]; then
+    heartbeat_note_failure "task $__hnm_id no-mistakes selected run $__hnm_rid unreadable"
+    heartbeat_unknown_into "$__hnm_out" "no-mistakes selected run unreadable"
     return 0
   fi
-  if fm_nm_run_is_active "$out"; then
-    daemon=$(fm_nm_daemon_answer_shared "$wt" "$FM_HEARTBEAT_NM_TIMEOUT" "$HEARTBEAT_NM_DAEMON" </dev/null)
-    if [ "$daemon" = unanswered ]; then
-      heartbeat_note_failure "task $id no-mistakes daemon status timed out"
+  if fm_nm_run_is_active "$__hnm_t_out"; then
+    __hnm_daemon=$(fm_nm_daemon_answer_shared "$__hnm_wt" "$FM_HEARTBEAT_NM_TIMEOUT" "$HEARTBEAT_NM_DAEMON" </dev/null)
+    if [ "$__hnm_daemon" = unanswered ]; then
+      heartbeat_note_failure "task $__hnm_id no-mistakes daemon status timed out"
     fi
   fi
-  if ! fm_nm_run_is_pipeline_owned_active "$out" \
-    && ! { fm_nm_run_is_executing "$out" && [ "$daemon" != down ]; }; then
-    run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$out" head_sha)")
-    [ -n "$run_head" ] || run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$out" head)")
-    if { [ -z "$known_sha" ] || [ -z "$run_head" ] || [ "$run_head" != "$known_sha" ]; } \
-      && ! heartbeat_read "task $id run head" fm_nm_head_matches_worktree "$wt" "$run_head"; then
-      heartbeat_unknown "no-mistakes run code identity unverified"
+  if ! fm_nm_run_is_pipeline_owned_active "$__hnm_t_out" \
+    && ! { fm_nm_run_is_executing "$__hnm_t_out" && [ "$__hnm_daemon" != down ]; }; then
+    __hnm_rhead=$(fm_nm_strip_quotes "$(fm_nm_field "$__hnm_t_out" head_sha)")
+    [ -n "$__hnm_rhead" ] || __hnm_rhead=$(fm_nm_strip_quotes "$(fm_nm_field "$__hnm_t_out" head)")
+    if ! _hb_head_matches_known_sha "$__hnm_ksha" "$__hnm_rhead" \
+      && ! heartbeat_read "task $__hnm_id run head" fm_nm_head_matches_worktree "$__hnm_wt" "$__hnm_rhead"; then
+      heartbeat_unknown_into "$__hnm_out" "no-mistakes run code identity unverified"
       return 0
     fi
   fi
-  step=$(fm_nm_table_column "$out" active_steps step | head -1)
-  if [ "$daemon" = down ]; then
-    active=$(heartbeat_unknown "no-mistakes daemon down; run record unverified")
-  elif [ -n "$daemon" ]; then
-    active=true
+  __hnm_step=$(fm_nm_table_column "$__hnm_t_out" active_steps step | head -1)
+  if [ "$__hnm_daemon" = down ]; then
+    heartbeat_unknown_into __hnm_active "no-mistakes daemon down; run record unverified"
+  elif [ -n "$__hnm_daemon" ]; then
+    __hnm_active=true
   fi
-  local step_json=null
-  [ -z "$step" ] || step_json=$(heartbeat_json_str "$step")
-  printf '{"run_id":%s,"step":%s,"active":%s}\n' \
-    "$(heartbeat_json_str "$run_id")" "$step_json" "$active"
+  [ -z "$__hnm_step" ] || heartbeat_json_str_into __hnm_sj "$__hnm_step"
+  heartbeat_json_str_into __hnm_rj "$__hnm_rid"
+  printf -v "$__hnm_out" '{"run_id":%s,"step":%s,"active":%s}' "$__hnm_rj" "$__hnm_sj" "$__hnm_active"
 }
 
 # Select this task's run without the snapshot's answer. Prints the run id and
@@ -1125,7 +1143,7 @@ heartbeat_task_row_into() {  # <out-var> <x1f-extracted-task-fields-line> [batch
     else
       last_push=$(heartbeat_last_push_json "$id" "$wt" "$branch")
     fi
-    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem" "$snapshot_run" "$id" "$sha")
+    heartbeat_no_mistakes_json_into nm_json "$id" "$wt" "$branch" "$branch_problem" "$snapshot_run" "$id" "$sha"
   else
     heartbeat_unknown_into last_commit "$no_worktree"
     last_push=$last_commit
