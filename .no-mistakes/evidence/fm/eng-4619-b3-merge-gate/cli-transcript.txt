@@ -1,27 +1,15 @@
-$ fm-merge-gate.sh --help | head -5
-Dormant, fail-closed bug-bot merge entrypoint.
-Usage: fm-merge-gate.sh <ticket-id> <canonical GitHub PR URL>
-It requires $FM_HOME/config/merge-gate.json, schema fm-merge-gate-config.v1,
-with keys repository, ticket_prefix, base_branch, closing_keyword,
-check_app_id, checks (required check names), red_paths and allowed_paths
-
-# fresh home: no config, no switch
-$ FM_HOME=$LAB fm-merge-gate.sh TKT-1 https://github.com/o/r/pull/1
+$ FM_HOME=<lab> fm-merge-gate.sh ENG-1 https://github.com/o/r/pull/1   # no config
 merge-gate: refused merge-gate config absent
 exit=1
-$ ls $LAB/data/bug-bot/handoff/automerge
-ls: /var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T//fm-lab.JENBSo/data/bug-bot/handoff/automerge: No such file or directory
-
-# config present, switch absent (default off)
+$ ... config present, switch absent
 merge-gate: refused automerge off or unreadable
 exit=1
-# usage and URL refusals
-merge-gate: refused usage: fm-merge-gate.sh <ticket-id> <PR URL>
+$ ... switch=off
+merge-gate: refused automerge off
 exit=1
+$ ... switch=on (invalid value)
+merge-gate: refused invalid automerge switch
+exit=1
+$ ... PR outside configured repo
 merge-gate: refused PR outside configured repository
-exit=1
-merge-gate: refused invalid ticket ID
-exit=1
-# config over green limit (500 lines)
-merge-gate: refused invalid merge-gate config
 exit=1

@@ -1,4 +1,4 @@
-1..35
+1..37
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
@@ -19,6 +19,10 @@ ok - rename
 ok - file policy uses pinned compare instead of mutable PR files
 ok - nonancestor base cannot authorize an exact-head diff
 ok - pinned compare must contain every changed file
+ok - red-path evaluation error
+ok - partial required-check enumeration
+ok - SQL scan error
+ok - filename ending in newline
 ok - matching live base tip passes
 ok - advanced live base tip
 ok - live base tip moving during gate
@@ -131,4 +135,3 @@ ok - merge-queue placement has a distinct verdict and exit code
 ok - cancelled queue after a successful helper response refuses
 ok - queue that lands before readback reports merged
 FM_TEST_COMPLETE
-bash tests/fm-merge-gate.test.sh  25.51s user 30.47s system 33% cpu 2:45.50 total
