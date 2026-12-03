@@ -256,7 +256,7 @@ while IFS= read -r encoded; do
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
   added=$(printf '%s\n' "$patch" | awk '/^\+/ { print substr($0, 2) }')
   sql_status=0
-  printf '%s\n' "$added" | grep -Ei -e "$sql_deletion_pattern" -e "$sql_alter_drop_pattern" >/dev/null || sql_status=$?
+  grep -Ei -e "$sql_deletion_pattern" -e "$sql_alter_drop_pattern" <<<"$added" >/dev/null || sql_status=$?
   case "$sql_status" in 0) refuse 'deletion SQL in diff' ;; 1) ;; *) refuse 'deletion SQL scan failed' ;; esac
   inspected=$((inspected + 1))
 done <<< "$encoded_files"
