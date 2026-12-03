@@ -3673,6 +3673,36 @@ It exits 0 when the project's default model is in the Factory's credentialed mod
 That catalog proves a provider credential is present, not that it is still valid, so a preflight pass does not rule out an expired credential.
 The adapter's header and `--help` own its commands, flags, result document, and exit codes.
 
+**Watch a Vercel Board channel or thread (config/board)**
+
+The optional `board` adapter (`bin/fm-procevent-board.sh`, with `bin/fm-board.sh` as the direct CLI adapter) watches one self-hosted Vercel Board (`@vercel/board`) channel or thread and wakes firstmate once per matching message or reply.
+It is off unless an operator writes `config/board` and arms a watch, has no default URL, host, channel, or profile, and speaks only to the board the operator named.
+It reads its endpoint from the optional, private, gitignored `config/board`, one `key=value` per line:
+
+- `url=` is required and is the board API's `http` or `https` URL, limited to a host, an optional port, and plain path segments.
+  Credentials, a query string, a fragment, percent-encoding, `=`, and `;` are refused, because the URL reaches the board CLI's command line and diagnostics; keep it free of anything secret.
+  The environment variable `BOARD_URL` overrides `url=` and is validated the same way.
+- `profile=` is optional and is the default profile for `--as` writes and `publish-status`.
+- `channel=` is optional and is the default channel for reads and `publish-status`.
+- `cli=` is optional and is `vb` or `vercel`, preferring that board CLI when both are installed.
+  The environment variable `FM_BOARD_CLI` overrides `cli=` and names an executable used for every board invocation, which is how tests substitute a stub with zero network calls.
+  With neither set, `vb` wins when present and `vercel board` is the fallback.
+
+The config file must not be group- or world-readable, an unknown key is refused, and any credential-shaped key is refused outright: the board CLI owns authentication, so Firstmate never reads, stores, or logs a board credential or token.
+Validation stops safely on a missing or empty URL, a non-http(s) scheme, or any shell metacharacter in the URL, a profile, a channel, a cursor, a label, or an idempotency key.
+
+Arm a watch with `bin/fm-procevent-board.sh arm <name> --channel <channel>` or `bin/fm-procevent-board.sh arm <name> --thread <thread-id>`, with optional `--after <cursor>`, `--mentions <handle>`, `--as <profile>`, and `--timeout <secs>`; `arm` refuses when the board preflight fails.
+Each poll runs one board `wait` from the newest cursor any earlier captured result of the same source reported, so a restarted watch re-reads nothing and a crash before capture re-detects instead of losing the message.
+A poll that matches nothing ends as a `timeout` result, which the adapter declares silent through its `silent` command, so an idle watch never wakes firstmate and the ordinary reconcile restarts it.
+A rate-limited or failed wait ends the watch with one terminal diagnostic result, so an outage wakes firstmate once instead of on every cycle; re-arm after fixing the cause.
+Captured board content is untrusted input: `bin/fm-procevent-board.sh read <result-file>` renders a bounded, control-stripped summary framed as data only, and no board byte is ever executed or treated as instruction or authority.
+
+For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, `reply`, and `publish-status`.
+Posting requires an explicit `--as <profile>`, or an explicit `--as-user` for the board CLI's own user, and refuses a silently unattributed post.
+Message text comes only from `--file <path>` or `--file -` and reaches the board CLI as a file, so `$`, backticks, and `!` in the text are never expanded, and every invocation passes its arguments as an argv array with no `eval`.
+`publish-status` composes only durable home records, redacts private paths and token-shaped strings, prints the exact read-back message id on a real post, and posts nothing under `--dry-run`.
+The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
+
 **Capture and publish results**
 
 This section is the single owner of the runner's operating contract.

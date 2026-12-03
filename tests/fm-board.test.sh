@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# Behavior tests for the Vercel Board CLI adapter (bin/fm-board.sh).
+#
+# Every scenario drives the adapter's public commands against a stub board
+# CLI named through FM_BOARD_CLI and a local fake board API server. No test
+# contacts a real board and no test posts to a real channel.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP_ROOT=$(fm_test_tmproot fm-board-tests)
+
+board() { FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" BOARD_STUB_LOG="$STUB_LOG" BOARD_STUB_POSTED="$STUB_POSTED" BOARD_STUB_WAIT_MODE="${WAIT_MODE:-message}" "$ROOT/bin/fm-board.sh" "$@"; }
+
+# --- stub board CLI -----------------------------------------------------------
+# Behaves like `vercel`: first arg is `board`, then the subcommand. Logs one
+# argv line per invocation and copies any --file payload to $BOARD_STUB_POSTED.
+STUB_DIR="$TMP_ROOT/stubbin"; mkdir -p "$STUB_DIR"
+STUB="$STUB_DIR/fake-vercel"
+cat > "$STUB" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
+[ "${1:-}" = board ] && shift
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case "$cmd" in
+  channels) printf 'fleet/onboarding  3 threads\nconformance  1 threads\n' ;;
+  read)
+    case " $* " in *' --json '*) printf '{"id":436,"author":"tester","text":"read json"}\n' ;;
+      *) printf '#436 tester via tester\n      hello read\n' ;; esac ;;
+  wait)
+    case "${BOARD_STUB_WAIT_MODE:-message}" in
+      timeout) printf 'Nothing matched\n'; exit 1 ;;
+      ratelimit) printf 'HTTP 429 rate limit exceeded\n'; exit 1 ;;
+      error) printf 'connection refused\n'; exit 1 ;;
+      *) printf '#500 boardbot via tester\n      hello from wait\n' ;;
+    esac ;;
+  post|reply)
+    while [ $# -gt 0 ]; do
+      if [ "$1" = --file ]; then cat -- "$2" > "$BOARD_STUB_POSTED"; shift 2; else shift; fi
+    done
+    printf '{"id":"777"}\n' ;;
+  *) printf 'stub: unknown %s\n' "$cmd" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$STUB"
+STUB_LOG="$TMP_ROOT/stub.log"; STUB_POSTED="$TMP_ROOT/posted.txt"
+
+# A vb-style stub: subcommand arrives directly, with no leading `board`.
+VBSTUB="$STUB_DIR/myvb"
+cat > "$VBSTUB" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
+printf 'vb channels ok\n'
+SH
+chmod +x "$VBSTUB"
+
+# --- fake board API for preflight ----------------------------------------------
+API_DIR="$TMP_ROOT/api"; mkdir -p "$API_DIR"
+cat > "$API_DIR/server.py" <<'PY'
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"version":"9.9.9-test"}'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+open(__import__('os').path.join(__import__('sys').argv[1], 'port'), 'w').write(str(s.server_address[1]))
+s.serve_forever()
+PY
+python3 "$API_DIR/server.py" "$API_DIR" >/dev/null 2>&1 &
+for _ in $(seq 1 100); do [ -s "$API_DIR/port" ] && break; sleep 0.05; done
+[ -s "$API_DIR/port" ] || fail "fake board API did not start"
+API_URL="http://127.0.0.1:$(cat "$API_DIR/port")/api/board"
+
+new_home() { TEST_HOME="$TMP_ROOT/h-$1"; mkdir -p "$TEST_HOME/config" "$TEST_HOME/state"; }
+write_config() { printf '%s\n' "$2" > "$TEST_HOME/config/board"; chmod "${3:-600}" "$TEST_HOME/config/board"; }
+
+# --- help -----------------------------------------------------------------------
+TEST_HOME="$TMP_ROOT/h-init"; mkdir -p "$TEST_HOME/config" "$TEST_HOME/state"
+if help=$(board --help 2>&1); then fail "help unexpectedly exited zero"; fi
+assert_contains "$help" "fm-board.sh publish-status" "help names publish-status"
+assert_not_contains "$help" "set -u" "help leaks executable source"
+pass "help renders only the header"
+
+# --- missing and invalid config fails closed --------------------------------------
+new_home noconfig
+if err=$(board preflight 2>&1); then fail "preflight without config unexpectedly succeeded"; fi
+assert_contains "$err" "config/board" "the refusal names the missing config"
+for bad in \
+  'url=' \
+  'url=ftp://board.example/api' \
+  'url=https://user:secret@board.example/api' \
+  'url=https://board.example/api?token=QSECRET1' \
+  'url=https://board.example/api;token=QSECRET1' \
+  'token=QSECRET1' \
+  'url=http://127.0.0.1:1/api
+bogus=1'; do
+  write_config x "$bad"
+  if err=$(board preflight 2>&1); then fail "preflight with [$bad] unexpectedly succeeded"; fi
+  case "$err" in *QSECRET1*) fail "a refused config value was echoed: $err" ;; esac
+done
+write_config x "url=$API_URL"
+chmod 644 "$TEST_HOME/config/board"
+if err=$(board preflight 2>&1); then fail "preflight with a world-readable config unexpectedly succeeded"; fi
+assert_contains "$err" "world-readable" "a world-readable config is refused"
+pass "missing, malformed, credential-bearing, and world-readable configs fail closed"
+
+# --- preflight, channels, read, wait ----------------------------------------------
+write_config x "url=$API_URL
+profile=tester
+channel=fleet/onboarding"
+out=$(board preflight)
+assert_contains "$out" "ok: board API reachable (version 9.9.9-test)" "preflight reports the API version"
+assert_not_contains "$out" "$API_URL" "preflight never prints the board URL"
+: > "$STUB_LOG"
+out=$(board channels fleet)
+assert_contains "$out" "fleet/onboarding" "channels passes through to the CLI"
+assert_grep "board channels fleet --url $API_URL" "$STUB_LOG" "channels reaches the stub as an argv array with the URL"
+out=$(board read fleet/onboarding --after 436 --limit 3)
+assert_contains "$out" "hello read" "read passes through to the CLI"
+assert_grep "board read fleet/onboarding --after 436 --limit 3 --url $API_URL" "$STUB_LOG" "read forwards cursor and limit"
+if err=$(board read 'fleet/../secret' 2>&1); then fail "read with a dot-segment channel unexpectedly succeeded"; fi
+assert_contains "$err" "invalid channel" "a dot-segment channel is refused"
+out=$(WAIT_MODE=timeout board wait fleet/onboarding --timeout 3 2>&1); rc=$?
+expect_code 1 "$rc" "a timed-out wait propagates the CLI exit"
+assert_contains "$out" "Nothing matched" "the wait timeout text passes through"
+pass "preflight, channels, read, and wait work read-only through the stub"
+
+# --- vb-style CLI resolution ---------------------------------------------------------
+: > "$STUB_LOG"
+out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$VBSTUB" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels)
+assert_contains "$out" "vb channels ok" "a vb-style CLI answers channels"
+assert_grep "channels --url $API_URL" "$STUB_LOG" "a vb-style CLI gets the subcommand directly"
+if err=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$TMP_ROOT/no-such-cli" "$ROOT/bin/fm-board.sh" channels 2>&1); then
+  fail "an FM_BOARD_CLI that does not exist unexpectedly succeeded"
+fi
+assert_contains "$err" "FM_BOARD_CLI" "a missing FM_BOARD_CLI is named"
+pass "vb and vercel CLI styles both resolve, and a bad FM_BOARD_CLI fails closed"
+
+# --- posting: attribution, safe stdin text, dry-run ----------------------------------
+: > "$STUB_LOG"; rm -f "$STUB_POSTED"
+if err=$(printf 'hello\n' | board post fleet/onboarding --file - 2>&1); then
+  fail "post without --as unexpectedly succeeded"
+fi
+assert_contains "$err" "--as <profile>" "an unattributed post is refused by name"
+assert_absent "$STUB_POSTED" "a refused post never reaches the board"
+# shellcheck disable=SC2016 # the payload must reach the board unexpanded
+payload='cost is $HOME and `whoami` and !history
+second line $((1+1))'
+out=$(printf '%s' "$payload" | board post fleet/onboarding --as tester --idempotency-key key-1 --label kind=note --file -)
+assert_contains "$out" "id: 777" "post prints the read-back id"
+assert_equals "$payload" "$(cat "$STUB_POSTED")" "stdin text reaches the board byte for byte, unexpanded"
+assert_grep "board post fleet/onboarding --file" "$STUB_LOG" "post reaches the stub"
+assert_grep "--as tester" "$STUB_LOG" "post carries the explicit profile"
+assert_grep "--idempotency-key key-1" "$STUB_LOG" "post carries the idempotency key"
+assert_grep "--label kind=note" "$STUB_LOG" "post carries the label"
+: > "$STUB_LOG"
+out=$(printf 'later\n' | board post fleet/onboarding --as tester --file - --dry-run)
+assert_contains "$out" "dry-run: would post to fleet/onboarding as tester" "dry-run says what would happen"
+[ -s "$STUB_LOG" ] && fail "dry-run invoked the board CLI: $(cat "$STUB_LOG")"
+out=$(printf 'as the user\n' | board post fleet/onboarding --as-user --file -)
+assert_contains "$out" "id: 777" "an explicit --as-user post is attributed to the CLI user"
+out=$(printf 'in thread\n' | board reply 436 --as tester --after 430 --file -)
+assert_contains "$out" "id: 777" "reply prints the read-back id"
+assert_grep "board reply 436 --file" "$STUB_LOG" "reply reaches the stub"
+assert_grep "--after 430" "$STUB_LOG" "reply carries its after cursor"
+if err=$(board reply notanumber --as tester --file - </dev/null 2>&1); then
+  fail "reply with a non-numeric thread unexpectedly succeeded"
+fi
+pass "posting enforces attribution, never expands stdin text, and dry-run posts nothing"
+
+# --- publish-status ---------------------------------------------------------------------
+new_home status
+write_config x "url=$API_URL"
+printf 'kind=ship\nbranch=fm/demo-one\nworktree=%s/private/path\n' "$TEST_HOME" > "$TEST_HOME/state/demo-one.meta"
+printf 'kind=scout\nbranch=fm/demo-two\n' > "$TEST_HOME/state/demo-two.meta"
+: > "$STUB_LOG"
+out=$(board publish-status fleet/onboarding --as tester --dry-run)
+assert_contains "$out" "Firstmate home status snapshot" "publish-status composes a snapshot"
+assert_contains "$out" "tasks recorded: 2" "publish-status counts durable task records"
+assert_contains "$out" "demo-one" "publish-status names recorded tasks"
+assert_not_contains "$out" "$TEST_HOME" "publish-status redacts private home paths"
+assert_not_contains "$out" "private/path" "publish-status never leaks a worktree path"
+assert_contains "$out" "dry-run: would publish-status to fleet/onboarding as tester" "publish-status dry-run says what would happen"
+[ -s "$STUB_LOG" ] && fail "publish-status dry-run invoked the board CLI"
+out=$(board publish-status fleet/onboarding --as tester)
+assert_contains "$out" "id: 777" "publish-status prints the read-back id on a real post"
+assert_grep "kind=ship" "$STUB_POSTED" "the posted snapshot carries the durable facts"
+pass "publish-status is factual, redacted, dry-run safe, and prints its read-back id"
+
+printf 'fm-board: all scenarios passed\n'
