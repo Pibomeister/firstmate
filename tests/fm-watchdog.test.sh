@@ -8691,6 +8691,32 @@ run_wd_sw_inrun() {  # <offset-secs> [run-interval]
   run_wd_sw_inrun_bin "$WD" "$@"
 }
 
+# Real cmd_run: PATH sleep logs argv then SIGTERM the parent so the loop ends.
+run_wd_sw_cmd_run() {  # <script> <offset-secs> [run-args...]
+  local script=$1 off=$2 dir
+  shift 2
+  dir=$TMP_ROOT/wd-run-$CASE_N-$RANDOM
+  mkdir -p "$dir"
+  WD_SLEEP_LOG=$dir/sleep.log
+  WD_RUN_ERR=$dir/err
+  : > "$WD_SLEEP_LOG"
+  cat > "$dir/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$WD_SLEEP_LOG"
+kill -s TERM "\$PPID"
+exit 0
+SH
+  chmod +x "$dir/sleep"
+  timeout 30 env PATH="$dir:$PATH" FM_TEST_SEAM=1 \
+    FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" \
+    FM_WD_TEST_TURN="${FM_WD_TEST_TURN:-0}" \
+    FM_WD_NOW=$((BASE + off)) FM_HOME="$H" \
+    FM_ESCALATE_DELIVER="${FM_ESCALATE_DELIVER:-true}" \
+    FM_WD_ESCALATE_LOG="${FM_WD_ESCALATE_LOG:-$(sw_escalate_log)}" \
+    bash "$script" run "$@" >"$dir/out" 2>"$WD_RUN_ERR"
+  WD_RUN_RC=$?
+}
+
 sw_arm() {  # pending then empty at offsets 0 and 1, turn 0
   FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
     || fail "the pending composer pass failed"
@@ -9127,6 +9153,79 @@ test_input_swallowed_zero_interval_does_not_disable_arming() {
     || fail "interval 0 aborted on the empty pass"
   assert_present "$(sw_episode)" "interval 0 disabled arming"
   pass "interval 0 does not disable arming"
+}
+
+test_input_swallowed_cmd_run_honors_raw_interval() {
+  local n
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "cmd_run 600 pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 241 --interval 600
+  [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 600 exited $WD_RUN_RC"
+  assert_equals 600 "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 600 did not sleep 600"
+  assert_no_grep 'fell back' "$WD_RUN_ERR" "cmd_run --interval 600 fell back the cap"
+  assert_present "$(sw_episode)" "cmd_run --interval 600 still did not arm at 241s"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 0 "$n" "cmd_run --interval 600 expired inside the bound"
+
+  make_home $'Captain session\n> '
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "cmd_run 08 pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 1 --interval 08
+  [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 08 exited $WD_RUN_RC"
+  assert_equals 08 "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 08 did not sleep 08"
+  assert_present "$(sw_episode)" "cmd_run --interval 08 did not arm a 1s gap"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "cmd_run 0 pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 1 --interval 0
+  [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 0 exited $WD_RUN_RC"
+  assert_equals 0 "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 0 did not sleep 0"
+  assert_grep 'fell back' "$WD_RUN_ERR" "cmd_run --interval 0 did not fall back the cap"
+  assert_present "$(sw_episode)" "cmd_run --interval 0 disabled arming"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "cmd_run 0.5 pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 1 --interval 0.5
+  [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 0.5 exited $WD_RUN_RC"
+  assert_equals 0.5 "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 0.5 did not sleep 0.5"
+  assert_grep 'fell back' "$WD_RUN_ERR" "cmd_run --interval 0.5 did not fall back the cap"
+  assert_present "$(sw_episode)" "cmd_run --interval 0.5 disabled arming"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "cmd_run 30s pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 1 --interval 30s
+  [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 30s exited $WD_RUN_RC"
+  assert_equals 30s "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 30s did not sleep 30s"
+  assert_grep 'fell back' "$WD_RUN_ERR" "cmd_run --interval 30s did not fall back the cap"
+  assert_present "$(sw_episode)" "cmd_run --interval 30s disabled arming"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 0 --interval
+  [ "$WD_RUN_RC" -ne 0 ] || fail "cmd_run --interval with no value still ran"
+  [ ! -s "$WD_SLEEP_LOG" ] || fail "cmd_run --interval with no value still slept"
+  pass "cmd_run sleeps the raw --interval and validates only the swallow cap"
 }
 
 test_input_swallowed_first_observation_at_2x() {
@@ -9907,6 +10006,46 @@ p.write_text(t.replace(old, """    interval=${WD_RUN_INTERVAL:-$(cfgi interval-s
   assert_absent "$(sw_episode)" \
     "reverting interval 0 validation still armed"
 
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    sleep_for=${2:?--interval needs seconds}
+"""
+new = """    sleep_for=$(wd_pass_interval_secs "${2:?--interval needs seconds}") || sleep_for=120
+"""
+if old not in t:
+    raise SystemExit("parent-shell --interval check missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$patched" 0 --interval
+  [ -s "$WD_SLEEP_LOG" ] || fail "reverting the missing --interval check still aborted"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    sleep "$sleep_for"
+"""
+new = """    sleep "${WD_RUN_INTERVAL:-120}"
+"""
+if old not in t:
+    raise SystemExit("raw sleep argument missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "revert raw-sleep pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$patched" 1 --interval 30s
+  assert_equals 120 "$(cat "$WD_SLEEP_LOG")" \
+    "reverting raw sleep still passed 30s through"
+
   pass "each input-swallowed behavior change fails on a patched revert"
 }
 
@@ -10175,6 +10314,7 @@ fm_test_run \
   test_input_swallowed_once_ignores_inherited_interval \
   test_input_swallowed_leading_zero_interval_does_not_abort \
   test_input_swallowed_zero_interval_does_not_disable_arming \
+  test_input_swallowed_cmd_run_honors_raw_interval \
   test_input_swallowed_first_observation_at_2x \
   test_input_swallowed_late_turn_is_not_in_bound \
   test_input_swallowed_future_accepted_at_is_dropped \

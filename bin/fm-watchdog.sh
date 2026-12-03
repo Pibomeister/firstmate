@@ -3,6 +3,9 @@
 #
 # Usage: FM_HOME=<owner-home> fm-watchdog.sh <command>
 #   run [--interval <secs>]       Foreground loop for launchd or systemd; one instance.
+#                                 --interval is passed to sleep as written. The
+#                                 swallow cap uses it only when it is a 1-6 digit
+#                                 positive integer; otherwise interval-secs.
 #   once [--dry-run] [--home <path>]
 #                                 One scan and action pass, then rewrite the status file.
 #   scan [--home <path>]          One observation pass; prints each subject and its workers' dialog reads; no action.
@@ -65,8 +68,9 @@
 #                                future-stamp or disagreement drop does not.
 #                                A pending snapshot older than twice the
 #                                effective pass interval (a 1-6 digit
-#                                run --interval, else interval-secs) does
-#                                not arm. A page needs a
+#                                run --interval for the swallow cap, else
+#                                interval-secs; sleep still gets --interval
+#                                as written) does not arm. A page needs a
 #                                turn-capable source (transcript mtime,
 #                                busy-state, or turn-ended). Wake-ack and
 #                                session-lock do not count. Backends outside
@@ -3404,7 +3408,8 @@ wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
 # bound-expired-twice reports cleared. A last/expired_at
 # disagreement or future stamp drops with no report.
 # A pending snapshot older than twice the effective pass interval
-# (a 1-6 digit run --interval, else interval-secs) does not arm.
+# (a 1-6 digit run --interval for the swallow cap, else interval-secs;
+# sleep still gets --interval as written) does not arm.
 # Every wd_subjects entry is eligible, including second-mate homes.
 wd_pass_interval_secs() {  # <value>
   local n
@@ -3703,18 +3708,23 @@ cmd_scan() {
 }
 
 cmd_run() {
-  local interval
+  local sleep_for cap
   if [ "${1:-}" = --interval ]; then
-    interval=$(wd_pass_interval_secs "${2:?--interval needs seconds}") || interval=
+    sleep_for=${2:?--interval needs seconds}
+    if cap=$(wd_pass_interval_secs "$sleep_for"); then
+      WD_RUN_INTERVAL=$cap
+    else
+      echo "fm-watchdog: input-swallowed cap fell back; --interval ${sleep_for} is not a 1-6 digit positive integer" >&2
+    fi
+  else
+    sleep_for=$(cfgi interval-secs 120)
   fi
-  [ -n "${interval:-}" ] || interval=$(wd_effective_pass_interval)
-  WD_RUN_INTERVAL=$interval
   mkdir -p "$WD"
   fm_lock_try_acquire "$WD/.run.lock" || { echo "fm-watchdog: another watchdog already runs for $OWNER_HOME"; exit 0; }
   trap 'fm_lock_release "$WD/.run.lock"; exit 0' INT TERM HUP
   while :; do
     wd_once || true
-    sleep "$interval"
+    sleep "$sleep_for"
   done
 }
 

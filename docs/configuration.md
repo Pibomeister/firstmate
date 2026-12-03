@@ -1113,6 +1113,8 @@ With no turn-capable source the result is `unknown` and nothing pages.
 Composer pending then empty is the accept proxy.
 The accept stamp is that previous pending observation.
 The cap is twice the effective pass interval: `run --interval` when that value is a 1-6 digit positive integer, otherwise `interval-secs` (default 120).
+That integer-only rule governs the swallow cap, not sleep.
+`run --interval` is passed to sleep as written.
 Detection needs the real cadence, sleep plus pass duration, to stay under that cap.
 A slower cadence does not arm, which is a missed page, never a false page.
 A transient unreadable lock or session file on one pass drops an expired episode and its pending second-expiry page.
