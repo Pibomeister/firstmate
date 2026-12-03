@@ -661,6 +661,46 @@ test_budget_directory_at_budget_file() {
   pass 'a directory at the budget path idles, pages once, and rate-limits the persist message'
 }
 
+test_budget_directory_healthy_does_not_storm() {
+  local home arm extra_arm pages1 pages2 cleared1 cleared2
+  home=$(make_case budget-dir-healthy)
+  mkdir -p "$home/config" "$home/state/.monitor-watchdog-budget"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  wait_healthy "$home" >/dev/null \
+    || fail "independent arm did not start a watcher"
+  start_budget_owner "$home" "$arm"
+  sleep 2
+  pages1=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  cleared1=$(grep -c 'state=cleared' "$home/escalate.log" 2>/dev/null || true)
+  sleep 3
+  pages2=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  cleared2=$(grep -c 'state=cleared' "$home/escalate.log" 2>/dev/null || true)
+  stop_owner
+  kill -TERM "$extra_arm" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  pages1=${pages1:-0}
+  pages2=${pages2:-0}
+  cleared1=${cleared1:-0}
+  cleared2=${cleared2:-0}
+  [ "$pages2" -eq "$pages1" ] \
+    || fail "directory plus healthy watcher grew pages $pages1 to $pages2 log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  [ "$cleared2" -eq "$cleared1" ] \
+    || fail "directory plus healthy watcher grew cleared $cleared1 to $cleared2 log=$(cat "$home/escalate.log")"
+  [ "$pages2" -le 1 ] \
+    || fail "directory plus healthy watcher pages=$pages2 log=$(cat "$home/escalate.log")"
+  [ "$cleared2" -le 1 ] \
+    || fail "directory plus healthy watcher cleared=$cleared2 log=$(cat "$home/escalate.log")"
+  pass 'a directory at the budget path with a healthy watcher does not page or clear every pass'
+}
+
 test_budget_save_failure_holds() {
   local home arm got pages
   home=$(make_case budget-save-fail)
@@ -1005,6 +1045,7 @@ case "${1:-all}" in
   budget-window) test_budget_window_expiry_resets ;;
   budget-fail-closed) test_budget_corrupt_and_unwritable_fail_closed ;;
   budget-dir-budget) test_budget_directory_at_budget_file ;;
+  budget-dir-healthy) test_budget_directory_healthy_does_not_storm ;;
   budget-save-fail) test_budget_save_failure_holds ;;
   budget-two-exhaust) test_budget_two_exhaustions_page_twice ;;
   budget-hold-then-exhaust) test_budget_hold_then_exhaust_still_pages ;;
@@ -1039,6 +1080,7 @@ case "${1:-all}" in
     test_budget_window_expiry_resets
     test_budget_corrupt_and_unwritable_fail_closed
     test_budget_directory_at_budget_file
+    test_budget_directory_healthy_does_not_storm
     test_budget_save_failure_holds
     test_budget_two_exhaustions_page_twice
     test_budget_hold_then_exhaust_still_pages

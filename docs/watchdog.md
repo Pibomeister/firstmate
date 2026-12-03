@@ -102,6 +102,7 @@ The budget file survives a service relaunch.
 A corrupt budget file is treated as exhausted (`reason=corrupt`), pages once, and idles until the marker expires or a healthy watcher appears, unless a healthy watcher is already present, in which case the file is dropped with no page.
 A save or marker write failure, including a directory at the budget path or the marker path, idles on an in-process hold, pages once per hold, prints at most once per 60 seconds, and clears that hold on a healthy watcher or a process restart.
 A healthy watcher reports `cleared` when that hold had paged.
+A directory at the budget path with a healthy watcher does not hold or page.
 
 When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
 A transition is compared against the last reported health-verdict state in the incident ledger, so a failed append retries on the next pass.
