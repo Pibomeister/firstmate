@@ -6832,11 +6832,36 @@ kimi_wait_for_ready() {
   return 1
 }
 
+# Kimi echoes a submitted message as a transcript row opening with its user
+# glyph: `✨` (U+2728) before 2.8 and `❯` (U+276F) on 2.8.1. `✦` (U+2726),
+# which 2.8 draws on its notices, is accepted as well; it is safe because a
+# notice row never continues with the pointer text. The context cell
+# stays at 0% until the whole turn ends, so on 2.8 the echo is the only
+# signal inside the delivery window. A pane whose agent exited to a shell
+# with a `❯` prompt shows the pointer the same way, and the shared classifier
+# reads that prompt as an empty composer, so the echo counts only above a row
+# that is Kimi's own anchored context cell (FM_COMPOSER_KIMI_CONTEXT_RE_DEFAULT
+# in bin/fm-composer-lib.sh), which a dead shell never draws below it.
+kimi_pane_echoes_pointer() { # <plain-pane-capture>
+  local line echoed=0 echo_re ctx_re=${FM_COMPOSER_KIMI_CONTEXT_RE:-${FM_COMPOSER_KIMI_CONTEXT_RE_DEFAULT:-}}
+  echo_re='^[[:space:]]*(✨|✦|❯)[[:space:]]+Read the brief at'
+  [ -n "$ctx_re" ] || return 1
+  while IFS= read -r line; do
+    if [[ $line =~ $echo_re ]]; then
+      echoed=1
+    elif [ "$echoed" -eq 1 ] && [[ $line =~ $ctx_re ]]; then
+      return 0
+    fi
+  done <<EOF
+$1
+EOF
+  return 1
+}
+
 kimi_delivery_is_confirmed() { # <plain-pane-capture>
   local pane=$1
   kimi_composer_is_empty || return 1
-  if { printf '%s\n' "$pane" | grep -Fq '✨' &&
-    printf '%s\n' "$pane" | grep -Fq 'Read the brief at'; } ||
+  if kimi_pane_echoes_pointer "$pane" ||
     printf '%s\n' "$pane" |
     grep -qiE 'context:[[:space:]]*(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*([.][0-9]+)?)[[:space:]]*%'; then
     return 0

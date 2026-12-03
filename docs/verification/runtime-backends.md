@@ -1371,6 +1371,45 @@ fm-kimi-turnend-hook: install Python 3.11 or newer (for example "uv python insta
 The [Kimi folder-prompt live guard](#kimi-folder-prompt) refreshes trust-dialog recognition after a Kimi upgrade without model tokens or credentials.
 Rerun the scout spawn above to refresh the complete spawn and installer evidence.
 
+### 2026-12-02 Kimi Code CLI 2.8 echoed pointer and wrapped footer
+
+Verified on 2026-12-02 on macOS arm64.
+A Kimi Code CLI 2.8.0 spawn on Herdr passed readiness and then failed with `kimi brief pointer delivery was not confirmed`.
+Its 54-column visible pane, recorded before submission, carried a `✦` (U+2726) model notice and a footer whose context cell wrapped onto its own row below the cut status row.
+The shared composer classifier reads that pane `empty` on every backend profile.
+
+Kimi Code CLI 2.8.1 (`kimi --version` prints `2.8.1`) was then driven in a private tmux 3.6a server at 54x24, from a scratch directory, with a brief that asked only for the reply `OK`:
+
+```text
+$ tmux -L <private> new-session -d -s p -x 54 -y 24 -c <scratch-dir> "kimi --auto"
+$ tmux -L <private> send-keys -t p Enter        # once, on the folder prompt
+$ tmux -L <private> send-keys -t p -l "Read the brief at <brief> and follow it exactly."
+$ tmux -L <private> send-keys -t p Enter
+$ tmux -L <private> capture-pane -p -t p        # every 0.5 seconds
+```
+
+One second after Enter, the pane showed:
+
+```text
+ ❯ Read the brief at
+   /Users/<user>/orca/projects/firstmate/data/
+   ...
+  🌑
+ ╭──────────────────────────────────────────────────╮
+ │ >                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  K2.8 Preview thinking: max  …/fm-kimi-28…
+                                   context: 0% (0/1M)
+```
+
+The echoed message opens with `❯` (U+276F), not the `✨` (U+2728) that delivery confirmation had required.
+The context cell stayed at `0%` until the turn ended 7 seconds later, when it read `context: 4% (35k/1M)`.
+About a second after Enter, Kimi printed its loaded skill list, which pushed the echo above a 24-row viewport, so the delivery read must include scrollback: Herdr's `pane read --source recent` and tmux's history capture both do.
+A shell left behind by an exited agent with a `❯` prompt also reads `empty` to the shared classifier, so `kimi_pane_echoes_pointer` in [fm-spawn.sh](../../bin/fm-spawn.sh) counts an echo only above Kimi's own anchored context cell.
+`tests/captures/kimi-code-2.8/README.md` owns the recorded frames.
+`test_matrix_kimi_280_wrapped_footer_frames` in `tests/fm-composer-lib.test.sh` and the `test_kimi_280_*` cases in `tests/fm-kimi-harness.test.sh` replay them.
+The live probe submits a prompt, so it is not part of a token-free guard: rerun it after a Kimi upgrade to refresh this evidence.
+
 ### 2026-10-14 opencode 1.19.0 de-emphasised mode/footer row in the left-bar composer
 
 Verified on 2026-10-14 on macOS arm64 against an installed opencode 1.19.0 running as a Firstmate worker in a tmux 3.6a pane, read through `fm_tmux_composer_state` (`bin/fm-tmux-lib.sh`) with the tmux capability descriptor (`styled=1`, `cursor=1`, `identity=1`, `rows=0`).
