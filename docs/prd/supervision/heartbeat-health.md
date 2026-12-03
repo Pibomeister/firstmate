@@ -76,7 +76,8 @@ Any requirement on that loop is a dependency to confirm with its owner, not a cl
 - HB-14: The outer guard restarts under a budget with backoff.
 - The budget persists in the state marker `state/.monitor-watchdog-budget`, with `count` and `window_start`, so a service relaunch never resets it.
 - Exhaustion reports `budget-exhausted` first, then writes `state/.monitor-watchdog-escalated`; a marker with no budget file expires from `at=` after 7200 seconds.
-- A corrupt budget file is exhausted with `reason=corrupt` and one page.
+- A corrupt budget file is exhausted with `reason=corrupt` and one page, unless a healthy watcher is already present.
+- A save or marker write failure idles on an in-process hold, pages once per process, and rate-limits the message; a healthy watcher or a restart clears the hold.
 - HB-15: Each layer is checked by exactly one layer above it, in the chain monitor unit, then watcher arm, then heartbeat, then watchdog.
 - `bin/fm-watchdog.sh` runs `fm-monitor-watchdog.sh manager-status` on each pass and folds a missing or disabled unit into `unknown` with the layer named.
 - When the watchdog is absent, session start runs the same check once.
@@ -194,5 +195,5 @@ No savings figure is stated until both windows exist.
 
 Status: FINAL.
 HB-14 is present in `bin/fm-monitor-watchdog.sh` when `config/monitor-watchdog` has `restart-budget=on` (default off).
-The first arm is free, five delayed re-arms run, report happens before the marker, and a corrupt budget file is exhausted.
+The first arm is free, five delayed re-arms run, report happens before the marker, and a persist failure idles in-process with one page.
 Every BLOCKING finding from both Stage 2 reviews and the FINAL opus-5-5 review is closed above.

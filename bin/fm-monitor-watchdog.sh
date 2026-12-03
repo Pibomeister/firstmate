@@ -15,10 +15,14 @@
 # and then write state/.monitor-watchdog-escalated (at= and reason=). A failed
 # send is not retried. A marker with no budget file expires from its at= after
 # 7200 seconds. budget_reset reports cleared, then removes the marker, then the
-# budget file. A corrupt budget file is exhausted with reason=corrupt. An
-# unwritable budget or marker prints at most once per 60 seconds and does not
-# re-arm. FM_TEST_SEAM=1 skips the backoff sleep unless FM_BUDGET_TEST_DELAY is
-# set. FM_NOW pins fm_now under that seam.
+# budget file. A corrupt budget file is exhausted with reason=corrupt unless a
+# healthy watcher is already present, in which case the file is dropped with no
+# page. A save or marker write failure sets an in-process hold: the guard idles,
+# pages once per process, prints at most once per 60 seconds, and clears the
+# hold on a healthy watcher or a process restart. A directory at the marker path
+# is a write failure. now < window_start does not expire the window. FM_TEST_SEAM=1
+# skips the backoff sleep unless FM_BUDGET_TEST_DELAY is set. FM_NOW pins fm_now
+# under that seam.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,6 +50,8 @@ BUDGET_COUNT=0
 BUDGET_WINDOW_START=
 BUDGET_NOTE_AT=0
 BUDGET_NOTE_MSG=
+BUDGET_HOLD=
+BUDGET_HOLD_PAGED=
 CHILD=
 SLEEP_PID=
 CAPTURE=
@@ -258,34 +264,42 @@ budget_load() {
   BUDGET_WINDOW_START=$window_start
 }
 
+budget_hold() {
+  local msg=${1:-watchdog: cannot persist restart budget}
+  BUDGET_HOLD=persist-failed
+  budget_note "$msg" rate
+  if [ "$BUDGET_HOLD_PAGED" = 1 ]; then
+    return 0
+  fi
+  BUDGET_HOLD_PAGED=1
+  budget_report budget-exhausted "monitor restart budget persist failed for $FM_HOME" || true
+}
+
 budget_save() {
   local tmp
-  if [ -e "$BUDGET" ] && [ ! -f "$BUDGET" ]; then
-    budget_note 'watchdog: cannot persist restart budget' rate
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_BUDGET_SAVE_FAIL:-}" = 1 ]; then
     return 1
   fi
-  tmp=$(mktemp "$STATE/.monitor-watchdog-budget.XXXXXX") || {
-    budget_note 'watchdog: cannot persist restart budget' rate
+  if [ -e "$BUDGET" ] && [ ! -f "$BUDGET" ]; then
     return 1
-  }
+  fi
+  tmp=$(mktemp "$STATE/.monitor-watchdog-budget.XXXXXX") || return 1
   if ! printf 'count=%s\nwindow_start=%s\n' "$1" "$2" > "$tmp" \
     || ! mv -f -- "$tmp" "$BUDGET" || [ ! -f "$BUDGET" ]; then
     rm -f -- "$tmp"
-    budget_note 'watchdog: cannot persist restart budget' rate
     return 1
   fi
 }
 
 budget_write_marker() {
   local now=$1 reason=$2 tmp
-  tmp=$(mktemp "$STATE/.monitor-watchdog-escalated.XXXXXX") || {
-    budget_note 'watchdog: cannot persist restart-budget marker' rate
+  if [ -d "$ESCALATED" ]; then
     return 1
-  }
+  fi
+  tmp=$(mktemp "$STATE/.monitor-watchdog-escalated.XXXXXX") || return 1
   if ! printf 'at=%s\nreason=%s\n' "$now" "$reason" > "$tmp" \
-    || ! mv -f -- "$tmp" "$ESCALATED"; then
+    || ! mv -f -- "$tmp" "$ESCALATED" || [ ! -f "$ESCALATED" ]; then
     rm -f -- "$tmp"
-    budget_note 'watchdog: cannot persist restart-budget marker' rate
     return 1
   fi
 }
@@ -323,6 +337,7 @@ budget_report() {
 }
 
 budget_reset() {
+  BUDGET_HOLD=
   if [ -f "$ESCALATED" ]; then
     if ! budget_report cleared; then
       budget_note 'watchdog: could not close restart-budget incident' rate
@@ -340,7 +355,10 @@ budget_window_elapsed() {
   now=$(fm_now) || return 1
   now=$(budget_uint "$now") || return 1
   start=$(budget_uint "$1") || return 0
-  [ "$now" -lt "$start" ] || [ $((now - start)) -ge "$BUDGET_WINDOW_SECS" ]
+  if [ "$now" -lt "$start" ]; then
+    return 1
+  fi
+  [ $((now - start)) -ge "$BUDGET_WINDOW_SECS" ]
 }
 
 budget_expire_if_needed() {
@@ -366,21 +384,27 @@ budget_exhaust() {
   fi
   now=$(fm_now) || now=0
   now=$(budget_uint "$now") || now=0
-  case "$reason" in
-    corrupt)
-      budget_note 'watchdog: budget file corrupt' once
-      budget_report budget-exhausted "monitor restart budget corrupt for $FM_HOME" || true
-      ;;
-    *)
-      echo 'watchdog: restart budget exhausted' >&2
-      budget_report budget-exhausted "monitor restart budget exhausted for $FM_HOME" || true
-      ;;
-  esac
+  if [ "$BUDGET_HOLD_PAGED" != 1 ]; then
+    case "$reason" in
+      corrupt)
+        budget_note 'watchdog: budget file corrupt' once
+        budget_report budget-exhausted "monitor restart budget corrupt for $FM_HOME" || true
+        ;;
+      *)
+        echo 'watchdog: restart budget exhausted' >&2
+        budget_report budget-exhausted "monitor restart budget exhausted for $FM_HOME" || true
+        ;;
+    esac
+    BUDGET_HOLD_PAGED=1
+  fi
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_BUDGET_CRASH_AT:-}" = after-report ]; then
     echo 'watchdog: crash after exhaustion report' >&2
     exit 1
   fi
-  budget_write_marker "$now" "$reason"
+  if ! budget_write_marker "$now" "$reason"; then
+    budget_hold 'watchdog: cannot persist restart-budget marker'
+    return 1
+  fi
 }
 
 budget_backoff_wait() {
@@ -413,6 +437,14 @@ budget_backoff_wait() {
 budget_should_arm() {
   local rc=0
   budget_enabled || return 0
+  if [ -n "$BUDGET_HOLD" ]; then
+    if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
+      BUDGET_HOLD=
+    else
+      budget_note 'watchdog: cannot persist restart budget' rate
+      return 1
+    fi
+  fi
   if [ -f "$ESCALATED" ] \
     && fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
     budget_reset || return 1
@@ -424,6 +456,16 @@ budget_should_arm() {
       return 1
       ;;
     2)
+      if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
+        if [ -f "$ESCALATED" ]; then
+          budget_reset || return 1
+        else
+          rm -f -- "$BUDGET"
+          BUDGET_COUNT=0
+          BUDGET_WINDOW_START=
+        fi
+        return 0
+      fi
       if [ -f "$ESCALATED" ]; then
         budget_expire_if_needed || return 1
       else
@@ -463,7 +505,10 @@ budget_after_unhealthy() {
   now=$(budget_uint "$now") || return 1
   window_start=${BUDGET_WINDOW_START:-$now}
   new_count=$((BUDGET_COUNT + 1))
-  budget_save "$new_count" "$window_start" || return 1
+  if ! budget_save "$new_count" "$window_start"; then
+    budget_hold
+    return 1
+  fi
   printf 'watchdog: restart backoff %ss\n' "$delay" >&2
   budget_backoff_wait "$delay"
 }
