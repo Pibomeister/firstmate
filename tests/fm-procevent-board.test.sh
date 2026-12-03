@@ -46,6 +46,8 @@ case "$cmd" in
         printf 'Vercel CLI 1.2.3\nconnection refused\n' >&2
         exit 1 ;;
       hang) sleep 30; exit 1 ;;
+      secretstderr) printf '%s\n' "${BOARD_STUB_SECRET-}" >&2; exit 1 ;;
+      secretjson) jq -cn --arg m "${BOARD_STUB_SECRET-}" '{error:{message:$m}}'; exit 1 ;;
       error) printf 'wait failed for %s: connection refused\n' "$target"; exit 1 ;;
       banner)
         printf 'Vercel CLI 1.2.3\nA new release is available.\n' >&2
@@ -168,8 +170,9 @@ pass "poll classifies message, reply, timeout, rate-limited, error, and unknown"
 # --- TERM during wait leaves no capture files ----------------------------------------------
 WAIT_TMP="$TMP_ROOT/term-tmp"
 mkdir -p "$WAIT_TMP"
-WAIT_MODE=hang TMPDIR="$WAIT_TMP" FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" \
+TMPDIR="$WAIT_TMP" FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" \
   BOARD_STUB_LOG="$STUB_LOG" BOARD_STUB_WAIT_MODE=hang \
+  perl -e 'setpgrp(0, 0) or exit 125; exec @ARGV' \
   "$ROOT/bin/fm-procevent-board.sh" poll --channel fleet/onboarding --timeout 5 &
 poll_pid=$!
 saw_capture=0
@@ -181,12 +184,46 @@ for _ in $(seq 1 50); do
   kill -0 "$poll_pid" 2>/dev/null || break
   sleep 0.05
 done
-[ "$saw_capture" -eq 1 ] || { kill -TERM "$poll_pid" 2>/dev/null || true; fail "a blocking wait never created capture files"; }
-kill -TERM "$poll_pid" 2>/dev/null || true
+[ "$saw_capture" -eq 1 ] || { kill -TERM -- "-$poll_pid" 2>/dev/null || true; fail "a blocking wait never created capture files"; }
+pgid=$(ps -o pgid= -p "$poll_pid" 2>/dev/null | tr -d '[:space:]')
+[ "$pgid" = "$poll_pid" ] || { kill -TERM -- "-$poll_pid" 2>/dev/null || true; fail "poll is not a process group leader"; }
+kill -TERM -- "-$poll_pid" 2>/dev/null || true
 wait "$poll_pid" 2>/dev/null || true
 leftover=$(find "$WAIT_TMP" -name 'fm-board-wait.*' -print 2>/dev/null || true)
 [ -z "$leftover" ] || fail "TERM left wait capture files: $leftover"
 pass "TERM during wait leaves no wait capture files"
+
+# --- terminal reasons redact secret-shaped text --------------------------------------------
+# Each secret is short except the opaque 24-char run, so a later 24+ mask cannot
+# hide a failure of the named key or header form.
+while IFS='|' read -r label secret line; do
+  [ -n "$label" ] || continue
+  for path in stderr json; do
+    : > "$STUB_LOG"
+    if [ "$path" = stderr ]; then
+      out=$(BOARD_STUB_SECRET="$line" WAIT_MODE=secretstderr pb poll --channel fleet/onboarding --timeout 5)
+    else
+      out=$(BOARD_STUB_SECRET="$line" WAIT_MODE=secretjson pb poll --channel fleet/onboarding --timeout 5)
+    fi
+    printf '%s\n' "$out" > "$TMP_ROOT/secret-$label-$path.result"
+    assert_equals "error" "$(pb classify "$TMP_ROOT/secret-$label-$path.result")" \
+      "$label via $path is a terminal error"
+    assert_not_contains "$out" "$secret" "$label via $path omits the secret from the result"
+    assert_contains "$out" "wait failed" "$label via $path keeps the non-secret prefix"
+  done
+done <<'SHAPES'
+eq-token|z8Q2m|wait failed token=z8Q2m
+hdr-apikey|k4Wp9|wait failed api_key: k4Wp9
+auth-token|t7Hn3|wait failed Authorization: Token t7Hn3
+auth-basic|b9Lc1|wait failed Authorization: Basic b9Lc1
+lc-bearer|r5Yv8|wait failed bearer r5Yv8
+cookie|c3Xm6|wait failed Cookie: a=c3Xm6
+opaque|AbCdEfGhIjKlMnOpQrStUvWx|wait failed AbCdEfGhIjKlMnOpQrStUvWx
+SHAPES
+out=$(WAIT_MODE=error pb poll --channel fleet/room-429 --timeout 5)
+assert_contains "$out" "connection refused" "ordinary error text stays readable"
+assert_contains "$out" "room-429" "a channel name is not treated as a secret"
+pass "terminal reasons redact secret-shaped text and keep ordinary error text"
 
 # --- cursor continuity from captured results of exactly the same scope -------------------
 mkdir -p "$TEST_HOME/state/procevent-inbox"
