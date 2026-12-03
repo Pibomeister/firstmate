@@ -77,7 +77,7 @@ Any requirement on that loop is a dependency to confirm with its owner, not a cl
 - The budget persists in the state marker `state/.monitor-watchdog-budget`, with `count` and `window_start`, so a service relaunch never resets it.
 - Exhaustion reports `budget-exhausted` first, then writes `state/.monitor-watchdog-escalated`; a marker with no budget file expires from `at=` after 7200 seconds.
 - A corrupt budget file is exhausted with `reason=corrupt` and one page, unless a healthy watcher is already present.
-- A save or marker write failure idles on an in-process hold, pages once per process, and rate-limits the message; a healthy watcher or a restart clears the hold.
+- A save or marker write failure idles on an in-process hold, pages once per hold, and rate-limits the message; a healthy watcher or a restart clears the hold, and a healthy watcher reports `cleared` when that hold had paged.
 - HB-15: Each layer is checked by exactly one layer above it, in the chain monitor unit, then watcher arm, then heartbeat, then watchdog.
 - `bin/fm-watchdog.sh` runs `fm-monitor-watchdog.sh manager-status` on each pass and folds a missing or disabled unit into `unknown` with the layer named.
 - When the watchdog is absent, session start runs the same check once.

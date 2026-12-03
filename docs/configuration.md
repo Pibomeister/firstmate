@@ -1101,7 +1101,8 @@ Absent file or any other value keeps the uncapped one-second re-arm loop.
 The first arm is free, then five delayed re-arms, then one `budget-exhausted` report before the marker.
 A failed send is not retried.
 A corrupt budget file is exhausted with `reason=corrupt` unless a healthy watcher is already present.
-A save or marker write failure idles on an in-process hold, pages once per process, and rate-limits the message.
+A save or marker write failure, including a directory at the budget path, idles on an in-process hold, pages once per hold, and rate-limits the message.
+A healthy watcher reports `cleared` when that hold had paged.
 A marker with no budget file expires from `at=` after 7200 seconds.
 [`watchdog.md`](watchdog.md) summarizes the operator-visible loop.
 The script header in [`bin/fm-monitor-watchdog.sh`](../bin/fm-monitor-watchdog.sh) owns the delays, window, state files, and escalation path.
