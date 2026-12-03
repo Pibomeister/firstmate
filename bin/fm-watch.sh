@@ -5330,6 +5330,7 @@ pr_poll_publish_release() {
 
 watcher_cleanup() {
   local cleanup_status=0 owns_lock=0 transition=release-lock
+  fm_lock_release "$WATCH_LOCK.steal"
   pr_poll_publish_release || cleanup_status=1
   pr_poll_control_release || cleanup_status=1
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "${WATCHER_PID:-}" ]; then
@@ -5410,12 +5411,41 @@ while ! fm_lock_try_acquire "$WATCH_LOCK" "$STARTUP_LOCK_BOUND"; do
   fi
   exit 0
 done
+if ! fm_lock_acquire_wait_max "$WATCH_LOCK.steal" "$STARTUP_LOCK_BOUND"; then
+  echo "watcher: FAILED - could not serialize pid identity publication"
+  exit 1
+fi
+if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" != "$WATCHER_PID" ]; then
+  exit 1
+fi
 printf '%s\n' "$FM_HOME" > "$WATCH_LOCK/fm-home" || true
 printf '%s\n' "$WATCH_PATH" > "$WATCH_LOCK/watcher-path" || true
 # shellcheck disable=SC2034 # Consumed by wake() in the separately linted transition owner.
 FM_WATCH_DELIVERY_PID=$WATCHER_PID
-FM_WATCH_DELIVERY_IDENTITY=$(fm_pid_identity "$WATCHER_PID" 2>/dev/null || true)
-printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>/dev/null || true
+FM_WATCH_DELIVERY_IDENTITY=
+WATCH_IDENTITY_ATTEMPT=0
+while [ "$WATCH_IDENTITY_ATTEMPT" -lt 5 ]; do
+  WATCH_IDENTITY_ATTEMPT=$((WATCH_IDENTITY_ATTEMPT + 1))
+  FM_WATCH_DELIVERY_IDENTITY=$(fm_pid_identity "$WATCHER_PID" 2>/dev/null || true)
+  [ -n "$FM_WATCH_DELIVERY_IDENTITY" ] && break
+  [ "$WATCH_IDENTITY_ATTEMPT" -lt 5 ] && sleep 0.2
+done
+if [ -z "$FM_WATCH_DELIVERY_IDENTITY" ]; then
+  echo "watcher: FAILED - could not read own pid identity after 5 attempts; releasing the singleton lock for a clean relaunch"
+  exit 1
+fi
+if ! printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>/dev/null \
+  || [ "$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)" != "$FM_WATCH_DELIVERY_IDENTITY" ]; then
+  # A lock or state directory torn down during publication is not an
+  # identity failure: the poll loop's teardown checks own that exit reason,
+  # so only a still-held lock makes an unpublished identity fatal here.
+  if [ -d "$STATE" ] && [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "$WATCHER_PID" ]; then
+    echo "watcher: FAILED - could not publish own pid identity; releasing the singleton lock for a clean relaunch"
+    exit 1
+  fi
+fi
+
+fm_lock_release "$WATCH_LOCK.steal"
 
 if [ -n "$EVICTED_PID" ]; then
   echo "watcher: replaced stalled pid $EVICTED_PID (beacon ${EVICTED_BEAT_AGE}s past hard bound ${WATCHER_STALL_BOUND}s)"

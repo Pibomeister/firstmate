@@ -1913,12 +1913,15 @@ fm_watcher_stalled() {
 # arm, the watcher's stalled-holder eviction, the away daemon). A no-op unless
 # <pid> is alive and still answers to <identity>; an empty <identity> is only
 # for the caller's own unreaped child, whose pid cannot be recycled. The
-# descendants are snapshotted by parent links with their identities, so a
-# helper a bounded runner moved into its own process group is still reached;
+# descendants are snapshotted by parent links with their identities. The root's
+# verified identity is retained and checked again after the snapshot, before
+# any signals: otherwise a recycled root could admit unrelated descendants.
+# A helper a bounded runner moved into its own process group is still reached;
 # each is TERMed only while it still answers to its snapshotted identity, and
 # KILLed after the grace if it does. No process group is ever signalled, so a
 # backend server a descendant started (it reparents away at once) is never hit.
-# Returns 0 when nothing snapshotted survives.
+# Returns 0 when the root is gone or fails identity verification (no signals),
+# or no verified snapshotted process survives.
 fm_watcher_stop_tree() {  # <pid> <identity> <grace-seconds>
   local pid=$1 identity=$2 grace=${3:-5} ledger rc=0 line spid sidentity
   fm_pid_alive "$pid" || return 0
@@ -1926,8 +1929,17 @@ fm_watcher_stop_tree() {  # <pid> <identity> <grace-seconds>
     return 0
   fi
   ledger=$(mktemp "${TMPDIR:-/tmp}/fm-stop-tree.XXXXXX") || return 1
-  printf '%s\t%s\n' "$pid" "$(fm_pid_identity_line "$pid")" > "$ledger"
+  if [ -z "$identity" ]; then
+    identity=$(fm_pid_identity "$pid" 2>/dev/null) || { rm -f "$ledger"; return 1; }
+  fi
+  [ -n "$identity" ] || { rm -f "$ledger"; return 1; }
+  identity=$(printf '%s\n' "$identity" | tr '\t\n' '  ' | sed 's/ *$//')
+  printf '%s\t%s\n' "$pid" "$identity" > "$ledger"
   fm_snapshot_descendants "$pid" "$ledger"
+  if [ "$(fm_pid_identity_line "$pid")" != "$identity" ]; then
+    rm -f "$ledger" "$ledger.pids" "$ledger.next"
+    return 0
+  fi
   fm_reap_ledger "$ledger" "$grace"
   while IFS= read -r line; do
     spid=${line%%	*}
