@@ -175,9 +175,12 @@ SH
   printf 'mode=no-mistakes\nbranch=fm/TKT-1-colors\npr=%s\n' "$URL" > "$dir/home/state/task-1.meta"
   printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$HEAD" > "$dir/home/data/task-1/verify.json"
   hash=$(shasum -a 256 "$dir/home/data/task-1/verify.json" | awk '{print $1}')
-  cat > "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" <<JSON
-{"schema":"fm-merge-gate.v1","task_id":"task-1","pr_url":"$URL","head_sha":"$HEAD","intake_class":"green","final_class":"green","stop":false,"red_reasons":[],"pipeline_run":"run-1","verify_head":"$HEAD","verify_receipt":"$dir/home/data/task-1/verify.json","verify_sha256":"$hash"}
-JSON
+  # shellcheck disable=SC2016 # The dollar-prefixed names belong to jq.
+  jq -n --arg url "$URL" --arg head "$HEAD" --arg receipt "$dir/home/data/task-1/verify.json" --arg hash "$hash" '
+    {schema:"fm-merge-gate.v1", task_id:"task-1", pr_url:$url, head_sha:$head,
+     intake_class:"green", final_class:"green", stop:false, red_reasons:[],
+     pipeline_run:"run-1", verify_head:$head, verify_receipt:$receipt, verify_sha256:$hash}
+  ' > "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
   cat > "$dir/pr.json" <<JSON
 {"state":"open","merged":false,"draft":false,"mergeable":true,"head":{"sha":"$HEAD","ref":"fm/TKT-1-colors"},"base":{"ref":"main","sha":"$BASE_HEAD"},"title":"Fix color (TKT-1)","body":"Closes TKT-1","changed_files":1,"additions":2,"deletions":1,"labels":[]}
 JSON
@@ -277,6 +280,13 @@ test_clean_head_merges_once() {
   [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail 'clean: expected one merge call'
   [ "$(cat "$dir/merge-argv")" = "$(printf '%s\n' task-1 "$URL" --expected-head "$HEAD")" ] || fail 'clean: merge helper arguments were not separate and pinned'
   grep -q '^merge-gate: merged ' "$dir/output" || fail 'clean: missing merged verdict'
+  pass "${FUNCNAME[0]}"
+}
+
+test_receipt_path_json_escaped() {
+  local dir; dir=$(make_case 'receipt-quote"case')
+  run_gate "$dir" || fail "quoted receipt path should be valid: $(cat "$dir/output")"
+  [ "$(wc -l < "$dir/merge-calls")" -eq 1 ] || fail 'quoted receipt path did not reach merge helper once'
   pass "${FUNCNAME[0]}"
 }
 
@@ -538,6 +548,9 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case drop-column-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+await db.query(\"ALTER TABLE users DROP COLUMN email\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'ALTER TABLE DROP COLUMN' 'deletion SQL in diff'
+  dir=$(make_case drop-column-no-keyword)
+  edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+ALTER TABLE users DROP email;"'
+  expect_refusal "$dir" 'ALTER TABLE DROP without COLUMN' 'deletion SQL in diff'
   dir=$(make_case lowercase-spaced-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+await db.query(\"delete   from\tsessions where id = 1\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'lowercase multi-space DELETE FROM' 'deletion SQL in diff'
@@ -993,6 +1006,7 @@ fm_test_run \
   test_absent_config_refuses \
   test_snapshot_allocation_emits_one_refusal \
   test_clean_head_merges_once \
+  test_receipt_path_json_escaped \
   test_red_and_stop_refuse \
   test_red_path_and_rename_refuse \
   test_file_policy_uses_pinned_compare \

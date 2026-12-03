@@ -245,6 +245,7 @@ encoded_files=$(printf '%s' "$files" | jq -r '.[] | @base64') || refuse 'pinned 
 inspected=0
 sql_separator='([[:space:]]|/\*[^*]*\*+([^/*][^*]*\*+)*/)+'
 sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'FROM|DROP'"$sql_separator"'(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW|MATERIALIZED'"$sql_separator"'VIEW))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`]?[[:alpha:]_])'
+sql_alter_drop_pattern='(^|[^[:alnum:]_])ALTER'"$sql_separator"'TABLE'"$sql_separator"'[^;]*'"$sql_separator"'DROP'"$sql_separator"'(COLUMN'"$sql_separator"')?["`]?[[:alpha:]_]'
 while IFS= read -r encoded; do
   item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
   printf '%s' "$item" | jq -e '.filename | type == "string" and (test("[[:cntrl:]]") | not)' >/dev/null 2>&1 || refuse 'unsafe changed path'
@@ -262,7 +263,7 @@ while IFS= read -r encoded; do
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
   added=$(printf '%s\n' "$patch" | awk '/^\+/ { print substr($0, 2) }')
   sql_status=0
-  printf '%s\n' "$added" | grep -Ei "$sql_deletion_pattern" >/dev/null || sql_status=$?
+  printf '%s\n' "$added" | grep -Ei -e "$sql_deletion_pattern" -e "$sql_alter_drop_pattern" >/dev/null || sql_status=$?
   case "$sql_status" in 0) refuse 'deletion SQL in diff' ;; 1) ;; *) refuse 'deletion SQL scan failed' ;; esac
   inspected=$((inspected + 1))
 done <<< "$encoded_files"
