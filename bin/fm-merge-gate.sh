@@ -29,11 +29,13 @@
 # SHA must also equal the live base-branch tip before and after policy checks;
 # a behind-base PR refuses until it is rebased and re-validated. The gate
 # resolves the PR's no-mistakes run through its CLI; requires exact-head
-# merge-review PASS; then re-reads mutable policy and vetoes immediately before
-# calling fm-pr-merge.sh with --expected-head. That helper repeats its own live
-# checks and submits --match-head-commit. A remote veto after the final local
-# read cannot be atomic with GitHub's merge API, so the switch is an immediate
-# best-effort stop, not a retroactive cancellation of an in-flight API call.
+# merge-review PASS; re-reads required checks and merge review after the veto
+# read; then re-reads mutable policy, vetoes and the run's step records
+# immediately before calling fm-pr-merge.sh with --expected-head. That helper
+# repeats its own live checks and submits --match-head-commit. A remote veto
+# after the final local read cannot be atomic with GitHub's merge API, so the
+# switch is an immediate best-effort stop, not a retroactive cancellation of an
+# in-flight API call.
 #
 # The stricter of intake_class and final_class decides the switch class and
 # size limits. The PR body must carry exactly one no-mistakes pipeline
