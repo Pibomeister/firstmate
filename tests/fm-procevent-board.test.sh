@@ -40,6 +40,12 @@ case "$cmd" in
       timeout) printf '{"error":{"class":"timeout","message":"Nothing matched within 5s."}}\n'; exit 1 ;;
       ratelimit) printf 'HTTP 429 rate limit exceeded\n'; exit 1 ;;
       jsonratelimit) printf '{"error":{"class":"rate_limit","message":"slow down"}}\n'; exit 1 ;;
+      stderrtimeout) printf '{"error":{"class":"timeout","message":"idle"}}\n' >&2; exit 1 ;;
+      stderrratelimit) printf '{"error":{"class":"rate_limit","message":"slow down"}}\n' >&2; exit 1 ;;
+      bannererror)
+        printf 'Vercel CLI 1.2.3\nconnection refused\n' >&2
+        exit 1 ;;
+      hang) sleep 30; exit 1 ;;
       error) printf 'wait failed for %s: connection refused\n' "$target"; exit 1 ;;
       banner)
         printf 'Vercel CLI 1.2.3\nA new release is available.\n' >&2
@@ -132,6 +138,20 @@ printf '%s\n' "$out" > "$TMP_ROOT/error.result"
 assert_equals "error" "$(pb classify "$TMP_ROOT/error.result")" "a channel whose name contains 429 is not labeled rate-limited"
 assert_contains "$out" "room-429" "the error names the channel that failed"
 pb terminal "$TMP_ROOT/error.result" || fail "an error result must end the watch"
+out=$(WAIT_MODE=stderrtimeout pb poll --channel fleet/onboarding --timeout 5)
+printf '%s\n' "$out" > "$TMP_ROOT/stderrtimeout.result"
+assert_equals "timeout" "$(pb classify "$TMP_ROOT/stderrtimeout.result")" "a timeout class on stderr is still a silent timeout"
+pb silent "$TMP_ROOT/stderrtimeout.result" || fail "a stderr timeout must be silent"
+pb terminal "$TMP_ROOT/stderrtimeout.result" && fail "a stderr timeout must keep the watch armed"
+out=$(WAIT_MODE=stderrratelimit pb poll --channel fleet/onboarding --timeout 5)
+printf '%s\n' "$out" > "$TMP_ROOT/stderrratelimit.result"
+assert_equals "rate-limited" "$(pb classify "$TMP_ROOT/stderrratelimit.result")" "a rate_limit class on stderr is rate-limited"
+pb terminal "$TMP_ROOT/stderrratelimit.result" || fail "a stderr rate_limit result must end the watch"
+out=$(WAIT_MODE=bannererror pb poll --channel fleet/onboarding --timeout 5)
+printf '%s\n' "$out" > "$TMP_ROOT/bannererror.result"
+assert_equals "error" "$(pb classify "$TMP_ROOT/bannererror.result")" "a bannered failure is still an error"
+assert_contains "$out" "connection refused" "the error detail is the real failure line"
+assert_not_contains "$out" "Vercel CLI" "a CLI version banner is not the terminal reason"
 mkdir -p "$TEST_HOME/state/procevent-inbox"
 out=$(WAIT_MODE=banner pb poll --source-id board-demo --channel fleet/onboarding --after 100 --timeout 5)
 printf '%s\n' "$out" > "$TEST_HOME/state/procevent-inbox/board-demo.banner.result"
@@ -144,6 +164,29 @@ assert_grep "--after 900" "$STUB_LOG" "the bannered capture records its cursor f
 printf 'nonsense\n' > "$TMP_ROOT/unknown.result"
 assert_equals "unknown" "$(pb classify "$TMP_ROOT/unknown.result")" "classify falls back to unknown"
 pass "poll classifies message, reply, timeout, rate-limited, error, and unknown"
+
+# --- TERM during wait leaves no capture files ----------------------------------------------
+WAIT_TMP="$TMP_ROOT/term-tmp"
+mkdir -p "$WAIT_TMP"
+WAIT_MODE=hang TMPDIR="$WAIT_TMP" FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" \
+  BOARD_STUB_LOG="$STUB_LOG" BOARD_STUB_WAIT_MODE=hang \
+  "$ROOT/bin/fm-procevent-board.sh" poll --channel fleet/onboarding --timeout 5 &
+poll_pid=$!
+saw_capture=0
+for _ in $(seq 1 50); do
+  if find "$WAIT_TMP" -name 'fm-board-wait.*' -print -quit 2>/dev/null | grep -q .; then
+    saw_capture=1
+    break
+  fi
+  kill -0 "$poll_pid" 2>/dev/null || break
+  sleep 0.05
+done
+[ "$saw_capture" -eq 1 ] || { kill -TERM "$poll_pid" 2>/dev/null || true; fail "a blocking wait never created capture files"; }
+kill -TERM "$poll_pid" 2>/dev/null || true
+wait "$poll_pid" 2>/dev/null || true
+leftover=$(find "$WAIT_TMP" -name 'fm-board-wait.*' -print 2>/dev/null || true)
+[ -z "$leftover" ] || fail "TERM left wait capture files: $leftover"
+pass "TERM during wait leaves no wait capture files"
 
 # --- cursor continuity from captured results of exactly the same scope -------------------
 mkdir -p "$TEST_HOME/state/procevent-inbox"
