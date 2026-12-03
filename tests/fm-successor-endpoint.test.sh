@@ -432,6 +432,56 @@ test_stripped_orca_ack_refuses_truncated_list() {
   pass "an incomplete Orca terminal list is not a handle"
 }
 
+test_stripped_orca_ack_rolls_back_unproved_publication() {
+  local mode home nonce sha guard
+  nonce=f40123456789abcd
+  for mode in 3 4 5 6 mismatch; do
+    prepare_orca_predecessor "stripped-publication-$mode" "$nonce"
+    home=$PREP_HOME
+    sha=$PREP_SHA
+    cp "$home/state/.lock-session" "$home/session.before"
+    printf 'holder=%s\n' "$(cat "$home/holder.pid")" > "$home/state/.lease-task-a"
+    cp "$home/state/.lease-task-a" "$home/lease.before"
+    orca_list_json 1 term_owned pty_owned > "$home/list.json"
+    install_owning_orca "$home" '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty_owned","pid":OWNER_PID}]}]}}'
+    if [ "$mode" = mismatch ]; then
+      printf 'backend=orca\nterminal=term_other\nworktree=%s\n' "$home" > "$home/endpoint"
+      start_stripped_ack "$home" "$nonce" "$sha" FM_SESSION_ENDPOINT_META="$home/endpoint"
+    else
+      mv "$home/bin/orca" "$home/bin/orca-read"
+      cat > "$home/bin/orca" <<'SH'
+#!/usr/bin/env bash
+set -eu
+count=0
+[ ! -f "$FM_HOME/orca.calls" ] || count=$(cat "$FM_HOME/orca.calls")
+count=$((count + 1))
+printf '%s\n' "$count" > "$FM_HOME/orca.calls"
+if [ "$count" = "$FM_ORCA_FAIL_AT" ]; then
+  printf '%s\n' "$*" > "$FM_HOME/orca.failed"
+  exit 1
+fi
+exec "${0%/*}/orca-read" "$@"
+SH
+      chmod +x "$home/bin/orca"
+      start_stripped_ack "$home" "$nonce" "$sha" FM_ORCA_FAIL_AT="$mode"
+    fi
+    wait_ready "$home/ack.ready" "$mode publication refusal"
+    assert_equals 1 "$(cat "$home/ack.rc")" "$mode publication must refuse: $(cat "$home/ack.out")"
+    assert_contains "$(cat "$home/ack.out")" reason=lock_refused "$mode rejects the lock transfer"
+    assert_not_contains "$(cat "$home/ack.out")" event=handoff_ack "$mode must not report success"
+    assert_equals term_owned "$(jq -r .terminal_handle "$home/data/handoff-ack-$nonce.json")" \
+      "$mode resolved a concrete terminal before attempting publication"
+    [ "$mode" = mismatch ] || [ -s "$home/orca.failed" ] || fail "$mode did not inject the CLI failure"
+    assert_equals "$(cat "$home/holder.pid")" "$(cat "$home/state/.lock")" "$mode keeps predecessor ownership"
+    cmp -s "$home/session.before" "$home/state/.lock-session" || fail "$mode did not restore the sidecar"
+    cmp -s "$home/lease.before" "$home/state/.lease-task-a" || fail "$mode retired the predecessor lease"
+    for guard in .lock.acquire .fm-lease-command.lock; do
+      [ ! -e "$home/state/$guard" ] && [ ! -L "$home/state/$guard" ] || fail "$mode retained $guard"
+    done
+  done
+  pass "unresolved or mismatched handoff publication preserves predecessor ownership and leases"
+}
+
 test_orca_discovery_respects_shared_daemon_boundary() {
   local home shape root_kind expected_target expected_rc axis out rc
   home=$(new_home daemon-boundary)
@@ -512,4 +562,5 @@ fm_test_run \
   test_stripped_orca_ack_refuses_two_owners \
   test_stripped_orca_ack_refuses_conflicting_handle \
   test_stripped_orca_ack_refuses_truncated_list \
+  test_stripped_orca_ack_rolls_back_unproved_publication \
   test_orca_discovery_respects_shared_daemon_boundary

@@ -275,10 +275,11 @@ publish_lock_endpoint() {
 }
 
 publish_lock_session() {
-  local anchor=${1:-$me} trusted recorded tmp start daemon daemon_start
+  local anchor=${1:-$me} trusted recorded tmp start daemon daemon_start expected_terminal
   trusted=$(fm_session_lock_trusted_session_id) || trusted=
   recorded=$(fm_session_lock_recorded_session_id "$STATE") || recorded=
-  if [ "$anchor" = "$(cat "$LOCK" 2>/dev/null)" ] && [ "$trusted" = "$recorded" ] \
+  if [ -z "${FM_HANDOFF_NONCE:-}" ] \
+    && [ "$anchor" = "$(cat "$LOCK" 2>/dev/null)" ] && [ "$trusted" = "$recorded" ] \
     && [ -n "$(sed -n 's/^anchor_start=//p' "$LOCK_SESSION" 2>/dev/null)" ] \
     && fm_session_lock_anchor_instance_matches "$STATE"; then
     return 0
@@ -296,7 +297,16 @@ publish_lock_session() {
       printf '%s\nanchor_pid=%s\nanchor_start=%s\n' "$trusted" "$anchor" "$start"
       [ -z "$daemon" ] || printf 'codex_daemon_pid=%s\ncodex_daemon_start=%s\n' "$daemon" "$daemon_start"
       publish_lock_endpoint "$trusted" "$recorded"
-    } > "$tmp" && mv -f "$tmp" "$LOCK_SESSION"
+    } > "$tmp" &&
+      if [ -n "${FM_HANDOFF_NONCE:-}" ]; then
+        case "$(sed -n 's/^backend=//p' "$tmp")" in
+          orca|tmux|herdr|rex|hc|t3code)
+            expected_terminal=$(jq -er '.terminal_handle | select(type == "string" and . != "unknown")' \
+              "$FM_HOME/data/handoff-ack-$FM_HANDOFF_NONCE.json") \
+              && [ "$(sed -n 's/^terminal=//p' "$tmp")" = "$expected_terminal" ] ;;
+          *) false ;;
+        esac
+      fi && mv -f "$tmp" "$LOCK_SESSION"
   } 2>/dev/null; then
     rm -f "$tmp" 2>/dev/null
     return 1
