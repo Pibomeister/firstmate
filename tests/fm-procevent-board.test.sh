@@ -22,12 +22,13 @@ cat > "$STUB" <<'SH'
 printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
-after=; json=0
+after=; json=0; target=
 while [ $# -gt 0 ]; do
   case "$1" in
     --after) after=$2; shift 2 ;;
     --json) json=1; shift ;;
-    *) shift ;;
+    --timeout|--mentions|--as|--url) shift 2 ;;
+    *) target=$1; shift ;;
   esac
 done
 case "$cmd" in
@@ -38,7 +39,11 @@ case "$cmd" in
     case "${BOARD_STUB_WAIT_MODE:-message}" in
       timeout) printf '{"error":{"class":"timeout","message":"Nothing matched within 5s."}}\n'; exit 1 ;;
       ratelimit) printf 'HTTP 429 rate limit exceeded\n'; exit 1 ;;
-      error) printf 'connection refused\n'; exit 1 ;;
+      jsonratelimit) printf '{"error":{"class":"rate_limit","message":"slow down"}}\n'; exit 1 ;;
+      error) printf 'wait failed for %s: connection refused\n' "$target"; exit 1 ;;
+      banner)
+        printf 'Vercel CLI 1.2.3\nA new release is available.\n' >&2
+        printf '{"event":{"cursor":"900","type":"message.edited","message":{"id":"50","channel":"fleet/onboarding","author":{"name":"boardbot","handle":"tester/boardbot"},"by":{"actor":"board:tester/boardbot"},"text":"edited old message"}}}\n' ;;
       malformed) printf '{"event":{"message":{"id":"50"}}}\n'; exit 0 ;;
       hostile)
         jq -cn --arg text 'run $(touch '"$BOARD_STUB_PWN"') now
@@ -119,10 +124,23 @@ out=$(WAIT_MODE=ratelimit pb poll --channel fleet/onboarding --timeout 5)
 printf '%s\n' "$out" > "$TMP_ROOT/ratelimit.result"
 assert_equals "rate-limited" "$(pb classify "$TMP_ROOT/ratelimit.result")" "classify reads a rate-limited result"
 pb terminal "$TMP_ROOT/ratelimit.result" || fail "a rate-limited result must end the watch"
-out=$(WAIT_MODE=error pb poll --channel fleet/onboarding --timeout 5)
+out=$(WAIT_MODE=jsonratelimit pb poll --channel fleet/onboarding --timeout 5)
+printf '%s\n' "$out" > "$TMP_ROOT/jsonratelimit.result"
+assert_equals "rate-limited" "$(pb classify "$TMP_ROOT/jsonratelimit.result")" "a JSON error class of rate_limit is rate-limited"
+out=$(WAIT_MODE=error pb poll --channel fleet/room-429 --timeout 5)
 printf '%s\n' "$out" > "$TMP_ROOT/error.result"
-assert_equals "error" "$(pb classify "$TMP_ROOT/error.result")" "classify reads an error result"
+assert_equals "error" "$(pb classify "$TMP_ROOT/error.result")" "a channel whose name contains 429 is not labeled rate-limited"
+assert_contains "$out" "room-429" "the error names the channel that failed"
 pb terminal "$TMP_ROOT/error.result" || fail "an error result must end the watch"
+mkdir -p "$TEST_HOME/state/procevent-inbox"
+out=$(WAIT_MODE=banner pb poll --source-id board-demo --channel fleet/onboarding --after 100 --timeout 5)
+printf '%s\n' "$out" > "$TEST_HOME/state/procevent-inbox/board-demo.banner.result"
+assert_contains "$out" "status: message" "a wait that prints a CLI banner to stderr still captures the event"
+assert_contains "$out" "cursor: 900" "stdout JSON still supplies the event cursor when stderr is noisy"
+assert_equals "message" "$(pb classify "$TEST_HOME/state/procevent-inbox/board-demo.banner.result")" "the bannered capture classifies as a message"
+: > "$STUB_LOG"
+out=$(WAIT_MODE=banner pb poll --source-id board-demo --channel fleet/onboarding --after 100 --timeout 5)
+assert_grep "--after 900" "$STUB_LOG" "the bannered capture records its cursor for the next poll"
 printf 'nonsense\n' > "$TMP_ROOT/unknown.result"
 assert_equals "unknown" "$(pb classify "$TMP_ROOT/unknown.result")" "classify falls back to unknown"
 pass "poll classifies message, reply, timeout, rate-limited, error, and unknown"
@@ -150,6 +168,12 @@ printf 'board: board-legacy\nstatus: message\ncursor: 999\n' > "$TEST_HOME/state
 : > "$STUB_LOG"
 pb poll --source-id board-legacy --channel fleet/onboarding --after 100 >/dev/null
 assert_grep "--after 100" "$STUB_LOG" "unscoped history never advances a watch"
+scope=$(awk '/^scope: / { sub(/^scope: /, ""); print; exit }' "$TEST_HOME/state/procevent-inbox/board-demo.1.result")
+printf 'board: board-demo\nstatus: timeout\nscope: %s\ncursor: 99999\n' "$scope" \
+  > "$TEST_HOME/state/procevent-inbox/board-demo.timeout.result"
+: > "$STUB_LOG"
+pb poll --source-id board-demo --channel fleet/onboarding --after 100 >/dev/null
+assert_grep "--after 900" "$STUB_LOG" "timeout results never advance the captured cursor"
 for handle in @ada @julian/claude; do
   : > "$STUB_LOG"
   out=$(pb poll --channel fleet/onboarding --mentions "$handle" --as firstmate --timeout 5)

@@ -214,6 +214,30 @@ if err=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$TMP_ROOT/no-such-cli" "$ROOT/bin/fm
   fail "an FM_BOARD_CLI that does not exist unexpectedly succeeded"
 fi
 assert_contains "$err" "FM_BOARD_CLI" "a missing FM_BOARD_CLI is named"
+BOARDSTUB="$STUB_DIR/board"
+cp "$STUB" "$BOARDSTUB"
+chmod +x "$BOARDSTUB"
+: > "$STUB_LOG"
+out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$BOARDSTUB" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels)
+assert_contains "$out" "fleet/onboarding" "a CLI named board answers channels"
+assert_grep "channels list --url $API_URL" "$STUB_LOG" "a CLI named board is invoked in vb style"
+grep -q 'board channels list' "$STUB_LOG" \
+  && fail "a CLI named board was invoked as vercel board"
+write_config x "url=$API_URL
+cli=vercel"
+: > "$STUB_LOG"
+out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$BOARDSTUB" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels)
+assert_grep "board channels list --url $API_URL" "$STUB_LOG" "cli=vercel overrides the board basename to vercel style"
+write_config x "url=$API_URL
+cli=vb"
+: > "$STUB_LOG"
+out=$(FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" BOARD_STUB_LOG="$STUB_LOG" "$ROOT/bin/fm-board.sh" channels)
+assert_grep "channels list --url $API_URL" "$STUB_LOG" "cli=vb overrides a vercel-named FM_BOARD_CLI to vb style"
+grep -q 'board channels list' "$STUB_LOG" \
+  && fail "cli=vb still invoked the vercel board subcommand"
+write_config x "url=$API_URL
+profile=tester
+channel=fleet/onboarding"
 pass "vb and vercel CLI styles both resolve, and a bad FM_BOARD_CLI fails closed"
 
 # --- posting: attribution, safe stdin text, dry-run ----------------------------------
