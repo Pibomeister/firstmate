@@ -2728,6 +2728,115 @@ test_attached_arm_reports_unsequenced_row_under_managed_hold() {
   pass "watch-arm: an arm attached to a managed-hold holder reports a queue holding only an unsequenced row"
 }
 
+# A live watcher whose lock carries a 1-byte empty pid-identity (the transient
+# identity-read race in bin/fm-watch.sh) is permanently rejected by the strict
+# health check, so the arm must positively verify that pid is this home's
+# fm-watch.sh, replace it, and start a healthy successor.
+test_arm_replaces_live_watcher_with_empty_identity() {
+  local dir home state fakebin out armout i new_pid identity recorded status
+  dir=$(make_case empty-identity-recovery)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  armout="$dir/arm.out"
+  mkdir -p "$home/data"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2>&1 &
+  SEED_PID=$!
+  i=0
+  while [ "$i" -lt 100 ]; do
+    [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$SEED_PID" ] \
+      && [ -n "$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)" ] \
+      && [ -e "$state/.last-watcher-beat" ] && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$SEED_PID" ] \
+    || fail "seed watcher did not take the lock: $(cat "$out")"
+  printf '\n' > "$state/.watch.lock/pid-identity"
+  [ -z "$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)" ] \
+    || fail "fixture did not empty the recorded pid-identity"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" bash -c \
+    '. "$1"; fm_watcher_healthy "$2" "$3" 300 "$4"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    "$state" "$WATCH" "$home" \
+    && fail "fixture watcher with an empty identity unexpectedly reads healthy"
+
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
+    "$WATCH_ARM" > "$armout" 2>&1 &
+  ARM_PID=$!
+  i=0
+  while [ "$i" -lt "$REARM_REPORT_POLLS" ]; do
+    grep -q '^watcher: started ' "$armout" 2>/dev/null && break
+    is_live_non_zombie "$ARM_PID" || break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  grep -q '^watcher: started ' "$armout" \
+    || fail "arm did not replace the empty-identity watcher with a started successor: $(cat "$armout")"
+  wait_for_exit "$SEED_PID" 100
+  status=$?
+  [ "$status" -ne 124 ] || fail "the empty-identity watcher survived its replacement"
+  new_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
+  [ -n "$new_pid" ] && [ "$new_pid" != "$SEED_PID" ] \
+    || fail "successor did not take the lock (pid=$new_pid seed=$SEED_PID)"
+  is_live_non_zombie "$new_pid" || fail "successor watcher is not live"
+  recorded=$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)
+  [ -n "$recorded" ] || fail "successor left an empty pid-identity behind"
+  identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$new_pid") \
+    || fail "could not re-read the successor identity"
+  [ "$recorded" = "$identity" ] \
+    || fail "successor pid-identity does not match its live process"
+  kill -TERM "$ARM_PID" 2>/dev/null || true
+  wait_for_exit "$ARM_PID" 100 >/dev/null 2>&1 || true
+  wait "$ARM_PID" 2>/dev/null || true
+  kill -TERM "$new_pid" 2>/dev/null || true
+  wait_for_exit "$new_pid" 100 >/dev/null 2>&1 || true
+  pass "watch-arm: a live watcher with an empty pid-identity is verified and replaced cleanly"
+}
+
+# The same empty-identity lock naming a live unrelated process (a recycled
+# pid) must never be signalled: the arm refuses and leaves that process alone.
+test_arm_refuses_unrelated_pid_with_empty_identity() {
+  local dir home state fakebin armout unrelated status
+  dir=$(make_case empty-identity-unrelated)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  armout="$dir/arm.out"
+  mkdir -p "$home/data" "$state/.watch.lock"
+  sleep 300 &
+  unrelated=$!
+  printf '%s\n' "$unrelated" > "$state/.watch.lock/pid"
+  printf '%s\n' "$home" > "$state/.watch.lock/fm-home"
+  printf '%s\n' "$WATCH" > "$state/.watch.lock/watcher-path"
+  printf '\n' > "$state/.watch.lock/pid-identity"
+  : > "$state/.last-watcher-beat"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_GUARD_GRACE=3 FM_ARM_CONFIRM_TIMEOUT=3 \
+    "$WATCH_ARM" --restart > "$armout" 2>&1 &
+  ARM_PID=$!
+  wait_for_exit "$ARM_PID" 300
+  status=$?
+  [ "$status" -ne 124 ] || fail "arm hung instead of refusing an unrelated empty-identity pid: $(cat "$armout")"
+  [ "$status" -ne 0 ] \
+    || fail "arm reported success against an unrelated empty-identity pid: $(cat "$armout")"
+  is_live_non_zombie "$unrelated" \
+    || fail "arm signalled an unrelated process that only recycled a watcher pid"
+  ! grep -qF "watcher: stopped pid=$unrelated" "$armout" \
+    || fail "arm claimed it stopped the unrelated pid: $(cat "$armout")"
+  ! grep -qF "watcher: started" "$armout" \
+    || fail "arm claimed a started watcher while refusing the unrelated pid: $(cat "$armout")"
+  kill -KILL "$unrelated" 2>/dev/null || true
+  wait "$unrelated" 2>/dev/null || true
+  pass "watch-arm: an empty-identity lock naming an unrelated live pid is refused without signalling it"
+}
+
+test_arm_replaces_live_watcher_with_empty_identity
+test_arm_refuses_unrelated_pid_with_empty_identity
 test_attached_arm_reports_queued_wake_under_managed_hold
 test_attached_arm_reports_unsequenced_row_under_managed_hold
 test_attached_arm_keeps_following_managed_hold_when_not_reportable

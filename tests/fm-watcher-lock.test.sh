@@ -2281,6 +2281,110 @@ test_msys_pid_identity_uses_proc() {
   pass "MSYS process identity uses compatible /proc fields"
 }
 
+# Install a ps wrapper that transiently fails the fm_pid_identity probe
+# (ps -o lstart= -o command=) for a live fm-watch.sh process: the first
+# FM_FAKE_PS_IDENTITY_FAILS such probes exit 1 with no output, later probes
+# delegate to the real ps. Probes of any other process always delegate. The
+# cases launch the watcher with FM_PROC_ROOT_OVERRIDE pointing at an empty
+# directory so fm_pid_identity takes this ps fallback on /proc hosts too.
+make_identity_flaky_ps() {  # <fakebin>
+  cat > "$1/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *lstart=*command=*) ;;
+  *) exec /bin/ps "$@" ;;
+esac
+target=
+prev=
+for arg in "$@"; do
+  [ "$prev" = -p ] && target=$arg
+  prev=$arg
+done
+case "$target" in ''|*[!0-9]*) exec /bin/ps "$@" ;; esac
+/bin/ps -ww -o args= -p "$target" 2>/dev/null | grep -q 'fm-watch\.sh' || exec /bin/ps "$@"
+counter=${FM_FAKE_PS_IDENTITY_COUNTER:?}
+count=0
+[ ! -f "$counter" ] || count=$(cat "$counter" 2>/dev/null || echo 0)
+case "$count" in ''|*[!0-9]*) count=0 ;; esac
+count=$((count + 1))
+printf '%s\n' "$count" > "$counter" || exec /bin/ps "$@"
+if [ "$count" -le "${FM_FAKE_PS_IDENTITY_FAILS:-0}" ]; then
+  exit 1
+fi
+exec /bin/ps "$@"
+SH
+  chmod +x "$1/ps"
+}
+
+test_watch_identity_transient_empty_recovers() {
+  local dir state fakebin out pid i identity recorded count
+  dir=$(make_case identity-transient-empty)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  make_identity_flaky_ps "$fakebin"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_PROC_ROOT_OVERRIDE="$dir/no-proc" \
+    FM_FAKE_PS_IDENTITY_COUNTER="$dir/ps-count" FM_FAKE_PS_IDENTITY_FAILS=2 \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2>&1 &
+  pid=$!
+  i=0
+  while [ "$i" -lt 100 ]; do
+    [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$pid" ] \
+      && [ -n "$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)" ] && break
+    is_live_non_zombie "$pid" || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  is_live_non_zombie "$pid" \
+    || fail "watcher died on a transient empty identity read: $(cat "$out")"
+  recorded=$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)
+  [ -n "$recorded" ] \
+    || fail "watcher left an empty pid-identity after a transient identity failure"
+  identity=$(FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$pid") \
+    || fail "could not re-read the recovered watcher identity"
+  [ "$recorded" = "$identity" ] \
+    || fail "recovered pid-identity does not match the live watcher ('$recorded' vs '$identity')"
+  count=$(cat "$dir/ps-count" 2>/dev/null || echo 0)
+  [ "$count" -ge 3 ] || fail "identity was not retried after transient failures (probes=$count)"
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  pass "watcher recovers from a transient empty pid-identity read via bounded retry"
+}
+
+test_watch_identity_all_empty_fails_without_empty_record() {
+  local dir state fakebin out pid status
+  dir=$(make_case identity-all-empty)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  make_identity_flaky_ps "$fakebin"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_PROC_ROOT_OVERRIDE="$dir/no-proc" \
+    FM_FAKE_PS_IDENTITY_COUNTER="$dir/ps-count" FM_FAKE_PS_IDENTITY_FAILS=999999 \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2>&1 &
+  pid=$!
+  wait_for_exit "$pid" 200
+  status=$?
+  [ "$status" -ne 124 ] \
+    || fail "watcher stayed live with no readable pid identity instead of failing cleanly: $(cat "$out")"
+  [ "$status" -ne 0 ] \
+    || fail "watcher exited cleanly despite never reading its pid identity: $(cat "$out")"
+  grep -qF 'watcher: FAILED' "$out" \
+    || fail "watcher did not report its identity failure as a typed failure: $(cat "$out")"
+  grep -qiF 'pid identity' "$out" \
+    || fail "watcher failure did not name the pid identity cause: $(cat "$out")"
+  if [ -e "$state/.watch.lock/pid-identity" ]; then
+    [ -n "$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)" ] \
+      || fail "a 1-byte empty pid-identity was left behind after the identity failure"
+  fi
+  [ ! -e "$state/.watch.lock/pid" ] \
+    || fail "failed watcher did not release its lock (lock pid record remains)"
+  pass "watcher fails cleanly and releases its lock when every pid-identity read is empty"
+}
+
 # Optional function names allow focused regression verification without running
 # unrelated watcher scenarios.
 if [ "$#" -gt 0 ]; then
@@ -2298,6 +2402,8 @@ test_pid_identity_is_terminal_width_invariant
 test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
 test_msys_pid_identity_uses_proc
 test_stale_watch_lock_reclaimed
+test_watch_identity_transient_empty_recovers
+test_watch_identity_all_empty_fails_without_empty_record
 test_ack_before_startup_arm_check_stays_silent
 test_stale_watch_reclaim_publishes_before_clear
 test_live_stale_watch_lock_is_actionable
