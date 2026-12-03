@@ -248,7 +248,7 @@ CHANGED_DEFAULT_TIMEOUT_SECS=1500
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
-PORTABLE_SERIAL_SHARDS=27
+PORTABLE_SERIAL_SHARDS=29
 
 # Fixed balance estimate for a portable-serial script with no measurement.
 # Replace it with a measured hint when CI timing becomes available.
@@ -461,7 +461,7 @@ family_for_basename_var() {
     fm-trace-context-spawn.test.sh|fm-spawn-worktree-settle.test.sh|\
     fm-spawn-compact-adviser-disable.test.sh|\
     fm-spawn-compact-adviser-disable-remote.test.sh|fm-codex-shell-env.test.sh|\
-    fm-project-capacity.test.sh|\
+    fm-project-capacity.test.sh|fm-lane-preflight.test.sh|\
     fm-teardown-endpoint-safety.test.sh)
       REPLY_FAMILY=backend-dispatch
       ;;
@@ -959,6 +959,7 @@ tests/fm-opencode-primary-live-e2e.test.sh 69
 tests/fm-operational-input.test.sh 2856
 tests/fm-orca-buffer-cap.test.sh 26000
 tests/fm-orca-cli-cache.test.sh 32339
+tests/fm-orca-watchdog.test.sh 185180
 tests/fm-order.test.sh 12265
 tests/fm-parent-channel-scan-exclusion.test.sh 4265
 tests/fm-park.test.sh 2189
@@ -1188,6 +1189,22 @@ tests/fm-wake-ledger.test.sh 25000
 tests/fm-afk-preallow.test.sh 2487700
 tests/fm-tmux-relaunch-input.test.sh 8356
 tests/fm-unpushed-reconcile.test.sh 1043032
+tests/fm-agent-pgrp.test.sh 3369
+tests/fm-enumeration-completeness.test.sh 1188
+tests/fm-failover-live-e2e.test.sh 77
+tests/fm-failover-relaunch.test.sh 41805
+tests/fm-failover.test.sh 71473
+tests/fm-fmd.test.sh 84
+tests/fm-goal-digest.test.sh 42772
+tests/fm-handoff-close.test.sh 23639
+tests/fm-handoff-prompt-cap.test.sh 331
+tests/fm-lane-preflight.test.sh 121903
+tests/fm-load-throttle.test.sh 63248
+tests/fm-refresh-singleflight.test.sh 41161
+tests/fm-stall-watch.test.sh 91012
+tests/fm-task-inbox-receipts.test.sh 11153
+tests/fm-unblock.test.sh 5342
+tests/fm-wake-drain-latency.test.sh 14325
 EOF
 }
 
@@ -1955,6 +1972,9 @@ families_for_changed_path() {
       ;;
     bin/fm-dispatch-resolve.sh)
       printf '%s\n' "__script__:fm-dispatch-resolve.test.sh"
+      ;;
+    bin/fm-lane-preflight-lib.sh)
+      printf '%s\n' "__script__:fm-lane-preflight.test.sh"
       ;;
     bin/fm-capacity.sh)
       printf '%s\n' "__script__:fm-capacity.test.sh"

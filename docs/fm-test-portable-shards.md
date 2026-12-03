@@ -34,6 +34,8 @@ The 29 serial hints added on 2026-11-11 to close the `serial_unhinted` gap (the 
 The watcher-readiness suite's 41841 ms hint is a successful local measurement on 2026-11-13; it is provisional until Ubuntu CI timing artifacts replace it.
 The five serial hints added on 2026-11-13 (`fm-auto-away`, `fm-blip-read-budget`, `fm-blip-retry`, `fm-ledger`, and `fm-successor-endpoint`) are successful macOS arm64 measurements, also provisional until Ubuntu timing artifacts replace them.
 The provisional `tests/fm-orca-cli-cache.test.sh` hint is 32339 ms from a successful macOS arm64 run on 2026-11-14 UTC with Bash 5.3.9, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-orca-cli-cache.test.sh` against the identical code committed as `b9b83a724dbf7836cefb73abaf343edd88869f57`; all 30 cases passed without a capability skip.
+The provisional `tests/fm-orca-watchdog.test.sh` hint is 185180 ms from one successful macOS arm64 run on 2026-12-02 with Bash 5.3.20, using `fm-test-queue.sh run -- /usr/bin/time -p bash tests/fm-orca-watchdog.test.sh`; all 32 cases passed and `time` reported real 185.18 s, user 16.59 s and sys 24.94 s.
+The wall time includes deliberate timeout and process-wait cases; repeatability was not measured, so replace this local weight with a successful Ubuntu CI timing artifact when Actions resumes.
 The provisional `tests/fm-memory-guard.test.sh` hint is 12464 ms from a successful macOS arm64 run on 2026-11-17 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-memory-guard.test.sh` against the test as committed in `a550c1a5c9163ae9fd40d05ae53c3978fb0f1357`; all 13 cases in that revision passed.
 The provisional `tests/fm-handoff-launch-runtime.test.sh` and `tests/fm-supervisor-failover.test.sh` hints are 82167 ms and 39563 ms from one successful macOS arm64 run on 2026-11-15 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --json <timing-json>` on both scripts; every case passed without a capability skip.
 The provisional `tests/fm-afk-preallow.test.sh`, `tests/fm-tmux-relaunch-input.test.sh`, and `tests/fm-unpushed-reconcile.test.sh` hints are 2487700 ms, 8356 ms, and 1043032 ms from successful macOS arm64 runs on 2026-11-20 UTC with Bash 3.2.57 at a one-minute load average between about 70 and 180, using `bash bin/fm-test-run.sh --json <timing-json>` on the scripts as committed in `c72af946bc693dd13b5ca690a43791d5835ee7f0`; every case passed without a capability skip.
@@ -48,6 +50,10 @@ The `tests/fm-self-land.test.sh` hint is a provisional 20000 ms: on 2026-11-17 i
 The provisional `tests/fm-rsi-conflicts.test.sh` hint is 4223 ms from a successful macOS arm64 run on 2026-11-28 UTC with Bash 5.3.20, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-rsi-conflicts.test.sh` at a one-minute load average near 13; all 6 cases passed, the same 6 cases also passed under Bash 3.2.57, and the hint is provisional until Ubuntu timing artifacts replace it.
 The provisional `tests/fm-rsi-instrument.test.sh` hint is 27571 ms from a successful macOS arm64 run on 2026-11-27 UTC with Bash 3.2.57, using `bash tests/fm-rsi-instrument.test.sh` under heavy host load; all 3 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.
 The provisional `tests/fm-task-records.test.sh` hint is 599 ms from a successful Linux x86_64 run on 2026-11-30 UTC with Bash 5.3.9, using `bash tests/fm-task-records.test.sh`; all 5 cases passed.
+The sixteen serial hints added on 2026-12-01 are provisional Linux x86_64 measurements with Bash 5.2.21 at `6d69e47dfa8d99fbfb3290636ee61c3d239006ac`, using `bash bin/fm-test-run.sh --jobs 1 --json <timing-json> <script-paths>` on only the previously unhinted scripts.
+Each hint uses one successful sample; repeatability was not measured, and Ubuntu CI timing-artifact maxima must replace these local weights.
+The failover live guard's 77 ms sample measures its explicit `FM_FAILOVER_LIVE_E2E=0` capability skip, not live Claude behavior; the fmd sample uses the supported no-Cargo legacy fallback, and goal-digest omits its unavailable Bash 3.2 check.
+The lane-preflight sample uses an unset `TMPDIR` so its secondmate fixture is outside the repository; failed samples never supply a hint.
 The provisional `tests/fm-rsi-measure.test.sh` hint is 1693 ms from a successful macOS arm64 run on 2026-11-27 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-rsi-measure.test.sh` at a one-minute load average near 100; all 4 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.
 The `tests/fm-host-cleanup.test.sh` and `tests/fm-host-ledger.test.sh` hints are provisional 2500 ms local weights from successful macOS arm64 runs on 2026-11-19 on a loaded host, where wall time measured host contention rather than the suites; they are provisional until Ubuntu timing artifacts replace them.
 The wedge-cap suite is 424173 ms for `tests/fm-watch-wedge-cap.test.sh`, 214 ms for the live-guard skip, and 60531 ms for the unconfigured-parity suite, from the November 4 balance refresh.
@@ -67,7 +73,7 @@ Its fifteen serial jobs took 16m56s to 19m50s, its parallel jobs took 16m58s and
 Herdr took 12m02s and stock macOS Bash took 9m21s.
 These are observed job durations, not queue delay or a percentile estimate.
 
-The serial layout now packs twenty-seven separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
+The serial layout now packs twenty-nine separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
 The former 29-case host suite took 896663 ms in that green run.
 Its five dialog-mirror cases now live in `tests/fm-supervision-host-mirror.test.sh`; every case and assertion is retained.
 The per-case log timestamps attribute about 414 seconds to those cases and 483 seconds to the remainder, including final cleanup.
@@ -180,7 +186,7 @@ No fast mode, path skips, or paid runner provisioning is part of this layout.
 
 The longer-term performance objective remains a complete green run under fifteen minutes including start delay, but the three watch-triage members still sum to about 32 minutes of CI test time.
 The immediate packing target is the runner's modeled script budget, not a claim that more shards alone can make an indivisible script faster.
-The layout uses thirty-six long-lived Linux jobs (twenty-seven serial, two parallel, Herdr, six lint), plus short checks and macOS; insufficient shared account capacity can erase the packing gain.
+The layout uses thirty-eight long-lived Linux jobs (twenty-nine serial, two parallel, Herdr, six lint), plus short checks and macOS; insufficient shared account capacity can erase the packing gain.
 Compare complete before/after runs, preserve cancelled and partial-run evidence, and measure a representative normal-run sample before claiming a P95 improvement.
 The workflow retains per-PR supersession and keeps only the newest of close main pushes' runs, without changing the compliance workflow's event semantics.
 
