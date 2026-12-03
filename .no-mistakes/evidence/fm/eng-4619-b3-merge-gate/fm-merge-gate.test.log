@@ -1,4 +1,4 @@
-1..25
+1..26
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
@@ -11,6 +11,9 @@ ok - red class
 ok - stopped run
 ok - red path
 ok - rename
+ok - file policy uses pinned compare instead of mutable PR files
+ok - nonancestor base cannot authorize an exact-head diff
+ok - pinned compare must contain every changed file
 ok - yellow over 100 lines
 ok - stale head
 ok - foreign pipeline run
@@ -93,11 +96,12 @@ ok - uppercase red regex matches lowercase path
 ok - lowercase red regex matches uppercase path
 ok - config changed during gate
 ok - record changed during gate
+ok - config vanished during gate
 ok - switch off before merge
 ok - config changed before merge
 ok - record changed before merge
 ok - config replaced after validation
 ok - merge-queue placement has a distinct verdict and exit code
 FM_TEST_COMPLETE
-bash tests/fm-merge-gate.test.sh  16.91s user 20.84s system 34% cpu 1:49.81 total
+bash tests/fm-merge-gate.test.sh  17.56s user 20.60s system 34% cpu 1:52.06 total
 exit=0

@@ -1,42 +1,55 @@
-## S1 dormant: empty home (no config, no switch)
-$ FM_HOME=$LAB bin/fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
+== Live drive of real bin/fm-merge-gate.sh against a disposable FM_HOME (6fdcd32f) ==
+$ usage error (one arg)
+merge-gate: refused usage: fm-merge-gate.sh <ticket-id> <PR URL>
+[exit=1 lines=1]
+
+$ no private config (default dormant)
 merge-gate: refused merge-gate config absent
-[exit 1]
+[exit=1 lines=1]
 
-## S1b config present, switch absent (default off)
-$ FM_HOME=$LAB bin/fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
+$ valid config, automerge switch absent (default OFF)
 merge-gate: refused automerge off or unreadable
-[exit 1]
+[exit=1 lines=1]
 
-## S3 switch=green, record bound to live head of real PR 420; real gh api reads (PR attestation is bound to an older head, no Closes line)
-$ FM_HOME=$LAB bin/fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
-merge-gate: refused PR head, shape, or hold failed
-[exit 1]
-
-## S2 one-write kill switch: printf off > automerge
-$ FM_HOME=$LAB bin/fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
+$ kill switch written to off
 merge-gate: refused automerge off
-[exit 1]
+[exit=1 lines=1]
 
-## S2b switch tampered (extra bytes)
-$ FM_HOME=$LAB bin/fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
+$ invalid switch value
 merge-gate: refused invalid automerge switch
-[exit 1]
+[exit=1 lines=1]
 
-## S4 malformed inputs
-$ FM_HOME=$LAB bin/fm-merge-gate.sh eng-4619 https://github.com/Pibomeister/firstmate/pull/420
-merge-gate: refused invalid ticket ID
-[exit 1]
-$ FM_HOME=$LAB bin/fm-merge-gate.sh ENG-4619 https://github.com/other/repo/pull/420
+$ switch green, no merge record
+merge-gate: refused missing merge record
+[exit=1 lines=1]
+
+$ PR outside configured repository
 merge-gate: refused PR outside configured repository
-[exit 1]
-## S3b real gh api JSON for PR 420, PR body patched only with a current-head attestation + 'Closes ENG-4619' (proves real JSON passes the shape parser; real PR is 934 lines)
-$ FM_HOME=$LAB PATH=$LAB/fakebin:$PATH bin/fm-merge-gate.sh ENG-4619 https://github.com/Pibomeister/firstmate/pull/420
-merge-gate: refused green size limit exceeded
-[exit 1]
+[exit=1 lines=1]
 
-## real no-mistakes status line format for this run (read-only), lines the gate binds on
-  id: "01M8WJCQDA2RPA5VCJWSSB6R7D"
-  branch: fm/eng-4619-b3-merge-gate
-  status: running
-  head_sha: "06b323b967644a7d082a3b61f74dc2273363af66"
+$ ticket ID with wrong prefix
+merge-gate: refused invalid ticket ID
+[exit=1 lines=1]
+
+live PR 420 head (gh api): 740615dc512be28e4412862b90919a33bfcd991f
+$ red intake class never auto-merges
+merge-gate: refused red intake class
+[exit=1 lines=1]
+
+$ stopped run never auto-merges
+merge-gate: refused stopped run
+[exit=1 lines=1]
+
+$ red reason never auto-merges
+merge-gate: refused red reason recorded
+[exit=1 lines=1]
+
+$ yellow with switch=green only
+merge-gate: refused yellow not enabled
+[exit=1 lines=1]
+
+$ green record, real GitHub read of PR 420 (read-only; merge helper stubbed)
+merge-gate: refused PR head, shape, or hold failed
+[exit=1 lines=1]
+
+merge helper invocations: 0
