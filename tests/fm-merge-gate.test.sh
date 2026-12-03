@@ -75,6 +75,7 @@ case "$path" in
     fi
     if [ -e "$FM_TEST_CASE/race-config" ]; then printf ' ' >> "$FM_TEST_CASE/home/config/merge-gate.json"; rm "$FM_TEST_CASE/race-config"; fi
     if [ -e "$FM_TEST_CASE/race-record" ]; then printf ' ' >> "$FM_TEST_CASE/home/data/bug-bot/handoff/merge/TKT-1.json"; rm "$FM_TEST_CASE/race-record"; fi
+    if [ -e "$FM_TEST_CASE/race-vanish" ]; then rm "$FM_TEST_CASE/home/config/merge-gate.json" "$FM_TEST_CASE/race-vanish"; fi
     reads=$(($(cat "$FM_TEST_CASE/pr-reads" 2>/dev/null || echo 0) + 1))
     echo "$reads" > "$FM_TEST_CASE/pr-reads"
     if [ "$reads" -eq 2 ] && [ -e "$FM_TEST_CASE/race-late" ]; then
@@ -492,6 +493,9 @@ test_mid_gate_changes_refuse() {
   dir=$(make_case mid-record)
   touch "$dir/race-record"
   expect_refusal "$dir" 'record changed during gate' 'merge record changed during gate'
+  dir=$(make_case mid-vanish)
+  touch "$dir/race-vanish"
+  expect_refusal "$dir" 'config vanished during gate' 'merge-gate config changed during gate'
   dir=$(make_case late-off-final)
   echo off > "$dir/race-late"
   expect_refusal "$dir" 'switch off before merge' 'automerge off'

@@ -78,7 +78,7 @@ done
 CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX") || refuse 'merge-gate config snapshot unavailable'
 trap 'rm -f "$CONFIG_READ"' EXIT
 cp "$CONFIG" "$CONFIG_READ" 2>/dev/null || refuse 'merge-gate config unreadable'
-CONFIG_HASH=$(shasum -a 256 "$CONFIG_READ" | awk '{print $1}') || refuse 'merge-gate config unreadable'
+CONFIG_HASH=$(shasum -a 256 "$CONFIG_READ" 2>/dev/null | awk '{print $1}') || refuse 'merge-gate config unreadable'
 [ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
 jq -e '
   .schema == "fm-merge-gate-config.v1" and
@@ -124,7 +124,7 @@ read_switch() {
 
 switch=$(read_switch)
 [ -f "$record_path" ] && [ ! -L "$record_path" ] || refuse 'missing merge record'
-record_hash=$(shasum -a 256 "$record_path" | awk '{print $1}') || refuse 'merge record unreadable'
+record_hash=$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}') || refuse 'merge record unreadable'
 jq -e --arg url "$PR_URL" '
   .schema == "fm-merge-gate.v1" and
   .pr_url == $url and
@@ -161,7 +161,7 @@ VERIFY_FILE=$(jq -r .verify_receipt "$record_path")
 case "$VERIFY_FILE" in *"/../"* | *"/./"* | *$'\n'*) refuse 'unsafe verify receipt path' ;; esac
 case "$VERIFY_FILE" in "$FM_HOME/data/$TASK_ID/"*) ;; *) refuse 'verify receipt outside task data' ;; esac
 [ -f "$VERIFY_FILE" ] && [ ! -L "$VERIFY_FILE" ] || refuse 'missing verify receipt'
-[ "$(shasum -a 256 "$VERIFY_FILE" | awk '{print $1}')" = "$(jq -r .verify_sha256 "$record_path")" ] || refuse 'edited verify receipt'
+[ "$(shasum -a 256 "$VERIFY_FILE" 2>/dev/null | awk '{print $1}')" = "$(jq -r .verify_sha256 "$record_path")" ] || refuse 'edited verify receipt'
 jq -e --arg head "$HEAD" --arg run "$RUN_ID" '
   .head_sha == $head and .pipeline_run == $run and
   .repro_exit_code == 0 and .verify_exit_code == 0
@@ -279,15 +279,15 @@ read_vetoes || refuse 'human review or hold veto'
 # final head race through --expected-head and --match-head-commit.
 now=$(read_switch)
 [ "$now" = "$switch" ] || refuse 'automerge changed during gate'
-[ "$(shasum -a 256 "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
-[ "$(shasum -a 256 "$record_path" | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed during gate'
+[ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
+[ "$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed during gate'
 pr=$(api_read "$PR_API") || refuse 'final PR read failed'
 printf '%s' "$pr" | pr_shape || refuse 'final PR head, shape, or hold changed'
 read_vetoes || refuse 'final human review or hold veto'
 now=$(read_switch)
 [ "$now" = "$switch" ] || refuse 'automerge changed before merge'
-[ "$(shasum -a 256 "$CONFIG" | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
-[ "$(shasum -a 256 "$record_path" | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
+[ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed before merge'
+[ "$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
 merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
