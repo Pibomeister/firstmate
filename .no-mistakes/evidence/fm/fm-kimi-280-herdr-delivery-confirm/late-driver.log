@@ -1,0 +1,117 @@
+Installed binary: 2.8.0
+PTY grid: 54x30
+CAPTURE live-ready:
+
+ ╭──────────────────────────────────────────────────╮
+ │                                                  │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                  │
+ │  ▐█████▌  Send /help for help information.       │
+ │                                                  │
+ │  Directory: ~/.no-mistakes/wo…│
+ │  Session:                                        │
+ │  Model:     local-gate                           │
+ │  Version:   2.8.0                                │
+ │                                                  │
+ ╰──────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh
+                          session for the best
+                          results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your first
+ message.
+
+ ╭──────────────────────────────────────────────────╮
+ │ >                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G…
+                                 context: 0% (0/977k)
+
+
+
+
+Late pointer send begins at seconds=23.194
+{"name": "Real Kimi 2.8.0 against localhost synthetic provider: a pointer submitted after 23 seconds must not satisfy the 20-second gate", "returncode": 0, "elapsed_seconds": 30.058, "expected_returncode": 1, "result": "fail", "stderr": ""}
+CAPTURE live-submitted:
+
+ ╭──────────────────────────────────────────────────╮
+ │                                                  │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                  │
+ │  ▐█████▌  Send /help for help information.       │
+ │                                                  │
+ │  Directory: ~/.no-mistakes/wo…│
+ │  Session:   session_f23491aa-2623-45e2-ba7c-f62e…│
+ │  Model:     local-gate                           │
+ │  Version:   2.8.0                                │
+ │                                                  │
+ ╰──────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh
+                          session for the best
+                          results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your first
+ message.
+
+ ❯ Read the brief at
+   {worktrees}
+   40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/brie
+   f.md and follow it exactly.
+   Warning: AGENTS.md total 56.3 KB exceeds the
+ recommended 32 KB. Large instruction files increase
+ cost and may impact performance; consider trimming.
+
+  🌓 · Tip: /init: generate AGENTS.md
+ ╭──────────────────────────────────────────────────╮
+ │ >                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G…
+                                 context: 0% (0/977k)
+
+LOCAL_PROVIDER received /v1/chat/completions
+CAPTURE live-turn-done:
+
+ ╭──────────────────────────────────────────────────╮
+ │                                                  │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                  │
+ │  ▐█████▌  Send /help for help information.       │
+ │                                                  │
+ │  Directory: ~/.no-mistakes/wo…│
+ │  Session:   session_f23491aa-2623-45e2-ba7c-f62e…│
+ │  Model:     local-gate                           │
+ │  Version:   2.8.0                                │
+ │                                                  │
+ ╰──────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh
+                          session for the best
+                          results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your first
+ message.
+
+ ❯ Read the brief at
+   {worktrees}
+   40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/brie
+   f.md and follow it exactly.
+   Warning: AGENTS.md total 56.3 KB exceeds the
+ recommended 32 KB. Large instruction files increase
+ cost and may impact performance; consider trimming.
+
+ ● LOCAL_GATE_REPLY_OK
+
+  Worked for 8s · done 11:49 PM
+ ╭──────────────────────────────────────────────────╮
+ │ >                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G…
+                               context: 1% (234/977k)
+
+Endpoint response rendered and composer=empty
+CLEANUP: private tmux server and localhost provider stopped

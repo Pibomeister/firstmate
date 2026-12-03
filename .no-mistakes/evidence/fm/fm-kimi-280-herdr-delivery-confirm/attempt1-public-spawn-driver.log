@@ -1,0 +1,36 @@
+COMMAND ['{run-worktree}/bin/fm-lab-home.sh', 'create', '{run-worktree}/.validation/public-spawn/home'] rc=0 {run-worktree}/.validation/public-spawn/home
+
+COMMAND ['git', '-C', '{run-worktree}/.validation/public-spawn/project', 'init', '-q', '-b', 'main'] rc=0 
+COMMAND ['git', '-C', '{run-worktree}/.validation/public-spawn/project', 'add', 'README.md'] rc=0 
+COMMAND ['git', '-C', '{run-worktree}/.validation/public-spawn/project', '-c', 'user.name=Firstmate Tests', '-c', 'user.email=tests@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'initial'] rc=0 
+COMMAND ['git', 'clone', '--quiet', '--bare', '{run-worktree}/.validation/public-spawn/project', '{run-worktree}/.validation/public-spawn/project.origin.git'] rc=0 
+COMMAND ['git', '-C', '{run-worktree}/.validation/public-spawn/project', 'remote', 'add', 'origin', 'file://{run-worktree}/.validation/public-spawn/project.origin.git'] rc=0 
+COMMAND ['{run-worktree}/bin/fm-brief.sh', 'nm-kimi280-full-74158', 'disposable-kimi-project', '--mode', 'local-only', '--herdr-lab'] rc=0 scaffolded: {run-worktree}/.validation/public-spawn/home/data/nm-kimi280-full-74158/brief.md (ship, mode=local-only; replace {TASK} and {FIRSTMATE_SPEC})
+
+LAB ('fixture', 'create') rc=0 /private/tmp/hx.eXGGEc
+
+LAB ('fixture', 'apply', '/private/tmp/hx.eXGGEc') rc=0 export XDG_CONFIG_HOME=/private/tmp/hx.eXGGEc/c
+export XDG_CACHE_HOME=/private/tmp/hx.eXGGEc/k
+export XDG_DATA_HOME=/private/tmp/hx.eXGGEc/d
+export XDG_RUNTIME_DIR=/private/tmp/hx.eXGGEc/r
+
+LAB ('fixture', 'start', '/private/tmp/hx.eXGGEc') rc=0 
+LAB ('fixture', 'check', '/private/tmp/hx.eXGGEc') rc=0 
+LAB ('provision', 'fm-lab-kimi280-74158') rc=0 
+LAB ('viewer', 'start', 'fm-lab-kimi280-74158') rc=0 viewer attached to fm-lab-kimi280-74158 (pid 89110)
+
+PUBLIC_SPAWN_STARTED pid=89442 task=nm-kimi280-full-74158
+PUBLIC_SPAWN_EXIT 1
+SPAWN_STDOUT 
+SPAWN_STDERR fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation/public-spawn/home
+notice: nm-kimi280-full-74158 ships mode=local-only while the standing posture for project is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+error: 'herdr status --json' failed; is herdr installed correctly?
+
+{"name": "Public fm-spawn.sh launches real Kimi 2.8.0 on named Herdr using model alias kimi-code/k3.1-pro backed by localhost synthetic provider", "spawn_returncode": 1, "harness": null, "model": null, "backend": null, "yolo": null, "result": "fail"}
+LAB ('teardown', 'fm-lab-kimi280-74158') rc=0 
+LAB ('fixture', 'cleanup', '/private/tmp/hx.eXGGEc') rc=0 
+Local provider stopped; cleanup_ok=True
+Traceback (most recent call last):
+  File "{run-worktree}/.validation/public-spawn-driver.py", line 111, in <module>
+    if rc:raise RuntimeError('Public spawn failed')
+RuntimeError: Public spawn failed

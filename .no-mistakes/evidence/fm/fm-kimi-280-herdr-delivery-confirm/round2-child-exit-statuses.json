@@ -1,0 +1,17 @@
+{
+  "queued_composer_bash3": 1,
+  "queued_composer_bash5": 0,
+  "queued_kimi_python312": 0,
+  "failing_first_fixture_probe": 0,
+  "initial_wrong_width_driver": 130,
+  "already_marked_home_setup": 1,
+  "live_driver_with_invalid_postdelivery_shell_case": 1,
+  "fresh_predelivery_shell_driver": 0,
+  "preliminary_public_spawn_inherited_home": 0,
+  "second_preliminary_public_spawn_inherited_home": 143,
+  "final_private_home_public_spawn": 0,
+  "browser_open_bridge_not_ready": 1,
+  "browser_stop": 0,
+  "bash3_named_claude_case_en_US_UTF8": 1,
+  "bash3_named_claude_case_C": 1
+}

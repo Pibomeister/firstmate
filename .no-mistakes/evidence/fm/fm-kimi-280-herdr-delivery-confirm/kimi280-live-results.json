@@ -1,0 +1,10 @@
+[
+  {
+    "name": "Real Kimi 2.8.0 against localhost synthetic OpenAI provider: submitted pointer confirms at context 0%",
+    "returncode": 0,
+    "elapsed_seconds": 5.527,
+    "result": "pass",
+    "expected_returncode": 0,
+    "stderr": ""
+  }
+]

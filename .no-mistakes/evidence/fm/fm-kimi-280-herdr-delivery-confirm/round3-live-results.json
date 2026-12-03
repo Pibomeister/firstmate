@@ -1,0 +1,43 @@
+[
+  {
+    "name": "dropped",
+    "pass": true,
+    "rc": 1,
+    "elapsed": 21.818315624987008
+  },
+  {
+    "name": "pending",
+    "pass": true,
+    "state": "pending",
+    "rc": 1,
+    "elapsed": 20.40785312501248
+  },
+  {
+    "name": "late",
+    "pass": true,
+    "rc": 1,
+    "send_at": 21.104654458002187,
+    "elapsed": 24.50004149999586
+  },
+  {
+    "name": "delivered",
+    "pass": true,
+    "rc": 0,
+    "elapsed": 1.0846721669950057,
+    "submit_elapsed": 2.5745914580184035,
+    "zero_context": true
+  },
+  {
+    "name": "wrapped-nonzero",
+    "pass": true,
+    "rc": 0,
+    "elapsed": 1.0963540830125567
+  },
+  {
+    "name": "dead-before-delivery",
+    "pass": true,
+    "rc": 1,
+    "state": "empty",
+    "elapsed": 19.895928333018674
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "private_tmux_has_no_server": true,
+  "disposable_worktree_head_is_in_fixture_main_verified_before_removal": true,
+  "disposable_worktree_had_no_nonignored_changes_verified_before_removal": true,
+  "spawn_runtime_caches_absent": true,
+  "helper_owned_temporary_fixtures_removed": true,
+  "workspace_validation_tree_removed": true,
+  "read_only_fixture_hook_directory_cleanup": "Made only remaining disposable fixture directories writable, then removed them."
+}

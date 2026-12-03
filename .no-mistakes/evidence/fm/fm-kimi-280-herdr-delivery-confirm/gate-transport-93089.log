@@ -1,0 +1,6 @@
+0	capture-pane -p -t primary -S -120
+1	display-message -p -t primary #{cursor_y}
+1	capture-pane -e -p -t primary -S 0 -E -
+4	capture-pane -p -t primary -S -120
+4	display-message -p -t primary #{cursor_y}
+4	capture-pane -e -p -t primary -S 0 -E -

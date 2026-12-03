@@ -1,0 +1,701 @@
+$ {run-worktree}/bin/fm-lab-home.sh create {run-worktree}/.validation/lab-home
+{run-worktree}/.validation/lab-home
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture create
+/private/tmp/hx.1PgA2M
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture apply /private/tmp/hx.1PgA2M
+export XDG_CONFIG_HOME=/private/tmp/hx.1PgA2M/c
+export XDG_CACHE_HOME=/private/tmp/hx.1PgA2M/k
+export XDG_DATA_HOME=/private/tmp/hx.1PgA2M/d
+export XDG_RUNTIME_DIR=/private/tmp/hx.1PgA2M/r
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture start /private/tmp/hx.1PgA2M
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture check /private/tmp/hx.1PgA2M
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh provision fm-lab-kimi-r2-86682
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh viewer start fm-lab-kimi-r2-86682
+viewer attached to fm-lab-kimi-r2-86682 (pid 99052)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 workspace create --cwd {run-worktree}/.validation/work --label drop --no-focus
+{"id":"cli:workspace:create","result":{"root_pane":{"agent_status":"unknown","cwd":"{run-worktree}/.validation/work","focused":true,"foreground_cwd":"{run-worktree}/.validation/work","pane_id":"w1:p1","revision":0,"scroll":{"max_offset_from_bottom":0,"offset_from_bottom":0,"viewport_rows":24},"tab_id":"w1:t1","terminal_id":"term_661b5794435441","workspace_id":"w1"},"tab":{"agent_status":"unknown","focused":true,"label":"1","number":1,"pane_count":1,"tab_id":"w1:t1","workspace_id":"w1"},"type":"workspace_created","workspace":{"active_tab_id":"w1:t1","agent_status":"unknown","focused":true,"label":"drop","number":1,"pane_count":1,"tab_count":1,"workspace_id":"w1"}}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane split w1:p1 --direction right --ratio 0.42 --cwd {run-worktree}/.validation/work --no-focus
+{"id":"cli:pane:split","result":{"pane":{"agent_status":"unknown","cwd":"{run-worktree}/.validation/work","focused":false,"foreground_cwd":"{run-worktree}/.validation/work","pane_id":"w1:p2","revision":0,"scroll":{"max_offset_from_bottom":0,"offset_from_bottom":0,"viewport_rows":39},"tab_id":"w1:t1","terminal_id":"term_661b5794601142","workspace_id":"w1"},"type":"pane_info"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane layout --pane w1:p1
+{"id":"cli:pane:layout","result":{"layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w1:p1","panes":[{"focused":true,"pane_id":"w1:p1","rect":{"height":39,"width":39,"x":26,"y":1}},{"focused":false,"pane_id":"w1:p2","rect":{"height":39,"width":55,"x":65,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.42,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w1:t1","workspace_id":"w1","zoomed":false},"type":"pane_layout"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane resize --pane w1:p1 --direction right --amount 15
+{"id":"cli:pane:resize","result":{"resize":{"changed":true,"focused_pane_id":"w1:p1","layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w1:p1","panes":[{"focused":true,"pane_id":"w1:p1","rect":{"height":39,"width":85,"x":26,"y":1}},{"focused":false,"pane_id":"w1:p2","rect":{"height":39,"width":9,"x":111,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.9,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w1:t1","workspace_id":"w1","zoomed":false},"pane_id":"w1:p1"},"type":"pane_resize"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane layout --pane w1:p1
+{"id":"cli:pane:layout","result":{"layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w1:p1","panes":[{"focused":true,"pane_id":"w1:p1","rect":{"height":39,"width":85,"x":26,"y":1}},{"focused":false,"pane_id":"w1:p2","rect":{"height":39,"width":9,"x":111,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.9,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w1:t1","workspace_id":"w1","zoomed":false},"type":"pane_layout"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane run w1:p1 'env HOME={run-worktree}/.validation/home-drop KIMI_CODE_HOME={run-worktree}/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 {run-worktree}/.validation/kimi280 --auto --skills-dir {run-worktree}/.validation/empty-skills'
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+ ────────────────────────────────────────────────────────────────────────────────
+  Trust this folder?
+  ↑↓ navigate · Enter select · Esc exit
+
+  {run-worktree}
+  WR2G/.validation/work
+
+  Load project instructions
+    Check:
+    {run-worktree}
+    7WWR2G/AGENTS.md
+
+  AGENTS.md total 56.3 KB exceeds the recommended 32 KB. Large instruction files
+  increase cost and may impact performance; consider trimming.
+  Trust is remembered for this folder, including future project config changes.
+  Tool approvals follow your permission settings.
+
+   ❯ Trust and continue
+     Exit
+ ────────────────────────────────────────────────────────────────────────────────
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane send-keys w1:p1 Enter
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+ ╭──────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                            │
+ ╰──────────────────────────────────────────────────────────────────────────────╯
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+  ⠹ Preparing Kimi Code…
+
+ ╭──────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                            │
+ ╰──────────────────────────────────────────────────────────────────────────────╯
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+ ╭──────────────────────────────────────────────────────────────────────────────╮
+ │                                                                              │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                                              │
+ │  ▐█████▌  Send /help for help information.                                   │
+ │                                                                              │
+ │  Directory: {run-worktree}…│
+ │  Session:                                                                    │
+ │  Model:     local-gate                                                       │
+ │  Version:   2.8.0                                                            │
+ │                                                                              │
+ ╰──────────────────────────────────────────────────────────────────────────────╯
+
+   No session yet — one will be created on your first message.
+
+ ╭──────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                            │
+ ╰──────────────────────────────────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G/.validation/work
+                                                             context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w1:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-drop KIMI_CODE_HOME=~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop/.kimi-code
+ KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+8a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir ~
+dopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+n/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-drop KIMI_
+CODE_HOME={run-worktree}
+J33Q97WWR2G/.validation/home-drop/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 ~
+ardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validat
+ion/kimi280 --auto --skills-dir {worktrees}
+40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+ ╭──────────────────────────────────────────────────────────────────────────────╮
+ │                                                                              │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                                              │
+ │  ▐█████▌  Send /help for help information.                                   │
+ │                                                                              │
+ │  Directory: {run-worktree}…│
+ │  Session:                                                                    │
+ │  Model:     local-gate                                                       │
+ │  Version:   2.8.0                                                            │
+ │                                                                              │
+ ╰──────────────────────────────────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh session for the best results
+   Standard: Plus/Moderato and above; Highspeed: Pro/Allegretto and above
+
+   No session yet — one will be created on your first message.
+
+ ╭──────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                            │
+ ╰──────────────────────────────────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G/.validation/work
+                                                             context: 0% (0/977k)
+
+exit=0
+$ /opt/homebrew/bin/bash {run-worktree}/.validation/gate.sh wait
+
+exit=1
+GATE action=wait rc=1 elapsed=19.940
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 workspace create --cwd {run-worktree}/.validation/work --label pending --no-focus
+{"id":"cli:workspace:create","result":{"root_pane":{"agent_status":"unknown","cwd":"{run-worktree}/.validation/work","focused":false,"foreground_cwd":"{run-worktree}/.validation/work","pane_id":"w2:p1","revision":0,"scroll":{"max_offset_from_bottom":0,"offset_from_bottom":0,"viewport_rows":39},"tab_id":"w2:t1","terminal_id":"term_661b57b60faab3","workspace_id":"w2"},"tab":{"agent_status":"unknown","focused":false,"label":"1","number":1,"pane_count":1,"tab_id":"w2:t1","workspace_id":"w2"},"type":"workspace_created","workspace":{"active_tab_id":"w2:t1","agent_status":"unknown","focused":false,"label":"pending","number":2,"pane_count":1,"tab_count":1,"workspace_id":"w2"}}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane split w2:p1 --direction right --ratio 0.42 --cwd {run-worktree}/.validation/work --no-focus
+{"id":"cli:pane:split","result":{"pane":{"agent_status":"unknown","cwd":"{run-worktree}/.validation/work","focused":false,"foreground_cwd":"{run-worktree}/.validation/work","pane_id":"w2:p2","revision":0,"scroll":{"max_offset_from_bottom":0,"offset_from_bottom":0,"viewport_rows":39},"tab_id":"w2:t1","terminal_id":"term_661b57b63f6404","workspace_id":"w2"},"type":"pane_info"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane layout --pane w2:p1
+{"id":"cli:pane:layout","result":{"layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w2:p1","panes":[{"focused":true,"pane_id":"w2:p1","rect":{"height":39,"width":39,"x":26,"y":1}},{"focused":false,"pane_id":"w2:p2","rect":{"height":39,"width":55,"x":65,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.42,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w2:t1","workspace_id":"w2","zoomed":false},"type":"pane_layout"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane resize --pane w2:p1 --direction right --amount 15
+{"id":"cli:pane:resize","result":{"resize":{"changed":true,"focused_pane_id":"w2:p1","layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w2:p1","panes":[{"focused":true,"pane_id":"w2:p1","rect":{"height":39,"width":85,"x":26,"y":1}},{"focused":false,"pane_id":"w2:p2","rect":{"height":39,"width":9,"x":111,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.9,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w2:t1","workspace_id":"w2","zoomed":false},"pane_id":"w2:p1"},"type":"pane_resize"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane layout --pane w2:p1
+{"id":"cli:pane:layout","result":{"layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w2:p1","panes":[{"focused":true,"pane_id":"w2:p1","rect":{"height":39,"width":85,"x":26,"y":1}},{"focused":false,"pane_id":"w2:p2","rect":{"height":39,"width":9,"x":111,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.9,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w2:t1","workspace_id":"w2","zoomed":false},"type":"pane_layout"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane run w2:p1 'env HOME={run-worktree}/.validation/home-pending KIMI_CODE_HOME={run-worktree}/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 {run-worktree}/.validation/kimi280 --auto --skills-dir {run-worktree}/.validation/empty-skills'
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+ ────────────────────────────────────────────────────────────────────────────────
+  Trust this folder?
+  ↑↓ navigate · Enter select · Esc exit
+
+  {run-worktree}
+  WR2G/.validation/work
+
+  Load project instructions
+    Check:
+    {run-worktree}
+    7WWR2G/AGENTS.md
+
+  AGENTS.md total 56.3 KB exceeds the recommended 32 KB. Large instruction files
+  increase cost and may impact performance; consider trimming.
+  Trust is remembered for this folder, including future project config changes.
+  Tool approvals follow your permission settings.
+
+   ❯ Trust and continue
+     Exit
+ ────────────────────────────────────────────────────────────────────────────────
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane send-keys w2:p1 Enter
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-kimi-r2-86682 pane read w2:p1 --source visible
+env HOME={run-worktree}
+33Q97WWR2G/.validation/home-pending KIMI_CODE_HOME=~/.no-mistak
+es/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending/.kim
+i-code KIMI_CODE_NO_AUTO_UPDATE=1 {worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/kimi280 --auto --skills-dir /Users
+/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/empty-skills
+eduardopicazo@Eduardos-MacBook-Pro-2 work % env HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/home-pending KI
+MI_CODE_HOME={run-worktree}
+MZYJ33Q97WWR2G/.validation/home-pending/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 /Use
+rs/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/kimi280 --auto --skills-dir {worktrees}/
+075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/empty-skills
+ ╭──────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                            │
+ ╰──────────────────────────────────────────────────────────────────────────────╯
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh teardown fm-lab-kimi-r2-86682
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture cleanup /private/tmp/hx.1PgA2M
+
+exit=0

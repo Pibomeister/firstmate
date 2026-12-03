@@ -1,0 +1,284 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Kimi delivery: captured live terminals</title><style>:root{color-scheme:light dark;--page:#FAF9F5;--surface:#F0EEE6;--border:#E8E6DC;--text:#141413;--muted:#5E5D59;--accent:#D97757}@media(prefers-color-scheme:dark){:root{--page:#1F1E1D;--surface:#262624;--border:#3D3D3A;--text:#FAF9F5;--muted:#B7B5A9}}*{box-sizing:border-box}body{margin:0;padding:32px;background:var(--page);color:var(--text);font:16px/1.6 system-ui,sans-serif}h1{font:600 32px/1.2 Georgia,serif;margin:0 0 16px}p{max-width:76ch;color:var(--muted)}main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:32px}section{border:1px solid var(--border);border-radius:12px;padding:24px;background:var(--surface)}h2{font-size:17px;margin:0 0 16px}pre{font:12px/1.45 ui-monospace,Menlo,monospace;white-space:pre;overflow:auto;margin:0}@media(max-width:1100px){main{grid-template-columns:1fr}body{padding:16px}}</style><h1>Kimi brief-pointer delivery</h1><p><strong>TL;DR.</strong> These are captures from real Kimi 2.8.0 and 2.8.1 TUIs at 54 columns on private tmux sockets. Model replies came from a localhost synthetic OpenAI provider. The submission echo confirms delivery while the wrapped footer still reads 0%. The public spawn command also passed on a real isolated Herdr session. The managed K3.1 service was not exercised; its model alias used a localhost synthetic provider. The strict elapsed-time boundary is assessed separately in the report. No decision is required on this capture page.</p><p><strong>Deadline failure:</strong> A pointer first sent at 23.194 seconds was accepted at 30.058 seconds. The intended limit is 20 seconds. The first transport capture was logged at second 0, so setup time does not explain the excess.</p><main><section><h2>Kimi 2.8.0: submitted pointer, context 0%</h2><pre>
+ ╭──────────────────────────────────────────────────╮
+ │                                                  │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                  │
+ │  ▐█████▌  Send /help for help information.       │
+ │                                                  │
+ │  Directory: ~/.no-mistakes/wo…│
+ │  Session:   session_981c8504-dcac-44ad-bed8-235d…│
+ │  Model:     local-gate                           │
+ │  Version:   2.8.0                                │
+ │                                                  │
+ ╰──────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh
+                          session for the best
+                          results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your first
+ message.
+
+ ❯ Read the brief at
+   {worktrees}
+   40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/brie
+   f.md and follow it exactly.
+   Warning: AGENTS.md total 56.3 KB exceeds the
+ recommended 32 KB. Large instruction files increase
+ cost and may impact performance; consider trimming.
+
+  🌔
+ ╭──────────────────────────────────────────────────╮
+ │ &gt;                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G…
+                                 context: 0% (0/977k)
+</pre></section><section><h2>Kimi 2.8.0: local provider reply</h2><pre>
+ ╭──────────────────────────────────────────────────╮
+ │                                                  │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                  │
+ │  ▐█████▌  Send /help for help information.       │
+ │                                                  │
+ │  Directory: ~/.no-mistakes/wo…│
+ │  Session:   session_981c8504-dcac-44ad-bed8-235d…│
+ │  Model:     local-gate                           │
+ │  Version:   2.8.0                                │
+ │                                                  │
+ ╰──────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh
+                          session for the best
+                          results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your first
+ message.
+
+ ❯ Read the brief at
+   {worktrees}
+   40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/brie
+   f.md and follow it exactly.
+   Warning: AGENTS.md total 56.3 KB exceeds the
+ recommended 32 KB. Large instruction files increase
+ cost and may impact performance; consider trimming.
+
+ ● LOCAL_GATE_REPLY_OK
+
+  Worked for 8s · done 11:42 PM
+ ╭──────────────────────────────────────────────────╮
+ │ &gt;                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G…
+                               context: 1% (234/977k)
+</pre></section><section><h2>Kimi 2.8.1: typed pointer remains pending</h2><pre>
+ ╭──────────────────────────────────────────────────╮
+ │                                                  │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                  │
+ │  ▐█████▌  Send /help for help information.       │
+ │                                                  │
+ │  Directory: ~/.no-mistakes/wo…│
+ │  Session:                                        │
+ │  Model:     local-gate                           │
+ │  Version:   2.8.1                                │
+ │                                                  │
+ ╰──────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh
+                          session for the best
+                          results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your first
+ message.
+
+ ╭──────────────────────────────────────────────────╮
+ │ &gt; Read the brief at                              │
+ │   {worktrees}/   │
+ │   075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val   │
+ │   idation/brief.md and follow it exactly.        │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G…
+                                 context: 0% (0/977k)
+</pre></section><section><h2>Kimi 2.8.1: dead shell refuses confirmation</h2><pre>KIMI_CODE_HOME=~/.no-mistakes/workt
+rees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validati
+on/kimi-home/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 kim
+i --auto --skills-dir ~/.no-mistake
+s/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.v
+alidation/empty-skills%
+❯ KIMI_CODE_HOME=~/.no-mistakes/wor
+ktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.valida
+tion/kimi-home/.kimi-code KIMI_CODE_NO_AUTO_UPDATE=1 k
+imi --auto --skills-dir ~/.no-mista
+kes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/
+.validation/empty-skills
+
+ ╭──────────────────────────────────────────────────╮
+ │                                                  │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                  │
+ │  ▐█████▌  Send /help for help information.       │
+ │                                                  │
+ │  Directory: ~/.no-mistakes/wo…│
+ │  Session:                                        │
+ │  Model:     local-gate                           │
+ │  Version:   2.8.1                                │
+ │                                                  │
+ ╰──────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh
+                          session for the best
+                          results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your first
+ message.
+
+ ╭──────────────────────────────────────────────────╮
+ │ &gt;                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G…
+ Shutting down… (running shutdo… context: 0% (0/977k)
+ Bye!
+❯ Read the brief at ~/.no-mistakes/
+worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.val
+idation/brief.md and follow it exactly.
+
+/usr/bin/Read: line 4: read: `~/.no
+-mistakes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97
+WWR2G/.validation/brief.md&#x27;: not a valid identifier
+❯
+</pre></section><section><h2>Late confirmation accepted by the real gate</h2><pre>
+ ╭──────────────────────────────────────────────────╮
+ │                                                  │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                  │
+ │  ▐█████▌  Send /help for help information.       │
+ │                                                  │
+ │  Directory: ~/.no-mistakes/wo…│
+ │  Session:   session_f23491aa-2623-45e2-ba7c-f62e…│
+ │  Model:     local-gate                           │
+ │  Version:   2.8.0                                │
+ │                                                  │
+ ╰──────────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a fresh
+                          session for the best
+                          results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your first
+ message.
+
+ ❯ Read the brief at
+   {worktrees}
+   40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/brie
+   f.md and follow it exactly.
+   Warning: AGENTS.md total 56.3 KB exceeds the
+ recommended 32 KB. Large instruction files increase
+ cost and may impact performance; consider trimming.
+
+  🌓 · Tip: /init: generate AGENTS.md
+ ╭──────────────────────────────────────────────────╮
+ │ &gt;                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WWR2G…
+                                 context: 0% (0/977k)
+</pre></section><section><h2>Real Herdr: submitted echo at context 0%</h2><pre>
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_11a20b70-7f1b-4264-829e-8…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/brief.md and follow it exactly.
+   Warning: AGENTS.md total 56.3 KB exceeds the
+ recommended 32 KB. Large instruction files
+ increase cost and may impact performance;
+ consider trimming.
+
+  🌕
+ ╭───────────────────────────────────────────────╮
+ │ &gt;                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/01M8X570W0VVMZYJ33Q97WW…
+                              context: 0% (0/977k)
+</pre></section><section><h2>Public worker spawn: actual Kimi 2.8.0 reply</h2><pre>eduardopicazo@Eduardos-MacBook-Pro-2 project % tree
+house get
+🌳 Setting up worktree...
+🌳 Entered worktree at ~/.no-mis
+takes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97W
+WR2G/.validation/public-spawn-59391/pool/.treehouse
+/project-e407a6/1/project. Type &#x27;exit&#x27; to return.
+eduardopicazo@Eduardos-MacBook-Pro-2 project % cd -
+- &#x27;{worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/pub
+lic-spawn-59391/pool/.treehouse/project-e407a6/1/pr
+oject&#x27;
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt GOTMPDIR=/tmp/fm-nm-kimi280-full-59391/gotmp
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt COMPACT_ADVISER_DISABLE=1
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt FM_TASK_ID=nm-kimi280-full-59391
+eduardopicazo@Eduardos-MacBook-Pro-2 project % . &#x27;/
+tmp/fm-nm-kimi280-full-59391+0a0f030a9f1cd7dfd16ebb
+d64bc6de5b59a7d9cf4f85ed11a340dbabd9c28a4d/launch.s
+1796279748.83676.2115.sh&#x27;
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_f4d88c7f-e712-41ec-8064-5…│
+ │  Model:     k3.1-pro                          │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public-spawn-59391/home/data/nm-kimi280-full-
+   59391/launch-brief.md and follow it exactly.
+
+ ● LOCAL_HERDR_REPLY_OK
+
+  Worked for 12s · done 12:37 AM
+ ╭───────────────────────────────────────────────╮
+ │ &gt;                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  k3.1-pro  …/project-e407a6/1/project
+                            context: 1% (248/977k)
+</pre></section></main></html>

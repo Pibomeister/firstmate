@@ -1,0 +1,7 @@
+{
+  "head": "eb0827f52c1ac01ced1fcf428937b76f21ca797f",
+  "kimi_binary_sha256": "1c16e82158cf71922f6c3441489437722f2705a7ae37f5c1df309c1a6d94808b",
+  "kimi_version": "2.8.0",
+  "provider": "localhost OpenAI-compatible emulator; synthetic key; fixed reply; no tenant credentials",
+  "isolation": "private HOME before server launch, helper-owned XDG fixture, named fm-lab-* Herdr session, measured 54x39 pane"
+}

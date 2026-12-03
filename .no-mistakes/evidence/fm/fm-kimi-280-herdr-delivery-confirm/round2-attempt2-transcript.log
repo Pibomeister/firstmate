@@ -1,0 +1,4 @@
+$ {run-worktree}/bin/fm-lab-home.sh create {run-worktree}/.validation/lab-home
+fm-lab-home: refusing '{run-worktree}/.validation/lab-home': a lab marker is only ever stamped on a fresh empty dir
+
+exit=1

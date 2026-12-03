@@ -1,0 +1,17 @@
+{
+  "oracle": "Author intent: strictly keep the 20-second fail-closed delivery gate",
+  "expected": "Return nonzero when confirmation arrives after 20 seconds",
+  "actual": {
+    "name": "Real Kimi 2.8.0 against localhost synthetic provider: a pointer submitted after 23 seconds must not satisfy the 20-second gate",
+    "returncode": 0,
+    "elapsed_seconds": 30.058,
+    "expected_returncode": 1,
+    "result": "fail",
+    "stderr": ""
+  },
+  "transport_log": "gate-transport-34870.log",
+  "first_transport_second": 0,
+  "last_transport_second": 28,
+  "history_reads": 11,
+  "interpretation": "The unchanged loop bounds polling attempts, not elapsed acceptance time. The host load was high. Slow capture/classification calls consume time beyond the 0.5-second sleeps; the gate still accepts late valid evidence."
+}

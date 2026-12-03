@@ -1,0 +1,9 @@
+{
+  "name": "Public fm-spawn.sh launches real Kimi 2.8.0 on named Herdr using model alias kimi-code/k3.1-pro backed by localhost synthetic provider",
+  "spawn_returncode": 0,
+  "harness": "kimi",
+  "model": "kimi-code/k3.1-pro",
+  "backend": "herdr",
+  "yolo": "off",
+  "result": "pass"
+}

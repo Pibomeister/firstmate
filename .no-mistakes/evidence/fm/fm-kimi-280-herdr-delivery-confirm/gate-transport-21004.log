@@ -1,0 +1,7 @@
+1	display-message -p -t primary #{cursor_y}
+1	capture-pane -e -p -t primary -S 0 -E -
+2	display-message -p -t primary #{pane_tty}
+3	display-message -p -t primary #{pane_current_command}
+3	display-message -p -t primary #{pane_tty}
+3	display-message -p -t primary #{pane_tty}
+3	display-message -p -t primary #{pane_current_command}

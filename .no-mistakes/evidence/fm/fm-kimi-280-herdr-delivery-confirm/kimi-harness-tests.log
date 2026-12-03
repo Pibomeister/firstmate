@@ -1,0 +1,13 @@
+fm-test-queue: ticket 3833, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: ticket 3833, position 1: all 2 slot(s) busy
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+fm-test-queue: ticket 3833 served
+ok - Kimi hook install is idempotent and removal restores every foreign config byte
+ok - Kimi hook removal preserves owned newline boundaries and pristine bytes
+ok - Kimi hook install refuses missing, malformed, and surprising config without writing
+ok - Kimi hook install refuses without jq before any config write
+ok - Kimi hook install selects a tomllib Python in its documented order
+ok - Kimi hook Python prefix overrides stay inside the test seam
+ok - Kimi hook install refusal names every searched Python before any config write
+not ok - verified kimi launch-then-send should succeed: expected exit 0, got 1

@@ -1,0 +1,117 @@
+1	capture-pane -p -t primary -S -120
+1	display-message -p -t primary #{cursor_y}
+1	capture-pane -e -p -t primary -S 0 -E -
+4	capture-pane -p -t primary -S -120
+4	display-message -p -t primary #{cursor_y}
+4	capture-pane -e -p -t primary -S 0 -E -
+6	capture-pane -p -t primary -S -120
+6	display-message -p -t primary #{cursor_y}
+6	capture-pane -e -p -t primary -S 0 -E -
+9	capture-pane -p -t primary -S -120
+9	display-message -p -t primary #{cursor_y}
+9	capture-pane -e -p -t primary -S 0 -E -
+11	capture-pane -p -t primary -S -120
+11	display-message -p -t primary #{cursor_y}
+11	capture-pane -e -p -t primary -S 0 -E -
+13	capture-pane -p -t primary -S -120
+13	display-message -p -t primary #{cursor_y}
+13	capture-pane -e -p -t primary -S 0 -E -
+16	capture-pane -p -t primary -S -120
+16	display-message -p -t primary #{cursor_y}
+16	capture-pane -e -p -t primary -S 0 -E -
+18	capture-pane -p -t primary -S -120
+18	display-message -p -t primary #{cursor_y}
+18	capture-pane -e -p -t primary -S 0 -E -
+20	capture-pane -p -t primary -S -120
+20	display-message -p -t primary #{cursor_y}
+20	capture-pane -e -p -t primary -S 0 -E -
+22	capture-pane -p -t primary -S -120
+23	display-message -p -t primary #{cursor_y}
+23	capture-pane -e -p -t primary -S 0 -E -
+25	capture-pane -p -t primary -S -120
+25	display-message -p -t primary #{cursor_y}
+25	capture-pane -e -p -t primary -S 0 -E -
+28	capture-pane -p -t primary -S -120
+28	display-message -p -t primary #{cursor_y}
+28	capture-pane -e -p -t primary -S 0 -E -
+30	capture-pane -p -t primary -S -120
+31	display-message -p -t primary #{cursor_y}
+31	capture-pane -e -p -t primary -S 0 -E -
+33	capture-pane -p -t primary -S -120
+33	display-message -p -t primary #{cursor_y}
+33	capture-pane -e -p -t primary -S 0 -E -
+36	capture-pane -p -t primary -S -120
+36	display-message -p -t primary #{cursor_y}
+36	capture-pane -e -p -t primary -S 0 -E -
+38	capture-pane -p -t primary -S -120
+38	display-message -p -t primary #{cursor_y}
+39	capture-pane -e -p -t primary -S 0 -E -
+41	capture-pane -p -t primary -S -120
+41	display-message -p -t primary #{cursor_y}
+41	capture-pane -e -p -t primary -S 0 -E -
+44	capture-pane -p -t primary -S -120
+44	display-message -p -t primary #{cursor_y}
+44	capture-pane -e -p -t primary -S 0 -E -
+48	capture-pane -p -t primary -S -120
+49	display-message -p -t primary #{cursor_y}
+49	capture-pane -e -p -t primary -S 0 -E -
+52	capture-pane -p -t primary -S -120
+52	display-message -p -t primary #{cursor_y}
+52	capture-pane -e -p -t primary -S 0 -E -
+55	capture-pane -p -t primary -S -120
+55	display-message -p -t primary #{cursor_y}
+55	capture-pane -e -p -t primary -S 0 -E -
+59	capture-pane -p -t primary -S -120
+59	display-message -p -t primary #{cursor_y}
+59	capture-pane -e -p -t primary -S 0 -E -
+62	capture-pane -p -t primary -S -120
+62	display-message -p -t primary #{cursor_y}
+62	capture-pane -e -p -t primary -S 0 -E -
+67	capture-pane -p -t primary -S -120
+67	display-message -p -t primary #{cursor_y}
+67	capture-pane -e -p -t primary -S 0 -E -
+72	capture-pane -p -t primary -S -120
+72	display-message -p -t primary #{cursor_y}
+72	capture-pane -e -p -t primary -S 0 -E -
+75	capture-pane -p -t primary -S -120
+75	display-message -p -t primary #{cursor_y}
+75	capture-pane -e -p -t primary -S 0 -E -
+78	capture-pane -p -t primary -S -120
+78	display-message -p -t primary #{cursor_y}
+78	capture-pane -e -p -t primary -S 0 -E -
+83	capture-pane -p -t primary -S -120
+83	display-message -p -t primary #{cursor_y}
+83	capture-pane -e -p -t primary -S 0 -E -
+86	capture-pane -p -t primary -S -120
+86	display-message -p -t primary #{cursor_y}
+87	capture-pane -e -p -t primary -S 0 -E -
+90	capture-pane -p -t primary -S -120
+90	display-message -p -t primary #{cursor_y}
+90	capture-pane -e -p -t primary -S 0 -E -
+92	capture-pane -p -t primary -S -120
+93	display-message -p -t primary #{cursor_y}
+93	capture-pane -e -p -t primary -S 0 -E -
+96	capture-pane -p -t primary -S -120
+96	display-message -p -t primary #{cursor_y}
+96	capture-pane -e -p -t primary -S 0 -E -
+101	capture-pane -p -t primary -S -120
+101	display-message -p -t primary #{cursor_y}
+101	capture-pane -e -p -t primary -S 0 -E -
+104	capture-pane -p -t primary -S -120
+104	display-message -p -t primary #{cursor_y}
+104	capture-pane -e -p -t primary -S 0 -E -
+107	capture-pane -p -t primary -S -120
+107	display-message -p -t primary #{cursor_y}
+107	capture-pane -e -p -t primary -S 0 -E -
+111	capture-pane -p -t primary -S -120
+111	display-message -p -t primary #{cursor_y}
+111	capture-pane -e -p -t primary -S 0 -E -
+113	capture-pane -p -t primary -S -120
+114	display-message -p -t primary #{cursor_y}
+114	capture-pane -e -p -t primary -S 0 -E -
+116	capture-pane -p -t primary -S -120
+117	display-message -p -t primary #{cursor_y}
+117	capture-pane -e -p -t primary -S 0 -E -
+119	capture-pane -p -t primary -S -120
+119	display-message -p -t primary #{cursor_y}
+119	capture-pane -e -p -t primary -S 0 -E -

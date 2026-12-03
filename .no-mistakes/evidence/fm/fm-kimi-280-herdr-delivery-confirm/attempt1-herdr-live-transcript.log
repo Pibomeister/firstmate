@@ -1,0 +1,15 @@
+LAB ('fixture', 'create') rc=0 /private/tmp/hx.v6UGUT
+
+LAB ('fixture', 'apply', '/private/tmp/hx.v6UGUT') rc=0 export XDG_CONFIG_HOME=/private/tmp/hx.v6UGUT/c
+export XDG_CACHE_HOME=/private/tmp/hx.v6UGUT/k
+export XDG_DATA_HOME=/private/tmp/hx.v6UGUT/d
+export XDG_RUNTIME_DIR=/private/tmp/hx.v6UGUT/r
+
+LAB ('fixture', 'start', '/private/tmp/hx.v6UGUT') rc=0 
+LAB ('fixture', 'check', '/private/tmp/hx.v6UGUT') rc=0 
+LAB ('prepare', 'fm-lab-kimi280-69745') rc=0 
+LAB ('provision', 'fm-lab-kimi280-69745') rc=1 fm-herdr-lab: tripwire already exists for 'fm-lab-kimi280-69745'; refusing ambiguous ownership
+
+LAB ('teardown', 'fm-lab-kimi280-69745') rc=0 
+LAB ('fixture', 'cleanup', '/private/tmp/hx.v6UGUT') rc=0 
+Local provider stopped; cleanup_ok=True

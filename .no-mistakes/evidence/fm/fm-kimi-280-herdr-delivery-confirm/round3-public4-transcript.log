@@ -1,0 +1,680 @@
+$ {run-worktree}/bin/fm-lab-home.sh create {run-worktree}/.validation/public4-home
+{run-worktree}/.validation/public4-home
+
+exit=0
+$ git -C {run-worktree}/.validation/public4-project init -q -b main
+
+exit=0
+$ git -C {run-worktree}/.validation/public4-project add README.md treehouse.toml
+
+exit=0
+$ git -C {run-worktree}/.validation/public4-project -c 'user.name=Delivery Lab' -c user.email=lab@example.invalid -c commit.gpgsign=false commit -qm initial
+
+exit=0
+$ git clone --quiet --bare {run-worktree}/.validation/public4-project {run-worktree}/.validation/public4-origin.git
+
+exit=0
+$ git -C {run-worktree}/.validation/public4-project remote add origin file://{run-worktree}/.validation/public4-origin.git
+
+exit=0
+$ {run-worktree}/bin/fm-brief.sh nm-kimi-r3-76563 disposable-delivery-lab --mode local-only --herdr-lab
+scaffolded: {run-worktree}/.validation/public4-home/data/nm-kimi-r3-76563/brief.md (ship, mode=local-only; replace {TASK} and {FIRSTMATE_SPEC})
+
+exit=0
+ISOLATION_PREFLIGHT {run-worktree}/.validation/public4-project/.treehouse/public4-project-c52219/1/public4-project
+🌳 Setting up worktree...
+🌳 Leased worktree at {run-worktree}/.validation/public4-project/.treehouse/public4-project-c52219/1/public4-project. Run 'treehouse return {run-worktree}/.validation/public4-project/.treehouse/public4-project-c52219/1/public4-project' to release it.
+
+ISOLATION_RETURN A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture create
+/private/tmp/hx.G3tcEK
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture apply /private/tmp/hx.G3tcEK
+export XDG_CONFIG_HOME=/private/tmp/hx.G3tcEK/c
+export XDG_CACHE_HOME=/private/tmp/hx.G3tcEK/k
+export XDG_DATA_HOME=/private/tmp/hx.G3tcEK/d
+export XDG_RUNTIME_DIR=/private/tmp/hx.G3tcEK/r
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture start /private/tmp/hx.G3tcEK
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture check /private/tmp/hx.G3tcEK
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh provision fm-lab-public4-r3-76563
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh viewer start fm-lab-public4-r3-76563
+viewer attached to fm-lab-public4-r3-76563 (pid 93860)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane split w1:p2 --direction right --ratio 0.57 --cwd {run-worktree}/.validation/public4-project --no-focus
+{"id":"cli:pane:split","result":{"pane":{"agent_status":"unknown","cwd":"{run-worktree}/.validation/public4-project","focused":false,"foreground_cwd":"{run-worktree}/.validation/public4-project","pane_id":"w1:p3","revision":0,"scroll":{"max_offset_from_bottom":0,"offset_from_bottom":0,"viewport_rows":39},"tab_id":"w1:t2","terminal_id":"term_661b60de7b85f3","workspace_id":"w1"},"type":"pane_info"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane layout --pane w1:p2
+{"id":"cli:pane:layout","result":{"layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w1:p2","panes":[{"focused":true,"pane_id":"w1:p2","rect":{"height":39,"width":54,"x":26,"y":1}},{"focused":false,"pane_id":"w1:p3","rect":{"height":39,"width":40,"x":80,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.57,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w1:t2","workspace_id":"w1","zoomed":false},"type":"pane_layout"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌓
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌓
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌑
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌘
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌕
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌔
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌒
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌘
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌖
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌕
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌒
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌘
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+t % . '/tmp/fm-nm-kimi-r3-76563+d79cee8408c3a5e0559
+f9672d52a1470c09bab0dc2e6fd42624cb5fe20b05f52/launc
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+  🌖
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                              context: 0% (0/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+ ● LOCAL_DELIVERY_OK
+
+  Worked for 11s · done 1:53 AM
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                            context: 1% (244/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public4-r3-76563 pane read w1:p2 --source visible
+h.s1796284404.94508.23248.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_4ad3db3f-9751-41da-883c-c…│
+ │  Model:     local-gate                        │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public4-home/data/nm-kimi-r3-76563/launch-bri
+   ef.md and follow it exactly.
+
+ ● LOCAL_DELIVERY_OK
+
+  Worked for 11s · done 1:53 AM
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  local-gate  …/public4-project-c52219/…
+                            context: 1% (244/977k)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh teardown fm-lab-public4-r3-76563
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture cleanup /private/tmp/hx.G3tcEK
+
+exit=0
+$ git -C {run-worktree}/.validation/public4-project/.treehouse/public4-project-c52219/1/public4-project status --porcelain
+
+exit=0
+$ treehouse return {run-worktree}/.validation/public4-project/.treehouse/public4-project-c52219/1/public4-project
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+
+exit=0

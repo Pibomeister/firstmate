@@ -1,0 +1,58 @@
+eduardopicazo@Eduardos-MacBook-Pro-2 project % tree
+house get
+🌳 Setting up worktree...
+🌳 Entered worktree at ~/.no-mis
+takes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97W
+WR2G/.validation/public-spawn-59391/pool/.treehouse
+/project-e407a6/1/project. Type 'exit' to return.
+eduardopicazo@Eduardos-MacBook-Pro-2 project % cd -
+- '{worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/pub
+lic-spawn-59391/pool/.treehouse/project-e407a6/1/pr
+oject'
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt GOTMPDIR=/tmp/fm-nm-kimi280-full-59391/gotmp
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt COMPACT_ADVISER_DISABLE=1
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt FM_TASK_ID=nm-kimi280-full-59391
+eduardopicazo@Eduardos-MacBook-Pro-2 project % . '/
+tmp/fm-nm-kimi280-full-59391+0a0f030a9f1cd7dfd16ebb
+d64bc6de5b59a7d9cf4f85ed11a340dbabd9c28a4d/launch.s
+1796279748.83676.2115.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_f4d88c7f-e712-41ec-8064-5…│
+ │  Model:     k3.1-pro                          │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public-spawn-59391/home/data/nm-kimi280-full-
+   59391/launch-brief.md and follow it exactly.
+
+ ● LOCAL_HERDR_REPLY_OK
+
+  Worked for 12s · done 12:37 AM
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  k3.1-pro  …/project-e407a6/1/project
+                            context: 1% (248/977k)

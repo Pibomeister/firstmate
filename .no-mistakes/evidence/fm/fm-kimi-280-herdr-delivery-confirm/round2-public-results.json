@@ -1,0 +1,10 @@
+[
+  {
+    "name": "public-spawn",
+    "pass": true,
+    "rc": 0,
+    "task": "nm-kimi-r2-43367",
+    "pane": "w1:p2",
+    "worktree": "~/.treehouse/public-project-3b9bb6/1/public-project"
+  }
+]

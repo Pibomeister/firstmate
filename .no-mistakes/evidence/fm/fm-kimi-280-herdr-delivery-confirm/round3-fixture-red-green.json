@@ -1,0 +1,38 @@
+[
+  {
+    "revision": "ffc1f3793e7e6dca9019b04518b09c7fa6ec7b24",
+    "glyph": "\u276f",
+    "exit": 1,
+    "stderr": ""
+  },
+  {
+    "revision": "ffc1f3793e7e6dca9019b04518b09c7fa6ec7b24",
+    "glyph": "\u2726",
+    "exit": 1,
+    "stderr": ""
+  },
+  {
+    "revision": "ffc1f3793e7e6dca9019b04518b09c7fa6ec7b24",
+    "glyph": "\u2728",
+    "exit": 0,
+    "stderr": ""
+  },
+  {
+    "revision": "HEAD",
+    "glyph": "\u276f",
+    "exit": 0,
+    "stderr": ""
+  },
+  {
+    "revision": "HEAD",
+    "glyph": "\u2726",
+    "exit": 0,
+    "stderr": ""
+  },
+  {
+    "revision": "HEAD",
+    "glyph": "\u2728",
+    "exit": 0,
+    "stderr": ""
+  }
+]

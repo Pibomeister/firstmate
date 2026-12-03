@@ -1,0 +1,164 @@
+COMMAND ['{run-worktree}/bin/fm-lab-home.sh', 'create', '{run-worktree}/.validation/public-spawn-59391/home'] rc=0 {run-worktree}/.validation/public-spawn-59391/home
+
+COMMAND ['git', '-C', '{run-worktree}/.validation/public-spawn-59391/project', 'init', '-q', '-b', 'main'] rc=0 
+COMMAND ['git', '-C', '{run-worktree}/.validation/public-spawn-59391/project', 'add', 'README.md'] rc=0 
+COMMAND ['git', '-C', '{run-worktree}/.validation/public-spawn-59391/project', '-c', 'user.name=Firstmate Tests', '-c', 'user.email=tests@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'initial'] rc=0 
+COMMAND ['git', 'clone', '--quiet', '--bare', '{run-worktree}/.validation/public-spawn-59391/project', '{run-worktree}/.validation/public-spawn-59391/project.origin.git'] rc=0 
+COMMAND ['git', '-C', '{run-worktree}/.validation/public-spawn-59391/project', 'remote', 'add', 'origin', 'file://{run-worktree}/.validation/public-spawn-59391/project.origin.git'] rc=0 
+COMMAND ['{run-worktree}/bin/fm-brief.sh', 'nm-kimi280-full-59391', 'disposable-kimi-project', '--mode', 'local-only', '--herdr-lab'] rc=0 scaffolded: {run-worktree}/.validation/public-spawn-59391/home/data/nm-kimi280-full-59391/brief.md (ship, mode=local-only; replace {TASK} and {FIRSTMATE_SPEC})
+
+LAB ('fixture', 'create') rc=0 /private/tmp/hx.GJ25ud
+
+LAB ('fixture', 'apply', '/private/tmp/hx.GJ25ud') rc=0 export XDG_CONFIG_HOME=/private/tmp/hx.GJ25ud/c
+export XDG_CACHE_HOME=/private/tmp/hx.GJ25ud/k
+export XDG_DATA_HOME=/private/tmp/hx.GJ25ud/d
+export XDG_RUNTIME_DIR=/private/tmp/hx.GJ25ud/r
+
+LAB ('fixture', 'start', '/private/tmp/hx.GJ25ud') rc=0 
+LAB ('fixture', 'check', '/private/tmp/hx.GJ25ud') rc=0 
+LAB ('provision', 'fm-lab-kimi280-59391') rc=0 
+LAB ('viewer', 'start', 'fm-lab-kimi280-59391') rc=0 viewer attached to fm-lab-kimi280-59391 (pid 82323)
+
+PUBLIC_SPAWN_STARTED pid=83676 task=nm-kimi280-full-59391
+LAB ('run', 'fm-lab-kimi280-59391', 'pane', 'layout', '--pane', 'w1:p2') rc=0 {"id":"cli:pane:layout","result":{"layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w1:p2","panes":[{"focused":true,"pane_id":"w1:p2","rect":{"height":39,"width":94,"x":26,"y":1}}],"splits":[],"tab_id":"w1:t2","workspace_id":"w1","zoomed":false},"type":"pane_layout"}}
+
+LAB ('run', 'fm-lab-kimi280-59391', 'pane', 'split', 'w1:p2', '--direction', 'right', '--ratio', '0.57', '--cwd', '{run-worktree}/.validation/public-spawn-59391/project', '--no-focus') rc=0 {"id":"cli:pane:split","result":{"pane":{"agent_status":"unknown","cwd":"{run-worktree}/.validation/public-spawn-59391/project","focused":false,"foreground_cwd":"{run-worktree}/.validation/public-spawn-59391/project","pane_id":"w1:p3","revision":0,"scroll":{"max_offset_from_bottom":0,"offset_from_bottom":0,"viewport_rows":39},"tab_id":"w1:t2","terminal_id":"term_661b4f88f94b73","workspace_id":"w1"},"type":"pane_info"}}
+
+LAB ('run', 'fm-lab-kimi280-59391', 'pane', 'layout', '--pane', 'w1:p2') rc=0 {"id":"cli:pane:layout","result":{"layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w1:p2","panes":[{"focused":true,"pane_id":"w1:p2","rect":{"height":39,"width":54,"x":26,"y":1}},{"focused":false,"pane_id":"w1:p3","rect":{"height":39,"width":40,"x":80,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.57,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w1:t2","workspace_id":"w1","zoomed":false},"type":"pane_layout"}}
+
+LOCAL_PROVIDER received /v1/chat/completions
+PUBLIC_SPAWN_EXIT 0
+LAB ('run', 'fm-lab-kimi280-59391', 'pane', 'read', 'w1:p2', '--source', 'recent', '--lines', '200') rc=0 eduardopicazo@Eduardos-MacBook-Pro-2 project % tree
+house get
+🌳 Setting up worktree...
+🌳 Entered worktree at ~/.no-mis
+takes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97W
+WR2G/.validation/public-spawn-59391/pool/.treehouse
+/project-e407a6/1/project. Type 'exit' to return.
+eduardopicazo@Eduardos-MacBook-Pro-2 project % cd -
+- '{worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/pub
+lic-spawn-59391/pool/.treehouse/project-e407a6/1/pr
+oject'
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt GOTMPDIR=/tmp/fm-nm-kimi280-full-59391/gotmp
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt COMPACT_ADVISER_DISABLE=1
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt FM_TASK_ID=nm-kimi280-full-59391
+eduardopicazo@Eduardos-MacBook-Pro-2 project % . '/
+tmp/fm-nm-kimi280-full-59391+0a0f030a9f1cd7dfd16ebb
+d64bc6de5b59a7d9cf4f85ed11a340dbabd9c28a4d/launch.s
+1796279748.83676.2115.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_f4d88c7f-e712-41ec-8064-5…│
+ │  Model:     k3.1-pro                          │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public-spawn-59391/home/data/nm-kimi280-full-
+   59391/launch-brief.md and follow it exactly.
+
+ ● LOCAL_HERDR_REPLY_OK
+
+  Worked for 12s · done 12:37 AM
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  k3.1-pro  …/project-e407a6/1/project
+                            context: 1% (248/977k)
+
+SPAWN_STDOUT spawned nm-kimi280-full-59391 harness=kimi kind=ship mode=local-only yolo=off window=fm-lab-kimi280-59391:w1:p2 worktree={run-worktree}/.validation/public-spawn-59391/pool/.treehouse/project-e407a6/1/project
+
+SPAWN_STDERR fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation/public-spawn-59391/home
+notice: nm-kimi280-full-59391 ships mode=local-only while the standing posture for project is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+warning: agent-kit supervisor declaration: {run-worktree}/.validation/public-spawn-59391/home/.local/state is inside the git repository at {run-worktree}; set XDG_STATE_HOME to a directory outside every repository
+warning: launching nm-kimi280-full-59391 without AK_LIFECYCLE_SUPERVISOR_DECLARATION (reason above), so agent-kit will refuse its unattended lifecycle runs
+
+{"name": "Public fm-spawn.sh launches real Kimi 2.8.0 on named Herdr using model alias kimi-code/k3.1-pro backed by localhost synthetic provider", "spawn_returncode": 0, "harness": "kimi", "model": "kimi-code/k3.1-pro", "backend": "herdr", "yolo": "off", "result": "pass"}
+LAB ('run', 'fm-lab-kimi280-59391', 'pane', 'read', 'w1:p2', '--source', 'recent', '--lines', '200') rc=0 eduardopicazo@Eduardos-MacBook-Pro-2 project % tree
+house get
+🌳 Setting up worktree...
+🌳 Entered worktree at ~/.no-mis
+takes/worktrees/075d7f40c28a/01M8X570W0VVMZYJ33Q97W
+WR2G/.validation/public-spawn-59391/pool/.treehouse
+/project-e407a6/1/project. Type 'exit' to return.
+eduardopicazo@Eduardos-MacBook-Pro-2 project % cd -
+- '{worktrees}
+7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validation/pub
+lic-spawn-59391/pool/.treehouse/project-e407a6/1/pr
+oject'
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt GOTMPDIR=/tmp/fm-nm-kimi280-full-59391/gotmp
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt COMPACT_ADVISER_DISABLE=1
+eduardopicazo@Eduardos-MacBook-Pro-2 project % expo
+rt FM_TASK_ID=nm-kimi280-full-59391
+eduardopicazo@Eduardos-MacBook-Pro-2 project % . '/
+tmp/fm-nm-kimi280-full-59391+0a0f030a9f1cd7dfd16ebb
+d64bc6de5b59a7d9cf4f85ed11a340dbabd9c28a4d/launch.s
+1796279748.83676.2115.sh'
+
+ ╭───────────────────────────────────────────────╮
+ │                                               │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!               │
+ │  ▐█████▌  Send /help for help information.    │
+ │                                               │
+ │  Directory: ~/.no-mistakes…│
+ │  Session:   session_f4d88c7f-e712-41ec-8064-5…│
+ │  Model:     k3.1-pro                          │
+ │  Version:   2.8.0                             │
+ │                                               │
+ ╰───────────────────────────────────────────────╯
+
+ ✦ Kimi K3.1 Pro is ready - use the model in a
+                          fresh session for the
+                          best results
+   Standard: Plus/Moderato and above; Highspeed:
+   Pro/Allegretto and above
+
+   No session yet — one will be created on your
+ first message.
+
+ ❯ Read the brief at
+   {worktrees}
+   d7f40c28a/01M8X570W0VVMZYJ33Q97WWR2G/.validatio
+   n/public-spawn-59391/home/data/nm-kimi280-full-
+   59391/launch-brief.md and follow it exactly.
+
+ ● LOCAL_HERDR_REPLY_OK
+
+  Worked for 12s · done 12:37 AM
+ ╭───────────────────────────────────────────────╮
+ │ >                                             │
+ ╰───────────────────────────────────────────────╯
+ Never Ask  k3.1-pro  …/project-e407a6/1/project
+                            context: 1% (248/977k)
+
+LAB ('teardown', 'fm-lab-kimi280-59391') rc=0 
+COMMAND ['treehouse', 'return', '{run-worktree}/.validation/public-spawn-59391/pool/.treehouse/project-e407a6/1/project'] rc=0 A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+
+LAB ('fixture', 'cleanup', '/private/tmp/hx.GJ25ud') rc=0 
+Local provider stopped; cleanup_ok=True

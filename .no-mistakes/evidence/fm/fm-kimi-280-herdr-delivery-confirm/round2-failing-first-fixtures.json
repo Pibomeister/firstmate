@@ -1,0 +1,38 @@
+[
+  {
+    "revision": "base",
+    "glyph": "chevron",
+    "rc": 1,
+    "stderr": ""
+  },
+  {
+    "revision": "base",
+    "glyph": "star",
+    "rc": 1,
+    "stderr": ""
+  },
+  {
+    "revision": "base",
+    "glyph": "sparkle",
+    "rc": 0,
+    "stderr": ""
+  },
+  {
+    "revision": "target",
+    "glyph": "chevron",
+    "rc": 0,
+    "stderr": ""
+  },
+  {
+    "revision": "target",
+    "glyph": "star",
+    "rc": 0,
+    "stderr": ""
+  },
+  {
+    "revision": "target",
+    "glyph": "sparkle",
+    "rc": 0,
+    "stderr": ""
+  }
+]

@@ -1,0 +1,2 @@
+0	display-message -p -t primary #{cursor_y}
+0	capture-pane -e -p -t primary -S 0 -E -

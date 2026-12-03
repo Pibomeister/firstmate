@@ -1,0 +1,6 @@
+{"name": "dropped", "pass": true, "rc": 1, "elapsed": 19.926964167010738}
+{"name": "pending", "pass": true, "state": "pending", "rc": 1, "elapsed": 20.627786415978335}
+{"name": "late", "pass": true, "rc": 1, "send_at": 21.1416625000129, "elapsed": 24.540597000013804}
+{"name": "delivered", "pass": true, "rc": 0, "elapsed": 1.10176533300546, "submit_elapsed": 2.6002357919933274, "zero_context": true}
+{"name": "wrapped-nonzero", "pass": true, "rc": 0, "elapsed": 1.9526618339878041}
+{"name": "dead-shell", "pass": false, "rc": 0, "elapsed": 1.278039875003742}

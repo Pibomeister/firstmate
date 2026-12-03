@@ -1,0 +1,27 @@
+public spawn pid 68695
+Traceback (most recent call last):
+  File "{run-worktree}/.validation/public2.py", line 210, in <module>
+    submitted=capture(pane,'public-submitted');wait(pane,lambda t:'LOCAL_DELIVERY_OK' in t,seconds=45);capture(pane,'public-done')
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "{run-worktree}/.validation/public2.py", line 24, in capture
+    t=h('pane','read',pane,'--source','visible').stdout
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "{run-worktree}/.validation/public2.py", line 22, in h
+    def h(*args,**kw): return lh('run',session,*args,**kw)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "{run-worktree}/.validation/public2.py", line 21, in lh
+    def lh(*args,**kw): return run([lab,*args],**kw)
+                               ^^^^^^^^^^^^^^^^^^^^^
+  File "{run-worktree}/.validation/public2.py", line 19, in run
+    if check and r.returncode: raise RuntimeError(f'{args}: {r.returncode}: {r.stderr} {r.stdout}')
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: [PosixPath('{run-worktree}/bin/fm-herdr-lab.sh'), 'run', 'fm-lab-public2-r2-51721', 'pane', 'read', 'w1:p2', '--source', 'visible']: 1: {"code":"pane_not_found","message":"pane w1:p2 not found"}
+ 
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "{run-worktree}/.validation/public2.py", line 220, in <module>
+    assert pathlib.Path(wt).is_relative_to(ROOT), 'refusing outside-worktree cleanup: '+wt
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: refusing outside-worktree cleanup: ~/.treehouse/public2-project-5141f2/1/public2-project

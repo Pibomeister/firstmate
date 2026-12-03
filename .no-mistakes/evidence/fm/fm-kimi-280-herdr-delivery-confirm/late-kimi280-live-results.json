@@ -1,0 +1,10 @@
+[
+  {
+    "name": "Real Kimi 2.8.0 against localhost synthetic provider: a pointer submitted after 23 seconds must not satisfy the 20-second gate",
+    "returncode": 0,
+    "elapsed_seconds": 30.058,
+    "expected_returncode": 1,
+    "result": "fail",
+    "stderr": ""
+  }
+]

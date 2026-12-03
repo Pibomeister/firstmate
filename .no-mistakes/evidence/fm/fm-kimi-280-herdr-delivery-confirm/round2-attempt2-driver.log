@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "{run-worktree}/.validation/live.py", line 133, in <module>
+    run([ROOT/'bin/fm-lab-home.sh','create',V/'lab-home'])
+  File "{run-worktree}/.validation/live.py", line 19, in run
+    if check and r.returncode: raise RuntimeError(f'{args}: {r.returncode}: {r.stderr} {r.stdout}')
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: [PosixPath('{run-worktree}/bin/fm-lab-home.sh'), 'create', PosixPath('{run-worktree}/.validation/lab-home')]: 1: fm-lab-home: refusing '{run-worktree}/.validation/lab-home': a lab marker is only ever stamped on a fresh empty dir
+ 

@@ -1,0 +1,65 @@
+$ {run-worktree}/bin/fm-lab-home.sh create {run-worktree}/.validation/public2-home
+{run-worktree}/.validation/public2-home
+
+exit=0
+$ git -C {run-worktree}/.validation/public2-project init -q -b main
+
+exit=0
+$ git -C {run-worktree}/.validation/public2-project add README.md
+
+exit=0
+$ git -C {run-worktree}/.validation/public2-project -c 'user.name=Delivery Lab' -c user.email=lab@example.invalid -c commit.gpgsign=false commit -qm initial
+
+exit=0
+$ git clone --quiet --bare {run-worktree}/.validation/public2-project {run-worktree}/.validation/public2-origin.git
+
+exit=0
+$ git -C {run-worktree}/.validation/public2-project remote add origin file://{run-worktree}/.validation/public2-origin.git
+
+exit=0
+$ {run-worktree}/bin/fm-brief.sh nm-kimi-r2-51721 disposable-delivery-lab --mode local-only --herdr-lab
+scaffolded: {run-worktree}/.validation/public2-home/data/nm-kimi-r2-51721/brief.md (ship, mode=local-only; replace {TASK} and {FIRSTMATE_SPEC})
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture create
+/private/tmp/hx.XnyoZv
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture apply /private/tmp/hx.XnyoZv
+export XDG_CONFIG_HOME=/private/tmp/hx.XnyoZv/c
+export XDG_CACHE_HOME=/private/tmp/hx.XnyoZv/k
+export XDG_DATA_HOME=/private/tmp/hx.XnyoZv/d
+export XDG_RUNTIME_DIR=/private/tmp/hx.XnyoZv/r
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture start /private/tmp/hx.XnyoZv
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture check /private/tmp/hx.XnyoZv
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh provision fm-lab-public2-r2-51721
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh viewer start fm-lab-public2-r2-51721
+viewer attached to fm-lab-public2-r2-51721 (pid 67751)
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public2-r2-51721 pane split w1:p2 --direction right --ratio 0.57 --cwd {run-worktree}/.validation/public2-project --no-focus
+{"id":"cli:pane:split","result":{"pane":{"agent_status":"unknown","cwd":"{run-worktree}/.validation/public2-project","focused":false,"foreground_cwd":"{run-worktree}/.validation/public2-project","pane_id":"w1:p3","revision":0,"scroll":{"max_offset_from_bottom":0,"offset_from_bottom":0,"viewport_rows":39},"tab_id":"w1:t2","terminal_id":"term_661b599cec1ab3","workspace_id":"w1"},"type":"pane_info"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public2-r2-51721 pane layout --pane w1:p2
+{"id":"cli:pane:layout","result":{"layout":{"area":{"height":39,"width":94,"x":26,"y":1},"focused_pane_id":"w1:p2","panes":[{"focused":true,"pane_id":"w1:p2","rect":{"height":39,"width":54,"x":26,"y":1}},{"focused":false,"pane_id":"w1:p3","rect":{"height":39,"width":40,"x":80,"y":1}}],"splits":[{"direction":"right","id":"split_0_root","ratio":0.57,"rect":{"height":39,"width":94,"x":26,"y":1}}],"tab_id":"w1:t2","workspace_id":"w1","zoomed":false},"type":"pane_layout"}}
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh run fm-lab-public2-r2-51721 pane read w1:p2 --source visible
+{"code":"pane_not_found","message":"pane w1:p2 not found"}
+
+exit=1
+$ {run-worktree}/bin/fm-herdr-lab.sh teardown fm-lab-public2-r2-51721
+
+exit=0
+$ {run-worktree}/bin/fm-herdr-lab.sh fixture cleanup /private/tmp/hx.XnyoZv
+
+exit=0

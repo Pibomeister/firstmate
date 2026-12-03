@@ -1,0 +1,4 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation/public-home
+notice: nm-kimi-r2-43367 ships mode=local-only while the standing posture for public-project is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+warning: agent-kit supervisor declaration: {run-worktree}/.validation/public-home is inside the git repository at {run-worktree}; set XDG_STATE_HOME to a directory outside every repository
+warning: launching nm-kimi-r2-43367 without AK_LIFECYCLE_SUPERVISOR_DECLARATION (reason above), so agent-kit will refuse its unattended lifecycle runs

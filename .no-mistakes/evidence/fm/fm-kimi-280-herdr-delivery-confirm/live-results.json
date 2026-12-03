@@ -1,0 +1,26 @@
+[
+  {
+    "name": "Real Kimi 2.8.1 narrow tmux: no pointer stays refused at default delivery poll budget",
+    "returncode": 1,
+    "elapsed_seconds": 96.354,
+    "result": "pass",
+    "expected_returncode": 1,
+    "stderr": ""
+  },
+  {
+    "name": "Real Kimi 2.8.1 narrow tmux: typed unsent pointer stays refused",
+    "returncode": 1,
+    "elapsed_seconds": 125.972,
+    "result": "pass",
+    "expected_returncode": 1,
+    "stderr": ""
+  },
+  {
+    "name": "Real Kimi 2.8.1 against localhost synthetic OpenAI provider: submitted pointer confirms at context 0%",
+    "returncode": 0,
+    "elapsed_seconds": 9.983,
+    "result": "pass",
+    "expected_returncode": 0,
+    "stderr": ""
+  }
+]

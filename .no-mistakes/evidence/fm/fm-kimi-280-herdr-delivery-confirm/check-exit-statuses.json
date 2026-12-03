@@ -1,0 +1,16 @@
+{
+  "composer_suite": 0,
+  "initial_offloaded_kimi_suite": 1,
+  "initial_local_kimi_suite_missing_python": 1,
+  "final_local_kimi_suite": 0,
+  "base_regression_expected_red": 1,
+  "real_kimi_tmux_probe": 0,
+  "real_dead_shell_probe": 0,
+  "pinned_kimi_280_probe": 0,
+  "clean_late_confirmation_probe": 1,
+  "herdr_gate_probe": 0,
+  "public_herdr_spawn_probe": 0,
+  "canceled_remote_recheck_before_admission": 143,
+  "browser_open_attempts": [1, 1],
+  "browser_stop_attempts": [0, 0]
+}
