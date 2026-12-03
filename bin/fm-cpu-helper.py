@@ -1170,6 +1170,108 @@ def _clean_field(s: str) -> str:
     return s.replace("\r", " ").replace("\n", " ").replace("\t", " ").replace("\x1f", " ")
 
 
+_AWK_NUM_RE = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))")
+
+
+def _awk_num(s: str) -> float:
+    m = _AWK_NUM_RE.match(s)
+    return float(m.group(1)) if m else 0.0
+
+
+def _sgr_skip_color_payload(a: list, p: int, k: int) -> int:
+    if ":" in a[p]:
+        return p
+    if p >= k - 1:
+        return p
+    mode = a[p + 1]
+    code = mode.split(":", 1)[0] or "0"
+    if ":" in mode:
+        return p + 1
+    if code == "5":
+        return p + 2
+    if code == "2":
+        return p + 4
+    return p + 1
+
+
+def _sgr_fg38_is_dark(a: list, p: int, k: int, lumamax: float) -> bool:
+    spec = a[p]
+    if ":" in spec:
+        f = spec.split(":")
+        if len(f) < 5 or f[1] != "2":
+            return False
+        r, g, b = _awk_num(f[-3]), _awk_num(f[-2]), _awk_num(f[-1])
+        return ((299.0 * r + 587.0 * g + 114.0 * b) / 1000.0) < lumamax
+    if p + 1 >= k:
+        return False
+    if a[p + 1] != "2" or p + 4 >= k:
+        return False
+    r, g, b = _awk_num(a[p + 2]), _awk_num(a[p + 3]), _awk_num(a[p + 4])
+    return ((299.0 * r + 587.0 * g + 114.0 * b) / 1000.0) < lumamax
+
+
+def _strip_ghost_line(line: str, lumamax: float = 128.0) -> str:
+    if "\x1b" not in line:
+        return line
+    out = []
+    dim = False
+    darkfg = False
+    n = len(line)
+    i = 0
+    while i < n:
+        c = line[i]
+        if c == "\x1b":
+            if i + 1 < n and line[i + 1] == "[":
+                j = i + 2
+                start_p = j
+                while j < n and not ("@" <= line[j] <= "~"):
+                    j += 1
+                params = line[start_p:j]
+                if j < n and line[j] == "m":
+                    if params == "":
+                        params = "0"
+                    a = params.split(";")
+                    k = len(a)
+                    p = 0
+                    while p < k:
+                        v = a[p]
+                        code = v.split(":", 1)[0] or "0"
+                        if code == "38":
+                            darkfg = _sgr_fg38_is_dark(a, p, k, lumamax)
+                            p = _sgr_skip_color_payload(a, p, k)
+                        elif code == "48" or code == "58":
+                            p = _sgr_skip_color_payload(a, p, k)
+                        elif code == "2":
+                            dim = True
+                        elif code == "0":
+                            dim = False
+                            darkfg = False
+                        elif code == "22":
+                            dim = False
+                        elif code == "39":
+                            darkfg = False
+                        else:
+                            cn = _awk_num(code)
+                            if (30.0 <= cn <= 37.0) or (90.0 <= cn <= 97.0):
+                                darkfg = False
+                        p += 1
+                if j < n:
+                    i = j + 1
+                    continue
+            i += 1
+            continue
+        if not dim and not darkfg:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _strip_ghost_screen(text: str, lumamax: float = 128.0) -> str:
+    if "\x1b" not in text:
+        return text
+    return "\n".join(_strip_ghost_line(ln, lumamax) for ln in text.split("\n"))
+
+
 def cmd_heartbeat_batch(args: list) -> int:
     if len(args) != 2:
         return 2
@@ -1396,6 +1498,7 @@ def cmd_heartbeat_batch(args: list) -> int:
                         _atomic_write_private(pf, cap.stdout)
                         plain_text = ANSI_CSI_RE.sub("", cap.stdout)
                         _atomic_write_private(pf + ".plain", plain_text)
+                        _atomic_write_private(pf + ".ghost", _strip_ghost_screen(cap.stdout))
                         if pane_tty in ps_by_tty:
                             ps_lines = ps_by_tty[pane_tty]
                             _atomic_write_private(pf + ".ps", ("\n".join(ps_lines) + "\n") if ps_lines else "")

@@ -255,16 +255,8 @@ esac
 # shellcheck source=bin/fm-classify-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-classify-lib.sh"
-# shellcheck source=bin/fm-ff-lib.sh
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/fm-ff-lib.sh"  # validate_secondmate_home: shared seeded-home boundary checks
-# shellcheck source=bin/fm-landed-lib.sh
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/fm-landed-lib.sh"  # FM_LANDED_JQ_DEFS: the shared landed selector
 # shellcheck source=bin/fm-merge-authority-lib.sh
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
-# shellcheck source=bin/fm-hold-reason-lib.sh
-. "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 
@@ -904,7 +896,12 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
     | del(.section,.order)
   ' < "$backlog") || return 1
   case "$raw" in
-    *fm-hold-v1:*) printf '%s\n' "$raw" | fm_hold_reason_decode_stream json ;;
+    *fm-hold-v1:*)
+      # shellcheck source=bin/fm-hold-reason-lib.sh
+      # shellcheck disable=SC1091
+      declare -F fm_hold_reason_decode_stream >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+      printf '%s\n' "$raw" | fm_hold_reason_decode_stream json
+      ;;
     *) printf '%s\n' "$raw" ;;
   esac
 )
@@ -1623,6 +1620,9 @@ main_inventory_json() {  # <backlog-json-file> <tasks-json-file>
 # This mode never reads parent events or terminal text and never aggregates
 # nested secondmates.
 secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
+  # shellcheck source=bin/fm-landed-lib.sh
+  # shellcheck disable=SC1091
+  [ -n "${FM_LANDED_JQ_DEFS:-}" ] || . "$SCRIPT_DIR/fm-landed-lib.sh"
   jq -n \
     --arg generated "$SNAPSHOT_NOW" \
     --argjson generated_epoch "$SNAPSHOT_EPOCH" \
@@ -2470,14 +2470,19 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
           *" $host:$home "*) reason="invalid home: duplicate resolved remote route" ;;
           *) seen_homes="$seen_homes $host:$home" ;;
         esac
-      elif ! validate_secondmate_home "$id" "$home" 2>/dev/null; then
-        reason="invalid home: $VALIDATION_ERROR"
       else
-        home=$VALIDATED_HOME
-        case " $seen_homes " in
-          *" local:$home "*) reason="invalid home: duplicate resolved home route" ;;
-          *) seen_homes="$seen_homes local:$home" ;;
-        esac
+        # shellcheck source=bin/fm-ff-lib.sh
+        # shellcheck disable=SC1091
+        declare -F validate_secondmate_home >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-ff-lib.sh"
+        if ! validate_secondmate_home "$id" "$home" 2>/dev/null; then
+          reason="invalid home: $VALIDATION_ERROR"
+        else
+          home=$VALIDATED_HOME
+          case " $seen_homes " in
+            *" local:$home "*) reason="invalid home: duplicate resolved home route" ;;
+            *) seen_homes="$seen_homes local:$home" ;;
+          esac
+        fi
       fi
     fi
     summary_source=

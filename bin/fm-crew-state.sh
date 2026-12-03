@@ -251,8 +251,6 @@ unset _CS_DIR
 
 # Source shared libraries once; callers sourcing fm-crew-state.sh in library mode
 # skip re-parsing libraries already present in the shell.
-# shellcheck source=bin/fm-tmux-lib.sh
-declare -F fm_tmux_composer_state >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-tmux-lib.sh"
 # shellcheck source=bin/fm-backend.sh
 declare -F fm_backend_target_exists >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-classify-lib.sh
@@ -265,8 +263,6 @@ declare -F fm_nm_run >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-nm-run-
 declare -F fm_pr_url_parse >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 declare -F fm_run_timed >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-dod-lib.sh
-declare -F fm_dod_accept_ship_done >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-dod-lib.sh"
 
 fm_crew_state_exec() {
 SCRIPT_DIR=$_FM_CREW_STATE_SCRIPT_DIR
@@ -396,6 +392,8 @@ fi
 # not treated as finished-and-safe.
 emit_ship_status_done() {  # [extra-detail]
   local extra=${1:-} reason
+  # shellcheck source=bin/fm-dod-lib.sh
+  declare -F fm_dod_accept_ship_done >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-dod-lib.sh"
   if reason=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
     emit "done" status-log "$(status_line_note "$LOG_LINE")${extra:+${SEP}$extra}"
   fi
@@ -878,6 +876,8 @@ EOF
 }
 log_reports_ci_ready() {
   [ "$LOG_VERB" = "done" ] || return 1
+  # shellcheck source=bin/fm-dod-lib.sh
+  declare -F fm_dod_note_reports_ci_ready >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-dod-lib.sh"
   fm_dod_note_reports_ci_ready "$(status_line_note "$LOG_LINE")"
 }
 

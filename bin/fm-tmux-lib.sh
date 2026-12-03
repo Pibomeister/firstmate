@@ -220,7 +220,9 @@ fm_tmux_composer_state_into() {  # <verdict-var> <pane-var> <target>
     }
   fi
   if [ "$__fm_tcs_preloaded" -eq 1 ] && [ -f "${FM_TMUX_PRELOADED_PANE_FILE}.plain" ] && [ ! -L "${FM_TMUX_PRELOADED_PANE_FILE}.plain" ]; then
-    __fm_tcs_verdict=$(FM_COMPOSER_PRELOADED_PLAIN_FILE="${FM_TMUX_PRELOADED_PANE_FILE}.plain" fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy")
+    __fm_tcs_verdict=$(FM_COMPOSER_PRELOADED_PLAIN_FILE="${FM_TMUX_PRELOADED_PANE_FILE}.plain" \
+      FM_COMPOSER_PRELOADED_GHOST_FILE="${FM_TMUX_PRELOADED_PANE_FILE}.ghost" \
+      fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy")
   else
     __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy")
   fi
@@ -229,7 +231,9 @@ fm_tmux_composer_state_into() {  # <verdict-var> <pane-var> <target>
       __fm_tcs_identity='probe-absent'
     fi
     if [ "$__fm_tcs_preloaded" -eq 1 ] && [ -f "${FM_TMUX_PRELOADED_PANE_FILE}.plain" ] && [ ! -L "${FM_TMUX_PRELOADED_PANE_FILE}.plain" ]; then
-      __fm_tcs_verdict=$(FM_COMPOSER_PRELOADED_PLAIN_FILE="${FM_TMUX_PRELOADED_PANE_FILE}.plain" fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy" "$__fm_tcs_identity")
+      __fm_tcs_verdict=$(FM_COMPOSER_PRELOADED_PLAIN_FILE="${FM_TMUX_PRELOADED_PANE_FILE}.plain" \
+        FM_COMPOSER_PRELOADED_GHOST_FILE="${FM_TMUX_PRELOADED_PANE_FILE}.ghost" \
+        fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy" "$__fm_tcs_identity")
     else
       __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy" "$__fm_tcs_identity")
     fi

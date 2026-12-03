@@ -1748,6 +1748,21 @@ fm_composer_geometry_spaces() {  # <content-inner> -> spaces
   printf '%s' "$content"
 }
 
+# _fm_composer_screen_row_into: store row <n> (zero-based) of <screen> in <varname>.
+_fm_composer_screen_row_into() {  # <varname> <n> <screen>
+  local __fmsr_var=$1 __fmsr_target=$2 __fmsr_idx=0 __fmsr_line
+  printf -v "$__fmsr_var" '%s' ''
+  while IFS= read -r __fmsr_line || [ -n "$__fmsr_line" ]; do
+    if [ "$__fmsr_idx" -eq "$__fmsr_target" ]; then
+      printf -v "$__fmsr_var" '%s' "$__fmsr_line"
+      return 0
+    fi
+    __fmsr_idx=$((__fmsr_idx + 1))
+  done <<EOF
+$3
+EOF
+}
+
 # _fm_composer_screen_row: print row <n> (zero-based) of <screen>.
 _fm_composer_screen_row() {  # <n> <screen>
   local target=$1 idx=0 line
@@ -1762,6 +1777,19 @@ $2
 EOF
 }
 
+_fm_composer_strip_box_sides_var() {  # <varname>
+  local __fmsbs_var=$1 __fmsbs_s=${!1}
+  fm_composer_normalize_trim_var __fmsbs_s
+  case "$__fmsbs_s" in
+    '│'*'│') __fmsbs_s=${__fmsbs_s#│}; __fmsbs_s=${__fmsbs_s%│} ;;
+    '┃'*'┃') __fmsbs_s=${__fmsbs_s#┃}; __fmsbs_s=${__fmsbs_s%┃} ;;
+    '║'*'║') __fmsbs_s=${__fmsbs_s#║}; __fmsbs_s=${__fmsbs_s%║} ;;
+    '|'*'|') __fmsbs_s=${__fmsbs_s#|}; __fmsbs_s=${__fmsbs_s%|} ;;
+  esac
+  fm_composer_normalize_trim_var __fmsbs_s
+  printf -v "$__fmsbs_var" '%s' "$__fmsbs_s"
+}
+
 # _fm_composer_row_content: extract the classification content of one raw row:
 # ghost-strip when styled, plain otherwise, normalize-trim, and strip one
 # matching pair of side border glyphs.
@@ -1772,14 +1800,7 @@ _fm_composer_row_content() {  # <raw-row> <styled> -> content on stdout
   else
     stripped=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
   fi
-  fm_composer_normalize_trim_var stripped
-  case "$stripped" in
-    '│'*'│') stripped=${stripped#│}; stripped=${stripped%│} ;;
-    '┃'*'┃') stripped=${stripped#┃}; stripped=${stripped%┃} ;;
-    '║'*'║') stripped=${stripped#║}; stripped=${stripped%║} ;;
-    '|'*'|') stripped=${stripped#|}; stripped=${stripped%|} ;;
-  esac
-  fm_composer_normalize_trim_var stripped
+  _fm_composer_strip_box_sides_var stripped
   printf '%s' "$stripped"
 }
 
@@ -1789,12 +1810,26 @@ _fm_composer_row_content() {  # <raw-row> <styled> -> content on stdout
 # unknown (an ambiguous container is not positive proof).
 _fm_composer_classify_rows() {  # <screen> <styled> <ambiguous> <first-row> <last-row>
   local screen=$1 styled=$2 ambiguous=$3 first=$4 last=$5
-  local row raw content plain state unknown_seen=0
+  local row raw='' content='' plain='' state unknown_seen=0
   row=$first
   while [ "$row" -le "$last" ]; do
-    raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
-    plain=$(_fm_composer_row_content "$raw" 0)
+    if [ "$styled" = 1 ] && [ "${_FM_COMPOSER_GHOST_LOADED:-0}" = 1 ]; then
+      _fm_composer_screen_row_into content "$row" "$_FM_COMPOSER_GHOST_SCREEN"
+      _fm_composer_strip_box_sides_var content
+    elif [ "$styled" != 1 ] && [ -n "${_FM_COMPOSER_PLAIN_SCREEN+x}" ]; then
+      _fm_composer_screen_row_into content "$row" "$_FM_COMPOSER_PLAIN_SCREEN"
+      _fm_composer_strip_box_sides_var content
+    else
+      _fm_composer_screen_row_into raw "$row" "$screen"
+      content=$(_fm_composer_row_content "$raw" "$styled")
+    fi
+    if [ -n "${_FM_COMPOSER_PLAIN_SCREEN+x}" ]; then
+      _fm_composer_screen_row_into plain "$row" "$_FM_COMPOSER_PLAIN_SCREEN"
+      _fm_composer_strip_box_sides_var plain
+    else
+      [ -n "$raw" ] || _fm_composer_screen_row_into raw "$row" "$screen"
+      plain=$(_fm_composer_row_content "$raw" 0)
+    fi
     state=$(fm_composer_classify_content 1 "$content" \
       "${FM_COMPOSER_IDLE_RE:-$FM_COMPOSER_IDLE_RE_DEFAULT}" insensitive "$plain" 1 "$styled")
     case "$state" in
@@ -1804,6 +1839,7 @@ _fm_composer_classify_rows() {  # <screen> <styled> <ambiguous> <first-row> <las
         ;;
       unknown) unknown_seen=1 ;;
     esac
+    raw=''
     row=$((row + 1))
   done
   if [ "$unknown_seen" = 1 ] || [ "$ambiguous" = 1 ]; then
@@ -1818,10 +1854,24 @@ _fm_composer_classify_rows() {  # <screen> <styled> <ambiguous> <first-row> <las
 # be the harness's own idle suggestion (claude's rotating dim hint, codex's
 # `Use /skills ...`), so it must read `unknown` rather than a false `pending`.
 _fm_composer_classify_bare_row() {  # <screen> <styled> <row>
-  local screen=$1 styled=$2 row=$3 raw content plain state
-  raw=$(_fm_composer_screen_row "$row" "$screen")
-  content=$(_fm_composer_row_content "$raw" "$styled")
-  plain=$(_fm_composer_row_content "$raw" 0)
+  local screen=$1 styled=$2 row=$3 raw='' content='' plain='' state
+  if [ "$styled" = 1 ] && [ "${_FM_COMPOSER_GHOST_LOADED:-0}" = 1 ]; then
+    _fm_composer_screen_row_into content "$row" "$_FM_COMPOSER_GHOST_SCREEN"
+    _fm_composer_strip_box_sides_var content
+  elif [ "$styled" != 1 ] && [ -n "${_FM_COMPOSER_PLAIN_SCREEN+x}" ]; then
+    _fm_composer_screen_row_into content "$row" "$_FM_COMPOSER_PLAIN_SCREEN"
+    _fm_composer_strip_box_sides_var content
+  else
+    _fm_composer_screen_row_into raw "$row" "$screen"
+    content=$(_fm_composer_row_content "$raw" "$styled")
+  fi
+  if [ -n "${_FM_COMPOSER_PLAIN_SCREEN+x}" ]; then
+    _fm_composer_screen_row_into plain "$row" "$_FM_COMPOSER_PLAIN_SCREEN"
+    _fm_composer_strip_box_sides_var plain
+  else
+    [ -n "$raw" ] || _fm_composer_screen_row_into raw "$row" "$screen"
+    plain=$(_fm_composer_row_content "$raw" 0)
+  fi
   _fm_composer_bare_row_strip_furniture_var content
   _fm_composer_bare_row_strip_furniture_var plain
   state=$(fm_composer_classify_content 0 "$content" \
@@ -2021,11 +2071,19 @@ _fm_composer_wrap_region_ok() {  # <plain-screen> <glyph-row> <cursor-row>
 # prove it real and unknown otherwise (the same styled=0 degradation as the
 # glyph row itself).
 _fm_composer_classify_bare_wrap() {  # <screen> <styled> <glyph-row> <cursor-row>
-  local screen=$1 styled=$2 g=$3 cy=$4 row raw content glyph='' text_seen=0
+  local screen=$1 styled=$2 g=$3 cy=$4 row raw='' content='' glyph='' text_seen=0
   row=$g
   while [ "$row" -le "$cy" ]; do
-    raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
+    if [ "$styled" = 1 ] && [ "${_FM_COMPOSER_GHOST_LOADED:-0}" = 1 ]; then
+      _fm_composer_screen_row_into content "$row" "$_FM_COMPOSER_GHOST_SCREEN"
+      _fm_composer_strip_box_sides_var content
+    elif [ "$styled" != 1 ] && [ -n "${_FM_COMPOSER_PLAIN_SCREEN+x}" ]; then
+      _fm_composer_screen_row_into content "$row" "$_FM_COMPOSER_PLAIN_SCREEN"
+      _fm_composer_strip_box_sides_var content
+    else
+      _fm_composer_screen_row_into raw "$row" "$screen"
+      content=$(_fm_composer_row_content "$raw" "$styled")
+    fi
     if [ "$row" -eq "$g" ]; then
       _fm_composer_bare_row_strip_furniture_var content
       if fm_composer_leading_agent_glyph_var glyph "$content"; then
@@ -2845,6 +2903,13 @@ EOF
     plain=$(<"$FM_COMPOSER_PRELOADED_PLAIN_FILE")
   else
     plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  fi
+  local _FM_COMPOSER_PLAIN_SCREEN=$plain _FM_COMPOSER_GHOST_SCREEN='' _FM_COMPOSER_GHOST_LOADED=0
+  if [ "$styled" = 1 ] && ! fm_composer_kiro_scope && [ "${FM_COMPOSER_GHOST_LUMA_MAX:-128}" = 128 ] \
+    && [ -n "${FM_COMPOSER_PRELOADED_GHOST_FILE:-}" ] \
+    && [ -f "$FM_COMPOSER_PRELOADED_GHOST_FILE" ] && [ ! -L "$FM_COMPOSER_PRELOADED_GHOST_FILE" ] && [ -r "$FM_COMPOSER_PRELOADED_GHOST_FILE" ]; then
+    _FM_COMPOSER_GHOST_SCREEN=$(<"$FM_COMPOSER_PRELOADED_GHOST_FILE")
+    _FM_COMPOSER_GHOST_LOADED=1
   fi
   _fm_composer_scan_screen "$plain" "$cy" '' "$cortex_proven"
   # The lazy Cortex identity pass: only a caller that asked for it
