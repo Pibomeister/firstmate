@@ -63,10 +63,11 @@
 #                                restart, or gone drop of bound-expired or
 #                                bound-expired-twice reports cleared. A
 #                                future-stamp or disagreement drop does not.
-#                                A page needs a turn-capable source
-#                                (transcript mtime, busy-state, or
-#                                turn-ended). Wake-ack and session-lock do
-#                                not count. Backends outside
+#                                A pending snapshot older than twice
+#                                interval-secs does not arm. A page needs a
+#                                turn-capable source (transcript mtime,
+#                                busy-state, or turn-ended). Wake-ack and
+#                                session-lock do not count. Backends outside
 #                                orca/herdr/rex/t3code/tern are unknown here.
 #   state/watchdog/last-read     epoch of the last ack-read.
 #   state/night-score/supervisor-gap.tsv  append-only supervisor-gap record of every watched home; docs/watchdog.md owns its rows.
@@ -3399,10 +3400,11 @@ wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
 # A session, restart, or gone drop of bound-expired or
 # bound-expired-twice reports cleared. A last/expired_at
 # disagreement or future stamp drops with no report.
+# A pending snapshot older than twice interval-secs does not arm.
 # Every wd_subjects entry is eligible, including second-mate homes.
 wd_input_swallow_pass() {
   [ -f "$O_HOME/config/input-swallow-bound" ] || return 0
-  local bound now file accepted_at last expired_at sess lock last_turn saw_turn elapsed last_exp expired_ok
+  local bound now file accepted_at last expired_at sess lock last_turn saw_turn elapsed last_exp expired_ok interval
   bound=$(wd_input_swallow_bound)
   [ -n "$bound" ] || return 0
   [ "$(wd_mode)" = act ] || return 0
@@ -3463,6 +3465,10 @@ wd_input_swallow_pass() {
   fi
   if [ "$O_PREV_COMPOSER" = pending ] && [ "$O_COMPOSER" = empty ] && [ -z "$accepted_at" ]; then
     case "$O_PREV_COMPOSER_AT" in ''|*[!0-9]*) return 0 ;; esac
+    interval=$(cfgi interval-secs 120)
+    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((interval * 2)) ]; then
+      return 0
+    fi
     accepted_at=$O_PREV_COMPOSER_AT
     if [ "$O_TURN" = 1 ]; then
       return 0

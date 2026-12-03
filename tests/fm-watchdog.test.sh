@@ -8833,6 +8833,7 @@ test_input_swallowed_running_turn_never_swallowed() {
   local n
   make_home $'Captain session\n> '
   printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
   FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=1 run_wd_sw 0 \
     || fail "the pending running-turn pass failed"
   FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=1 run_wd_sw 1 \
@@ -8974,6 +8975,69 @@ test_input_swallowed_drops_when_session_gone() {
   n=$(sw_n sw_action_rows bound-expired-twice escalate)
   assert_equals 0 "$n" "a gone session paged the old episode"
   pass "an episode is dropped when the session is gone"
+}
+
+test_input_swallowed_expired_gone_session_clears() {
+  local n wake
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the expiry pass failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "the expiry record was not written"
+  kill "$LOCKPID" 2>/dev/null || true
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 7 \
+    || fail "the expired gone-session pass failed"
+  assert_absent "$(sw_episode)" "an expired gone session kept the episode"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 1 "$n" "an expired gone session did not close the ledger"
+  n=$(sw_n sw_action_rows bound-expired-twice escalate)
+  assert_equals 0 "$n" "an expired gone session paged"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "an expired gone session enqueued an incident wake"
+  pass "an expired episode reports cleared when the session is gone"
+}
+
+test_input_swallowed_expired_pending_restart_clears() {
+  local n wake home_canon
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the expiry pass failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "the expiry record was not written"
+  home_canon=$(cd -P "$H" && pwd -P)
+  mkdir -p "$H/state/watchdog"
+  printf '%s\tsw-rst\t%s\tprimary\tfrozen\trestart\tpending\ttest\n' \
+    "$((BASE + 6))" "$home_canon" >> "$H/state/watchdog/actions.tsv"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 7 \
+    || fail "the expired pending-restart pass failed"
+  assert_absent "$(sw_episode)" "an expired pending restart kept the episode"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 1 "$n" "an expired pending restart did not close the ledger"
+  n=$(sw_n sw_action_rows bound-expired-twice escalate)
+  assert_equals 0 "$n" "an expired pending restart paged"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "an expired pending restart enqueued an incident wake"
+  pass "an expired episode reports cleared when a restart awaits pickup"
+}
+
+test_input_swallowed_stale_pending_snapshot_does_not_arm() {
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "the pending pass failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 241 \
+    || fail "the stale empty pass failed"
+  assert_absent "$(sw_episode)" "a pending snapshot older than twice interval-secs still armed"
+  assert_absent "$H/state/incident-ledger.tsv" \
+    "a pending snapshot older than twice interval-secs still wrote an incident ledger"
+  pass "a pending snapshot older than twice interval-secs does not arm"
 }
 
 test_input_swallowed_first_observation_at_2x() {
@@ -9142,7 +9206,7 @@ test_input_swallowed_config_check_is_first() {
 }
 
 test_input_swallowed_revert_proofs() {
-  local patched n f
+  local patched n f home_canon
 
   make_home $'Captain session\n> '
   printf '5\n' > "$H/config/input-swallow-bound"
@@ -9552,6 +9616,115 @@ p.write_text(t.replace(old, "", 1))
     || fail "revert inconsistent pass failed"
   assert_present "$ep" "reverting the disagreement drop still removed the episode"
 
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    [ "$O_TURN" = 1 ] && saw_turn=1
+"""
+if old not in t:
+    raise SystemExit("armed O_TURN=1 saw_turn guard missing")
+t = t.replace(old, "", 1)
+old = """    if [ "$O_TURN" = 1 ]; then
+      return 0
+    fi
+"""
+if old not in t:
+    raise SystemExit("arm-time O_TURN=1 guard missing")
+p.write_text(t.replace(old, "", 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=1 run_wd_sw_bin "$patched" 0 \
+    || fail "revert running-turn pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=1 run_wd_sw_bin "$patched" 1 \
+    || fail "revert running-turn empty failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=1 run_wd_sw_bin "$patched" 20 \
+    || fail "revert running-turn later failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "reverting the running-turn guards still did not expire a running turn"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  if [ "${WD_RESTARTED:-0}" = 1 ] || [ -z "$O_SESSION" ] || [ "$O_ALIVE" != 1 ] \\
+    || wd_home_awaits_restart "$O_HOME"; then"""
+new = """  if [ "${WD_RESTARTED:-0}" = 1 ] || [ -z "$O_SESSION" ] || false \\
+    || wd_home_awaits_restart "$O_HOME"; then"""
+if old not in t:
+    raise SystemExit("gone-session alive check missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert expired-gone pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert expired-gone empty failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 6 \
+    || fail "revert expired-gone expiry failed"
+  kill "$LOCKPID" 2>/dev/null || true
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 7 \
+    || fail "revert expired-gone pass failed"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 0 "$n" "reverting the gone-session drop still closed the ledger"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  if [ "${WD_RESTARTED:-0}" = 1 ] || [ -z "$O_SESSION" ] || [ "$O_ALIVE" != 1 ] \\
+    || wd_home_awaits_restart "$O_HOME"; then"""
+new = """  if [ "${WD_RESTARTED:-0}" = 1 ] || [ -z "$O_SESSION" ] || [ "$O_ALIVE" != 1 ] \\
+    || false; then"""
+if old not in t:
+    raise SystemExit("pending-restart drop check missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert expired-restart pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert expired-restart empty failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 6 \
+    || fail "revert expired-restart expiry failed"
+  home_canon=$(cd -P "$H" && pwd -P)
+  mkdir -p "$H/state/watchdog"
+  printf '%s\tsw-rst\t%s\tprimary\tfrozen\trestart\tpending\ttest\n' \
+    "$((BASE + 6))" "$home_canon" >> "$H/state/watchdog/actions.tsv"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 7 \
+    || fail "revert expired-restart pass failed"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 0 "$n" "reverting the pending-restart drop still closed the ledger"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    interval=$(cfgi interval-secs 120)
+    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((interval * 2)) ]; then
+      return 0
+    fi
+"""
+if old not in t:
+    raise SystemExit("stale pending snapshot cap missing")
+p.write_text(t.replace(old, "", 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert stale-stamp pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 241 \
+    || fail "revert stale-stamp empty failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "reverting the pending-snapshot age cap still did not expire"
+
   pass "each input-swallowed behavior change fails on a patched revert"
 }
 
@@ -9813,6 +9986,9 @@ fm_test_run \
   test_input_swallowed_expired_session_change_clears \
   test_input_swallowed_armed_session_change_writes_nothing \
   test_input_swallowed_drops_when_session_gone \
+  test_input_swallowed_expired_gone_session_clears \
+  test_input_swallowed_expired_pending_restart_clears \
+  test_input_swallowed_stale_pending_snapshot_does_not_arm \
   test_input_swallowed_first_observation_at_2x \
   test_input_swallowed_late_turn_is_not_in_bound \
   test_input_swallowed_future_accepted_at_is_dropped \
