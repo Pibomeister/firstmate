@@ -86,6 +86,8 @@
 #                       unknown, and always unknown while a state or config directory
 #                       override is in use; no window size is ever assumed
 #   tasks[]           one row per snapshot task id, sorted by id
+#                     Local reads preserve the exact worktree pathname.
+#                     A NUL in the pathname leaves the task unread.
 #     id
 #     terminal          {backend, target, exists} from snapshot endpoint
 #                       (a remote task's worktree path names its own host, so it
@@ -93,6 +95,8 @@
 #                       last_commit, last_push and no_mistakes_run are unknown)
 #     session           {id} from the worktree's one Claude transcript written since
 #                       the spawn_gen epoch; unknown with no such transcript or epoch,
+#                       or when the path contains control characters that make the
+#                       Claude directory slug unsafe for transcript attribution,
 #                       and "ambiguous transcript" when more than one qualifies, which
 #                       also blanks last_turn and used_tokens; context_left.remaining
 #                       and a terminal last_output_time stay, and last_output_time
@@ -503,6 +507,7 @@ heartbeat_spawn_epoch() {  # <spawn-gen>
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_worktree_transcript() {  # <worktree> <spawn-gen>
   local slug file m found='' spawn_epoch count=0
+  [[ "$1" != *[[:cntrl:]]* ]] || return 1
   spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
   slug=$(printf '%s' "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
   for file in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug"/*.jsonl; do
@@ -559,22 +564,6 @@ heartbeat_last_push_json() {  # <id> <worktree> <branch>
     fi
   done
   heartbeat_unknown "no local no-mistakes or origin ref for the branch"
-}
-
-# The run crew-state already selected for this task in the snapshot pass: the
-# `run: <id>` field its run-step detail ends with, or that ends just before a
-# terminal reading's `pr=<url>` field (bin/fm-crew-state.sh owns that detail
-# contract). Only a run-step reading counts, because its detail is composed
-# entirely by crew-state; a status-log note is the worker's own prose. Prints
-# nothing when the snapshot names no selected run.
-heartbeat_snapshot_run_id() {  # <snapshot-task-json>
-  printf '%s' "$1" | jq -r '
-    if .current_state.source == "run-step" then
-      ((.current_state.detail // "") | split(" · ")
-        | if length > 1 and (last | startswith("pr=")) then .[:-1] else . end
-        | last // "")
-      | if test("^run: [0-9A-Za-z]+$") then sub("^run: "; "") else "" end
-    else "" end' 2>/dev/null || true
 }
 
 heartbeat_no_mistakes_json() {  # <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>]
@@ -674,20 +663,55 @@ heartbeat_select_run() {  # <id> <worktree> <branch> <reason the worktree branch
 heartbeat_task_row() {  # <snapshot-task-json>
   local wt_branch wt_branch_rc branch_problem
   local task_json=$1 id wt branch backend target exists remote harness spawn_gen kind transcript=
+  local snapshot_run ledger_fields
   local transcript_rc=0 ambiguous_transcript='' no_worktree='no worktree'
   local turn_json context_json output_json
   local pane_backend='' pane_target='' pane_label=''
   local session composer=unknown last_commit last_push nm_json sha
-  id=$(printf '%s' "$task_json" | jq -r '.id')
-  wt=$(printf '%s' "$task_json" | jq -r '.paths.worktree.path // ""')
-  branch=$(printf '%s' "$task_json" | jq -r '.branch // ""')
-  backend=$(printf '%s' "$task_json" | jq -r '.backend // ""')
-  target=$(printf '%s' "$task_json" | jq -r '.endpoint.target // ""')
-  exists=$(printf '%s' "$task_json" | jq -r '.endpoint.exists // ""')
-  remote=$(printf '%s' "$task_json" | jq -r '.remote.host // ""')
-  harness=$(printf '%s' "$task_json" | jq -r '.harness // ""')
-  spawn_gen=$(printf '%s' "$task_json" | jq -r '.spawn_gen // ""')
-  kind=$(printf '%s' "$task_json" | jq -r '.kind // ""')
+  {
+    IFS= read -r -d '' id &&
+    IFS= read -r -d '' wt &&
+    IFS= read -r -d '' branch &&
+    IFS= read -r -d '' backend &&
+    IFS= read -r -d '' target &&
+    IFS= read -r -d '' exists &&
+    IFS= read -r -d '' remote &&
+    IFS= read -r -d '' harness &&
+    IFS= read -r -d '' spawn_gen &&
+    IFS= read -r -d '' kind &&
+    IFS= read -r -d '' snapshot_run &&
+    IFS= read -r -d '' ledger_fields
+  } < <(jq -j '
+    def u(r): {unknown:true,reason:r};
+    # The run crew-state already selected for this task in the snapshot pass: the
+    # `run: <id>` field its run-step detail ends with, or that ends just before
+    # the `pr=<url>` field of a terminal reading (bin/fm-crew-state.sh owns that detail
+    # contract). Only a run-step reading counts, because its detail is composed
+    # entirely by crew-state; status-log notes are worker prose. Returns
+    # an empty string when the snapshot names no selected run.
+    def selected_run:
+      if .current_state.source == "run-step" and (.current_state.detail | type) == "string" then
+        (.current_state.detail | split(" · ")
+          | if length > 1 and (last | startswith("pr=")) then .[:-1] else . end
+          | last // "")
+        | if test("^run: [0-9A-Za-z]+$") then sub("^run: "; "") | sub("\n+$"; "") else "" end
+      else "" end;
+    (.id, (.paths.worktree.path // ""), (.branch // ""), (.backend // ""),
+      (.endpoint.target // ""), (.endpoint.exists // ""), (.remote.host // ""),
+      (.harness // ""), (.spawn_gen // ""), (.kind // ""), selected_run,
+      {
+        id:.id,
+        terminal:{
+          backend:(.backend // u("no backend recorded")),
+          target:(.endpoint.target // u("no endpoint recorded")),
+          exists:(if (.endpoint.exists | type) == "boolean" then .endpoint.exists else u("endpoint not read") end)
+        },
+        stage:{state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null)},
+        pr_head:(.pr.head // (if .pr.url then u("PR head not recorded") else null end)),
+        decisions:(.hints.open_decisions // u("open decisions not read"))
+      })
+    | tostring | if index("\u0000") != null then halt else . + "\u0000" end
+  ' <<< "$task_json") || return 1
   if [ -n "$remote" ]; then
     wt=
     no_worktree='worktree is on remote host'
@@ -722,9 +746,6 @@ heartbeat_task_row() {  # <snapshot-task-json>
   if [ -n "$ambiguous_transcript" ]; then
     context_json=$(printf '%s' "$context_json" | jq --arg reason "$ambiguous_transcript" '.used_tokens = {unknown:true,reason:$reason}')
   fi
-  last_commit=$(heartbeat_unknown "$no_worktree")
-  last_push=$(heartbeat_unknown "$no_worktree")
-  nm_json=$(heartbeat_unknown "$no_worktree")
   if [ -n "$wt" ] && [ -d "$wt" ]; then
     wt_branch_rc=0
     branch_problem=
@@ -754,9 +775,13 @@ heartbeat_task_row() {  # <snapshot-task-json>
     else
       last_push=$(heartbeat_last_push_json "$id" "$wt" "$branch")
     fi
-    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem" "$(heartbeat_snapshot_run_id "$task_json")")
+    nm_json=$(heartbeat_no_mistakes_json "$id" "$wt" "$branch" "$branch_problem" "$snapshot_run")
+  else
+    last_commit=$(heartbeat_unknown "$no_worktree")
+    last_push=$last_commit
+    nm_json=$last_commit
   fi
-  printf '%s' "$task_json" | jq -c \
+  jq -c \
     --argjson session "$session" \
     --argjson last_turn "$turn_json" \
     --arg composer "${composer:-unknown}" \
@@ -766,26 +791,21 @@ heartbeat_task_row() {  # <snapshot-task-json>
     --argjson no_mistakes_run "$nm_json" \
     --argjson last_output_time "$output_json" \
     --argjson inbox "$(heartbeat_inbox_unhandled "$id")" '
-    def u(r): {unknown:true,reason:r};
     {
       id:.id,
-      terminal:{
-        backend:(.backend // u("no backend recorded")),
-        target:(.endpoint.target // u("no endpoint recorded")),
-        exists:(if (.endpoint.exists | type) == "boolean" then .endpoint.exists else u("endpoint not read") end)
-      },
+      terminal:.terminal,
       session:$session,
       last_turn:$last_turn,
       composer_state:$composer,
       context_left:$context_left,
-      stage:{state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null)},
+      stage:.stage,
       last_commit:$last_commit,
       last_push:$last_push,
-      pr_head:(.pr.head // (if .pr.url then u("PR head not recorded") else null end)),
+      pr_head:.pr_head,
       no_mistakes_run:$no_mistakes_run,
       last_output_time:$last_output_time,
-      open_asks:{decisions:(.hints.open_decisions // u("open decisions not read")),inbox_unhandled:$inbox}
-    }'
+      open_asks:{decisions:.decisions,inbox_unhandled:$inbox}
+    }' <<< "$ledger_fields"
 }
 
 heartbeat_collect_tasks() {

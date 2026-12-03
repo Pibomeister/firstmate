@@ -831,6 +831,51 @@ test_local_reads_take_the_cheap_path() {
 
 # A local git read keeps its bound through the external timeout itself, not
 # the watchdog subshell; the hung-git cases above prove that bound still fires.
+test_observes_exact_worktree_path_with_control_characters() {
+  local home script original target expected alternate spawn_gen transcript endpoint
+  home=$(make_home worktree-field-framing)
+  script=$(canned_snapshot "$home")
+  original="$home/projects/ship"
+  target="$original"$'\n'
+  mv "$original" "$target"
+  expected=$(git -C "$target" rev-parse HEAD)
+  git clone -q "$target" "$original"
+  git -C "$original" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    commit --allow-empty -qm 'distinct checkout'
+  alternate=$(git -C "$original" rev-parse HEAD)
+  git clone -q "$original" "$original-"
+  spawn_gen="s$(date +%s).1.1"
+  transcript=$(task_transcript "$home")
+  mkdir -p "${transcript%/*}-"
+  printf '%s\n' '{"type":"assistant","timestamp":"2026-10-30T11:59:00.123Z","message":{"usage":{"input_tokens":90000}}}' \
+    | tee "$transcript" > "${transcript%/*}-/sess-dash.jsonl"
+  endpoint=$'%7\n'
+  touch "$home/state/.hash-%7"
+  jq --arg target "$target" --arg original "$original" --arg spawn_gen "$spawn_gen" --arg endpoint "$endpoint" '
+    .tasks[0].paths.worktree.path = $target
+    | .tasks[0].spawn_gen = $spawn_gen
+    | .tasks[1].spawn_gen = $spawn_gen
+    | .tasks[1].endpoint.target = $endpoint
+    | .tasks += [(.tasks[1] | .id = "task-nul" | .paths.worktree.path = ($original + "\u0000"))]
+  ' \
+    "$home/canned-snapshot.json" > "$home/canned-snapshot.next"
+  mv "$home/canned-snapshot.next" "$home/canned-snapshot.json"
+
+  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  jq -e --arg expected "$expected" --arg alternate "$alternate" --arg endpoint "$endpoint" '
+    ([.tasks[] | select(.id == "task-a") | .last_commit.sha] == [$expected])
+    and ([.tasks[] | select(.id == "task-a") |
+      [.session.unknown,.last_turn.unknown,.last_output_time.unknown,.context_left.used_tokens.unknown]] ==
+      [[true,true,true,true]])
+    and ([.tasks[] | select(.id == "task-b") | .last_commit.sha] == [$alternate])
+    and ([.tasks[] | select(.id == "task-b") | [.terminal.target,.last_output_time.source]] ==
+      [[$endpoint,"terminal"]])
+    and ([.tasks[] | select(.id == "task-nul") | .last_commit] ==
+      [{unknown:true,reason:"heartbeat stopped before this task was read"}])
+  ' "$(ledger "$home")" >/dev/null || fail "heartbeat lost or redirected an observation target"
+  pass "heartbeat preserves valid observation targets and rejects a NUL path"
+}
+
 test_local_git_reads_take_the_lean_bound() {
   local home script real_git fake runner log parents
   runner=$(type -P timeout || type -P gtimeout) || {
@@ -1900,6 +1945,7 @@ test_unreadable_fields_report_unknown
 test_slow_snapshot_is_bounded
 test_hung_primary_reads_are_bounded
 test_local_reads_take_the_cheap_path
+test_observes_exact_worktree_path_with_control_characters
 test_local_git_reads_take_the_lean_bound
 test_deadline_publishes_unread_tasks_as_unknown
 test_term_during_snapshot_still_publishes
