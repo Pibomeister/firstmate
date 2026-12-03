@@ -1,0 +1,8 @@
+$ FM_HOME=<empty home> bin/fm-merge-gate.sh ENG-1 https://github.com/example/repo/pull/7
+merge-gate: refused merge-gate config absent
+exit=1
+$ (bad args) bin/fm-merge-gate.sh notanid notaurl
+merge-gate: refused merge-gate config absent
+exit=1
+$ find home for any automerge switch written
+(none written)

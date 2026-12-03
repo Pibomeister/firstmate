@@ -1,4 +1,4 @@
-1..23
+1..24
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
@@ -36,6 +36,8 @@ ok - deletion SQL on added line starting with ++
 ok - deletion SQL across added lines
 ok - commented deletion SQL across added lines
 ok - DROP across added lines
+ok - ALTER TABLE DROP COLUMN
+ok - lowercase DROP CONSTRAINT
 ok - TRUNCATE across added lines
 ok - unlisted code path
 ok - CSS drop-shadow is not deletion SQL
@@ -91,5 +93,7 @@ ok - record changed during gate
 ok - switch off before merge
 ok - config changed before merge
 ok - record changed before merge
+ok - config replaced after validation
 ok - merge-queue placement has a distinct verdict and exit code
 FM_TEST_COMPLETE
+bash tests/fm-merge-gate.test.sh  14.69s user 16.88s system 35% cpu 1:28.11 total
