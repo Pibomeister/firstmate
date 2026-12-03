@@ -197,8 +197,13 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 export FM_HOME
-# shellcheck source=bin/fm-quiet-hours-lib.sh disable=SC1091
-. "$SCRIPT_DIR/fm-quiet-hours-lib.sh"
+_FM_LEDGER_QH_LOADED=0
+load_quiet_hours_lib() {
+  [ "$_FM_LEDGER_QH_LOADED" -eq 0 ] || return 0
+  # shellcheck source=bin/fm-quiet-hours-lib.sh disable=SC1091
+  . "$SCRIPT_DIR/fm-quiet-hours-lib.sh"
+  _FM_LEDGER_QH_LOADED=1
+}
 
 INTAKE_LOG="$DATA/ledger-intake.tsv"
 SLOT_FILE="$STATE/.ready-depth-slot"
@@ -246,8 +251,9 @@ load_config() {
     case "$line" in *=*) ;; *) continue ;; esac
     key=${line%%=*}
     val=${line#*=}
-    key=$(printf '%s' "$key" | tr -d '[:space:]')
-    val=$(printf '%s' "$val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    key=${key//[[:space:]]/}
+    val=${val#"${val%%[![:space:]]*}"}
+    val=${val%"${val##*[![:space:]]}"}
     case "$key" in
       min-ready)
         case "$val" in '' | *[!0-9]*) ;; *) MIN_READY=$((10#$val)) ;; esac
@@ -1122,8 +1128,6 @@ cmd_handoff() {
 cmd_arm() {
   local device staged
   local -a shim
-  # shellcheck source=bin/fm-pr-lib.sh disable=SC1091
-  . "$SCRIPT_DIR/fm-pr-lib.sh"
   if [ "${1:-}" = --if-enabled ]; then
     load_config
     if [ "$MIN_READY" -eq 0 ]; then
@@ -1135,6 +1139,8 @@ cmd_arm() {
   elif [ "$#" -gt 0 ]; then
     usage_die "usage: fm-ledger.sh arm [--if-enabled]"
   fi
+  # shellcheck source=bin/fm-pr-lib.sh disable=SC1091
+  . "$SCRIPT_DIR/fm-pr-lib.sh"
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || die "state directory is unavailable: $STATE"
   device=$(fm_pr_file_device "$STATE") || die "state directory is unavailable: $STATE"
   fm_pr_regular_destination_on_device_or_absent "$STATE/$CHECK_ID.check.sh" "$device" \
@@ -1161,9 +1167,11 @@ cmd_arm() {
 # carries this command's ownership mark. The check id is also a valid task id,
 # so a task's own check (such as its PR monitor) may hold the same path.
 ledger_check_owned_or_absent() {
-  local check="$STATE/$CHECK_ID.check.sh"
+  local check="$STATE/$CHECK_ID.check.sh" _line1='' line2=''
   [ -e "$check" ] || [ -L "$check" ] || return 0
-  [ -f "$check" ] && [ ! -L "$check" ] && sed -n 2p "$check" 2>/dev/null | grep -qxF -- "$CHECK_MARK"
+  [ -f "$check" ] && [ ! -L "$check" ] || return 1
+  { IFS= read -r _line1 && IFS= read -r line2; } < "$check" 2>/dev/null || return 1
+  [ "$line2" = "$CHECK_MARK" ]
 }
 
 cmd_disarm() {
@@ -1178,11 +1186,11 @@ cmd_disarm() {
 
 case "${1:-}" in
   -h | --help) usage; exit 0 ;;
-  intake) shift; cmd_intake "$@" ;;
+  intake) shift; load_quiet_hours_lib; cmd_intake "$@" ;;
   unfiled) shift; cmd_unfiled "$@" ;;
   plan) shift; cmd_plan "$@" ;;
   next) shift; cmd_next "$@" ;;
-  claim) shift; cmd_claim "$@" ;;
+  claim) shift; load_quiet_hours_lib; cmd_claim "$@" ;;
   claim-release) shift; cmd_claim_release "$@" ;;
   claim-check|claim-begin|claim-launch|claim-fence|claim-finish)
     action=${1#claim-}; shift
@@ -1193,11 +1201,11 @@ case "${1:-}" in
     shift
     case "$*" in
       '') cmd_depth ;;
-      --scheduled) cmd_depth_scheduled ;;
+      --scheduled) load_quiet_hours_lib; cmd_depth_scheduled ;;
       *) usage_die "usage: fm-ledger.sh depth [--scheduled]" ;;
     esac
     ;;
-  handoff) shift; cmd_handoff "$@" ;;
+  handoff) shift; load_quiet_hours_lib; cmd_handoff "$@" ;;
   arm) shift; cmd_arm "$@" ;;
   disarm) shift; [ "$#" -eq 0 ] || usage_die "usage: fm-ledger.sh disarm"; cmd_disarm ;;
   *) usage >&2; exit 2 ;;

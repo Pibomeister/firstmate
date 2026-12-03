@@ -558,6 +558,10 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": "docs/optimize/startup-bootstrap-reconcile-overhead-report.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/optimize/wake-drain-presentation-overhead-report.md",
       "audience": "maintainer-verification"
     },
