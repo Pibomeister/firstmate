@@ -1,4 +1,4 @@
-1..42
+1..43
 ok - test_lowercase_branch_matches_ticket
 ok - test_review_blocks_and_missing_patch_refuse
 ok - test_failed_merge_command_reads_back
@@ -10,6 +10,7 @@ ok - test_absent_switch_refuses
 ok - test_absent_config_refuses
 ok - test_snapshot_allocation_emits_one_refusal
 ok - test_clean_head_merges_once
+ok - test_receipt_path_json_escaped
 ok - test_red_and_stop_refuse
 ok - test_red_path_and_rename_refuse
 ok - test_file_policy_uses_pinned_compare
@@ -42,4 +43,4 @@ ok - test_mid_gate_changes_refuse
 ok - test_config_replaced_after_validation_refuses
 ok - test_queued_merge_is_not_landed
 FM_TEST_COMPLETE
-PATH="$NODEDIR:$PATH" bash tests/fm-merge-gate.test.sh  33.21s user 51.85s system 34% cpu 4:09.46 total
+PATH="$NODEDIR:$PATH" bash tests/fm-merge-gate.test.sh  29.88s user 34.77s system 38% cpu 2:47.48 total
