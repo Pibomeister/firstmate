@@ -1792,6 +1792,33 @@ test_matrix_kimi_status_bar_below_box() {
   pass "matrix: kimi 2.1.1's pinned status bar below the box classifies from the captured frames"
 }
 
+test_matrix_kimi_280_wrapped_footer_frames() {
+  # Kimi 2.8 in a 54-column pane wraps its footer: the status row is cut to
+  # the pane width and the context cell sits alone on the row below it. The
+  # real frames (tests/captures/kimi-code-2.8/README.md owns provenance) carry
+  # the `✦` model notice above the box, which is transcript, never composer.
+  local dir=$ROOT/tests/captures/kimi-code-2.8 name cursor screen
+  for name in herdr-ready:19 tmux-submitted:20 tmux-turn-done:14; do
+    cursor=${name#*:}
+    name=${name%%:*}
+    screen=$(cat "$dir/$name.pane") || fail "missing kimi 2.8 capture $name"
+    assert_screen "kimi 2.8 $name on tmux" empty "$CAPS_TMUX" "$screen" "$cursor"
+    assert_screen "kimi 2.8 $name on herdr" empty "$CAPS_STYLED" "$screen"
+    assert_screen "kimi 2.8 $name on zellij" empty "$CAPS_STYLED_NOID" "$screen"
+    assert_screen "kimi 2.8 $name on cmux/orca" empty "$CAPS_PLAIN" "$screen"
+  done
+  screen=$(cat "$dir/tmux-pointer-typed.pane") || fail "missing kimi 2.8 typed capture"
+  assert_screen "kimi 2.8 typed pointer on tmux" pending "$CAPS_TMUX" "$screen" 20
+  assert_screen "kimi 2.8 typed pointer on herdr" pending "$CAPS_STYLED" "$screen"
+  assert_screen "kimi 2.8 typed pointer on zellij" pending "$CAPS_STYLED_NOID" "$screen"
+  assert_screen "kimi 2.8 typed pointer on cmux/orca" pending "$CAPS_PLAIN" "$screen"
+  # Divergence pin: the wrapped context cell is still the pair's proof, so the
+  # 2.8 box with only its cut status row below stays refused.
+  screen=$(sed '$d' "$dir/herdr-ready.pane")
+  assert_screen "kimi 2.8 cut status row without its wrapped context cell" unknown "$CAPS_STYLED" "$screen"
+  pass "matrix: kimi 2.8's wrapped footer classifies from the captured 54-column frames"
+}
+
 test_matrix_claude_inside_zellij_ansi_dump() {
   # Real claude captured through `zellij action dump-screen --ansi`
   # (capability established by the audit): `ESC[m` `❯` U+00A0.
@@ -2144,6 +2171,7 @@ test_matrix_claude_titled_top_rule
 test_matrix_grok_144_approval_titled_bottom_border
 test_matrix_kimi_bordered_shell_glyph_box
 test_matrix_kimi_status_bar_below_box
+test_matrix_kimi_280_wrapped_footer_frames
 test_matrix_claude_inside_zellij_ansi_dump
 test_strict_blank_row_divergence
 test_bare_wrap_region_classifies
