@@ -338,6 +338,9 @@ read_vetoes() {
 }
 read_vetoes || refuse 'human review or hold veto'
 
+read_required_checks
+read_merge_review
+
 # The final local read closes the check/merge gap for switch, class and veto
 # changes that occur during the expensive evidence reads. GitHub still owns the
 # final head race through --expected-head and --match-head-commit.
@@ -355,8 +358,6 @@ now=$(read_switch)
 [ "$(shasum -a 256 "$record_path" 2>/dev/null | awk '{print $1}')" = "$record_hash" ] || refuse 'merge record changed before merge'
 [ "$(shasum -a 256 "$VERIFY_FILE" 2>/dev/null | awk '{print $1}')" = "$VERIFY_HASH" ] || refuse 'verify receipt changed before merge'
 check_pipeline_evidence
-read_required_checks
-read_merge_review
 merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \

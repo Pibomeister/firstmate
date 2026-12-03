@@ -110,6 +110,13 @@ case "$path" in
         touch "$FM_TEST_CASE/check-read"
       fi
     fi
+    if [ -e "$FM_TEST_CASE/race-check-hold" ]; then
+      if [ -e "$FM_TEST_CASE/check-hold-read" ]; then
+        printf '[{"body":"hold","user":{"type":"User"}}]\n' > "$FM_TEST_CASE/comments.json"
+      else
+        touch "$FM_TEST_CASE/check-hold-read"
+      fi
+    fi
     cat "$FM_TEST_CASE/checks.json" ;;
   */pulls/7)
     if [ -e "$FM_TEST_CASE/merge-calls" ] && [ -e "$FM_TEST_CASE/rest-readback-fails" ]; then exit 1; fi
@@ -832,6 +839,9 @@ test_mid_gate_changes_refuse() {
   dir=$(make_case late-review-block)
   touch "$dir/race-review-block"
   expect_refusal "$dir" 'merge-review verdict becomes blocked' 'merge review not approved'
+  dir=$(make_case late-check-hold)
+  touch "$dir/race-check-hold"
+  expect_refusal "$dir" 'human hold posted during late check read' 'final human review or hold veto'
   pass "${FUNCNAME[0]}"
 }
 
