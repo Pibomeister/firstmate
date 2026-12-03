@@ -8704,6 +8704,7 @@ run_wd_sw_bin() {  # <script> <offset-secs>
 }
 
 test_input_swallowed_off_without_config() {
+  local subj
   make_home $'Captain session\n> '
   sw_arm
   FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 30 \
@@ -8711,7 +8712,24 @@ test_input_swallowed_off_without_config() {
   assert_absent "$H/state/incident-ledger.tsv" "no config still wrote an incident ledger"
   assert_absent "$(sw_episode)" "no config still wrote an episode file"
   assert_absent "$(sw_escalate_log)" "no config still called fm-escalate"
+  subj="$H/state/watchdog/subjects/$(home_key)"
+  assert_present "$subj" "the off path wrote no subject snapshot"
+  assert_grep "cpu_at=" "$subj" "the off path snapshot lost cpu_at"
+  assert_no_grep "composer_at=" "$subj" "the off path snapshot still wrote composer_at"
   pass "input-swallowed stays off when config/input-swallow-bound is absent"
+}
+
+test_input_swallowed_dry_run_never_acts() {
+  make_home $'Captain session\n> ' 'mode=dry-run'
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 20 \
+    || fail "the dry-run 2x pass failed"
+  assert_absent "$(sw_episode)" "dry-run still wrote an episode file"
+  assert_absent "$H/state/incident-ledger.tsv" "dry-run still wrote an incident ledger"
+  assert_absent "$(sw_escalate_log)" "dry-run still called fm-escalate"
+  pass "dry-run never arms, expires, or pages input-swallowed"
 }
 
 test_input_swallowed_off_when_config_is_invalid() {
@@ -8899,6 +8917,47 @@ test_input_swallowed_drops_across_session_change() {
   pass "an episode is dropped when the session identity changes"
 }
 
+test_input_swallowed_expired_session_change_clears() {
+  local n sid
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the expiry pass failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "the expiry record was not written"
+  sid="11111111-1111-4111-8111-111111111111"
+  printf '%s\n' "$sid" > "$H/state/.lock-session"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 7 \
+    || fail "the expired session-change pass failed"
+  assert_absent "$(sw_episode)" "an expired session change kept the episode"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 1 "$n" "an expired session change did not close the ledger"
+  n=$(sw_n sw_action_rows bound-expired-twice escalate)
+  assert_equals 0 "$n" "an expired session change paged"
+  pass "an expired episode reports cleared when the session identity changes"
+}
+
+test_input_swallowed_armed_session_change_writes_nothing() {
+  local n sid
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  assert_present "$(sw_episode)" "the armed episode was not written"
+  sid="11111111-1111-4111-8111-111111111111"
+  printf '%s\n' "$sid" > "$H/state/.lock-session"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 2 \
+    || fail "the armed session-change pass failed"
+  assert_absent "$(sw_episode)" "an armed session change kept the episode"
+  assert_absent "$H/state/incident-ledger.tsv" "an armed session change still wrote an incident ledger"
+  assert_absent "$(sw_escalate_log)" "an armed session change still called fm-escalate"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 0 "$n" "an armed session change wrote cleared"
+  pass "an armed-only episode writes nothing when the session identity changes"
+}
+
 test_input_swallowed_drops_when_session_gone() {
   local n
   make_home $'Captain session\n> '
@@ -9026,7 +9085,47 @@ test_input_swallowed_future_expired_at_is_dropped() {
   assert_absent "$ep" "a future expired_at kept the episode"
   n=$(sw_n sw_action_rows bound-expired-twice escalate)
   assert_equals 0 "$n" "a future expired_at paged"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 0 "$n" "a future expired_at still reported cleared"
   pass "expired_at later than now drops the episode"
+}
+
+test_input_swallowed_inconsistent_episode_is_dropped() {
+  local ep sess lock n
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  ep=$(sw_episode)
+  assert_present "$ep" "the armed episode was not written"
+  sess=$(awk -F= '$1=="session"{print $2}' "$ep")
+  lock=$(awk -F= '$1=="lock_pid"{print $2}' "$ep")
+  printf 'accepted_at=%s\nlast=bound-expired\nexpired_at=\nsession=%s\nlock_pid=%s\n' \
+    "$BASE" "$sess" "$lock" > "$ep"
+  rm -f "$(sw_escalate_log)" "$H/state/incident-ledger.tsv"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the empty expired_at pass failed"
+  assert_absent "$ep" "last=bound-expired with empty expired_at kept the episode"
+  assert_absent "$H/state/incident-ledger.tsv" \
+    "last=bound-expired with empty expired_at still wrote an incident ledger"
+  assert_absent "$(sw_escalate_log)" \
+    "last=bound-expired with empty expired_at still called fm-escalate"
+  sw_stale_activity
+  sw_arm
+  ep=$(sw_episode)
+  sess=$(awk -F= '$1=="session"{print $2}' "$ep")
+  lock=$(awk -F= '$1=="lock_pid"{print $2}' "$ep")
+  printf 'accepted_at=%s\nlast=\nexpired_at=%s\nsession=%s\nlock_pid=%s\n' \
+    "$BASE" "$BASE" "$sess" "$lock" > "$ep"
+  rm -f "$(sw_escalate_log)" "$H/state/incident-ledger.tsv"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the empty last pass failed"
+  assert_absent "$ep" "expired_at with empty last kept the episode"
+  assert_absent "$H/state/incident-ledger.tsv" \
+    "expired_at with empty last still wrote an incident ledger"
+  n=$(sw_n sw_rows bound-expired-twice)
+  assert_equals 0 "$n" "an inconsistent episode still advanced"
+  pass "an inconsistent last and expired_at pair drops with no report"
 }
 
 test_input_swallowed_config_check_is_first() {
@@ -9117,11 +9216,11 @@ p = pathlib.Path(sys.argv[1])
 t = p.read_text()
 old = """  if [ "${WD_RESTARTED:-0}" = 1 ] || [ -z "$O_SESSION" ] || [ "$O_ALIVE" != 1 ] \\
     || wd_home_awaits_restart "$O_HOME"; then
-    rm -f "$file"
+    wd_input_swallow_drop "$file" 1
     return 0
   fi"""
 new = """  if false; then
-    rm -f "$file"
+    wd_input_swallow_drop "$file" 1
     return 0
   fi"""
 if old not in t:
@@ -9129,13 +9228,13 @@ if old not in t:
 t = t.replace(old, new, 1)
 old2 = """    if { [ -n "$sess" ] && [ "$sess" != "$O_SESSION" ]; } \\
       || { [ -n "$lock" ] && [ "$lock" != "$O_LOCK_PID" ]; }; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 1
       return 0
     fi"""
 if old2 not in t:
     raise SystemExit("session-mismatch block missing")
 t = t.replace(old2, """    if false; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 1
       return 0
     fi""", 1)
 p.write_text(t)
@@ -9192,13 +9291,13 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
 old = """    if [ "$accepted_at" -gt $((now + bound)) ]; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 0
       return 0
     fi"""
 if old not in t:
     raise SystemExit("clock-skew block missing")
 p.write_text(t.replace(old, """    if false; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 0
       return 0
     fi""", 1))
 ')
@@ -9316,13 +9415,13 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
 old = """    if [ -n "$expired_at" ] && [ "$expired_at" -gt "$now" ]; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 0
       return 0
     fi"""
 if old not in t:
     raise SystemExit("future expired_at drop missing")
 p.write_text(t.replace(old, """    if false; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 0
       return 0
     fi""", 1))
 ')
@@ -9338,6 +9437,120 @@ p.write_text(t.replace(old, """    if false; then
   FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 2 \
     || fail "revert expired_at pass failed"
   assert_present "$ep" "reverting the future expired_at drop still removed the episode"
+
+  make_home $'Captain session\n> ' 'mode=dry-run'
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  bound=$(wd_input_swallow_bound)
+  [ -n "$bound" ] || return 0
+  [ "$(wd_mode)" = act ] || return 0
+"""
+if old not in t:
+    raise SystemExit("mode=act gate missing")
+p.write_text(t.replace(old, """  bound=$(wd_input_swallow_bound)
+  [ -n "$bound" ] || return 0
+""", 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert dry-run pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert dry-run empty failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 20 \
+    || fail "revert dry-run later failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "reverting the mode=act gate still stayed silent under dry-run"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    case "$last" in
+      bound-expired|bound-expired-twice)
+        wd_input_swallow_report cleared || true ;;
+    esac"""
+if old not in t:
+    raise SystemExit("cleared-on-drop case missing")
+p.write_text(t.replace(old, """    case "$last" in
+      bound-expired|bound-expired-twice)
+        true ;;
+    esac""", 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert expired-clear pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert expired-clear empty failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 6 \
+    || fail "revert expired-clear expiry failed"
+  printf '%s\n' "11111111-1111-4111-8111-111111111111" > "$H/state/.lock-session"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 7 \
+    || fail "revert expired-clear session-change failed"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 0 "$n" "reverting the expired drop report still closed the ledger"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    case "$last" in
+      bound-expired|bound-expired-twice)
+        wd_input_swallow_report cleared || true ;;
+    esac"""
+if old not in t:
+    raise SystemExit("cleared-on-drop case missing")
+p.write_text(t.replace(old, """    wd_input_swallow_report cleared || true""", 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert armed-clear pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert armed-clear empty failed"
+  printf '%s\n' "11111111-1111-4111-8111-111111111111" > "$H/state/.lock-session"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 2 \
+    || fail "revert armed-clear session-change failed"
+  assert_grep "cleared" "$(sw_escalate_log)" \
+    "reverting the expiry-only cleared gate still wrote nothing for an armed drop"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  last_exp=0
+  expired_ok=0
+  case "$last" in bound-expired|bound-expired-twice) last_exp=1 ;; esac
+  [ -n "$expired_at" ] && expired_ok=1
+  if [ "$last_exp" != "$expired_ok" ]; then
+    wd_input_swallow_drop "$file" 0
+    return 0
+  fi
+"""
+if old not in t:
+    raise SystemExit("last/expired_at disagreement drop missing")
+p.write_text(t.replace(old, "", 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert inconsistent pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert inconsistent empty failed"
+  ep=$(sw_episode)
+  sess=$(awk -F= '$1=="session"{print $2}' "$ep")
+  lock=$(awk -F= '$1=="lock_pid"{print $2}' "$ep")
+  printf 'accepted_at=%s\nlast=bound-expired\nexpired_at=\nsession=%s\nlock_pid=%s\n' \
+    "$BASE" "$sess" "$lock" > "$ep"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 6 \
+    || fail "revert inconsistent pass failed"
+  assert_present "$ep" "reverting the disagreement drop still removed the episode"
 
   pass "each input-swallowed behavior change fails on a patched revert"
 }
@@ -9586,6 +9799,7 @@ fm_test_run \
   test_health_verdict_dry_run_hold_clears_on_routine \
   test_health_verdict_idle_home_keeps_watcher_exemption \
   test_input_swallowed_off_without_config \
+  test_input_swallowed_dry_run_never_acts \
   test_input_swallowed_off_when_config_is_invalid \
   test_input_swallowed_bound_expired_once \
   test_input_swallowed_turn_started_in_bound \
@@ -9596,6 +9810,8 @@ fm_test_run \
   test_input_swallowed_turn_between_passes \
   test_input_swallowed_hand_deleted_draft \
   test_input_swallowed_drops_across_session_change \
+  test_input_swallowed_expired_session_change_clears \
+  test_input_swallowed_armed_session_change_writes_nothing \
   test_input_swallowed_drops_when_session_gone \
   test_input_swallowed_first_observation_at_2x \
   test_input_swallowed_late_turn_is_not_in_bound \
@@ -9603,5 +9819,6 @@ fm_test_run \
   test_input_swallowed_tmux_fallback_never_pages \
   test_input_swallowed_wake_ack_is_not_turn_proof \
   test_input_swallowed_future_expired_at_is_dropped \
+  test_input_swallowed_inconsistent_episode_is_dropped \
   test_input_swallowed_config_check_is_first \
   test_input_swallowed_revert_proofs

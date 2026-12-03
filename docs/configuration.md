@@ -1115,7 +1115,9 @@ There is no durable captain-composer submit stamp to require instead.
 A Ctrl+U clear or a hand-deleted draft with a stale Claude transcript can still reach the page.
 The bound is opt-in and the escalate call never passes `--wake`.
 The second expiry is one bound after the first expiry stamp, not twice the bound from accept.
-An episode is dropped when its session or lock pid changes, the session is gone, this pass restarted that subject, `accepted_at` is more than one bound in the future, or `expired_at` is later than now.
+An episode is dropped when its session or lock pid changes, the session is gone, this pass restarted that subject, `accepted_at` is more than one bound in the future, `expired_at` is later than now, or `last` and `expired_at` disagree.
+A drop for session, restart, or gone after `bound-expired` or `bound-expired-twice` reports `cleared` without `--wake`.
+A future-stamp or disagreement drop does not.
 The script header owns the episode file and the `bin/fm-escalate.sh` call, which never passes `--wake`.
 See [`watchdog.md`](watchdog.md) for the operator-visible check.
 

@@ -57,11 +57,16 @@
 #                                is one bound after expired_at, not 2x from
 #                                accepted_at. An episode whose session or lock
 #                                pid changes, whose accepted_at is more than
-#                                one bound in the future, or whose expired_at
-#                                is later than now, is dropped. A page needs a
-#                                turn-capable source (transcript mtime,
-#                                busy-state, or turn-ended). Wake-ack and
-#                                session-lock do not count. Backends outside
+#                                one bound in the future, whose expired_at
+#                                is later than now, or whose last and
+#                                expired_at disagree, is dropped. A session,
+#                                restart, or gone drop of bound-expired or
+#                                bound-expired-twice reports cleared. A
+#                                future-stamp or disagreement drop does not.
+#                                A page needs a turn-capable source
+#                                (transcript mtime, busy-state, or
+#                                turn-ended). Wake-ack and session-lock do
+#                                not count. Backends outside
 #                                orca/herdr/rex/t3code/tern are unknown here.
 #   state/watchdog/last-read     epoch of the last ack-read.
 #   state/night-score/supervisor-gap.tsv  append-only supervisor-gap record of every watched home; docs/watchdog.md owns its rows.
@@ -675,15 +680,14 @@ EOF
     fi
   fi
   prev=$WD/subjects/$O_KEY
-  local p_sig='' p_since='' p_cpu='' p_at='' p_comp='' p_comp_at='' p_term='' p_term_owner=''
+  local p_sig='' p_since='' p_cpu='' p_at='' p_comp='' p_term='' p_term_owner=''
   if [ -f "$prev" ]; then
     p_sig=$(fm_wd_conf_get "$prev" sig '') p_since=$(fm_wd_conf_get "$prev" since '')
     p_cpu=$(fm_wd_conf_get "$prev" cpu '') p_at=$(fm_wd_conf_get "$prev" cpu_at '')
     p_comp=$(fm_wd_conf_get "$prev" composer '')
-    p_comp_at=$(fm_wd_conf_get "$prev" composer_at '')
     p_term=$(fm_wd_conf_get "$prev" term '') p_term_owner=$(fm_wd_conf_get "$prev" term_owner '')
   fi
-  O_PREV_COMPOSER=$p_comp O_PREV_COMPOSER_AT=$p_comp_at O_PREV_SIG=$p_sig
+  O_PREV_COMPOSER=$p_comp O_PREV_COMPOSER_AT=$p_at O_PREV_SIG=$p_sig
   local cpu=''
   if [ "$O_ALIVE" = 1 ]; then
     cpu=$(wd_cpu_seconds "$O_LOCK_PID")
@@ -766,7 +770,7 @@ EOF
   wd_publish_captain "$st" watchdog "$cb" "$ct" "$p_term" "$p_term_owner"
   [ -z "$C_TARGET" ] || p_term=$C_BACKEND:$C_TARGET p_term_owner=$C_OWNER
   mkdir -p "$WD/subjects"
-  printf 'sig=%s\nsince=%s\ncpu=%s\ncpu_at=%s\ncomposer=%s\ncomposer_at=%s\nterm=%s\nterm_owner=%s\n' "$O_SIG" "${p_since:-$now}" "$cpu" "$now" "$O_COMPOSER" "$now" "$p_term" "$p_term_owner" > "$prev.tmp" && mv "$prev.tmp" "$prev"
+  printf 'sig=%s\nsince=%s\ncpu=%s\ncpu_at=%s\ncomposer=%s\nterm=%s\nterm_owner=%s\n' "$O_SIG" "${p_since:-$now}" "$cpu" "$now" "$O_COMPOSER" "$p_term" "$p_term_owner" > "$prev.tmp" && mv "$prev.tmp" "$prev"
 }
 
 wd_print_observation() {
@@ -3351,6 +3355,20 @@ wd_input_swallow_report() {  # <state>
   [ "$rc" -eq 0 ]
 }
 
+# Drop one episode file. close=1 reports cleared when last is an expiry
+# state. A failed report never blocks the rm. close=0 is silent.
+wd_input_swallow_drop() {  # <file> <close>
+  local file=$1 close=${2:-0} last
+  if [ "$close" = 1 ] && [ -f "$file" ]; then
+    last=$(fm_wd_conf_get "$file" last '')
+    case "$last" in
+      bound-expired|bound-expired-twice)
+        wd_input_swallow_report cleared || true ;;
+    esac
+  fi
+  rm -f "$file"
+}
+
 # Close an episode because a turn ran after accepted_at. In-bound turns are
 # turn-started-in-bound. A turn first seen after the bound is bound-expired
 # then cleared, never turn-started-in-bound.
@@ -3378,10 +3396,13 @@ wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
 # never counts as swallowed. Act mode only. The bound file is required and
 # has no default. The second expiry is one bound after expired_at.
 # Escalation never passes --wake.
+# A session, restart, or gone drop of bound-expired or
+# bound-expired-twice reports cleared. A last/expired_at
+# disagreement or future stamp drops with no report.
 # Every wd_subjects entry is eligible, including second-mate homes.
 wd_input_swallow_pass() {
   [ -f "$O_HOME/config/input-swallow-bound" ] || return 0
-  local bound now file accepted_at last expired_at sess lock last_turn saw_turn elapsed
+  local bound now file accepted_at last expired_at sess lock last_turn saw_turn elapsed last_exp expired_ok
   bound=$(wd_input_swallow_bound)
   [ -n "$bound" ] || return 0
   [ "$(wd_mode)" = act ] || return 0
@@ -3389,7 +3410,7 @@ wd_input_swallow_pass() {
   now=$(wd_now)
   if [ "${WD_RESTARTED:-0}" = 1 ] || [ -z "$O_SESSION" ] || [ "$O_ALIVE" != 1 ] \
     || wd_home_awaits_restart "$O_HOME"; then
-    rm -f "$file"
+    wd_input_swallow_drop "$file" 1
     return 0
   fi
   accepted_at=$(fm_wd_conf_get "$file" accepted_at '')
@@ -3403,18 +3424,26 @@ wd_input_swallow_pass() {
     bound-expired|bound-expired-twice|turn-started-in-bound|cleared) ;;
     *) last= ;;
   esac
+  last_exp=0
+  expired_ok=0
+  case "$last" in bound-expired|bound-expired-twice) last_exp=1 ;; esac
+  [ -n "$expired_at" ] && expired_ok=1
+  if [ "$last_exp" != "$expired_ok" ]; then
+    wd_input_swallow_drop "$file" 0
+    return 0
+  fi
   if [ -n "$accepted_at" ]; then
     if { [ -n "$sess" ] && [ "$sess" != "$O_SESSION" ]; } \
       || { [ -n "$lock" ] && [ "$lock" != "$O_LOCK_PID" ]; }; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 1
       return 0
     fi
     if [ "$accepted_at" -gt $((now + bound)) ]; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 0
       return 0
     fi
     if [ -n "$expired_at" ] && [ "$expired_at" -gt "$now" ]; then
-      rm -f "$file"
+      wd_input_swallow_drop "$file" 0
       return 0
     fi
   fi

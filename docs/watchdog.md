@@ -160,6 +160,7 @@ These checks run on every pass as well:
   A second expiry writes `bound-expired-twice` and pages.
   A turn that starts inside the bound writes `turn-started-in-bound`.
   A later turn start after an expiry writes `cleared`.
+  A session, restart, or gone drop after an expiry also writes `cleared`.
   A running turn is never swallowed.
   A harness whose turn signal is not proven is unknown and does not page.
   The bound has no default.
