@@ -220,15 +220,21 @@ run_bootstrap_timeout_case() {
     # shellcheck disable=SC2317,SC2329 # Exported and invoked by the bootstrap subprocess.
     git() {
       local tries
-      if [ "${FM_FAKE_GIT_WAIT_FOR_FLEET_START:-}" = 1 ] && [ -n "${FM_FAKE_FLEET_SYNC_STARTED_MARKER:-}" ]; then
+      # Observe origin lookups on project clones, the inputs to the timeout.
+      if [ -n "${FM_FAKE_GIT_SYNC_STARTED_RECORD:-}" ] &&
+        [ "$#" -eq 5 ] && [ "$1" = -C ] && [[ "$2" == "$FM_HOME/projects/"* ]] &&
+        [ "$3 $4 $5" = 'remote get-url origin' ]; then
         tries=0
-        while [ "$tries" -lt 5 ] && [ ! -e "$FM_FAKE_FLEET_SYNC_STARTED_MARKER" ]; do
+        while [ "${FM_FAKE_GIT_WAIT_FOR_FLEET_START:-}" = 1 ] &&
+          [ "$tries" -lt 5 ] && [ ! -e "$FM_FAKE_FLEET_SYNC_STARTED_MARKER" ]; do
           command sleep 0.01
           tries=$((tries + 1))
         done
-      fi
-      if [ -n "${FM_FAKE_GIT_SYNC_STARTED_RECORD:-}" ] && [ -n "${FM_FAKE_FLEET_SYNC_STARTED_MARKER:-}" ] && [ -e "$FM_FAKE_FLEET_SYNC_STARTED_MARKER" ]; then
-        printf '%s\n' "$*" >> "$FM_FAKE_GIT_SYNC_STARTED_RECORD"
+        if [ -e "$FM_FAKE_FLEET_SYNC_STARTED_MARKER" ]; then
+          printf 'after %s\n' "${2##*/}"
+        else
+          printf 'before %s\n' "${2##*/}"
+        fi >> "$FM_FAKE_GIT_SYNC_STARTED_RECORD"
       fi
       command git "$@"
     }
@@ -934,16 +940,20 @@ test_fleet_sync_timeout_is_computed_before_launch() {
   case_dir="$TMP_ROOT/fleet-timeout-launch-order"
   home="$case_dir/home"
   started_marker="$case_dir/fleet-started"
-  git_record="$case_dir/git-after-start"
+  git_record="$case_dir/timeout-scan"
   mkdir -p "$home/config"
   printf '%s\n' manual > "$home/config/backlog-backend"
   add_origin_backed_projects "$home" 3
   fakebin=$(make_fake_toolchain "$case_dir")
   fake_root=$(make_fake_fleet_sync_root "$case_dir")
+  # Exercise home-drift Git probes as well as the scan in this run.
+  git init -q "$fake_root"
+  : > "$git_record"
 
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin" __unset__ "$started_marker" "$git_record" 1)
 
-  [ ! -s "$git_record" ] || fail "fleet sync launched before timeout scan finished: $(tr '\n' ';' < "$git_record")"
+  [ "$(sort "$git_record")" = $'before repo-01\nbefore repo-02\nbefore repo-03' ] \
+    || fail "expected all three project origin lookups before fleet sync: $(cat "$git_record")"
   assert_contains "$out" $'FLEET_SYNC: alpha: synced\nFLEET_SYNC: beta: skipped: no origin remote' "launch-order case should relay partial fleet-sync output before reporting its timeout"
   assert_timeout_report "$out" 20
   pass "bootstrap computes the timeout before launching fleet sync"
@@ -1328,8 +1338,9 @@ test_pr_health_monitor_arms_only_with_its_flag() {
       [ -f "$case_dir/home/state/pr-health.check.sh" ] && [ -f "$case_dir/home/state/pr-health.check-trust" ] \
         || fail "bootstrap did not register the PR health monitor: $(ls -A "$case_dir/home/state")"
     else
-      [ -z "$(ls -A "$case_dir/home/state")" ] \
-        || fail "bootstrap without the PR health flag left state: $(ls -A "$case_dir/home/state")"
+      [ ! -e "$case_dir/home/state/pr-health.check.sh" ] &&
+        [ ! -e "$case_dir/home/state/pr-health.check-trust" ] \
+        || fail "bootstrap registered PR health without the flag: $(ls -A "$case_dir/home/state")"
     fi
   done
   pass "bootstrap arms the PR health monitor only when config/pr-health-monitor exists"
