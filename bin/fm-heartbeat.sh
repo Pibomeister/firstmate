@@ -559,15 +559,9 @@ heartbeat_primary_writer_identity() {
 heartbeat_primary_json() {
   local backend target present composer=unknown session_id anchor_pid rc=0 transcript
   local turn_json context_json writer_anchor='' writer_session='' writer_pair='' unread_inbox_age
-  local pane_pair='' pane_percent='' pane_preloaded='' _explicit_be=''
-  _explicit_be=$(fm_backend_explicit_name 2>/dev/null) || _explicit_be=''
-  if [ "$_explicit_be" = t3code ]; then
-    backend=$(heartbeat_read "primary backend" discover_supervisor_backend) || backend=
-    target=$(heartbeat_read "primary target" discover_supervisor_target) || target=
-  else
-    backend=$(discover_supervisor_backend 2>/dev/null) || backend=
-    target=$(discover_supervisor_target 2>/dev/null) || target=
-  fi
+  local pane_pair='' pane_percent='' pane_preloaded=''
+  backend=$(heartbeat_read "primary backend" discover_supervisor_backend) || backend=
+  target=$(heartbeat_read "primary target" discover_supervisor_target) || target=
   present='{"unknown":true,"reason":"no supervisor endpoint discovered"}'
   if [ -n "$target" ] && [ -n "$backend" ]; then
     heartbeat_read "primary terminal" fm_backend_target_exists "$backend" "$target" >/dev/null || rc=$?
@@ -1078,7 +1072,7 @@ heartbeat_task_row_into() {  # <out-var> <x1f-extracted-task-fields-line> [batch
   if [ -n "$wt" ] && [ -d "$wt" ]; then
     wt_branch_rc=0
     branch_problem=
-    if [ "$is_batched" = 1 ]; then
+    if [ "$is_batched" = 1 ] && [ "$_b_git_rc" != SKIP ]; then
       wt_branch=$_b_git_br
       case "$_b_git_rc" in ''|*[!0-9]*) wt_branch_rc=1 ;; *) wt_branch_rc=$_b_git_rc ;; esac
       sha=$_b_git_sha
@@ -1094,7 +1088,11 @@ heartbeat_task_row_into() {  # <out-var> <x1f-extracted-task-fields-line> [batch
         ;;
       1) ;;
       *)
-        fm_timed_out "$wt_branch_rc" || heartbeat_note_failure "task $id worktree branch unreadable"
+        if fm_timed_out "$wt_branch_rc"; then
+          [ "$is_batched" != 1 ] || [ "$_b_git_rc" = SKIP ] || heartbeat_note_failure "task $id worktree branch timed out after ${FM_HEARTBEAT_READ_TIMEOUT}s"
+        else
+          heartbeat_note_failure "task $id worktree branch unreadable"
+        fi
         branch_problem="worktree branch unread"
         ;;
     esac
@@ -1114,7 +1112,7 @@ heartbeat_task_row_into() {  # <out-var> <x1f-extracted-task-fields-line> [batch
     fi
     if [ -n "$branch_problem" ]; then
       heartbeat_unknown_into last_push "$branch_problem"
-    elif [ "$is_batched" = 1 ]; then
+    elif [ "$is_batched" = 1 ] && [ "$_b_git_rc" != SKIP ]; then
       if [ -z "$branch" ]; then
         last_push='{"unknown":true,"reason":"branch unknown"}'
       elif [ -n "$_b_push_sha" ] && [ -n "$_b_push_ref" ]; then

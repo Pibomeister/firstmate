@@ -134,22 +134,35 @@ def _resolve_ref_pure(gitdir: str, commondir: str, refname: str, packed_cache: d
     return packed.get(refname, "")
 
 
-def _git_fallback(wt: str, args: list) -> tuple:
+def _git_is_real_binary() -> bool:
+    gpath = shutil.which("git")
+    if not gpath:
+        return False
+    try:
+        with open(gpath, "rb") as fh:
+            return fh.read(2) != b"#!"
+    except OSError:
+        return False
+
+
+def _git_fallback(wt: str, args: list, timeout: float = 3.0) -> tuple:
     try:
         p = subprocess.run(
             ["git", "-C", wt] + args,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
-            timeout=3,
+            timeout=timeout,
             check=False,
         )
         return p.returncode, p.stdout.strip()
+    except subprocess.TimeoutExpired:
+        return 124, ""
     except Exception:
         return 1, ""
 
 
-def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: bool = False) -> dict:
+def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: bool = False, timeout: float = 3.0, use_direct=None) -> dict:
     """Read symbolic branch, HEAD SHA, and optional remote push ref/SHA for wt."""
     branch = ""
     branch_rc = 1
@@ -157,10 +170,12 @@ def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: 
     push_ref = ""
     push_sha = ""
 
-    gitdir, commondir = _resolve_git_dirs(wt)
+    if use_direct is None:
+        use_direct = _git_is_real_binary()
+    gitdir, commondir = _resolve_git_dirs(wt) if use_direct else (None, None)
     # Reftable repos cannot be read via loose/packed-refs; fall back to git.
     is_reftable = bool(commondir and os.path.isdir(os.path.join(commondir, "reftable")))
-    if gitdir and commondir and not is_reftable:
+    if use_direct and gitdir and commondir and not is_reftable:
         head_file = os.path.join(gitdir, "HEAD")
         if os.path.isfile(head_file):
             try:
@@ -173,7 +188,7 @@ def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: 
                         branch_rc = 0
                     else:
                         # Non-heads symbolic ref (rare); ask git for exact symbolic-ref --short
-                        branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+                        branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"], timeout)
                     head_sha = _resolve_ref_pure(gitdir, commondir, target_ref, packed_cache)
                 elif HEX40_RE.match(hline):
                     branch = ""
@@ -182,11 +197,11 @@ def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: 
             except OSError:
                 pass
         if not head_sha:
-            rc, out = _git_fallback(wt, ["rev-parse", "--verify", "HEAD"])
+            rc, out = _git_fallback(wt, ["rev-parse", "--verify", "HEAD"], timeout)
             if rc == 0 and out:
                 head_sha = out
                 if branch_rc != 0 and not branch:
-                    branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+                    branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"], timeout)
         if with_push and want_branch:
             for remote in ("no-mistakes", "origin"):
                 ref = f"refs/remotes/{remote}/{want_branch}"
@@ -196,13 +211,13 @@ def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: 
                     push_sha = sha
                     break
     else:
-        branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-        rc, out = _git_fallback(wt, ["rev-parse", "--verify", "HEAD"])
+        branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"], timeout)
+        rc, out = _git_fallback(wt, ["rev-parse", "--verify", "HEAD"], timeout)
         if rc == 0:
             head_sha = out
         if with_push and want_branch:
             for remote in ("no-mistakes", "origin"):
-                rc, out = _git_fallback(wt, ["rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{want_branch}^{{commit}}"])
+                rc, out = _git_fallback(wt, ["rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{want_branch}^{{commit}}"], timeout)
                 if rc == 0 and out:
                     push_ref = f"{remote}/{want_branch}"
                     push_sha = out
@@ -1368,6 +1383,7 @@ def cmd_heartbeat_batch(args: list) -> int:
                 ps_by_tty = {}
 
     packed_cache = {}
+    skip_git = bool(cfg.get("skip_git")) or (not _git_is_real_binary())
     git_lines = []
     seen_wts = set()
     task_lines = []
@@ -1463,8 +1479,10 @@ def cmd_heartbeat_batch(args: list) -> int:
 
         # Git info (branch, HEAD sha, remote push ref/sha)
         git_br, git_br_rc, git_sha, push_ref, push_sha = "", "", "", "", ""
-        if local_wt and os.path.isdir(local_wt):
-            ginfo = read_worktree_git(local_wt, branch, packed_cache, with_push=True)
+        if skip_git:
+            git_br_rc = "SKIP"
+        elif local_wt and os.path.isdir(local_wt):
+            ginfo = read_worktree_git(local_wt, branch, packed_cache, with_push=True, timeout=read_timeout, use_direct=True)
             git_br = ginfo["branch"]
             git_br_rc = str(ginfo["branch_rc"])
             git_sha = ginfo["head_sha"]

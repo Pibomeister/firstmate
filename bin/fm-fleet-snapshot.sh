@@ -1233,7 +1233,7 @@ snapshot_preload_git_batch() {
 }
 
 snapshot_load_crew_state_lib() {
-  local idx=0 meta remote need_local=0
+  local idx=0 meta remote need_local=0 cs_src=''
   [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 0 ] || return 0
   while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[idx]}
@@ -1245,9 +1245,16 @@ snapshot_load_crew_state_lib() {
     idx=$((idx + 1))
   done
   [ "$need_local" -eq 1 ] || return 0
-  if [ -r "$SCRIPT_DIR/fm-crew-state.sh" ]; then
-    # shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
-    FM_CREW_STATE_LIB_ONLY=1 . "$SCRIPT_DIR/fm-crew-state.sh" && SNAPSHOT_CREW_STATE_LOADED=1
+  if [ -f "$SCRIPT_DIR/fm-crew-state.sh" ] && [ -r "$SCRIPT_DIR/fm-crew-state.sh" ]; then
+    cs_src=$(<"$SCRIPT_DIR/fm-crew-state.sh")
+    case "$cs_src" in
+      *FM_CREW_STATE_LIB_ONLY*)
+        # shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
+        if FM_CREW_STATE_LIB_ONLY=1 . "$SCRIPT_DIR/fm-crew-state.sh" && declare -F fm_crew_state_exec >/dev/null 2>&1; then
+          SNAPSHOT_CREW_STATE_LOADED=1
+        fi
+        ;;
+    esac
   fi
 }
 
@@ -1545,13 +1552,21 @@ write_tasks_manifest() {  # <manifest-path>
   } > "$manifest"
 }
 
+_snapshot_jq_is_real() {
+  local jq_bin sig=''
+  jq_bin=$(command -v jq 2>/dev/null) || return 1
+  [ -f "$jq_bin" ] && [ -r "$jq_bin" ] || return 1
+  IFS= read -r -n 2 sig < "$jq_bin" 2>/dev/null || true
+  [ "$sig" != '#!' ]
+}
+
 task_json_lines() {
   local meta id index=0 rc=0
   if [ "$SNAPSHOT_TASK_META_COUNT" -eq 0 ]; then
     printf '[]\n'
     return 0
   fi
-  if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
+  if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1 && _snapshot_jq_is_real; then
     local manifest="$SNAPSHOT_TASK_DIR/tasks-manifest.json" tasks_out="$SNAPSHOT_TASK_DIR/tasks-assembled.json"
     write_tasks_manifest "$manifest"
     if python3 "$SCRIPT_DIR/fm-cpu-helper.py" assemble-tasks "$manifest" "$tasks_out" 2>/dev/null && [ -f "$tasks_out" ]; then
@@ -2827,7 +2842,7 @@ fi
 _merged_manifest=''
 snapshot_stage task-rows
 if [ "$OUTPUT_MODE" = json ] && [ "$_has_secondmates" -eq 0 ] \
-    && [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
+    && [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1 && _snapshot_jq_is_real; then
   _merged_manifest="$SNAPSHOT_TASK_DIR/tasks-manifest.json"
   write_tasks_manifest "$_merged_manifest"
 else
