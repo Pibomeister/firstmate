@@ -21,8 +21,8 @@
 # verify_exit_code=0. Both local records are worker-attested; their existence
 # is not a security boundary against a same-UID intake process. Live use must
 # wait for credential isolation and a trusted evidence producer.
-# The receipt is hashed and validated from one snapshot, then the live hash is
-# compared again immediately before invoking the merge helper.
+# The record and receipt are each hashed and validated from one snapshot, then
+# their live hashes are compared again immediately before invoking the merge helper.
 #
 # This entrypoint reads the PR and human vetoes live, then reads changed files
 # from GitHub's immutable base-SHA...head-SHA comparison. The captured base
@@ -54,7 +54,8 @@
 # The SQL guard reads each added line on its own, so SQL split across lines
 # is not detected by it; red-path refusals still apply. A textual
 # path guard is defense in depth; it does not prove semantic safety.
-# Prints exactly one verdict line. Exit 0 means fm-pr-merge confirmed landing;
+# Prints exactly one verdict line. Exit 0 means landing was confirmed at the
+# reviewed head, by fm-pr-merge or, after a helper failure, by GitHub's PR read;
 # exit 3 means GitHub accepted the PR into its merge queue, which may still
 # land after this process exits. Every other outcome is a refusal.
 set -euo pipefail
