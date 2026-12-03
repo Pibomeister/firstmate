@@ -1,0 +1,161 @@
+{
+  "head": "7a2ec6750915536fb4328cdc71c5eb5ba5dabde6",
+  "expected_checkout_head": "146f0dd3c74f72ad8640a85f52575f2b5f851118",
+  "queued_item": "queued-only",
+  "raw_snapshot_row_inputs_to_jq": [
+    {
+      "jq_option": "-j",
+      "received_task_id": "hb-probe",
+      "origin": "raw snapshot row"
+    }
+  ],
+  "ledger": {
+    "schema": "fm-heartbeat.v1",
+    "generated": "2026-12-03T21:28:59Z",
+    "generated_epoch": 1796333339,
+    "published_epoch": 1796333341,
+    "fm_home": "{run-worktree}/.hb-decode._zjwg_ab/home",
+    "stale_after_secs": null,
+    "throttled": false,
+    "snapshot": {
+      "ok": true,
+      "schema": "fm-fleet-snapshot.v1",
+      "generated": "2026-12-03T21:28:59Z",
+      "failure": null
+    },
+    "primary": {
+      "terminal": {
+        "backend": {
+          "unknown": true,
+          "reason": "no supervisor backend discovered"
+        },
+        "target": {
+          "unknown": true,
+          "reason": "no supervisor target discovered"
+        },
+        "present": {
+          "unknown": true,
+          "reason": "no supervisor endpoint discovered"
+        }
+      },
+      "session": {
+        "trusted_id": {
+          "unknown": true,
+          "reason": "no session recorded"
+        },
+        "anchor_pid": {
+          "unknown": true,
+          "reason": "no lock anchor read"
+        },
+        "recorded": false
+      },
+      "writer": {
+        "anchor_pid": 3643276,
+        "session_id": "01a23dcc-fc6a-7af1-9429-c9e581427f2b"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "unread_inbox_age_seconds": null,
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "unknown": true,
+          "reason": "harness showed no context text in its pane"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      }
+    },
+    "tasks": [
+      {
+        "id": "hb-probe",
+        "terminal": {
+          "backend": "tmux",
+          "target": {
+            "unknown": true,
+            "reason": "no endpoint recorded"
+          },
+          "exists": {
+            "unknown": true,
+            "reason": "endpoint not read"
+          }
+        },
+        "session": {
+          "unknown": true,
+          "reason": "no readable session for this harness and worktree"
+        },
+        "last_turn": {
+          "unknown": true,
+          "reason": "no transcript found"
+        },
+        "composer_state": "unknown",
+        "context_left": {
+          "used_tokens": {
+            "unknown": true,
+            "reason": "transcript had no token usage"
+          },
+          "remaining": {
+            "unknown": true,
+            "reason": "harness showed no context text in its pane"
+          },
+          "derived": {
+            "unknown": true,
+            "reason": "no readable transcript"
+          }
+        },
+        "stage": {
+          "state": "unknown",
+          "source": "none",
+          "detail": "no backend target recorded"
+        },
+        "last_commit": {
+          "sha": "146f0dd3c74f72ad8640a85f52575f2b5f851118",
+          "branch": "fm/hb"
+        },
+        "last_push": {
+          "unknown": true,
+          "reason": "no local no-mistakes or origin ref for the branch"
+        },
+        "pr_head": null,
+        "no_mistakes_run": {
+          "unknown": true,
+          "reason": "no-mistakes status read failed"
+        },
+        "last_output_time": {
+          "unknown": true,
+          "reason": "no terminal or transcript activity read since this spawn"
+        },
+        "open_asks": {
+          "decisions": [],
+          "inbox_unhandled": {
+            "unknown": true,
+            "reason": "no readable inbox directory"
+          }
+        }
+      }
+    ],
+    "weekly_allowance": {
+      "unknown": true,
+      "reason": "quota-axi could not be read"
+    },
+    "ready_pr_discovery": {
+      "schema": "fm-ready-pr-discovery.v1",
+      "generated_epoch": 1796333339,
+      "runs": [],
+      "unreadable": [],
+      "warnings": []
+    },
+    "failure": {
+      "reason": "task hb-probe no-mistakes status exit 127",
+      "count": 1
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "schema": "fm-heartbeat.v1",
+  "generated": "2026-12-03T21:28:31Z",
+  "generated_epoch": 1796333311,
+  "published_epoch": 1796333311,
+  "fm_home": "{run-worktree}/.hb.dw54uba8/home",
+  "stale_after_secs": null,
+  "throttled": false,
+  "snapshot": {
+    "ok": false,
+    "schema": null,
+    "generated": null,
+    "failure": {
+      "reason": "snapshot not read"
+    }
+  },
+  "primary": {
+    "terminal": {
+      "unknown": true,
+      "reason": "primary session not read"
+    },
+    "session": {
+      "unknown": true,
+      "reason": "primary session not read"
+    },
+    "last_turn": {
+      "unknown": true,
+      "reason": "primary session not read"
+    },
+    "composer_state": "unknown",
+    "context_left": {
+      "unknown": true,
+      "reason": "primary session not read"
+    }
+  },
+  "tasks": [],
+  "weekly_allowance": {
+    "unknown": true,
+    "reason": "quota-axi could not be read"
+  },
+  "ready_pr_discovery": {
+    "schema": "fm-ready-pr-discovery.v1",
+    "generated_epoch": 1796333311,
+    "runs": [],
+    "unreadable": [],
+    "warnings": []
+  },
+  "failure": {
+    "reason": "heartbeat stopped by a signal before every read finished",
+    "count": 1
+  }
+}

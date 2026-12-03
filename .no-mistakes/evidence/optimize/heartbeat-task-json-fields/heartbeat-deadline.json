@@ -1,0 +1,303 @@
+{
+  "schema": "fm-heartbeat.v1",
+  "generated": "2026-12-03T21:28:28Z",
+  "generated_epoch": 1796333308,
+  "published_epoch": 1796333311,
+  "fm_home": "{run-worktree}/.hb.dw54uba8/home",
+  "stale_after_secs": null,
+  "throttled": false,
+  "snapshot": {
+    "ok": true,
+    "schema": "fm-fleet-snapshot.v1",
+    "generated": null,
+    "failure": null
+  },
+  "primary": {
+    "terminal": {
+      "backend": {
+        "unknown": true,
+        "reason": "no supervisor backend discovered"
+      },
+      "target": {
+        "unknown": true,
+        "reason": "no supervisor target discovered"
+      },
+      "present": {
+        "unknown": true,
+        "reason": "no supervisor endpoint discovered"
+      }
+    },
+    "session": {
+      "trusted_id": {
+        "unknown": true,
+        "reason": "no session recorded"
+      },
+      "anchor_pid": {
+        "unknown": true,
+        "reason": "no lock anchor read"
+      },
+      "recorded": false
+    },
+    "writer": {
+      "anchor_pid": 3643276,
+      "session_id": "01a23dcc-fc6a-7af1-9429-c9e581427f2b"
+    },
+    "last_turn": {
+      "unknown": true,
+      "reason": "no transcript found"
+    },
+    "unread_inbox_age_seconds": null,
+    "composer_state": "unknown",
+    "context_left": {
+      "used_tokens": {
+        "unknown": true,
+        "reason": "transcript had no token usage"
+      },
+      "remaining": {
+        "unknown": true,
+        "reason": "harness showed no context text in its pane"
+      },
+      "derived": {
+        "unknown": true,
+        "reason": "no readable transcript"
+      }
+    }
+  },
+  "tasks": [
+    {
+      "id": "exact",
+      "terminal": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "session": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "stage": {
+        "state": "working",
+        "source": "status-log",
+        "detail": "fixture \u00b7 run: FAKE"
+      },
+      "last_commit": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "pr_head": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "open_asks": {
+        "decisions": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        }
+      }
+    },
+    {
+      "id": "normal",
+      "terminal": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "session": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "stage": {
+        "state": "unknown",
+        "source": "unknown",
+        "detail": null
+      },
+      "last_commit": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "pr_head": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "open_asks": {
+        "decisions": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        }
+      }
+    },
+    {
+      "id": "nul",
+      "terminal": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "session": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "stage": {
+        "state": "unknown",
+        "source": "unknown",
+        "detail": null
+      },
+      "last_commit": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "pr_head": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "open_asks": {
+        "decisions": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        }
+      }
+    },
+    {
+      "id": "remote",
+      "terminal": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "session": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "stage": {
+        "state": "unknown",
+        "source": "unknown",
+        "detail": null
+      },
+      "last_commit": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "pr_head": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "heartbeat stopped before this task was read"
+      },
+      "open_asks": {
+        "decisions": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        }
+      }
+    }
+  ],
+  "weekly_allowance": {
+    "unknown": true,
+    "reason": "quota-axi could not be read"
+  },
+  "ready_pr_discovery": {
+    "schema": "fm-ready-pr-discovery.v1",
+    "generated_epoch": 1796333308,
+    "runs": [],
+    "unreadable": [],
+    "warnings": []
+  },
+  "failure": {
+    "reason": "deadline of 1s hit before every task was read",
+    "count": 1
+  }
+}

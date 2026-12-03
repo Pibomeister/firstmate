@@ -1,0 +1,331 @@
+{
+  "expected_git_heads": {
+    "exact": "6b167215b87dc7a0eca16d781362e2000953a47a",
+    "normal": "927876e6cb2f03e041700d0e03c225baeaa07b26"
+  },
+  "real_tmux_capture": "",
+  "ledger": {
+    "schema": "fm-heartbeat.v1",
+    "generated": "2026-12-03T21:28:27Z",
+    "generated_epoch": 1796333307,
+    "published_epoch": 1796333308,
+    "fm_home": "{run-worktree}/.hb.dw54uba8/home",
+    "stale_after_secs": null,
+    "throttled": false,
+    "snapshot": {
+      "ok": true,
+      "schema": "fm-fleet-snapshot.v1",
+      "generated": null,
+      "failure": null
+    },
+    "primary": {
+      "terminal": {
+        "backend": {
+          "unknown": true,
+          "reason": "no supervisor backend discovered"
+        },
+        "target": {
+          "unknown": true,
+          "reason": "no supervisor target discovered"
+        },
+        "present": {
+          "unknown": true,
+          "reason": "no supervisor endpoint discovered"
+        }
+      },
+      "session": {
+        "trusted_id": {
+          "unknown": true,
+          "reason": "no session recorded"
+        },
+        "anchor_pid": {
+          "unknown": true,
+          "reason": "no lock anchor read"
+        },
+        "recorded": false
+      },
+      "writer": {
+        "anchor_pid": 3643276,
+        "session_id": "01a23dcc-fc6a-7af1-9429-c9e581427f2b"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "unread_inbox_age_seconds": null,
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "unknown": true,
+          "reason": "harness showed no context text in its pane"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      }
+    },
+    "tasks": [
+      {
+        "id": "exact",
+        "terminal": {
+          "backend": "tmux",
+          "target": "%0\n",
+          "exists": false
+        },
+        "session": {
+          "unknown": true,
+          "reason": "no readable session for this harness and worktree"
+        },
+        "last_turn": {
+          "unknown": true,
+          "reason": "no transcript found"
+        },
+        "composer_state": "unknown",
+        "context_left": {
+          "used_tokens": {
+            "unknown": true,
+            "reason": "transcript had no token usage"
+          },
+          "remaining": {
+            "unknown": true,
+            "reason": "harness showed no context text in its pane"
+          },
+          "derived": {
+            "unknown": true,
+            "reason": "no readable transcript"
+          }
+        },
+        "stage": {
+          "state": "working",
+          "source": "status-log",
+          "detail": "fixture \u00b7 run: FAKE"
+        },
+        "last_commit": {
+          "sha": "6b167215b87dc7a0eca16d781362e2000953a47a",
+          "branch": "fm/hb"
+        },
+        "last_push": {
+          "sha": "6b167215b87dc7a0eca16d781362e2000953a47a",
+          "ref": "origin/fm/hb"
+        },
+        "pr_head": "fixture-head",
+        "no_mistakes_run": {
+          "unknown": true,
+          "reason": "no-mistakes status read failed"
+        },
+        "last_output_time": {
+          "observed_at": "2026-12-03T21:28:27Z",
+          "age_seconds": 0,
+          "source": "terminal"
+        },
+        "open_asks": {
+          "decisions": 2,
+          "inbox_unhandled": {
+            "unknown": true,
+            "reason": "no readable inbox directory"
+          }
+        }
+      },
+      {
+        "id": "normal",
+        "terminal": {
+          "backend": "tmux",
+          "target": "%0",
+          "exists": true
+        },
+        "session": {
+          "id": "sibling"
+        },
+        "last_turn": {
+          "observed_at": "2026-12-03T21:00:00Z",
+          "age_seconds": 1707,
+          "source": "transcript"
+        },
+        "composer_state": "unknown",
+        "context_left": {
+          "used_tokens": 90000,
+          "remaining": {
+            "percent": 74,
+            "source": "terminal"
+          },
+          "derived": {
+            "unknown": true,
+            "reason": "no context window for this session"
+          }
+        },
+        "stage": {
+          "state": "unknown",
+          "source": "unknown",
+          "detail": null
+        },
+        "last_commit": {
+          "sha": "927876e6cb2f03e041700d0e03c225baeaa07b26",
+          "branch": "fm/hb"
+        },
+        "last_push": {
+          "sha": "927876e6cb2f03e041700d0e03c225baeaa07b26",
+          "ref": "origin/fm/hb"
+        },
+        "pr_head": null,
+        "no_mistakes_run": {
+          "unknown": true,
+          "reason": "no-mistakes status read failed"
+        },
+        "last_output_time": {
+          "observed_at": "2026-12-03T21:28:27Z",
+          "age_seconds": 0,
+          "source": "terminal"
+        },
+        "open_asks": {
+          "decisions": {
+            "unknown": true,
+            "reason": "open decisions not read"
+          },
+          "inbox_unhandled": {
+            "unknown": true,
+            "reason": "no readable inbox directory"
+          }
+        }
+      },
+      {
+        "id": "nul",
+        "terminal": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "session": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "last_turn": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "composer_state": "unknown",
+        "context_left": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "stage": {
+          "state": "unknown",
+          "source": "unknown",
+          "detail": null
+        },
+        "last_commit": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "last_push": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "pr_head": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "no_mistakes_run": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "last_output_time": {
+          "unknown": true,
+          "reason": "heartbeat stopped before this task was read"
+        },
+        "open_asks": {
+          "decisions": {
+            "unknown": true,
+            "reason": "heartbeat stopped before this task was read"
+          },
+          "inbox_unhandled": {
+            "unknown": true,
+            "reason": "heartbeat stopped before this task was read"
+          }
+        }
+      },
+      {
+        "id": "remote",
+        "terminal": {
+          "backend": "tmux",
+          "target": "%0",
+          "exists": true
+        },
+        "session": {
+          "unknown": true,
+          "reason": "no readable session for this harness and worktree"
+        },
+        "last_turn": {
+          "unknown": true,
+          "reason": "no transcript found"
+        },
+        "composer_state": "unknown",
+        "context_left": {
+          "used_tokens": {
+            "unknown": true,
+            "reason": "transcript had no token usage"
+          },
+          "remaining": {
+            "unknown": true,
+            "reason": "harness showed no context text in its pane"
+          },
+          "derived": {
+            "unknown": true,
+            "reason": "no readable transcript"
+          }
+        },
+        "stage": {
+          "state": "unknown",
+          "source": "unknown",
+          "detail": null
+        },
+        "last_commit": {
+          "unknown": true,
+          "reason": "worktree is on remote host"
+        },
+        "last_push": {
+          "unknown": true,
+          "reason": "worktree is on remote host"
+        },
+        "pr_head": null,
+        "no_mistakes_run": {
+          "unknown": true,
+          "reason": "worktree is on remote host"
+        },
+        "last_output_time": {
+          "observed_at": "2026-12-03T21:28:27Z",
+          "age_seconds": 0,
+          "source": "terminal"
+        },
+        "open_asks": {
+          "decisions": {
+            "unknown": true,
+            "reason": "open decisions not read"
+          },
+          "inbox_unhandled": {
+            "unknown": true,
+            "reason": "no readable inbox directory"
+          }
+        }
+      }
+    ],
+    "weekly_allowance": {
+      "unknown": true,
+      "reason": "quota-axi could not be read"
+    },
+    "ready_pr_discovery": {
+      "schema": "fm-ready-pr-discovery.v1",
+      "generated_epoch": 1796333307,
+      "runs": [],
+      "unreadable": [],
+      "warnings": []
+    },
+    "failure": {
+      "reason": "task exact no-mistakes status exit 127; task normal no-mistakes status exit 127; a task row could not be assembled",
+      "count": 3
+    }
+  }
+}
