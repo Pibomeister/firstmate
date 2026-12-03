@@ -58,7 +58,8 @@
 # is not detected by it; red-path refusals still apply. A textual
 # path guard is defense in depth; it does not prove semantic safety.
 # Prints exactly one verdict line. Exit 0 means landing was confirmed at the
-# reviewed head, by fm-pr-merge or, after a helper failure, by GitHub's PR read;
+# reviewed head, by fm-pr-merge or, after a helper failure that followed its
+# forge-submission marker, by GitHub's PR read (an unmarked failure refuses);
 # exit 3 means GitHub accepted the PR into its merge queue, which may still
 # land after this process exits. Every other outcome is a refusal.
 set -euo pipefail
