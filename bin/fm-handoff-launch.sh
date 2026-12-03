@@ -421,9 +421,14 @@ for attempt in 1 2; do
           fm_backend_source orca || fail_handoff invalid_launch
           endpoint=$(fm_backend_orca_handoff_terminal "$terminal" "$FM_HOME") || fail_handoff invalid_launch
           tmp=$(mktemp "$STATE/.handoff-pending.XXXXXX")
-          jq --arg nonce "$NONCE" --argjson endpoint "$endpoint" \
+          if jq --arg nonce "$NONCE" --argjson endpoint "$endpoint" \
             'if .nonce == $nonce then .successor_endpoint=$endpoint else error("stale nonce") end' \
-            "$STATE/.handoff-pending" > "$tmp" && mv "$tmp" "$STATE/.handoff-pending" || fail_handoff invalid_launch
+            "$STATE/.handoff-pending" > "$tmp" \
+            && mv "$tmp" "$STATE/.handoff-pending"; then
+            :
+          else
+            fail_handoff invalid_launch
+          fi
           fm_lock_release "$STATE/.lock.acquire"
           CLAIM_HELD=0
         fi
