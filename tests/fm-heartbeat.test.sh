@@ -848,7 +848,7 @@ test_observes_exact_worktree_path_with_control_characters() {
   transcript=$(task_transcript "$home")
   mkdir -p "${transcript%/*}-"
   printf '%s\n' '{"type":"assistant","timestamp":"2026-10-30T11:59:00.123Z","message":{"usage":{"input_tokens":90000}}}' \
-    > "${transcript%/*}-/sess-dash.jsonl"
+    | tee "$transcript" > "${transcript%/*}-/sess-dash.jsonl"
   endpoint=$'%7\n'
   touch "$home/state/.hash-%7"
   jq --arg target "$target" --arg original "$original" --arg spawn_gen "$spawn_gen" --arg endpoint "$endpoint" '
