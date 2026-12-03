@@ -1138,19 +1138,11 @@ A muse `restart-command` with no approval-off flag gets `--yolo` added by defaul
 ## Monitor watchdog restart budget (config/monitor-watchdog)
 
 `config/monitor-watchdog` is local and gitignored, with one `key=value` per line.
+Inline `#` comments are honoured.
 `restart-budget=on` turns on the outer-guard restart budget in `bin/fm-monitor-watchdog.sh`.
-Absent file or any other value keeps the uncapped one-second re-arm loop.
-The first arm is free, then five delayed re-arms, then one `budget-exhausted` report before the marker.
-A later exhaustion that this process climbed to reports `cleared` and then `budget-exhausted`, so a leftover open episode cannot suppress the page.
-A failed send is not retried.
-A corrupt budget file is exhausted with `reason=corrupt` unless a healthy watcher is already present.
-A save or marker write failure, including a directory at the budget path, idles on an in-process hold, pages once per hold, and rate-limits the message.
-A healthy watcher reports `cleared` when that hold had paged, and it resets the budget and re-arm eligibility even when that report fails.
-A directory at the budget path with a healthy watcher does not hold or page.
-A marker with no budget file expires from `at=` after 7200 seconds.
-A `window_start` or marker `at=` more than 7200 seconds ahead of now is treated as elapsed.
-[`watchdog.md`](watchdog.md) summarizes the operator-visible loop.
+The key defaults to off: absent file or any other value keeps the uncapped one-second re-arm loop.
 The script header in [`bin/fm-monitor-watchdog.sh`](../bin/fm-monitor-watchdog.sh) owns the delays, window, state files, and escalation path.
+See [`watchdog.md`](watchdog.md) for the operator-visible loop and how to clear a stuck budget.
 
 ## Relay guard (config/relay-guard)
 

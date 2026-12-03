@@ -86,27 +86,10 @@ A lock-refused session start and a context re-emit write nothing.
 
 The monitor unit re-arms the watcher after each completed arm.
 That loop is one second and has no cap unless `config/monitor-watchdog` sets `restart-budget=on`.
-With that key, `bin/fm-monitor-watchdog.sh` writes `count` and `window_start` to `state/.monitor-watchdog-budget`.
-The first arm is free.
-It then waits 15, 30, 60, 120, then 240 seconds and re-arms after each wait.
-Those delays total 465 seconds.
-When the fifth delayed re-arm is also unhealthy it reports `outer-guard-restarts` `budget-exhausted` through `bin/fm-escalate.sh` without `--wake`, then writes `state/.monitor-watchdog-escalated`.
-A later exhaustion that this process climbed to reports `cleared` and then `budget-exhausted`, so a leftover open episode cannot suppress the page.
-A failed send is not retried by the budget.
-The process stays running without re-arming, including after a healthy watcher and a later exhaustion in the same process.
-A healthy watcher resets the budget count and re-arm eligibility even when the `cleared` report fails.
-A failed `cleared` report is retried at most once per 60 seconds while the marker remains, and it does not block re-arm, including after an expired window.
-An expired 7200 second window reports `cleared` and then removes the marker before the budget file.
-A marker with no budget file expires from its `at=` timestamp after the same 7200 seconds.
-A clock that jumps backward, or a `window_start` or marker `at=` at most 7200 seconds ahead of now, keeps the open budget and marker and does not send `cleared`.
-A `window_start` or marker `at=` more than 7200 seconds ahead of now is treated as elapsed.
-Absent config, or any value other than `on`, keeps the uncapped one-second loop.
-The budget file survives a service relaunch.
-A corrupt budget file is treated as exhausted (`reason=corrupt`), pages once, and idles until the marker expires or a healthy watcher appears, unless a healthy watcher is already present, in which case the file is dropped with no page.
-A save or marker write failure, including a directory at the budget path or the marker path, idles on an in-process hold, pages once per hold, prints at most once per 60 seconds, and clears that hold on a healthy watcher or a process restart.
-A healthy watcher reports `cleared` when that hold had paged.
-A later hold reports `cleared` and then `budget-exhausted`, so a leftover open episode cannot suppress the page.
-A directory at the budget path with a healthy watcher does not hold or page.
+With that key the unit delays, then stops re-arming after a budget of failed starts, reports `outer-guard-restarts` `budget-exhausted` without `--wake`, and writes `state/.monitor-watchdog-escalated`.
+That page means the outer guard has used its restart budget and is idling until the window expires or a healthy watcher appears.
+Clear it by hand by removing `state/.monitor-watchdog-escalated` and `state/.monitor-watchdog-budget`.
+The script header in [`bin/fm-monitor-watchdog.sh`](../bin/fm-monitor-watchdog.sh) owns the delays, window, files, and escalation path.
 
 When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
 A transition is compared against the last reported health-verdict state in the incident ledger, so a failed append retries on the next pass.
