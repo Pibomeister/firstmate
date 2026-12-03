@@ -1478,7 +1478,7 @@ backlog_record_reconcile() {
     echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
     return 2
   fi
-  local sweep_data=''
+  local sweep_data='' sweep_in_flight=' '
   if sweep_data=$(fm_backlog_data_absolute "$DATA") && fm_backlog_source_present "$sweep_data" "$DATA"; then
     FM_BACKLOG_SWEEP_DATA=$DATA
     FM_BACKLOG_SWEEP_ROOT=$FM_BACKLOG_LAST_ROOT
@@ -1487,10 +1487,25 @@ backlog_record_reconcile() {
     else
       FM_BACKLOG_SWEEP_FILE=
     fi
+    if [ "${#meta_files[@]}" -gt 1 ]; then
+      fm_backlog_list_in_flight_ids_var "$FM_BACKLOG_SWEEP_ROOT" "$FM_BACKLOG_SWEEP_FILE"
+      sweep_in_flight=$FM_BACKLOG_IN_FLIGHT_IDS
+    fi
   fi
   for meta in "${meta_files[@]}"; do
     id=${meta##*/}
     id=${id%.meta}
+    # Already-in_flight rows never trigger the queued->in_flight heal below.
+    # All meta records were validated in fm_backlog_records_present_batch above;
+    # any queued, held, missing, close-marked, or unlisted item still takes the
+    # full locked probe path.
+    case "$sweep_in_flight" in
+      *" $id "*)
+        if [ ! -e "$STATE/$id.backlog-close" ] && [ ! -L "$STATE/$id.backlog-close" ]; then
+          continue
+        fi
+        ;;
+    esac
     meta_lock=$(fm_meta_lock_path "$meta") || continue
     fm_lock_try_acquire "$meta_lock" || continue
     if [ -e "$STATE/$id.backlog-close" ] || [ -L "$STATE/$id.backlog-close" ]; then

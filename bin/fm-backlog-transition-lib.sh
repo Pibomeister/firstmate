@@ -484,6 +484,44 @@ fm_backlog_row_list() {  # <resolved-data-dir> [flag...]
   fi
 }
 
+# Bounded sweep pre-filter: run one `tasks-axi list --state in_flight` to
+# collect task ids whose backlog row is already in_flight. Callers only heal
+# `queued no no` rows, so ids confirmed in_flight here need no per-item show.
+# Fails open to an empty set on timeout, non-zero exit, or unrecognized output
+# so wedged or partial backends fall back to bounded per-item probes.
+fm_backlog_list_in_flight_ids_var() {  # <axi-root> <axi-file-or-empty> -> sets FM_BACKLOG_IN_FLIGHT_IDS
+  local axi_root=$1 axi_file=$2 secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10} out='' rc=0
+  local line id rest st saw_header=0 ids=' '
+  FM_BACKLOG_IN_FLIGHT_IDS=' '
+  case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
+  [ "$secs" -gt 0 ] 2>/dev/null || secs=10
+  if [ -n "$axi_file" ]; then
+    out=$(cd "$axi_root" 2>/dev/null && fm_run_timed "$secs" tasks-axi list --state in_flight --file "$axi_file" 2>/dev/null) || rc=$?
+  else
+    out=$(cd "$axi_root" 2>/dev/null && fm_run_timed "$secs" tasks-axi list --state in_flight 2>/dev/null) || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      items:*|tasks\[*\]*:) saw_header=1 ;;
+      '  '*)
+        [ "$saw_header" -eq 1 ] || continue
+        rest=${line#"${line%%[![:space:]]*}"}
+        id=${rest%%,*}
+        rest=${rest#*,}
+        st=${rest%%,*}
+        if [ -n "$id" ] && [ "$st" = in_flight ]; then
+          ids="${ids}${id} "
+        fi
+        ;;
+    esac
+  done <<EOF
+$out
+EOF
+  [ "$saw_header" -eq 1 ] && FM_BACKLOG_IN_FLIGHT_IDS=$ids
+  return 0
+}
+
 fm_backlog_row_probe() {  # <data-dir> <id>
   local data authorized_data=$1 id=$2 out state='' held='' blocked='' hold_kind='' command_status source_status
   local line first_line='' found_not_found=0 axi_file='' axi_root=''
