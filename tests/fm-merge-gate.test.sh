@@ -5,6 +5,7 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 GATE="$ROOT/bin/fm-merge-gate.sh"
+REAL_JQ=$(command -v jq) || fail 'jq is required for merge-gate fixtures'
 TMP_ROOT=$(fm_test_tmproot fm-merge-gate-tests)
 HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 URL=https://github.com/example/repo/pull/7
@@ -139,7 +140,7 @@ attestation() {
 
 run_gate() {
   local dir=$1
-  FM_TEST_CASE="$dir" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
+  FM_TEST_CASE="$dir" FM_TEST_REAL_JQ="$REAL_JQ" FM_HOME="$dir/home" NM_HOME="$dir/nm" PATH="$dir/fakebin:$PATH" \
     bash "$dir/bin/fm-merge-gate.sh" TKT-1 "$URL" > "$dir/output" 2>&1
 }
 
@@ -458,6 +459,24 @@ test_mid_gate_changes_refuse() {
   expect_refusal "$dir" 'record changed before merge' 'merge record changed before merge'
 }
 
+test_config_replaced_after_validation_refuses() {
+  local dir; dir=$(make_case config-after-validation)
+  cat > "$dir/fakebin/jq" <<'SH'
+#!/usr/bin/env bash
+"$FM_TEST_REAL_JQ" "$@"
+rc=$?
+if [ -e "$FM_TEST_CASE/change-config-after-jq" ]; then
+  rm "$FM_TEST_CASE/change-config-after-jq"
+  "$FM_TEST_REAL_JQ" '.green_max_lines=1000' "$FM_TEST_CASE/home/config/merge-gate.json" > "$FM_TEST_CASE/config.tmp"
+  mv "$FM_TEST_CASE/config.tmp" "$FM_TEST_CASE/home/config/merge-gate.json"
+fi
+exit "$rc"
+SH
+  chmod +x "$dir/fakebin/jq"
+  touch "$dir/change-config-after-jq"
+  expect_refusal "$dir" 'config replaced after validation' 'merge-gate config changed during gate'
+}
+
 test_queued_merge_is_not_landed() {
   local dir rc; dir=$(make_case merge-queued)
   touch "$dir/merge-queued"
@@ -525,4 +544,5 @@ fm_test_run \
   test_hold_comment_variants_refuse \
   test_red_path_case_insensitive \
   test_mid_gate_changes_refuse \
+  test_config_replaced_after_validation_refuses \
   test_queued_merge_is_not_landed

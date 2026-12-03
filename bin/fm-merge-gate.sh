@@ -6,7 +6,9 @@
 # check_app_id, checks (required check names), red_paths and allowed_paths
 # (case-insensitive regex lists), green_max_lines and green_max_files (at most
 # 400 and 10), and yellow_max_lines and yellow_max_files (at most 100 and 3).
-# Without that private config every request refuses. It reads
+# Without that private config every request refuses. The config is validated
+# and consumed from one temporary snapshot, with the live file's hash re-read
+# before merge. It reads
 # $FM_HOME/data/bug-bot/handoff/automerge, which is off when
 # absent. The complete contents must be off, green, or green,yellow (a final
 # newline is allowed); replacing it with off is the one-write kill action.
@@ -72,6 +74,11 @@ for tool in jq gh no-mistakes shasum sqlite3; do
   command -v "$tool" >/dev/null 2>&1 || refuse "missing $tool"
 done
 [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
+CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX") || refuse 'merge-gate config snapshot unavailable'
+trap 'rm -f "$CONFIG_READ"' EXIT
+cp "$CONFIG" "$CONFIG_READ" 2>/dev/null || refuse 'merge-gate config unreadable'
+CONFIG_HASH=$(shasum -a 256 "$CONFIG_READ" | awk '{print $1}') || refuse 'merge-gate config unreadable'
+[ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
 jq -e '
   .schema == "fm-merge-gate-config.v1" and
   (.repository | type == "string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) and
@@ -86,13 +93,12 @@ jq -e '
   (.green_max_files | type == "number" and . == floor and . > 0 and . <= 10) and
   (.yellow_max_lines | type == "number" and . == floor and . > 0 and . <= 100) and
   (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3)
-' "$CONFIG" >/dev/null 2>&1 || refuse 'invalid merge-gate config'
-CONFIG_HASH=$(shasum -a 256 "$CONFIG" | awk '{print $1}') || refuse 'merge-gate config unreadable'
-REPO=$(jq -r .repository "$CONFIG")
-PREFIX=$(jq -r .ticket_prefix "$CONFIG")
-BASE_BRANCH=$(jq -r .base_branch "$CONFIG")
-CLOSE_WORD=$(jq -r .closing_keyword "$CONFIG")
-CHECK_APP=$(jq -r .check_app_id "$CONFIG")
+' "$CONFIG_READ" >/dev/null 2>&1 || refuse 'invalid merge-gate config'
+REPO=$(jq -r .repository "$CONFIG_READ")
+PREFIX=$(jq -r .ticket_prefix "$CONFIG_READ")
+BASE_BRANCH=$(jq -r .base_branch "$CONFIG_READ")
+CLOSE_WORD=$(jq -r .closing_keyword "$CONFIG_READ")
+CHECK_APP=$(jq -r .check_app_id "$CONFIG_READ")
 [[ "$TICKET_ID" =~ ^${PREFIX}-[0-9]+$ ]] || refuse 'invalid ticket ID'
 PR_PREFIX="https://github.com/$REPO/pull/"
 case "$PR_URL" in "$PR_PREFIX"*) PR_NUMBER=${PR_URL#"$PR_PREFIX"} ;; *) refuse 'PR outside configured repository' ;; esac
@@ -189,11 +195,11 @@ pr_shape() {
 printf '%s' "$pr" | pr_shape || refuse 'PR head, shape, or hold failed'
 FILE_COUNT=$(printf '%s' "$pr" | jq -r .changed_files)
 CHANGED_LINES=$(printf '%s' "$pr" | jq '.additions + .deletions')
-[ "$FILE_COUNT" -le "$(jq -r .green_max_files "$CONFIG")" ] &&
-  [ "$CHANGED_LINES" -le "$(jq -r .green_max_lines "$CONFIG")" ] || refuse 'green size limit exceeded'
+[ "$FILE_COUNT" -le "$(jq -r .green_max_files "$CONFIG_READ")" ] &&
+  [ "$CHANGED_LINES" -le "$(jq -r .green_max_lines "$CONFIG_READ")" ] || refuse 'green size limit exceeded'
 if [ "$CLASS" = yellow ]; then
-  [ "$FILE_COUNT" -le "$(jq -r .yellow_max_files "$CONFIG")" ] &&
-    [ "$CHANGED_LINES" -le "$(jq -r .yellow_max_lines "$CONFIG")" ] || refuse 'LOW yellow size limit exceeded'
+  [ "$FILE_COUNT" -le "$(jq -r .yellow_max_files "$CONFIG_READ")" ] &&
+    [ "$CHANGED_LINES" -le "$(jq -r .yellow_max_lines "$CONFIG_READ")" ] || refuse 'LOW yellow size limit exceeded'
 fi
 
 files=$(api_read "$PR_API/files?per_page=100") || refuse 'PR file read failed'
@@ -206,13 +212,13 @@ while IFS= read -r encoded; do
   patch=$(printf '%s' "$item" | jq -r '.patch // "null"')
   [ -n "$path" ] || refuse 'invalid changed path'
   case "$path" in /* | *../* | *$'\n'* | *$'\t'*) refuse 'unsafe changed path' ;; esac
-  if printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].red_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1; then
+  if printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].red_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1; then
     refuse 'red path in diff'
   fi
   [ "$patch" != null ] || refuse 'missing textual diff'
   case "$status" in added | modified) ;; *) refuse 'deletion or rename in diff' ;; esac
   [ "$previous" = null ] || refuse 'renamed path in diff'
-  printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
+  printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
   added=$(printf '%s\n' "$patch" | awk '/^\+/ { sub(/^\+/, ""); printf "%s ", $0 } END { print "" }')
   if printf '%s' "$added" | grep -Eiq '(^|[^A-Za-z])(DELETE.*FROM|TRUNCATE|DROP[[:space:]]+(TABLE|DATABASE|SCHEMA|INDEX|VIEW|TRIGGER|FUNCTION|PROCEDURE|SEQUENCE|TYPE|EXTENSION))([^A-Za-z]|$)'; then
     refuse 'deletion SQL in diff'
@@ -226,7 +232,7 @@ while IFS= read -r name; do
     [.check_runs[] | select(.name == $name and .head_sha == $head and .app.id == $app)]
     | length > 0 and (max_by(.id) | .status == "completed" and .conclusion == "success")
   ' >/dev/null 2>&1 || refuse "required check $name not green at head"
-done < <(jq -r '.checks[]' "$CONFIG")
+done < <(jq -r '.checks[]' "$CONFIG_READ")
 
 pipeline=$(no-mistakes axi status --run "$RUN_ID" 2>/dev/null) || refuse 'no-mistakes run unreadable'
 printf '%s\n' "$pipeline" | grep -Fqx "  id: \"$RUN_ID\"" || refuse 'foreign pipeline run'
