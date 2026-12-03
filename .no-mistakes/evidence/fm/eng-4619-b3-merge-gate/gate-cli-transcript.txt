@@ -1,0 +1,8 @@
+$ FM_HOME=<empty home> bin/fm-merge-gate.sh ENG-4619 https://github.com/example/repo/pull/1
+merge-gate: refused merge-gate config absent
+exit=1
+$ bin/fm-merge-gate.sh ENG-4619   (bad usage)
+merge-gate: refused usage: fm-merge-gate.sh <ticket-id> <PR URL>
+exit=1
+switch file present? ls: /var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/tmp.XezkbYlFNz/data/bug-bot/handoff/automerge: No such file or directory
+files written in home:        0
