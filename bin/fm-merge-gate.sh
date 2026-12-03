@@ -22,7 +22,8 @@
 # is not a security boundary against a same-UID intake process. Live use must
 # wait for credential isolation and a trusted evidence producer.
 #
-# This entrypoint reads the PR, changed files, check runs and human vetoes live;
+# This entrypoint reads the PR and human vetoes live, then reads changed files
+# from GitHub's immutable base-SHA...head-SHA comparison;
 # resolves the PR's no-mistakes run through its CLI; requires exact-head
 # merge-review PASS; then re-reads mutable policy and vetoes immediately before
 # calling fm-pr-merge.sh with --expected-head. That helper repeats its own live
@@ -171,10 +172,12 @@ api_read() {
 }
 PR_API="/repos/$REPO/pulls/$PR_NUMBER"
 pr=$(api_read "$PR_API") || refuse 'PR read failed'
+BASE_SHA=$(printf '%s' "$pr" | jq -r '.base.sha // empty')
+[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse 'invalid PR base head'
 pr_shape() {
-  jq -e --arg head "$HEAD" --arg id "$TICKET_ID" --arg base "$BASE_BRANCH" --arg close "$CLOSE_WORD" '
+  jq -e --arg head "$HEAD" --arg id "$TICKET_ID" --arg base "$BASE_BRANCH" --arg base_sha "$BASE_SHA" --arg close "$CLOSE_WORD" '
     .state == "open" and .draft == false and .mergeable == true and
-    .base.ref == $base and .head.sha == $head and
+    .base.ref == $base and .base.sha == $base_sha and .head.sha == $head and
     (.head.ref | test("(^|/)" + $id + "(-|$)"; "i")) and
     (.title | endswith("(" + $id + ")")) and
     (.body | type == "string" and test("(^|\\n)" + $close + " " + $id + "(\\n|$)")) and
@@ -202,8 +205,12 @@ if [ "$CLASS" = yellow ]; then
     [ "$CHANGED_LINES" -le "$(jq -r .yellow_max_lines "$CONFIG_READ")" ] || refuse 'LOW yellow size limit exceeded'
 fi
 
-files=$(api_read "$PR_API/files?per_page=100") || refuse 'PR file read failed'
-printf '%s' "$files" | jq -e --argjson count "$FILE_COUNT" 'type == "array" and length == $count' >/dev/null 2>&1 || refuse 'incomplete PR file list'
+comparison=$(api_read "/repos/$REPO/compare/$BASE_SHA...$HEAD?per_page=100") || refuse 'pinned comparison read failed'
+printf '%s' "$comparison" | jq -e --arg base "$BASE_SHA" --argjson count "$FILE_COUNT" '
+  .status == "ahead" and .merge_base_commit.sha == $base and
+  (.files | type == "array" and length == $count)
+' >/dev/null 2>&1 || refuse 'incomplete pinned comparison'
+files=$(printf '%s' "$comparison" | jq -c .files) || refuse 'pinned comparison files unreadable'
 while IFS= read -r encoded; do
   item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
   path=$(printf '%s' "$item" | jq -r .filename)

@@ -8,6 +8,7 @@ GATE="$ROOT/bin/fm-merge-gate.sh"
 REAL_JQ=$(command -v jq) || fail 'jq is required for merge-gate fixtures'
 TMP_ROOT=$(fm_test_tmproot fm-merge-gate-tests)
 HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+BASE_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 URL=https://github.com/example/repo/pull/7
 
 make_case() {
@@ -48,6 +49,13 @@ SH
 [ "$1" = api ] || exit 1
 for arg in "$@"; do case "$arg" in /repos/*) path=$arg ;; esac; done
 case "$path" in
+  */compare/*)
+    if [ -f "$FM_TEST_CASE/pinned-compare.json" ]; then
+      cat "$FM_TEST_CASE/pinned-compare.json"
+    else
+      printf '{"status":"ahead","merge_base_commit":{"sha":"%s"},"files":%s}\n' \
+        "$(cat "$FM_TEST_CASE/base-head")" "$(cat "$FM_TEST_CASE/files.json")"
+    fi ;;
   */pulls/7/files*) cat "$FM_TEST_CASE/files.json" ;;
   */pulls/7/reviews*) cat "$FM_TEST_CASE/reviews.json" ;;
   */pulls/7/comments*) cat "$FM_TEST_CASE/inline.json" ;;
@@ -86,6 +94,7 @@ cat "$FM_TEST_CASE/pipeline.toon"
 SH
   chmod +x "$dir/bin"/*.sh "$dir/fakebin"/*
   printf 'green\n' > "$dir/home/data/bug-bot/handoff/automerge"
+  printf '%s\n' "$BASE_HEAD" > "$dir/base-head"
   printf 'mode=no-mistakes\nbranch=fm/TKT-1-colors\npr=%s\n' "$URL" > "$dir/home/state/task-1.meta"
   printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$HEAD" > "$dir/home/data/task-1/verify.json"
   hash=$(shasum -a 256 "$dir/home/data/task-1/verify.json" | awk '{print $1}')
@@ -93,7 +102,7 @@ SH
 {"schema":"fm-merge-gate.v1","task_id":"task-1","pr_url":"$URL","head_sha":"$HEAD","intake_class":"green","final_class":"green","stop":false,"red_reasons":[],"pipeline_run":"run-1","verify_head":"$HEAD","verify_receipt":"$dir/home/data/task-1/verify.json","verify_sha256":"$hash"}
 JSON
   cat > "$dir/pr.json" <<JSON
-{"state":"open","draft":false,"mergeable":true,"head":{"sha":"$HEAD","ref":"fm/TKT-1-colors"},"base":{"ref":"main"},"title":"Fix color (TKT-1)","body":"Closes TKT-1","changed_files":1,"additions":2,"deletions":1,"labels":[]}
+{"state":"open","draft":false,"mergeable":true,"head":{"sha":"$HEAD","ref":"fm/TKT-1-colors"},"base":{"ref":"main","sha":"$BASE_HEAD"},"title":"Fix color (TKT-1)","body":"Closes TKT-1","changed_files":1,"additions":2,"deletions":1,"labels":[]}
 JSON
   # shellcheck disable=SC2016 # $att is a jq variable.
   edit_json "$dir/pr.json" --arg att "$(attestation "$HEAD")" '.body += "\n\n" + $att'
@@ -200,6 +209,22 @@ test_red_path_and_rename_refuse() {
   dir=$(make_case renamed)
   jq '.[0].status="renamed" | .[0].previous_filename="apps/api/src/auth/session.ts"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'rename'
+}
+
+test_file_policy_uses_pinned_compare() {
+  local dir; dir=$(make_case pinned-head-files)
+  cat > "$dir/pinned-compare.json" <<JSON
+{"status":"ahead","merge_base_commit":{"sha":"$BASE_HEAD"},"files":[{"filename":"ui/auth/session.css","status":"modified","additions":2,"deletions":1,"patch":"@@ -1 +1 @@\\n-old\\n+new"}]}
+JSON
+  expect_refusal "$dir" 'file policy uses pinned compare instead of mutable PR files' 'red path in diff'
+  dir=$(make_case nonancestor-base)
+  cat > "$dir/pinned-compare.json" <<JSON
+{"status":"diverged","merge_base_commit":{"sha":"$HEAD"},"files":[{"filename":"ui/theme.css","status":"modified","additions":2,"deletions":1,"patch":"@@ -1 +1 @@\\n-old\\n+new"}]}
+JSON
+  expect_refusal "$dir" 'nonancestor base cannot authorize an exact-head diff' 'incomplete pinned comparison'
+  dir=$(make_case incomplete-compare)
+  printf '{"status":"ahead","merge_base_commit":{"sha":"%s"},"files":[]}\n' "$BASE_HEAD" > "$dir/pinned-compare.json"
+  expect_refusal "$dir" 'pinned compare must contain every changed file' 'incomplete pinned comparison'
 }
 
 test_low_yellow_boundaries() {
@@ -549,6 +574,7 @@ fm_test_run \
   test_clean_head_merges_once \
   test_red_and_stop_refuse \
   test_red_path_and_rename_refuse \
+  test_file_policy_uses_pinned_compare \
   test_low_yellow_boundaries \
   test_head_pipeline_and_review_refuse \
   test_draft_hold_and_late_off_refuse \
