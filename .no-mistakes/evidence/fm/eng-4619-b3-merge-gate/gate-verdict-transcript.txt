@@ -1,0 +1,45 @@
+## clean green pass at exact head
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: merged https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+[exit 0] merge-calls=task-1 https://github.com/example/repo/pull/7 --expected-head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+## LOW-yellow under green,yellow switch (1 file, 3 lines)
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: merged https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+[exit 0] merge-calls=task-1 https://github.com/example/repo/pull/7 --expected-head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+## merge queue placement is not reported as merged
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: queued https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+[exit 3] merge-calls=task-1 https://github.com/example/repo/pull/7 --expected-head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+## merge command non-zero but PR reads back MERGED
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: merged https://github.com/example/repo/pull/7 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+[exit 0] merge-calls=task-1 https://github.com/example/repo/pull/7 --expected-head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+## merge command failed
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: refused pinned merge command failed
+[exit 1] merge-calls=task-1 https://github.com/example/repo/pull/7 --expected-head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+## kill switch flipped off between evidence reads and the merge call
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: refused automerge off
+[exit 1] merge-calls=none
+
+## human hold comment posted during the gate
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: refused final human review or hold veto
+[exit 1] merge-calls=none
+
+## deletion SQL on an added line starting with ++
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: refused deletion SQL in diff
+[exit 1] merge-calls=none
+
+## path outside positive safe scope
+$ fm-merge-gate.sh TKT-1 https://github.com/example/repo/pull/7
+merge-gate: refused diff outside configured positive scope
+[exit 1] merge-calls=none
+

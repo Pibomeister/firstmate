@@ -1,4 +1,4 @@
-1..22
+1..23
 ok - lowercase ship branch matches uppercase ticket ID
 ok - approved line naming a blocker
 ok - binary or patchless change
@@ -38,6 +38,7 @@ ok - commented deletion SQL across added lines
 ok - DROP across added lines
 ok - TRUNCATE across added lines
 ok - unlisted code path
+ok - CSS drop-shadow is not deletion SQL
 ok - explicit off switch
 ok - invalid switch contents
 ok - switch with extra bytes
