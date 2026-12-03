@@ -1213,11 +1213,12 @@ test_budget_failed_cleared_healthy_death_rearms() {
     [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
     sleep 0.1
   done
-  wait_attempts "$home" 1 \
-    || fail "guard did not re-arm after healthy then death: attempts=$(cat "$home/state/attempts" 2>/dev/null || echo 0) out=$(cat "$home/watchdog.out")"
-  stop_owner
+  [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] \
+    || fail "watcher still healthy after kill: $(cat "$home/watchdog.out")"
   got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
-  [ "$got" -ge 1 ] || fail "guard re-arm count=$got out=$(cat "$home/watchdog.out")"
+  wait_attempts "$home" "$((got + 1))" \
+    || fail "guard did not re-arm after death: before=$got after=$(cat "$home/state/attempts" 2>/dev/null || echo 0) out=$(cat "$home/watchdog.out")"
+  stop_owner
   pass 'failing cleared, healthy watcher, then death, guard re-arms'
 }
 
