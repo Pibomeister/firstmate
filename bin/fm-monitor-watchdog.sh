@@ -15,16 +15,21 @@
 # and then write state/.monitor-watchdog-escalated (at= and reason=). A failed
 # send is not retried. A marker with no budget file expires from its at= after
 # 7200 seconds. budget_reset reports cleared, then removes the marker, then the
-# budget file. A corrupt budget file is exhausted with reason=corrupt unless a
+# budget file. A healthy watcher still resets the budget count and re-arm
+# eligibility when that cleared report fails; the marker stays until cleared
+# succeeds, retried at most once per 60 seconds, and does not block re-arm.
+# Before a new exhaustion this process climbed to, the guard reports cleared
+# and then budget-exhausted so a leftover open episode cannot suppress the
+# page. A corrupt budget file is exhausted with reason=corrupt unless a
 # healthy watcher is already present, in which case the file is dropped with no
 # page. A save or marker write failure sets an in-process hold: the guard idles,
 # pages once per hold, prints at most once per 60 seconds, and clears the
 # hold on a healthy watcher or a process restart. A healthy watcher reports
 # cleared when that hold had paged. A directory at the budget path with a
 # healthy watcher does not hold or page. budget_reset does not remove a
-# directory at the budget path. A failed cleared report is retried at most
-# once per 60 seconds and the marker is kept. A directory at the marker path
-# is a write failure. now < window_start does not expire the window. FM_TEST_SEAM=1
+# directory at the budget path. A directory at the marker path is a write
+# failure. A window_start or marker at= at most 7200 seconds ahead of now is
+# kept. A start more than 7200 seconds ahead is elapsed. FM_TEST_SEAM=1
 # skips the backoff sleep unless FM_BUDGET_TEST_DELAY is set. FM_NOW pins fm_now
 # under that seam. FM_BUDGET_CLEAR_RETRY_SECS shortens the cleared retry.
 set -u
@@ -57,6 +62,8 @@ BUDGET_NOTE_MSG=
 BUDGET_HOLD=
 BUDGET_HOLD_PAGED=
 BUDGET_CLEAR_RETRY_AT=0
+BUDGET_RECOVERED=
+BUDGET_CLIMBED=
 CHILD=
 SLEEP_PID=
 CAPTURE=
@@ -355,7 +362,7 @@ budget_report() {
 }
 
 budget_reset() {
-  local now retry=60
+  local now retry=60 pending=0
   budget_clear_hold
   if [ -f "$ESCALATED" ]; then
     now=$(fm_now) || now=0
@@ -366,21 +373,28 @@ budget_reset() {
     if [ "$BUDGET_CLEAR_RETRY_AT" -ne 0 ] \
       && [ "$now" -ge "$BUDGET_CLEAR_RETRY_AT" ] \
       && [ $((now - BUDGET_CLEAR_RETRY_AT)) -lt "$retry" ]; then
-      return 1
-    fi
-    if ! budget_report cleared; then
+      pending=1
+    elif ! budget_report cleared; then
       BUDGET_CLEAR_RETRY_AT=$now
       budget_note 'watchdog: could not close restart-budget incident' rate
-      return 1
+      pending=1
+    else
+      BUDGET_CLEAR_RETRY_AT=0
+      rm -f -- "$ESCALATED"
     fi
-    BUDGET_CLEAR_RETRY_AT=0
-    rm -f -- "$ESCALATED"
   fi
   if [ ! -d "$BUDGET" ]; then
     rm -f -- "$BUDGET"
   fi
   BUDGET_COUNT=0
   BUDGET_WINDOW_START=
+  [ "$pending" -eq 0 ]
+}
+
+budget_recover() {
+  budget_reset || true
+  BUDGET_RECOVERED=1
+  BUDGET_CLIMBED=
 }
 
 budget_window_elapsed() {
@@ -389,7 +403,8 @@ budget_window_elapsed() {
   now=$(budget_uint "$now") || return 1
   start=$(budget_uint "$1") || return 0
   if [ "$now" -lt "$start" ]; then
-    return 1
+    [ $((start - now)) -gt "$BUDGET_WINDOW_SECS" ]
+    return
   fi
   [ $((now - start)) -ge "$BUDGET_WINDOW_SECS" ]
 }
@@ -412,8 +427,12 @@ budget_expire_if_needed() {
 
 budget_exhaust() {
   local reason=${1:-exhausted} now
-  if [ -f "$ESCALATED" ]; then
+  if [ -f "$ESCALATED" ] && [ -z "$BUDGET_CLIMBED" ]; then
     return 0
+  fi
+  if [ -n "$BUDGET_CLIMBED" ]; then
+    budget_report cleared || true
+    BUDGET_CLIMBED=
   fi
   now=$(fm_now) || now=0
   now=$(budget_uint "$now") || now=0
@@ -440,7 +459,7 @@ budget_exhaust() {
 budget_backoff_wait() {
   local delay=$1 left
   if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
-    budget_reset || true
+    budget_recover
     return 0
   fi
   if [ "${FM_TEST_SEAM:-}" = 1 ]; then
@@ -453,7 +472,7 @@ budget_backoff_wait() {
   left=$delay
   while [ "$left" -gt 0 ]; do
     if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
-      budget_reset || true
+      budget_recover
       return 0
     fi
     sleep 1 &
@@ -477,7 +496,7 @@ budget_should_arm() {
   fi
   if [ -f "$ESCALATED" ] \
     && fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
-    budget_reset || return 1
+    budget_recover
   fi
   budget_load || rc=$?
   case "$rc" in
@@ -491,11 +510,13 @@ budget_should_arm() {
     2)
       if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
         if [ -f "$ESCALATED" ]; then
-          budget_reset || return 1
+          budget_recover
         else
           rm -f -- "$BUDGET"
           BUDGET_COUNT=0
           BUDGET_WINDOW_START=
+          BUDGET_RECOVERED=1
+          BUDGET_CLIMBED=
         fi
         return 0
       fi
@@ -508,7 +529,7 @@ budget_should_arm() {
       ;;
   esac
   budget_expire_if_needed || return 1
-  if [ -f "$ESCALATED" ]; then
+  if [ -f "$ESCALATED" ] && [ -z "$BUDGET_RECOVERED" ]; then
     return 1
   fi
   return 0
@@ -529,7 +550,11 @@ budget_after_unhealthy() {
       ;;
   esac
   budget_expire_if_needed || return 1
-  if [ -f "$ESCALATED" ] || [ "$BUDGET_COUNT" -ge "$BUDGET_MAX" ]; then
+  if [ "$BUDGET_COUNT" -ge "$BUDGET_MAX" ]; then
+    budget_exhaust || true
+    return 1
+  fi
+  if [ -f "$ESCALATED" ] && [ -z "$BUDGET_RECOVERED" ]; then
     budget_exhaust || true
     return 1
   fi
@@ -542,6 +567,7 @@ budget_after_unhealthy() {
     budget_hold
     return 1
   fi
+  BUDGET_CLIMBED=1
   printf 'watchdog: restart backoff %ss\n' "$delay" >&2
   budget_backoff_wait "$delay"
 }
@@ -607,7 +633,7 @@ watchdog_run() {
         failures=0
         [ ! -f "$ALERT" ] || rm -f -- "$ALERT"
         if budget_enabled; then
-          budget_reset
+          budget_recover
         fi
       fi
       sleep 1
@@ -631,7 +657,7 @@ watchdog_run() {
       failures=0
       [ ! -f "$ALERT" ] || rm -f -- "$ALERT"
       if budget_enabled; then
-        budget_reset
+        budget_recover
       fi
     fi
     rm -f -- "$CAPTURE"
