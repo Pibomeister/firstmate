@@ -390,9 +390,6 @@ watchdog_run() {
       continue
     fi
     CAPTURE=$(mktemp "$STATE/.monitor-watchdog-arm.XXXXXX") || return 1
-    # This child is never fire-and-forget: the service waits for its complete
-    # arm cycle and owns the next one. The watch lock still elects one watcher
-    # if a Stop-hook arm or supervision host is active at the same time.
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_WATCH_MANAGED_HOLD=1 \
       bash "$ARM" >"$CAPTURE" 2>&1 &
     CHILD=$!

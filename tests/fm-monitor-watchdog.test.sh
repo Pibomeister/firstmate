@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# The independent owner must restore coverage after each observed dead cycle.
 set -u
 
 # shellcheck source=tests/wake-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
 
-# shellcheck disable=SC2034 # make_case uses this shared fixture root.
 TMP_ROOT=$(fm_test_tmproot fm-monitor-watchdog-tests)
 WATCHDOG="$ROOT/bin/fm-monitor-watchdog.sh"
 WATCH="$ROOT/bin/fm-watch.sh"
 
-healthy_pid() {  # <home>
+healthy_pid() {
   local home=$1 pid
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -c '
     . "$1"
@@ -19,7 +17,7 @@ healthy_pid() {  # <home>
   ' _ "$ROOT/bin/fm-wake-lib.sh" "$home/state" "$WATCH" "$home"
 }
 
-wait_healthy() {  # <home> [different-from-pid]
+wait_healthy() {
   local home=$1 old=${2:-} pid i
   for i in $(seq 1 100); do
     pid=$(healthy_pid "$home" 2>/dev/null || true)
@@ -32,7 +30,7 @@ wait_healthy() {  # <home> [different-from-pid]
   return 1
 }
 
-start_owner() {  # <home>
+start_owner() {
   local home=$1
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
@@ -107,7 +105,7 @@ start_budget_owner() {
     start_owner "$home"
 }
 
-drain_and_ack() {  # <home>
+drain_and_ack() {
   local home=$1 err sequence generation
   err="$home/drain.err"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-drain.sh" \
