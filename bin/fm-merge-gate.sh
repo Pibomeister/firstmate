@@ -29,10 +29,11 @@
 # SHA must also equal the live base-branch tip before and after policy checks;
 # a behind-base PR refuses until it is rebased and re-validated. The gate
 # resolves the PR's no-mistakes run through its CLI; requires exact-head
-# merge-review PASS; re-reads required checks and merge review after the veto
-# read; then re-reads mutable policy, vetoes and the run's step records
+# merge-review PASS; re-reads merge review after the veto read; then re-reads
+# required checks, vetoes, mutable policy and the run's step records
 # immediately before calling fm-pr-merge.sh with --expected-head. That helper
-# repeats its own live checks and submits --match-head-commit. A remote veto
+# repeats the same shared checks (fm-merge-gate-preconditions.sh) plus the live
+# base tip just before forge submission and submits --match-head-commit. A remote veto
 # after the final local read cannot be atomic with GitHub's merge API, so the
 # switch is an immediate best-effort stop, not a retroactive cancellation of an
 # in-flight API call.
