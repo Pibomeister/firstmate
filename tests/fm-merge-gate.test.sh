@@ -158,12 +158,14 @@ JSON
     ('run-1','intent','completed'),('run-1','rebase','completed'),('run-1','review','completed'),
     ('run-1','test','completed'),('run-1','document','completed'),('run-1','lint','completed'),
     ('run-1','push','completed'),('run-1','pr','completed'),('run-1','ci','running'),
-    ('run-2','review','completed');"
+    ('run-2','review','completed');
+    CREATE TABLE runs (id TEXT, status TEXT, branch TEXT, head_sha TEXT, pr_url TEXT, ci_ready_at INTEGER, last_pushed_at INTEGER, last_pushed_sha TEXT, review_approved_head_sha TEXT);
+    INSERT INTO runs VALUES ('run-1','running','fm/TKT-1-colors','$HEAD','$URL',200,100,'$HEAD','$HEAD');"
   cat > "$dir/pipeline.toon" <<TOON
 run:
   id: "run-1"
   branch: fm/TKT-1-colors
-  status: completed
+  status: running
   head_sha: $HEAD
   pr: "$URL"
   findings: 5 awaiting
@@ -177,7 +179,6 @@ run:
     push,completed,0,1
     pr,completed,0,1
     ci,running,0,1
-outcome: checks-passed
 TOON
   printf '%s\n' "$dir"
 }
@@ -334,9 +335,6 @@ test_checks_and_attestation_refuse() {
     edit_json "$dir/pr.json" --arg b "Closes TKT-1"$'\n\n'"$body" '.body=$b'
     expect_refusal "$dir" "bad attestation: ${body:60:60}" 'PR head, shape, or hold failed'
   done
-  dir=$(make_case waived-run)
-  sed 's/^outcome: checks-passed$/outcome: passed-with-override/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
-  expect_refusal "$dir" 'waived pipeline outcome'
   dir=$(make_case edited-receipt)
   printf 'tampered\n' >> "$dir/home/data/task-1/verify.json"
   expect_refusal "$dir" 'edited verify receipt'
@@ -390,6 +388,12 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case drop-table-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+DROP TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'DROP TABLE' 'deletion SQL in diff'
+  dir=$(make_case commented-drop-table)
+  edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+DROP/*reason*/TABLE users;"'
+  expect_refusal "$dir" 'DROP block comment TABLE' 'deletion SQL in diff'
+  dir=$(make_case commented-truncate-table)
+  edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+TRUNCATE/*reason*/TABLE users;"'
+  expect_refusal "$dir" 'TRUNCATE block comment TABLE' 'deletion SQL in diff'
   dir=$(make_case drop-column-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+await db.query(\"ALTER TABLE users DROP COLUMN email\")"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'ALTER TABLE DROP COLUMN' 'deletion SQL in diff'
@@ -462,6 +466,7 @@ test_graphql_string_variables() {
   edit_record "$dir" ".pr_url=\"$url\""
   printf 'mode=no-mistakes\nbranch=fm/TKT-1-colors\npr=%s\n' "$url" > "$dir/home/state/task-1.meta"
   sed "s@${URL}@${url}@" "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  sqlite3 "$dir/nm/state.sqlite" "UPDATE runs SET pr_url='$url' WHERE id='run-1'"
   touch "$dir/merge-queued" "$dir/require-graphql-string-variables"
   run_gate "$dir" "$url"
   rc=$?
@@ -532,15 +537,16 @@ test_pipeline_state_refuses() {
   dir=$(make_case pipeline-branch)
   sed 's@^  branch: fm/TKT-1-colors$@  branch: fm/TKT-2-other@' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
   expect_refusal "$dir" 'pipeline on another branch' 'pipeline bound to another task branch'
-  dir=$(make_case pipeline-running)
-  sed -e 's/^  status: completed$/  status: running/' -e '/^outcome:/d' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
-  expect_refusal "$dir" 'pipeline still running' 'pipeline not complete'
+  dir=$(make_case pipeline-not-ready)
+  sqlite3 "$dir/nm/state.sqlite" "UPDATE runs SET ci_ready_at=NULL WHERE id='run-1'"
+  expect_refusal "$dir" 'active monitor without CI readiness' 'pipeline not CI-ready at head'
   dir=$(make_case pipeline-post-merge)
-  sed 's/^outcome: checks-passed$/outcome: passed/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
-  expect_refusal "$dir" 'post-merge outcome is not a pre-merge pass' 'pipeline outcome not clean'
+  sed 's/^  status: running$/  status: completed/' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  expect_refusal "$dir" 'terminal run is not an active pre-merge monitor' 'pipeline not in CI-ready monitor'
   local sql
   for sql in "UPDATE step_results SET status='skipped' WHERE step_name='lint'" \
     "UPDATE step_results SET status='awaiting_approval' WHERE run_id='run-1' AND step_name='review'" \
+    "UPDATE step_results SET status='failed' WHERE run_id='run-1' AND step_name='ci'" \
     "DELETE FROM step_results WHERE step_name='ci'" \
     "DELETE FROM step_results WHERE run_id='run-1' AND step_name='document'" \
     "UPDATE step_results SET override_reason='tests flaked' WHERE run_id='run-1' AND step_name='test'" \
@@ -557,6 +563,29 @@ test_pipeline_state_refuses() {
   dir=$(make_case review-unconfigured)
   touch "$dir/review-unconfigured"
   expect_refusal "$dir" 'merge review not configured' 'merge review not configured'
+}
+
+test_ci_readiness_binding_refuses() {
+  local dir sql label
+  for label in ready-before-push wrong-pushed-head wrong-approved-head wrong-run-pr wrong-run-branch wrong-run-head inactive-run; do
+    dir=$(make_case "readiness-$label")
+    case "$label" in
+      ready-before-push) sql="UPDATE runs SET ci_ready_at=99" ;;
+      wrong-pushed-head) sql="UPDATE runs SET last_pushed_sha='$OTHER_HEAD'" ;;
+      wrong-approved-head) sql="UPDATE runs SET review_approved_head_sha='$OTHER_HEAD'" ;;
+      wrong-run-pr) sql="UPDATE runs SET pr_url='https://github.com/other/repo/pull/7'" ;;
+      wrong-run-branch) sql="UPDATE runs SET branch='fm/TKT-2-other'" ;;
+      wrong-run-head) sql="UPDATE runs SET head_sha='$OTHER_HEAD'" ;;
+      inactive-run) sql="UPDATE runs SET status='failed'" ;;
+    esac
+    sqlite3 "$dir/nm/state.sqlite" "$sql"
+    expect_refusal "$dir" "$label" 'pipeline not CI-ready at head'
+  done
+  dir=$(make_case old-ci-readiness-schema)
+  sqlite3 "$dir/nm/state.sqlite" 'CREATE TABLE runs_old AS SELECT id,status,branch,head_sha,pr_url,last_pushed_at,last_pushed_sha,review_approved_head_sha FROM runs;
+    DROP TABLE runs;
+    ALTER TABLE runs_old RENAME TO runs;'
+  expect_refusal "$dir" 'old no-mistakes schema lacks CI readiness field' 'no-mistakes v1.84.0+ CI readiness capability required'
 }
 
 test_no_mistakes_approval_reason_schema_floor() {
@@ -683,6 +712,7 @@ test_lowercase_branch_matches_ticket() {
   edit_json "$dir/pr.json" '.head.ref="fm/tkt-1-fix"'
   printf 'mode=no-mistakes\nbranch=fm/tkt-1-fix\npr=%s\n' "$URL" > "$dir/home/state/task-1.meta"
   sed 's@^  branch: fm/TKT-1-colors$@  branch: fm/tkt-1-fix@' "$dir/pipeline.toon" > "$dir/tmp" && mv "$dir/tmp" "$dir/pipeline.toon"
+  sqlite3 "$dir/nm/state.sqlite" "UPDATE runs SET branch='fm/tkt-1-fix' WHERE id='run-1'"
   run_gate "$dir" || fail "lowercase branch: $(cat "$dir/output")"
   grep -q '^merge-gate: merged ' "$dir/output" || fail 'lowercase branch: missing merged verdict'
   pass 'lowercase ship branch matches uppercase ticket ID'
@@ -780,6 +810,7 @@ fm_test_run \
   test_pr_shape_and_size_refuse \
   test_required_checks_refuse \
   test_pipeline_state_refuses \
+  test_ci_readiness_binding_refuses \
   test_no_mistakes_approval_reason_schema_floor \
   test_pipeline_toon_scalar_quoting \
   test_hold_comment_variants_refuse \

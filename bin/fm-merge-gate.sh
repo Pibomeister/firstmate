@@ -39,13 +39,13 @@
 # size limits. The PR body must carry exactly one no-mistakes pipeline
 # attestation block for the live head, with every step before pr completed and
 # no extra step fields; the run ID comes from the merge record, not the PR body.
-# Before merge the run must report outcome checks-passed with
-# every non-ci step completed; ci keeps monitoring the open PR. The run's
-# no-mistakes step records ($NM_HOME/state.sqlite, read-only) must carry no
-# override, skip or approval reason on any step. This needs no-mistakes
-# v1.84.0 or a build exposing step_results.approval_reason; older schemas
-# refuse before merge. A merge-queue placement is
-# not a landing.
+# Before merge the run must still be monitoring CI and its persisted
+# ci_ready_at must be at or after its last push, with every non-ci step
+# completed. The run's no-mistakes records ($NM_HOME/state.sqlite, read-only)
+# must carry no override, skip or approval reason on any step. This needs
+# no-mistakes v1.84.0 or a build exposing runs.ci_ready_at and
+# step_results.approval_reason; older schemas refuse before merge.
+# A merge-queue placement is not a landing.
 #
 # The private config's positive scope and LOW-yellow limits are deliberately
 # narrow; unknown code paths go to human review. Red paths, deletion SQL on
@@ -235,6 +235,8 @@ printf '%s' "$comparison" | jq -e --arg base "$BASE_SHA" --argjson count "$FILE_
 files=$(printf '%s' "$comparison" | jq -c .files) || refuse 'pinned comparison files unreadable'
 encoded_files=$(printf '%s' "$files" | jq -r '.[] | @base64') || refuse 'pinned comparison files unreadable'
 inspected=0
+sql_separator='([[:space:]]|/\*[^*]*\*+([^/*][^*]*\*+)*/)+'
+sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'FROM|DROP'"$sql_separator"'(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`]?[[:alpha:]_])'
 while IFS= read -r encoded; do
   item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
   path=$(printf '%s' "$item" | jq -r .filename)
@@ -251,7 +253,7 @@ while IFS= read -r encoded; do
   [ "$previous" = null ] || refuse 'renamed path in diff'
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
   added=$(printf '%s\n' "$patch" | awk '/^\+/ { print substr($0, 2) }')
-  if printf '%s\n' "$added" | grep -Ei '(^|[^[:alnum:]_])((DELETE([[:space:]]|/\*[^*]*\*+([^/*][^*]*\*+)*/)+FROM|DROP[[:space:]]+(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW))([^[:alnum:]_]|$)|TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?["`]?[[:alpha:]_])' >/dev/null; then
+  if printf '%s\n' "$added" | grep -Ei "$sql_deletion_pattern" >/dev/null; then
     refuse 'deletion SQL in diff'
   fi
   inspected=$((inspected + 1))
@@ -275,12 +277,14 @@ pipeline_field_equals id "$RUN_ID" || refuse 'foreign pipeline run'
 pipeline_field_equals branch "$TASK_BRANCH" || refuse 'pipeline bound to another task branch'
 pipeline_field_equals head_sha "$HEAD" || refuse 'pipeline at another head'
 pipeline_field_equals pr "$PR_URL" || refuse 'pipeline for another PR'
-pipeline_field_equals status completed || refuse 'pipeline not complete'
-printf '%s\n' "$pipeline" | grep -Fqx 'outcome: checks-passed' || refuse 'pipeline outcome not clean'
+pipeline_field_equals status running || refuse 'pipeline not in CI-ready monitor'
 NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
 [ -f "$NM_DB" ] || refuse 'no-mistakes step records unreadable'
 sqlite3 -readonly "$NM_DB" 'SELECT approval_reason FROM step_results LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ approval_reason capability required'
-steps=$(sqlite3 -readonly "$NM_DB" "SELECT count(*), sum(step_name = 'ci'), sum(step_name != 'ci' AND status != 'completed'), sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != '') FROM step_results WHERE run_id = '$RUN_ID'" 2>/dev/null) || refuse 'no-mistakes step records unreadable'
+sqlite3 -readonly "$NM_DB" 'SELECT ci_ready_at, last_pushed_at, last_pushed_sha, review_approved_head_sha FROM runs LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ CI readiness capability required'
+ready=$(sqlite3 -readonly "$NM_DB" "SELECT count(*) FROM runs WHERE id = '$RUN_ID' AND status = 'running' AND branch = '$TASK_BRANCH' AND head_sha = '$HEAD' AND pr_url = '$PR_URL' AND review_approved_head_sha = '$HEAD' AND last_pushed_sha = '$HEAD' AND last_pushed_at > 0 AND ci_ready_at >= last_pushed_at" 2>/dev/null) || refuse 'no-mistakes readiness unreadable'
+[ "$ready" = 1 ] || refuse 'pipeline not CI-ready at head'
+steps=$(sqlite3 -readonly "$NM_DB" "SELECT count(*), sum(step_name = 'ci' AND status = 'running'), sum(step_name != 'ci' AND status != 'completed'), sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != '') FROM step_results WHERE run_id = '$RUN_ID'" 2>/dev/null) || refuse 'no-mistakes step records unreadable'
 case "$steps" in [0-9]*'|1|0|0') [ "${steps%%|*}" -ge 9 ] || refuse 'pipeline steps incomplete or waived' ;; *) refuse 'pipeline steps incomplete or waived' ;; esac
 
 "$SCRIPT_DIR/fm-merge-review.sh" covers "$PR_URL" >/dev/null 2>&1 || refuse 'merge review not configured'
