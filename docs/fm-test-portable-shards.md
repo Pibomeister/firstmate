@@ -5,7 +5,8 @@
 
 ## Verification inputs
 
-Balance hints come from serial runs of the real lanes on `ubuntu-24.04`.
+Serial runs of the real lanes on `ubuntu-24.04` provide the CI timing baseline for balance hints.
+The provisional local hints below stay in use until successful Ubuntu CI timing artifacts supply replacements.
 The concurrent isolation proof in [fm-test-isolation-proof.md](fm-test-isolation-proof.md) establishes concurrency safety, not serial CI duration.
 Local timings are not interchangeable with CI timings: platform and machine load can affect each script differently and change their relative weights.
 
