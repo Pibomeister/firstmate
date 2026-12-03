@@ -93,9 +93,9 @@ Those delays total 465 seconds.
 When the fifth delayed re-arm is also unhealthy it reports `outer-guard-restarts` `budget-exhausted` through `bin/fm-escalate.sh` without `--wake`, then writes `state/.monitor-watchdog-escalated`.
 A later exhaustion that this process climbed to reports `cleared` and then `budget-exhausted`, so a leftover open episode cannot suppress the page.
 A failed send is not retried by the budget.
-The process stays running without re-arming.
+The process stays running without re-arming, including after a healthy watcher and a later exhaustion in the same process.
 A healthy watcher resets the budget count and re-arm eligibility even when the `cleared` report fails.
-A failed `cleared` report is retried at most once per 60 seconds while the marker remains, and it does not block re-arm.
+A failed `cleared` report is retried at most once per 60 seconds while the marker remains, and it does not block re-arm, including after an expired window.
 An expired 7200 second window reports `cleared` and then removes the marker before the budget file.
 A marker with no budget file expires from its `at=` timestamp after the same 7200 seconds.
 A clock that jumps backward, or a `window_start` or marker `at=` at most 7200 seconds ahead of now, keeps the open budget and marker and does not send `cleared`.
@@ -105,6 +105,7 @@ The budget file survives a service relaunch.
 A corrupt budget file is treated as exhausted (`reason=corrupt`), pages once, and idles until the marker expires or a healthy watcher appears, unless a healthy watcher is already present, in which case the file is dropped with no page.
 A save or marker write failure, including a directory at the budget path or the marker path, idles on an in-process hold, pages once per hold, prints at most once per 60 seconds, and clears that hold on a healthy watcher or a process restart.
 A healthy watcher reports `cleared` when that hold had paged.
+A later hold reports `cleared` and then `budget-exhausted`, so a leftover open episode cannot suppress the page.
 A directory at the budget path with a healthy watcher does not hold or page.
 
 When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
