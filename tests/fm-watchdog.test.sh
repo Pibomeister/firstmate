@@ -9116,10 +9116,10 @@ test_input_swallowed_once_ignores_inherited_interval() {
   make_home $'Captain session\n> '
   printf '300\n' > "$H/config/input-swallow-bound"
   sw_stale_activity
-  WD_PASS_INTERVAL=5 WD_RUN_INTERVAL=5 \
+  WD_RUN_INTERVAL=5 \
     FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
     || fail "the inherited pending pass failed"
-  WD_PASS_INTERVAL=5 WD_RUN_INTERVAL=5 \
+  WD_RUN_INTERVAL=5 \
     FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 11 \
     || fail "the inherited empty pass failed"
   assert_present "$(sw_episode)" "an inherited interval of 5 still changed once"
@@ -9169,7 +9169,8 @@ test_input_swallowed_cmd_run_honors_raw_interval() {
     run_wd_sw_cmd_run "$WD" 241 --interval 600
   [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 600 exited $WD_RUN_RC"
   assert_equals 600 "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 600 did not sleep 600"
-  assert_no_grep 'fell back' "$WD_RUN_ERR" "cmd_run --interval 600 fell back the cap"
+  assert_no_grep 'the input-swallowed cap uses interval-secs' "$WD_RUN_ERR" \
+    "cmd_run --interval 600 fell back the cap"
   assert_present "$(sw_episode)" "cmd_run --interval 600 still did not arm at 241s"
   n=$(sw_n sw_rows bound-expired)
   assert_equals 0 "$n" "cmd_run --interval 600 expired inside the bound"
@@ -9194,7 +9195,8 @@ test_input_swallowed_cmd_run_honors_raw_interval() {
     run_wd_sw_cmd_run "$WD" 1 --interval 0
   [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 0 exited $WD_RUN_RC"
   assert_equals 0 "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 0 did not sleep 0"
-  assert_grep 'fell back' "$WD_RUN_ERR" "cmd_run --interval 0 did not fall back the cap"
+  assert_grep 'the input-swallowed cap uses interval-secs' "$WD_RUN_ERR" \
+    "cmd_run --interval 0 did not fall back the cap"
   assert_present "$(sw_episode)" "cmd_run --interval 0 disabled arming"
 
   make_home $'Captain session\n> '
@@ -9206,7 +9208,8 @@ test_input_swallowed_cmd_run_honors_raw_interval() {
     run_wd_sw_cmd_run "$WD" 1 --interval 0.5
   [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 0.5 exited $WD_RUN_RC"
   assert_equals 0.5 "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 0.5 did not sleep 0.5"
-  assert_grep 'fell back' "$WD_RUN_ERR" "cmd_run --interval 0.5 did not fall back the cap"
+  assert_grep 'the input-swallowed cap uses interval-secs' "$WD_RUN_ERR" \
+    "cmd_run --interval 0.5 did not fall back the cap"
   assert_present "$(sw_episode)" "cmd_run --interval 0.5 disabled arming"
 
   make_home $'Captain session\n> '
@@ -9218,7 +9221,8 @@ test_input_swallowed_cmd_run_honors_raw_interval() {
     run_wd_sw_cmd_run "$WD" 1 --interval 30s
   [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run --interval 30s exited $WD_RUN_RC"
   assert_equals 30s "$(cat "$WD_SLEEP_LOG")" "cmd_run --interval 30s did not sleep 30s"
-  assert_grep 'fell back' "$WD_RUN_ERR" "cmd_run --interval 30s did not fall back the cap"
+  assert_grep 'the input-swallowed cap uses interval-secs' "$WD_RUN_ERR" \
+    "cmd_run --interval 30s did not fall back the cap"
   assert_present "$(sw_episode)" "cmd_run --interval 30s disabled arming"
 
   make_home $'Captain session\n> '
@@ -9235,9 +9239,34 @@ test_input_swallowed_cmd_run_honors_raw_interval() {
   FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
     run_wd_sw_cmd_run "$WD" 1 --interval 0.5
   [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run with no bound file exited $WD_RUN_RC"
-  assert_no_grep 'fell back' "$WD_RUN_ERR" \
+  assert_no_grep 'the input-swallowed cap uses interval-secs' "$WD_RUN_ERR" \
     "cmd_run with no bound file still printed a cap fallback"
   pass "cmd_run sleeps the raw --interval and validates only the swallow cap"
+}
+
+test_input_swallowed_bare_run_uses_interval_secs() {
+  make_home $'Captain session\n> ' 'interval-secs=7'
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "bare run pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 1
+  [ "$WD_RUN_RC" -eq 0 ] || fail "bare run at 1s exited $WD_RUN_RC"
+  assert_equals 7 "$(cat "$WD_SLEEP_LOG")" "bare run did not sleep interval-secs"
+  assert_present "$(sw_episode)" "bare run still did not arm a 1s gap"
+
+  make_home $'Captain session\n> ' 'interval-secs=7'
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "bare run stale pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 15
+  [ "$WD_RUN_RC" -eq 0 ] || fail "bare run at 15s exited $WD_RUN_RC"
+  assert_equals 7 "$(cat "$WD_SLEEP_LOG")" "bare run at 15s did not sleep interval-secs"
+  assert_absent "$(sw_episode)" "bare run still armed past twice interval-secs"
+  pass "bare run sleeps interval-secs and the swallow cap follows it"
 }
 
 test_input_swallowed_first_observation_at_2x() {
@@ -10167,10 +10196,10 @@ if old not in t:
     raise SystemExit("inherited interval unset missing")
 p.write_text(t.replace(old, "", 1))
 ')
-  WD_PASS_INTERVAL=5 WD_RUN_INTERVAL=5 \
+  WD_RUN_INTERVAL=5 \
     FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
     run_wd_sw_bin "$patched" 0 || fail "revert inherited pending failed"
-  WD_PASS_INTERVAL=5 WD_RUN_INTERVAL=5 \
+  WD_RUN_INTERVAL=5 \
     FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
     run_wd_sw_bin "$patched" 11 || fail "revert inherited empty failed"
   assert_absent "$(sw_episode)" \
@@ -10487,6 +10516,33 @@ p.write_text(t.replace(old, new, 1))
   n=$(H=$mate sw_n sw_rows turn-started-in-bound)
   assert_equals 0 "$n" "reverting the turn-ended source still closed as in-bound"
 
+  make_home $'Captain session\n> ' 'interval-secs=7'
+  printf '300\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  else
+    sleep_for=$(cfgi interval-secs 120)
+  fi
+"""
+new = """  else
+    sleep_for=$(cfgi interval-secs 120)
+    WD_RUN_INTERVAL=120
+  fi
+"""
+if old not in t:
+    raise SystemExit("bare-run interval-secs cap missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw 0 \
+    || fail "revert bare-run pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$patched" 15
+  assert_present "$(sw_episode)" \
+    "reverting the bare-run cap still refused a 15s gap under interval-secs=7"
+
   pass "each input-swallowed behavior change fails on a patched revert"
 }
 
@@ -10756,6 +10812,7 @@ fm_test_run \
   test_input_swallowed_leading_zero_interval_does_not_abort \
   test_input_swallowed_zero_interval_does_not_disable_arming \
   test_input_swallowed_cmd_run_honors_raw_interval \
+  test_input_swallowed_bare_run_uses_interval_secs \
   test_input_swallowed_first_observation_at_2x \
   test_input_swallowed_late_turn_is_not_in_bound \
   test_input_swallowed_future_accepted_at_is_dropped \

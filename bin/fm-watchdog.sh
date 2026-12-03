@@ -50,51 +50,7 @@
 #                                of the first pass that saw the human-only step still showing.
 #   state/watchdog/input-swallow/<home-basename>-<path-cksum>
 #                                accepted_at, expired_at, last, session, and
-#                                lock_pid for one watched subject (every home
-#                                wd_subjects lists). Written only while that
-#                                home's config/input-swallow-bound is a positive
-#                                integer and config/watchdog mode=act.
-#                                docs/configuration.md owns the file. This
-#                                header owns the episode and the escalate call,
-#                                which never passes --wake. The second expiry
-#                                is one bound after expired_at, not 2x from
-#                                accepted_at. An episode whose session or lock
-#                                pid changes, whose accepted_at is more than
-#                                one bound in the future, whose expired_at
-#                                is later than now, or whose last and
-#                                expired_at disagree, is dropped. A session,
-#                                restart, or gone drop of bound-expired or
-#                                bound-expired-twice reports cleared. A
-#                                future-stamp or disagreement drop does not.
-#                                A pending snapshot older than twice the
-#                                effective pass interval (a 1-6 digit
-#                                run --interval for the swallow cap, else
-#                                interval-secs; sleep still gets --interval
-#                                as written) does not arm. A page needs a
-#                                turn-capable source (transcript mtime,
-#                                busy-state, or turn-ended). Wake-ack and
-#                                session-lock do not count. Backends outside
-#                                orca/herdr/rex/t3code/tern are unknown here.
-#                                Residuals: the bound is measured from the last
-#                                pass stamp, so expiry can fire up to one pass
-#                                interval early, and the bound must be well
-#                                above the pass interval or turn-started-in-bound
-#                                is rarely reported (both states are routine,
-#                                nothing pages). Stale turn evidence newer than
-#                                accepted_at can clear a real swallow (false
-#                                negative only). A scan or a once for another
-#                                home filter between passes can consume the
-#                                pending-to-empty edge (false negative only).
-#                                A failed cleared report or failed episode write
-#                                re-sends the routine report next pass. A leftover
-#                                episode file when the bound file is removed
-#                                revives on re-enable (session, lock, and restart
-#                                drops still apply). Extra clear-without-turn
-#                                shapes that count as accept (Ctrl+C, Esc-Esc,
-#                                local slash commands, a /clear whose new session
-#                                id has not reached .lock-session) are the same
-#                                class as Ctrl+U. A very large interval-secs
-#                                widens the arming window.
+#                                lock_pid for one watched subject.
 #   state/watchdog/last-read     epoch of the last ack-read.
 #   state/night-score/supervisor-gap.tsv  append-only supervisor-gap record of every watched home; docs/watchdog.md owns its rows.
 #   state/night-score/supervisor-activity.tsv  append-only activity-source record of every watched home; docs/watchdog.md owns its rows.
@@ -132,6 +88,46 @@
 #   <watched home>/state/watchdog/health-verdict-undelivered  mapped state and
 #                                send= word when a report did not deliver.
 #
+# Input swallowed:
+#   Off unless config/input-swallow-bound is a positive integer.
+#   Act-mode only.
+#   Dry-run never arms, expires, or pages.
+#   The escalate call never passes --wake.
+#   Composer pending then empty is the accept.
+#   The accept stamp is that previous pending observation.
+#   A page needs a turn from transcript mtime, busy-state, or turn-ended.
+#   Wake-ack and session-lock do not count.
+#   Backends outside orca, herdr, rex, t3code, and tern are unknown here.
+#   The second expiry is one bound after expired_at, not twice the bound from accept.
+#   Drop the episode when its session or lock pid changes.
+#   Drop it when the session is gone or this pass restarted that subject.
+#   Drop it when accepted_at is more than one bound in the future.
+#   Drop it when expired_at is later than now.
+#   Drop it when last and expired_at disagree.
+#   Drop it when an epoch field is malformed.
+#   A session, restart, or gone drop of bound-expired or bound-expired-twice reports cleared.
+#   A future-stamp, disagreement, or malformed-epoch drop does not.
+#   A pending snapshot older than twice the effective pass interval does not arm.
+#   That interval is a 1-6 digit run --interval for the swallow cap, else interval-secs.
+#   Sleep still gets --interval as written.
+#   A failed cleared report is re-sent next pass only on the turn-seen path.
+#   A drop from a session change, lock-pid change, restart, or gone session removes the episode even if the cleared report fails.
+#   A failed episode write re-sends the routine report next pass.
+#   The bound is measured from the last pass stamp.
+#   Expiry can fire up to one pass interval early.
+#   The bound must be well above the pass interval or turn-started-in-bound is rarely reported.
+#   Both of those states are routine.
+#   Nothing pages.
+#   Stale turn evidence newer than accepted_at can clear a real swallow.
+#   That miss is a false negative only.
+#   A scan or a once for another home filter between passes can consume the pending-to-empty edge.
+#   That miss is a false negative only.
+#   A leftover episode file when the bound file is removed revives on re-enable.
+#   Session, lock, and restart drops still apply then.
+#   Extra clear-without-turn shapes that count as accept are Ctrl+C, Esc-Esc, local slash commands, and a /clear whose new session id has not reached .lock-session.
+#   Those are the same class as Ctrl+U.
+#   A very large interval-secs widens the arming window.
+#
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
 # FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane,
 # FM_WD_TEST_TURN replaces the turn-running verdict (1, 0, or unknown),
@@ -142,6 +138,7 @@
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
+# An inherited WD_RUN_INTERVAL must not override the cap set by cmd_run.
 unset WD_RUN_INTERVAL
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -3737,7 +3734,7 @@ cmd_run() {
     else
       O_HOME=$OWNER_HOME
       if [ -n "$(wd_input_swallow_bound)" ]; then
-        echo "fm-watchdog: input-swallowed cap fell back" >&2
+        echo "fm-watchdog: --interval is not a 1-6 digit integer; the input-swallowed cap uses interval-secs" >&2
       fi
     fi
   else
