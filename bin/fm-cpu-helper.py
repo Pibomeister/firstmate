@@ -8,6 +8,7 @@ using Python 3 stdlib only, with zero external dependencies.
 
 import base64
 import datetime
+import importlib.util
 import json
 import math
 import os
@@ -485,6 +486,132 @@ def parse_backlog(backlog_path: str, snapshot_today: str, snapshot_now: str, age
                 rec["hold_reason"] = _bl_decode_hold_reason(rec["hold_reason"])
 
     return {"path": backlog_path, "present": True, "records": records}
+
+
+def _tmux_target_in_panes(target: str, pane_lines: list) -> bool:
+    for ln in pane_lines:
+        parts = ln.split("|")
+        if len(parts) < 6:
+            continue
+        sess, wid, widx, wname, pid, pidx = parts[:6]
+        if target in (
+            pid,
+            f"{sess}:{wname}",
+            f"{sess}:{widx}",
+            f"{sess}:{wid}",
+            f"{sess}:{wname}.{pidx}",
+            f"{sess}:{widx}.{pidx}",
+        ):
+            return True
+    return False
+
+
+def cmd_snapshot_prep(args: list) -> int:
+    if len(args) != 1:
+        return 2
+    with open(args[0], "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+
+    bl = parse_backlog(
+        cfg["backlog_path"], cfg["today"], cfg["now"], int(cfg["age_days"])
+    )
+    _atomic_write_private(
+        cfg["out_backlog"], json.dumps(bl, ensure_ascii=False, separators=(",", ":")) + "\n"
+    )
+
+    out_git = cfg.get("out_git") or ""
+    if out_git:
+        packed_cache = {}
+        lines = []
+        seen = set()
+        for wt in cfg.get("worktrees") or []:
+            if not wt or wt in seen or not os.path.isdir(wt):
+                continue
+            seen.add(wt)
+            info = read_worktree_git(wt, "", packed_cache, with_push=False)
+            b = info["branch"].replace("\t", " ").replace("\n", "")
+            h = info["head_sha"].replace("\t", " ").replace("\n", "")
+            if h or b:
+                lines.append(f"{wt}\t{b}\t{h}\n")
+        _atomic_write_private(out_git, "".join(lines))
+
+    nm_cfg = cfg.get("nm_batch")
+    nm_out_dir = ""
+    if nm_cfg and nm_cfg.get("lines") and nm_cfg.get("script") and os.path.isfile(nm_cfg["script"]):
+        try:
+            spec = importlib.util.spec_from_file_location("_fm_nm_snap_mod", nm_cfg["script"])
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            nm_out_dir = nm_cfg["out_dir"]
+            mod.run_batch_lines(
+                nm_cfg["lines"],
+                nm_cfg["snapshot_file"],
+                int(nm_cfg["schema_ver"]),
+                int(nm_cfg["user_ver"]),
+                float(nm_cfg["ttl"]),
+                nm_out_dir,
+            )
+        except Exception:
+            nm_out_dir = ""
+
+    tmux_cfg = cfg.get("tmux")
+    if tmux_cfg and tmux_cfg.get("out_panes"):
+        ep_timeout = float(tmux_cfg.get("endpoint_timeout") or 2)
+        pane_timeout = float(tmux_cfg.get("pane_timeout") or 3)
+        try:
+            p = subprocess.run(
+                [
+                    "tmux", "list-panes", "-a", "-F",
+                    "#{session_name}|#{window_id}|#{window_index}|#{window_name}|#{pane_id}|#{pane_index}",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=ep_timeout,
+                check=False,
+            )
+            pane_lines = [ln for ln in p.stdout.splitlines() if ln] if p.returncode == 0 else []
+            if pane_lines and pane_lines[0].count("|") >= 5:
+                _atomic_write_private(tmux_cfg["out_panes"], "\n".join(pane_lines) + "\n")
+                tail_dir = tmux_cfg.get("tail40_dir") or ""
+                targets = tmux_cfg.get("targets") or []
+                if tail_dir and targets:
+                    os.makedirs(tail_dir, mode=0o700, exist_ok=True)
+                    os.chmod(tail_dir, 0o700)
+                    for item in targets:
+                        tid = item.get("id") or ""
+                        tgt = item.get("target") or ""
+                        if not tid or not tgt or not _tmux_target_in_panes(tgt, pane_lines):
+                            continue
+                        # Skip pane tail capture if nm-batch already selected a run for this ship task
+                        if nm_out_dir:
+                            sel_p = os.path.join(nm_out_dir, f"{tid}.select")
+                            if os.path.isfile(sel_p):
+                                try:
+                                    with open(sel_p, "r", encoding="utf-8") as sfh:
+                                        sel_val = sfh.read().strip()
+                                    if sel_val.startswith("selected|"):
+                                        continue
+                                except OSError:
+                                    pass
+                        try:
+                            cp = subprocess.run(
+                                ["tmux", "capture-pane", "-p", "-t", tgt, "-S", "-40"],
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,
+                                text=True,
+                                timeout=pane_timeout,
+                                check=False,
+                            )
+                            if cp.returncode == 0:
+                                _atomic_write_private(os.path.join(tail_dir, f"{tid}.tail40"), cp.stdout)
+                                _atomic_write_private(os.path.join(tail_dir, f"{tid}.tail40.target"), tgt)
+                                _atomic_write_private(os.path.join(tail_dir, f"{tid}.tail40.ok"), "1\n")
+                        except Exception:
+                            continue
+        except Exception:
+            pass
+    return 0
 
 
 def cmd_snapshot_init(args: list) -> int:
@@ -1409,6 +1536,8 @@ def main() -> int:
     if len(sys.argv) < 2:
         return 2
     sub = sys.argv[1]
+    if sub == "snapshot-prep":
+        return cmd_snapshot_prep(sys.argv[2:])
     if sub == "snapshot-init":
         return cmd_snapshot_init(sys.argv[2:])
     if sub == "git-batch":

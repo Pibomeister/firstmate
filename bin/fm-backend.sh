@@ -610,25 +610,37 @@ fm_meta_get_into() {  # <out-var> <meta-file> <key>
 
 # fm_backend_of_meta: the backend recorded in <meta-file>, defaulting to
 # `tmux` when the field is absent - the P1 compatibility contract.
+fm_backend_of_meta_into() {  # <out-var> <meta-file>
+  local __fm_bom_v=''
+  fm_meta_get_into __fm_bom_v "$2" backend
+  printf -v "$1" '%s' "${__fm_bom_v:-tmux}"
+}
+
 fm_backend_of_meta() {  # <meta-file>
-  local v
-  v=$(fm_meta_get "$1" backend)
-  printf '%s' "${v:-tmux}"
+  local __fm_bom_out=''
+  fm_backend_of_meta_into __fm_bom_out "$1"
+  printf '%s' "$__fm_bom_out"
+}
+
+fm_backend_target_of_meta_into() {  # <out-var> <meta-file> [<known-backend>]
+  local __fm_btm_out=$1 __fm_btm_meta=$2 __fm_btm_be=${3:-} __fm_btm_val=''
+  [ -n "$__fm_btm_be" ] || fm_backend_of_meta_into __fm_btm_be "$__fm_btm_meta"
+  if [ "$__fm_btm_be" = orca ]; then
+    fm_meta_get_into __fm_btm_val "$__fm_btm_meta" terminal
+    if [ -n "$__fm_btm_val" ]; then printf -v "$__fm_btm_out" '%s' "$__fm_btm_val"; return 0; fi
+  fi
+  if [ "$__fm_btm_be" = t3code ]; then
+    fm_meta_get_into __fm_btm_val "$__fm_btm_meta" t3_thread_id
+    if [ -n "$__fm_btm_val" ]; then printf -v "$__fm_btm_out" '%s' "$__fm_btm_val"; return 0; fi
+  fi
+  fm_meta_get_into __fm_btm_val "$__fm_btm_meta" window
+  printf -v "$__fm_btm_out" '%s' "$__fm_btm_val"
 }
 
 fm_backend_target_of_meta() {  # <meta-file>
-  local meta=$1 backend terminal window
-  backend=$(fm_backend_of_meta "$meta")
-  if [ "$backend" = orca ]; then
-    terminal=$(fm_meta_get "$meta" terminal)
-    [ -n "$terminal" ] && { printf '%s' "$terminal"; return 0; }
-  fi
-  if [ "$backend" = t3code ]; then
-    terminal=$(fm_meta_get "$meta" t3_thread_id)
-    [ -n "$terminal" ] && { printf '%s' "$terminal"; return 0; }
-  fi
-  window=$(fm_meta_get "$meta" window)
-  [ -n "$window" ] && printf '%s' "$window"
+  local __fm_btm_res=''
+  fm_backend_target_of_meta_into __fm_btm_res "$1"
+  [ -n "$__fm_btm_res" ] && printf '%s' "$__fm_btm_res"
 }
 
 # fm_backend_validate_task_endpoint: validate a task cleanup record entirely

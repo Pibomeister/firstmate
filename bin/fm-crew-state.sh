@@ -503,8 +503,15 @@ pane_readable() {  # <target>
 crew_busy_verdict() {  # <target>
   local tail40
   if [ "$TASK_BACKEND" = tmux ]; then
-    tail40=$(fm_run_timed_cmd "$PANE_TIMEOUT" \
-      tmux capture-pane -p -t "$1" -S -40 2>/dev/null) || tail40=''
+    if [ -n "${FM_TMUX_TAIL40_PRELOAD_DIR:-}" ] \
+      && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.ok" ] \
+      && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target" ] \
+      && [ "$(< "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target")" = "$1" ]; then
+      tail40=$(< "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40")
+    else
+      tail40=$(fm_run_timed_cmd "$PANE_TIMEOUT" \
+        tmux capture-pane -p -t "$1" -S -40 2>/dev/null) || tail40=''
+    fi
   else
     tail40=$(fm_run_timed_fn "$PANE_TIMEOUT" \
       fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
@@ -785,6 +792,7 @@ nm_status_text() {
 }
 nm_parked_duration() {
   local line dur
+  case "$RUN_OUT" in *awaiting_agent:*) ;; *) return 0 ;; esac
   line=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_AWAITING_AGENT_RE" | head -1 || true)
   dur=$(printf '%s' "$line" | sed -n 's/.*parked[[:space:]][[:space:]]*\([0-9][0-9A-Za-z]*\).*/\1/p')
   case "$dur" in ''|*[!0-9A-Za-z]*) return 0 ;; esac
@@ -1103,14 +1111,14 @@ nm_ci_checks_state() {
   run_id=$(strip_quotes "$(nm_field id)")
   [ -n "$run_id" ] || { printf 'unknown'; return; }
   if [ "${NM_SNAPSHOT_ACTIVE:-0}" = 1 ] && [ "$run_id" = "${NM_SNAPSHOT_SELECTED_ID:-}" ] && [ -n "${NM_SNAPSHOT_CI_LOG:-}" ]; then
-    ci_log=$NM_SNAPSHOT_CI_LOG
+    marker=$NM_SNAPSHOT_CI_LOG
   else
     ci_log=$(nm_run axi logs --step ci --run "$run_id" --full) || true
+    [ -n "$ci_log" ] || { printf 'unknown'; return; }
+    marker=$(printf '%s\n' "$ci_log" \
+      | grep -E 'CI checks passed|repository declares no CI \(no_ci: true\)|no CI checks reported - still monitoring|no CI checks reported yet|checks failed|issues detected|CI checks running' \
+      | tail -1)
   fi
-  [ -n "$ci_log" ] || { printf 'unknown'; return; }
-  marker=$(printf '%s\n' "$ci_log" \
-    | grep -E 'CI checks passed|repository declares no CI \(no_ci: true\)|no CI checks reported - still monitoring|no CI checks reported yet|checks failed|issues detected|CI checks running' \
-    | tail -1)
   case "$marker" in
     *"repository declares no CI (no_ci: true)"*) printf 'no-checks' ;;
     *"checks passed"*) printf 'green' ;;

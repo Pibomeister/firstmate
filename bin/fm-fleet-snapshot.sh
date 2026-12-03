@@ -549,20 +549,27 @@ bool_json() {
   if [ "$1" = 1 ]; then printf 'true'; else printf 'false'; fi
 }
 
-snapshot_json_str() {  # <string> -> JSON-quoted string (Bash 3.2 safe)
-  local LC_ALL=C s=$1
-  case "$s" in
+snapshot_json_str_into() {  # <out-var> <string> -> JSON-quoted string (Bash 3.2 safe)
+  local LC_ALL=C __sjs_out=$1 __sjs_s=$2
+  case "$__sjs_s" in
     *[$'\x01'-$'\x08'$'\x0b'$'\x0c'$'\x0e'-$'\x1f']*)
-      jq -Rn --arg s "$s" '$s'
+      __sjs_s=$(jq -Rn --arg s "$__sjs_s" '$s')
+      printf -v "$__sjs_out" '%s' "$__sjs_s"
       return
       ;;
   esac
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  s=${s//$'\n'/\\n}
-  s=${s//$'\r'/\\r}
-  s=${s//$'\t'/\\t}
-  printf '"%s"' "$s"
+  __sjs_s=${__sjs_s//\\/\\\\}
+  __sjs_s=${__sjs_s//\"/\\\"}
+  __sjs_s=${__sjs_s//$'\n'/\\n}
+  __sjs_s=${__sjs_s//$'\r'/\\r}
+  __sjs_s=${__sjs_s//$'\t'/\\t}
+  printf -v "$__sjs_out" '"%s"' "$__sjs_s"
+}
+
+snapshot_json_str() {  # <string> -> JSON-quoted string (Bash 3.2 safe)
+  local __sjs_val=''
+  snapshot_json_str_into __sjs_val "$1"
+  printf '%s' "$__sjs_val"
 }
 
 path_present_json() {  # <contract-path> [<observed-path>]
@@ -596,9 +603,11 @@ last_nonempty_line() {  # <file>
 # A local read that hits the bound folds to state unknown.
 SNAPSHOT_CREW_STATE_LOADED=0
 SNAPSHOT_TMUX_PANES_FILE=
+SNAPSHOT_TMUX_TAIL40_DIR=
 SNAPSHOT_GIT_PRELOAD_FILE=
 crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
   local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
+  local js_state='' js_source='' js_detail='' js_raw=''
   if [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 1 ]; then
     local _cs_nm_t=${FM_CREW_STATE_NM_TIMEOUT:-10} _cs_pane_t=${FM_CREW_STATE_PANE_TIMEOUT:-3}
     case "$_cs_nm_t" in ''|*[!0-9]*) _cs_nm_t=10 ;; esac
@@ -606,23 +615,22 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
     [ "$_cs_nm_t" -le "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" ] || _cs_nm_t=$FM_SNAPSHOT_CREW_STATE_TIMEOUT
     [ "$_cs_pane_t" -le "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" ] || _cs_pane_t=$FM_SNAPSHOT_CREW_STATE_TIMEOUT
     raw=$(
-      (
-        FM_ROOT_OVERRIDE="$FM_ROOT" \
-        FM_HOME="$FM_HOME" \
-        FM_STATE_OVERRIDE="$STATE" \
-        FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
-        FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
-        FM_DATA_OVERRIDE="$DATA" \
-        FM_PROJECTS_OVERRIDE="$PROJECTS" \
-        FM_CONFIG_OVERRIDE="$CONFIG" \
-        FM_CREW_STATE_NM_TIMEOUT="$_cs_nm_t" \
-        FM_CREW_STATE_PANE_TIMEOUT="$_cs_pane_t" \
-        FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
-        FM_NM_PRELOADED_KEY="$id" \
-        FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
-        FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
-        fm_crew_state_exec "$id"
-      ) 2>/dev/null || true
+      FM_ROOT_OVERRIDE="$FM_ROOT" \
+      FM_HOME="$FM_HOME" \
+      FM_STATE_OVERRIDE="$STATE" \
+      FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
+      FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+      FM_DATA_OVERRIDE="$DATA" \
+      FM_PROJECTS_OVERRIDE="$PROJECTS" \
+      FM_CONFIG_OVERRIDE="$CONFIG" \
+      FM_CREW_STATE_NM_TIMEOUT="$_cs_nm_t" \
+      FM_CREW_STATE_PANE_TIMEOUT="$_cs_pane_t" \
+      FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
+      FM_NM_PRELOADED_KEY="$id" \
+      FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
+      FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
+      FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
+      fm_crew_state_exec "$id" 2>/dev/null || true
     )
   else
     raw=$(
@@ -638,6 +646,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
         FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
         FM_NM_PRELOADED_KEY="$id" \
         FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
+        FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
         FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
         "$SCRIPT_DIR/fm-crew-state.sh" "$id" 2>/dev/null || true
     )
@@ -658,27 +667,43 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       esac
       ;;
   esac
+  snapshot_json_str_into js_state "$state"
+  snapshot_json_str_into js_source "$source"
+  snapshot_json_str_into js_detail "$detail"
+  snapshot_json_str_into js_raw "$raw"
   printf '{"state":%s,"source":%s,"detail":%s,"raw":%s}\n' \
-    "$(snapshot_json_str "$state")" "$(snapshot_json_str "$source")" \
-    "$(snapshot_json_str "$detail")" "$(snapshot_json_str "$raw")"
+    "$js_state" "$js_source" "$js_detail" "$js_raw"
+}
+
+status_event_json_into() {  # <out-var> <observed-status-log> [<contract-path>]
+  local __sej_out=$1 __sej_log=$2 __sej_path=${3:-$2} __sej_present=false __sej_raw='' __sej_verb='' __sej_note='' __sej_epoch=null __sej_age=null __sej_line
+  local __sej_jp='' __sej_jv='' __sej_jn='' __sej_jr=''
+  if [ -f "$__sej_log" ]; then
+    __sej_present=true
+    while IFS= read -r __sej_line || [ -n "$__sej_line" ]; do
+      case "$__sej_line" in
+        *[![:space:]]*) __sej_raw=$__sej_line ;;
+      esac
+    done < "$__sej_log"
+    status_line_verb "$__sej_raw" __sej_verb
+    status_line_note "$__sej_raw" __sej_note
+    status_line_at_epoch "$__sej_raw" __sej_epoch || __sej_epoch=null
+    if [ "$__sej_epoch" != null ] && [ "$__sej_epoch" -le "$SNAPSHOT_EPOCH" ]; then
+      __sej_age=$((SNAPSHOT_EPOCH - __sej_epoch))
+    fi
+  fi
+  snapshot_json_str_into __sej_jp "$__sej_path"
+  snapshot_json_str_into __sej_jv "$__sej_verb"
+  snapshot_json_str_into __sej_jn "$__sej_note"
+  snapshot_json_str_into __sej_jr "$__sej_raw"
+  printf -v "$__sej_out" '{"path":%s,"present":%s,"kind":"event_history","last_event":{"state":%s,"note":%s,"raw":%s,"age_seconds":%s}}' \
+    "$__sej_jp" "$__sej_present" "$__sej_jv" "$__sej_jn" "$__sej_jr" "$__sej_age"
 }
 
 status_event_json() {  # <observed-status-log> [<contract-path>]
-  local log=$1 path=${2:-$1} present=false raw='' verb='' note='' epoch=null age=null
-  if [ -f "$log" ]; then
-    present=true
-    raw=$(last_nonempty_line "$log" || true)
-    status_line_verb "$raw" verb
-    status_line_note "$raw" note
-    status_line_at_epoch "$raw" epoch || epoch=null
-    if [ "$epoch" != null ] && [ "$epoch" -le "$SNAPSHOT_EPOCH" ]; then
-      age=$((SNAPSHOT_EPOCH - epoch))
-    fi
-  fi
-  printf '{"path":%s,"present":%s,"kind":"event_history","last_event":{"state":%s,"note":%s,"raw":%s,"age_seconds":%s}}\n' \
-    "$(snapshot_json_str "$path")" "$present" \
-    "$(snapshot_json_str "$verb")" "$(snapshot_json_str "$note")" \
-    "$(snapshot_json_str "$raw")" "$age"
+  local __sej_val=''
+  status_event_json_into __sej_val "$1" "${2:-$1}"
+  printf '%s\n' "$__sej_val"
 }
 
 first_pr_url_in_file() {  # <file>
@@ -1017,8 +1042,8 @@ prefetch_task_observations() {  # <meta> <id>
     crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
     current_pid=$!
     fm_meta_get_into kind "$meta" kind
-    backend=$(fm_backend_of_meta "$meta")
-    target=$(fm_backend_target_of_meta "$meta")
+    fm_backend_of_meta_into backend "$meta"
+    fm_backend_target_of_meta_into target "$meta" "$backend"
     if [ -n "$target" ]; then
       if [ "$backend" = tmux ] && [ "$kind" != secondmate ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
         local _pre_rc=0
@@ -1069,6 +1094,7 @@ EOF_PROBE
 }
 
 SNAPSHOT_NM_BATCH_DIR=
+SNAPSHOT_PRE_NM_BATCH_DIR=
 snapshot_preload_nm_batch() {
   local idx=0 meta id kind wt branch remote db_path batch_in='' runs_limit
   SNAPSHOT_NM_BATCH_DIR=
@@ -1076,6 +1102,27 @@ snapshot_preload_nm_batch() {
   fm_nm_snapshot_ttl_positive || return 0
   [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
   [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
+  if [ -n "$SNAPSHOT_PRE_NM_BATCH_DIR" ] && [ -d "$SNAPSHOT_PRE_NM_BATCH_DIR" ]; then
+    local pre_ok=1
+    while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+      meta=${SNAPSHOT_TASK_METAS[idx]}
+      snapshot_meta_id_into id "$meta"
+      fm_meta_get_into kind "$meta" kind
+      [ -n "$kind" ] || kind=ship
+      fm_meta_get_into remote "$meta" remote_host
+      fm_meta_get_into wt "$meta" worktree
+      fm_meta_get_into branch "$meta" branch
+      if [ "$kind" = ship ] && [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
+        if [ ! -f "$SNAPSHOT_PRE_NM_BATCH_DIR/$id.ok" ]; then pre_ok=0; break; fi
+      fi
+      idx=$((idx + 1))
+    done
+    if [ "$pre_ok" -eq 1 ]; then
+      SNAPSHOT_NM_BATCH_DIR=$SNAPSHOT_PRE_NM_BATCH_DIR
+      return 0
+    fi
+    idx=0
+  fi
   runs_limit=${FM_CREW_STATE_RUNS_LIMIT:-200}
   case "$runs_limit" in ''|*[!0-9]*) runs_limit=200 ;; esac
   while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
@@ -1104,14 +1151,22 @@ snapshot_preload_nm_batch() {
   fm_nm_snapshot_preload_batch "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" "$STATE" "$SNAPSHOT_NM_BATCH_DIR" <<< "$batch_in"
 }
 
+SNAPSHOT_PRE_TMUX_PANES_FILE=
+SNAPSHOT_PRE_TMUX_TAIL40_DIR=
 snapshot_preload_tmux_panes() {
   local idx=0 meta remote backend need_tmux=0 out_file="$SNAPSHOT_TASK_DIR/tmux-panes.list"
   SNAPSHOT_TMUX_PANES_FILE=
+  SNAPSHOT_TMUX_TAIL40_DIR=
+  if [ -n "$SNAPSHOT_PRE_TMUX_PANES_FILE" ] && [ -f "$SNAPSHOT_PRE_TMUX_PANES_FILE" ]; then
+    SNAPSHOT_TMUX_PANES_FILE=$SNAPSHOT_PRE_TMUX_PANES_FILE
+    [ -z "$SNAPSHOT_PRE_TMUX_TAIL40_DIR" ] || [ ! -d "$SNAPSHOT_PRE_TMUX_TAIL40_DIR" ] || SNAPSHOT_TMUX_TAIL40_DIR=$SNAPSHOT_PRE_TMUX_TAIL40_DIR
+    return 0
+  fi
   while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[idx]}
     fm_meta_get_into remote "$meta" remote_host
     if [ -z "$remote" ]; then
-      backend=$(fm_backend_of_meta "$meta")
+      fm_backend_of_meta_into backend "$meta"
       if [ "$backend" = tmux ]; then
         need_tmux=1
         break
@@ -1454,11 +1509,15 @@ task_row_json() {  # <captured-meta>
 # deterministic.
 write_tasks_manifest() {  # <manifest-path>
   local manifest=$1 meta id index=0
-  local kind remote_host backend target status_log event_json open_decisions_tsv sep=''
+  local kind='' remote_host='' backend='' target='' status_log event_json='' open_decisions_tsv='' sep=''
+  local js_state='' js_data='' js_tdir='' js_now='' js_id='' js_meta='' js_be='' js_tgt='' js_od=''
+  snapshot_json_str_into js_state "$STATE"
+  snapshot_json_str_into js_data "$DATA"
+  snapshot_json_str_into js_tdir "$SNAPSHOT_TASK_DIR"
+  snapshot_json_str_into js_now "$SNAPSHOT_NOW"
   {
     printf '{"state":%s,"data":%s,"task_dir":%s,"observed_at":%s,"tasks":[' \
-      "$(snapshot_json_str "$STATE")" "$(snapshot_json_str "$DATA")" \
-      "$(snapshot_json_str "$SNAPSHOT_TASK_DIR")" "$(snapshot_json_str "$SNAPSHOT_NOW")"
+      "$js_state" "$js_data" "$js_tdir" "$js_now"
     while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
       meta=${SNAPSHOT_TASK_METAS[index]}
       index=$((index + 1))
@@ -1471,16 +1530,19 @@ write_tasks_manifest() {  # <manifest-path>
         [ -n "$backend" ] || backend=unknown
         fm_meta_get_into target "$meta" remote_target
       else
-        backend=$(fm_backend_of_meta "$meta")
-        target=$(fm_backend_target_of_meta "$meta")
+        fm_backend_of_meta_into backend "$meta"
+        fm_backend_target_of_meta_into target "$meta" "$backend"
       fi
       status_log="$SNAPSHOT_TASK_DIR/$id.status"
-      event_json=$(status_event_json "$status_log" "$STATE/$id.status")
-      open_decisions_tsv=$(status_open_decisions "$status_log" "$kind")
+      status_event_json_into event_json "$status_log" "$STATE/$id.status"
+      status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
+      snapshot_json_str_into js_id "$id"
+      snapshot_json_str_into js_meta "$meta"
+      snapshot_json_str_into js_be "$backend"
+      snapshot_json_str_into js_tgt "$target"
+      snapshot_json_str_into js_od "$open_decisions_tsv"
       printf '%s{"id":%s,"captured_meta":%s,"backend":%s,"target":%s,"event":%s,"open_decisions_tsv":%s}' \
-        "$sep" "$(snapshot_json_str "$id")" "$(snapshot_json_str "$meta")" \
-        "$(snapshot_json_str "$backend")" "$(snapshot_json_str "$target")" \
-        "$event_json" "$(snapshot_json_str "$open_decisions_tsv")"
+        "$sep" "$js_id" "$js_meta" "$js_be" "$js_tgt" "$event_json" "$js_od"
       sep=','
     done
     printf ']}\n'
@@ -2613,26 +2675,94 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
       _backlog_inited=1
     fi
   else
-    _init_wts=()
-    _init_rem=''
-    _init_wt=''
+    _prep_cfg="$JSON_TRANSPORT_DIR/prep-cfg.json"
+    _pre_git="$JSON_TRANSPORT_DIR/git-heads.tsv"
+    _pre_panes="$JSON_TRANSPORT_DIR/tmux-panes.list"
+    _pre_tail_dir="$JSON_TRANSPORT_DIR/tmux-tail40"
+    _pre_nm_dir=''
+    if [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] \
+      && fm_nm_snapshot_ttl_positive \
+      && [ ! -f "$CONFIG/nm-home-resolver" ] \
+      && [ -r "${FM_NM_SNAPSHOT_PY:-}" ]; then
+      if [ -n "${FM_NM_BATCH_OUT_DIR:-}" ] && [ ! -L "$FM_NM_BATCH_OUT_DIR" ]; then
+        _pre_nm_dir=$FM_NM_BATCH_OUT_DIR
+      else
+        _pre_nm_dir="$JSON_TRANSPORT_DIR/nm-batch"
+      fi
+    fi
+    _pre_runs_limit=${FM_CREW_STATE_RUNS_LIMIT:-200}
+    case "$_pre_runs_limit" in ''|*[!0-9]*) _pre_runs_limit=200 ;; esac
+    _pre_pane_t=${FM_CREW_STATE_PANE_TIMEOUT:-3}
+    case "$_pre_pane_t" in ''|*[!0-9]*|0) _pre_pane_t=3 ;; esac
+    [ "$_pre_pane_t" -le "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" ] || _pre_pane_t=$FM_SNAPSHOT_CREW_STATE_TIMEOUT
+    _wt_json='' _wt_sep=''
+    _nm_lines_json='' _nm_sep=''
+    _tmux_tgts_json='' _tmux_sep=''
+    _need_pre_tmux=0
+    _init_rem='' _init_wt='' _init_id='' _init_kind='' _init_br='' _init_be='' _init_tgt='' _js_tmp='' _js_tmp2=''
     for _init_meta in "$STATE"/*.meta; do
       [ -f "$_init_meta" ] || continue
+      snapshot_meta_id_into _init_id "$_init_meta"
       fm_meta_get_into _init_rem "$_init_meta" remote_host
-      if [ -z "$_init_rem" ]; then
-        fm_meta_get_into _init_wt "$_init_meta" worktree
-        if [ -n "$_init_wt" ] && [ -d "$_init_wt" ]; then
-          _init_wts[${#_init_wts[@]}]=$_init_wt
+      [ -z "$_init_rem" ] || continue
+      fm_meta_get_into _init_kind "$_init_meta" kind
+      [ -n "$_init_kind" ] || _init_kind=ship
+      fm_meta_get_into _init_wt "$_init_meta" worktree
+      fm_meta_get_into _init_br "$_init_meta" branch
+      if [ -n "$_init_wt" ] && [ -d "$_init_wt" ]; then
+        snapshot_json_str_into _js_tmp "$_init_wt"
+        _wt_json="${_wt_json}${_wt_sep}${_js_tmp}"
+        _wt_sep=','
+        if [ -n "$_pre_nm_dir" ] && [ "$_init_kind" = ship ] && [ -n "$_init_br" ]; then
+          _init_db=$(fm_nm_state_db "$_init_wt")
+          if [ -f "$_init_db" ] && [ -r "$_init_db" ]; then
+            snapshot_json_str_into _js_tmp "${_init_id}	${_init_wt}	${_init_br}	${_init_db}	${_pre_runs_limit}"
+            _nm_lines_json="${_nm_lines_json}${_nm_sep}${_js_tmp}"
+            _nm_sep=','
+          fi
+        fi
+      fi
+      fm_backend_of_meta_into _init_be "$_init_meta"
+      if [ "$_init_be" = tmux ]; then
+        _need_pre_tmux=1
+        fm_backend_target_of_meta_into _init_tgt "$_init_meta" "$_init_be"
+        if [ -n "$_init_tgt" ]; then
+          snapshot_json_str_into _js_tmp "$_init_id"
+          snapshot_json_str_into _js_tmp2 "$_init_tgt"
+          _tmux_tgts_json="${_tmux_tgts_json}${_tmux_sep}{\"id\":${_js_tmp},\"target\":${_js_tmp2}}"
+          _tmux_sep=','
         fi
       fi
     done
-    _pre_git="$JSON_TRANSPORT_DIR/git-heads.tsv"
-    if python3 "$SCRIPT_DIR/fm-cpu-helper.py" snapshot-init \
-        "$BACKLOG" "$SNAPSHOT_TODAY" "$SNAPSHOT_NOW" "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" \
-        "$BACKLOG_JSON_FILE" "$_pre_git" ${_init_wts[@]+"${_init_wts[@]}"} 2>/dev/null \
+    _js_bl='' _js_td='' _js_nw='' _js_ob='' _js_og='' _js_nm_sc='' _js_nm_sf='' _js_nm_od='' _js_tp='' _js_tt=''
+    snapshot_json_str_into _js_bl "$BACKLOG"
+    snapshot_json_str_into _js_td "$SNAPSHOT_TODAY"
+    snapshot_json_str_into _js_nw "$SNAPSHOT_NOW"
+    snapshot_json_str_into _js_ob "$BACKLOG_JSON_FILE"
+    snapshot_json_str_into _js_og "$_pre_git"
+    _nm_block='null'
+    if [ -n "$_nm_lines_json" ]; then
+      snapshot_json_str_into _js_nm_sc "$FM_NM_SNAPSHOT_PY"
+      snapshot_json_str_into _js_nm_sf "$(fm_nm_status_snapshot_path "$STATE")"
+      snapshot_json_str_into _js_nm_od "$_pre_nm_dir"
+      _nm_block="{\"script\":${_js_nm_sc},\"snapshot_file\":${_js_nm_sf},\"schema_ver\":${FM_NM_SNAPSHOT_SCHEMA_VERSION},\"user_ver\":${FM_NM_SQLITE_USER_VERSION},\"ttl\":${FM_NM_SNAPSHOT_TTL},\"out_dir\":${_js_nm_od},\"lines\":[${_nm_lines_json}]}"
+    fi
+    _tmux_block='null'
+    if [ "$_need_pre_tmux" -eq 1 ]; then
+      snapshot_json_str_into _js_tp "$_pre_panes"
+      snapshot_json_str_into _js_tt "$_pre_tail_dir"
+      _tmux_block="{\"out_panes\":${_js_tp},\"tail40_dir\":${_js_tt},\"endpoint_timeout\":${FM_SNAPSHOT_ENDPOINT_TIMEOUT},\"pane_timeout\":${_pre_pane_t},\"targets\":[${_tmux_tgts_json}]}"
+    fi
+    printf '{"backlog_path":%s,"today":%s,"now":%s,"age_days":%d,"out_backlog":%s,"out_git":%s,"worktrees":[%s],"nm_batch":%s,"tmux":%s}\n' \
+      "$_js_bl" "$_js_td" "$_js_nw" "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" \
+      "$_js_ob" "$_js_og" "$_wt_json" "$_nm_block" "$_tmux_block" > "$_prep_cfg"
+    if python3 "$SCRIPT_DIR/fm-cpu-helper.py" snapshot-prep "$_prep_cfg" 2>/dev/null \
         && [ -f "$BACKLOG_JSON_FILE" ]; then
       _backlog_inited=1
       [ ! -f "$_pre_git" ] || SNAPSHOT_PRE_GIT_FILE=$_pre_git
+      [ -z "$_pre_nm_dir" ] || [ ! -d "$_pre_nm_dir" ] || SNAPSHOT_PRE_NM_BATCH_DIR=$_pre_nm_dir
+      [ ! -f "$_pre_panes" ] || SNAPSHOT_PRE_TMUX_PANES_FILE=$_pre_panes
+      [ ! -d "$_pre_tail_dir" ] || SNAPSHOT_PRE_TMUX_TAIL40_DIR=$_pre_tail_dir
     fi
   fi
 fi
@@ -2642,7 +2772,8 @@ if [ "$_backlog_inited" -eq 0 ]; then
     || { echo "fm-fleet-snapshot: temporary backlog file write failed" >&2; exit 1; }
 fi
 contribution_tasks_json() {
-  local meta id merge_authority kind pr pr_head out='[' sep=''
+  local meta id merge_authority kind='' pr='' pr_head='' out='[' sep=''
+  local js_id='' js_kind='' js_pr='' js_head='' js_ma=''
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] && [ ! -L "$meta" ] || continue
     snapshot_meta_id_into id "$meta"
@@ -2653,7 +2784,12 @@ contribution_tasks_json() {
     fm_meta_get_into kind "$meta" kind
     fm_meta_get_into pr "$meta" pr
     fm_meta_get_into pr_head "$meta" pr_head
-    out="${out}${sep}{\"id\":$(snapshot_json_str "$id"),\"kind\":$(snapshot_json_str "$kind"),\"pr\":{\"url\":$(snapshot_json_str "$pr"),\"head\":$(snapshot_json_str "$pr_head")},\"merge_authority\":$(snapshot_json_str "$merge_authority")}"
+    snapshot_json_str_into js_id "$id"
+    snapshot_json_str_into js_kind "$kind"
+    snapshot_json_str_into js_pr "$pr"
+    snapshot_json_str_into js_head "$pr_head"
+    snapshot_json_str_into js_ma "$merge_authority"
+    out="${out}${sep}{\"id\":${js_id},\"kind\":${js_kind},\"pr\":{\"url\":${js_pr},\"head\":${js_head}},\"merge_authority\":${js_ma}}"
     sep=','
   done
   printf '%s]\n' "$out"

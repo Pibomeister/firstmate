@@ -949,18 +949,28 @@ def cmd_ci_log(argv) -> int:
     return 0
 
 
-def cmd_batch(argv) -> int:
-    snapshot_file, schema_ver_s, user_ver_s, ttl_s, out_dir = argv
-    expected_schema_ver = int(schema_ver_s)
-    expected_user_ver = int(user_ver_s)
-    ttl = float(ttl_s)
+def format_select_result(branch: str, repo_runs: list) -> str:
+    b_runs = [r for r in repo_runs if r["branch"] == branch]
+    if not b_runs:
+        return "absent"
+    ids = ", ".join(r["id"] for r in b_runs)
+    first_id = b_runs[0]["id"]
+    first_st = overview_status_word(b_runs[0]["status"])
+    live = sum(1 for r in b_runs if overview_status_word(r["status"]) in ("pending", "running"))
+    if first_st in ("running", "pending") and live > 1:
+        return f"unknown|competing live runs; run ids: {ids}"
+    return f"selected|{first_id}|{first_st}|{ids}"
+
+
+def run_batch_lines(lines, snapshot_file: str, expected_schema_ver: int,
+                    expected_user_ver: int, ttl: float, out_dir: str) -> int:
     _ensure_private_dir(out_dir)
     quiet_cache = {}
     snap_cache = {}
     overview_cache = {}
     runs_list_cache = {}
 
-    for raw_line in sys.stdin:
+    for raw_line in lines:
         line = raw_line.rstrip("\r\n")
         if not line:
             continue
@@ -998,12 +1008,14 @@ def cmd_batch(argv) -> int:
             status_out, selected_id, selected_out, ci_log_out = select_branch_snapshot(
                 branch, repo_runs, step_quiet_after, now, db_real
             )
+            select_out = format_select_result(branch, repo_runs)
 
             for suffix, val in (
                 ("status", status_out),
                 ("overview", overview_out),
                 ("selected_id", selected_id),
                 ("selected", selected_out),
+                ("select", select_out),
                 ("runs_list", runs_list_out),
                 ("ci_log", ci_log_out),
                 ("meta", f"{wt}\t{branch}\t{database}\t{runs_limit}"),
@@ -1013,6 +1025,13 @@ def cmd_batch(argv) -> int:
         except Exception:
             continue
     return 0
+
+
+def cmd_batch(argv) -> int:
+    snapshot_file, schema_ver_s, user_ver_s, ttl_s, out_dir = argv
+    return run_batch_lines(
+        sys.stdin, snapshot_file, int(schema_ver_s), int(user_ver_s), float(ttl_s), out_dir
+    )
 
 
 def cmd_ready_pr_preload(argv) -> int:

@@ -240,15 +240,44 @@ for _fm_composer_space_octal in \
 done
 unset -v _fm_composer_space_octal _fm_composer_space_utf8
 
+printf -v _FM_COMPOSER_WS_C2 '%b' '\0302'
+printf -v _FM_COMPOSER_WS_E280 '%b' '\0342\0200'
+
 # fm_composer_normalize_spaces_var: the ONE Unicode-whitespace mapping.
 # Replaces in place through the named variable so no caller needs a subshell.
 # Substitution, never deletion: deleting would silently join "foo<NBSP>bar"
 # into one token, while a space preserves the separation the harness drew.
 fm_composer_normalize_spaces_var() {  # <varname>
-  local __fmns_name=$1 __fmns_text=${!1} __fmns_space
-  for __fmns_space in "${FM_COMPOSER_UNICODE_SPACES[@]}"; do
-    __fmns_text=${__fmns_text//"$__fmns_space"/ }
-  done
+  local LC_ALL=C __fmns_name=$1 __fmns_text=${!1} __fmns_space
+  case "$__fmns_text" in
+    *"$_FM_COMPOSER_WS_C2"*|*"$_FM_COMPOSER_WS_E280"*|*"${FM_COMPOSER_UNICODE_SPACES[2]}"*|*"${FM_COMPOSER_UNICODE_SPACES[17]}"*|*"${FM_COMPOSER_UNICODE_SPACES[18]}"*) ;;
+    *) return 0 ;;
+  esac
+  case "$__fmns_text" in
+    *"$_FM_COMPOSER_WS_C2"*)
+      __fmns_text=${__fmns_text//"${FM_COMPOSER_UNICODE_SPACES[0]}"/ }
+      __fmns_text=${__fmns_text//"${FM_COMPOSER_UNICODE_SPACES[1]}"/ }
+      ;;
+  esac
+  case "$__fmns_text" in
+    *"$_FM_COMPOSER_WS_E280"*)
+      for __fmns_space in "${FM_COMPOSER_UNICODE_SPACES[@]:3:14}"; do
+        __fmns_text=${__fmns_text//"$__fmns_space"/ }
+      done
+      ;;
+  esac
+  case "$__fmns_text" in
+    *"${FM_COMPOSER_UNICODE_SPACES[2]}"*)
+      __fmns_text=${__fmns_text//"${FM_COMPOSER_UNICODE_SPACES[2]}"/ } ;;
+  esac
+  case "$__fmns_text" in
+    *"${FM_COMPOSER_UNICODE_SPACES[17]}"*)
+      __fmns_text=${__fmns_text//"${FM_COMPOSER_UNICODE_SPACES[17]}"/ } ;;
+  esac
+  case "$__fmns_text" in
+    *"${FM_COMPOSER_UNICODE_SPACES[18]}"*)
+      __fmns_text=${__fmns_text//"${FM_COMPOSER_UNICODE_SPACES[18]}"/ } ;;
+  esac
   printf -v "$__fmns_name" '%s' "$__fmns_text"
 }
 

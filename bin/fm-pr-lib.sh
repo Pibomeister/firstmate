@@ -1010,9 +1010,10 @@ fm_pr_poll_retirement_parse() {
 fm_pr_poll_retirement_receipt_valid() {
   local state=$1 id=$2 receipt state_device meta
   fm_pr_task_id_valid "$id" || return 1
+  receipt="$state/$id.pr-poll-retirement"
+  [ -f "$receipt" ] && [ ! -L "$receipt" ] || return 1
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
   state_device=$(fm_pr_file_device "$state") || return 1
-  receipt="$state/$id.pr-poll-retirement"
   fm_pr_private_file_valid "$receipt" 600 "$state_device" || return 1
   fm_pr_poll_retirement_parse "$receipt" || return 1
   [ "$FM_PR_RETIRE_ID" = "$id" ] || return 1

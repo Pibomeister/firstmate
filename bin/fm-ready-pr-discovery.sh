@@ -77,29 +77,48 @@ esac
 
 command -v jq >/dev/null 2>&1 || { echo 'fm-ready-pr-discovery: jq is required' >&2; exit 1; }
 
-# shellcheck source=bin/fm-nm-run-lib.sh
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/fm-nm-run-lib.sh"
-
 DISCOVERY_START=${EPOCHSECONDS:-$(date +%s)}
 if [ -n "${FM_NM_PASS_SNAPSHOT_FILE:-}" ] \
   && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] \
-  && fm_nm_snapshot_ttl_positive \
   && [ ! -f "$CONFIG/nm-home-resolver" ] \
-  && [ -r "${FM_NM_SNAPSHOT_PY:-}" ]; then
-  _rpr_db=$(fm_nm_state_db "$FM_HOME")
-  if [ -f "$_rpr_db" ] && [ -r "$_rpr_db" ]; then
-    _rpr_fast_out=$(fm_run_timed_cmd "$NM_TIMEOUT" python3 "$FM_NM_SNAPSHOT_PY" ready-pr-discover \
-      "$MODE" "$NOW" "$DATA" "$PROJECTS" "$STATE" \
-      "$FM_NM_PASS_SNAPSHOT_FILE" "$_rpr_db" \
-      "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" \
-      "$FM_NM_SNAPSHOT_TTL" "$DISCOVERY_START" "$NM_TIMEOUT" "${FM_READY_PR_TIMEOUT:-0}" 2>/dev/null) \
-      && {
-        [ -z "$_rpr_fast_out" ] || printf '%s\n' "$_rpr_fast_out"
-        exit 0
-      }
+  && [ -r "$SCRIPT_DIR/fm-nm-snapshot.py" ]; then
+  _rpr_ttl=${FM_NM_SNAPSHOT_TTL:-5}
+  _rpr_ttl_ok=1
+  case "$_rpr_ttl" in
+    ''|-*|*[!0-9.]*|*.*.*) _rpr_ttl_ok=0 ;;
+  esac
+  case "${_rpr_ttl//0/}" in
+    ''|'.') _rpr_ttl_ok=0 ;;
+  esac
+  if [ "$_rpr_ttl_ok" -eq 1 ]; then
+    _rpr_nm_root=${NM_HOME:-$HOME/.no-mistakes}
+    case "$_rpr_nm_root" in
+      /*) ;;
+      *) _rpr_nm_root="$FM_HOME/$_rpr_nm_root" ;;
+    esac
+    _rpr_db="$_rpr_nm_root/state.sqlite"
+    if [ -f "$_rpr_db" ] && [ -r "$_rpr_db" ]; then
+      _rpr_tbin=''
+      if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" != bash ]; then
+        _rpr_tbin=$(type -P timeout 2>/dev/null || type -P gtimeout 2>/dev/null || true)
+      fi
+      if [ -n "$_rpr_tbin" ] && [ -x "$_rpr_tbin" ]; then
+        _rpr_fast_out=$("$_rpr_tbin" -k 1 "$NM_TIMEOUT" python3 "$SCRIPT_DIR/fm-nm-snapshot.py" ready-pr-discover \
+          "$MODE" "$NOW" "$DATA" "$PROJECTS" "$STATE" \
+          "$FM_NM_PASS_SNAPSHOT_FILE" "$_rpr_db" \
+          3 0 "$_rpr_ttl" "$DISCOVERY_START" "$NM_TIMEOUT" "${FM_READY_PR_TIMEOUT:-0}" 2>/dev/null) \
+          && {
+            [ -z "$_rpr_fast_out" ] || printf '%s\n' "$_rpr_fast_out"
+            exit 0
+          }
+      fi
+    fi
   fi
 fi
+
+# shellcheck source=bin/fm-nm-run-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-nm-run-lib.sh"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-ready-pr-discovery.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT

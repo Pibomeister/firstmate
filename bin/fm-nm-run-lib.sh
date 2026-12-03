@@ -255,6 +255,10 @@ fm_nm_state_db() {  # <worktree>
 fm_nm_field() {  # <toon-output> <key>
   local line key=${2:-} trimmed
   [ -n "$key" ] || return 0
+  case "${1:-}" in
+    *"${key}:"*) ;;
+    *) return 0 ;;
+  esac
   while IFS= read -r line; do
     trimmed="${line#"${line%%[![:space:]]*}"}"
     case "$trimmed" in
@@ -427,6 +431,10 @@ fm_nm_run_is_newer_than() {  # <branch> <candidate-id> <reported-id> <candidate-
 fm_nm_select_run() {  # <branch> <axi-overview> <worktree> [timeout_secs]
   local selection inventory available_ids timeout_secs=${4:-10}
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
+  if [ -n "${NM_SNAPSHOT_SELECT_OUT:-}" ] && [ "${2:-}" = "${NM_SNAPSHOT_OVERVIEW_OUT:-}" ]; then
+    printf '%s\n' "$NM_SNAPSHOT_SELECT_OUT"
+    return 0
+  fi
   selection=$(printf '%s\n' "$2" | awk -v branch="$1" '
     function scalar(s) {
       sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s)
@@ -1019,6 +1027,7 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
   NM_SNAPSHOT_OVERVIEW_OUT=""
   NM_SNAPSHOT_SELECTED_ID=""
   NM_SNAPSHOT_SELECTED_OUT=""
+  NM_SNAPSHOT_SELECT_OUT=""
   NM_SNAPSHOT_RUNS_LIST=""
   NM_SNAPSHOT_CI_LOG=""
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
@@ -1038,6 +1047,9 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
       NM_SNAPSHOT_OVERVIEW_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.overview")
       NM_SNAPSHOT_SELECTED_ID=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected_id")
       NM_SNAPSHOT_SELECTED_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected")
+      if [ -f "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.select" ]; then
+        NM_SNAPSHOT_SELECT_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.select")
+      fi
       if [ "$runs_limit" -eq 0 ]; then
         NM_SNAPSHOT_RUNS_LIST=""
       elif [ "$pre_limit" -eq "$runs_limit" ]; then
