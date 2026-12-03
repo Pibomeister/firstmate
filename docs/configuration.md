@@ -1103,13 +1103,19 @@ Absent file, empty file, `0`, a non-integer, a value longer than nine digits, or
 Blank lines and `#` comments are ignored.
 The bound takes effect only while `config/watchdog` `mode=act`.
 Dry-run never arms, expires, or pages.
-`bin/fm-watchdog.sh` owns detection for supervisor sessions with a proven turn signal.
+`bin/fm-watchdog.sh` owns detection for every home `wd_subjects` lists, the owner home and each registered second mate, when that home has a proven turn signal.
 A harness whose turn signal is not proven is `unknown` and never pages.
+Backends outside `orca`, `herdr`, `rex`, `t3code`, and `tern` are `unknown` here, including tmux, because `wd_turn_running` prints `0` for that fallback rather than `unknown`.
 A running turn is never swallowed.
-Before any expiry, a transcript mtime or activity age newer than the accept stamp is a turn.
-With no such signal the result is `unknown` and nothing pages.
+Before any expiry, only a turn-capable source newer than the accept stamp is a turn: transcript mtime, busy-state, or turn-ended.
+A wake-ack or session-lock stamp is not turn proof.
+With no turn-capable source the result is `unknown` and nothing pages.
+Composer pending then empty is the accept proxy.
+There is no durable captain-composer submit stamp to require instead.
+A Ctrl+U clear or a hand-deleted draft with a stale Claude transcript can still reach the page.
+The bound is opt-in and the escalate call never passes `--wake`.
 The second expiry is one bound after the first expiry stamp, not twice the bound from accept.
-An episode is dropped when its session or lock pid changes, the session is gone, or this pass restarted that subject.
+An episode is dropped when its session or lock pid changes, the session is gone, this pass restarted that subject, `accepted_at` is more than one bound in the future, or `expired_at` is later than now.
 The script header owns the episode file and the `bin/fm-escalate.sh` call, which never passes `--wake`.
 See [`watchdog.md`](watchdog.md) for the operator-visible check.
 

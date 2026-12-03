@@ -8976,6 +8976,59 @@ test_input_swallowed_future_accepted_at_is_dropped() {
   pass "accepted_at more than one bound in the future drops the episode"
 }
 
+test_input_swallowed_tmux_fallback_never_pages() {
+  local n
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_WD_TEST_COMPOSER=pending run_wd_sw 0 \
+    || fail "the pending tmux fallback pass failed"
+  FM_WD_TEST_COMPOSER=empty run_wd_sw 1 \
+    || fail "the empty tmux fallback pass failed"
+  FM_WD_TEST_COMPOSER=empty run_wd_sw 20 \
+    || fail "the later tmux fallback pass failed"
+  assert_absent "$(sw_episode)" "a tmux fallback backend still armed an episode"
+  assert_absent "$H/state/incident-ledger.tsv" "a tmux fallback backend still wrote an incident ledger"
+  n=$(sw_n sw_action_rows bound-expired-twice escalate)
+  assert_equals 0 "$n" "a tmux fallback backend paged"
+  pass "a tmux-like fallback turn verdict is unknown and never pages"
+}
+
+test_input_swallowed_wake_ack_is_not_turn_proof() {
+  local n
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  printf '%s\tack\tg1\t1\t1\t["handled"]\n' "$((BASE - 60))" > "$H/state/wake-ledger.tsv"
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 20 \
+    || fail "the later wake-ack pass failed"
+  assert_absent "$(sw_episode)" "a wake-ack-only primary still armed an episode"
+  assert_absent "$H/state/incident-ledger.tsv" "a wake-ack-only primary still wrote an incident ledger"
+  n=$(sw_n sw_action_rows bound-expired-twice escalate)
+  assert_equals 0 "$n" "a wake-ack-only primary paged"
+  pass "a non-Claude primary with only a wake-ack stamp never pages"
+}
+
+test_input_swallowed_future_expired_at_is_dropped() {
+  local ep sess lock n
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  ep=$(sw_episode)
+  assert_present "$ep" "the armed episode was not written"
+  sess=$(awk -F= '$1=="session"{print $2}' "$ep")
+  lock=$(awk -F= '$1=="lock_pid"{print $2}' "$ep")
+  printf 'accepted_at=%s\nlast=bound-expired\nexpired_at=%s\nsession=%s\nlock_pid=%s\n' \
+    "$BASE" "$((BASE + 50))" "$sess" "$lock" > "$ep"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 2 \
+    || fail "the future expired_at pass failed"
+  assert_absent "$ep" "a future expired_at kept the episode"
+  n=$(sw_n sw_action_rows bound-expired-twice escalate)
+  assert_equals 0 "$n" "a future expired_at paged"
+  pass "expired_at later than now drops the episode"
+}
+
 test_input_swallowed_config_check_is_first() {
   local line
   line=$(awk '
@@ -9190,6 +9243,101 @@ p.write_text(t.replace(old, new, 1))
     || fail "revert late-turn pass failed"
   n=$(sw_n sw_rows turn-started-in-bound)
   assert_equals 1 "$n" "reverting the late-turn elapsed check still did not write turn-started-in-bound"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  case "$O_BACKEND" in
+    orca|herdr|rex|t3code|tern) [ "$O_TURN" != unknown ] ;;
+    *) return 1 ;;
+  esac"""
+new = """  [ "$O_TURN" != unknown ]"""
+if old not in t:
+    raise SystemExit("turn-proven fallback missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending run_wd_sw_bin "$patched" 0 \
+    || fail "revert tmux fallback pending failed"
+  FM_WD_TEST_COMPOSER=empty run_wd_sw_bin "$patched" 1 \
+    || fail "revert tmux fallback empty failed"
+  FM_WD_TEST_COMPOSER=empty run_wd_sw_bin "$patched" 20 \
+    || fail "revert tmux fallback later failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "reverting the fallback-backend unknown still did not expire a tmux subject"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  printf '%s\tack\tg1\t1\t1\t["handled"]\n' "$((BASE - 60))" > "$H/state/wake-ledger.tsv"
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  [ -z "$O_TRANSCRIPT" ] || _wd_act_take "$(wd_mtime "$O_TRANSCRIPT")" transcript
+  if [ "$O_PARENT" != - ]; then
+    ps=$O_PARENT/state
+    _wd_act_take "$(fm_busy_record_ts "$ps" "$O_ID" "$O_HARNESS" 2>/dev/null)" busy-state
+    [ ! -f "$ps/$O_ID.turn-ended" ] || _wd_act_take "$(wd_mtime "$ps/$O_ID.turn-ended")" turn-ended
+  fi"""
+new = """  [ -z "$O_TRANSCRIPT" ] || _wd_act_take "$(wd_mtime "$O_TRANSCRIPT")" transcript
+  case "$O_ACT_AGE" in ""|unknown|*[!0-9]*) ;; *)
+    age_at=$((now - O_ACT_AGE))
+    if [ -z "$src" ] || [ "$age_at" -gt "$at" ]; then
+      at=$age_at src=any-act
+    fi
+    ;;
+  esac
+  if [ "$O_PARENT" != - ]; then
+    ps=$O_PARENT/state
+    _wd_act_take "$(fm_busy_record_ts "$ps" "$O_ID" "$O_HARNESS" 2>/dev/null)" busy-state
+    [ ! -f "$ps/$O_ID.turn-ended" ] || _wd_act_take "$(wd_mtime "$ps/$O_ID.turn-ended")" turn-ended
+  fi"""
+if old not in t:
+    raise SystemExit("turn-capable last_turn block missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert wake-ack pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert wake-ack empty failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 20 \
+    || fail "revert wake-ack later failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "reverting last_turn to any O_ACT_AGE still did not expire a wake-ack-only primary"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    if [ -n "$expired_at" ] && [ "$expired_at" -gt "$now" ]; then
+      rm -f "$file"
+      return 0
+    fi"""
+if old not in t:
+    raise SystemExit("future expired_at drop missing")
+p.write_text(t.replace(old, """    if false; then
+      rm -f "$file"
+      return 0
+    fi""", 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert expired_at pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert expired_at empty failed"
+  ep=$(sw_episode)
+  sess=$(awk -F= '$1=="session"{print $2}' "$ep")
+  lock=$(awk -F= '$1=="lock_pid"{print $2}' "$ep")
+  printf 'accepted_at=%s\nlast=bound-expired\nexpired_at=%s\nsession=%s\nlock_pid=%s\n' \
+    "$BASE" "$((BASE + 50))" "$sess" "$lock" > "$ep"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 2 \
+    || fail "revert expired_at pass failed"
+  assert_present "$ep" "reverting the future expired_at drop still removed the episode"
 
   pass "each input-swallowed behavior change fails on a patched revert"
 }
@@ -9452,5 +9600,8 @@ fm_test_run \
   test_input_swallowed_first_observation_at_2x \
   test_input_swallowed_late_turn_is_not_in_bound \
   test_input_swallowed_future_accepted_at_is_dropped \
+  test_input_swallowed_tmux_fallback_never_pages \
+  test_input_swallowed_wake_ack_is_not_turn_proof \
+  test_input_swallowed_future_expired_at_is_dropped \
   test_input_swallowed_config_check_is_first \
   test_input_swallowed_revert_proofs

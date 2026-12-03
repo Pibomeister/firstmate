@@ -47,16 +47,22 @@
 #                                of the first pass that saw the human-only step still showing.
 #   state/watchdog/input-swallow/<home-basename>-<path-cksum>
 #                                accepted_at, expired_at, last, session, and
-#                                lock_pid for one supervisor subject. Written
-#                                only while that home's config/input-swallow-bound
-#                                is a positive integer and config/watchdog
-#                                mode=act. docs/configuration.md owns the file.
-#                                This header owns the episode and the escalate
-#                                call, which never passes --wake. The second
-#                                expiry is one bound after expired_at, not 2x
-#                                from accepted_at. An episode whose session or
-#                                lock pid changes, or whose accepted_at is more
-#                                than one bound in the future, is dropped.
+#                                lock_pid for one watched subject (every home
+#                                wd_subjects lists). Written only while that
+#                                home's config/input-swallow-bound is a positive
+#                                integer and config/watchdog mode=act.
+#                                docs/configuration.md owns the file. This
+#                                header owns the episode and the escalate call,
+#                                which never passes --wake. The second expiry
+#                                is one bound after expired_at, not 2x from
+#                                accepted_at. An episode whose session or lock
+#                                pid changes, whose accepted_at is more than
+#                                one bound in the future, or whose expired_at
+#                                is later than now, is dropped. A page needs a
+#                                turn-capable source (transcript mtime,
+#                                busy-state, or turn-ended). Wake-ack and
+#                                session-lock do not count. Backends outside
+#                                orca/herdr/rex/t3code/tern are unknown here.
 #   state/watchdog/last-read     epoch of the last ack-read.
 #   state/night-score/supervisor-gap.tsv  append-only supervisor-gap record of every watched home; docs/watchdog.md owns its rows.
 #   state/night-score/supervisor-activity.tsv  append-only activity-source record of every watched home; docs/watchdog.md owns its rows.
@@ -3301,18 +3307,34 @@ wd_input_swallow_write() {  # <accepted_at> <last> <expired_at> <session> <lock_
     && mv "$WD/input-swallow/$O_KEY.tmp" "$WD/input-swallow/$O_KEY"
 }
 
-# Last proven turn epoch from transcript mtime or activity age, or empty
-# when neither signal exists. Empty is unknown and never pages.
+# Last proven turn epoch from a turn-capable source, or empty when none
+# exists. Transcript mtime, busy-state, and turn-ended count. Wake-ack and
+# session-lock do not. Empty is unknown and never pages.
 wd_input_swallow_last_turn_at() {  # <now>
-  local now=$1 last= age at
-  for age in "$O_TR_AGE" "$O_ACT_AGE"; do
-    case "$age" in ''|unknown|*[!0-9]*) continue ;; esac
-    at=$((now - age))
-    if [ -z "$last" ] || [ "$at" -gt "$last" ]; then
-      last=$at
-    fi
-  done
-  printf '%s\n' "$last"
+  local now=$1 at=0 src='' ps
+  [ -z "$O_TRANSCRIPT" ] || _wd_act_take "$(wd_mtime "$O_TRANSCRIPT")" transcript
+  if [ "$O_PARENT" != - ]; then
+    ps=$O_PARENT/state
+    _wd_act_take "$(fm_busy_record_ts "$ps" "$O_ID" "$O_HARNESS" 2>/dev/null)" busy-state
+    [ ! -f "$ps/$O_ID.turn-ended" ] || _wd_act_take "$(wd_mtime "$ps/$O_ID.turn-ended")" turn-ended
+  fi
+  [ "$at" -gt 0 ] || return 0
+  printf '%s\n' "$at"
+}
+
+# 0 when this subject has a proven turn signal for swallow detection.
+# wd_turn_running prints 0 for backends outside orca/herdr/rex/t3code/tern;
+# that fallback is unknown here. The FM_WD_TEST_TURN seam injects a proven
+# verdict under FM_TEST_SEAM=1.
+wd_input_swallow_turn_proven() {
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_TEST_TURN:-}" ]; then
+    [ "$O_TURN" != unknown ]
+    return
+  fi
+  case "$O_BACKEND" in
+    orca|herdr|rex|t3code|tern) [ "$O_TURN" != unknown ] ;;
+    *) return 1 ;;
+  esac
 }
 
 # Report one input-swallowed state without --wake. 0 when the gate ran.
@@ -3349,12 +3371,14 @@ wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
 
 # Detect accepted input that starts no turn inside the swallow bound.
 # The bound file is the first check so a home without it forks nothing.
-# Composer pending then empty is accepted input only when a prior pending
-# sample timestamp exists. A transcript mtime or activity age newer than
-# that stamp is a turn. No such signal is unknown and never pages, including
-# a hand-deleted draft. A running turn never counts as swallowed. Act mode
-# only. The bound file is required and has no default. The second expiry is
-# one bound after expired_at. Escalation never passes --wake.
+# Composer pending then empty is the accept proxy when no submit stamp
+# exists. A turn-capable source newer than that stamp is a turn. No such
+# source is unknown and never pages. A Ctrl+U clear or a hand-deleted draft
+# with a stale Claude transcript can still reach the page. A running turn
+# never counts as swallowed. Act mode only. The bound file is required and
+# has no default. The second expiry is one bound after expired_at.
+# Escalation never passes --wake.
+# Every wd_subjects entry is eligible, including second-mate homes.
 wd_input_swallow_pass() {
   [ -f "$O_HOME/config/input-swallow-bound" ] || return 0
   local bound now file accepted_at last expired_at sess lock last_turn saw_turn elapsed
@@ -3389,8 +3413,12 @@ wd_input_swallow_pass() {
       rm -f "$file"
       return 0
     fi
+    if [ -n "$expired_at" ] && [ "$expired_at" -gt "$now" ]; then
+      rm -f "$file"
+      return 0
+    fi
   fi
-  [ "$O_TURN" != unknown ] || return 0
+  wd_input_swallow_turn_proven || return 0
   last_turn=$(wd_input_swallow_last_turn_at "$now")
   saw_turn=0
   if [ -n "$accepted_at" ]; then
