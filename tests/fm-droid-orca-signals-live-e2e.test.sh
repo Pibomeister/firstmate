@@ -80,28 +80,41 @@ ORCA_ID=$(sed -n 's/^orca_worktree_id=//p' "$META")
 wait_for() {  # <description> <shell command> [polls]
   local label=$1 command=$2 max=${3:-120} count=0
   while [ "$count" -lt "$max" ]; do
-    bash -c "$command" && return 0
+    ( eval "$command" ) && return 0
     count=$((count + 1))
     sleep 0.5
   done
   fail "$label did not appear within $((max / 2)) seconds"
 }
 
+orca_read() {
+  local response
+  response=$(orca terminal read --terminal "$TERMINAL" "$@" --json) || return 1
+  printf '%s\n' "$response" | jq -e '
+    if .ok == true and (.result.terminal.tail | type) == "array"
+       and all(.result.terminal.tail[]; type == "string")
+    then . else error("Orca terminal evidence unavailable") end'
+}
+
 orca_screen() {  # current rendered frame only
-  orca terminal read --terminal "$TERMINAL" --screen --json | jq -r '
-    if .result.terminal.source == "screen" then .result.terminal.tail[]? else error("Orca screen unavailable") end'
+  local response
+  response=$(orca_read --screen) || return 1
+  printf '%s\n' "$response" | jq -r '
+    if .result.terminal.source == "screen" then .result.terminal.tail[] else error("Orca screen unavailable") end'
 }
 
 trust_dialogs_seen() {  # count of folder-trust prompts in the terminal stream
-  orca terminal read --terminal "$TERMINAL" --limit 10000 --json \
-    | jq -r '.result.terminal.tail[]?' | grep -cF 'Trust this folder?'
+  local response
+  response=$(orca_read --limit 10000) || return 1
+  printf '%s\n' "$response" | jq '
+    [.result.terminal.tail[] | split("\n")[] | select(contains("Trust this folder?"))] | length'
 }
 
 gen=$(sed -n 's/^busy_gen=//p' "$META")
 [ -n "$gen" ] || fail "cold start recorded no busy generation"
 grep -q "gen=$gen" "$HOME_DIR/state/$ID.busy-state" \
   || fail "cold start was not confirmed by the current generation's prompt hook"
-cold_dialogs=$(trust_dialogs_seen) || cold_dialogs=0
+cold_dialogs=$(trust_dialogs_seen) || fail "cold-start trust transcript unavailable"
 [ "$cold_dialogs" -gt 0 ] \
   || fail "the fresh Orca worktree showed no folder-trust dialog, so the untrusted start was not exercised"
 orca_screen >/dev/null || fail "Orca did not return source=screen after the cold start"
@@ -127,13 +140,13 @@ typed_hash=$(printf '%s' "$typed_prompt" | fm_busy_prompt_sha256) || fail "could
 fm_busy_prompt_receipt_after "$HOME_DIR/state" "$ID" "$(sed -n 's/^busy_gen=//p' "$META")" "$baseline" "$typed_hash" \
   || fail "Orca Droid typed steer lacks its matching post-Enter UserPromptSubmit receipt"
 wait_for 'typed steer effect' "grep -Fq TYPED_RECEIVED '$REPORT'"
-wait_for 'typed reply' "orca terminal read --terminal '$TERMINAL' --screen --json | jq -r '.result.terminal.tail[]?' | grep -Fq ORCA_TYPED_OK"
+wait_for 'typed reply' "orca_screen | grep -Fq ORCA_TYPED_OK"
 pass "Orca Droid acknowledged inbox and typed fm-send steers"
 
 "$ROOT/bin/fm-send.sh" "$TERMINAL" \
   "Execute the shell command sleep 45; printf finished > '$HOME_DIR/state/$ID.sleep-finished' now and do not reply until it finishes." \
   >"$LAB/sleep-send.out" 2>&1 || fail "Orca Droid interrupt-test steer could not be confirmed"
-wait_for 'running sleep tool' "orca terminal read --terminal '$TERMINAL' --screen --json | jq -r '.result.terminal.tail[]?' | grep -Fq 'Executing...  (Press ESC to stop)'"
+wait_for 'running sleep tool' "orca_screen | grep -Fq 'Executing...  (Press ESC to stop)'"
 started=$(date +%s)
 "$ROOT/bin/fm-control.sh" "$ID" interrupt >"$LAB/interrupt.out" 2>&1 \
   || fail "Orca Droid interrupt failed: $(tail -2 "$LAB/interrupt.out")"
@@ -143,8 +156,10 @@ wait_for 'settled interrupt' "grep -q 'state=idle source=droid-hook' '$HOME_DIR/
 pass "Orca Droid interrupted a running tool before normal completion"
 
 old_gen=$(sed -n 's/^busy_gen=//p' "$META")
+relaunch_started=$(date +%s)
 "$ROOT/bin/fm-control.sh" "$ID" relaunch --note 'Continue from the existing report; do not reprocess handled messages or rerun the earlier sleep. Wait for a new steer.' \
-  >"$LAB/relaunch.out" 2>&1 || fail "Orca Droid relaunch failed: $(tail -3 "$LAB/relaunch.out")"
+  >"$LAB/relaunch.out" 2>&1 \
+  || fail "Orca Droid relaunch failed after $(($(date +%s) - relaunch_started))s: $(sed -n 's/^failed[^:]*: //p' "$HOME_DIR/state/$ID.status" 2>/dev/null | tail -1)"
 new_gen=$(sed -n 's/^busy_gen=//p' "$META")
 [ -n "$new_gen" ] && [ "$new_gen" != "$old_gen" ] || fail "relaunch did not mint a fresh busy generation"
 [ "$(sed -n 's/^terminal=//p' "$META")" = "$TERMINAL" ] || fail "relaunch lost its Orca terminal"
@@ -154,7 +169,7 @@ grep -Fqx 'effort=low' "$META" || fail "relaunch lost its effort"
 wait_for 'relaunch turn end' "grep -q 'state=idle source=droid-hook' '$HOME_DIR/state/$ID.busy-state'" 360
 grep -q "gen=$new_gen" "$HOME_DIR/state/$ID.busy-state" \
   || fail "relaunch was not confirmed by the current generation's hook"
-relaunch_dialogs=$(trust_dialogs_seen) || relaunch_dialogs=0
+relaunch_dialogs=$(trust_dialogs_seen) || fail "relaunch trust transcript unavailable"
 [ "$relaunch_dialogs" -le "$cold_dialogs" ] \
   || fail "the pre-trusted relaunch showed a new folder-trust dialog"
 DROID_LABEL=$(FACTORY_DROID_AUTO_UPDATE_ENABLED=false droid exec --help </dev/null 2>/dev/null | awk -v id="${FM_DROID_LIVE_MODEL:-gpt-5.6-luna}" '
@@ -167,7 +182,7 @@ pass "Orca Droid relaunch in the pre-trusted worktree preserved endpoint and pro
 
 if [ -n "${FM_DROID_ORCA_EVIDENCE_DIR:-}" ]; then
   mkdir -p "$FM_DROID_ORCA_EVIDENCE_DIR"
-  orca terminal read --terminal "$TERMINAL" --limit 10000 --json \
+  orca_read --limit 10000 \
     >"$FM_DROID_ORCA_EVIDENCE_DIR/terminal-stream.json" \
     || fail "Orca Droid terminal transcript could not be captured"
   orca_screen >"$FM_DROID_ORCA_EVIDENCE_DIR/idle-screen.txt" \
