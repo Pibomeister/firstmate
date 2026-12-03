@@ -1926,6 +1926,10 @@ fm_watcher_stop_tree() {  # <pid> <identity> <grace-seconds>
   identity=$(printf '%s\n' "$identity" | tr '\t\n' '  ' | sed 's/ *$//')
   printf '%s\t%s\n' "$pid" "$identity" > "$ledger"
   fm_snapshot_descendants "$pid" "$ledger"
+  if [ "$(fm_pid_identity_line "$pid")" != "$identity" ]; then
+    rm -f "$ledger" "$ledger.pids" "$ledger.next"
+    return 0
+  fi
   fm_reap_ledger "$ledger" "$grace"
   while IFS= read -r line; do
     spid=${line%%	*}

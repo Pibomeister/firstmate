@@ -2396,40 +2396,110 @@ test_watch_identity_all_empty_fails_without_empty_record() {
 }
 
 test_stop_tree_preserves_verified_identity() {
-  local dir holder real_ps status
-  if ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+  local dir holder child real_ps status variant i
+  if ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1 \
+    || ! /bin/ps -A -o pid= -o ppid= >/dev/null 2>&1; then
     pass "stop identity race skipped: required ps fields unavailable"
     return
   fi
-  dir=$(make_case stop-tree-identity-race)
-  sleep 300 &
-  holder=$!
   real_ps=$(command -v ps)
-  cat > "$dir/fakebin/ps" <<'SH'
+  for variant in childless unrelated-descendant; do
+    dir=$(make_case "stop-tree-identity-race-$variant")
+    child=
+    if [ "$variant" = unrelated-descendant ]; then
+      bash -c 'sleep 300 & printf "%s\n" "$!" > "$1"; wait' _ "$dir/child" &
+      holder=$!
+      i=0
+      while [ "$i" -lt 100 ] && [ ! -s "$dir/child" ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+      child=$(cat "$dir/child")
+      is_live_non_zombie "$child" || fail "fixture did not start the unrelated child"
+      [ "$(/bin/ps -p "$child" -o ppid= | tr -d '[:space:]')" = "$holder" ] \
+        || fail "fixture child did not belong to the reused root"
+    else
+      sleep 300 &
+      holder=$!
+    fi
+    cat > "$dir/fakebin/ps" <<'SH'
 #!/usr/bin/env bash
+prev=
+target=
+for arg in "$@"; do
+  [ "$prev" = -p ] && target=$arg
+  prev=$arg
+done
 case "$*" in
   *lstart=*command=*)
-    if [ ! -e "$FM_RACE_DIR/checked" ]; then
-      touch "$FM_RACE_DIR/checked"
-      printf 'verified-generation\n'
-    else
-      printf 'recycled-generation\n'
+    if [ "$target" = "$FM_RACE_ROOT" ]; then
+      if [ ! -e "$FM_RACE_DIR/checked" ]; then
+        touch "$FM_RACE_DIR/checked"
+        printf 'verified-generation\n'
+      else
+        printf 'recycled-generation\n'
+      fi
+      exit 0
     fi
-    exit 0
     ;;
 esac
 exec "$FM_REAL_PS" "$@"
 SH
-  chmod +x "$dir/fakebin/ps"
-  PATH="$dir/fakebin:$PATH" FM_PROC_ROOT_OVERRIDE="$dir/no-proc" \
-    FM_STATE_OVERRIDE="$dir/state" FM_REAL_PS="$real_ps" FM_RACE_DIR="$dir" \
-    bash -c '. "$1"; fm_watcher_stop_tree "$2" verified-generation 0' _ "$LIB" "$holder"
-  status=$?
-  [ "$status" -eq 0 ] || fail "identity mismatch did not safely stand down"
-  [ -e "$dir/checked" ] || fail "fixture never verified the original identity"
-  is_live_non_zombie "$holder" || fail "stop tree authorized a recycled identity"
-  kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
-  pass "stop tree retains verified identity when process identity changes before signalling"
+    chmod +x "$dir/fakebin/ps"
+    PATH="$dir/fakebin:$PATH" FM_PROC_ROOT_OVERRIDE="$dir/no-proc" \
+      FM_STATE_OVERRIDE="$dir/state" FM_REAL_PS="$real_ps" FM_RACE_DIR="$dir" FM_RACE_ROOT="$holder" \
+      bash -c '. "$1"; fm_watcher_stop_tree "$2" verified-generation 0' _ "$LIB" "$holder"
+    status=$?
+    [ "$status" -eq 0 ] || fail "identity mismatch did not safely stand down"
+    [ -e "$dir/checked" ] || fail "fixture never verified the original identity"
+    if [ -n "$child" ]; then
+      is_live_non_zombie "$child" || fail "stop tree signalled an unrelated descendant of the reused root"
+    fi
+    is_live_non_zombie "$holder" || fail "stop tree authorized a recycled identity"
+    [ -z "$child" ] || kill -TERM "$child" 2>/dev/null || true
+    kill -TERM "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    pass "stop tree rejects a reused root generation with $variant topology"
+  done
+}
+
+test_stop_tree_stops_verified_descendants() {
+  local dir holder child i
+  if ! /bin/ps -A -o pid= -o ppid= >/dev/null 2>&1; then
+    pass "verified stop tree skipped: process table unavailable"
+    return
+  fi
+  dir=$(make_case stop-tree-verified-descendants)
+  bash -c 'sleep 300 & printf "%s\n" "$!" > "$1"; wait' _ "$dir/child" &
+  holder=$!
+  i=0
+  while [ "$i" -lt 100 ] && [ ! -s "$dir/child" ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  child=$(cat "$dir/child")
+  is_live_non_zombie "$child" || fail "verified fixture did not start its child"
+  i=0
+  while [ "$i" -lt 100 ]; do
+    case "$(/bin/ps -p "$child" -o comm= 2>/dev/null | tr -d '[:space:]')" in sleep|*/sleep) break ;; esac
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ "$i" -lt 100 ] || fail "verified descendant did not complete exec"
+  FM_STATE_OVERRIDE="$dir/state" bash -c '
+    . "$1"
+    identity=$(fm_pid_identity "$2") || exit 1
+    fm_watcher_stop_tree "$2" "$identity" 0
+  ' _ "$LIB" "$holder" || true
+  i=0
+  while [ "$i" -lt 50 ] && { is_live_non_zombie "$holder" || is_live_non_zombie "$child"; }; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  ! is_live_non_zombie "$holder" || fail "verified root survived tree stop"
+  ! is_live_non_zombie "$child" || fail "verified descendant survived tree stop"
+  wait "$holder" 2>/dev/null || true
+  pass "stop tree stops the root and descendants when the root generation remains verified"
 }
 
 # Optional function names allow focused regression verification without running
@@ -2450,6 +2520,7 @@ test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
 test_msys_pid_identity_uses_proc
 test_stale_watch_lock_reclaimed
 test_stop_tree_preserves_verified_identity
+test_stop_tree_stops_verified_descendants
 test_watch_identity_transient_empty_recovers
 test_watch_identity_all_empty_fails_without_empty_record
 test_ack_before_startup_arm_check_stays_silent
