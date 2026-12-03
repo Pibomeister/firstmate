@@ -1140,6 +1140,10 @@ A muse `restart-command` with no approval-off flag gets `--yolo` added by defaul
 `config/monitor-watchdog` is local and gitignored, with one `key=value` per line.
 `restart-budget=on` turns on the outer-guard restart budget in `bin/fm-monitor-watchdog.sh`.
 Absent file or any other value keeps the uncapped one-second re-arm loop.
+The first arm is free, then five delayed re-arms, then one `budget-exhausted` report before the marker.
+A failed send is not retried.
+A corrupt budget file is exhausted with `reason=corrupt`.
+A marker with no budget file expires from `at=` after 7200 seconds.
 [`watchdog.md`](watchdog.md) summarizes the operator-visible loop.
 The script header in [`bin/fm-monitor-watchdog.sh`](../bin/fm-monitor-watchdog.sh) owns the delays, window, state files, and escalation path.
 
