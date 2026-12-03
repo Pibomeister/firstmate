@@ -153,6 +153,9 @@ The scanner sees this layout as the separated rule pair that pi and polytoken us
 Under that owner, text after `>` reads `pending`, a `? for shortcuts` footer reads `empty`, and an `esc to cancel` row or any other footer stays `unknown`.
 The 2026-10-29 live panes on `agy 1.4.10` read `empty` when idle, and `exit` then stopped agy.
 `tests/fm-agy-harness.test.sh` pins the empty, pending, and unknown cases for both owners and the tmux identity probe.
+Live Herdr captures on 2026-12-02 from `agy 1.5.22` under the Solarized theme showed the `>` glyph in Solarized Blue `38;2;38;139;210` and an `Auto mode: edits & safe commands auto-approved` placeholder in base01 `38;2;101;123;131`, both below the ghost luminance ceiling, with an optional `press esc again to rewind` row between the closing rule and the idle footer.
+The classifier now proves that glyph and placeholder from the plain row, so those empty panes read `empty` while typed text after `>` still reads `pending` and a busy, missing, or unrecognized footer still reads `unknown`.
+`tests/fm-composer-lib.test.sh` and `tests/fm-agy-harness.test.sh` pin sanitized fixtures from those captures in both styled and unstyled forms.
 Steering still confirms delivery: the Herdr submit core leads with the native `idle`-to-`working` transition, which agy performs, and the delivery footer regex covers the tmux path.
 agy renders the busy footer late for that confirm loop - about 1.5 s after Enter for a short steer and 4-5 s for a realistic longer brief, measured live on `agy 1.2.1` (2026-09-12) against the shared budget's 3 x 0.4 s - so `bin/fm-send.sh` gives agy typed targets a longer default submit-confirm budget (20 retries, about 8 s at the default cadence); an explicit `FM_SEND_RETRIES` still wins and every other harness keeps the shared 3-retry default.
 `tests/fm-send-agy-confirm.test.sh` pins the raised default and `tests/fm-agy-harness.test.sh` pins the Herdr transition path.
