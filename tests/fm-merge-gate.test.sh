@@ -496,6 +496,9 @@ test_veto_and_diff_guard_refuse() {
   dir=$(make_case truncate-table-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+TRUNCATE TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'TRUNCATE TABLE' 'deletion SQL in diff'
+  dir=$(make_case tailwind-apply-truncate)
+  edit_json "$dir/files.json" '.[0].patch="@@ -1 +1 @@\n+@apply truncate font-bold;"'
+  expect_refusal "$dir" '@apply truncate utility list' 'deletion SQL in diff'
   dir=$(make_case drop-table-sql)
   jq '.[0].patch="@@ -1 +1 @@\n+DROP TABLE users;"' "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"
   expect_refusal "$dir" 'DROP TABLE' 'deletion SQL in diff'
@@ -528,12 +531,11 @@ test_veto_and_diff_guard_refuse() {
 
 test_non_sql_frontend_code_is_allowed() {
   local dir name
-  for name in css-drop-shadow tailwind-truncate tailwind-apply delete-then-array-from import-from; do
+  for name in css-drop-shadow tailwind-truncate delete-then-array-from import-from; do
     dir=$(make_case "$name")
     case "$name" in
       css-drop-shadow) jq '.[0].patch="@@ -1 +1 @@\n+filter: drop-shadow(0 1px 2px #000);"' ;;
       tailwind-truncate) jq '.[0].patch="@@ -1 +1 @@\n+<div className=\"truncate\">{title}</div>"' ;;
-      tailwind-apply) jq '.[0].patch="@@ -1 +1 @@\n+@apply truncate font-bold;"' ;;
       delete-then-array-from) jq '.[0].patch="@@ -1 +1,2 @@\n+await api.deleteGroup(id);\n+const ids = Array.from(set);"' ;;
       import-from) jq '.[0].patch="@@ -1 +1,2 @@\n+// delete stale rows on save\n+import { truncate } from \"./text\";"' ;;
     esac < "$dir/files.json" > "$dir/tmp" && mv "$dir/tmp" "$dir/files.json"

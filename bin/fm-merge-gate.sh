@@ -260,11 +260,7 @@ while IFS= read -r encoded; do
   case "$status" in added | modified) ;; *) refuse 'deletion or rename in diff' ;; esac
   [ "$previous" = null ] || refuse 'renamed path in diff'
   printf '%s' "$path" | jq -R -e --slurpfile cfg "$CONFIG_READ" '. as $path | any($cfg[0].allowed_paths[]; . as $re | $path | test($re; "i"))' >/dev/null 2>&1 || refuse 'diff outside configured positive scope'
-  added=$(printf '%s\n' "$patch" | awk '/^\+/ {
-    line = substr($0, 2)
-    if (line ~ /^[[:space:]]*@apply[[:space:]]+truncate([[:space:]]+[-[:alnum:]_:-]+)*[[:space:]]*;[[:space:]]*$/) sub(/truncate/, "", line)
-    print line
-  }')
+  added=$(printf '%s\n' "$patch" | awk '/^\+/ { print substr($0, 2) }')
   sql_status=0
   printf '%s\n' "$added" | grep -Ei "$sql_deletion_pattern" >/dev/null || sql_status=$?
   case "$sql_status" in 0) refuse 'deletion SQL in diff' ;; 1) ;; *) refuse 'deletion SQL scan failed' ;; esac
