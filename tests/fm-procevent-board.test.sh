@@ -228,7 +228,7 @@ chmod +x "$JQ_FAIL_DIR/jq"
 for failure in missing permissions profile encoding; do
   setup_home
   printf 'url=%s\n' "$API_URL" > "$TEST_HOME/config/board"
-  BOARD_PROFILE= pb arm preparation --channel fleet/onboarding --after 100 >/dev/null
+  BOARD_PROFILE='' pb arm preparation --channel fleet/onboarding --after 100 >/dev/null
   : > "$STUB_LOG"
   case "$failure" in
     missing) rm "$TEST_HOME/config/board"; out=$(registered_poll board-preparation 2>/dev/null) ;;
