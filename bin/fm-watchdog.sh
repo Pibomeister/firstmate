@@ -75,6 +75,26 @@
 #                                busy-state, or turn-ended). Wake-ack and
 #                                session-lock do not count. Backends outside
 #                                orca/herdr/rex/t3code/tern are unknown here.
+#                                Residuals: the bound is measured from the last
+#                                pass stamp, so expiry can fire up to one pass
+#                                interval early, and the bound must be well
+#                                above the pass interval or turn-started-in-bound
+#                                is rarely reported (both states are routine,
+#                                nothing pages). Stale turn evidence newer than
+#                                accepted_at can clear a real swallow (false
+#                                negative only). A scan or a once for another
+#                                home filter between passes can consume the
+#                                pending-to-empty edge (false negative only).
+#                                A failed cleared report or failed episode write
+#                                re-sends the routine report next pass. A leftover
+#                                episode file when the bound file is removed
+#                                revives on re-enable (session, lock, and restart
+#                                drops still apply). Extra clear-without-turn
+#                                shapes that count as accept (Ctrl+C, Esc-Esc,
+#                                local slash commands, a /clear whose new session
+#                                id has not reached .lock-session) are the same
+#                                class as Ctrl+U. A very large interval-secs
+#                                widens the arming window.
 #   state/watchdog/last-read     epoch of the last ack-read.
 #   state/night-score/supervisor-gap.tsv  append-only supervisor-gap record of every watched home; docs/watchdog.md owns its rows.
 #   state/night-score/supervisor-activity.tsv  append-only activity-source record of every watched home; docs/watchdog.md owns its rows.
@@ -122,7 +142,7 @@
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
-unset WD_PASS_INTERVAL WD_RUN_INTERVAL
+unset WD_RUN_INTERVAL
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_HOME=${FM_HOME:?FM_HOME must name the watchdog owner home}
@@ -3335,18 +3355,14 @@ wd_input_swallow_last_turn_at() {  # <now>
 }
 
 # 0 when this subject has a proven turn signal for swallow detection.
-# wd_turn_running prints 0 for backends outside orca/herdr/rex/t3code/tern;
-# that fallback is unknown here. The FM_WD_TEST_TURN seam injects a proven
-# verdict under FM_TEST_SEAM=1.
+# O_TURN already carries wd_turn_running's test seam. That function prints 0
+# for backends outside orca/herdr/rex/t3code/tern; that fallback is unknown here.
 wd_input_swallow_turn_proven() {
-  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_TEST_TURN:-}" ]; then
-    [ "$O_TURN" != unknown ]
-    return
-  fi
+  [ "$O_TURN" != unknown ] || return 1
   case "$O_BACKEND" in
-    orca|herdr|rex|t3code|tern) [ "$O_TURN" != unknown ] ;;
-    *) return 1 ;;
+    orca|herdr|rex|t3code|tern) return 0 ;;
   esac
+  [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_TEST_TURN:-}" ]
 }
 
 # Report one input-swallowed state without --wake. 0 when the gate ran.
@@ -3382,7 +3398,7 @@ wd_input_swallow_drop() {  # <file> <close>
 # then cleared, never turn-started-in-bound.
 wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
   local accepted_at=$1 last=$2 bound=$3 now=$4 elapsed
-  elapsed=$((now - accepted_at))
+  elapsed=$((10#$now - 10#$accepted_at))
   [ "$elapsed" -ge 0 ] || elapsed=0
   if [ "$last" = bound-expired ] || [ "$last" = bound-expired-twice ]; then
     wd_input_swallow_report cleared || return 1
@@ -3395,22 +3411,19 @@ wd_input_swallow_note_turn() {  # <accepted_at> <last> <bound> <now>
   return 0
 }
 
-# Detect accepted input that starts no turn inside the swallow bound.
-# The bound file is the first check so a home without it forks nothing.
-# Composer pending then empty is the accept proxy when no submit stamp
-# exists. A turn-capable source newer than that stamp is a turn. No such
-# source is unknown and never pages. A Ctrl+U clear or a hand-deleted draft
-# with a stale Claude transcript can still reach the page. A running turn
-# never counts as swallowed. Act mode only. The bound file is required and
-# has no default. The second expiry is one bound after expired_at.
-# Escalation never passes --wake.
-# A session, restart, or gone drop of bound-expired or
-# bound-expired-twice reports cleared. A last/expired_at
-# disagreement or future stamp drops with no report.
-# A pending snapshot older than twice the effective pass interval
-# (a 1-6 digit run --interval for the swallow cap, else interval-secs;
-# sleep still gets --interval as written) does not arm.
-# Every wd_subjects entry is eligible, including second-mate homes.
+# Digits-only epoch of at most 18 digits with no leading zeros.
+wd_epoch_secs() {  # <value>
+  local n
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 18 ] || return 1
+  n=$((10#$1))
+  [ "$n" = "$1" ] || return 1
+  printf '%s\n' "$n"
+}
+
+# 1-6 digit positive integer for the swallow cap, else empty.
 wd_pass_interval_secs() {  # <value>
   local n
   case "$1" in
@@ -3422,6 +3435,7 @@ wd_pass_interval_secs() {  # <value>
   printf '%s\n' "$n"
 }
 
+# Swallow cap interval: a valid WD_RUN_INTERVAL, else interval-secs, else 120.
 wd_effective_pass_interval() {
   local v
   v=$(wd_pass_interval_secs "${WD_RUN_INTERVAL:-}") && { printf '%s\n' "$v"; return 0; }
@@ -3429,6 +3443,9 @@ wd_effective_pass_interval() {
   printf '120\n'
 }
 
+# Detect accepted input that starts no turn inside the swallow bound.
+# The bound file is the first check so a home without it forks nothing.
+# The script header owns the episode mechanics.
 wd_input_swallow_pass() {
   [ -f "$O_HOME/config/input-swallow-bound" ] || return 0
   local bound now file accepted_at last expired_at sess lock last_turn saw_turn elapsed last_exp expired_ok interval
@@ -3447,8 +3464,12 @@ wd_input_swallow_pass() {
   expired_at=$(fm_wd_conf_get "$file" expired_at '')
   sess=$(fm_wd_conf_get "$file" session '')
   lock=$(fm_wd_conf_get "$file" lock_pid '')
-  case "$accepted_at" in ''|*[!0-9]*) accepted_at= ;; esac
-  case "$expired_at" in ''|*[!0-9]*) expired_at= ;; esac
+  if [ -n "$accepted_at" ]; then
+    accepted_at=$(wd_epoch_secs "$accepted_at") || { wd_input_swallow_drop "$file" 0; return 0; }
+  fi
+  if [ -n "$expired_at" ]; then
+    expired_at=$(wd_epoch_secs "$expired_at") || { wd_input_swallow_drop "$file" 0; return 0; }
+  fi
   case "$last" in
     bound-expired|bound-expired-twice|turn-started-in-bound|cleared) ;;
     *) last= ;;
@@ -3467,11 +3488,11 @@ wd_input_swallow_pass() {
       wd_input_swallow_drop "$file" 1
       return 0
     fi
-    if [ "$accepted_at" -gt $((now + bound)) ]; then
+    if [ $((10#$accepted_at)) -gt $((10#$now + 10#$bound)) ]; then
       wd_input_swallow_drop "$file" 0
       return 0
     fi
-    if [ -n "$expired_at" ] && [ "$expired_at" -gt "$now" ]; then
+    if [ -n "$expired_at" ] && [ $((10#$expired_at)) -gt $((10#$now)) ]; then
       wd_input_swallow_drop "$file" 0
       return 0
     fi
@@ -3481,7 +3502,7 @@ wd_input_swallow_pass() {
   saw_turn=0
   if [ -n "$accepted_at" ]; then
     [ "$O_TURN" = 1 ] && saw_turn=1
-    if [ -n "$last_turn" ] && [ "$last_turn" -gt "$accepted_at" ]; then
+    if [ -n "$last_turn" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then
       saw_turn=1
     fi
     if [ "$saw_turn" = 1 ]; then
@@ -3491,16 +3512,16 @@ wd_input_swallow_pass() {
     fi
   fi
   if [ "$O_PREV_COMPOSER" = pending ] && [ "$O_COMPOSER" = empty ] && [ -z "$accepted_at" ]; then
-    case "$O_PREV_COMPOSER_AT" in ''|*[!0-9]*) return 0 ;; esac
+    O_PREV_COMPOSER_AT=$(wd_epoch_secs "$O_PREV_COMPOSER_AT") || return 0
     interval=$(wd_effective_pass_interval)
-    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
+    if [ $((10#$now - 10#$O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
       return 0
     fi
     accepted_at=$O_PREV_COMPOSER_AT
     if [ "$O_TURN" = 1 ]; then
       return 0
     fi
-    if [ -n "$last_turn" ] && [ "$last_turn" -gt "$accepted_at" ]; then
+    if [ -n "$last_turn" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then
       wd_input_swallow_note_turn "$accepted_at" '' "$bound" "$now" || return 0
       return 0
     fi
@@ -3511,7 +3532,7 @@ wd_input_swallow_pass() {
   fi
   [ -n "$accepted_at" ] || return 0
   [ -n "$last_turn" ] || return 0
-  elapsed=$((now - accepted_at))
+  elapsed=$((10#$now - 10#$accepted_at))
   [ "$elapsed" -ge 0 ] || elapsed=0
   if [ -z "$expired_at" ] && [ "$elapsed" -ge "$bound" ] \
     && [ "$last" != bound-expired ] && [ "$last" != bound-expired-twice ]; then
@@ -3522,7 +3543,7 @@ wd_input_swallow_pass() {
     return 0
   fi
   if [ -n "$expired_at" ] && [ "$last" = bound-expired ] \
-    && [ $((now - expired_at)) -ge "$bound" ]; then
+    && [ $((10#$now - 10#$expired_at)) -ge $((10#$bound)) ]; then
     wd_input_swallow_report bound-expired-twice || return 0
     wd_input_swallow_write "$accepted_at" "bound-expired-twice" "$expired_at" "$O_SESSION" "$O_LOCK_PID" || return 0
   fi
@@ -3714,7 +3735,10 @@ cmd_run() {
     if cap=$(wd_pass_interval_secs "$sleep_for"); then
       WD_RUN_INTERVAL=$cap
     else
-      echo "fm-watchdog: input-swallowed cap fell back; --interval ${sleep_for} is not a 1-6 digit positive integer" >&2
+      O_HOME=$OWNER_HOME
+      if [ -n "$(wd_input_swallow_bound)" ]; then
+        echo "fm-watchdog: input-swallowed cap fell back" >&2
+      fi
     fi
   else
     sleep_for=$(cfgi interval-secs 120)

@@ -155,18 +155,11 @@ These checks run on every pass as well:
 - When the watched home's `config/input-swallow-bound` holds a positive integer, accepted input that starts no turn inside that bound reports `input-swallowed` through `bin/fm-escalate.sh` without `--wake`.
   The bound takes effect only with `config/watchdog` `mode=act`.
   Dry-run is unchanged.
-  Composer pending then empty is accepted input.
-  The first expiry writes `bound-expired`.
-  A second expiry writes `bound-expired-twice` and pages.
-  A turn that starts inside the bound writes `turn-started-in-bound`.
-  A later turn start after an expiry writes `cleared`.
-  A session, restart, or gone drop after an expiry also writes `cleared`.
-  A running turn is never swallowed.
-  A harness whose turn signal is not proven is unknown and does not page.
   The bound has no default.
   Detection stays off until that file is valid.
-  [`configuration.md`](configuration.md#input-swallowed-bound-configinput-swallow-bound) owns the file, including the `mode=act` gate, the accept proof, the effective-interval age cap, turn-capable sources, session binding, the second-expiry stamp, the residual Ctrl+U or hand-deleted-draft case, and a one-pass unreadable lock or session drop.
-  The script header in [`bin/fm-watchdog.sh`](../bin/fm-watchdog.sh) owns the episode and the escalate call.
+  Backends `orca`, `herdr`, `rex`, `t3code`, and `tern` have a proven turn signal; tmux is unknown and does not page.
+  [`configuration.md`](configuration.md#input-swallowed-bound-configinput-swallow-bound) owns the file.
+  The script header in [`bin/fm-watchdog.sh`](../bin/fm-watchdog.sh) owns detection and the escalate call.
 - An away record with a dead away daemon gets a nudge to re-arm it.
 - A watcher heartbeat older than `watcher-stale-secs` is reported as a gap.
 - A herdr pane read, of the home pane or of a worker pane, that fails because the session's running server refuses every `herdr` client on `PATH` as a protocol mismatch is reported as a gap naming both versions and protocols, and whether the server is stale or the client is behind; the watchdog never starts, stops, or restarts that server.

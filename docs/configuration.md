@@ -1103,30 +1103,10 @@ Absent file, empty file, `0`, a non-integer, a value longer than nine digits, or
 Blank lines and `#` comments are ignored.
 The bound takes effect only while `config/watchdog` `mode=act`.
 Dry-run never arms, expires, or pages.
-`bin/fm-watchdog.sh` owns detection for every home `wd_subjects` lists, the owner home and each registered second mate, when that home has a proven turn signal.
-A harness whose turn signal is not proven is `unknown` and never pages.
-Backends outside `orca`, `herdr`, `rex`, `t3code`, and `tern` are `unknown` here, including tmux, because `wd_turn_running` prints `0` for that fallback rather than `unknown`.
-A running turn is never swallowed.
-Before any expiry, only a turn-capable source newer than the accept stamp is a turn: transcript mtime, busy-state, or turn-ended.
-A wake-ack or session-lock stamp is not turn proof.
-With no turn-capable source the result is `unknown` and nothing pages.
-Composer pending then empty is the accept proxy.
-The accept stamp is that previous pending observation.
-The cap is twice the effective pass interval: `run --interval` when that value is a 1-6 digit positive integer, otherwise `interval-secs` (default 120).
-That integer-only rule governs the swallow cap, not sleep.
-`run --interval` is passed to sleep as written.
-Detection needs the real cadence, sleep plus pass duration, to stay under that cap.
-A slower cadence does not arm, which is a missed page, never a false page.
-A transient unreadable lock or session file on one pass drops an expired episode and its pending second-expiry page.
-There is no durable captain-composer submit stamp to require instead.
-A Ctrl+U clear or a hand-deleted draft with a stale Claude transcript can still reach the page.
-The bound is opt-in and the escalate call never passes `--wake`.
-The second expiry is one bound after the first expiry stamp, not twice the bound from accept.
-An episode is dropped when its session or lock pid changes, the session is gone, this pass restarted that subject, `accepted_at` is more than one bound in the future, `expired_at` is later than now, or `last` and `expired_at` disagree.
-A drop for session, restart, or gone after `bound-expired` or `bound-expired-twice` reports `cleared` without `--wake`.
-A failed `cleared` report still drops the episode and leaves the incident open until a later `input-swallowed` report.
-A future-stamp or disagreement drop does not.
-The script header owns the episode file and the `bin/fm-escalate.sh` call, which never passes `--wake`.
+Detection runs for the owner home and each registered secondmate when that home has a proven turn signal.
+Backends `orca`, `herdr`, `rex`, `t3code`, and `tern` have a proven turn signal here.
+tmux is unknown and never pages.
+The script header in [`bin/fm-watchdog.sh`](../bin/fm-watchdog.sh) owns detection and the escalate call, which never passes `--wake`.
 See [`watchdog.md`](watchdog.md) for the operator-visible check.
 
 ## Monitor watchdog restart budget (config/monitor-watchdog)

@@ -8707,7 +8707,9 @@ kill -s TERM "\$PPID"
 exit 0
 SH
   chmod +x "$dir/sleep"
-  timeout 30 env PATH="$dir:$PATH" FM_TEST_SEAM=1 \
+  # shellcheck source=bin/fm-timeout-lib.sh
+  declare -F fm_run_timed >/dev/null || . "$ROOT/bin/fm-timeout-lib.sh"
+  fm_run_timed 30 env PATH="$dir:$PATH" FM_TEST_SEAM=1 \
     FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" \
     FM_WD_TEST_TURN="${FM_WD_TEST_TURN:-0}" \
     FM_WD_NOW=$((BASE + off)) FM_HOME="$H" \
@@ -8738,13 +8740,14 @@ sw_patched_wd() {  # <python that rewrites sys.argv[1]>
   printf '%s\n' "$dir/fm-watchdog.sh"
 }
 
-run_wd_sw_bin() {  # <script> <offset-secs>
+run_wd_sw_bin() {  # <script> <offset-secs> [once-args...]
   local script=$1 off=$2
+  shift 2
   FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" \
     FM_WD_NOW=$((BASE + off)) FM_HOME="$H" \
     FM_ESCALATE_DELIVER="${FM_ESCALATE_DELIVER:-true}" \
     FM_WD_ESCALATE_LOG="${FM_WD_ESCALATE_LOG:-$(sw_escalate_log)}" \
-    bash "$script" once >/dev/null 2>&1
+    bash "$script" once "$@" >/dev/null 2>&1
 }
 
 test_input_swallowed_off_without_config() {
@@ -9223,8 +9226,17 @@ test_input_swallowed_cmd_run_honors_raw_interval() {
   sw_stale_activity
   FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
     run_wd_sw_cmd_run "$WD" 0 --interval
-  [ "$WD_RUN_RC" -ne 0 ] || fail "cmd_run --interval with no value still ran"
+  assert_equals 1 "$WD_RUN_RC" "cmd_run --interval with no value exited $WD_RUN_RC"
+  assert_grep '--interval needs seconds' "$WD_RUN_ERR" \
+    "cmd_run --interval with no value did not print the abort"
   [ ! -s "$WD_SLEEP_LOG" ] || fail "cmd_run --interval with no value still slept"
+
+  make_home $'Captain session\n> '
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_cmd_run "$WD" 1 --interval 0.5
+  [ "$WD_RUN_RC" -eq 0 ] || fail "cmd_run with no bound file exited $WD_RUN_RC"
+  assert_no_grep 'fell back' "$WD_RUN_ERR" \
+    "cmd_run with no bound file still printed a cap fallback"
   pass "cmd_run sleeps the raw --interval and validates only the swallow cap"
 }
 
@@ -9393,8 +9405,215 @@ test_input_swallowed_config_check_is_first() {
   pass "wd_input_swallow_pass returns before wd_mode when the bound file is absent"
 }
 
+test_input_swallowed_malformed_epoch_drops_and_continues() {
+  local owner second owner_sid owner_lock ep later
+  make_home $'Captain session\n> '
+  owner=$H owner_sid=$SID owner_lock=$LOCKPID
+  printf '5\n' > "$owner/config/input-swallow-bound"
+  SID=$owner_sid H=$owner sw_stale_activity
+  make_home $'Later subject\n> '
+  second=$H
+  printf 'homes=%s,%s\n' "$owner" "$second" >> "$owner/config/watchdog"
+  mkdir -p "$owner/state/watchdog/input-swallow"
+  H=$owner
+  ep=$(sw_episode)
+  later="$owner/state/watchdog/subjects/$(H=$second home_key)"
+  printf 'accepted_at=08\nlast=\nexpired_at=\nsession=%s\nlock_pid=%s\n' \
+    "$owner_sid" "$owner_lock" > "$ep"
+  rm -f "$later"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 2 \
+    || fail "the accepted_at=08 pass failed"
+  assert_absent "$ep" "accepted_at=08 kept the episode"
+  assert_present "$later" "accepted_at=08 aborted before the later subject"
+
+  printf 'accepted_at=%s\nlast=bound-expired\nexpired_at=0900\nsession=%s\nlock_pid=%s\n' \
+    "$BASE" "$owner_sid" "$owner_lock" > "$ep"
+  rm -f "$later"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 3 \
+    || fail "the expired_at=0900 pass failed"
+  assert_absent "$ep" "expired_at=0900 kept the episode"
+  assert_present "$later" "expired_at=0900 aborted before the later subject"
+  pass "malformed episode epochs drop silently and later subjects still run"
+}
+
+test_input_swallowed_last_turn_after_accept() {
+  local n f
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  f="$H/claude/projects/p/$SID.jsonl"
+  fm_touch_epoch $((BASE + 2)) "$f"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 3 \
+    || fail "the last_turn in-bound pass failed"
+  n=$(sw_n sw_rows turn-started-in-bound)
+  assert_equals 1 "$n" "a transcript newer than accepted_at did not write turn-started-in-bound"
+  assert_absent "$(sw_episode)" "a transcript newer than accepted_at left an episode"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the last_turn expiry pass failed"
+  f="$H/claude/projects/p/$SID.jsonl"
+  fm_touch_epoch $((BASE + 7)) "$f"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 7 \
+    || fail "the last_turn after expiry pass failed"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 1 "$n" "a transcript after bound-expired did not write cleared"
+  assert_absent "$(sw_episode)" "a transcript after bound-expired left an episode"
+  pass "last_turn after accepted_at closes in-bound, or clears after expiry"
+}
+
+test_input_swallowed_once_dry_run_flag_never_acts() {
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  FM_ESCALATE_DELIVER=true FM_WD_ESCALATE_LOG="$(sw_escalate_log)" \
+    FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
+    run_wd 0 once --dry-run >/dev/null 2>&1 \
+    || fail "the --dry-run pending pass failed"
+  FM_ESCALATE_DELIVER=true FM_WD_ESCALATE_LOG="$(sw_escalate_log)" \
+    FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd 1 once --dry-run >/dev/null 2>&1 \
+    || fail "the --dry-run empty pass failed"
+  FM_ESCALATE_DELIVER=true FM_WD_ESCALATE_LOG="$(sw_escalate_log)" \
+    FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd 20 once --dry-run >/dev/null 2>&1 \
+    || fail "the --dry-run later pass failed"
+  assert_absent "$(sw_episode)" "once --dry-run still wrote an episode file"
+  assert_absent "$H/state/incident-ledger.tsv" "once --dry-run still wrote an incident ledger"
+  assert_absent "$(sw_escalate_log)" "once --dry-run still called fm-escalate"
+  pass "once --dry-run never arms, expires, or pages input-swallowed under mode=act"
+}
+
+test_input_swallowed_busy_state_and_turn_ended() {
+  local parent mate n ep
+  make_home $'Captain session\n> '
+  parent=$H
+  make_home $'Mate session\n> '
+  mate=$H
+  H=$mate
+  sw_stale_activity
+  printf '5\n' > "$mate/config/input-swallow-bound"
+  printf -- '- act-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\n' > "$parent/state/act-mate.meta"
+  printf 'g7\n' > "$parent/state/act-mate.busy-gen"
+  printf 'claude-config-dirs=%s,%s\n' "$parent/claude" "$mate/claude" >> "$parent/config/watchdog"
+  H=$parent
+  sw_arm
+  ep="$parent/state/watchdog/input-swallow/$(H=$mate home_key)"
+  assert_present "$ep" "the mate episode was not written"
+  printf 'v1 gen=g7 seq=3 state=idle source=claude-hook event=stop ts=%s\n' \
+    "$((BASE + 2))" > "$parent/state/act-mate.busy-state"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 3 \
+    || fail "the newer busy-state pass failed"
+  n=$(H=$mate sw_n sw_rows turn-started-in-bound)
+  assert_equals 1 "$n" "a newer busy-state did not write turn-started-in-bound"
+  assert_absent "$ep" "a newer busy-state left an episode"
+
+  make_home $'Captain session\n> '
+  parent=$H
+  make_home $'Mate session\n> '
+  mate=$H
+  H=$mate
+  sw_stale_activity
+  printf '5\n' > "$mate/config/input-swallow-bound"
+  printf -- '- act-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\n' > "$parent/state/act-mate.meta"
+  printf 'g7\n' > "$parent/state/act-mate.busy-gen"
+  printf 'claude-config-dirs=%s,%s\n' "$parent/claude" "$mate/claude" >> "$parent/config/watchdog"
+  H=$parent
+  sw_arm
+  ep="$parent/state/watchdog/input-swallow/$(H=$mate home_key)"
+  printf 'v1 gen=g7 seq=3 state=idle source=claude-hook event=stop ts=%s\n' \
+    "$((BASE - 60))" > "$parent/state/act-mate.busy-state"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the stale busy-state pass failed"
+  n=$(H=$mate sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "a stale busy-state still did not expire"
+
+  make_home $'Captain session\n> '
+  parent=$H
+  make_home $'Mate session\n> '
+  mate=$H
+  H=$mate
+  sw_stale_activity
+  printf '5\n' > "$mate/config/input-swallow-bound"
+  printf -- '- act-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\n' > "$parent/state/act-mate.meta"
+  printf 'claude-config-dirs=%s,%s\n' "$parent/claude" "$mate/claude" >> "$parent/config/watchdog"
+  H=$parent
+  sw_arm
+  ep="$parent/state/watchdog/input-swallow/$(H=$mate home_key)"
+  : > "$parent/state/act-mate.turn-ended"
+  fm_touch_epoch "$((BASE + 2))" "$parent/state/act-mate.turn-ended"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 3 \
+    || fail "the newer turn-ended pass failed"
+  n=$(H=$mate sw_n sw_rows turn-started-in-bound)
+  assert_equals 1 "$n" "a newer turn-ended did not write turn-started-in-bound"
+  assert_absent "$ep" "a newer turn-ended left an episode"
+
+  make_home $'Captain session\n> '
+  parent=$H
+  make_home $'Mate session\n> '
+  mate=$H
+  H=$mate
+  sw_stale_activity
+  printf '5\n' > "$mate/config/input-swallow-bound"
+  printf -- '- act-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\n' > "$parent/state/act-mate.meta"
+  printf 'claude-config-dirs=%s,%s\n' "$parent/claude" "$mate/claude" >> "$parent/config/watchdog"
+  H=$parent
+  sw_arm
+  : > "$parent/state/act-mate.turn-ended"
+  fm_touch_epoch "$((BASE - 60))" "$parent/state/act-mate.turn-ended"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the stale turn-ended pass failed"
+  n=$(H=$mate sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "a stale turn-ended still did not expire"
+  pass "busy-state and turn-ended newer than accepted_at close in-bound; stale lets the episode expire"
+}
+
+test_input_swallowed_lock_pid_and_twice_cleared() {
+  local n ep sess lock
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  ep=$(sw_episode)
+  sess=$(awk -F= '$1=="session"{print $2}' "$ep")
+  lock=$(awk -F= '$1=="lock_pid"{print $2}' "$ep")
+  printf 'accepted_at=%s\nlast=\nexpired_at=\nsession=%s\nlock_pid=999999\n' \
+    "$(awk -F= '$1=="accepted_at"{print $2}' "$ep")" "$sess" > "$ep"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 2 \
+    || fail "the lock-pid drop pass failed"
+  assert_absent "$ep" "a changed lock pid kept the episode"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 0 "$n" "an armed lock-pid drop wrote cleared"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  sw_arm
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 6 \
+    || fail "the twice-cleared first expiry failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 11 \
+    || fail "the twice-cleared second expiry failed"
+  n=$(sw_n sw_action_rows bound-expired-twice escalate)
+  assert_equals 1 "$n" "bound-expired-twice did not page once"
+  printf '%s\n' "11111111-1111-4111-8111-111111111111" > "$H/state/.lock-session"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw 12 \
+    || fail "the twice-cleared session-change pass failed"
+  n=$(sw_n sw_rows cleared)
+  assert_equals 1 "$n" "dropping bound-expired-twice did not write cleared"
+  assert_absent "$(sw_episode)" "dropping bound-expired-twice left an episode"
+  pass "a changed lock pid drops an armed episode, and dropping bound-expired-twice writes cleared"
+}
+
 test_input_swallowed_revert_proofs() {
-  local patched n f home_canon
+  local patched n f home_canon owner second owner_sid owner_lock ep later parent mate
 
   make_home $'Captain session\n> '
   printf '5\n' > "$H/config/input-swallow-bound"
@@ -9404,16 +9623,16 @@ import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
 t = t.replace(
-    "if [ -n \"$last_turn\" ] && [ \"$last_turn\" -gt \"$accepted_at\" ]; then\n      saw_turn=1",
-    "if false && [ -n \"$last_turn\" ] && [ \"$last_turn\" -gt \"$accepted_at\" ]; then\n      saw_turn=1",
+    "if [ -n \"$last_turn\" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then\n      saw_turn=1",
+    "if false && [ -n \"$last_turn\" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then\n      saw_turn=1",
     1,
 )
 t = t.replace(
-    "if [ -n \"$last_turn\" ] && [ \"$last_turn\" -gt \"$accepted_at\" ]; then\n      wd_input_swallow_note_turn",
-    "if false && [ -n \"$last_turn\" ] && [ \"$last_turn\" -gt \"$accepted_at\" ]; then\n      wd_input_swallow_note_turn",
+    "if [ -n \"$last_turn\" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then\n      wd_input_swallow_note_turn",
+    "if false && [ -n \"$last_turn\" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then\n      wd_input_swallow_note_turn",
     1,
 )
-if "if false && [ -n \"$last_turn\" ] && [ \"$last_turn\" -gt \"$accepted_at\" ]; then\n      wd_input_swallow_note_turn" not in t:
+if "if false && [ -n \"$last_turn\" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then\n      wd_input_swallow_note_turn" not in t:
     raise SystemExit("arm-time activity patch missed")
 t = t.replace("[ -n \"$last_turn\" ] || return 0\n    wd_input_swallow_write",
               "true || return 0\n    wd_input_swallow_write", 1)
@@ -9512,7 +9731,7 @@ old = """    wd_input_swallow_write "$accepted_at" "$last" "$expired_at" "$O_SES
     return 0
   fi
   if [ -n "$expired_at" ] && [ "$last" = bound-expired ] \\
-    && [ $((now - expired_at)) -ge "$bound" ]; then
+    && [ $((10#$now - 10#$expired_at)) -ge $((10#$bound)) ]; then
     wd_input_swallow_report bound-expired-twice || return 0
     wd_input_swallow_write "$accepted_at" "bound-expired-twice" "$expired_at" "$O_SESSION" "$O_LOCK_PID" || return 0
   fi"""
@@ -9542,7 +9761,7 @@ p.write_text(t.replace(old, new, 1))
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-old = """    if [ "$accepted_at" -gt $((now + bound)) ]; then
+old = """    if [ $((10#$accepted_at)) -gt $((10#$now + 10#$bound)) ]; then
       wd_input_swallow_drop "$file" 0
       return 0
     fi"""
@@ -9603,9 +9822,9 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
 old = """  case "$O_BACKEND" in
-    orca|herdr|rex|t3code|tern) [ "$O_TURN" != unknown ] ;;
-    *) return 1 ;;
-  esac"""
+    orca|herdr|rex|t3code|tern) return 0 ;;
+  esac
+  [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_TEST_TURN:-}" ]"""
 new = """  [ "$O_TURN" != unknown ]"""
 if old not in t:
     raise SystemExit("turn-proven fallback missing")
@@ -9666,7 +9885,7 @@ p.write_text(t.replace(old, new, 1))
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-old = """    if [ -n "$expired_at" ] && [ "$expired_at" -gt "$now" ]; then
+old = """    if [ -n "$expired_at" ] && [ $((10#$expired_at)) -gt $((10#$now)) ]; then
       wd_input_swallow_drop "$file" 0
       return 0
     fi"""
@@ -9898,7 +10117,7 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
 old = """    interval=$(wd_effective_pass_interval)
-    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
+    if [ $((10#$now - 10#$O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
       return 0
     fi
 """
@@ -9943,7 +10162,7 @@ p.write_text(t.replace(old, """    interval=$(cfgi interval-secs 120)
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
-old = "unset WD_PASS_INTERVAL WD_RUN_INTERVAL\n"
+old = "unset WD_RUN_INTERVAL\n"
 if old not in t:
     raise SystemExit("inherited interval unset missing")
 p.write_text(t.replace(old, "", 1))
@@ -9965,7 +10184,7 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text()
 old = """    interval=$(wd_effective_pass_interval)
-    if [ $((now - O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
+    if [ $((10#$now - 10#$O_PREV_COMPOSER_AT)) -gt $((10#$interval * 2)) ]; then
 """
 new = """    interval=${WD_RUN_INTERVAL:-$(cfgi interval-secs 120)}
     if [ $((now - O_PREV_COMPOSER_AT)) -gt $((interval * 2)) ]; then
@@ -10045,6 +10264,228 @@ p.write_text(t.replace(old, new, 1))
     run_wd_sw_cmd_run "$patched" 1 --interval 30s
   assert_equals 120 "$(cat "$WD_SLEEP_LOG")" \
     "reverting raw sleep still passed 30s through"
+
+  make_home $'Captain session\n> '
+  owner=$H owner_sid=$SID owner_lock=$LOCKPID
+  printf '5\n' > "$owner/config/input-swallow-bound"
+  SID=$owner_sid H=$owner sw_stale_activity
+  make_home $'Later subject\n> '
+  second=$H
+  printf 'homes=%s,%s\n' "$owner" "$second" >> "$owner/config/watchdog"
+  mkdir -p "$owner/state/watchdog/input-swallow"
+  H=$owner
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  if [ -n "$accepted_at" ]; then
+    accepted_at=$(wd_epoch_secs "$accepted_at") || { wd_input_swallow_drop "$file" 0; return 0; }
+  fi
+  if [ -n "$expired_at" ]; then
+    expired_at=$(wd_epoch_secs "$expired_at") || { wd_input_swallow_drop "$file" 0; return 0; }
+  fi
+"""
+if old not in t:
+    raise SystemExit("epoch helper drop missing")
+t = t.replace(old, "", 1)
+old = """    if [ -n "$last_turn" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then
+      saw_turn=1
+"""
+new = """    if [ -n "$last_turn" ] && [ $((last_turn)) -gt $((accepted_at)) ]; then
+      saw_turn=1
+"""
+if old not in t:
+    raise SystemExit("10# last_turn compare missing")
+t = t.replace(old, new, 1)
+old = """    if [ $((10#$accepted_at)) -gt $((10#$now + 10#$bound)) ]; then
+"""
+new = """    if [ "$accepted_at" -gt $((now + bound)) ]; then
+"""
+if old not in t:
+    raise SystemExit("10# accepted_at compare missing")
+t = t.replace(old, new, 1)
+old = """    if [ -n "$expired_at" ] && [ $((10#$expired_at)) -gt $((10#$now)) ]; then
+"""
+new = """    if [ -n "$expired_at" ] && [ "$expired_at" -gt "$now" ]; then
+"""
+if old not in t:
+    raise SystemExit("10# expired_at compare missing")
+t = t.replace(old, new, 1)
+old = """  [ -n "$last_turn" ] || return 0
+  elapsed=$((10#$now - 10#$accepted_at))
+"""
+new = """  [ -n "$last_turn" ] || return 0
+  elapsed=$((now - accepted_at))
+"""
+if old not in t:
+    raise SystemExit("10# elapsed missing")
+t = t.replace(old, new, 1)
+old = """    && [ $((10#$now - 10#$expired_at)) -ge $((10#$bound)) ]; then
+"""
+new = """    && [ $((now - expired_at)) -ge "$bound" ]; then
+"""
+if old not in t:
+    raise SystemExit("10# second-expiry missing")
+p.write_text(t.replace(old, new, 1))
+')
+  ep=$(sw_episode)
+  later="$owner/state/watchdog/subjects/$(H=$second home_key)"
+  printf 'accepted_at=08\nlast=\nexpired_at=\nsession=%s\nlock_pid=%s\n' \
+    "$owner_sid" "$owner_lock" > "$ep"
+  rm -f "$later"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 2 \
+    || fail "revert 08 epoch pass failed"
+  assert_present "$ep" "reverting epoch validation still dropped accepted_at=08"
+  assert_absent "$later" "reverting epoch validation still processed the later subject"
+
+  printf 'accepted_at=%s\nlast=bound-expired\nexpired_at=0900\nsession=%s\nlock_pid=%s\n' \
+    "$BASE" "$owner_sid" "$owner_lock" > "$ep"
+  rm -f "$later"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 3 \
+    || fail "revert 0900 epoch pass failed"
+  assert_present "$ep" "reverting epoch validation still dropped expired_at=0900"
+  assert_absent "$later" "reverting epoch validation still processed the later subject after 0900"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """    if [ -n "$last_turn" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then
+      saw_turn=1
+"""
+new = """    if false && [ -n "$last_turn" ] && [ $((10#$last_turn)) -gt $((10#$accepted_at)) ]; then
+      saw_turn=1
+"""
+if old not in t:
+    raise SystemExit("last_turn saw_turn branch missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert last_turn pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert last_turn empty failed"
+  f="$H/claude/projects/p/$SID.jsonl"
+  fm_touch_epoch $((BASE + 2)) "$f"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 3 \
+    || fail "revert last_turn pass failed"
+  n=$(sw_n sw_rows turn-started-in-bound)
+  assert_equals 0 "$n" "reverting the last_turn saw_turn branch still wrote turn-started-in-bound"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 0 "$n" "reverting the last_turn saw_turn branch expired inside the bound"
+  assert_present "$(sw_episode)" "reverting the last_turn saw_turn branch still dropped the episode"
+
+  make_home $'Captain session\n> '
+  printf '5\n' > "$H/config/input-swallow-bound"
+  sw_stale_activity
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  [ "$(wd_mode)" = act ] || return 0
+"""
+new = """  [ "$(cfg mode dry-run)" = act ] || return 0
+"""
+if old not in t:
+    raise SystemExit("wd_mode act gate missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 \
+    run_wd_sw_bin "$patched" 0 --dry-run \
+    || fail "revert once --dry-run pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_bin "$patched" 1 --dry-run \
+    || fail "revert once --dry-run empty failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 \
+    run_wd_sw_bin "$patched" 20 --dry-run \
+    || fail "revert once --dry-run later failed"
+  n=$(sw_n sw_rows bound-expired)
+  assert_equals 1 "$n" "reverting the wd_mode gate still stayed silent under once --dry-run"
+
+  make_home $'Captain session\n> '
+  parent=$H
+  make_home $'Mate session\n> '
+  mate=$H
+  H=$mate
+  sw_stale_activity
+  printf '5\n' > "$mate/config/input-swallow-bound"
+  printf -- '- act-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\n' > "$parent/state/act-mate.meta"
+  printf 'g7\n' > "$parent/state/act-mate.busy-gen"
+  printf 'claude-config-dirs=%s,%s\n' "$parent/claude" "$mate/claude" >> "$parent/config/watchdog"
+  H=$parent
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  [ -z "$O_TRANSCRIPT" ] || _wd_act_take "$(wd_mtime "$O_TRANSCRIPT")" transcript
+  if [ "$O_PARENT" != - ]; then
+    ps=$O_PARENT/state
+    _wd_act_take "$(fm_busy_record_ts "$ps" "$O_ID" "$O_HARNESS" 2>/dev/null)" busy-state
+    [ ! -f "$ps/$O_ID.turn-ended" ] || _wd_act_take "$(wd_mtime "$ps/$O_ID.turn-ended")" turn-ended
+  fi"""
+new = """  [ -z "$O_TRANSCRIPT" ] || _wd_act_take "$(wd_mtime "$O_TRANSCRIPT")" transcript
+  if [ "$O_PARENT" != - ]; then
+    ps=$O_PARENT/state
+    [ ! -f "$ps/$O_ID.turn-ended" ] || _wd_act_take "$(wd_mtime "$ps/$O_ID.turn-ended")" turn-ended
+  fi"""
+if old not in t:
+    raise SystemExit("busy-state last_turn source missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert busy-state pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert busy-state empty failed"
+  printf 'v1 gen=g7 seq=3 state=idle source=claude-hook event=stop ts=%s\n' \
+    "$((BASE + 2))" > "$parent/state/act-mate.busy-state"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 3 \
+    || fail "revert busy-state pass failed"
+  n=$(H=$mate sw_n sw_rows turn-started-in-bound)
+  assert_equals 0 "$n" "reverting the busy-state source still closed as in-bound"
+
+  make_home $'Captain session\n> '
+  parent=$H
+  make_home $'Mate session\n> '
+  mate=$H
+  H=$mate
+  sw_stale_activity
+  printf '5\n' > "$mate/config/input-swallow-bound"
+  printf -- '- act-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\n' > "$parent/state/act-mate.meta"
+  printf 'claude-config-dirs=%s,%s\n' "$parent/claude" "$mate/claude" >> "$parent/config/watchdog"
+  H=$parent
+  patched=$(sw_patched_wd '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = """  [ -z "$O_TRANSCRIPT" ] || _wd_act_take "$(wd_mtime "$O_TRANSCRIPT")" transcript
+  if [ "$O_PARENT" != - ]; then
+    ps=$O_PARENT/state
+    _wd_act_take "$(fm_busy_record_ts "$ps" "$O_ID" "$O_HARNESS" 2>/dev/null)" busy-state
+    [ ! -f "$ps/$O_ID.turn-ended" ] || _wd_act_take "$(wd_mtime "$ps/$O_ID.turn-ended")" turn-ended
+  fi"""
+new = """  [ -z "$O_TRANSCRIPT" ] || _wd_act_take "$(wd_mtime "$O_TRANSCRIPT")" transcript
+  if [ "$O_PARENT" != - ]; then
+    ps=$O_PARENT/state
+    _wd_act_take "$(fm_busy_record_ts "$ps" "$O_ID" "$O_HARNESS" 2>/dev/null)" busy-state
+  fi"""
+if old not in t:
+    raise SystemExit("turn-ended last_turn source missing")
+p.write_text(t.replace(old, new, 1))
+')
+  FM_WD_TEST_COMPOSER=pending FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 0 \
+    || fail "revert turn-ended pending failed"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 1 \
+    || fail "revert turn-ended empty failed"
+  : > "$parent/state/act-mate.turn-ended"
+  fm_touch_epoch "$((BASE + 2))" "$parent/state/act-mate.turn-ended"
+  FM_WD_TEST_COMPOSER=empty FM_WD_TEST_TURN=0 run_wd_sw_bin "$patched" 3 \
+    || fail "revert turn-ended pass failed"
+  n=$(H=$mate sw_n sw_rows turn-started-in-bound)
+  assert_equals 0 "$n" "reverting the turn-ended source still closed as in-bound"
 
   pass "each input-swallowed behavior change fails on a patched revert"
 }
@@ -10323,4 +10764,9 @@ fm_test_run \
   test_input_swallowed_future_expired_at_is_dropped \
   test_input_swallowed_inconsistent_episode_is_dropped \
   test_input_swallowed_config_check_is_first \
+  test_input_swallowed_malformed_epoch_drops_and_continues \
+  test_input_swallowed_last_turn_after_accept \
+  test_input_swallowed_once_dry_run_flag_never_acts \
+  test_input_swallowed_busy_state_and_turn_ended \
+  test_input_swallowed_lock_pid_and_twice_cleared \
   test_input_swallowed_revert_proofs
