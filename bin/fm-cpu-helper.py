@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1237,6 +1238,33 @@ def cmd_heartbeat_batch(args: list) -> int:
         except Exception:
             pass
 
+    ps_by_tty = {}
+    if tmux_meta and shutil.which("ps") in ("/bin/ps", "/usr/bin/ps"):
+        ttys = sorted({info[1][5:] for info in tmux_meta.values() if info[1].startswith("/dev/") and len(info[1]) > 5})
+        if ttys:
+            try:
+                pp = subprocess.run(
+                    ["ps", "-t", ",".join(ttys), "-o", "tty=,pid=,pgid=,tpgid=,comm="],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=read_timeout,
+                    check=False,
+                    env={**os.environ, "LC_ALL": "C"},
+                )
+                if pp.returncode == 0:
+                    for tname in ttys:
+                        ps_by_tty["/dev/" + tname] = []
+                    for pline in pp.stdout.splitlines():
+                        parts = pline.split(None, 4)
+                        if len(parts) == 5:
+                            ptty, ppid, ppgid, ptpgid, pcomm = parts
+                            key = "/dev/" + ptty if not ptty.startswith("/dev/") else ptty
+                            if key in ps_by_tty:
+                                ps_by_tty[key].append(f"{ppid} {ppgid} {ptpgid} {pcomm}")
+            except Exception:
+                ps_by_tty = {}
+
     packed_cache = {}
     git_lines = []
     seen_wts = set()
@@ -1368,6 +1396,9 @@ def cmd_heartbeat_batch(args: list) -> int:
                         _atomic_write_private(pf, cap.stdout)
                         plain_text = ANSI_CSI_RE.sub("", cap.stdout)
                         _atomic_write_private(pf + ".plain", plain_text)
+                        if pane_tty in ps_by_tty:
+                            ps_lines = ps_by_tty[pane_tty]
+                            _atomic_write_private(pf + ".ps", ("\n".join(ps_lines) + "\n") if ps_lines else "")
                         pane_file = pf
                         pane_pct = _footer_percent_from_pane(cap.stdout)
                 except subprocess.TimeoutExpired:

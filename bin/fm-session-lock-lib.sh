@@ -103,12 +103,20 @@ fm_session_process_start() {
 # nothing: it only stops a supported platform from failing on ps syntax alone.
 # Use Linux /proc directly when ps is the standard system binary (never bypass a
 # test-injected fake ps earlier in PATH).
+_FM_PS_USE_PROC_PATH=
+_FM_PS_USE_PROC_RES=
 _fm_ps_use_proc() {
+  if [ "$_FM_PS_USE_PROC_PATH" = "$PATH" ] && [ -n "$_FM_PS_USE_PROC_RES" ]; then
+    [ "$_FM_PS_USE_PROC_RES" = 1 ]
+    return
+  fi
+  _FM_PS_USE_PROC_PATH=$PATH
+  _FM_PS_USE_PROC_RES=0
   [ -r /proc/self/stat ] || return 1
   local _ps_path
   _ps_path=$(command -v ps 2>/dev/null) || return 1
   case "$_ps_path" in
-    /bin/ps|/usr/bin/ps) return 0 ;;
+    /bin/ps|/usr/bin/ps) _FM_PS_USE_PROC_RES=1; return 0 ;;
     *) return 1 ;;
   esac
 }

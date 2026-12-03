@@ -664,6 +664,8 @@ fm_busy_lines_match() {  # [harness]
 # literal and no entry is ever exposed to pathname expansion.
 FM_COMPOSER_AGENT_PROMPT_GLYPHS=$(printf '%s\n' '❯' '›' '⟩' '→' '❭')
 FM_COMPOSER_SHELL_PROMPT_GLYPHS=$(printf '%s\n' '>' '$' '%' '#')
+_FM_COMPOSER_AGENT_PROMPT_GLYPHS_DEFAULT=$FM_COMPOSER_AGENT_PROMPT_GLYPHS
+_FM_COMPOSER_SHELL_PROMPT_GLYPHS_DEFAULT=$FM_COMPOSER_SHELL_PROMPT_GLYPHS
 
 # The ONE fleet-wide idle-placeholder set: composer text a harness renders in
 # an EMPTY composer that a plain capture cannot tell from typed text. Grok's
@@ -871,6 +873,10 @@ EOF
 _fm_composer_muse_prompt_row() {  # <plain-screen>
   local plain=$1 row=0 line trimmed candidate=-1 footer_row=-1 last_nonblank=-1
   local prev1='' prev2='' prev3='' glyph=''
+  case "$plain" in
+    *'Voice input ('*) ;;
+    *) return 1 ;;
+  esac
   while IFS= read -r line; do
     trimmed=$line
     fm_composer_normalize_trim_var trimmed
@@ -954,8 +960,19 @@ FM_COMPOSER_PI_STATUS_RE_DEFAULT='^\$[0-9]+(\.[0-9]+)?([[:space:]]|$)'
 # deliberately not a grep bracket range over the block, for the reason
 # FM_OMP_SPINNER_FRAMES_RE records (GNU grep rejects a range between multibyte
 # endpoints). Reads stdin, prints the line with its braille cells removed.
+printf -v _FM_COMPOSER_BRAILLE_A0 '%b' '\0342\0240'
+printf -v _FM_COMPOSER_BRAILLE_A1 '%b' '\0342\0241'
+printf -v _FM_COMPOSER_BRAILLE_A2 '%b' '\0342\0242'
+printf -v _FM_COMPOSER_BRAILLE_A3 '%b' '\0342\0243'
+
 fm_composer_strip_braille() {
-  LC_ALL=C awk '
+  local LC_ALL=C text=''
+  IFS= read -r -d '' text || true
+  case "$text" in
+    *"$_FM_COMPOSER_BRAILLE_A0"*|*"$_FM_COMPOSER_BRAILLE_A1"*|*"$_FM_COMPOSER_BRAILLE_A2"*|*"$_FM_COMPOSER_BRAILLE_A3"*) ;;
+    *) printf '%s' "$text"; return 0 ;;
+  esac
+  printf '%s' "$text" | LC_ALL=C awk '
     {
       line = $0; out = ""; n = length(line); i = 1
       while (i <= n) {
@@ -996,6 +1013,11 @@ FM_COMPOSER_GROK_TITLE_OVERHANG=3
 # 0 when <content> is exactly one glyph drawn from <glyph-list>.
 _fm_composer_is_prompt_glyph() {  # <content> <glyph-list>
   local content=$1 glyph
+  if [ "$2" = "$_FM_COMPOSER_AGENT_PROMPT_GLYPHS_DEFAULT" ]; then
+    case "$content" in '❯'|'›'|'⟩'|'→'|'❭') return 0 ;; *) return 1 ;; esac
+  elif [ "$2" = "$_FM_COMPOSER_SHELL_PROMPT_GLYPHS_DEFAULT" ]; then
+    case "$content" in '>'|'$'|'%'|'#') return 0 ;; *) return 1 ;; esac
+  fi
   while IFS= read -r glyph; do
     [ -n "$glyph" ] || continue
     [ "$content" = "$glyph" ] && return 0
@@ -1014,6 +1036,22 @@ EOF
 fm_composer_leading_prompt_glyph_var() {  # <out-varname> <content>
   local __fmpg_out=$1 __fmpg_text=$2 __fmpg_glyph
   __fmpg_text="${__fmpg_text#"${__fmpg_text%%[![:space:]]*}"}"
+  if [ "$FM_COMPOSER_AGENT_PROMPT_GLYPHS" = "$_FM_COMPOSER_AGENT_PROMPT_GLYPHS_DEFAULT" ] \
+     && [ "$FM_COMPOSER_SHELL_PROMPT_GLYPHS" = "$_FM_COMPOSER_SHELL_PROMPT_GLYPHS_DEFAULT" ]; then
+    case "$__fmpg_text" in
+      '❯'*) printf -v "$__fmpg_out" '%s' '❯'; return 0 ;;
+      '›'*) printf -v "$__fmpg_out" '%s' '›'; return 0 ;;
+      '⟩'*) printf -v "$__fmpg_out" '%s' '⟩'; return 0 ;;
+      '→'*) printf -v "$__fmpg_out" '%s' '→'; return 0 ;;
+      '❭'*) printf -v "$__fmpg_out" '%s' '❭'; return 0 ;;
+      '>'*) printf -v "$__fmpg_out" '%s' '>'; return 0 ;;
+      '$'*) printf -v "$__fmpg_out" '%s' '$'; return 0 ;;
+      '%'*) printf -v "$__fmpg_out" '%s' '%'; return 0 ;;
+      '#'*) printf -v "$__fmpg_out" '%s' '#'; return 0 ;;
+    esac
+    printf -v "$__fmpg_out" '%s' ''
+    return 1
+  fi
   while IFS= read -r __fmpg_glyph; do
     [ -n "$__fmpg_glyph" ] || continue
     case "$__fmpg_text" in
@@ -1032,6 +1070,17 @@ EOF
 fm_composer_leading_agent_glyph_var() {  # <out-varname> <content>
   local __fmag_out=$1 __fmag_text=$2 __fmag_glyph
   __fmag_text="${__fmag_text#"${__fmag_text%%[![:space:]]*}"}"
+  if [ "$FM_COMPOSER_AGENT_PROMPT_GLYPHS" = "$_FM_COMPOSER_AGENT_PROMPT_GLYPHS_DEFAULT" ]; then
+    case "$__fmag_text" in
+      '❯'*) printf -v "$__fmag_out" '%s' '❯'; return 0 ;;
+      '›'*) printf -v "$__fmag_out" '%s' '›'; return 0 ;;
+      '⟩'*) printf -v "$__fmag_out" '%s' '⟩'; return 0 ;;
+      '→'*) printf -v "$__fmag_out" '%s' '→'; return 0 ;;
+      '❭'*) printf -v "$__fmag_out" '%s' '❭'; return 0 ;;
+    esac
+    printf -v "$__fmag_out" '%s' ''
+    return 1
+  fi
   while IFS= read -r __fmag_glyph; do
     [ -n "$__fmag_glyph" ] || continue
     case "$__fmag_text" in
@@ -1047,6 +1096,16 @@ EOF
 fm_composer_leading_shell_glyph_var() {  # <out-varname> <content>
   local __fmsg_out=$1 __fmsg_text=$2 __fmsg_glyph
   __fmsg_text="${__fmsg_text#"${__fmsg_text%%[![:space:]]*}"}"
+  if [ "$FM_COMPOSER_SHELL_PROMPT_GLYPHS" = "$_FM_COMPOSER_SHELL_PROMPT_GLYPHS_DEFAULT" ]; then
+    case "$__fmsg_text" in
+      '>'*) printf -v "$__fmsg_out" '%s' '>'; return 0 ;;
+      '$'*) printf -v "$__fmsg_out" '%s' '$'; return 0 ;;
+      '%'*) printf -v "$__fmsg_out" '%s' '%'; return 0 ;;
+      '#'*) printf -v "$__fmsg_out" '%s' '#'; return 0 ;;
+    esac
+    printf -v "$__fmsg_out" '%s' ''
+    return 1
+  fi
   while IFS= read -r __fmsg_glyph; do
     [ -n "$__fmsg_glyph" ] || continue
     case "$__fmsg_text" in
@@ -1062,6 +1121,12 @@ EOF
 fm_composer_idle_matches() {
   local content=$1 idle_re=$2 idle_case=$3
   [ -n "$idle_re" ] || return 1
+  if [ "$idle_re" = "$FM_COMPOSER_IDLE_RE_DEFAULT" ]; then
+    case "$content" in
+      [Tt][Yy][Pp][Ee]*|[Aa][Ss][Kk]*|[Pp][Ll][Aa][Nn],*|[Aa][Dd][Dd]*) ;;
+      *) return 1 ;;
+    esac
+  fi
   case "$idle_case" in
     insensitive) printf '%s' "$content" | grep -qiE "$idle_re" ;;
     *) printf '%s' "$content" | grep -qE "$idle_re" ;;
@@ -1777,6 +1842,13 @@ _fm_composer_classify_bare_row() {  # <screen> <styled> <row>
 # (FM_COMPOSER_OMP_STATUS_RE_DEFAULT above) - composer furniture that sits
 # below a bare composer and must bound its wrap region exactly as an edge does.
 _fm_composer_row_is_omp_status() {  # <trimmed-row>
+  if [ -z "${FM_COMPOSER_OMP_STATUS_RE:-}" ]; then
+    local LC_ALL=C __omp_s=$1
+    case "$__omp_s" in
+      *'·'*|*"$_FM_COMPOSER_BRAILLE_A0"*|*"$_FM_COMPOSER_BRAILLE_A1"*|*"$_FM_COMPOSER_BRAILLE_A2"*|*"$_FM_COMPOSER_BRAILLE_A3"*) ;;
+      *) return 1 ;;
+    esac
+  fi
   fm_composer_idle_matches "$1" "${FM_COMPOSER_OMP_STATUS_RE:-$FM_COMPOSER_OMP_STATUS_RE_DEFAULT}" sensitive
 }
 
@@ -1812,6 +1884,10 @@ _fm_composer_kimi_footer_pair_at() {  # <plain-screen> <row>
 # _fm_composer_row_is_codex_footer: match one complete candidate row; only
 # _fm_composer_codex_footer_run may establish a bare composer's boundary.
 _fm_composer_row_is_codex_footer() {  # <trimmed-row>
+  case "$1" in
+    *'Context '*|*'? for shortcuts'*|*'⚠'*) ;;
+    *) return 1 ;;
+  esac
   fm_composer_idle_matches "$1" "$FM_COMPOSER_CODEX_FOOTER_RE_DEFAULT" sensitive
 }
 
@@ -1821,8 +1897,13 @@ _fm_composer_row_is_codex_footer() {  # <trimmed-row>
 # are not. Only blank rows may follow the run. Ordinary content, reversed
 # order, or duplicate rows keep the candidate inside composer input.
 _fm_composer_codex_footer_run() {
-  local plain=$1 first=$2 line order=0 next
+  local plain=$1 first=$2 line order=0 next idx=0
   while IFS= read -r line; do
+    if [ "$idx" -lt "$first" ]; then
+      idx=$((idx + 1))
+      continue
+    fi
+    idx=$((idx + 1))
     fm_composer_normalize_trim_var line
     if [ -z "$line" ]; then
       [ "$order" -gt 0 ] || return 1
@@ -1839,7 +1920,7 @@ _fm_composer_codex_footer_run() {
     [ "$next" -gt "$order" ] || return 1
     order=$next
   done <<EOF
-$(printf '%s\n' "$plain" | sed -n "$((first + 1)),\$p")
+$plain
 EOF
   [ "$order" -gt 0 ]
 }

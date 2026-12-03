@@ -114,10 +114,23 @@ fm_tmux_composer_caps() {
 # Prints "<owner><TAB>idle" or "<owner><TAB>working" for owner pi,
 # polytoken, commandcode, or agy; exits 1 when the pane is not a live shape owner.
 fm_tmux_composer_identity() {  # <target>
-  local target=$1 tty pgid tpgid comm owner='' status
-  tty=$(tmux display-message -p -t "$target" '#{pane_tty}' 2>/dev/null) || tty=
+  local target=$1 tty='' pgid tpgid comm='' owner='' status pre=0 ps_out=''
+  if [ "${FM_TMUX_PRELOADED_TARGET:-}" = "$target" ]; then
+    pre=1
+  fi
+  if [ "$pre" -eq 1 ] && [ -n "${FM_TMUX_PRELOADED_TTY:-}" ]; then
+    tty=$FM_TMUX_PRELOADED_TTY
+  else
+    tty=$(tmux display-message -p -t "$target" '#{pane_tty}' 2>/dev/null) || tty=
+  fi
   case "$tty" in
     /dev/*)
+      if [ "$pre" -eq 1 ] && [ -n "${FM_TMUX_PRELOADED_PANE_FILE:-}" ] \
+        && [ -f "${FM_TMUX_PRELOADED_PANE_FILE}.ps" ] && [ ! -L "${FM_TMUX_PRELOADED_PANE_FILE}.ps" ]; then
+        ps_out=$(<"${FM_TMUX_PRELOADED_PANE_FILE}.ps") || ps_out=
+      else
+        ps_out=$(LC_ALL=C ps -t "${tty#/dev/}" -o pid=,pgid=,tpgid=,comm= 2>/dev/null) || ps_out=
+      fi
       while read -r _ pgid tpgid comm; do
         [ -n "$comm" ] || continue
         [ "$pgid" = "$tpgid" ] || continue
@@ -129,12 +142,16 @@ fm_tmux_composer_identity() {  # <target>
         esac
         [ -n "$owner" ] && break
       done <<EOF
-$(LC_ALL=C ps -t "${tty#/dev/}" -o pid=,pgid=,tpgid=,comm= 2>/dev/null)
+$ps_out
 EOF
       ;;
   esac
   if [ -z "$owner" ]; then
-    comm=$(tmux display-message -p -t "$target" '#{pane_current_command}' 2>/dev/null) || comm=
+    if [ "$pre" -eq 1 ] && [ -n "${FM_TMUX_PRELOADED_CMD:-}" ]; then
+      comm=$FM_TMUX_PRELOADED_CMD
+    else
+      comm=$(tmux display-message -p -t "$target" '#{pane_current_command}' 2>/dev/null) || comm=
+    fi
     case "${comm##*/}" in
       pi|pi-signed|pi-launcher) owner=pi ;;
       polytoken) owner=polytoken ;;
@@ -211,7 +228,11 @@ fm_tmux_composer_state_into() {  # <verdict-var> <pane-var> <target>
     if ! __fm_tcs_identity=$(fm_tmux_composer_identity "$__fm_tcs_target") || [ -z "$__fm_tcs_identity" ]; then
       __fm_tcs_identity='probe-absent'
     fi
-    __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy" "$__fm_tcs_identity")
+    if [ "$__fm_tcs_preloaded" -eq 1 ] && [ -f "${FM_TMUX_PRELOADED_PANE_FILE}.plain" ] && [ ! -L "${FM_TMUX_PRELOADED_PANE_FILE}.plain" ]; then
+      __fm_tcs_verdict=$(FM_COMPOSER_PRELOADED_PLAIN_FILE="${FM_TMUX_PRELOADED_PANE_FILE}.plain" fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy" "$__fm_tcs_identity")
+    else
+      __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy" "$__fm_tcs_identity")
+    fi
     [ "$__fm_tcs_verdict" != need-identity ] || __fm_tcs_verdict=unknown
   fi
   if [ "$__fm_tcs_verdict" = unknown ]; then
@@ -222,7 +243,11 @@ fm_tmux_composer_state_into() {  # <verdict-var> <pane-var> <target>
     fi
     case "$__fm_tcs_tty" in
       /dev/*)
-        __fm_tcs_ps=$(LC_ALL=C ps -t "${__fm_tcs_tty#/dev/}" -o pid=,pgid=,tpgid=,comm= 2>/dev/null) || __fm_tcs_ps=
+        if [ "$__fm_tcs_preloaded" -eq 1 ] && [ -f "${FM_TMUX_PRELOADED_PANE_FILE}.ps" ] && [ ! -L "${FM_TMUX_PRELOADED_PANE_FILE}.ps" ]; then
+          __fm_tcs_ps=$(<"${FM_TMUX_PRELOADED_PANE_FILE}.ps") || __fm_tcs_ps=
+        else
+          __fm_tcs_ps=$(LC_ALL=C ps -t "${__fm_tcs_tty#/dev/}" -o pid=,pgid=,tpgid=,comm= 2>/dev/null) || __fm_tcs_ps=
+        fi
         while read -r __fm_tcs_pid __fm_tcs_pgid __fm_tcs_tpgid __fm_tcs_comm; do
           [ -n "$__fm_tcs_comm" ] || continue
           [ "$__fm_tcs_pgid" = "$__fm_tcs_tpgid" ] || continue
