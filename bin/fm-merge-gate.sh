@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Dormant, fail-closed bug-bot merge entrypoint.
 # Usage: fm-merge-gate.sh <ticket-id> <canonical GitHub PR URL>
-# It requires $FM_HOME/config/merge-gate.json, which names one repository,
-# ticket prefix, base branch, PR close word, required check names and app,
-# diff rules and size limits.
+# It requires $FM_HOME/config/merge-gate.json, schema fm-merge-gate-config.v1,
+# with keys repository, ticket_prefix, base_branch, closing_keyword,
+# check_app_id, checks (required check names), red_paths and allowed_paths
+# (case-insensitive regex lists), green_max_lines and green_max_files (at most
+# 400 and 10), and yellow_max_lines and yellow_max_files (at most 100 and 3).
 # Without that private config every request refuses. It reads
 # $FM_HOME/data/bug-bot/handoff/automerge, which is off when
 # absent. The complete contents must be off, green, or green,yellow (a final
