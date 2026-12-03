@@ -1,0 +1,2 @@
+fm-herdr-lab: lab viewer for 'fm-lab-agy-gate-01m8' did not detach within 5 seconds (last reason: cleared)
+fm-herdr-lab: refusing teardown of 'fm-lab-agy-gate-01m8' while this lab's viewer is still attached

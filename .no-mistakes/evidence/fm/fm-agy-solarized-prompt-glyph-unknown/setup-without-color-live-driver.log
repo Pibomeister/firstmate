@@ -1,0 +1,104 @@
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane run w1:p4 '/bin/bash {run-worktree}/.validation-agy/launch-agy-ansi.sh'
+
+[exit 0]
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane read w1:p4 --source visible --format text
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ /bin/bash {run-worktree}/.validation-agy
+/launch-agy-ansi.sh
+[exit 0]
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane read w1:p4 --source visible --format text
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ /bin/bash {run-worktree}/.validation-agy
+/launch-agy-ansi.sh
+[exit 0]
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane read w1:p4 --source visible --format text
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ /bin/bash {run-worktree}/.validation-agy
+/launch-agy-ansi.sh
+[exit 0]
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane read w1:p4 --source visible --format text
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ /bin/bash {run-worktree}/.validation-agy
+/launch-agy-ansi.sh
+[exit 0]
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane read w1:p4 --source visible --format text
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ /bin/bash {run-worktree}/.validation-agy
+/launch-agy-ansi.sh
+[exit 0]
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane read w1:p4 --source visible --format text
+▄▀▀▄
+    ▀▀▀▀▀▀
+   ▀▀▀▀▀▀▀▀
+  ▄▀▀    ▀▀▄
+ ▄▀▀      ▀▀▄
+
+ Welcome to the Antigravity CLI. You are currently not signed in.
+
+ ⣽  Signing in...
+[exit 0]
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane read w1:p4 --source visible --format text
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ /bin/bash {run-worktree}/.validation-agy
+/launch-agy-ansi.sh
+
+      ▄▀▀▄
+     ▀▀▀▀▀▀
+    ▀▀▀▀▀▀▀▀
+   ▄▀▀    ▀▀▄
+  ▄▀▀      ▀▀▄
+
+  Antigravity CLI 1.5.22
+  [account omitted] (Google AI Ultra)
+  Gemini 4 Neon (High)
+  {run-worktree}/.validation-agy/worker
+
+
+ ┃ Auto is now the default agent mode
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                             auto · Gemini 4 Neon · high
+[exit 0]
+$ bin/fm-herdr-lab.sh run fm-lab-agy-ansi-01m8 pane read w1:p4 --source visible --format ansi
+The default interactive shell is now zsh.
+To update your account to use zsh, please run `chsh -s /bin/zsh`.
+For more details, please visit https://support.apple.com/kb/HT208050.
+bash-3.2$ /bin/bash {run-worktree}/.validation-agy
+/launch-agy-ansi.sh
+
+      ▄▀▀▄
+     ▀▀▀▀▀▀
+    ▀▀▀▀▀▀▀▀
+   ▄▀▀    ▀▀▄
+  ▄▀▀      ▀▀▄
+
+  [0m[1mAntigravity CLI 1.5.22[0m
+  [account omitted] (Google AI Ultra)
+  Gemini 4 Neon (High)
+  {run-worktree}/.validation-agy/worker
+
+
+ ┃ [0m[1mAuto is now the default agent mode[0m
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                             auto · Gemini 4 Neon · high
+[exit 0]
+AssertionError: Expected real Solarized Blue glyph was not rendered

@@ -1,0 +1,4 @@
+Error: --settings: unknown setting "disableA
+llHooks"
+
+AGY_EXIT=1

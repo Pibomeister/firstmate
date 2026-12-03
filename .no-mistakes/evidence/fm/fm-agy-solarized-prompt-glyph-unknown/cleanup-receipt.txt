@@ -1,0 +1,5 @@
+Both named Herdr labs are absent after guarded stop and teardown.
+Each helper teardown returned exit 0 after its default-session fleet-state tripwire.
+Chrome named bridge stopped; exact-profile orphan helpers were terminated.
+Guarded fixture cleanup initially encountered a read-only pre-rebase hook directory. Owner write permission was restored on owned fixture directories only; cleanup then succeeded.
+The exact .validation-agy directory is absent. No tracked source files were included.

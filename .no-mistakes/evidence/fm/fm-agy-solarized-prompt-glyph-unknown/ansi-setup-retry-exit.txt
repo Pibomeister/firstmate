@@ -1,0 +1,2 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-agy/home
+error: exit-delivered agyansi interrupt=not-needed exit-command=delivered agent-state=alive exit=unconfirmed; the agent did not stop within 10s

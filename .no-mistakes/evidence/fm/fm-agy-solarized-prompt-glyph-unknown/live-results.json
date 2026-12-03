@@ -1,0 +1,22 @@
+[
+  {
+    "name": "Solarized bare glyph and auto-mode/rewind composer classify empty",
+    "result": "pass",
+    "live": true
+  },
+  {
+    "name": "Draft text extending a placeholder prevents exit and relaunch without losing the draft",
+    "result": "pass",
+    "live": true
+  },
+  {
+    "name": "A help overlay without the idle composer footer refuses exit",
+    "result": "pass",
+    "live": true
+  },
+  {
+    "name": "Relaunch an empty Solarized AGY pane, observe a real replacement reply, then exit it",
+    "result": "pass",
+    "live": true
+  }
+]

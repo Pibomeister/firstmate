@@ -1,0 +1,2 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-agy/home
+interrupt-delivered agyansi harness=agy backend=herdr verified=agent-alive cancel=unconfirmed

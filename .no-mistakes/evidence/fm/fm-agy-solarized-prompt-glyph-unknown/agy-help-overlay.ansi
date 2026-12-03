@@ -1,0 +1,21 @@
+[0m[38;2;238;232;213m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;38;139;210m>[0m
+[0m[38;2;238;232;213m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;66;133;244mAntigravity CLI[0m   [0m[1m[4m[38;2;38;139;210mgeneral[0m    [0m[38;2;238;232;213mcommands[0m    [0m[38;2;238;232;213mshortcuts[0m [0m[38;2;238;232;213m  (←/→ or tab to cycle)[0m
+[0m[38;2;101;123;131mAntigravity CLI understands your codebase, makes edits with your permission,[0m
+[0m[38;2;101;123;131mand executes commands — right from your terminal.[0m
+
+[0m[38;2;101;123;131mVersion 1.5.22[0m
+[0m[38;2;101;123;131mWorkspace:      {run-worktree}/.validation-[0m
+[0m[38;2;101;123;131magy/worker[0m
+[0m[38;2;101;123;131mProject Config: ~/.gemini/config/projects/default-cli-project.json[0m
+[0m[38;2;101;123;131mLog File:       {run-worktree}/.validation-[0m
+[0m[38;2;101;123;131magy/agy-ansi.log[0m
+[0m[38;2;101;123;131mConversation:   717c100d-bca6-4001-ace3-ada77f59e500[0m
+
+[0m[1m[38;2;88;110;117mQuick Reference[0m
+  [0m[38;2;38;139;210m/[0m  [0m[38;2;101;123;131mType / to see available commands[0m
+
+[0m[1mKeyboard: [0m[38;2;38;139;210m↑/↓[0m [0m[38;2;101;123;131mNavigate[0m  [0m[38;2;38;139;210m←/→[0m [0m[38;2;101;123;131mSwitch View[0m  [0m[38;2;38;139;210mesc[0m [0m[38;2;101;123;131mClose[0m
+
+                                                                                            [0m[38;2;203;75;22mauto[0m[38;2;101;123;131m · Gemini 4 Neon · high[0m

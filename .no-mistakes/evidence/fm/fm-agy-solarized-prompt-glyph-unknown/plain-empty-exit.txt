@@ -1,0 +1,2 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-agy/home
+endpoint-gone agylab harness=agy backend=herdr endpoint=fm-lab-agy-gate-01m8:w1:p5 worktree={run-worktree}
