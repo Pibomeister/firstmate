@@ -114,6 +114,7 @@ _fm_harness_basename_var() {  # <path> -> sets _FM_H_BASE
 
 _fm_harness_read_proc_stat() {  # <pid> -> sets _FM_H_COMM and _FM_H_PPID
   local pid=$1 stat_line after_open tail _state _rest
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   [ -r "/proc/$pid/stat" ] || return 1
   IFS= read -r stat_line < "/proc/$pid/stat" 2>/dev/null || return 1
   case "$stat_line" in
@@ -132,6 +133,7 @@ EOF
 _fm_harness_read_proc_args() {  # <pid> -> sets _FM_H_ARGS
   local pid=$1 tok out=''
   _FM_H_ARGS=''
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   [ -r "/proc/$pid/cmdline" ] || return 1
   while IFS= read -r -d '' tok; do
     if [ -n "$out" ]; then out="$out $tok"; else out=$tok; fi
@@ -279,7 +281,11 @@ harness_process_verdict() {  # <pid> [precomputed-comm]
         IFS= read -r -d '' argv0 < "$proc_root/$pid/cmdline" || true
       fi
       if [ -z "$argv0" ]; then
-        argv0=$comm
+        if [ -n "$comm" ]; then
+          argv0=$comm
+        else
+          argv0=$(fm_cursor_argv0_for_pid "$pid" "$comm" 2>/dev/null || true)
+        fi
       fi
       if fm_cursor_process_matches "$comm" '' "$argv0"; then
         echo "comm cursor"

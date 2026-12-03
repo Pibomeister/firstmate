@@ -183,7 +183,7 @@ reconcile_now() {
 # scan marker is a regular file younger than FM_INACTIVE_RECONCILE_SECS and no
 # scan lock is held, exit before loading heavy libraries or spawning the outer
 # timeout wrapper.
-if [ "${1:-scan}" = scan ] && [ "${2:-}" = '' ] \
+if [ "$#" -le 2 ] && [ "${1:-scan}" = scan ] && [ "${2:-}" = '' ] \
   && [ ! -e "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ] \
   && [ -d "$OUTCOME_DIR" ] && [ ! -L "$OUTCOME_DIR" ] \
   && [ -f "$SCAN_MARKER" ] && [ ! -L "$SCAN_MARKER" ] \

@@ -819,56 +819,10 @@ print_ready_queued_bounded() {
 # BACKLOG_HELD_IDS) is left out here too, because the held group prints that
 # same row under its own cap; its id is named in a second disclosure. A blocked in-flight
 # row, or a plain one with no live record, always prints.
-compact_backlog_rows() {
-  local mode=${1:-} line id omitted='' count=0 held_dup='' held_count=0 cap=$BACKLOG_ROW_MAX
-  [ "$mode" = decision ] && cap=$BACKLOG_DECISION_ROW_MAX
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      '  '*)
-        if [ "$mode" = in_flight ]; then
-          id=${line#"${line%%[![:space:]]*}"}
-          id=${id%%,*}
-          case " ${BACKLOG_HELD_IDS:-} " in
-            *" $id "*)
-              if [ -n "$id" ]; then
-                held_dup="$held_dup $id"
-                held_count=$((held_count + 1))
-                continue
-              fi
-              ;;
-          esac
-          case "$line" in
-            *',none,"-","-"'|*',none,-,-')
-              if [ -n "$id" ] && [ -f "$STATE/$id.meta" ]; then
-                omitted="$omitted $id"
-                count=$((count + 1))
-                continue
-              fi
-              ;;
-          esac
-        fi
-        fm_cap_line_var "$line" "$cap"
-        printf '%s\n' "$FM_LINE_CAP_LINE"
-        ;;
-      *) printf '%s\n' "$line" ;;
-    esac
-  done
-  if [ "$held_count" -gt 0 ]; then
-    printf '(%d held in-flight row(s) are left out here; the held group below prints each one:%s)\n' \
-      "$held_count" "$held_dup"
-  fi
-  if [ "$count" -gt 0 ]; then
-    printf '(%d plain in-flight row(s) with a live task record are left out here; Work under way below lists each one:%s)\n' \
-      "$count" "$omitted"
-  fi
-}
-
-# backlog_row_ids: the leading id of every indented tasks-axi row on stdin, one
-# space-separated line.
-backlog_row_ids() {
-  awk '/^  [^ ]/ { id = $0; sub(/^ +/, "", id); sub(/,.*/, "", id); if (id != "") printf "%s ", id }'
-}
-
+# _ss_format_backlog_group: render one tasks-axi listing group (in_flight or
+# decision) in-process, applying hold-reason decoding, cut-note shortening,
+# BACKLOG_ROW_MAX / BACKLOG_DECISION_ROW_MAX capping, and omission disclosures
+# for held or live-record in-flight rows.
 _ss_format_backlog_group() {  # <mode: in_flight|decision> <text> <held_ids>
   local mode=$1 text=$2 held_ids=${3:-} line id omitted='' count=0 held_dup='' held_count=0 cap=$BACKLOG_ROW_MAX
   local decoded=$text
@@ -1054,6 +1008,7 @@ fm_task_age() {  # <meta>
 # instead of a full line; every live, errored, young, or PR-bearing task keeps its
 # full line.
 STALE_TASK_DAYS=3
+# shellcheck disable=SC2329  # Invoked by print_startup_task_observations via fm_run_timed_fn.
 is_stale_task() {  # <endpoint> <pr> <age>
   local endpoint=$1 pr=$2 age=$3 days
   case "$endpoint" in dead|unknown) ;; *) return 1 ;; esac
@@ -1079,6 +1034,7 @@ fm_task_project_label() {  # <meta>
 # surprise in one task's read into that task's own endpoint line - never a
 # silently missing rest of digest. The inner bash re-sources fm-backend.sh
 # per read; that cost is a few milliseconds per task and buys the isolation.
+# shellcheck disable=SC2329  # Invoked by print_startup_task_observations via fm_run_timed_fn.
 fm_session_start_endpoint_read() {  # <backend> <target> [expected-label]
   local backend=$1 target=$2 label=${3:-}
   # shellcheck disable=SC2016  # Positional parameters expand inside the child bash, not here.
@@ -1286,6 +1242,11 @@ check_shared_state_since_last_start() {
     [ -n "$home_dir_fast" ] || home_dir_fast=~
     xdg_file_fast="${XDG_CONFIG_HOME:-$home_dir_fast/.config}/git/config"
     home_file_fast="$home_dir_fast/.gitconfig"
+    case "${SHARED_BASELINE_FILE}${GIT_CONFIG_GLOBAL:-}${xdg_file_fast}${home_file_fast}${db_path_fast}" in
+      *$'\n'*) has_py3=0 ;;
+    esac
+  fi
+  if [ "$has_py3" -eq 1 ]; then
     # Single bounded python3 invocation inspects baseline absence/content, git config slots, and nm sqlite schema.
     # shellcheck disable=SC2016
     batch_out=$(fm_run_timed 10 python3 -c '
@@ -2106,13 +2067,14 @@ section "FLEET STATE"
 print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
 
 # Task/endpoint observation is optional; it must not consume the recovery tail.
+# shellcheck disable=SC2329  # Invoked indirectly via fm_run_timed_fn.
 print_startup_task_observations() {
   local observation_budget=$1
-  local meta id status window target backend endpoint_rc endpoint
-  local task_state task_pr task_age task_project default_backend
+  local id window target backend endpoint_rc endpoint
+  local task_state task_pr task_age task_project
   local META_FOUND STALE_COUNT STALE_ENTRIES ORPHAN_STATUS_FOUND
   local snap_out='' ep_batch_in='' ep_batch_out='' ep_batch_rc=0 ep_batch_ok=0
-  local rec_kind rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target
+  local rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target
   local ep_line ep_k ep_v found_ep
   local -a meta_rows=()
   local -a orphan_rows=()
@@ -2122,13 +2084,14 @@ print_startup_task_observations() {
   META_FOUND=0
   STALE_COUNT=0
   STALE_ENTRIES=
-  default_backend=$(fm_backend_name 2>/dev/null || printf tmux)
 
   # Single perl pass extracts all task meta + status fields and orphan status logs in ~5ms.
+  # Uses ASCII unit separator (\x1f) so Bash IFS read never collapses empty fields (e.g. missing window=).
   snap_out=$(LC_ALL=C perl -e '
     use strict;
     use warnings;
-    my ($state_dir, $def_backend) = @ARGV;
+    my ($state_dir) = @ARGV;
+    my $sep = "\x1f";
     my $now = time();
     opendir(my $dh, $state_dir) or exit 0;
     my @entries = sort readdir($dh);
@@ -2156,12 +2119,12 @@ print_startup_task_observations() {
       $proj =~ s{.*/}{};
       $proj = "-" if $proj eq "";
       my $win = defined($m{window}) ? $m{window} : "";
-      my $be = (defined($m{backend}) && $m{backend} ne "") ? $m{backend} : $def_backend;
+      my $be = (defined($m{backend}) && $m{backend} ne "") ? $m{backend} : "tmux";
       my $tgt = "";
-      if (defined($m{endpoint_target}) && $m{endpoint_target} ne "") {
-        $tgt = $m{endpoint_target};
-      } elsif (defined($m{pane_id}) && $m{pane_id} ne "") {
-        $tgt = $m{pane_id};
+      if ($be eq "orca" && defined($m{terminal}) && $m{terminal} ne "") {
+        $tgt = $m{terminal};
+      } elsif ($be eq "t3code" && defined($m{t3_thread_id}) && $m{t3_thread_id} ne "") {
+        $tgt = $m{t3_thread_id};
       } elsif ($win ne "") {
         $tgt = $win;
       }
@@ -2174,7 +2137,17 @@ print_startup_task_observations() {
           chomp $ln;
           $ln =~ s/\r\z//;
           $last_line = $ln;
-          if ($ln =~ /^(?:\[[^\]]*\]\s+)?done:/i) {
+          (my $v = $ln) =~ s/:.*\z//;
+          $v =~ s/\[.*\z//;
+          $v =~ s/\A[ \t]+//;
+          $v =~ s/[ \t]+\z//;
+          if (index($v, "corr=") >= 0) {
+            my @toks = split(/[ \t]+/, $v);
+            my $first = shift @toks;
+            my @kept = grep { !/\Acorr=[A-Za-z0-9._-]+\z/ } @toks;
+            $v = join(" ", $first, @kept);
+          }
+          if ($v eq "done") {
             $last_done = $ln;
           }
         }
@@ -2192,7 +2165,7 @@ print_startup_task_observations() {
       }
       $pr = "-" if $pr eq "";
       my $epoch = "";
-      if (defined($m{spawn_gen}) && $m{spawn_gen} =~ /\As?([0-9]+)/) {
+      if (defined($m{spawn_gen}) && $m{spawn_gen} =~ /\As?([0-9]+)(?:\.|\z)/) {
         $epoch = $1;
       } else {
         my @st = stat($mp);
@@ -2207,8 +2180,8 @@ print_startup_task_observations() {
         elsif ($secs >= 60) { $age = int($secs / 60) . "m"; }
         else { $age = $secs . "s"; }
       }
-      for ($proj, $st_word, $pr, $age, $win, $be, $tgt) { tr/\t\r\n/   /; }
-      print "M\t$id\t$proj\t$st_word\t$pr\t$age\t$win\t$be\t$tgt\n";
+      for ($id, $proj, $st_word, $pr, $age, $win, $be, $tgt) { tr/\x1f\t\r\n/    /; }
+      print join($sep, "M", $id, $proj, $st_word, $pr, $age, $win, $be, $tgt), "\n";
     }
     my @statuses = grep { /\.status\z/ && -f "$state_dir/$_" } @entries;
     for my $f (@statuses) {
@@ -2227,15 +2200,16 @@ print_startup_task_observations() {
           $st_word = $w if $w =~ /\A[a-z-]+\z/;
         }
       }
-      print "O\t$id\t$st_word\n";
+      $id =~ tr/\x1f\t\r\n/    /;
+      print join($sep, "O", $id, $st_word), "\n";
     }
-  ' "$STATE" "$default_backend" 2>/dev/null) || snap_out=''
+  ' "$STATE" 2>/dev/null) || snap_out=''
 
   while IFS= read -r ep_line || [ -n "$ep_line" ]; do
     [ -n "$ep_line" ] || continue
     case "$ep_line" in
-      M$'\t'*) meta_rows+=("$ep_line") ;;
-      O$'\t'*) orphan_rows+=("$ep_line") ;;
+      M$'\x1f'*) meta_rows+=("$ep_line") ;;
+      O$'\x1f'*) orphan_rows+=("$ep_line") ;;
     esac
   done <<EOF
 $snap_out
@@ -2245,12 +2219,12 @@ EOF
   if [ "${#meta_rows[@]}" -gt 0 ]; then
     META_FOUND=1
     for ep_line in "${meta_rows[@]}"; do
-      IFS=$'\t' read -r rec_kind rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
+      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
 $ep_line
 EOF
       if [ -n "$rec_win" ]; then
         [ "$observation_budget" -ge "$ENDPOINT_TIMEOUT" ] || return 75
-        ep_batch_in="${ep_batch_in}${rec_id}"$'\t'"${rec_backend}"$'\t'"${rec_target:-$rec_win}"$'\t'"fm-${rec_id}"$'\n'
+        ep_batch_in="${ep_batch_in}${rec_id}"$'\x1f'"${rec_backend}"$'\x1f'"${rec_target:-$rec_win}"$'\x1f'"fm-${rec_id}"$'\n'
       fi
     done
     # One crash-isolated bounded child sources fm-backend.sh once and checks all tasks.
@@ -2259,11 +2233,12 @@ EOF
       # shellcheck disable=SC2016
       ep_batch_out=$(fm_run_timed "$ENDPOINT_TIMEOUT" bash -c '
         . "$1"
-        while IFS=$(printf "\t") read -r _id _be _tgt _lbl || [ -n "$_id" ]; do
+        _sep=$(printf "\037")
+        while IFS="$_sep" read -r _id _be _tgt _lbl || [ -n "$_id" ]; do
           [ -n "$_id" ] || continue
           _rc=0
           fm_backend_target_exists "$_be" "$_tgt" "$_lbl" >/dev/null 2>&1 || _rc=$?
-          printf "%s\t%s\n" "$_id" "$_rc"
+          printf "%s%s%s\n" "$_id" "$_sep" "$_rc"
         done
       ' _ "$SCRIPT_DIR/fm-backend.sh" <<EOF
 $ep_batch_in
@@ -2275,7 +2250,7 @@ EOF
     fi
 
     for ep_line in "${meta_rows[@]}"; do
-      IFS=$'\t' read -r rec_kind rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
+      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
 $ep_line
 EOF
       id=$rec_id
@@ -2290,7 +2265,7 @@ EOF
         endpoint_rc=1
         found_ep=0
         if [ "$ep_batch_ok" -eq 1 ]; then
-          while IFS=$'\t' read -r ep_k ep_v || [ -n "$ep_k" ]; do
+          while IFS=$'\x1f' read -r ep_k ep_v || [ -n "$ep_k" ]; do
             if [ "$ep_k" = "$id" ]; then
               endpoint_rc=${ep_v:-1}
               found_ep=1
@@ -2335,7 +2310,7 @@ EOF
   if [ "${#orphan_rows[@]}" -gt 0 ]; then
     ORPHAN_STATUS_FOUND=1
     for ep_line in "${orphan_rows[@]}"; do
-      IFS=$'\t' read -r rec_kind rec_id rec_state <<EOF
+      IFS=$'\x1f' read -r _ rec_id rec_state <<EOF
 $ep_line
 EOF
       printf '%s state=%s\n' "$rec_id" "$rec_state"
