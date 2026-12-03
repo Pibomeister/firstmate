@@ -1,0 +1,48 @@
+Kimi 2.0.0 at 57x40
+ ───────────────────────────────────────────────────────
+  Trust this folder?
+  ↑↓ navigate · Enter select · Esc exit
+
+  {worktrees}
+  09e79/01M8YR9AGMZZS6B1AS8PVZHQC3/.kimi-extra.Sxr658/p
+  roject-2.0.0
+
+  Project-level MCP servers are disabled until you
+  explicitly choose Trust. Trust starts the listed
+  project MCP targets and remembers this folder.
+
+   ❯ Trust this folder
+     Enable project MCP servers. Remembered for this
+     folder.
+
+     Don't trust
+     Exit Kimi Code. Asked again next launch.
+
+ ───────────────────────────────────────────────────────
+Complete selection recognized: Trust this folder / Don't trust
+
+After Enter:
+
+ ╭─────────────────────────────────────────────────────╮
+ │                                                     │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                     │
+ │  ▐█████▌  Run /login or /provider to get started.   │
+ │                                                     │
+ │  Directory: ~/fm-kimi-nm-23d5/wor…│
+ │  Session:                                           │
+ │  Model:     not set, run /login or /provider        │
+ │  Version:   2.0.0                                   │
+ │                                                     │
+ ╰─────────────────────────────────────────────────────╯
+
+   No session yet — one will be created on your first
+ message.
+   tmux extended-keys is off. Modified Enter keys may
+ not work. Add `set -g extended-keys on` to ~/.tmux.conf
+ and restart tmux.
+
+ ╭─────────────────────────────────────────────────────╮
+ │ >                                                   │
+ ╰─────────────────────────────────────────────────────╯
+ Never Ask  …/01M8YR9AGMZZS6B1AS8PVZHQC3/.kimi-extra.Sx…
+                                             context: 0%

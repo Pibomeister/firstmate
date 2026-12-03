@@ -1,0 +1,40 @@
+
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                                                    │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                                                                                    │
+ │  ▐█████▌  Run /login or /provider to get started.                                                                  │
+ │                                                                                                                    │
+ │  Directory: {run-worktree}/.kimi-auth.Bl6u8…│
+ │  Session:                                                                                                          │
+ │  Model:     not set, run /login or /provider                                                                       │
+ │  Version:   2.9.0                                                                                                  │
+ │                                                                                                                    │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+   No session yet — one will be created on your first message.
+
+   Kimi Code now starts in fullscreen by default.
+   To keep the conversation in your terminal's scrollback, choose Regular in /settings → TUI mode.
+   tmux extended-keys is off. Modified Enter keys may not work. Add `set -g extended-keys on` to ~/.tmux.conf and
+ restart tmux.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                                                                  │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Never Ask  …/01M8YR9AGMZZS6B1AS8PVZHQC3/.kimi-auth.Bl6u8l/project
+                                                                                                            context: 0%

@@ -1,0 +1,20 @@
+# kimi 2.0.0: plain prompt options read 'Trust this folder' / 'Don't trust'
+ok - kimi 2.0.0: a plain directory's folder prompt is the complete dialog, and Enter clears it into a ready pane
+not ok - kimi 2.0.0: root-mcp-json: the prompt does not announce the declared project MCP server; visible pane:
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Trust this folder?
+  ↑↓ navigate · Enter select · Esc exit
+
+  {run-worktree}/.kimi-live.xJ983L/fm-kimi-trus
+  t.kMcdo0/root-mcp-json
+
+  Project-level MCP servers are disabled until you explicitly choose Trust. Trust starts the listed project MCP
+  targets and remembers this folder.
+
+   ❯ Trust this folder
+     Enable project MCP servers. Remembered for this folder.
+
+     Don't trust
+     Exit Kimi Code. Asked again next launch.
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
