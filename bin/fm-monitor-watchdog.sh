@@ -16,9 +16,10 @@
 # Exhaustion. When the fifth delayed re-arm is also unhealthy the guard reports
 # outer-guard-restarts budget-exhausted through bin/fm-escalate.sh without --wake
 # and then writes state/.monitor-watchdog-escalated (at= and reason=). A failed
-# send is not retried. Before a new exhaustion this process climbed to, or a
-# new persist hold, it reports cleared and then budget-exhausted so a leftover
-# open episode cannot suppress the page. A corrupt budget file is exhausted
+# send is not retried. Before a new exhaustion this process climbed to, a
+# new persist hold, or a corrupt exhaustion with no marker, it reports
+# cleared and then budget-exhausted so a leftover open episode cannot
+# suppress the page. A corrupt budget file is exhausted
 # with reason=corrupt unless a healthy watcher is already present, in which
 # case the file is dropped with no page. A new marker or persist hold makes a
 # leftover marker idle the guard again. While idling on a marker the guard
@@ -469,6 +470,8 @@ budget_exhaust() {
   if [ -n "$BUDGET_CLIMBED" ]; then
     budget_report cleared || true
     BUDGET_CLIMBED=
+  elif [ "$reason" = corrupt ] && [ ! -f "$ESCALATED" ]; then
+    budget_report cleared || true
   fi
   now=$(fm_now) || now=0
   now=$(budget_uint "$now") || now=0
@@ -563,7 +566,7 @@ budget_should_arm() {
       else
         budget_exhaust corrupt || true
       fi
-      if [ -f "$ESCALATED" ] && [ -z "$BUDGET_RECOVERED" ]; then
+      if [ -f "$ESCALATED" ]; then
         budget_idle_note
       fi
       return 1
