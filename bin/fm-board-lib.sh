@@ -180,10 +180,18 @@ fm_board_strip_controls() {
 }
 
 # fm_board_redact: replace home paths and token-shaped runs in stdin.
+# Named key=value and header forms are case-insensitive. A 24-or-more run of
+# letters, digits, '-', or '_' with no dots is treated as an opaque token.
 fm_board_redact() {
   local text
   text=$(cat)
   [ -z "${FM_HOME:-}" ] || text=${text//"$FM_HOME"/'<home>'}
   [ -z "${HOME:-}" ] || text=${text//"$HOME"/'<home>'}
-  printf '%s\n' "$text" | sed -E 's/(Bearer )[A-Za-z0-9._~+/=-]+/\1<redacted>/g; s/[A-Za-z0-9_-]{32,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/<redacted>/g'
+  printf '%s\n' "$text" | sed -E \
+    -e 's/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn][[:space:]]*:[[:space:]]*([Tt]oken|[Bb]asic|[Bb]earer)[[:space:]]+)[^[:space:]]+/\1<redacted>/g' \
+    -e 's/([Bb]earer[[:space:]]+)[A-Za-z0-9._~+\/=-]+/\1<redacted>/g' \
+    -e 's/(^|[^A-Za-z0-9_])([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn])([[:space:]]*=[[:space:]]*)[^[:space:]]+/\1\2\3<redacted>/g' \
+    -e 's/(^|[^A-Za-z0-9_])([Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Cc][Oo][Oo][Kk][Ii][Ee])([[:space:]]*[=:][[:space:]]*)[^[:space:]]+/\1\2\3<redacted>/g' \
+    -e 's/[A-Za-z0-9_-]{32,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/<redacted>/g' \
+    -e 's/[A-Za-z0-9_-]{24,}/<redacted>/g'
 }
