@@ -1,0 +1,310 @@
+{
+  "target_commit": "2859d536d115b3aa4160db31db253083d216e0be",
+  "paired_runs": [
+    {
+      "fixture": "primary",
+      "pair": 1,
+      "same_task_ledger": true,
+      "full_task_row_inputs_to_jq": {
+        "base": {
+          "parity-local": 12,
+          "parity-remote": 11,
+          "parity-missing": 11
+        },
+        "target": {
+          "parity-local": 1,
+          "parity-remote": 1,
+          "parity-missing": 1
+        }
+      }
+    },
+    {
+      "fixture": "primary",
+      "pair": 2,
+      "same_task_ledger": true,
+      "full_task_row_inputs_to_jq": {
+        "target": {
+          "parity-local": 1,
+          "parity-remote": 1,
+          "parity-missing": 1
+        },
+        "base": {
+          "parity-local": 12,
+          "parity-remote": 11,
+          "parity-missing": 11
+        }
+      }
+    },
+    {
+      "fixture": "primary",
+      "pair": 3,
+      "same_task_ledger": true,
+      "full_task_row_inputs_to_jq": {
+        "base": {
+          "parity-local": 12,
+          "parity-remote": 11,
+          "parity-missing": 11
+        },
+        "target": {
+          "parity-local": 1,
+          "parity-remote": 1,
+          "parity-missing": 1
+        }
+      }
+    },
+    {
+      "fixture": "holdout",
+      "pair": 1,
+      "same_task_ledger": true,
+      "full_task_row_inputs_to_jq": {
+        "base": {
+          "parity-missing": 11,
+          "parity-remote": 11,
+          "parity-local": 12
+        },
+        "target": {
+          "parity-missing": 1,
+          "parity-remote": 1,
+          "parity-local": 1
+        }
+      }
+    },
+    {
+      "fixture": "holdout",
+      "pair": 2,
+      "same_task_ledger": true,
+      "full_task_row_inputs_to_jq": {
+        "target": {
+          "parity-missing": 1,
+          "parity-remote": 1,
+          "parity-local": 1
+        },
+        "base": {
+          "parity-missing": 11,
+          "parity-remote": 11,
+          "parity-local": 12
+        }
+      }
+    },
+    {
+      "fixture": "holdout",
+      "pair": 3,
+      "same_task_ledger": true,
+      "full_task_row_inputs_to_jq": {
+        "base": {
+          "parity-missing": 11,
+          "parity-remote": 11,
+          "parity-local": 12
+        },
+        "target": {
+          "parity-missing": 1,
+          "parity-remote": 1,
+          "parity-local": 1
+        }
+      }
+    }
+  ],
+  "observed_tasks": {
+    "parity-local": {
+      "id": "parity-local",
+      "terminal": {
+        "backend": "tmux",
+        "target": "%0",
+        "exists": true
+      },
+      "session": {
+        "unknown": true,
+        "reason": "no readable session for this harness and worktree"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "percent": 42,
+          "source": "terminal"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      },
+      "stage": {
+        "state": "working",
+        "source": "status-log",
+        "detail": "synthetic task"
+      },
+      "last_commit": {
+        "sha": "61bc57358a3e9fb0ebf9fe2954791ac5764f1891",
+        "branch": "fixture"
+      },
+      "last_push": {
+        "sha": "61bc57358a3e9fb0ebf9fe2954791ac5764f1891",
+        "ref": "origin/fixture"
+      },
+      "pr_head": "61bc57358a3e9fb0ebf9fe2954791ac5764f1891",
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "repo has no gate"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "no terminal or transcript activity read since this spawn"
+      },
+      "open_asks": {
+        "decisions": 2,
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "no readable inbox directory"
+        }
+      }
+    },
+    "parity-missing": {
+      "id": "parity-missing",
+      "terminal": {
+        "backend": {
+          "unknown": true,
+          "reason": "no backend recorded"
+        },
+        "target": {
+          "unknown": true,
+          "reason": "no endpoint recorded"
+        },
+        "exists": {
+          "unknown": true,
+          "reason": "endpoint not read"
+        }
+      },
+      "session": {
+        "unknown": true,
+        "reason": "no readable session for this harness and worktree"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "unknown": true,
+          "reason": "harness showed no context text in its pane"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      },
+      "stage": {
+        "state": "unknown",
+        "source": "unknown",
+        "detail": null
+      },
+      "last_commit": {
+        "unknown": true,
+        "reason": "no worktree"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "no worktree"
+      },
+      "pr_head": null,
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "no worktree"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "no terminal or transcript activity read since this spawn"
+      },
+      "open_asks": {
+        "decisions": {
+          "unknown": true,
+          "reason": "open decisions not read"
+        },
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "no readable inbox directory"
+        }
+      }
+    },
+    "parity-remote": {
+      "id": "parity-remote",
+      "terminal": {
+        "backend": {
+          "unknown": true,
+          "reason": "no backend recorded"
+        },
+        "target": {
+          "unknown": true,
+          "reason": "no endpoint recorded"
+        },
+        "exists": false
+      },
+      "session": {
+        "unknown": true,
+        "reason": "no readable session for this harness and worktree"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "unknown": true,
+          "reason": "harness showed no context text in its pane"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      },
+      "stage": {
+        "state": "unknown",
+        "source": "unknown",
+        "detail": null
+      },
+      "last_commit": {
+        "unknown": true,
+        "reason": "worktree is on remote host"
+      },
+      "last_push": {
+        "unknown": true,
+        "reason": "worktree is on remote host"
+      },
+      "pr_head": null,
+      "no_mistakes_run": {
+        "unknown": true,
+        "reason": "worktree is on remote host"
+      },
+      "last_output_time": {
+        "unknown": true,
+        "reason": "no terminal or transcript activity read since this spawn"
+      },
+      "open_asks": {
+        "decisions": {
+          "unknown": true,
+          "reason": "open decisions not read"
+        },
+        "inbox_unhandled": {
+          "unknown": true,
+          "reason": "no readable inbox directory"
+        }
+      }
+    }
+  }
+}

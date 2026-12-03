@@ -1,0 +1,142 @@
+{
+  "timeout": {
+    "schema": "fm-heartbeat.v1",
+    "generated": "2026-10-30T12:00:00Z",
+    "generated_epoch": 1793361600,
+    "published_epoch": 1796330234,
+    "fm_home": "{run-worktree}/.hb-ql8ha_ra/home",
+    "stale_after_secs": null,
+    "throttled": false,
+    "snapshot": {
+      "ok": false,
+      "schema": null,
+      "generated": null,
+      "failure": {
+        "reason": "snapshot timed out after 1s"
+      }
+    },
+    "primary": {
+      "terminal": {
+        "backend": {
+          "unknown": true,
+          "reason": "no supervisor backend discovered"
+        },
+        "target": {
+          "unknown": true,
+          "reason": "no supervisor target discovered"
+        },
+        "present": {
+          "unknown": true,
+          "reason": "no supervisor endpoint discovered"
+        }
+      },
+      "session": {
+        "trusted_id": {
+          "unknown": true,
+          "reason": "no session recorded"
+        },
+        "anchor_pid": {
+          "unknown": true,
+          "reason": "no lock anchor read"
+        },
+        "recorded": false
+      },
+      "writer": {
+        "anchor_pid": 654946,
+        "session_id": {
+          "unknown": true,
+          "reason": "writer has no trusted session id"
+        }
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "no transcript found"
+      },
+      "unread_inbox_age_seconds": null,
+      "composer_state": "unknown",
+      "context_left": {
+        "used_tokens": {
+          "unknown": true,
+          "reason": "transcript had no token usage"
+        },
+        "remaining": {
+          "unknown": true,
+          "reason": "harness showed no context text in its pane"
+        },
+        "derived": {
+          "unknown": true,
+          "reason": "no readable transcript"
+        }
+      }
+    },
+    "tasks": [],
+    "weekly_allowance": {
+      "unknown": true,
+      "reason": "quota-axi could not be read"
+    },
+    "ready_pr_discovery": {
+      "schema": "fm-ready-pr-discovery.v1",
+      "generated_epoch": 1793361600,
+      "runs": [],
+      "unreadable": [],
+      "warnings": []
+    },
+    "failure": {
+      "reason": "snapshot: snapshot timed out after 1s",
+      "count": 1
+    }
+  },
+  "term": {
+    "schema": "fm-heartbeat.v1",
+    "generated": "2026-10-30T12:00:00Z",
+    "generated_epoch": 1793361600,
+    "published_epoch": 1796330234,
+    "fm_home": "{run-worktree}/.hb-ql8ha_ra/home",
+    "stale_after_secs": null,
+    "throttled": false,
+    "snapshot": {
+      "ok": false,
+      "schema": null,
+      "generated": null,
+      "failure": {
+        "reason": "snapshot not read"
+      }
+    },
+    "primary": {
+      "terminal": {
+        "unknown": true,
+        "reason": "primary session not read"
+      },
+      "session": {
+        "unknown": true,
+        "reason": "primary session not read"
+      },
+      "last_turn": {
+        "unknown": true,
+        "reason": "primary session not read"
+      },
+      "composer_state": "unknown",
+      "context_left": {
+        "unknown": true,
+        "reason": "primary session not read"
+      }
+    },
+    "tasks": [],
+    "weekly_allowance": {
+      "unknown": true,
+      "reason": "quota-axi could not be read"
+    },
+    "ready_pr_discovery": {
+      "schema": "fm-ready-pr-discovery.v1",
+      "generated_epoch": 1793361600,
+      "runs": [],
+      "unreadable": [],
+      "warnings": []
+    },
+    "failure": {
+      "reason": "heartbeat stopped by a signal before every read finished",
+      "count": 1
+    }
+  },
+  "term_exit_status": 0
+}
