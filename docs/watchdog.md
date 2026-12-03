@@ -92,7 +92,7 @@ Those delays total 465 seconds.
 After five delayed re-arms in a 7200 second window it writes `state/.monitor-watchdog-escalated` once.
 It reports `outer-guard-restarts` `budget-exhausted` through `bin/fm-escalate.sh` without `--wake`.
 The process stays running without re-arming.
-A healthy watcher or an expired window clears the budget and the marker.
+A healthy watcher during backoff, or an expired window, clears the budget and the marker.
 Absent config, or any value other than `on`, keeps the uncapped one-second loop.
 The budget file survives a service relaunch.
 A corrupt or unwritable budget file prints a message and does not re-arm.

@@ -9,12 +9,15 @@
 # Absent file or any other value keeps the one-second re-arm loop with no cap.
 # state/.monitor-watchdog-budget is count=<n> and window_start=<epoch>, rewritten
 # atomically. Delays for count 0..4 are 15, 30, 60, 120, 240 seconds (465 total).
-# The window is 7200 seconds. count>=5 writes state/.monitor-watchdog-escalated
-# once and reports signal outer-guard-restarts state budget-exhausted through
-# bin/fm-escalate.sh without --wake. The process stays running and does not
-# re-arm until a healthy watcher or window expiry clears the budget and marker.
-# A corrupt or unwritable budget file prints a message and does not re-arm.
-# FM_TEST_SEAM=1 skips the backoff sleep. FM_NOW pins fm_now under that seam.
+# The window is 7200 seconds. After those five delayed re-arms fail, count is 5
+# and the next unhealthy pass writes state/.monitor-watchdog-escalated once and
+# reports signal outer-guard-restarts state budget-exhausted through
+# bin/fm-escalate.sh without --wake, bounded at 30s. The process stays running
+# and does not re-arm until a healthy watcher or window expiry clears the budget
+# and marker. A healthy watcher during backoff clears the budget without waiting
+# out the remaining delay. A corrupt or unwritable budget file prints a message
+# and does not re-arm. FM_TEST_SEAM=1 skips the backoff sleep. FM_NOW pins fm_now
+# under that seam.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,6 +27,8 @@ STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-clock-lib.sh
 . "$SCRIPT_DIR/fm-clock-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
 
 WATCH="$SCRIPT_DIR/fm-watch.sh"
 ARM="$SCRIPT_DIR/fm-watch-arm.sh"
@@ -155,17 +160,27 @@ The script header owns the delays, window, state files, and escalation path.
 EOF
 }
 
+budget_trim() {
+  local s=$1
+  s=${s%%#*}
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
+
 budget_enabled() {
   local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
   local file=$config/monitor-watchdog line key val found=
   [ -f "$file" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
+    line=$(budget_trim "$line")
+    [ -n "$line" ] || continue
     case "$line" in
-      ''|'#'*) continue ;;
+      *=*) ;;
+      *) continue ;;
     esac
-    key=${line%%=*}
-    val=${line#*=}
-    val=${val%%#*}
+    key=$(budget_trim "${line%%=*}")
+    val=$(budget_trim "${line#*=}")
     case "$key" in
       restart-budget) found=$val ;;
     esac
@@ -238,27 +253,30 @@ budget_save() {
 }
 
 budget_report() {
-  local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config} state=$1 out rc=0 tmp
+  local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config} state=$1 out rc=0 tmp send=none
   tmp=$(mktemp "$STATE/.monitor-watchdog-esc.XXXXXX") || return 1
   if [ "$#" -gt 1 ]; then
-    FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$config" \
-      bash "$SCRIPT_DIR/fm-escalate.sh" report \
-        --subject monitor --signal outer-guard-restarts --state "$state" \
-        --text "$2" --detail "home=$FM_HOME" \
-        </dev/null >"$tmp" 2>"$tmp.err" || rc=$?
+    set -- report --subject monitor --signal outer-guard-restarts --state "$state" \
+      --text "$2" --detail "home=$FM_HOME"
   else
-    FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$config" \
-      bash "$SCRIPT_DIR/fm-escalate.sh" report \
-        --subject monitor --signal outer-guard-restarts --state "$state" \
-        --detail "home=$FM_HOME" \
-        </dev/null >"$tmp" 2>"$tmp.err" || rc=$?
+    set -- report --subject monitor --signal outer-guard-restarts --state "$state" \
+      --detail "home=$FM_HOME"
   fi
+  FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$config" \
+    fm_run_timed 30 bash "$SCRIPT_DIR/fm-escalate.sh" "$@" \
+      </dev/null >"$tmp" 2>"$tmp.err" || rc=$?
   out=$(cat "$tmp" 2>/dev/null || true)
   if [ -s "$tmp.err" ]; then
     cat "$tmp.err" >&2
   fi
   rm -f -- "$tmp" "$tmp.err"
-  printf 'watchdog: escalate %s rc=%s %s\n' "$state" "$rc" "$out" >&2
+  case "$out" in
+    *" send="*) send=${out##* send=}; send=${send%% *} ;;
+  esac
+  if [ "$rc" -eq 124 ]; then
+    send=timeout
+  fi
+  printf 'watchdog: escalate %s rc=%s send=%s %s\n' "$state" "$rc" "$send" "$out" >&2
   [ "$rc" -eq 0 ]
 }
 
@@ -303,6 +321,24 @@ budget_exhaust() {
     || echo 'watchdog: budget exhaustion page failed' >&2
 }
 
+budget_backoff_wait() {
+  local delay=$1 left
+  if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
+    budget_reset
+    return 0
+  fi
+  [ "${FM_TEST_SEAM:-}" = 1 ] && return 0
+  left=$delay
+  while [ "$left" -gt 0 ]; do
+    if fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
+      budget_reset
+      return 0
+    fi
+    sleep 1
+    left=$((left - 1))
+  done
+}
+
 budget_should_arm() {
   budget_enabled || return 0
   if [ -f "$ESCALATED" ]; then
@@ -313,7 +349,7 @@ budget_should_arm() {
   fi
   budget_load || return 1
   budget_expire_if_needed || return 1
-  if [ -f "$ESCALATED" ] || [ "$BUDGET_COUNT" -ge "$BUDGET_MAX" ]; then
+  if [ -f "$ESCALATED" ]; then
     budget_exhaust || true
     return 1
   fi
@@ -335,10 +371,7 @@ budget_after_unhealthy() {
   new_count=$((BUDGET_COUNT + 1))
   budget_save "$new_count" "$window_start" || return 1
   printf 'watchdog: restart backoff %ss\n' "$delay" >&2
-  if [ "${FM_TEST_SEAM:-}" != 1 ]; then
-    sleep "$delay"
-  fi
-  return 0
+  budget_backoff_wait "$delay"
 }
 
 watchdog_alert() {  # <arm-exit-code>
