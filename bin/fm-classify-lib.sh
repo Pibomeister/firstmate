@@ -1099,21 +1099,31 @@ _fm_fold_line_result() {  # <out-var> <open-set>
 # before any read - a cheap builtin, unlike fm_wake_latest_event's O_NOFOLLOW
 # subprocess read, which exists for that function's much narrower payload-driven
 # path resolution rather than this directory-local glob.
-status_open_decisions() {  # <status-file> [<kind>]
-  local f=$1 kind=${2:-} line resolve held open='' verb
-  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
-  kind=$(_fm_status_kind "$f" "$kind")
-  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
-  held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
-  while IFS= read -r line || [ -n "$line" ]; do
-    status_line_verb "$line" verb
-    case "$verb" in
-      needs-decision|blocked|done|failed|"$resolve"|"$held")
-        _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind"
+status_open_decisions_into() {  # <out-var> <status-file> [<kind>]
+  local __sod_out=$1 __sod_f=$2 __sod_kind=${3:-} __sod_line __sod_resolve __sod_held __sod_open='' __sod_verb
+  printf -v "$__sod_out" '%s' ''
+  [ -f "$__sod_f" ] && [ -r "$__sod_f" ] && [ ! -L "$__sod_f" ] || return 0
+  case "$__sod_kind" in
+    ship|scout|secondmate) ;;
+    *) __sod_kind=$(_fm_status_kind "$__sod_f" "$__sod_kind") ;;
+  esac
+  __sod_resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  __sod_held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+  while IFS= read -r __sod_line || [ -n "$__sod_line" ]; do
+    status_line_verb "$__sod_line" __sod_verb
+    case "$__sod_verb" in
+      needs-decision|blocked|done|failed|"$__sod_resolve"|"$__sod_held")
+        _fm_decision_fold_line_into __sod_open "$__sod_open" "$__sod_line" "$__sod_resolve" "$__sod_held" "$__sod_kind"
         ;;
     esac
-  done < "$f"
-  printf '%s' "$open"
+  done < "$__sod_f"
+  printf -v "$__sod_out" '%s' "$__sod_open"
+}
+
+status_open_decisions() {  # <status-file> [<kind>]
+  local __sod_val=''
+  status_open_decisions_into __sod_val "$1" "${2:-}"
+  printf '%s' "$__sod_val"
 }
 
 # Resolve the log's current declaration at one boundary for crew-state consumers.
@@ -1122,8 +1132,8 @@ status_open_decisions() {  # <status-file> [<kind>]
 # the latest recognized event, stands when nothing is open.
 # Actual run/pane evidence is still reconciled by fm-crew-state.sh.
 status_current_line() {  # <status-file> <kind>
-  local open key verb note current=''
-  open=$(status_open_decisions "$1" "$2")
+  local open='' key verb note current=''
+  status_open_decisions_into open "$1" "$2"
   while IFS=$'\t' read -r key verb note; do
     case "$verb" in ?*) current="$verb [key=$key]: $note" ;; esac
   done <<EOF

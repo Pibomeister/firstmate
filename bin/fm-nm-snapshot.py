@@ -949,18 +949,28 @@ def cmd_ci_log(argv) -> int:
     return 0
 
 
-def cmd_batch(argv) -> int:
-    snapshot_file, schema_ver_s, user_ver_s, ttl_s, out_dir = argv
-    expected_schema_ver = int(schema_ver_s)
-    expected_user_ver = int(user_ver_s)
-    ttl = float(ttl_s)
+def format_select_result(branch: str, repo_runs: list) -> str:
+    b_runs = [r for r in repo_runs if r["branch"] == branch]
+    if not b_runs:
+        return "absent"
+    ids = ", ".join(r["id"] for r in b_runs)
+    first_id = b_runs[0]["id"]
+    first_st = overview_status_word(b_runs[0]["status"])
+    live = sum(1 for r in b_runs if overview_status_word(r["status"]) in ("pending", "running"))
+    if first_st in ("running", "pending") and live > 1:
+        return f"unknown|competing live runs; run ids: {ids}"
+    return f"selected|{first_id}|{first_st}|{ids}"
+
+
+def run_batch_lines(lines, snapshot_file: str, expected_schema_ver: int,
+                    expected_user_ver: int, ttl: float, out_dir: str) -> int:
     _ensure_private_dir(out_dir)
     quiet_cache = {}
     snap_cache = {}
     overview_cache = {}
     runs_list_cache = {}
 
-    for raw_line in sys.stdin:
+    for raw_line in lines:
         line = raw_line.rstrip("\r\n")
         if not line:
             continue
@@ -998,12 +1008,14 @@ def cmd_batch(argv) -> int:
             status_out, selected_id, selected_out, ci_log_out = select_branch_snapshot(
                 branch, repo_runs, step_quiet_after, now, db_real
             )
+            select_out = format_select_result(branch, repo_runs)
 
             for suffix, val in (
                 ("status", status_out),
                 ("overview", overview_out),
                 ("selected_id", selected_id),
                 ("selected", selected_out),
+                ("select", select_out),
                 ("runs_list", runs_list_out),
                 ("ci_log", ci_log_out),
                 ("meta", f"{wt}\t{branch}\t{database}\t{runs_limit}"),
@@ -1013,6 +1025,13 @@ def cmd_batch(argv) -> int:
         except Exception:
             continue
     return 0
+
+
+def cmd_batch(argv) -> int:
+    snapshot_file, schema_ver_s, user_ver_s, ttl_s, out_dir = argv
+    return run_batch_lines(
+        sys.stdin, snapshot_file, int(schema_ver_s), int(user_ver_s), float(ttl_s), out_dir
+    )
 
 
 def cmd_ready_pr_preload(argv) -> int:
@@ -1145,6 +1164,426 @@ def cmd_ready_pr_preload(argv) -> int:
     return 0
 
 
+_CROCKFORD_B32 = {
+    ch: idx for idx, ch in enumerate("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+}
+
+
+def _ulid_epoch(run_id: str):
+    if len(run_id) < 10:
+        return None
+    val = 0
+    for ch in run_id[:10]:
+        d = _CROCKFORD_B32.get(ch)
+        if d is None:
+            return None
+        val = val * 32 + d
+    return val // 1000
+
+
+def _rpr_project_mode(projects_md: str):
+    """Return ordered list of (name, skip_bool) matching registry_names + fm-project-mode.sh."""
+    entries = []
+    if not os.path.isfile(projects_md):
+        return entries
+    with open(projects_md, "r", encoding="utf-8", errors="replace") as fh:
+        raw_lines = [ln.rstrip("\r\n") for ln in fh]
+    # First pass: collect names in registry order (exact match to registry_names)
+    names = []
+    for line in raw_lines:
+        if line.startswith("- "):
+            rest = line[2:]
+            if " [" in rest:
+                names.append(rest.split(" [", 1)[0])
+            elif " - " in rest:
+                names.append(rest.split(" - ", 1)[0])
+            else:
+                names.append(rest)
+    for name in names:
+        prefix = "- " + name
+        plen = len(prefix)
+        mode = "no-mistakes"
+        forge = "none"
+        pr = "auto"
+        refused = False
+        for line in raw_lines:
+            if not line.startswith(prefix):
+                continue
+            after = line[plen:]
+            if after != "" and not after.startswith(" [") and not after.startswith(" - "):
+                continue
+            if after.startswith(" ["):
+                parts = after.split()
+                btoks = []
+                for p in parts:
+                    if not p:
+                        continue
+                    btoks.append(p)
+                    if p.endswith("]"):
+                        break
+                s = " ".join(btoks)
+                if s.startswith("["):
+                    s = s[1:]
+                if s.endswith("]"):
+                    s = s[:-1]
+                mode_set = False
+                for tok in s.split():
+                    if not tok:
+                        continue
+                    if tok == "+yolo":
+                        continue
+                    if tok.startswith("branch="):
+                        continue
+                    if tok.startswith("forge="):
+                        forge = tok
+                        continue
+                    if tok.startswith("pr="):
+                        pr = tok
+                        continue
+                    if not mode_set:
+                        mode = tok
+                        mode_set = True
+            break
+        if mode not in ("no-mistakes", "direct-PR", "local-only", "no-mistakes-prod-only"):
+            mode = "no-mistakes"
+        if forge not in ("none", "forge=gerrit", "forge=forgejo", "forge=external"):
+            refused = True
+        else:
+            fval = "none" if forge == "none" else forge[6:]
+            if fval != "none" and mode == "local-only":
+                refused = True
+            if pr not in ("auto", "pr=manual"):
+                refused = True
+            elif pr == "pr=manual":
+                if mode not in ("no-mistakes", "no-mistakes-prod-only") or fval != "none":
+                    refused = True
+        if refused:
+            eff_mode = ""
+        elif mode == "no-mistakes-prod-only":
+            eff_mode = "no-mistakes"
+        else:
+            eff_mode = mode
+        entries.append((name, eff_mode in ("direct-PR", "local-only")))
+    return entries
+
+
+def _rpr_load_owners(state_dir: str) -> list:
+    owners = []
+    if not os.path.isdir(state_dir):
+        return owners
+    try:
+        names = sorted(n for n in os.listdir(state_dir) if n.endswith(".meta"))
+    except OSError:
+        return owners
+    for fname in names:
+        fpath = os.path.join(state_dir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        branch = ""
+        pr = ""
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    ln = raw.rstrip("\r\n")
+                    if not branch and ln.startswith("branch="):
+                        branch = ln[7:]
+                    elif not pr and ln.startswith("pr="):
+                        pr = ln[3:]
+        except OSError:
+            continue
+        owners.append((fname[:-5], branch, pr))
+    return owners
+
+
+def _rpr_owner_for(owners: list, branch: str, pr: str) -> str:
+    for tid, b, p in owners:
+        if branch and b == branch:
+            return tid
+        if pr and p == pr:
+            return tid
+    return ""
+
+
+def _rpr_fmt_dur(secs) -> str:
+    if secs is None:
+        return "unknown"
+    if secs >= 86400:
+        return f"{secs // 86400}d{(secs % 86400) // 3600}h"
+    if secs >= 3600:
+        return f"{secs // 3600}h{(secs % 3600) // 60}m"
+    return f"{secs // 60}m"
+
+
+def cmd_ready_pr_discover(argv) -> int:
+    (
+        mode,
+        now_s,
+        data_dir,
+        projects_dir,
+        state_dir,
+        snapshot_file,
+        database,
+        schema_ver_s,
+        user_ver_s,
+        ttl_s,
+        disc_start_s,
+        nm_timeout_s,
+        rpr_timeout_s,
+    ) = argv
+    now_epoch = int(now_s)
+    expected_schema_ver = int(schema_ver_s)
+    expected_user_ver = int(user_ver_s)
+    ttl = float(ttl_s)
+    disc_start = int(disc_start_s)
+    nm_timeout = int(nm_timeout_s)
+    rpr_timeout = int(rpr_timeout_s) if rpr_timeout_s.isdigit() else 0
+
+    def expired() -> bool:
+        if rpr_timeout <= 0:
+            return False
+        return (int(time.time()) - disc_start + 2 * nm_timeout) >= rpr_timeout
+
+    entries = _rpr_project_mode(os.path.join(data_dir, "projects.md"))
+    owners = _rpr_load_owners(state_dir)
+    runs_out = []
+    unreadable_out = []
+    warnings_out = []
+
+    quiet_cache = {}
+    snap_cache = {}
+    db_conns = {}
+
+    def process_runs(repo_name: str, gate_repo: str, repo_runs: list,
+                     target_ids, db_real: str) -> bool:
+        by_id = {r["id"]: r for r in repo_runs if isinstance(r, dict) and r.get("id")}
+        for rid in target_ids:
+            if expired():
+                unreadable_out.append({
+                    "repo": repo_name,
+                    "reason": f"discovery budget {rpr_timeout}s reached; remaining live runs not read",
+                })
+                break
+            r = by_id.get(rid)
+            if not r:
+                return False
+            raw_st = r.get("status") or ""
+            branch = r.get("branch") or ""
+            run_head = (r.get("head_sha") or "")[:8]
+            run_pr = (r.get("pr_url") or "").strip()
+            steps = r.get("steps")
+            if not isinstance(steps, list):
+                return False
+            gates_json = r.get("gates_json") or ""
+
+            gate_step = ""
+            gate_status = ""
+            for s in steps:
+                if not isinstance(s, dict):
+                    return False
+                sname = s.get("step_name") or ""
+                sst = s.get("status") or ""
+                if sst not in KNOWN_STEP_STATUSES or not sname or not isinstance(s.get("findings_count"), int):
+                    return False
+                if not gate_step and sst in GATE_STEP_STATUSES:
+                    gate_step = sname
+                    gate_status = sst
+            if not gate_step and gates_json and gates_json not in ("{}", "[]"):
+                try:
+                    gdata = json.loads(gates_json)
+                except Exception:
+                    return False
+                if isinstance(gdata, dict):
+                    gate_step = str(gdata.get("step") or "")
+                    gate_status = str(gdata.get("status") or "")
+
+            try:
+                awaiting = int(r.get("awaiting_agent_since") or 0)
+            except (TypeError, ValueError):
+                awaiting = 0
+            is_terminal = raw_st in TERMINAL_RUN_STATUSES
+            is_parked = (not is_terminal) and (
+                bool(gate_step)
+                or gate_status in GATE_STEP_STATUSES
+                or raw_st in GATE_STEP_STATUSES
+                or awaiting > 0
+            )
+            kind = ""
+            gate = ""
+            checks = ""
+            if is_parked:
+                kind = "gate"
+                active_steps = [s.get("step_name") or "" for s in steps if s.get("status") in ("running", "fixing")]
+                gate = (active_steps[0] if active_steps else "") or gate_step or raw_st
+                if gate in ("running", "pending", "fixing", "ci", ""):
+                    gate = "gate"
+            elif run_pr:
+                ci_active = any(
+                    s.get("step_name") == "ci" and s.get("status") in ("running", "fixing")
+                    for s in steps
+                ) or raw_st == "ci"
+                if ci_active:
+                    ci_marker = read_ci_log_marker(r, db_real)
+                    if not ci_marker:
+                        # Distinguish unreadable/missing file (bail to CLI) from readable log with no marker
+                        if read_ci_log_full(r, db_real) is None:
+                            return False
+                        warnings_out.append(f"repo {repo_name}: run {rid} ci log unreadable; not reported as ready")
+                        continue
+                    if "repository declares no CI (no_ci: true)" in ci_marker:
+                        checks = "no-checks"
+                        kind = "ci-ready"
+                    elif "checks passed" in ci_marker:
+                        checks = "green"
+                        kind = "ci-ready"
+                    elif "no CI checks reported - still monitoring" in ci_marker:
+                        checks = "no-checks"
+                        kind = "ci-ready"
+                    elif any(k in ci_marker for k in (
+                        "no CI checks reported yet", "checks failed", "issues detected", "CI checks running"
+                    )):
+                        continue
+                    else:
+                        warnings_out.append(f"repo {repo_name}: run {rid} ci log unreadable; not reported as ready")
+                        continue
+            if not kind:
+                continue
+            created = _ulid_epoch(rid)
+            waited = max(0, now_epoch - created) if created is not None else None
+            owner = _rpr_owner_for(owners, branch, run_pr)
+            runs_out.append({
+                "repo": repo_name,
+                "gate_repo": gate_repo or None,
+                "branch": branch,
+                "pr": run_pr or None,
+                "head": run_head,
+                "run_id": rid,
+                "kind": kind,
+                "gate": gate or None,
+                "checks": checks or None,
+                "waited_seconds": waited,
+                "owned": bool(owner),
+                "owner_task": owner or None,
+            })
+        return True
+
+    try:
+        for name, skip in entries:
+            if expired():
+                unreadable_out.append({
+                    "repo": name,
+                    "reason": f"discovery budget {rpr_timeout}s reached before this repo was read",
+                })
+                continue
+            if skip:
+                continue
+            clone = os.path.join(projects_dir, name)
+            if not os.path.isdir(clone):
+                unreadable_out.append({"repo": name, "reason": f"no local clone at {clone}"})
+                continue
+            if not database or not os.path.isfile(database) or not os.access(database, os.R_OK):
+                return 2
+            db_real = os.path.realpath(database)
+            if db_real not in quiet_cache:
+                quiet_cache[db_real] = load_step_quiet_warning(db_real)
+            repos, repo_id, repo_runs, _ = get_repo_bundle(
+                clone, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl, snap_cache
+            )
+            if not repo_id or repo_runs is None:
+                return 2
+            gate_repo = repos[repo_id]
+            live_ids = [
+                r["id"] for r in repo_runs
+                if overview_status_word(r["status"]) in ("pending", "running")
+            ]
+            if not process_runs(name, gate_repo, repo_runs, live_ids, db_real):
+                return 2
+
+            if expired():
+                unreadable_out.append({
+                    "repo": name,
+                    "reason": f"discovery budget {rpr_timeout}s reached; gates of other checkouts not read",
+                })
+                continue
+            if not os.path.isabs(gate_repo):
+                return 2
+            conn = db_conns.get(db_real)
+            if conn is None:
+                conn = connect_ro(db_real)
+                db_conns[db_real] = conn
+            conn.execute("BEGIN")
+            try:
+                repo_u = conn.execute(
+                    "SELECT upstream_url FROM repos WHERE working_path = ?",
+                    (gate_repo,),
+                ).fetchall()
+                if len(repo_u) != 1:
+                    return 2
+                sib_rows = conn.execute(
+                    "SELECT repos.working_path, runs.id, runs.branch, runs.status, runs.head_sha FROM runs "
+                    "JOIN repos ON repos.id = runs.repo_id WHERE repos.upstream_url = ? AND repos.working_path != ? "
+                    "AND runs.status IN ('pending', 'running') "
+                    "ORDER BY repos.working_path, runs.created_at DESC, runs.id DESC",
+                    (repo_u[0][0], gate_repo),
+                ).fetchall()
+            finally:
+                conn.rollback()
+            sib_by_path = {}
+            sib_path_order = []
+            for row in sib_rows:
+                if (not all(isinstance(v, str) for v in row) or not os.path.isabs(row[0])
+                        or re.search(r"[\t\n]", row[0]) or not re.fullmatch(r"[A-Za-z0-9_-]+", row[1])
+                        or re.search(r"[\t\n]", row[2]) or not re.fullmatch(r"[a-fA-F0-9]{7,40}", row[4])):
+                    return 2
+                if row[0].endswith("/projects/" + name):
+                    continue
+                if row[0] not in sib_by_path:
+                    sib_by_path[row[0]] = []
+                    sib_path_order.append(row[0])
+                sib_by_path[row[0]].append(row[1])
+            for sp in sib_path_order:
+                if not os.path.isdir(sp):
+                    unreadable_out.append({
+                        "repo": name,
+                        "reason": f"live runs recorded for missing checkout {sp} were not read",
+                    })
+                    continue
+                _, s_rid, s_runs, _ = get_repo_bundle(
+                    sp, snapshot_file, db_real, expected_schema_ver, expected_user_ver, ttl, snap_cache
+                )
+                if not s_rid or s_runs is None:
+                    return 2
+                if not process_runs(name, sp, s_runs, sib_by_path[sp], db_real):
+                    return 2
+    finally:
+        for conn in db_conns.values():
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if mode == "json":
+        print(json.dumps({
+            "schema": "fm-ready-pr-discovery.v1",
+            "generated_epoch": now_epoch,
+            "runs": runs_out,
+            "unreadable": unreadable_out,
+            "warnings": warnings_out,
+        }, ensure_ascii=False, indent=2))
+    else:
+        for r in runs_out:
+            owned_s = "yes" if r["owned"] else "no"
+            print(
+                f"ready-pr: repo={r['repo']} branch={r['branch']} pr={r['pr'] or '-'} "
+                f"head={r['head']} waited={_rpr_fmt_dur(r['waited_seconds'])} owned={owned_s} "
+                f"kind={r['kind']} gate={r['gate'] or '-'} checks={r['checks'] or '-'} run={r['run_id']}"
+            )
+        for u in unreadable_out:
+            print(f"ready-pr-unreadable: repo={u['repo']} reason={u['reason']}")
+        for w in warnings_out:
+            print(f"ready-pr-warning: {w}")
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         return 1
@@ -1163,6 +1602,8 @@ def main() -> int:
             return cmd_batch(args)
         if sub == "ready-pr-preload" and len(args) == 5:
             return cmd_ready_pr_preload(args)
+        if sub == "ready-pr-discover" and len(args) == 13:
+            return cmd_ready_pr_discover(args)
         return 1
     except Exception:
         return 1

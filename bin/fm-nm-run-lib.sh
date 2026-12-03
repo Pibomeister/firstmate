@@ -255,6 +255,10 @@ fm_nm_state_db() {  # <worktree>
 fm_nm_field() {  # <toon-output> <key>
   local line key=${2:-} trimmed
   [ -n "$key" ] || return 0
+  case "${1:-}" in
+    *"${key}:"*) ;;
+    *) return 0 ;;
+  esac
   while IFS= read -r line; do
     trimmed="${line#"${line%%[![:space:]]*}"}"
     case "$trimmed" in
@@ -272,6 +276,19 @@ fm_nm_field() {  # <toon-output> <key>
 # empty when the object is absent or ambiguous. Read-only: never fetches,
 # never moves refs or custody.
 fm_nm_resolve_commit() {  # <worktree> <sha-ish>
+  local __pre_br='' __pre_hd='' __sha=${2:-}
+  case "$__sha" in
+    ''|*[!0-9a-f]*) ;;
+    *)
+      if [ "${#__sha}" -ge 7 ] && [ "${#__sha}" -le 40 ] \
+        && fm_nm_worktree_git_preloaded_into "$1" __pre_br __pre_hd \
+        && [ -n "$__pre_hd" ]; then
+        case "$__pre_hd" in
+          "${__sha}"*) printf '%s\n' "$__pre_hd"; return 0 ;;
+        esac
+      fi
+      ;;
+  esac
   git -C "$1" rev-parse --verify --quiet "${2}^{commit}" 2>/dev/null || true
 }
 
@@ -300,11 +317,52 @@ fm_nm_resolve_commit() {  # <worktree> <sha-ish>
 # Head compatibility alone does not establish precedence between runs.
 # fm_nm_select_run below owns identity-aware selection for current-state reads;
 # fm_nm_runs_status_for_worktree owns the coarse ledger fallback.
+# Look up preloaded worktree branch and HEAD SHA from FM_GIT_PRELOAD_FILE
+# (<wt>\t<branch>\t<head_sha>). Uses IFS= read + parameter expansion so
+# consecutive tabs (detached HEAD with empty branch) never collapse.
+fm_nm_worktree_git_preloaded_into() {  # <wt> <branch-var> <head-var>
+  local __wt=$1 __bvar=$2 __hvar=$3 __gfile=${FM_GIT_PRELOAD_FILE:-}
+  local __row __row_wt __row_rest __row_br __row_hd
+  [ -n "$__wt" ] && [ -n "$__gfile" ] && [ -f "$__gfile" ] && [ ! -L "$__gfile" ] && [ -r "$__gfile" ] || return 1
+  while IFS= read -r __row || [ -n "$__row" ]; do
+    __row_wt=${__row%%$'\t'*}
+    if [ "$__row_wt" = "$__wt" ] && [ "$__row_wt" != "$__row" ]; then
+      __row_rest=${__row#*$'\t'}
+      __row_br=${__row_rest%%$'\t'*}
+      if [ "$__row_br" != "$__row_rest" ]; then
+        __row_hd=${__row_rest#*$'\t'}
+      else
+        __row_hd=''
+      fi
+      printf -v "$__bvar" '%s' "$__row_br"
+      printf -v "$__hvar" '%s' "$__row_hd"
+      return 0
+    fi
+  done < "$__gfile"
+  return 1
+}
+
 fm_nm_head_matches_worktree() {  # <worktree> <run_head>
-  local wt=$1 run_head=$2 local_full run_full
+  local wt=$1 run_head=$2 local_full='' run_full _pre_br='' _preloaded=0
   [ -n "$run_head" ] || return 1
-  local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+  if fm_nm_worktree_git_preloaded_into "$wt" _pre_br local_full && [ -n "$local_full" ]; then
+    _preloaded=1
+  else
+    local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+  fi
   [ "$run_head" = "$local_full" ] && return 0
+  if [ "$_preloaded" -eq 1 ]; then
+    case "$run_head" in
+      *[!0-9a-f]*) ;;
+      *)
+        if [ "${#run_head}" -ge 7 ] && [ "${#run_head}" -lt 40 ]; then
+          case "$local_full" in
+            "${run_head}"*) return 0 ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
   run_full=$(fm_nm_resolve_commit "$wt" "$run_head")
   [ -n "$run_full" ] || return 1
   [ "$run_full" = "$local_full" ] && return 0
@@ -386,6 +444,10 @@ fm_nm_run_is_newer_than() {  # <branch> <candidate-id> <reported-id> <candidate-
 fm_nm_select_run() {  # <branch> <axi-overview> <worktree> [timeout_secs]
   local selection inventory available_ids timeout_secs=${4:-10}
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
+  if [ -n "${NM_SNAPSHOT_SELECT_OUT:-}" ] && [ "${2:-}" = "${NM_SNAPSHOT_OVERVIEW_OUT:-}" ]; then
+    printf '%s\n' "$NM_SNAPSHOT_SELECT_OUT"
+    return 0
+  fi
   selection=$(printf '%s\n' "$2" | awk -v branch="$1" '
     function scalar(s) {
       sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s)
@@ -706,9 +768,11 @@ fm_nm_runs_row_valid() {  # <status> <branch> <sha> <day> <clock> <pr> <extra>
 # Read-only: git reads resolve objects in place; custody never changes.
 fm_nm_runs_status_for_worktree() {  # <worktree> <branch> <runs-list-output> [expected-head]
   local wt=$1 branch=$2 list=$3 expected_head=${4:-}
-  local local_full row_full row st br sha day clock pr extra pending_st=''
+  local local_full='' _pre_br='' row_full row st br sha day clock pr extra pending_st=''
   local decided=''
-  local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 0
+  if ! fm_nm_worktree_git_preloaded_into "$wt" _pre_br local_full || [ -z "$local_full" ]; then
+    local_full=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 0
+  fi
   [ -n "$list" ] || return 0
   while IFS= read -r row; do
     row=$(fm_nm_trim "$row")
@@ -976,6 +1040,7 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
   NM_SNAPSHOT_OVERVIEW_OUT=""
   NM_SNAPSHOT_SELECTED_ID=""
   NM_SNAPSHOT_SELECTED_OUT=""
+  NM_SNAPSHOT_SELECT_OUT=""
   NM_SNAPSHOT_RUNS_LIST=""
   NM_SNAPSHOT_CI_LOG=""
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
@@ -995,6 +1060,9 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
       NM_SNAPSHOT_OVERVIEW_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.overview")
       NM_SNAPSHOT_SELECTED_ID=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected_id")
       NM_SNAPSHOT_SELECTED_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected")
+      if [ -f "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.select" ]; then
+        NM_SNAPSHOT_SELECT_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.select")
+      fi
       if [ "$runs_limit" -eq 0 ]; then
         NM_SNAPSHOT_RUNS_LIST=""
       elif [ "$pre_limit" -eq "$runs_limit" ]; then
