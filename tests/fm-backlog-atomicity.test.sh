@@ -1901,6 +1901,50 @@ test_returned_worktree_replays_a_close_after_meta_removal_fails() {
   pass "a returned worktree's close replays after task-record removal recovers"
 }
 
+test_interruption_after_return_keeps_the_task_for_cleanup_retry() {
+  local case_dir home id marker out rc=0
+  id=atomic-close-after-return
+  case_dir=$(make_home close-after-return "$id")
+  home=$(home_of "$case_dir")
+  add_item "$case_dir" "$id"
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "spawn failed: $out"
+  marker="$home/state/$id.backlog-close"
+  cat > "$case_dir/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = return ]; then
+  printf 'return\n' >> "$case_dir/returns.log"
+fi
+exit 0
+SH
+  mv "$case_dir/fakebin/tmux" "$case_dir/fakebin/tmux.original"
+  cat > "$case_dir/fakebin/tmux" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = kill-window ] && [ ! -f "$case_dir/endpoint-interrupted" ]; then
+  : > "$case_dir/endpoint-interrupted"
+  kill -TERM "\$PPID"
+  exit 1
+fi
+exec "$case_dir/fakebin/tmux.original" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/treehouse" "$case_dir/fakebin/tmux"
+
+  out=$(run_teardown "$case_dir" "$id") || rc=$?
+  [ "$rc" -ne 0 ] || fail "endpoint interruption after return reported success"
+  [ "$(wc -l < "$case_dir/returns.log")" -eq 1 ] \
+    || fail "fixture did not return the slot before interruption"
+  assert_present "$marker" "endpoint interruption lost the pending close"
+  assert_present "$home/state/$id.meta" "endpoint interruption lost the task"
+
+  out=$(run_bootstrap "$case_dir")
+  [ "$(row_state "$case_dir" "$id")" = in_flight ] \
+    || fail "bootstrap closed the task before endpoint cleanup: $out"
+  assert_present "$home/state/$id.meta" "bootstrap removed the retryable task"
+  out=$(run_teardown "$case_dir" "$id") || fail "cleanup retry failed: $out"
+  [ "$(row_state "$case_dir" "$id")" = "done" ] \
+    || fail "cleanup retry did not close the task: $out"
+  pass "an interruption after return leaves a task that teardown can finish"
+}
+
 test_completion_refuses_a_close_target_symlinked_to_a_directory() {
   local case_dir home id marker external out rc=0
   id=atomic-close-target-directory-symlink-b8
@@ -2090,8 +2134,8 @@ test_recovery_replays_a_close_an_interrupted_cleanup_left_open() {
     "the replayed close dropped the completion link the cleanup had recorded"
   assert_absent "$(home_of "$case_dir")/state/$id.backlog-close" \
     "a replayed close left its record behind"
-  assert_not_contains "$out" "endpoint or local copy may remain" \
-    "recovery claimed incomplete cleanup without task metadata"
+  assert_contains "$out" "endpoint or local copy may remain" \
+    "recovery hid uncertain cleanup for a legacy marker without proof"
   pass "session start finishes a close an interrupted cleanup recorded but never landed"
 }
 
@@ -3152,6 +3196,7 @@ test_completion_preserves_records_when_meta_removal_fails
 test_completion_fails_loudly_and_records_the_close_it_still_owes
 test_interrupted_destructive_cleanup_leaves_a_recoverable_close
 test_returned_worktree_replays_a_close_after_meta_removal_fails
+test_interruption_after_return_keeps_the_task_for_cleanup_retry
 test_completion_refuses_a_close_target_symlinked_to_a_directory
 test_completion_fails_when_its_close_marker_cannot_be_removed
 test_recovery_retries_when_a_close_marker_cannot_be_removed

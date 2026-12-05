@@ -4397,7 +4397,10 @@ if [ "$BACKLOG_CLOSED" = 1 ]; then
   fm_backlog_close_marker_mark_cleanup_verified "$STATE" "$BACKLOG_CLOSE_MARKER" \
     "$ID" "$DATA" "$META_SPAWN_GEN" \
     "${BACKLOG_TRANSITION_FLAGS[@]+"${BACKLOG_TRANSITION_FLAGS[@]}"}" \
-    "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || exit 1
+    "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || {
+      echo "error: could not record verified cleanup for $ID ($FM_BACKLOG_TRANSITION_ERROR); retaining its task record and pending close for teardown retry" >&2
+      exit 1
+    }
   if ! fm_backlog_atomic_transition "$BACKLOG_TRANSITION" "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
       "$DATA" "$ID" "$STATE" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}"; then
     fm_lock_release "$META_LOCK"

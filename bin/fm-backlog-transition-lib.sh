@@ -1263,6 +1263,8 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
     cleanup_incomplete=1
     fm_backlog_atomic_transition remove "$meta" "the interrupted task record" "$state" \
       || return 1
+  elif [ "$cleanup_verified" != 1 ]; then
+    cleanup_incomplete=1
   fi
   if fm_backlog_row_probe "$data" "$id"; then
     row_state=$FM_BACKLOG_ROW_STATE
