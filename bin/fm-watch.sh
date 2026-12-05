@@ -4771,9 +4771,8 @@ procevent_surface_after_output() {
   return "$status"
 }
 
-# Refresh the beacon at a completed pane-staleness boundary. The previous
-# record has returned, or the scan itself has. A capture that has not returned
-# never reaches the next call. This is not a timer.
+# Call only after scan pre-checks, a prior record, or the scan itself returns;
+# a blocked fold, page, or capture must not refresh its own liveness evidence.
 # docs/turnend-guard.md "Guard grace and the poll cadence" owns the contract.
 watch_record_progress_beat() {
   touch "$STATE/.last-watcher-beat"

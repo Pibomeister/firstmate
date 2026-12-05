@@ -164,6 +164,8 @@ A cycle the extension never restores is loud once the beacon passes grace.
 
 Under every persistent-watcher harness a live identity-matched watcher with a fresh beacon is still required, so the pull guard keeps the same strict semantics there.
 Its banner names the true failing condition, either a missing live watcher process or a genuinely stale beacon with its real age.
+When the stage record matches the watcher holding the lock, the banner also names its last recorded stage and that stage's age.
+The away scans use `away-decision-age` and `away-gate-council` rather than retaining the preceding `stall-watch` label.
 It keys the per-episode dedup on that condition rather than the beacon mtime, and re-prints the full banner every `FM_GUARD_BANNER_RESURFACE_SECS` while the episode lasts.
 A watcher that still beats but has skipped part of its work behind a held lock past that lock's bound is reported as WATCHER BLOCKED, naming the work and the holder (the `bin/fm-guard.sh` header owns the detail).
 
@@ -212,6 +214,7 @@ The Stop-parked primaries therefore keep parking the host beside that record, wh
 `bin/fm-watch.sh` touches `state/.last-watcher-beat` at the start of each cycle, at completed-record and scan-completion boundaries in the away decision, page-retry, council-result, and council-candidate scans, again when a pane-staleness record begins after the previous record has returned, and again when that scan returns.
 A subordinate call that has not returned does not refresh the beacon, so a helper that stays blocked still ages past grace.
 Those extra touches are completed-boundary beats, not a timer and not a larger grace.
+Recording a stage does not refresh the beacon.
 After the scan returns, the beacon can still age through the rest of the cycle and the terminal wait (`event_wait_or_sleep`).
 A healthy watcher can therefore age for one in-flight record plus up to `FM_POLL` seconds.
 
