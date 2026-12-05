@@ -1266,6 +1266,9 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   elif [ "$cleanup_verified" != 1 ]; then
     cleanup_incomplete=1
   fi
+  # A verified physical cleanup does not need an endpoint/copy warning, even
+  # when replay had to finish retiring the task record and backlog row.
+  [ "$cleanup_verified" != 1 ] || cleanup_incomplete=0
   if fm_backlog_row_probe "$data" "$id"; then
     row_state=$FM_BACKLOG_ROW_STATE
     if [ "${row_state%% *}" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
