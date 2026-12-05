@@ -1,0 +1,47 @@
+ok - independent owner restores a stable watcher after actionable close without ack
+ok - unacknowledged actionable wake retains stable watcher coverage
+ok - independent owner reclaims a dead watch lock
+ok - healthy owner and healthy take-over retain one watcher
+ok - successful recovery retires the prior failure alert
+ok - independent owner restores watcher after TERM
+ok - missing page channel returns a typed pending result
+ok - failed rearm records pending page without claiming delivery
+ok - TERM recovery is confined to the affected home
+ok - stale beacon is replaced after the bounded stall check
+ok - configured notifier records actual success and failure
+ok - failed rearm retries a pending page after channel configuration
+ok - restart budget stays off without config/monitor-watchdog restart-budget=on
+ok - restart backoff delays grow 15 30 60 120 240 and sum to 465
+ok - restart budget count survives a service relaunch
+ok - exhaustion writes one marker and one page and relaunch stays idle
+ok - a healthy watcher clears the restart budget
+ok - restart-budget=on still wins with spaces and a trailing comment
+ok - a healthy watcher after exhaustion clears the marker and closes the incident
+ok - window expiry resets the restart budget
+ok - corrupt pages once then idles
+ok - hand-clear then corrupt budget sends cleared before the corrupt page
+ok - a directory at the budget path idles, pages once, and rate-limits the persist message
+ok - a directory at the budget path with a healthy watcher does not page, clear, or log rm errors
+ok - a save failure holds with one page and no uncapped re-arm
+ok - exhaust, healthy, exhaust again pages twice in one process
+ok - a persist-failed hold that a healthy watcher clears still pages a later exhaustion
+ok - a directory at the marker path idles and calls escalate at most once
+ok - a backward clock jump keeps the marker and sends no cleared report
+ok - a corrupt budget with a healthy watcher clears silently with no page
+ok - a marker with no budget file expires after 7200s and the guard re-arms
+ok - a crash between report and marker pages at most once then writes the marker
+ok - a failed cleared report keeps the marker and rate-limits the error
+ok - a failing cleared report retries at most once per throttle window and recovers
+ok - crash between report and marker, healthy reset, later exhaustion pages
+ok - restart after a persist-failed hold still pages a later exhaustion
+ok - a failed hold cleared still pages a later exhaustion
+ok - failing cleared, healthy watcher, then death, guard re-arms
+ok - window_start far in the future expires; slightly in the future keeps state
+ok - healthy then death then exhaust idles with one page
+ok - expired window with failing cleared still arms
+ok - a failed hold cleared still pages a later hold
+ok - count=08 and window_start=0000000008 do not crash
+ok - TERM during backoff exits promptly
+ok - window_start inside 7200s past is kept; marker at= more than 7200s ahead expires, at most 7200s ahead is kept
+ok - a healthy watcher during backoff resets the budget with no page
+ok - idle-while-exhausted logs one throttled line after relaunch and does not page

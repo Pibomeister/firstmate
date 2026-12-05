@@ -1,0 +1,6 @@
+{
+  ".monitor-watchdog-budget": "bad bytes\n",
+  ".monitor-watchdog-escalated": "at=1796450267\nreason=corrupt\n",
+  "incident-ledger.tsv": "t1\t1796450267\t{run-worktree}/.validation-monitor-budget/fail-closed-corrupt\tmonitor\touter-guard-restarts\tcleared\troutine\t-\t-\t-\trecord\nt2\t1796450269\t{run-worktree}/.validation-monitor-budget/fail-closed-corrupt\tmonitor\touter-guard-restarts\tbudget-exhausted\twatcher-recovery-failed\te1\t-\t-\tescalate\n",
+  "notifications.log": "escalation: signal=outer-guard-restarts subject=monitor state=budget-exhausted class=watcher-recovery-failed episode=e1 id=t2 - monitor restart budget corrupt for {run-worktree}/.validation-monitor-budget/fail-closed-corrupt (home={run-worktree}/.validation-monitor-budget/fail-closed-corrupt)\n"
+}

@@ -1,0 +1,9 @@
+{
+  "revision": "a32d58db6eb8daeb8da100485e20540bf93da95d",
+  "base": "c32c711e7da74971cd5daeeb62c8cab702822f6c",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "scope": "Local test phase only; no merge, push, PR or CI actions.",
+  "oracle": "Accepted watchdog contract: opt-in only; 15/30/60/120/240 second waits; persistent count; one exhaustion page without wake; health, window expiry and hand-clear recover; corruption/persist faults fail closed; TERM is home-scoped. Latest declined R1/R2/R3 decisions remain unchanged.",
+  "live_surface": "Unmodified real fm-monitor-watchdog.sh run/status, fm-watch-arm.sh, fm-watch.sh, fm-escalate.sh and supported command notification channel. Invalid watcher-clock input causes actual watcher startup failure. Disposable lab homes under worktree. Timing run has no delay seam; second hand-clear incident and crash injection use documented test seams.",
+  "captured_utc": "2026-12-05T05:48:14.362139+00:00"
+}

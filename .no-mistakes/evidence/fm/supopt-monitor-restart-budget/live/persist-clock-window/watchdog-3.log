@@ -1,0 +1,2 @@
+watchdog: escalate cleared rc=0 send=none transition=t1 action=record wake=none send=none
+watchdog: restart backoff 15s

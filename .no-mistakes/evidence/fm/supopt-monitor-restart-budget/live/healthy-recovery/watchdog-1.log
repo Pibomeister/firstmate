@@ -1,0 +1,2 @@
+watchdog: restart budget exhausted; idling until 1796457442; remove state/.monitor-watchdog-escalated and state/.monitor-watchdog-budget to clear
+watchdog: escalate cleared rc=0 send=none transition=t1 action=record wake=none send=none

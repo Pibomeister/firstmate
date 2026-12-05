@@ -1,0 +1,13 @@
+watchdog: restart backoff 15s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: restart backoff 30s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: restart backoff 60s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: restart backoff 120s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: restart backoff 240s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: escalate cleared rc=0 send=sent transition=t3 action=closure wake=none send=sent
+watchdog: restart budget exhausted
+watchdog: escalate budget-exhausted rc=0 send=sent transition=t4 action=escalate wake=none send=sent

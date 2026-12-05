@@ -1,0 +1,10 @@
+watchdog: restart backoff 15s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: restart backoff 30s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: restart backoff 60s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: restart backoff 120s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason
+watchdog: restart backoff 240s
+watchdog: arm exited 2 without a healthy successor: watcher: FAILED - watcher cycle exited 2 without an actionable reason

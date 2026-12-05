@@ -1,0 +1,19 @@
+{
+  "head": "a32d58db6eb8daeb8da100485e20540bf93da95d",
+  "patch_sha256": "33b146c3c4ce04cfd5e2035e5bbd4b10194e822b8711f85838057f83b7ce5973",
+  "repairs": [
+    "Allow 30s startup confirmation in watchdog test fixtures; preserve health and stall assertions.",
+    "Wait for published corrupt marker before stopping the hand-clear test owner.",
+    "Increase portable serial shards to 28 and match the CI matrix; retain existing packing and job limits.",
+    "Label old shard-packing measurements as historical, so they do not describe the repaired checkout."
+  ],
+  "test_status": "Complete: final queued watchdog and runner suites exit 0; both nested child suites exit 0; all local live scenarios pass; cleanup verified.",
+  "superseded_attempts": "Initial full suites exposed fixture timing and marker-publication races. Initial local driver deadlines were too short; failed attempts retained. Initial queue offload preparation was interrupted with status 143 and replaced by local-only admission.",
+  "source_sha256": {
+    "bin/fm-monitor-watchdog.sh": "c2a344ac836d29a3b00a513e69a65e62a75185da6d608a882a16d914fce78e1e",
+    "bin/fm-test-run.sh": "556f3347b45acb640d75472930e4697dad8cd98fa87fcf9365c66ff81ca4db09",
+    "tests/fm-monitor-watchdog.test.sh": "5ee0e4e9f6838b17eb388e2c9fd2696068d2d1359d9c1403e44e4c75a25068e4",
+    ".github/workflows/ci.yml": "920c0b045e0fdf89b2ee91ee6592a0a9cb803165f7e3f46db0f3610ee90dae63",
+    "docs/fm-test-portable-shards.md": "0db5184c3e4cbaee35c1ba711a03652cb06d7ef5518b2cda931c13e3b7ea9893"
+  }
+}

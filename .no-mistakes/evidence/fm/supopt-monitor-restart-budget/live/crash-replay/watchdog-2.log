@@ -1,0 +1,2 @@
+watchdog: restart budget exhausted
+watchdog: escalate budget-exhausted rc=0 send=none transition=none action=none wake=none send=none

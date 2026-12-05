@@ -1,0 +1,7 @@
+{
+  ".monitor-watchdog-budget": "count=5\nwindow_start=1796450304\n",
+  ".watch-cycle-exits.log": "arm_pid=50974\twatcher_pid=51429\torigin=started\tstarted_at=1796450305\tended_at=1796450305\texit_code=2\tsignal=none\treason=nonzero-exit\tbeacon_age=999999\tlock_before=pid:none|identity:none\tlock_after=pid:none|identity:none\tsuccessor=none\n",
+  ".monitor-watchdog-escalated": "at=1796450306\nreason=exhausted\n",
+  "incident-ledger.tsv": "t1\t1796450307\t{run-worktree}/.validation-monitor-budget/notification-failure\tmonitor\touter-guard-restarts\tbudget-exhausted\twatcher-recovery-failed\te1\t-\t-\tescalate\n",
+  "notifications.log": ""
+}

@@ -1,0 +1,7 @@
+{
+  ".monitor-watchdog-arm.IPHA00": "watcher: FM_WATCH_NOW must be non-negative epoch seconds\nwatcher: FAILED - watcher cycle exited 2 without an actionable reason\n",
+  ".monitor-watchdog-budget": "count=1\nwindow_start=1796450242\n",
+  ".watch-cycle-exits.log": "arm_pid=48379\twatcher_pid=48901\torigin=started\tstarted_at=1796450231\tended_at=1796450231\texit_code=2\tsignal=none\treason=nonzero-exit\tbeacon_age=999999\tlock_before=pid:none|identity:none\tlock_after=pid:none|identity:none\tsuccessor=none\narm_pid=57097\twatcher_pid=57519\torigin=started\tstarted_at=1796450236\tended_at=1796450237\texit_code=2\tsignal=none\treason=nonzero-exit\tbeacon_age=999999\tlock_before=pid:none|identity:none\tlock_after=pid:none|identity:none\tsuccessor=none\narm_pid=63755\twatcher_pid=64258\torigin=started\tstarted_at=1796450241\tended_at=1796450241\texit_code=2\tsignal=none\treason=nonzero-exit\tbeacon_age=999999\tlock_before=pid:none|identity:none\tlock_after=pid:none|identity:none\tsuccessor=none\n",
+  "incident-ledger.tsv": "t1\t1796450236\t{run-worktree}/.validation-monitor-budget/persist-clock-window\tmonitor\touter-guard-restarts\tcleared\troutine\t-\t-\t-\trecord\n",
+  "notifications.log": ""
+}

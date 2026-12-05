@@ -1,0 +1,3 @@
+watchdog: cannot persist restart budget
+watchdog: escalate cleared rc=0 send=none transition=t1 action=record wake=none send=none
+watchdog: escalate budget-exhausted rc=0 send=sent transition=t2 action=escalate wake=none send=sent

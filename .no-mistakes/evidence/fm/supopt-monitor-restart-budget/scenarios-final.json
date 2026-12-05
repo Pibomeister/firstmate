@@ -1,0 +1,65 @@
+[
+  {
+    "name": "default-uncapped",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log and live/default-uncapped/"
+  },
+  {
+    "name": "delays-exhaustion-hand-clear",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-retry-transcript.log; rerun/live/delays-exhaustion-hand-clear/timing.json; rerun/live/delays-exhaustion-hand-clear/"
+  },
+  {
+    "name": "persist-clock-window",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log and live/persist-clock-window/"
+  },
+  {
+    "name": "healthy-recovery",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log and live/healthy-recovery/"
+  },
+  {
+    "name": "fail-closed-state",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/fail-closed-corrupt/; live/fail-closed-budget-dir/; live/fail-closed-marker-dir/"
+  },
+  {
+    "name": "crash-replay",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log and live/crash-replay/"
+  },
+  {
+    "name": "notification-failure",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log and live/notification-failure/"
+  },
+  {
+    "name": "term-home-isolation",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-term-transcript.log; term-rerun/live/term-backoff/; term-rerun/live/term-other-home/"
+  },
+  {
+    "name": "runner-shard-budget",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local test-runner CLI checks its weighted shard plan. GitHub Actions YAML was normalized and compared with the real --list-lanes output; no remote CI execution.",
+    "evidence": "runner-coverage-base.log; runner-coverage-cli.log; runner-coverage-repaired.log; ci-matrix-consumer.json"
+  }
+]

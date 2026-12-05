@@ -1,0 +1,12 @@
+{
+  ".last-heartbeat": "",
+  ".last-watcher-beat": "",
+  ".heartbeat-ledger-launch": "1796450944\n",
+  ".stall-ledger-observed": "1796450944\n",
+  "stall-ledger.tsv": "",
+  ".stall-ledger-born": "1796450944\n",
+  ".watch-arm-output.sZ4prK.stall.ref": "6\n",
+  ".monitor-watchdog-arm.g9S2F7": "watcher: started pid=28759 (beacon fresh)\n",
+  ".watch-arm-output.sZ4prK": "",
+  "notifications.log": ""
+}

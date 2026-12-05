@@ -1,0 +1,6 @@
+{
+  ".monitor-watchdog-budget": "count=3\nwindow_start=1796450230\n",
+  ".watch-cycle-exits.log": "arm_pid=48379\twatcher_pid=48901\torigin=started\tstarted_at=1796450231\tended_at=1796450231\texit_code=2\tsignal=none\treason=nonzero-exit\tbeacon_age=999999\tlock_before=pid:none|identity:none\tlock_after=pid:none|identity:none\tsuccessor=none\n",
+  ".monitor-watchdog-arm.64BXwr": "watcher: FM_WATCH_NOW must be non-negative epoch seconds\nwatcher: FAILED - watcher cycle exited 2 without an actionable reason\n",
+  "notifications.log": ""
+}

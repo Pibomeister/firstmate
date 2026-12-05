@@ -1,0 +1,7 @@
+{
+  ".monitor-watchdog-budget": "count=5\nwindow_start=1796450298\n",
+  ".watch-cycle-exits.log": "arm_pid=42950\twatcher_pid=43292\torigin=started\tstarted_at=1796450298\tended_at=1796450298\texit_code=2\tsignal=none\treason=nonzero-exit\tbeacon_age=999999\tlock_before=pid:none|identity:none\tlock_after=pid:none|identity:none\tsuccessor=none\narm_pid=46197\twatcher_pid=46424\torigin=started\tstarted_at=1796450301\tended_at=1796450301\texit_code=2\tsignal=none\treason=nonzero-exit\tbeacon_age=999999\tlock_before=pid:none|identity:none\tlock_after=pid:none|identity:none\tsuccessor=none\n",
+  ".monitor-watchdog-escalated": "at=1796450302\nreason=exhausted\n",
+  "incident-ledger.tsv": "t1\t1796450300\t{run-worktree}/.validation-monitor-budget/crash-replay\tmonitor\touter-guard-restarts\tbudget-exhausted\twatcher-recovery-failed\te1\t-\t-\tescalate\n",
+  "notifications.log": "escalation: signal=outer-guard-restarts subject=monitor state=budget-exhausted class=watcher-recovery-failed episode=e1 id=t1 - monitor restart budget exhausted for {run-worktree}/.validation-monitor-budget/crash-replay (home={run-worktree}/.validation-monitor-budget/crash-replay)\n"
+}

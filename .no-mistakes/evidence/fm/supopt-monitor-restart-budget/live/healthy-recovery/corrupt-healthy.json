@@ -1,0 +1,20 @@
+{
+  ".fleet-observation.KUvbll": "",
+  ".home-summary-error.2au1YV": "",
+  ".last-heartbeat": "",
+  ".home-summary.json.FAOEfL": "",
+  ".watch-arm-output.lg045s": "",
+  ".last-watcher-beat": "",
+  ".heartbeat-ledger-launch": "1796450247\n",
+  ".stall-ledger-observed": "1796450247\n",
+  "stall-ledger.tsv": "",
+  ".home-summary-stage.75236.28500": "producer\t1\n",
+  ".watch-arm-output.lg045s.stall.ref": "5\n",
+  ".stall-ledger-born": "1796450247\n",
+  ".monitor-watchdog-arm.otu86t": "",
+  ".watcher-stage": "66784\t1796450250\tinactive-outcomes\n",
+  ".fleet-observation.KUvbll.body": "",
+  "incident-ledger.tsv": "t1\t1796450249\t{run-worktree}/.validation-monitor-budget/healthy-recovery\tmonitor\touter-guard-restarts\tcleared\troutine\t-\t-\t-\trecord\n",
+  ".secondmate-liveness-tick": "",
+  "notifications.log": ""
+}

@@ -1,0 +1,79 @@
+23:47:26 SCENARIO default-uncapped
+23:47:26 START default-uncapped pid=82914 invalid_watcher_clock=True
+23:47:44 ASSERT default creates no budget
+23:47:44 ASSERT default creates no exhaustion marker
+23:47:44 ASSERT default has no backoff
+23:47:45 STOP default-uncapped exit=0
+23:47:45 SCENARIO delays-exhaustion-hand-clear
+23:47:46 START delays-exhaustion-hand-clear pid=97709 invalid_watcher_clock=True
+23:47:47 OBSERVED budget count=1 delay=15 elapsed=1.73
+23:48:14 OBSERVED budget count=2 delay=30 elapsed=28.55
+23:48:52 OBSERVED budget count=3 delay=60 elapsed=66.43
+23:50:04 OBSERVED budget count=4 delay=120 elapsed=138.54
+23:52:29 OBSERVED budget count=5 delay=240 elapsed=283.68
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 78, in scenario
+    try:fn();result='pass';reason='Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.'
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 98, in full
+    wait(lambda:(l.s/'.monitor-watchdog-escalated').is_file(),280,'full real-time schedule exhaustion')
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 17, in wait
+    raise AssertionError('timeout: '+desc)
+AssertionError: timeout: full real-time schedule exhaustion
+23:57:10 STOP delays-exhaustion-hand-clear exit=0
+23:57:10 SCENARIO persist-clock-window
+23:57:10 START persist-clock-window pid=47356 invalid_watcher_clock=True
+23:57:13 STOP persist-clock-window exit=0
+23:57:13 START persist-clock-window pid=51372 invalid_watcher_clock=True
+23:57:14 ASSERT small backward jump preserves count
+23:57:15 STOP persist-clock-window exit=0
+23:57:15 START persist-clock-window pid=54475 invalid_watcher_clock=True
+23:57:18 ASSERT expired begins a new budget
+23:57:18 STOP persist-clock-window exit=0
+23:57:19 START persist-clock-window pid=61171 invalid_watcher_clock=True
+23:57:22 ASSERT far-future begins a new budget
+23:57:22 STOP persist-clock-window exit=0
+23:57:22 SCENARIO healthy-recovery
+23:57:22 START healthy-recovery pid=66303 invalid_watcher_clock=False
+23:57:30 ASSERT health clears budget
+23:57:31 ASSERT healthy corruption does not page exhaustion
+23:57:45 STOP healthy-recovery exit=0
+23:57:45 SCENARIO fail-closed-state
+23:57:46 START fail-closed-corrupt pid=99865 invalid_watcher_clock=True
+23:57:53 ASSERT corrupt stops retry loop
+23:57:56 ASSERT corrupt does not repeatedly page
+23:57:57 STOP fail-closed-corrupt exit=0
+23:57:57 START fail-closed-budget-dir pid=14685 invalid_watcher_clock=True
+23:58:03 ASSERT budget-dir stops retry loop
+23:58:06 ASSERT budget-dir does not repeatedly page
+23:58:07 STOP fail-closed-budget-dir exit=0
+23:58:08 START fail-closed-marker-dir pid=29585 invalid_watcher_clock=True
+23:58:13 ASSERT marker-dir stops retry loop
+23:58:16 ASSERT marker-dir does not repeatedly page
+23:58:17 STOP fail-closed-marker-dir exit=0
+23:58:17 SCENARIO crash-replay
+23:58:18 START crash-replay pid=42585 invalid_watcher_clock=True
+23:58:20 ASSERT injected crash occurs after real exhaustion report
+23:58:20 ASSERT crash precedes marker write
+23:58:20 STOP crash-replay exit=1
+23:58:20 START crash-replay pid=45914 invalid_watcher_clock=True
+23:58:23 ASSERT valid exhausted budget replay sends no duplicate page
+23:58:24 STOP crash-replay exit=0
+23:58:24 SCENARIO notification-failure
+23:58:24 START notification-failure pid=50455 invalid_watcher_clock=True
+23:58:27 ASSERT failure is reported honestly
+23:58:31 ASSERT failed exhaustion send is not retried
+23:58:32 STOP notification-failure exit=0
+23:58:32 SCENARIO term-home-isolation
+23:58:32 START term-backoff pid=63191 invalid_watcher_clock=True
+23:58:32 START term-other-home pid=63227 invalid_watcher_clock=False
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 78, in scenario
+    try:fn();result='pass';reason='Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.'
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 154, in term
+    a=Lab('term-backoff');b=Lab('term-other-home');a.start();b.start(bad=False);wait(lambda:'restart backoff 15s' in a.logtext(),20,'real backoff started');wait(b.health,25,'second home watcher healthy');pid=read(b.s/'.watch.lock/pid');t=time.monotonic();a.stop();check(time.monotonic()-t<5,'TERM interrupts real backoff promptly');check(b.health() and read(b.s/'.watch.lock/pid')==pid,'other home retains same healthy watcher');check(not (a.s/'.monitor-watchdog.lock').exists(),'TERM releases owner lock');a.snap('terminated');b.snap('isolated')
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 17, in wait
+    raise AssertionError('timeout: '+desc)
+AssertionError: timeout: second home watcher healthy
+23:59:00 STOP term-backoff exit=0
+23:59:02 STOP term-other-home exit=0
+23:59:02 TEARDOWN all owned process groups stopped; disposable lab homes removed

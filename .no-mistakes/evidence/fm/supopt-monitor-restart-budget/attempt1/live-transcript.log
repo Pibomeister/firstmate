@@ -1,0 +1,24 @@
+23:44:08 SCENARIO default-uncapped
+23:44:08 START default-uncapped pid=22770 invalid_watcher_clock=True
+23:44:31 ASSERT default creates no budget
+23:44:31 ASSERT default creates no exhaustion marker
+23:44:31 ASSERT default has no backoff
+23:44:32 STOP default-uncapped exit=0
+23:44:32 SCENARIO delays-exhaustion-hand-clear
+23:44:32 START delays-exhaustion-hand-clear pid=41020 invalid_watcher_clock=True
+23:44:36 OBSERVED budget count=1 delay=15 elapsed=3.79
+23:44:56 OBSERVED budget count=2 delay=30 elapsed=24.25
+23:45:33 OBSERVED budget count=3 delay=60 elapsed=60.78
+23:46:44 OBSERVED budget count=4 delay=120 elapsed=132.32
+23:47:09 STOP delays-exhaustion-hand-clear exit=0
+23:47:09 TEARDOWN all owned process groups stopped; disposable lab homes removed
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 156, in <module>
+    for name,fn in [('default-uncapped',off),('delays-exhaustion-hand-clear',full),('persist-clock-window',persist),('healthy-recovery',healthy),('fail-closed-state',badstate),('crash-replay',crash),('notification-failure',notifyfail),('term-home-isolation',term)]:scenario(name,fn)
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 77, in scenario
+    try:fn();result='pass';reason='Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.'
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 95, in full
+    wait(lambda:l.count()=='count='+str(count),delay+35,'persist delay count '+str(count))
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver.py", line 16, in wait
+    time.sleep(.2)
+KeyboardInterrupt

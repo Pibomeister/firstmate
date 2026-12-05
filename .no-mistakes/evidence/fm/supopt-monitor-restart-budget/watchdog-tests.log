@@ -1,0 +1,2 @@
+ok - independent owner restores a stable watcher after actionable close without ack
+not ok - managed watcher did not publish actionable wake

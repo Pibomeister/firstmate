@@ -1,0 +1,18 @@
+{
+  "captured_utc": "2026-12-05T06:39:49.805747+00:00",
+  "active_owned_product_processes": [],
+  "transient_paths_present": {
+    ".validation-monitor-budget": false,
+    ".validation-fixtures": false,
+    "tests/.monitor-watchdog-timeout-probe.sh": false,
+    "bin/.fm-test-run-base-probe.sh": false
+  },
+  "watchdog_suite_exit": 0,
+  "runner_suite_exit": 0,
+  "final_queue_exit": 0,
+  "nested_runner_capture_exit": 0,
+  "nested_required_children": {
+    "tests/fm-session-lock-ancestry.test.sh": 0,
+    "tests/fm-task-inbox.test.sh": 0
+  }
+}

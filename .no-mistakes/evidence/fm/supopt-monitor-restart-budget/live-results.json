@@ -1,0 +1,66 @@
+[
+  {
+    "name": "default-uncapped",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/default-uncapped/",
+    "duration_seconds": 19.68
+  },
+  {
+    "name": "delays-exhaustion-hand-clear",
+    "result": "fail",
+    "live": true,
+    "reason": "timeout: full real-time schedule exhaustion",
+    "evidence": "live-transcript.log; live/delays-exhaustion-hand-clear/",
+    "duration_seconds": 564.47
+  },
+  {
+    "name": "persist-clock-window",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/persist-clock-window/",
+    "duration_seconds": 12.43
+  },
+  {
+    "name": "healthy-recovery",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/healthy-recovery/",
+    "duration_seconds": 23.07
+  },
+  {
+    "name": "fail-closed-state",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/fail-closed-state/",
+    "duration_seconds": 32.09
+  },
+  {
+    "name": "crash-replay",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/crash-replay/",
+    "duration_seconds": 6.39
+  },
+  {
+    "name": "notification-failure",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/notification-failure/",
+    "duration_seconds": 8.28
+  },
+  {
+    "name": "term-home-isolation",
+    "result": "fail",
+    "live": true,
+    "reason": "timeout: second home watcher healthy",
+    "evidence": "live-transcript.log; live/term-home-isolation/",
+    "duration_seconds": 30.12
+  }
+]

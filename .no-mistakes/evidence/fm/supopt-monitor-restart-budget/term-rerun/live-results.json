@@ -1,0 +1,10 @@
+[
+  {
+    "name": "term-home-isolation",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/term-home-isolation/",
+    "duration_seconds": 17.85
+  }
+]

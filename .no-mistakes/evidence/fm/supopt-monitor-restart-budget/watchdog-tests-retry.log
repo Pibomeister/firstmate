@@ -1,0 +1,10 @@
+ok - independent owner restores a stable watcher after actionable close without ack
+ok - unacknowledged actionable wake retains stable watcher coverage
+ok - independent owner reclaims a dead watch lock
+ok - healthy owner and healthy take-over retain one watcher
+ok - successful recovery retires the prior failure alert
+ok - independent owner restores watcher after TERM
+ok - missing page channel returns a typed pending result
+ok - failed rearm records pending page without claiming delivery
+tests/fm-monitor-watchdog.test.sh: line 360: kill: (18598) - No such process
+not ok - could not TERM first home watcher

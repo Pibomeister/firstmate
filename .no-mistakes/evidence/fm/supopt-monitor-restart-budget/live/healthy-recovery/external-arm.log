@@ -1,0 +1,2 @@
+watcher: started pid=66784 (beacon fresh)
+{run-worktree}/bin/fm-wake-lib.sh: line 2008: {run-worktree}/.validation-monitor-budget/healthy-recovery/state/.watch.lock.steal/pid: No such file or directory

@@ -1,0 +1,24 @@
+fm-test-queue: ticket 4078, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 4078 served
+ok - independent owner restores a stable watcher after actionable close without ack
+ok - unacknowledged actionable wake retains stable watcher coverage
+ok - independent owner reclaims a dead watch lock
+ok - healthy owner and healthy take-over retain one watcher
+ok - successful recovery retires the prior failure alert
+ok - independent owner restores watcher after TERM
+ok - missing page channel returns a typed pending result
+ok - failed rearm records pending page without claiming delivery
+ok - TERM recovery is confined to the affected home
+ok - stale beacon is replaced after the bounded stall check
+ok - configured notifier records actual success and failure
+ok - failed rearm retries a pending page after channel configuration
+ok - restart budget stays off without config/monitor-watchdog restart-budget=on
+ok - restart backoff delays grow 15 30 60 120 240 and sum to 465
+ok - restart budget count survives a service relaunch
+ok - exhaustion writes one marker and one page and relaunch stays idle
+ok - a healthy watcher clears the restart budget
+ok - restart-budget=on still wins with spaces and a trailing comment
+ok - a healthy watcher after exhaustion clears the marker and closes the incident
+ok - window expiry resets the restart budget
+ok - corrupt pages once then idles
+not ok - hand-clear corrupt marker missing reason: 

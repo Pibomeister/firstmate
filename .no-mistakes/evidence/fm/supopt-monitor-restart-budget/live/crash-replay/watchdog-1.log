@@ -1,0 +1,3 @@
+watchdog: restart budget exhausted
+watchdog: escalate budget-exhausted rc=0 send=sent transition=t1 action=escalate wake=none send=sent
+watchdog: crash after exhaustion report

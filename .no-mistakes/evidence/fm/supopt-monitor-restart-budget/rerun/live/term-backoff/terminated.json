@@ -1,0 +1,5 @@
+{
+  ".monitor-watchdog-budget": "count=1\nwindow_start=1796450941\n",
+  ".watch-cycle-exits.log": "arm_pid=27763\twatcher_pid=28579\torigin=started\tstarted_at=1796450939\tended_at=1796450939\texit_code=2\tsignal=none\treason=nonzero-exit\tbeacon_age=999999\tlock_before=pid:none|identity:none\tlock_after=pid:none|identity:none\tsuccessor=none\n",
+  "notifications.log": ""
+}

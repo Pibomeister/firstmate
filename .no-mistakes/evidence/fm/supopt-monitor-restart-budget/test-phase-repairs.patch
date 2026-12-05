@@ -1,0 +1,177 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 1236700c..0e70b52a 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -277,7 +277,7 @@ jobs:
+       # Every shard reports so one failure never hides another shard's result.
+       fail-fast: false
+       matrix:
+-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
++        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+     steps:
+       - uses: actions/checkout@v6
+         with:
+diff --git a/bin/fm-test-run.sh b/bin/fm-test-run.sh
+index 8517ab05..434f049b 100755
+--- a/bin/fm-test-run.sh
++++ b/bin/fm-test-run.sh
+@@ -248,7 +248,7 @@ CHANGED_DEFAULT_TIMEOUT_SECS=1500
+ 
+ # How many separate-runner shards the portable serial remainder splits into.
+ # One owner: CI lane names carry this count and are refused when they disagree.
+-PORTABLE_SERIAL_SHARDS=27
++PORTABLE_SERIAL_SHARDS=28
+ 
+ # Fixed balance estimate for a portable-serial script with no measurement.
+ # Replace it with a measured hint when CI timing becomes available.
+diff --git a/docs/fm-test-portable-shards.md b/docs/fm-test-portable-shards.md
+index e24b6ed2..ec70c7e6 100644
+--- a/docs/fm-test-portable-shards.md
++++ b/docs/fm-test-portable-shards.md
+@@ -62,8 +62,8 @@ The provisional `tests/fm-rsi-instrument.test.sh` hint is 27571 ms from a succes
+ The provisional `tests/fm-task-records.test.sh` hint is 599 ms from a successful Linux x86_64 run on 2026-11-30 UTC with Bash 5.3.9, using `bash tests/fm-task-records.test.sh`; all 5 cases passed.
+ The `tests/fm-monitor-watchdog.test.sh` hint 302047 ms is a provisional local measurement from 2026-12-02 on a cloud agent VM, using `nice env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CI=true GITHUB_ACTIONS=true timeout 2400 bash tests/fm-monitor-watchdog.test.sh`.
+ It is not a green-run CI artifact.
+-`--check-coverage` was already red on main, with the largest shard at 821272 ms against the 780000 ms target.
+-This head packs at 831079 ms, and serial shard 20 is about 786 s.
++At the time of that measurement, `--check-coverage` was already red on main, with the largest shard at 821272 ms against the 780000 ms target.
++That measured checkout packed at 831079 ms, and serial shard 20 was about 786 s.
+ The provisional `tests/fm-rsi-measure.test.sh` hint is 1693 ms from a successful macOS arm64 run on 2026-11-27 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-rsi-measure.test.sh` at a one-minute load average near 100; all 4 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.
+ The `tests/fm-host-cleanup.test.sh` and `tests/fm-host-ledger.test.sh` hints are provisional 2500 ms local weights from successful macOS arm64 runs on 2026-11-19 on a loaded host, where wall time measured host contention rather than the suites; they are provisional until Ubuntu timing artifacts replace them.
+ The wedge-cap suite is 424173 ms for `tests/fm-watch-wedge-cap.test.sh`, 214 ms for the live-guard skip, and 60531 ms for the unconfigured-parity suite, from the November 4 balance refresh.
+diff --git a/tests/fm-monitor-watchdog.test.sh b/tests/fm-monitor-watchdog.test.sh
+index 0e89f118..dfe955d5 100644
+--- a/tests/fm-monitor-watchdog.test.sh
++++ b/tests/fm-monitor-watchdog.test.sh
+@@ -34,9 +34,11 @@ wait_healthy() {  # <home> [different-from-pid]
+ 
+ start_owner() {  # <home>
+   local home=$1
++  # Startup can exceed five seconds on a busy shared test host. The cases
++  # assert watcher health and recovery, not the arm's confirmation deadline.
+   LC_ALL=C FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$WATCHDOG" run > "$home/watchdog.out" 2>&1 &
+   OWNER_PID=$!
+ }
+@@ -621,7 +623,7 @@ test_budget_clears_after_exhaustion_when_healthy() {
+   [ -f "$marker" ] || fail "exhaustion left no marker"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   wait_healthy "$home" >/dev/null \
+@@ -752,6 +754,10 @@ test_budget_hand_clear_corrupt_pages() {
+     [ "${pages:-0}" -ge 2 ] && break
+     sleep 0.1
+   done
++  # Delivery precedes marker publication. Let that durable write finish before
++  # stopping the owner; interrupting it here tests the separate crash contract.
++  wait_grep "$home/state/.monitor-watchdog-escalated" '^reason=corrupt$' \
++    || fail "hand-clear corrupt left no marker: $(cat "$home/watchdog.out")"
+   stop_owner
+   pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+   [ "${pages:-0}" -eq 2 ] \
+@@ -805,7 +811,7 @@ test_budget_directory_healthy_does_not_storm() {
+   : > "$home/escalate.log"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   wait_healthy "$home" >/dev/null \
+@@ -875,7 +881,7 @@ test_budget_two_exhaustions_page_twice() {
+     || fail "first exhaustion did not page: $(cat "$home/escalate.log")"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   pid=$(wait_healthy "$home") \
+@@ -920,7 +926,7 @@ test_budget_hold_then_exhaust_still_pages() {
+   rm -f -- "$home/state/.budget-save-fail"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   pid=$(wait_healthy "$home") \
+@@ -998,7 +1004,7 @@ test_budget_corrupt_healthy_clears_silently() {
+   : > "$home/escalate.log"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   wait_healthy "$home" >/dev/null || fail "independent arm did not start a watcher"
+@@ -1105,7 +1111,7 @@ test_budget_cleared_report_retry_throttled() {
+   : > "$home/escalate.log"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   wait_healthy "$home" >/dev/null \
+@@ -1185,7 +1191,7 @@ test_budget_crash_recovery_next_exhaust_pages() {
+     || fail "crash after report already wrote the marker"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   pid=$(wait_healthy "$home") \
+@@ -1263,7 +1269,7 @@ test_budget_failed_cleared_hold_next_exhaust_pages() {
+   rm -f -- "$home/state/.budget-save-fail"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   pid=$(wait_healthy "$home") \
+@@ -1306,7 +1312,7 @@ test_budget_failed_cleared_healthy_death_rearms() {
+   : > "$home/escalate.log"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   pid=$(wait_healthy "$home") \
+@@ -1374,7 +1380,7 @@ test_budget_idle_after_healthy_then_exhaust() {
+   : > "$home/escalate.log"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   pid=$(wait_healthy "$home") \
+@@ -1448,7 +1454,7 @@ test_budget_failed_cleared_hold_then_later_hold_pages() {
+   rm -f -- "$home/state/.budget-save-fail"
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   pid=$(wait_healthy "$home") \
+@@ -1568,7 +1574,7 @@ test_budget_healthy_during_backoff_recovers() {
+   esac
+   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
++    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+   extra_arm=$!
+   wait_healthy "$home" >/dev/null \

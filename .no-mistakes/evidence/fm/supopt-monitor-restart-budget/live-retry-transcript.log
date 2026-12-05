@@ -1,0 +1,79 @@
+23:59:20 SCENARIO delays-exhaustion-hand-clear
+23:59:20 START delays-exhaustion-hand-clear pid=18987 invalid_watcher_clock=True
+23:59:22 OBSERVED budget count=1 delay=15 elapsed=1.46
+23:59:42 OBSERVED budget count=2 delay=30 elapsed=21.86
+00:00:19 OBSERVED budget count=3 delay=60 elapsed=59.06
+00:01:34 OBSERVED budget count=4 delay=120 elapsed=133.51
+00:03:58 OBSERVED budget count=5 delay=240 elapsed=277.9
+00:08:34 ASSERT actual interval 1 >= 15s; observed 20.4
+00:08:34 ASSERT actual interval 2 >= 30s; observed 37.21
+00:08:34 ASSERT actual interval 3 >= 60s; observed 74.45
+00:08:34 ASSERT actual interval 4 >= 120s; observed 144.39
+00:08:34 ASSERT actual interval 5 >= 240s; observed 276.12
+00:08:34 ASSERT five delayed re-arms follow initial free arm
+00:08:34 ASSERT one exhaustion notification delivered through configured command channel
+00:08:34 ASSERT exhaustion sends no incident wake
+00:08:35 STOP delays-exhaustion-hand-clear exit=0
+00:08:35 START delays-exhaustion-hand-clear pid=80491 invalid_watcher_clock=True
+00:08:40 ASSERT relaunch preserves exhaustion marker
+00:08:40 ASSERT exhausted relaunch does not arm
+00:08:40 ASSERT idle relaunch does not page again
+00:08:40 STOP delays-exhaustion-hand-clear exit=0
+00:08:40 START delays-exhaustion-hand-clear pid=90291 invalid_watcher_clock=True
+00:08:56 ASSERT hand-clear allows a later incident to page
+00:08:57 STOP delays-exhaustion-hand-clear exit=0
+00:08:57 SCENARIO term-home-isolation
+00:08:58 START term-backoff pid=26850 invalid_watcher_clock=True
+00:08:58 START term-other-home pid=26887 invalid_watcher_clock=False
+00:09:05 STOP term-backoff exit=0
+00:09:05 ASSERT TERM interrupts real backoff promptly
+00:09:05 ASSERT other home retains same healthy watcher
+00:09:05 ASSERT TERM releases owner lock
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 44, in stop
+    try:rc=p.wait(timeout=12)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1189, in wait
+    return self._wait(timeout=timeout)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1909, in _wait
+    raise TimeoutExpired(self.args, timeout)
+subprocess.TimeoutExpired: Command '['bash', 'bin/fm-monitor-watchdog.sh', 'run']' timed out after 12 seconds
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 159, in <module>
+    if not sys.argv[1:] or name in sys.argv[1:]:scenario(name,fn)
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 82, in scenario
+    for l in labs:l.stop()
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 46, in stop
+    os.killpg(p.pid,signal.SIGKILL);rc=p.wait();raise AssertionError('watchdog did not stop gracefully '+self.name)
+AssertionError: watchdog did not stop gracefully term-other-home
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 162, in <module>
+    try:l.stop()
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 48, in stop
+    try:os.killpg(p.pid,0)
+PermissionError: [Errno 1] Operation not permitted
+00:09:17 TEARDOWN all owned process groups stopped; disposable lab homes removed
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 44, in stop
+    try:rc=p.wait(timeout=12)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1189, in wait
+    return self._wait(timeout=timeout)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1909, in _wait
+    raise TimeoutExpired(self.args, timeout)
+subprocess.TimeoutExpired: Command '['bash', 'bin/fm-monitor-watchdog.sh', 'run']' timed out after 12 seconds
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 159, in <module>
+    if not sys.argv[1:] or name in sys.argv[1:]:scenario(name,fn)
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 82, in scenario
+    for l in labs:l.stop()
+  File "~/.no-mistakes/evidence/01M91QVESCJE74AQSC4HQGP1WJ/live-driver-retry.py", line 46, in stop
+    os.killpg(p.pid,signal.SIGKILL);rc=p.wait();raise AssertionError('watchdog did not stop gracefully '+self.name)
+AssertionError: watchdog did not stop gracefully term-other-home

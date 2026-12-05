@@ -1,0 +1,106 @@
+CASE budget-off
+ok - restart budget stays off without config/monitor-watchdog restart-budget=on
+EXIT budget-off 0
+CASE budget-delays
+ok - restart backoff delays grow 15 30 60 120 240 and sum to 465
+EXIT budget-delays 0
+CASE budget-persist
+ok - restart budget count survives a service relaunch
+EXIT budget-persist 0
+CASE budget-exhaust
+ok - exhaustion writes one marker and one page and relaunch stays idle
+EXIT budget-exhaust 0
+CASE budget-healthy
+not ok - healthy watcher left a budget file: count=3
+window_start=1796449978
+EXIT budget-healthy 1
+CASE budget-comment
+ok - restart-budget=on still wins with spaces and a trailing comment
+EXIT budget-comment 0
+CASE budget-exhaust-healthy
+ok - a healthy watcher after exhaustion clears the marker and closes the incident
+EXIT budget-exhaust-healthy 0
+CASE budget-window
+ok - window expiry resets the restart budget
+EXIT budget-window 0
+CASE budget-fail-closed
+ok - corrupt pages once then idles
+EXIT budget-fail-closed 0
+CASE budget-hand-clear-corrupt
+not ok - hand-clear corrupt marker missing reason: 
+EXIT budget-hand-clear-corrupt 1
+CASE budget-dir-budget
+ok - a directory at the budget path idles, pages once, and rate-limits the persist message
+EXIT budget-dir-budget 0
+CASE budget-dir-healthy
+ok - a directory at the budget path with a healthy watcher does not page, clear, or log rm errors
+EXIT budget-dir-healthy 0
+CASE budget-save-fail
+ok - a save failure holds with one page and no uncapped re-arm
+EXIT budget-save-fail 0
+CASE budget-two-exhaust
+ok - exhaust, healthy, exhaust again pages twice in one process
+EXIT budget-two-exhaust 0
+CASE budget-hold-then-exhaust
+ok - a persist-failed hold that a healthy watcher clears still pages a later exhaustion
+EXIT budget-hold-then-exhaust 0
+CASE budget-marker-dir
+ok - a directory at the marker path idles and calls escalate at most once
+EXIT budget-marker-dir 0
+CASE budget-clock-back
+ok - a backward clock jump keeps the marker and sends no cleared report
+EXIT budget-clock-back 0
+CASE budget-corrupt-healthy
+ok - a corrupt budget with a healthy watcher clears silently with no page
+EXIT budget-corrupt-healthy 0
+CASE budget-marker-expire
+ok - a marker with no budget file expires after 7200s and the guard re-arms
+EXIT budget-marker-expire 0
+CASE budget-crash-report
+ok - a crash between report and marker pages at most once then writes the marker
+EXIT budget-crash-report 0
+CASE budget-cleared-fail
+ok - a failed cleared report keeps the marker and rate-limits the error
+EXIT budget-cleared-fail 0
+CASE budget-cleared-retry
+ok - a failing cleared report retries at most once per throttle window and recovers
+EXIT budget-cleared-retry 0
+CASE budget-crash-next
+ok - crash between report and marker, healthy reset, later exhaustion pages
+EXIT budget-crash-next 0
+CASE budget-hold-restart
+ok - restart after a persist-failed hold still pages a later exhaustion
+EXIT budget-hold-restart 0
+CASE budget-cleared-hold-next
+ok - a failed hold cleared still pages a later exhaustion
+EXIT budget-cleared-hold-next 0
+CASE budget-cleared-death-rearm
+ok - failing cleared, healthy watcher, then death, guard re-arms
+EXIT budget-cleared-death-rearm 0
+CASE budget-future-window
+ok - window_start far in the future expires; slightly in the future keeps state
+EXIT budget-future-window 0
+CASE budget-idle-healthy
+ok - healthy then death then exhaust idles with one page
+EXIT budget-idle-healthy 0
+CASE budget-expire-arm
+ok - expired window with failing cleared still arms
+EXIT budget-expire-arm 0
+CASE budget-hold-later
+ok - a failed hold cleared still pages a later hold
+EXIT budget-hold-later 0
+CASE budget-octal
+ok - count=08 and window_start=0000000008 do not crash
+EXIT budget-octal 0
+CASE budget-term
+ok - TERM during backoff exits promptly
+EXIT budget-term 0
+CASE budget-window-bounds
+ok - window_start inside 7200s past is kept; marker at= more than 7200s ahead expires, at most 7200s ahead is kept
+EXIT budget-window-bounds 0
+CASE budget-backoff-healthy
+ok - a healthy watcher during backoff resets the budget with no page
+EXIT budget-backoff-healthy 0
+CASE budget-idle-note
+ok - idle-while-exhausted logs one throttled line after relaunch and does not page
+EXIT budget-idle-note 0

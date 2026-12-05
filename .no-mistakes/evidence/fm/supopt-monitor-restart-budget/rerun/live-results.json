@@ -1,0 +1,10 @@
+[
+  {
+    "name": "delays-exhaustion-hand-clear",
+    "result": "pass",
+    "live": true,
+    "reason": "Real local watchdog, arm, watcher and escalation commands; synthetic isolated lab inputs.",
+    "evidence": "live-transcript.log; live/delays-exhaustion-hand-clear/",
+    "duration_seconds": 577.11
+  }
+]

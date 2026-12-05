@@ -1,0 +1,9 @@
+00:11:00 SCENARIO term-home-isolation
+00:11:00 START term-backoff pid=13773 invalid_watcher_clock=True
+00:11:00 START term-other-home pid=13779 invalid_watcher_clock=False
+00:11:04 STOP term-backoff exit=0
+00:11:04 ASSERT TERM interrupts real backoff promptly
+00:11:04 ASSERT other home retains same healthy watcher
+00:11:04 ASSERT TERM releases owner lock
+00:11:18 STOP term-other-home exit=0
+00:11:18 TEARDOWN all owned process groups stopped; disposable lab homes removed
