@@ -9,6 +9,7 @@
 #   fm-merge-review.sh findings <pr-url> --head <full-sha>
 #   fm-merge-review.sh followup <pr-url> --head <full-sha> --finding <id> --ref <text>
 #   fm-merge-review.sh covers <pr-url>
+#   fm-merge-review.sh metrics [--since <epoch>]
 #
 # run     A task worker runs this, never a supervisor session: it refuses
 #         unless FM_TASK_ID marks the caller as a spawned ship or scout worker.
@@ -47,6 +48,21 @@
 #         <full-sha>, and a record is never replaced.
 # covers  Exit 0 when config/merge-review requires reviews for the pull
 #         request's repository, 1 when it does not.
+# metrics Read-only and safe for a supervisor: it reads every receipt and
+#         failed-call record in this home and prints one line per pull request
+#         and one summary line. It never validates receipts and never decides
+#         a merge; check alone does that. --since keeps only pull requests with
+#         review activity at or after <epoch>.
+#           merge-review-metrics: pr url=<pr-url> rounds=<n> seat_calls=<n>
+#             failed_calls=<n> blocks=<n> tokens_in=<n> tokens_out=<n>
+#             tokens_unreported=<n> first=<epoch> last=<epoch>
+#           merge-review-metrics: summary prs=<n> rounds_median=<n>
+#             rounds_max=<n> seat_calls=<n> tokens_in=<n> tokens_out=<n>
+#             tokens_unreported=<n>
+#         rounds counts the review rounds in the pull request's rounds
+#         ledger; seat_calls counts receipts plus failed calls; tokens sum
+#         what the tools reported, and tokens_unreported counts receipts with
+#         no token report.
 #
 # Verdict rule (check, and the last line run prints):
 #   approved    at least two valid receipts at this exact head approve, they
@@ -186,7 +202,7 @@
 #                          identity, effort, started, ended, exit, verdict,
 #                          review_sha256, prompt_sha256, diff_sha256,
 #                          reviewer_task, posted, round, prior_sha256,
-#                          delta_sha256
+#                          delta_sha256, scope, tokens_in, tokens_out
 #     <seat>.review.md     the review text the verdict is read from
 #     <seat>.raw.json      the tool's own output
 #     <seat>.comment.md    the comment body posted for the seat, with post=on
@@ -215,6 +231,12 @@
 # receipt with no round key
 # was written before review rounds existed: it counts exactly as it did, a
 # BLOCK in it still blocks, and it carries no finding into a later round.
+# scope, tokens_in and tokens_out are measurements that check never reads.
+# scope is full when the seat got only the whole diff, and delta when it also
+# got delta.patch from round two; diff_sha256 and delta_sha256 already digest
+# what it reviewed. tokens_in sums the input and cache tokens the tool
+# reported, tokens_out its output tokens; both are empty when the tool reports
+# no usage (agy).
 #
 # Limits. Receipts are local files: check proves they are whole and bound to
 # the head, not who wrote them. Reviewers cannot run tests; test evidence comes
@@ -1467,7 +1489,7 @@ mr_call_record() {  # <format> <seat-index>
 # Call one seat and, when the answer is a valid review for this head, write its
 # review text, raw output, and receipt.
 mr_seat_call() {  # <seat-index>
-  local i=$1 id review raw verdict reason
+  local i=$1 id review raw verdict reason tokens_in tokens_out
   id=${MR_SEAT_ID[$i]}
   mr_seat_drop_stale_approval "$id" || true
   if [ -e "$MR_STORE/$id.receipt" ] || [ -L "$MR_STORE/$id.receipt" ] ||
@@ -1479,6 +1501,8 @@ mr_seat_call() {  # <seat-index>
     || { mr_seat_fail "$id" "$MR_CALL_STARTED" "$MR_CALL_RC" "$MR_CALL_REASON"; return 1; }
   review=$MR_CALL_TEXT
   raw="$MR_RECORDS/$id.raw.json.new"
+  tokens_in=$(mr_tokens "$raw" in) || tokens_in=
+  tokens_out=$(mr_tokens "$raw" out) || tokens_out=
 
   verdict=$(mr_review_verdict "$review" "$MR_HEAD") \
     || { mr_seat_fail "$id" "$MR_CALL_STARTED" 0 'the review does not end with a verdict line for this head'; return 1; }
@@ -1508,12 +1532,129 @@ mr_seat_call() {  # <seat-index>
     printf 'round=%s\n' "$MR_ROUND"
     printf 'prior_sha256=%s\n' "$MR_PRIOR_SHA"
     printf 'delta_sha256=%s\n' "$MR_DELTA_SHA"
+    if [ -n "$MR_DELTA_SHA" ]; then printf 'scope=delta\n'; else printf 'scope=full\n'; fi
+    printf 'tokens_in=%s\n' "$tokens_in"
+    printf 'tokens_out=%s\n' "$tokens_out"
   } > "$MR_RECORDS/$id.receipt.new"
   ln "$MR_RECORDS/$id.receipt.new" "$MR_STORE/$id.receipt" || {
     mr_seat_fail "$id" "$MR_CALL_STARTED" 1 'a receipt already exists; refusing to replace it'
     return 1
   }
   printf 'seat %s: %s\n' "$id" "$verdict"
+}
+
+# Print the tokens a tool reported in its JSON output: <in> sums input and
+# cache tokens, <out> is output tokens. Prints nothing when none are reported.
+mr_tokens() {  # <raw.json> <in|out>
+  local filter
+  # shellcheck disable=SC2016 # $o is a jq variable, bound so each fallback reads the tool's object
+  case "$2" in
+    in)
+      filter='. as $o | ([($o.modelUsage // {})[]? | objects | [.inputTokens, .cacheReadInputTokens, .cacheCreationInputTokens] | map(numbers) | add // empty] | add)
+        // (($o.usage // {}) | [.input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens] | map(numbers) | add)
+        // empty'
+      ;;
+    *)
+      filter='. as $o | ([($o.modelUsage // {})[]? | objects | [.outputTokens] | map(numbers) | add // empty] | add)
+        // (($o.usage // {}) | [.output_tokens] | map(numbers) | add)
+        // empty'
+      ;;
+  esac
+  jq -r "if type == \"object\" then ($filter) else empty end | floor" "$1" 2>/dev/null
+}
+
+# Print the review rounds of one pull request: the heads in its rounds ledger
+# that hold a review, counted as mr_round_begin counts them, or, before the
+# ledger exists, the heads that hold a receipt.
+mr_metrics_rounds() {  # <pr-dir>
+  local pr=$1 head started count=0
+  if [ -f "$pr/rounds" ]; then
+    while IFS="$(printf '\t')" read -r head started; do
+      fm_pr_head_valid "$head" || continue
+      mr_dir_has_receipt "$pr/$head" || mr_dir_has_unbound_review "$pr/$head" || continue
+      count=$((count + 1))
+    done < "$pr/rounds"
+  else
+    for head in "$pr"/*/; do
+      head=${head%/}
+      fm_pr_head_valid "${head##*/}" || continue
+      mr_dir_has_receipt "$head" && count=$((count + 1))
+    done
+  fi
+  printf '%s\n' "$count"
+}
+
+# Print one metrics line per pull request with review records in this home,
+# then one summary line. Reads only; validates nothing.
+mr_metrics() {  # <since-epoch-or-empty>
+  local since=$1 root="$FM_HOME/data/merge-review" pr_dir head_dir receipt url
+  local rounds calls failed_calls blocks t_in t_out unreported first last value stamp
+  local prs=0 all_calls=0 all_in=0 all_out=0 all_unreported=0 rounds_list=''
+  local median max
+  if [ -d "$root" ]; then
+    while IFS= read -r pr_dir; do
+      rounds=0 calls=0 failed_calls=0 blocks=0 t_in=0 t_out=0 unreported=0 first='' last='' url=''
+      rounds=$(mr_metrics_rounds "$pr_dir")
+      for head_dir in "$pr_dir"/*; do
+        [ -d "$head_dir" ] || continue
+        fm_pr_head_valid "$(basename "$head_dir")" || continue
+        for receipt in "$head_dir"/*.receipt "$head_dir"/*.failed.*; do
+          [ -f "$receipt" ] || continue
+          case "${receipt##*/}" in tie.* | *.council.*) continue ;; esac
+          case "$receipt" in *.failed.*) case "${receipt##*.failed.}" in '' | *[!0-9]*) continue ;; esac ;; esac
+          calls=$((calls + 1))
+          case "$receipt" in
+            *.receipt)
+              [ -n "$url" ] || url=$(mr_receipt_get "$receipt" url)
+              [ "$(mr_receipt_get "$receipt" verdict)" != BLOCK ] || blocks=$((blocks + 1))
+              stamp=$(mr_receipt_get "$receipt" started)
+              value=$(mr_receipt_get "$receipt" tokens_in)
+              case "$value" in
+                '' | *[!0-9]*) unreported=$((unreported + 1)) ;;
+                *)
+                  t_in=$((t_in + 10#$value))
+                  value=$(mr_receipt_get "$receipt" tokens_out)
+                  case "$value" in '' | *[!0-9]*) ;; *) t_out=$((t_out + 10#$value)) ;; esac
+                  ;;
+              esac
+              ;;
+            *)
+              failed_calls=$((failed_calls + 1))
+              stamp=$(mr_receipt_get "$receipt" at)
+              ;;
+          esac
+          case "$stamp" in
+            '' | *[!0-9]*) ;;
+            *)
+              if [ -z "$first" ] || [ "$stamp" -lt "$first" ]; then first=$stamp; fi
+              if [ -z "$last" ] || [ "$stamp" -gt "$last" ]; then last=$stamp; fi
+              ;;
+          esac
+        done
+      done
+      [ "$calls" -gt 0 ] && [ -n "$last" ] || continue
+      [ -z "$since" ] || [ "$last" -ge "$since" ] || continue
+      [ -n "$url" ] || url="unknown:${pr_dir#"$root"/}"
+      printf 'merge-review-metrics: pr url=%s rounds=%s seat_calls=%s failed_calls=%s blocks=%s tokens_in=%s tokens_out=%s tokens_unreported=%s first=%s last=%s\n' \
+        "$url" "$rounds" "$calls" "$failed_calls" "$blocks" "$t_in" "$t_out" "$unreported" "$first" "$last"
+      prs=$((prs + 1))
+      all_calls=$((all_calls + calls))
+      all_in=$((all_in + t_in))
+      all_out=$((all_out + t_out))
+      all_unreported=$((all_unreported + unreported))
+      rounds_list="$rounds_list$rounds
+"
+    done < <(find "$root" -mindepth 2 -type d 2>/dev/null | while IFS= read -r head_dir; do
+      ! fm_pr_head_valid "${head_dir##*/}" || printf '%s\n' "${head_dir%/*}"
+    done | LC_ALL=C sort -u)
+  fi
+  median=0 max=0
+  if [ "$prs" -gt 0 ]; then
+    median=$(printf '%s' "$rounds_list" | LC_ALL=C sort -n | awk '{ v[NR] = $1 } END { print v[int((NR + 1) / 2)] }')
+    max=$(printf '%s' "$rounds_list" | LC_ALL=C sort -n | tail -1)
+  fi
+  printf 'merge-review-metrics: summary prs=%s rounds_median=%s rounds_max=%s seat_calls=%s tokens_in=%s tokens_out=%s tokens_unreported=%s\n' \
+    "$prs" "$median" "$max" "$all_calls" "$all_in" "$all_out" "$all_unreported"
 }
 
 # Post one stored review as a pull request comment and record the comment URL
@@ -2404,7 +2545,7 @@ case "${1:-}" in
     usage
     exit 0
     ;;
-  run | check | covers | findings | followup) ;;
+  run | check | covers | findings | followup | metrics) ;;
   *)
     usage >&2
     exit 2
@@ -2412,6 +2553,24 @@ case "${1:-}" in
 esac
 MR_COMMAND=$1
 shift
+
+if [ "$MR_COMMAND" = metrics ]; then
+  MR_SINCE=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --since)
+        case "${2:-}" in
+          '' | *[!0-9]*) mr_die '--since requires a whole-second epoch' ;;
+        esac
+        MR_SINCE=$((10#$2))
+        shift 2
+        ;;
+      *) mr_die "unknown argument: $1" ;;
+    esac
+  done
+  mr_metrics "$MR_SINCE"
+  exit $?
+fi
 
 [ "$#" -ge 1 ] || mr_die "$MR_COMMAND needs a pull request URL"
 fm_pr_url_parse "$1" || mr_die 'the pull request URL must be the canonical full URL of a pull or merge request'
