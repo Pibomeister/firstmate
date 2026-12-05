@@ -46,6 +46,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-remote-doctor.sh`    | Check, and with `--fix` repair, one remote account's second-mate readiness (remote job worker, Herdr, Aqua launch agents, PATH, and required tools) |
 | [`fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) | Move queued backlog items into a secondmate home; its header owns route-specific wake outcomes and retries |
 | `fm-backlog-receive.sh`  | Idempotently ingest one confined remote handoff outbox through tasks-axi             |
+| [`fm-bug-bot-handoff.py`](../bin/fm-bug-bot-handoff.py) | Validate disabled bug-bot outbox records against a private config, prepare a sanitized brief, acknowledge dispatch or refusal, and steer claimed follow-ups; its header owns the operator contract |
 | `fm-captain-hold.sh`     | Hold tasks for the captain, record the captain's answers, gate investigation completion, and report record divergence between the status log and the backlog |
 | [`fm-park.sh`](../bin/fm-park.sh) | Record a firstmate-written declared wait for a worker that cannot declare its own; its header and help own usage and limits |
 | `fm-decision-hold.sh`    | One-release compatibility shim mapping the retired decision commands onto fm-captain-hold.sh |
