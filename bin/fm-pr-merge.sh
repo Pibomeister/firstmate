@@ -226,6 +226,15 @@
 # missing, blocked, or other-head review refuses with nothing recorded, and a
 # config that cannot be read refuses rather than merging unreviewed. A home
 # without that file, or a repository it does not list, keeps the behavior above.
+# A caller using bin/fm-merge-gate.sh sets FM_PR_MERGE_AUTOMERGE_SWITCH to this
+# home's data/bug-bot/handoff/automerge and FM_PR_MERGE_AUTOMERGE_EXPECTED to
+# the green or green,yellow value it verified. It also passes the SHA-256 of
+# its private config and decision record, the expected base branch and SHA,
+# and the bound no-mistakes run and task branch. For that caller only, GH_HOST
+# is pinned to github.com and bin/fm-merge-gate-preconditions.sh rechecks the
+# bound evidence immediately before forge submission. An exact attempt marker
+# distinguishes a pre-submission refusal from an uncertain forge outcome.
+# After a confirmed merge it checks the landed head; remote APIs still race.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
@@ -249,6 +258,8 @@ case "${1:-}" in
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-merge-gate-preconditions.sh
+. "$SCRIPT_DIR/fm-merge-gate-preconditions.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -288,6 +299,11 @@ PR_NUMBER=$FM_PR_NUMBER
 # per-call host handling.
 if [ "$PROVIDER" = github ]; then
   fm_pr_github_host_export "$PR_HOST"
+  if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+    [ "$PR_HOST" = github.com ] || { echo 'error: bug-bot automerge requires github.com' >&2; exit 1; }
+    GH_HOST=github.com
+    export GH_HOST
+  fi
 fi
 # glab resolves the instance from the project URL passed to -R, so the host is
 # rebuilt from the parsed identity rather than read from any ambient default.
@@ -2010,7 +2026,62 @@ case "$PROVIDER" in
       fi
       github_update_behind_branch || exit 1
     fi
+    if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+      if [ "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" != "$FM_HOME/data/bug-bot/handoff/automerge" ] \
+        || [ ! -f "$FM_PR_MERGE_AUTOMERGE_SWITCH" ] \
+        || [ -L "$FM_PR_MERGE_AUTOMERGE_SWITCH" ]; then
+        echo 'error: bug-bot automerge switch is absent or not the home switch' >&2
+        exit 1
+      fi
+      case "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" in
+        green | green,yellow) ;;
+        *) echo 'error: bug-bot automerge expected value is invalid' >&2; exit 1 ;;
+      esac
+      [ "${FM_PR_MERGE_AUTOMERGE_CONFIG:-}" = "$FM_HOME/config/merge-gate.json" ] \
+        || { echo 'error: bug-bot merge config path is invalid' >&2; exit 1; }
+      case "${FM_PR_MERGE_AUTOMERGE_RECORD:-}" in
+        "$FM_HOME/data/bug-bot/handoff/merge/"*.json) ;;
+        *) echo 'error: bug-bot merge record path is invalid' >&2; exit 1 ;;
+      esac
+      [[ "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" =~ ^[A-Za-z0-9-]+$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+        || { echo 'error: bug-bot automerge base or run binding is invalid' >&2; exit 1; }
+      base_view=$(gh pr view "$URL" --json headRefOid,baseRefName,baseRefOid 2>/dev/null) \
+        || { echo 'error: bug-bot PR base unreadable before forge submission' >&2; exit 1; }
+      printf '%s' "$base_view" | jq -e --arg head "$FM_PR_MERGE_HEAD" \
+        --arg branch "$FM_PR_MERGE_AUTOMERGE_BASE_BRANCH" --arg sha "$FM_PR_MERGE_AUTOMERGE_BASE_SHA" \
+        '.headRefOid == $head and .baseRefName == $branch and .baseRefOid == $sha' >/dev/null 2>&1 \
+        || { echo 'error: bug-bot PR head or base changed before forge submission' >&2; exit 1; }
+      base_path=$(printf '%s' "$FM_PR_MERGE_AUTOMERGE_BASE_BRANCH" | jq -sRr @uri) \
+        || { echo 'error: bug-bot base branch unreadable before forge submission' >&2; exit 1; }
+      base_view=$(gh api "repos/$PR_OWNER/$PR_REPO/branches/$base_path" 2>/dev/null) \
+        || { echo 'error: bug-bot base branch unreadable before forge submission' >&2; exit 1; }
+      base_tip=$(printf '%s' "$base_view" | jq -r '.commit.sha // empty' 2>/dev/null) \
+        || { echo 'error: bug-bot base branch unreadable before forge submission' >&2; exit 1; }
+      [ "$base_tip" = "$FM_PR_MERGE_AUTOMERGE_BASE_SHA" ] \
+        || { echo 'error: bug-bot base tip changed before forge submission' >&2; exit 1; }
+      nm_db="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
+      if ! fm_merge_gate_pre_submit "$FM_PR_MERGE_AUTOMERGE_SWITCH" "$FM_PR_MERGE_AUTOMERGE_EXPECTED" \
+        "$FM_PR_MERGE_AUTOMERGE_CONFIG" "$FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256" \
+        "$FM_PR_MERGE_AUTOMERGE_RECORD" "$FM_PR_MERGE_AUTOMERGE_RECORD_SHA256" \
+        "$FM_PR_MERGE_AUTOMERGE_VERIFY_FILE" "$FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256" \
+        "$PR_OWNER/$PR_REPO" "$PR_NUMBER" "$FM_PR_MERGE_HEAD" "$nm_db" \
+        "$FM_PR_MERGE_AUTOMERGE_RUN_ID" "$FM_PR_MERGE_AUTOMERGE_TASK_BRANCH" "$URL"; then
+        case "$(fm_merge_gate_error)" in
+          automerge*) echo 'error: bug-bot automerge switch changed before forge submission' >&2 ;;
+          'merge-gate config changed before merge') echo 'error: bug-bot merge config changed before forge submission' >&2 ;;
+          'merge record changed before merge') echo 'error: bug-bot merge record changed before forge submission' >&2 ;;
+          *) printf 'error: bug-bot merge gate refused %s before forge submission\n' "$(fm_merge_gate_error)" >&2 ;;
+        esac
+        exit 1
+      fi
+    fi
     merge_status=0
+    if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ]; then
+      printf 'fm-pr-merge: forge submission attempted\n' >&2
+    fi
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
       --match-head-commit "$FM_PR_MERGE_HEAD" \
       "${merge_args[@]+"${merge_args[@]}"}" "$@" 2>&1) || merge_status=$?
@@ -2040,6 +2111,16 @@ case "$PROVIDER" in
       exit 1
     fi
     if [ "$FM_PR_GITHUB_MERGED" = true ]; then
+      if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ]; then
+        # shellcheck disable=SC2016 # GraphQL variables are literal query syntax.
+        landed_head=$(gh api graphql \
+          -f 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged headRefOid}}}' \
+          -f "owner=$PR_OWNER" -f "repo=$PR_REPO" -F "number=$PR_NUMBER" \
+          --jq '.data.repository.pullRequest | if .state == "MERGED" and .merged == true then .headRefOid else empty end' 2>/dev/null) \
+          || { echo 'error: bug-bot merged head unreadable' >&2; exit 1; }
+        [ "$landed_head" = "$FM_PR_MERGE_HEAD" ] \
+          || { echo 'error: bug-bot merged head differs from reviewed head' >&2; exit 1; }
+      fi
       printf 'verified: %s is merged (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"
     elif [ "$FM_PR_GITHUB_QUEUED" = true ]; then
