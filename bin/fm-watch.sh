@@ -2323,6 +2323,10 @@ crew_auto_relaunch() {  # <window> <task> <idle-age> <dead|missing> <spawn-gen>
   meta="$STATE/$task.meta"
   kind=$(fm_meta_get "$meta" kind 2>/dev/null || true)
   case "$kind" in ship|scout) ;; *) return 1 ;; esac
+  if [ -e "$STATE/$task.backlog-close" ] || [ -L "$STATE/$task.backlog-close" ]; then
+    CREW_RELAUNCH_NOTE="; automatic relaunch skipped because teardown is pending"
+    return 1
+  fi
   [ -z "$(fm_meta_get "$meta" remote_host 2>/dev/null || true)" ] || return 1
   # shellcheck source=bin/fm-control-lib.sh
   command -v fm_control_backend_relaunch_supported >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-control-lib.sh"

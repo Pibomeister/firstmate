@@ -270,6 +270,10 @@ if ! fm_backlog_record_present "$META" "task record" "$STATE"; then
   echo "error: task record for $ID is unsafe or missing ($FM_BACKLOG_TRANSITION_ERROR)" >&2
   exit 1
 fi
+if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
+  echo "error: task $ID has pending cleanup; finish teardown before promotion" >&2
+  exit 1
+fi
 INSTRUCTIONS="$DATA/$ID/ship-instructions.md"
 # Deliver the published ship instructions through fm-send's durable steering
 # inbox. The idempotent enqueue reuses an existing record with the same body, so
