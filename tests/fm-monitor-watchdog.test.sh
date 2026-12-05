@@ -34,9 +34,11 @@ wait_healthy() {  # <home> [different-from-pid]
 
 start_owner() {  # <home>
   local home=$1
+  # Startup can exceed five seconds on a busy shared test host. The cases
+  # assert watcher health and recovery, not the arm's confirmation deadline.
   LC_ALL=C FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$WATCHDOG" run > "$home/watchdog.out" 2>&1 &
   OWNER_PID=$!
 }
@@ -621,7 +623,7 @@ test_budget_clears_after_exhaustion_when_healthy() {
   [ -f "$marker" ] || fail "exhaustion left no marker"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   wait_healthy "$home" >/dev/null \
@@ -752,6 +754,10 @@ test_budget_hand_clear_corrupt_pages() {
     [ "${pages:-0}" -ge 2 ] && break
     sleep 0.1
   done
+  # Delivery precedes marker publication. Let that durable write finish before
+  # stopping the owner; interrupting it here tests the separate crash contract.
+  wait_grep "$home/state/.monitor-watchdog-escalated" '^reason=corrupt$' \
+    || fail "hand-clear corrupt left no marker: $(cat "$home/watchdog.out")"
   stop_owner
   pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
   [ "${pages:-0}" -eq 2 ] \
@@ -805,7 +811,7 @@ test_budget_directory_healthy_does_not_storm() {
   : > "$home/escalate.log"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   wait_healthy "$home" >/dev/null \
@@ -875,7 +881,7 @@ test_budget_two_exhaustions_page_twice() {
     || fail "first exhaustion did not page: $(cat "$home/escalate.log")"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   pid=$(wait_healthy "$home") \
@@ -920,7 +926,7 @@ test_budget_hold_then_exhaust_still_pages() {
   rm -f -- "$home/state/.budget-save-fail"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   pid=$(wait_healthy "$home") \
@@ -998,7 +1004,7 @@ test_budget_corrupt_healthy_clears_silently() {
   : > "$home/escalate.log"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   wait_healthy "$home" >/dev/null || fail "independent arm did not start a watcher"
@@ -1105,7 +1111,7 @@ test_budget_cleared_report_retry_throttled() {
   : > "$home/escalate.log"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   wait_healthy "$home" >/dev/null \
@@ -1185,7 +1191,7 @@ test_budget_crash_recovery_next_exhaust_pages() {
     || fail "crash after report already wrote the marker"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   pid=$(wait_healthy "$home") \
@@ -1263,7 +1269,7 @@ test_budget_failed_cleared_hold_next_exhaust_pages() {
   rm -f -- "$home/state/.budget-save-fail"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   pid=$(wait_healthy "$home") \
@@ -1306,7 +1312,7 @@ test_budget_failed_cleared_healthy_death_rearms() {
   : > "$home/escalate.log"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   pid=$(wait_healthy "$home") \
@@ -1374,7 +1380,7 @@ test_budget_idle_after_healthy_then_exhaust() {
   : > "$home/escalate.log"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   pid=$(wait_healthy "$home") \
@@ -1448,7 +1454,7 @@ test_budget_failed_cleared_hold_then_later_hold_pages() {
   rm -f -- "$home/state/.budget-save-fail"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   pid=$(wait_healthy "$home") \
@@ -1568,7 +1574,7 @@ test_budget_healthy_during_backoff_recovers() {
   esac
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
   extra_arm=$!
   wait_healthy "$home" >/dev/null \

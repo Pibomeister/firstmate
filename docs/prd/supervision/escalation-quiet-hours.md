@@ -89,6 +89,7 @@ The escalation gate wraps `wedge_alarm_notify`, reached externally through `fm-s
 | External `page` entry | `bin/fm-supervise-daemon.sh:2353-2359` | Configured alert channels | Per-channel label | Through `wedge_alarm_notify` |
 | Watchdog permission page `wd_page_permission` | `bin/fm-watchdog.sh:963`, `:980` | Via `page` | Per-channel label | Through `page` |
 | Monitor `watchdog_alert` | `watchdog_alert` in `bin/fm-monitor-watchdog.sh` | Via `page` | Per-channel label | Through `page` |
+| Monitor restart budget | `budget_report` in `bin/fm-monitor-watchdog.sh` | Configured alert channels | Per-channel label | Through `bin/fm-escalate.sh` |
 | Watcher away-decision pager | `bin/fm-watch.sh:2990`, `:3087` | Via `page` | Per-channel label | Through `page` |
 | Usage warner | `bin/fm-usage-warner.sh:236` | `osascript` desktop notice | `other` | Through the gate |
 | Relay follow-ups | `fmx-respond`, external | Relay | External dependency | Listed as a dependency, not capability |
