@@ -472,12 +472,13 @@ watch_lock_age() {  # <path>; retain fm_path_age's future-mtime semantics
   fm_watch_now now
   echo $(( now - m ))
 }
-# The liveness beacon is touched at the start of each cycle, when a
+# The liveness beacon is touched at the start of each cycle, when an away
+# scan's pre-checks and each prior status fold have returned, when a
 # pane-staleness record begins after the previous record has returned, and
 # when that scan returns. A subordinate that has not returned does not refresh
-# it, so a stuck capture still ages past grace. After the scan, the beacon can
-# still age through the rest of the cycle and the terminal wait, up to one
-# in-flight record plus POLL seconds. fm_poll_derived_grace
+# it, so a stuck fold, page, or capture still ages past grace. After the scan,
+# the beacon can still age through the rest of the cycle and the terminal
+# wait, up to one in-flight record plus POLL seconds. fm_poll_derived_grace
 # (bin/fm-wake-lib.sh, already sourced transitively above) is the single owner
 # of the max(300, poll+60) derivation - see docs/turnend-guard.md
 # "Guard grace and the poll cadence".
@@ -3972,6 +3973,10 @@ away_decision_age_tick() {  # [now-epoch]
   away_decision_retry_page "$claim_file" "$now" || return 1
   exclude=$(status_scan_parent_channel_exclude "$STATE")
   for f in "$STATE"/*.status; do
+    # The pre-scan checks have returned and so has every prior status fold, so
+    # a scan that keeps progressing refreshes the liveness beacon while a fold
+    # or page that never returns still ages past guard grace. Not a timer.
+    watch_record_progress_beat
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
     [ "$f" != "$exclude" ] || continue
     status_is_paused_or_captain_held "$(status_declared_wait_line "$f")" && continue
@@ -4221,6 +4226,9 @@ away_gate_council_tick() {  # [now-epoch]
   confirmed=$(fm_afk_contract_read_field "$record" confirmed_epoch)
   exclude=$(status_scan_parent_channel_exclude "$STATE")
   for f in "$STATE"/*.status; do
+    # Same completed-boundary contract as the age scan above: every prior
+    # returned fold refreshes the beacon; a hanging one does not.
+    watch_record_progress_beat
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
     [ "$f" != "$exclude" ] || continue
     task=${f##*/}; task=${task%.status}
@@ -6131,10 +6139,17 @@ while :; do
   stall_watch_tick
   [ -z "$STALL_WATCH_REASON" ] || wake "$STALL_WATCH_REASON"
 
+  # Each away tick is its own stage: their per-status scans and any captain
+  # page can run for minutes on a large fleet, so the guard's stage record
+  # must name where the watcher actually is instead of leaving that whole span
+  # under the stall-watch label (bin/fm-guard.sh names this record in its
+  # watcher-down banner).
+  watch_stage away-decision-age
   away_decision_age_tick || {
     echo 'watcher: away decision age check failed' >&2
     exit 1
   }
+  watch_stage away-gate-council
   away_gate_council_tick \
     || echo 'watcher: away gate council check failed; the council is skipped this cycle' >&2
   [ -z "$GATE_COUNCIL_WAKE" ] || wake "$GATE_COUNCIL_WAKE"
