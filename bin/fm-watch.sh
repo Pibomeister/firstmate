@@ -3996,6 +3996,7 @@ away_decision_age_tick() {  # [now-epoch]
 $open
 EOF
   done
+  watch_record_progress_beat
   [ -n "$due_task" ] || return 0
   claim_lock="$STATE/.away-decision-age-claims.lock"
   fm_lock_try_acquire "$claim_lock" || return 0
@@ -4260,6 +4261,7 @@ away_gate_council_tick() {  # [now-epoch]
 $open
 EOT
   done
+  watch_record_progress_beat
   [ -n "$due_task" ] || return 0
   claim_lock="$STATE/.away-gate-council-claims.lock"
   fm_lock_try_acquire "$claim_lock" || return 0

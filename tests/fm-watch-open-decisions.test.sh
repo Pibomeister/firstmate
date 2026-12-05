@@ -675,6 +675,30 @@ test_away_gate_council_scan_refreshes_beacon() {
   pass 'the away gate council scan refreshes the liveness beacon at completed status folds'
 }
 
+test_away_scans_refresh_after_final_fold() (
+  local scan age
+  eval "beacon_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    beacon_saved_status_open_decisions_incremental "$@" || return 1
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  }
+  for scan in age council; do
+    gate_council_setup
+    FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      age) FM_AWAY_DECISION_OVERDUE_SECS=3600 away_decision_age_tick 4599 ;;
+      council) away_gate_council_tick 4599 ;;
+    esac
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] \
+      || fail "the $scan scan did not refresh after its final fold returned (${age}s old)"
+    [ ! -e "$STATE/.away-decision-age-claims" ] && [ ! -e "$STATE/.away-gate-council-claims" ] \
+      || fail "the $scan scan acted on a decision below its age threshold"
+  done
+  pass 'both away scans refresh after the final status fold returns without a due decision'
+)
+
 test_real_watcher_records_truthful_away_stage() {
   local dir="$TMP_ROOT/away-stage" marker="$TMP_ROOT/away-stage-page"
   local pid i=0 stage_line stage
@@ -768,4 +792,5 @@ fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct
   test_gate_council_unreadable_status_keeps_ruling test_gate_council_status_read_failure_keeps_ruling \
   test_invalid_gate_council_config_keeps_watcher_running \
   test_away_age_scan_refreshes_beacon test_away_gate_council_scan_refreshes_beacon \
+  test_away_scans_refresh_after_final_fold \
   test_real_watcher_records_truthful_away_stage test_away_page_in_flight_does_not_beat_beacon
