@@ -63,8 +63,8 @@ The provisional `tests/fm-task-records.test.sh` hint is 599 ms from a successful
 The provisional `tests/fm-lane-preflight.test.sh` hint is 121903 ms from a successful Linux x86_64 measurement on 2026-12-01 with Bash 5.2.21 at `6d69e47dfa8d99fbfb3290636ee61c3d239006ac`, using `bash bin/fm-test-run.sh --jobs 1 --json <timing-json> tests/fm-lane-preflight.test.sh` with an unset `TMPDIR` so its secondmate fixture stays outside the repository; repeatability was not measured, failed samples never supply a hint, and Ubuntu CI timing-artifact maxima must replace this local weight.
 The `tests/fm-monitor-watchdog.test.sh` hint 302047 ms is a provisional local measurement from 2026-12-02 on a cloud agent VM, using `nice env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CI=true GITHUB_ACTIONS=true timeout 2400 bash tests/fm-monitor-watchdog.test.sh`.
 It is not a green-run CI artifact.
-`--check-coverage` was already red on main, with the largest shard at 821272 ms against the 780000 ms target.
-This head packs at 831079 ms, and serial shard 20 is about 786 s.
+At the time of that measurement, `--check-coverage` was already red on main, with the largest shard at 821272 ms against the 780000 ms target.
+That measured checkout packed at 831079 ms, and serial shard 20 was about 786 s.
 The provisional `tests/fm-rsi-measure.test.sh` hint is 1693 ms from a successful macOS arm64 run on 2026-11-27 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-rsi-measure.test.sh` at a one-minute load average near 100; all 4 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.
 The `tests/fm-host-cleanup.test.sh` and `tests/fm-host-ledger.test.sh` hints are provisional 2500 ms local weights from successful macOS arm64 runs on 2026-11-19 on a loaded host, where wall time measured host contention rather than the suites; they are provisional until Ubuntu timing artifacts replace them.
 The provisional `tests/fm-quota-alloc.test.sh` hint is 9597 ms from a successful Linux x86_64 run on 2026-12-06 UTC with GNU bash 5.2.21(1)-release, using `TIMEFORMAT=%R` around `nice env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CI=true GITHUB_ACTIONS=true timeout 2400 bash tests/fm-quota-alloc.test.sh`; the recorded 9.597 s is multiplied by 1000, and the hint is provisional until Ubuntu timing artifacts replace it.
@@ -85,7 +85,8 @@ Its fifteen serial jobs took 16m56s to 19m50s, its parallel jobs took 16m58s and
 Herdr took 12m02s and stock macOS Bash took 9m21s.
 These are observed job durations, not queue delay or a percentile estimate.
 
-The serial layout now packs twenty-nine separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
+The serial layout packs separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
+`bin/fm-test-run.sh --list-lanes` reports the current shard count from the lane-composition owner.
 The former 29-case host suite took 896663 ms in that green run.
 Its five dialog-mirror cases now live in `tests/fm-supervision-host-mirror.test.sh`; every case and assertion is retained.
 The per-case log timestamps attribute about 414 seconds to those cases and 483 seconds to the remainder, including final cleanup.

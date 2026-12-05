@@ -18,8 +18,9 @@
 # and then writes state/.monitor-watchdog-escalated (at= and reason=). A failed
 # send is not retried. Before a new exhaustion this process climbed to, a
 # new persist hold, or a corrupt exhaustion with no marker, it reports
-# cleared and then budget-exhausted so a leftover open episode cannot
-# suppress the page. A corrupt budget file is exhausted
+# cleared and then budget-exhausted to close a leftover open episode first.
+# If cleared fails, the open episode can suppress the later page. A corrupt
+# budget file is exhausted
 # with reason=corrupt unless a healthy watcher is already present, in which
 # case the file is dropped with no page. A new marker or persist hold makes a
 # leftover marker idle the guard again. While idling on a marker the guard
@@ -28,9 +29,10 @@
 # Recovery. budget_reset reports cleared, then removes the marker, then the
 # budget file. A healthy watcher still resets the budget count and re-arm
 # eligibility when that cleared report fails. The marker stays until cleared
-# succeeds, retried at most once per 60 seconds, and does not block re-arm,
-# including after an expired window. A marker with no budget file expires from
-# its at= after 7200 seconds.
+# succeeds, retried at most once per 60 seconds while recovery is observed.
+# Re-arm eligibility after recovery is in-process only, including after window
+# expiry. A relaunch with an unexpired marker and no healthy watcher idles again.
+# A marker with no budget file expires from its at= after 7200 seconds.
 #
 # Persist failure. A save or marker write failure sets an in-process hold.
 # The guard idles, pages once per hold, prints at most once per 60 seconds,

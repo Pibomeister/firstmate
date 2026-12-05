@@ -84,11 +84,10 @@ The record hands the monitor unit's status on; the pass takes no action on it.
 When `FM_HOME=<home> bin/fm-watchdog.sh manager-status` does not print `manager: enabled`, a full locked session start runs the same read once, through `monitor-read`, and writes the same record.
 A lock-refused session start and a context re-emit write nothing.
 
-The monitor unit re-arms the watcher after each completed arm.
-That loop is one second and has no cap unless `config/monitor-watchdog` sets `restart-budget=on`.
-With that key the unit delays, then stops re-arming after a budget of failed starts, reports `outer-guard-restarts` `budget-exhausted` without `--wake`, and writes `state/.monitor-watchdog-escalated`.
-That page means the outer guard has used its restart budget and is idling until the window expires or a healthy watcher appears.
-Clear it by hand by removing `state/.monitor-watchdog-escalated` and `state/.monitor-watchdog-budget`.
+The monitor unit owns the watcher's re-arm loop.
+The opt-in [monitor restart budget](configuration.md#monitor-watchdog-restart-budget-configmonitor-watchdog) delays retries and stops re-arming after repeated failed starts.
+A restart-budget page identifies exhausted retries, a corrupt budget file, or a persistence failure.
+To clear an exhausted budget by hand, remove `state/.monitor-watchdog-escalated` and `state/.monitor-watchdog-budget`.
 A later restart-budget page can fire after that hand-clear.
 The script header in [`bin/fm-monitor-watchdog.sh`](../bin/fm-monitor-watchdog.sh) owns the delays, window, files, and escalation path.
 
