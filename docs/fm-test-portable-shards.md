@@ -60,6 +60,10 @@ The `tests/fm-self-land.test.sh` hint is a provisional 20000 ms: on 2026-11-17 i
 The provisional `tests/fm-rsi-conflicts.test.sh` hint is 4223 ms from a successful macOS arm64 run on 2026-11-28 UTC with Bash 5.3.20, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-rsi-conflicts.test.sh` at a one-minute load average near 13; all 6 cases passed, the same 6 cases also passed under Bash 3.2.57, and the hint is provisional until Ubuntu timing artifacts replace it.
 The provisional `tests/fm-rsi-instrument.test.sh` hint is 27571 ms from a successful macOS arm64 run on 2026-11-27 UTC with Bash 3.2.57, using `bash tests/fm-rsi-instrument.test.sh` under heavy host load; all 3 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.
 The provisional `tests/fm-task-records.test.sh` hint is 599 ms from a successful Linux x86_64 run on 2026-11-30 UTC with Bash 5.3.9, using `bash tests/fm-task-records.test.sh`; all 5 cases passed.
+The `tests/fm-monitor-watchdog.test.sh` hint 302047 ms is a provisional local measurement from 2026-12-02 on a cloud agent VM, using `nice env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CI=true GITHUB_ACTIONS=true timeout 2400 bash tests/fm-monitor-watchdog.test.sh`.
+It is not a green-run CI artifact.
+At the time of that measurement, `--check-coverage` was already red on main, with the largest shard at 821272 ms against the 780000 ms target.
+That measured checkout packed at 831079 ms, and serial shard 20 was about 786 s.
 The provisional `tests/fm-rsi-measure.test.sh` hint is 1693 ms from a successful macOS arm64 run on 2026-11-27 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-rsi-measure.test.sh` at a one-minute load average near 100; all 4 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.
 The `tests/fm-host-cleanup.test.sh` and `tests/fm-host-ledger.test.sh` hints are provisional 2500 ms local weights from successful macOS arm64 runs on 2026-11-19 on a loaded host, where wall time measured host contention rather than the suites; they are provisional until Ubuntu timing artifacts replace them.
 The wedge-cap suite is 424173 ms for `tests/fm-watch-wedge-cap.test.sh`, 214 ms for the live-guard skip, and 60531 ms for the unconfigured-parity suite, from the November 4 balance refresh.
@@ -79,7 +83,8 @@ Its fifteen serial jobs took 16m56s to 19m50s, its parallel jobs took 16m58s and
 Herdr took 12m02s and stock macOS Bash took 9m21s.
 These are observed job durations, not queue delay or a percentile estimate.
 
-The serial layout now packs twenty-seven separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
+The serial layout packs separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
+`bin/fm-test-run.sh --list-lanes` reports the current shard count from the lane-composition owner.
 The former 29-case host suite took 896663 ms in that green run.
 Its five dialog-mirror cases now live in `tests/fm-supervision-host-mirror.test.sh`; every case and assertion is retained.
 The per-case log timestamps attribute about 414 seconds to those cases and 483 seconds to the remainder, including final cleanup.

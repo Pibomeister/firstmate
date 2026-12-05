@@ -84,6 +84,13 @@ The record hands the monitor unit's status on; the pass takes no action on it.
 When `FM_HOME=<home> bin/fm-watchdog.sh manager-status` does not print `manager: enabled`, a full locked session start runs the same read once, through `monitor-read`, and writes the same record.
 A lock-refused session start and a context re-emit write nothing.
 
+The monitor unit owns the watcher's re-arm loop.
+The opt-in [monitor restart budget](configuration.md#monitor-watchdog-restart-budget-configmonitor-watchdog) delays retries and stops re-arming after repeated failed starts.
+A restart-budget page identifies exhausted retries, a corrupt budget file, or a persistence failure.
+To clear an exhausted budget by hand, remove `state/.monitor-watchdog-escalated` and `state/.monitor-watchdog-budget`.
+A later restart-budget page can fire after that hand-clear.
+The script header in [`bin/fm-monitor-watchdog.sh`](../bin/fm-monitor-watchdog.sh) owns the delays, window, files, and escalation path.
+
 When `config/watchdog` has `health-verdict=on`, each `once` pass also runs `bin/fm-health-verdict.sh --write` for every watched home, after the monitor read and the captain record publish.
 A transition is compared against the last reported health-verdict state in the incident ledger, so a failed append retries on the next pass.
 When `mode` is `act`, it reports a transition to `bin/fm-escalate.sh` without `--wake`, through the owner home's `config/wedge-alarm`, the same way the memory and quota guards use the owner config.

@@ -1102,6 +1102,15 @@ See [`watchdog.md`](watchdog.md) for the watched homes, symptoms, action ladder,
 That page owns the `health-verdict` key, which defaults to `off`.
 A muse `restart-command` with no approval-off flag gets `--yolo` added by default; the `restart-command` row in [`watchdog.md`](watchdog.md) owns the exact rule.
 
+## Monitor watchdog restart budget (config/monitor-watchdog)
+
+`config/monitor-watchdog` is local and gitignored, with one `key=value` per line.
+Inline `#` comments are honoured.
+`restart-budget=on` turns on the outer-guard restart budget in `bin/fm-monitor-watchdog.sh`.
+The key defaults to off: absent file or any other value keeps the uncapped one-second re-arm loop.
+The script header in [`bin/fm-monitor-watchdog.sh`](../bin/fm-monitor-watchdog.sh) owns the delays, window, state files, and escalation path.
+See [`watchdog.md`](watchdog.md) for the operator-visible loop and how to clear a stuck budget.
+
 ## Relay guard (config/relay-guard)
 
 The optional local, gitignored `config/relay-guard` names the network-daemon-bound relays that [`bin/fm-relay-guard.sh`](../bin/fm-relay-guard.sh) owns on one host.
