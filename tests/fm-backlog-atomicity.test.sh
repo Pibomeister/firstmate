@@ -1856,13 +1856,24 @@ test_interrupted_destructive_cleanup_leaves_a_recoverable_close() {
     || fail "interrupted cleanup changed the backlog before recovery"
 
   out=$(run_bootstrap "$case_dir")
+  [ "$(row_state "$case_dir" "$id")" = in_flight ] \
+    || fail "restart closed the backlog before physical cleanup: $out"
+  assert_present "$marker" "restart lost the pending close before physical cleanup"
+  assert_present "$home/state/$id.meta" "restart lost the task needed to retry cleanup"
+
+  grep -v '^cleanup_verified=' "$marker" > "$marker.legacy"
+  mv "$marker.legacy" "$marker"
+  out=$(run_bootstrap "$case_dir")
+  [ "$(row_state "$case_dir" "$id")" = in_flight ] \
+    || fail "legacy marker without cleanup proof closed the backlog: $out"
+  assert_present "$home/state/$id.meta" "legacy marker without cleanup proof lost the task"
+
+  out=$(run_teardown "$case_dir" "$id") || fail "cleanup retry failed: $out"
   [ "$(row_state "$case_dir" "$id")" = "done" ] \
-    || fail "restart left interrupted cleanup In flight: $out"
-  assert_absent "$marker" "restart retained the recovered close marker"
-  assert_absent "$home/state/$id.meta" "restart retained the interrupted task record"
-  assert_contains "$out" "endpoint or local copy may remain" \
-    "restart silently hid potentially incomplete physical cleanup"
-  pass "restart recovers closes recorded before destructive cleanup"
+    || fail "cleanup retry did not close the backlog: $out"
+  assert_absent "$marker" "cleanup retry retained the close marker"
+  assert_absent "$home/state/$id.meta" "cleanup retry retained the task record"
+  pass "restart preserves interrupted cleanup for a successful retry"
 }
 
 test_completion_refuses_a_close_target_symlinked_to_a_directory() {
@@ -2153,7 +2164,7 @@ test_recovery_retry_preserves_incomplete_cleanup_warning() {
   start_item "$case_dir" "$id"
   write_task_meta "$case_dir" "$id" ship no-mistakes "spawn_gen=spawn-warning"
   marker="$home/state/$id.backlog-close"
-  printf 'id=%s\ndata=%s\nspawn_gen=spawn-warning\narg=--note\narg=local%%20main\n' \
+  printf 'id=%s\ndata=%s\nspawn_gen=spawn-warning\ncleanup_verified=1\narg=--note\narg=local%%20main\n' \
     "$id" "$home/data" > "$marker"
   break_verb "$case_dir" show
 
@@ -2179,7 +2190,7 @@ test_recovery_finishes_a_close_for_the_same_meta_incarnation() {
   add_item "$case_dir" "$id"
   start_item "$case_dir" "$id"
   write_task_meta "$case_dir" "$id" ship no-mistakes "spawn_gen=spawn-one"
-  printf 'id=%s\ndata=%s\nspawn_gen=spawn-one\narg=--note\narg=local%%20main\n' \
+  printf 'id=%s\ndata=%s\nspawn_gen=spawn-one\ncleanup_verified=1\narg=--note\narg=local%%20main\n' \
     "$id" "$(home_of "$case_dir")/data" \
     > "$(home_of "$case_dir")/state/$id.backlog-close"
 
@@ -2225,7 +2236,7 @@ test_recovery_preserves_both_records_when_meta_removal_fails() {
   start_item "$case_dir" "$id"
   meta="$(home_of "$case_dir")/state/$id.meta"
   write_task_meta "$case_dir" "$id" ship no-mistakes "spawn_gen=spawn-one"
-  printf 'id=%s\ndata=%s\nspawn_gen=spawn-one\narg=--note\narg=local%%20main\n' \
+  printf 'id=%s\ndata=%s\nspawn_gen=spawn-one\ncleanup_verified=1\narg=--note\narg=local%%20main\n' \
     "$id" "$(home_of "$case_dir")/data" \
     > "$(home_of "$case_dir")/state/$id.backlog-close"
   break_meta_removal "$case_dir" "$meta"

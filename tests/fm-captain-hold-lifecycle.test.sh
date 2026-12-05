@@ -3132,17 +3132,27 @@ SH
     FM_CONFIG_OVERRIDE="$home/config" FM_BOOTSTRAP_NETWORK=skip \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1) \
     || fail "session start could not replay the interrupted retention: $bootstrap"
-  assert_contains "$bootstrap" "kept the captain call for $id open" \
-    "session start did not report the retained captain call"
-  assert_absent "$home/state/$id.meta" "session start left the interrupted task record behind"
-  assert_absent "$home/state/$id.backlog-close" "session start left the pending record behind"
+  assert_contains "$bootstrap" "physical cleanup for $id was not verified" \
+    "session start did not report the pending physical cleanup"
+  assert_present "$home/state/$id.meta" "session start removed the task before cleanup retry"
+  assert_present "$home/state/$id.backlog-close" "session start removed the pending close before cleanup retry"
+  show=$(tasks_in "$home" show "$id" --full) || fail "session start erased the captain call"
+  assert_contains "$show" "state: in_flight" "session start retained the captain call before cleanup"
+
+  PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$TEARDOWN" "$id" --force \
+    > "$home/teardown-retry.out" 2> "$home/teardown-retry.err" \
+    || fail "cleanup retry failed: $(cat "$home/teardown-retry.err")"
+  assert_absent "$home/state/$id.meta" "cleanup retry left the task record behind"
+  assert_absent "$home/state/$id.backlog-close" "cleanup retry left the pending record behind"
   show=$(tasks_in "$home" show "$id" --full) || fail "session start erased the captain call"
   assert_not_contains "$show" "state: done" "session start closed the captain call with no recorded answer"
   assert_contains "$show" "state: queued" "session start did not return the captain call to the queue"
   assert_contains "$show" "hold_kind: captain" "session start dropped the captain hold"
   assert_contains "$show" "Deliverable of the finished work: report data/$id/report.md" \
     "session start did not record the finished work's deliverable"
-  pass "an interrupted cleanup keeps the captain call recoverable and session start retains it"
+  pass "an interrupted cleanup retains the captain call after a successful retry"
 }
 
 test_answer_before_cleanup_replay_preserves_the_retained_report() {
@@ -3188,8 +3198,15 @@ SH
     FM_CONFIG_OVERRIDE="$home/config" FM_BOOTSTRAP_NETWORK=skip \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1) \
     || fail "session start could not replay cleanup after the answer: $bootstrap"
-  assert_absent "$home/state/$id.meta" "session start left the interrupted task record behind"
-  assert_absent "$home/state/$id.backlog-close" "session start left the pending record behind"
+  assert_present "$home/state/$id.meta" "session start removed the task before cleanup retry"
+  assert_present "$home/state/$id.backlog-close" "session start removed the pending close before cleanup retry"
+  PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$TEARDOWN" "$id" --force \
+    > "$home/teardown-retry.out" 2> "$home/teardown-retry.err" \
+    || fail "cleanup retry after answer failed: $(cat "$home/teardown-retry.err")"
+  assert_absent "$home/state/$id.meta" "cleanup retry left the task record behind"
+  assert_absent "$home/state/$id.backlog-close" "cleanup retry left the pending close behind"
   json=$(run_bearings "$home") || fail "Bearings failed after the answer-before-replay lifecycle"
   printf '%s' "$json" | jq -e \
     --arg id "$id" --arg report "data/$id/report.md" \
@@ -3375,8 +3392,15 @@ SH
     FM_CONFIG_OVERRIDE="$home/config" FM_BOOTSTRAP_NETWORK=skip \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1) \
     || fail "session start could not replay relocated cleanup after the answer: $bootstrap"
-  assert_absent "$home/state/$id.meta" "session start left the relocated task record behind"
-  assert_absent "$home/state/$id.backlog-close" "session start left the relocated pending record behind"
+  assert_present "$home/state/$id.meta" "session start removed the relocated task before cleanup retry"
+  assert_present "$home/state/$id.backlog-close" "session start removed the relocated pending close before cleanup retry"
+  PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$TEARDOWN" "$id" --force \
+    > "$home/teardown-retry.out" 2> "$home/teardown-retry.err" \
+    || fail "relocated cleanup retry failed: $(cat "$home/teardown-retry.err")"
+  assert_absent "$home/state/$id.meta" "cleanup retry left the relocated task record behind"
+  assert_absent "$home/state/$id.backlog-close" "cleanup retry left the relocated pending close behind"
   json=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_DATA_OVERRIDE="$data" \
     FM_BEARINGS_NOW=2026-07-14T12:00:00Z "$BEARINGS" --json) \
     || fail "Bearings failed after the relocated answer-before-replay lifecycle"
