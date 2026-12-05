@@ -645,6 +645,213 @@ test_gate_council_status_read_failure_keeps_ruling() {
   pass 'a status log read failure with no trusted cursor counts as open and keeps the ruling'
 }
 
+test_away_age_scan_refreshes_beacon() {
+  reset_case
+  printf 'needs-decision [at=1000] [key=api]: choose\n' > "$STATE/worker.status"
+  printf 'working [at=1001]: busy\n' > "$STATE/idle.status"
+  FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  # A scan that is genuinely progressing must not read as a stale watcher:
+  # age the beacon past guard grace, then run one away decision scan.
+  touch "$STATE/.last-watcher-beat"
+  perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  FM_AWAY_DECISION_OVERDUE_SECS=60 FM_WEDGE_ALARM_CHANNEL=off away_decision_age_tick 1100
+  age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+  [ "$age" -lt 300 ] \
+    || fail "the away decision scan left the liveness beacon ${age}s old (guard grace is 300s)"
+  pass 'the away decision scan refreshes the liveness beacon at completed status folds'
+}
+
+test_away_gate_council_scan_refreshes_beacon() {
+  local dir="$FM_HOME/data/worker/gate-council-nm-r1-review-1000"
+  gate_council_setup
+  FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  touch "$STATE/.last-watcher-beat"
+  perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  away_gate_council_tick 4600
+  age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+  [ "$age" -lt 300 ] \
+    || fail "the away gate council scan left the liveness beacon ${age}s old (guard grace is 300s)"
+  gate_council_wait_exit "$dir"
+  pass 'the away gate council scan refreshes the liveness beacon at completed status folds'
+}
+
+test_away_scans_refresh_after_final_fold() (
+  local scan age
+  eval "beacon_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    beacon_saved_status_open_decisions_incremental "$@" || return 1
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  }
+  for scan in age council; do
+    gate_council_setup
+    FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      age) FM_AWAY_DECISION_OVERDUE_SECS=3600 away_decision_age_tick 4599 ;;
+      council) away_gate_council_tick 4599 ;;
+    esac
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] \
+      || fail "the $scan scan did not refresh after its final fold returned (${age}s old)"
+    [ ! -e "$STATE/.away-decision-age-claims" ] && [ ! -e "$STATE/.away-gate-council-claims" ] \
+      || fail "the $scan scan acted on a decision below its age threshold"
+  done
+  pass 'both away scans refresh after the final status fold returns without a due decision'
+)
+
+test_away_claim_scans_refresh_between_records() (
+  local scan task claims age dir
+  eval "claim_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    local age
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] || {
+      printf 'stale beacon before next claim fold: %ss\n' "$age" >&2
+      return 1
+    }
+    claim_saved_status_open_decisions_incremental "$@" || return 1
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  }
+  for scan in retry council; do
+    reset_case
+    claims="$STATE/.claim-scan"
+    for task in a b c d; do
+      printf 'needs-decision [at=1000] [key=api]: choose\nresolved [at=1001] [key=api]: answered\n' \
+        > "$STATE/$task.status"
+      case "$scan" in
+        retry) printf '%s\tapi\t1000\t1\tpage-pending\t1000\n' "$task" >> "$claims" ;;
+        council)
+          dir="$TMP_ROOT/claim-council-$task"
+          mkdir -p "$dir"
+          printf '0\n' > "$dir/exit"
+          printf '%s\tapi\t1000\trunning\t1000\t%s\n' "$task" "$dir" >> "$claims"
+          ;;
+      esac
+    done
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      retry) away_decision_retry_page "$claims" 9000 ;;
+      council) gate_council_surface "$claims" 9000 ;;
+    esac
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] || fail "the $scan claim scan left its final completed fold stale"
+    [ "$(count_wakes)" = 0 ] || fail "the $scan claim scan surfaced a resolved decision"
+    case "$scan" in
+      retry) [ "$(wc -l < "$claims" | tr -d ' ')" = 4 ] || fail 'resolved retries were paged' ;;
+      council) [ "$(grep -c $'\tgate-closed\t' "$claims")" = 4 ] || fail 'closed councils were lost' ;;
+    esac
+  done
+  pass 'retry and council-result scans refresh between resolved records and after the final fold'
+)
+
+test_away_claim_scan_blocked_fold_does_not_beat() (
+  local scan claims marker release pid i before during dir
+  eval "blocked_claim_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    local release_signal
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+    touch "$marker"
+    read -r release_signal < "$release"
+    blocked_claim_saved_status_open_decisions_incremental "$@"
+  }
+  for scan in retry council; do
+    reset_case
+    claims="$STATE/.claim-scan"
+    marker="$TMP_ROOT/blocked-claim-$scan"
+    release="$TMP_ROOT/claim-fold-release-$scan"
+    mkfifo "$release"
+    printf 'needs-decision [at=1000] [key=api]: choose\nresolved [at=1001] [key=api]: answered\n' \
+      > "$STATE/worker.status"
+    case "$scan" in
+      retry) printf 'worker\tapi\t1000\t1\tpage-pending\t1000\n' > "$claims" ;;
+      council)
+        dir="$TMP_ROOT/blocked-claim-council-run"
+        mkdir -p "$dir"
+        printf '0\n' > "$dir/exit"
+        printf 'worker\tapi\t1000\trunning\t1000\t%s\n' "$dir" > "$claims"
+        ;;
+    esac
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      retry) away_decision_retry_page "$claims" 9000 & ;;
+      council) gate_council_surface "$claims" 9000 & ;;
+    esac
+    pid=$!
+    i=0
+    while [ "$i" -lt 200 ] && [ ! -e "$marker" ]; do sleep 0.1; i=$((i + 1)); done
+    [ -e "$marker" ] || {
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "the $scan claim fold never started"
+    }
+    before=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+    sleep 1
+    during=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+    printf 'continue\n' > "$release"
+    wait "$pid" || fail "the $scan claim scan failed after its fold returned"
+    [ "$before" = "$during" ] || fail "the blocked $scan fold refreshed the beacon"
+  done
+  pass 'retry and council-result scans do not refresh while a status fold is in flight'
+)
+
+test_real_watcher_records_truthful_away_stage() {
+  local dir="$TMP_ROOT/away-stage" marker="$TMP_ROOT/away-stage-page"
+  local pid i=0 stage_line stage
+  mkdir -p "$dir/state" "$dir/config"
+  fm_test_track_watcher_state "$dir/state"
+  printf 'needs-decision [at=1000] [key=api]: choose\n' > "$dir/state/worker.status"
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_WATCH_NOW=1100 FM_WATCH_ONCE=1 FM_AWAY_DECISION_OVERDUE_SECS=60 \
+    FM_WEDGE_ALARM_CHANNEL="command:touch $marker; sleep 3" \
+    bash "$ROOT/bin/fm-watch.sh" > "$dir/out" 2> "$dir/err" &
+  pid=$!
+  while [ "$i" -lt 200 ] && [ ! -e "$marker" ]; do sleep 0.1; i=$((i + 1)); done
+  [ -e "$marker" ] || {
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "the watcher never paged the overdue away decision: $(cat "$dir/err")"
+  }
+  # The page is still in flight inside the away decision scan, so the recorded
+  # stage must name that scan, not the stall-watch tick that precedes it.
+  stage_line=$(cat "$dir/state/.watcher-stage" 2>/dev/null)
+  stage=${stage_line##*$'\t'}
+  [ "$stage" = away-decision-age ] \
+    || fail "the overdue-decision page ran under stage '${stage:-none}' instead of away-decision-age"
+  wait "$pid" || fail "the single-cycle watcher exited unsuccessfully: $(cat "$dir/err")"
+  grep -F $'worker\tapi\t1000\t' "$dir/state/.away-decision-age-claims" 2>/dev/null | grep -qF page-sent \
+    || fail 'the truthful away stage lost the captain page itself'
+  pass 'a real watcher records a truthful away-decision-age stage while paging the captain'
+}
+
+test_away_page_in_flight_does_not_beat_beacon() {
+  local marker="$TMP_ROOT/away-page-in-flight" tick_pid i=0 before during
+  reset_case
+  printf 'needs-decision [at=1000] [key=api]: choose\n' > "$STATE/worker.status"
+  FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  touch "$STATE/.last-watcher-beat"
+  export FM_AWAY_DECISION_OVERDUE_SECS=60
+  export FM_WEDGE_ALARM_CHANNEL="command:touch $marker; sleep 6"
+  away_decision_age_tick 1100 &
+  tick_pid=$!
+  while [ "$i" -lt 200 ] && [ ! -e "$marker" ]; do sleep 0.1; i=$((i + 1)); done
+  [ -e "$marker" ] || {
+    wait "$tick_pid" 2>/dev/null || true
+    fail 'the away decision scan never reached its captain page'
+  }
+  before=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+  sleep 3
+  during=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+  [ "$before" = "$during" ] \
+    || fail 'the liveness beacon was refreshed while the captain page was still in flight'
+  wait "$tick_pid" || fail 'the away decision scan failed after its captain page completed'
+  unset FM_AWAY_DECISION_OVERDUE_SECS FM_WEDGE_ALARM_CHANNEL
+  grep -F $'worker\tapi\t1000\t' "$STATE/.away-decision-age-claims" 2>/dev/null | grep -qF page-sent \
+    || fail 'the slow captain page never completed its claim record'
+  pass 'a captain page in flight does not refresh the beacon, and its scan still completes'
+}
+
 test_invalid_gate_council_config_keeps_watcher_running() {
   local dir="$TMP_ROOT/invalid-gate-council"
   mkdir -p "$dir/state" "$dir/config"
@@ -678,4 +885,8 @@ fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct
   test_gate_council_refuses_findings_outside_task_data test_gate_council_hold_lookup_failure_counts_as_held \
   test_gate_council_held_task_does_not_block_other_task \
   test_gate_council_unreadable_status_keeps_ruling test_gate_council_status_read_failure_keeps_ruling \
-  test_invalid_gate_council_config_keeps_watcher_running
+  test_invalid_gate_council_config_keeps_watcher_running \
+  test_away_age_scan_refreshes_beacon test_away_gate_council_scan_refreshes_beacon \
+  test_away_scans_refresh_after_final_fold \
+  test_away_claim_scans_refresh_between_records test_away_claim_scan_blocked_fold_does_not_beat \
+  test_real_watcher_records_truthful_away_stage test_away_page_in_flight_does_not_beat_beacon
