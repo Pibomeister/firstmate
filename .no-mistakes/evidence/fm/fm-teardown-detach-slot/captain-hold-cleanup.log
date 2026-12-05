@@ -1,0 +1,3 @@
+ok - an interrupted cleanup retains the captain call after a successful retry
+ok - an answer before cleanup replay preserves the retained report
+ok - an unsupported relocated report does not wedge the captain's answer

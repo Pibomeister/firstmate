@@ -1,0 +1,4 @@
+fm-control-relaunch exit=1
+fm-teardown-endpoint-safety exit=0
+fm-task-delivery exit=0
+fm-backlog-atomicity exit=1

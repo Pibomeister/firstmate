@@ -1,0 +1,26 @@
+== session-start bootstrap (real bin/fm-bootstrap.sh) ==
+BACKLOG_RECONCILE: lab-legacy: recorded backlog close could not be replayed: physical cleanup for lab-legacy was not verified; task record and pending close remain for teardown retry
+BACKLOG_RECONCILE: lab-unverified: recorded backlog close could not be replayed: physical cleanup for lab-unverified was not verified; task record and pending close remain for teardown retry
+BOOTSTRAP_INFO: closed the backlog item for lab-verified that an interrupted cleanup left open
+lab-unverified  backlog=in_flight  meta=kept    pending-close=kept
+lab-legacy      backlog=in_flight  meta=kept    pending-close=kept
+lab-verified    backlog=done       meta=removed pending-close=removed
+== second bootstrap (no silent retirement on rerun) ==
+BACKLOG_RECONCILE: lab-legacy: recorded backlog close could not be replayed: physical cleanup for lab-legacy was not verified; task record and pending close remain for teardown retry
+BACKLOG_RECONCILE: lab-unverified: recorded backlog close could not be replayed: physical cleanup for lab-unverified was not verified; task record and pending close remain for teardown retry
+lab-unverified backlog=in_flight meta=kept
+== relaunch of pending-cleanup task (real bin/fm-control.sh) ==
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-lab.Y7QUUR
+error: task lab-unverified has pending cleanup; rerun teardown before relaunching it
+exit=1
+== promotion of pending-cleanup task (real bin/fm-promote.sh) ==
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  2 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+error: task lab-unverified has pending cleanup; finish teardown before promotion
+exit=1

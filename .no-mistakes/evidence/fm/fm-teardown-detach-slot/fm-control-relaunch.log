@@ -1,0 +1,10 @@
+not ok - the relaunch off opencode should complete (missing: 'spawned rl78 harness=claude')
+--- output ---
+warning: /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-control-relaunch.pWXL9p/opencodetracked-30357/home/data/rl78/launch-brief.md records no ship branch; defaulting to legacy branch fm/rl78
+warning: /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-control-relaunch.pWXL9p/opencodetracked-30357/home/data/rl78/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode no-mistakes - confirm its definition of done matches
+mise ERROR error parsing config file: /Users/eduardopicazo/.config/mise/config.toml
+mise ERROR Config files in /Users/eduardopicazo/.config/mise/config.toml are not trusted.
+Trust them with `mise trust`. See https://mise.en.dev/cli/trust.html for more information.
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information
+error: refusing to pre-register Claude trust: could not record trust for '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-control-relaunch.pWXL9p/opencodetracked-30357/wt' and project '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-control-relaunch.pWXL9p/opencodetracked-30357/proj' in '/private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-control-relaunch.pWXL9p/opencodetracked-30357/user-home/.claude.json'
+error: could not pre-register Claude workspace trust for /private/var/folders/pp/067w2xf11l3fl2qq_nmfn5_m0000gn/T/fm-control-relaunch.pWXL9p/opencodetracked-30357/wt; refusing to launch a claude worker that would wedge on the trust dialog; inspect window fmses:fm-rl78
