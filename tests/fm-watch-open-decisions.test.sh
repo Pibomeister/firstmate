@@ -699,6 +699,101 @@ test_away_scans_refresh_after_final_fold() (
   pass 'both away scans refresh after the final status fold returns without a due decision'
 )
 
+test_away_claim_scans_refresh_between_records() (
+  local scan task claims age dir
+  eval "claim_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    local age
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] || {
+      printf 'stale beacon before next claim fold: %ss\n' "$age" >&2
+      return 1
+    }
+    claim_saved_status_open_decisions_incremental "$@" || return 1
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  }
+  for scan in retry council; do
+    reset_case
+    claims="$STATE/.claim-scan"
+    for task in a b c d; do
+      printf 'needs-decision [at=1000] [key=api]: choose\nresolved [at=1001] [key=api]: answered\n' \
+        > "$STATE/$task.status"
+      case "$scan" in
+        retry) printf '%s\tapi\t1000\t1\tpage-pending\t1000\n' "$task" >> "$claims" ;;
+        council)
+          dir="$TMP_ROOT/claim-council-$task"
+          mkdir -p "$dir"
+          printf '0\n' > "$dir/exit"
+          printf '%s\tapi\t1000\trunning\t1000\t%s\n' "$task" "$dir" >> "$claims"
+          ;;
+      esac
+    done
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      retry) away_decision_retry_page "$claims" 9000 ;;
+      council) gate_council_surface "$claims" 9000 ;;
+    esac
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] || fail "the $scan claim scan left its final completed fold stale"
+    [ "$(count_wakes)" = 0 ] || fail "the $scan claim scan surfaced a resolved decision"
+    case "$scan" in
+      retry) [ "$(wc -l < "$claims" | tr -d ' ')" = 4 ] || fail 'resolved retries were paged' ;;
+      council) [ "$(grep -c $'\tgate-closed\t' "$claims")" = 4 ] || fail 'closed councils were lost' ;;
+    esac
+  done
+  pass 'retry and council-result scans refresh between resolved records and after the final fold'
+)
+
+test_away_claim_scan_blocked_fold_does_not_beat() (
+  local scan claims marker release pid i before during dir
+  eval "blocked_claim_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    local release_signal
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+    touch "$marker"
+    read -r release_signal < "$release"
+    blocked_claim_saved_status_open_decisions_incremental "$@"
+  }
+  for scan in retry council; do
+    reset_case
+    claims="$STATE/.claim-scan"
+    marker="$TMP_ROOT/blocked-claim-$scan"
+    release="$TMP_ROOT/claim-fold-release-$scan"
+    mkfifo "$release"
+    printf 'needs-decision [at=1000] [key=api]: choose\nresolved [at=1001] [key=api]: answered\n' \
+      > "$STATE/worker.status"
+    case "$scan" in
+      retry) printf 'worker\tapi\t1000\t1\tpage-pending\t1000\n' > "$claims" ;;
+      council)
+        dir="$TMP_ROOT/blocked-claim-council-run"
+        mkdir -p "$dir"
+        printf '0\n' > "$dir/exit"
+        printf 'worker\tapi\t1000\trunning\t1000\t%s\n' "$dir" > "$claims"
+        ;;
+    esac
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      retry) away_decision_retry_page "$claims" 9000 & ;;
+      council) gate_council_surface "$claims" 9000 & ;;
+    esac
+    pid=$!
+    i=0
+    while [ "$i" -lt 200 ] && [ ! -e "$marker" ]; do sleep 0.1; i=$((i + 1)); done
+    [ -e "$marker" ] || {
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "the $scan claim fold never started"
+    }
+    before=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+    sleep 1
+    during=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+    printf 'continue\n' > "$release"
+    wait "$pid" || fail "the $scan claim scan failed after its fold returned"
+    [ "$before" = "$during" ] || fail "the blocked $scan fold refreshed the beacon"
+  done
+  pass 'retry and council-result scans do not refresh while a status fold is in flight'
+)
+
 test_real_watcher_records_truthful_away_stage() {
   local dir="$TMP_ROOT/away-stage" marker="$TMP_ROOT/away-stage-page"
   local pid i=0 stage_line stage
@@ -793,4 +888,5 @@ fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct
   test_invalid_gate_council_config_keeps_watcher_running \
   test_away_age_scan_refreshes_beacon test_away_gate_council_scan_refreshes_beacon \
   test_away_scans_refresh_after_final_fold \
+  test_away_claim_scans_refresh_between_records test_away_claim_scan_blocked_fold_does_not_beat \
   test_real_watcher_records_truthful_away_stage test_away_page_in_flight_does_not_beat_beacon

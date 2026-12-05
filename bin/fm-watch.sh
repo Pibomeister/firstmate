@@ -3926,6 +3926,7 @@ away_decision_retry_page() {  # <claim-file> <now-epoch>
       print task[k] FS key[k] FS opened[k] FS status[k] FS stamp[k] }
   ' "$file") || return 1
   while IFS=$'\t' read -r task key opened _ last; do
+    watch_record_progress_beat
     [ -n "$task" ] || continue
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
     [ "$now" -ge "$last" ] && [ "$((now - last))" -ge 60 ] || continue
@@ -3941,6 +3942,7 @@ away_decision_retry_page() {  # <claim-file> <now-epoch>
       printf '%s\t%s\t%s\t%s\tpage-%s\t%s\n' "$task" "$key" "$opened" \
         "$(fm_afk_contract_read_field "$STATE/.afk-contract" confirmed_epoch)" \
         "$page_state" "$now" >> "$file" || return 1
+      watch_record_progress_beat
       return 0
     done <<EOF
 $open
@@ -3948,6 +3950,7 @@ EOF
   done <<EOF
 $candidates
 EOF
+  watch_record_progress_beat
 }
 
 away_decision_age_tick() {  # [now-epoch]
@@ -4147,6 +4150,7 @@ gate_council_surface() {  # <claims-file> <now>
   rows=$(awk -F '\t' '{ k=$1 FS $2 FS $3; row[k]=$0; if (!(k in seen)) { seen[k]=1; order[++n]=k } }
     END { for (i = 1; i <= n; i++) { split(row[order[i]], f, FS); if (f[4] == "running") print row[order[i]] } }' "$file") || return 1
   while IFS=$'\t' read -r task key opened state stamp dir; do
+    watch_record_progress_beat
     [ -n "$task" ] && [ -n "$dir" ] || continue
     case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
     if [ -f "$dir/exit" ]; then
@@ -4169,10 +4173,12 @@ gate_council_surface() {  # <claims-file> <now>
     fm_wake_append check "gate-council:$task:$key" "$reason" || return 1
     printf '%s\t%s\t%s\tsurfaced\t%s\t%s\n' "$task" "$key" "$opened" "$now" "$dir" >> "$file" || return 1
     GATE_COUNCIL_WAKE=$reason
+    watch_record_progress_beat
     return 0
   done <<EOT
 $rows
 EOT
+  watch_record_progress_beat
 }
 
 # Start `ak council run` in its own session so it outlives this watcher cycle.
