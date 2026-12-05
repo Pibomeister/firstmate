@@ -1876,6 +1876,31 @@ test_interrupted_destructive_cleanup_leaves_a_recoverable_close() {
   pass "restart preserves interrupted cleanup for a successful retry"
 }
 
+test_returned_worktree_replays_a_close_after_meta_removal_fails() {
+  local case_dir home id meta marker out rc=0
+  id=atomic-returned-close-replay
+  case_dir=$(make_home returned-close-replay "$id")
+  home=$(home_of "$case_dir")
+  add_item "$case_dir" "$id"
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "spawn failed: $out"
+  meta="$home/state/$id.meta"
+  marker="$home/state/$id.backlog-close"
+  break_meta_removal "$case_dir" "$meta"
+
+  out=$(run_teardown "$case_dir" "$id") || rc=$?
+  [ "$rc" -ne 0 ] || fail "teardown succeeded despite failed meta removal"
+  assert_present "$meta" "failed meta removal lost the task record"
+  assert_present "$marker" "failed meta removal lost the pending close"
+  rm -f "$case_dir/fakebin/rm"
+
+  out=$(run_bootstrap "$case_dir")
+  [ "$(row_state "$case_dir" "$id")" = "done" ] \
+    || fail "verified physical cleanup did not replay the close: $out"
+  assert_absent "$meta" "replay retained the task record after cleanup"
+  assert_absent "$marker" "replay retained the pending close after cleanup"
+  pass "a returned worktree's close replays after task-record removal recovers"
+}
+
 test_completion_refuses_a_close_target_symlinked_to_a_directory() {
   local case_dir home id marker external out rc=0
   id=atomic-close-target-directory-symlink-b8
@@ -3126,6 +3151,7 @@ test_control_character_data_path_is_refused_before_cleanup
 test_completion_preserves_records_when_meta_removal_fails
 test_completion_fails_loudly_and_records_the_close_it_still_owes
 test_interrupted_destructive_cleanup_leaves_a_recoverable_close
+test_returned_worktree_replays_a_close_after_meta_removal_fails
 test_completion_refuses_a_close_target_symlinked_to_a_directory
 test_completion_fails_when_its_close_marker_cannot_be_removed
 test_recovery_retries_when_a_close_marker_cannot_be_removed
