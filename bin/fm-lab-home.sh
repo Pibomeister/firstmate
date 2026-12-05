@@ -8,14 +8,15 @@
 # this script is the supported writer).
 #
 # Usage:
-#   fm-lab-home.sh create <dir>       make a marked lab home and print it
+#   fm-lab-home.sh create <dir>       make a marked lab home and print its canonical path
 #   fm-lab-home.sh tmux-dir <dir>     create or print its private tmux socket dir
 #   fm-lab-home.sh tmux <dir> <args>  run tmux <args> against only its private server
 #   fm-lab-home.sh teardown <dir>     remove its private tmux socket dir
 #
 # A lab home is the stock layout only - state/, data/, config/, projects/ - and
 # callers remove it with ordinary rm -rf when done. Drive it with plain
-# FM_HOME=<dir>; bin/fm-gate-refuse-lib.sh owns permitted supervision overrides.
+# FM_HOME=<the path create printed>; bin/fm-gate-refuse-lib.sh owns lab-home
+# admission and permitted supervision overrides.
 # tmux-dir is the single owner of the short private socket directory, and the
 # tmux runner addresses that directory's server with -S and TMUX/TMUX_PANE
 # unset, refuses a caller -S or -L, and starts the server without the
@@ -79,12 +80,28 @@ case "${1:-}" in
       exit 1
     fi
     mkdir -p "$dir" || exit 1
-    fm_gate_lab_mark "$dir" || {
+    # Resolve first: the marker, the stock dirs and the printed path all use the
+    # resolved path. Refuse when that path is not the directory the caller named.
+    # The "." keeps $(...) from trimming a newline that belongs to the name, and
+    # a path ending in one is refused because a caller's $(...) would trim it.
+    canonical=$(CDPATH='' cd -P -- "$dir" >/dev/null && pwd -P && printf .) || exit 1
+    canonical=${canonical%$'\n.'}
+    case "$canonical" in
+      *$'\n')
+        fm_lab_home_error "refusing '$dir': its resolved path ends in a newline"
+        exit 1
+        ;;
+    esac
+    [ "$canonical" -ef "$dir" ] || {
+      fm_lab_home_error "refusing '$dir': it does not resolve to the directory it names"
+      exit 1
+    }
+    fm_gate_lab_mark "$canonical" || {
       fm_lab_home_error "refusing '$dir': a lab marker is only ever stamped on a fresh empty dir"
       exit 1
     }
-    mkdir -p "$dir/state" "$dir/data" "$dir/config" "$dir/projects" || exit 1
-    printf '%s\n' "$dir"
+    mkdir -p "$canonical/state" "$canonical/data" "$canonical/config" "$canonical/projects" || exit 1
+    printf '%s\n' "$canonical"
     ;;
   tmux-dir)
     fm_lab_home_socket_dir "${2:-}" tmux-dir create || exit
