@@ -1624,6 +1624,9 @@ test_arm_term_during_steal_waits_for_watcher_cleanup_trap() {
   mkdir "$state/.watch.lock"
   dead=$(dead_pid)
   printf '%s\n' "$dead" > "$state/.watch.lock/pid"
+  # A previously published identity routes stale-lock recovery to the watcher
+  # child. An empty identity takes the arm's separate pre-launch recovery path.
+  printf '%s\n' dead-watcher-identity > "$state/.watch.lock/pid-identity"
   mkdir -p "$fakebin"
   cat > "$fakebin/ln" <<'SH'
 #!/usr/bin/env bash
@@ -1633,6 +1636,8 @@ case "$last" in
   *.watch.lock.steal)
     sleep 0.2
     arm_pid=$(cat "$FM_TEST_ARM_PID_FILE" 2>/dev/null || true)
+    # Prove the interrupted acquirer is the arm's watcher child.
+    [ "$(ps -o ppid= -p "$PPID" | tr -d '[:space:]')" = "$arm_pid" ] || exit 23
     [ -n "$arm_pid" ] && kill -TERM "$arm_pid" 2>/dev/null || true
     ;;
 esac
