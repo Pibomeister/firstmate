@@ -2117,10 +2117,13 @@ families_for_changed_path() {
       # Shared no-mistakes run-attribution primitives, sourced by
       # bin/fm-crew-state.sh (pure-contract-unit), bin/fm-teardown.sh's
       # pre-teardown run abort (pr-forge), and bin/fm-rex-marks.sh's
-      # validation progress (rex).
+      # validation progress (rex). Its ci-monitor readers also decide the
+      # completion listener's wake and ready-PR discovery.
       printf '%s\n' pure-contract-unit
       printf '%s\n' pr-forge
       printf '%s\n' rex
+      printf '%s\n' __script__:fm-procevent-no-mistakes.test.sh
+      printf '%s\n' __script__:fm-ready-pr-discovery.test.sh
       ;;
     bin/fm-control-lib.sh)
       printf '%s\n' backend-dispatch
