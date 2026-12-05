@@ -1,0 +1,17 @@
+{
+  "hold_output": "held\n",
+  "blocked_page_guard": "\u25cf\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n\u25cf  WATCHER DOWN - SUPERVISION IS OFF\n\u25cf  2 task(s) in flight, but no watcher has a fresh beacon (last beat: 402s ago, grace 300s).\n\u25cf  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.\n\u25cf  down 1s; watcher pid 91614 last recorded stage away-decision-age 7s ago.\n\u25cf  This is a supervision warning only; the guarded operation WILL still run.\n\u25cf  do not start another foreground checkpoint. The Stop hook re-arms a persistent watcher or allows this turn to end. Poll a checkpoint only while it is still running, then stop.\n\u25cf\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n",
+  "watcher_exit": 0,
+  "repeat_exit": 0,
+  "result": "pass",
+  "claims": "free\tapproval\t1796431075\t1796438075\tclaiming\t1796438084\nfree\tapproval\t1796431075\t1796438075\tpage-sent\t1796438084\n",
+  "channel_output": "page accepted\n",
+  "captain_hold_unchanged": true,
+  "repeat_did_not_page": true
+}
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91YHZP0F5BD5ZKH97Y2Z6HF/live-preservation.py", line 52, in <module>
+    if proc is not None: d.stop_group(proc)
+  File "~/.no-mistakes/evidence/01M91YHZP0F5BD5ZKH97Y2Z6HF/live-watcher.py", line 40, in stop_group
+    except subprocess.TimeoutExpired:
+PermissionError: [Errno 1] Operation not permitted

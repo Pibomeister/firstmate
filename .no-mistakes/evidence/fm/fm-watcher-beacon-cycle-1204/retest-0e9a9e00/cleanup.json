@@ -1,0 +1,6 @@
+{
+  "live_run_owned_processes": [],
+  "remaining_transient_paths": [],
+  "git_status": " M tests/fm-watcher-lock.test.sh\n",
+  "test_patch_sha256": "7fff83841f4993003ea034bf95880b7a10a5d56dd9429057a7c122a9949d1228"
+}

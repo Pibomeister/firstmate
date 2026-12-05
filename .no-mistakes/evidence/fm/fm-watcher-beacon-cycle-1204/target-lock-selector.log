@@ -1,0 +1,2 @@
+ok - disposable watcher refuses inherited state outside its marked lab
+not ok - TERM during startup left the steal marker behind

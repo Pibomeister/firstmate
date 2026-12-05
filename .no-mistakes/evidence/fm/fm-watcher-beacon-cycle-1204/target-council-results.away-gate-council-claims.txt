@@ -1,0 +1,8 @@
+a	nm-r1-review	1796430121	running	1796430121	{run-worktree}/.validation-watcher-beacon/target-council-results/data/a/council
+b	nm-r1-review	1796430121	running	1796430121	{run-worktree}/.validation-watcher-beacon/target-council-results/data/b/council
+c	nm-r1-review	1796430121	running	1796430121	{run-worktree}/.validation-watcher-beacon/target-council-results/data/c/council
+d	nm-r1-review	1796430121	running	1796430121	{run-worktree}/.validation-watcher-beacon/target-council-results/data/d/council
+a	nm-r1-review	1796430121	gate-closed	1796438121	{run-worktree}/.validation-watcher-beacon/target-council-results/data/a/council
+b	nm-r1-review	1796430121	gate-closed	1796438121	{run-worktree}/.validation-watcher-beacon/target-council-results/data/b/council
+c	nm-r1-review	1796430121	gate-closed	1796438121	{run-worktree}/.validation-watcher-beacon/target-council-results/data/c/council
+d	nm-r1-review	1796430121	gate-closed	1796438121	{run-worktree}/.validation-watcher-beacon/target-council-results/data/d/council

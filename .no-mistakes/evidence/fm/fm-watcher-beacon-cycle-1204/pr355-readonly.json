@@ -1,0 +1,3 @@
+error: "unknown flag for gh-axi pr view: --json"
+code: VALIDATION_ERROR
+help[2]: "gh-axi pr view [flags]",gh-axi pr view --help

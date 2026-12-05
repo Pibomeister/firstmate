@@ -1,0 +1,94 @@
+{
+  "revision": "0e9a9e00de174d0de6f8bacad0d2b44700f57a8e",
+  "method": "Real watcher and guard, synthetic local records, controlled filesystem-read blocking and lab beacon timestamp aging; not a performance benchmark.",
+  "runs": [
+    {
+      "name": "target-age-main",
+      "watcher_exit": 0,
+      "result": "pass",
+      "observed_beacon_ages_seconds": [
+        0.85,
+        0.62,
+        0.43,
+        0.6,
+        0.45
+      ],
+      "owed_queue_preserved": true
+    },
+    {
+      "name": "target-retry",
+      "watcher_exit": 0,
+      "result": "pass",
+      "observed_beacon_ages_seconds": [
+        0.47,
+        0.15,
+        0.1,
+        0.09
+      ],
+      "owed_queue_preserved": true
+    },
+    {
+      "name": "target-council-results",
+      "watcher_exit": 0,
+      "result": "pass",
+      "observed_beacon_ages_seconds": [
+        0.48,
+        0.16,
+        0.14,
+        0.13
+      ],
+      "owed_queue_preserved": true
+    },
+    {
+      "name": "target-council-main",
+      "watcher_exit": 0,
+      "result": "pass",
+      "observed_beacon_ages_seconds": [
+        0.19,
+        0.13,
+        0.2,
+        0.17,
+        0.49
+      ],
+      "owed_queue_preserved": true
+    },
+    {
+      "name": "base-age-main",
+      "watcher_exit": 0,
+      "result": "counterfactual-reproduced",
+      "observed_beacon_ages_seconds": [
+        1.24,
+        404.21,
+        402.75,
+        403.49,
+        402.38
+      ],
+      "owed_queue_preserved": true
+    },
+    {
+      "name": "base-retry",
+      "watcher_exit": 0,
+      "result": "counterfactual-reproduced",
+      "observed_beacon_ages_seconds": [
+        1.79,
+        403.18,
+        401.99,
+        402.17
+      ],
+      "owed_queue_preserved": true
+    },
+    {
+      "name": "pr355-age-main",
+      "watcher_exit": 0,
+      "result": "counterfactual-reproduced",
+      "observed_beacon_ages_seconds": [
+        1.3,
+        403.12,
+        402.01,
+        402.34,
+        402.12
+      ],
+      "owed_queue_preserved": true
+    }
+  ]
+}

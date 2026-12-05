@@ -1,0 +1,5 @@
+ok - disposable watcher refuses inherited state outside its marked lab
+tests/.validation-lock-default.test.sh: line 1387: 23924 Killed: 9               node -e 'const fs = require("node:fs"); process.on("SIGTERM", () => {}); fs.writeFileSync(process.argv[1], "ready\n"); setTimeout(() => {}, 300000)' "$peer_ready"
+watcher: recovery state could not be persisted; retaining stale lock evidence
+{run-worktree}/bin/fm-wake-lib.sh: line 2008: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-watcher-lock-tests.mXrEbH/restart-healthy-peer/state/.watch.lock.steal/pid: No such file or directory
+ok - watch restart stops a TERM-resistant peer past its grace and resurfaces from a fresh watcher

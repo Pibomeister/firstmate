@@ -1,0 +1,11 @@
+pull_request:
+  number: 355
+  title: "fix(bin): keep the watcher beacon fresh while stages return"
+  state: open
+  author: Pibomeister
+  draft: no
+  merged: no
+  checks: "0 passed, 0 failed — this PR has no CI checks configured"
+  body: "## Intent\n\nRestore truthful watcher liveness during long cycles. The approved supervision-repair work requires an active watcher to remain healthy while stages complete and a hung stage still to become stale. Existing Item14 owner reproduced the defect and proposed a standalone no-mistakes fix so PR346 and its gate evidence remain stable.\n\nThe reproduced defect is that the watcher beacon is touched at poll start and at pane-staleness boundaries, while intervening completed stages record progress\n... (truncated, 13953 chars total - use --full to see complete body)"
+  comment_count: 9 — use --comments to see full comments
+  reviews: []

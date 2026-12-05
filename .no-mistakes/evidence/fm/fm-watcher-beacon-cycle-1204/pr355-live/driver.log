@@ -1,0 +1,2 @@
+Executing isolated bin snapshot at exact PR355 head e9bcfefb2e7fe45b209aa60111369e2c5014c46e
+base-age-main: counterfactual-reproduced; 5 real I/O boundaries; watcher exit=0

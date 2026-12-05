@@ -1,0 +1,38 @@
+[
+  {
+    "n": 1,
+    "file": "{run-worktree}/.validation-watcher-beacon/base-retry/state/a.status",
+    "stage": "stall-watch",
+    "beacon_age": 1.2258172035217285,
+    "guard_fresh": "WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.\n",
+    "guard_blocked": "\u25cf\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n\u25cf  WATCHER DOWN - SUPERVISION IS OFF\n\u25cf  4 task(s) in flight, but no watcher has a fresh beacon (last beat: 401s ago, grace 300s).\n\u25cf  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.\n\u25cf  down 1s; watcher pid 62487 last recorded stage stall-watch 7s ago.\n\u25cf  This is a supervision warning only; the guarded operation WILL still run.\n\u25cf  After draining queued wakes, do not start another foreground checkpoint. The Stop hook re-arms a persistent watcher or allows this turn to end. Poll a checkpoint only while it is still running, then stop.\n\u25cf\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\nWARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.\n",
+    "blocked_beacon_age": 402.2451419830322
+  },
+  {
+    "n": 2,
+    "file": "{run-worktree}/.validation-watcher-beacon/base-retry/state/d.status",
+    "stage": "stall-watch",
+    "beacon_age": 402.5024471282959,
+    "guard_fresh": "WARNING: watcher still down (same stale episode; last beat: 402s ago, grace 300s; down 2s; watcher pid 62487 last recorded stage stall-watch 8s ago) - full banner already printed this episode.\nWARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.\n",
+    "guard_blocked": "WARNING: watcher still down (same stale episode; last beat: 401s ago, grace 300s; down 3s; watcher pid 62487 last recorded stage stall-watch 9s ago) - full banner already printed this episode.\nWARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.\n",
+    "blocked_beacon_age": 401.6357171535492
+  },
+  {
+    "n": 3,
+    "file": "{run-worktree}/.validation-watcher-beacon/base-retry/state/b.status",
+    "stage": "stall-watch",
+    "beacon_age": 401.9088521003723,
+    "guard_fresh": "WARNING: watcher still down (same stale episode; last beat: 402s ago, grace 300s; down 4s; watcher pid 62487 last recorded stage stall-watch 10s ago) - full banner already printed this episode.\nWARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.\n",
+    "guard_blocked": "WARNING: watcher still down (same stale episode; last beat: 401s ago, grace 300s; down 6s; watcher pid 62487 last recorded stage stall-watch 12s ago) - full banner already printed this episode.\nWARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.\n",
+    "blocked_beacon_age": 402.0641350746155
+  },
+  {
+    "n": 4,
+    "file": "{run-worktree}/.validation-watcher-beacon/base-retry/state/c.status",
+    "stage": "stall-watch",
+    "beacon_age": 402.56588196754456,
+    "guard_fresh": "WARNING: watcher still down (same stale episode; last beat: 403s ago, grace 300s; down 7s; watcher pid 62487 last recorded stage stall-watch 13s ago) - full banner already printed this episode.\nWARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.\n",
+    "guard_blocked": "WARNING: watcher still down (same stale episode; last beat: 402s ago, grace 300s; down 9s; watcher pid 62487 last recorded stage stall-watch 15s ago) - full banner already printed this episode.\nWARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.\n",
+    "blocked_beacon_age": 401.71771597862244
+  }
+]

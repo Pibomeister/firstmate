@@ -1,0 +1,16 @@
+{
+  "live_product_processes_remaining": [],
+  "product_groups_checked": [
+    "35760",
+    "42576",
+    "49640",
+    "5106",
+    "53087",
+    "62487",
+    "81661",
+    "85429"
+  ],
+  "all_live_drivers_finished": true,
+  "lab_homes_removed": true,
+  "source_changes": false
+}

@@ -1,0 +1,14 @@
+{
+  "target": "0e9a9e00de174d0de6f8bacad0d2b44700f57a8e",
+  "initial_targeted_command_exit": 1,
+  "decisions_suite_exit": 0,
+  "guard_suite_exit": 0,
+  "initial_lock_suite_exit": 1,
+  "focused_original_target_exit": 1,
+  "focused_base_exit": 1,
+  "diagnostic_ten_second_budget_exit": 0,
+  "repaired_lock_suite_exit": 0,
+  "live_watcher_driver_exit": 0,
+  "page_and_hold_driver_exit": 0,
+  "pr355_driver_exit": 0
+}

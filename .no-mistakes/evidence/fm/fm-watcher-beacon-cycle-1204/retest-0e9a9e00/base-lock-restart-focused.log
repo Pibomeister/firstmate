@@ -1,0 +1,4 @@
+ok - disposable watcher refuses inherited state outside its marked lab
+tests/.validation-lock-base.test.sh: line 1387: 89932 Killed: 9               node -e 'const fs = require("node:fs"); process.on("SIGTERM", () => {}); fs.writeFileSync(process.argv[1], "ready\n"); setTimeout(() => {}, 300000)' "$peer_ready"
+watcher: recovery state could not be persisted; retaining stale lock evidence
+not ok - restart replaced a TERM-resistant peer without surfacing recovery: watcher: FAILED - no live watcher with a fresh beacon

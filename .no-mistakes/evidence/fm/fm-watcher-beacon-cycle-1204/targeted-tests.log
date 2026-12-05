@@ -1,0 +1,55 @@
+1..35
+ok - absent flag emits nothing and does not fold status
+ok - oldest key surfaces once, and independent per-key backoff doubles up to its cap
+ok - keys 1 and 01 receive separate reminders and retain independent bounded backoff
+ok - tasks 1 and 01 receive separate reminders and retain independent bounded backoff
+ok - resolution stops reminders immediately and a later episode starts fresh
+ok - paused waits, verified transfers, and backlog captain holds are exempt
+ok - only explicitly keyed records with valid source timestamps are aged
+ok - quiet polls reuse the timed fold and only new status bytes are folded
+watcher: invalid open-decision reminder settings
+watcher: open-decision backoff cap is below threshold
+ok - invalid settings refuse the tick without queueing reminders
+ok - task retirement removes the timed cursor and ends reminders
+ok - the actual watcher wakes and exits on an overdue key without any recorded pane
+fm-afk-contract: quiet mode became the away posture; the quiet record is archived at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-watch-open-decisions.uXBnMY/state/afk-contracts/1796437719-superseded-1796437720.afk-contract
+ok - only away posture routes one decision at the default age
+ok - overdue decision pages and stale generation refuses route
+ok - changed away confirmation leaves the open decision to page later
+ok - claim interrupted before its page retries after the bound
+ok - real watcher pages the captain when council entrypoint is absent
+ok - real watcher still pages the captain with an invalid authority file
+ok - pending page retries when a channel becomes available
+ok - gate council stays off without config, away posture, allowlist, age, gate key, or task findings
+ok - one council per gate episode, ruling surfaced once as evidence, gate left unanswered
+ok - closed gates drop their ruling, read failures keep it, escalations and failed runs surface as evidence
+ok - an unfinished council surfaces after its bound and invalid config fails the check
+ok - findings whose real path leaves the task data folder never start a council
+ok - a failed captain-hold lookup counts as held and skips the council
+ok - a held task with an older gate does not block the council for another task
+ok - an unreadable status file counts as open and keeps the ruling
+ok - a status log read failure with no trusted cursor counts as open and keeps the ruling
+ok - real watcher logs an invalid gate council config, skips the council, and keeps running
+ok - the away decision scan refreshes the liveness beacon at completed status folds
+ok - the away gate council scan refreshes the liveness beacon at completed status folds
+ok - both away scans refresh after the final status fold returns without a due decision
+ok - retry and council-result scans refresh between resolved records and after the final fold
+ok - retry and council-result scans do not refresh while a status fold is in flight
+ok - a real watcher records a truthful away-decision-age stage while paging the captain
+ok - a captain page in flight does not refresh the beacon, and its scan still completes
+FM_TEST_COMPLETE
+ok - fm-guard stale banner: first stale call prints the full actionable banner
+ok - fm-guard stale banner: repair line is quiet-mode-aware, not hardcoded to away mode
+ok - fm-guard stale banner: repeated same-episode calls print a concise reminder only
+ok - fm-guard stale banner: a long episode resurfaces in full, with its age and the watcher's last stage
+ok - fm-guard: a beating watcher that keeps deferring behind a held lock is reported past the stall bound
+ok - fm-guard stale banner: Pi and pi-signed primaries route themselves to the extension model
+ok - fm-guard stale banner: extension-owned hand-off with a live session is healthy
+not ok - an extension-owned hand-off with a live tagged session must stay silent, got: ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: unknown, grace 999s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 2s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

@@ -1,0 +1,10 @@
+target-age-main: pass; 5 real I/O boundaries; watcher exit=0
+target-retry: pass; 4 real I/O boundaries; watcher exit=0
+Traceback (most recent call last):
+  File "~/.no-mistakes/evidence/01M91YHZP0F5BD5ZKH97Y2Z6HF/live-watcher.py", line 162, in <module>
+    for kind in ('age-main','retry','council-results','council-main'): scenario(kind)
+  File "~/.no-mistakes/evidence/01M91YHZP0F5BD5ZKH97Y2Z6HF/live-watcher.py", line 157, in scenario
+    if proc is not None: stop_group(proc)
+  File "~/.no-mistakes/evidence/01M91YHZP0F5BD5ZKH97Y2Z6HF/live-watcher.py", line 40, in stop_group
+    try: os.killpg(proc.pid, signal.SIGKILL)
+PermissionError: [Errno 1] Operation not permitted
