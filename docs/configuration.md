@@ -21,9 +21,11 @@ Start with the directory layout, then use the setting reference for the behavior
 | One periodic report of disk, load, processes, working copies, and stale claims | [Host audit](#host-audit-confighost-audit) |
 | Restarting relays that go stale after a network daemon restart | [Relay guard](#relay-guard-configrelay-guard) |
 | Host identity, credential, and reachability probes for an outside watchdog | [Host-health probe](#host-health-probe) |
+| Recommend-only quota setup for each seat | [Quota allocation](#quota-allocation-configquota-allocjson) |
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
+| Private bug-bot merge entrypoint | [Bug-bot merge gate](#bug-bot-merge-gate) |
 | Closing merged tasks without a supervisor turn | [Automatic closeout](#automatic-closeout-configauto-closeout) |
 | Letting a lane owner land its own approved pull request | [Self-landing](#self-landing-configself-land) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
@@ -1391,6 +1393,12 @@ The skip list is honored only when this user owns it and no group or other user 
 These checks guard against mistakes and other users, not against a worker running as the same user, which could also edit its own config; stage 1 has no action path for such a worker to reach.
 [`fm-hung-ladder.sh`'s header and help](../bin/fm-hung-ladder.sh) own every key, the tunables, the ledger fields, the sensors, and the state files.
 
+## Bug-bot merge gate
+
+The bot's private home calls the tracked [`bin/fm-merge-gate.sh`](../bin/fm-merge-gate.sh) directly rather than keeping another copy under `data/`.
+The script's header and `--help` own its private config, record, switch, optional `verification_proof` (AgentKit `runner-verifier-attestation` and/or `ak-gate.mjs check --evidence`), and refusal contract.
+Both config and switch are absent by default, so installing this script enables no live automatic merge.
+
 ## Merge review (config/merge-review)
 
 The optional local, gitignored `config/merge-review` file opts this home into the two-model merge review: two independent model reviews of a pull request at one exact head commit, run by a background worker and read by the supervisor as one verdict line.
@@ -2712,6 +2720,9 @@ This single-provider table is separate from the frozen legacy mapping used by `f
 - Bootstrap reports unsupported harness/model/effort combinations as a `CREW_DISPATCH` diagnostic when they are visible in the file.
 
 See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a starting point to copy into local `config/crew-dispatch.json`; its Pi default declares the `claude` provider required for typed resolution of that Anthropic model.
+Quota setup scenarios reuse this file rather than a second profile schema.
+The `quota-alloc:*` opt-in contract is owned by the `bin/fm-quota-alloc.sh` header.
+Recommend reads this home's file and does not look at the primary's.
 
 **Validation and diagnostics**
 
@@ -3152,6 +3163,53 @@ Arm the check once per home with `bin/fm-usage-warner.sh arm`.
 That writes `state/usage-warner.check.sh` and binds its bytes with `bin/fm-check-register.sh`, so the existing watcher polls it on its normal cadence and turns a crossing into a `check:` wake; no separate schedule is involved.
 `arm` refuses on any platform other than macOS.
 `bin/fm-usage-warner.sh disarm` removes the shim, its trust binding, and the de-dupe record (`state/.usage-warner`).
+
+## Quota allocation (config/quota-alloc.json)
+
+`config/quota-alloc.json` is an optional local, gitignored file that opts this home into recommend-only quota setup classification.
+Absent, `bin/fm-quota-alloc.sh recommend` prints nothing and exits 0.
+It writes nothing.
+Copy [`docs/examples/quota-alloc.json`](examples/quota-alloc.json) into local `config/quota-alloc.json`.
+
+This section is the single owner of the canonical schema.
+`bin/fm-quota-alloc.sh` owns the live read, the printed line, the classifier, the `quota-alloc:*` opt-in contract, and the token and harness "-" rules.
+Recommend reads this home's file and does not look at the primary's.
+Captain successor values stay in [`config/supervisor-failover-candidates`](#supervisor-failover).
+Reviewer values stay in [`config/merge-review`](#merge-review-configmerge-review).
+Recommend may print those files' current values.
+It does not edit them.
+
+```json
+{
+  "switchAwayPercent": 8,
+  "switchBackPercent": 25,
+  "minDwellSeconds": 7200,
+  "resetStaySeconds": 14400,
+  "seats": {
+    "captain": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "worker": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "helper": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "acme-home": { "kind": "client", "harness": "cursor" }
+  }
+}
+```
+
+| Field | Type | Default | Required | Allowed values |
+| --- | --- | --- | --- | --- |
+| `switchAwayPercent` | number | none | yes | 0-100, less than `switchBackPercent` |
+| `switchBackPercent` | number | none | yes | 0-100 |
+| `minDwellSeconds` | number | none | yes | >= 0 |
+| `resetStaySeconds` | number | none | yes | >= 0 |
+| `setupSinceEpoch` | number | omitted | no | Unix epoch |
+| `maxSnapshotAgeSeconds` | number | 900 | no | >= 0 |
+| `seats` | object | none | yes | map of seat objects |
+| `seats.*.kind` | string | none | yes | `personal` or `client` |
+| `seats.*.harness` | string | omitted | no | see `bin/fm-quota-alloc.sh` header |
+| `seats.*.model` | string | omitted | no | see `bin/fm-quota-alloc.sh` header |
+
+The classifier, scenario table, stay-on-unknown list, client-seat rules, live-read flags, quota-alloc:* worker lookup, and AGY Gemini untriggered-window rule are owned by the `bin/fm-quota-alloc.sh` header.
+
+Run `FM_HOME=<home> bin/fm-quota-alloc.sh recommend` or pass `--snapshot FILE` with a captured quota-axi TOON or JSON document.
 
 ## Mail plane (.env)
 

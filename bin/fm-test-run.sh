@@ -469,7 +469,7 @@ family_for_basename_var() {
     fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
     fm-rsi-conflicts.test.sh|fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
     fm-task-records.test.sh|\
-    fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
+    fm-merge-gate.test.sh|fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
     fm-closeout.test.sh|fm-task-reap.test.sh|\
     fm-x-mode.test.sh)
       REPLY_FAMILY=pr-forge
@@ -517,7 +517,7 @@ family_for_basename_var() {
     fm-procevent-extension-errors.test.sh|fm-procevent-factory.test.sh|fm-procevent-no-mistakes.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
     fm-escalate.test.sh|fm-escalation-class-map.test.sh|\
     fm-incident-ledger.test.sh|fm-layer-chain.test.sh|fm-live-gate.test.sh|\
-    fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-choose.test.sh|\
+    fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-alloc.test.sh|fm-quota-choose.test.sh|\
     fm-remote-entrypoint.test.sh|fm-remote-secondmate-parent-binding.test.sh|\
     fm-send-remote-delivery.test.sh|fm-soak-record.test.sh|fm-spawn-pool-base-freshen.test.sh|\
     fm-test-fixture-cleanup.test.sh|fm-test-fixtures.test.sh|\
@@ -942,6 +942,7 @@ tests/fm-load-relief.test.sh 12302
 tests/fm-mail-check.test.sh 8048
 tests/fm-mail.test.sh 11504
 tests/fm-memory-guard.test.sh 12464
+tests/fm-merge-gate.test.sh 45000
 tests/fm-merge-local.test.sh 8251
 tests/fm-merge-review-live.test.sh 60
 tests/fm-merge-review.test.sh 8500
@@ -996,6 +997,7 @@ tests/fm-project-mode.test.sh 651
 tests/fm-project-origin.test.sh 220
 tests/fm-pstack-verify-hook.test.sh 12000
 tests/fm-public-followup.test.sh 465889
+tests/fm-quota-alloc.test.sh 9597
 tests/fm-quota-array-dispatch-live-e2e.test.sh 52
 tests/fm-quota-choose.test.sh 4619
 tests/fm-read-repetition-live.test.sh 1185
@@ -1960,6 +1962,9 @@ families_for_changed_path() {
     bin/fm-procevent-factory.sh)
       printf '%s\n' "__script__:fm-procevent-factory.test.sh"
       ;;
+    bin/fm-quota-alloc.sh)
+      printf '%s\n' "__script__:fm-quota-alloc.test.sh"
+      ;;
     bin/fm-quota-choose.sh|bin/fm-claude-seed.manifest)
       printf '%s\n' "__script__:fm-quota-choose.test.sh"
       printf '%s\n' "__script__:fm-control-relaunch.test.sh"
@@ -2109,7 +2114,7 @@ families_for_changed_path() {
       printf '%s\n' pr-forge
       printf '%s\n' "__script__:fm-merge-review-live.test.sh"
       ;;
-    bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|bin/fm-self-land.sh|\
+    bin/fm-pr-*|bin/fm-merge-gate*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|bin/fm-self-land.sh|\
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)
       printf '%s\n' pr-forge
       ;;
