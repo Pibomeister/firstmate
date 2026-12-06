@@ -12,7 +12,7 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-TMP_ROOT=$(fm_test_tmproot fm-orca-board-tests)
+TMP_ROOT=$(fm_test_tmproot fm-orca-board-tests) || { printf "not ok - no scratch root; refusing to write fixtures\n" >&2; exit 1; }
 NOW=2026-01-02T03:04:05Z
 BOT_ID=b0700000-0000-4000-8000-000000000001
 
