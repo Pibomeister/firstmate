@@ -32,9 +32,10 @@
 # confidence, limitedBy, and resetsAt.
 #
 # Scenario table, first worked case:
-#   gemini-fresh  AGY gemini group remaining, the minimum over known
-#                 applicable rows, >= switchBackPercent on a fresh row.
-#                 Does not fall back to all_models. Captains on
+#   gemini-fresh  AGY gemini remaining, the minimum over applicable rows,
+#                 >= switchBackPercent on a fresh row. An applicable row
+#                 whose runway is exhausted_now counts as 0, known or
+#                 unknown. Does not fall back to all_models. Captains on
 #                 agy:gemini-4-neon-high. Workers on Codex gpt-6.2-sol, then
 #                 Droid. Helper on Droid glm-5.3-flash. Droid is crew and
 #                 scout only.
@@ -56,8 +57,10 @@
 #   the snapshot is malformed, a notSetUp field is present and not a
 #   boolean, dwell has not elapsed, setupSinceEpoch is omitted
 #   (why=dwell-unknown), remaining sits between switch-away and switch-back,
-#   any applicable known row resets within resetStaySeconds (this bound
-#   applies to every switch) and is not exhausted_now, from is "-", any
+#   any applicable known row's reset is at or before now plus
+#   resetStaySeconds (this bound applies to every switch; exhausted_now
+#   skips a future reset-soon stay but a passed reset still stays), from
+#   is "-", any
 #   applicable known row's resetsAt is unparsable (including absent, null,
 #   the string unknown, or a non-string) unless that row's runway is
 #   exhausted_now, scenario is unknown (why=unknown-scenario), or
@@ -381,7 +384,10 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     else quota_applicable($p; "gemini-4-neon-high")
     end;
   def gemini_pct:
-    ([gemini_rows[] | select(.status == "known") | .effectivePercentRemaining | numbers]) as $n |
+    ([gemini_rows[] |
+      if ((.runway.status // "") == "exhausted_now") then 0
+      elif .status == "known" then (.effectivePercentRemaining | numbers)
+      else empty end]) as $n |
     if ($n | length) == 0 then null else ($n | min) end;
   def claude_rows:
     [$snap.providers[]? | select(.provider == "claude" and set_up_row(.))];
@@ -539,9 +545,8 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     ($now - ($cfg.setupSinceEpoch | numbers)) >= (cfg_num("minDwellSeconds") // 0);
   def reset_stay($reset; $runway):
     $reset != null and
-    $runway != "exhausted_now" and
-    ($reset - $now) >= 0 and
-    ($reset - $now) <= (cfg_num("resetStaySeconds") // 0);
+    ($reset - $now) <= (cfg_num("resetStaySeconds") // 0) and
+    ($runway != "exhausted_now" or ($reset - $now) <= 0);
   def known_limit_rows($sc):
     if $sc == "gemini-fresh" then [gemini_rows[] | select(.status == "known")]
     elif $sc == "claude-out" then [claude_avail[] | select(.status == "known")]

@@ -2734,6 +2734,77 @@ test_unattributed_attention_stays() {
   pass "top-level attention with no provider stays"
 }
 
+test_passed_reset_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/passed-reset/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/passed-reset/claude.json" \
+    "$(provider claude 0 "" all_models exhausted_now 2029-12-31T23:59:00Z)" \
+    "$(provider agy 20 "" model:gemini through_reset 2030-01-04T00:00:00Z)" \
+    "$(provider codex 49)"
+  jq '.generatedAt = "2029-12-31T23:46:40Z"' \
+    "$TMP_ROOT/passed-reset/claude.json" > "$TMP_ROOT/passed-reset/claude.json.tmp"
+  mv "$TMP_ROOT/passed-reset/claude.json.tmp" "$TMP_ROOT/passed-reset/claude.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/passed-reset/claude.json") || rc=$?
+  expect_code 0 "$rc" "claude-out passed reset: $out"
+  assert_contains "$out" "scenario=claude-out" "Claude at 0 still classifies claude-out"
+  assert_contains "$out" "why=reset-soon" "a reset 60 seconds before now stays reset-soon"
+  assert_not_contains "$out" "action=switch" "claude-out with a passed reset never switches"
+  rc=0
+  write_snap "$TMP_ROOT/passed-reset/gemini.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2029-12-31T23:59:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/passed-reset/gemini.json") || rc=$?
+  expect_code 0 "$rc" "gemini passed reset: $out"
+  assert_contains "$out" "why=reset-soon" "a Gemini row whose reset already passed stays reset-soon"
+  assert_not_contains "$out" "action=switch" "a Gemini row with a passed reset never switches"
+  pass "a reset that already passed stays why=reset-soon"
+}
+
+test_exhausted_gemini_is_not_fresh() {
+  local home out rc=0
+  home="$TMP_ROOT/exh-gemini/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/exh-gemini/unknown.json" \
+    "$(jq -cn '{
+      provider: "agy",
+      state: {status: "fresh", stale: false},
+      windows: [],
+      quotaSemantics: {status: "known", effectiveAvailability: [
+        {scope: "model:gemini-4-neon-high", status: "known",
+         effectivePercentRemaining: 90,
+         selection: {spendPriority: 0.9},
+         runway: {status: "through_reset", resetsAt: "2030-01-01T12:00:00Z"},
+         resetsAt: "2030-01-01T12:00:00Z"},
+        {scope: "model:gemini", status: "unknown",
+         runway: {status: "exhausted_now"}}
+      ]}
+    }')" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/exh-gemini/unknown.json") || rc=$?
+  expect_code 0 "$rc" "known 90 plus unknown exhausted: $out"
+  assert_not_contains "$out" "scenario=gemini-fresh" \
+    "an unknown exhausted_now Gemini row is not ignored next to a known 90 percent row"
+  assert_not_contains "$out" "action=switch" \
+    "known 90 plus unknown exhausted_now never switches"
+  rc=0
+  write_snap "$TMP_ROOT/exh-gemini/known.json" \
+    "$(provider agy 90 "" model:gemini exhausted_now 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/exh-gemini/known.json") || rc=$?
+  expect_code 0 "$rc" "known 90 exhausted_now: $out"
+  assert_not_contains "$out" "scenario=gemini-fresh" \
+    "a known 90 percent Gemini row with runway exhausted_now is not gemini-fresh"
+  assert_not_contains "$out" "action=switch" \
+    "a known exhausted_now Gemini row never switches"
+  pass "an exhausted Gemini row is not gemini-fresh"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -2825,4 +2896,6 @@ fm_test_run \
   test_json_missing_resets_at_stays \
   test_non_boolean_notsetup_stays_malformed \
   test_every_applicable_reset_is_judged \
-  test_unattributed_attention_stays
+  test_unattributed_attention_stays \
+  test_passed_reset_stays \
+  test_exhausted_gemini_is_not_fresh
