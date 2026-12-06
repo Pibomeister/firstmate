@@ -159,6 +159,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-quota-choose.sh`     | Choose the first candidate with known positive quota from an ordered harness:model list |
 | `fm-quota-reroute.sh`    | Name a quota-reroute pick for a usage-limited worker and check Claude-specific tooling |
 | `fm-quota-guard.sh`      | Check supervisor pools from one TOON snapshot with bounded history, or run the watchdog's account-aware night-window checks |
+| `fm-quota-alloc.sh`      | Recommend-only quota setup lines per seat from one snapshot, silent when config/quota-alloc.json is absent |
 | `fm-vendor-auth-probe.sh`| Run one hard-bounded, non-destructive authentication probe of a named vendor CLI and report the fact |
 | `fm-wake-drain.sh`       | Present and acknowledge the current actor's claimed wake rows alongside status, outcome-backstop, decision, divergence, supervision-host outcome, recovery, and supervision checks |
 | `fm-wake-grant.sh`       | Serialize Pi supervision-branch wake-row claim activation, publication, release, and deactivation |

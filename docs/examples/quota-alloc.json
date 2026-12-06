@@ -1,0 +1,27 @@
+{
+  "switchAwayPercent": 8,
+  "switchBackPercent": 25,
+  "minDwellSeconds": 7200,
+  "resetStaySeconds": 14400,
+  "setupSinceEpoch": 0,
+  "seats": {
+    "captain": {
+      "kind": "personal",
+      "harness": "agy",
+      "model": "gemini-4-neon-high"
+    },
+    "worker": {
+      "kind": "personal",
+      "harness": "codex",
+      "model": "gpt-6.2-sol"
+    },
+    "helper": {
+      "kind": "personal",
+      "harness": "droid",
+      "model": "glm-5.3-flash"
+    },
+    "reviewer": {
+      "kind": "personal"
+    }
+  }
+}

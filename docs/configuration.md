@@ -21,6 +21,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | One periodic report of disk, load, processes, working copies, and stale claims | [Host audit](#host-audit-confighost-audit) |
 | Restarting relays that go stale after a network daemon restart | [Relay guard](#relay-guard-configrelay-guard) |
 | Host identity, credential, and reachability probes for an outside watchdog | [Host-health probe](#host-health-probe) |
+| Recommend-only quota setup for each seat | [Quota allocation](#quota-allocation-configquota-allocjson) |
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
@@ -2684,6 +2685,9 @@ This single-provider table is separate from the frozen legacy mapping used by `f
 - Bootstrap reports unsupported harness/model/effort combinations as a `CREW_DISPATCH` diagnostic when they are visible in the file.
 
 See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a starting point to copy into local `config/crew-dispatch.json`; its Pi default declares the `claude` provider required for typed resolution of that Anthropic model.
+Quota setup scenarios reuse this file rather than a second profile schema.
+A rule whose `why` starts with `quota-alloc:<id>` is the worker list `bin/fm-quota-alloc.sh recommend` prints for that id.
+See [Quota allocation](#quota-allocation-configquota-allocjson) and [`docs/examples/crew-dispatch.quota-alloc.json`](examples/crew-dispatch.quota-alloc.json).
 
 **Validation and diagnostics**
 
@@ -3124,6 +3128,71 @@ Arm the check once per home with `bin/fm-usage-warner.sh arm`.
 That writes `state/usage-warner.check.sh` and binds its bytes with `bin/fm-check-register.sh`, so the existing watcher polls it on its normal cadence and turns a crossing into a `check:` wake; no separate schedule is involved.
 `arm` refuses on any platform other than macOS.
 `bin/fm-usage-warner.sh disarm` removes the shim, its trust binding, and the de-dupe record (`state/.usage-warner`).
+
+## Quota allocation (config/quota-alloc.json)
+
+`config/quota-alloc.json` is an optional local, gitignored file that opts this home into recommend-only quota setup classification.
+Absent, `bin/fm-quota-alloc.sh recommend` prints nothing and exits 0.
+Present, it prints one line per seat naming the allowance scenario and whether to stay or switch.
+It never writes state, never launches, never relaunches, and never calls handoff or failover.
+Copy [`docs/examples/quota-alloc.json`](examples/quota-alloc.json) into local `config/quota-alloc.json`.
+
+This section is the single owner of the canonical schema.
+`bin/fm-quota-alloc.sh` owns the live read, the printed line, and the classifier.
+Worker profile arrays for each scenario live in `config/crew-dispatch.json` using the existing rule shape.
+A rule whose `why` starts with `quota-alloc:<id>` is the worker list for that scenario.
+Copy [`docs/examples/crew-dispatch.quota-alloc.json`](examples/crew-dispatch.quota-alloc.json) beside the ordinary crew-dispatch example.
+Captain successor values stay in [`config/supervisor-failover-candidates`](#supervisor-failover).
+Reviewer values stay in [`config/merge-review`](#merge-review-configmerge-review).
+Recommend may print those files' current values.
+It does not edit them.
+
+```json
+{
+  "switchAwayPercent": 8,
+  "switchBackPercent": 25,
+  "minDwellSeconds": 7200,
+  "resetStaySeconds": 14400,
+  "setupSinceEpoch": 0,
+  "seats": {
+    "captain": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "worker": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "helper": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "codex-home": { "kind": "client", "projects": ["<project-id>"] }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `switchAwayPercent` | Leave the current scenario when its known remaining is at or below this percent. |
+| `switchBackPercent` | Enter that scenario only when known remaining is at or above this percent. |
+| `minDwellSeconds` | Stay while the current setup is younger than this, measured from `setupSinceEpoch`. |
+| `resetStaySeconds` | Stay instead of switching away when the limiting window resets within this many seconds and is not exhausted now. |
+| `setupSinceEpoch` | Optional Unix epoch when the current setup started. Omit it to treat dwell as already elapsed. |
+| `seats` | Captain-authored map. `kind` is `personal` or `client`. Optional `harness` and `model` are the current setup `from` values. A `client` seat may list `projects` it may run. |
+
+`switchAwayPercent` must be less than `switchBackPercent`.
+That gap is the hysteresis band.
+A remaining value inside the band does not flip either way.
+
+The first worked case is FM-GEMINI-1224.
+`gemini-fresh` means a fresh AGY Gemini row at or above `switchBackPercent`.
+Captains on that scenario use AGY `gemini-4-neon-high`.
+Workers use Codex `gpt-6.2-sol`, then Droid.
+Helper uses Droid `glm-5.3-flash`.
+Droid remains crew and scout only.
+`claude-out` means every Claude row's `all_models` remaining is 0 or `exhausted_now` on fresh data, and `gemini-fresh` did not match.
+
+A client seat is recommended only when `recommend --project <id>` names one of that seat's `projects`.
+The command never infers client status from a path, a pane, or `/status`.
+Untagged Codex stays personal.
+
+Stale or unknown data means `action=stay`.
+That includes `state.stale`, a `state.status` other than `fresh`, attention kinds `stale`, `headroom_unknown`, or `auth_required`, a `keychain_prompt_required` detail, a missing provider row, and a malformed snapshot.
+Production reads use `quota-axi --json --no-credential-refresh` and never `--allow-keychain-prompt`.
+
+Run `FM_HOME=<home> bin/fm-quota-alloc.sh recommend` or pass `--snapshot FILE` with a captured quota-axi TOON or JSON document.
 
 ## Mail plane (.env)
 
