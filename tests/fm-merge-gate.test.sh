@@ -1473,11 +1473,15 @@ test_round2_and_deferred_hardening_guards() {
 
   # R2-SEC-4: concatenated multi-object config or merge record refuses
   dir=$(make_case multi-object-config)
-  cat "$dir/home/config/merge-gate.json" >> "$dir/home/config/merge-gate.json"
+  cp "$dir/home/config/merge-gate.json" "$dir/cfg.dup"
+  cat "$dir/cfg.dup" >> "$dir/home/config/merge-gate.json"
+  rm -f "$dir/cfg.dup"
   expect_refusal "$dir" 'concatenated multi-object config' 'invalid merge-gate config'
 
   dir=$(make_case multi-object-record)
-  cat "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" >> "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  cp "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" "$dir/rec.dup"
+  cat "$dir/rec.dup" >> "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  rm -f "$dir/rec.dup"
   expect_refusal "$dir" 'concatenated multi-object merge record' 'invalid merge record'
 
   # R2-SEC-5: duplicate non-running ci row refuses
