@@ -442,16 +442,20 @@ fm_warm_compact_actor_authorized() {
 # fm_warm_compact_act_lock <state-dir>: mkdir-exclusive lock around one act.
 # A lock whose pid is not alive is taken over at once. An empty or unreadable
 # pid is taken over only when the lock directory is older than a few seconds.
-# Takeover moves the stale directory aside; only the process that wins that
-# rename, then mkdir, proceeds. Under FM_TEST_SEAM=1,
-# FM_WARM_COMPACT_ACT_LOCK_GATE names a directory: takeover writes ready.$$
+# Holder identity is ${BASHPID:-$$}: a backgrounded function shares $$ with
+# its parent, so $$ cannot tell two racers apart. After moving a stale dir
+# aside, takeover proceeds only when that dir still holds the pid judged
+# stale (still empty for the aged-empty case); otherwise it puts the dir
+# back when the lock path is vacant and reports locked. Under FM_TEST_SEAM=1,
+# FM_WARM_COMPACT_ACT_LOCK_GATE names a directory: takeover writes ready.<holder>
 # there and waits for go before the move, so a test can prove one winner.
 fm_warm_compact_act_lock() {
-  local dir=$1/.warm-compact-act.lock pid mtime now stale
+  local dir=$1/.warm-compact-act.lock pid mtime now stale seen holder
+  holder=${BASHPID:-$$}
   [ -n "$1" ] && [ "$1" != /nonexistent ] || return 1
   mkdir -p "$1" || return 1
   if mkdir "$dir" 2>/dev/null; then
-    printf '%s\n' $$ > "$dir/pid"
+    printf '%s\n' "$holder" > "$dir/pid"
     return 0
   fi
   pid=$(cat "$dir/pid" 2>/dev/null || true)
@@ -472,30 +476,45 @@ fm_warm_compact_act_lock() {
   esac
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WARM_COMPACT_ACT_LOCK_GATE:-}" ]; then
     mkdir -p "$FM_WARM_COMPACT_ACT_LOCK_GATE" || return 1
-    : > "$FM_WARM_COMPACT_ACT_LOCK_GATE/ready.${BASHPID:-$$}"
+    : > "$FM_WARM_COMPACT_ACT_LOCK_GATE/ready.$holder"
     while [ ! -e "$FM_WARM_COMPACT_ACT_LOCK_GATE/go" ]; do
       sleep 0.02
     done
   fi
-  stale=$1/.warm-compact-act.lock.stale.${BASHPID:-$$}
+  stale=$1/.warm-compact-act.lock.stale.$holder
   if ! mv "$dir" "$stale" 2>/dev/null; then
+    return 1
+  fi
+  seen=$(cat "$stale/pid" 2>/dev/null || true)
+  if [ "$seen" != "$pid" ]; then
+    if [ ! -e "$dir" ]; then
+      mv "$stale" "$dir" 2>/dev/null || true
+    fi
     return 1
   fi
   rm -rf "$stale"
   if ! mkdir "$dir" 2>/dev/null; then
     return 1
   fi
-  printf '%s\n' $$ > "$dir/pid"
+  printf '%s\n' "$holder" > "$dir/pid"
 }
 
-# fm_warm_compact_act_unlock <state-dir>
+# fm_warm_compact_act_unlock <state-dir>: remove the lock only when its pid
+# file still names this holder (${BASHPID:-$$}).
 fm_warm_compact_act_unlock() {
+  local dir holder seen
   [ -n "$1" ] && [ "$1" != /nonexistent ] || return 0
-  rm -rf "$1/.warm-compact-act.lock"
+  dir=$1/.warm-compact-act.lock
+  holder=${BASHPID:-$$}
+  seen=$(cat "$dir/pid" 2>/dev/null || true)
+  if [ "$seen" = "$holder" ]; then
+    rm -rf "$dir"
+  fi
 }
 
 # fm_warm_compact_run_compact <backend> <target> <state-dir> <stamp>
-# prints sent|failed|locked|episode. Marks the episode on sent or failed.
+# prints sent|failed|locked|episode. Marks the episode after taking the lock
+# and before typing /compact so a crash or failed send skips only this episode.
 # Rechecks the episode mark after taking the lock so a concurrent winner is
 # not followed by a second /compact.
 fm_warm_compact_run_compact() {
@@ -509,12 +528,14 @@ fm_warm_compact_run_compact() {
     printf 'episode\n'
     return 0
   fi
+  if [ -n "$stamp" ]; then
+    fm_warm_compact_episode_mark "$state" "$stamp" || true
+  fi
   if [ "$(fm_backend_send_text_submit "$backend" "$target" /compact 3 0.4 0.4 2>/dev/null)" = empty ]; then
     result=sent
   else
     result=failed
   fi
-  fm_warm_compact_note_attempt "$state" "$stamp" "$result"
   fm_warm_compact_act_unlock "$state"
   printf '%s\n' "$result"
 }

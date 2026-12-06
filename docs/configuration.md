@@ -504,7 +504,7 @@ A session is due when all of these hold:
 - Its context is at least `min-context-tokens`.
 - It was not already compacted in this idle episode.
   The host remembers a primary compaction for one park.
-  `bin/fm-warm-compact.sh` records one attempt per transcript timestamp in `state/.warm-compact-episode`, so a second run in the same episode is a no-op.
+  `bin/fm-warm-compact.sh` records one attempt per transcript timestamp in `state/.warm-compact-episode` before it types `/compact`, so a crash or failed send after that mark skips only this episode.
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
