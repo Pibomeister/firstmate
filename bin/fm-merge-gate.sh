@@ -22,8 +22,8 @@
 # repro_exit_code=0 and verify_exit_code=0; appended retry objects refuse.
 # When merge-gate.json configures verification_proof (mode runner-attestation,
 # ak-gate, or both, with a supervisor-private state_dir disjoint from
-# $FM_HOME/data, $FM_HOME/state, and project_dir, optional check name, and
-# default require_protected_bubblewrap=true), the merge record must also bind
+# $FM_HOME/data, $FM_HOME/state, and project_dir, optional check name, optional
+# ak_gate_sha256 pin, and default require_protected_bubblewrap=true), the merge record must also bind
 # proof_attestation and proof_attestation_sha256 (for runner-attestation/both)
 # and/or proof_run_id (for ak-gate/both). Protected bubblewrap requires
 # runner-attestation or both mode because AgentKit DecisionRecord JSON does
@@ -114,26 +114,30 @@ command -v sqlite3 >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || refu
 CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX" 2>/dev/null) || refuse 'merge-gate config snapshot unavailable'
 VERIFY_READ=
 RECORD_READ=
-trap 'rm -f "$CONFIG_READ" "$VERIFY_READ" "$RECORD_READ"' EXIT
+ATTEMPT_FILE=
+trap 'rm -f "$CONFIG_READ" "$VERIFY_READ" "$RECORD_READ" "$ATTEMPT_FILE"' EXIT
 cp "$CONFIG" "$CONFIG_READ" 2>/dev/null || refuse 'merge-gate config unreadable'
 CONFIG_HASH=$(shasum -a 256 "$CONFIG_READ" 2>/dev/null | awk '{print $1}') || refuse 'merge-gate config unreadable'
 [ "$(shasum -a 256 "$CONFIG" 2>/dev/null | awk '{print $1}')" = "$CONFIG_HASH" ] || refuse 'merge-gate config changed during gate'
-jq -e '
-  .schema == "fm-merge-gate-config.v1" and
-  (.repository | type == "string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) and
-  (.ticket_prefix | type == "string" and test("^[A-Z][A-Z0-9]*$")) and
-  (.base_branch | type == "string" and test("^[A-Za-z0-9._/-]+$")) and
-  (.closing_keyword | type == "string" and test("^[A-Za-z]+$")) and
-  (.check_app_id | type == "number" and . == floor and . > 0) and
-  (.checks | type == "array" and length > 0 and all(type == "string" and length > 0)) and
-  (.red_paths | type == "array" and length > 0 and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
-  (.allowed_paths | type == "array" and length > 0 and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
-  (.green_max_lines | type == "number" and . == floor and . > 0 and . <= 400) and
-  (.green_max_files | type == "number" and . == floor and . > 0 and . <= 10) and
-  (.yellow_max_lines | type == "number" and . == floor and . > 0 and . <= 100) and
-  (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3)
+jq -e -s '
+  length == 1 and (.[0] |
+    type == "object" and
+    .schema == "fm-merge-gate-config.v1" and
+    (.repository | type == "string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) and
+    (.ticket_prefix | type == "string" and test("^[A-Z][A-Z0-9]*$")) and
+    (.base_branch | type == "string" and test("^[A-Za-z0-9._/-]+$")) and
+    (.closing_keyword | type == "string" and test("^[A-Za-z]+$")) and
+    (.check_app_id | type == "number" and . == floor and . > 0) and
+    (.checks | type == "array" and length > 0 and all(type == "string" and length > 0)) and
+    (.red_paths | type == "array" and length > 0 and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
+    (.allowed_paths | type == "array" and length > 0 and all(type == "string" and length > 0) and all(. as $re | try ("x" | test($re) | type == "boolean") catch false)) and
+    (.green_max_lines | type == "number" and . == floor and . > 0 and . <= 400) and
+    (.green_max_files | type == "number" and . == floor and . > 0 and . <= 10) and
+    (.yellow_max_lines | type == "number" and . == floor and . > 0 and . <= 100) and
+    (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3))
 ' "$CONFIG_READ" >/dev/null 2>&1 || refuse 'invalid merge-gate config'
 fm_merge_gate_validate_proof_config "$CONFIG_READ" "$FM_HOME" || refuse "$(fm_merge_gate_error)"
+PROOF_GATE_HASH=$FM_MERGE_GATE_PROOF_AK_GATE_SHA256
 REPO=$(jq -r .repository "$CONFIG_READ")
 PR_OWNER=${REPO%%/*}
 PR_REPO=${REPO#*/}
@@ -147,7 +151,7 @@ case "$PR_URL" in "$PR_PREFIX"*) PR_NUMBER=${PR_URL#"$PR_PREFIX"} ;; *) refuse '
 [ -x "$SCRIPT_DIR/fm-merge-review.sh" ] || refuse 'merge-review command unavailable'
 [ -x "$SCRIPT_DIR/fm-pr-merge.sh" ] || refuse 'pinned merge command unavailable'
 
-for d in "$FM_HOME/state" "$FM_HOME/data/bug-bot" "$HANDOFF" "$HANDOFF/merge"; do
+for d in "$FM_HOME/state" "$FM_HOME/data" "$FM_HOME/data/bug-bot" "$HANDOFF" "$HANDOFF/merge"; do
   [ ! -L "$d" ] || refuse 'symlinked handoff or state directory'
 done
 switch_path="$HANDOFF/automerge"
@@ -159,19 +163,21 @@ switch=$FM_MERGE_GATE_SWITCH
 RECORD_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-record.XXXXXX" 2>/dev/null) || refuse 'merge record snapshot unavailable'
 cp "$record_path" "$RECORD_READ" 2>/dev/null || refuse 'merge record unreadable'
 record_hash=$(shasum -a 256 "$RECORD_READ" 2>/dev/null | awk '{print $1}') || refuse 'merge record unreadable'
-jq -e --arg url "$PR_URL" '
-  .schema == "fm-merge-gate.v1" and
-  .pr_url == $url and
-  (.task_id | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]*$")) and
-  (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and
-  (.intake_class | IN("green", "yellow", "red")) and
-  (.final_class | IN("green", "yellow", "red")) and
-  (.stop | type == "boolean") and
-  (.red_reasons | type == "array") and
-  (.pipeline_run | type == "string" and test("^[A-Za-z0-9-]+$")) and
-  (.verify_head | type == "string") and
-  (.verify_receipt | type == "string") and
-  (.verify_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+jq -e -s --arg url "$PR_URL" '
+  length == 1 and (.[0] |
+    type == "object" and
+    .schema == "fm-merge-gate.v1" and
+    .pr_url == $url and
+    (.task_id | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]*$")) and
+    (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and
+    (.intake_class | IN("green", "yellow", "red")) and
+    (.final_class | IN("green", "yellow", "red")) and
+    (.stop | type == "boolean") and
+    (.red_reasons | type == "array") and
+    (.pipeline_run | type == "string" and test("^[A-Za-z0-9-]+$")) and
+    (.verify_head | type == "string") and
+    (.verify_receipt | type == "string") and
+    (.verify_sha256 | type == "string" and test("^[0-9a-f]{64}$")))
 ' "$RECORD_READ" >/dev/null 2>&1 || refuse 'invalid merge record'
 TASK_ID=$(jq -r .task_id "$RECORD_READ")
 HEAD=$(jq -r .head_sha "$RECORD_READ")
@@ -195,6 +201,7 @@ VERIFY_FILE=$(jq -r .verify_receipt "$RECORD_READ")
 case "$VERIFY_FILE" in *"/../"* | *"/./"* | *$'\n'*) refuse 'unsafe verify receipt path' ;; esac
 case "$VERIFY_FILE" in "$FM_HOME/data/$TASK_ID/"*) ;; *) refuse 'verify receipt outside task data' ;; esac
 [ -f "$VERIFY_FILE" ] && [ ! -L "$VERIFY_FILE" ] || refuse 'missing verify receipt'
+[ -d "$FM_HOME/data/$TASK_ID" ] && [ ! -L "$FM_HOME/data/$TASK_ID" ] || refuse 'task data unreadable'
 TASK_DATA_REAL=$(cd -P "$FM_HOME/data/$TASK_ID" 2>/dev/null && pwd -P) || refuse 'task data unreadable'
 VERIFY_DIR_REAL=$(cd -P "$(dirname "$VERIFY_FILE")" 2>/dev/null && pwd -P) || refuse 'verify receipt directory unreadable'
 case "$VERIFY_DIR_REAL" in "$TASK_DATA_REAL" | "$TASK_DATA_REAL"/*) ;; *) refuse 'verify receipt outside task data' ;; esac
@@ -299,8 +306,8 @@ files=$(printf '%s' "$comparison" | jq -c .files) || refuse 'pinned comparison f
 encoded_files=$(printf '%s' "$files" | jq -r '.[] | @base64') || refuse 'pinned comparison files unreadable'
 inspected=0
 sql_separator='([[:space:]]|/\*[^*]*\*+([^/*][^*]*\*+)*/)+'
-sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'FROM|DROP'"$sql_separator"'(TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW|MATERIALIZED'"$sql_separator"'VIEW))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`]?[[:alpha:]_])'
-sql_alter_drop_pattern='(^|[^[:alnum:]_])ALTER'"$sql_separator"'TABLE'"$sql_separator"'[^;]*'"$sql_separator"'DROP'"$sql_separator"'(COLUMN'"$sql_separator"')?["`]?[[:alpha:]_]'
+sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'(((LOW_PRIORITY|QUICK|IGNORE)|[[:alpha:]_][[:alnum:]_$.]*)'"$sql_separator"')*FROM|DROP'"$sql_separator"'((TEMPORARY'"$sql_separator"')?TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW|MATERIALIZED'"$sql_separator"'VIEW|POLICY|TRIGGER|FUNCTION|ROLE|OWNED))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`\[]?[[:alpha:]_])'
+sql_alter_drop_pattern='(^|[^[:alnum:]_])ALTER'"$sql_separator"'TABLE'"$sql_separator"'[^;]*'"$sql_separator"'DROP'"$sql_separator"'(COLUMN'"$sql_separator"')?["`\[]?[[:alpha:]_]'
 while IFS= read -r encoded; do
   item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
   printf '%s' "$item" | jq -e '.filename | type == "string" and (test("[[:cntrl:]]") | not)' >/dev/null 2>&1 || refuse 'unsafe changed path'
@@ -372,8 +379,9 @@ read_live_base_tip
 fm_merge_gate_pre_submit "$switch_path" "$switch" "$CONFIG" "$CONFIG_HASH" \
   "$record_path" "$record_hash" "$VERIFY_FILE" "$VERIFY_HASH" "$REPO" \
   "$PR_NUMBER" "$HEAD" "$NM_DB" "$RUN_ID" "$TASK_BRANCH" "$PR_URL" \
-  "$PROOF_FILE" "$PROOF_HASH" "$PROOF_RUN_ID" "$FM_HOME" \
+  "$PROOF_FILE" "$PROOF_HASH" "$PROOF_RUN_ID" "$FM_HOME" "$PROOF_GATE_HASH" \
   || refuse "$(fm_merge_gate_error)"
+ATTEMPT_FILE=$(mktemp "${TMPDIR:-/tmp}/fm-merge-attempt.XXXXXX" 2>/dev/null) || refuse 'merge attempt marker unavailable'
 merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
@@ -381,13 +389,15 @@ merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPEC
   FM_PR_MERGE_AUTOMERGE_VERIFY_FILE="$VERIFY_FILE" FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256="$VERIFY_HASH" \
   FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$PROOF_FILE" FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$PROOF_HASH" \
   FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID="$PROOF_RUN_ID" \
+  FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$PROOF_GATE_HASH" \
+  FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE="$ATTEMPT_FILE" \
   FM_PR_MERGE_AUTOMERGE_BASE_BRANCH="$BASE_BRANCH" FM_PR_MERGE_AUTOMERGE_BASE_SHA="$BASE_SHA" \
   FM_PR_MERGE_AUTOMERGE_RUN_ID="$RUN_ID" FM_PR_MERGE_AUTOMERGE_TASK_BRANCH="$TASK_BRANCH" \
   "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>&1) || merge_status=$?
 readback="the merge command for $PR_URL failed, but the pull request reads back as state="
 rest_readable=false
 if [ "$merge_status" -ne 0 ]; then
-  grep -Fqx 'fm-pr-merge: forge submission attempted' <<< "$merged" \
+  [ -f "$ATTEMPT_FILE" ] && [ ! -L "$ATTEMPT_FILE" ] && [ "$(cat "$ATTEMPT_FILE" 2>/dev/null)" = attempted ] \
     || refuse 'pinned merge command refused before submission'
   if outcome_pr=$(api_read "$PR_API"); then
     rest_readable=true

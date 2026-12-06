@@ -233,14 +233,18 @@
 # SHA-256 (FM_PR_MERGE_AUTOMERGE_VERIFY_FILE,
 # FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256), the expected base branch and SHA,
 # the bound no-mistakes run and task branch, and when merge-gate.json enables
-# verification_proof, the proof attestation path/hash and/or AgentKit run ID
-# (FM_PR_MERGE_AUTOMERGE_PROOF_FILE, FM_PR_MERGE_AUTOMERGE_PROOF_SHA256,
-# FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID). For that caller only, GH_HOST
-# is pinned to github.com (non-GitHub URLs refuse) and
+# verification_proof, the proof attestation path/hash, AgentKit run ID, and
+# pinned gate SHA-256 (FM_PR_MERGE_AUTOMERGE_PROOF_FILE,
+# FM_PR_MERGE_AUTOMERGE_PROOF_SHA256, FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID,
+# FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256), plus an optional private attempt
+# marker file (FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE). For that caller only,
+# GH_HOST is pinned to github.com (non-GitHub URLs refuse) and
 # bin/fm-merge-gate-preconditions.sh rechecks the bound evidence (including
-# verification_proof) immediately before forge submission. An exact attempt
-# marker distinguishes a pre-submission refusal from an uncertain forge outcome.
-# After a confirmed merge it checks the landed head; remote APIs still race.
+# verification_proof) immediately before forge submission. Writing the private
+# attempt marker file (alongside the stderr attempt line) distinguishes a
+# pre-submission refusal from an uncertain forge outcome without trusting forge
+# stderr. After a confirmed merge it checks the landed head; remote APIs still
+# race.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
@@ -2056,6 +2060,11 @@ case "$PROVIDER" in
           ;;
         *) echo 'error: bug-bot merge record path is invalid' >&2; exit 1 ;;
       esac
+      if [ ! -d "$FM_HOME/data" ] || [ -L "$FM_HOME/data" ] \
+        || [ ! -d "$FM_HOME/data/$ID" ] || [ -L "$FM_HOME/data/$ID" ]; then
+        echo 'error: bug-bot task data directory is missing or symlink' >&2
+        exit 1
+      fi
       fm_merge_gate_path_safe_abs "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" \
         || { echo 'error: bug-bot verify receipt path is invalid' >&2; exit 1; }
       case "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" in
@@ -2093,7 +2102,8 @@ case "$PROVIDER" in
         "$PR_OWNER/$PR_REPO" "$PR_NUMBER" "$FM_PR_MERGE_HEAD" "$nm_db" \
         "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" "$URL" \
         "${FM_PR_MERGE_AUTOMERGE_PROOF_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_SHA256:-}" \
-        "${FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID:-}" "$FM_HOME"; then
+        "${FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID:-}" "$FM_HOME" \
+        "${FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256:-}"; then
         case "$(fm_merge_gate_error)" in
           automerge*) echo 'error: bug-bot automerge switch changed before forge submission' >&2 ;;
           'merge-gate config changed before merge') echo 'error: bug-bot merge config changed before forge submission' >&2 ;;
@@ -2105,6 +2115,14 @@ case "$PROVIDER" in
     fi
     merge_status=0
     if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ]; then
+      if [ -n "${FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE:-}" ]; then
+        if [ ! -f "$FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE" ] || [ -L "$FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE" ]; then
+          echo 'error: bug-bot automerge attempt marker is invalid' >&2
+          exit 1
+        fi
+        printf 'attempted\n' > "$FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE" \
+          || { echo 'error: bug-bot automerge attempt marker unreadable' >&2; exit 1; }
+      fi
       printf 'fm-pr-merge: forge submission attempted\n' >&2
     fi
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
