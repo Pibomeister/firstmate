@@ -83,6 +83,7 @@ config/watch.env     optional home-local watcher tuning as exported shell assign
 config/supervisor-failover-candidates  optional captain-declared comparable supervisor models, one <harness>:<model> per line in preference order, read by bin/fm-supervisor-failover.sh; LOCAL, gitignored, and not inherited; see docs/configuration.md "Supervisor failover"
 config/usage-warner  optional Claude usage-window thresholds for the opt-in macOS threshold warner armed with bin/fm-usage-warner.sh; LOCAL, gitignored, and NOT inherited by secondmate homes; see docs/configuration.md "Local Claude usage warner"
 config/board     optional private Vercel Board endpoint, profile, and dispatch-record=on opt-in; LOCAL, gitignored; see docs/configuration.md "Watch a Vercel Board channel or thread"
+config/quota-alloc.json  optional recommend-only quota setup thresholds, dwell, reset-stay, and captain-authored seat tags; LOCAL, gitignored, and NOT inherited by secondmate homes; absent keeps bin/fm-quota-alloc.sh silent; see docs/configuration.md "Quota allocation"
 config/x-mode.env    generated Relay watcher cadence; LOCAL, gitignored; source before arming watcher when present
 data/                personal fleet records; LOCAL, gitignored as a whole
   backlog.md         task queue, dependencies, history
