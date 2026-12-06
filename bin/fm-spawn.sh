@@ -5081,6 +5081,13 @@ if [ "$KIND" = secondmate ]; then
     exit 1
   }
   PROJ_ABS=$(validate_firstmate_home_for_spawn "$ID" "$FIRSTMATE_HOME")
+  if fm_worktrunk_managed_path "$PROJ_ABS" ||
+    { [ "$RELAUNCH" -eq 1 ] && [ "$(fm_meta_get "$RELAUNCH_META" worktree_allocator)" = worktrunk ]; }; then
+    fm_worktrunk_require_owner "$FM_ROOT" "$PROJ_ABS" "$ID" "$FM_HOME" || {
+      echo "error: cannot verify Worktrunk ownership for $ID at $PROJ_ABS; refusing to launch" >&2
+      exit 1
+    }
+  fi
   if [ -e "$DATA/secondmates.md" ] || [ -L "$DATA/secondmates.md" ]; then
     if ! secondmate_registry_validate_bindings "$DATA/secondmates.md" resolve_path "$ID" "$FIRSTMATE_HOME"; then
       echo "error: $SECONDMATE_REGISTRY_ERROR" >&2
@@ -5210,12 +5217,6 @@ if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] &&
     fm_worktrunk_managed_path "$RELAUNCH_WT"; }; then
   fm_worktrunk_require_owner "$PROJ_ABS" "$RELAUNCH_WT" "$ID" "$FM_HOME" || {
     echo "error: cannot verify Worktrunk ownership for $ID at $RELAUNCH_WT; refusing to relaunch" >&2
-    exit 1
-  }
-fi
-if [ "$KIND" = secondmate ] && fm_worktrunk_managed_path "$PROJ_ABS"; then
-  fm_worktrunk_require_owner "$FM_ROOT" "$PROJ_ABS" "$ID" "$FM_HOME" || {
-    echo "error: cannot verify Worktrunk ownership for $ID at $PROJ_ABS; refusing to launch" >&2
     exit 1
   }
 fi

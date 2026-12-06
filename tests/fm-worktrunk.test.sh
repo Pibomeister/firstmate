@@ -197,3 +197,16 @@ test ! -e "$failed_copy"
 test "$(git -C "$project" show refs/wt-backup/HEAD:draft)" = 'worker draft'
 test ! -e "$FM_HOME/state/unexpected-treehouse"
 pass "Worktrunk spawn, relaunch, teardown, and ambiguous delivery preserve task custody"
+
+git clone --quiet --shared "$ROOT" "$LAB/firstmate-code"
+other_copy=$(fm_worktrunk_allocate "$LAB/firstmate-code" worker "$FM_HOME")
+if FM_ROOT_OVERRIDE="$LAB/firstmate-code" FM_SECONDMATE_CHARTER='Fixture mate' \
+  FM_SECONDMATE_SCOPE='Fixture scope' "$ROOT/bin/fm-home-seed.sh" fixture-mate "$other_copy" --no-projects \
+  > "$LAB/seed-refusal" 2>&1; then
+  fail "secondmate seed accepted another task's checkout"
+fi
+grep -F 'cannot verify Worktrunk home ownership' "$LAB/seed-refusal"
+test ! -e "$other_copy/.fm-secondmate-home"
+test ! -e "$FM_HOME/data/secondmates.md"
+fm_worktrunk_remove "$LAB/firstmate-code" "$other_copy" worker "$FM_HOME"
+pass "Worktrunk secondmate seed refuses to adopt a worker's checkout"

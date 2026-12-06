@@ -4,13 +4,12 @@
 # Usage:
 #   fm-home-seed.sh <id> <home|-> {<project>...|--no-projects}
 #       Provision <home> as an isolated firstmate home. If <home> is "-", acquire
-#       a fresh firstmate worktree via "treehouse get --lease", which durably
-#       leases the worktree under the secondmate <id> so the home survives with
-#       no live process and is never recycled until the lease is released with
-#       "treehouse return". A requested home of "-" or a path that does not exist
-#       yet is refused before that lease or clone when bin/fm-disk-alarm.sh --gate
-#       lane refuses, so neither treehouse get nor git clone runs. An existing
-#       home is not gated. bin/fm-disk-alarm.sh owns that reading. Projects are cloned
+#       a fresh firstmate worktree through the configured allocator.
+#       The allocation survives with no live process until teardown releases it.
+#       A requested home of "-" or a path that does not exist yet is refused
+#       before allocation or clone when bin/fm-disk-alarm.sh --gate lane refuses.
+#       An existing home is not gated. bin/fm-disk-alarm.sh owns that reading.
+#       Projects are cloned
 #       from the active home into the secondmate home's projects/ directory.
 #       That project list is non-exclusive provisioning data. Pass --no-projects
 #       instead of a project list to seed a project-less home for a domain whose
@@ -23,8 +22,8 @@
 #       the .fm-secondmate-home identity marker, and data/secondmates.md is updated.
 #       Seeding is transactional: on validation, clone, init, or registry failure,
 #       generated briefs, new homes, new project clones, and registry edits are
-#       rolled back. Treehouse-acquired homes are returned only when the rollback
-#       target is safe; a failed return warns because the lease may still be held.
+#       rolled back. Allocated homes are released only when the rollback target
+#       is safe; a failed release warns and leaves the home for inspection.
 #       Set FM_SECONDMATE_CHARTER='<charter>' to seed from inline charter text
 #       when no filled charter brief exists. Set FM_SECONDMATE_SCOPE='<scope>'
 #       to override the registry routing scope. Otherwise the registry summary
@@ -921,6 +920,12 @@ seed_home() {
     requested_abs=$(abs_path_for_new "$requested_home")
     refuse_active_home_path "$requested_abs" || return 1
     validate_home_assignment "$id" "$requested_abs" || return 1
+    if fm_worktrunk_managed_path "$requested_abs" &&
+      { [ ! -f "$requested_abs/$SUB_HOME_MARKER" ] ||
+        ! fm_worktrunk_require_owner "$FM_ROOT" "$requested_abs" "$id" "$FM_HOME"; }; then
+      echo "error: cannot verify Worktrunk home ownership for $id at $requested_abs; refusing to seed" >&2
+      return 1
+    fi
     if [ ! -e "$requested_abs" ]; then
       "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || return 1
     fi
