@@ -3159,7 +3159,7 @@ It does not edit them.
     "captain": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
     "worker": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
     "helper": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
-    "codex-home": { "kind": "client", "projects": ["<project-id>"] }
+    "codex-home": { "kind": "client", "harness": "codex", "projects": ["<project-id>"] }
   }
 }
 ```
@@ -3171,12 +3171,14 @@ It does not edit them.
 | `minDwellSeconds` | Stay while the current setup is younger than this, measured from `setupSinceEpoch`. |
 | `resetStaySeconds` | Stay instead of switching when the limiting window resets within this many seconds and is not exhausted now. This bound applies to every switch. |
 | `setupSinceEpoch` | Optional Unix epoch when the current setup started. Omit it to treat dwell as unknown. Any would-be switch stays with `why=dwell-unknown`, and the command still prints lines. |
-| `seats` | Captain-authored map. `kind` is `personal` or `client`. Optional `harness` and `model` are the current setup `from` values. A `client` seat may list `projects` it may run. |
+| `seats` | Captain-authored map. `kind` is `personal` or `client`. Optional `harness` and `model` are the current setup `from` values. A `client` seat requires `harness` (or a map key that is itself a harness name). A `client` seat may list `projects` it may run. |
 
 `switchAwayPercent` and `switchBackPercent` are percents from 0 to 100, and the away value must be less than the back value.
 That gap is the hysteresis band.
 A remaining value inside the band does not flip either way.
 Optional `harness` and `model` values must be strings.
+A `kind=client` seat requires a resolvable `harness`: the `harness` field, else a map key that is a harness name.
+Without one, recommend prints `warn seat=<key> why=client-seat-no-harness` and treats that seat as matching every target harness.
 Optional `seats.*.projects` must be an array of strings.
 A string there is invalid config.
 

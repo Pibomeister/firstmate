@@ -21,6 +21,11 @@
     },
     "reviewer": {
       "kind": "personal"
+    },
+    "codex-home": {
+      "kind": "client",
+      "harness": "codex",
+      "projects": ["<project-id>"]
     }
   }
 }

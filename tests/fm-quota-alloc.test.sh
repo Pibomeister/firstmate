@@ -660,7 +660,7 @@ test_quota_semantics_partial_stays() {
 }
 
 test_live_read_closes_stdin() {
-  local home fakebin out rc=0 stdin
+  local home fakebin out rc=0
   home="$TMP_ROOT/live-stdin/home"
   fakebin="$TMP_ROOT/live-stdin/fakebin"
   write_alloc "$home" agy gemini-4-neon-high
@@ -669,7 +669,7 @@ test_live_read_closes_stdin() {
   write_snap "$TMP_ROOT/live-stdin/snap.json" "$(provider agy 95 "" model:gemini)"
   cat > "$fakebin/quota-axi" <<SH
 #!/usr/bin/env bash
-readlink /proc/self/fd/0 > '$TMP_ROOT/live-stdin/stdin'
+cat > '$TMP_ROOT/live-stdin/stdin'
 cat '$TMP_ROOT/live-stdin/snap.json'
 SH
   chmod +x "$fakebin/quota-axi"
@@ -677,8 +677,8 @@ SH
     FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
     "$TOOL" recommend) || rc=$?
   expect_code 0 "$rc" "live stdin: $out"
-  stdin=$(cat "$TMP_ROOT/live-stdin/stdin" 2>/dev/null || true)
-  [ "$stdin" = "/dev/null" ] || fail "live quota-axi stdin must be /dev/null, got: $stdin"
+  [ -f "$TMP_ROOT/live-stdin/stdin" ] || fail "live quota-axi did not capture stdin"
+  [ ! -s "$TMP_ROOT/live-stdin/stdin" ] || fail "live quota-axi stdin must be empty, got: $(cat "$TMP_ROOT/live-stdin/stdin")"
   pass "live quota-axi read closes stdin"
 }
 
@@ -727,6 +727,31 @@ test_malformed_snapshot_prints_the_normal_seat_set() {
   seats_bad=$(seats_of "$out_bad")
   [ "$seats_ok" = "$seats_bad" ] || fail "malformed seat set '$seats_bad' != normal '$seats_ok'"
   pass "malformed snapshot prints the same seat set as the normal path"
+}
+
+test_client_seat_without_harness_blocks() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/client-no-harness/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "codex-home": {kind: "client", projects: ["acme"]}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/client-no-harness/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/client-no-harness/snap.json") || rc=$?
+  expect_code 0 "$rc" "client seat without harness: $out"
+  assert_contains "$out" "warn seat=codex-home why=client-seat-no-harness" \
+    "unresolved client harness is flagged"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=client-seat" \
+    "unresolved client seat blocks a switch onto a harness it might own"
+  assert_not_contains "$out" "action=switch" "unresolved client harness never switches"
+  pass "client seat without a resolvable harness blocks every target"
 }
 
 test_revert_proof_gemini_fresh_anchor() {
@@ -1153,7 +1178,7 @@ test_revert_proof_live_stdin() {
   write_snap "$TMP_ROOT/rp-live-stdin/snap.json" "$(provider agy 95 "" model:gemini)"
   cat > "$fakebin/quota-axi" <<SH
 #!/usr/bin/env bash
-readlink /proc/self/fd/0 > '$TMP_ROOT/rp-live-stdin/stdin'
+cat > '$TMP_ROOT/rp-live-stdin/stdin'
 cat '$TMP_ROOT/rp-live-stdin/snap.json'
 SH
   chmod +x "$fakebin/quota-axi"
@@ -1162,7 +1187,8 @@ SH
     bash "$copy" recommend) || rc=$?
   expect_code 0 "$rc" "patched live stdin: $out"
   stdin=$(cat "$TMP_ROOT/rp-live-stdin/stdin" 2>/dev/null || true)
-  [ "$stdin" = "/dev/null" ] && fail "patched live read still closed stdin: $stdin"
+  printf '%s\n' "$stdin" | grep -Fq payload \
+    || fail "patched live read must see payload on stdin, got: $stdin"
   pass "revert-proof: live stdin close fails after a patched copy"
 }
 
@@ -1209,6 +1235,32 @@ test_revert_proof_malformed_seat_set() {
   pass "revert-proof: malformed helper and extra seats fail after a patched copy"
 }
 
+test_revert_proof_client_seat_without_harness() {
+  local copy out home extra
+  # Literal source anchors. The dollars are not shell expansions.
+  # shellcheck disable=SC2016
+  copy=$(patched_copy \
+    '($ch == "" or $ch == $h or .key == $h)' \
+    '($ch == $h or .key == $h)')
+  home="$TMP_ROOT/rp-client-no-harness/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "codex-home": {kind: "client", projects: ["acme"]}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-client-no-harness/snap.json" \
+    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 80)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-client-no-harness/snap.json")
+  printf '%s\n' "$out" | grep -Fq 'seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=client-seat' \
+    && fail "patched copy still blocked the worker for an unresolved client seat: $out"
+  pass "revert-proof: unresolved client harness stay fails after a patched copy"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -1239,6 +1291,7 @@ fm_test_run \
   test_live_read_closes_stdin \
   test_unknown_scenario_is_named \
   test_malformed_snapshot_prints_the_normal_seat_set \
+  test_client_seat_without_harness_blocks \
   test_revert_proof_gemini_fresh_anchor \
   test_revert_proof_stale_anchor \
   test_revert_proof_absent_config_anchor \
@@ -1263,4 +1316,5 @@ fm_test_run \
   test_revert_proof_quota_semantics_partial \
   test_revert_proof_live_stdin \
   test_revert_proof_unknown_scenario \
-  test_revert_proof_malformed_seat_set
+  test_revert_proof_malformed_seat_set \
+  test_revert_proof_client_seat_without_harness

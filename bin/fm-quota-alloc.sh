@@ -60,8 +60,11 @@
 # seat's projects, on every harness. A matching --project still stays
 # why=client-seat-harness when the target harness differs from the seat's
 # current harness. A recommended target whose harness matches a kind=client
-# seat is blocked the same way. The command never infers client status from
-# paths, pane text, or /status.
+# seat is blocked the same way. A kind=client seat needs a resolvable
+# harness: the harness field, else a map key that is a harness name.
+# Without one, recommend prints warn seat=… why=client-seat-no-harness and
+# treats that seat as matching every target harness. The command never
+# infers client status from paths, pane text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
 # This header owns flags, the live read, the printed line, and the classifier.
@@ -297,13 +300,22 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def seat_client_blocks($seat):
     ($cfg.seats[$seat] // {}) as $s |
     (($s.kind // "") == "client") and (project_ok($s) | not);
+  def known_harness($h):
+    ($h | type) == "string" and $h != "" and
+    ($h | test("^(agy|claude|codex|droid|cursor|muse|opencode|grok|kimi|pi|omp|gemini)$"));
+  def client_harness_of($ent):
+    (($ent.value.harness // "") | if type == "string" then . else "" end) as $h |
+    if $h != "" then $h
+    elif known_harness($ent.key) then $ent.key
+    else "" end;
   def target_client_blocks($target):
     ($target | split(":") | .[0]) as $h |
     ($h != "" and $h != "-") and
     any($cfg.seats | to_entries[]?;
       ((.value.kind // "") == "client") and
-      (.key == $h or (.value.harness // "") == $h) and
-      (project_ok(.value) | not));
+      (project_ok(.value) | not) and
+      (client_harness_of(.) as $ch |
+        ($ch == "" or $ch == $h or .key == $h)));
   def client_blocks($seat; $target):
     seat_client_blocks($seat) or target_client_blocks($target);
   def client_harness_blocks($seat; $from; $want):
@@ -408,18 +420,24 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     (if ($successor // "") != "" then
       line("captain-successor"; $sc; $successor; $successor; "stay"; "supervisor-failover-candidates"; "false")
      else empty end);
+  def warn_lines:
+    ($cfg.seats | to_entries[]? |
+      select((.value.kind // "") == "client" and (client_harness_of(.) == "")) |
+      "warn seat=\(.key) why=client-seat-no-harness");
   (($snap | type) == "object" and (($snap.providers | type) == "array")) as $ok |
   if ($ok | not) then
     line("captain"; "unknown"; seat_pair("captain"); seat_pair("captain"); "stay"; "malformed"; "true"),
     line("worker"; "unknown"; seat_pair("worker"); seat_pair("worker"); "stay"; "malformed"; "true"),
     line("helper"; "unknown"; seat_pair("helper"); seat_pair("helper"); "stay"; "malformed"; "true"),
-    extra_lines("unknown")
+    extra_lines("unknown"),
+    warn_lines
   else
     scenario as $sc |
     decide("captain"; $sc; captain_for($sc)),
     decide("worker"; $sc; worker_for($sc)),
     decide("helper"; $sc; helper_for($sc)),
-    extra_lines($sc)
+    extra_lines($sc),
+    warn_lines
   end
 '
 
