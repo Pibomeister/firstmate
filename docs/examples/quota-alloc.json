@@ -3,7 +3,6 @@
   "switchBackPercent": 25,
   "minDwellSeconds": 7200,
   "resetStaySeconds": 14400,
-  "setupSinceEpoch": 0,
   "seats": {
     "captain": {
       "kind": "personal",

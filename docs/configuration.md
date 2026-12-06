@@ -2686,8 +2686,10 @@ This single-provider table is separate from the frozen legacy mapping used by `f
 
 See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a starting point to copy into local `config/crew-dispatch.json`; its Pi default declares the `claude` provider required for typed resolution of that Anthropic model.
 Quota setup scenarios reuse this file rather than a second profile schema.
+Merge the `quota-alloc:*` rules from [`docs/examples/crew-dispatch.quota-alloc.json`](examples/crew-dispatch.quota-alloc.json) into an existing `config/crew-dispatch.json`.
 A rule whose `why` starts with `quota-alloc:<id>` is the worker list `bin/fm-quota-alloc.sh recommend` prints for that id.
-See [Quota allocation](#quota-allocation-configquota-allocjson) and [`docs/examples/crew-dispatch.quota-alloc.json`](examples/crew-dispatch.quota-alloc.json).
+The dispatch resolver does not read that prefix and does not know the scenario.
+See [Quota allocation](#quota-allocation-configquota-allocjson).
 
 **Validation and diagnostics**
 
@@ -3140,8 +3142,9 @@ Copy [`docs/examples/quota-alloc.json`](examples/quota-alloc.json) into local `c
 This section is the single owner of the canonical schema.
 `bin/fm-quota-alloc.sh` owns the live read, the printed line, and the classifier.
 Worker profile arrays for each scenario live in `config/crew-dispatch.json` using the existing rule shape.
-A rule whose `why` starts with `quota-alloc:<id>` is the worker list for that scenario.
-Copy [`docs/examples/crew-dispatch.quota-alloc.json`](examples/crew-dispatch.quota-alloc.json) beside the ordinary crew-dispatch example.
+Merge the `quota-alloc:*` rules from [`docs/examples/crew-dispatch.quota-alloc.json`](examples/crew-dispatch.quota-alloc.json) into an existing `config/crew-dispatch.json`.
+A rule whose `why` starts with `quota-alloc:<id>` is the worker list `bin/fm-quota-alloc.sh recommend` prints for that id.
+The dispatch resolver does not read that prefix and does not know the scenario.
 Captain successor values stay in [`config/supervisor-failover-candidates`](#supervisor-failover).
 Reviewer values stay in [`config/merge-review`](#merge-review-configmerge-review).
 Recommend may print those files' current values.
@@ -3153,7 +3156,6 @@ It does not edit them.
   "switchBackPercent": 25,
   "minDwellSeconds": 7200,
   "resetStaySeconds": 14400,
-  "setupSinceEpoch": 0,
   "seats": {
     "captain": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
     "worker": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
@@ -3172,9 +3174,12 @@ It does not edit them.
 | `setupSinceEpoch` | Optional Unix epoch when the current setup started. Omit it to treat dwell as already elapsed. |
 | `seats` | Captain-authored map. `kind` is `personal` or `client`. Optional `harness` and `model` are the current setup `from` values. A `client` seat may list `projects` it may run. |
 
-`switchAwayPercent` must be less than `switchBackPercent`.
+`switchAwayPercent` and `switchBackPercent` are percents from 0 to 100, and the away value must be less than the back value.
 That gap is the hysteresis band.
 A remaining value inside the band does not flip either way.
+Optional `harness` and `model` values must be strings.
+Optional `seats.*.projects` must be an array of strings.
+A string there is invalid config.
 
 The first worked case is FM-GEMINI-1224.
 `gemini-fresh` means a fresh AGY Gemini row at or above `switchBackPercent`.
@@ -3183,13 +3188,19 @@ Workers use Codex `gpt-6.2-sol`, then Droid.
 Helper uses Droid `glm-5.3-flash`.
 Droid remains crew and scout only.
 `claude-out` means every Claude row's `all_models` remaining is 0 or `exhausted_now` on fresh data, and `gemini-fresh` did not match.
+On `claude-out`, recommend the captain to AGY only when Gemini remaining is above `switchAwayPercent`.
+Otherwise the captain stays with `why=no-headroom-target`.
+A `claude-out` switch is only for a seat currently on Claude.
 
-A client seat is recommended only when `recommend --project <id>` names one of that seat's `projects`.
+A `kind=client` captain, worker, or helper stays with `why=client-seat` unless `recommend --project <id>` names one of that seat's `projects`, on every harness.
+A recommended target whose harness matches a `kind=client` seat is blocked the same way.
 The command never infers client status from a path, a pane, or `/status`.
 Untagged Codex stays personal.
 
 Stale or unknown data means `action=stay`.
-That includes `state.stale`, a `state.status` other than `fresh`, attention kinds `stale`, `headroom_unknown`, or `auth_required`, a `keychain_prompt_required` detail, a missing provider row, and a malformed snapshot.
+That includes `state.stale`, a `state.status` other than `fresh`, attention kinds `stale`, `headroom_unknown`, or `auth_required`, a `keychain_prompt_required` detail, a missing provider row, a malformed snapshot, `from=-`, and an unparsable limiting `resetsAt`.
+A switch target needs a known, fresh, non-exhausted provider row, or the seat stays with `why=missing-provider`.
+Reset-soon uses Claude `resetsAt` on `claude-out` and AGY Gemini `resetsAt` on `gemini-fresh`.
 Production reads use `quota-axi --json --no-credential-refresh` and never `--allow-keychain-prompt`.
 
 Run `FM_HOME=<home> bin/fm-quota-alloc.sh recommend` or pass `--snapshot FILE` with a captured quota-axi TOON or JSON document.

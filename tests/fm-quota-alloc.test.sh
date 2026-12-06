@@ -28,7 +28,6 @@ write_alloc() {  # <home> <captain-harness> <captain-model> [extra-json-file-or-
       switchBackPercent: 25,
       minDwellSeconds: 7200,
       resetStaySeconds: 14400,
-      setupSinceEpoch: 0,
       seats: {
         captain: {kind: "personal", harness: $ch, model: $cm},
         worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
@@ -162,8 +161,9 @@ test_claude_out_on_fresh_zero() {
   out=$(run_rec "$home" --snapshot "$TMP_ROOT/claude-out/snap.json") || rc=$?
   expect_code 0 "$rc" "claude-out: $out"
   assert_contains "$out" "scenario=claude-out" "Claude weekly 0 classifies claude-out"
-  assert_contains "$out" "seat=captain scenario=claude-out action=switch from=claude:opus" \
-    "Claude captain is told to leave Claude"
+  assert_contains "$out" "seat=captain scenario=claude-out action=stay from=claude:opus to=claude:opus why=no-headroom-target" \
+    "Gemini at 3 percent does not send the captain to AGY"
+  assert_not_contains "$out" "action=switch" "3 percent Gemini never authorizes a claude-out switch"
   pass "Claude weekly 0 on fresh data leads to claude-out"
 }
 
@@ -297,13 +297,202 @@ test_reset_soon_prefers_stay() {
   write_dispatch "$home"
   write_snap "$TMP_ROOT/reset/snap.json" \
     "$(provider agy 5 "" model:gemini projected_exhaustion 2030-01-01T00:30:00Z)" \
-    "$(provider claude 0 "" all_models exhausted_now)"
+    "$(provider claude 0 "" all_models exhausted_now)" \
+    "$(provider codex 49)"
   out=$(run_rec "$home" --snapshot "$TMP_ROOT/reset/snap.json") || rc=$?
   expect_code 0 "$rc" "reset soon: $out"
   assert_contains "$out" "action=stay" "soon reset stays"
   assert_contains "$out" "why=reset-soon" "reset-soon is named"
   assert_not_contains "$out" "action=switch" "soon reset never switches away"
   pass "a window resetting soon is preferred over switching away"
+}
+
+test_omitted_setup_since_epoch_prints_lines() {
+  local home out rc=0
+  home="$TMP_ROOT/omit-dwell/home"
+  write_alloc "$home" claude opus
+  jq 'del(.setupSinceEpoch)' "$home/config/quota-alloc.json" > "$home/config/quota-alloc.json.tmp"
+  mv "$home/config/quota-alloc.json.tmp" "$home/config/quota-alloc.json"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/omit-dwell/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/omit-dwell/snap.json") || rc=$?
+  expect_code 0 "$rc" "omitted setupSinceEpoch: $out"
+  [ -n "$out" ] || fail "omitted setupSinceEpoch must print lines"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "omitted setupSinceEpoch still classifies"
+  pass "omitted setupSinceEpoch prints the expected lines"
+}
+
+test_client_non_codex_seats_stay() {
+  local home out_none out_other rc=0 extra
+  home="$TMP_ROOT/client-any/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "client", harness: "claude", model: "opus", projects: ["acme"]},
+    worker: {kind: "client", harness: "droid", model: "glm-5.3-flash", projects: ["acme"]},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/client-any/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)" \
+    "$(provider droid 60)"
+  out_none=$(run_rec "$home" --snapshot "$TMP_ROOT/client-any/snap.json") || rc=$?
+  expect_code 0 "$rc" "client seats no project: $out_none"
+  assert_contains "$out_none" "seat=captain scenario=gemini-fresh action=stay from=claude:opus to=claude:opus why=client-seat" \
+    "client Claude captain stays without --project"
+  assert_contains "$out_none" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "client Droid worker stays without --project"
+  assert_not_contains "$out_none" "seat=captain scenario=gemini-fresh action=switch" \
+    "client Claude captain does not switch without --project"
+  assert_not_contains "$out_none" "seat=worker scenario=gemini-fresh action=switch" \
+    "client Droid worker does not switch without --project"
+  rc=0
+  out_other=$(run_rec "$home" --snapshot "$TMP_ROOT/client-any/snap.json" --project other) || rc=$?
+  expect_code 0 "$rc" "client seats other project: $out_other"
+  assert_contains "$out_other" "seat=captain scenario=gemini-fresh action=stay from=claude:opus to=claude:opus why=client-seat" \
+    "client Claude captain stays for another project"
+  assert_contains "$out_other" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "client Droid worker stays for another project"
+  pass "non-codex client captain and worker stay without a matching project"
+}
+
+test_claude_out_switches_captain_only_from_claude() {
+  local home out rc=0
+  home="$TMP_ROOT/claude-out-headroom/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/claude-out-headroom/snap.json" \
+    "$(provider claude 0 "" all_models exhausted_now 2030-01-04T00:00:00Z)" \
+    "$(provider agy 20 "" model:gemini through_reset 2030-01-04T00:00:00Z)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/claude-out-headroom/snap.json") || rc=$?
+  expect_code 0 "$rc" "claude-out with Gemini above away: $out"
+  assert_contains "$out" "seat=captain scenario=claude-out action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "Claude captain switches to AGY when Gemini remaining is above switch-away"
+  assert_contains "$out" "seat=worker scenario=claude-out action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=not-on-claude" \
+    "claude-out does not switch a worker that is not on Claude"
+  assert_not_contains "$out" "seat=worker scenario=claude-out action=switch" \
+    "non-Claude worker is not told to switch on claude-out"
+  pass "claude-out only recommends a switch for a seat currently on Claude"
+}
+
+test_missing_codex_row_worker_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/missing-codex/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/missing-codex/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/missing-codex/snap.json") || rc=$?
+  expect_code 0 "$rc" "missing codex: $out"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=missing-provider" \
+    "worker stays when the Codex row is missing"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "missing Codex never switches the worker"
+  pass "no Codex row means worker stays"
+}
+
+test_unknown_current_never_switches() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/unknown-current/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/unknown-current/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/unknown-current/snap.json") || rc=$?
+  expect_code 0 "$rc" "unknown current: $out"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=stay from=- to=- why=unknown-current" \
+    "missing current harness stays"
+  assert_not_contains "$out" "seat=captain scenario=gemini-fresh action=switch" \
+    "from=- never switches"
+  pass "unknown current setup never switches"
+}
+
+test_projects_string_fails_validation() {
+  local home out rc=0
+  home="$TMP_ROOT/projects-string/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  jq '.seats.worker.projects = "acme-corp"' "$home/config/quota-alloc.json" \
+    > "$home/config/quota-alloc.json.tmp"
+  mv "$home/config/quota-alloc.json.tmp" "$home/config/quota-alloc.json"
+  write_snap "$TMP_ROOT/projects-string/snap.json" "$(provider agy 95 "" model:gemini)" "$(provider codex 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/projects-string/snap.json" --project acme) || rc=$?
+  expect_code 2 "$rc" "string projects must exit 2: $out"
+  pass "projects string fails validation"
+}
+
+test_unparsable_reset_does_not_switch() {
+  local home out rc=0
+  home="$TMP_ROOT/bad-reset/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/bad-reset/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset not-a-timestamp)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/bad-reset/snap.json") || rc=$?
+  expect_code 0 "$rc" "unparsable reset: $out"
+  assert_contains "$out" "why=unparsable-reset" "unparsable reset is named"
+  assert_not_contains "$out" "action=switch" "unparsable reset never switches"
+  pass "unparsable reset does not authorize a switch"
+}
+
+test_fractional_and_offset_reset_stay() {
+  local home out_frac out_off rc=0
+  home="$TMP_ROOT/frac-reset/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/frac-reset/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T00:30:00.5Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out_frac=$(run_rec "$home" --snapshot "$TMP_ROOT/frac-reset/snap.json") || rc=$?
+  expect_code 0 "$rc" "fractional reset: $out_frac"
+  assert_contains "$out_frac" "why=reset-soon" "fractional resetsAt is parsed"
+  assert_not_contains "$out_frac" "action=switch" "soon fractional reset stays"
+  rc=0
+  write_snap "$TMP_ROOT/offset-reset/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T00:30:00+00:00)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out_off=$(run_rec "$home" --snapshot "$TMP_ROOT/offset-reset/snap.json") || rc=$?
+  expect_code 0 "$rc" "offset reset: $out_off"
+  assert_contains "$out_off" "why=reset-soon" "offset resetsAt is parsed"
+  assert_not_contains "$out_off" "action=switch" "soon offset reset stays"
+  pass "fractional seconds and offset timestamps are parsed for reset-soon"
+}
+
+test_fm_now_leading_zeros_rejected() {
+  local home out rc=0
+  home="$TMP_ROOT/now-zeros/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/now-zeros/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW=01893456000 \
+    "$TOOL" recommend --snapshot "$TMP_ROOT/now-zeros/snap.json" 2>&1) || rc=$?
+  expect_code 2 "$rc" "leading-zero FM_NOW must exit 2: $out"
+  printf '%s\n' "$out" | grep -Fq 'FM_NOW must be a canonical non-negative integer' \
+    || fail "leading-zero FM_NOW must name the canonical integer rule: $out"
+  assert_not_contains "$out" "action=switch" "rejected FM_NOW never switches"
+  pass "FM_NOW with leading zeros is rejected"
 }
 
 test_live_read_is_refresh_free() {
@@ -401,7 +590,8 @@ test_revert_proof_reset_soon_anchor() {
   write_dispatch "$home"
   write_snap "$TMP_ROOT/rp-reset/snap.json" \
     "$(provider agy 5 "" model:gemini projected_exhaustion 2030-01-01T00:30:00Z)" \
-    "$(provider claude 0 "" all_models exhausted_now)"
+    "$(provider claude 0 "" all_models exhausted_now)" \
+    "$(provider codex 49)"
   out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
     FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
     bash "$copy" recommend --snapshot "$TMP_ROOT/rp-reset/snap.json")
@@ -414,7 +604,7 @@ test_revert_proof_hysteresis_anchor() {
   local copy out home
   # Literal source anchors. The dollars are not shell expansions.
   # shellcheck disable=SC2016
-  copy=$(patched_copy '$gp >= ($cfg.switchBackPercent | numbers)' '$gp >= 0')
+  copy=$(patched_copy '$gp >= (cfg_num("switchBackPercent") // 0)' '$gp >= 0')
   home="$TMP_ROOT/rp-hyst/home"
   write_alloc "$home" claude opus
   write_dispatch "$home"
@@ -448,6 +638,174 @@ test_revert_proof_client_anchor() {
   pass "revert-proof: client-seat stay fails after a patched copy"
 }
 
+test_revert_proof_seat_client_any_harness() {
+  local copy out home extra
+  # Literal source anchors. The dollars are not shell expansions.
+  # shellcheck disable=SC2016
+  copy=$(patched_copy 'seat_client_blocks($seat) or target_client_blocks($target)' 'target_client_blocks($target)')
+  home="$TMP_ROOT/rp-client-any/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "client", harness: "claude", model: "opus", projects: ["acme"]},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-client-any/snap.json" \
+    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 80)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-client-any/snap.json")
+  printf '%s\n' "$out" | grep -Fq 'seat=captain scenario=gemini-fresh action=stay from=claude:opus to=claude:opus why=client-seat' \
+    && fail "patched copy still blocked a client Claude captain: $out"
+  pass "revert-proof: non-codex client-seat stay fails after a patched copy"
+}
+
+test_revert_proof_omitted_dwell() {
+  local copy out home
+  # Literal source anchors. The dollars are not shell expansions.
+  # shellcheck disable=SC2016
+  copy=$(patched_copy \
+    'if ($cfg | has("setupSinceEpoch")) then ($cfg.setupSinceEpoch | numbers // null) else null end' \
+    '$cfg.setupSinceEpoch | numbers')
+  home="$TMP_ROOT/rp-omit-dwell/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-omit-dwell/snap.json" \
+    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 49)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-omit-dwell/snap.json")
+  printf '%s\n' "$out" | grep -Fq 'seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high' \
+    && fail "patched omitted-dwell copy still printed the captain switch: $out"
+  pass "revert-proof: omitted setupSinceEpoch silence fails after a patched copy"
+}
+
+test_revert_proof_no_headroom_target() {
+  local copy out home
+  copy=$(patched_copy '"no-headroom-target"' '"no-headroom-off"')
+  home="$TMP_ROOT/rp-no-headroom/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-no-headroom/snap.json" \
+    "$(provider claude 0 "" all_models exhausted_now)" \
+    "$(provider agy 3 "" model:gemini projected_exhaustion)" \
+    "$(provider codex 49)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-no-headroom/snap.json")
+  printf '%s\n' "$out" | grep -Fq 'why=no-headroom-target' \
+    && fail "patched copy still printed why=no-headroom-target: $out"
+  pass "revert-proof: no-headroom-target stay fails after a patched copy"
+}
+
+test_revert_proof_missing_provider() {
+  local copy out home
+  copy=$(patched_copy '"missing-provider"' '"missing-off"')
+  home="$TMP_ROOT/rp-missing/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-missing/snap.json" \
+    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-missing/snap.json")
+  printf '%s\n' "$out" | grep -Fq 'why=missing-provider' \
+    && fail "patched copy still printed why=missing-provider: $out"
+  pass "revert-proof: missing-provider stay fails after a patched copy"
+}
+
+test_revert_proof_unknown_current() {
+  local copy out home extra
+  copy=$(patched_copy '"unknown-current"' '"unknown-off"')
+  home="$TMP_ROOT/rp-unknown-current/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-unknown-current/snap.json" \
+    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 49)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-unknown-current/snap.json")
+  printf '%s\n' "$out" | grep -Fq 'why=unknown-current' \
+    && fail "patched copy still printed why=unknown-current: $out"
+  pass "revert-proof: unknown-current stay fails after a patched copy"
+}
+
+test_revert_proof_not_on_claude() {
+  local copy out home
+  copy=$(patched_copy '"not-on-claude"' '"not-on-off"')
+  home="$TMP_ROOT/rp-not-claude/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-not-claude/snap.json" \
+    "$(provider claude 0 "" all_models exhausted_now)" \
+    "$(provider agy 20 "" model:gemini through_reset 2030-01-04T00:00:00Z)" \
+    "$(provider codex 49)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-not-claude/snap.json")
+  printf '%s\n' "$out" | grep -Fq 'why=not-on-claude' \
+    && fail "patched copy still printed why=not-on-claude: $out"
+  pass "revert-proof: not-on-claude stay fails after a patched copy"
+}
+
+test_revert_proof_projects_string() {
+  local copy out rc=0 home
+  copy=$(patched_copy \
+    '((.projects | type) == "array" and all(.projects[]; type == "string"))' \
+    'true')
+  home="$TMP_ROOT/rp-projects/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  jq '.seats.worker.projects = "acme-corp"' "$home/config/quota-alloc.json" \
+    > "$home/config/quota-alloc.json.tmp"
+  mv "$home/config/quota-alloc.json.tmp" "$home/config/quota-alloc.json"
+  write_snap "$TMP_ROOT/rp-projects/snap.json" "$(provider agy 95 "" model:gemini)" "$(provider codex 80)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-projects/snap.json" --project acme) || rc=$?
+  [ "$rc" -eq 2 ] && fail "patched copy still rejected string projects: $out"
+  pass "revert-proof: projects string validation fails after a patched copy"
+}
+
+test_revert_proof_unparsable_reset() {
+  local copy out home
+  copy=$(patched_copy '"unparsable-reset"' '"unparsable-off"')
+  home="$TMP_ROOT/rp-unparsable/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-unparsable/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset not-a-timestamp)" \
+    "$(provider claude 40)" "$(provider codex 49)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-unparsable/snap.json")
+  printf '%s\n' "$out" | grep -Fq 'why=unparsable-reset' \
+    && fail "patched copy still printed why=unparsable-reset: $out"
+  pass "revert-proof: unparsable-reset stay fails after a patched copy"
+}
+
+test_revert_proof_fm_now_leading_zeros() {
+  local copy out rc=0 home
+  copy=$(patched_copy '0|[1-9][0-9]*) ;;' '*) ;;')
+  home="$TMP_ROOT/rp-now/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/rp-now/snap.json" \
+    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 49)"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW=01893456000 \
+    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-now/snap.json") || rc=$?
+  [ "$rc" -eq 2 ] && printf '%s\n' "$out" | grep -Fq 'FM_NOW must be a canonical non-negative integer' \
+    && fail "patched copy still rejected leading-zero FM_NOW: $out"
+  pass "revert-proof: leading-zero FM_NOW rejection fails after a patched copy"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -457,9 +815,18 @@ fm_test_run \
   test_keychain_prompt_stays \
   test_untagged_codex_is_not_client \
   test_client_tagged_seat_not_for_other_work \
+  test_client_non_codex_seats_stay \
   test_hysteresis_no_flip_flop \
   test_dwell_not_elapsed_stays \
+  test_omitted_setup_since_epoch_prints_lines \
   test_reset_soon_prefers_stay \
+  test_claude_out_switches_captain_only_from_claude \
+  test_missing_codex_row_worker_stays \
+  test_unknown_current_never_switches \
+  test_projects_string_fails_validation \
+  test_unparsable_reset_does_not_switch \
+  test_fractional_and_offset_reset_stay \
+  test_fm_now_leading_zeros_rejected \
   test_live_read_is_refresh_free \
   test_revert_proof_gemini_fresh_anchor \
   test_revert_proof_stale_anchor \
@@ -467,4 +834,13 @@ fm_test_run \
   test_revert_proof_dwell_anchor \
   test_revert_proof_reset_soon_anchor \
   test_revert_proof_hysteresis_anchor \
-  test_revert_proof_client_anchor
+  test_revert_proof_client_anchor \
+  test_revert_proof_seat_client_any_harness \
+  test_revert_proof_omitted_dwell \
+  test_revert_proof_no_headroom_target \
+  test_revert_proof_missing_provider \
+  test_revert_proof_unknown_current \
+  test_revert_proof_not_on_claude \
+  test_revert_proof_projects_string \
+  test_revert_proof_unparsable_reset \
+  test_revert_proof_fm_now_leading_zeros

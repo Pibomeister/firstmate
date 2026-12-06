@@ -33,7 +33,9 @@
 #                 Droid is crew and scout only.
 #   claude-out    Every Claude row's all_models remaining is 0 or
 #                 exhausted_now on fresh data, and gemini-fresh did not match.
-#                 Captains leave Claude. Workers stay non-Claude.
+#                 Captains leave Claude only for AGY when Gemini remaining is
+#                 above switchAwayPercent. Otherwise stay why=no-headroom-target.
+#                 A claude-out switch is only for a seat currently on Claude.
 # gemini-fresh wins when both could apply.
 #
 # Unknown never authorizes a switch. action=stay when any of these hold:
@@ -41,17 +43,21 @@
 #   headroom_unknown, or auth_required, detail contains
 #   keychain_prompt_required, a needed provider row is missing, the snapshot
 #   is malformed, dwell has not elapsed, remaining sits between switch-away
-#   and switch-back, or the current window resets within resetStaySeconds
-#   and is not exhausted_now.
+#   and switch-back, the current window resets within resetStaySeconds
+#   and is not exhausted_now, from is "-", a limiting resetsAt is unparsable,
+#   or claude-out has no AGY headroom above switchAwayPercent.
 #
-# Client seats. The seats map is the only client tag. A kind=client seat is
-# recommended only when --project is one of that seat's projects. The command
-# never infers client status from paths, pane text, or /status.
+# Client seats. The seats map is the only client tag. A kind=client captain,
+# worker, or helper stays why=client-seat unless --project is one of that
+# seat's projects, on every harness. A recommended target whose harness
+# matches a kind=client seat is blocked the same way. The command never
+# infers client status from paths, pane text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
 # This header owns flags, the live read, the printed line, and the classifier.
 #
 # Test seam: FM_TEST_SEAM=1 with FM_NOW fixes the clock (bin/fm-clock-lib.sh).
+# FM_NOW must be a canonical non-negative integer with no leading zeros.
 #
 # Exit status: 0 on recommend, including silence; 2 for usage or invalid
 # config; 1 for any other failure.
@@ -178,9 +184,28 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def seat_pair($name):
     ($cfg.seats[$name] // {}) as $s |
     pair($s.harness; $s.model);
+  def cfg_num($k):
+    $cfg[$k] | numbers // null;
   def epoch($s):
     if ($s | type) != "string" or $s == "" or $s == "unknown" then null
-    else try ($s | fromdateiso8601) catch null end;
+    else
+      ($s | sub("\\.[0-9]+"; "")) as $n |
+      try (
+        if ($n | test("Z$")) then
+          ($n | fromdateiso8601)
+        elif ($n | test("[+-][0-9]{2}:[0-9]{2}$")) then
+          ($n | capture("^(?<t>.*)(?<sign>[+-])(?<hh>[0-9]{2}):(?<mm>[0-9]{2})$")) as $c |
+          ((($c.t + "Z") | fromdateiso8601)
+            - ((if $c.sign == "+" then 1 else -1 end)
+               * ((($c.hh | tonumber) * 3600) + (($c.mm | tonumber) * 60))))
+        elif ($n | test("[+-][0-9]{4}$")) then
+          ($n | capture("^(?<t>.*)(?<sign>[+-])(?<hh>[0-9]{2})(?<mm>[0-9]{2})$")) as $c |
+          ((($c.t + "Z") | fromdateiso8601)
+            - ((if $c.sign == "+" then 1 else -1 end)
+               * ((($c.hh | tonumber) * 3600) + (($c.mm | tonumber) * 60))))
+        else null end
+      ) catch null
+    end;
   def att_entries:
     [($snap.attention // [])[]?, ($snap.providers[]?.attention // [])[]?];
   def why_unknown:
@@ -214,18 +239,20 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     ([gemini_rows[] | select(.status == "known") | .effectivePercentRemaining | numbers] | first) // null;
   def gemini_runway:
     ([gemini_rows[] | select(.status == "known") | .runway.status // empty] | first) // null;
-  def gemini_reset:
-    agy_row as $p |
-    if $p == null then null
-    else
-      ([gemini_rows[] | .resetsAt // .runway.resetsAt // empty] | first) as $row |
-      ([($p.windows // [])[] |
-        select((.kind // "") == "five_hour" or (.id // "") == "five_hour" or ((.id // "") | test("five_hour"))) |
-        .resetsAt // empty] | first) as $win |
-      epoch($row // $win // "")
-    end;
+  def gemini_reset_raw:
+    ([gemini_rows[] | .resetsAt // .runway.resetsAt // empty] | first) //
+    ([((agy_row // {}).windows // [])[] |
+      select((.kind // "") == "five_hour" or (.id // "") == "five_hour" or ((.id // "") | test("five_hour"))) |
+      .resetsAt // empty] | first) // null;
   def claude_rows:
     [$snap.providers[]? | select(.provider == "claude")];
+  def claude_avail:
+    [claude_rows[] | quota_applicable(.; "default")[]];
+  def claude_reset_raw:
+    ([claude_avail[] | .resetsAt // .runway.resetsAt // empty] | first) //
+    ([claude_rows[] | (.windows // [])[] | .resetsAt // empty] | first) // null;
+  def claude_runway:
+    ([claude_avail[] | .runway.status // empty] | first) // null;
   def claude_out:
     (claude_rows | length) > 0 and
     all(claude_rows[];
@@ -249,40 +276,81 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def captain_for($id):
     if $id == "gemini-fresh" then "agy:gemini-4-neon-high"
     elif $id == "claude-out" then
-      if (gemini_pct != null and gemini_pct > 0) then "agy:gemini-4-neon-high"
-      elif ($successor // "") != "" then $successor
-      else "codex:gpt-6.2-sol" end
+      if (gemini_pct != null and gemini_pct > (cfg_num("switchAwayPercent") // 0)) then
+        "agy:gemini-4-neon-high"
+      else "-" end
     else seat_pair("captain") end;
-  def current_is($id; $seat; $target):
-    seat_pair($seat) == $target and $id != "unknown";
-  def client_blocks($target):
+  def project_ok($seatobj):
+    ($project != "") and ((($seatobj.projects // []) | index($project)) != null);
+  def seat_client_blocks($seat):
+    ($cfg.seats[$seat] // {}) as $s |
+    (($s.kind // "") == "client") and (project_ok($s) | not);
+  def target_client_blocks($target):
     ($target | split(":") | .[0]) as $h |
-    [$cfg.seats | to_entries[]? |
-      select((.value.kind // "") == "client") |
-      select($h == "codex" and
-        (.key == "codex" or .key == "codex-home" or (.value.harness // "") == "codex"))] as $hits |
-    any($hits[];
-      ($project == "") or
-      (((.value.projects // []) | index($project)) == null));
+    ($h != "" and $h != "-") and
+    any($cfg.seats | to_entries[]?;
+      ((.value.kind // "") == "client") and
+      (.key == $h or (.value.harness // "") == $h) and
+      (project_ok(.value) | not));
+  def client_blocks($seat; $target):
+    seat_client_blocks($seat) or target_client_blocks($target);
   def dwell_ok:
-    ($cfg.setupSinceEpoch | numbers) as $since |
+    (if ($cfg | has("setupSinceEpoch")) then ($cfg.setupSinceEpoch | numbers // null) else null end) as $since |
     if $since == null then true
-    else ($now - $since) >= ($cfg.minDwellSeconds | numbers)
+    else ($now - $since) >= (cfg_num("minDwellSeconds") // 0)
     end;
   def reset_stay($reset; $runway):
     $reset != null and
     $runway != "exhausted_now" and
     ($reset - $now) >= 0 and
-    ($reset - $now) <= ($cfg.resetStaySeconds | numbers);
+    ($reset - $now) <= (cfg_num("resetStaySeconds") // 0);
+  def reset_raw($sc):
+    if $sc == "gemini-fresh" then gemini_reset_raw
+    elif $sc == "claude-out" then claude_reset_raw
+    else null end;
+  def reset_runway($sc):
+    if $sc == "gemini-fresh" then gemini_runway
+    elif $sc == "claude-out" then claude_runway
+    else null end;
+  def reset_unparsable($raw):
+    ($raw | type) == "string" and $raw != "" and $raw != "unknown" and (epoch($raw) == null);
+  def provider_of($want):
+    ($want | split(":") | .[0]) as $h |
+    if $h == "muse" then "meta"
+    elif $h == "opencode" then "codex"
+    else $h end;
+  def usable_row($r; $model):
+    $r != null and
+    ($r.state.stale != true) and
+    (($r.state.status // "fresh") == "fresh") and
+    (any(quota_applicable($r; $model)[];
+      .status == "known" and
+      .runway.status != "exhausted_now" and
+      ((.effectivePercentRemaining | type) == "number" and .effectivePercentRemaining > 0)));
+  def missing_target($want):
+    ($want | split(":")) as $parts |
+    ($parts[0] // "") as $h |
+    (($parts[1:] | join(":")) | if . == "" then "default" else . end) as $model |
+    if $h == "" or $h == "-" then false
+    else
+      provider_of($want) as $p |
+      ([$snap.providers[]? | select(.provider == $p)]) as $rows |
+      ($rows | length) == 0 or (any($rows[]; usable_row(.; $model)) | not)
+    end;
+  def on_claude($from):
+    $from == "claude" or ($from | startswith("claude:"));
   def classify:
     (gemini_pct) as $gp |
-    if $gp != null and $gp >= ($cfg.switchBackPercent | numbers) then "gemini-fresh"
+    if $gp != null and $gp >= (cfg_num("switchBackPercent") // 0) then "gemini-fresh"
     elif claude_out then "claude-out"
     else "unknown" end;
   def hold_gemini:
     (seat_pair("captain") == "agy:gemini-4-neon-high") as $on |
     (gemini_pct) as $gp |
-    $on and $gp != null and $gp > ($cfg.switchAwayPercent | numbers);
+    $on and $gp != null and (
+      $gp > (cfg_num("switchAwayPercent") // 0) or
+      reset_stay(epoch(gemini_reset_raw); gemini_runway)
+    );
   def scenario:
     if hold_gemini then "gemini-fresh" else classify end;
   def line($seat; $sc; $from; $to; $action; $why; $stale):
@@ -292,15 +360,20 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     ($to // "-") as $want |
     snapshot_unknown as $unk |
     (if $unk then why_unknown else "ok" end) as $unk_why |
-    ((agy_row == null) and ($want | startswith("agy:"))) as $missing_agy |
-    client_blocks($want) as $client |
-    reset_stay(gemini_reset; gemini_runway) as $soon |
+    reset_raw($sc) as $raw |
     if $unk then line($seat; $sc; $from; $from; "stay"; $unk_why; "true")
-    elif $missing_agy then line($seat; $sc; $from; $from; "stay"; "missing-provider"; "true")
-    elif $client and $from != $want then line($seat; $sc; $from; $from; "stay"; "client-seat"; "false")
+    elif client_blocks($seat; $want) then line($seat; $sc; $from; $from; "stay"; "client-seat"; "false")
+    elif $from == "-" then line($seat; $sc; $from; $from; "stay"; "unknown-current"; "false")
     elif $from == $want then line($seat; $sc; $from; $want; "stay"; "already-on-scenario"; "false")
     elif (dwell_ok | not) then line($seat; $sc; $from; $from; "stay"; "dwell"; "false")
-    elif $soon and $from != $want then line($seat; $sc; $from; $from; "stay"; "reset-soon"; "false")
+    elif $sc == "claude-out" and $seat == "captain" and $want == "-" then
+      line($seat; $sc; $from; $from; "stay"; "no-headroom-target"; "false")
+    elif $sc == "claude-out" and (on_claude($from) | not) then
+      line($seat; $sc; $from; $from; "stay"; "not-on-claude"; "false")
+    elif missing_target($want) then line($seat; $sc; $from; $from; "stay"; "missing-provider"; "true")
+    elif reset_unparsable($raw) then line($seat; $sc; $from; $from; "stay"; "unparsable-reset"; "true")
+    elif reset_stay(epoch($raw); reset_runway($sc)) then
+      line($seat; $sc; $from; $from; "stay"; "reset-soon"; "false")
     elif $sc == "unknown" then line($seat; $sc; $from; $from; "stay"; "unknown"; "false")
     else line($seat; $sc; $from; $want; "switch"; "switch-to-scenario"; "false")
     end;
@@ -363,12 +436,20 @@ if ! jq -e '
   type == "object" and
   (.switchAwayPercent | type) == "number" and
   (.switchBackPercent | type) == "number" and
+  .switchAwayPercent >= 0 and .switchAwayPercent <= 100 and
+  .switchBackPercent >= 0 and .switchBackPercent <= 100 and
   .switchAwayPercent < .switchBackPercent and
   (.minDwellSeconds | type) == "number" and .minDwellSeconds >= 0 and
   (.resetStaySeconds | type) == "number" and .resetStaySeconds >= 0 and
   ((has("setupSinceEpoch") | not) or ((.setupSinceEpoch | type) == "number")) and
   (.seats | type) == "object" and
-  all(.seats[]; type == "object" and ((.kind == "personal") or (.kind == "client")))
+  all(.seats[];
+    type == "object" and
+    ((.kind == "personal") or (.kind == "client")) and
+    ((has("projects") | not) or
+      ((.projects | type) == "array" and all(.projects[]; type == "string"))) and
+    ((has("harness") | not) or ((.harness | type) == "string")) and
+    ((has("model") | not) or ((.model | type) == "string")))
 ' "$ALLOC_CONF" >/dev/null 2>&1; then
   die "invalid config/quota-alloc.json"
 fi
@@ -436,6 +517,15 @@ if [ -f "$CONFIG/supervisor-failover-candidates" ] && [ ! -L "$CONFIG/supervisor
 fi
 
 NOW=$(fm_now)
+case "$NOW" in
+  0|[1-9][0-9]*) ;;
+  *)
+    if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+      die "FM_NOW must be a canonical non-negative integer" 2
+    fi
+    die "clock epoch must be a canonical non-negative integer" 1
+    ;;
+esac
 
 jq -n -r --slurpfile cfgfile "$ALLOC_CONF" --slurpfile snapfile "$WORK" \
   --slurpfile dispatchfile "$DISP_WORK" \
