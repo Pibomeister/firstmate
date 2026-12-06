@@ -414,6 +414,116 @@ test_failure_marker_is_written_only_after_a_successful_wake() {
   pass "a failure marker is written only after fm_wake_append succeeds"
 }
 
+test_read_failure_then_healthy_then_failure_wakes_again() {
+  local home stub log store out
+  home=$(make_home fail-rearm)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" BOARD_STUB_FAIL=1 \
+    run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "the first failed read must wake: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record)" "the first failed read queued one wake"
+  [ -f "$home/state/.dispatch-record-check-fail" ] || fail "the first failure must record a marker"
+  rm -f "$home/state/.wake-queue" "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) fail "a healthy pass must not queue another dispatch-record wake: $out" ;;
+  esac
+  [ ! -f "$home/state/.dispatch-record-check-fail" ] \
+    || fail "a healthy pass must clear the failure marker"
+  rm -f "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" BOARD_STUB_FAIL=1 \
+    run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "a later failed read must wake again: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record)" "the recovered failure queued a new wake"
+  pass "failure, a healthy pass, then failure wakes again"
+}
+
+test_stuck_then_settled_then_stuck_wakes_again() {
+  local home stub log store out body
+  home=$(make_home stuck-rearm)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  body=$(live_body s1 2020-01-01T00:00:00Z "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker,live=1" >/dev/null
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "the first stuck record must wake: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record-s1)" "the stuck record queued one wake"
+  python3 - "$store" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for m in d["messages"].values():
+    labels = m.get("labels") or {}
+    if labels.get("dispatch_id") == "s1":
+        labels.pop("live", None)
+        m["text"] = m["text"].replace("status=sent", "status=done")
+json.dump(d, open(p, "w"))
+PY
+  rm -f "$home/state/.wake-queue" "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) fail "a settled record must not queue another stuck wake: $out" ;;
+  esac
+  if [ -f "$home/state/.dispatch-record-stuck" ]; then
+    grep -Fxq s1 "$home/state/.dispatch-record-stuck" \
+      && fail "settling must drop s1 from the stuck set: $(cat "$home/state/.dispatch-record-stuck")"
+  fi
+  python3 - "$store" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for m in d["messages"].values():
+    labels = m.get("labels") or {}
+    if labels.get("dispatch_id") == "s1":
+        labels["live"] = "1"
+        m["text"] = m["text"].replace("status=done", "status=sent")
+json.dump(d, open(p, "w"))
+PY
+  rm -f "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "a later stuck record must wake again: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record-s1)" "the restuck record queued a new wake"
+  pass "STUCK, settled, then STUCK wakes again"
+}
+
+test_long_dispatch_id_does_not_reach_the_wake() {
+  local home stub log store out longid body payload
+  home=$(make_home long-id)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  longid=$(python3 -c 'print("c"*80)')
+  body=$(live_body "$longid" 2020-01-01T00:00:00Z "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=$longid,task_id=t-ship,target=worker,live=1" >/dev/null
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  payload=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  case "$payload$out" in
+    *"$longid"*) fail "a long dispatch_id must not reach the wake: $payload / $out" ;;
+  esac
+  pass "a dispatch_id longer than 64 characters does not reach the wake"
+}
+
 test_absent_board_skips_the_hourly_check
 test_board_without_dispatch_record_on_skips_the_hourly_check
 test_hourly_gate_skips_the_second_checkpoint
@@ -425,5 +535,8 @@ test_this_home_malformed_wakes_once
 test_stuck_id_is_recorded_only_after_a_successful_wake
 test_check_stderr_is_not_parsed_as_stuck_or_warn
 test_failure_marker_is_written_only_after_a_successful_wake
+test_read_failure_then_healthy_then_failure_wakes_again
+test_stuck_then_settled_then_stuck_wakes_again
+test_long_dispatch_id_does_not_reach_the_wake
 
 echo "# all fm-watch-dispatch-record tests passed"

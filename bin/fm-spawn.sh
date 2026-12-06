@@ -10068,11 +10068,16 @@ SPAWN_ACCOUNT=
 # shellcheck source=bin/fm-board-lib.sh
 . "$SCRIPT_DIR/fm-board-lib.sh"
 if fm_board_dispatch_record_on; then
+  board_account=-
+  if [ -n "${WORKER_ACCOUNT_DECLARED:-}" ]; then
+    board_account=${WORKER_ACCOUNT_DECLARED##*/}
+    [ -n "$board_account" ] || board_account=-
+  fi
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
     bash "$SCRIPT_DIR/fm-dispatch-record.sh" send \
       --dispatch-id "$SPAWN_GEN" --task "$ID" --target worker \
       --worker "$HARNESS" --model "${MODEL:-default}" \
-      --account "${WORKER_ACCOUNT_DECLARED:--}" \
+      --account "$board_account" \
       --artifact "data/$ID/brief.md" >/dev/null \
     || echo "error: dispatch record for $ID was not written on the board" >&2
 fi

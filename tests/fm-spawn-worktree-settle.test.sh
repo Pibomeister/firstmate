@@ -459,6 +459,37 @@ test_spawn_writes_and_teardown_settles_the_dispatch_record() {
   pass "spawn writes a dispatch record and teardown settles it"
 }
 
+test_spawn_posts_account_basename_not_an_absolute_path() {
+  local rec id out stub store acct
+  id=settle-board-acct-z15
+  rec=$(make_settle_case settle-board-acct "$id" 0)
+  read_settle_record "$rec"
+  write_board_config "$HOME_DIR" on
+  acct="$HOME_DIR/seats/acme-bot"
+  mkdir -p "$acct"
+  printf '%s\n' "$acct" > "$HOME_DIR/config/claude-account"
+  printf 'claude\n' > "$HOME_DIR/config/crew-harness"
+  fm_fake_exit0 "$FAKEBIN_DIR" claude
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" run_settle_spawn "$id")
+  case "$out" in
+    *"spawned $id"*) ;;
+    *) fail "spawn with a pinned account should succeed: $out" ;;
+  esac
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_BOARD_CLI="$stub" \
+    BOARD_STUB_STORE="$store" bash "$ROOT/bin/fm-dispatch-record.sh" list)
+  case "$out" in
+    *"account=acme-bot"*) ;;
+    *) fail "spawn must post the account basename: $out" ;;
+  esac
+  case "$out" in
+    *"$acct"*|*"$HOME_DIR/seats"*) fail "spawn posted an absolute account path: $out" ;;
+  esac
+  pass "spawn posts the account basename, not an absolute config path"
+}
+
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_read
 test_transient_primary_checkout_is_not_accepted
@@ -726,6 +757,7 @@ SH
 
 test_hanging_board_does_not_block_the_spawned_line
 test_spawn_writes_and_teardown_settles_the_dispatch_record
+test_spawn_posts_account_basename_not_an_absolute_path
 test_edit_hang_after_post_does_not_report_unwritten
 test_teardown_completes_a_landed_local_only_record
 test_teardown_settles_a_secondmate_dispatch_record

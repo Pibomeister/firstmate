@@ -289,6 +289,10 @@
 # FM_CONTROL_BIN replaces bin/fm-control.sh for the automatic recovery interrupt.
 # With FM_WATCH_NOW and FM_WATCH_ONCE unset, the watcher keeps its normal clock
 # and continuous loop.
+# When config/board has the exact line dispatch-record=on, an hourly pass runs
+# bin/fm-dispatch-record.sh check, gated by the mtime of
+# state/.last-dispatch-record-check. Any other value, or a missing key, skips
+# that pass.
 set -u
 SECONDMATE_MODE=
 if [ "${FM_WATCH_NOW+x}" ] && ! [[ $FM_WATCH_NOW =~ ^(0|[1-9][0-9]*)$ ]]; then
@@ -3780,6 +3784,15 @@ dispatch_record_hourly_check() {
         id=${line#STUCK }
         id=${id%% *}
         [ -n "$id" ] || continue
+        if [ "${#id}" -gt 64 ]; then
+          [ -n "$malformed_now" ] && printf '%s\n' long-id >> "$malformed_now"
+          if ! grep -Fxq long-id "$STATE/.dispatch-record-malformed" 2>/dev/null; then
+            fm_wake_append check "dispatch-record-malformed-id" \
+              "check: dispatch record: malformed dispatch_id" || true
+            woke=1
+          fi
+          continue
+        fi
         if grep -Fxq "$id" "$STATE/.dispatch-record-stuck" 2>/dev/null; then
           [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
         elif fm_wake_append check "dispatch-record-$id" "check: dispatch record $id is stuck"; then

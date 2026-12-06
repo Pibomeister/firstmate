@@ -74,10 +74,12 @@
 # A malformed root whose labels.origin is this home is skipped with warn on
 # list and check. Other roots are skipped silently. A malformed root whose
 # labels match the dispatch or task being written is refused (exit 1, write
-# nothing). worker, model, account, and artifact reject space and `=`.
-# complete/fail store at most 200 UTF-8 bytes of outcome, cut on a codepoint
-# boundary. Board text is control-stripped on read. Board CLI stderr is not
-# mixed into a successful payload.
+# nothing). origin, dispatch_id, and task_id match [A-Za-z0-9._~-]{1,64};
+# a longer id is malformed. worker, model, account, and artifact reject space
+# and `=`. complete/fail store at most 200 UTF-8 bytes of outcome, tested_sha,
+# check_result, and evidence, cut on a codepoint boundary. Board text is
+# control-stripped on read. Board CLI stderr is not mixed into a successful
+# payload.
 #
 # Writes use config/board profile= as --as. The board CLI owns authentication.
 # bin/fm-board.sh is the only board I/O path. Each board call is bounded by
@@ -129,7 +131,7 @@ usage_die() {
 
 valid_id() {
   case "$1" in ''|*[!A-Za-z0-9._~-]*) return 1 ;; esac
-  return 0
+  [ "${#1}" -le 64 ]
 }
 
 fold_field() {
@@ -175,14 +177,14 @@ board() {
   rm -f "$errfile"
   if [ "$rc" -eq 124 ] || fm_timed_out "$rc"; then
     printf 'fm-dispatch-record: board timed out\n' >&2
-    [ -n "$err" ] && printf '%s\n' "$err" >&2
+    [ -n "$err" ] && printf '%s\n' "$(fm_board_strip_controls "$err" 300)" >&2
     return 124
   fi
   if [ "$rc" -ne 0 ]; then
-    printf '%s\n' "${err:-$out}" >&2
+    printf '%s\n' "$(fm_board_strip_controls "${err:-$out}" 300)" >&2
     return "$rc"
   fi
-  [ -n "$err" ] && printf '%s\n' "$err" >&2
+  [ -n "$err" ] && printf '%s\n' "$(fm_board_strip_controls "$err" 300)" >&2
   printf '%s' "$out"
 }
 
@@ -274,7 +276,7 @@ ingest_page() {
     def clean:
       strip | gsub("[\t\r\n]"; " ");
     def valid_id:
-      test("^[A-Za-z0-9._~-]+$");
+      test("^[A-Za-z0-9._~-]{1,64}$");
     def token:
       . == "-" or (length > 0 and (test("[[:space:]=]") | not));
     def parse:
@@ -424,15 +426,17 @@ load_labeled() {
 }
 
 # load_origin_pages [extra --label args]: this-origin pages via --before.
-# Malformed roots warn and skip.
+# Malformed roots warn and skip. A repeated older cursor ends the loop.
 load_origin_pages() {
-  local json older
+  local json older prev=
   FAIL_MALFORMED=0
   reset_threads
   json=$(board_read_json --limit "$PAGE_LIMIT" --label "origin=$ORIGIN" "$@")
   ingest_page "$json"
   older=$(printf '%s' "$json" | jq -r '.older // empty')
   while [ -n "$older" ] && [ "$older" != null ]; do
+    [ "$older" != "$prev" ] || break
+    prev=$older
     json=$(board_read_json --limit "$PAGE_LIMIT" --before "$older" --label "origin=$ORIGIN" "$@")
     ingest_page "$json"
     older=$(printf '%s' "$json" | jq -r '.older // empty')
@@ -497,7 +501,7 @@ edit_record() {  # <thread-id> [revision]
   emit_body | board "${args[@]}" >/dev/null 2>"$errfile" || rc=$?
   EDIT_ERR=$(cat "$errfile" 2>/dev/null || true)
   rm -f "$errfile"
-  [ -n "$EDIT_ERR" ] && printf '%s\n' "$EDIT_ERR" >&2
+  [ -n "$EDIT_ERR" ] && printf '%s\n' "$(fm_board_strip_controls "$EDIT_ERR" 300)" >&2
   return "$rc"
 }
 
@@ -539,8 +543,8 @@ cmd_send() {
       *) usage_die "unknown flag: $1" ;;
     esac
   done
-  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
-  valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]+"
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]{1,64}"
+  valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]{1,64}"
   case "$target" in captain|worker) ;; *) usage_die "target must be captain or worker" ;; esac
   worker=$(token_field "$worker") || usage_die "worker must not contain space or ="
   model=$(token_field "$model") || usage_die "model must not contain space or ="
@@ -605,7 +609,7 @@ cmd_ack() {
       *) usage_die "unknown flag: $1" ;;
     esac
   done
-  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]{1,64}"
   load_one "$dispatch"
   case "$P_STATUS" in
     acknowledged) printf 'acknowledged %s\n' "$dispatch"; return 0 ;;
@@ -634,9 +638,9 @@ stale_complete() {  # <dispatch> <outcome> <tested_sha> <check_result> <evidence
   load_one "$dispatch"
   P_STATUS=stale
   P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
-  P_TESTED_SHA=$(fold_field "$tested_sha")
-  P_CHECK_RESULT=$(fold_field "$check_result")
-  P_EVIDENCE=$(fold_field "$evidence")
+  P_TESTED_SHA=$(fold_field "$tested_sha" | truncate_utf8_bytes 200)
+  P_CHECK_RESULT=$(fold_field "$check_result" | truncate_utf8_bytes 200)
+  P_EVIDENCE=$(fold_field "$evidence" | truncate_utf8_bytes 200)
   P_RELATED=${live_id:--}
   touch_artifact_time
   reply_stale "${THREAD_IDS[$LOADED_IDX]}"
@@ -658,7 +662,7 @@ settle() {  # done|failed
       *) usage_die "unknown flag: $1" ;;
     esac
   done
-  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]{1,64}"
   [ -n "$outcome" ] || usage_die "--outcome is required"
   load_one "$dispatch"
   if [ "$P_STATUS" = "$want" ]; then
@@ -672,9 +676,9 @@ settle() {  # done|failed
   esac
   P_STATUS=$want
   P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
-  P_TESTED_SHA=$(fold_field "$tested_sha")
-  P_CHECK_RESULT=$(fold_field "$check_result")
-  P_EVIDENCE=$(fold_field "$evidence")
+  P_TESTED_SHA=$(fold_field "$tested_sha" | truncate_utf8_bytes 200)
+  P_CHECK_RESULT=$(fold_field "$check_result" | truncate_utf8_bytes 200)
+  P_EVIDENCE=$(fold_field "$evidence" | truncate_utf8_bytes 200)
   if [ "$evidence" != - ]; then
     P_ARTIFACT=$(token_field "$evidence") || P_ARTIFACT=-
   fi
@@ -693,9 +697,9 @@ settle() {  # done|failed
           sent|acknowledged)
             P_STATUS=$want
             P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
-            P_TESTED_SHA=$(fold_field "$tested_sha")
-            P_CHECK_RESULT=$(fold_field "$check_result")
-            P_EVIDENCE=$(fold_field "$evidence")
+            P_TESTED_SHA=$(fold_field "$tested_sha" | truncate_utf8_bytes 200)
+            P_CHECK_RESULT=$(fold_field "$check_result" | truncate_utf8_bytes 200)
+            P_EVIDENCE=$(fold_field "$evidence" | truncate_utf8_bytes 200)
             if [ "$evidence" != - ]; then
               P_ARTIFACT=$(token_field "$evidence") || P_ARTIFACT=-
             fi
@@ -725,8 +729,8 @@ cmd_list() {
       *) usage_die "unknown flag: $1" ;;
     esac
   done
-  [ -z "$task" ] || valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]+"
-  [ -z "$dispatch" ] || valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  [ -z "$task" ] || valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]{1,64}"
+  [ -z "$dispatch" ] || valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]{1,64}"
   require_board
   load_pages
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
@@ -742,7 +746,7 @@ cmd_list() {
 cmd_show() {
   local dispatch=${1-}
   [ -n "$dispatch" ] || usage_die "show needs a dispatch id"
-  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]{1,64}"
   load_one "$dispatch"
   print_dispatch_line STATE
   emit_body

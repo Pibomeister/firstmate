@@ -123,7 +123,11 @@ for bad in \
   'url=https://board.example/api;token=QSECRET1' \
   'token=QSECRET1' \
   'url=http://127.0.0.1:1/api
-bogus=1'; do
+bogus=1' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=0' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=abc'; do
   write_config x "$bad"
   if err=$(board preflight 2>&1); then fail "preflight with [$bad] unexpectedly succeeded"; fi
   case "$err" in *QSECRET1*) fail "a refused config value was echoed: $err" ;; esac

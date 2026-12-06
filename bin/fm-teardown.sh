@@ -371,6 +371,9 @@
 # Opt-in config/record-export-root delegates the record archive transaction to
 # bin/fm-record-export.sh immediately before status, metadata, or inbox records
 # for the retiring task are removed. A failed commit retains those sources.
+# When config/board has the exact line dispatch-record=on, teardown settles
+# that spawn's dispatch record, including secondmate, after releasing
+# META_LOCK and the project lock. Homes without that key skip the settle.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -3744,7 +3744,8 @@ The adapter's header and `--help` own its commands, flags, result document, and 
 
 The optional `board` adapter (`bin/fm-procevent-board.sh`, with `bin/fm-board.sh` as the direct CLI adapter) watches one self-hosted Vercel Board (`@vercel/board`) channel or thread and captures matching events, including edits to older messages.
 It is off until an operator supplies an endpoint and arms a watch, has no built-in URL, host, channel, or profile, and speaks only to the board the operator named.
-Settings come from the optional, private, gitignored `config/board`, one `key=value` per line:
+Settings come from the optional, private, gitignored `config/board`, one `key=value` per line.
+When `FM_CONFIG_OVERRIDE` is set, it selects `config/board` for every board adapter.
 
 - `url=` supplies the required board API endpoint, an `http` or `https` URL limited to a host, an optional port, and plain path segments.
   Credentials, a query string, a fragment, percent-encoding, `=`, and `;` are refused, because the URL reaches the board CLI's command line and diagnostics; keep it free of anything secret.
@@ -3756,8 +3757,13 @@ Settings come from the optional, private, gitignored `config/board`, one `key=va
   A basename of `board`, or a name containing `vb`, is invoked in `vb` style; any other basename is invoked as `vercel board`.
   When `FM_BOARD_CLI` and `cli=` are both set, `cli=` selects only that invocation style and does not change the executable.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
-- `dispatch-stale-hours=` is optional and is a positive integer. The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2). Any file under `data/<id>/` counts as progress, including a name with space or `=`. Those names are not stored as the artifact pointer.
-- `dispatch-record=` is optional. The exact value `on` opts this home into writing a dispatch record on each worker spawn and captain-order send, settling it at teardown, and running the hourly stuck check. Absent, or any other value, means no dispatch write, no profile error, and no hourly check, so an existing `config/board` home is unchanged on pull.
+- `dispatch-stale-hours=` is optional and is a positive integer.
+  The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2).
+  Any file under `data/<id>/` counts as progress, including a name with space or `=`.
+  Those names are not stored as the artifact pointer.
+- `dispatch-record=` is optional.
+  The exact value `on` opts this home into writing a dispatch record on each worker spawn and captain-order send, settling it at teardown, and running the hourly stuck check.
+  Absent, or any other value, means no dispatch write, no profile error, and no hourly check, so an existing `config/board` home is unchanged on pull.
 
 The config file must not be group- or world-readable, an unknown key is refused, and any credential-shaped key is refused outright: the board CLI owns authentication, so Firstmate never reads, stores, or logs a board credential or token.
 Validation stops safely on a missing or empty endpoint or a URL outside the accepted form.
@@ -3788,8 +3794,10 @@ Message text comes only from `--file <path>` or `--file -` and reaches the board
 The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
 
 When `config/board` contains the exact line `dispatch-record=on`, each worker spawn and captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh` owns the thread format, commands, and fail-closed reads).
-Teardown settles that record, including secondmate spawns, after releasing the task and shared project locks. Homes without that key skip the write and keep the shared project lock through clone refresh, so existing `config/board` homes are unchanged.
-The hourly check pages only live records (`--label origin=` plus `--label live=1`) with `--before` from each page. Vercel's hosted board rejects `--before` with a filter, so the self-hosted board is required.
+Teardown settles that record, including secondmate spawns, after releasing the task and shared project locks.
+Homes without that key skip the write and keep the shared project lock through clone refresh, so existing `config/board` homes are unchanged.
+The hourly check needs a self-hosted board (`bin/fm-dispatch-record.sh` owns the page and label filters).
+Finish outcome text is posted to the shared board, so it must not hold secrets.
 
 **Capture and publish results**
 

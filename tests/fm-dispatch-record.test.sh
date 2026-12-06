@@ -149,7 +149,10 @@ if cmd == "read":
         cut = int(str(before).split(".", 1)[0])
         threads = [m for m in threads if int(m["id"]) < cut]
     older = None
-    if len(threads) > PAGE:
+    if os.environ.get("BOARD_STUB_STICKY_OLDER"):
+        older = os.environ["BOARD_STUB_STICKY_OLDER"]
+        page = threads[-PAGE:] if len(threads) > PAGE else threads
+    elif len(threads) > PAGE:
         page = threads[-PAGE:]
         older = "%s.0" % page[0]["id"]
     else:
@@ -303,6 +306,7 @@ dr() {
     ${BOARD_STUB_STDERR_NOTICE:+BOARD_STUB_STDERR_NOTICE=$BOARD_STUB_STDERR_NOTICE} \
     ${BOARD_STUB_REV_CONFLICT:+BOARD_STUB_REV_CONFLICT=$BOARD_STUB_REV_CONFLICT} \
     ${BOARD_STUB_EDIT_RACE:+BOARD_STUB_EDIT_RACE=$BOARD_STUB_EDIT_RACE} \
+    ${BOARD_STUB_STICKY_OLDER:+BOARD_STUB_STICKY_OLDER=$BOARD_STUB_STICKY_OLDER} \
     ${BOARD_STUB_LOG:+BOARD_STUB_LOG=$BOARD_STUB_LOG} \
     ${FM_DISPATCH_BOARD_TIMEOUT:+FM_DISPATCH_BOARD_TIMEOUT=$FM_DISPATCH_BOARD_TIMEOUT} \
     ${FM_DISPATCH_PAGE_LIMIT:+FM_DISPATCH_PAGE_LIMIT=$FM_DISPATCH_PAGE_LIMIT} \
@@ -515,9 +519,6 @@ test_ack_fail_check_and_list_filter() {
   assert_equals "acknowledged s1" "$out" "ack is idempotent"
 
   out=$(dr "$T0" check)
-  case "$out" in
-    LIVE\ s1\ *status=acknowledged*LIVE\ c1\ *status=sent*|LIVE\ c1\ *status=sent*LIVE\ s1\ *status=acknowledged*|*$'\n'LIVE*) ;;
-  esac
   case "$out" in
     *LIVE\ s1\ *status=acknowledged*) ;;
     *) fail "check lists the acknowledged worker: $out" ;;
@@ -1032,7 +1033,7 @@ test_new_artifact_is_not_stuck_and_a_silent_worker_is() {
   new_home artifact-age
   mkdir -p "$TEST_HOME/data/t-ship"
   printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
-  touch -d "@$T0" "$TEST_HOME/data/t-ship/brief.md"
+  fm_touch_epoch "$T0" "$TEST_HOME/data/t-ship/brief.md"
   dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
     --artifact data/t-ship/brief.md >/dev/null
   out=$(dr $((T0 + 10800)) check)
@@ -1041,7 +1042,7 @@ test_new_artifact_is_not_stuck_and_a_silent_worker_is() {
     *) fail "a worker silent for 3h must be STUCK: $out" ;;
   esac
   printf 'later\n' > "$TEST_HOME/data/t-ship/out.txt"
-  touch -d "@$((T0 + 10800))" "$TEST_HOME/data/t-ship/out.txt"
+  fm_touch_epoch "$((T0 + 10800))" "$TEST_HOME/data/t-ship/out.txt"
   out=$(dr $((T0 + 10800)) check)
   case "$out" in
     *STUCK*) fail "a worker that wrote a new artifact must not be STUCK: $out" ;;
@@ -1155,11 +1156,11 @@ test_spaced_filename_counts_as_progress_and_failed_refresh_uses_local_mtime() {
   new_home space-name
   mkdir -p "$TEST_HOME/data/t-ship"
   printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
-  touch -d "@$T0" "$TEST_HOME/data/t-ship/brief.md"
+  fm_touch_epoch "$T0" "$TEST_HOME/data/t-ship/brief.md"
   dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
     --artifact data/t-ship/brief.md >/dev/null
   printf 'later\n' > "$TEST_HOME/data/t-ship/my file.txt"
-  touch -d "@$((T0 + 10800))" "$TEST_HOME/data/t-ship/my file.txt"
+  fm_touch_epoch "$((T0 + 10800))" "$TEST_HOME/data/t-ship/my file.txt"
   out=$(dr $((T0 + 10800)) check)
   case "$out" in
     *STUCK*) fail "a newest file whose name has a space must count as progress: $out" ;;
@@ -1167,7 +1168,7 @@ test_spaced_filename_counts_as_progress_and_failed_refresh_uses_local_mtime() {
     *) fail "check must still list the live record: $out" ;;
   esac
   printf 'later2\n' > "$TEST_HOME/data/t-ship/later.md"
-  touch -d "@$((T0 + 10801))" "$TEST_HOME/data/t-ship/later.md"
+  fm_touch_epoch "$((T0 + 10801))" "$TEST_HOME/data/t-ship/later.md"
   out=$(BOARD_STUB_REV_CONFLICT=1 dr $((T0 + 10801)) check 2>&1)
   case "$out" in
     *STUCK*) fail "a failed refresh must still use the local newest mtime: $out" ;;
@@ -1320,7 +1321,7 @@ test_refresh_does_not_move_artifact_at_backward() {
   printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
   dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
     --artifact data/t-ship/brief.md >/dev/null
-  touch -d "@$((T0 - 10800))" "$TEST_HOME/data/t-ship/brief.md"
+  fm_touch_epoch "$((T0 - 10800))" "$TEST_HOME/data/t-ship/brief.md"
   out=$(dr $((T0 + 100)) check)
   case "$out" in
     *STUCK*) fail "an older on-disk mtime must not make a fresh send STUCK: $out" ;;
@@ -1375,6 +1376,148 @@ test_settle_revision_conflict_reread_of_a_non_live_status_is_stale() {
   pass "a revision_conflict re-read of superseded or done is a stale reply"
 }
 
+test_dispatch_id_longer_than_64_is_malformed() {
+  local out rc longid body
+  new_home long-id-write
+  longid=$(python3 -c 'print("a"*65)')
+  out=$(dr "$T0" send --dispatch-id "$longid" --task t-ship --target worker --worker cursor --model default 2>&1); rc=$?
+  assert_equals 2 "$rc" "a 65-character dispatch id is usage-refused"
+  longid=$(python3 -c 'print("a"*64)')
+  out=$(dr "$T0" send --dispatch-id "$longid" --task t-ship --target worker --worker cursor --model default) \
+    || fail "a 64-character dispatch id must send"
+  assert_equals "sent $longid" "$out" "a 64-character id posts"
+  new_home long-id-read
+  longid=$(python3 -c 'print("b"*65)')
+  body=$(
+    cat <<EOF
+fm-dispatch v1
+origin=$ORIGIN_A
+dispatch_id=$longid
+task_id=t-ship
+target=worker
+worker=cursor
+model=default
+account=-
+status=sent
+artifact=-
+artifact_at=$ISO0
+tested_sha=-
+check_result=-
+evidence=-
+outcome=-
+related=-
+EOF
+  )
+  BOARD_STUB_STORE=$STORE inject_thread "$body" \
+    "origin=$ORIGIN_A,dispatch_id=$longid,task_id=t-ship,target=worker,live=1" >/dev/null
+  out=$(dr "$T0" check 2>&1)
+  case "$out" in
+    *STUCK*) fail "a 65-character dispatch_id must not be STUCK: $out" ;;
+    *'warn: skipped malformed dispatch record on thread '*) ;;
+    *) fail "a 65-character dispatch_id must be malformed: $out" ;;
+  esac
+  case "$out" in
+    *"$longid"*) fail "check must not reprint the long dispatch_id: $out" ;;
+  esac
+  pass "dispatch_id longer than 64 characters is malformed"
+}
+
+test_dispatch_stale_hours_moves_the_stuck_threshold() {
+  local out
+  new_home stale-hours-tight
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\ndispatch-stale-hours=1\n' \
+    > "$TEST_HOME/config/board"
+  chmod 600 "$TEST_HOME/config/board"
+  mkdir -p "$TEST_HOME/data/t-ship"
+  printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
+  fm_touch_epoch "$T0" "$TEST_HOME/data/t-ship/brief.md"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
+    --artifact data/t-ship/brief.md >/dev/null
+  out=$(dr $((T0 + 3601)) check)
+  case "$out" in
+    *STUCK\ s1\ *) ;;
+    *) fail "dispatch-stale-hours=1 must STUCK after 1h: $out" ;;
+  esac
+  new_home stale-hours-wide
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\ndispatch-stale-hours=4\n' \
+    > "$TEST_HOME/config/board"
+  chmod 600 "$TEST_HOME/config/board"
+  mkdir -p "$TEST_HOME/data/t-ship"
+  printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
+  fm_touch_epoch "$T0" "$TEST_HOME/data/t-ship/brief.md"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
+    --artifact data/t-ship/brief.md >/dev/null
+  out=$(dr $((T0 + 10800)) check)
+  case "$out" in
+    *STUCK*) fail "dispatch-stale-hours=4 must not STUCK at 3h: $out" ;;
+    *LIVE\ s1\ *) ;;
+    *) fail "check must still list the live record: $out" ;;
+  esac
+  pass "dispatch-stale-hours moves the STUCK threshold"
+}
+
+test_dispatch_stale_hours_zero_and_non_numeric_are_refused() {
+  local out rc
+  new_home stale-zero
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\ndispatch-stale-hours=0\n' \
+    > "$TEST_HOME/config/board"
+  chmod 600 "$TEST_HOME/config/board"
+  out=$(dr "$T0" list 2>&1); rc=$?
+  assert_equals 1 "$rc" "dispatch-stale-hours=0 must refuse"
+  case "$out" in
+    *'positive integer'*) ;;
+    *) fail "zero hours must name the positive-integer rule: $out" ;;
+  esac
+  new_home stale-abc
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\ndispatch-stale-hours=abc\n' \
+    > "$TEST_HOME/config/board"
+  chmod 600 "$TEST_HOME/config/board"
+  out=$(dr "$T0" list 2>&1); rc=$?
+  assert_equals 1 "$rc" "non-numeric dispatch-stale-hours must refuse"
+  case "$out" in
+    *'positive integer'*) ;;
+    *) fail "non-numeric hours must name the positive-integer rule: $out" ;;
+  esac
+  pass "dispatch-stale-hours of 0 or a non-numeric value is refused"
+}
+
+test_list_stops_when_the_board_repeats_older() {
+  local out started elapsed reads log
+  new_home sticky-older
+  log="$TEST_HOME/board.log"
+  : > "$log"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  started=$SECONDS
+  out=$(BOARD_STUB_LOG="$log" BOARD_STUB_STICKY_OLDER=1.0 BOARD_STUB_PAGE=1 \
+    FM_DISPATCH_PAGE_LIMIT=1 dr "$T0" list)
+  elapsed=$((SECONDS - started))
+  [ "$elapsed" -lt 5 ] || fail "a repeated older cursor looped for ${elapsed}s"
+  reads=$(grep -c '^read ' "$log" || true)
+  [ "$reads" -ge 1 ] && [ "$reads" -le 3 ] || fail "list issued $reads reads against a sticky older cursor"
+  case "$out" in
+    *DISPATCH\ s1\ *) ;;
+    *) fail "list must still print the record: $out" ;;
+  esac
+  pass "list stops when the board repeats the same older cursor"
+}
+
+test_receipt_fields_are_truncated_to_200_utf8_bytes() {
+  local payload out
+  new_home utf8-receipts
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  payload=$(python3 -c 'print("a"*201)')
+  dr $((T0 + 1)) complete --dispatch-id s1 --outcome ok --tested-sha "$payload" \
+    --check-result "$payload" --evidence "$payload" >/dev/null \
+    || fail "complete with long receipts failed"
+  out=$(show_field s1 tested_sha)
+  [ "${#out}" -eq 200 ] || fail "tested_sha must be 200 bytes, got ${#out}: $out"
+  out=$(show_field s1 check_result)
+  [ "${#out}" -eq 200 ] || fail "check_result must be 200 bytes, got ${#out}: $out"
+  out=$(show_field s1 evidence)
+  [ "${#out}" -eq 200 ] || fail "evidence must be 200 bytes, got ${#out}: $out"
+  pass "tested_sha, check_result, and evidence are truncated to 200 bytes"
+}
+
 fm_test_run \
   test_send_then_show_and_list \
   test_idempotent_resend \
@@ -1412,4 +1555,9 @@ fm_test_run \
   test_check_drops_live_on_settled_rows \
   test_refresh_does_not_move_artifact_at_backward \
   test_settle_retries_once_on_revision_conflict \
-  test_settle_revision_conflict_reread_of_a_non_live_status_is_stale
+  test_settle_revision_conflict_reread_of_a_non_live_status_is_stale \
+  test_dispatch_id_longer_than_64_is_malformed \
+  test_dispatch_stale_hours_moves_the_stuck_threshold \
+  test_dispatch_stale_hours_zero_and_non_numeric_are_refused \
+  test_list_stops_when_the_board_repeats_older \
+  test_receipt_fields_are_truncated_to_200_utf8_bytes

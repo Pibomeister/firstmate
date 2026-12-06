@@ -962,7 +962,7 @@ tests/fm-opencode-primary-live-e2e.test.sh 69
 tests/fm-operational-input.test.sh 2856
 tests/fm-orca-buffer-cap.test.sh 26000
 tests/fm-orca-cli-cache.test.sh 32339
-tests/fm-order.test.sh 12265
+tests/fm-order.test.sh 11861
 tests/fm-parent-channel-scan-exclusion.test.sh 4265
 tests/fm-park.test.sh 2189
 tests/fm-peek-remote.test.sh 1093
@@ -1063,7 +1063,7 @@ tests/fm-spawn-external-review.test.sh 7577
 tests/fm-spawn-manual-pr-text.test.sh 8535
 tests/fm-spawn-orca-worktree.test.sh 138694
 tests/fm-spawn-pool-base-freshen.test.sh 194296
-tests/fm-spawn-worktree-settle.test.sh 12770
+tests/fm-spawn-worktree-settle.test.sh 62447
 tests/fm-startup-growth-check.test.sh 6543
 tests/fm-startup-memory-budget.test.sh 10536
 tests/fm-startup-network.test.sh 79596
@@ -1194,8 +1194,8 @@ tests/fm-tmux-relaunch-input.test.sh 8356
 tests/fm-unpushed-reconcile.test.sh 150000
 tests/fm-agent-pgrp.test.sh 5000
 tests/fm-board.test.sh 5000
-tests/fm-dispatch-record.test.sh 35000
-tests/fm-watch-dispatch-record.test.sh 15000
+tests/fm-dispatch-record.test.sh 36923
+tests/fm-watch-dispatch-record.test.sh 39759
 tests/fm-enumeration-completeness.test.sh 5000
 tests/fm-failover-live-e2e.test.sh 5000
 tests/fm-failover-relaunch.test.sh 30000
