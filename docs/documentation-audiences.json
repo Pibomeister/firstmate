@@ -482,6 +482,14 @@
       "audience": "operator-example"
     },
     {
+      "path": "docs/examples/crew-dispatch.quota-alloc.json",
+      "audience": "operator-example"
+    },
+    {
+      "path": "docs/examples/quota-alloc.json",
+      "audience": "operator-example"
+    },
+    {
       "path": "docs/examples/process-event-extension/file-signal.mjs",
       "audience": "operator-example"
     },

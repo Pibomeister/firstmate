@@ -517,7 +517,7 @@ family_for_basename_var() {
     fm-procevent-extension-errors.test.sh|fm-procevent-factory.test.sh|fm-procevent-no-mistakes.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
     fm-escalate.test.sh|fm-escalation-class-map.test.sh|\
     fm-incident-ledger.test.sh|fm-layer-chain.test.sh|fm-live-gate.test.sh|\
-    fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-choose.test.sh|\
+    fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-alloc.test.sh|fm-quota-choose.test.sh|\
     fm-remote-entrypoint.test.sh|fm-remote-secondmate-parent-binding.test.sh|\
     fm-send-remote-delivery.test.sh|fm-soak-record.test.sh|fm-spawn-pool-base-freshen.test.sh|\
     fm-test-fixture-cleanup.test.sh|fm-test-fixtures.test.sh|\
@@ -997,6 +997,7 @@ tests/fm-project-mode.test.sh 651
 tests/fm-project-origin.test.sh 220
 tests/fm-pstack-verify-hook.test.sh 12000
 tests/fm-public-followup.test.sh 465889
+tests/fm-quota-alloc.test.sh 9460
 tests/fm-quota-array-dispatch-live-e2e.test.sh 52
 tests/fm-quota-choose.test.sh 4619
 tests/fm-read-repetition-live.test.sh 1185
@@ -1960,6 +1961,9 @@ families_for_changed_path() {
       ;;
     bin/fm-procevent-factory.sh)
       printf '%s\n' "__script__:fm-procevent-factory.test.sh"
+      ;;
+    bin/fm-quota-alloc.sh)
+      printf '%s\n' "__script__:fm-quota-alloc.test.sh"
       ;;
     bin/fm-quota-choose.sh|bin/fm-claude-seed.manifest)
       printf '%s\n' "__script__:fm-quota-choose.test.sh"
