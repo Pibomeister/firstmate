@@ -54,9 +54,11 @@
 # them; outcome, PR head and checks always print `unknown`, because nothing
 # here binds a result to a head revision.
 #
-# If any allowed field of an item matches a deny pattern the whole item is
-# withheld. The local summary names it by item key, pattern ordinal and
-# field name only. Items not opted in are only counted.
+# If any allowed free-text field of an item (title, wait_note, done_means,
+# question, options) matches a deny pattern the whole item is withheld. The
+# other fields emit only fixed words and numbers, so no pattern inspects
+# them. The local summary names a withheld item by item key, pattern ordinal
+# and field name only. Items not opted in are only counted.
 #
 # Exit 0 on a complete preview; 1 on a refused policy, a bot mismatch, or
 # any unreadable or incomplete Orca page (no item is printed); 2 on usage.
@@ -244,8 +246,9 @@ while read -r number uid; do
     fi
     jq -e --arg uid "$uid" --argjson n "$number" --argjson p "$policy_json" '
       .result.item.uid == $uid and .result.item.number == $n and .result.item.owner.botId == $p.bot_id
-      and (.result.events | type) == "array"' "$TMP/page.json" >/dev/null 2>&1 \
-      || die "Orca returned a different item than the one selected (uid, number or owner mismatch)"
+      and (.result.events | type) == "array"
+      and (.result.events | all(type == "object" and (.id | type) == "string"))' "$TMP/page.json" >/dev/null 2>&1 \
+      || die "Orca returned a different item than the one selected (uid, number or owner mismatch) or a malformed event page"
     jq -c '.result.events[]' "$TMP/page.json" >> "$TMP/events.ndjson" || die "an event page could not be read"
     cursor=$(jq -r '.result.nextCursor // empty' "$TMP/page.json") || die "an event page could not be read"
     [ -n "$cursor" ] || break

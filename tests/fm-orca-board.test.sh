@@ -261,6 +261,8 @@ BROKEN=$(variant notok); printf '{"ok":false,"error":{"code":"x"}}\n' > "$BROKEN
 ALLOW_ORCA=1 refused "an ok:false page with exit 0" "returned no usable page: orca bot item show" "$BROKEN" plan --bot "Test Bot" --policy "$P_TWO"
 BROKEN=$(variant shortread); show_page "$ITEM13" "$EVENTS13_P1" null > "$BROKEN/show.13.first.json"
 ALLOW_ORCA=1 refused "an event read that stops before the item's last event" "event history is incomplete" "$BROKEN" plan --bot "Test Bot" --policy "$P_TWO"
+BROKEN=$(variant badevent); show_page "$ITEM21" '[{"id":"e3"},42]' null > "$BROKEN/show.21.first.json"
+ALLOW_ORCA=1 refused "an event page with a malformed entry" "malformed event page" "$BROKEN" plan --bot "Test Bot" --policy "$P_TWO"
 BROKEN=$(variant loop); show_page "$ITEM13" "$EVENTS13_P2" '"e50"' > "$BROKEN/show.13.e50.json"
 ALLOW_ORCA=1 refused "a cursor that never advances" "event cursor did not advance" "$BROKEN" plan --bot "Test Bot" --policy "$P_TWO"
 pass "list and event paging is complete, and any unreadable page fails with no item printed"
