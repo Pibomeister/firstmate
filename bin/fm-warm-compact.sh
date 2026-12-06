@@ -8,6 +8,7 @@
 #
 # Off when config/warm-compact is absent. With --dry-run, prints the decision
 # and does not compact, write a handoff, or launch a successor.
+# --host engine is check-only: it never types /compact.
 # docs/configuration.md "Warm-cache compaction" owns the gate and tunables.
 # bin/fm-warm-compact-lib.sh owns the decision and the compact or handoff act.
 #
@@ -15,14 +16,16 @@
 #   warm-compact host=<captain|engine|secondmate> decision=<due|not-due|blocked>
 #     reason=<token> action=<compact|handoff|none> [result=<sent|compacted|
 #     launched|requested|dry-run|failed>]
-# result is present only when decision is due.
+# result is present only when this command acted or --dry-run named an act.
 #
 # --host defaults to secondmate in a marked second-mate home, else captain.
-# --harness overrides detection of the lock holder's runtime.
+# --harness overrides detection of the lock holder's runtime. A missing lock
+# or a lock pid that is not a verified harness is blocked (harness-unknown)
+# and writes nothing.
 # Test-only: FM_TEST_SEAM=1 enables FM_WARM_COMPACT_IDLE_SECONDS,
 # FM_WARM_COMPACT_TRANSCRIPT, FM_WARM_COMPACT_BUSY, FM_WARM_COMPACT_COMPOSER,
-# FM_WARM_COMPACT_WORKSPACE, FM_WARM_COMPACT_NOW, and the handoff bin overrides
-# owned by the lib.
+# FM_WARM_COMPACT_NOW, FM_WARM_COMPACT_AUTHORIZED, and the handoff bin
+# overrides owned by the lib.
 set -eu
 umask 077
 case "${1:-}" in
@@ -84,7 +87,6 @@ busy=unknown
 composer=unknown
 account=match
 dispatches=0
-workspace=awake
 auto=${FM_WARM_COMPACT_AUTO:-on}
 transcript=''
 backend=''
@@ -94,11 +96,11 @@ action=none
 decision=not-due
 reason=off
 result=''
+stamp=''
 
 if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   [ -z "${FM_WARM_COMPACT_TRANSCRIPT:-}" ] || transcript=$FM_WARM_COMPACT_TRANSCRIPT
   [ -z "${FM_WARM_COMPACT_NOW:-}" ] || now=$FM_WARM_COMPACT_NOW
-  [ -z "${FM_WARM_COMPACT_WORKSPACE:-}" ] || workspace=$FM_WARM_COMPACT_WORKSPACE
 fi
 
 if [ "$HOST" = engine ]; then
@@ -138,29 +140,38 @@ else
       composer=$(fm_backend_composer_state "$backend" "$target" 2>/dev/null || printf unknown)
     fi
   fi
-  account=$(fm_warm_compact_account_match "$CONFIG")
-  dispatches=$(fm_warm_compact_dispatches_open "$STATE")
   if [ -z "$HARNESS" ]; then
     lock_pid=$(cat "$STATE/.lock" 2>/dev/null || true)
-    if [ -n "$lock_pid" ]; then
-      HARNESS=$("$SCRIPT_DIR/fm-harness.sh" process "$lock_pid" 2>/dev/null || true)
-    fi
+    HARNESS=$(fm_warm_compact_lock_harness "$lock_pid")
+  elif ! fm_warm_compact_harness_known "$HARNESS"; then
+    HARNESS=unknown
   fi
-  HARNESS=${HARNESS:-unknown}
+  account=$(fm_warm_compact_account_match "$CONFIG" "$HARNESS" "$transcript")
+  dispatches=$(fm_warm_compact_dispatches_open "$STATE")
+  stamp=$(fm_warm_compact_last_stamp "$transcript") || stamp=
+  if [ -n "$stamp" ] && fm_warm_compact_episode_done "$STATE" "$stamp"; then
+    compacted=1
+  fi
 fi
 
 tokens=$(fm_warm_compact_context_tokens "$transcript") || tokens=
 
 pair=$(fm_warm_compact_decide "$enabled" "$idle" "$tokens" "$compacted" \
   "${FM_WARM_COMPACT_IDLE:-0}" "${FM_WARM_COMPACT_DEADLINE:-0}" "${FM_WARM_COMPACT_MIN:-0}" \
-  "$busy" "$composer" "$account" "$dispatches" "$workspace" "$auto")
+  "$busy" "$composer" "$account" "$dispatches" "$auto")
 decision=${pair%%$'\t'*}
 reason=${pair#*$'\t'}
 
 if [ "$decision" = due ]; then
   action=$(fm_warm_compact_action "$HARNESS" "$HOST")
-  if [ "$action" = compact ]; then
-    if [ "$DRY" = 1 ] || [ "$HOST" = engine ]; then
+  if [ "$action" = unknown ]; then
+    decision=blocked
+    reason='harness-unknown'
+    action=none
+  elif [ "$HOST" = engine ] && [ "$DRY" = 0 ]; then
+    action=none
+  elif [ "$action" = compact ]; then
+    if [ "$DRY" = 1 ]; then
       result='dry-run'
     else
       if [ -z "$backend" ] || [ -z "$target" ]; then
@@ -186,11 +197,25 @@ if [ "$decision" = due ]; then
   else
     export FM_HOME STATE
     result=$(fm_warm_compact_handoff "$HOST" "$DRY")
+    if [ "$result" = unauthorized ]; then
+      decision=blocked
+      reason=unauthorized
+      action=none
+      result=''
+    fi
   fi
 fi
 
-if [ "$decision" = due ]; then
+case "$result" in
+  sent | failed | launched | requested)
+    if [ -n "$stamp" ]; then
+      fm_warm_compact_episode_mark "$STATE" "$stamp" || true
+    fi
+    ;;
+esac
+
+if [ "$decision" = due ] && [ -n "$result" ]; then
   fm_warm_compact_line "$HOST" "$decision" "$reason" "$action" "$result"
 else
-  fm_warm_compact_line "$HOST" "$decision" "$reason" none
+  fm_warm_compact_line "$HOST" "$decision" "$reason" "$action"
 fi

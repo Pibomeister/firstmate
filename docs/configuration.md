@@ -466,14 +466,15 @@ In `fmd`, a bash caller may defer only when `bin/fm-fmd-seam.sh` also finds a us
 Create the home-local `config/warm-compact` file to compact an idle captain or supervisor session, or to hand it off, before the prompt cache expires.
 A session that sits idle past the cache lifetime re-writes its whole context at the cache-write price on its next turn.
 Compacting while the cache is still warm reads the old context at the read price, so the next turn writes only the summary.
-A harness with no native compact command writes a handoff and starts a successor instead, through the same launch and relaunch path as a planned fresh start.
+A known harness with no native compact command writes a handoff and starts a successor instead, through the same launch and relaunch path as a planned fresh start.
 
 The feature is off when the file is absent.
 The file is local to each home and is not inherited.
 `bin/fm-warm-compact.sh --dry-run` prints the decision and does not act.
 The supervision host reads the file at every park check, so creating or removing it needs no restart of that host.
-The host acts on a parked primary and on its engine conversation.
-`bin/fm-warm-compact.sh` can check a captain or second-mate home that is not parked.
+Automatic compact runs only for a Claude primary, through the Stop park tick (`bin/fm-claude-stop-autoarm.sh`), and for that host's engine conversation.
+Other harnesses and second mates are reached only by running `bin/fm-warm-compact.sh` by hand or from the operator's own scheduler.
+`--host engine` is check-only: that command never types `/compact`.
 
 The file may be empty or hold these lines, each optional:
 
@@ -481,6 +482,7 @@ The file may be empty or hold these lines, each optional:
   When `idle-seconds` or `deadline-seconds` are omitted, they are 90 percent of this value and 58 minutes of each 60 minutes of this value (3240 and 3480 at the default).
 - `idle-seconds=<n>` is the idle time before a session is due (default 3240).
 - `deadline-seconds=<n>` is the idle time after which compaction never starts (default 3480).
+  When `idle-seconds` is not less than `deadline-seconds`, a warn line names both values and no session is due.
 - `min-context-tokens=<n>` is the context size below which a session is never due (default 200000).
 - `auto-compact=on|off` blocks when a provider or operator report says auto-compact is disabled (default `on`).
 
@@ -496,17 +498,23 @@ A session is due when all of these hold:
 - Its context is at least `min-context-tokens`.
 - It was not already compacted in this idle episode.
   The host remembers a primary compaction for one park.
+  `bin/fm-warm-compact.sh` records one attempt per transcript timestamp in `state/.warm-compact-episode`, so a second run in the same episode is a no-op.
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
-- Immediately before acting, the same turn is complete, the composer is empty, the launched account still matches `config/claude-account`, no dispatch-log goal is still `received` or `queued`, the workspace is not explicitly asleep, and auto-compact is not reported disabled.
+- Immediately before acting, the same turn is complete, the composer is empty, the launched Claude account still matches `config/claude-account`, no dispatch-log goal is still `received` or `queued`, and auto-compact is not reported disabled.
+  The launched account is the Claude config root that holds the session transcript, not the invoking shell's `CLAUDE_CONFIG_DIR`.
+  When that root cannot be known, the check is blocked (`account-unknown`) rather than treated as a match.
+  Non-Claude harnesses skip the Claude pin.
+  A missing lock, or a lock pid that is not a verified harness, is blocked (`harness-unknown`) and writes nothing.
   A busy agent, a non-empty composer, an unproven state, a mismatched or unreadable account pin, or an open dispatch is blocked.
   Nothing is typed and nothing is queued.
   In-flight ships and scouts in their own copies are not a block.
 
 Claude, Pi, and Pi-signed receive `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
-The engine conversation receives `/compact` as one resumed, bounded headless turn.
-Any other harness writes a handoff with `bin/fm-ledger.sh handoff` and then launches a successor with `bin/fm-handoff-launch.sh`, or a second mate asks its parent to relaunch it with `bin/fm-handoff-relaunch.sh request`.
+The engine conversation receives `/compact` as one resumed, bounded headless turn, from the host, not from `bin/fm-warm-compact.sh`.
+A known harness with no native compact command writes a handoff with `bin/fm-ledger.sh handoff` and then launches a successor with `bin/fm-handoff-launch.sh`, or a second mate asks its parent to relaunch it with `bin/fm-handoff-relaunch.sh request`.
+The captain launch is authorized first: a caller that is not the lock owner or its watcher writes no handoff document.
 Native compact targets live conversation context only, never durable memory files.
 A compaction or idle handoff is housekeeping: it adds no wake, outcome, or close line, and it is recorded only in the host's log or the handoff document.
 A compacted primary still picks up pending wakes and decisions from disk, because a wake is a record the next drain reads, not conversation state.
