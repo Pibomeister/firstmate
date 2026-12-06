@@ -1,0 +1,4 @@
+{run-worktree}/.validation/lab.9Hpv0V
+registered: state/lab-check.check.sh
+codex-cli 0.164.0
+.validation/drive.sh: line 23: 32246 Terminated: 15          python3 .validation/provider.py "$lab/port" > "$ev.provider.log" 2>&1

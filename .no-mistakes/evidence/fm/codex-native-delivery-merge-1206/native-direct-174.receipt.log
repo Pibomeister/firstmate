@@ -1,0 +1,20 @@
+{run-worktree}/.validation/lab.1k8W8G
+registered: state/lab-check.check.sh
+codex-cli 0.174.0
+true
+/v1/responses LAB_WAKE_RECEIVED
+.validation/drive.sh: line 23:  2283 Terminated: 15          python3 .validation/provider.py "$lab/port" > "$ev.provider.log" 2>&1
+.codex-park.json
+{
+  "session": "01a24cf1-aee0-7f61-bed9-34faf84d1326",
+  "identity": "Sun Dec  6 20:01:15 2026     bash {run-worktree}/.validation/product/bin/fm-codex-stop-park.sh",
+  "anchor": "4732",
+  "pid": 35758,
+  "at": 1796587344,
+  "outcome": "delivered"
+}
+.codex-park-session
+01a24cf1-aee0-7f61-bed9-34faf84d1326
+4732
+.session-start-complete
+4732

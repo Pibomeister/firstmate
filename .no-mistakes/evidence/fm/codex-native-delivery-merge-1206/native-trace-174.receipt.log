@@ -1,0 +1,19 @@
+{run-worktree}/.validation/lab.uY2QuQ
+registered: state/lab-check.check.sh
+codex-cli 0.174.0
+.validation/drive.sh: line 78: syntax error near unexpected token `then'
+.validation/drive.sh: line 23: 41436 Terminated: 15          python3 .validation/provider.py "$lab/port" > "$ev.provider.log" 2>&1
+.codex-park.json
+{
+  "session": "01a24cf2-9171-7053-ad42-1838013ee5b4",
+  "identity": "Sun Dec  6 20:02:46 2026     bash {run-worktree}/.validation/product/bin/fm-codex-stop-park.sh",
+  "anchor": "43615",
+  "pid": 91396,
+  "at": 1796587373,
+  "outcome": "idle"
+}
+.codex-park-session
+01a24cf2-9171-7053-ad42-1838013ee5b4
+43615
+.session-start-complete
+43615

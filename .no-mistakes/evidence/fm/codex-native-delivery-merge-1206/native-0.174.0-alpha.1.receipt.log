@@ -1,0 +1,7 @@
+{run-worktree}/.validation/lab.cwFnYt
+registered: state/lab-check.check.sh
+codex-cli 0.174.0-alpha.1
+/v1/responses LAB_INITIAL_TURN_COMPLETE
+/v1/responses LAB_INITIAL_TURN_COMPLETE
+Session took its first model turn without native Stop registration or a park receipt.
+.validation/drive.sh: line 23: 32261 Terminated: 15          python3 .validation/provider.py "$lab/port" > "$ev.provider.log" 2>&1
