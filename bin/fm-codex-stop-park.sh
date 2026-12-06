@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Codex 0.163.0 model-free supervision. Native SessionStart registers the
-# session; asynchronous Stop owns one foreground arm and queues only a real
-# wake through `codex queue --thread`. This works in embedded CLI mode without
-# an app-server daemon. No terminal injection or separate event selector.
+# Model-free supervision for stable Codex CLI 0.163.x through 0.174.x,
+# inclusive. Versions require three decimal components without leading zeros;
+# prerelease, build metadata and malformed versions are rejected.
+# Native SessionStart registers the session; asynchronous Stop owns one
+# foreground arm and queues only a real wake through `codex queue --thread`.
+# This works in embedded CLI mode without an app-server daemon.
+# No terminal injection or separate event selector.
 #
 # Usage: fm-codex-stop-park.sh --session-start|--guard|--capable
 #        fm-codex-stop-park.sh                 (asynchronous Stop hook)
 # Hook modes read the native JSON payload on stdin. --capable is read-only.
-# The park is opt-in: only a home with config/codex-stop-park
-# (docs/configuration.md owns it) registers or parks. Without it --session-start
-# only runs the session start, --guard only runs the turn-end guard, the
-# asynchronous Stop hook exits at once, and --capable fails.
+# The park is opt-in: only a home with config/codex-stop-park registers or parks.
+# Without it --session-start only runs the session start, --guard only runs
+# the turn-end guard, the asynchronous Stop hook exits at once, and --capable
+# fails.
 # Registration also requires the native transcript's codex-tui originator;
 # headless exec sessions have no persistent interactive input surface.
 # Homes without the opt-in, unsupported versions, manual session starts,
