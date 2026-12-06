@@ -3164,21 +3164,21 @@ It does not edit them.
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `switchAwayPercent` | Held Gemini-fresh ends at or below this remaining. On claude-out, the captain may move to AGY only when Gemini remaining is above it. Phase 0 does not recommend leaving Gemini. |
-| `switchBackPercent` | Enter that scenario only when known remaining is at or above this percent. |
-| `minDwellSeconds` | Stay while the current setup is younger than this, measured from `setupSinceEpoch`. |
-| `resetStaySeconds` | Stay instead of switching when the limiting window resets within this many seconds and is not exhausted now. This bound applies to every switch. |
-| `setupSinceEpoch` | Optional Unix epoch when the current setup started. Omit it to treat dwell as unknown. Any would-be switch stays with `why=dwell-unknown`, and the command still prints lines. |
-| `maxSnapshotAgeSeconds` | Optional max age of the snapshot `generatedAt`. Omit it to use 900. Missing, unparsable, older, or more than 60 seconds ahead stays. |
-| `seats` | Captain-authored map. `kind` is `personal` or `client`. Optional `harness` and `model` are the current setup `from` values. A `client` seat requires `harness` (or a map key that is itself a harness name). A `client` seat may list `projects`; a matching `--project` lifts only that seat. |
+| Field | Type | Default | Required | Allowed values |
+| --- | --- | --- | --- | --- |
+| `switchAwayPercent` | number | none | yes | 0-100, less than `switchBackPercent` |
+| `switchBackPercent` | number | none | yes | 0-100 |
+| `minDwellSeconds` | number | none | yes | >= 0 |
+| `resetStaySeconds` | number | none | yes | >= 0 |
+| `setupSinceEpoch` | number | omitted | no | Unix epoch |
+| `maxSnapshotAgeSeconds` | number | 900 | no | >= 0 |
+| `seats` | object | none | yes | map of seat objects |
 
 `switchAwayPercent` and `switchBackPercent` are percents from 0 to 100, and the away value must be less than the back value.
-That gap is the hysteresis band.
-A remaining value inside the band does not flip either way.
-Optional `harness` and `model` values must be strings.
+Optional `harness` and `model` values must match `^[A-Za-z0-9._:/@+-]+$`.
 A `kind=client` seat requires a resolvable `harness`: the `harness` field, else a map key that is a harness name.
+A client `harness` is lowercase with no surrounding whitespace.
+A `kind=client` seat always stays with `why=client-seat`.
 Optional `seats.*.projects` must be an array of strings.
 A string there is invalid config.
 

@@ -222,7 +222,7 @@ test_client_tagged_seat_not_for_other_work() {
   write_snap "$TMP_ROOT/client/snap.json" \
     "$(provider agy 95 "" model:gemini)" \
     "$(provider codex 80)"
-  out=$(run_rec "$home" --snapshot "$TMP_ROOT/client/snap.json" --project other) || rc=$?
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/client/snap.json") || rc=$?
   expect_code 0 "$rc" "client other work: $out"
   assert_contains "$out" "seat=worker" "worker line is printed"
   assert_contains "$out" "why=client-seat" "other work does not take the client seat"
@@ -310,7 +310,7 @@ test_omitted_setup_since_epoch_prints_lines() {
 }
 
 test_client_non_codex_seats_stay() {
-  local home out_none out_other rc=0 extra
+  local home out_none rc=0 extra
   home="$TMP_ROOT/client-any/home"
   extra=$(jq -n '{seats: {
     captain: {kind: "client", harness: "claude", model: "opus", projects: ["acme"]},
@@ -325,23 +325,16 @@ test_client_non_codex_seats_stay() {
     "$(provider codex 80)" \
     "$(provider droid 60)"
   out_none=$(run_rec "$home" --snapshot "$TMP_ROOT/client-any/snap.json") || rc=$?
-  expect_code 0 "$rc" "client seats no project: $out_none"
+  expect_code 0 "$rc" "client seats: $out_none"
   assert_contains "$out_none" "seat=captain scenario=gemini-fresh action=stay from=claude:opus to=claude:opus why=client-seat" \
-    "client Claude captain stays without --project"
+    "client Claude captain stays"
   assert_contains "$out_none" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
-    "client Droid worker stays without --project"
+    "client Droid worker stays"
   assert_not_contains "$out_none" "seat=captain scenario=gemini-fresh action=switch" \
-    "client Claude captain does not switch without --project"
+    "client Claude captain does not switch"
   assert_not_contains "$out_none" "seat=worker scenario=gemini-fresh action=switch" \
-    "client Droid worker does not switch without --project"
-  rc=0
-  out_other=$(run_rec "$home" --snapshot "$TMP_ROOT/client-any/snap.json" --project other) || rc=$?
-  expect_code 0 "$rc" "client seats other project: $out_other"
-  assert_contains "$out_other" "seat=captain scenario=gemini-fresh action=stay from=claude:opus to=claude:opus why=client-seat" \
-    "client Claude captain stays for another project"
-  assert_contains "$out_other" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
-    "client Droid worker stays for another project"
-  pass "non-codex client captain and worker stay without a matching project"
+    "client Droid worker does not switch"
+  pass "client captain and worker stay with why=client-seat"
 }
 
 test_claude_out_switches_captain_only_from_claude() {
@@ -413,7 +406,7 @@ test_projects_string_fails_validation() {
     > "$home/config/quota-alloc.json.tmp"
   mv "$home/config/quota-alloc.json.tmp" "$home/config/quota-alloc.json"
   write_snap "$TMP_ROOT/projects-string/snap.json" "$(provider agy 95 "" model:gemini)" "$(provider codex 80)"
-  out=$(run_rec "$home" --snapshot "$TMP_ROOT/projects-string/snap.json" --project acme) || rc=$?
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/projects-string/snap.json") || rc=$?
   expect_code 2 "$rc" "string projects must exit 2: $out"
   pass "projects string fails validation"
 }
@@ -562,29 +555,6 @@ test_agy_all_models_without_gemini_scope_does_not_switch() {
   assert_not_contains "$out" "scenario=gemini-fresh" "all_models is not a Gemini-scoped row"
   assert_not_contains "$out" "action=switch" "missing Gemini-scoped row never switches"
   pass "AGY all_models=95 with model:claude_gpt=0 prints no switch"
-}
-
-test_client_matching_project_stays_on_harness_change() {
-  local home out rc=0 extra
-  home="$TMP_ROOT/client-harness/home"
-  extra=$(jq -n '{seats: {
-    captain: {kind: "client", harness: "claude", model: "opus", projects: ["acme"]},
-    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
-    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
-  }}')
-  write_alloc "$home" claude opus "$extra"
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/client-harness/snap.json" \
-    "$(provider agy 95 "" model:gemini)" \
-    "$(provider claude 40)" \
-    "$(provider codex 80)"
-  out=$(run_rec "$home" --snapshot "$TMP_ROOT/client-harness/snap.json" --project acme) || rc=$?
-  expect_code 0 "$rc" "client matching project: $out"
-  assert_contains "$out" "seat=captain scenario=gemini-fresh action=stay from=claude:opus to=claude:opus why=client-seat-harness" \
-    "client Claude captain stays even with a matching project"
-  assert_not_contains "$out" "seat=captain scenario=gemini-fresh action=switch" \
-    "client captain never takes a harness-changing switch"
-  pass "client captain on Claude with --project acme stays"
 }
 
 test_unparsable_reset_unknown_or_non_string() {
@@ -1036,9 +1006,9 @@ test_client_codex_blocks_opencode_target() {
   pass "client Codex and OpenCode seats block each other"
 }
 
-test_matching_project_does_not_lift_personal_onto_client() {
+test_personal_never_moves_onto_client_harness() {
   local home out rc=0 extra
-  home="$TMP_ROOT/project-lift/home"
+  home="$TMP_ROOT/personal-client/home"
   extra=$(jq -n '{seats: {
     captain: {kind: "personal", harness: "claude", model: "opus"},
     worker: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
@@ -1047,17 +1017,17 @@ test_matching_project_does_not_lift_personal_onto_client() {
   }}')
   write_alloc "$home" claude opus "$extra"
   write_dispatch "$home"
-  write_snap "$TMP_ROOT/project-lift/snap.json" \
+  write_snap "$TMP_ROOT/personal-client/snap.json" \
     "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
     "$(provider claude 40)" \
     "$(provider codex 80)"
-  out=$(run_rec "$home" --snapshot "$TMP_ROOT/project-lift/snap.json" --project acme) || rc=$?
-  expect_code 0 "$rc" "matching project personal worker: $out"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/personal-client/snap.json") || rc=$?
+  expect_code 0 "$rc" "personal worker vs client harness: $out"
   assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
-    "matching --project does not switch a personal worker onto a client harness"
+    "personal worker does not switch onto a client harness"
   assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
     "personal worker never takes a client Codex harness"
-  pass "matching --project lifts only the client seat itself"
+  pass "personal worker never moves onto a client harness"
 }
 
 test_malformed_state_and_attention_kind_stays() {
@@ -1232,6 +1202,267 @@ test_exhausted_now_still_switches_on_claude_out() {
   pass "claude-out exhausted_now with a soon resetsAt still switches"
 }
 
+test_non_array_attention_stays_unknown() {
+  local home out rc=0
+  home="$TMP_ROOT/att-obj/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/att-obj/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.attention = {"kind":"stale"}' \
+    "$TMP_ROOT/att-obj/snap.json" > "$TMP_ROOT/att-obj/snap.json.tmp"
+  mv "$TMP_ROOT/att-obj/snap.json.tmp" "$TMP_ROOT/att-obj/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/att-obj/snap.json") || rc=$?
+  expect_code 0 "$rc" "object attention: $out"
+  assert_contains "$out" "why=unknown" "non-array attention is named unknown"
+  assert_not_contains "$out" "action=switch" "non-array attention never switches"
+  pass "snapshot-level object attention stays why=unknown"
+}
+
+test_cursor_pool_floor_pair() {
+  local home out_low out_ok rc=0 extra
+  home="$TMP_ROOT/pool-floor/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  jq -n '{rules: [
+    {when: "gemini-fresh",
+     use: [{harness: "cursor", model: "gpt-4o"}],
+     why: "quota-alloc:gemini-fresh. Workers use Cursor."}
+  ]}' > "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/pool-floor/low.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(jq -cn '{
+      provider: "cursor",
+      state: {status: "fresh", stale: false},
+      windows: [],
+      quotaSemantics: {status: "known", effectiveAvailability: [
+        {scope: "pool:api", status: "known",
+         effectivePercentRemaining: 4,
+         selection: {spendPriority: 0.04},
+         runway: {status: "through_reset"}}
+      ]}
+    }')"
+  out_low=$(run_rec "$home" --snapshot "$TMP_ROOT/pool-floor/low.json") || rc=$?
+  expect_code 0 "$rc" "cursor pool 4 percent: $out_low"
+  assert_contains "$out_low" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=exhausted-target stale=false" \
+    "cursor pool at 4 percent stays exhausted-target"
+  assert_not_contains "$out_low" "seat=worker scenario=gemini-fresh action=switch" \
+    "cursor pool at 4 percent never switches"
+  rc=0
+  write_snap "$TMP_ROOT/pool-floor/ok.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(jq -cn '{
+      provider: "cursor",
+      state: {status: "fresh", stale: false},
+      windows: [],
+      quotaSemantics: {status: "known", effectiveAvailability: [
+        {scope: "pool:api", status: "known",
+         effectivePercentRemaining: 40,
+         selection: {spendPriority: 0.4},
+         runway: {status: "through_reset"}}
+      ]}
+    }')"
+  out_ok=$(run_rec "$home" --snapshot "$TMP_ROOT/pool-floor/ok.json") || rc=$?
+  expect_code 0 "$rc" "cursor pool 40 percent: $out_ok"
+  assert_contains "$out_ok" "seat=worker scenario=gemini-fresh action=switch from=droid:glm-5.3-flash to=cursor:gpt-4o" \
+    "cursor pool at 40 percent switches"
+  pass "cursor pool floor at 4 percent stays and at 40 percent switches"
+}
+
+test_printed_token_allowlist() {
+  local home out rc=0
+  home="$TMP_ROOT/token-esc/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/token-esc/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  printf 'seat=google:agy:gemini-4-neon-high\033\r\n' > "$home/config/merge-review"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/token-esc/snap.json") || rc=$?
+  expect_code 2 "$rc" "ESC/CR merge-review must exit 2: $out"
+  assert_not_contains "$out" "seat=" "ESC/CR merge-review prints no seat line"
+  rc=0
+  home="$TMP_ROOT/token-space/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  jq '.seats.captain.model = "opus extra"' \
+    "$home/config/quota-alloc.json" > "$home/config/quota-alloc.json.tmp"
+  mv "$home/config/quota-alloc.json.tmp" "$home/config/quota-alloc.json"
+  write_snap "$TMP_ROOT/token-space/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/token-space/snap.json") || rc=$?
+  expect_code 2 "$rc" "space in model must exit 2: $out"
+  assert_not_contains "$out" "seat=" "space in a model prints no seat line"
+  pass "printed-token allowlist rejects ESC/CR and spaces"
+}
+
+test_non_digit_read_secs_falls_back() {
+  local home fakebin out rc=0
+  home="$TMP_ROOT/read-secs-abc/home"
+  fakebin="$TMP_ROOT/read-secs-abc/fakebin"
+  write_alloc "$home" agy gemini-4-neon-high
+  write_dispatch "$home"
+  mkdir -p "$fakebin"
+  write_snap "$TMP_ROOT/read-secs-abc/snap.json" "$(provider agy 95 "" model:gemini)"
+  cat > "$fakebin/quota-axi" <<SH
+#!/usr/bin/env bash
+cat '$TMP_ROOT/read-secs-abc/snap.json'
+SH
+  chmod +x "$fakebin/quota-axi"
+  out=$(env -i PATH="$fakebin:/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" FM_QUOTA_ALLOC_READ_SECS=12abc \
+    "$TOOL" recommend) || rc=$?
+  expect_code 0 "$rc" "READ_SECS=12abc: $out"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=stay" \
+    "non-digit READ_SECS still completes a live read"
+  assert_not_contains "$out" "why=malformed" "non-digit READ_SECS is not an empty snapshot"
+  pass "FM_QUOTA_ALLOC_READ_SECS=12abc falls back and still completes the live read"
+}
+
+test_pi_codex_native_blocked_by_client_codex() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/pi-codex/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "codex-home": {kind: "client", harness: "codex", projects: ["acme"]}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  jq -n '{rules: [
+    {when: "gemini-fresh",
+     use: [{harness: "pi", model: "codex-native/gpt-6.2-sol"}],
+     why: "quota-alloc:gemini-fresh. Workers use pi Codex-native."}
+  ]}' > "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/pi-codex/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/pi-codex/snap.json") || rc=$?
+  expect_code 0 "$rc" "pi codex-native vs client Codex: $out"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "client Codex seat blocks a pi codex-native target"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "pi codex-native never switches onto a client Codex seat"
+  pass "pi codex-native maps to the Codex provider and a client Codex seat blocks it"
+}
+
+test_dispatch_dash_and_client_harness_case() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/dash-harness/home"
+  write_alloc "$home" claude opus
+  jq -n '{rules: [
+    {when: "gemini-fresh",
+     use: [{harness: "-", model: "gpt-6.2-sol"}],
+     why: "quota-alloc:gemini-fresh. Dash harness."}
+  ]}' > "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/dash-harness/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/dash-harness/snap.json") || rc=$?
+  expect_code 2 "$rc" "dispatch harness dash must exit 2: $out"
+  assert_not_contains "$out" "seat=" "dispatch harness dash prints no seat line"
+  rc=0
+  home="$TMP_ROOT/client-case/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "client", harness: "Claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/client-case/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/client-case/snap.json") || rc=$?
+  expect_code 2 "$rc" "uppercase client harness must exit 2: $out"
+  assert_not_contains "$out" "seat=" "uppercase client harness prints no seat line"
+  rc=0
+  home="$TMP_ROOT/client-ws/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "client", harness: " claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/client-ws/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/client-ws/snap.json") || rc=$?
+  expect_code 2 "$rc" "whitespace client harness must exit 2: $out"
+  assert_not_contains "$out" "seat=" "whitespace client harness prints no seat line"
+  pass "dispatch harness dash and client harness case/whitespace fail closed"
+}
+
+test_toon_bad_percent_or_second_attention_stays() {
+  local home out_pct out_att rc=0
+  home="$TMP_ROOT/toon-pct/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-pct/over.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,101,1.01,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[0]:
+TOON
+  out_pct=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-pct/over.toon") || rc=$?
+  expect_code 0 "$rc" "TOON percent 101: $out_pct"
+  assert_contains "$out_pct" "action=stay" "TOON percent 101 stays"
+  assert_not_contains "$out_pct" "action=switch" "TOON percent 101 never switches"
+  rc=0
+  cat > "$TMP_ROOT/toon-pct/nan.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,nope,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[0]:
+TOON
+  out_pct=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-pct/nan.toon") || rc=$?
+  expect_code 0 "$rc" "TOON non-numeric percent: $out_pct"
+  assert_contains "$out_pct" "action=stay" "TOON non-numeric percent stays"
+  assert_not_contains "$out_pct" "action=switch" "TOON non-numeric percent never switches"
+  rc=0
+  cat > "$TMP_ROOT/toon-pct/two-att.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  cursor,all,stale,cached,refresh
+TOON
+  out_att=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-pct/two-att.toon") || rc=$?
+  expect_code 0 "$rc" "TOON second attention: $out_att"
+  assert_contains "$out_att" "action=stay" "second TOON attention stays"
+  assert_not_contains "$out_att" "action=switch" "second TOON attention never switches"
+  pass "TOON percent out of range, non-numeric, or a second attention section stays"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -1255,7 +1486,6 @@ fm_test_run \
   test_fm_now_leading_zeros_rejected \
   test_live_read_is_refresh_free \
   test_agy_all_models_without_gemini_scope_does_not_switch \
-  test_client_matching_project_stays_on_harness_change \
   test_unparsable_reset_unknown_or_non_string \
   test_missing_json_state_stays \
   test_quota_semantics_partial_stays \
@@ -1274,11 +1504,18 @@ fm_test_run \
   test_toon_old_generated_at_stays \
   test_future_generated_at_stays \
   test_client_codex_blocks_opencode_target \
-  test_matching_project_does_not_lift_personal_onto_client \
+  test_personal_never_moves_onto_client_harness \
   test_malformed_state_and_attention_kind_stays \
   test_truncated_toon_attention_stays \
   test_zero_read_secs_falls_back \
   test_newline_in_seat_model_fails_config \
   test_quota_alloc_id_is_exact \
   test_already_on_target_not_client_seat \
-  test_exhausted_now_still_switches_on_claude_out
+  test_exhausted_now_still_switches_on_claude_out \
+  test_non_array_attention_stays_unknown \
+  test_cursor_pool_floor_pair \
+  test_printed_token_allowlist \
+  test_non_digit_read_secs_falls_back \
+  test_pi_codex_native_blocked_by_client_codex \
+  test_dispatch_dash_and_client_harness_case \
+  test_toon_bad_percent_or_second_attention_stays

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-quota-alloc.sh - recommend-only quota setup classifier.
 #
-# Usage: FM_HOME=<home> fm-quota-alloc.sh recommend [--snapshot FILE] [--project ID]
+# Usage: FM_HOME=<home> fm-quota-alloc.sh recommend [--snapshot FILE]
 #
 # Opt-in. Absent config/quota-alloc.json prints nothing and exits 0, the same
 # silence as an unconfigured usage-warner check. Present config is the only
@@ -22,8 +22,8 @@
 # Snapshot. --snapshot FILE is a captured quota-axi default TOON or --json
 # document, a regular file, not a symlink. With the flag omitted, one live
 # read is quota-axi --json --no-credential-refresh, bounded by
-# FM_QUOTA_ALLOC_READ_SECS (default 60; below 1 or non-numeric falls back
-# to 60). This script never passes
+# FM_QUOTA_ALLOC_READ_SECS (default 60; empty, any non-digit, or
+# 0/leading-zero falls back to 60). This script never passes
 # --allow-keychain-prompt. Classification uses that snapshot as quota-axi
 # emitted it. It does not run fm_quota_toon_to_json, which drops
 # spendPriority, confidence, limitedBy, and resetsAt.
@@ -64,20 +64,23 @@
 # TOON input still synthesizes state.status=fresh. TOON staleness comes
 # only from attention rows. TOON generatedAt is taken from the preamble.
 # A missing attention section or fewer attention rows than its declared
-# count is unknown, so stay.
+# count is unknown, so stay. A TOON percent outside 0-100 or non-numeric,
+# or a second attention section, is unknown, so stay.
+#
+# Printed key=value tokens (seat keys, harness, model, merge-review seat
+# value, first supervisor-failover-candidates line, crew-dispatch harness
+# and model) match ^[A-Za-z0-9._:/@+-]+$. Otherwise exit 2 with no output.
 #
 # Client seats. The seats map is the only client tag. A kind=client captain,
-# worker, or helper stays why=client-seat unless --project is one of that
-# seat's projects. A matching --project lifts only that client seat itself.
-# Personal captain, worker, and helper never switch onto a client seat's
-# harness, whatever --project says. Client harness comparison uses
-# provider_of on both sides. A matching --project still stays
-# why=client-seat-harness when the target harness differs from the seat's
-# current harness. A kind=client seat needs a resolvable harness: the
-# harness field, else a map key that is a harness name. Without one,
-# recommend prints warn seat=… why=client-seat-no-harness and treats that
-# seat as matching every target harness. The command never infers client
-# status from paths, pane text, or /status.
+# worker, or helper always stays why=client-seat. Client seats never get a
+# switch recommendation. Personal captain, worker, and helper never switch
+# onto a client seat's harness. Client harness comparison uses provider_of
+# on both sides, including a pi or pi-signed model with prefix
+# codex-native/ mapping to the codex provider. A kind=client seat needs a
+# resolvable harness: the harness field, else a map key that is a harness
+# name. Without one, recommend prints warn seat=… why=client-seat-no-harness
+# and treats that seat as matching every target harness. The command never
+# infers client status from paths, pane text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
 # This header owns flags, the live read, the printed line, and the classifier.
@@ -96,8 +99,7 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 ALLOC_CONF="$CONFIG/quota-alloc.json"
 READ_SECS=${FM_QUOTA_ALLOC_READ_SECS:-60}
 case "$READ_SECS" in
-  [1-9]|[1-9][0-9]*) ;;
-  *) READ_SECS=60 ;;
+  *[!0-9]*|''|0*) READ_SECS=60 ;;
 esac
 
 # shellcheck source=bin/fm-clock-lib.sh
@@ -143,6 +145,9 @@ alloc_toon_keep_fields() {
     def decoded_row: sub("^  "; "") | decoded_fields;
     def key_col($k): if $k == 1 then "accountKey," else "" end;
     def keyed_row($k): if $k == 1 then {provider: .[0], accountKey: .[1]} else {provider: .[0]} end;
+    def pct($v):
+      (try ($v | tonumber) catch error("non-numeric percent")) as $n |
+      if ($n < 0 or $n > 100) then error("percent out of range") else $n end;
     def attention_count($k):
       if . == "attention[0]:" or . == "attention: []" then 0
       else
@@ -163,6 +168,8 @@ alloc_toon_keep_fields() {
         error("invalid quota-axi TOON envelope")
       elif $att_rel == null then
         error("missing attention section")
+      elif (($lines[$rest_index:] | map(select(test("^attention\\["))) | length) > 1) then
+        error("second attention section")
       else
         ($lines[$rest_index + $att_rel] | attention_count($k)) as $attention_count |
         $lines[($rest_index + $att_rel + 1):($rest_index + $att_rel + 1 + $attention_count)] as $attention_rows |
@@ -171,7 +178,7 @@ alloc_toon_keep_fields() {
         else
           ($quota_lines | map(decoded_row | keyed_row($k) + {
             scope: .[1 + $k],
-            effectivePercentRemaining: (.[2 + $k] | tonumber),
+            effectivePercentRemaining: pct(.[2 + $k]),
             spendPriority: (.[3 + $k] | tonumber),
             runway: .[4 + $k],
             confidence: .[5 + $k],
@@ -338,18 +345,18 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
         "agy:gemini-4-neon-high"
       else "-" end
     else seat_pair("captain") end;
-  def project_ok($seatobj):
-    ($project != "") and ((($seatobj.projects // []) | index($project)) != null);
   def seat_client_blocks($seat):
-    ($cfg.seats[$seat] // {}) as $s |
-    (($s.kind // "") == "client") and (project_ok($s) | not);
+    (($cfg.seats[$seat] // {}).kind // "") == "client";
   def known_harness($h):
     ($h | type) == "string" and $h != "" and
-    ($h | test("^(agy|claude|codex|droid|cursor|muse|opencode|grok|kimi|pi|omp|gemini)$"));
+    ($h | test("^(agy|claude|codex|droid|cursor|muse|opencode|grok|kimi|pi|pi-signed|omp|gemini)$"));
   def provider_of($want):
-    ($want | split(":") | .[0]) as $h |
+    ($want | split(":")) as $parts |
+    ($parts[0] // "") as $h |
+    (($parts[1:] | join(":")) // "") as $m |
     if $h == "muse" then "meta"
     elif $h == "opencode" then "codex"
+    elif ($h == "pi" or $h == "pi-signed") and ($m | startswith("codex-native/")) then "codex"
     else $h end;
   def client_harness_of($ent):
     (($ent.value.harness // "") | if type == "string" then . else "" end) as $h |
@@ -362,14 +369,9 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     any($cfg.seats | to_entries[]?;
       ((.value.kind // "") == "client") and
       (client_harness_of(.) as $ch |
-        ($ch == "" or provider_of($ch) == provider_of($h) or provider_of(.key) == provider_of($h))));
+        ($ch == "" or provider_of($ch) == provider_of($target) or provider_of(.key) == provider_of($target))));
   def client_blocks($seat; $target):
     seat_client_blocks($seat) or target_client_blocks($target);
-  def client_harness_blocks($seat; $from; $want):
-    ($cfg.seats[$seat] // {}) as $s |
-    (($s.kind // "") == "client") and
-    ($from != $want) and
-    (($from | split(":") | .[0]) != ($want | split(":") | .[0]));
   def dwell_known:
     ($cfg | has("setupSinceEpoch")) and (($cfg.setupSinceEpoch | numbers // null) != null);
   def dwell_ok:
@@ -461,8 +463,6 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     elif $sc == "unknown" then line($seat; $sc; $from; $from; "stay"; "unknown-scenario"; "false")
     elif $from == $want then line($seat; $sc; $from; $want; "stay"; "already-on-scenario"; "false")
     elif client_blocks($seat; $want) then line($seat; $sc; $from; $from; "stay"; "client-seat"; "false")
-    elif client_harness_blocks($seat; $from; $want) then
-      line($seat; $sc; $from; $from; "stay"; "client-seat-harness"; "false")
     elif (dwell_known | not) then line($seat; $sc; $from; $from; "stay"; "dwell-unknown"; "false")
     elif (dwell_ok | not) then line($seat; $sc; $from; $from; "stay"; "dwell"; "false")
     elif $sc == "claude-out" and $seat == "captain" and $want == "-" then
@@ -507,7 +507,6 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
 
 CMD=
 SNAPSHOT=
-PROJECT=
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -515,11 +514,6 @@ while [ $# -gt 0 ]; do
     --snapshot)
       [ -n "${2-}" ] || die "--snapshot needs a path"
       SNAPSHOT=$2
-      shift 2
-      ;;
-    --project)
-      [ -n "${2-}" ] || die "--project needs an id"
-      PROJECT=$2
       shift 2
       ;;
     -h|--help|help) usage; exit 0 ;;
@@ -543,7 +537,7 @@ done
 command -v jq >/dev/null 2>&1 || die "jq is required" 1
 
 if ! jq -e '
-  def plain: type == "string" and (explode | all(. >= 32 and . != 127));
+  def token: type == "string" and test("^[A-Za-z0-9._:/@+-]+$");
   type == "object" and
   (.switchAwayPercent | type) == "number" and
   (.switchBackPercent | type) == "number" and
@@ -556,14 +550,18 @@ if ! jq -e '
   ((has("maxSnapshotAgeSeconds") | not) or
     ((.maxSnapshotAgeSeconds | type) == "number" and .maxSnapshotAgeSeconds >= 0)) and
   (.seats | type) == "object" and
-  all(.seats | keys_unsorted[]; explode | all(. >= 32 and . != 127)) and
+  all(.seats | keys_unsorted[]; test("^[A-Za-z0-9._:/@+-]+$")) and
   all(.seats | to_entries[];
     (.value | type) == "object" and
     ((.value.kind == "personal") or (.value.kind == "client")) and
     ((.value | has("projects") | not) or
-      ((.value.projects | type) == "array" and all(.value.projects[]; plain))) and
-    ((.value | has("harness") | not) or (.value.harness | plain)) and
-    ((.value | has("model") | not) or (.value.model | plain)))
+      ((.value.projects | type) == "array" and all(.value.projects[]; type == "string"))) and
+    ((.value | has("harness") | not) or (
+      (.value.harness | token) and
+      (.value.kind != "client" or (
+        (.value.harness == (.value.harness | ascii_downcase)) and
+        (.value.harness == (.value.harness | gsub("^\\s+|\\s+$"; ""))))))) and
+    ((.value | has("model") | not) or (.value.model | token)))
 ' "$ALLOC_CONF" >/dev/null 2>&1; then
   die "invalid config/quota-alloc.json"
 fi
@@ -607,15 +605,15 @@ fi
 if [ -f "$CONFIG/crew-dispatch.json" ] && [ ! -L "$CONFIG/crew-dispatch.json" ] &&
   jq -e 'type == "object"' "$CONFIG/crew-dispatch.json" >/dev/null 2>&1; then
   if ! jq -e '
-    def plain: type == "string" and (explode | all(. >= 32 and . != 127));
+    def token: type == "string" and test("^[A-Za-z0-9._:/@+-]+$");
     ((has("rules") | not) or (
       (.rules | type) == "array" and
       all(.rules[];
         ((has("use") | not) or (.use | type) != "array" or
           all(.use[];
             type != "object" or (
-              ((has("harness") | not) or (.harness | plain)) and
-              ((has("model") | not) or (.model | plain)))))))
+              ((has("harness") | not) or ((.harness | token) and .harness != "-")) and
+              ((has("model") | not) or (.model | token)))))))
     )
   ' "$CONFIG/crew-dispatch.json" >/dev/null 2>&1; then
     die "invalid config/crew-dispatch.json"
@@ -646,10 +644,28 @@ if [ -f "$CONFIG/supervisor-failover-candidates" ] && [ ! -L "$CONFIG/supervisor
   ' "$CONFIG/supervisor-failover-candidates")
 fi
 
+alloc_token_ok() {
+  case "$1" in
+    *[!A-Za-z0-9._:/@+-]*|'') return 1 ;;
+  esac
+  return 0
+}
+
+if [ -n "$REVIEWER" ] && ! alloc_token_ok "$REVIEWER"; then
+  die "invalid config/merge-review"
+fi
+if [ -n "$SUCCESSOR" ] && ! alloc_token_ok "$SUCCESSOR"; then
+  die "invalid config/supervisor-failover-candidates"
+fi
+
+if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+  case "${FM_NOW:-}" in
+    *[!0-9]*|''|0*) die "FM_NOW must be a canonical non-negative integer" 2 ;;
+  esac
+fi
 NOW=$(fm_now)
 case "$NOW" in
-  0|[1-9][0-9]*) ;;
-  *)
+  *[!0-9]*|''|0*)
     if [ "${FM_TEST_SEAM:-}" = 1 ]; then
       die "FM_NOW must be a canonical non-negative integer" 2
     fi
@@ -660,9 +676,26 @@ esac
 OUT=
 if ! OUT=$(jq -n -r --slurpfile cfgfile "$ALLOC_CONF" --slurpfile snapfile "$WORK" \
   --slurpfile dispatchfile "$DISP_WORK" \
-  --argjson now "$NOW" --arg project "${PROJECT:-}" \
+  --argjson now "$NOW" \
   --arg reviewer "${REVIEWER:-}" --arg successor "${SUCCESSOR:-}" \
   "$ALLOC_CLASSIFY_JQ" 2>/dev/null); then
   die "classifier failed" 1
 fi
-[ -n "$OUT" ] && printf '%s\n' "$OUT"
+if [ -n "$OUT" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    # Word-split detects spaces in a printed token.
+    # shellcheck disable=SC2086
+    set -- $line
+    for field in "$@"; do
+      case "$field" in
+        *=*)
+          alloc_token_ok "${field#*=}" || die "invalid printed token"
+          ;;
+        warn) ;;
+        *) die "invalid printed token" ;;
+      esac
+    done
+  done < <(printf '%s\n' "$OUT")
+  printf '%s\n' "$OUT"
+fi
