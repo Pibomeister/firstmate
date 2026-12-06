@@ -485,7 +485,7 @@ The file may be empty or hold these lines, each optional:
   When `idle-seconds` or `deadline-seconds` are omitted, they are 90 percent of this value and 58 minutes of each 60 minutes of this value (3240 and 3480 at the default).
 - `idle-seconds=<n>` is the idle time before a session is due (default 3240).
 - `deadline-seconds=<n>` is the idle time after which compaction never starts (default 3480).
-  A home with `idle-seconds` at or past the deadline never compacts, and `bin/fm-warm-compact.sh --dry-run` prints why.
+  A home with `idle-seconds` at or past the deadline never compacts, and `bin/fm-warm-compact.sh` prints why.
 - `min-context-tokens=<n>` is the context size below which a session is never due (default 200000).
 - `auto-compact=on|off` blocks when the value is `off` (default `on`).
   Keys and values are trimmed and case-folded.
@@ -516,6 +516,8 @@ A session is due when all of these hold:
   A busy agent, a non-empty composer, an unproven state, or an open dispatch is blocked.
   Nothing is typed and nothing is queued.
   In-flight ships and scouts in their own copies are not a block.
+  Only backends whose busy state is readable can reach due: herdr, rex, t3code, tern, and hc.
+  tmux, zellij, orca, cmux, and paseo report busy=unknown and never compact.
 
 Claude receives `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
 The engine conversation receives `/compact` as one resumed, bounded headless turn, from the host, not from `bin/fm-warm-compact.sh`.

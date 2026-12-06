@@ -55,6 +55,7 @@ reset() {
   COMPOSER=empty
   SUBMIT_VERDICT=empty
   unset CLAUDE_CONFIG_DIR FM_WARM_COMPACT_LOCK_HARNESS FM_WARM_COMPACT_AUTHORIZED
+  unset FM_WARM_COMPACT_IDLE_SECONDS FM_WARM_COMPACT_ACT_LOCK_GATE FM_WARM_COMPACT_NOW FM_TEST_SEAM
   rm -f "$CONFIG/claude-account" "$STATE/dispatch-log.tsv" "$STATE/.warm-compact-episode" "$STATE/.lock"
   rm -f "$FM_HOME/.fm-secondmate-home"
   rm -rf "$STATE/.warm-compact-act.lock"
@@ -288,6 +289,23 @@ cli() {  # extra args
     "$ROOT/bin/fm-warm-compact.sh" "$@"
 }
 
+cli_from_transcript() {  # <now>
+  env -u FM_WARM_COMPACT_IDLE_SECONDS \
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    FM_TEST_SEAM=1 FM_WARM_COMPACT_AUTHORIZED="${FM_WARM_COMPACT_AUTHORIZED:-1}" \
+    FM_WARM_COMPACT_TRANSCRIPT="${FM_WARM_COMPACT_TRANSCRIPT:-$TMP_ROOT/t.jsonl}" \
+    FM_WARM_COMPACT_BUSY=idle FM_WARM_COMPACT_COMPOSER=empty \
+    FM_WARM_COMPACT_NOW="$1" \
+    "$ROOT/bin/fm-warm-compact.sh" --dry-run --host captain --harness claude
+}
+
+iso_epoch() {  # <iso-z>
+  local s=$1
+  s=${s%%.*}
+  s=${s%Z}Z
+  date -u -d "$s" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$s" +%s
+}
+
 test_dry_run_prints_due_and_does_not_act() {
   reset
   printf '' > "$CONFIG/warm-compact"
@@ -422,6 +440,114 @@ test_act_lock_rechecks_episode_and_ages_empty_pid() {
   pass 'act lock rechecks episode and ages an empty pid'
 }
 
+test_live_pid_lock_is_not_taken_over() {
+  reset
+  mkdir "$STATE/.warm-compact-act.lock"
+  sleep 60 &
+  live=$!
+  printf '%s\n' "$live" > "$STATE/.warm-compact-act.lock/pid"
+  assert_equals locked "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" 2026-01-01T00:00:00Z)" \
+    'a live-pid lock is not taken over'
+  assert_equals 0 "$(submits)" 'a live-pid lock types nothing'
+  kill "$live" 2>/dev/null || true
+  wait "$live" 2>/dev/null || true
+  pass 'live-pid lock is not taken over'
+}
+
+test_concurrent_dead_pid_takeover_submits_once() {
+  reset
+  mkdir "$STATE/.warm-compact-act.lock"
+  dead=65535
+  while kill -0 "$dead" 2>/dev/null; do
+    dead=$((dead - 1))
+    [ "$dead" -gt 2 ] || fail 'could not find a dead pid for concurrent takeover'
+  done
+  printf '%s\n' "$dead" > "$STATE/.warm-compact-act.lock/pid"
+  gate=$TMP_ROOT/act-lock-gate
+  mkdir -p "$gate"
+  export FM_TEST_SEAM=1
+  export FM_WARM_COMPACT_ACT_LOCK_GATE=$gate
+  fm_warm_compact_run_compact herdr sess:pane "$STATE" 2026-01-01T00:00:00Z >"$TMP_ROOT/lock-a.out" &
+  a=$!
+  fm_warm_compact_run_compact herdr sess:pane "$STATE" 2026-01-01T00:00:00Z >"$TMP_ROOT/lock-b.out" &
+  b=$!
+  n=0
+  while [ "$(find "$gate" -maxdepth 1 -name 'ready.*' | wc -l | tr -d ' ')" -lt 2 ]; do
+    sleep 0.02
+    n=$((n + 1))
+    [ "$n" -lt 250 ] || fail 'both takeovers did not reach the gate'
+  done
+  : > "$gate/go"
+  wait "$a" 2>/dev/null || true
+  wait "$b" 2>/dev/null || true
+  unset FM_WARM_COMPACT_ACT_LOCK_GATE
+  got=$(sort "$TMP_ROOT/lock-a.out" "$TMP_ROOT/lock-b.out" | tr '\n' ' ')
+  assert_equals 'locked sent ' "$got" 'one concurrent takeover sends and the other is locked'
+  assert_equals 1 "$(submits)" 'two concurrent dead-pid takeovers type /compact once'
+  pass 'concurrent dead-pid takeover submits once'
+}
+
+test_unusable_numeric_only_keeps_defaults() {
+  reset
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  for bad in 02700 0 08 abc; do
+    printf 'idle-seconds=%s\n' "$bad" > "$CONFIG/warm-compact"
+    assert_equals young "$(fm_warm_compact_verdict "$CONFIG" 2700 200000 0)" \
+      "idle-seconds=$bad does not become due at 2700"
+    assert_equals young "$(fm_warm_compact_verdict "$CONFIG" 3239 200000 0)" \
+      "idle-seconds=$bad is young at 3239"
+    assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3240 200000 0)" \
+      "idle-seconds=$bad is due at 3240"
+  done
+  pass 'unusable numeric-only idle-seconds keeps the default window'
+}
+
+test_cache_ttl_only_derives_idle_and_deadline() {
+  reset
+  printf 'cache-ttl-seconds=7200\n' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  assert_equals young "$(fm_warm_compact_verdict "$CONFIG" 6479 200000 0)" 'idle below 90 percent of 7200 is not due'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 6480 200000 0)" 'idle at 90 percent of 7200 is due'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 6960 200000 0)" 'idle at 58 minutes of each 60 of 7200 is due'
+  assert_equals deadline "$(fm_warm_compact_verdict "$CONFIG" 6961 200000 0)" 'idle past that deadline is not due'
+  pass 'cache-ttl-seconds=7200 derives idle 6480 and deadline 6960'
+}
+
+test_cli_dry_run_idle_from_transcript() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  ts=2026-01-01T00:00:00Z
+  frac=2026-01-01T00:00:00.250Z
+  base=$(iso_epoch "$ts")
+  due=$((base + 3240))
+  young=$((base + 3239))
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 "$ts"
+  out=$(cli_from_transcript "$due")
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
+    'an ISO timestamp at idle-seconds is due'
+  out=$(cli_from_transcript "$young")
+  assert_equals 'warm-compact host=captain decision=not-due reason=young action=none' "$out" \
+    'an ISO timestamp below idle-seconds is young'
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 "$frac"
+  out=$(cli_from_transcript "$due")
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
+    'a fractional-seconds timestamp at idle-seconds is due'
+  {
+    printf '{"type":"user","message":{"content":"hi"}}\n'
+    printf '{"type":"assistant","message":{"usage":{"input_tokens":100000,"cache_read_input_tokens":100000,"cache_creation_input_tokens":0}}}\n'
+    printf '{"type":"turn_ended","timestamp":"%s"}\n' "$ts"
+  } > "$TMP_ROOT/t.jsonl"
+  out=$(cli_from_transcript "$due")
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
+    'a turn_ended timestamp at idle-seconds is due'
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  out=$(cli_from_transcript "$due")
+  assert_equals 'warm-compact host=captain decision=not-due reason=stale action=none' "$out" \
+    'a missing timestamp is not due'
+  assert_equals 0 "$(submits)" 'transcript idle dry-run types nothing'
+  pass 'CLI --dry-run idle comes from the transcript'
+}
+
 test_non_claude_lock_with_leftover_transcript_is_not_due() {
   reset
   printf '' > "$CONFIG/warm-compact"
@@ -533,6 +659,11 @@ test_host_secondmate_is_refused_outside_a_mate_home
 test_secondmate_home_compacts_when_authorized
 test_harness_flag_fills_in_only_when_unknown
 test_act_lock_rechecks_episode_and_ages_empty_pid
+test_live_pid_lock_is_not_taken_over
+test_concurrent_dead_pid_takeover_submits_once
+test_unusable_numeric_only_keeps_defaults
+test_cache_ttl_only_derives_idle_and_deadline
+test_cli_dry_run_idle_from_transcript
 test_non_claude_lock_with_leftover_transcript_is_not_due
 test_invalid_auto_compact_blocks_as_config
 test_inverted_window_is_not_due

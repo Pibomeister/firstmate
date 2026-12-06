@@ -15,34 +15,6 @@
 # production caller runs it as lock owner or watcher. Idle compaction never queues.
 # Anything that would queue it means the session is not idle.
 #
-# THE GATE (config/warm-compact). Absent means off. A present file enables it;
-# its optional lines are
-#   cache-ttl-seconds=<n>     prompt-cache lifetime (default 3600). When
-#                             idle-seconds or deadline-seconds are omitted,
-#                             they are 90 percent of this value and 58 minutes
-#                             of each 60 minutes of this value.
-#   idle-seconds=<n>          idle time before a session is due (default 3240)
-#   deadline-seconds=<n>      idle time after which compaction never starts
-#                             (default 3480)
-#   min-context-tokens=<n>    context size below which no session is due
-#                             (default 200000)
-#   auto-compact=on|off       off blocks (default on). Keys and values are
-#                             trimmed and case-folded; any other auto-compact
-#                             value blocks the gate (reason=config).
-# Blank lines and lines starting with # are ignored. A numeric value is
-# usable only as 1-10 plain digits with no leading zero; any other unusable
-# value keeps its default, and an all-digit value longer than 10 digits
-# blocks the gate (reason=config).
-#
-# A DUE SESSION is idle for at least idle-seconds and not past
-# deadline-seconds, holds at least min-context-tokens of context (the last
-# request's input + cache_read + cache_creation usage in its transcript), has
-# not been compacted in this idle episode, and passes the pre-send rechecks.
-# Unknown or unreadable idle or token state is not due. When idle-seconds is
-# not less than deadline-seconds, the window is empty and the session stays
-# not due; the public command names both values on stderr. fm_warm_compact_decide
-# names the first guard; the actions below act only on "due".
-#
 # PRE-SEND RECHECKS, immediately before acting: the same turn is complete
 # (agent idle), nothing is queued (composer empty), no open dispatch-log goal
 # is waiting (received or queued), and auto-compact is not off. A busy,
@@ -241,12 +213,15 @@ fm_warm_compact_dispatches_open() {
 }
 
 # fm_warm_compact_harness_known <name>: succeed for a verified adapter name.
-# The list is fm_control_harnesses in bin/fm-control-lib.sh.
+# Defers to fm_control_harness_supported in bin/fm-control-lib.sh.
 fm_warm_compact_harness_known() {
-  case "$1" in
-    claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | droid | kiro | hermes) return 0 ;;
-    *) return 1 ;;
-  esac
+  local bin
+  if ! command -v fm_control_harness_supported >/dev/null 2>&1; then
+    bin=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    # shellcheck source=bin/fm-control-lib.sh
+    . "$bin/fm-control-lib.sh"
+  fi
+  fm_control_harness_supported "$1"
 }
 
 # fm_warm_compact_lock_harness <pid>: print the verified harness of that pid,
@@ -467,8 +442,12 @@ fm_warm_compact_actor_authorized() {
 # fm_warm_compact_act_lock <state-dir>: mkdir-exclusive lock around one act.
 # A lock whose pid is not alive is taken over at once. An empty or unreadable
 # pid is taken over only when the lock directory is older than a few seconds.
+# Takeover moves the stale directory aside; only the process that wins that
+# rename, then mkdir, proceeds. Under FM_TEST_SEAM=1,
+# FM_WARM_COMPACT_ACT_LOCK_GATE names a directory: takeover writes ready.$$
+# there and waits for go before the move, so a test can prove one winner.
 fm_warm_compact_act_lock() {
-  local dir=$1/.warm-compact-act.lock pid mtime now
+  local dir=$1/.warm-compact-act.lock pid mtime now stale
   [ -n "$1" ] && [ "$1" != /nonexistent ] || return 1
   mkdir -p "$1" || return 1
   if mkdir "$dir" 2>/dev/null; then
@@ -491,8 +470,21 @@ fm_warm_compact_act_lock() {
       fi
       ;;
   esac
-  rm -rf "$dir"
-  mkdir "$dir" 2>/dev/null || return 1
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WARM_COMPACT_ACT_LOCK_GATE:-}" ]; then
+    mkdir -p "$FM_WARM_COMPACT_ACT_LOCK_GATE" || return 1
+    : > "$FM_WARM_COMPACT_ACT_LOCK_GATE/ready.${BASHPID:-$$}"
+    while [ ! -e "$FM_WARM_COMPACT_ACT_LOCK_GATE/go" ]; do
+      sleep 0.02
+    done
+  fi
+  stale=$1/.warm-compact-act.lock.stale.${BASHPID:-$$}
+  if ! mv "$dir" "$stale" 2>/dev/null; then
+    return 1
+  fi
+  rm -rf "$stale"
+  if ! mkdir "$dir" 2>/dev/null; then
+    return 1
+  fi
   printf '%s\n' $$ > "$dir/pid"
 }
 
@@ -613,7 +605,6 @@ fm_warm_compact_engine() {
   tokens=$(fm_warm_compact_context_tokens "$transcript")
   verdict=$(fm_warm_compact_verdict "$config" "$idle" "$tokens" "$compacted")
   if [ "$verdict" != due ]; then printf '%s\n' "$verdict"; return 0; fi
-  if [ "${FM_WARM_COMPACT_AUTO:-on}" = off ]; then printf 'disabled\n'; return 0; fi
   # shellcheck disable=SC2153 # STATE is the sourcing host's state directory.
   msg=$(mktemp "$STATE/.supervision-host-warm.msg.XXXXXX") || { printf 'failed\n'; return 0; }
   result=$(mktemp "$STATE/.supervision-host-warm.result.XXXXXX") || { rm -f "$msg"; printf 'failed\n'; return 0; }
