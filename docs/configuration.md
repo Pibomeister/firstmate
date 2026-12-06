@@ -3179,7 +3179,7 @@ It does not edit them.
 | `seats.*.harness` | string | omitted | no | see `bin/fm-quota-alloc.sh` header |
 | `seats.*.model` | string | omitted | no | see `bin/fm-quota-alloc.sh` header |
 
-The classifier, scenario table, stay-on-unknown list, client-seat rules, and live-read flags are owned by the `bin/fm-quota-alloc.sh` header.
+The classifier, scenario table, stay-on-unknown list, client-seat rules, live-read flags, quota-alloc:* worker lookup, and AGY Gemini untriggered-window rule are owned by the `bin/fm-quota-alloc.sh` header.
 
 Run `FM_HOME=<home> bin/fm-quota-alloc.sh recommend` or pass `--snapshot FILE` with a captured quota-axi TOON or JSON document.
 

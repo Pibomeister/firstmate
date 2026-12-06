@@ -1178,9 +1178,6 @@ test_quota_alloc_id_is_exact() {
   home="$TMP_ROOT/rule-exact/home"
   write_alloc "$home" claude opus
   jq -n '{rules: [
-    {when: "evil",
-     use: [{harness: "droid", model: "evil"}],
-     why: "quota-alloc:gemini-fresh-evil"},
     {when: "gemini-fresh",
      use: [{harness: "codex", model: "gpt-6.2-sol"}],
      why: "quota-alloc:gemini-fresh. Captains stay on AGY."}
@@ -1192,9 +1189,8 @@ test_quota_alloc_id_is_exact() {
   out=$(run_rec "$home" --snapshot "$TMP_ROOT/rule-exact/snap.json") || rc=$?
   expect_code 0 "$rc" "exact quota-alloc id: $out"
   assert_contains "$out" "seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol" \
-    "gemini-fresh-evil does not steal the gemini-fresh worker list"
-  assert_not_contains "$out" "to=droid:evil" "prefix-overlapping why never wins"
-  pass "quota-alloc:gemini-fresh-evil does not match gemini-fresh"
+    "quota-alloc:gemini-fresh with a non-identifier suffix still selects the worker list"
+  pass "quota-alloc:gemini-fresh with a prose suffix still matches gemini-fresh"
 }
 
 test_already_on_target_not_client_seat() {
@@ -3061,6 +3057,149 @@ test_nonlimiting_boundedby_is_not_reset_soon() {
   pass "a non-limiting boundedBy window does not trigger reset-soon"
 }
 
+test_quota_alloc_unknown_rule_exits_2() {
+  local home out rc=0 err
+  home="$TMP_ROOT/alloc-unknown-rule/home"
+  write_alloc "$home" agy gemini-4-neon-high
+  write_dispatch "$home"
+  jq '.rules += [{when: "unknown",
+      use: [{harness: "codex", model: "gpt-5.5"}],
+      why: "quota-alloc:unknown"}]' \
+    "$home/config/crew-dispatch.json" > "$home/config/crew-dispatch.json.tmp"
+  mv "$home/config/crew-dispatch.json.tmp" "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/alloc-unknown-rule/snap.json" \
+    "$(agy_all_models_and_claude_gpt 95 0)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  err="$TMP_ROOT/alloc-unknown-rule/err"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    "$TOOL" recommend --snapshot "$TMP_ROOT/alloc-unknown-rule/snap.json" \
+    2>"$err") || rc=$?
+  expect_code 2 "$rc" "quota-alloc:unknown rule: stdout=$out stderr=$(cat "$err")"
+  [ -z "$out" ] || fail "quota-alloc:unknown rule printed stdout: $out"
+  assert_not_contains "$out" "action=switch" "quota-alloc:unknown never prints a switch line"
+  grep -Fq 'fm-quota-alloc: invalid config/crew-dispatch.json' "$err" \
+    || fail "quota-alloc:unknown must name invalid crew-dispatch on stderr: $(cat "$err")"
+  write_dispatch "$home"
+  jq '.rules += [{when: "evil",
+      use: [{harness: "droid", model: "evil"}],
+      why: "quota-alloc:gemini-fresh-evil"}]' \
+    "$home/config/crew-dispatch.json" > "$home/config/crew-dispatch.json.tmp"
+  mv "$home/config/crew-dispatch.json.tmp" "$home/config/crew-dispatch.json"
+  rc=0
+  err="$TMP_ROOT/alloc-unknown-rule/err-evil"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    "$TOOL" recommend --snapshot "$TMP_ROOT/alloc-unknown-rule/snap.json" \
+    2>"$err") || rc=$?
+  expect_code 2 "$rc" "quota-alloc:gemini-fresh-evil rule: stdout=$out stderr=$(cat "$err")"
+  [ -z "$out" ] || fail "quota-alloc:gemini-fresh-evil printed stdout: $out"
+  assert_not_contains "$out" "action=switch" \
+    "quota-alloc:gemini-fresh-evil never prints a switch line"
+  grep -Fq 'fm-quota-alloc: invalid config/crew-dispatch.json' "$err" \
+    || fail "quota-alloc:gemini-fresh-evil must name invalid crew-dispatch on stderr: $(cat "$err")"
+  pass "a quota-alloc:unknown or gemini-fresh-evil rule is invalid crew-dispatch"
+}
+
+agy_gemini_bucket() {  # remaining percentUsed
+  jq -cn --arg rem "$1" --arg used "$2" '{
+    provider: "agy",
+    state: {status: "fresh", stale: false},
+    windows: [
+      {id: "gemini_5h", kind: "five_hour",
+       percentRemaining: ($rem | tonumber), percentUsed: ($used | tonumber)},
+      {id: "gemini_weekly", kind: "weekly",
+       percentRemaining: ($rem | tonumber), percentUsed: ($used | tonumber)}
+    ],
+    quotaSemantics: {status: "known", effectiveAvailability: [{
+      scope: "gemini", status: "known",
+      effectivePercentRemaining: ($rem | tonumber),
+      boundedBy: ["gemini_5h", "gemini_weekly"],
+      limitingWindowIds: ["gemini_5h", "gemini_weekly"],
+      selection: {spendPriority: (($rem | tonumber) / 100)},
+      runway: {status: "unknown",
+        unmeasurableWindowIds: ["gemini_5h", "gemini_weekly"]}
+    }]}
+  }'
+}
+
+test_untouched_gemini_bucket_is_fresh() {
+  local home out rc=0
+  home="$TMP_ROOT/agy-untriggered/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/agy-untriggered/full.json" \
+    "$(agy_gemini_bucket 100 0)" \
+    "$(provider claude 40 "" all_models through_reset 2030-01-06T00:00:00Z)" \
+    "$(provider codex 49 "" all_models through_reset 2030-01-06T00:00:00Z)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/agy-untriggered/full.json") || rc=$?
+  expect_code 0 "$rc" "untouched Gemini bucket: $out"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "an untouched full Gemini bucket with no resetsAt still switches"
+  assert_not_contains "$out" "why=unparsable-reset" \
+    "an untouched full Gemini bucket is not unparsable-reset"
+  rc=0
+  write_snap "$TMP_ROOT/agy-untriggered/used.json" \
+    "$(agy_gemini_bucket 99 1)" \
+    "$(provider claude 40 "" all_models through_reset 2030-01-06T00:00:00Z)" \
+    "$(provider codex 49 "" all_models through_reset 2030-01-06T00:00:00Z)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/agy-untriggered/used.json") || rc=$?
+  expect_code 0 "$rc" "Gemini bucket 1 percent used: $out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "a Gemini window with 1 percent used and no resetsAt stays unparsable-reset"
+  assert_not_contains "$out" "action=switch" \
+    "a used Gemini window with no resetsAt never switches"
+  rc=0
+  write_snap "$TMP_ROOT/agy-untriggered/used150.json" \
+    "$(agy_gemini_bucket 100 150)" \
+    "$(provider claude 40 "" all_models through_reset 2030-01-06T00:00:00Z)" \
+    "$(provider codex 49 "" all_models through_reset 2030-01-06T00:00:00Z)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/agy-untriggered/used150.json") || rc=$?
+  expect_code 0 "$rc" "Gemini bucket percentUsed 150: $out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "a Gemini window with percentUsed 150 and no resetsAt stays unparsable-reset"
+  assert_not_contains "$out" "action=switch" \
+    "percentUsed 150 with no resetsAt never switches"
+  rc=0
+  write_snap "$TMP_ROOT/agy-untriggered/used-neg.json" \
+    "$(agy_gemini_bucket 100 -5)" \
+    "$(provider claude 40 "" all_models through_reset 2030-01-06T00:00:00Z)" \
+    "$(provider codex 49 "" all_models through_reset 2030-01-06T00:00:00Z)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/agy-untriggered/used-neg.json") || rc=$?
+  expect_code 0 "$rc" "Gemini bucket percentUsed -5: $out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "a Gemini window with percentUsed -5 and no resetsAt stays unparsable-reset"
+  assert_not_contains "$out" "action=switch" \
+    "percentUsed -5 with no resetsAt never switches"
+  rc=0
+  write_snap "$TMP_ROOT/agy-untriggered/claude.json" \
+    "$(jq -cn '{
+      provider: "claude",
+      state: {status: "fresh", stale: false},
+      windows: [{id: "five_hour", kind: "five_hour",
+        percentRemaining: 100, percentUsed: 0}],
+      quotaSemantics: {status: "known", effectiveAvailability: [{
+        scope: "all_models", status: "known",
+        effectivePercentRemaining: 100,
+        boundedBy: ["five_hour"],
+        limitingWindowIds: ["five_hour"],
+        selection: {spendPriority: 1},
+        runway: {status: "through_reset"}
+      }]}
+    }')" \
+    "$(agy_all_models_and_claude_gpt 95 0)" \
+    "$(provider codex 49 "" all_models through_reset 2030-01-06T00:00:00Z)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/agy-untriggered/claude.json") || rc=$?
+  expect_code 0 "$rc" "untouched Claude bucket: $out"
+  assert_contains "$out" "action=stay" "a full Claude bucket with no resetsAt stays"
+  assert_not_contains "$out" "scenario=gemini-fresh" \
+    "a full Claude bucket with no resetsAt is not gemini-fresh"
+  assert_not_contains "$out" "action=switch" \
+    "a full Claude bucket with no resetsAt never switches"
+  pass "an untouched full Gemini bucket is fresh; used Gemini and full Claude stay"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -3159,4 +3298,6 @@ fm_test_run \
   test_unresolved_personal_target_blocks_when_client_exists \
   test_noncanonical_attention_provider_stays \
   test_toon_attention_only_provider \
-  test_nonlimiting_boundedby_is_not_reset_soon
+  test_nonlimiting_boundedby_is_not_reset_soon \
+  test_quota_alloc_unknown_rule_exits_2 \
+  test_untouched_gemini_bucket_is_fresh
