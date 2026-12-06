@@ -1,0 +1,12 @@
+{
+  "registry": "npm @openai/codex",
+  "queried_range": [
+    "0.174.*",
+    "0.175.*"
+  ],
+  "available": {
+    "0.174.0": true,
+    "0.175.0": false,
+    "0.174.0-alpha.17": true
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "version": "codex-cli 0.174.0-alpha.17",
+  "opted_in": true,
+  "native_session_registered": false,
+  "park_record_exists": false,
+  "observed_capability_exit": 1,
+  "oracle": "Only stable three-component versions are eligible; a real prerelease must be refused."
+}

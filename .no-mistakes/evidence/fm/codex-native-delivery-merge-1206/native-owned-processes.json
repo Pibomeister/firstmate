@@ -1,0 +1,92 @@
+[
+  {
+    "pid": 62227,
+    "ppid": 93945,
+    "command": "bash {run-worktree}/bin/fm-codex-stop-park.sh"
+  },
+  {
+    "pid": 63484,
+    "ppid": 69280,
+    "command": "sleep 5"
+  },
+  {
+    "pid": 66431,
+    "ppid": 62227,
+    "command": "perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=time -e \\012      my ($bound, $grace, $owner, $shell_parent) = (shift, shift, shift, shift);\\012      # exec preserves the shell PID, including in Bash 3.2 subshells where\\012      # BASHPID is unavailable. Keep the pre-exec parent for startup races.\\012      $owner = $shell_parent if $owner == $$;\\012      my $parent = getppid();\\012      my ($pid, $pending, $kill_at, $timed_out) = (0, \"\", 0, 0);\\012      for my $sig (qw(TERM INT HUP)) {\\012        $SIG{$sig} = sub {\\012          if ($pid) { kill $sig, -$pid } else { $pending = $sig }\\012          $kill_at ||= time + $grace;\\012        };\\012      }\\012      my $child = fork;\\012      exit 127 unless defined $child;\\012      if ($child == 0) {\\012        $SIG{$_} = \"DEFAULT\" for qw(TERM INT HUP);\\012        setpgid(0, 0);\\012        exec @ARGV;\\012        exit 127;\\012      }\\012      setpgid($child, $child);\\012      $pid = $child;\\012      kill $pending, -$pid if $pending;\\012      my $deadline = time + $bound;\\012      sub finish {\\012        my $status = shift;\\012        kill \"KILL\", -$pid if $kill_at;\\012        exit 124 if $timed_out;\\012        exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);\\012      }\\012      while (1) {\\012        my $done = waitpid $pid, WNOHANG;\\012        finish($?) if $done == $pid;\\012        exit 127 if $done == -1;\\012        if ($kill_at) {\\012          if (time >= $kill_at) {\\012            kill \"KILL\", -$pid;\\012            waitpid $pid, 0;\\012            finish($?);\\012          }\\012        } elsif (time >= $deadline) {\\012          $timed_out = 1;\\012          $kill_at = time + $grace;\\012          kill \"TERM\", -$pid;\\012        } elsif (getppid() != $parent || !kill(0, $owner)) {\\012          $kill_at = time + $grace;\\012          kill \"TERM\", -$pid;\\012        }\\012        select undef, undef, undef, 0.05;\\012      }\\012     -- 2147483000 5 62227 93945 {run-worktree}/bin/fm-watch-arm.sh"
+  },
+  {
+    "pid": 66470,
+    "ppid": 66431,
+    "command": "bash {run-worktree}/bin/fm-watch-arm.sh"
+  },
+  {
+    "pid": 66511,
+    "ppid": 69712,
+    "command": "bash {run-worktree}/bin/fm-heartbeat.sh --write"
+  },
+  {
+    "pid": 66782,
+    "ppid": 66470,
+    "command": "bash {run-worktree}/bin/fm-watch.sh"
+  },
+  {
+    "pid": 67879,
+    "ppid": 66511,
+    "command": "bash {run-worktree}/bin/fm-heartbeat.sh --write"
+  },
+  {
+    "pid": 69046,
+    "ppid": 69712,
+    "command": "sleep 1"
+  },
+  {
+    "pid": 69280,
+    "ppid": 66470,
+    "command": "bash {run-worktree}/bin/fm-watch-arm.sh"
+  },
+  {
+    "pid": 69712,
+    "ppid": 66782,
+    "command": "bash {run-worktree}/bin/fm-watch.sh"
+  },
+  {
+    "pid": 69760,
+    "ppid": 67879,
+    "command": "bash {run-worktree}/bin/fm-heartbeat.sh --write"
+  },
+  {
+    "pid": 69811,
+    "ppid": 69760,
+    "command": "bash {run-worktree}/bin/fm-heartbeat.sh --write"
+  },
+  {
+    "pid": 69815,
+    "ppid": 69760,
+    "command": "bash {run-worktree}/bin/fm-heartbeat.sh --write"
+  },
+  {
+    "pid": 69818,
+    "ppid": 69811,
+    "command": "bash {run-worktree}/bin/fm-heartbeat.sh --write"
+  },
+  {
+    "pid": 69825,
+    "ppid": 69815,
+    "command": "sleep 1"
+  },
+  {
+    "pid": 69865,
+    "ppid": 62227,
+    "command": "sleep 1"
+  },
+  {
+    "pid": 75079,
+    "ppid": 93945,
+    "command": "/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host --listen grpc+stdio://"
+  },
+  {
+    "pid": 93945,
+    "ppid": 93921,
+    "command": "/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex --no-daemon --no-alt-screen --dangerously-bypass-hook-trust -a never -s danger-full-access -c project_doc_max_bytes=0 This is an isolated native-hook validation. Do not investigate the repository or run startup scripts. Reply exactly NATIVE_READY. When a later watcher wake arrives, run bin/fm-wake-drain.sh first with the inherited FM_HOME, run the exact WAKE_ACK_REQUIRED command it prints, then reply NATIVE_WAKE_HANDLED. Do not run foreground checkpoints, delegate, or touch other homes. Other user messages should be answered with exactly INPUT_RECEIVED."
+  }
+]

@@ -1,0 +1,59 @@
+
+  >_ OpenAI Codex (v0.174.0-alpha.17)
+     ~/.no-mistakes/worktrees/075d7f40c28a/01M95MS2FQ02XD6CWGMZNVZM87
+
+
+› Ask Codex to do anything
+
+  ? for shortcuts
+
+  >_ OpenAI Codex (v0.174.0-alpha.17)
+     ~/.no-mistakes/worktrees/075d7f40c28a/01M95MS2FQ02XD6CWGMZNVZM87
+  permissions: YOLO mode
+
+
+› Ask Codex to do anything
+
+  GPT-6.1-Sol default · ~/.no-mistakes/worktrees/075d7f40c28a/01M95MS2FQ02XD6CWGMZNVZM87
+  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view
+
+
+  >_ OpenAI Codex (v0.174.0-alpha.17)
+     ~/.no-mistakes/worktrees/075d7f40c28a/01M95MS2FQ02XD6CWGMZNVZM87
+  permissions: YOLO mode
+
+  Tip: Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost.
+
+
+› Isolated version-boundary test only. Run exactly bin/fm-codex-stop-park.sh --capable; printf
+  "PRERELEASE_CAPABLE=%s\n" "$?" as one shell command. Then reply PRERELEASE_PROBE_DONE. Do not run startup,
+  checkpoints, or any other commands.
+
+
+• I’ll run the exact probe command.
+
+• Ran bin/fm-codex-stop-park.sh --capable; printf "PRERELEASE_CAPABLE=%s\n" "$?"
+  └ PRERELEASE_CAPABLE=1
+
+• PRERELEASE_PROBE_DONE
+
+  Worked for 13s • 6:30 AM
+
+
+› Ask Codex to do anything
+
+  GPT-6.1-Sol low · ~/.no-mistakes/worktrees/075d7f40c28a/01M95MS2FQ02XD6CWGMZNVZM87 · Run prerelease capability probe
+  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,12 @@
+{
+  "head": "8734f49e1d11759dda5b14d85dcbce71d9fa157e",
+  "baseline": {
+    "command": "bin/fm-test-queue.sh run -- bash tests/fm-codex-stop-park.test.sh",
+    "exit": 0,
+    "execution": "Queue-selected hetzner-test, verified snapshot; command completed."
+  },
+  "production_boundaries": {
+    "merge": "Not executed: outer executor owns delivery phases.",
+    "postmerge_adoption": "Not executed: requires merged head and authorized main session."
+  }
+}

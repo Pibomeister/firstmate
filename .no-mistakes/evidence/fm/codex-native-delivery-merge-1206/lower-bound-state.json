@@ -1,0 +1,8 @@
+{
+  "version": "codex-cli 0.162.0",
+  "opted_in": true,
+  "native_session_registered": false,
+  "park_record_exists": false,
+  "observed_capability_exit": 1,
+  "oracle": "Native parking supports stable 0.163.x through 0.174.x inclusive; 0.162.0 must remain ineligible."
+}

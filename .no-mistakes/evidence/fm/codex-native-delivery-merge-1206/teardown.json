@@ -1,6 +1,10 @@
 {
-  "native_sessions_stopped": true,
-  "disposable_path_processes": [],
-  "test_queue_command_exit": 0,
-  "copied_park_script_cmp_exit": 0
+  "native_primary_pids": [
+    93945,
+    74878,
+    7893
+  ],
+  "remaining_native_primaries": [],
+  "private_tmux_directories": "Removed by fm-lab-home.sh teardown after confirming their servers stopped.",
+  "worktree_transients_removed": true
 }

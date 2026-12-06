@@ -1,38 +1,27 @@
-# Codex native Stop: test-phase evidence
+# Codex native Stop validation
 
-The test phase passed at `d06b10b07a0b5670e8a7fc653d6ff3d6c062afcf`, relative to `6a38526794afd8e2acb30eb09f10237c84da797e`. Real Codex TUIs accepted 0.163.0 and 0.174.0, and excluded 0.162.0 and 0.174.0-alpha.17 from native park. The installed 0.174.0 TUI handled a synthetic watcher wake without keyboard input. Publication, guarded merge, Main adoption, and Main's post-merge wake remain with the outer executor.
+Validated revision: `8734f49e1d11759dda5b14d85dcbce71d9fa157e`.
 
-## Native observations
+The local test phase passed. The real installed Codex 0.174.0 TUI registered through the tracked native SessionStart hook, parked through asynchronous Stop, accepted typed input without Escape, and received a synthetic authenticated-check wake through the real watcher and native queue command. The model ran the drain, acknowledged the exact sequence and recovery generation, and Stop re-armed a replacement watcher. The durable queue was empty and no fallback latch appeared.
 
-| Operator action | Observed result | Evidence |
-|---|---|---|
-| Start installed 0.174.0 with native tracked hooks and the park opt-in | Native `codex-tui` SessionStart registered session `01a24a8b-5186-7f00-874a-a35f617704a3` against native PID 70452 | `all-native-session-metadata.json`, `native-session-registration.txt` |
-| Finish the initial model turn | Asynchronous Stop recorded `waiting`, kept a live watcher, and allowed the TUI to idle without a foreground checkpoint or fallback latch | `native-start-and-park.txt`, `native-async-park.json` |
-| Trigger a registered custom watcher check while the TUI is idle | Real watcher queued `LAB_NATIVE_QUEUE_0174 synthetic custom check completed`; real `codex queue` reached the TUI; the model drained first, recorded the event, and ran the exact acknowledgement with recovery generation `58146.1796547056.EhbwQ3` | `native-queued-wake-transcript.txt`, `native-session-events.json`, `native-handled-wake.txt` |
-| Let the woken turn finish | Durable queue was empty and a replacement asynchronous Stop owner recorded `waiting`, without a fallback latch | `native-queue-after-ack.txt`, `native-rearmed-park.json` |
-| Start genuine workspace-local 0.163.0 | Native SessionStart registered the new TUI; asynchronous Stop recorded `waiting` | `control-0163-transcript.txt`, `control-0163-registration.txt`, `control-0163-park.json` |
-| Start genuine workspace-local 0.162.0 | Native SessionStart ran, but no native park registration or record appeared; the legacy detached watcher path remained selected | `lower-0162-transcript.txt`, `lower-0162-state.txt` |
-| Start genuine workspace-local 0.174.0-alpha.17 | No native park registration or record appeared; the legacy watcher path remained selected | `prerelease-transcript.txt`, `prerelease-state.txt` |
+## Evidence and independent expectations
 
-No terminal input was sent between triggering the 0.174.0 custom check and observing the handled wake and replacement park. The next keyboard input was `/quit` during teardown. These are local isolated product results with synthetic watcher data, not Main or production validation.
+- `native-registration.json`: vendor transcript identifies `codex-tui` and CLI 0.174.0; registration matches that thread and the actual TUI PID. The park receipt is waiting and a watcher exists. Oracle: the requested supported installed version must enter native mode.
+- `native-events.jsonl`, `native-parked.txt`, `native-wake.txt`: actual model/tool conversation and terminal output. A typed message completed while the original park stayed alive. A later check emitted `NATIVE_REAL_WATCHER_1206` and native queue delivery started a new model turn without typed input. Oracle: asynchronous parking must allow input and deliver a real watcher event without a foreground checkpoint.
+- `native-after-wake.json`: zero pending queue bytes, no fallback, and a different waiting park PID after acknowledgement. Oracle: acknowledgement consumes the presented wake and the next Stop re-arms supervision.
+- `native-lower-bound.txt`, `lower-bound-state.json`: real workspace-local vendor Codex 0.162.0 returned capability exit 1 and created no native registration or park. Oracle: lower supported boundary is 0.163.x.
+- `native-prerelease.txt`, `prerelease-state.json`: real workspace-local vendor Codex 0.174.0-alpha.17 returned capability exit 1 and created no native registration or park. Oracle: prereleases are ineligible even within the supported minor range.
 
-## Focused regression command
+## Targeted automated regression
 
-`bin/fm-test-queue.sh run --label codex-native-stop-targeted -- bash tests/fm-codex-stop-park.test.sh`
+`bin/fm-test-queue.sh run -- bash tests/fm-codex-stop-park.test.sh` completed with exit 0. The queue selected `hetzner-test` and verified its source snapshot. The colocated suite covers opt-in, version boundaries, malformed versions from the recorded review decision, single-flight parking, claim handoff, delivery failure fallback, final queued-result delivery, repeated arm failure, watcher owner death, and retained quiet boundaries. This suite uses a fake Codex boundary and fixture delegates; its results are automated test evidence, not native live execution. `stop-park-tests.log` retains the result; `test-command-result.json` records the exit status.
 
-Exit status: 0. The machine-wide queue initially attempted its configured remote preparation. Its slow rsync child was stopped; the wrapper reported local admission and completed the suite locally. See `colocated-tests.log`.
+## Isolation and limits
 
-The suite exercises registration/capability for the supported endpoints, rejection of lower/upper/prerelease/malformed forms (including trailing dot and leading zeros), opt-in behavior, single-flight and re-arm races, queue-delivery fallback, final queued-result delivery, repeated arm failure, owner death, and retained quiet boundaries. Its compiled Codex stand-in is fixture evidence, not native CLI live evidence.
+The native lab used a marked disposable FM_HOME, private CODEX_HOME with the existing login staged privately, and a 120x40 terminal on a private tmux socket. All scenario files were created under the gate worktree. A temporary primary marker admitted the tracked hooks there; the lab lock was seeded to the actual TUI PID. Full startup digest execution remained gate-refused. No live fleet home, default tmux server, global configuration or production credential store was changed.
 
-Stable 0.175.0 was unavailable: `npm view @openai/codex@0.175.0 dist.tarball --json` returned E404. The registry version inventory confirmed no such stable release. Authentic malformed-version binaries were not available. Those cases remain fixture-tested only; see `version-evidence-scope.json`. Supplying genuine native executables reporting those versions would permit additional native runs.
+Stable vendor 0.175.0 is not published in the npm registry (exact lookup returned E404; see `vendor-version-availability.json`). Malformed three-component spellings cannot be obtained as authentic vendor binaries without substituting the version boundary. Their rejection, including trailing-dot and leading-zero forms, is covered by the automated matrix only. No native live claim is made for those inputs.
 
-## Reproduction and isolation
+Push, PR, CI, guarded merge and main-session adoption were not executed in this test phase. The outer executor must perform the authorized delivery sequence; the verified main session must then perform guarded adoption and observe its real wake after merge.
 
-- Minted `.validation-native/home` with `bin/fm-lab-home.sh create`, then populated it using `git archive HEAD`. Initialized only that disposable nested repository, with no remote. `cmp bin/fm-codex-stop-park.sh .validation-native/home/bin/fm-codex-stop-park.sh` returned 0.
-- Used a private `CODEX_HOME` under `.validation-native/codex` with copies of the existing config and authentication, plus a lab-only trusted project entry. Used a private empty `GH_CONFIG_DIR`. Accepted hook trust only within that disposable Codex home. Execution approval policies were inherited unchanged.
-- Launched each real TUI through `bin/fm-lab-home.sh tmux <lab-home> new-session -d -s <primary|control|lower|prerelease> -x 140 -y 45 -c <lab-home>`, with `FM_HOME`, `CODEX_HOME`, and `GH_CONFIG_DIR` bound to the lab. Cleared inherited gate markers, fleet path overrides, task markers, and Codex session IDs. Used `codex --no-daemon --no-alt-screen --enable hooks <bounded lab prompt>`. Older/prerelease executables came from workspace-local npm packages installed with `--ignore-scripts --no-save --no-audit --no-fund`.
-- Used the unmodified tracked SessionStart and Stop hooks. The only synthetic source was `state/native-queue.check.sh`, registered with `FM_HOME=<lab-home> <lab-home>/bin/fm-check-register.sh native-queue`. It emitted once when `state/lab-trigger` appeared. Removed the lab's `.last-check` to make the registered check due.
-- A copied plugin emitted one unrelated hook-content trust warning after the 0.174.0 wake. The tracked Firstmate Stop hook still re-armed successfully. No plugin or approval policy was modified to satisfy the check.
-- Stopped each native TUI with `/quit` on its private socket. Explicitly stopped the legacy lab watchers with `FM_HOME=<lab-home> <lab-home>/bin/fm-watch-arm.sh --stop`. Verified no private tmux session or disposable-path process remained, then ran `bin/fm-lab-home.sh teardown` and removed `.validation-native`.
-
-No source or test fixes were needed. Final `git status --short` was empty, `git diff --exit-code` returned 0, and HEAD remained the target revision. No gate control, push, PR, CI, merge, deployment, sign-in, or Main activation was performed. All started command sessions completed. Evidence remains only in the assigned evidence directory.
+No source or test repair was needed. `native-exit-process-check.json` and `teardown.json` record disposable-process cleanup. Native evidence is CLI output and persisted protocol state; this change has no visual-layout surface.

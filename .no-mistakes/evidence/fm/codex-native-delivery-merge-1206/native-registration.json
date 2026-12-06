@@ -1,0 +1,22 @@
+{
+  "at": "2026-12-06T12:26:49.456389+00:00",
+  "version": "codex-cli 0.174.0",
+  "meta": {
+    "id": "01a24b51-1a9a-7c91-a5b6-fdab68cef51e",
+    "originator": "codex-tui",
+    "cli_version": "0.174.0",
+    "cwd": "{run-worktree}"
+  },
+  "native_session_receipt": "01a24b51-1a9a-7c91-a5b6-fdab68cef51e\n93945\n",
+  "park": {
+    "session": "01a24b51-1a9a-7c91-a5b6-fdab68cef51e",
+    "identity": "Sun Dec  6 12:26:05 2026     bash {run-worktree}/bin/fm-codex-stop-park.sh",
+    "anchor": "93945",
+    "pid": 31226,
+    "at": 1796559966,
+    "outcome": "waiting"
+  },
+  "watcher_pid": "35414\n",
+  "fallback_exists": false,
+  "setup": "Private CODEX_HOME with staged existing login; marked FM_HOME. Lab lock seeded to the actual TUI PID. Temporary primary marker allows tracked hooks at the gate worktree; full startup digest remains gate-refused."
+}
