@@ -162,6 +162,11 @@ SECRETS="DESCRIPTION-SECRET COMMENT-SECRET REPORT-SECRET ANSWER-SECRET GIST-SECR
 # --- AC-1: the policy is required and strict -------------------------------------
 refused "no --policy" "a disclosure policy is required" "$MAIN" plan --bot "Test Bot"
 refused "missing policy file" "policy file is not readable" "$MAIN" plan --bot "Test Bot" --policy "$TMP_ROOT/absent"
+cp "$P_TWO" "$TMP_ROOT/policy-locked"; chmod 000 "$TMP_ROOT/policy-locked"
+if [ ! -r "$TMP_ROOT/policy-locked" ]; then  # a superuser can read any file
+  refused "existing unreadable policy file" "policy file is not readable" "$MAIN" plan --bot "Test Bot" --policy "$TMP_ROOT/policy-locked"
+fi
+chmod 600 "$TMP_ROOT/policy-locked"
 refused "unknown key" "policy: unknown key" "$MAIN" plan --bot "Test Bot" --policy "$(policy bad1 'mode = all
 fields = title
 publish = yes')"
@@ -381,9 +386,11 @@ ALLOW_ORCA=1 refused "a uid that could forge a label" "malformed item list" "$OD
 pass "a shared item number selects exactly one uid, and a uid or owner mismatch fails the run"
 
 # --- AC-10: repeatable output ------------------------------------------------------------
-a=$(preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW")
-b=$(preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW")
-assert_equals "$a" "$b" "two runs with the same --now are byte identical"
+preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW" > "$TMP_ROOT/run-a.out" || fail "first repeat run failed"
+preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW" > "$TMP_ROOT/run-b.out" || fail "second repeat run failed"
+[ -s "$TMP_ROOT/run-a.out" ] || fail "the repeat run printed nothing"
+cmp "$TMP_ROOT/run-a.out" "$TMP_ROOT/run-b.out" || fail "two runs with the same --now differ byte for byte"
+a=$(cat "$TMP_ROOT/run-a.out")
 assert_equals 1 "$(grep -c "$NOW" <<<"$a")" "the clock appears only on the local header line"
 grep -E '^  .*[0-9]{2}:[0-9]{2}' <<<"$a" && fail "a root line carries a time of day"
 pass "output is repeatable and no root carries a time of day"
