@@ -1178,9 +1178,6 @@ test_quota_alloc_id_is_exact() {
   home="$TMP_ROOT/rule-exact/home"
   write_alloc "$home" claude opus
   jq -n '{rules: [
-    {when: "evil",
-     use: [{harness: "droid", model: "evil"}],
-     why: "quota-alloc:gemini-fresh-evil"},
     {when: "gemini-fresh",
      use: [{harness: "codex", model: "gpt-6.2-sol"}],
      why: "quota-alloc:gemini-fresh. Captains stay on AGY."}
@@ -1192,9 +1189,8 @@ test_quota_alloc_id_is_exact() {
   out=$(run_rec "$home" --snapshot "$TMP_ROOT/rule-exact/snap.json") || rc=$?
   expect_code 0 "$rc" "exact quota-alloc id: $out"
   assert_contains "$out" "seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol" \
-    "gemini-fresh-evil does not steal the gemini-fresh worker list"
-  assert_not_contains "$out" "to=droid:evil" "prefix-overlapping why never wins"
-  pass "quota-alloc:gemini-fresh-evil does not match gemini-fresh"
+    "quota-alloc:gemini-fresh with a non-identifier suffix still selects the worker list"
+  pass "quota-alloc:gemini-fresh with a prose suffix still matches gemini-fresh"
 }
 
 test_already_on_target_not_client_seat() {
@@ -3061,12 +3057,14 @@ test_nonlimiting_boundedby_is_not_reset_soon() {
   pass "a non-limiting boundedBy window does not trigger reset-soon"
 }
 
-test_quota_alloc_unknown_rule_stays() {
+test_quota_alloc_unknown_rule_exits_2() {
   local home out rc=0 err
   home="$TMP_ROOT/alloc-unknown-rule/home"
   write_alloc "$home" agy gemini-4-neon-high
   write_dispatch "$home"
-  jq '.rules += [{when: "unknown", use: "codex", why: "quota-alloc:unknown"}]' \
+  jq '.rules += [{when: "unknown",
+      use: [{harness: "codex", model: "gpt-5.5"}],
+      why: "quota-alloc:unknown"}]' \
     "$home/config/crew-dispatch.json" > "$home/config/crew-dispatch.json.tmp"
   mv "$home/config/crew-dispatch.json.tmp" "$home/config/crew-dispatch.json"
   write_snap "$TMP_ROOT/alloc-unknown-rule/snap.json" \
@@ -3078,13 +3076,12 @@ test_quota_alloc_unknown_rule_stays() {
     FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
     "$TOOL" recommend --snapshot "$TMP_ROOT/alloc-unknown-rule/snap.json" \
     2>"$err") || rc=$?
-  expect_code 0 "$rc" "quota-alloc:unknown rule: stdout=$out stderr=$(cat "$err")"
-  [ ! -s "$err" ] || fail "quota-alloc:unknown rule wrote stderr: $(cat "$err")"
-  assert_contains "$out" "scenario=unknown action=stay" \
-    "a quota-alloc:unknown rule still prints the unknown stay lines"
-  assert_contains "$out" "why=unknown-scenario" "unknown scenario is named"
-  assert_not_contains "$out" "action=switch" "unknown never switches"
-  pass "a quota-alloc:unknown rule prints the normal unknown stay lines"
+  expect_code 2 "$rc" "quota-alloc:unknown rule: stdout=$out stderr=$(cat "$err")"
+  [ -z "$out" ] || fail "quota-alloc:unknown rule printed stdout: $out"
+  assert_not_contains "$out" "action=switch" "quota-alloc:unknown never prints a switch line"
+  grep -Fq 'fm-quota-alloc: invalid config/crew-dispatch.json' "$err" \
+    || fail "quota-alloc:unknown must name invalid crew-dispatch on stderr: $(cat "$err")"
+  pass "a quota-alloc:unknown rule is invalid crew-dispatch"
 }
 
 agy_gemini_bucket() {  # remaining percentUsed
@@ -3261,5 +3258,5 @@ fm_test_run \
   test_noncanonical_attention_provider_stays \
   test_toon_attention_only_provider \
   test_nonlimiting_boundedby_is_not_reset_soon \
-  test_quota_alloc_unknown_rule_stays \
+  test_quota_alloc_unknown_rule_exits_2 \
   test_untouched_gemini_bucket_is_fresh

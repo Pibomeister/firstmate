@@ -15,10 +15,11 @@
 # this home's config/crew-dispatch.json rules whose why equals quota-alloc:<id>
 # or that prefix plus a non-identifier delimiter, else the first-worked-case
 # constants in the scenario table. Worker lookup runs only for gemini-fresh
-# and claude-out; any other quota-alloc:* why is ignored, and unknown prints
-# the normal stay lines. Recommend does not read a primary home's
-# crew-dispatch.json. Copying quota-alloc:* rules into the live file is an
-# operator opt-in that changes dispatch. Recommend may print every
+# and claude-out. A quota-alloc:* why whose scenario is not one of those two
+# is invalid config and exits 2 before the live read. Recommend does not
+# read a primary home's crew-dispatch.json. Copying quota-alloc:* rules into
+# the live file is an operator opt-in that changes dispatch. Recommend may
+# print every
 # config/merge-review seat= value and the first
 # config/supervisor-failover-candidates line. It never edits those files.
 # A non-object crew-dispatch rule is invalid config and exits 2.
@@ -142,7 +143,8 @@
 # FM_NOW must be a canonical non-negative integer with no leading zeros.
 #
 # Exit status: 0 on recommend, including silence; 2 for usage or invalid
-# config; 1 for any other failure.
+# config, including a quota-alloc:* crew-dispatch why whose scenario is not
+# gemini-fresh or claude-out; 1 for any other failure.
 set -u
 export LC_ALL=C
 
@@ -853,6 +855,54 @@ if ! jq -se '
   die "invalid config/quota-alloc.json"
 fi
 
+DISP="$CONFIG/crew-dispatch.json"
+if [ -e "$DISP" ] || [ -L "$DISP" ]; then
+  [ -f "$DISP" ] && [ ! -L "$DISP" ] || die "config/crew-dispatch.json is not a regular file"
+  cat -- "$DISP" > "$DISP_WORK" || die "cannot read config/crew-dispatch.json" 1
+  if ! jq -se '
+    def token: type == "string" and test("^[A-Za-z0-9._:/@+-]+\\z");
+    def model_token: type == "string" and test("^[A-Za-z0-9._:/@+[\\]-]+\\z");
+    def rule_matches($why; $id):
+      ($why | tostring) as $w |
+      ("quota-alloc:" + $id) as $p |
+      ($w == $p) or
+      (($w | startswith($p)) and
+        (($w[($p | length):(($p | length) + 1)] | test("[^A-Za-z0-9_-]"))));
+    def alloc_rule:
+      rule_matches(.why // ""; "gemini-fresh") or rule_matches(.why // ""; "claude-out");
+    def extra_alloc:
+      ((.why // "") | tostring | startswith("quota-alloc:")) and (alloc_rule | not);
+    length == 1 and (.[0] |
+      type == "object" and
+      (
+        (has("rules") | not) or (
+          (.rules | type) == "array" and
+          all(.rules[]; type == "object") and
+          all(.rules[]; extra_alloc | not) and
+          all(.rules[] | select(alloc_rule);
+            (.use | type) == "array" and
+            all(.use[]; type == "object") and
+            (
+              (.use | length) == 0 or (
+                ((.use[0] | has("harness") | not) or ((.use[0].harness | token) and .use[0].harness != "-")) and
+                ((.use[0] | has("model") | not) or (.use[0].model | model_token))
+              )
+            ) and
+            all(.use[];
+              ((has("harness") | not) or ((.harness | token) and .harness != "-")) and
+              ((has("model") | not) or (.model | model_token))
+            )
+          )
+        )
+      )
+    )
+  ' "$DISP_WORK" >/dev/null 2>&1; then
+    die "invalid config/crew-dispatch.json"
+  fi
+else
+  printf '{}\n' > "$DISP_WORK"
+fi
+
 RAW=
 if [ -n "$SNAPSHOT" ]; then
   [ -f "$SNAPSHOT" ] && [ ! -L "$SNAPSHOT" ] || die "snapshot is not a regular file: $SNAPSHOT"
@@ -887,51 +937,6 @@ if [ -n "$SNAP_JSON" ]; then
   printf '%s\n' "$SNAP_JSON" > "$WORK"
 else
   printf '{"providers":null}\n' > "$WORK"
-fi
-
-DISP="$CONFIG/crew-dispatch.json"
-if [ -e "$DISP" ] || [ -L "$DISP" ]; then
-  [ -f "$DISP" ] && [ ! -L "$DISP" ] || die "config/crew-dispatch.json is not a regular file"
-  cat -- "$DISP" > "$DISP_WORK" || die "cannot read config/crew-dispatch.json" 1
-  if ! jq -se '
-    def token: type == "string" and test("^[A-Za-z0-9._:/@+-]+\\z");
-    def model_token: type == "string" and test("^[A-Za-z0-9._:/@+[\\]-]+\\z");
-    def rule_matches($why; $id):
-      ($why | tostring) as $w |
-      ("quota-alloc:" + $id) as $p |
-      ($w == $p) or
-      (($w | startswith($p)) and
-        (($w[($p | length):(($p | length) + 1)] | test("[^A-Za-z0-9_-]"))));
-    def alloc_rule:
-      rule_matches(.why // ""; "gemini-fresh") or rule_matches(.why // ""; "claude-out");
-    length == 1 and (.[0] |
-      type == "object" and
-      (
-        (has("rules") | not) or (
-          (.rules | type) == "array" and
-          all(.rules[]; type == "object") and
-          all(.rules[] | select(alloc_rule);
-            (.use | type) == "array" and
-            all(.use[]; type == "object") and
-            (
-              (.use | length) == 0 or (
-                ((.use[0] | has("harness") | not) or ((.use[0].harness | token) and .use[0].harness != "-")) and
-                ((.use[0] | has("model") | not) or (.use[0].model | model_token))
-              )
-            ) and
-            all(.use[];
-              ((has("harness") | not) or ((.harness | token) and .harness != "-")) and
-              ((has("model") | not) or (.model | model_token))
-            )
-          )
-        )
-      )
-    )
-  ' "$DISP_WORK" >/dev/null 2>&1; then
-    die "invalid config/crew-dispatch.json"
-  fi
-else
-  printf '{}\n' > "$DISP_WORK"
 fi
 
 alloc_trim() {
