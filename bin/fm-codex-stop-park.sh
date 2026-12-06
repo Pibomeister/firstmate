@@ -73,7 +73,7 @@ CODEX_COMMAND=
 opted_in() { [ -f "$CONFIG/codex-stop-park" ]; }
 
 verified_cli() {
-  local pid executable
+  local pid executable ver major minor patch rest
   command -v jq >/dev/null 2>&1 || return 1
   [ "$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null)" = codex ] || return 1
   # Version the running native ancestor, not a possibly upgraded PATH shim.
@@ -85,7 +85,16 @@ verified_cli() {
     fi
     case "$executable" in */codex) ;; *) continue ;; esac
     [ -x "$executable" ] || return 1
-    [ "$("$executable" --version 2>/dev/null)" = 'codex-cli 0.163.0' ] || return 1
+    ver=$("$executable" --version 2>/dev/null)
+    case "$ver" in 'codex-cli '*) ;; *) return 1 ;; esac
+    ver=${ver#codex-cli }
+    case "$ver" in *[!0-9.]*) return 1 ;; esac
+    IFS=. read -r major minor patch rest <<< "$ver"
+    [ -z "$rest" ] || return 1
+    [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] || return 1
+    [ "$major" -eq 0 ] 2>/dev/null || return 1
+    [ "$minor" -ge 163 ] 2>/dev/null || return 1
+    [ "$minor" -le 174 ] 2>/dev/null || return 1
     CODEX_COMMAND=$executable
     return 0
   done < <(fm_harness_ancestry_pids)
