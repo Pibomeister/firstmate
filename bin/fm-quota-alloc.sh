@@ -12,8 +12,9 @@
 #   seat=… scenario=… action=stay|switch from=… to=… why=… stale=…
 # `from` is the seat's current harness:model in config/quota-alloc.json.
 # `to` is the harness:model that scenario wants. Worker `to` values come from
-# config/crew-dispatch.json rules whose why starts with quota-alloc:<id>, else
-# the first-worked-case constants in this header. Captain `to` is
+# config/crew-dispatch.json rules whose why equals quota-alloc:<id> or that
+# prefix plus a non-identifier delimiter, else the first-worked-case constants
+# in this header. Captain `to` is
 # agy:gemini-4-neon-high for gemini-fresh. Recommend may print the first
 # config/supervisor-failover-candidates line and config/merge-review seat=
 # values. It never edits those files.
@@ -21,7 +22,8 @@
 # Snapshot. --snapshot FILE is a captured quota-axi default TOON or --json
 # document, a regular file, not a symlink. With the flag omitted, one live
 # read is quota-axi --json --no-credential-refresh, bounded by
-# FM_QUOTA_ALLOC_READ_SECS (default 60). This script never passes
+# FM_QUOTA_ALLOC_READ_SECS (default 60; below 1 or non-numeric falls back
+# to 60). This script never passes
 # --allow-keychain-prompt. Classification uses that snapshot as quota-axi
 # emitted it. It does not run fm_quota_toon_to_json, which drops
 # spendPriority, confidence, limitedBy, and resetsAt.
@@ -39,37 +41,43 @@
 # gemini-fresh wins when both could apply.
 #
 # Unknown never authorizes a switch. action=stay when any of these hold:
-#   state.stale is true, state.status is not fresh, .state is missing on a
-#   JSON provider row, quotaSemantics.status is partial, attention kind is
-#   stale, headroom_unknown, or auth_required, detail contains
-#   keychain_prompt_required, a needed provider row is missing, the snapshot
-#   is malformed, dwell has not elapsed, setupSinceEpoch is omitted
-#   (why=dwell-unknown), remaining sits between switch-away and switch-back,
-#   a limiting window resets within resetStaySeconds (this bound applies to
-#   every switch) and is not exhausted_now, from is "-", a limiting resetsAt
-#   is unparsable (including the string unknown or a non-string), scenario
-#   is unknown (why=unknown-scenario), or claude-out has no AGY Gemini-scoped
-#   headroom above switchAwayPercent. Gemini-fresh and the claude-out AGY
-#   check read only Gemini-scoped AGY rows. They do not fall back to
-#   all_models. generatedAt missing, unparsable, or older than
-#   maxSnapshotAgeSeconds (default 900) stays why=stale-snapshot. A wanted
-#   target of "-" stays why=no-target. A target provider with any applicable
-#   known row at 0 percent or exhausted_now, or below the Cursor pool floor,
-#   stays why=exhausted-target. A switch target needs at least one known
-#   applicable row above 0 percent.
+#   a provider is known only when .state.status is exactly "fresh" and
+#   .state.stale is exactly false, .state is missing on a JSON provider row,
+#   quotaSemantics.status is partial, attention is present and not an array,
+#   attention kind (lowercase, trimmed) is stale, headroom_unknown, or
+#   auth_required, detail contains keychain_prompt_required, a needed
+#   provider row is missing, the snapshot is malformed, dwell has not
+#   elapsed, setupSinceEpoch is omitted (why=dwell-unknown), remaining sits
+#   between switch-away and switch-back, a limiting window resets within
+#   resetStaySeconds (this bound applies to every switch) and is not
+#   exhausted_now, from is "-", a limiting resetsAt is unparsable (including
+#   the string unknown or a non-string), scenario is unknown
+#   (why=unknown-scenario), or claude-out has no AGY Gemini-scoped headroom
+#   above switchAwayPercent. Gemini-fresh and the claude-out AGY check read
+#   only Gemini-scoped AGY rows. They do not fall back to all_models.
+#   generatedAt missing, unparsable, older than maxSnapshotAgeSeconds
+#   (default 900), or more than 60 seconds ahead of now stays
+#   why=stale-snapshot. A wanted target of "-" stays why=no-target. A target
+#   provider with any applicable known row at 0 percent or exhausted_now, or
+#   below the Cursor pool floor, stays why=exhausted-target. A switch target
+#   needs at least one known applicable row above 0 percent.
 # TOON input still synthesizes state.status=fresh. TOON staleness comes
 # only from attention rows. TOON generatedAt is taken from the preamble.
+# A missing attention section or fewer attention rows than its declared
+# count is unknown, so stay.
 #
 # Client seats. The seats map is the only client tag. A kind=client captain,
 # worker, or helper stays why=client-seat unless --project is one of that
-# seat's projects, on every harness. A matching --project still stays
+# seat's projects. A matching --project lifts only that client seat itself.
+# Personal captain, worker, and helper never switch onto a client seat's
+# harness, whatever --project says. Client harness comparison uses
+# provider_of on both sides. A matching --project still stays
 # why=client-seat-harness when the target harness differs from the seat's
-# current harness. A recommended target whose harness matches a kind=client
-# seat is blocked the same way. A kind=client seat needs a resolvable
-# harness: the harness field, else a map key that is a harness name.
-# Without one, recommend prints warn seat=… why=client-seat-no-harness and
-# treats that seat as matching every target harness. The command never
-# infers client status from paths, pane text, or /status.
+# current harness. A kind=client seat needs a resolvable harness: the
+# harness field, else a map key that is a harness name. Without one,
+# recommend prints warn seat=… why=client-seat-no-harness and treats that
+# seat as matching every target harness. The command never infers client
+# status from paths, pane text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
 # This header owns flags, the live read, the printed line, and the classifier.
@@ -87,6 +95,10 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 ALLOC_CONF="$CONFIG/quota-alloc.json"
 READ_SECS=${FM_QUOTA_ALLOC_READ_SECS:-60}
+case "$READ_SECS" in
+  [1-9]|[1-9][0-9]*) ;;
+  *) READ_SECS=60 ;;
+esac
 
 # shellcheck source=bin/fm-clock-lib.sh
 . "$SCRIPT_DIR/fm-clock-lib.sh"
@@ -149,48 +161,50 @@ alloc_toon_keep_fields() {
       ($lines[$rest_index:] | map(test("^attention\\[")) | index(true)) as $att_rel |
       if (($head | valid_preamble) | not) or ($quota_lines | length) != $quota_count then
         error("invalid quota-axi TOON envelope")
+      elif $att_rel == null then
+        error("missing attention section")
       else
-        (if $att_rel == null then 0
-         else ($lines[$rest_index + $att_rel] | attention_count($k))
-         end) as $attention_count |
-        (if $att_rel == null then []
-         else $lines[($rest_index + $att_rel + 1):($rest_index + $att_rel + 1 + $attention_count)]
-         end) as $attention_rows |
-        ($quota_lines | map(decoded_row | keyed_row($k) + {
-          scope: .[1 + $k],
-          effectivePercentRemaining: (.[2 + $k] | tonumber),
-          spendPriority: (.[3 + $k] | tonumber),
-          runway: .[4 + $k],
-          confidence: .[5 + $k],
-          limitedBy: .[6 + $k],
-          resetsAt: .[7 + $k]
-        })) as $rows |
-        ($attention_rows | map(decoded_row | keyed_row($k) + {
-          scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
-        })) as $attention |
-        ($head | map(select(startswith("generatedAt: "))) | first // "") as $genline |
-        ($genline | sub("^generatedAt: "; "") |
-          if startswith("\"") then (try fromjson catch .) else . end) as $generatedAt |
-        {
-          generatedAt: $generatedAt,
-          schemaVersion: (if $k == 1 then 6 else 5 end),
-          attention: $attention,
-          providers: ($rows | group_by([.provider, .accountKey]) | map(
-            (.[0] | {provider} + (if has("accountKey") then {accountKey} else {} end)) + {
-              state: {status: "fresh", stale: false},
-              quotaSemantics: {
-                status: "known",
-                effectiveAvailability: [.[] | {
-                  scope, status: "known",
-                  effectivePercentRemaining,
-                  selection: {spendPriority},
-                  runway: {status: .runway, resetsAt: .resetsAt},
-                  limitedBy, resetsAt, confidence
-                }]
+        ($lines[$rest_index + $att_rel] | attention_count($k)) as $attention_count |
+        $lines[($rest_index + $att_rel + 1):($rest_index + $att_rel + 1 + $attention_count)] as $attention_rows |
+        if ($attention_rows | length) != $attention_count then
+          error("truncated attention")
+        else
+          ($quota_lines | map(decoded_row | keyed_row($k) + {
+            scope: .[1 + $k],
+            effectivePercentRemaining: (.[2 + $k] | tonumber),
+            spendPriority: (.[3 + $k] | tonumber),
+            runway: .[4 + $k],
+            confidence: .[5 + $k],
+            limitedBy: .[6 + $k],
+            resetsAt: .[7 + $k]
+          })) as $rows |
+          ($attention_rows | map(decoded_row | keyed_row($k) + {
+            scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
+          })) as $attention |
+          ($head | map(select(startswith("generatedAt: "))) | first // "") as $genline |
+          ($genline | sub("^generatedAt: "; "") |
+            if startswith("\"") then (try fromjson catch .) else . end) as $generatedAt |
+          {
+            generatedAt: $generatedAt,
+            schemaVersion: (if $k == 1 then 6 else 5 end),
+            attention: $attention,
+            providers: ($rows | group_by([.provider, .accountKey]) | map(
+              (.[0] | {provider} + (if has("accountKey") then {accountKey} else {} end)) + {
+                state: {status: "fresh", stale: false},
+                quotaSemantics: {
+                  status: "known",
+                  effectiveAvailability: [.[] | {
+                    scope, status: "known",
+                    effectivePercentRemaining,
+                    selection: {spendPriority},
+                    runway: {status: .runway, resetsAt: .resetsAt},
+                    limitedBy, resetsAt, confidence
+                  }]
+                }
               }
-            }
-          ))
-        }
+            ))
+          }
+        end
       end
     end
   ' 2>/dev/null
@@ -228,31 +242,39 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
         else null end
       ) catch null
     end;
+  def att_kind:
+    ((.kind // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; ""));
+  def att_list($a):
+    if ($a | type) == "array" then $a[] else empty end;
   def att_entries:
-    [($snap.attention // [])[]?, ($snap.providers[]?.attention // [])[]?];
+    [att_list($snap.attention), ($snap.providers[]? | att_list(.attention))];
+  def attention_bad($obj):
+    ($obj | has("attention")) and (($obj.attention | type) != "array");
   def why_unknown:
     (att_entries | map(select((.detail // "") | tostring | test("keychain_prompt_required"))) | first) as $kc |
-    (att_entries | map(select((.kind // "") == "auth_required")) | first) as $ar |
-    (att_entries | map(select((.kind // "") == "headroom_unknown")) | first) as $hu |
-    (att_entries | map(select((.kind // "") == "stale")) | first) as $st |
+    (att_entries | map(select(att_kind == "auth_required")) | first) as $ar |
+    (att_entries | map(select(att_kind == "headroom_unknown")) | first) as $hu |
+    (att_entries | map(select(att_kind == "stale")) | first) as $st |
     if $kc != null then "keychain_prompt_required"
     elif $ar != null then "auth_required"
     elif $hu != null then "headroom_unknown"
     elif $st != null then "stale"
     elif any($snap.providers[]?;
       ((.state | type) == "object") and
-      (.state.stale == true or ((.state.status // "fresh") != "fresh"))) then "stale"
+      ((.state.status == "fresh" and .state.stale == false) | not)) then "stale"
     else "unknown" end;
   def snapshot_unknown:
     ($snap.providers | type) != "array" or
+    attention_bad($snap) or
     any($snap.providers[]?;
       (has("state") | not) or
       (.state | type) != "object" or
-      .state.stale == true or
-      ((.state.status // "fresh") != "fresh") or
-      ((.quotaSemantics.status // "") == "partial")) or
+      .state.status != "fresh" or
+      .state.stale != false or
+      ((.quotaSemantics.status // "") == "partial") or
+      attention_bad(.)) or
     any(att_entries[];
-      ((.kind // "") | tostring | test("^(stale|headroom_unknown|auth_required)$")) or
+      (att_kind == "stale" or att_kind == "headroom_unknown" or att_kind == "auth_required") or
       ((.detail // "") | tostring | test("keychain_prompt_required")));
   def agy_row:
     quota_row($snap; "agy"; "");
@@ -288,9 +310,15 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
         .status == "known" and
         (.runway.status == "exhausted_now" or
          ((.effectivePercentRemaining | type) == "number" and .effectivePercentRemaining == 0))));
+  def rule_matches($why; $id):
+    ($why | tostring) as $w |
+    ("quota-alloc:" + $id) as $p |
+    ($w == $p) or
+    (($w | startswith($p)) and
+      (($w[($p | length):(($p | length) + 1)] | test("[^A-Za-z0-9_-]"))));
   def worker_for($id):
     ([($dispatch.rules // [])[] |
-      select((.why // "") | tostring | startswith("quota-alloc:" + $id))] | first) as $rule |
+      select(rule_matches(.why // ""; $id))] | first) as $rule |
     if $rule == null then
       if $id == "gemini-fresh" or $id == "claude-out" then "codex:gpt-6.2-sol" else "-" end
     elif ($rule.use | type) != "array" then error("malformed quota-alloc use")
@@ -318,6 +346,11 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def known_harness($h):
     ($h | type) == "string" and $h != "" and
     ($h | test("^(agy|claude|codex|droid|cursor|muse|opencode|grok|kimi|pi|omp|gemini)$"));
+  def provider_of($want):
+    ($want | split(":") | .[0]) as $h |
+    if $h == "muse" then "meta"
+    elif $h == "opencode" then "codex"
+    else $h end;
   def client_harness_of($ent):
     (($ent.value.harness // "") | if type == "string" then . else "" end) as $h |
     if $h != "" then $h
@@ -328,9 +361,8 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     ($h != "" and $h != "-") and
     any($cfg.seats | to_entries[]?;
       ((.value.kind // "") == "client") and
-      (project_ok(.value) | not) and
       (client_harness_of(.) as $ch |
-        ($ch == "" or $ch == $h or .key == $h)));
+        ($ch == "" or provider_of($ch) == provider_of($h) or provider_of(.key) == provider_of($h))));
   def client_blocks($seat; $target):
     seat_client_blocks($seat) or target_client_blocks($target);
   def client_harness_blocks($seat; $from; $want):
@@ -362,11 +394,6 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     elif $raw == "" or $raw == "unknown" then true
     else epoch($raw) == null
     end;
-  def provider_of($want):
-    ($want | split(":") | .[0]) as $h |
-    if $h == "muse" then "meta"
-    elif $h == "opencode" then "codex"
-    else $h end;
   def usable_row($r; $model):
     $r != null and
     (($r.state | type) == "object") and
@@ -401,7 +428,9 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     end;
   def snapshot_stale:
     (epoch(($snap.generatedAt // "") | tostring) as $g |
-      $g == null or ($now - $g) > (cfg_num("maxSnapshotAgeSeconds") // 900));
+      $g == null or
+      ($now - $g) > (cfg_num("maxSnapshotAgeSeconds") // 900) or
+      ($g - $now) > 60);
   def on_claude($from):
     $from == "claude" or ($from | startswith("claude:"));
   def classify:
@@ -428,12 +457,12 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     reset_raw($sc) as $raw |
     if $unk then line($seat; $sc; $from; $from; "stay"; $unk_why; "true")
     elif snapshot_stale then line($seat; $sc; $from; $from; "stay"; "stale-snapshot"; "true")
-    elif client_blocks($seat; $want) then line($seat; $sc; $from; $from; "stay"; "client-seat"; "false")
-    elif client_harness_blocks($seat; $from; $want) then
-      line($seat; $sc; $from; $from; "stay"; "client-seat-harness"; "false")
     elif $from == "-" then line($seat; $sc; $from; $from; "stay"; "unknown-current"; "false")
     elif $sc == "unknown" then line($seat; $sc; $from; $from; "stay"; "unknown-scenario"; "false")
     elif $from == $want then line($seat; $sc; $from; $want; "stay"; "already-on-scenario"; "false")
+    elif client_blocks($seat; $want) then line($seat; $sc; $from; $from; "stay"; "client-seat"; "false")
+    elif client_harness_blocks($seat; $from; $want) then
+      line($seat; $sc; $from; $from; "stay"; "client-seat-harness"; "false")
     elif (dwell_known | not) then line($seat; $sc; $from; $from; "stay"; "dwell-unknown"; "false")
     elif (dwell_ok | not) then line($seat; $sc; $from; $from; "stay"; "dwell"; "false")
     elif $sc == "claude-out" and $seat == "captain" and $want == "-" then
@@ -441,8 +470,8 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     elif $want == "-" then line($seat; $sc; $from; $from; "stay"; "no-target"; "false")
     elif $sc == "claude-out" and (on_claude($from) | not) then
       line($seat; $sc; $from; $from; "stay"; "not-on-claude"; "false")
-    elif missing_target($want) then line($seat; $sc; $from; $from; "stay"; "missing-provider"; "true")
-    elif exhausted_target($want) then line($seat; $sc; $from; $from; "stay"; "exhausted-target"; "true")
+    elif missing_target($want) then line($seat; $sc; $from; $from; "stay"; "missing-provider"; "false")
+    elif exhausted_target($want) then line($seat; $sc; $from; $from; "stay"; "exhausted-target"; "false")
     elif reset_unparsable($raw) then line($seat; $sc; $from; $from; "stay"; "unparsable-reset"; "true")
     elif reset_stay(epoch($raw); reset_runway($sc)) then
       line($seat; $sc; $from; $from; "stay"; "reset-soon"; "false")
@@ -514,6 +543,7 @@ done
 command -v jq >/dev/null 2>&1 || die "jq is required" 1
 
 if ! jq -e '
+  def plain: type == "string" and (explode | all(. >= 32 and . != 127));
   type == "object" and
   (.switchAwayPercent | type) == "number" and
   (.switchBackPercent | type) == "number" and
@@ -526,20 +556,23 @@ if ! jq -e '
   ((has("maxSnapshotAgeSeconds") | not) or
     ((.maxSnapshotAgeSeconds | type) == "number" and .maxSnapshotAgeSeconds >= 0)) and
   (.seats | type) == "object" and
-  all(.seats[];
-    type == "object" and
-    ((.kind == "personal") or (.kind == "client")) and
-    ((has("projects") | not) or
-      ((.projects | type) == "array" and all(.projects[]; type == "string"))) and
-    ((has("harness") | not) or ((.harness | type) == "string")) and
-    ((has("model") | not) or ((.model | type) == "string")))
+  all(.seats | keys_unsorted[]; explode | all(. >= 32 and . != 127)) and
+  all(.seats | to_entries[];
+    (.value | type) == "object" and
+    ((.value.kind == "personal") or (.value.kind == "client")) and
+    ((.value | has("projects") | not) or
+      ((.value.projects | type) == "array" and all(.value.projects[]; plain))) and
+    ((.value | has("harness") | not) or (.value.harness | plain)) and
+    ((.value | has("model") | not) or (.value.model | plain)))
 ' "$ALLOC_CONF" >/dev/null 2>&1; then
   die "invalid config/quota-alloc.json"
 fi
 
+WORK=
+DISP_WORK=
+trap 'rm -f "$WORK" "$DISP_WORK"' EXIT
 WORK=$(mktemp "${TMPDIR:-/tmp}/fm-quota-alloc.XXXXXX") || die "cannot create a scratch file" 1
 DISP_WORK=$(mktemp "${TMPDIR:-/tmp}/fm-quota-alloc.XXXXXX") || die "cannot create a scratch file" 1
-trap 'rm -f "$WORK" "$DISP_WORK"' EXIT
 
 RAW=
 if [ -n "$SNAPSHOT" ]; then
@@ -573,6 +606,20 @@ fi
 
 if [ -f "$CONFIG/crew-dispatch.json" ] && [ ! -L "$CONFIG/crew-dispatch.json" ] &&
   jq -e 'type == "object"' "$CONFIG/crew-dispatch.json" >/dev/null 2>&1; then
+  if ! jq -e '
+    def plain: type == "string" and (explode | all(. >= 32 and . != 127));
+    ((has("rules") | not) or (
+      (.rules | type) == "array" and
+      all(.rules[];
+        ((has("use") | not) or (.use | type) != "array" or
+          all(.use[];
+            type != "object" or (
+              ((has("harness") | not) or (.harness | plain)) and
+              ((has("model") | not) or (.model | plain)))))))
+    )
+  ' "$CONFIG/crew-dispatch.json" >/dev/null 2>&1; then
+    die "invalid config/crew-dispatch.json"
+  fi
   cat -- "$CONFIG/crew-dispatch.json" > "$DISP_WORK"
 else
   printf '{}\n' > "$DISP_WORK"

@@ -3142,7 +3142,7 @@ Worker profile arrays for each scenario live in `config/crew-dispatch.json` usin
 Copy the `quota-alloc:*` example from [`docs/examples/crew-dispatch.quota-alloc.json`](examples/crew-dispatch.quota-alloc.json) beside the ordinary crew-dispatch example.
 Merging those rules into the live `config/crew-dispatch.json` adds real `when` rules the dispatch resolver can match.
 That merge is an operator opt-in that changes dispatch.
-`bin/fm-quota-alloc.sh recommend` still reads a rule whose `why` starts with `quota-alloc:<id>` as the worker list for that id.
+`bin/fm-quota-alloc.sh recommend` still reads those `quota-alloc:<id>` worker lists; the script header owns the match.
 The resolver does not know the scenario from that prefix.
 Captain successor values stay in [`config/supervisor-failover-candidates`](#supervisor-failover).
 Reviewer values stay in [`config/merge-review`](#merge-review-configmerge-review).
@@ -3159,20 +3159,20 @@ It does not edit them.
     "captain": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
     "worker": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
     "helper": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
-    "codex-home": { "kind": "client", "harness": "codex", "projects": ["<project-id>"] }
+    "acme-home": { "kind": "client", "harness": "cursor", "projects": ["<project-id>"] }
   }
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `switchAwayPercent` | Leave the current scenario when its known remaining is at or below this percent. |
+| `switchAwayPercent` | Held Gemini-fresh ends at or below this remaining. On claude-out, the captain may move to AGY only when Gemini remaining is above it. Phase 0 does not recommend leaving Gemini. |
 | `switchBackPercent` | Enter that scenario only when known remaining is at or above this percent. |
 | `minDwellSeconds` | Stay while the current setup is younger than this, measured from `setupSinceEpoch`. |
 | `resetStaySeconds` | Stay instead of switching when the limiting window resets within this many seconds and is not exhausted now. This bound applies to every switch. |
 | `setupSinceEpoch` | Optional Unix epoch when the current setup started. Omit it to treat dwell as unknown. Any would-be switch stays with `why=dwell-unknown`, and the command still prints lines. |
-| `maxSnapshotAgeSeconds` | Optional max age of the snapshot `generatedAt`. Omit it to use 900. Missing, unparsable, or older `generatedAt` stays. |
-| `seats` | Captain-authored map. `kind` is `personal` or `client`. Optional `harness` and `model` are the current setup `from` values. A `client` seat requires `harness` (or a map key that is itself a harness name). A `client` seat may list `projects` it may run. |
+| `maxSnapshotAgeSeconds` | Optional max age of the snapshot `generatedAt`. Omit it to use 900. Missing, unparsable, older, or more than 60 seconds ahead stays. |
+| `seats` | Captain-authored map. `kind` is `personal` or `client`. Optional `harness` and `model` are the current setup `from` values. A `client` seat requires `harness` (or a map key that is itself a harness name). A `client` seat may list `projects`; a matching `--project` lifts only that seat. |
 
 `switchAwayPercent` and `switchBackPercent` are percents from 0 to 100, and the away value must be less than the back value.
 That gap is the hysteresis band.

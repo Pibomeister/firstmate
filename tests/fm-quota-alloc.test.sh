@@ -374,7 +374,7 @@ test_missing_codex_row_worker_stays() {
     "$(provider claude 40)"
   out=$(run_rec "$home" --snapshot "$TMP_ROOT/missing-codex/snap.json") || rc=$?
   expect_code 0 "$rc" "missing codex: $out"
-  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=missing-provider" \
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=missing-provider stale=false" \
     "worker stays when the Codex row is missing"
   assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
     "missing Codex never switches the worker"
@@ -762,7 +762,7 @@ test_exhausted_all_models_with_model_headroom_stays() {
     "$(codex_all_models_and_gpt_sol 0 40)"
   out=$(run_rec "$home" --snapshot "$TMP_ROOT/exhausted-target/snap.json") || rc=$?
   expect_code 0 "$rc" "exhausted Codex all_models: $out"
-  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=exhausted-target" \
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=exhausted-target stale=false" \
     "exhausted all_models vetoes a Codex model row with headroom"
   assert_not_contains "$out" "action=switch" \
     "exhausted all_models never switches onto that provider"
@@ -913,6 +913,309 @@ TOON
   pass "TOON snapshot keeps resetsAt for reset-soon"
 }
 
+test_toon_attention_stale_or_keychain_stays() {
+  local home out_stale out_kc rc=0
+  home="$TMP_ROOT/toon-att/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-att/stale.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  cursor,all,stale,cached,refresh
+TOON
+  out_stale=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-att/stale.toon") || rc=$?
+  expect_code 0 "$rc" "TOON stale attention: $out_stale"
+  assert_contains "$out_stale" "action=stay" "TOON stale attention stays"
+  assert_not_contains "$out_stale" "action=switch" "TOON stale attention never switches"
+  rc=0
+  cat > "$TMP_ROOT/toon-att/keychain.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  codex,all,auth_required,keychain_prompt_required · reason keychain_access_required,quota-axi --allow-keychain-prompt
+TOON
+  out_kc=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-att/keychain.toon") || rc=$?
+  expect_code 0 "$rc" "TOON keychain attention: $out_kc"
+  assert_contains "$out_kc" "why=keychain_prompt_required" "TOON keychain attention is named"
+  assert_not_contains "$out_kc" "action=switch" "TOON keychain attention never switches"
+  pass "TOON stale or keychain attention stays with no switch"
+}
+
+test_toon_old_generated_at_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/toon-old/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-old/snap.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2020-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[0]:
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-old/snap.toon") || rc=$?
+  expect_code 0 "$rc" "TOON old generatedAt: $out"
+  assert_contains "$out" "why=stale-snapshot" "old TOON preamble is named"
+  assert_not_contains "$out" "action=switch" "old TOON preamble never switches"
+  pass "TOON snapshot with old preamble generatedAt stays"
+}
+
+test_future_generated_at_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/snap-future/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/snap-future/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.generatedAt = "2030-01-01T00:02:00Z"' \
+    "$TMP_ROOT/snap-future/snap.json" > "$TMP_ROOT/snap-future/snap.json.tmp"
+  mv "$TMP_ROOT/snap-future/snap.json.tmp" "$TMP_ROOT/snap-future/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/snap-future/snap.json") || rc=$?
+  expect_code 0 "$rc" "future generatedAt: $out"
+  assert_contains "$out" "why=stale-snapshot" "future generatedAt is named"
+  assert_not_contains "$out" "action=switch" "future generatedAt never switches"
+  pass "generatedAt more than 60 seconds ahead stays"
+}
+
+test_client_codex_blocks_opencode_target() {
+  local home out_open out_codex rc=0 extra
+  home="$TMP_ROOT/client-open/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "codex-home": {kind: "client", harness: "codex", projects: ["acme"]}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  jq -n '{rules: [
+    {when: "gemini-fresh",
+     use: [{harness: "opencode", model: "gpt-6.2-sol"}],
+     why: "quota-alloc:gemini-fresh. Workers use OpenCode."}
+  ]}' > "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/client-open/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)"
+  out_open=$(run_rec "$home" --snapshot "$TMP_ROOT/client-open/snap.json") || rc=$?
+  expect_code 0 "$rc" "client Codex vs OpenCode target: $out_open"
+  assert_contains "$out_open" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "client Codex seat blocks an OpenCode target"
+  assert_not_contains "$out_open" "seat=worker scenario=gemini-fresh action=switch" \
+    "OpenCode target never switches onto a client Codex seat"
+  rc=0
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "open-home": {kind: "client", harness: "opencode", projects: ["acme"]}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  out_codex=$(run_rec "$home" --snapshot "$TMP_ROOT/client-open/snap.json") || rc=$?
+  expect_code 0 "$rc" "client OpenCode vs Codex target: $out_codex"
+  assert_contains "$out_codex" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "client OpenCode seat blocks a Codex target"
+  assert_not_contains "$out_codex" "seat=worker scenario=gemini-fresh action=switch" \
+    "Codex target never switches onto a client OpenCode seat"
+  pass "client Codex and OpenCode seats block each other"
+}
+
+test_matching_project_does_not_lift_personal_onto_client() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/project-lift/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "codex-home": {kind: "client", harness: "codex", projects: ["acme"]}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/project-lift/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/project-lift/snap.json" --project acme) || rc=$?
+  expect_code 0 "$rc" "matching project personal worker: $out"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "matching --project does not switch a personal worker onto a client harness"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "personal worker never takes a client Codex harness"
+  pass "matching --project lifts only the client seat itself"
+}
+
+test_malformed_state_and_attention_kind_stays() {
+  local home out_empty out_str out_kind rc=0
+  home="$TMP_ROOT/state-strict/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/state-strict/base.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.providers[] |= (if .provider == "agy" then .state = {} else . end)' \
+    "$TMP_ROOT/state-strict/base.json" > "$TMP_ROOT/state-strict/empty.json"
+  out_empty=$(run_rec "$home" --snapshot "$TMP_ROOT/state-strict/empty.json") || rc=$?
+  expect_code 0 "$rc" "empty state object: $out_empty"
+  assert_not_contains "$out_empty" "action=switch" "empty state object never switches"
+  rc=0
+  jq '.providers[] |= (if .provider == "agy" then .state.stale = "true" else . end)' \
+    "$TMP_ROOT/state-strict/base.json" > "$TMP_ROOT/state-strict/stale-str.json"
+  out_str=$(run_rec "$home" --snapshot "$TMP_ROOT/state-strict/stale-str.json") || rc=$?
+  expect_code 0 "$rc" "string stale: $out_str"
+  assert_not_contains "$out_str" "action=switch" "string stale never switches"
+  rc=0
+  jq '.attention = [{provider: "cursor", scope: "all", kind: "STALE", detail: "cached", remedy: "refresh"}]' \
+    "$TMP_ROOT/state-strict/base.json" > "$TMP_ROOT/state-strict/kind.json"
+  out_kind=$(run_rec "$home" --snapshot "$TMP_ROOT/state-strict/kind.json") || rc=$?
+  expect_code 0 "$rc" "uppercase STALE kind: $out_kind"
+  assert_contains "$out_kind" "why=stale" "uppercase STALE kind is named"
+  assert_not_contains "$out_kind" "action=switch" "uppercase STALE kind never switches"
+  pass "empty state, string stale, and STALE kind stay"
+}
+
+test_truncated_toon_attention_stays() {
+  local home out_miss out_short rc=0
+  home="$TMP_ROOT/toon-trunc/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-trunc/missing.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+TOON
+  out_miss=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-trunc/missing.toon") || rc=$?
+  expect_code 0 "$rc" "TOON missing attention: $out_miss"
+  assert_contains "$out_miss" "action=stay" "missing TOON attention stays"
+  assert_not_contains "$out_miss" "action=switch" "missing TOON attention never switches"
+  rc=0
+  cat > "$TMP_ROOT/toon-trunc/short.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[2]{provider,scope,kind,detail,remedy}:
+  cursor,all,stale,cached,refresh
+TOON
+  out_short=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-trunc/short.toon") || rc=$?
+  expect_code 0 "$rc" "TOON short attention: $out_short"
+  assert_contains "$out_short" "action=stay" "short TOON attention stays"
+  assert_not_contains "$out_short" "action=switch" "short TOON attention never switches"
+  pass "missing or truncated TOON attention stays"
+}
+
+test_zero_read_secs_falls_back() {
+  local home fakebin out rc=0
+  home="$TMP_ROOT/read-secs/home"
+  fakebin="$TMP_ROOT/read-secs/fakebin"
+  write_alloc "$home" agy gemini-4-neon-high
+  write_dispatch "$home"
+  mkdir -p "$fakebin"
+  write_snap "$TMP_ROOT/read-secs/snap.json" "$(provider agy 95 "" model:gemini)"
+  cat > "$fakebin/quota-axi" <<SH
+#!/usr/bin/env bash
+cat '$TMP_ROOT/read-secs/snap.json'
+SH
+  chmod +x "$fakebin/quota-axi"
+  out=$(env -i PATH="$fakebin:/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" FM_QUOTA_ALLOC_READ_SECS=0 \
+    "$TOOL" recommend) || rc=$?
+  expect_code 0 "$rc" "READ_SECS=0: $out"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=stay" \
+    "READ_SECS below 1 still completes a live read"
+  assert_not_contains "$out" "why=malformed" "READ_SECS below 1 is not an empty snapshot"
+  pass "FM_QUOTA_ALLOC_READ_SECS below 1 falls back to 60"
+}
+
+test_newline_in_seat_model_fails_config() {
+  local home out rc=0
+  home="$TMP_ROOT/nl-model/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  jq --arg m $'opus\nswitch' '.seats.captain.model = $m' \
+    "$home/config/quota-alloc.json" > "$home/config/quota-alloc.json.tmp"
+  mv "$home/config/quota-alloc.json.tmp" "$home/config/quota-alloc.json"
+  write_snap "$TMP_ROOT/nl-model/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/nl-model/snap.json") || rc=$?
+  expect_code 2 "$rc" "newline in model must exit 2: $out"
+  assert_not_contains "$out" "action=switch" "newline in a seat model never switches"
+  pass "newline in a seat model fails closed"
+}
+
+test_quota_alloc_id_is_exact() {
+  local home out rc=0
+  home="$TMP_ROOT/rule-exact/home"
+  write_alloc "$home" claude opus
+  jq -n '{rules: [
+    {when: "evil",
+     use: [{harness: "droid", model: "evil"}],
+     why: "quota-alloc:gemini-fresh-evil"},
+    {when: "gemini-fresh",
+     use: [{harness: "codex", model: "gpt-6.2-sol"}],
+     why: "quota-alloc:gemini-fresh. Captains stay on AGY."}
+  ]}' > "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/rule-exact/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/rule-exact/snap.json") || rc=$?
+  expect_code 0 "$rc" "exact quota-alloc id: $out"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol" \
+    "gemini-fresh-evil does not steal the gemini-fresh worker list"
+  assert_not_contains "$out" "to=droid:evil" "prefix-overlapping why never wins"
+  pass "quota-alloc:gemini-fresh-evil does not match gemini-fresh"
+}
+
+test_already_on_target_not_client_seat() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/already-client/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "agy", model: "gemini-4-neon-high"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-6.2-sol"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "codex-home": {kind: "client", harness: "codex", projects: ["acme"]}
+  }}')
+  write_alloc "$home" agy gemini-4-neon-high "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/already-client/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/already-client/snap.json") || rc=$?
+  expect_code 0 "$rc" "already on target with client seat: $out"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-6.2-sol to=codex:gpt-6.2-sol why=already-on-scenario" \
+    "already-on-target worker is not named client-seat"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-6.2-sol to=codex:gpt-6.2-sol why=client-seat" \
+    "no switch wanted is already-on-scenario"
+  pass "already-on-target prints already-on-scenario, not client-seat"
+}
+
 test_exhausted_now_still_switches_on_claude_out() {
   local home out rc=0
   home="$TMP_ROOT/exhausted-now-reset/home"
@@ -967,4 +1270,15 @@ fm_test_run \
   test_malformed_use_prints_no_seat_lines \
   test_toon_snapshot_matches_json_gemini_fresh_switch \
   test_toon_snapshot_keeps_resets_at \
+  test_toon_attention_stale_or_keychain_stays \
+  test_toon_old_generated_at_stays \
+  test_future_generated_at_stays \
+  test_client_codex_blocks_opencode_target \
+  test_matching_project_does_not_lift_personal_onto_client \
+  test_malformed_state_and_attention_kind_stays \
+  test_truncated_toon_attention_stays \
+  test_zero_read_secs_falls_back \
+  test_newline_in_seat_model_fails_config \
+  test_quota_alloc_id_is_exact \
+  test_already_on_target_not_client_seat \
   test_exhausted_now_still_switches_on_claude_out

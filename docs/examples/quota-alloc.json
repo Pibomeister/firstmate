@@ -22,9 +22,9 @@
     "reviewer": {
       "kind": "personal"
     },
-    "codex-home": {
+    "acme-home": {
       "kind": "client",
-      "harness": "codex",
+      "harness": "cursor",
       "projects": ["<project-id>"]
     }
   }
