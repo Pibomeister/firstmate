@@ -1081,12 +1081,22 @@ setup_proof_state() { # <dir> <mode> [require_bwrap]
 import fs from "node:fs";
 import path from "node:path";
 const args = process.argv.slice(2);
+if (process.cwd() !== "/") {
+  process.stderr.write(`expected cwd / got ${process.cwd()}\n`);
+  process.exit(2);
+}
+if (args[0] !== "check" || !args.includes("--evidence") || !args.includes("--json") || !args.includes("--run") || !args.includes("--project")) {
+  process.stderr.write(`unexpected args: ${args.join(" ")}\n`);
+  process.exit(2);
+}
 const idx = args.indexOf("--dir");
 const evDir = idx >= 0 ? args[idx + 1] : "";
 const caseDir = path.dirname(path.dirname(evDir));
 const counterFile = path.join(caseDir, "ak-gate-calls");
 const count = (fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, "utf8").trim()) : 0) + 1;
 fs.writeFileSync(counterFile, String(count));
+const errFile = path.join(caseDir, "ak-stderr");
+if (fs.existsSync(errFile)) process.stderr.write(fs.readFileSync(errFile, "utf8"));
 const decisionFile = (count >= 2 && fs.existsSync(path.join(caseDir, "ak-decision-second.json")))
   ? path.join(caseDir, "ak-decision-second.json")
   : path.join(caseDir, "ak-decision.json");
@@ -1251,6 +1261,42 @@ test_verification_proof_runner_attestation_and_refusals() {
   rewrite_attestation "$dir" '.regression_baseline.outcome.status = "inconclusive"'
   expect_refusal "$dir" 'inconclusive regression_baseline' 'verification proof attestation failed or invalid'
 
+  dir=$(make_case proof-regression-baseline-nonzero-exit)
+  setup_proof_state "$dir" runner-attestation true
+  rewrite_attestation "$dir" '.regression_baseline.exit_status = 1'
+  expect_refusal "$dir" 'nonzero regression_baseline exit_status' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-check-mismatch)
+  setup_proof_state "$dir" runner-attestation true
+  "$REAL_JQ" '.verification_proof.check="expected-bug-check"' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
+  mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  expect_refusal "$dir" 'attestation check name mismatch' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-trailing-slash-symlink-state)
+  setup_proof_state "$dir" runner-attestation true
+  mv "$dir/runner-state" "$dir/real-runner-state"
+  ln -s "$dir/real-runner-state" "$dir/runner-state"
+  # shellcheck disable=SC2016 # $st is a jq variable.
+  "$REAL_JQ" --arg st "$dir/runner-state/" '.verification_proof.state_dir=$st' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
+  mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  expect_refusal "$dir" 'trailing-slash symlink state_dir' 'unsafe verification proof state dir'
+
+  dir=$(make_case proof-symlinked-nm-db)
+  setup_proof_state "$dir" runner-attestation true
+  mv "$dir/nm/state.sqlite" "$dir/nm/real.sqlite"
+  ln -s "$dir/nm/real.sqlite" "$dir/nm/state.sqlite"
+  expect_refusal "$dir" 'symlinked no-mistakes DB' 'no-mistakes step records unreadable'
+
+  dir=$(make_case proof-v1-non-bwrap-pass-and-fail)
+  setup_proof_state "$dir" runner-attestation false
+  rewrite_attestation "$dir" '.schema_version = 1 | del(.provenance, .oracle_hash, .structured_result, .regression_baseline)'
+  run_gate "$dir" || fail "v1 attestation with require_protected_bubblewrap=false should merge: $(cat "$dir/output")"
+
+  dir=$(make_case proof-v1-failed-structured)
+  setup_proof_state "$dir" runner-attestation false
+  rewrite_attestation "$dir" '.schema_version = 1 | .structured_result.status = "failed"'
+  expect_refusal "$dir" 'failed structured_result even when require_protected_bubblewrap=false' 'verification proof attestation failed or invalid'
+
   dir=$(make_case proof-mid-gate-tamper)
   setup_proof_state "$dir" runner-attestation true
   att_path=$(cat "$dir/proof-att-path")
@@ -1272,9 +1318,14 @@ SH
 
 test_verification_proof_ak_gate_and_both_modes() {
   local dir
-  dir=$(make_case proof-ak-gate-pass)
+  dir=$(make_case proof-ak-gate-bwrap-refused)
   setup_proof_state "$dir" ak-gate true
-  run_gate "$dir" || fail "valid ak-gate proof should merge: $(cat "$dir/output")"
+  expect_refusal "$dir" 'ak-gate mode with require_protected_bubblewrap=true must refuse' \
+    'protected bubblewrap requires runner-attestation or both mode'
+
+  dir=$(make_case proof-ak-gate-non-bwrap-pass)
+  setup_proof_state "$dir" ak-gate false
+  run_gate "$dir" || fail "valid ak-gate proof (require_protected_bubblewrap=false) should merge: $(cat "$dir/output")"
   [ "$(sed -n '3p' "$dir/merge-proof-env")" = 'ak-run-1' ] || fail 'proof_run_id was not forwarded to fm-pr-merge'
   [ "$(cat "$dir/ak-gate-calls")" -ge 2 ] || fail 'ak-gate must be checked both during gate and pre-submit'
 
@@ -1282,8 +1333,24 @@ test_verification_proof_ak_gate_and_both_modes() {
   setup_proof_state "$dir" both true
   run_gate "$dir" || fail "valid both-mode proof should merge: $(cat "$dir/output")"
 
+  dir=$(make_case proof-both-cross-run-mismatch)
+  setup_proof_state "$dir" both true
+  rewrite_attestation "$dir" '.run_id = "other-run-99"'
+  expect_refusal "$dir" 'both mode cross-run mismatch' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-both-unadmitted-receipt)
+  setup_proof_state "$dir" both true
+  "$REAL_JQ" '.inputs.admitted=[{"id":"other-rcpt","schema":"verification","hash":"sha256:5555555555555555555555555555555555555555555555555555555555555555"}]' "$dir/ak-decision.json" > "$dir/dec.tmp"
+  mv "$dir/dec.tmp" "$dir/ak-decision.json"
+  expect_refusal "$dir" 'both mode receipt not in admitted list' 'agentkit verification proof decision invalid'
+
+  dir=$(make_case proof-ak-gate-stderr-note)
+  setup_proof_state "$dir" both true
+  printf 'note: verifier seat v1 is host-unattested\n' > "$dir/ak-stderr"
+  expect_refusal "$dir" 'ak-gate stderr note refuses' 'agentkit verification proof gate emitted non-proof note'
+
   dir=$(make_case proof-ak-gate-unattested)
-  setup_proof_state "$dir" ak-gate true
+  setup_proof_state "$dir" both true
   cat > "$dir/ak-decision.json" <<JSON
 {"run_id":"ak-run-1","transition":"ship","head":{"revision":"$HEAD","diff_hash":"$EMPTY_DIFF"},"outcome":"refused","reasons":[{"code":"unattested-verifier","detail":"host-unattested"}],"inputs":{"phase":["verify"],"evidence":[]}}
 JSON
@@ -1291,20 +1358,20 @@ JSON
   expect_refusal "$dir" 'ak-gate unattested-verifier refusal' 'agentkit verification proof gate refused'
 
   dir=$(make_case proof-ak-gate-wrong-head)
-  setup_proof_state "$dir" ak-gate true
+  setup_proof_state "$dir" both true
   # shellcheck disable=SC2016 # $h is a jq variable.
   "$REAL_JQ" --arg h "$OTHER_HEAD" '.head.revision=$h' "$dir/ak-decision.json" > "$dir/dec.tmp"
   mv "$dir/dec.tmp" "$dir/ak-decision.json"
   expect_refusal "$dir" 'ak-gate decision for another head' 'agentkit verification proof decision invalid'
 
   dir=$(make_case proof-ak-gate-empty-admitted)
-  setup_proof_state "$dir" ak-gate true
+  setup_proof_state "$dir" both true
   "$REAL_JQ" '.inputs.admitted=[]' "$dir/ak-decision.json" > "$dir/dec.tmp"
   mv "$dir/dec.tmp" "$dir/ak-decision.json"
   expect_refusal "$dir" 'ak-gate empty admitted list under protected bwrap' 'agentkit verification proof decision invalid'
 
   dir=$(make_case proof-ak-gate-flips-before-submit)
-  setup_proof_state "$dir" ak-gate true
+  setup_proof_state "$dir" both true
   printf '1\n' > "$dir/ak-exit-second"
   expect_refusal "$dir" 'ak-gate flips before pre-submit' 'agentkit verification proof gate refused'
   pass "${FUNCNAME[0]}"
@@ -1317,7 +1384,7 @@ test_verification_proof_python_sqlite_fallback() {
   setup_proof_state "$dir" both true
   no_sqlite_bin="$dir/nosqlite-bin"
   mkdir -p "$no_sqlite_bin"
-  for tool in bash jq shasum base64 awk sed grep cp mv rm cat mktemp dirname basename tr head tail wc env node python3; do
+  for tool in bash jq shasum base64 awk sed grep cp mv rm cat mktemp dirname basename tr head tail wc env id node python3; do
     local found
     found=$(command -v "$tool" 2>/dev/null) || continue
     ln -sf "$found" "$no_sqlite_bin/$tool"
@@ -1328,6 +1395,17 @@ test_verification_proof_python_sqlite_fallback() {
     PATH="$dir/fakebin:$no_sqlite_bin" \
     "$dir/bin/fm-merge-gate.sh" TKT-1 "$URL" > "$dir/output" 2>&1 || rc=$?
   expect_code 0 "$rc" "gate should work via python3 sqlite3 fallback when sqlite3 CLI is absent: $(cat "$dir/output")"
+
+  sqlite3 "$dir/nm/state.sqlite" "UPDATE step_results SET status = NULL WHERE step_name = 'test'"
+  rc=0
+  FM_HOME="$dir/home" NM_HOME="$dir/nm" FM_TEST_CASE="$dir" \
+    FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_EXPECTED_BASE="$BASE_HEAD" \
+    FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_SHASUM="$REAL_SHASUM" FM_TEST_REAL_GREP="$REAL_GREP" \
+    PATH="$dir/fakebin:$no_sqlite_bin" \
+    "$dir/bin/fm-merge-gate.sh" TKT-1 "$URL" > "$dir/output" 2>&1 || rc=$?
+  expect_code 1 "$rc" "python3 sqlite3 fallback must refuse NULL step status: $(cat "$dir/output")"
+  [ "$(cat "$dir/output")" = 'merge-gate: refused pipeline steps incomplete or waived' ] \
+    || fail "unexpected NULL step status refusal: $(cat "$dir/output")"
   pass "${FUNCNAME[0]}"
 }
 

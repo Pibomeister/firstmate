@@ -3272,6 +3272,18 @@ JSON
   set -e
   expect_code 1 "$rc" 'refused ak-gate proof must refuse before forge submission'
   assert_no_grep 'pr merge' "$case_dir/gh.log" 'refused ak-gate proof reached forge submission'
+
+  case_dir=$(make_case automerge-proof-non-github-refused)
+  prepare_automerge_case "$case_dir" "$head"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
+    FM_PR_MERGE_AUTOMERGE_EXPECTED=green \
+    run_pr_merge "$case_dir" task-x1 "$MR_URL" --expected-head "$MR_HEAD" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'bug-bot automerge on non-GitHub URL must refuse'
+  assert_grep 'bug-bot automerge requires github.com' "$case_dir/stderr" \
+    "non-GitHub automerge refusal must name github.com: $(cat "$case_dir/stderr")"
   pass 'automerge helper enforces verification_proof bindings before forge submission'
 }
 

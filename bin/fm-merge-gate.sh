@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Dormant, fail-closed bug-bot merge entrypoint.
 # Usage: fm-merge-gate.sh <ticket-id> <canonical GitHub PR URL>
+#        fm-merge-gate.sh -h | --help
 # It requires $FM_HOME/config/merge-gate.json, schema fm-merge-gate-config.v1,
 # with keys repository, ticket_prefix, base_branch, closing_keyword,
 # check_app_id, checks (required check names), red_paths and allowed_paths
@@ -21,15 +22,21 @@
 # repro_exit_code=0 and verify_exit_code=0; appended retry objects refuse.
 # When merge-gate.json configures verification_proof (mode runner-attestation,
 # ak-gate, or both, with a supervisor-private state_dir disjoint from
-# $FM_HOME/data and default require_protected_bubblewrap=true), the merge
-# record must also bind proof_attestation and proof_attestation_sha256 (for
-# runner-attestation/both) and/or proof_run_id (for ak-gate/both). The gate
-# verifies the content-addressed runner-verifier-attestation JSON at the exact
-# clean head (supervisor-readback-bubblewrap-v3 provenance, distinct verifier
-# and implementer seats, passing structured_result and regression_baseline)
-# and/or invokes `node <ak_gate> check --evidence --dir <state_dir>/evidence
-# --run <proof_run_id> --project <project_dir> --json` from `/`, then rechecks
-# those bindings and hashes immediately before invoking the merge helper.
+# $FM_HOME/data, $FM_HOME/state, and project_dir, optional check name, and
+# default require_protected_bubblewrap=true), the merge record must also bind
+# proof_attestation and proof_attestation_sha256 (for runner-attestation/both)
+# and/or proof_run_id (for ak-gate/both). Protected bubblewrap requires
+# runner-attestation or both mode because AgentKit DecisionRecord JSON does
+# not encode Bubblewrap provenance on its own. The gate verifies the
+# content-addressed runner-verifier-attestation JSON at the exact clean head
+# (supervisor-readback-bubblewrap-v3 provenance, distinct verifier and
+# implementer seats, passing structured_result and regression_baseline with
+# exit_status=0, plus check/run_id binding) and/or invokes
+# `env -u NODE_OPTIONS node <ak_gate> check --evidence --dir
+# <state_dir>/evidence --run <proof_run_id> --project <project_dir> --json`
+# from `/` (refusing stderr note: lines and cross-binding receipt_id inside
+# inputs.admitted in both mode), then rechecks those bindings and hashes
+# immediately before invoking the merge helper.
 # Without verification_proof, both local records are worker-attested; their
 # existence is not a security boundary against a same-UID intake process. Live
 # use must wait for credential isolation and a trusted evidence producer.
@@ -76,19 +83,19 @@
 # land after this process exits. Every other outcome is a refusal.
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=bin/fm-merge-gate-preconditions.sh
-. "$SCRIPT_DIR/fm-merge-gate-preconditions.sh"
-FM_HOME=${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}
-HANDOFF="$FM_HOME/data/bug-bot/handoff"
-CONFIG="$FM_HOME/config/merge-gate.json"
-
 case "${1:-}" in
   -h | --help)
     sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
 esac
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=bin/fm-merge-gate-preconditions.sh
+. "$SCRIPT_DIR/fm-merge-gate-preconditions.sh"
+FM_HOME=${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}
+HANDOFF="$FM_HOME/data/bug-bot/handoff"
+CONFIG="$FM_HOME/config/merge-gate.json"
 
 refuse() {
   printf 'merge-gate: refused %s\n' "$1" >&2
@@ -102,6 +109,7 @@ for tool in jq gh no-mistakes shasum base64; do
   command -v "$tool" >/dev/null 2>&1 || refuse "missing $tool"
 done
 command -v sqlite3 >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || refuse 'missing sqlite3'
+[ -d "$FM_HOME/config" ] && [ ! -L "$FM_HOME/config" ] || refuse 'merge-gate config absent'
 [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
 CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX" 2>/dev/null) || refuse 'merge-gate config snapshot unavailable'
 VERIFY_READ=
@@ -139,6 +147,9 @@ case "$PR_URL" in "$PR_PREFIX"*) PR_NUMBER=${PR_URL#"$PR_PREFIX"} ;; *) refuse '
 [ -x "$SCRIPT_DIR/fm-merge-review.sh" ] || refuse 'merge-review command unavailable'
 [ -x "$SCRIPT_DIR/fm-pr-merge.sh" ] || refuse 'pinned merge command unavailable'
 
+for d in "$FM_HOME/state" "$FM_HOME/data/bug-bot" "$HANDOFF" "$HANDOFF/merge"; do
+  [ ! -L "$d" ] || refuse 'symlinked handoff or state directory'
+done
 switch_path="$HANDOFF/automerge"
 record_path="$HANDOFF/merge/$TICKET_ID.json"
 fm_merge_gate_read_switch "$switch_path" || refuse "$(fm_merge_gate_error)"
@@ -200,6 +211,17 @@ jq -e -s --arg head "$HEAD" --arg run "$RUN_ID" '
 PROOF_FILE=
 PROOF_HASH=
 PROOF_RUN_ID=
+PROOF_ATT_RUN=
+PROOF_AK_RCPT=
+if [ "$FM_MERGE_GATE_PROOF_MODE" = ak-gate ] || [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
+  jq -e '
+    .proof_run_id | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$") and (contains("..") | not)
+  ' "$RECORD_READ" >/dev/null 2>&1 || refuse 'missing verification proof run id in merge record'
+  PROOF_RUN_ID=$(jq -r .proof_run_id "$RECORD_READ")
+fi
+if [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
+  PROOF_ATT_RUN=$PROOF_RUN_ID
+fi
 if [ "$FM_MERGE_GATE_PROOF_MODE" = runner-attestation ] || [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
   jq -e '
     (.proof_attestation | type == "string" and length > 0) and
@@ -207,15 +229,17 @@ if [ "$FM_MERGE_GATE_PROOF_MODE" = runner-attestation ] || [ "$FM_MERGE_GATE_PRO
   ' "$RECORD_READ" >/dev/null 2>&1 || refuse 'missing verification proof attestation in merge record'
   PROOF_FILE=$(jq -r .proof_attestation "$RECORD_READ")
   PROOF_HASH=$(jq -r .proof_attestation_sha256 "$RECORD_READ")
-  fm_merge_gate_verify_attestation "$FM_MERGE_GATE_PROOF_STATE_DIR" "$PROOF_FILE" "$PROOF_HASH" "$HEAD" "$FM_MERGE_GATE_PROOF_REQUIRE_BWRAP" \
+  fm_merge_gate_verify_attestation "$FM_MERGE_GATE_PROOF_STATE_DIR" "$PROOF_FILE" "$PROOF_HASH" "$HEAD" \
+    "$FM_MERGE_GATE_PROOF_REQUIRE_BWRAP" "$PROOF_ATT_RUN" "$FM_MERGE_GATE_PROOF_CHECK" \
     || refuse "$(fm_merge_gate_error)"
+  if [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
+    PROOF_AK_RCPT=$FM_MERGE_GATE_PROOF_RECEIPT_ID
+  fi
 fi
 if [ "$FM_MERGE_GATE_PROOF_MODE" = ak-gate ] || [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
-  jq -e '
-    .proof_run_id | type == "string" and test("^[A-Za-z0-9._-]+$")
-  ' "$RECORD_READ" >/dev/null 2>&1 || refuse 'missing verification proof run id in merge record'
-  PROOF_RUN_ID=$(jq -r .proof_run_id "$RECORD_READ")
-  fm_merge_gate_verify_ak_gate "$FM_MERGE_GATE_PROOF_AK_GATE" "$FM_MERGE_GATE_PROOF_STATE_DIR" "$PROOF_RUN_ID" "$FM_MERGE_GATE_PROOF_PROJECT_DIR" "$HEAD" "$FM_MERGE_GATE_PROOF_REQUIRE_BWRAP" \
+  fm_merge_gate_verify_ak_gate "$FM_MERGE_GATE_PROOF_AK_GATE" "$FM_MERGE_GATE_PROOF_STATE_DIR" \
+    "$PROOF_RUN_ID" "$FM_MERGE_GATE_PROOF_PROJECT_DIR" "$HEAD" \
+    "$FM_MERGE_GATE_PROOF_REQUIRE_BWRAP" "$PROOF_AK_RCPT" \
     || refuse "$(fm_merge_gate_error)"
 fi
 
@@ -312,7 +336,7 @@ pipeline_field_equals head_sha "$HEAD" || refuse 'pipeline at another head'
 pipeline_field_equals pr "$PR_URL" || refuse 'pipeline for another PR'
 pipeline_field_equals status running || refuse 'pipeline not in CI-ready monitor'
 NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
-[ -f "$NM_DB" ] || refuse 'no-mistakes step records unreadable'
+[ -f "$NM_DB" ] && [ ! -L "$NM_DB" ] || refuse 'no-mistakes step records unreadable'
 sqlite_read() { fm_merge_gate_sqlite_read "$NM_DB" "$1"; }
 sqlite_read 'SELECT approval_reason FROM step_results LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ approval_reason capability required'
 sqlite_read 'SELECT ci_ready_at, last_pushed_at, last_pushed_sha, review_approved_head_sha FROM runs LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ CI readiness capability required'

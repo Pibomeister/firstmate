@@ -229,15 +229,17 @@
 # A caller using bin/fm-merge-gate.sh sets FM_PR_MERGE_AUTOMERGE_SWITCH to this
 # home's data/bug-bot/handoff/automerge and FM_PR_MERGE_AUTOMERGE_EXPECTED to
 # the green or green,yellow value it verified. It also passes the SHA-256 of
-# its private config and decision record, the expected base branch and SHA,
+# its private config and decision record, the verification receipt path and
+# SHA-256 (FM_PR_MERGE_AUTOMERGE_VERIFY_FILE,
+# FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256), the expected base branch and SHA,
 # the bound no-mistakes run and task branch, and when merge-gate.json enables
 # verification_proof, the proof attestation path/hash and/or AgentKit run ID
 # (FM_PR_MERGE_AUTOMERGE_PROOF_FILE, FM_PR_MERGE_AUTOMERGE_PROOF_SHA256,
 # FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID). For that caller only, GH_HOST
-# is pinned to github.com and bin/fm-merge-gate-preconditions.sh rechecks the
-# bound evidence (including verification_proof) immediately before forge
-# submission. An exact attempt marker
-# distinguishes a pre-submission refusal from an uncertain forge outcome.
+# is pinned to github.com (non-GitHub URLs refuse) and
+# bin/fm-merge-gate-preconditions.sh rechecks the bound evidence (including
+# verification_proof) immediately before forge submission. An exact attempt
+# marker distinguishes a pre-submission refusal from an uncertain forge outcome.
 # After a confirmed merge it checks the landed head; remote APIs still race.
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
@@ -301,10 +303,13 @@ PR_NUMBER=$FM_PR_NUMBER
 # host the parsed identity names, including the gh merge command that carries
 # only owner and repository. A gitlab, gerrit, or forgejo run keeps its own
 # per-call host handling.
+if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+  [ "$PROVIDER" = github ] && [ "$PR_HOST" = github.com ] \
+    || { echo 'error: bug-bot automerge requires github.com' >&2; exit 1; }
+fi
 if [ "$PROVIDER" = github ]; then
   fm_pr_github_host_export "$PR_HOST"
   if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
-    [ "$PR_HOST" = github.com ] || { echo 'error: bug-bot automerge requires github.com' >&2; exit 1; }
     GH_HOST=github.com
     export GH_HOST
   fi
@@ -2043,10 +2048,24 @@ case "$PROVIDER" in
       esac
       [ "${FM_PR_MERGE_AUTOMERGE_CONFIG:-}" = "$FM_HOME/config/merge-gate.json" ] \
         || { echo 'error: bug-bot merge config path is invalid' >&2; exit 1; }
+      rec_dir="$FM_HOME/data/bug-bot/handoff/merge"
       case "${FM_PR_MERGE_AUTOMERGE_RECORD:-}" in
-        "$FM_HOME/data/bug-bot/handoff/merge/"*.json) ;;
+        "$rec_dir/"*.json)
+          rec_base=${FM_PR_MERGE_AUTOMERGE_RECORD#"$rec_dir/"}
+          case "$rec_base" in */* | ..* | '') echo 'error: bug-bot merge record path is invalid' >&2; exit 1 ;; esac
+          ;;
         *) echo 'error: bug-bot merge record path is invalid' >&2; exit 1 ;;
       esac
+      fm_merge_gate_path_safe_abs "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" \
+        || { echo 'error: bug-bot verify receipt path is invalid' >&2; exit 1; }
+      case "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" in
+        "$FM_HOME/data/$ID/"*) ;;
+        *) echo 'error: bug-bot verify receipt path is invalid' >&2; exit 1 ;;
+      esac
+      [[ "${FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_RECORD_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
+        || { echo 'error: bug-bot automerge evidence digest is invalid' >&2; exit 1; }
       [[ "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
         && [[ "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
         && [[ "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" =~ ^[A-Za-z0-9-]+$ ]] \
@@ -2067,12 +2086,12 @@ case "$PROVIDER" in
       [ "$base_tip" = "$FM_PR_MERGE_AUTOMERGE_BASE_SHA" ] \
         || { echo 'error: bug-bot base tip changed before forge submission' >&2; exit 1; }
       nm_db="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
-      if ! fm_merge_gate_pre_submit "$FM_PR_MERGE_AUTOMERGE_SWITCH" "$FM_PR_MERGE_AUTOMERGE_EXPECTED" \
-        "$FM_PR_MERGE_AUTOMERGE_CONFIG" "$FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256" \
-        "$FM_PR_MERGE_AUTOMERGE_RECORD" "$FM_PR_MERGE_AUTOMERGE_RECORD_SHA256" \
-        "$FM_PR_MERGE_AUTOMERGE_VERIFY_FILE" "$FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256" \
+      if ! fm_merge_gate_pre_submit "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" \
+        "${FM_PR_MERGE_AUTOMERGE_CONFIG:-}" "${FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256:-}" \
+        "${FM_PR_MERGE_AUTOMERGE_RECORD:-}" "${FM_PR_MERGE_AUTOMERGE_RECORD_SHA256:-}" \
+        "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256:-}" \
         "$PR_OWNER/$PR_REPO" "$PR_NUMBER" "$FM_PR_MERGE_HEAD" "$nm_db" \
-        "$FM_PR_MERGE_AUTOMERGE_RUN_ID" "$FM_PR_MERGE_AUTOMERGE_TASK_BRANCH" "$URL" \
+        "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" "$URL" \
         "${FM_PR_MERGE_AUTOMERGE_PROOF_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_SHA256:-}" \
         "${FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID:-}" "$FM_HOME"; then
         case "$(fm_merge_gate_error)" in
