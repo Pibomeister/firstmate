@@ -997,7 +997,7 @@ tests/fm-project-mode.test.sh 651
 tests/fm-project-origin.test.sh 220
 tests/fm-pstack-verify-hook.test.sh 12000
 tests/fm-public-followup.test.sh 465889
-tests/fm-quota-alloc.test.sh 9460
+tests/fm-quota-alloc.test.sh 9597
 tests/fm-quota-array-dispatch-live-e2e.test.sh 52
 tests/fm-quota-choose.test.sh 4619
 tests/fm-read-repetition-live.test.sh 1185

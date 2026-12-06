@@ -14,7 +14,9 @@
 # `to` is the harness:model that scenario wants. Worker `to` values come from
 # this home's config/crew-dispatch.json rules whose why equals quota-alloc:<id>
 # or that prefix plus a non-identifier delimiter, else the first-worked-case
-# constants in the scenario table. Recommend does not read a primary home's
+# constants in the scenario table. Worker lookup runs only for gemini-fresh
+# and claude-out; any other quota-alloc:* why is ignored, and unknown prints
+# the normal stay lines. Recommend does not read a primary home's
 # crew-dispatch.json. Copying quota-alloc:* rules into the live file is an
 # operator opt-in that changes dispatch. Recommend may print every
 # config/merge-review seat= value and the first
@@ -74,6 +76,13 @@
 #   Collectible resets for unparsable-reset are the row resetsAt,
 #   runway.resetsAt, and windows[].resetsAt for each window id in
 #   boundedBy, limitingWindowIds, or runway.limitingWindowId.
+#   On an AGY Gemini row, a named window with no resetsAt and zero use
+#   (percentRemaining 100 and percentUsed absent or 0, matching
+#   quota-axi computeEffectiveRunway) is skipped, not unparsable. If those
+#   are the row's only named windows and remaining is 100, the row is
+#   fresh rather than unparsable-reset. Every other missing or unparsable
+#   reset still stays, including a Gemini window with use greater than 0
+#   and no resetsAt, and every non-Gemini provider.
 #   reset-soon and hold_gemini use only row resetsAt, runway.resetsAt, and
 #   windows named in limitingWindowIds or runway.limitingWindowId.
 #   Unnamed windows are not a fallback.
@@ -423,18 +432,19 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     (($w | startswith($p)) and
       (($w[($p | length):(($p | length) + 1)] | test("[^A-Za-z0-9_-]"))));
   def worker_for($id):
-    ([($dispatch.rules // [])[] |
-      select(rule_matches(.why // ""; $id))] | first) as $rule |
-    if $rule == null then
-      if $id == "gemini-fresh" or $id == "claude-out" then "codex:gpt-6.2-sol" else "-" end
-    elif ($rule.use | type) != "array" then error("malformed quota-alloc use")
-    else
-      ($rule.use[0]) as $p |
-      if $p == null then "-"
-      elif ($p | type) != "object" then error("malformed quota-alloc use")
-      else pair($p.harness; $p.model)
+    if $id == "gemini-fresh" or $id == "claude-out" then
+      ([($dispatch.rules // [])[] |
+        select(rule_matches(.why // ""; $id))] | first) as $rule |
+      if $rule == null then "codex:gpt-6.2-sol"
+      elif ($rule.use | type) != "array" then error("malformed quota-alloc use")
+      else
+        ($rule.use[0]) as $p |
+        if $p == null then "-"
+        elif ($p | type) != "object" then error("malformed quota-alloc use")
+        else pair($p.harness; $p.model)
+        end
       end
-    end;
+    else "-" end;
   def helper_for($id):
     if $id == "gemini-fresh" or $id == "claude-out" then "droid:glm-5.3-flash" else "-" end;
   def captain_for($id):
@@ -588,19 +598,45 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
       (if ($r.limitingWindowIds | type) == "array" then $r.limitingWindowIds[] else empty end),
       (if (($r.runway | type) == "object") then $r.runway.limitingWindowId else empty end)
     ] | map(select(type == "string" and . != "")) | unique;
+  def window_of($r; $id):
+    [$r.windows[]? | select((.id // "") == $id)] | first;
   def window_reset($r; $id):
-    ([$r.windows[]? | select((.id // "") == $id)] | first) as $w |
+    window_of($r; $id) as $w |
     if $w == null then null
     elif ($w | has("resetsAt")) then $w.resetsAt
     else null end;
-  def collected_resets($r):
+  def finite_pct($v):
+    ($v | type) == "number" and $v >= 0 and $v <= 100;
+  def resets_at_missing($w):
+    $w != null and (
+      ($w | has("resetsAt") | not) or
+      ($w.resetsAt == null) or
+      ($w.resetsAt == false) or
+      ($w.resetsAt == "") or
+      ($w.resetsAt == 0)
+    );
+  def is_zero_use($w):
+    $w != null and
+    finite_pct($w.percentRemaining) and $w.percentRemaining == 100 and
+    ((finite_pct($w.percentUsed) | not) or $w.percentUsed == 0);
+  def skip_untriggered($w):
+    resets_at_missing($w) and is_zero_use($w);
+  def collected_resets($r; $skip_gemini_untriggered):
     window_ids($r; true) as $ids |
     [
       (if ($r | has("resetsAt")) then $r.resetsAt else empty end),
       (if (($r.runway | type) == "object") and ($r.runway | has("resetsAt")) then
          $r.runway.resetsAt else empty end),
-      ($ids[] as $id | window_reset($r; $id))
+      ($ids[] as $id |
+        window_of($r; $id) as $w |
+        if $skip_gemini_untriggered and skip_untriggered($w) then empty
+        else window_reset($r; $id) end)
     ];
+  def gemini_untriggered_full($r):
+    finite_pct($r.effectivePercentRemaining) and
+    $r.effectivePercentRemaining == 100 and
+    (window_ids($r; true) | length) > 0 and
+    all(window_ids($r; true)[]; skip_untriggered(window_of($r; .)));
   def soon_resets($r):
     window_ids($r; false) as $ids |
     [
@@ -620,9 +656,12 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     end;
   def any_reset_unparsable($sc):
     any(known_limit_rows($sc)[];
-      collected_resets(.) as $vals |
+      ($sc == "gemini-fresh") as $gemini |
+      collected_resets(.; $gemini) as $vals |
       row_runway(.) as $rw |
-      if ($vals | length) == 0 then reset_unparsable(null; $rw)
+      if ($vals | length) == 0 then
+        if $gemini and gemini_untriggered_full(.) then false
+        else reset_unparsable(null; $rw) end
       else any($vals[]; reset_unparsable(.; $rw)) end);
   def any_reset_soon($sc):
     any(known_limit_rows($sc)[];
