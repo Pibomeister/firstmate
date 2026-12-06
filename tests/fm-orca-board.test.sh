@@ -314,6 +314,20 @@ fields = title
 deny = DONE-MEANS')
 out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$P_DENY2" --now "$NOW") || fail "deny preview failed"
 assert_contains "$out" "rendered: 5; withheld: 0" "a deny pattern only inspects fields the policy allows"
+out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$(policy deny4 'mode = all
+fields = title
+deny = ^needs_you$')" --now "$NOW") || fail "status deny preview failed"
+assert_contains "$out" "withheld: th.u-13 (deny pattern 1 matched field status)" "the always-emitted status is inspected too"
+assert_contains "$out" "rendered: 3; withheld: 2" "both needs-you items are withheld"
+assert_not_contains "$out" "status=needs_you" "status deny"
+out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$(policy deny5 'mode = all
+fields = waiting_on
+deny = ^external$')" --now "$NOW") || fail "waiting_on deny preview failed"
+assert_contains "$out" "withheld: th.u-21 (deny pattern 1 matched field waiting_on)" "an allowed waiting_on word is inspected"
+out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$(policy deny6 'mode = all
+fields = recommended
+deny = ^2$')" --now "$NOW") || fail "recommended deny preview failed"
+assert_contains "$out" "withheld: th.u-13 (deny pattern 1 matched field recommended)" "an allowed recommended option number is inspected"
 refused "invalid deny pattern" "deny pattern is not a valid regular expression" "$MAIN" plan --bot "Test Bot" --policy "$(policy deny3 'mode = all
 fields = title
 deny = (unclosed')"

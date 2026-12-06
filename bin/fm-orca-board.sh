@@ -54,11 +54,12 @@
 # them; outcome, PR head and checks always print `unknown`, because nothing
 # here binds a result to a head revision.
 #
-# If any allowed free-text field of an item (title, wait_note, done_means,
-# question, options) matches a deny pattern the whole item is withheld. The
-# other fields emit only fixed words and numbers, so no pattern inspects
-# them. The local summary names a withheld item by item key, pattern ordinal
-# and field name only. Items not opted in are only counted.
+# If any allowed field of an item matches a deny pattern the whole item is
+# withheld. Status is always emitted, so it is always inspected, as both its
+# Orca value and its printed word; recommended is inspected as the option
+# number it would print.
+# The local summary names a withheld item by item key, pattern ordinal and
+# field name only. Items not opted in are only counted.
 #
 # Exit 0 on a complete preview; 1 on a refused policy, a bot mismatch, or
 # any unreadable or incomplete Orca page (no item is printed); 2 on usage.
@@ -286,7 +287,12 @@ jq -rs --argjson p "$policy_json" --argjson stats "$stats" --arg now "$now" \
         {f: "done_means", t: [$i.doneMeans]},
         {f: "question", t: [$i.question.decisions[]?.question]},
         {f: "options", t: [$i.question.decisions[]?.replies[]?.label]} ]
-      | map(select(.f as $f | allowed($f))) as $texts
+      | ( map(select(.f as $f | allowed($f)))
+          + [ {f: "status", t: [$i.status, ($i.status | status_word)]} ]
+          + (if allowed("waiting_on") then [ {f: "waiting_on", t: [$i.status | waiting_on]} ] else [] end)
+          + (if allowed("recommended") then [ {f: "recommended", t: [
+               $i.question.decisions[]?.replies // [] | to_entries[] | select(.value.recommended == true) | .key + 1 ]} ]
+             else [] end) ) as $texts
     | [ range(0; $p.deny | length) as $n
         | $texts[] | .f as $f | .t[] | select(. != null) | tostring
         | select(test($p.deny[$n]) or (clean | test($p.deny[$n])))
