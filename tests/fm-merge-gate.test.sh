@@ -1507,7 +1507,7 @@ test_round2_and_deferred_hardening_guards() {
     idx=$((idx + 1))
     dir=$(make_case "expanded-sql-$idx")
     # shellcheck disable=SC2016 # $patch is a jq variable.
-    "$REAL_JQ" -n --arg patch "@@ -1 +1 @@\n+$sql_case" \
+    "$REAL_JQ" -n --arg patch "@@ -1 +1 @@"$'\n'"+$sql_case" \
       '[{filename:"docs/note.md",status:"modified",additions:1,deletions:0,patch:$patch}]' > "$dir/files.json"
     expect_refusal "$dir" "expanded SQL ($sql_case)" 'deletion SQL in diff'
   done
