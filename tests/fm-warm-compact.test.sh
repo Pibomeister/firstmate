@@ -54,10 +54,10 @@ reset() {
   BUSY=idle
   COMPOSER=empty
   SUBMIT_VERDICT=empty
-  unset CLAUDE_CONFIG_DIR
-  rm -f "$CONFIG/claude-account" "$STATE/dispatch-log.tsv" "$STATE/.warm-compact-episode" "$STATE/.lock" "$STATE/.order-handoff"
-  rm -rf "$FM_HOME/data/handoffs"
-  mkdir -p "$FM_HOME/data/handoffs"
+  unset CLAUDE_CONFIG_DIR FM_WARM_COMPACT_LOCK_HARNESS FM_WARM_COMPACT_AUTHORIZED
+  rm -f "$CONFIG/claude-account" "$STATE/dispatch-log.tsv" "$STATE/.warm-compact-episode" "$STATE/.lock"
+  rm -f "$FM_HOME/.fm-secondmate-home"
+  rm -rf "$STATE/.warm-compact-act.lock"
   printf 'idle-seconds=2700\nmin-context-tokens=80000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 10 90000 5000
 }
@@ -208,14 +208,13 @@ test_account_mismatch_and_unreadable_pin_are_blocked() {
   transcript "$acct/projects/p/s.jsonl" 100000 100000 0
   printf '%s\n' "$acct" > "$CONFIG/claude-account"
   CLAUDE_CONFIG_DIR=/tmp/cron-wrong
-  assert_equals match "$(fm_warm_compact_account_match "$CONFIG" claude "$acct/projects/p/s.jsonl")" 'the launched transcript root matches the pin'
+  assert_equals match "$(fm_warm_compact_account_match "$CONFIG" "$acct/projects/p/s.jsonl")" 'the launched transcript root matches the pin'
   printf '%s\n' "$TMP_ROOT/other-acct" > "$CONFIG/claude-account"
-  assert_equals mismatch "$(fm_warm_compact_account_match "$CONFIG" claude "$acct/projects/p/s.jsonl")" 'a different launched root is a mismatch'
-  assert_equals match "$(fm_warm_compact_account_match "$CONFIG" codex "$acct/projects/p/s.jsonl")" 'a non-Claude harness skips the pin'
-  assert_equals unknown "$(fm_warm_compact_account_match "$CONFIG" claude "$TMP_ROOT/t.jsonl")" 'a transcript with no Claude root is unknown'
+  assert_equals mismatch "$(fm_warm_compact_account_match "$CONFIG" "$acct/projects/p/s.jsonl")" 'a different launched root is a mismatch'
+  assert_equals match "$(fm_warm_compact_account_match "$CONFIG" "$TMP_ROOT/t.jsonl")" 'a non-Claude transcript skips the pin'
   rm -f "$CONFIG/claude-account"
   mkdir "$CONFIG/claude-account"
-  assert_equals unreadable "$(fm_warm_compact_account_match "$CONFIG" claude "$acct/projects/p/s.jsonl")" 'a pin that is not a file is unreadable'
+  assert_equals unreadable "$(fm_warm_compact_account_match "$CONFIG" "$acct/projects/p/s.jsonl")" 'a pin that is not a file is unreadable'
   rmdir "$CONFIG/claude-account"
   unset CLAUDE_CONFIG_DIR
   pass 'account match'
@@ -264,53 +263,20 @@ test_opt_in_absent_decide_is_not_due() {
 
 cli() {  # extra args
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
-    FM_TEST_SEAM=1 FM_WARM_COMPACT_AUTHORIZED=1 FM_WARM_COMPACT_TRANSCRIPT="$TMP_ROOT/t.jsonl" \
+    FM_TEST_SEAM=1 FM_WARM_COMPACT_AUTHORIZED="${FM_WARM_COMPACT_AUTHORIZED:-1}" \
+    FM_WARM_COMPACT_TRANSCRIPT="${FM_WARM_COMPACT_TRANSCRIPT:-$TMP_ROOT/t.jsonl}" \
     FM_WARM_COMPACT_IDLE_SECONDS=3300 FM_WARM_COMPACT_BUSY=idle FM_WARM_COMPACT_COMPOSER=empty \
-    FM_WARM_COMPACT_LEDGER="$TMP_ROOT/fakebin/fm-ledger.sh" \
-    FM_WARM_COMPACT_LAUNCH="$TMP_ROOT/fakebin/fm-handoff-launch.sh" \
-    FM_WARM_COMPACT_RELAUNCH="$TMP_ROOT/fakebin/fm-handoff-relaunch.sh" \
     "$ROOT/bin/fm-warm-compact.sh" "$@"
-}
-
-install_handoff_stubs() {
-  mkdir -p "$TMP_ROOT/fakebin" "$FM_HOME/data/handoffs"
-  cat > "$TMP_ROOT/fakebin/fm-ledger.sh" <<'SH'
-#!/usr/bin/env bash
-printf 'ledger %s\n' "$*" >> "$FM_WARM_COMPACT_STUB_LOG"
-doc=
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --doc) doc=$2; shift 2 ;;
-    *) shift ;;
-  esac
-done
-[ -n "$doc" ] || exit 1
-printf 'handoff\n' > "$doc"
-exit 0
-SH
-  cat > "$TMP_ROOT/fakebin/fm-handoff-launch.sh" <<'SH'
-#!/usr/bin/env bash
-printf 'launch %s\n' "$*" >> "$FM_WARM_COMPACT_STUB_LOG"
-exit 0
-SH
-  cat > "$TMP_ROOT/fakebin/fm-handoff-relaunch.sh" <<'SH'
-#!/usr/bin/env bash
-printf 'relaunch %s\n' "$*" >> "$FM_WARM_COMPACT_STUB_LOG"
-exit 0
-SH
-  chmod +x "$TMP_ROOT/fakebin"/fm-ledger.sh "$TMP_ROOT/fakebin"/fm-handoff-launch.sh "$TMP_ROOT/fakebin"/fm-handoff-relaunch.sh
 }
 
 test_dry_run_prints_due_and_does_not_act() {
   reset
   printf '' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
-  install_handoff_stubs
-  : > "$TMP_ROOT/stub.log"
-  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" cli --dry-run --host captain --harness claude)
+  out=$(cli --dry-run --host captain --harness claude)
   assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" 'dry-run names due compact'
   assert_equals 0 "$(submits)" 'dry-run does not type /compact'
-  [ ! -s "$TMP_ROOT/stub.log" ] || fail "dry-run wrote a handoff: $(cat "$TMP_ROOT/stub.log")"
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'dry-run marked the episode'
   pass 'dry-run prints the decision and does not act'
 }
 
@@ -323,96 +289,126 @@ test_dry_run_off_prints_not_due() {
   pass 'dry-run off'
 }
 
-test_non_native_harness_writes_handoff_and_launches() {
+test_unknown_harness_is_blocked() {
   reset
   printf '' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
-  install_handoff_stubs
-  : > "$TMP_ROOT/stub.log"
-  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" FM_HOME="$FM_HOME" cli --host captain --harness codex)
-  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=handoff result=launched' "$out" 'codex falls back to handoff'
-  grep -q 'handoff --doc' "$TMP_ROOT/stub.log" || fail "ledger was not asked to write a handoff: $(cat "$TMP_ROOT/stub.log")"
-  grep -q 'launch --reason idle-compact' "$TMP_ROOT/stub.log" || fail "successor was not launched: $(cat "$TMP_ROOT/stub.log")"
-  assert_equals 0 "$(submits)" 'a non-native harness does not type /compact'
-  pass 'non-native harness handoff plus launch'
-}
-
-test_secondmate_requests_relaunch() {
-  reset
-  printf '' > "$CONFIG/warm-compact"
-  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
-  install_handoff_stubs
-  : > "$TMP_ROOT/stub.log"
-  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" FM_HOME="$FM_HOME" cli --host secondmate --harness codex)
-  assert_equals 'warm-compact host=secondmate decision=due reason=idle-window action=handoff result=requested' "$out" 'a second mate without native compact requests relaunch'
-  grep -q 'relaunch request' "$TMP_ROOT/stub.log" || fail "relaunch was not requested: $(cat "$TMP_ROOT/stub.log")"
-  grep -q 'launch --reason' "$TMP_ROOT/stub.log" && fail "a second mate must not launch its own successor: $(cat "$TMP_ROOT/stub.log")"
-  pass 'second mate handoff plus relaunch request'
-}
-
-test_dry_run_handoff_does_not_write() {
-  reset
-  printf '' > "$CONFIG/warm-compact"
-  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
-  install_handoff_stubs
-  : > "$TMP_ROOT/stub.log"
-  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" cli --dry-run --host captain --harness codex)
-  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=handoff result=dry-run' "$out" 'dry-run names due handoff'
-  [ ! -s "$TMP_ROOT/stub.log" ] || fail "dry-run handoff wrote: $(cat "$TMP_ROOT/stub.log")"
-  pass 'dry-run handoff does not write'
-}
-
-test_unknown_harness_does_not_handoff() {
-  reset
-  printf '' > "$CONFIG/warm-compact"
-  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
-  install_handoff_stubs
-  : > "$TMP_ROOT/stub.log"
-  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" cli --host captain)
+  out=$(cli --host captain)
   assert_equals 'warm-compact host=captain decision=blocked reason=harness-unknown action=none' "$out" 'a missing lock is blocked'
-  [ ! -s "$TMP_ROOT/stub.log" ] || fail "a missing lock wrote a handoff: $(cat "$TMP_ROOT/stub.log")"
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'a missing lock marked the episode'
   sleep 30 &
   sleeper=$!
   printf '%s\n' "$sleeper" > "$STATE/.lock"
-  : > "$TMP_ROOT/stub.log"
-  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" cli --host captain)
+  out=$(cli --host captain)
   kill "$sleeper" 2>/dev/null || true
   wait "$sleeper" 2>/dev/null || true
   assert_equals 'warm-compact host=captain decision=blocked reason=harness-unknown action=none' "$out" 'a non-harness lock pid is blocked'
-  [ ! -s "$TMP_ROOT/stub.log" ] || fail "a non-harness lock wrote a handoff: $(cat "$TMP_ROOT/stub.log")"
-  pass 'unknown harness does not hand off'
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'a non-harness lock marked the episode'
+  pass 'unknown harness is blocked'
 }
 
 test_second_run_in_the_same_episode_is_a_noop() {
   reset
   printf '' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 2026-01-01T00:00:00Z
-  install_handoff_stubs
-  : > "$TMP_ROOT/stub.log"
-  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" cli --host captain --harness codex)
-  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=handoff result=launched' "$out" 'the first run hands off'
-  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" cli --host captain --harness codex)
+  out=$(cli --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=failed' "$out" 'the first CLI run attempts compact'
+  [ -f "$STATE/.warm-compact-episode" ] || fail 'the first run did not mark the episode'
+  out=$(cli --host captain --harness claude)
   assert_equals 'warm-compact host=captain decision=not-due reason=episode action=none' "$out" 'the second run in the same episode is a no-op'
-  assert_equals 1 "$(grep -c '^ledger ' "$TMP_ROOT/stub.log" || true)" 'one handoff document'
-  assert_equals 1 "$(grep -c '^launch ' "$TMP_ROOT/stub.log" || true)" 'one successor launch'
-  pass 'one handoff per idle episode'
+  pass 'one compact attempt per idle episode'
 }
 
-test_unauthorized_caller_writes_no_handoff() {
+test_unauthorized_caller_does_not_type_or_mark() {
   reset
   printf '' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
-  mkdir -p "$FM_HOME/data/handoffs" "$FM_HOME/data/orders" "$STATE"
-  : > "$TMP_ROOT/stub.log"
-  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
-    FM_TEST_SEAM=1 FM_WARM_COMPACT_AUTHORIZED=0 FM_WARM_COMPACT_TRANSCRIPT="$TMP_ROOT/t.jsonl" \
-    FM_WARM_COMPACT_IDLE_SECONDS=3300 FM_WARM_COMPACT_BUSY=idle FM_WARM_COMPACT_COMPOSER=empty \
-    "$ROOT/bin/fm-warm-compact.sh" --host captain --harness codex)
+  out=$(FM_WARM_COMPACT_AUTHORIZED=0 cli --host captain --harness claude)
   assert_equals 'warm-compact host=captain decision=blocked reason=unauthorized action=none' "$out" 'an unauthorized caller is blocked'
-  docs=$(find "$FM_HOME/data/handoffs" -type f ! -name '.*' 2>/dev/null | wc -l | tr -d ' ')
-  [ "$docs" = 0 ] || fail "unauthorized caller wrote a handoff document: $(ls "$FM_HOME/data/handoffs")"
-  [ ! -e "$STATE/.order-handoff" ] || fail 'unauthorized caller wrote an order handoff record'
-  pass 'unauthorized caller writes no handoff'
+  assert_equals 0 "$(submits)" 'an unauthorized caller types nothing'
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'an unauthorized caller marked the episode'
+  pass 'unauthorized caller types nothing and does not mark'
+}
+
+test_host_secondmate_is_refused_outside_a_mate_home() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  rc=0
+  out=$(cli --host secondmate --harness claude --dry-run 2>"$TMP_ROOT/err") || rc=$?
+  assert_equals 2 "$rc" '--host secondmate in a captain home exits 2'
+  [ -z "$out" ] || fail "captain home wrote a decision for --host secondmate: $out"
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail '--host secondmate in a captain home marked the episode'
+  pass '--host secondmate is refused outside a second-mate home'
+}
+
+test_secondmate_home_compacts_when_authorized() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  printf 'mate-1\n' > "$FM_HOME/.fm-secondmate-home"
+  out=$(cli --host secondmate --harness claude --dry-run)
+  assert_equals 'warm-compact host=secondmate decision=due reason=idle-window action=compact result=dry-run' "$out" \
+    'a marked second-mate home may compact'
+  out=$(FM_WARM_COMPACT_AUTHORIZED=0 cli --host secondmate --harness claude)
+  assert_equals 'warm-compact host=secondmate decision=blocked reason=unauthorized action=none' "$out" \
+    'an unauthorized caller in a second-mate home is blocked'
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'an unauthorized second-mate caller marked the episode'
+  pass 'second-mate host is authorized the same way'
+}
+
+test_harness_flag_fills_in_only_when_unknown() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  out=$(FM_WARM_COMPACT_LOCK_HARNESS=unknown cli --dry-run --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
+    '--harness fills in when lock detection is unknown'
+  out=$(FM_WARM_COMPACT_LOCK_HARNESS=claude cli --dry-run --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
+    'a matching --harness is accepted'
+  out=$(FM_WARM_COMPACT_LOCK_HARNESS=claude cli --host captain --harness codex)
+  assert_equals 'warm-compact host=captain decision=blocked reason=harness-mismatch action=none' "$out" \
+    'a disagreeing --harness is blocked'
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'harness-mismatch marked the episode'
+  pass '--harness fills in only when detection is unknown'
+}
+
+test_claude_transcript_checks_the_account_pin() {
+  reset
+  acct=$TMP_ROOT/pin-acct
+  mkdir -p "$acct/projects/p"
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$acct/projects/p/s.jsonl" 100000 100000 0
+  printf '%s\n' "$TMP_ROOT/other-acct" > "$CONFIG/claude-account"
+  out=$(FM_WARM_COMPACT_TRANSCRIPT="$acct/projects/p/s.jsonl" \
+    FM_WARM_COMPACT_LOCK_HARNESS=unknown \
+    cli --dry-run --host captain --harness grok)
+  assert_equals 'warm-compact host=captain decision=blocked reason=account action=none' "$out" \
+    'a Claude transcript checks the pin even when --harness is not claude'
+  printf '%s\n' "$acct" > "$CONFIG/claude-account"
+  out=$(FM_WARM_COMPACT_TRANSCRIPT="$acct/projects/p/s.jsonl" \
+    cli --dry-run --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
+    'a matching pin on a Claude transcript is due'
+  pass 'Claude transcript always checks the account pin'
+}
+
+test_invalid_auto_compact_blocks_as_config() {
+  reset
+  assert_equals $'blocked\tconfig' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 0 maybe)" \
+    'an auto-compact value other than on or off is blocked'
+  assert_equals $'blocked\tdisabled' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 0 ' OFF ')" \
+    'a folded auto-compact off is disabled'
+  printf ' Auto-Compact = OFF \nidle-seconds=60\nmin-context-tokens=1000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 1 1000 0
+  assert_equals disabled "$(primary 60 0)" 'folded auto-compact off does not type'
+  printf 'auto-compact=yes\nidle-seconds=60\nmin-context-tokens=1000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
+  assert_equals config "$(primary 60 0)" 'an invalid auto-compact value does not type'
+  assert_equals 0 "$(submits)" 'nothing typed for a config auto-compact error'
+  printf ' Idle-Seconds = 60 \nmin-context-tokens=1000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
+  assert_equals sent "$(primary 60 0)" 'trimmed numeric keys still apply'
+  pass 'auto-compact is trimmed, folded, and on or off only'
 }
 
 test_cron_env_does_not_decide_account_match() {
@@ -422,15 +418,10 @@ test_cron_env_does_not_decide_account_match() {
   printf '' > "$CONFIG/warm-compact"
   transcript "$acct/projects/p/s.jsonl" 100000 100000 0
   printf '%s\n' "$acct" > "$CONFIG/claude-account"
-  install_handoff_stubs
-  : > "$TMP_ROOT/stub.log"
-  out=$(CLAUDE_CONFIG_DIR=/tmp/cron-wrong FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" \
+  out=$(CLAUDE_CONFIG_DIR=/tmp/cron-wrong \
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
     FM_TEST_SEAM=1 FM_WARM_COMPACT_AUTHORIZED=1 FM_WARM_COMPACT_TRANSCRIPT="$acct/projects/p/s.jsonl" \
     FM_WARM_COMPACT_IDLE_SECONDS=3300 FM_WARM_COMPACT_BUSY=idle FM_WARM_COMPACT_COMPOSER=empty \
-    FM_WARM_COMPACT_LEDGER="$TMP_ROOT/fakebin/fm-ledger.sh" \
-    FM_WARM_COMPACT_LAUNCH="$TMP_ROOT/fakebin/fm-handoff-launch.sh" \
-    FM_WARM_COMPACT_RELAUNCH="$TMP_ROOT/fakebin/fm-handoff-relaunch.sh" \
     "$ROOT/bin/fm-warm-compact.sh" --host captain --harness claude --dry-run)
   assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
     'a cron CLAUDE_CONFIG_DIR does not mismatch a matching launched account'
@@ -504,12 +495,14 @@ test_disabled_auto_compact_is_blocked
 test_opt_in_absent_decide_is_not_due
 test_dry_run_prints_due_and_does_not_act
 test_dry_run_off_prints_not_due
-test_non_native_harness_writes_handoff_and_launches
-test_secondmate_requests_relaunch
-test_dry_run_handoff_does_not_write
-test_unknown_harness_does_not_handoff
+test_unknown_harness_is_blocked
 test_second_run_in_the_same_episode_is_a_noop
-test_unauthorized_caller_writes_no_handoff
+test_unauthorized_caller_does_not_type_or_mark
+test_host_secondmate_is_refused_outside_a_mate_home
+test_secondmate_home_compacts_when_authorized
+test_harness_flag_fills_in_only_when_unknown
+test_claude_transcript_checks_the_account_pin
+test_invalid_auto_compact_blocks_as_config
 test_cron_env_does_not_decide_account_match
 test_inverted_window_is_not_due
 test_engine_without_dry_run_is_check_only

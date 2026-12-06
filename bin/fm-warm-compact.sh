@@ -7,25 +7,27 @@
 #   fm-warm-compact.sh --help
 #
 # Off when config/warm-compact is absent. With --dry-run, prints the decision
-# and does not compact, write a handoff, or launch a successor.
-# --host engine is check-only: it never types /compact.
+# and does not compact. --host engine is check-only: it never types /compact.
+# --host secondmate is refused unless this home is a marked second-mate home.
 # docs/configuration.md "Warm-cache compaction" owns the gate and tunables.
-# bin/fm-warm-compact-lib.sh owns the decision and the compact or handoff act.
+# bin/fm-warm-compact-lib.sh owns the decision and the Claude /compact act.
 #
 # Output, one line:
 #   warm-compact host=<captain|engine|secondmate> decision=<due|not-due|blocked>
-#     reason=<token> action=<compact|handoff|none> [result=<sent|compacted|
-#     launched|requested|dry-run|failed>]
+#     reason=<token> action=<compact|none> [result=<sent|failed|dry-run>]
 # result is present only when this command acted or --dry-run named an act.
 #
 # --host defaults to secondmate in a marked second-mate home, else captain.
-# --harness overrides detection of the lock holder's runtime. A missing lock
-# or a lock pid that is not a verified harness is blocked (harness-unknown)
-# and writes nothing.
+# --harness fills in only when lock detection is unknown. A --harness that
+# disagrees with the detected lock harness is blocked (harness-mismatch).
+# A missing lock or a lock pid that is not a verified harness is blocked
+# (harness-unknown) and writes nothing. A caller that is not the lock owner
+# or its watcher is blocked (unauthorized): nothing is typed and the episode
+# is not marked.
 # Test-only: FM_TEST_SEAM=1 enables FM_WARM_COMPACT_IDLE_SECONDS,
 # FM_WARM_COMPACT_TRANSCRIPT, FM_WARM_COMPACT_BUSY, FM_WARM_COMPACT_COMPOSER,
-# FM_WARM_COMPACT_NOW, FM_WARM_COMPACT_AUTHORIZED, and the handoff bin
-# overrides owned by the lib.
+# FM_WARM_COMPACT_NOW, FM_WARM_COMPACT_AUTHORIZED, and
+# FM_WARM_COMPACT_LOCK_HARNESS.
 set -eu
 umask 077
 case "${1:-}" in
@@ -37,7 +39,7 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 DRY=0
 HOST=''
-HARNESS=''
+FLAG_HARNESS=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
@@ -51,7 +53,7 @@ while [ $# -gt 0 ]; do
       ;;
     --harness)
       [ $# -ge 2 ] || { printf 'usage: fm-warm-compact.sh [--dry-run] [--host captain|engine|secondmate] [--harness <name>]\n' >&2; exit 2; }
-      HARNESS=$2
+      FLAG_HARNESS=$2
       shift 2
       ;;
     *) printf 'usage: fm-warm-compact.sh [--dry-run] [--host captain|engine|secondmate] [--harness <name>]\n' >&2; exit 2 ;;
@@ -74,6 +76,10 @@ if [ -z "$HOST" ]; then
     HOST=captain
   fi
 fi
+if [ "$HOST" = secondmate ] && ! fm_root_is_secondmate_home "$FM_HOME"; then
+  printf 'error: --host secondmate is only valid in a second-mate home\n' >&2
+  exit 2
+fi
 
 enabled=0
 if fm_warm_compact_config "$CONFIG"; then
@@ -92,11 +98,13 @@ transcript=''
 backend=''
 target=''
 now=''
+HARNESS=''
 action=none
 decision=not-due
 reason=off
 result=''
 stamp=''
+mismatch=0
 
 if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   [ -z "${FM_WARM_COMPACT_TRANSCRIPT:-}" ] || transcript=$FM_WARM_COMPACT_TRANSCRIPT
@@ -120,7 +128,7 @@ if [ "$HOST" = engine ]; then
   fi
   busy=idle
   composer=empty
-  HARNESS=${HARNESS:-claude}
+  HARNESS=claude
 else
   if [ -z "$transcript" ]; then
     sid=$(head -n 1 "$STATE/.lock-session" 2>/dev/null || true)
@@ -140,13 +148,12 @@ else
       composer=$(fm_backend_composer_state "$backend" "$target" 2>/dev/null || printf unknown)
     fi
   fi
-  if [ -z "$HARNESS" ]; then
-    lock_pid=$(cat "$STATE/.lock" 2>/dev/null || true)
-    HARNESS=$(fm_warm_compact_lock_harness "$lock_pid")
-  elif ! fm_warm_compact_harness_known "$HARNESS"; then
-    HARNESS=unknown
+  resolved=$(fm_warm_compact_resolve_harness "$(fm_warm_compact_detected_harness "$STATE")" "$FLAG_HARNESS")
+  HARNESS=${resolved%%$'\t'*}
+  if [ "${resolved#*$'\t'}" = mismatch ]; then
+    mismatch=1
   fi
-  account=$(fm_warm_compact_account_match "$CONFIG" "$HARNESS" "$transcript")
+  account=$(fm_warm_compact_account_match "$CONFIG" "$transcript")
   dispatches=$(fm_warm_compact_dispatches_open "$STATE")
   stamp=$(fm_warm_compact_last_stamp "$transcript") || stamp=
   if [ -n "$stamp" ] && fm_warm_compact_episode_done "$STATE" "$stamp"; then
@@ -162,16 +169,29 @@ pair=$(fm_warm_compact_decide "$enabled" "$idle" "$tokens" "$compacted" \
 decision=${pair%%$'\t'*}
 reason=${pair#*$'\t'}
 
+if [ "$mismatch" = 1 ] && [ "$reason" != off ]; then
+  decision=blocked
+  reason='harness-mismatch'
+  action=none
+fi
+
 if [ "$decision" = due ]; then
   action=$(fm_warm_compact_action "$HARNESS" "$HOST")
   if [ "$action" = unknown ]; then
     decision=blocked
     reason='harness-unknown'
     action=none
+  elif [ "$action" = none ]; then
+    :
   elif [ "$HOST" = engine ] && [ "$DRY" = 0 ]; then
     action=none
   elif [ "$action" = compact ]; then
-    if [ "$DRY" = 1 ]; then
+    if ! fm_warm_compact_actor_authorized; then
+      decision=blocked
+      reason=unauthorized
+      action=none
+      result=''
+    elif [ "$DRY" = 1 ]; then
       result='dry-run'
     else
       if [ -z "$backend" ] || [ -z "$target" ]; then
@@ -187,32 +207,21 @@ if [ "$decision" = due ]; then
           decision=blocked
           reason=busy
           action=none
-        elif [ "$(fm_backend_send_text_submit "$backend" "$target" /compact 3 0.4 0.4 2>/dev/null)" = empty ]; then
-          result=sent
         else
-          result=failed
+          result=$(fm_warm_compact_run_compact "$backend" "$target" "$STATE" "$stamp")
+          if [ "$result" = locked ]; then
+            decision=not-due
+            reason=episode
+            action=none
+            result=''
+          fi
         fi
+      else
+        fm_warm_compact_note_attempt "$STATE" "$stamp" "$result"
       fi
-    fi
-  else
-    export FM_HOME STATE
-    result=$(fm_warm_compact_handoff "$HOST" "$DRY")
-    if [ "$result" = unauthorized ]; then
-      decision=blocked
-      reason=unauthorized
-      action=none
-      result=''
     fi
   fi
 fi
-
-case "$result" in
-  sent | failed | launched | requested)
-    if [ -n "$stamp" ]; then
-      fm_warm_compact_episode_mark "$STATE" "$stamp" || true
-    fi
-    ;;
-esac
 
 if [ "$decision" = due ] && [ -n "$result" ]; then
   fm_warm_compact_line "$HOST" "$decision" "$reason" "$action" "$result"

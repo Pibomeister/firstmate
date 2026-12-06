@@ -463,18 +463,20 @@ In `fmd`, a bash caller may defer only when `bin/fm-fmd-seam.sh` also finds a us
 
 ## Warm-cache compaction (config/warm-compact)
 
-Create the home-local `config/warm-compact` file to compact an idle captain or supervisor session, or to hand it off, before the prompt cache expires.
+Create the home-local `config/warm-compact` file to compact an idle Claude captain or Claude second-mate session before the prompt cache expires.
 A session that sits idle past the cache lifetime re-writes its whole context at the cache-write price on its next turn.
 Compacting while the cache is still warm reads the old context at the read price, so the next turn writes only the summary.
-A known harness with no native compact command writes a handoff and starts a successor instead, through the same launch and relaunch path as a planned fresh start.
 
 The feature is off when the file is absent.
 The file is local to each home and is not inherited.
 `bin/fm-warm-compact.sh --dry-run` prints the decision and does not act.
 The supervision host reads the file at every park check, so creating or removing it needs no restart of that host.
-Automatic compact runs only for a Claude primary, through the Stop park tick (`bin/fm-claude-stop-autoarm.sh`), and for that host's engine conversation.
-Other harnesses and second mates are reached only by running `bin/fm-warm-compact.sh` by hand or from the operator's own scheduler.
+Reach is Claude only.
+Automatic compact runs for a Claude primary through the Stop park tick (`bin/fm-claude-stop-autoarm.sh`), and for that host's engine conversation.
+`bin/fm-warm-compact.sh` types `/compact` only against a Claude captain or Claude second-mate run, and only when the caller is the lock owner or its watcher.
+`--host secondmate` is refused unless this home is a marked second-mate home.
 `--host engine` is check-only: that command never types `/compact`.
+The public command finds a transcript only under `CLAUDE_CONFIG_DIR/projects`, so a non-Claude home is never due.
 
 The file may be empty or hold these lines, each optional:
 
@@ -484,9 +486,11 @@ The file may be empty or hold these lines, each optional:
 - `deadline-seconds=<n>` is the idle time after which compaction never starts (default 3480).
   When `idle-seconds` is not less than `deadline-seconds`, a warn line names both values and no session is due.
 - `min-context-tokens=<n>` is the context size below which a session is never due (default 200000).
-- `auto-compact=on|off` blocks when a provider or operator report says auto-compact is disabled (default `on`).
+- `auto-compact=on|off` blocks when the value is `off` (default `on`).
+  Keys and values are trimmed and case-folded.
+  Any other `auto-compact` value blocks the gate.
 
-Blank lines and lines that start with `#` are ignored, and an unusable value keeps its default.
+Blank lines and lines that start with `#` are ignored, and an unusable numeric value keeps its default.
 Context size is the last request's `input + cache_read + cache_creation` usage in the session's transcript.
 A session has no context size between a compaction and its next request, and it is not due then.
 Unknown or unreadable idle time or context size is not due.
@@ -502,21 +506,22 @@ A session is due when all of these hold:
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
-- Immediately before acting, the same turn is complete, the composer is empty, the launched Claude account still matches `config/claude-account`, no dispatch-log goal is still `received` or `queued`, and auto-compact is not reported disabled.
+- Immediately before acting, the same turn is complete, the composer is empty, the launched Claude account still matches `config/claude-account`, no dispatch-log goal is still `received` or `queued`, and auto-compact is not `off`.
   The launched account is the Claude config root that holds the session transcript, not the invoking shell's `CLAUDE_CONFIG_DIR`.
+  A Claude transcript (`*/projects/*`) always checks that pin.
   When that root cannot be known, the check is blocked (`account-unknown`) rather than treated as a match.
-  Non-Claude harnesses skip the Claude pin.
   A missing lock, or a lock pid that is not a verified harness, is blocked (`harness-unknown`) and writes nothing.
+  `--harness` fills in only when lock detection is unknown.
+  A `--harness` that disagrees with the detected lock harness is blocked (`harness-mismatch`).
+  A caller that is not the lock owner or its watcher is blocked (`unauthorized`): nothing is typed and the episode is not marked.
   A busy agent, a non-empty composer, an unproven state, a mismatched or unreadable account pin, or an open dispatch is blocked.
   Nothing is typed and nothing is queued.
   In-flight ships and scouts in their own copies are not a block.
 
-Claude, Pi, and Pi-signed receive `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
+Claude receives `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
 The engine conversation receives `/compact` as one resumed, bounded headless turn, from the host, not from `bin/fm-warm-compact.sh`.
-A known harness with no native compact command writes a handoff with `bin/fm-ledger.sh handoff` and then launches a successor with `bin/fm-handoff-launch.sh`, or a second mate asks its parent to relaunch it with `bin/fm-handoff-relaunch.sh request`.
-The captain launch is authorized first: a caller that is not the lock owner or its watcher writes no handoff document.
 Native compact targets live conversation context only, never durable memory files.
-A compaction or idle handoff is housekeeping: it adds no wake, outcome, or close line, and it is recorded only in the host's log or the handoff document.
+A compaction is housekeeping: it adds no wake, outcome, or close line, and it is recorded only in the host's log.
 A compacted primary still picks up pending wakes and decisions from disk, because a wake is a record the next drain reads, not conversation state.
 
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
