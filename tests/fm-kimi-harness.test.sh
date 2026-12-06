@@ -60,6 +60,9 @@ state=$(cat "$FM_FAKE_KIMI_STATE" 2>/dev/null || true)
 fake_screen() {
   case "$state" in
     ready)
+      if [ "${FM_FAKE_KIMI_TRUST:-}" = 29 ]; then
+        printf 'Starting Kimi in /projects/Trust this project?/worktree\n'
+      fi
       printf 'Welcome to Kimi Code!\ncontext: 0%% (0/256k)\n╭────────────────────────────────╮\n│ >                              │\n╰────────────────────────────────╯\n'
       ;;
     trust)
@@ -85,8 +88,10 @@ fake_screen() {
     trust-wrapped)
       printf 'Trust this folder?\n↑↓ navigate ·        \nEnter select · Esc   \nexit                 \n%s\n ❯ Trust and continue  \n   Exit         \n' "$FM_FAKE_PANE_PATH"
       ;;
-    trust-legacy)
-      printf 'Trust this folder?\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nDon'"'"'t trust\n' "$FM_FAKE_PANE_PATH"
+    trust-legacy|trust-29-mixed)
+      title='Trust this folder?'
+      [ "$state" = trust-legacy ] || title='Trust this project?'
+      printf '%s\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nEnable project MCP servers.\nRemembered for this folder.\n\nDon'"'"'t trust\n' "$title" "$FM_FAKE_PANE_PATH"
       ;;
     trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged)
       # Recorded from Kimi Code CLI 2.3.0; tests/captures/kimi-code-2.3.0/README.md
@@ -100,15 +105,21 @@ fake_screen() {
       esac
       sed "s|{WORKDIR}|$FM_FAKE_PANE_PATH|g" "$FM_FAKE_KIMI_CAPTURES/$capture"
       ;;
+    trust-29*)
+      case "$state" in
+        trust-29) sed "s|{WORKDIR}|$FM_FAKE_PANE_PATH|g" "$FM_FAKE_KIMI_29_CAPTURES/fixture.pane" ;;
+        trust-29-partial) printf 'Welcome to Kimi Code!\n  Trust this project?  \n' ;;
+        trust-29-negative) printf 'Trust this project?\n↑↓ navigate · Enter select · Esc exit\n  Trust and continue\n❯ Exit\n' ;;
+      esac
+      ;;
     trust-preamble|trust-renamed)
-      # Verbatim 80x24 viewport of a real Kimi 2.4.0 tmux spawn live-captured
-      # 2026-10-29: the wrapped treehouse shell preamble and launch line sit
-      # above the dialog's box (user, host, and paths vary). trust-renamed
-      # swaps the negative option for one no verified Kimi version shows.
+      # Based on an 80x24 Kimi 2.4.0 tmux capture from 2026-10-29.
+      # A wrapped path ending in /Exit leaves an option-like row above the
+      # dialog. trust-renamed also swaps the dialog's actual negative option.
       negative=Exit
       [ "$state" = trust-preamble ] || negative=Quit
       rule=' ──────────────────────────────────────────────────────────────────────────────'
-      printf 'export FM_TASK_ID=fake-task\nuser@host wt %% export COMPACT_ADVISER_DIS\nABLE=1\nexport FM_TASK_ID=fake-task\nuser@host wt %% export FM_TASK_ID=fake-tas\nk\nuser@host wt %% . '"'"'/tmp/fm-fake-task+0123456789abcdef0123456789abcdef0123456789ab\ncdef/launch.s1793266373.29604.14955.sh'"'"'\n%s\n  Trust this folder?\n  ↑↓ navigate · Enter select · Esc exit\n\n  %s\n\n  Load project instructions\n    Check: AGENTS.md · .agents/skills/\n\n  Trust is remembered for this folder, including future project config changes.\n  Tool approvals follow your permission settings.\n\n   ❯ Trust and continue\n     %s\n%s\n' "$rule" "$FM_FAKE_PANE_PATH" "$negative" "$rule"
+      printf 'export FM_TASK_ID=fake-task\nuser@host wt %% export COMPACT_ADVISER_DIS\nABLE=1\nexport FM_TASK_ID=fake-task\nuser@host wt %% export FM_TASK_ID=fake-tas\nk\nuser@host wt %% . '"'"'/tmp/fm-fake-task+0123456789abcdef0123456789abcdef0123456789ab\ncdef/launch.s1793266373.29604.14955.sh'"'"'\nExit\n%s\n  Trust this folder?\n  ↑↓ navigate · Enter select · Esc exit\n\n  %s\n\n  Load project instructions\n    Check: AGENTS.md · .agents/skills/\n\n  Trust is remembered for this folder, including future project config changes.\n  Tool approvals follow your permission settings.\n\n   ❯ Trust and continue\n     %s\n%s\n' "$rule" "$FM_FAKE_PANE_PATH" "$negative" "$rule"
       ;;
     trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged)
       # Recorded from Kimi Code CLI 2.3.0; tests/captures/kimi-code-2.3.0/README.md
@@ -211,7 +222,7 @@ case "${1:-}" in
         *)
           printf '%s\n' "$literal" >> "$FM_FAKE_POINTER_LOG"
           case "$state" in
-            trust|trust-wrapped|trust-partial|trust-decoy|trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged|trust-preamble|trust-renamed|booting|banner-only|banner-first|blank-frame) ;;
+            trust|trust-wrapped|trust-partial|trust-decoy|trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged|trust-preamble|trust-renamed|trust-29*|booting|banner-only|banner-first|blank-frame) ;;
             *) printf 'pointer-typed\n' > "$FM_FAKE_KIMI_STATE" ;;
           esac
           ;;
@@ -231,6 +242,7 @@ case "${1:-}" in
                 blink) printf 'banner-first\n' > "$FM_FAKE_KIMI_STATE" ;;
                 wrapped) printf 'trust-wrapped\n' > "$FM_FAKE_KIMI_STATE" ;;
                 legacy) printf 'trust-legacy\n' > "$FM_FAKE_KIMI_STATE" ;;
+                29|29-partial|29-mixed|29-negative) printf 'trust-%s\n' "$FM_FAKE_KIMI_TRUST" > "$FM_FAKE_KIMI_STATE" ;;
                 230) printf 'trust-230\n' > "$FM_FAKE_KIMI_STATE" ;;
                 230-rootmcp) printf 'trust-230-rootmcp\n' > "$FM_FAKE_KIMI_STATE" ;;
                 230-kimimcp) printf 'trust-230-kimimcp\n' > "$FM_FAKE_KIMI_STATE" ;;
@@ -242,7 +254,7 @@ case "${1:-}" in
               esac
             fi
             ;;
-          trust|trust-wrapped|trust-legacy|trust-230|trust-preamble|trust-renamed)
+          trust|trust-wrapped|trust-legacy|trust-230|trust-preamble|trust-renamed|trust-29*)
             printf 'enter\n' >> "$FM_FAKE_KIMI_TRUST_ENTER_LOG"
             trust_enters=$(wc -l < "$FM_FAKE_KIMI_TRUST_ENTER_LOG" | tr -d ' ')
             case "${FM_FAKE_KIMI_TRUST_CLEARS:-yes}" in
@@ -386,6 +398,7 @@ run_spawn() {
     FM_FAKE_WINDOW_NAME="fm-$id" \
     FM_FAKE_TMUX_CALL_LOG="$case_dir/tmux-calls.log" \
     FM_FAKE_KIMI_CAPTURES="$ROOT/tests/captures/kimi-code-2.3.0" \
+    FM_FAKE_KIMI_29_CAPTURES="$ROOT/tests/captures/kimi-code-2.9" \
     FM_FAKE_MCP_MARKER_LOG="$case_dir/marker.log" \
     FM_FAKE_BRIEF_REAL="$(cd "$home/data/$id" && pwd -P)/launch-brief.md" \
     FM_KIMI_READY_POLLS="${FM_KIMI_READY_POLLS:-2}" FM_KIMI_DELIVERY_POLLS=2 FM_KIMI_POLL_INTERVAL=0 \
@@ -1525,8 +1538,10 @@ test_kimi_partial_trust_dialog_blocks_the_ready_verdict() {
 }
 
 test_kimi_trust_failures_report_only_observed_signals() {
-  local variant clears id rec out rc detail enters status
-  for variant in fresh legacy; do
+  local variant clears id rec out rc detail enters status title
+  for variant in fresh legacy 29; do
+    title='Trust this folder?'
+    [ "$variant" != 29 ] || title='Trust this project?'
     for clears in no yes; do
       id="kimi-trust-$variant-$clears-y1"
       rec=$(make_spawn_case "trust-$variant-$clears" "$id")
@@ -1544,7 +1559,7 @@ test_kimi_trust_failures_report_only_observed_signals() {
         [ "$enters" -eq 1 ] || fail "cleared Kimi trust dialog was answered again"
       fi
       assert_contains "$out" "$detail" "Kimi trust timeout lacked its concrete failure reason"
-      assert_contains "$out" "saw 'Trust this folder?', the navigation hint, a selected affirmative option, and a negative option" \
+      assert_contains "$out" "saw '$title', the navigation hint, a selected affirmative option, and a negative option" \
         "Kimi trust diagnostic did not name the observed dialog signals"
       assert_not_contains "$out" 'Trust and continue' "Kimi trust diagnostic assumed the new option pair"
       assert_not_contains "$out" 'Exit option' "Kimi trust diagnostic assumed the new negative option"
@@ -1554,7 +1569,7 @@ test_kimi_trust_failures_report_only_observed_signals() {
       assert_contains "$status" "failed: $detail" "Kimi trust timeout did not leave a supervisor-visible failure"
     done
   done
-  pass "fm-spawn: both Kimi trust variants report observed signals for stuck and answered timeouts"
+  pass "fm-spawn: each Kimi trust layout reports observed signals for stuck and answered timeouts"
 }
 
 test_kimi_trust_detection_requires_the_complete_dialog() {
@@ -1623,10 +1638,10 @@ test_kimi_answers_a_legacy_trust_dialog() {
   rc=0
   out=$(FM_KIMI_READY_POLLS=6 FM_FAKE_KIMI_TRUST=legacy run_spawn \
     "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
-  expect_code 0 "$rc" "the pre-2.3.1 complete trust dialog should still be answered"
+  expect_code 0 "$rc" "the legacy trust dialog with a wrapped option description should be answered"
   assert_contains "$out" "spawned $id harness=kimi" \
     "Kimi spawn did not survive the legacy trust dialog"
-  pass "fm-spawn: the legacy complete Kimi trust dialog is still answered"
+  pass "fm-spawn: the legacy Kimi trust dialog with a wrapped option description is answered"
 }
 
 test_kimi_detection_uses_ancestry_after_markers() {
@@ -1814,6 +1829,31 @@ test_kimi_230_prompt_with_no_project_servers_is_answered_and_verified() {
   pass "fm-spawn: the recorded Kimi 2.3.0 prompt with no project servers is answered once and the brief is delivered"
 }
 
+test_kimi_29_project_prompt_requires_a_complete_selected_layout() {
+  local variant id rec out rc
+  for variant in 29 29-partial 29-mixed 29-negative; do
+    id="kimi-$variant-project"
+    rec=$(make_spawn_case "trust-$variant" "$id")
+    read_spawn_record "$rec"
+    rc=0
+    out=$(FM_KIMI_READY_POLLS=3 FM_FAKE_KIMI_TRUST="$variant" run_spawn \
+      "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+    if [ "$variant" = 29 ]; then
+      expect_code 0 "$rc" "the complete Kimi 2.9 project prompt should reach readiness"
+      [ "$(wc -l < "$CASE_DIR/trust-enter.log" | tr -d ' ')" = 1 ] \
+        || fail "the Kimi 2.9 prompt was not answered exactly once"
+      assert_grep 'Read the brief at' "$CASE_DIR/pointer.log" "Kimi 2.9 did not receive the brief"
+    else
+      [ "$rc" -ne 0 ] || fail "Kimi accepted an invalid $variant project prompt"
+      [ ! -s "$CASE_DIR/trust-enter.log" ] || fail "Kimi sent Enter to an invalid $variant project prompt"
+      [ ! -s "$CASE_DIR/pointer.log" ] || fail "Kimi sent the brief pointer to an invalid $variant project prompt"
+      assert_contains "$out" "trust dialog text stayed on screen without the complete dialog" \
+        "Kimi did not diagnose the invalid $variant project prompt"
+    fi
+  done
+  pass "fm-spawn: only the complete selected Kimi 2.9 project prompt receives Enter"
+}
+
 test_kimi_230_prompt_announcing_a_root_mcp_json_server_receives_no_key() {
   local id rec out rc
   id=kimi-230-rootmcp-a2
@@ -1929,6 +1969,7 @@ test_kimi_busy_signature_is_scoped_to_spinner_lines
 test_watcher_never_classifies_kimi_from_its_spinner
 test_kimi_bordered_prompt_needs_no_override
 test_kimi_230_prompt_with_no_project_servers_is_answered_and_verified
+test_kimi_29_project_prompt_requires_a_complete_selected_layout
 test_kimi_230_prompt_announcing_a_root_mcp_json_server_receives_no_key
 test_kimi_230_prompt_announcing_a_kimi_code_mcp_json_server_receives_no_key
 test_kimi_230_prompt_in_a_terminal_too_small_to_confirm_receives_no_key

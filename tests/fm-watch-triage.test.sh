@@ -2747,6 +2747,26 @@ test_dead_crew_with_backlog_captain_hold_is_not_auto_relaunched() {
   pass "a dead worker whose decision is held for the captain keeps the ordinary report instead of an automatic relaunch"
 }
 
+test_dead_crew_with_pending_teardown_is_not_auto_relaunched() {
+  local dir state fakebin out capture window
+  local failed='state: failed · source: run-step · run failed'
+  window="test:fm-wedge"
+  dir=$(crew_relaunch_fixture auto-relaunch-skip-teardown 'working: still compiling')
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  : > "$state/wedge.backlog-close"
+  date +%s > "$state/.wedge-permanent-$(watch_window_key "$window")"
+  fake_crew_control "$dir" 0
+  FM_CONTROL_BIN="$dir/fake-control"; export FM_CONTROL_BIN
+  gone_endpoint_env dead; export FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS
+  wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$failed" exit \
+    || fail "a dead worker with pending teardown was never reported: $(cat "$out")"
+  grep -F "automatic relaunch skipped because teardown is pending" "$out" >/dev/null \
+    || fail "the report does not name pending teardown: $(cat "$out")"
+  [ "$(control_calls "$dir")" -eq 0 ] || fail "a worker pending teardown was auto-relaunched"
+  unset FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS FM_CONTROL_BIN
+  pass "a dead worker pending teardown is reported without an automatic relaunch"
+}
+
 # The two deaths that are not deliberate still relaunch: an agent the launch
 # wrapper saw end on SIGTERM (status 143) in this incarnation, even when an older
 # incarnation's record says it exited 0, and a gone tmux endpoint whose record
@@ -5894,6 +5914,7 @@ fm_test_run \
   test_dead_crew_auto_relaunch_failures_and_exclusions_report_once \
   test_failed_busy_gen_relaunch_is_not_retried \
   test_dead_crew_with_backlog_captain_hold_is_not_auto_relaunched \
+  test_dead_crew_with_pending_teardown_is_not_auto_relaunched \
   test_signal_death_and_reclaimable_missing_endpoint_auto_relaunch \
   test_live_and_unproven_endpoints_still_wedge_escalate \
   test_wedge_guards_absent_config_keeps_the_unchanged_ladder \

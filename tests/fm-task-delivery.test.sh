@@ -286,6 +286,23 @@ test_promote_requires_and_records_the_delivery_contract() {
   pass "fm-promote: promotion requires the delivery contract and records it exactly once"
 }
 
+test_promotion_refuses_a_task_pending_teardown() {
+  local home meta out rc=0
+  home="$TMP_ROOT/promote-pending/home"
+  mkdir -p "$home/state"
+  meta="$home/state/promote-pending.meta"
+  write_brief "$home" promote-pending
+  printf 'window=fm-promote-pending\nkind=scout\nworktree=/tmp/wt\n' > "$meta"
+  : > "$home/state/promote-pending.backlog-close"
+
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$PROMOTE" promote-pending --mode direct-PR --yolo off 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "promotion proceeded while teardown was pending"
+  assert_contains "$out" "pending cleanup" "promotion did not name pending cleanup"
+  assert_grep 'kind=scout' "$meta" "promotion changed a closing task record"
+  pass "fm-promote: pending teardown refuses before promotion"
+}
+
 # A home with config/spawn-base-primary-checkout can start a scout from the
 # primary checkout's default branch, which may carry commits origin has never
 # received, so a promotion to a publishing mode names origin's default branch as
@@ -2159,6 +2176,7 @@ test_spawn_refuses_a_brief_mode_mismatch
 test_spawn_notices_a_rigor_downgrade_against_the_registry
 test_scout_records_no_delivery_posture
 test_promote_requires_and_records_the_delivery_contract
+test_promotion_refuses_a_task_pending_teardown
 test_promote_names_origin_for_a_publishing_mode_in_an_opted_in_home
 test_promote_refuses_a_symlinked_task_record
 test_promotion_delivers_the_real_definition_of_done

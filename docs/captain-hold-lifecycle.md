@@ -163,11 +163,12 @@ It remains on the appropriate Captain's Call or Charted Next decision surface in
 
 Teardown already stages a pending-close record before destructive cleanup.
 That record carries the retention intent as a `mode=retain` line.
-An interrupted cleanup therefore replays the retention at the next session start through the same record, validator, and lock as an ordinary close, and never closes the row.
+When cleanup was interrupted after its physical cleanup was verified, the next session start replays the retention through the same record, validator, and lock as an ordinary close, and never closes the row.
+When it was interrupted earlier, session start keeps the task record and that pending record, and a teardown rerun finishes the cleanup and the retention.
 
 If the captain answers before replay, `answer` validates that record and copies any supported retained pull request or report into the row before closing it.
 A retained Gerrit change or GitLab merge request URL is instead recorded as a `Gerrit change <url>` or `GitLab merge request <url>` note on that close.
-Replay then retires the record.
+The replay or teardown rerun then retires the record.
 
 ### Known retained-delivery gaps
 
@@ -503,8 +504,9 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
   The call survives a `--force` cleanup and closes only when `answer` records the captain's words.
   An ordinary finished task in the same home still closes with its report link.
 - An interrupted cleanup leaves the row In flight and untouched with its pending record.
-  When the row remains unanswered, the next session start retains it as queued and held with the deliverable recorded.
-  An answer before replay preserves that record's completed report while closing the call, so the next session start retires the satisfied record without losing the delivery from Recently Landed.
+  Until physical cleanup is verified, session start keeps the task record and pending record, and a teardown rerun finishes the cleanup.
+  When the row remains unanswered, that completed cleanup retains it as queued and held with the deliverable recorded.
+  An answer before then preserves that record's completed report while closing the call, so the completed cleanup retires the satisfied record without losing the delivery from Recently Landed.
 - A pending-close record that cannot be validated refuses the answer while naming the record and the reason.
 - A relocated data directory keeps the retention in its one configured backlog.
 
