@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Run with FM_WORKTRUNK_BIN pointing to the Worktrunk binary under test.
+# Run with the Worktrunk binary under test on PATH.
 set -euo pipefail
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
-fm_live_gate default-on FM_WORKTRUNK_TEST "${FM_WORKTRUNK_BIN:-wt}" jq tmux
+fm_live_gate default-on FM_WORKTRUNK_TEST wt jq tmux
 
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-worktrunk-test.XXXXXX")
 real_tmux=$(command -v tmux)
@@ -29,6 +29,16 @@ base=$(git -C "$repo" rev-parse HEAD)
 # shellcheck source=bin/fm-wake-lib.sh
 . "$ROOT/bin/fm-wake-lib.sh"
 
+mkdir -p "$LAB/no-jq/bin"
+for command in git dirname mkdir mktemp; do
+  ln -s "$(command -v "$command")" "$LAB/no-jq/bin/$command"
+done
+if PATH="$LAB/no-jq/bin" fm_worktrunk_allocate "$repo" missing-jq "$FM_HOME" > "$LAB/missing-jq" 2>&1; then
+  fail "Worktrunk allocation accepted a missing jq"
+fi
+grep -F 'allocation requires git and jq' "$LAB/missing-jq"
+test ! -e "$LAB/.firstmate-worktrunk"
+
 test "$(fm_worktree_allocator "$FM_HOME/config")" = treehouse
 printf 'worktrunk\n' > "$FM_HOME/config/worktree-allocator"
 test "$(fm_worktree_allocator "$FM_HOME/config")" = worktrunk
@@ -38,6 +48,16 @@ if FM_WORKTREE_ALLOCATOR=typo fm_worktree_allocator "$FM_HOME/config" >/dev/null
   exit 1
 fi
 
+export FM_FIXTURE_REF_HOOK_LOG="$LAB/ref-hook.log"
+mkdir -p "$LAB/hooks"
+cat > "$LAB/hooks/reference-transaction" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_FIXTURE_REF_HOOK_LOG"
+cat >> "$FM_FIXTURE_REF_HOOK_LOG"
+[ "$1" != prepared ]
+EOF
+chmod +x "$LAB/hooks/reference-transaction"
+git -C "$repo" config core.hooksPath "$LAB/hooks"
 worktree=$(fm_worktrunk_allocate "$repo" first "$FM_HOME")
 second=$(fm_worktrunk_allocate "$repo" second "$FM_HOME" 1)
 test "$worktree" != "$second"
@@ -49,6 +69,13 @@ test "$(git -C "$repo" branch --show-current)" = main
 test -z "$(git -C "$worktree" branch --show-current)"
 test "$(git -C "$repo" for-each-ref --format='%(refname:short)' refs/heads)" = main
 fm_worktrunk_require_owner "$repo" "$worktree" first "$FM_HOME"
+test ! -e "$FM_FIXTURE_REF_HOOK_LOG"
+if git -C "$repo" branch ordinary-git-operation > "$LAB/hook-probe" 2>&1; then
+  fail "the fixture reference hook did not veto an ordinary Git operation"
+fi
+grep -F 'refs/heads/ordinary-git-operation' "$FM_FIXTURE_REF_HOOK_LOG"
+git -C "$repo" config --unset core.hooksPath
+pass "Worktrunk allocation bypasses project ref hooks without changing ordinary Git behavior"
 
 if fm_worktrunk_remove "$repo" "$worktree" second "$FM_HOME" 2>/dev/null; then
   echo "removal accepted another task's checkout" >&2
@@ -248,6 +275,7 @@ test ! -e "$FM_HOME/state/unexpected-treehouse"
 pass "Worktrunk spawn, relaunch, teardown, and ambiguous delivery preserve task custody"
 
 git clone --quiet --shared "$ROOT" "$LAB/firstmate-code"
+git -C "$LAB/firstmate-code" branch fixture-base HEAD
 other_copy=$(fm_worktrunk_allocate "$LAB/firstmate-code" worker "$FM_HOME")
 if FM_ROOT_OVERRIDE="$LAB/firstmate-code" FM_SECONDMATE_CHARTER='Fixture mate' \
   FM_SECONDMATE_SCOPE='Fixture scope' "$ROOT/bin/fm-home-seed.sh" fixture-mate "$other_copy" --no-projects \
@@ -265,7 +293,7 @@ mate=$(fm_worktrunk_allocate "$FM_ROOT_OVERRIDE" retiring-mate "$FM_HOME")
 mkdir -p "$mate"/{config,data,projects,state}
 printf 'retiring-mate\n' > "$mate/.fm-secondmate-home"
 printf 'worktrunk\n' > "$mate/config/worktree-allocator"
-tmux new-session -d -s custody-fixture -n fm-retiring-mate
+"$real_tmux" -S "$socket" new-session -d -s custody-fixture -n fm-retiring-mate
 mate_meta="$FM_HOME/state/retiring-mate.meta"
 printf '%s\n' 'kind=secondmate' 'backend=tmux' 'window=custody-fixture:fm-retiring-mate' \
   'endpoint_task_id=retiring-mate' 'worktree_allocator=worktrunk' 'mode=local-only' 'spawn_gen=fixture-mate' \
@@ -285,6 +313,15 @@ expect_retirement_refusal() {
 seeded_project="$mate/projects/demo"
 git clone -q "$project" "$seeded_project"
 child=$(fm_worktrunk_allocate "$seeded_project" retained-worker "$mate")
+enrollment="$seeded_project/.git/firstmate-worktrunk-project.json"
+test -f "$enrollment"
+rm -- "$enrollment" # Simulate a legacy clone with a surviving allocation.
+if FM_HOME="$mate" "$ROOT/bin/fm-worktrunk-adopt.sh" "$seeded_project" "$child" another-task; then
+  fail "legacy adoption accepted a mismatched task"
+fi
+test ! -e "$enrollment"
+FM_HOME="$mate" "$ROOT/bin/fm-worktrunk-adopt.sh" "$seeded_project" "$child" retained-worker
+FM_HOME="$mate" "$ROOT/bin/fm-worktrunk-adopt.sh" "$seeded_project" "$child" retained-worker
 expect_retirement_refusal 'unresolved Worktrunk allocation'
 expect_retirement_refusal 'unresolved Worktrunk allocation' --force
 fm_worktrunk_require_owner "$seeded_project" "$child" retained-worker "$mate"
@@ -304,12 +341,104 @@ git -C "$seeded_project" -c user.name=Fixture -c user.email=fixture@example.inva
   commit -qm unpublished --allow-empty
 unpublished=$(git -C "$seeded_project" rev-parse HEAD)
 printf 'treehouse\n' > "$mate/config/worktree-allocator"
-expect_retirement_refusal 'would delete recovery data for retained-worker' --force
+expect_retirement_refusal 'would delete unpublished Git history' --force
 test "$(git -C "$seeded_project" rev-parse refs/heads/local-draft)" = "$unpublished"
 git -C "$seeded_project" switch -q -
-git -C "$seeded_project" branch -D local-draft
-fm_worktrunk_remove "$seeded_project" "$child" retained-worker "$mate"
+# Simulate a lost native removal reply. The releasing journal must survive.
+FM_FIXTURE_WT=$(command -v wt)
+export FM_FIXTURE_WT
+mkdir -p "$LAB/lost-reply-bin" "$LAB/refuse-remove-bin"
+cat > "$LAB/lost-reply-bin/wt" <<'EOF'
+#!/usr/bin/env bash
+"$FM_FIXTURE_WT" "$@" || exit $?
+[ "${3:-}" != remove ]
+EOF
+chmod +x "$LAB/lost-reply-bin/wt"
+if PATH="$LAB/lost-reply-bin:$PATH" fm_worktrunk_remove "$seeded_project" "$child" retained-worker "$mate"; then
+  fail "the removal fixture failed to lose its reply"
+fi
+test ! -e "$child"
+test -f "${child%/*}/owner.json"
+fm_worktrunk_finish_release "$seeded_project" "$child" retained-worker "$mate"
+test ! -e "${child%/*}"
+fm_worktrunk_finish_release "$seeded_project" "$child" retained-worker "$mate"
 rm -- "$child_meta"
+git -C "$seeded_project" update-ref refs/remotes/origin/stale-draft "$unpublished"
+expect_retirement_refusal 'would delete unpublished Git history'
+expect_retirement_refusal 'would delete unpublished Git history' --force
+test "$(git -C "$seeded_project" rev-parse refs/heads/local-draft)" = "$unpublished"
+git -C "$project" fetch -q "$seeded_project" local-draft:refs/heads/recovered-draft
+
+# A moved worktree still owns its administrative marker even when its original
+# checkout path is absent. Leave the releasing journal in place until the copy
+# can be addressed again.
+moving=$(fm_worktrunk_allocate "$seeded_project" moving-worker "$mate")
+cat > "$LAB/refuse-remove-bin/wt" <<'EOF'
+#!/usr/bin/env bash
+[ "${3:-}" != remove ] || exit 1
+exec "$FM_FIXTURE_WT" "$@"
+EOF
+chmod +x "$LAB/refuse-remove-bin/wt"
+if PATH="$LAB/refuse-remove-bin:$PATH" fm_worktrunk_remove "$seeded_project" "$moving" moving-worker "$mate"; then
+  fail "native removal refusal unexpectedly succeeded"
+fi
+git -C "$seeded_project" worktree move "$moving" "$LAB/moved-worker"
+if fm_worktrunk_finish_release "$seeded_project" "$moving" moving-worker "$mate"; then
+  fail "release replay accepted a moved Worktrunk checkout"
+fi
+test -f "${moving%/*}/owner.json"
+test -d "$LAB/moved-worker"
+git -C "$seeded_project" worktree move "$LAB/moved-worker" "$moving"
+fm_worktrunk_remove "$seeded_project" "$moving" moving-worker "$mate"
+pass "release replay preserves the journal of a moved checkout"
+
+# Tags can make a detached worker releasable without making its history
+# available in a surviving clone.
+tagged=$(fm_worktrunk_allocate "$seeded_project" tagged-worker "$mate")
+git -C "$tagged" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm tagged-draft
+git -C "$tagged" tag draft-only
+fm_worktrunk_remove "$seeded_project" "$tagged" tagged-worker "$mate"
+expect_retirement_refusal 'would delete unpublished Git history'
+git -C "$seeded_project" tag -d draft-only
+printf 'first stash\n' >> "$seeded_project/README.md"
+git -C "$seeded_project" -c user.name=Fixture -c user.email=fixture@example.invalid stash push -qm first
+printf 'second stash\n' >> "$seeded_project/README.md"
+git -C "$seeded_project" -c user.name=Fixture -c user.email=fixture@example.invalid stash push -qm second
+older_stash=$(git -C "$seeded_project" rev-parse 'stash@{1}')
+git -C "$seeded_project" branch fixture-newest-stash refs/stash
+git -C "$project" fetch -q "$seeded_project" fixture-newest-stash:refs/heads/recovered-stash
+git -C "$seeded_project" branch -D fixture-newest-stash
+test "$(git -C "$project" rev-parse recovered-stash)" = "$(git -C "$seeded_project" rev-parse refs/stash)"
+if git -C "$project" cat-file -e "$older_stash^{commit}" 2>/dev/null; then
+  fail "the surviving origin already contains the older stash"
+fi
+expect_retirement_refusal 'would delete unpublished Git history'
+test "$(git -C "$seeded_project" rev-parse 'stash@{1}')" = "$older_stash"
+git -C "$seeded_project" stash clear
+pass "retirement preserves only-copy tags and stash history"
+
+git -C "$project" commit --allow-empty -qm ancestor-under-test
+ancestor=$(git -C "$project" rev-parse HEAD)
+git -C "$project" commit --allow-empty -qm published-tip
+git -C "$seeded_project" pull -q --ff-only
+git clone -q --depth=1 --no-single-branch "file://$project" "$LAB/shallow-origin"
+# A clone advertises only local heads. Publish every fixture branch so missing
+# branch tips cannot independently cause the refusal below.
+while IFS= read -r branch; do
+  git -C "$LAB/shallow-origin" update-ref "refs/heads/$branch" "refs/remotes/origin/$branch"
+done < <(git -C "$project" for-each-ref --format='%(refname:short)' refs/heads)
+test "$(git ls-remote --heads "$LAB/shallow-origin")" = "$(git ls-remote --heads "$project")"
+test "$(git -C "$LAB/shallow-origin" rev-parse --is-shallow-repository)" = true
+if git -C "$LAB/shallow-origin" cat-file -e "$ancestor^{commit}" 2>/dev/null; then
+  fail "the shallow origin contains the ancestor under test"
+fi
+git -C "$seeded_project" branch ancestor-only "$ancestor"
+git -C "$seeded_project" remote set-url origin "$LAB/shallow-origin"
+expect_retirement_refusal 'would delete unpublished Git history'
+expect_retirement_refusal 'would delete unpublished Git history' --force
+test "$(git -C "$seeded_project" rev-parse ancestor-only)" = "$ancestor"
+git -C "$seeded_project" remote set-url origin "$project"
+pass "retirement preserves history missing from a shallow origin"
 
 printf 'worktrunk\n' > "$mate/config/worktree-allocator"
 FM_HOME="$mate" FM_ROOT_OVERRIDE="$mate" FM_SECONDMATE_CHARTER='Fixture nested mate' \
@@ -320,3 +449,30 @@ nested_home=$(sed -n 's/.*(home: \([^;]*\);.*/\1/p' "$mate/data/secondmates.md")
 test "$(cat "$nested_home/.fm-secondmate-home")" = seeded-mate
 fm_worktrunk_require_owner "$mate" "$nested_home" seeded-mate "$mate"
 pass "Worktrunk retirement preserves unresolved allocations, drafts, and seeded homes"
+fm_worktrunk_remove "$mate" "$nested_home" seeded-mate "$mate"
+rm -- "$mate/data/secondmates.md"
+git -C "$seeded_project" worktree add -q --detach "$LAB/unrecorded-copy"
+expect_retirement_refusal 'would remove the Git store for unresolved checkout'
+expect_retirement_refusal 'would remove the Git store for unresolved checkout' --force
+test -d "$LAB/unrecorded-copy"
+git -C "$seeded_project" worktree remove "$LAB/unrecorded-copy"
+# A parent-owned receipt can bind evidence inside the retiring Worktrunk home.
+artifact="$mate/state/retirement-evidence.txt"
+printf 'retirement evidence\n' > "$artifact"
+hash=$(sha256sum < "$artifact" | awk '{ print $1 }')
+touch "$FM_HOME/state/receiver.meta"
+"$ROOT/bin/fm-delegated.sh" register --task retiring-mate --deliverable report \
+  --artifact "$artifact" --heartbeat-secs 60 --silence-secs 300
+"$ROOT/bin/fm-delegated.sh" handoff --task retiring-mate --id retirement-evidence --receiver receiver \
+  --path "$artifact" --hash "$hash" --alt-dir "$LAB/hosted" --location read
+expect_retirement_refusal 'cleanup deferred: handoff retirement-evidence'
+expect_retirement_refusal 'cleanup deferred: handoff retirement-evidence' --force
+test -f "$artifact"
+mv "$FM_HOME/state/receiver.inbox/001.msg" "$FM_HOME/state/receiver.inbox/handled/"
+"$ROOT/bin/fm-teardown.sh" retiring-mate
+test ! -e "$mate"
+test ! -f "$mate_meta"
+test "$(git -C "$project" rev-parse recovered-draft)" = "$unpublished"
+pass "retirement succeeds when the surviving origin contains all enrolled clone history"
+"$ROOT/bin/fm-delegated.sh" view | grep -F 'handoff=retirement-evidence state=read'
+pass "Worktrunk home retirement retains handed-off evidence until receipt"

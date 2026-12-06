@@ -1510,7 +1510,7 @@ WT=$(fm_meta_get "$META" worktree)
 PROJ=$(fm_meta_get "$META" project)
 teardown_worktrunk_preflight() { # <project> <worktree> <task-id> <owning home>
   if [ ! -e "$2" ] && [ ! -L "$2" ]; then
-    if [ ! -e "${2%/*}" ] && [ ! -L "${2%/*}" ] && fm_worktrunk_checkout_absent "$1" "$2"; then
+    if fm_worktrunk_finish_release "$1" "$2" "$3" "$4"; then
       return 0
     fi
   elif fm_worktrunk_require_owner "$1" "$2" "$3" "$4"; then
@@ -3108,7 +3108,7 @@ validate_removal_target() {
 }
 
 registered_descendant_home_for_removal() {
-  local reg=$1 target=$2 own_registry=${3:-0} line id registered_home registered_abs meta recorded
+  local reg=$1 target=$2 own_registry=${3:-0} line id registered_home registered_abs meta recorded journal_owner
   [ -f "$reg" ] || return 1
   if ! secondmate_registry_validate_bindings "$reg" secondmate_registry_path_key; then
     echo "REFUSED: $SECONDMATE_REGISTRY_ERROR" >&2
@@ -3124,7 +3124,13 @@ registered_descendant_home_for_removal() {
         id=$SECONDMATE_REGISTRY_ID
         registered_home=$SECONDMATE_REGISTRY_HOME
         registered_abs=$(removal_target_abs_path "$registered_home" 2>/dev/null || true)
-        if [ "$own_registry" -eq 1 ] && { [ -e "$registered_home" ] || [ -L "$registered_home" ]; }; then
+        if [ "$own_registry" -eq 1 ] && fm_worktrunk_managed_path "${registered_abs:-$registered_home}" &&
+          { [ -e "$registered_home" ] || [ -L "$registered_home" ] || [ -e "${registered_home%/*}/owner.json" ]; }; then
+          journal_owner=$(jq -er '.home | strings | select(length > 0)' "$(dirname "${registered_abs:-$registered_home}")/owner.json" 2>/dev/null) || journal_owner=
+          if [ -n "$journal_owner" ] && [ "$journal_owner" != "$target" ] &&
+            fm_worktrunk_require_owner "$registered_abs" "$registered_abs" "$id" "$journal_owner" 2>/dev/null; then
+            continue
+          fi
           meta="$target/state/$id.meta"
           if [ -n "$registered_abs" ] && ! path_is_ancestor_of "$target" "$registered_abs" &&
             [ "$FORCE" = --force ] && [ -f "$meta" ] &&
@@ -3263,25 +3269,78 @@ EOF
   printf '%s\n' "$abs_home_path"
 }
 
+# Verify the live origin tips before considering history disposable. A local
+# origin must survive this retirement with an independent object store.
+retiring_worktrunk_history_is_preserved() { # <project> <retiring root> [worktree]
+  local project=$1 root=$2 worktree=${3:-$1} origin survivor common rows tip ref unpublished retiring stash
+  local -a tips=() stash_tips=()
+  origin=$(git -C "$project" remote get-url origin) || return 1
+  case "$origin" in
+    https://*|ssh://*|*@*:*)
+      ;;
+    *)
+      survivor=${origin#file://}
+      case "$survivor" in /*) ;; *) survivor="$project/$survivor" ;; esac
+      survivor=$(CDPATH='' cd -- "$survivor" && pwd -P) || return 1
+      [ "$(git -C "$survivor" rev-parse --is-shallow-repository)" = false ] || return 1
+      common=$(fm_worktrunk_common_dir "$survivor") || return 1
+      [ ! -e "$common/objects/info/alternates" ] && [ ! -L "$common/objects/info/alternates" ] || return 1
+      for retiring in "$root" ${DESCENDANT_TASK_HOMES[@]+"${DESCENDANT_TASK_HOMES[@]}"}; do
+        [ -n "$retiring" ] || continue
+        if [ "$survivor" = "$retiring" ] || [ "$common" = "$retiring" ] ||
+          path_is_ancestor_of "$retiring" "$survivor" || path_is_ancestor_of "$retiring" "$common"; then
+          return 1
+        fi
+      done
+      origin=$survivor
+      ;;
+  esac
+  rows=$(GIT_TERMINAL_PROMPT=0 fm_run_timed 15 git -C "$project" ls-remote --heads -- "$origin") || return 1
+  while IFS=$'\t' read -r tip ref; do
+    case "$ref" in refs/heads/*) ;; *) continue ;; esac
+    if [[ "$tip" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]] &&
+      git -C "$project" cat-file -e "$tip^{commit}" 2>/dev/null; then
+      tips+=("$tip")
+    fi
+  done <<< "$rows"
+  [ "${#tips[@]}" -gt 0 ] || return 1
+  if git -C "$project" reflog exists refs/stash; then
+    stash=$(GIT_NO_REPLACE_OBJECTS=1 git -C "$project" reflog show --format=%H refs/stash) || return 1
+    while IFS= read -r tip; do
+      [[ "$tip" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]] || return 1
+      stash_tips+=("$tip")
+    done <<< "$stash"
+  fi
+  unpublished=$(GIT_NO_REPLACE_OBJECTS=1 git -C "$worktree" rev-list --max-count=1 HEAD \
+    --exclude='refs/bisect/*' --exclude='refs/rewritten/*' --exclude='refs/worktree/*' \
+    --all ${stash_tips[@]+"${stash_tips[@]}"} --not "${tips[@]}") || return 1
+  [ -z "$unpublished" ]
+}
+
 validate_firstmate_home_worktrunk_custody() {
-  local home=$1 inventory=${2:-} root reservation journal owner task checkout meta recorded project common refs
+  local home=$1 inventory=${2:-} project_root root reservation journal owner task checkout meta recorded project common refs marker dirty lock worktrees row
   [ -d "$home" ] || return 0
   home=$(removal_target_abs_path "$home") || return 1
-  local -a roots=("$home/projects/.firstmate-worktrunk" "$(dirname "$home")/.firstmate-worktrunk")
+  local -a retiring_checkouts=()
+  project_root="$home/projects/.firstmate-worktrunk"
+  local -a roots=("$project_root" "$(dirname "$home")/.firstmate-worktrunk")
   if fm_worktrunk_managed_path "$home"; then
     roots+=("$(dirname "$(dirname "$home")")")
   else
     roots+=("$(dirname "$FM_ROOT")/.firstmate-worktrunk")
   fi
   for root in "${roots[@]}"; do
-    [ ! -L "$root" ] && { [ ! -e "$root" ] || [ -d "$root" ]; } || return 1
+    if [ -L "$root" ] || { [ -e "$root" ] && [ ! -d "$root" ]; }; then
+      echo "REFUSED: unsafe Worktrunk allocation root $root while retiring $home" >&2
+      return 1
+    fi
     for reservation in "$root"/* "$root"/.[!.]* "$root"/..?*; do
       [ -e "$reservation" ] || [ -L "$reservation" ] || continue
       journal="$reservation/owner.json"
       if [ -d "$reservation" ] && [ ! -L "$reservation" ] &&
         [ -f "$journal" ] && [ ! -L "$journal" ] &&
         owner=$(jq -er '.home | strings | select(length > 0)' "$journal"); then
-        if [ "$owner" != "$home" ] && [ "$root" != "$home/projects/.firstmate-worktrunk" ]; then
+        if [ "$owner" != "$home" ] && [ "$root" != "$project_root" ]; then
           continue
         fi
         if [ "$inventory" = --force ] && [ "$owner" = "$home" ] &&
@@ -3294,9 +3353,15 @@ validate_firstmate_home_worktrunk_custody() {
             [ -n "$recorded" ] || recorded=$(meta_value "$meta" worktree)
           fi
           if [ "$recorded" = "$checkout" ] && [ "$(fm_backend_of_meta "$meta")" != orca ]; then
+            retiring_checkouts+=("$checkout")
             continue
           fi
         fi
+      elif [ "$root" != "$project_root" ] && [ "$reservation/checkout" != "$home" ] &&
+        [ -d "$reservation" ] && [ ! -L "$reservation" ] &&
+        row=$(find "$reservation" -mindepth 1 -maxdepth 1 -print -quit) && [ -z "$row" ]; then
+        # An empty shared reservation has no checkout or journal to protect.
+        continue
       fi
       echo "REFUSED: unresolved Worktrunk allocation at $reservation while retiring $home" >&2
       return 1
@@ -3311,16 +3376,52 @@ validate_firstmate_home_worktrunk_custody() {
       echo "REFUSED: retiring $home would delete Worktrunk recovery refs in $project" >&2
       return 1
     fi
+    marker="$common/firstmate-worktrunk-project.json"
+    [ -e "$marker" ] || [ -L "$marker" ] || continue
+    if ! fm_worktrunk_enrollment_matches "$common" "$home"; then
+      echo "REFUSED: cannot verify Worktrunk clone enrollment in $project" >&2
+      return 1
+    fi
+    if [ "$inventory" = final ]; then
+      lock="$common/firstmate-worktrunk-backup.lock"
+      fm_lock_try_acquire "$lock" || {
+        echo "REFUSED: Worktrunk custody is locked in $project" >&2
+        return 1
+      }
+      DESCENDANT_LOCK_PATHS+=("$lock")
+      if ! task_pids_under_roots "$project" || [ -n "$TASK_PIDS" ]; then
+        echo "REFUSED: cannot establish a quiet Worktrunk project at $project" >&2
+        return 1
+      fi
+      refs=$(git -C "$project" for-each-ref --count=1 --format='%(refname)' refs/wt-backup) || return 1
+      [ -z "$refs" ] || return 1
+    fi
+    worktrees=$(set -o pipefail; git -C "$project" worktree list --porcelain -z | tr '\000' '\n') || return 1
+    while IFS= read -r row; do
+      case "$row" in worktree\ *) ;; *) continue ;; esac
+      checkout=${row#worktree }
+      [ "$checkout" != "$project" ] || continue
+      if [ "$inventory" = --force ] &&
+        printf '%s\n' ${retiring_checkouts[@]+"${retiring_checkouts[@]}"} | grep -Fxq -- "$checkout"; then
+        continue
+      fi
+      echo "REFUSED: retiring $home would remove the Git store for unresolved checkout $checkout" >&2
+      return 1
+    done <<< "$worktrees"
+    dirty=$(GIT_OPTIONAL_LOCKS=0 git -C "$project" status --porcelain --ignore-submodules=none --untracked-files=all) || return 1
+    if [ -n "$dirty" ] || ! retiring_worktrunk_history_is_preserved "$project" "${HOME_PATH:-$home}"; then
+      echo "REFUSED: retiring $home would delete unpublished Git history or changes in $project" >&2
+      return 1
+    fi
   done
 }
 
 validate_retiring_worktrunk_project() {
-  local home=$1 project=$2 worktree=$3 task=$4 common dirty unpublished
+  local home=$1 project=$2 worktree=$3 task=$4 common dirty
   common=$(fm_worktrunk_common_dir "$project") || return 1
   if path_is_ancestor_of "$HOME_PATH" "$common" || path_is_ancestor_of "$home" "$common"; then
     dirty=$(GIT_OPTIONAL_LOCKS=0 git -C "$worktree" status --porcelain --ignore-submodules=none --untracked-files=all) || return 1
-    unpublished=$(git -C "$worktree" rev-list --max-count=1 HEAD --branches --not --remotes) || return 1
-    if [ -n "$dirty$unpublished" ]; then
+    if [ -n "$dirty" ] || ! retiring_worktrunk_history_is_preserved "$project" "${HOME_PATH:-$home}" "$worktree"; then
       echo "REFUSED: retiring project $project would delete recovery data for $task" >&2
       return 1
     fi
@@ -3346,7 +3447,7 @@ remove_firstmate_home() {  # <home> <label> <task-id> <backend> [owning home]
   [ -e "$home" ] || return 0
   abs_home_path=$(validate_firstmate_home_for_removal "$home" "$label" "$expected_id") || return 1
   [ -n "$abs_home_path" ] || return 0
-  validate_firstmate_home_worktrunk_custody "$abs_home_path" || return 1
+  validate_firstmate_home_worktrunk_custody "$abs_home_path" final || return 1
   if fm_worktrunk_managed_path "$abs_home_path"; then
     fm_worktrunk_require_owner "$allocator_project" "$abs_home_path" "$expected_id" "$owner" || {
       echo "REFUSED: cannot verify Worktrunk ownership for $label $abs_home_path" >&2

@@ -2035,6 +2035,7 @@ LANE_GATE_SHA256=
 LANE_ADAPTER=
 WORKTREE_ALLOCATOR=treehouse
 SPAWN_WORKTRUNK_PATH=
+RELAUNCH_WORKTRUNK_PATH=
 SPAWN_WORKTRUNK_COPY_IGNORED=0
 SPAWN_FRESH_ENDPOINT_OPENED=0
 SPAWN_FRESH_WIRING_PENDING=0
@@ -4084,10 +4085,7 @@ agy_fallback_backend() {
   for candidate in herdr tmux; do
     # shellcheck disable=SC2046 # required-tools is a space-separated word list
     for tool in $(fm_backend_required_tools "$candidate"); do
-      if [ "$tool" = treehouse ] && [ "$WORKTREE_ALLOCATOR" = worktrunk ]; then
-        fm_worktrunk_binary >/dev/null 2>&1 || continue 2
-        continue
-      fi
+      [ "$tool" != treehouse ] || continue
       command -v "$tool" >/dev/null 2>&1 || continue 2
     done
     if [ "$candidate" = herdr ]; then
@@ -4136,16 +4134,9 @@ if [ "$HARNESS" = agy ] && [ "$(uname -s 2>/dev/null)" = Darwin ] \
   exit 1
 fi
 if [ "$HARNESS" = agy ]; then
-  if [ "$RELAUNCH" -eq 0 ] && [ "$WORKTREE_ALLOCATOR" = treehouse ]; then
-    fm_treehouse_require_agy_custody || exit 1
-  fi
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-fi
-if [ "$WORKTREE_ALLOCATOR" = worktrunk ] && [ "$BACKEND" != orca ]; then
-  fm_worktrunk_binary >/dev/null || exit 1
-  [ ! -f "$CONFIG/worktrunk-copy-ignored" ] || SPAWN_WORKTRUNK_COPY_IGNORED=1
 fi
 
 # Hermes is verified only as a visible tmux worker. Other backends do not
@@ -5219,6 +5210,7 @@ if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] &&
     echo "error: cannot verify Worktrunk ownership for $ID at $RELAUNCH_WT; refusing to relaunch" >&2
     exit 1
   }
+  RELAUNCH_WORKTRUNK_PATH=$RELAUNCH_WT
 fi
 # Backlog row probe and priority validation (bin/fm-backlog-transition-lib.sh),
 # ahead of the capacity admissions so a missing or mismatched --priority is
@@ -5348,6 +5340,18 @@ elif [ "$AK_GRANT_SET" -eq 1 ]; then
   echo "error: --ak-grant applies only to a fresh ship or scout spawn" >&2
   exit 1
 fi
+# An admitted lane reservation is the granted Treehouse checkout. Resolve the
+# effective allocator before checking its dependencies or creating another copy.
+if [ -n "$LANE_RESERVED_WT" ]; then
+  WORKTREE_ALLOCATOR=treehouse
+fi
+if [ "$HARNESS" = agy ] && [ "$RELAUNCH" -eq 0 ] && [ "$WORKTREE_ALLOCATOR" = treehouse ]; then
+  fm_treehouse_require_agy_custody || exit 1
+fi
+if [ "$WORKTREE_ALLOCATOR" = worktrunk ] && [ "$BACKEND" != orca ]; then
+  fm_worktrunk_dependencies >/dev/null || exit 1
+  [ ! -f "$CONFIG/worktrunk-copy-ignored" ] || SPAWN_WORKTRUNK_COPY_IGNORED=1
+fi
 spawn_claim_transition() {
   [ "$KIND" != secondmate ] || return 0
   if [ "$RELAUNCH" -eq 1 ]; then
@@ -5397,6 +5401,18 @@ brief_source_branches() {  # <brief>
   awk '/^# / { setup = ($0 == "# Setup") } setup && sub(/^Source branch: /, "") { print; n++ } END { exit !n }' "$1"
 }
 
+# Scope Git hook suppression to preparation of the proven managed copy.
+# The per-task guard, release, and standalone user commands keep their policy.
+spawn_prepare_checkout() { # <worktree> <command> [args...]
+  local checkout=$1
+  shift
+  if [ "$checkout" = "$SPAWN_WORKTRUNK_PATH" ] || [ "$checkout" = "$RELAUNCH_WORKTRUNK_PATH" ]; then
+    GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.hooksPath'='/dev/null'" "$@"
+  else
+    "$@"
+  fi
+}
+
 # Continuation launch: bin/fm-pr-resync.sh replaces the base refresh and must settle.
 spawn_pr_resync() {  # <worktree> <branch>
   local out rc=0 was_detached=0
@@ -5442,7 +5458,7 @@ relaunch_pr_resync() {
     echo "error: could not read origin's $BRANCH for relaunching $ID (git ls-remote exited $rc, bounded to 120s); refusing to relaunch from an unverified head" >&2
     return 1
   }
-  out=$("$FM_ROOT/bin/fm-pr-resync.sh" "$ID" "$RELAUNCH_WT" "$BRANCH" --refuse-diverged 2>&1) || rc=$?
+  out=$(spawn_prepare_checkout "$RELAUNCH_WT" "$FM_ROOT/bin/fm-pr-resync.sh" "$ID" "$RELAUNCH_WT" "$BRANCH" --refuse-diverged 2>&1) || rc=$?
   printf '%s\n' "$out" >&2
   case "$rc" in
     0) return 0 ;;
@@ -6792,9 +6808,9 @@ EOF
       fi
       T3CODE_LEASED=1
       if [ "$PR_BRANCH_SET" -eq 1 ]; then
-        spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
+        spawn_prepare_checkout "$WT" spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
       else
-        freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || {
+        spawn_prepare_checkout "$WT" freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || {
           if [ "$?" -eq 2 ]; then
             T3CODE_LEASED=0
             if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
@@ -7938,9 +7954,9 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != t3code 
       }
       git -C "$WT" switch --quiet --detach || exit 1
     fi
-    spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
+    spawn_prepare_checkout "$WT" spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
   else
-    freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || exit 1
+    spawn_prepare_checkout "$WT" freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || exit 1
   fi
 fi
 
