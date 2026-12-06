@@ -3081,26 +3081,45 @@ test_quota_alloc_unknown_rule_exits_2() {
   assert_not_contains "$out" "action=switch" "quota-alloc:unknown never prints a switch line"
   grep -Fq 'fm-quota-alloc: invalid config/crew-dispatch.json' "$err" \
     || fail "quota-alloc:unknown must name invalid crew-dispatch on stderr: $(cat "$err")"
-  pass "a quota-alloc:unknown rule is invalid crew-dispatch"
+  write_dispatch "$home"
+  jq '.rules += [{when: "evil",
+      use: [{harness: "droid", model: "evil"}],
+      why: "quota-alloc:gemini-fresh-evil"}]' \
+    "$home/config/crew-dispatch.json" > "$home/config/crew-dispatch.json.tmp"
+  mv "$home/config/crew-dispatch.json.tmp" "$home/config/crew-dispatch.json"
+  rc=0
+  err="$TMP_ROOT/alloc-unknown-rule/err-evil"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    "$TOOL" recommend --snapshot "$TMP_ROOT/alloc-unknown-rule/snap.json" \
+    2>"$err") || rc=$?
+  expect_code 2 "$rc" "quota-alloc:gemini-fresh-evil rule: stdout=$out stderr=$(cat "$err")"
+  [ -z "$out" ] || fail "quota-alloc:gemini-fresh-evil printed stdout: $out"
+  assert_not_contains "$out" "action=switch" \
+    "quota-alloc:gemini-fresh-evil never prints a switch line"
+  grep -Fq 'fm-quota-alloc: invalid config/crew-dispatch.json' "$err" \
+    || fail "quota-alloc:gemini-fresh-evil must name invalid crew-dispatch on stderr: $(cat "$err")"
+  pass "a quota-alloc:unknown or gemini-fresh-evil rule is invalid crew-dispatch"
 }
 
 agy_gemini_bucket() {  # remaining percentUsed
-  jq -cn --argjson rem "$1" --argjson used "$2" '{
+  jq -cn --arg rem "$1" --arg used "$2" '{
     provider: "agy",
     state: {status: "fresh", stale: false},
     windows: [
       {id: "gemini_5h", kind: "five_hour",
-       percentRemaining: $rem, percentUsed: $used},
+       percentRemaining: ($rem | tonumber), percentUsed: ($used | tonumber)},
       {id: "gemini_weekly", kind: "weekly",
-       percentRemaining: $rem, percentUsed: $used}
+       percentRemaining: ($rem | tonumber), percentUsed: ($used | tonumber)}
     ],
     quotaSemantics: {status: "known", effectiveAvailability: [{
       scope: "gemini", status: "known",
-      effectivePercentRemaining: $rem,
+      effectivePercentRemaining: ($rem | tonumber),
       boundedBy: ["gemini_5h", "gemini_weekly"],
       limitingWindowIds: ["gemini_5h", "gemini_weekly"],
-      selection: {spendPriority: ($rem / 100)},
-      runway: {status: "through_reset"}
+      selection: {spendPriority: (($rem | tonumber) / 100)},
+      runway: {status: "unknown",
+        unmeasurableWindowIds: ["gemini_5h", "gemini_weekly"]}
     }]}
   }'
 }
@@ -3131,6 +3150,28 @@ test_untouched_gemini_bucket_is_fresh() {
     "a Gemini window with 1 percent used and no resetsAt stays unparsable-reset"
   assert_not_contains "$out" "action=switch" \
     "a used Gemini window with no resetsAt never switches"
+  rc=0
+  write_snap "$TMP_ROOT/agy-untriggered/used150.json" \
+    "$(agy_gemini_bucket 100 150)" \
+    "$(provider claude 40 "" all_models through_reset 2030-01-06T00:00:00Z)" \
+    "$(provider codex 49 "" all_models through_reset 2030-01-06T00:00:00Z)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/agy-untriggered/used150.json") || rc=$?
+  expect_code 0 "$rc" "Gemini bucket percentUsed 150: $out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "a Gemini window with percentUsed 150 and no resetsAt stays unparsable-reset"
+  assert_not_contains "$out" "action=switch" \
+    "percentUsed 150 with no resetsAt never switches"
+  rc=0
+  write_snap "$TMP_ROOT/agy-untriggered/used-neg.json" \
+    "$(agy_gemini_bucket 100 -5)" \
+    "$(provider claude 40 "" all_models through_reset 2030-01-06T00:00:00Z)" \
+    "$(provider codex 49 "" all_models through_reset 2030-01-06T00:00:00Z)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/agy-untriggered/used-neg.json") || rc=$?
+  expect_code 0 "$rc" "Gemini bucket percentUsed -5: $out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "a Gemini window with percentUsed -5 and no resetsAt stays unparsable-reset"
+  assert_not_contains "$out" "action=switch" \
+    "percentUsed -5 with no resetsAt never switches"
   rc=0
   write_snap "$TMP_ROOT/agy-untriggered/claude.json" \
     "$(jq -cn '{

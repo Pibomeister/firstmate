@@ -78,10 +78,11 @@
 #   runway.resetsAt, and windows[].resetsAt for each window id in
 #   boundedBy, limitingWindowIds, or runway.limitingWindowId.
 #   On an AGY Gemini row, a named window with no resetsAt and zero use
-#   (percentRemaining 100 and percentUsed absent or 0, matching
-#   quota-axi computeEffectiveRunway) is skipped, not unparsable. If those
-#   are the row's only named windows and remaining is 100, the row is
-#   fresh rather than unparsable-reset. Every other missing or unparsable
+#   (percentRemaining 100 and percentUsed absent, null, or 0) is skipped,
+#   not unparsable. The per-window skip matches quota-axi
+#   computeEffectiveRunway, and treating an all-windows-untouched full row
+#   as fresh when quota-axi reports runway unknown is a deliberate
+#   divergence. Every other missing or unparsable
 #   reset still stays, including a Gemini window with use greater than 0
 #   and no resetsAt, and every non-Gemini provider.
 #   reset-soon and hold_gemini use only row resetsAt, runway.resetsAt, and
@@ -620,7 +621,11 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def is_zero_use($w):
     $w != null and
     finite_pct($w.percentRemaining) and $w.percentRemaining == 100 and
-    ((finite_pct($w.percentUsed) | not) or $w.percentUsed == 0);
+    (
+      ($w | has("percentUsed") | not) or
+      $w.percentUsed == null or
+      (($w.percentUsed | type) == "number" and $w.percentUsed == 0)
+    );
   def skip_untriggered($w):
     resets_at_missing($w) and is_zero_use($w);
   def collected_resets($r; $skip_gemini_untriggered):
