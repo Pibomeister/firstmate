@@ -43,6 +43,9 @@
 FM_WARM_COMPACT_TTL_DEFAULT=3600
 FM_WARM_COMPACT_MIN_DEFAULT=200000
 FM_WARM_COMPACT_ENGINE_TIMEOUT_DEFAULT=300
+# Empty-pid locks and the takeover guard use the same age bound. Both are
+# held only for local mkdir/rm/write, so five seconds means the holder crashed.
+FM_WARM_COMPACT_LOCK_STALE_SECS=5
 
 # fm_warm_compact_trim <text>: print text with leading and trailing ASCII
 # whitespace removed.
@@ -439,41 +442,68 @@ fm_warm_compact_actor_authorized() {
   fm_session_lock_handoff_actor_authorized "$state" "$home" "$bin/fm-watch.sh"
 }
 
-# fm_warm_compact_act_lock <state-dir>: mkdir-exclusive lock around one act.
-# A lock whose pid is not alive is taken over at once. An empty or unreadable
-# pid is taken over only when the lock directory is older than a few seconds.
-# Holder identity is ${BASHPID:-$$}: a backgrounded function shares $$ with
-# its parent, so $$ cannot tell two racers apart. After moving a stale dir
-# aside, takeover proceeds only when that dir still holds the pid judged
-# stale (still empty for the aged-empty case); otherwise it puts the dir
-# back when the lock path is vacant and reports locked. Under FM_TEST_SEAM=1,
-# FM_WARM_COMPACT_ACT_LOCK_GATE names a directory: takeover writes ready.<holder>
-# there and waits for go before the move, so a test can prove one winner.
-fm_warm_compact_act_lock() {
-  local dir=$1/.warm-compact-act.lock pid mtime now stale seen holder
-  holder=${BASHPID:-$$}
-  [ -n "$1" ] && [ "$1" != /nonexistent ] || return 1
-  mkdir -p "$1" || return 1
-  if mkdir "$dir" 2>/dev/null; then
-    printf '%s\n' "$holder" > "$dir/pid"
-    return 0
-  fi
+# fm_warm_compact_lock_is_stale <lock-dir>: succeed when the lock is dead-pid
+# or an empty pid aged at least FM_WARM_COMPACT_LOCK_STALE_SECS.
+fm_warm_compact_lock_is_stale() {
+  local dir=$1 pid mtime now
   pid=$(cat "$dir/pid" 2>/dev/null || true)
   case "$pid" in
     '' | *[!0-9]*)
       mtime=$(stat -c %Y "$dir" 2>/dev/null || stat -f %m "$dir" 2>/dev/null) || return 1
       now=$(date +%s)
       case "$mtime" in '' | *[!0-9]*) return 1 ;; esac
-      if [ "$((now - mtime))" -lt 5 ]; then
-        return 1
-      fi
+      [ "$((now - mtime))" -ge "$FM_WARM_COMPACT_LOCK_STALE_SECS" ]
       ;;
     *)
-      if kill -0 "$pid" 2>/dev/null; then
-        return 1
-      fi
+      ! kill -0 "$pid" 2>/dev/null
       ;;
   esac
+}
+
+# fm_warm_compact_act_guard_acquire <guard-dir>: mkdir-exclusive takeover
+# guard. Reclaim only when the guard itself is aged past
+# FM_WARM_COMPACT_LOCK_STALE_SECS. That is safe because the guard is not the
+# live lock and is held only for the local re-check, rm, mkdir, and pid write.
+# A live /compact does not hold it. Five seconds therefore means the holder
+# crashed, not that a live lock may be moved.
+fm_warm_compact_act_guard_acquire() {
+  local guard=$1 mtime now
+  if mkdir "$guard" 2>/dev/null; then
+    return 0
+  fi
+  mtime=$(stat -c %Y "$guard" 2>/dev/null || stat -f %m "$guard" 2>/dev/null) || return 1
+  now=$(date +%s)
+  case "$mtime" in '' | *[!0-9]*) return 1 ;; esac
+  if [ "$((now - mtime))" -lt "$FM_WARM_COMPACT_LOCK_STALE_SECS" ]; then
+    return 1
+  fi
+  rm -rf "$guard"
+  mkdir "$guard" 2>/dev/null
+}
+
+# fm_warm_compact_act_guard_release <guard-dir>
+fm_warm_compact_act_guard_release() {
+  rm -rf "$1"
+}
+
+# fm_warm_compact_act_lock <state-dir>: mkdir-exclusive lock around one act.
+# A live lock is never moved. Every mkdir or rm of the lock directory runs
+# inside "$dir.takeover". A lock whose pid is not alive is taken over at once.
+# An empty or unreadable pid is taken over only when the lock directory is
+# older than FM_WARM_COMPACT_LOCK_STALE_SECS. Holder identity is
+# ${BASHPID:-$$}: a backgrounded function shares $$ with its parent, so $$
+# cannot tell two racers apart. Under FM_TEST_SEAM=1,
+# FM_WARM_COMPACT_ACT_LOCK_GATE names a directory: a racer that has judged the
+# lock stale writes ready.<holder> there and waits for go before taking the
+# guard, so a test can prove one winner.
+fm_warm_compact_act_lock() {
+  local dir=$1/.warm-compact-act.lock guard=$1/.warm-compact-act.lock.takeover holder
+  holder=${BASHPID:-$$}
+  [ -n "$1" ] && [ "$1" != /nonexistent ] || return 1
+  mkdir -p "$1" || return 1
+  if [ -d "$dir" ] && ! fm_warm_compact_lock_is_stale "$dir"; then
+    return 1
+  fi
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WARM_COMPACT_ACT_LOCK_GATE:-}" ]; then
     mkdir -p "$FM_WARM_COMPACT_ACT_LOCK_GATE" || return 1
     : > "$FM_WARM_COMPACT_ACT_LOCK_GATE/ready.$holder"
@@ -481,35 +511,47 @@ fm_warm_compact_act_lock() {
       sleep 0.02
     done
   fi
-  stale=$1/.warm-compact-act.lock.stale.$holder
-  if ! mv "$dir" "$stale" 2>/dev/null; then
+  if ! fm_warm_compact_act_guard_acquire "$guard"; then
     return 1
   fi
-  seen=$(cat "$stale/pid" 2>/dev/null || true)
-  if [ "$seen" != "$pid" ]; then
-    if [ ! -e "$dir" ]; then
-      mv "$stale" "$dir" 2>/dev/null || true
-    fi
+  if mkdir "$dir" 2>/dev/null; then
+    printf '%s\n' "$holder" > "$dir/pid"
+    fm_warm_compact_act_guard_release "$guard"
+    return 0
+  fi
+  if [ -d "$dir" ] && ! fm_warm_compact_lock_is_stale "$dir"; then
+    fm_warm_compact_act_guard_release "$guard"
     return 1
   fi
-  rm -rf "$stale"
+  rm -rf "$dir"
   if ! mkdir "$dir" 2>/dev/null; then
+    fm_warm_compact_act_guard_release "$guard"
     return 1
   fi
   printf '%s\n' "$holder" > "$dir/pid"
+  fm_warm_compact_act_guard_release "$guard"
 }
 
 # fm_warm_compact_act_unlock <state-dir>: remove the lock only when its pid
-# file still names this holder (${BASHPID:-$$}).
+# file still names this holder (${BASHPID:-$$}). Takes the takeover guard so
+# a racer cannot swap the directory between the pid read and the rm.
 fm_warm_compact_act_unlock() {
-  local dir holder seen
+  local dir guard holder seen i
   [ -n "$1" ] && [ "$1" != /nonexistent ] || return 0
   dir=$1/.warm-compact-act.lock
+  guard=$1/.warm-compact-act.lock.takeover
   holder=${BASHPID:-$$}
+  i=0
+  while ! fm_warm_compact_act_guard_acquire "$guard"; do
+    sleep 0.02
+    i=$((i + 1))
+    [ "$i" -lt 1500 ] || return 0
+  done
   seen=$(cat "$dir/pid" 2>/dev/null || true)
   if [ "$seen" = "$holder" ]; then
     rm -rf "$dir"
   fi
+  fm_warm_compact_act_guard_release "$guard"
 }
 
 # fm_warm_compact_run_compact <backend> <target> <state-dir> <stamp>

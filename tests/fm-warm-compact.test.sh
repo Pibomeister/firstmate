@@ -31,6 +31,31 @@ CALLS="$TMP_ROOT/calls"
 BUSY=idle
 COMPOSER=empty
 SUBMIT_VERDICT=empty
+WAIT_LIMIT=1500
+
+mv() {
+  local arg pid
+  command mv "$@" || return $?
+  [ -n "${FM_WARM_COMPACT_MV_GATE:-}" ] || return 0
+  for arg in "$@"; do
+    case "$arg" in
+      *.warm-compact-act.lock.stale.*)
+        pid=$(cat "$arg/pid" 2>/dev/null || true)
+        case "$pid" in
+          '' | *[!0-9]*) continue ;;
+        esac
+        kill -0 "$pid" 2>/dev/null || continue
+        mkdir -p "$FM_WARM_COMPACT_MV_GATE"
+        : > "$FM_WARM_COMPACT_MV_GATE/moved.${BASHPID:-$$}"
+        while [ ! -e "$FM_WARM_COMPACT_MV_GATE/go" ]; do
+          sleep 0.02
+        done
+        return 0
+        ;;
+    esac
+  done
+  return 0
+}
 fm_backend_busy_state() { printf '%s' "$BUSY"; }
 fm_backend_composer_state() { printf '%s' "$COMPOSER"; }
 fm_backend_send_text_submit() {
@@ -66,10 +91,10 @@ reset() {
   SUBMIT_VERDICT=empty
   unset CLAUDE_CONFIG_DIR FM_WARM_COMPACT_LOCK_HARNESS FM_WARM_COMPACT_AUTHORIZED
   unset FM_WARM_COMPACT_IDLE_SECONDS FM_WARM_COMPACT_ACT_LOCK_GATE FM_WARM_COMPACT_NOW FM_TEST_SEAM
-  unset FM_WARM_COMPACT_SUBMIT_GATE
+  unset FM_WARM_COMPACT_SUBMIT_GATE FM_WARM_COMPACT_MV_GATE
   rm -f "$CONFIG/claude-account" "$STATE/dispatch-log.tsv" "$STATE/.warm-compact-episode" "$STATE/.lock"
   rm -f "$FM_HOME/.fm-secondmate-home"
-  rm -rf "$STATE/.warm-compact-act.lock" "$STATE"/.warm-compact-act.lock.stale.*
+  rm -rf "$STATE/.warm-compact-act.lock" "$STATE/.warm-compact-act.lock.takeover"
   printf 'idle-seconds=2700\nmin-context-tokens=80000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 10 90000 5000
 }
@@ -480,7 +505,7 @@ wait_named() {  # <dir> <glob> <n> <msg>
   while [ "$(find "$dir" -maxdepth 1 -name "$glob" 2>/dev/null | wc -l | tr -d ' ')" -lt "$n" ]; do
     sleep 0.02
     i=$((i + 1))
-    [ "$i" -lt 250 ] || fail "$4"
+    [ "$i" -lt "$WAIT_LIMIT" ] || fail "$4"
   done
 }
 
@@ -498,8 +523,22 @@ wait_live_lock() {  # <dead-pid>
     esac
     sleep 0.02
     i=$((i + 1))
-    [ "$i" -lt 250 ] || fail 'the first racer did not take the lock'
+    [ "$i" -lt "$WAIT_LIMIT" ] || fail 'the first racer did not take the lock'
   done
+}
+
+wait_moved_or_exit() {  # <pid> <mv-gate>
+  local pid=$1 gate=$2 i=0
+  mkdir -p "$gate"
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$(find "$gate" -maxdepth 1 -name 'moved.*' 2>/dev/null | wc -l | tr -d ' ')" -ge 1 ]; then
+      return 0
+    fi
+    sleep 0.02
+    i=$((i + 1))
+    [ "$i" -lt "$WAIT_LIMIT" ] || fail 'racer C did not finish or move the lock'
+  done
+  return 1
 }
 
 start_stale_racer() {  # <lock-gate> <submit-gate-or-empty> <outfile>
@@ -516,11 +555,10 @@ start_stale_racer() {  # <lock-gate> <submit-gate-or-empty> <outfile>
   fi
 }
 
-assert_loser_idle() {  # <outfile>
-  case "$(cat "$1")" in
-    locked | episode) ;;
-    *) fail "the second racer reported $(cat "$1"), not locked or episode" ;;
-  esac
+assert_winner_lock() {  # <pid>
+  [ -d "$STATE/.warm-compact-act.lock" ] || fail 'the winner lock directory is gone'
+  assert_equals "$1" "$(cat "$STATE/.warm-compact-act.lock/pid" 2>/dev/null || true)" \
+    'the winner pid did not survive'
 }
 
 test_stale_takeover_second_racer_locked_during_submit() {
@@ -540,10 +578,13 @@ test_stale_takeover_second_racer_locked_during_submit() {
   wait_named "$gate_b" 'ready.*' 1 'racer B did not reach its lock gate'
   : > "$gate_a/go"
   wait_named "$submit_a" 'inside.*' 1 'racer A did not enter submit'
+  winner=$(cat "$STATE/.warm-compact-act.lock/pid" 2>/dev/null || true)
+  [ -n "$winner" ] || fail 'racer A did not write a lock pid before submit'
   : > "$gate_b/go"
   wait "$b" 2>/dev/null || true
-  assert_loser_idle "$TMP_ROOT/lock-b.out"
+  assert_equals locked "$(cat "$TMP_ROOT/lock-b.out")" 'the second racer is locked during submit'
   assert_equals 0 "$(submits)" 'the second racer typed nothing while the first was inside submit'
+  assert_winner_lock "$winner"
   : > "$submit_a/go"
   wait "$a" 2>/dev/null || true
   assert_equals sent "$(cat "$TMP_ROOT/lock-a.out")" 'the first racer sent /compact'
@@ -568,10 +609,13 @@ test_stale_takeover_second_racer_locked_after_mkdir() {
   wait_named "$gate_b" 'ready.*' 1 'racer B did not reach its lock gate'
   : > "$gate_a/go"
   wait_live_lock "$dead"
+  winner=$(cat "$STATE/.warm-compact-act.lock/pid" 2>/dev/null || true)
+  [ -n "$winner" ] || fail 'racer A did not write a lock pid after mkdir'
   : > "$gate_b/go"
   wait "$b" 2>/dev/null || true
-  assert_loser_idle "$TMP_ROOT/lock-b.out"
+  assert_equals locked "$(cat "$TMP_ROOT/lock-b.out")" 'the second racer is locked after mkdir'
   assert_equals 0 "$(submits)" 'the second racer typed nothing after the first mkdir'
+  assert_winner_lock "$winner"
   : > "$submit_a/go"
   wait "$a" 2>/dev/null || true
   assert_equals sent "$(cat "$TMP_ROOT/lock-a.out")" 'the first racer sent /compact'
@@ -596,19 +640,60 @@ test_loser_unlock_leaves_winner_lock() {
   wait_named "$gate_b" 'ready.*' 1 'racer B did not reach its lock gate'
   : > "$gate_a/go"
   wait_named "$submit_a" 'inside.*' 1 'racer A did not enter submit'
-  : > "$gate_b/go"
-  wait "$b" 2>/dev/null || true
-  assert_loser_idle "$TMP_ROOT/lock-b.out"
   winner=$(cat "$STATE/.warm-compact-act.lock/pid" 2>/dev/null || true)
   [ -n "$winner" ] || fail 'the winner lock was gone before the loser unlocked'
+  : > "$gate_b/go"
+  wait "$b" 2>/dev/null || true
+  assert_equals locked "$(cat "$TMP_ROOT/lock-b.out")" 'the second racer is locked before a non-holder unlock'
   fm_warm_compact_act_unlock "$STATE"
-  assert_equals "$winner" "$(cat "$STATE/.warm-compact-act.lock/pid" 2>/dev/null || true)" \
-    'a non-holder unlock left the winner lock in place'
+  assert_winner_lock "$winner"
   : > "$submit_a/go"
   wait "$a" 2>/dev/null || true
   assert_equals sent "$(cat "$TMP_ROOT/lock-a.out")" 'the first racer still sent after a non-holder unlock'
   assert_equals 1 "$(submits)" 'a non-holder unlock did not let a second /compact through'
   pass 'loser unlock leaves the winner lock'
+}
+
+test_three_racer_stale_takeover_one_holder() {
+  reset
+  mkdir "$STATE/.warm-compact-act.lock"
+  dead=$(dead_lock_pid)
+  printf '%s\n' "$dead" > "$STATE/.warm-compact-act.lock/pid"
+  gate_b=$TMP_ROOT/act-lock-b
+  gate_c=$TMP_ROOT/act-lock-c
+  submit_b=$TMP_ROOT/submit-b
+  mv_gate=$TMP_ROOT/mv-gate
+  rm -rf "$gate_b" "$gate_c" "$submit_b" "$mv_gate"
+  export FM_WARM_COMPACT_MV_GATE=$mv_gate
+  start_stale_racer "$gate_b" "$submit_b" "$TMP_ROOT/lock-b.out"
+  b=$!
+  start_stale_racer "$gate_c" '' "$TMP_ROOT/lock-c.out"
+  c=$!
+  wait_named "$gate_b" 'ready.*' 1 'racer B did not reach its lock gate'
+  wait_named "$gate_c" 'ready.*' 1 'racer C did not reach its lock gate'
+  : > "$gate_b/go"
+  wait_named "$submit_b" 'inside.*' 1 'racer B did not enter submit'
+  winner=$(cat "$STATE/.warm-compact-act.lock/pid" 2>/dev/null || true)
+  [ -n "$winner" ] || fail 'racer B did not write a lock pid'
+  export FM_WARM_COMPACT_MV_GATE=$mv_gate
+  : > "$gate_c/go"
+  if wait_moved_or_exit "$c" "$mv_gate"; then
+    fm_warm_compact_run_compact herdr sess:pane "$STATE" 2026-01-01T00:00:00Z >"$TMP_ROOT/lock-e.out"
+    : > "$mv_gate/go"
+    wait "$c" 2>/dev/null || true
+  else
+    fm_warm_compact_run_compact herdr sess:pane "$STATE" 2026-01-01T00:00:00Z >"$TMP_ROOT/lock-e.out"
+  fi
+  unset FM_WARM_COMPACT_MV_GATE
+  assert_equals locked "$(cat "$TMP_ROOT/lock-c.out")" 'racer C is locked'
+  assert_equals locked "$(cat "$TMP_ROOT/lock-e.out")" 'racer E is locked'
+  assert_equals 0 "$(submits)" 'neither C nor E typed while B was inside submit'
+  assert_winner_lock "$winner"
+  : > "$submit_b/go"
+  wait "$b" 2>/dev/null || true
+  assert_equals sent "$(cat "$TMP_ROOT/lock-b.out")" 'racer B sent /compact'
+  assert_equals 1 "$(submits)" 'three racers type /compact once'
+  pass 'three-racer stale takeover has one holder and one submit'
 }
 
 test_failed_submit_marks_the_episode() {
@@ -801,6 +886,7 @@ test_live_pid_lock_is_not_taken_over
 test_stale_takeover_second_racer_locked_during_submit
 test_stale_takeover_second_racer_locked_after_mkdir
 test_loser_unlock_leaves_winner_lock
+test_three_racer_stale_takeover_one_holder
 test_failed_submit_marks_the_episode
 test_unusable_numeric_only_keeps_defaults
 test_cache_ttl_only_derives_idle_and_deadline
