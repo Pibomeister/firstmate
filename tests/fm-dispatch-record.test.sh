@@ -32,6 +32,10 @@ if [ "${BOARD_STUB_HANG:-}" = 1 ] || [ "${BOARD_STUB_HANG_ON:-}" = "$cmd" ]; the
   sleep 30
   exit 1
 fi
+if [ -n "${BOARD_STUB_FAIL_ON:-}" ] && [ "${BOARD_STUB_FAIL_ON}" = "$cmd" ]; then
+  printf 'connection refused\n' >&2
+  exit 1
+fi
 if [ "${BOARD_STUB_FAIL:-}" = 1 ]; then
   printf 'connection refused\n' >&2
   exit 1
@@ -278,6 +282,7 @@ dr() {
     ${BOARD_STUB_NOCHANNEL:+BOARD_STUB_NOCHANNEL=$BOARD_STUB_NOCHANNEL} \
     ${BOARD_STUB_HANG:+BOARD_STUB_HANG=$BOARD_STUB_HANG} \
     ${BOARD_STUB_HANG_ON:+BOARD_STUB_HANG_ON=$BOARD_STUB_HANG_ON} \
+    ${BOARD_STUB_FAIL_ON:+BOARD_STUB_FAIL_ON=$BOARD_STUB_FAIL_ON} \
     ${BOARD_STUB_STDERR_NOTICE:+BOARD_STUB_STDERR_NOTICE=$BOARD_STUB_STDERR_NOTICE} \
     ${BOARD_STUB_REV_CONFLICT:+BOARD_STUB_REV_CONFLICT=$BOARD_STUB_REV_CONFLICT} \
     ${BOARD_STUB_LOG:+BOARD_STUB_LOG=$BOARD_STUB_LOG} \
@@ -298,6 +303,20 @@ reply_count() {
   python3 -c 'import json,os
 d=json.load(open(os.environ["BOARD_STUB_STORE"]))
 print(sum(len(m.get("replies",[])) for m in d.get("messages",{}).values()))'
+}
+
+live_label() {
+  python3 -c 'import json,os,sys
+want=sys.argv[1]
+d=json.load(open(os.environ["BOARD_STUB_STORE"]))
+for m in d.get("messages", {}).values():
+  labels=m.get("labels") or {}
+  if labels.get("dispatch_id")==want:
+    print(labels.get("live") or "")
+    break
+else:
+  sys.exit(1)
+' "$1"
 }
 
 inject_thread() {
@@ -1173,6 +1192,147 @@ test_order_finish_parked_outcome_says_parked() {
   pass "a parked order finish stores parked in the board outcome"
 }
 
+test_drop_timeout_does_not_abort_send_or_remaining_supersedes() {
+  local out rc
+  new_home drop-hang
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "first send failed"
+  out=$(BOARD_STUB_REV_CONFLICT=1 dr $((T0 + 1)) send --dispatch-id s2 --task t-ship \
+    --target worker --worker cursor --model default) \
+    || fail "a conflicting supersede must still post the new record"
+  assert_equals "partial sent s2 superseded-failed s1" "$out" "both live records stay sent after a failed supersede"
+  out=$(FM_DISPATCH_BOARD_TIMEOUT=1 BOARD_STUB_HANG_ON=label \
+    dr $((T0 + 2)) send --dispatch-id s3 --task t-ship --target worker --worker cursor --model default 2>&1); rc=$?
+  assert_equals 0 "$rc" "a live-label drop timeout must not fail the send"
+  case "$out" in
+    *'sent s3'*) ;;
+    *) fail "a send whose post landed must print sent after a drop timeout: $out" ;;
+  esac
+  case "$out" in
+    *'superseded s1'*) ;;
+    *) fail "a drop timeout must not skip remaining supersedes: $out" ;;
+  esac
+  case "$out" in
+    *'superseded s2'*) ;;
+    *) fail "both live predecessors must be superseded: $out" ;;
+  esac
+  assert_equals "superseded" "$(show_field s1 status)" "s1 is superseded after send continues past a drop timeout"
+  assert_equals "superseded" "$(show_field s2 status)" "s2 is superseded after send continues past a drop timeout"
+  pass "a live-label drop timeout still prints sent and finishes remaining supersedes"
+}
+
+test_drop_timeout_does_not_fail_a_completed_settle() {
+  local out rc
+  new_home drop-hang-complete
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send failed"
+  out=$(FM_DISPATCH_BOARD_TIMEOUT=1 BOARD_STUB_HANG_ON=label \
+    dr $((T0 + 1)) complete --dispatch-id s1 --outcome landed 2>&1); rc=$?
+  assert_equals 0 "$rc" "a live-label drop timeout must not fail a completed settle"
+  case "$out" in
+    *'done s1'*) ;;
+    *) fail "complete must print done when the settle edit landed: $out" ;;
+  esac
+  assert_equals "done" "$(show_field s1 status)" "settle status is done after a drop timeout"
+  pass "a live-label drop timeout still reports a completed settle"
+}
+
+test_retried_complete_drops_a_leftover_live_label() {
+  local out rc
+  new_home drop-retry
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send failed"
+  out=$(BOARD_STUB_FAIL_ON=label dr $((T0 + 1)) complete --dispatch-id s1 --outcome landed 2>&1); rc=$?
+  assert_equals 0 "$rc" "a failed live-label drop must not fail a completed settle"
+  case "$out" in
+    *'done s1'*) ;;
+    *) fail "complete must print done when the settle edit landed: $out" ;;
+  esac
+  assert_equals "done" "$(show_field s1 status)" "settle status is done after a failed drop"
+  assert_equals "1" "$(BOARD_STUB_STORE=$STORE live_label s1)" "a failed drop leaves live=1"
+  out=$(dr $((T0 + 2)) complete --dispatch-id s1 --outcome landed)
+  assert_equals "done s1" "$out" "a retried complete of a done record still prints done"
+  assert_equals "" "$(BOARD_STUB_STORE=$STORE live_label s1)" "a retried complete drops a leftover live label"
+  pass "a retried complete drops a leftover live label"
+}
+
+test_check_drops_live_on_settled_rows() {
+  local out
+  new_home check-heal
+  ORIGIN=$ORIGIN python3 - "$STORE" "$ORIGIN_A" "$ISO0" <<'PY'
+import json, sys
+store, origin, iso = sys.argv[1], sys.argv[2], sys.argv[3]
+d = {"next_id": 1, "idem": {}, "messages": {}}
+rows = (
+    ("d1", "done", "t-done"),
+    ("f1", "failed", "t-fail"),
+    ("u1", "superseded", "t-old"),
+)
+body = (
+    "fm-dispatch v1\norigin=%s\ndispatch_id=%s\ntask_id=%s\ntarget=worker\n"
+    "worker=cursor\nmodel=default\naccount=-\nstatus=%s\nartifact=-\n"
+    "artifact_at=%s\ntested_sha=-\ncheck_result=-\nevidence=-\noutcome=landed\nrelated=-\n"
+)
+for did, status, task in rows:
+    mid = str(d["next_id"]); d["next_id"] += 1
+    d["messages"][mid] = {
+        "id": mid,
+        "text": body % (origin, did, task, status, iso),
+        "revision": 1,
+        "channel": "fm/dispatch",
+        "replies": [],
+        "labels": {"origin": origin, "dispatch_id": did, "task_id": task, "target": "worker", "live": "1"},
+    }
+json.dump(d, open(store, "w"))
+PY
+  out=$(dr "$T0" check)
+  case "$out" in
+    *LIVE*) fail "check must not list settled live-labeled rows as LIVE: $out" ;;
+  esac
+  assert_equals "" "$(BOARD_STUB_STORE=$STORE live_label d1)" "check drops live on a done row"
+  assert_equals "" "$(BOARD_STUB_STORE=$STORE live_label f1)" "check drops live on a failed row"
+  assert_equals "" "$(BOARD_STUB_STORE=$STORE live_label u1)" "check drops live on a superseded row"
+  pass "check drops live on live-labeled done, failed, and superseded rows"
+}
+
+test_refresh_does_not_move_artifact_at_backward() {
+  local out at
+  new_home relaunch-old
+  mkdir -p "$TEST_HOME/data/t-ship"
+  printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
+    --artifact data/t-ship/brief.md >/dev/null
+  touch -d "@$((T0 - 10800))" "$TEST_HOME/data/t-ship/brief.md"
+  out=$(dr $((T0 + 100)) check)
+  case "$out" in
+    *STUCK*) fail "an older on-disk mtime must not make a fresh send STUCK: $out" ;;
+    *LIVE\ s1\ *) ;;
+    *) fail "check must still list the live record: $out" ;;
+  esac
+  at=$(show_field s1 artifact_at)
+  assert_equals "$ISO0" "$at" "refresh must not write an older mtime over stored artifact_at"
+  pass "refresh does not move artifact_at backward"
+}
+
+test_settle_retries_once_on_revision_conflict() {
+  local out
+  new_home settle-retry
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send failed"
+  BOARD_STUB_STORE=$STORE python3 -c 'import json, os
+p = os.environ["BOARD_STUB_STORE"]
+d = json.load(open(p))
+for m in d["messages"].values():
+    m["revision"] = int(m["revision"]) + 1
+json.dump(d, open(p, "w"))
+'
+  out=$(dr $((T0 + 1)) complete --dispatch-id s1 --outcome landed)
+  assert_equals "done s1" "$out" "settle retries once after a competing refresh revision"
+  assert_equals "done" "$(show_field s1 status)" "the retried settle writes done"
+  assert_equals "" "$(BOARD_STUB_STORE=$STORE live_label s1)" "the retried settle drops live"
+  pass "settle re-reads once on revision_conflict and retries"
+}
+
 fm_test_run \
   test_send_then_show_and_list \
   test_idempotent_resend \
@@ -1203,4 +1363,10 @@ fm_test_run \
   test_other_no_channel_error_is_a_failed_read \
   test_check_of_settled_history_reads_only_live_records \
   test_spaced_filename_counts_as_progress_and_failed_refresh_uses_local_mtime \
-  test_order_finish_parked_outcome_says_parked
+  test_order_finish_parked_outcome_says_parked \
+  test_drop_timeout_does_not_abort_send_or_remaining_supersedes \
+  test_drop_timeout_does_not_fail_a_completed_settle \
+  test_retried_complete_drops_a_leftover_live_label \
+  test_check_drops_live_on_settled_rows \
+  test_refresh_does_not_move_artifact_at_backward \
+  test_settle_retries_once_on_revision_conflict

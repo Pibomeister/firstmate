@@ -698,10 +698,10 @@ teardown_release_locks() {
   fm_lease_guard_release || true
   return "$status"
 }
-# Release the task meta lock and Treehouse project lock, then settle the
-# dispatch record. Called only when dispatch-record=on so a home without that
-# opt-in keeps the project lock through fleet-sync. A hanging board must not
-# hold either lock.
+# Release both slot locks then settle the dispatch record. Called only on the
+# dispatch-record=on paths so a home without that opt-in keeps the project
+# lock through fleet-sync and only releases META_LOCK before it, matching
+# main. A hanging board must not hold either lock.
 teardown_release_slot_locks_and_settle() {
   if [ "$META_LOCK_HELD" = 1 ]; then
     fm_lock_release "$META_LOCK" || true
@@ -4448,7 +4448,12 @@ if [ "$BACKLOG_CLOSED" = 1 ]; then
     }
   if ! fm_backlog_atomic_transition "$BACKLOG_TRANSITION" "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
       "$DATA" "$ID" "$STATE" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}"; then
-    teardown_release_slot_locks_and_settle
+    if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
+      teardown_release_slot_locks_and_settle
+    else
+      fm_lock_release "$META_LOCK"
+      META_LOCK_HELD=0
+    fi
     if [ "$BACKLOG_TRANSITION" = retain ]; then
       echo "error: $ID's endpoint and local copy are cleaned up, but its captain-held backlog item could not be returned to Queued atomically ($FM_BACKLOG_TRANSITION_ERROR); the pending retention is recorded and the next session start retries it" >&2
     else
@@ -4463,13 +4468,21 @@ elif [ "$KIND" = secondmate ] && [ ! -e "$STATE" ] && [ ! -L "$STATE" ]; then
   :
 else
   if ! fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE"; then
-    teardown_release_slot_locks_and_settle
+    if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
+      teardown_release_slot_locks_and_settle
+    else
+      fm_lock_release "$META_LOCK"
+      META_LOCK_HELD=0
+    fi
     echo "error: $ID's endpoint and local copy are cleaned up, but its task record could not be removed ($FM_BACKLOG_TRANSITION_ERROR)" >&2
     exit 1
   fi
 fi
 if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
   teardown_release_slot_locks_and_settle
+else
+  fm_lock_release "$META_LOCK"
+  META_LOCK_HELD=0
 fi
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true

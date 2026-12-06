@@ -39,8 +39,9 @@
 # `partial sent <new> superseded-failed <old>` and exits 0: the new record is
 # live. Captain orders share task_id captain and do not supersede each other.
 # complete and fail settle a dispatch whose own status is sent or acknowledged.
-# Settling a record already at the wanted status prints that status and exits 0
-# with no reply. A completion whose dispatch_id is not live is recorded as a
+# A settle edit that reports revision_conflict re-reads once and retries.
+# Settling a record already at the wanted status retries the live-label drop,
+# prints that status, and exits 0 with no reply. A completion whose dispatch_id is not live is recorded as a
 # stale reply, prints stale, and exits 3.
 # tested_sha, check_result, and evidence are separate fields. A done status
 # is never treated as a passing check.
@@ -51,8 +52,10 @@
 # prints STATE then the record body. check prints one LIVE line per sent or
 # acknowledged this-origin record that still has live=1. Before judging STUCK
 # it refreshes each live worker record with the newest file under that worker's
-# data/<id>/ and that file's mtime, editing the thread only when the pointer or
-# time changed (--if-revision). Any file under data/<id>/ counts as progress,
+# data/<id>/ and that file's mtime, editing the thread only when that mtime is
+# newer than the stored artifact_at or stored is empty (--if-revision). A
+# live-labeled done, failed, or superseded row has live dropped during check.
+# Any file under data/<id>/ counts as progress,
 # including a name with space or `=`; those names are not stored as the artifact
 # pointer. If that edit fails for a non-timeout reason, check logs the failure
 # and judges STUCK from the newer of the stored artifact_at and the local
@@ -103,6 +106,7 @@ BOARD_TIMEOUT=${FM_DISPATCH_BOARD_TIMEOUT:-8}
 PAGE_LIMIT=${FM_DISPATCH_PAGE_LIMIT:-50}
 STALE_HOURS=2
 P_PROGRESS_EPOCH=
+EDIT_ERR=
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -480,16 +484,23 @@ post_record() {
 }
 
 edit_record() {  # <thread-id> [revision]
-  local args=(edit "$1" --as "$BOARD_DEFAULT_PROFILE" --file -) rc=0
+  local args=(edit "$1" --as "$BOARD_DEFAULT_PROFILE" --file -) rc=0 errfile
+  EDIT_ERR=
   [ -z "${2-}" ] || args+=(--if-revision "$2")
-  emit_body | board "${args[@]}" >/dev/null || rc=$?
+  errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-edit.XXXXXX") \
+    || return 1
+  emit_body | board "${args[@]}" >/dev/null 2>"$errfile" || rc=$?
+  EDIT_ERR=$(cat "$errfile" 2>/dev/null || true)
+  rm -f "$errfile"
+  [ -n "$EDIT_ERR" ] && printf '%s\n' "$EDIT_ERR" >&2
   return "$rc"
 }
 
+# Timeout returns 124 so send and settle can keep going. Do not exit.
 drop_live_label() {  # <thread-id>
   local rc=0
   board label "$1" --as "$BOARD_DEFAULT_PROFILE" --json --unset "$LIVE_LABEL" >/dev/null || rc=$?
-  [ "$rc" -eq 124 ] && exit 124
+  [ "$rc" -eq 124 ] && return 124
   if [ "$rc" -ne 0 ]; then
     printf 'fm-dispatch-record: live label was not dropped on thread %s\n' "$1" >&2
     return "$rc"
@@ -622,6 +633,7 @@ settle() {  # done|failed
   [ -n "$outcome" ] || usage_die "--outcome is required"
   load_one "$dispatch"
   if [ "$P_STATUS" = "$want" ]; then
+    drop_live_label "${THREAD_IDS[$LOADED_IDX]}" || true
     printf '%s %s\n' "$want" "$dispatch"
     return 0
   fi
@@ -658,6 +670,33 @@ settle() {  # done|failed
   fi
   touch_artifact_time
   edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
+    case "$EDIT_ERR" in
+      *revision*conflict*)
+        load_one "$dispatch"
+        if [ "$P_STATUS" = "$want" ]; then
+          drop_live_label "${THREAD_IDS[$LOADED_IDX]}" || true
+          printf '%s %s\n' "$want" "$dispatch"
+          return 0
+        fi
+        case "$P_STATUS" in
+          sent|acknowledged)
+            P_STATUS=$want
+            P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
+            P_TESTED_SHA=$(fold_field "$tested_sha")
+            P_CHECK_RESULT=$(fold_field "$check_result")
+            P_EVIDENCE=$(fold_field "$evidence")
+            if [ "$evidence" != - ]; then
+              P_ARTIFACT=$(token_field "$evidence") || P_ARTIFACT=-
+            fi
+            touch_artifact_time
+            rc=0
+            edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
+            ;;
+        esac
+        ;;
+    esac
+  fi
   [ "$rc" -eq 124 ] && exit 124
   [ "$rc" -eq 0 ] || fail "board edit failed"
   drop_live_label "${THREAD_IDS[$LOADED_IDX]}" || true
@@ -727,10 +766,10 @@ sys.stdout.write("%d\tdata/%s/%s\n" % (int(newest[0]), task, rel))
 }
 
 # refresh_live_worker_artifact <index>: edit the live worker record when the
-# newest on-disk artifact pointer or mtime changed. Sets P_PROGRESS_EPOCH to
-# the newer of stored artifact_at and the local newest mtime. A relative path
-# with space or = is not stored as the artifact pointer; it still counts as
-# progress.
+# newest on-disk mtime is newer than stored artifact_at, or stored is empty.
+# Sets P_PROGRESS_EPOCH to the newer of stored artifact_at and the local
+# newest mtime. A relative path with space or = is not stored as the artifact
+# pointer; it still counts as progress.
 refresh_live_worker_artifact() {
   local idx=$1 newest epoch ptr iso rc=0 stored_epoch ptr_ok=0
   P_PROGRESS_EPOCH=$(epoch_of_iso "$P_ARTIFACT_AT" 2>/dev/null || true)
@@ -748,6 +787,9 @@ refresh_live_worker_artifact() {
     ptr_ok=1
   fi
   [ "$ptr_ok" = 1 ] || return 0
+  if [ -n "$stored_epoch" ] && [ "$epoch" -le "$stored_epoch" ]; then
+    return 0
+  fi
   iso=$(iso_of "$epoch")
   [ "$ptr" = "$P_ARTIFACT" ] && [ "$iso" = "$P_ARTIFACT_AT" ] && return 0
   P_ARTIFACT=$ptr
@@ -765,9 +807,6 @@ refresh_live_worker_artifact() {
     fi
     return 0
   fi
-  THREAD_REVS[idx]=$((THREAD_REVS[idx] + 1))
-  THREAD_ARTIFACT[idx]=$P_ARTIFACT
-  THREAD_ARTIFACT_AT[idx]=$P_ARTIFACT_AT
 }
 
 cmd_check() {
@@ -786,6 +825,9 @@ cmd_check() {
           if [ -z "${P_PROGRESS_EPOCH:-}" ] || [ $((now - P_PROGRESS_EPOCH)) -ge "$stale_secs" ]; then
             print_dispatch_line STUCK
           fi
+          ;;
+        done|failed|superseded)
+          drop_live_label "${THREAD_IDS[$i]}" || true
           ;;
       esac
     fi

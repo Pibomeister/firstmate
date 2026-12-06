@@ -686,13 +686,20 @@ test_teardown_without_dispatch_record_holds_the_project_lock_through_fleet_sync(
 #!/usr/bin/env bash
 set -eu
 held=0
+meta=0
 for p in '$HOME_DIR'/state/.treehouse-project-*.lock; do
   [ -e "\$p" ] || continue
   if [ -d "\$p" ] && [ -f "\$p/pid" ]; then
     held=1
   fi
 done
-printf 'lock_held=%s\\n' "\$held" > '$HOME_DIR/fleet-sync.lock-state'
+for p in '$HOME_DIR'/state/.meta-*.lock; do
+  [ -e "\$p" ] || continue
+  if [ -d "\$p" ] && [ -f "\$p/pid" ]; then
+    meta=1
+  fi
+done
+printf 'lock_held=%s meta_held=%s\\n' "\$held" "\$meta" > '$HOME_DIR/fleet-sync.lock-state'
 exit 0
 SH
   chmod +x "$fake_root/bin/fm-fleet-sync.sh"
@@ -712,7 +719,8 @@ SH
   fi
   [ -f "$HOME_DIR/fleet-sync.lock-state" ] || fail "clone refresh did not run: $(cat "$HOME_DIR/teardown.err")"
   held=$(cat "$HOME_DIR/fleet-sync.lock-state")
-  assert_equals "lock_held=1" "$held" "a non-opted-in teardown must hold the project lock through clone refresh"
+  assert_equals "lock_held=1 meta_held=0" "$held" \
+    "a non-opted-in teardown must release the task lock before clone refresh and hold the project lock through it"
   pass "a non-opted-in teardown holds the project lock through clone refresh"
 }
 
