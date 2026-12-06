@@ -52,8 +52,10 @@
 #   quotaSemantics.status is partial, attention is present and not an array,
 #   a non-object attention entry, any attention entry on a needed provider
 #   (why=attention, or why=stale|headroom_unknown|auth_required when the
-#   kind is one of those), an attention entry with no provider, detail
-#   contains keychain_prompt_required, a needed provider row is missing,
+#   kind is one of those), an attention entry with no provider or whose
+#   provider is not a canonical lowercase provider id from the snapshot,
+#   detail contains keychain_prompt_required, a needed provider row is
+#   missing,
 #   the snapshot is malformed, a notSetUp field is present and not a
 #   boolean, dwell has not elapsed, setupSinceEpoch is omitted
 #   (why=dwell-unknown), remaining sits between switch-away and switch-back,
@@ -61,11 +63,14 @@
 #   resetStaySeconds (this bound applies to every switch; exhausted_now
 #   skips a future reset-soon stay but a passed reset still stays), from
 #   is "-", any
-#   applicable known row's resetsAt is unparsable (including absent, null,
-#   the string unknown, or a non-string) unless that row's runway is
-#   exhausted_now, scenario is unknown (why=unknown-scenario), or
+#   applicable known row has no collectible reset or any collected reset
+#   is unparsable (including absent, null, the string unknown, a
+#   non-string, or a named window id with no matching window) unless that
+#   row's runway is exhausted_now, scenario is unknown (why=unknown-scenario), or
 #   claude-out has no AGY Gemini-scoped headroom above switchAwayPercent.
-#   Gemini and Claude resets are not read from provider windows.
+#   Collectible resets are the row resetsAt, runway.resetsAt, and
+#   windows[].resetsAt for each window id in boundedBy, limitingWindowIds,
+#   or runway.limitingWindowId. Unnamed windows are not a fallback.
 #   generatedAt missing, unparsable, older
 #   than maxSnapshotAgeSeconds (default 900), or more than 60 seconds ahead
 #   of now stays why=stale-snapshot. A wanted target of "-" stays
@@ -110,8 +115,9 @@
 # agy|claude|codex|droid|cursor|muse|opencode|grok|kimi|pi|pi-signed|omp|gemini
 # is unresolved. Without a resolvable harness or lane, recommend prints
 # warn seat=… why=client-seat-no-harness and treats that seat as matching
-# every target. The command never infers client status from paths, pane
-# text, or /status.
+# every target. When any client seat exists, a personal target that fails
+# that same resolvable-lane rule stays why=client-seat.
+# The command never infers client status from paths, pane text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
 # This header owns flags, the live read, the printed line, the classifier,
@@ -378,10 +384,12 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def agy_row:
     quota_row($snap; "agy"; "") as $p |
     if set_up_row($p) then $p else null end;
+  def attach_windows($p):
+    . + {windows: ($p.windows // [])};
   def gemini_rows:
     agy_row as $p |
     if $p == null then []
-    else quota_applicable($p; "gemini-4-neon-high")
+    else [quota_applicable($p; "gemini-4-neon-high")[] | attach_windows($p)]
     end;
   def gemini_pct:
     ([gemini_rows[] |
@@ -392,7 +400,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def claude_rows:
     [$snap.providers[]? | select(.provider == "claude" and set_up_row(.))];
   def claude_avail:
-    [claude_rows[] | quota_applicable(.; "default")[]];
+    [claude_rows[] | . as $p | quota_applicable($p; "default")[] | attach_windows($p)];
   def claude_out:
     (claude_rows | length) > 0 and
     all(claude_rows[];
@@ -478,11 +486,15 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     (.notSetUp == true | not) and ((.provider as $p | ($need | index($p))) != null);
   def relevant_providers:
     [$snap.providers[]? | select(provider_needed)];
+  def snap_provider_ids:
+    [$snap.providers[]? | .provider | select(type == "string" and . != "")];
   def relevant_attention:
     needed_providers as $need |
+    snap_provider_ids as $ids |
     [att_entries[] |
       select(type == "object" and
         ((.provider | type) != "string" or .provider == "" or
+         ((.provider as $p | ($ids | index($p)) == null)) or
          ((.provider as $p | ($need | index($p))) != null)))];
   def notsetup_typed:
     all($snap.providers[]?;
@@ -525,17 +537,22 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     client_harness_of($ent) as $h |
     (($ent.value.model // "") | if type == "string" then . else "" end) as $m |
     if $h == "" then "" else pair($h; $m) end;
+  def has_client_seat:
+    any($cfg.seats | to_entries[]?; (.value.kind // "") == "client");
   def target_client_blocks($target):
     want_parts($target) as $t |
     ($t.h != "" and $t.h != "-") and
-    any($cfg.seats | to_entries[]?;
-      ((.value.kind // "") == "client") and
-      (client_want(.) as $cw |
-        if $cw == "" or (client_lane_ok($cw) | not) then true
-        else
-          want_parts($cw) as $c |
-          ($c.h == $t.h or account_id($cw) == account_id($target))
-        end));
+    (
+      any($cfg.seats | to_entries[]?;
+        ((.value.kind // "") == "client") and
+        (client_want(.) as $cw |
+          if $cw == "" or (client_lane_ok($cw) | not) then true
+          else
+            want_parts($cw) as $c |
+            ($c.h == $t.h or account_id($cw) == account_id($target))
+          end))
+      or (has_client_seat and (client_lane_ok($target) | not))
+    );
   def client_blocks($seat; $target):
     seat_client_blocks($seat) or target_client_blocks($target);
   def dwell_known:
@@ -551,11 +568,24 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     if $sc == "gemini-fresh" then [gemini_rows[] | select(.status == "known")]
     elif $sc == "claude-out" then [claude_avail[] | select(.status == "known")]
     else [] end;
-  def row_reset($r):
-    if ($r | has("resetsAt")) then $r.resetsAt
-    elif (($r.runway | type) == "object") and ($r.runway | has("resetsAt")) then
-      $r.runway.resetsAt
-    else null end;
+  def named_window_ids($r):
+    [
+      (if ($r.boundedBy | type) == "array" then $r.boundedBy[] else empty end),
+      (if ($r.limitingWindowIds | type) == "array" then $r.limitingWindowIds[] else empty end),
+      (if (($r.runway | type) == "object") then $r.runway.limitingWindowId else empty end)
+    ] | map(select(type == "string" and . != "")) | unique;
+  def collected_resets($r):
+    named_window_ids($r) as $ids |
+    [
+      (if ($r | has("resetsAt")) then $r.resetsAt else empty end),
+      (if (($r.runway | type) == "object") and ($r.runway | has("resetsAt")) then
+         $r.runway.resetsAt else empty end),
+      ($ids[] as $id |
+        ([$r.windows[]? | select((.id // "") == $id)] | first) as $w |
+        if $w == null then null
+        elif ($w | has("resetsAt")) then $w.resetsAt
+        else null end)
+    ];
   def row_runway($r):
     $r.runway.status // "";
   def reset_unparsable($raw; $runway):
@@ -567,10 +597,15 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     end;
   def any_reset_unparsable($sc):
     any(known_limit_rows($sc)[];
-      reset_unparsable(row_reset(.); row_runway(.)));
+      collected_resets(.) as $vals |
+      row_runway(.) as $rw |
+      if ($vals | length) == 0 then reset_unparsable(null; $rw)
+      else any($vals[]; reset_unparsable(.; $rw)) end);
   def any_reset_soon($sc):
     any(known_limit_rows($sc)[];
-      reset_stay(epoch(row_reset(.)); row_runway(.)));
+      row_runway(.) as $rw |
+      any(collected_resets(.)[];
+        reset_stay(epoch(if type == "string" then . else null end); $rw)));
   def usable_row($r; $model):
     $r != null and
     (($r.state | type) == "object") and

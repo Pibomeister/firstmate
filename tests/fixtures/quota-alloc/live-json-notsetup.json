@@ -13,13 +13,25 @@
             "scope": "model:gemini",
             "status": "known",
             "effectivePercentRemaining": 95,
+            "boundedBy": ["five_hour"],
+            "limitingWindowIds": ["five_hour"],
             "selection": { "spendPriority": 0.95 },
-            "runway": { "status": "through_reset", "resetsAt": "2030-01-01T12:00:00Z" },
-            "resetsAt": "2030-01-01T12:00:00Z"
+            "runway": {
+              "status": "through_reset",
+              "usableRunwaySeconds": 43200,
+              "limitingWindowId": "five_hour"
+            }
           }
         ]
       },
-      "windows": []
+      "windows": [
+        {
+          "id": "five_hour",
+          "kind": "five_hour",
+          "percentRemaining": 95,
+          "resetsAt": "2030-01-01T12:00:00Z"
+        }
+      ]
     },
     {
       "provider": "claude",

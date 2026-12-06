@@ -918,10 +918,11 @@ test_toon_attention_stale_or_keychain_stays() {
   cat > "$TMP_ROOT/toon-att/stale.toon" <<'TOON'
 bin: quota-axi
 generatedAt: "2030-01-01T00:00:00Z"
-quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+quota[4]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
   agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
   claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
   codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+  cursor,all_models,90,0.9,through_reset,high,auto_usage,2030-01-02T00:00:00Z
 exhaustion[0]:
 attention[1]{provider,scope,kind,detail,remedy}:
   cursor,all,stale,cached,refresh
@@ -2805,6 +2806,168 @@ test_exhausted_gemini_is_not_fresh() {
   pass "an exhausted Gemini row is not gemini-fresh"
 }
 
+# Real quota-axi --json shape: no row resetsAt. The reset lives on the named window.
+bound_row() {  # <provider> <pct> <scope> <runway> <window-id> <reset>
+  jq -cn --arg p "$1" --argjson pct "$2" --arg scope "$3" --arg runway "$4" \
+    --arg wid "$5" --arg reset "$6" '{
+      provider: $p,
+      state: {status: "fresh", stale: false},
+      windows: [{id: $wid, kind: $wid, percentRemaining: $pct, resetsAt: $reset}],
+      quotaSemantics: {status: "known", effectiveAvailability: [{
+        scope: $scope, status: "known",
+        effectivePercentRemaining: $pct,
+        boundedBy: [$wid],
+        limitingWindowIds: [$wid],
+        selection: {spendPriority: ($pct / 100)},
+        runway: {status: $runway, limitingWindowId: $wid,
+          usableRunwaySeconds: (if $runway == "exhausted_now" then 0 else 43200 end)}
+      }]}
+    }'
+}
+
+test_window_bound_resets_are_judged() {
+  local home out rc=0
+  home="$TMP_ROOT/win-bind/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/win-bind/passed.json" \
+    "$(bound_row claude 0 all_models exhausted_now seven_day 2029-12-31T23:59:00Z)" \
+    "$(bound_row agy 20 model:gemini through_reset five_hour 2030-01-06T00:00:00Z)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/win-bind/passed.json") || rc=$?
+  expect_code 0 "$rc" "claude seven_day passed reset: $out"
+  assert_contains "$out" "scenario=claude-out" "Claude exhausted_now still classifies claude-out"
+  assert_contains "$out" "why=reset-soon" \
+    "a seven_day window reset 60 seconds before now stays reset-soon"
+  assert_not_contains "$out" "action=switch" \
+    "claude-out with a passed seven_day window reset never switches"
+  rc=0
+  write_snap "$TMP_ROOT/win-bind/far.json" \
+    "$(bound_row agy 95 model:gemini through_reset five_hour 2030-01-06T00:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/win-bind/far.json") || rc=$?
+  expect_code 0 "$rc" "gemini window in 5 days: $out"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "a Gemini row at 95 limited by a window resetting in 5 days switches"
+  rc=0
+  write_snap "$TMP_ROOT/win-bind/soon.json" \
+    "$(bound_row agy 95 model:gemini through_reset five_hour 2030-01-01T00:10:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/win-bind/soon.json") || rc=$?
+  expect_code 0 "$rc" "gemini window in 10 min: $out"
+  assert_contains "$out" "why=reset-soon" "a binding window resetting in 10 minutes stays reset-soon"
+  assert_not_contains "$out" "action=switch" "a binding window resetting in 10 minutes never switches"
+  rc=0
+  write_snap "$TMP_ROOT/win-bind/missing.json" \
+    "$(jq -cn '{
+      provider: "agy",
+      state: {status: "fresh", stale: false},
+      windows: [{id: "five_hour", kind: "five_hour",
+        percentRemaining: 95, resetsAt: "2030-01-06T00:00:00Z"}],
+      quotaSemantics: {status: "known", effectiveAvailability: [{
+        scope: "model:gemini", status: "known",
+        effectivePercentRemaining: 95,
+        boundedBy: ["seven_day"],
+        limitingWindowIds: ["seven_day"],
+        selection: {spendPriority: 0.95},
+        runway: {status: "through_reset", limitingWindowId: "seven_day"}
+      }]}
+    }')" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/win-bind/missing.json") || rc=$?
+  expect_code 0 "$rc" "named window missing: $out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "a named seven_day window with no matching window is unparsable"
+  assert_not_contains "$out" "action=switch" "a named missing window never switches"
+  pass "binding-window resets are judged from the real JSON shape"
+}
+
+test_unresolved_personal_target_blocks_when_client_exists() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/pers-unres/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "client-home": {kind: "client", harness: "cursor"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/pers-unres/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)" \
+    "$(provider cursor 80)" \
+    "$(provider pi 80)"
+  set_worker() {  # harness model
+    jq --arg h "$1" --arg m "$2" '
+      .rules |= map(if (.why | tostring | startswith("quota-alloc:gemini-fresh")) then
+        .use = [{harness: $h} + (if $m == "" then {} else {model: $m} end)]
+      else . end)' \
+      "$home/config/crew-dispatch.json" > "$home/config/crew-dispatch.json.tmp"
+    mv "$home/config/crew-dispatch.json.tmp" "$home/config/crew-dispatch.json"
+  }
+  set_worker pi ""
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/pers-unres/snap.json") || rc=$?
+  expect_code 0 "$rc" "personal bare pi: $out"
+  assert_contains "$out" "seat=worker" "bare pi still prints the worker"
+  assert_contains "$out" "why=client-seat" "bare pi personal target stays client-seat"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "bare pi personal worker never switches"
+  rc=0
+  set_worker pi gpt-6
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/pers-unres/snap.json") || rc=$?
+  expect_code 0 "$rc" "personal pi:gpt-6: $out"
+  assert_contains "$out" "why=client-seat" "pi:gpt-6 with no lane stays client-seat"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "pi:gpt-6 personal worker never switches"
+  rc=0
+  set_worker omp ""
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/pers-unres/snap.json") || rc=$?
+  expect_code 0 "$rc" "personal bare omp: $out"
+  assert_contains "$out" "why=client-seat" "bare omp personal target stays client-seat"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "bare omp personal worker never switches"
+  rc=0
+  set_worker omp "other/x"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/pers-unres/snap.json") || rc=$?
+  expect_code 0 "$rc" "personal omp:other/x: $out"
+  assert_contains "$out" "why=client-seat" "omp:other/x personal target stays client-seat"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "omp:other/x personal worker never switches"
+  pass "an unresolved personal target blocks when any client seat exists"
+}
+
+test_noncanonical_attention_provider_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/att-canon/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/att-canon/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.attention = [{provider:"AGY",kind:"stale",scope:"gemini",detail:"x",remedy:"y"}]' \
+    "$TMP_ROOT/att-canon/snap.json" > "$TMP_ROOT/att-canon/snap.json.tmp"
+  mv "$TMP_ROOT/att-canon/snap.json.tmp" "$TMP_ROOT/att-canon/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/att-canon/snap.json") || rc=$?
+  expect_code 0 "$rc" "attention provider AGY: $out"
+  assert_contains "$out" "why=stale" "provider AGY is unattributed and stays why=stale"
+  assert_not_contains "$out" "action=switch" "provider AGY never switches"
+  rc=0
+  jq '.attention = [{provider:"gemini",kind:"stale",scope:"gemini",detail:"x",remedy:"y"}]' \
+    "$TMP_ROOT/att-canon/snap.json" > "$TMP_ROOT/att-canon/snap.json.tmp"
+  mv "$TMP_ROOT/att-canon/snap.json.tmp" "$TMP_ROOT/att-canon/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/att-canon/snap.json") || rc=$?
+  expect_code 0 "$rc" "attention provider gemini: $out"
+  assert_contains "$out" "why=stale" "provider gemini alias is unattributed and stays why=stale"
+  assert_not_contains "$out" "action=switch" "provider gemini alias never switches"
+  pass "a non-canonical attention provider stays as unattributed"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -2898,4 +3061,7 @@ fm_test_run \
   test_every_applicable_reset_is_judged \
   test_unattributed_attention_stays \
   test_passed_reset_stays \
-  test_exhausted_gemini_is_not_fresh
+  test_exhausted_gemini_is_not_fresh \
+  test_window_bound_resets_are_judged \
+  test_unresolved_personal_target_blocks_when_client_exists \
+  test_noncanonical_attention_provider_stays
