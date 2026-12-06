@@ -1375,14 +1375,15 @@ test_pi_codex_native_blocked_by_client_codex() {
   write_snap "$TMP_ROOT/pi-codex/snap.json" \
     "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
     "$(provider claude 40)" \
-    "$(provider codex 80)"
+    "$(provider codex 80)" \
+    "$(provider pi 80)"
   out=$(run_rec "$home" --snapshot "$TMP_ROOT/pi-codex/snap.json") || rc=$?
   expect_code 0 "$rc" "pi codex-native vs client Codex: $out"
-  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=missing-provider" \
-    "pi:codex-native looks up the pi provider, not Codex"
-  assert_not_contains "$out" "why=client-seat" \
-    "a client Codex seat does not block a pi target"
-  pass "pi:codex-native looks up the pi provider and a client Codex seat does not block it"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "client Codex and pi:codex-native share the Codex account lane"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "a pi:codex-native worker target never switches onto a client Codex lane"
+  pass "client Codex blocks a pi:codex-native worker target"
 }
 
 test_dispatch_dash_and_client_harness_case() {
@@ -1538,9 +1539,11 @@ test_client_pi_codex_native_blocks_codex() {
     "$(provider codex 80)"
   out=$(run_rec "$home" --snapshot "$TMP_ROOT/client-pi-model/snap.json") || rc=$?
   expect_code 0 "$rc" "client pi:codex-native vs Codex: $out"
-  assert_contains "$out" "seat=worker scenario=gemini-fresh action=switch from=droid:glm-5.3-flash to=codex:gpt-6.2-sol" \
-    "client pi plus a codex-native model does not block a Codex target"
-  pass "client pi plus model codex-native does not block a Codex target"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "client pi plus a codex-native model blocks a Codex target"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "a Codex worker target never switches onto a client pi Codex-native lane"
+  pass "client pi plus model codex-native blocks a Codex target"
 }
 
 test_trailing_newline_tokens_fail() {
@@ -2061,7 +2064,8 @@ test_fm_now_zero_and_non_digit() {
     FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW=0 \
     "$TOOL" recommend --snapshot "$TMP_ROOT/now-zero/snap.json" 2>&1) || rc=$?
   expect_code 0 "$rc" "FM_NOW=0: $out"
-  assert_contains "$out" "seat=captain" "FM_NOW=0 still prints seats"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=stay" \
+    "FM_NOW=0 still classifies a scenario and action"
   rc=0
   out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
     FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW=12abc \
@@ -2155,6 +2159,196 @@ test_project_flag_is_unknown_option() {
   pass "--project is an unknown option"
 }
 
+test_omp_unresolved_lane_blocks() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/omp-bare/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "omp-home": {kind: "client", harness: "omp"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/omp-bare/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/omp-bare/snap.json") || rc=$?
+  expect_code 0 "$rc" "bare client omp: $out"
+  assert_contains "$out" "warn seat=omp-home why=client-seat-no-harness" \
+    "bare client omp is flagged as an unresolved lane"
+  assert_contains "$out" "why=client-seat" "bare client omp blocks every target"
+  assert_not_contains "$out" "action=switch" "bare client omp never switches"
+  rc=0
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "omp-home": {kind: "client", harness: "omp", model: "anthropic/claude-opus"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/omp-bare/snap.json") || rc=$?
+  expect_code 0 "$rc" "client omp anthropic prefix: $out"
+  assert_contains "$out" "warn seat=omp-home why=client-seat-no-harness" \
+    "omp anthropic/claude-opus is flagged as an unresolved lane"
+  assert_not_contains "$out" "action=switch" "omp anthropic/claude-opus never switches"
+  rc=0
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "omp-home": {kind: "client", harness: "omp", model: "other/x"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/omp-bare/snap.json") || rc=$?
+  expect_code 0 "$rc" "client omp other/x: $out"
+  assert_contains "$out" "warn seat=omp-home why=client-seat-no-harness" \
+    "omp other/x is flagged as an unresolved lane"
+  assert_not_contains "$out" "action=switch" "omp other/x never switches"
+  pass "an unresolved client omp lane warns and blocks every target"
+}
+
+test_nested_agy_attention_without_provider_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/nested-att/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/nested-att/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.providers |= map(if .provider == "agy" then
+        .attention = [{kind: "stale", scope: "gemini", detail: "cached", remedy: "refresh"}]
+      else . end)' \
+    "$TMP_ROOT/nested-att/snap.json" > "$TMP_ROOT/nested-att/snap.json.tmp"
+  mv "$TMP_ROOT/nested-att/snap.json.tmp" "$TMP_ROOT/nested-att/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/nested-att/snap.json") || rc=$?
+  expect_code 0 "$rc" "nested agy attention without provider: $out"
+  assert_contains "$out" "why=stale" "nested agy attention without provider stays why=stale"
+  assert_not_contains "$out" "action=switch" "nested agy attention without provider never switches"
+  pass "agy nested attention without provider stays why=stale"
+}
+
+test_notsetup_agy_and_claude_do_not_classify() {
+  local home out rc=0
+  home="$TMP_ROOT/ns-agy/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/ns-agy/snap.json" \
+    "$(provider agy 95 stale model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.providers |= map(if .provider == "agy" then .notSetUp = true else . end)' \
+    "$TMP_ROOT/ns-agy/snap.json" > "$TMP_ROOT/ns-agy/snap.json.tmp"
+  mv "$TMP_ROOT/ns-agy/snap.json.tmp" "$TMP_ROOT/ns-agy/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/ns-agy/snap.json") || rc=$?
+  expect_code 0 "$rc" "agy notSetUp stale Gemini 95: $out"
+  assert_not_contains "$out" "scenario=gemini-fresh" \
+    "a notSetUp agy Gemini 95 row does not classify gemini-fresh"
+  assert_not_contains "$out" "action=switch" "a notSetUp agy Gemini 95 row never switches"
+  rc=0
+  home="$TMP_ROOT/ns-claude/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/ns-claude/snap.json" \
+    "$(provider agy 3 "" model:gemini projected_exhaustion)" \
+    "$(provider claude 0 stale all_models exhausted_now)" \
+    "$(provider codex 49)"
+  jq '.providers |= map(if .provider == "claude" then .notSetUp = true else . end)' \
+    "$TMP_ROOT/ns-claude/snap.json" > "$TMP_ROOT/ns-claude/snap.json.tmp"
+  mv "$TMP_ROOT/ns-claude/snap.json.tmp" "$TMP_ROOT/ns-claude/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/ns-claude/snap.json") || rc=$?
+  expect_code 0 "$rc" "claude notSetUp stale 0: $out"
+  assert_not_contains "$out" "scenario=claude-out" \
+    "a notSetUp Claude 0 percent row does not classify claude-out"
+  assert_not_contains "$out" "action=switch" "a notSetUp Claude 0 percent row never switches"
+  pass "notSetUp agy and claude rows count as absent for classification"
+}
+
+test_toon_attention_bad_identity_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/toon-agy-id/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-agy-id/snap.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  AGY,gemini,stale,cached,refresh
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-agy-id/snap.toon") || rc=$?
+  expect_code 0 "$rc" "TOON attention provider AGY: $out"
+  assert_contains "$out" "why=malformed" "TOON attention provider AGY is malformed"
+  assert_contains "$out" "action=stay" "TOON attention provider AGY stays"
+  assert_not_contains "$out" "action=switch" "TOON attention provider AGY never switches"
+  pass "a TOON attention provider that is not a lowercase identity stays malformed"
+}
+
+test_merge_review_harness_brackets_exit_2() {
+  local home out rc=0
+  home="$TMP_ROOT/mr-bracket/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  printf 'seat=anthropic:claude[x]:opus\n' > "$home/config/merge-review"
+  write_snap "$TMP_ROOT/mr-bracket/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/mr-bracket/snap.json") || rc=$?
+  expect_code 2 "$rc" "merge-review harness with [: $out"
+  assert_not_contains "$out" "seat=" "merge-review harness with [ prints no seat line"
+  rc=0
+  printf 'seat=openai:agy]:gpt-5.5\n' > "$home/config/merge-review"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/mr-bracket/snap.json") || rc=$?
+  expect_code 2 "$rc" "merge-review harness with ]: $out"
+  assert_not_contains "$out" "seat=" "merge-review harness with ] prints no seat line"
+  pass "merge-review harness tokens with brackets exit 2"
+}
+
+test_toon_missing_or_mismatched_exhaustion_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/toon-exh/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-exh/missing.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+attention[0]:
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-exh/missing.toon") || rc=$?
+  expect_code 0 "$rc" "TOON missing exhaustion: $out"
+  assert_contains "$out" "why=malformed" "a missing TOON exhaustion header is malformed"
+  assert_contains "$out" "action=stay" "a missing TOON exhaustion header stays"
+  assert_not_contains "$out" "action=switch" "a missing TOON exhaustion header never switches"
+  rc=0
+  cat > "$TMP_ROOT/toon-exh/mismatch.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[2]{provider,scope,usableRunwaySeconds,projectedExhaustedAt,limitingWindowId}:
+attention[0]:
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-exh/mismatch.toon") || rc=$?
+  expect_code 0 "$rc" "TOON exhaustion count mismatch: $out"
+  assert_contains "$out" "why=malformed" "a TOON exhaustion count mismatch is malformed"
+  assert_contains "$out" "action=stay" "a TOON exhaustion count mismatch stays"
+  assert_not_contains "$out" "action=switch" "a TOON exhaustion count mismatch never switches"
+  pass "a missing or mismatched TOON exhaustion section stays malformed"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -2231,4 +2425,10 @@ fm_test_run \
   test_nel_failover_line_exits_2 \
   test_selected_and_seat_bracket_models \
   test_fm_now_zero_and_non_digit \
-  test_toon_percent_bounds_and_extra_attention_row
+  test_toon_percent_bounds_and_extra_attention_row \
+  test_omp_unresolved_lane_blocks \
+  test_nested_agy_attention_without_provider_stays \
+  test_notsetup_agy_and_claude_do_not_classify \
+  test_toon_attention_bad_identity_stays \
+  test_merge_review_harness_brackets_exit_2 \
+  test_toon_missing_or_mismatched_exhaustion_stays

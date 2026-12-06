@@ -2686,9 +2686,8 @@ This single-provider table is separate from the frozen legacy mapping used by `f
 
 See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a starting point to copy into local `config/crew-dispatch.json`; its Pi default declares the `claude` provider required for typed resolution of that Anthropic model.
 Quota setup scenarios reuse this file rather than a second profile schema.
-Copying `quota-alloc:*` example rules into the live file is an operator opt-in that changes dispatch.
-`bin/fm-quota-alloc.sh recommend` reads only this home's `config/crew-dispatch.json`.
-Secondmate inheritance is not applied.
+The `quota-alloc:*` opt-in contract is owned by the `bin/fm-quota-alloc.sh` header.
+Recommend reads this home's file and does not look at the primary's.
 
 **Validation and diagnostics**
 
@@ -3138,8 +3137,8 @@ It writes nothing.
 Copy [`docs/examples/quota-alloc.json`](examples/quota-alloc.json) into local `config/quota-alloc.json`.
 
 This section is the single owner of the canonical schema.
-`bin/fm-quota-alloc.sh` owns the live read, the printed line, and the classifier.
-The `quota-alloc:*` opt-in contract is owned under [Crew dispatch profiles](#crew-dispatch-profiles-configcrew-dispatchjson).
+`bin/fm-quota-alloc.sh` owns the live read, the printed line, the classifier, the `quota-alloc:*` opt-in contract, and the token and harness "-" rules.
+Recommend reads this home's file and does not look at the primary's.
 Captain successor values stay in [`config/supervisor-failover-candidates`](#supervisor-failover).
 Reviewer values stay in [`config/merge-review`](#merge-review-configmerge-review).
 Recommend may print those files' current values.
@@ -3170,8 +3169,8 @@ It does not edit them.
 | `maxSnapshotAgeSeconds` | number | 900 | no | >= 0 |
 | `seats` | object | none | yes | map of seat objects |
 | `seats.*.kind` | string | none | yes | `personal` or `client` |
-| `seats.*.harness` | string | omitted | no | `^[A-Za-z0-9._:/@+-]+\z`, not `-` |
-| `seats.*.model` | string | omitted | no | `^[A-Za-z0-9._:/@+[\]-]+\z`, including `[` and `]` |
+| `seats.*.harness` | string | omitted | no | see `bin/fm-quota-alloc.sh` header |
+| `seats.*.model` | string | omitted | no | see `bin/fm-quota-alloc.sh` header |
 
 The classifier, scenario table, stay-on-unknown list, client-seat rules, and live-read flags are owned by the `bin/fm-quota-alloc.sh` header.
 

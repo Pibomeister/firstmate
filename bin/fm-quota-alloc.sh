@@ -12,10 +12,11 @@
 #   seat=… scenario=… action=stay|switch from=… to=… why=… stale=…
 # `from` is the seat's current harness:model in config/quota-alloc.json.
 # `to` is the harness:model that scenario wants. Worker `to` values come from
-# config/crew-dispatch.json rules whose why equals quota-alloc:<id> or that
-# prefix plus a non-identifier delimiter, else the first-worked-case constants
-# in this header. Captain `to` is
-# agy:gemini-4-neon-high for gemini-fresh. Recommend may print every
+# this home's config/crew-dispatch.json rules whose why equals quota-alloc:<id>
+# or that prefix plus a non-identifier delimiter, else the first-worked-case
+# constants in the scenario table. Recommend does not read a primary home's
+# crew-dispatch.json. Copying quota-alloc:* rules into the live file is an
+# operator opt-in that changes dispatch. Recommend may print every
 # config/merge-review seat= value and the first
 # config/supervisor-failover-candidates line. It never edits those files.
 # A non-object crew-dispatch rule is invalid config and exits 2.
@@ -32,9 +33,10 @@
 #
 # Scenario table, first worked case:
 #   gemini-fresh  AGY gemini group remaining >= switchBackPercent on a fresh
-#                 row. Captains on agy gemini-4-neon-high. Workers on Codex
-#                 gpt-6.2-sol, then Droid. Helper on Droid glm-5.3-flash.
-#                 Droid is crew and scout only.
+#                 row. Does not fall back to all_models. Captains on
+#                 agy:gemini-4-neon-high. Workers on Codex gpt-6.2-sol, then
+#                 Droid. Helper on Droid glm-5.3-flash. Droid is crew and
+#                 scout only.
 #   claude-out    Every Claude row's all_models remaining is 0 or
 #                 exhausted_now on fresh data, and gemini-fresh did not match.
 #                 Captains leave Claude only for AGY when Gemini remaining is
@@ -55,18 +57,17 @@
 #   every switch) and is not exhausted_now, from is "-", a limiting resetsAt
 #   is unparsable (including the string unknown or a non-string), scenario is
 #   unknown (why=unknown-scenario), or claude-out has no AGY Gemini-scoped
-#   headroom above switchAwayPercent. Gemini-fresh and the claude-out AGY
-#   check read only Gemini-scoped AGY rows. They do not fall back to
-#   all_models. generatedAt missing, unparsable, older than
-#   maxSnapshotAgeSeconds (default 900), or more than 60 seconds ahead of now
-#   stays why=stale-snapshot. A wanted target of "-" stays why=no-target. A
-#   target provider with any applicable known row at 0 percent or
-#   exhausted_now, or below the Cursor pool floor, stays why=exhausted-target.
-#   A switch target needs at least one known applicable row above 0 percent.
-# Freshness and attention are judged only on providers that matter for the
-# scenario and the seat targets: agy, claude, and each target's provider.
-# Rows with notSetUp exactly true are skipped. A needed provider that is
-# absent still stays via missing-provider.
+#   headroom above switchAwayPercent. generatedAt missing, unparsable, older
+#   than maxSnapshotAgeSeconds (default 900), or more than 60 seconds ahead
+#   of now stays why=stale-snapshot. A wanted target of "-" stays
+#   why=no-target. A target provider with any applicable known row at 0
+#   percent or exhausted_now, or below the Cursor pool floor, stays
+#   why=exhausted-target. A switch target needs at least one known applicable
+#   row above 0 percent.
+# Freshness, Gemini/Claude classification, and attention are judged only on
+# providers that matter for the scenario and the seat targets: agy, claude,
+# and each target's provider. Rows with notSetUp exactly true count as
+# absent. A needed provider that is absent still stays via missing-provider.
 # TOON input still synthesizes state.status=fresh. TOON staleness comes
 # only from attention rows. TOON generatedAt is taken from the preamble.
 # Section headers and declared row counts are parsed as
@@ -78,27 +79,31 @@
 #
 # Printed lines match the fixed key sequence
 # seat= scenario= action= from= to= why= stale= or warn seat= why=.
-# Printed values (seat keys, harness, model, merge-review seat value, first
-# supervisor-failover-candidates line, selected quota-alloc:* crew-dispatch
-# harness and model) match ^[A-Za-z0-9._:/@+[\]-]+\z. Otherwise exit 2 with
-# no output. Model tokens may include [ and ]. Harness tokens may not.
+#
+# Tokens. Seat keys, harness, model, merge-review seat value, first
+# supervisor-failover-candidates line, and selected quota-alloc:*
+# crew-dispatch harness and model match ^[A-Za-z0-9._:/@+[\]-]+\z.
+# Model tokens may include [ and ]. Harness tokens may not. Harness "-" is
+# invalid config. Otherwise exit 2 with no output.
 #
 # Client seats. The seats map is the only client tag. A kind=client captain,
 # worker, or helper never gets a switch recommendation. Personal captain,
-# worker, and helper never switch onto a client seat's harness or provider
-# lane. A personal target is blocked when its harness equals the client's
-# literal harness, or when provider_of of the client harness:model equals
-# provider_of of the target. provider_of matches
-# fm_quota_provider_for_harness in bin/fm-quota-axi-lib.sh, and maps gemini
-# to agy because that function does not. A kind=client seat needs a
-# resolvable harness: the harness field, else a map key that is a harness
-# name. Harness "-" is invalid config. Without a resolvable harness,
-# recommend prints warn seat=… why=client-seat-no-harness and treats that
-# seat as matching every target harness. The command never infers client
-# status from paths, pane text, or /status.
+# worker, and helper never switch onto a client seat's harness, provider, or
+# account lane. A personal target is blocked when its harness equals the
+# client's literal harness, when provider_of of the client harness:model
+# equals provider_of of the target, or when quota_lane of both is non-empty
+# and equal. provider_of matches fm_quota_provider_for_harness in
+# bin/fm-quota-axi-lib.sh, and maps gemini to agy because that function does
+# not. quota_lane is FM_QUOTA_ROW_JQ's. A kind=client seat needs a resolvable
+# harness: the harness field, else a map key that is a harness name. A client
+# omp seat needs openai-codex/* or claude-bridge/*. Without a resolvable
+# harness or lane, recommend prints warn seat=… why=client-seat-no-harness
+# and treats that seat as matching every target. The command never infers
+# client status from paths, pane text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
-# This header owns flags, the live read, the printed line, and the classifier.
+# This header owns flags, the live read, the printed line, the classifier,
+# the quota-alloc:* opt-in contract, and the token and harness "-" rules.
 #
 # Test seam: FM_TEST_SEAM=1 with FM_NOW fixes the clock (bin/fm-clock-lib.sh).
 # FM_NOW must be a canonical non-negative integer with no leading zeros.
@@ -199,7 +204,24 @@ alloc_toon_keep_fields() {
       map(decoded_row | keyed_row($k) + {
         scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
       });
+    def valid_attention_entries:
+      type == "array" and
+      all(.[];
+        type == "object" and
+        (.provider | type) == "string" and
+        (.provider | test("^[a-z0-9]+(-[a-z0-9]+)*$")) and
+        ((has("accountKey") | not) or
+         ((.accountKey | type) == "string" and (.accountKey | length) > 0 and ((.accountKey | test("\\s")) | not))) and
+        (.scope | type) == "string" and
+        (.scope | length) > 0 and
+        ((.scope | test("^\\s|\\s$")) | not) and
+        (.kind | type) == "string" and (.kind | length) > 0 and
+        (.detail | type) == "string" and (.detail | length) > 0 and
+        (.remedy | type) == "string" and (.remedy | length) > 0
+      );
     def snapshot($generatedAt; $k; $rows; $attention):
+      if ($attention | valid_attention_entries | not) then error("invalid attention identities")
+      else
       {
         generatedAt: $generatedAt,
         schemaVersion: (if $k == 1 then 6 else 5 end),
@@ -219,7 +241,8 @@ alloc_toon_keep_fields() {
             }
           }
         ))
-      };
+      }
+      end;
     (split("\n") | map(select(length > 0))) as $lines |
     ($lines | map(. == "quota[0]:" or . == "quota: []") | index(true)) as $zero_index |
     if $zero_index != null then
@@ -332,11 +355,17 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def att_list($a):
     if ($a | type) == "array" then $a[] else empty end;
   def att_entries:
-    [att_list($snap.attention), ($snap.providers[]? | att_list(.attention))];
+    [att_list($snap.attention),
+     ($snap.providers[]? | . as $p |
+       att_list($p.attention) |
+       if type == "object" then . + {provider: (.provider // $p.provider)} else . end)];
   def attention_bad($obj):
     ($obj | has("attention")) and (($obj.attention | type) != "array");
+  def set_up_row($p):
+    $p != null and ($p.notSetUp == true | not);
   def agy_row:
-    quota_row($snap; "agy"; "");
+    quota_row($snap; "agy"; "") as $p |
+    if set_up_row($p) then $p else null end;
   def gemini_rows:
     agy_row as $p |
     if $p == null then []
@@ -352,7 +381,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
       select((.kind // "") == "five_hour" or (.id // "") == "five_hour" or ((.id // "") | test("five_hour"))) |
       .resetsAt // empty] | first) // null;
   def claude_rows:
-    [$snap.providers[]? | select(.provider == "claude")];
+    [$snap.providers[]? | select(.provider == "claude" and set_up_row(.))];
   def claude_avail:
     [claude_rows[] | quota_applicable(.; "default")[]];
   def claude_reset_raw:
@@ -402,19 +431,26 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def known_harness($h):
     ($h | type) == "string" and $h != "" and
     ($h | test("^(agy|claude|codex|droid|cursor|muse|opencode|grok|kimi|pi|pi-signed|omp|gemini)$"));
-  def provider_of($want):
+  def want_parts($want):
     ($want | split(":")) as $parts |
-    ($parts[0] // "") as $h |
-    (($parts[1:] | join(":")) // "") as $m |
-    if $h == "omp" then
-      if ($m | startswith("openai-codex/")) then "codex"
-      elif ($m | startswith("claude-bridge/")) then "claude"
-      else $h end
-    elif $h == "muse" then "meta"
-    elif $h == "opencode" then "codex"
-    elif $h == "pi" or $h == "pi-signed" then "pi"
-    elif $h == "gemini" then "agy"
-    else $h end;
+    {h: ($parts[0] // ""), m: (($parts[1:] | join(":")) // "")};
+  def provider_of($want):
+    want_parts($want) as $w |
+    if $w.h == "omp" then
+      if ($w.m | startswith("openai-codex/")) then "codex"
+      elif ($w.m | startswith("claude-bridge/")) then "claude"
+      else $w.h end
+    elif $w.h == "muse" then "meta"
+    elif $w.h == "opencode" then "codex"
+    elif $w.h == "pi" or $w.h == "pi-signed" then "pi"
+    elif $w.h == "gemini" then "agy"
+    else $w.h end;
+  def client_lane_ok($want):
+    want_parts($want) as $w |
+    if $w.h == "" or $w.h == "-" then false
+    elif $w.h == "omp" then
+      ($w.m | startswith("openai-codex/")) or ($w.m | startswith("claude-bridge/"))
+    else true end;
   def needed_providers:
     (["agy", "claude"] +
      [provider_of(captain_for("gemini-fresh")),
@@ -472,15 +508,18 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     (($ent.value.model // "") | if type == "string" then . else "" end) as $m |
     if $h == "" then "" else pair($h; $m) end;
   def target_client_blocks($target):
-    ($target | split(":") | .[0]) as $th |
-    ($th != "" and $th != "-") and
+    want_parts($target) as $t |
+    ($t.h != "" and $t.h != "-") and
     any($cfg.seats | to_entries[]?;
       ((.value.kind // "") == "client") and
       (client_want(.) as $cw |
-        if $cw == "" then true
+        if $cw == "" or (client_lane_ok($cw) | not) then true
         else
-          (($cw | split(":") | .[0]) == $th or
-           provider_of($cw) == provider_of($target))
+          want_parts($cw) as $c |
+          ($c.h == $t.h or
+           provider_of($cw) == provider_of($target) or
+           ((quota_lane($c.h; $c.m) != "") and
+            (quota_lane($c.h; $c.m) == quota_lane($t.h; $t.m))))
         end));
   def client_blocks($seat; $target):
     seat_client_blocks($seat) or target_client_blocks($target);
@@ -597,7 +636,8 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
      else empty end);
   def warn_lines:
     ($cfg.seats | to_entries[]? |
-      select((.value.kind // "") == "client" and (client_harness_of(.) == "")) |
+      select((.value.kind // "") == "client" and
+        (client_harness_of(.) == "" or (client_lane_ok(client_want(.)) | not))) |
       "warn seat=\(.key) why=client-seat-no-harness");
   (($snap | type) == "object" and (($snap.providers | type) == "array")) as $ok |
   if ($ok | not) then
@@ -784,6 +824,13 @@ alloc_token_ok() {
   return 0
 }
 
+alloc_harness_ok() {
+  case "$1" in
+    ''|*[!A-Za-z0-9._:/@+-]*) return 1 ;;
+  esac
+  return 0
+}
+
 REVIEWERS=()
 if [ -e "$CONFIG/merge-review" ] || [ -L "$CONFIG/merge-review" ]; then
   [ -f "$CONFIG/merge-review" ] && [ ! -L "$CONFIG/merge-review" ] \
@@ -809,6 +856,7 @@ if [ -e "$CONFIG/merge-review" ] || [ -L "$CONFIG/merge-review" ]; then
         model=${rest#*:}
         model=${model%%:*}
         [ -n "$harness" ] && [ -n "$model" ] || die "invalid config/merge-review"
+        alloc_harness_ok "$harness" || die "invalid config/merge-review"
         pair="${harness}:${model}"
         alloc_token_ok "$pair" || die "invalid config/merge-review"
         REVIEWERS+=("$pair")
