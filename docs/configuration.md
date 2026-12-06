@@ -24,6 +24,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
+| Private bug-bot merge entrypoint | [Bug-bot merge gate](#bug-bot-merge-gate) |
 | Closing merged tasks without a supervisor turn | [Automatic closeout](#automatic-closeout-configauto-closeout) |
 | Letting a lane owner land its own approved pull request | [Self-landing](#self-landing-configself-land) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
@@ -1362,6 +1363,12 @@ Adding a task closes its open episode, and removing it starts a fresh eligibilit
 The skip list is honored only when this user owns it and no group or other user can write it.
 These checks guard against mistakes and other users, not against a worker running as the same user, which could also edit its own config; stage 1 has no action path for such a worker to reach.
 [`fm-hung-ladder.sh`'s header and help](../bin/fm-hung-ladder.sh) own every key, the tunables, the ledger fields, the sensors, and the state files.
+
+## Bug-bot merge gate
+
+The bot's private home calls the tracked [`bin/fm-merge-gate.sh`](../bin/fm-merge-gate.sh) directly rather than keeping another copy under `data/`.
+The script's header and `--help` own its private config, record, switch, optional `verification_proof` (AgentKit `runner-verifier-attestation` and/or `ak-gate.mjs check --evidence`), and refusal contract.
+Both config and switch are absent by default, so installing this script enables no live automatic merge.
 
 ## Merge review (config/merge-review)
 
