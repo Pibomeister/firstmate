@@ -54,6 +54,7 @@ done
 chmod +x "$STUB_DIR"/*
 ORCA_LOG="$TMP_ROOT/orca.log"; SIDE_LOG="$TMP_ROOT/side.log"
 TEST_HOME="$TMP_ROOT/home"; mkdir -p "$TEST_HOME"
+before=$(find "$TEST_HOME" | sort)  # taken before the first preview of any kind
 
 # preview <fixture-dir> <args...>: run the command against one fixture set.
 preview() {
@@ -217,7 +218,6 @@ pass "the policy binds host and bot in both modes and a mismatch is rejected bef
 
 # --- AC-4: the title+status-only contract, byte for byte --------------------------
 : > "$ORCA_LOG"
-before=$(find "$TEST_HOME" | sort)
 out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$P_TWO" --now "$NOW") || fail "two-item preview failed"
 expected="fm-orca-board plan: read-only preview. Nothing was written to the Board or to Orca.
 bot: Test Bot ($BOT_ID)  host: th  as of: $NOW
@@ -396,6 +396,10 @@ ALLOW_ORCA=1 refused "a uid that could forge a label" "malformed item list" "$OD
 BADVER=$(variant badversion)
 show_page "$(jq -c '.version = "REPORT-SECRET"' <<<"$ITEM21")" "$EV_SHORT" null > "$BADVER/show.21.first.json"
 ALLOW_ORCA=1 refused "a version that is not a number" "malformed item or event page" "$BADVER" plan --bot "Test Bot" --policy "$P_TWO"
+for version in -1 61.5; do
+  show_page "$(jq -c --argjson v "$version" '.version = $v' <<<"$ITEM21")" "$EV_SHORT" null > "$BADVER/show.21.first.json"
+  ALLOW_ORCA=1 refused "version $version" "malformed item or event page" "$BADVER" plan --bot "Test Bot" --policy "$P_TWO"
+done
 pass "a shared item number selects exactly one uid, and a uid or owner mismatch fails the run"
 
 # --- AC-10: repeatable output ------------------------------------------------------------

@@ -60,3 +60,57 @@ $(jq -r '.result.items[] | select(.question != null) | "\(.uid) \(.question.even
 EOF2
 printf '# items=%s open cards checked=%s\n' "$total" "$cards"
 pass "the preview reads every item of a live bot and reports each open card's ask event"
+
+# A two-item allowlist: the first item with an open card plus one other item.
+# The card item's question lines must equal what Orca's own card and ask event
+# say, derived here from `item show` without the preview. Item text is compared
+# but never printed.
+card_n=$(jq -r '[.result.items[] | select((.question.decisions // []) | length > 0)][0].number // empty' "$TMP_ROOT/list.json")
+card_uid=$(jq -r '[.result.items[] | select((.question.decisions // []) | length > 0)][0].uid // empty' "$TMP_ROOT/list.json")
+other_uid=$(jq -r --arg u "$card_uid" '[.result.items[] | select(.uid != $u)][0].uid // empty' "$TMP_ROOT/list.json")
+if [ -z "$card_uid" ] || [ -z "$other_uid" ]; then
+  [ "${FM_ORCA_BOARD_LIVE:-}" != 1 ] || fail "the bot has no open card plus a second item, so the allowlist check would check nothing"
+  printf 'skip: live: the bot has no open card plus a second item to compare\n'
+  exit 0
+fi
+printf 'host = live\nbot = %s\nbot_id = %s\nmode = allowlist\nitems = live.%s, live.%s\nfields = status, question\n' \
+  "$BOT" "$bot_id" "$card_uid" "$other_uid" > "$TMP_ROOT/policy-two"
+"$ROOT/bin/fm-orca-board.sh" plan --bot "$BOT" --policy "$TMP_ROOT/policy-two" --now 2026-01-02T03:04:05Z > "$TMP_ROOT/two.out" \
+  || fail "the two-item preview failed against the live Orca"
+assert_equals "$(printf 'item live.%s\nitem live.%s\n' "$card_uid" "$other_uid" | sort)" "$(grep '^item ' "$TMP_ROOT/two.out" | sort)" \
+  "a two-item allowlist renders exactly those two items"
+
+: > "$TMP_ROOT/events.ndjson"
+cursor=; pages=0; ask_page=none
+while :; do
+  pages=$((pages + 1))
+  [ "$pages" -le 200 ] || fail "the item's event history did not end"
+  if [ -z "$cursor" ]; then
+    orca bot item show "$card_n" --json > "$TMP_ROOT/page.json" 2>/dev/null || fail "orca bot item show failed"
+    cp "$TMP_ROOT/page.json" "$TMP_ROOT/first.json"
+  else
+    orca bot item show "$card_n" --json --after "$cursor" > "$TMP_ROOT/page.json" 2>/dev/null || fail "orca bot item show --after failed"
+  fi
+  if jq -e --slurpfile first "$TMP_ROOT/first.json" 'any(.result.events[]; .id == $first[0].result.item.question.eventId)' "$TMP_ROOT/page.json" >/dev/null; then
+    ask_page=$pages
+  fi
+  jq -c '.result.events[]' "$TMP_ROOT/page.json" >> "$TMP_ROOT/events.ndjson"
+  cursor=$(jq -r '.result.nextCursor // empty' "$TMP_ROOT/page.json")
+  [ -n "$cursor" ] || break
+done
+jq -rs --slurpfile first "$TMP_ROOT/first.json" '
+  $first[0].result.item.question as $card
+  | ([.[] | select(.id == $card.eventId) | .data.ask.questions?][0] // []) as $asked
+  | $card.decisions[] | . as $d
+  | [$asked | to_entries[] | select(.value.prompt == $d.question) | .key] as $at
+  | (if ($at | length) == 1 then "q\($at[0])" else "q?" end)
+    + ": " + ($d.question | gsub("[\\p{Cc}\\p{Cf}\\s]+"; " ") | sub("^ "; "") | sub(" $"; ""))' \
+  "$TMP_ROOT/events.ndjson" > "$TMP_ROOT/expected-questions"
+awk -v k="item live.$card_uid" '$0 == k {on = 1; next} /^item / {on = 0} on && /^  q[0-9?]+: / {sub(/^  /, ""); print}' \
+  "$TMP_ROOT/two.out" > "$TMP_ROOT/actual-questions"
+[ -s "$TMP_ROOT/expected-questions" ] || fail "Orca's card for the item carries no question to compare"
+cmp -s "$TMP_ROOT/expected-questions" "$TMP_ROOT/actual-questions" \
+  || fail "the card item's question lines differ from Orca's own card and ask event (text withheld)"
+printf '# card item: questions compared=%s event pages=%s ask event on page %s\n' \
+  "$(wc -l < "$TMP_ROOT/expected-questions" | tr -d ' ')" "$pages" "$ask_page"
+pass "a two-item allowlist renders exactly those items and the open question matches Orca's card"
