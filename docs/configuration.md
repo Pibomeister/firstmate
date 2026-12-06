@@ -3834,6 +3834,9 @@ The hourly check needs a self-hosted board (`bin/fm-dispatch-record.sh` owns the
 Finish outcome text is posted to the shared board, so it must not hold secrets.
 A parked finish leaves that record live with a `parked=1` label; it never maps to board failed.
 
+`bin/fm-orca-board.sh plan` is a read-only preview of what a later Orca-to-Board bridge would propose: it reads one bot's Orca items and prints the proposed root, labels, and operation for each item a required local disclosure policy opts in.
+It never calls the board, never writes to Orca, and keeps no state; its header owns the policy format, the field contract, and exit codes.
+
 **Capture and publish results**
 
 This section is the single owner of the runner's operating contract.
