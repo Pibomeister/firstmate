@@ -24,8 +24,7 @@
     },
     "acme-home": {
       "kind": "client",
-      "harness": "cursor",
-      "projects": ["<project-id>"]
+      "harness": "cursor"
     }
   }
 }

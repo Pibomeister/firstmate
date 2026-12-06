@@ -3138,11 +3138,11 @@ Copy [`docs/examples/quota-alloc.json`](examples/quota-alloc.json) into local `c
 
 This section is the single owner of the canonical schema.
 `bin/fm-quota-alloc.sh` owns the live read, the printed line, and the classifier.
-Worker profile arrays for each scenario live in `config/crew-dispatch.json` using the existing rule shape.
-Copy the `quota-alloc:*` example from [`docs/examples/crew-dispatch.quota-alloc.json`](examples/crew-dispatch.quota-alloc.json) beside the ordinary crew-dispatch example.
-Merging those rules into the live `config/crew-dispatch.json` adds real `when` rules the dispatch resolver can match.
-That merge is an operator opt-in that changes dispatch.
-`bin/fm-quota-alloc.sh recommend` still reads those `quota-alloc:<id>` worker lists; the script header owns the match.
+Worker lists come from `quota-alloc:<id>` rules in this home's `config/crew-dispatch.json`.
+The `quota-alloc:*` opt-in merge is owned under [Crew dispatch profiles](#crew-dispatch-profiles-configcrew-dispatchjson).
+`bin/fm-quota-alloc.sh recommend` reads only this home's `config/crew-dispatch.json`.
+Secondmate inheritance is not applied.
+The script header owns the match.
 The resolver does not know the scenario from that prefix.
 Captain successor values stay in [`config/supervisor-failover-candidates`](#supervisor-failover).
 Reviewer values stay in [`config/merge-review`](#merge-review-configmerge-review).
@@ -3159,7 +3159,7 @@ It does not edit them.
     "captain": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
     "worker": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
     "helper": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
-    "acme-home": { "kind": "client", "harness": "cursor", "projects": ["<project-id>"] }
+    "acme-home": { "kind": "client", "harness": "cursor" }
   }
 }
 ```
@@ -3173,17 +3173,14 @@ It does not edit them.
 | `setupSinceEpoch` | number | omitted | no | Unix epoch |
 | `maxSnapshotAgeSeconds` | number | 900 | no | >= 0 |
 | `seats` | object | none | yes | map of seat objects |
+| `seats.*.kind` | string | none | yes | `personal` or `client` |
 
-`switchAwayPercent` and `switchBackPercent` are percents from 0 to 100, and the away value must be less than the back value.
-Optional `harness` and `model` values must match `^[A-Za-z0-9._:/@+-]+$`.
+Optional `harness` and `model` values must match `^[A-Za-z0-9._:/@+[\]-]+\z`.
 A `kind=client` seat requires a resolvable `harness`: the `harness` field, else a map key that is a harness name.
 A client `harness` is lowercase with no surrounding whitespace.
-A `kind=client` seat always stays with `why=client-seat`.
-Optional `seats.*.projects` must be an array of strings.
-A string there is invalid config.
+A client seat never gets a switch recommendation.
 
 The classifier, scenario table, stay-on-unknown list, client-seat rules, and live-read flags are owned by the `bin/fm-quota-alloc.sh` header.
-Stale or unknown data means stay.
 
 Run `FM_HOME=<home> bin/fm-quota-alloc.sh recommend` or pass `--snapshot FILE` with a captured quota-axi TOON or JSON document.
 
