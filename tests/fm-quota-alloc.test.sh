@@ -51,14 +51,21 @@ provider() {  # <name> <pct> [stale] [scope] [runway] [resets]
       windows: (if $resets == "" then [] else [{
         id: "five_hour", kind: "five_hour", percentRemaining: $pct, resetsAt: $resets
       }] end),
-      quotaSemantics: {status: "known", effectiveAvailability: [{
-        scope: $scope, status: "known",
-        effectivePercentRemaining: $pct,
-        selection: {spendPriority: ($pct / 100)},
-        runway: ({status: $runway} +
-          (if $resets == "" then {} else {resetsAt: $resets} end)),
-        resetsAt: (if $resets == "" then null else $resets end)
-      } | with_entries(select(.value != null))]}
+      quotaSemantics: {status: "known", effectiveAvailability: [
+        {
+          scope: $scope, status: "known",
+          effectivePercentRemaining: $pct,
+          selection: {spendPriority: ($pct / 100)},
+          runway: ({status: $runway} +
+            (if ($resets != "" and
+                 ($runway == "exhausted_now" or $runway == "projected_exhaustion")) then
+               {limitingWindowId: "five_hour",
+                usableRunwaySeconds: (if $runway == "exhausted_now" then 0 else 43200 end)}
+             else {} end))
+        } + (if $resets == "" then {} else
+              {boundedBy: ["five_hour"], limitingWindowIds: ["five_hour"]}
+            end)
+      ]}
     }'
 }
 
@@ -2559,6 +2566,8 @@ test_json_missing_resets_at_stays() {
   jq '.providers[] |= (if .provider == "agy" then
         .quotaSemantics.effectiveAvailability[0].resetsAt = null |
         del(.quotaSemantics.effectiveAvailability[0].runway.resetsAt) |
+        del(.quotaSemantics.effectiveAvailability[0].boundedBy) |
+        del(.quotaSemantics.effectiveAvailability[0].limitingWindowIds) |
         .windows = []
       else . end)' \
     "$TMP_ROOT/json-null-reset/snap.json" > "$TMP_ROOT/json-null-reset/snap.json.tmp"
@@ -2593,6 +2602,8 @@ test_non_boolean_notsetup_stays_malformed() {
   pass "a non-boolean notSetUp makes the snapshot malformed"
 }
 
+# Row-level resetsAt path: quota-axi no longer emits this, but recommend still
+# judges it when a snapshot carries it.
 agy_two_gemini() {  # <model-pct> <model-reset-or-empty> <group-pct> <group-reset-or-empty>
   jq -cn --argjson mp "$1" --arg mr "${2:-}" --argjson gp "$3" --arg gr "${4:-}" '{
     provider: "agy",
@@ -2819,8 +2830,11 @@ bound_row() {  # <provider> <pct> <scope> <runway> <window-id> <reset>
         boundedBy: [$wid],
         limitingWindowIds: [$wid],
         selection: {spendPriority: ($pct / 100)},
-        runway: {status: $runway, limitingWindowId: $wid,
-          usableRunwaySeconds: (if $runway == "exhausted_now" then 0 else 43200 end)}
+        runway: ({status: $runway} +
+          (if $runway == "exhausted_now" or $runway == "projected_exhaustion" then
+            {limitingWindowId: $wid,
+             usableRunwaySeconds: (if $runway == "exhausted_now" then 0 else 43200 end)}
+           else {} end))
       }]}
     }'
 }
@@ -2968,6 +2982,85 @@ test_noncanonical_attention_provider_stays() {
   pass "a non-canonical attention provider stays as unattributed"
 }
 
+test_toon_attention_only_provider() {
+  local home out rc=0
+  home="$TMP_ROOT/toon-att-only/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-att-only/unrelated.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  kimi,all,auth_required,not signed in,none
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-att-only/unrelated.toon") || rc=$?
+  expect_code 0 "$rc" "TOON attention-only kimi: $out"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "an attention-only kimi row does not hold a Gemini-fresh switch"
+  assert_not_contains "$out" "why=auth_required" \
+    "an unrelated TOON attention provider is not unattributed auth_required"
+  rc=0
+  cat > "$TMP_ROOT/toon-att-only/needed.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[2]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  claude,all,auth_required,not signed in,none
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-att-only/needed.toon") || rc=$?
+  expect_code 0 "$rc" "TOON attention-only claude: $out"
+  assert_contains "$out" "why=auth_required" \
+    "an attention-only claude row stays auth_required because claude is needed"
+  assert_contains "$out" "action=stay" "an attention-only needed provider stays"
+  assert_not_contains "$out" "action=switch" "an attention-only needed provider never switches"
+  pass "a TOON attention-only provider is attributed to itself"
+}
+
+test_nonlimiting_boundedby_is_not_reset_soon() {
+  local home out rc=0
+  home="$TMP_ROOT/bound-soon/home"
+  write_alloc "$home" agy gemini-4-neon-high
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/bound-soon/snap.json" \
+    "$(jq -cn '{
+      provider: "agy",
+      state: {status: "fresh", stale: false},
+      windows: [
+        {id: "weekly", kind: "weekly", percentRemaining: 3,
+         resetsAt: "2030-01-06T00:00:00Z"},
+        {id: "five_hour", kind: "five_hour", percentRemaining: 50,
+         resetsAt: "2030-01-01T00:10:00Z"}
+      ],
+      quotaSemantics: {status: "known", effectiveAvailability: [{
+        scope: "model:gemini", status: "known",
+        effectivePercentRemaining: 3,
+        boundedBy: ["weekly", "five_hour"],
+        limitingWindowIds: ["weekly"],
+        selection: {spendPriority: 0.03},
+        runway: {status: "through_reset"}
+      }]}
+    }')" \
+    "$(provider claude 40 "" all_models through_reset 2030-01-06T00:00:00Z)" \
+    "$(provider codex 49 "" all_models through_reset 2030-01-06T00:00:00Z)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/bound-soon/snap.json") || rc=$?
+  expect_code 0 "$rc" "Gemini 3 percent weekly plus five_hour boundedBy: $out"
+  assert_not_contains "$out" "scenario=gemini-fresh" \
+    "a 3 percent Gemini row limited by a far weekly window is not gemini-fresh"
+  assert_not_contains "$out" "why=reset-soon" \
+    "a non-limiting five_hour window in boundedBy is not reset-soon"
+  assert_contains "$out" "action=stay" "Gemini at 3 percent stays"
+  assert_not_contains "$out" "action=switch" "Gemini at 3 percent never switches"
+  pass "a non-limiting boundedBy window does not trigger reset-soon"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -3064,4 +3157,6 @@ fm_test_run \
   test_exhausted_gemini_is_not_fresh \
   test_window_bound_resets_are_judged \
   test_unresolved_personal_target_blocks_when_client_exists \
-  test_noncanonical_attention_provider_stays
+  test_noncanonical_attention_provider_stays \
+  test_toon_attention_only_provider \
+  test_nonlimiting_boundedby_is_not_reset_soon

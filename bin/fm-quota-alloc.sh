@@ -53,7 +53,10 @@
 #   a non-object attention entry, any attention entry on a needed provider
 #   (why=attention, or why=stale|headroom_unknown|auth_required when the
 #   kind is one of those), an attention entry with no provider or whose
-#   provider is not a canonical lowercase provider id from the snapshot,
+#   provider is not a canonical lowercase provider id from the snapshot
+#   (on TOON input, an attention provider matching
+#   ^[a-z0-9]+(-[a-z0-9]+)*$ is a known id, so it only stays when that
+#   provider is needed),
 #   detail contains keychain_prompt_required, a needed provider row is
 #   missing,
 #   the snapshot is malformed, a notSetUp field is present and not a
@@ -68,9 +71,12 @@
 #   non-string, or a named window id with no matching window) unless that
 #   row's runway is exhausted_now, scenario is unknown (why=unknown-scenario), or
 #   claude-out has no AGY Gemini-scoped headroom above switchAwayPercent.
-#   Collectible resets are the row resetsAt, runway.resetsAt, and
-#   windows[].resetsAt for each window id in boundedBy, limitingWindowIds,
-#   or runway.limitingWindowId. Unnamed windows are not a fallback.
+#   Collectible resets for unparsable-reset are the row resetsAt,
+#   runway.resetsAt, and windows[].resetsAt for each window id in
+#   boundedBy, limitingWindowIds, or runway.limitingWindowId.
+#   reset-soon and hold_gemini use only row resetsAt, runway.resetsAt, and
+#   windows named in limitingWindowIds or runway.limitingWindowId.
+#   Unnamed windows are not a fallback.
 #   generatedAt missing, unparsable, older
 #   than maxSnapshotAgeSeconds (default 900), or more than 60 seconds ahead
 #   of now stays why=stale-snapshot. A wanted target of "-" stays
@@ -487,7 +493,15 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def relevant_providers:
     [$snap.providers[]? | select(provider_needed)];
   def snap_provider_ids:
-    [$snap.providers[]? | .provider | select(type == "string" and . != "")];
+    (
+      [$snap.providers[]? | .provider | select(type == "string" and . != "")]
+      +
+      (if ($from_toon // false) then
+        [att_entries[] | select(type == "object") |
+          .provider |
+          select(type == "string" and test("^[a-z0-9]+(-[a-z0-9]+)*$"))]
+       else [] end)
+    ) | unique;
   def relevant_attention:
     needed_providers as $need |
     snap_provider_ids as $ids |
@@ -568,23 +582,32 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     if $sc == "gemini-fresh" then [gemini_rows[] | select(.status == "known")]
     elif $sc == "claude-out" then [claude_avail[] | select(.status == "known")]
     else [] end;
-  def named_window_ids($r):
+  def window_ids($r; $bounded):
     [
-      (if ($r.boundedBy | type) == "array" then $r.boundedBy[] else empty end),
+      (if $bounded and (($r.boundedBy | type) == "array") then $r.boundedBy[] else empty end),
       (if ($r.limitingWindowIds | type) == "array" then $r.limitingWindowIds[] else empty end),
       (if (($r.runway | type) == "object") then $r.runway.limitingWindowId else empty end)
     ] | map(select(type == "string" and . != "")) | unique;
+  def window_reset($r; $id):
+    ([$r.windows[]? | select((.id // "") == $id)] | first) as $w |
+    if $w == null then null
+    elif ($w | has("resetsAt")) then $w.resetsAt
+    else null end;
   def collected_resets($r):
-    named_window_ids($r) as $ids |
+    window_ids($r; true) as $ids |
     [
       (if ($r | has("resetsAt")) then $r.resetsAt else empty end),
       (if (($r.runway | type) == "object") and ($r.runway | has("resetsAt")) then
          $r.runway.resetsAt else empty end),
-      ($ids[] as $id |
-        ([$r.windows[]? | select((.id // "") == $id)] | first) as $w |
-        if $w == null then null
-        elif ($w | has("resetsAt")) then $w.resetsAt
-        else null end)
+      ($ids[] as $id | window_reset($r; $id))
+    ];
+  def soon_resets($r):
+    window_ids($r; false) as $ids |
+    [
+      (if ($r | has("resetsAt")) then $r.resetsAt else empty end),
+      (if (($r.runway | type) == "object") and ($r.runway | has("resetsAt")) then
+         $r.runway.resetsAt else empty end),
+      ($ids[] as $id | window_reset($r; $id))
     ];
   def row_runway($r):
     $r.runway.status // "";
@@ -604,7 +627,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def any_reset_soon($sc):
     any(known_limit_rows($sc)[];
       row_runway(.) as $rw |
-      any(collected_resets(.)[];
+      any(soon_resets(.)[];
         reset_stay(epoch(if type == "string" then . else null end); $rw)));
   def usable_row($r; $model):
     $r != null and
@@ -804,6 +827,7 @@ else
 fi
 
 SNAP_JSON=
+FROM_TOON=false
 if [ -n "$RAW" ] && printf '%s\n' "$RAW" | jq -se 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then
   schema=$(printf '%s\n' "$RAW" | jq -r '.schemaVersion // empty' 2>/dev/null) || schema=
   case "$schema" in
@@ -815,6 +839,9 @@ if [ -n "$RAW" ] && printf '%s\n' "$RAW" | jq -se 'length == 1 and (.[0] | type 
   esac
 elif [ -n "$RAW" ]; then
   SNAP_JSON=$(printf '%s\n' "$RAW" | alloc_toon_keep_fields) || SNAP_JSON=
+  if [ -n "$SNAP_JSON" ]; then
+    FROM_TOON=true
+  fi
 fi
 
 if [ -n "$SNAP_JSON" ]; then
@@ -966,6 +993,7 @@ OUT=
 if ! OUT=$(jq -n -r --slurpfile cfgfile "$ALLOC_WORK" --slurpfile snapfile "$WORK" \
   --slurpfile dispatchfile "$DISP_WORK" \
   --argjson now "$NOW" \
+  --argjson from_toon "$FROM_TOON" \
   --argjson reviewers "$REVIEWERS_JSON" --arg successor "${SUCCESSOR:-}" \
   "$ALLOC_CLASSIFY_JQ" 2>/dev/null); then
   die "classifier failed" 1

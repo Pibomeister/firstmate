@@ -17,9 +17,7 @@
             "limitingWindowIds": ["five_hour"],
             "selection": { "spendPriority": 0.95 },
             "runway": {
-              "status": "through_reset",
-              "usableRunwaySeconds": 43200,
-              "limitingWindowId": "five_hour"
+              "status": "through_reset"
             }
           }
         ]
