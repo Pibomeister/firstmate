@@ -3726,35 +3726,76 @@ hung_ladder_prune() {
   fm_run_timed "$HUNG_LADDER_BUDGET" "$BASH" "$SCRIPT_DIR/fm-hung-ladder.sh" prune >/dev/null 2>&1 || true
 }
 
-# Hourly read of this home's live board dispatch records. Absent config/board
-# skips. A bound timeout or a failed read is reported; live lines are not a wake.
+# Hourly read of this home's live board dispatch records. Cadence is the mtime
+# of $STATE/.last-dispatch-record-check (age_of, missing is due immediately),
+# so a watcher that exits after a wake does not re-run the check every arm.
+# Absent config/board skips. A bound timeout is logged and not a wake. A failed
+# read wakes once until a later check succeeds. LIVE lines are not a wake.
+# STUCK lines (sent/acknowledged older than dispatch-stale-hours) wake once per
+# dispatch id until that record settles. A warn for a malformed root of this
+# home's origin wakes once per thread id.
 dispatch_record_hourly_check() {
-  local cfg now rc=0 out reason
+  local cfg rc=0 out reason line id tid woke=0 fail_mark stuck_now malformed_now
   cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/board"
   [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
-  now=$(date +%s)
-  [ $((now - ${DISPATCH_RECORD_CHECKED_AT:-0})) -ge 3600 ] || return 0
-  DISPATCH_RECORD_CHECKED_AT=$now
+  [ "$(age_of "$STATE/.last-dispatch-record-check")" -ge 3600 ] || return 0
+  touch "$STATE/.last-dispatch-record-check"
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
   out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     fm_run_timed "$DISPATCH_RECORD_CHECK_BUDGET" \
     "$BASH" "$SCRIPT_DIR/fm-dispatch-record.sh" check 2>&1) || rc=$?
+  fail_mark="$STATE/.dispatch-record-check-fail"
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     triage_log "dispatch-record check timed out"
     return 0
   fi
   if [ "$rc" -ne 0 ]; then
-    reason="check: dispatch record: $(printf '%s' "${out:-failed}" | tr '\n' ' ' | cut -c1-200)"
-    fm_wake_append check dispatch-record "$reason" || true
+    if [ ! -e "$fail_mark" ]; then
+      reason="check: dispatch record: $(printf '%s' "${out:-failed}" | tr '\n' ' ' | cut -c1-200)"
+      fm_wake_append check dispatch-record "$reason" || true
+      : > "$fail_mark"
+      woke=1
+    fi
+    [ "$woke" -eq 1 ] && wake "check: dispatch-record"
     return 0
   fi
-  case "$out" in
-    *'warn:'*)
-      reason="check: dispatch record: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
-      fm_wake_append check dispatch-record "$reason" || true
-      ;;
-  esac
+  rm -f "$fail_mark"
+  stuck_now=$(mktemp "${TMPDIR:-/tmp}/fm-dr-stuck.XXXXXX") || stuck_now=
+  malformed_now=$(mktemp "${TMPDIR:-/tmp}/fm-dr-malformed.XXXXXX") || malformed_now=
+  while IFS= read -r line; do
+    case "$line" in
+      STUCK\ *)
+        id=${line#STUCK }
+        id=${id%% *}
+        [ -n "$id" ] || continue
+        [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
+        if ! grep -Fxq "$id" "$STATE/.dispatch-record-stuck" 2>/dev/null; then
+          reason="check: dispatch record $id is stuck"
+          fm_wake_append check "dispatch-record-$id" "$reason" || true
+          woke=1
+        fi
+        ;;
+      warn:*)
+        tid=${line##*thread }
+        tid=${tid%%$'\n'*}
+        case "$tid" in *[!0-9]*|'') continue ;; esac
+        [ -n "$malformed_now" ] && printf '%s\n' "$tid" >> "$malformed_now"
+        if ! grep -Fxq "$tid" "$STATE/.dispatch-record-malformed" 2>/dev/null; then
+          reason="check: dispatch record: $(printf '%s' "$line" | tr '\n' ' ' | cut -c1-200)"
+          fm_wake_append check "dispatch-record-malformed-$tid" "$reason" || true
+          woke=1
+        fi
+        ;;
+    esac
+  done <<< "$out"
+  if [ -n "$stuck_now" ]; then
+    mv -f "$stuck_now" "$STATE/.dispatch-record-stuck"
+  fi
+  if [ -n "$malformed_now" ]; then
+    mv -f "$malformed_now" "$STATE/.dispatch-record-malformed"
+  fi
+  [ "$woke" -eq 1 ] && wake "check: dispatch-record"
 }
 
 task_captain_call_open() {  # <task>

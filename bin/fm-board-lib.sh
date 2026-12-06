@@ -63,7 +63,8 @@ fm_board_file_private() {
 }
 
 # fm_board_load_config: load config/board (+ BOARD_URL override) into
-# BOARD_URL_RESOLVED, BOARD_DEFAULT_PROFILE, BOARD_CHANNEL, BOARD_CLI_PREF.
+# BOARD_URL_RESOLVED, BOARD_DEFAULT_PROFILE, BOARD_CHANNEL, BOARD_CLI_PREF,
+# BOARD_DISPATCH_STALE_HOURS.
 # Returns 1 with BOARD_CONFIG_ERROR set on any refusal.
 fm_board_load_config() {
   local cfg key value
@@ -73,6 +74,7 @@ fm_board_load_config() {
   BOARD_DEFAULT_PROFILE=
   BOARD_CHANNEL=
   BOARD_CLI_PREF=
+  BOARD_DISPATCH_STALE_HOURS=
   if [ -n "${BOARD_URL:-}" ]; then
     BOARD_URL_RESOLVED=${BOARD_URL%/}
   fi
@@ -86,6 +88,11 @@ fm_board_load_config() {
         profile) BOARD_DEFAULT_PROFILE=$value ;;
         channel) BOARD_CHANNEL=$value ;;
         cli) BOARD_CLI_PREF=$value ;;
+        dispatch-stale-hours)
+          case "$value" in
+            ''|*[!0-9]*|0) BOARD_CONFIG_ERROR='config/board dispatch-stale-hours= must be a positive integer'; return 1 ;;
+          esac
+          BOARD_DISPATCH_STALE_HOURS=$value ;;
         *token*|*Token*|*TOKEN*|*secret*|*Secret*|*SECRET*|*password*|*Password*|*credential*|*Credential*|*auth*|*Auth*)
           BOARD_CONFIG_ERROR="config/board must not hold credentials (refused key: $key); the board CLI owns authentication"
           return 1 ;;

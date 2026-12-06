@@ -866,9 +866,11 @@
 # consumers can distinguish a replacement worker that reuses the same task id.
 # When config/board is present, a successful spawn writes one dispatch record
 # on the shared board (`bin/fm-dispatch-record.sh`) whose id is that spawn_gen;
-# a relaunch supersedes the previous live attempt. Absent config/board, spawn
-# is unchanged. A configured board that cannot be written is reported and
-# never guessed; launch still succeeds.
+# a relaunch supersedes the previous live attempt. Each board call is bounded
+# inside that CLI; a post that lands and a later edit that times out is a
+# partial write, not a missing one. Absent config/board, spawn is unchanged.
+# A configured board that cannot be written is reported and never guessed;
+# launch still succeeds.
 # When the home session's frozen trace-context decision is enabled (see
 # docs/configuration.md and bin/fm-trace-context-lib.sh), the meta also records
 # one W3C traceparent= carrier, the same value injected into the pane as
@@ -10059,11 +10061,10 @@ SPAWN_ACCOUNT=
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
 # Shared board dispatch record (bin/fm-dispatch-record.sh). Absent config/board
 # changes nothing. A configured board that cannot be written is reported and
-# never guessed; launch still succeeds. The board call is bounded so it cannot
-# delay the spawned line.
+# never guessed; launch still succeeds. Each board call is bounded inside the
+# CLI so a post-then-edit cannot be killed as "not written".
 if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ]; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
-    fm_run_timed "${FM_DISPATCH_BOARD_TIMEOUT:-8}" \
     bash "$SCRIPT_DIR/fm-dispatch-record.sh" send \
       --dispatch-id "$SPAWN_GEN" --task "$ID" --target worker \
       --worker "$HARNESS" --model "${MODEL:-default}" \

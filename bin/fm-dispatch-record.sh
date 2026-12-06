@@ -44,15 +44,20 @@
 #
 # list prints one DISPATCH line per this-origin record in board order. show
 # prints STATE then the record body. check prints one LIVE line per sent or
-# acknowledged this-origin record, for the hourly supervision pass, and a
-# `warn:` line for each skipped malformed root. An empty channel is an empty
-# list. A missing, unreachable, or malformed board is refused: report, write
-# nothing, exit 1. Absent config/board (and BOARD_URL) is that same refusal
-# for this CLI; spawn and order skip the write when config/board is absent.
-# A malformed root on list or check is skipped with warn. A malformed root
-# whose labels match the dispatch or task being written is refused (exit 1,
-# write nothing). worker, model, account, and artifact reject space and `=`.
-# Board text is control-stripped on read.
+# acknowledged this-origin record, plus a STUCK line when that record's
+# artifact_at is older than config/board dispatch-stale-hours (default 2).
+# An empty channel, including the board CLI's channel_not_found /
+# "Couldn't find channel" read, is an empty list. A missing, unreachable, or
+# malformed board is refused: report, write nothing, exit 1. Absent
+# config/board (and BOARD_URL) is that same refusal for this CLI; spawn and
+# order skip the write when config/board is absent.
+# A malformed root whose labels.origin is this home is skipped with warn on
+# list and check. Other roots are skipped silently. A malformed root whose
+# labels match the dispatch or task being written is refused (exit 1, write
+# nothing). worker, model, account, and artifact reject space and `=`.
+# complete/fail store at most 200 UTF-8 bytes of outcome, cut on a codepoint
+# boundary. Board text is control-stripped on read. Board CLI stderr is not
+# mixed into a successful payload.
 #
 # Writes use config/board profile= as --as. The board CLI owns authentication.
 # bin/fm-board.sh is the only board I/O path. Each board call is bounded by
@@ -82,6 +87,8 @@ CHANNEL=fm/dispatch
 RECORD_KIND='fm-dispatch v1'
 BOARD_TIMEOUT=${FM_DISPATCH_BOARD_TIMEOUT:-8}
 PAGE_LIMIT=${FM_DISPATCH_PAGE_LIMIT:-50}
+BOARD_LAST_ERR=
+STALE_HOURS=2
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -128,40 +135,77 @@ require_board() {
     || fail "home origin is unavailable"
   ORIGIN=$FM_PRODUCER_SCOPE_ID
   valid_id "$ORIGIN" || fail "home origin is malformed"
+  STALE_HOURS=${BOARD_DISPATCH_STALE_HOURS:-2}
 }
 
 board() {
-  local out rc=0
+  local out err rc=0 errfile
+  BOARD_LAST_ERR=
+  errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-err.XXXXXX") \
+    || fail "cannot capture board stderr"
   out=$(FM_HOME="$FM_HOME" fm_run_timed "$BOARD_TIMEOUT" \
-    bash "$SCRIPT_DIR/fm-board.sh" "$@" 2>&1) || rc=$?
+    bash "$SCRIPT_DIR/fm-board.sh" "$@" 2>"$errfile") || rc=$?
+  err=$(cat "$errfile" 2>/dev/null || true)
+  rm -f "$errfile"
+  BOARD_LAST_ERR=$err
   if [ "$rc" -eq 124 ] || fm_timed_out "$rc"; then
     printf 'fm-dispatch-record: board timed out\n' >&2
+    [ -n "$err" ] && printf '%s\n' "$err" >&2
     return 124
   fi
   if [ "$rc" -ne 0 ]; then
-    printf '%s\n' "$out" >&2
+    printf '%s\n' "${err:-$out}" >&2
     return "$rc"
   fi
+  [ -n "$err" ] && printf '%s\n' "$err" >&2
   printf '%s' "$out"
 }
 
 # board_read_json <extra args...>: JSON from fm-board.sh read --json, or fail.
+# A missing channel (Couldn't find channel / channel_not_found) is empty.
 board_read_json() {
-  local out rc=0
-  out=$(board read "$CHANNEL" --json --as "$BOARD_DEFAULT_PROFILE" "$@" 2>&1) || rc=$?
+  local out err rc=0 errfile
+  errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-read.XXXXXX") \
+    || fail "cannot capture board stderr"
+  out=$(board read "$CHANNEL" --json --as "$BOARD_DEFAULT_PROFILE" "$@" 2>"$errfile") || rc=$?
+  err=$(cat "$errfile" 2>/dev/null || true)
+  rm -f "$errfile"
   if [ "$rc" -eq 124 ]; then
-    printf '%s\n' "$out" >&2
+    printf '%s\n' "$err" >&2
     exit 124
   fi
   if [ "$rc" -ne 0 ]; then
-    case "$out" in
-      *'no channel'*|*'No channel'*) printf '%s\n' '{"threads":[],"cursor":0,"older":null}'; return 0 ;;
+    case "${err}${out}" in
+      *'Couldn'\''t find channel'*|*'channel_not_found'*|*'no channel'*|*'No channel'*)
+        printf '%s\n' '{"threads":[],"cursor":0,"older":null}'
+        return 0
+        ;;
     esac
-    printf '%s\n' "$(fm_board_strip_controls "$out" 300)" >&2
+    printf '%s\n' "$(fm_board_strip_controls "${err:-$out}" 300)" >&2
     fail "board read failed"
   fi
+  [ -n "$err" ] && printf '%s\n' "$err" >&2
   printf '%s' "$out" | jq -e . >/dev/null 2>&1 || fail "board read returned malformed JSON"
   printf '%s\n' "$out"
+}
+
+epoch_of_iso() {
+  date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null \
+    || date -u -d "$1" +%s 2>/dev/null
+}
+
+# At most <n> bytes, never splitting a UTF-8 codepoint.
+truncate_utf8_bytes() {
+  local n=${1:-200}
+  python3 -c 'import sys
+n=int(sys.argv[1])
+b=sys.stdin.buffer.read()
+if len(b)<=n:
+    sys.stdout.buffer.write(b)
+    raise SystemExit(0)
+while n>0 and n<len(b) and (b[n]&0xc0)==0x80:
+    n-=1
+sys.stdout.buffer.write(b[:n])' "$n" 2>/dev/null || head -c "$n"
 }
 
 strip_line() {
@@ -249,11 +293,13 @@ print_dispatch_line() {  # prefix
 }
 
 # ingest_thread <thread-json>: append if parseable. FAIL_MALFORMED=1 refuses.
+# Warn only for a malformed root whose labels.origin is this home.
 ingest_thread() {
-  local th=$1 id text rev
+  local th=$1 id text rev origin_label
   id=$(printf '%s' "$th" | jq -r '.message.id // empty')
   text=$(printf '%s' "$th" | jq -r '.message.text // empty')
   rev=$(printf '%s' "$th" | jq -r '.message.revision // 0')
+  origin_label=$(printf '%s' "$th" | jq -r '.message.labels.origin // empty')
   fm_board_thread_valid "$id" || fail "board thread id is not numeric: $(fm_board_strip_controls "$id" 40)"
   if parse_body "$text"; then
     THREAD_IDS+=("$id")
@@ -264,7 +310,9 @@ ingest_thread() {
   if [ "${FAIL_MALFORMED:-0}" = 1 ]; then
     fail "malformed dispatch record on thread $id"
   fi
-  printf 'warn: skipped malformed dispatch record on thread %s\n' "$id"
+  if [ "$origin_label" = "$ORIGIN" ]; then
+    printf 'warn: skipped malformed dispatch record on thread %s\n' "$id"
+  fi
 }
 
 ingest_page() {  # <json>
@@ -356,7 +404,6 @@ edit_record() {  # <thread-id> [revision]
   local args=(edit "$1" --as "$BOARD_DEFAULT_PROFILE" --file -) rc=0
   [ -z "${2-}" ] || args+=(--if-revision "$2")
   emit_body | board "${args[@]}" >/dev/null || rc=$?
-  [ "$rc" -eq 124 ] && exit 124
   return "$rc"
 }
 
@@ -461,6 +508,7 @@ cmd_ack() {
   P_STATUS=acknowledged
   touch_artifact_time
   edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
   [ "$rc" -eq 0 ] || fail "board edit failed"
   printf 'acknowledged %s\n' "$dispatch"
 }
@@ -494,7 +542,7 @@ settle() {  # done|failed
       done
       load_one "$dispatch"
       P_STATUS=stale
-      P_OUTCOME=$(fold_field "$outcome")
+      P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
       P_TESTED_SHA=$(fold_field "$tested_sha")
       P_CHECK_RESULT=$(fold_field "$check_result")
       P_EVIDENCE=$(fold_field "$evidence")
@@ -506,7 +554,7 @@ settle() {  # done|failed
       ;;
   esac
   P_STATUS=$want
-  P_OUTCOME=$(fold_field "$outcome")
+  P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
   P_TESTED_SHA=$(fold_field "$tested_sha")
   P_CHECK_RESULT=$(fold_field "$check_result")
   P_EVIDENCE=$(fold_field "$evidence")
@@ -515,6 +563,7 @@ settle() {  # done|failed
   fi
   touch_artifact_time
   edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
   [ "$rc" -eq 0 ] || fail "board edit failed"
   printf '%s %s\n' "$want" "$dispatch"
 }
@@ -552,14 +601,22 @@ cmd_show() {
 }
 
 cmd_check() {
-  local i=0
+  local i=0 now stale_secs at_epoch
   require_board
   load_pages
+  now=$(fm_now)
+  stale_secs=$((STALE_HOURS * 3600))
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
     parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
     if [ "$P_ORIGIN" = "$ORIGIN" ]; then
       case "$P_STATUS" in
-        sent|acknowledged) print_dispatch_line LIVE ;;
+        sent|acknowledged)
+          print_dispatch_line LIVE
+          at_epoch=$(epoch_of_iso "$P_ARTIFACT_AT" 2>/dev/null || true)
+          if [ -z "$at_epoch" ] || [ $((now - at_epoch)) -ge "$stale_secs" ]; then
+            print_dispatch_line STUCK
+          fi
+          ;;
       esac
     fi
     i=$((i + 1))

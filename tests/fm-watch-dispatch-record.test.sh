@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The hourly watcher pass calls bin/fm-dispatch-record.sh check when
 # config/board is present, skips when it is absent, and bounds a hanging board.
+# The cadence is a state-file timestamp; a failed read or a stuck live record
+# wakes once until it recovers.
 set -u
 
 # shellcheck source=tests/wake-helpers.sh
@@ -8,12 +10,21 @@ set -u
 
 CHECKPOINT="$ROOT/bin/fm-watch-checkpoint.sh"
 TMP_ROOT=$(fm_test_tmproot fm-watch-dispatch-record)
+ORIGIN_A=11111111-1111-4111-8111-111111111111
+ORIGIN_B=22222222-2222-4222-8222-222222222222
 
 make_home() {
   local name=$1 home
   home="$TMP_ROOT/$name"
   mkdir -p "$home/state" "$home/data" "$home/config"
+  printf '{"v":1,"scope_id":"%s","host_digest":null,"created_at":1}\n' "$ORIGIN_A" \
+    > "$home/state/producer-identity.json"
   printf '%s\n' "$home"
+}
+
+enable_board() {
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$1/config/board"
+  chmod 600 "$1/config/board"
 }
 
 make_board_stub() {
@@ -23,20 +34,120 @@ make_board_stub() {
 set -eu
 printf '%s\n' "$*" >> "${BOARD_STUB_LOG:?}"
 [ "${1:-}" = board ] && shift
-cmd=${1:-}
+cmd=${1:-}; [ $# -gt 0 ] && shift
 if [ "${BOARD_STUB_HANG:-}" = 1 ]; then
   sleep 30
   exit 1
 fi
-if [ "$cmd" = read ]; then
-  printf '%s\n' '{"threads":[],"cursor":0,"older":null}'
-  exit 0
+if [ "${BOARD_STUB_FAIL:-}" = 1 ]; then
+  printf 'connection refused\n' >&2
+  exit 1
 fi
-printf 'stub: unexpected %s\n' "$cmd" >&2
-exit 1
+python3 - "$cmd" "$@" <<'PY'
+import json, os, sys
+store = os.environ.get("BOARD_STUB_STORE", "")
+cmd = sys.argv[1]
+args = sys.argv[2:]
+def load():
+    if not store or not os.path.exists(store):
+        return {"next_id": 1, "messages": {}}
+    return json.load(open(store, encoding="utf-8"))
+def take_labels():
+    global args
+    labels = {}
+    i = 0
+    while i < len(args):
+        if args[i] == "--label" and i + 1 < len(args):
+            raw = args[i + 1]
+            if "=" in raw:
+                k, v = raw.split("=", 1)
+                labels[k] = v
+            args = args[:i] + args[i + 2:]
+            continue
+        i += 1
+    return labels
+labels = take_labels()
+i = 0
+while i < len(args):
+    if args[i] in ("--url", "--as", "--after", "--limit", "--before") and i + 1 < len(args):
+        args = args[:i] + args[i + 2:]
+        continue
+    if args[i] in ("--json",):
+        args = args[:i] + args[i + 1:]
+        continue
+    i += 1
+target = next((a for a in args if not a.startswith("-")), "fm/dispatch")
+if cmd != "read":
+    sys.stderr.write("stub: unexpected %s\n" % cmd)
+    sys.exit(1)
+data = load()
+channel_msgs = [m for m in data.get("messages", {}).values() if m.get("channel", "fm/dispatch") == target]
+if not channel_msgs:
+    sys.stderr.write("Couldn't find channel %s.\n" % target)
+    sys.exit(1)
+threads = []
+for m in channel_msgs:
+    have = m.get("labels") or {}
+    if labels and not all(have.get(k) == v for k, v in labels.items()):
+        continue
+    threads.append(m)
+print(json.dumps({
+    "threads": [{
+        "message": {"id": m["id"], "text": m["text"], "revision": m.get("revision", 1), "labels": m.get("labels") or {}},
+        "replies": 0,
+    } for m in threads],
+    "cursor": 0,
+    "older": None,
+}))
+PY
 SH
   chmod +x "$stub"
   : > "$log"
+}
+
+inject_thread() {  # <store> <text> <labels k=v,k=v>
+  python3 - "$1" "$2" "$3" <<'PY'
+import json, os, sys
+p, text, labels_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+d = json.load(open(p)) if os.path.exists(p) else {"next_id": 1, "messages": {}}
+labels = {}
+if labels_raw:
+    for pair in labels_raw.split(","):
+        k, v = pair.split("=", 1)
+        labels[k] = v
+mid = str(d["next_id"]); d["next_id"] += 1
+d["messages"][mid] = {"id": mid, "text": text, "revision": 1, "channel": "fm/dispatch", "replies": [], "labels": labels}
+json.dump(d, open(p, "w"))
+print(mid)
+PY
+}
+
+live_body() {  # <dispatch-id> <artifact_at> [origin]
+  local origin=${3:-$ORIGIN_A}
+  cat <<EOF
+fm-dispatch v1
+origin=$origin
+dispatch_id=$1
+task_id=t-ship
+target=worker
+worker=cursor
+model=default
+account=-
+status=sent
+artifact=data/t-ship/brief.md
+artifact_at=$2
+tested_sha=-
+check_result=-
+evidence=-
+outcome=-
+related=-
+EOF
+}
+
+queue_rows() {  # <home> <key>
+  local q="$1/state/.wake-queue"
+  [ -f "$q" ] || { printf '0\n'; return; }
+  awk -F '\t' -v k="$2" '$4==k {n++} END {print n+0}' "$q"
 }
 
 run_checkpoint() {  # <home> <seconds>
@@ -58,19 +169,24 @@ test_absent_board_skips_the_hourly_check() {
   pass "an hourly pass without config/board skips the dispatch-record check"
 }
 
-test_configured_board_runs_check_once() {
-  local home stub log out
+test_hourly_gate_skips_the_second_checkpoint() {
+  local home stub log store out reads
   home=$(make_home with-board)
   log="$home/stub.log"
   stub="$home/fake-board"
+  store="$home/board-store.json"
   make_board_stub "$stub" "$log"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$home/config/board"
-  chmod 600 "$home/config/board"
-  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" run_checkpoint "$home" 3)
+  enable_board "$home"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
   assert_contains "$out" "checkpoint: no actionable wake within 3s" "a successful check is not a wake"
   assert_grep "read" "$log" "the hourly pass must read the board"
   assert_grep "fm/dispatch" "$log" "the hourly pass must read the dispatch channel"
-  pass "the hourly watcher pass reads fm/dispatch when config/board is present"
+  [ -f "$home/state/.last-dispatch-record-check" ] || fail "the hourly pass must stamp .last-dispatch-record-check"
+  reads=$(grep -c 'read' "$log" || true)
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  assert_contains "$out" "checkpoint: no actionable wake within 3s" "a second checkpoint inside the hour stays quiet"
+  assert_equals "$reads" "$(grep -c 'read' "$log" || true)" "the second checkpoint must not read the board again"
+  pass "two checkpoints inside an hour run the board read once"
 }
 
 test_hanging_board_is_bounded() {
@@ -79,19 +195,112 @@ test_hanging_board_is_bounded() {
   log="$home/stub.log"
   stub="$home/fake-board"
   make_board_stub "$stub" "$log"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$home/config/board"
-  chmod 600 "$home/config/board"
+  enable_board "$home"
   started=$(date +%s)
-  FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_HANG=1 \
-    FM_DISPATCH_RECORD_CHECK_BUDGET=1 FM_DISPATCH_BOARD_TIMEOUT=1 \
+  FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$home/board-store.json" \
+    BOARD_STUB_HANG=1 FM_DISPATCH_RECORD_CHECK_BUDGET=1 FM_DISPATCH_BOARD_TIMEOUT=1 \
     run_checkpoint "$home" 4 >/dev/null
   elapsed=$(( $(date +%s) - started ))
   [ "$elapsed" -lt 10 ] || fail "a hanging board held the hourly pass for ${elapsed}s"
   pass "a hanging board does not hold the hourly pass past its budget"
 }
 
+test_read_failure_wakes_once() {
+  local home stub log store out
+  home=$(make_home fail-once)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" BOARD_STUB_FAIL=1 \
+    run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "a failed hourly read must wake: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record)" "the failed read queued one wake"
+  rm -f "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" BOARD_STUB_FAIL=1 \
+    run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) fail "a second failed read must not wake again: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record)" "the failed read stays one queued wake"
+  pass "a failed hourly read wakes once until it recovers"
+}
+
+test_stale_live_record_wakes_once() {
+  local home stub log store out body
+  home=$(make_home stuck-once)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  body=$(live_body s1 2020-01-01T00:00:00Z "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker" >/dev/null
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "a stuck live record must wake: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record-s1)" "the stuck record queued one wake"
+  rm -f "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) fail "a second stuck pass must not wake again: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record-s1)" "the stuck record stays one queued wake"
+  pass "a stuck live record wakes once until it settles"
+}
+
+test_foreign_malformed_root_does_not_wake() {
+  local home stub log store out
+  home=$(make_home foreign-hello)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  inject_thread "$store" 'hello' "origin=$ORIGIN_B" >/dev/null
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  assert_contains "$out" "checkpoint: no actionable wake within 3s" "another home's malformed root must not wake"
+  assert_equals 0 "$(queue_rows "$home" dispatch-record)" "no failure wake for a foreign hello"
+  [ ! -s "$home/state/.wake-queue" ] || fail "a foreign malformed root queued a wake: $(cat "$home/state/.wake-queue")"
+  pass "a malformed root from another origin does not wake this home"
+}
+
+test_this_home_malformed_wakes_once() {
+  local home stub log store out tid
+  home=$(make_home own-hello)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  tid=$(inject_thread "$store" 'hello' "origin=$ORIGIN_A")
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "this home's malformed root must wake: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" "dispatch-record-malformed-$tid")" "the malformed thread queued one wake"
+  rm -f "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) fail "a second malformed pass must not wake again: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" "dispatch-record-malformed-$tid")" "the malformed thread stays one queued wake"
+  pass "a malformed root of this home's origin wakes once"
+}
+
 test_absent_board_skips_the_hourly_check
-test_configured_board_runs_check_once
+test_hourly_gate_skips_the_second_checkpoint
 test_hanging_board_is_bounded
+test_read_failure_wakes_once
+test_stale_live_record_wakes_once
+test_foreign_malformed_root_does_not_wake
+test_this_home_malformed_wakes_once
 
 echo "# all fm-watch-dispatch-record tests passed"

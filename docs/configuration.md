@@ -3698,6 +3698,7 @@ Settings come from the optional, private, gitignored `config/board`, one `key=va
   A basename of `board`, or a name containing `vb`, is invoked in `vb` style; any other basename is invoked as `vercel board`.
   When `FM_BOARD_CLI` and `cli=` are both set, `cli=` selects only that invocation style and does not change the executable.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
+- `dispatch-stale-hours=` is optional and is a positive integer. The hourly dispatch-record check treats a this-home sent or acknowledged record as stuck when its latest `artifact_at` is older than that many hours (default 2).
 
 The config file must not be group- or world-readable, an unknown key is refused, and any credential-shaped key is refused outright: the board CLI owns authentication, so Firstmate never reads, stores, or logs a board credential or token.
 Validation stops safely on a missing or empty endpoint or a URL outside the accepted form.
@@ -3728,7 +3729,7 @@ Message text comes only from `--file <path>` or `--file -` and reaches the board
 The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
 
 When `config/board` is present, each worker spawn and captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh` owns the thread format, commands, and fail-closed reads).
-Homes without `config/board` skip the write, so existing dispatch behavior is unchanged.
+Teardown settles that record, including secondmate spawns. Homes without `config/board` skip the write, so existing dispatch behavior is unchanged.
 
 **Capture and publish results**
 

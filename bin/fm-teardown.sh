@@ -4327,9 +4327,10 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 # Opt-in fleet activity ledger (docs/fleet-ledger.md), before the status log is
 # retired so its last lines are captured; off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
-# Shared board dispatch record: settle this spawn_gen. Absent config/board
-# skips. A bound timeout reports and cleanup continues.
-if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ] && [ "$KIND" != secondmate ]; then
+# Shared board dispatch record: settle this spawn_gen, including secondmates.
+# Absent config/board skips. A failed settle reports and cleanup continues.
+# Each board call is bounded inside fm-dispatch-record.sh.
+if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ]; then
   TEARDOWN_GEN=$(fm_meta_get "$META" spawn_gen 2>/dev/null || true)
   if [ -n "$TEARDOWN_GEN" ]; then
     TEARDOWN_DR_CMD=complete
@@ -4339,7 +4340,6 @@ if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ] && [ "$KIND" != secondmate
       TEARDOWN_DR_OUTCOME=discarded
     fi
     FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
-      fm_run_timed "${FM_DISPATCH_BOARD_TIMEOUT:-8}" \
       bash "$SCRIPT_DIR/fm-dispatch-record.sh" "$TEARDOWN_DR_CMD" \
       --dispatch-id "$TEARDOWN_GEN" --outcome "$TEARDOWN_DR_OUTCOME" >/dev/null \
       || echo "warning: dispatch record for $ID was not settled on the board" >&2

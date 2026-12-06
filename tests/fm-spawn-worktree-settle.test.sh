@@ -115,6 +115,7 @@ EOF
 
 run_settle_spawn() {
   local id=$1
+  local mode=${SPAWN_MODE:-no-mistakes}
   FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
     FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
     FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
@@ -122,7 +123,31 @@ run_settle_spawn() {
     FM_FAKE_PANE_PATH="$WT_DIR" FM_FAKE_PANE_STALE="$STALE_DIR" \
     FM_FAKE_PANE_STALE_READS="$STALE_READS" FM_FAKE_PANE_COUNTFILE="$COUNTFILE" \
     PATH="$FAKEBIN_DIR:$PATH" \
-    "$SPAWN" "$id" "$PROJ_DIR" --mode no-mistakes --yolo off 2>&1
+    "$SPAWN" "$id" "$PROJ_DIR" --mode "$mode" --yolo off 2>&1
+}
+
+run_secondmate_spawn() {
+  local id=$1 sm=$2
+  FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_SPAWN_NO_GUARD=1 TMUX="fake,1,0" \
+    FM_FAKE_PANE_PATH="$sm" FM_FAKE_PANE_STALE="$sm" \
+    FM_FAKE_PANE_STALE_READS=0 FM_FAKE_PANE_COUNTFILE="$COUNTFILE" \
+    PATH="$FAKEBIN_DIR:$PATH" \
+    "$SPAWN" "$id" "$sm" --secondmate 2>&1
+}
+
+run_board_teardown() {
+  local stub=$1 store=$2 id=$3
+  shift 3
+  env FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    FM_DATA_OVERRIDE="$HOME_DIR/data" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" \
+    BOARD_STUB_REV_CONFLICT="${BOARD_STUB_REV_CONFLICT:-}" \
+    FM_FAKE_PANE_COUNTFILE="$COUNTFILE" \
+    PATH="$FAKEBIN_DIR:$PATH" bash "$ROOT/bin/fm-teardown.sh" "$id" "$@" \
+    >"$HOME_DIR/teardown.out" 2>"$HOME_DIR/teardown.err"
 }
 
 # A single stale first read (the exact incident) must not be accepted: the
@@ -260,7 +285,7 @@ make_board_stub() {
 set -eu
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
-if [ "${BOARD_STUB_HANG:-}" = 1 ]; then
+if [ "${BOARD_STUB_HANG:-}" = 1 ] || [ "${BOARD_STUB_HANG_ON:-}" = "$cmd" ]; then
   sleep 30
   exit 1
 fi
@@ -314,7 +339,13 @@ while i < len(args):
     i += 1
 if cmd == "read":
     data = load()
-    threads = list(data.get("messages", {}).values())
+    target = next((a for a in args if not a.startswith("-")), "fm/dispatch")
+    channel_msgs = [m for m in data.get("messages", {}).values()
+                    if m.get("channel", "fm/dispatch") == target]
+    if not channel_msgs:
+        print("Couldn't find channel %s." % target, file=sys.stderr)
+        sys.exit(1)
+    threads = channel_msgs
     if labels:
         threads = [m for m in threads if all((m.get("labels") or {}).get(k) == v for k, v in labels.items())]
     print(json.dumps({"threads": [{"message": {"id": m["id"], "text": m["text"], "revision": m["revision"], "labels": m.get("labels") or {}}, "replies": 0} for m in threads], "cursor": 0, "older": None}))
@@ -328,6 +359,9 @@ if cmd == "post":
     print(json.dumps({"id": mid}))
     sys.exit(0)
 if cmd == "edit":
+    if os.environ.get("BOARD_STUB_REV_CONFLICT") == "1":
+        print("revision conflict", file=sys.stderr)
+        sys.exit(1)
     text = open(path, encoding="utf-8").read() if path else ""
     data = load()
     msg = data["messages"].get(args[0] if args else "")
@@ -414,7 +448,146 @@ test_already_settled_pane_costs_one_confirm_read
 test_transient_primary_checkout_is_not_accepted
 test_primary_checkout_that_never_settles_fails_at_the_deadline
 test_unborn_head_project_is_refused_at_once
+test_edit_hang_after_post_does_not_report_unwritten() {
+  local rec id out status stub store
+  id=settle-board-edit-hang-z8
+  rec=$(make_settle_case settle-board-edit-hang "$id" 0)
+  read_settle_record "$rec"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
+  chmod 600 "$HOME_DIR/config/board"
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_HANG_ON=edit \
+    FM_DISPATCH_BOARD_TIMEOUT=1 run_settle_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "spawn should succeed when only edit would hang"$'\n'"$out"
+  assert_contains "$out" "spawned $id" "spawned line missing"
+  case "$out" in
+    *'was not written'*) fail "a first spawn that posted was reported as not written: $out" ;;
+  esac
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_BOARD_CLI="$stub" \
+    BOARD_STUB_STORE="$store" bash "$ROOT/bin/fm-dispatch-record.sh" list)
+  case "$out" in
+    *"DISPATCH "*" task=$id "*"status=sent"*) ;;
+    *) fail "first spawn must post even when edit hangs: $out" ;;
+  esac
+  pass "a hang on edit after post does not report the dispatch record as unwritten"
+}
+
+test_teardown_completes_a_landed_local_only_record() {
+  local rec id out status stub store wt_head
+  id=settle-board-complete-z9
+  rec=$(make_settle_case settle-board-complete "$id" 0)
+  read_settle_record "$rec"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
+  chmod 600 "$HOME_DIR/config/board"
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  out=$(SPAWN_MODE=local-only FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" run_settle_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "local-only spawn with a board should succeed"$'\n'"$out"
+  git -C "$PROJ_DIR" remote remove origin 2>/dev/null || true
+  wt_head=$(git -C "$WT_DIR" rev-parse HEAD)
+  git -C "$PROJ_DIR" update-ref refs/heads/main "$wt_head"
+  fm_fake_exit0 "$FAKEBIN_DIR" gh-axi
+  fm_fake_exit0 "$FAKEBIN_DIR" gh
+  fm_fake_exit0 "$FAKEBIN_DIR" no-mistakes
+  if ! run_board_teardown "$stub" "$store" "$id"; then
+    fail "teardown of landed local-only work should complete: $(cat "$HOME_DIR/teardown.err")"
+  fi
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "teardown left task metadata"
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_BOARD_CLI="$stub" \
+    BOARD_STUB_STORE="$store" bash "$ROOT/bin/fm-dispatch-record.sh" list)
+  case "$out" in
+    *"status=done"*) ;;
+    *) fail "normal teardown did not complete the dispatch record: $out / $(cat "$HOME_DIR/teardown.err")" ;;
+  esac
+  pass "teardown without --force completes a landed local-only dispatch record"
+}
+
+test_teardown_settles_a_secondmate_dispatch_record() {
+  local rec id out status stub store sm
+  id=settle-board-secondmate-z10
+  rec=$(make_settle_case settle-board-secondmate "$id" 0)
+  read_settle_record "$rec"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
+  chmod 600 "$HOME_DIR/config/board"
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  sm="$HOME_DIR/../secondmate-home"
+  mkdir -p "$sm/bin" "$sm/data" "$sm/state" "$sm/config"
+  printf '# Firstmate\n' > "$sm/AGENTS.md"
+  printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+  printf 'charter for %s\n' "$id" > "$sm/data/charter.md"
+  printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.gitignore"
+  git -C "$sm" init -q -b main
+  git -C "$sm" add AGENTS.md .gitignore .fm-secondmate-home data/charter.md
+  git -C "$sm" -c user.email=t@t -c user.name=t commit -qm init
+  mkdir -p "$HOME_DIR/data/$id"
+  printf 'charter for %s\n' "$id" > "$HOME_DIR/data/$id/charter.md"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" run_secondmate_spawn "$id" "$sm")
+  status=$?
+  expect_code 0 "$status" "secondmate spawn with a board should succeed"$'\n'"$out"
+  assert_contains "$out" "spawned $id" "secondmate spawned line missing"
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_BOARD_CLI="$stub" \
+    BOARD_STUB_STORE="$store" bash "$ROOT/bin/fm-dispatch-record.sh" list)
+  case "$out" in
+    *"DISPATCH "*" task=$id "*"status=sent"*) ;;
+    *) fail "secondmate spawn did not write a sent dispatch record: $out" ;;
+  esac
+  fm_fake_exit0 "$FAKEBIN_DIR" gh-axi
+  fm_fake_exit0 "$FAKEBIN_DIR" gh
+  if ! run_board_teardown "$stub" "$store" "$id" --force; then
+    fail "secondmate teardown --force should complete: $(cat "$HOME_DIR/teardown.err")"
+  fi
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_BOARD_CLI="$stub" \
+    BOARD_STUB_STORE="$store" bash "$ROOT/bin/fm-dispatch-record.sh" list)
+  case "$out" in
+    *"status=failed"*) ;;
+    *) fail "secondmate teardown did not settle the dispatch record: $out / $(cat "$HOME_DIR/teardown.err")" ;;
+  esac
+  pass "teardown settles a secondmate dispatch record"
+}
+
+test_failed_settle_lets_teardown_cleanup_continue() {
+  local rec id out status stub store
+  id=settle-board-fail-settle-z11
+  rec=$(make_settle_case settle-board-fail-settle "$id" 0)
+  read_settle_record "$rec"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
+  chmod 600 "$HOME_DIR/config/board"
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" run_settle_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "spawn with a board should succeed"$'\n'"$out"
+  fm_fake_exit0 "$FAKEBIN_DIR" gh-axi
+  fm_fake_exit0 "$FAKEBIN_DIR" gh
+  fm_fake_exit0 "$FAKEBIN_DIR" no-mistakes
+  if ! BOARD_STUB_REV_CONFLICT=1 run_board_teardown "$stub" "$store" "$id" --force; then
+    fail "teardown must continue after a failed settle: $(cat "$HOME_DIR/teardown.err")"
+  fi
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "failed settle blocked cleanup of task metadata"
+  grep -q 'was not settled on the board' "$HOME_DIR/teardown.err" \
+    || fail "failed settle must warn: $(cat "$HOME_DIR/teardown.err")"
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_BOARD_CLI="$stub" \
+    BOARD_STUB_STORE="$store" bash "$ROOT/bin/fm-dispatch-record.sh" list)
+  case "$out" in
+    *"status=sent"*) ;;
+    *) fail "a failed settle must leave the live record: $out" ;;
+  esac
+  pass "a failed board settle warns and still finishes cleanup"
+}
+
 test_hanging_board_does_not_block_the_spawned_line
 test_spawn_writes_and_teardown_settles_the_dispatch_record
+test_edit_hang_after_post_does_not_report_unwritten
+test_teardown_completes_a_landed_local_only_record
+test_teardown_settles_a_secondmate_dispatch_record
+test_failed_settle_lets_teardown_cleanup_continue
 
 echo "# all fm-spawn-worktree-settle tests passed"

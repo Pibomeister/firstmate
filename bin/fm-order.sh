@@ -235,15 +235,12 @@ log_event() {  # <id> <event> <sha8> [detail]
 
 # Write a board dispatch record when this home has config/board. Report a
 # failure; never invent a local record and never change the order result.
-# rc 3 means a stale reply was written; 124 is a bound; anything else is not
-# written. The call is bounded so it cannot delay delivery.
+# rc 3 means a stale reply was written; 124 is a per-call bound; anything else
+# is not written. Each board call is bounded inside fm-dispatch-record.sh.
 board_dispatch() {
   local cfg="$FM_HOME/config/board" rc=0
   [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
-  # shellcheck source=bin/fm-timeout-lib.sh
-  . "$SELF_DIR/fm-timeout-lib.sh"
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    fm_run_timed "${FM_DISPATCH_BOARD_TIMEOUT:-8}" \
     bash "$SELF_DIR/fm-dispatch-record.sh" "$@" >/dev/null || rc=$?
   case "$rc" in
     0) ;;

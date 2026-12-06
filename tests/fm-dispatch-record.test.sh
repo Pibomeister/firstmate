@@ -25,7 +25,7 @@ cat > "$STUB" <<'SH'
 set -eu
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
-if [ "${BOARD_STUB_HANG:-}" = 1 ]; then
+if [ "${BOARD_STUB_HANG:-}" = 1 ] || [ "${BOARD_STUB_HANG_ON:-}" = "$cmd" ]; then
   sleep 30
   exit 1
 fi
@@ -106,9 +106,12 @@ def label_match(msg, wanted):
     have = msg.get("labels") or {}
     return all(have.get(k) == v for k, v in wanted.items())
 
+if os.environ.get("BOARD_STUB_STDERR_NOTICE") == "1":
+    sys.stderr.write("notice: board is healthy\n")
+
 if cmd == "read":
     if os.environ.get("BOARD_STUB_NOCHANNEL") == "1":
-        sys.stderr.write("No channel: fm/dispatch\n")
+        sys.stderr.write("Couldn't find channel fm/dispatch.\n")
         sys.exit(1)
     if target and target.isdigit():
         msg = data["messages"].get(target)
@@ -121,11 +124,14 @@ if cmd == "read":
             "cursor": int(msg["id"]),
         }))
         sys.exit(0)
+    channel = target or "fm/dispatch"
+    channel_msgs = [data["messages"][mid] for mid in sorted(data["messages"], key=lambda x: int(x))
+                    if data["messages"][mid].get("channel") == channel]
+    if not channel_msgs:
+        sys.stderr.write("Couldn't find channel %s.\n" % channel)
+        sys.exit(1)
     threads = []
-    for mid in sorted(data["messages"], key=lambda x: int(x)):
-        msg = data["messages"][mid]
-        if msg.get("channel") != (target or "fm/dispatch"):
-            continue
+    for msg in channel_msgs:
         if labels and not label_match(msg, labels):
             continue
         threads.append(msg)
@@ -236,6 +242,8 @@ dr() {
     ${BOARD_STUB_MALFORMED:+BOARD_STUB_MALFORMED=$BOARD_STUB_MALFORMED} \
     ${BOARD_STUB_NOCHANNEL:+BOARD_STUB_NOCHANNEL=$BOARD_STUB_NOCHANNEL} \
     ${BOARD_STUB_HANG:+BOARD_STUB_HANG=$BOARD_STUB_HANG} \
+    ${BOARD_STUB_HANG_ON:+BOARD_STUB_HANG_ON=$BOARD_STUB_HANG_ON} \
+    ${BOARD_STUB_STDERR_NOTICE:+BOARD_STUB_STDERR_NOTICE=$BOARD_STUB_STDERR_NOTICE} \
     ${BOARD_STUB_REV_CONFLICT:+BOARD_STUB_REV_CONFLICT=$BOARD_STUB_REV_CONFLICT} \
     ${FM_DISPATCH_BOARD_TIMEOUT:+FM_DISPATCH_BOARD_TIMEOUT=$FM_DISPATCH_BOARD_TIMEOUT} \
     FM_TEST_SEAM=1 FM_NOW="$now" bash "$CLI" "$@"
@@ -587,17 +595,22 @@ test_hello_root_is_skipped_unless_its_label_matches() {
   BOARD_STUB_STORE=$STORE inject_thread 'hello' '' >/dev/null
   out=$(dr "$T0" list 2>&1)
   case "$out" in
-    *'warn: skipped malformed dispatch record on thread '*) ;;
-    *) fail "a hello root must warn and skip: $out" ;;
+    *'warn: skipped malformed dispatch record on thread '*) fail "an unlabeled hello root must not warn: $out" ;;
   esac
   case "$out" in
     *"DISPATCH s1 "*) ;;
     *) fail "a hello root must not hide the good record: $out" ;;
   esac
+  BOARD_STUB_STORE=$STORE inject_thread 'hello' "origin=$ORIGIN_B" >/dev/null
+  out=$(dr "$T0" check 2>&1)
+  case "$out" in
+    *'warn: skipped malformed dispatch record on thread '*) fail "another home's hello root must not warn: $out" ;;
+  esac
+  BOARD_STUB_STORE=$STORE inject_thread 'hello' "origin=$ORIGIN_A" >/dev/null
   out=$(dr "$T0" check 2>&1)
   case "$out" in
     *'warn: skipped malformed dispatch record on thread '*) ;;
-    *) fail "check warns for a skipped hello root: $out" ;;
+    *) fail "check warns for this home's malformed root: $out" ;;
   esac
   BOARD_STUB_STORE=$STORE inject_thread 'hello' "origin=$ORIGIN_A,dispatch_id=s-bad" >/dev/null
   out=$(dr "$T0" show s-bad 2>&1); rc=$?
@@ -606,7 +619,7 @@ test_hello_root_is_skipped_unless_its_label_matches() {
     *'malformed dispatch record'*) ;;
     *) fail "the labeled hello root is named: $out" ;;
   esac
-  pass "a hello root is skipped on list and check, and fails closed when its label matches"
+  pass "a hello root is silent unless it carries this home's origin, and fails closed when its label matches"
 }
 
 test_sanitize_strips_esc_and_rejects_equals_spoof() {
@@ -652,7 +665,7 @@ evidence=-
 outcome=-
 related=-
 """
-d["messages"][mid] = {"id": mid, "text": body, "revision": 1, "channel": "fm/dispatch", "replies": [], "labels": {}}
+d["messages"][mid] = {"id": mid, "text": body, "revision": 1, "channel": "fm/dispatch", "replies": [], "labels": {"origin": "11111111-1111-4111-8111-111111111111"}}
 json.dump(d, open(p, "w"))
 PY
   out=$(dr "$T0" list 2>&1)
@@ -759,6 +772,91 @@ test_order_send_without_board_is_unchanged() {
   pass "an order send without config/board still queues and writes no dispatch files"
 }
 
+test_fresh_board_first_send_posts() {
+  local out
+  new_home fresh-board
+  [ ! -f "$STORE" ] || fail "a fresh board must start with no store"
+  out=$(dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default) \
+    || fail "first send on a missing channel must post"
+  assert_equals "sent s1" "$out" "a fresh board first write prints sent"
+  assert_equals 1 "$(BOARD_STUB_STORE=$STORE thread_count)" "the first send created one thread"
+  pass "first send on a missing channel posts instead of refusing"
+}
+
+test_stderr_notice_does_not_break_json_or_id_parse() {
+  local out
+  new_home stderr-notice
+  out=$(BOARD_STUB_STDERR_NOTICE=1 dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default 2>/dev/null) \
+    || fail "send with a stderr notice must still post"
+  assert_equals "sent s1" "$out" "stderr notice is not mixed into the send result"
+  out=$(BOARD_STUB_STDERR_NOTICE=1 dr "$T0" show s1 2>/dev/null | head -n 1)
+  case "$out" in
+    STATE\ s1\ *status=sent*) ;;
+    *) fail "show must still parse JSON when the CLI prints a stderr notice: $out" ;;
+  esac
+  pass "a board CLI notice on stderr does not break JSON or id: parse"
+}
+
+test_outcome_is_truncated_to_200_utf8_bytes() {
+  local out payload
+  new_home utf8-outcome
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  payload=$(python3 -c 'import sys; sys.stdout.buffer.write(b"a"*199 + "é".encode("utf-8") + b"z")')
+  dr $((T0 + 1)) complete --dispatch-id s1 --outcome "$payload" >/dev/null || fail "complete of a long utf-8 outcome failed"
+  out=$(show_field s1 outcome)
+  GOT=$out python3 -c 'import os,sys
+got=os.environ["GOT"].encode("utf-8")
+if len(got)!=199 or got!=b"a"*199:
+    sys.stderr.write("outcome bytes=%s value=%r\n"%(len(got), got))
+    sys.exit(1)
+' || fail "outcome must be 199 ascii bytes, not a split utf-8 sequence"
+  pass "board outcome is truncated to 200 bytes on a utf-8 boundary"
+}
+
+test_edit_timeout_after_post_is_partial_not_unwritten() {
+  local out rc
+  new_home hang-edit
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "first send failed"
+  out=$(FM_DISPATCH_BOARD_TIMEOUT=1 BOARD_STUB_HANG_ON=edit \
+    dr $((T0 + 1)) send --dispatch-id s2 --task t-ship --target worker --worker cursor --model default 2>&1); rc=$?
+  assert_equals 0 "$rc" "an edit timeout after post must not fail the send"
+  case "$out" in
+    *'was not written'*) fail "a post that landed was reported as not written: $out" ;;
+    *'partial sent s2'*) ;;
+    *) fail "expected partial sent after edit timeout, got: $out" ;;
+  esac
+  assert_equals 2 "$(BOARD_STUB_STORE=$STORE thread_count)" "the new thread was posted before the edit timed out"
+  out=$(dr "$T0" show s1 | head -n 1)
+  case "$out" in
+    STATE\ s1\ *status=sent*) ;;
+    *) fail "the old record stays sent when supersede edit times out: $out" ;;
+  esac
+  pass "an edit timeout after post is a partial write, not an unwritten send"
+}
+
+test_check_reports_stuck_live_records() {
+  local out
+  new_home stuck
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  out=$(dr "$T0" check)
+  case "$out" in
+    *STUCK*) fail "a just-sent record must not be stuck: $out" ;;
+    LIVE\ s1\ *status=sent*) ;;
+    *) fail "check still lists the live record: $out" ;;
+  esac
+  out=$(dr $((T0 + 7200)) check)
+  case "$out" in
+    *LIVE\ s1\ *status=sent*) ;;
+    *) fail "check keeps LIVE lines for stuck work: $out" ;;
+  esac
+  case "$out" in
+    *STUCK\ s1\ *status=sent*) ;;
+    *) fail "check reports STUCK for a live record older than 2h: $out" ;;
+  esac
+  pass "check keeps LIVE lines and adds STUCK when artifact_at is older than 2h"
+}
+
 test_order_stale_complete_is_reported_apart_from_a_failed_write() {
   local home out id
   new_home order-stale
@@ -809,4 +907,9 @@ fm_test_run \
   test_hanging_board_times_out_without_failing_an_order \
   test_order_send_writes_a_board_record_when_configured \
   test_order_send_without_board_is_unchanged \
-  test_order_stale_complete_is_reported_apart_from_a_failed_write
+  test_order_stale_complete_is_reported_apart_from_a_failed_write \
+  test_fresh_board_first_send_posts \
+  test_stderr_notice_does_not_break_json_or_id_parse \
+  test_outcome_is_truncated_to_200_utf8_bytes \
+  test_edit_timeout_after_post_is_partial_not_unwritten \
+  test_check_reports_stuck_live_records
