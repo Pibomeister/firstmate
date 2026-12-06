@@ -32,8 +32,9 @@
 # confidence, limitedBy, and resetsAt.
 #
 # Scenario table, first worked case:
-#   gemini-fresh  AGY gemini group remaining >= switchBackPercent on a fresh
-#                 row. Does not fall back to all_models. Captains on
+#   gemini-fresh  AGY gemini group remaining, the minimum over known
+#                 applicable rows, >= switchBackPercent on a fresh row.
+#                 Does not fall back to all_models. Captains on
 #                 agy:gemini-4-neon-high. Workers on Codex gpt-6.2-sol, then
 #                 Droid. Helper on Droid glm-5.3-flash. Droid is crew and
 #                 scout only.
@@ -48,16 +49,19 @@
 #   a needed provider is known only when .state.status is exactly "fresh" and
 #   .state.stale is exactly false, .state is missing on a JSON provider row,
 #   quotaSemantics.status is partial, attention is present and not an array,
-#   a non-object attention entry, attention kind (lowercase, trimmed) is
-#   stale, headroom_unknown, or auth_required, detail contains
-#   keychain_prompt_required, a needed provider row is missing, the snapshot
-#   is malformed, dwell has not elapsed, setupSinceEpoch is omitted
-#   (why=dwell-unknown), remaining sits between switch-away and switch-back,
-#   a limiting window resets within resetStaySeconds (this bound applies to
-#   every switch) and is not exhausted_now, from is "-", a limiting resetsAt
-#   is unparsable (including the string unknown or a non-string), scenario is
-#   unknown (why=unknown-scenario), or claude-out has no AGY Gemini-scoped
-#   headroom above switchAwayPercent. generatedAt missing, unparsable, older
+#   a non-object attention entry, any attention entry on a needed provider
+#   (why=attention, or why=stale|headroom_unknown|auth_required when the
+#   kind is one of those), detail contains keychain_prompt_required, a
+#   needed provider row is missing, the snapshot is malformed, a notSetUp
+#   field is present and not a boolean, dwell has not elapsed,
+#   setupSinceEpoch is omitted (why=dwell-unknown), remaining sits between
+#   switch-away and switch-back, a limiting window resets within
+#   resetStaySeconds (this bound applies to every switch) and is not
+#   exhausted_now, from is "-", a limiting resetsAt is unparsable
+#   (including absent, null, the string unknown, or a non-string) unless
+#   runway is exhausted_now, scenario is unknown (why=unknown-scenario), or
+#   claude-out has no AGY Gemini-scoped headroom above switchAwayPercent.
+#   generatedAt missing, unparsable, older
 #   than maxSnapshotAgeSeconds (default 900), or more than 60 seconds ahead
 #   of now stays why=stale-snapshot. A wanted target of "-" stays
 #   why=no-target. A target provider with any applicable known row at 0
@@ -88,18 +92,21 @@
 #
 # Client seats. The seats map is the only client tag. A kind=client captain,
 # worker, or helper never gets a switch recommendation. Personal captain,
-# worker, and helper never switch onto a client seat's harness, provider, or
-# account lane. A personal target is blocked when its harness equals the
-# client's literal harness, when provider_of of the client harness:model
-# equals provider_of of the target, or when quota_lane of both is non-empty
-# and equal. provider_of matches fm_quota_provider_for_harness in
-# bin/fm-quota-axi-lib.sh, and maps gemini to agy because that function does
-# not. quota_lane is FM_QUOTA_ROW_JQ's. A kind=client seat needs a resolvable
-# harness: the harness field, else a map key that is a harness name. A client
-# omp seat needs openai-codex/* or claude-bridge/*. Without a resolvable
-# harness or lane, recommend prints warn seat=… why=client-seat-no-harness
-# and treats that seat as matching every target. The command never infers
-# client status from paths, pane text, or /status.
+# worker, and helper never switch onto a client seat's harness or account.
+# A personal target is blocked when its harness equals the client's literal
+# harness, or when both sides share one account id: quota_lane if non-empty,
+# else codex-home when provider_of is codex, else provider_of. provider_of
+# matches fm_quota_provider_for_harness in bin/fm-quota-axi-lib.sh, and maps
+# gemini to agy because that function does not. quota_lane is
+# FM_QUOTA_ROW_JQ's. A kind=client seat needs a resolvable harness and lane:
+# the harness field, else a map key that is a harness name. A client omp
+# seat needs openai-codex/* or claude-bridge/*. A client pi or pi-signed
+# seat needs a model with a "/" lane prefix. A client harness outside
+# agy|claude|codex|droid|cursor|muse|opencode|grok|kimi|pi|pi-signed|omp|gemini
+# is unresolved. Without a resolvable harness or lane, recommend prints
+# warn seat=… why=client-seat-no-harness and treats that seat as matching
+# every target. The command never infers client status from paths, pane
+# text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
 # This header owns flags, the live read, the printed line, the classifier,
@@ -372,7 +379,8 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     else quota_applicable($p; "gemini-4-neon-high")
     end;
   def gemini_pct:
-    ([gemini_rows[] | select(.status == "known") | .effectivePercentRemaining | numbers] | first) // null;
+    ([gemini_rows[] | select(.status == "known") | .effectivePercentRemaining | numbers]) as $n |
+    if ($n | length) == 0 then null else ($n | min) end;
   def gemini_runway:
     ([gemini_rows[] | select(.status == "known") | .runway.status // empty] | first) // null;
   def gemini_reset_raw:
@@ -448,9 +456,18 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def client_lane_ok($want):
     want_parts($want) as $w |
     if $w.h == "" or $w.h == "-" then false
+    elif known_harness($w.h) | not then false
     elif $w.h == "omp" then
       ($w.m | startswith("openai-codex/")) or ($w.m | startswith("claude-bridge/"))
+    elif $w.h == "pi" or $w.h == "pi-signed" then
+      ($w.m | contains("/"))
     else true end;
+  def account_id($want):
+    want_parts($want) as $w |
+    quota_lane($w.h; $w.m) as $lane |
+    if $lane != "" then $lane
+    elif provider_of($want) == "codex" then "codex-home"
+    else provider_of($want) end;
   def needed_providers:
     (["agy", "claude"] +
      [provider_of(captain_for("gemini-fresh")),
@@ -470,22 +487,28 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     [att_entries[] |
       select(type == "object" and
         ((.provider as $p | ($need | index($p))) != null))];
+  def notsetup_typed:
+    all($snap.providers[]?;
+      (has("notSetUp") | not) or ((.notSetUp | type) == "boolean"));
   def why_unknown:
     (relevant_attention | map(select((.detail // "") | tostring | test("keychain_prompt_required"))) | first) as $kc |
     (relevant_attention | map(select(att_kind == "auth_required")) | first) as $ar |
     (relevant_attention | map(select(att_kind == "headroom_unknown")) | first) as $hu |
     (relevant_attention | map(select(att_kind == "stale")) | first) as $st |
-    if (att_entries | any(type != "object")) then "unknown"
+    if (notsetup_typed | not) then "malformed"
+    elif (att_entries | any(type != "object")) then "unknown"
     elif $kc != null then "keychain_prompt_required"
     elif $ar != null then "auth_required"
     elif $hu != null then "headroom_unknown"
     elif $st != null then "stale"
+    elif (relevant_attention | length) > 0 then "attention"
     elif any(relevant_providers[];
       ((.state | type) == "object") and
       ((.state.status == "fresh" and .state.stale == false) | not)) then "stale"
     else "unknown" end;
   def snapshot_unknown:
     ($snap.providers | type) != "array" or
+    (notsetup_typed | not) or
     attention_bad($snap) or
     (att_entries | any(type != "object")) or
     any(relevant_providers[];
@@ -495,9 +518,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
       .state.stale != false or
       ((.quotaSemantics.status // "") == "partial") or
       attention_bad(.)) or
-    any(relevant_attention[];
-      (att_kind == "stale" or att_kind == "headroom_unknown" or att_kind == "auth_required") or
-      ((.detail // "") | tostring | test("keychain_prompt_required")));
+    (relevant_attention | length) > 0;
   def client_harness_of($ent):
     (($ent.value.harness // "") | if type == "string" then . else "" end) as $h |
     if $h != "" then $h
@@ -516,10 +537,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
         if $cw == "" or (client_lane_ok($cw) | not) then true
         else
           want_parts($cw) as $c |
-          ($c.h == $t.h or
-           provider_of($cw) == provider_of($target) or
-           ((quota_lane($c.h; $c.m) != "") and
-            (quota_lane($c.h; $c.m) == quota_lane($t.h; $t.m))))
+          ($c.h == $t.h or account_id($cw) == account_id($target))
         end));
   def client_blocks($seat; $target):
     seat_client_blocks($seat) or target_client_blocks($target);
@@ -541,8 +559,9 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     if $sc == "gemini-fresh" then gemini_runway
     elif $sc == "claude-out" then claude_runway
     else null end;
-  def reset_unparsable($raw):
-    if $raw == null then false
+  def reset_unparsable($raw; $runway):
+    if $runway == "exhausted_now" then false
+    elif $raw == null then true
     elif ($raw | type) != "string" then true
     elif $raw == "" or $raw == "unknown" then true
     else epoch($raw) == null
@@ -623,7 +642,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
       line($seat; $sc; $from; $from; "stay"; "not-on-claude"; "false")
     elif missing_target($want) then line($seat; $sc; $from; $from; "stay"; "missing-provider"; "false")
     elif exhausted_target($want) then line($seat; $sc; $from; $from; "stay"; "exhausted-target"; "false")
-    elif reset_unparsable($raw) then line($seat; $sc; $from; $from; "stay"; "unparsable-reset"; "true")
+    elif reset_unparsable($raw; reset_runway($sc)) then line($seat; $sc; $from; $from; "stay"; "unparsable-reset"; "true")
     elif reset_stay(epoch($raw); reset_runway($sc)) then
       line($seat; $sc; $from; $from; "stay"; "reset-soon"; "false")
     else line($seat; $sc; $from; $want; "switch"; "switch-to-scenario"; "false")

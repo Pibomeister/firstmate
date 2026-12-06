@@ -193,7 +193,7 @@ test_untagged_codex_is_not_client() {
   home="$TMP_ROOT/untagged/home"
   write_alloc "$home" claude opus
   write_dispatch "$home"
-  jq -n --argjson agy "$(provider agy 95 "" model:gemini)" --argjson codex "$(provider codex 80)" '{
+  jq -n --argjson agy "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" --argjson codex "$(provider codex 80)" '{
     generatedAt: "2030-01-01T00:00:00Z",
     schemaVersion: 6,
     providers: [
@@ -2349,6 +2349,249 @@ TOON
   pass "a missing or mismatched TOON exhaustion section stays malformed"
 }
 
+assert_codex_family_blocks() {  # <id> <client-h> <client-m> <target-h> <target-m>
+  local id=$1 ch=$2 cm=$3 th=$4 tm=$5 extra home out rc=0
+  home="$TMP_ROOT/family-${id}/home"
+  extra=$(jq -n --arg ch "$ch" --arg cm "$cm" '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "client-home": ({kind: "client", harness: $ch} +
+      (if $cm == "" then {} else {model: $cm} end))
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  jq -n --arg th "$th" --arg tm "$tm" '{rules: [
+    {when: "gemini-fresh",
+     use: [{harness: $th, model: $tm}],
+     why: "quota-alloc:gemini-fresh. Workers share the Codex account."}
+  ]}' > "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/family-${id}/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)" \
+    "$(provider pi 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/family-${id}/snap.json") || rc=$?
+  expect_code 0 "$rc" "codex family ${id}: $out"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=client-seat" \
+    "client ${ch}:${cm} blocks target ${th}:${tm}"
+  assert_not_contains "$out" "seat=worker scenario=gemini-fresh action=switch" \
+    "client ${ch}:${cm} never switches onto ${th}:${tm}"
+}
+
+test_codex_family_client_lane_is_transitive() {
+  assert_codex_family_blocks open-pi opencode "" pi "codex-native/gpt"
+  assert_codex_family_blocks open-pisign opencode "" pi-signed "codex-native/gpt"
+  assert_codex_family_blocks omp-pi omp "openai-codex/x" pi "codex-native/gpt"
+  assert_codex_family_blocks omp-pisign omp "openai-codex/x" pi-signed "codex-native/gpt"
+  assert_codex_family_blocks pi-open pi "codex-native/gpt" opencode "gpt-6.2-sol"
+  assert_codex_family_blocks pisign-open pi-signed "codex-native/gpt" opencode "gpt-6.2-sol"
+  assert_codex_family_blocks pi-omp pi "codex-native/gpt" omp "openai-codex/x"
+  assert_codex_family_blocks pisign-omp pi-signed "codex-native/gpt" omp "openai-codex/x"
+  pass "opencode, omp openai-codex, pi Codex-native, and pi-signed Codex-native block both ways"
+}
+
+test_unresolved_pi_lane_blocks() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/pi-bare/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "pi-home": {kind: "client", harness: "pi"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/pi-bare/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)" \
+    "$(provider pi 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/pi-bare/snap.json") || rc=$?
+  expect_code 0 "$rc" "bare client pi: $out"
+  assert_contains "$out" "warn seat=pi-home why=client-seat-no-harness" \
+    "bare client pi is flagged as an unresolved lane"
+  assert_not_contains "$out" "action=switch" "bare client pi never switches"
+  rc=0
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "pi-home": {kind: "client", harness: "pi", model: "gpt-5"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/pi-bare/snap.json") || rc=$?
+  expect_code 0 "$rc" "client pi:gpt-5: $out"
+  assert_contains "$out" "warn seat=pi-home why=client-seat-no-harness" \
+    "pi:gpt-5 is flagged as an unresolved lane"
+  assert_not_contains "$out" "action=switch" "pi:gpt-5 never switches"
+  rc=0
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "pi-home": {kind: "client", harness: "pi-signed"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/pi-bare/snap.json") || rc=$?
+  expect_code 0 "$rc" "bare client pi-signed: $out"
+  assert_contains "$out" "warn seat=pi-home why=client-seat-no-harness" \
+    "bare client pi-signed is flagged as an unresolved lane"
+  assert_not_contains "$out" "action=switch" "bare client pi-signed never switches"
+  pass "an unresolved client pi or pi-signed lane warns and blocks every target"
+}
+
+test_unknown_client_harness_blocks() {
+  local home out rc=0 extra
+  home="$TMP_ROOT/copilot-client/home"
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "client-home": {kind: "client", harness: "copilot"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/copilot-client/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 80)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/copilot-client/snap.json") || rc=$?
+  expect_code 0 "$rc" "client copilot: $out"
+  assert_contains "$out" "warn seat=client-home why=client-seat-no-harness" \
+    "client copilot is flagged as an unresolved harness"
+  assert_not_contains "$out" "action=switch" "client copilot never switches"
+  rc=0
+  extra=$(jq -n '{seats: {
+    captain: {kind: "personal", harness: "claude", model: "opus"},
+    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
+    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
+    "client-home": {kind: "client", harness: "typo"}
+  }}')
+  write_alloc "$home" claude opus "$extra"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/copilot-client/snap.json") || rc=$?
+  expect_code 0 "$rc" "client typo: $out"
+  assert_contains "$out" "warn seat=client-home why=client-seat-no-harness" \
+    "a client harness typo is flagged as unresolved"
+  assert_not_contains "$out" "action=switch" "a client harness typo never switches"
+  pass "a client harness outside the known map warns and blocks every target"
+}
+
+test_gemini_pct_uses_minimum_applicable() {
+  local home out rc=0
+  home="$TMP_ROOT/gemini-min/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/gemini-min/snap.json" \
+    "$(jq -cn '{
+      provider: "agy",
+      state: {status: "fresh", stale: false},
+      windows: [],
+      quotaSemantics: {status: "known", effectiveAvailability: [
+        {scope: "model:gemini-4-neon-high", status: "known",
+         effectivePercentRemaining: 90,
+         selection: {spendPriority: 0.9},
+         runway: {status: "through_reset", resetsAt: "2030-01-01T12:00:00Z"},
+         resetsAt: "2030-01-01T12:00:00Z"},
+        {scope: "model:gemini", status: "known",
+         effectivePercentRemaining: 3,
+         selection: {spendPriority: 0.03},
+         runway: {status: "through_reset", resetsAt: "2030-01-01T12:00:00Z"},
+         resetsAt: "2030-01-01T12:00:00Z"}
+      ]}
+    }')" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/gemini-min/snap.json") || rc=$?
+  expect_code 0 "$rc" "gemini model 90 group 3: $out"
+  assert_not_contains "$out" "scenario=gemini-fresh" \
+    "the Gemini group row at 3 percent is not ignored for a 90 percent model row"
+  assert_not_contains "$out" "action=switch" \
+    "a 90 percent model row with a 3 percent group row never switches"
+  pass "gemini remaining is the minimum over known applicable rows"
+}
+
+test_needed_provider_attention_kinds_stay() {
+  local home out rc=0
+  home="$TMP_ROOT/att-expired/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/att-expired/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.attention = [{provider:"agy",scope:"gemini",kind:"expired",detail:"window ended",remedy:"wait"}]' \
+    "$TMP_ROOT/att-expired/snap.json" > "$TMP_ROOT/att-expired/snap.json.tmp"
+  mv "$TMP_ROOT/att-expired/snap.json.tmp" "$TMP_ROOT/att-expired/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/att-expired/snap.json") || rc=$?
+  expect_code 0 "$rc" "attention kind expired: $out"
+  assert_contains "$out" "why=attention" "kind expired on a needed provider stays why=attention"
+  assert_not_contains "$out" "action=switch" "kind expired never switches"
+  rc=0
+  jq '.attention = [{provider:"agy",scope:"gemini",kind:"stale_window",detail:"cached window",remedy:"refresh"}]' \
+    "$TMP_ROOT/att-expired/snap.json" > "$TMP_ROOT/att-expired/snap.json.tmp"
+  mv "$TMP_ROOT/att-expired/snap.json.tmp" "$TMP_ROOT/att-expired/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/att-expired/snap.json") || rc=$?
+  expect_code 0 "$rc" "attention kind stale_window: $out"
+  assert_contains "$out" "why=attention" "kind stale_window on a needed provider stays why=attention"
+  assert_not_contains "$out" "action=switch" "kind stale_window never switches"
+  pass "any attention on a needed provider stays, including expired and stale_window"
+}
+
+test_json_missing_resets_at_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/json-no-reset/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/json-no-reset/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/json-no-reset/snap.json") || rc=$?
+  expect_code 0 "$rc" "JSON absent resetsAt: $out"
+  assert_contains "$out" "why=unparsable-reset" "absent JSON resetsAt is unparsable"
+  assert_not_contains "$out" "action=switch" "absent JSON resetsAt never switches"
+  rc=0
+  write_snap "$TMP_ROOT/json-null-reset/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.providers[] |= (if .provider == "agy" then
+        .quotaSemantics.effectiveAvailability[0].resetsAt = null |
+        del(.quotaSemantics.effectiveAvailability[0].runway.resetsAt) |
+        .windows = []
+      else . end)' \
+    "$TMP_ROOT/json-null-reset/snap.json" > "$TMP_ROOT/json-null-reset/snap.json.tmp"
+  mv "$TMP_ROOT/json-null-reset/snap.json.tmp" "$TMP_ROOT/json-null-reset/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/json-null-reset/snap.json") || rc=$?
+  expect_code 0 "$rc" "JSON null resetsAt: $out"
+  assert_contains "$out" "why=unparsable-reset" "null JSON resetsAt is unparsable"
+  assert_not_contains "$out" "action=switch" "null JSON resetsAt never switches"
+  pass "JSON absent or null resetsAt stays why=unparsable-reset"
+}
+
+test_non_boolean_notsetup_stays_malformed() {
+  local home out rc=0
+  home="$TMP_ROOT/ns-str/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/ns-str/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.providers |= map(if .provider == "cursor" then . else . end) |
+      .providers += [{provider:"cursor", notSetUp:"true",
+        state:{status:"fresh",stale:false},
+        quotaSemantics:{status:"known",effectiveAvailability:[]}}]' \
+    "$TMP_ROOT/ns-str/snap.json" > "$TMP_ROOT/ns-str/snap.json.tmp"
+  mv "$TMP_ROOT/ns-str/snap.json.tmp" "$TMP_ROOT/ns-str/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/ns-str/snap.json") || rc=$?
+  expect_code 0 "$rc" "notSetUp string true: $out"
+  assert_contains "$out" "why=malformed" "a string notSetUp is malformed"
+  assert_contains "$out" "action=stay" "a string notSetUp stays"
+  assert_not_contains "$out" "action=switch" "a string notSetUp never switches"
+  pass "a non-boolean notSetUp makes the snapshot malformed"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -2431,4 +2674,11 @@ fm_test_run \
   test_notsetup_agy_and_claude_do_not_classify \
   test_toon_attention_bad_identity_stays \
   test_merge_review_harness_brackets_exit_2 \
-  test_toon_missing_or_mismatched_exhaustion_stays
+  test_toon_missing_or_mismatched_exhaustion_stays \
+  test_codex_family_client_lane_is_transitive \
+  test_unresolved_pi_lane_blocks \
+  test_unknown_client_harness_blocks \
+  test_gemini_pct_uses_minimum_applicable \
+  test_needed_provider_attention_kinds_stay \
+  test_json_missing_resets_at_stays \
+  test_non_boolean_notsetup_stays_malformed
