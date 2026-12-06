@@ -3727,12 +3727,7 @@ Posting requires an explicit `--as <profile>`, or an explicit `--as-user` for th
 Message text comes only from `--file <path>` or `--file -` and reaches the board CLI as a file, so `$`, backticks, and `!` in the text are never expanded, and every invocation passes its arguments as an argv array with no `eval`.
 The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
 
-Each worker spawn or captain-order send writes one dispatch record as a thread on channel `fm/dispatch`, keyed by spawn_gen or the order id (`bin/fm-dispatch-record.sh`).
-The root message is the record and is edited in place for ack, complete, fail, and supersede.
-A completion whose dispatch id is not the live attempt is a stale reply on that thread and does not settle the task.
-`list`, `show`, and `check` read those threads.
-`check` is the hourly supervision read of live (sent or acknowledged) attempts.
-A missing, unreachable, or malformed board is reported and never guessed.
+When `config/board` is present, each worker spawn and captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh` owns the thread format, commands, and fail-closed reads).
 Homes without `config/board` skip the write, so existing dispatch behavior is unchanged.
 
 **Capture and publish results**

@@ -20,11 +20,13 @@
 # A stale completion is a reply on that thread and does not edit the live one.
 #
 # send is idempotent: a second send of the same dispatch_id prints replay and
-# posts nothing new (board --idempotency-key plus a channel read). A send for
-# a task that already has a live attempt (status sent or acknowledged) with a
-# different dispatch_id edits that thread to superseded, then posts the new one.
-# complete and fail settle only the live attempt. A completion whose dispatch_id
-# is not live is recorded as a stale reply, prints stale, and exits 3.
+# posts nothing new (board --idempotency-key plus a channel read). A worker send
+# for a task that already has a live worker attempt (status sent or acknowledged)
+# with a different dispatch_id edits that thread to superseded, then posts the
+# new one. Captain orders share task_id captain and do not supersede each other.
+# complete and fail settle a dispatch whose own status is sent or acknowledged.
+# A completion whose dispatch_id is not live is recorded as a stale reply,
+# prints stale, and exits 3.
 # tested_sha, check_result, and evidence are separate fields. A done status
 # is never treated as a passing check.
 #
@@ -277,17 +279,20 @@ cmd_send() {
     printf 'replay %s\n' "$dispatch"
     return 0
   fi
-  live=$(live_indexes_for_task "$task" || true)
-  for idx in $live; do
-    [ -n "$idx" ] || continue
-    parse_body "${THREAD_BODIES[$idx]}"
-    old_id=$P_DISPATCH
-    P_STATUS=superseded
-    P_RELATED=$dispatch
-    touch_artifact_time
-    edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}"
-    printf 'superseded %s\n' "$old_id"
-  done
+  if [ "$target" = worker ]; then
+    live=$(live_indexes_for_task "$task" || true)
+    for idx in $live; do
+      [ -n "$idx" ] || continue
+      parse_body "${THREAD_BODIES[$idx]}"
+      [ "$P_TARGET" = worker ] || continue
+      old_id=$P_DISPATCH
+      P_STATUS=superseded
+      P_RELATED=$dispatch
+      touch_artifact_time
+      edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}"
+      printf 'superseded %s\n' "$old_id"
+    done
+  fi
   P_DISPATCH=$dispatch
   P_TASK=$task
   P_TARGET=$target
@@ -306,11 +311,11 @@ cmd_send() {
   printf 'sent %s\n' "$dispatch"
 }
 
-load_one() {  # <dispatch_id>
+load_one() {  # <dispatch_id>; sets LOADED_IDX
   require_board
   load_threads
-  idx=$(find_index_by_dispatch "$1") || fail "no dispatch record: $1"
-  parse_body "${THREAD_BODIES[$idx]}"
+  LOADED_IDX=$(find_index_by_dispatch "$1") || fail "no dispatch record: $1"
+  parse_body "${THREAD_BODIES[$LOADED_IDX]}"
 }
 
 cmd_ack() {
@@ -330,7 +335,7 @@ cmd_ack() {
   esac
   P_STATUS=acknowledged
   touch_artifact_time
-  edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}"
+  edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}"
   printf 'acknowledged %s\n' "$dispatch"
 }
 
@@ -354,25 +359,28 @@ settle() {  # done|failed
   load_threads
   idx=$(find_index_by_dispatch "$dispatch") || fail "no dispatch record: $dispatch"
   parse_body "${THREAD_BODIES[$idx]}"
-  live=$(live_indexes_for_task "$P_TASK" || true)
-  for live_idx in $live; do
-    [ -n "$live_idx" ] || continue
-    parse_body "${THREAD_BODIES[$live_idx]}"
-    live_id=$P_DISPATCH
-  done
-  parse_body "${THREAD_BODIES[$idx]}"
-  if [ "$live_id" != "$dispatch" ]; then
-    P_STATUS=stale
-    P_OUTCOME=$(fold_field "$outcome")
-    P_TESTED_SHA=$(fold_field "$tested_sha")
-    P_CHECK_RESULT=$(fold_field "$check_result")
-    P_EVIDENCE=$(fold_field "$evidence")
-    P_RELATED=${live_id:--}
-    touch_artifact_time
-    reply_stale "${THREAD_IDS[$idx]}"
-    printf 'stale %s live=%s\n' "$dispatch" "${live_id:-none}"
-    exit 3
-  fi
+  case "$P_STATUS" in
+    sent|acknowledged) ;;
+    *)
+      live=$(live_indexes_for_task "$P_TASK" || true)
+      for live_idx in $live; do
+        [ -n "$live_idx" ] || continue
+        parse_body "${THREAD_BODIES[$live_idx]}"
+        live_id=$P_DISPATCH
+      done
+      parse_body "${THREAD_BODIES[$idx]}"
+      P_STATUS=stale
+      P_OUTCOME=$(fold_field "$outcome")
+      P_TESTED_SHA=$(fold_field "$tested_sha")
+      P_CHECK_RESULT=$(fold_field "$check_result")
+      P_EVIDENCE=$(fold_field "$evidence")
+      P_RELATED=${live_id:--}
+      touch_artifact_time
+      reply_stale "${THREAD_IDS[$idx]}"
+      printf 'stale %s live=%s\n' "$dispatch" "${live_id:-none}"
+      exit 3
+      ;;
+  esac
   P_STATUS=$want
   P_OUTCOME=$(fold_field "$outcome")
   P_TESTED_SHA=$(fold_field "$tested_sha")

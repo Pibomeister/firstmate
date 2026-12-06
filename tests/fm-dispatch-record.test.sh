@@ -403,6 +403,40 @@ test_ack_fail_check_and_list_filter() {
   pass "unknown complete fails closed; ack, fail, check, and list --task filter behave"
 }
 
+test_captain_orders_do_not_supersede_each_other() {
+  local out rc
+  new_home two-captains
+  dr "$T0" send --dispatch-id c1 --task captain --target captain \
+    --artifact 'data/orders/pending/c1.order' >/dev/null \
+    || fail "first captain send failed"
+  out=$(dr $((T0 + 1)) send --dispatch-id c2 --task captain --target captain \
+    --artifact 'data/orders/pending/c2.order') \
+    || fail "second captain send failed"
+  assert_equals "sent c2" "$out" "a second captain order does not print superseded"
+  out=$(dr "$T0" list --task captain)
+  case "$out" in
+    DISPATCH\ c1\ *status=sent*$'\n'DISPATCH\ c2\ *status=sent*) ;;
+    *) fail "both captain orders stay sent: $out" ;;
+  esac
+  out=$(dr $((T0 + 2)) complete --dispatch-id c1 --outcome 'first order done') \
+    || fail "completing one live captain order failed"
+  assert_equals "done c1" "$out" "completing one captain order settles that id"
+  out=$(dr "$T0" list --task captain)
+  case "$out" in
+    DISPATCH\ c1\ *status=done*$'\n'DISPATCH\ c2\ *status=sent*) ;;
+    *) fail "the other captain order must stay sent: $out" ;;
+  esac
+  out=$(dr "$T0" check)
+  case "$out" in
+    LIVE\ c2\ *status=sent*) ;;
+    *c1*) fail "check must not list the completed captain order: $out" ;;
+    *) fail "check still lists the remaining live captain order: $out" ;;
+  esac
+  dr $((T0 + 3)) complete --dispatch-id c1 --outcome 'late again' >/dev/null; rc=$?
+  assert_equals 3 "$rc" "a second complete of the settled captain id is stale"
+  pass "two captain orders stay independent: completing one does not stale the other"
+}
+
 test_order_send_writes_a_board_record_when_configured() {
   local home out id
   new_home order-hook
@@ -451,5 +485,6 @@ fm_test_run \
   test_receipt_fields_omitted_are_dash_and_done_is_not_check_result \
   test_corrupt_or_unreachable_board_refuses \
   test_ack_fail_check_and_list_filter \
+  test_captain_orders_do_not_supersede_each_other \
   test_order_send_writes_a_board_record_when_configured \
   test_order_send_without_board_is_unchanged
