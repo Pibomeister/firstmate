@@ -28,7 +28,9 @@
 #             refuses the run before anything is rendered.
 # --baseline  A saved `read <channel> --json` document from the Board, as a
 #             file. With it each item's operation is a difference against
-#             that file; without it the output is a projection only.
+#             that file; without it the output is a projection only. The
+#             file is one read and is not checked for completeness, so a
+#             root it lacks is reported as such, not as proof none exists.
 # --now       UTC time (YYYY-MM-DDTHH:MM:SSZ) printed on the local header
 #             line so that two runs print identical bytes.
 #
@@ -128,6 +130,7 @@ done < "$policy_file"
 host_re='^[a-z0-9][a-z0-9-]{0,31}$'
 [[ "$p_host" =~ $host_re ]] || die "policy: host must be a short lowercase name"
 [ -n "$p_bot" ] || die "policy: bot is required"
+case "$p_bot" in *[[:cntrl:]]*) die "policy: bot must not contain control characters" ;; esac
 [[ "$p_bot_id" =~ $ID_RE ]] || die "policy: bot_id is required"
 case "$seen" in *' fields '*) ;; *) die "policy: fields is required (it may be empty)" ;; esac
 [ "$p_bot" = "$bot" ] || die "policy: --bot does not match the bot this policy is bound to"
@@ -247,9 +250,11 @@ while read -r number uid; do
     fi
     jq -e --arg uid "$uid" --argjson n "$number" --argjson p "$policy_json" '
       .result.item.uid == $uid and .result.item.number == $n and .result.item.owner.botId == $p.bot_id
+      and (.result.item.version | type) == "number" and .result.item.version >= 0
+      and .result.item.version == (.result.item.version | floor)
       and (.result.events | type) == "array"
       and (.result.events | all(type == "object" and (.id | type) == "string"))' "$TMP/page.json" >/dev/null 2>&1 \
-      || die "Orca returned a different item than the one selected (uid, number or owner mismatch) or a malformed event page"
+      || die "Orca returned a different item than the one selected (uid, number or owner mismatch) or a malformed item or event page"
     jq -c '.result.events[]' "$TMP/page.json" >> "$TMP/events.ndjson" || die "an event page could not be read"
     cursor=$(jq -r '.result.nextCursor // empty' "$TMP/page.json") || die "an event page could not be read"
     [ -n "$cursor" ] || break
@@ -353,7 +358,7 @@ jq -rs --argjson p "$policy_json" --argjson stats "$stats" --arg now "$now" \
     else key as $k
       | [ $baseline[0].threads[]?.message
           | select((.labels | label_set) as $l | ($l | index("source=orca") != null) and ($l | index("item=\($k)") != null)) ] as $roots
-      | if ($roots | length) == 0 then "post root"
+      | if ($roots | length) == 0 then "post root (no root for this item in the supplied baseline, which may be an incomplete read)"
         elif ($roots | length) > 1 then "unknown (\($roots | length) baseline roots carry this item key)"
         else $roots[0] as $r
           | ($r.text == $text) as $same_text

@@ -4372,3 +4372,24 @@ Claude Code reports the model it ran as the keys of `modelUsage` in its JSON out
 No reviewer created a file in the probe directory.
 Other reviewer tools have no adapter and are refused as a seat.
 Rerun the guard after any upgrade of these tools.
+
+## Orca item read surface
+
+Verified on 2026-12-06 (UTC) on macOS (Darwin 25.5.0, arm64) with the Orca CLI 1.4.274.
+The behavior contract is owned by the header of [`bin/fm-orca-board.sh`](../../bin/fm-orca-board.sh), whose read-only preview depends on the JSON that `orca bot item list` and `orca bot item show` return.
+The guard runs that preview against the real local Orca for one named bot under a status-only policy, so it prints no item text and writes nothing.
+
+```sh
+FM_ORCA_BOARD_LIVE=1 FM_ORCA_BOARD_LIVE_BOT='<bot name>' bash tests/fm-orca-board-live-e2e.test.sh
+# orca 1.4.274
+# items=22 open cards checked=4
+ok - the preview reads every item of a live bot and reports each open card's ask event
+```
+
+`orca bot item list --bot <name> --all --json` answered `{ok, result: {botId, botName, counts, items, nextCursor}}`, with `nextCursor` present only when another page exists.
+`orca bot item show <n> --json` answered `{ok, result: {item, events, nextCursor}}` with at most 50 events, oldest first, and `--after <nextCursor>` returned the following page; one item's current ask event lay on its second page.
+`item show` takes an item number and no bot, so the preview checks the returned `uid` and `owner.botId` against the listed item.
+An unknown item or bot exited 1 with `{ok: false, error: {code, message}}`.
+How Orca's card represents a partly answered multi-question ask was not observed.
+Without `FM_ORCA_BOARD_LIVE_BOT` the guard reports a skip, because it cannot choose a bot to read.
+Rerun the guard after an Orca upgrade.

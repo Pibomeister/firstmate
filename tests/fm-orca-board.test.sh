@@ -195,6 +195,8 @@ items = th.u-13
 fields = title')"
 refused "allowlist without items" "mode = allowlist needs items" "$MAIN" plan --bot "Test Bot" --policy "$(policy noitems 'mode = allowlist
 fields = title')"
+printf 'host = th\nbot = Test\033[2J Bot\nbot_id = %s\nmode = all\nfields = title\n' "$BOT_ID" > "$TMP_ROOT/policy-escbot"
+refused "a bot name with a control character" "must not contain control characters" "$MAIN" plan --bot "$(printf 'Test\033[2J Bot')" --policy "$TMP_ROOT/policy-escbot"
 refused "--bot differs from the policy" "--bot does not match" "$MAIN" plan --bot "Other Bot" --policy "$P_TWO"
 OTHERBOT=$(variant otherbot)
 list_page "[$ITEM13,$ITEM21]" null "b0700000-0000-4000-8000-00000000ffff" > "$OTHERBOT/list.first.json"
@@ -202,6 +204,10 @@ ALLOW_ORCA=1 refused "allowlist: the listed bot id differs" "Orca listed a diffe
 grep -q ' show ' "$ORCA_LOG" && fail "a bot mismatch still read an item"
 ALLOW_ORCA=1 refused "all-items: the listed bot id differs" "Orca listed a different bot" "$OTHERBOT" plan --bot "Test Bot" --policy "$P_FULL"
 grep -q ' show ' "$ORCA_LOG" && fail "an all-items bot mismatch still read an item"
+PAGE2BOT=$(variant page2bot)
+list_page "[$ITEM22,$ITEM7,$ITEM30]" null "b0700000-0000-4000-8000-00000000ffff" > "$PAGE2BOT/list.c2.json"
+ALLOW_ORCA=1 refused "a later list page belongs to another bot" "Orca listed a different bot" "$PAGE2BOT" plan --bot "Test Bot" --policy "$P_TWO"
+grep -q ' show ' "$ORCA_LOG" && fail "a second-page bot mismatch still read an item"
 OTHERNAME=$(variant othername)
 list_page "[$ITEM13,$ITEM21]" null "$BOT_ID" "Renamed Bot" > "$OTHERNAME/list.first.json"
 ALLOW_ORCA=1 refused "the listed bot name differs" "Orca listed a different bot" "$OTHERNAME" plan --bot "Test Bot" --policy "$P_TWO"
@@ -210,7 +216,7 @@ grep -q ' show ' "$ORCA_LOG" && fail "an all-items bot-name mismatch still read 
 pass "the policy binds host and bot in both modes and a mismatch is rejected before rendering"
 
 # --- AC-4: the title+status-only contract, byte for byte --------------------------
-: > "$ORCA_LOG"; : > "$SIDE_LOG"
+: > "$ORCA_LOG"
 before=$(find "$TEST_HOME" | sort)
 out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$P_TWO" --now "$NOW") || fail "two-item preview failed"
 expected="fm-orca-board plan: read-only preview. Nothing was written to the Board or to Orca.
@@ -269,7 +275,7 @@ ALLOW_ORCA=1 refused "an ok:false page with exit 0" "returned no usable page: or
 BROKEN=$(variant shortread); show_page "$ITEM13" "$EVENTS13_P1" null > "$BROKEN/show.13.first.json"
 ALLOW_ORCA=1 refused "an event read that stops before the item's last event" "event history is incomplete" "$BROKEN" plan --bot "Test Bot" --policy "$P_TWO"
 BROKEN=$(variant badevent); show_page "$ITEM21" '[{"id":"e3"},42]' null > "$BROKEN/show.21.first.json"
-ALLOW_ORCA=1 refused "an event page with a malformed entry" "malformed event page" "$BROKEN" plan --bot "Test Bot" --policy "$P_TWO"
+ALLOW_ORCA=1 refused "an event page with a malformed entry" "malformed item or event page" "$BROKEN" plan --bot "Test Bot" --policy "$P_TWO"
 BROKEN=$(variant loop); show_page "$ITEM13" "$EVENTS13_P2" '"e50"' > "$BROKEN/show.13.e50.json"
 ALLOW_ORCA=1 refused "a cursor that never advances" "event cursor did not advance" "$BROKEN" plan --bot "Test Bot" --policy "$P_TWO"
 pass "list and event paging is complete, and any unreadable page fails with no item printed"
@@ -291,6 +297,10 @@ assert_contains "$full" "Done means: DONE-MEANS-TEXT 13" "done-means is emitted 
 assert_contains "$full" "status=canceled" "a canceled item on the second list page is rendered when opted in"
 assert_contains "$full" "items read: 5; opted in: 5; not opted in: 0; rendered: 5; withheld: 0" "all-items mode opts in every item"
 for secret in $SECRETS; do assert_not_contains "$full" "$secret" "full-field policy"; done
+DUPE=$(variant dupe)
+show_page "$ITEM30" '[{"id":"e1","kind":"made","data":{}},{"id":"e3","kind":"commented","data":{"ask":{"questions":[{"prompt":"Edited prompt?"},{"prompt":"Edited prompt?"}]}}}]' null > "$DUPE/show.30.first.json"
+out=$(preview "$DUPE" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW") || fail "duplicate-prompt preview failed"
+assert_contains "$out" "Open ask e3: 1 open on the card (q?)" "a card text matching two prompts prints an unknown index"
 pass "the current card decides what is open, and never-published text stays out under every policy"
 
 assert_contains "$full" "Work: 2 workers linked (states: completed, working). Outcome: unknown." "dispatch states print as observed"
@@ -383,6 +393,9 @@ ALLOW_ORCA=1 refused "item show returns another bot's item" "uid, number or owne
 ODD=$(variant odduid)
 list_page "[$ITEM13,$(jq -c '.uid = "u 21 status=done"' <<<"$ITEM21")]" null > "$ODD/list.first.json"
 ALLOW_ORCA=1 refused "a uid that could forge a label" "malformed item list" "$ODD" plan --bot "Test Bot" --policy "$P_FULL"
+BADVER=$(variant badversion)
+show_page "$(jq -c '.version = "REPORT-SECRET"' <<<"$ITEM21")" "$EV_SHORT" null > "$BADVER/show.21.first.json"
+ALLOW_ORCA=1 refused "a version that is not a number" "malformed item or event page" "$BADVER" plan --bot "Test Bot" --policy "$P_TWO"
 pass "a shared item number selects exactly one uid, and a uid or owner mismatch fails the run"
 
 # --- AC-10: repeatable output ------------------------------------------------------------
@@ -399,17 +412,16 @@ pass "output is repeatable and no root carries a time of day"
 assert_contains "$a" "baseline: none - projection only, not a difference against the Board" "no baseline says projection only"
 root21=$(awk '/^item th.u-21$/ {on=1; next} /^item / {on=0} on && /^  / {sub(/^  /, ""); print}' <<<"$a")
 labels21=$(awk '/^item th.u-21$/ {on=1; next} /^item / {on=0} on && /^labels: / {sub(/^labels: /, ""); print}' <<<"$a")
-BASE="$TMP_ROOT/baseline.json"
+BASE="$TMP_ROOT/baseline.json"  # built from the preview's own root and labels
 jq -n --arg text "$root21" --arg labels "$labels21" '
   {threads: [{message: {id: 901, text: $text,
      labels: ($labels | split(" ") | map(split("=") | {key: .[0], value: (.[1:] | join("="))}) | from_entries)}, replies: 0, last: null},
    {message: {id: 902, text: "unrelated", labels: {}}, replies: 0, last: null}], cursor: "902"}' > "$BASE"
-: > "$SIDE_LOG"
 out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW" --baseline "$BASE") || fail "baseline preview failed"
 assert_contains "$out" "baseline: 2 threads read from the supplied file" "the baseline is described"
 block21=$(awk '/^item th.u-21$/ {on=1} /^item / && !/th.u-21$/ {on=0} on' <<<"$out")
 assert_contains "$block21" "operation: none (matches baseline root 901)" "an unchanged item proposes no operation"
-assert_equals 4 "$(grep -c '^operation: post root$' <<<"$out")" "items absent from the baseline propose a root"
+assert_equals 4 "$(grep -c '^operation: post root (no root for this item in the supplied baseline, which may be an incomplete read)$' <<<"$out")" "an item absent from the baseline says the baseline may be incomplete"
 CHANGED=$(variant changed)
 ITEM21B=$(jq -c '.status = "in_progress" | .version = 62' <<<"$ITEM21")
 list_page "[$ITEM13,$ITEM21B]" '"c2"' > "$CHANGED/list.first.json"
@@ -424,7 +436,12 @@ out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW" --ba
 assert_contains "$out" "operation: unknown (2 baseline roots carry this item key)" "two roots for one item are not guessed at"
 printf 'not json' > "$BASE.bad"
 refused "unreadable baseline" "baseline is not a Board read document" "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --baseline "$BASE.bad"
-[ ! -s "$SIDE_LOG" ] || fail "a baseline run called a board CLI or gh: $(cat "$SIDE_LOG")"
 pass "a supplied baseline yields no operation when unchanged and one edit when the status changed"
+
+# Checked once, after every scenario above: no run of any kind reached a
+# board CLI or gh, and none created anything in the home.
+[ ! -s "$SIDE_LOG" ] || fail "a preview called a board CLI or gh: $(cat "$SIDE_LOG")"
+assert_equals "$before" "$(find "$TEST_HOME" | sort)" "no scenario creates anything in the home"
+pass "across every scenario the board CLI and gh stubs recorded zero calls"
 
 printf 'fm-orca-board: all scenarios passed\n'

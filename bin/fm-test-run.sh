@@ -407,6 +407,7 @@ family_for_basename_var() {
       ;;
     fm-afk-pi-herdr-return-e2e.test.sh|\
     fm-bearings-board-lavish-live-e2e.test.sh|\
+    fm-orca-board-live-e2e.test.sh|\
     fm-claude-stop-autoarm-live-e2e.test.sh|\
     fm-cmux-claude-composer-live-e2e.test.sh|\
     fm-composer-matrix-live-e2e.test.sh|\
@@ -833,6 +834,7 @@ tests/fm-backlog-handoff.test.sh 69985
 tests/fm-backlog-read-bound.test.sh 25674
 tests/fm-bash-compat.test.sh 1094
 tests/fm-bearings-board-lavish-live-e2e.test.sh 77
+tests/fm-orca-board-live-e2e.test.sh 60
 tests/fm-bearings-board-render.test.sh 19733
 tests/fm-bearings-board.test.sh 48250
 tests/fm-bearings-snapshot.test.sh 226520
