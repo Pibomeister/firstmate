@@ -1,0 +1,442 @@
+#!/usr/bin/env bash
+# fm-dispatch-record.sh - one Vercel Board thread per dispatch or captain order.
+#
+# Usage:
+#   fm-dispatch-record.sh send --dispatch-id <id> --task <task-id> --target captain|worker
+#       [--worker <harness>] [--model <name>] [--account <name>] [--artifact <pointer>]
+#   fm-dispatch-record.sh ack --dispatch-id <id>
+#   fm-dispatch-record.sh complete --dispatch-id <id> --outcome <text>
+#       [--tested-sha <sha>] [--check-result <result>] [--evidence <pointer>]
+#   fm-dispatch-record.sh fail --dispatch-id <id> --outcome <text>
+#   fm-dispatch-record.sh list [--task <task-id>] [--dispatch-id <id>]
+#   fm-dispatch-record.sh show <dispatch-id>
+#   fm-dispatch-record.sh check
+#
+# Each send is one attempt: a worker spawn or relaunch (dispatch id is spawn_gen)
+# or a captain-order send (dispatch id is the order id). The record lives on the
+# shared board every fleet bot can reach, not in a home-local ledger.
+# Channel: fm/dispatch. One thread per dispatch_id. The root message is the
+# record and is edited in place for ack, complete, fail, and supersede.
+# A stale completion is a reply on that thread and does not edit the live one.
+#
+# send is idempotent: a second send of the same dispatch_id prints replay and
+# posts nothing new (board --idempotency-key plus a channel read). A send for
+# a task that already has a live attempt (status sent or acknowledged) with a
+# different dispatch_id edits that thread to superseded, then posts the new one.
+# complete and fail settle only the live attempt. A completion whose dispatch_id
+# is not live is recorded as a stale reply, prints stale, and exits 3.
+# tested_sha, check_result, and evidence are separate fields. A done status
+# is never treated as a passing check.
+#
+# list prints one DISPATCH line per record, oldest first. show prints STATE
+# then the record body. check prints one LIVE line per sent or acknowledged
+# record, for the hourly supervision pass. An empty channel is an empty list.
+# A missing, unreachable, or malformed board, or a body that is not
+# `fm-dispatch v1` with the required fields, is refused: report, write nothing,
+# exit 1. Absent config/board (and BOARD_URL) is that same refusal.
+#
+# Writes use config/board profile= as --as. The board CLI owns authentication.
+# bin/fm-board.sh is the only board I/O path.
+#
+# Environment: FM_HOME, FM_STATE_OVERRIDE (unused for the record itself),
+# BOARD_URL, FM_BOARD_CLI, FM_TEST_SEAM, FM_NOW (bin/fm-clock-lib.sh).
+# Exit: 0 success or replay; 1 failure; 2 usage; 3 stale completion.
+set -eu
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+
+# shellcheck source=bin/fm-clock-lib.sh
+. "$SCRIPT_DIR/fm-clock-lib.sh"
+# shellcheck source=bin/fm-board-lib.sh
+. "$SCRIPT_DIR/fm-board-lib.sh"
+
+CHANNEL=fm/dispatch
+RECORD_KIND='fm-dispatch v1'
+
+usage() {
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+
+fail() {
+  printf 'fm-dispatch-record: %s\n' "$*" >&2
+  exit 1
+}
+
+usage_die() {
+  printf 'fm-dispatch-record: %s\n' "$*" >&2
+  exit 2
+}
+
+valid_id() {
+  case "$1" in ''|*[!A-Za-z0-9._~-]*) return 1 ;; esac
+  return 0
+}
+
+fold_field() {
+  printf '%s' "${1:--}" | tr '\t\r\n' '   ' | tr -d '\000-\010\013-\037\177'
+}
+
+iso_of() {
+  date -u -r "$1" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$1" '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+require_board() {
+  fm_board_load_config || fail "$BOARD_CONFIG_ERROR"
+  fm_board_resolve_cli || fail "$BOARD_CONFIG_ERROR"
+  [ -n "$BOARD_DEFAULT_PROFILE" ] || fail "config/board profile= is required to write or read dispatch records"
+}
+
+board() {
+  FM_HOME="$FM_HOME" bash "$SCRIPT_DIR/fm-board.sh" "$@"
+}
+
+# board_read_json <channel|id>: JSON from fm-board.sh read --json, or fail.
+board_read_json() {
+  local out rc=0
+  out=$(board read "$1" --json --as "$BOARD_DEFAULT_PROFILE" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$out" in
+      *'no channel'*|*'No channel'*) printf '%s\n' '{"threads":[],"cursor":0}'; return 0 ;;
+    esac
+    printf '%s\n' "$(fm_board_strip_controls "$out" 300)" >&2
+    fail "board read failed"
+  fi
+  printf '%s' "$out" | jq -e . >/dev/null 2>&1 || fail "board read returned malformed JSON"
+  printf '%s\n' "$out"
+}
+
+# parse_body <text>: set P_* fields or return 1 if the body is not a record.
+parse_body() {
+  local text=$1 line key value
+  P_DISPATCH=; P_TASK=; P_TARGET=; P_WORKER=-; P_MODEL=-; P_ACCOUNT=-
+  P_STATUS=; P_ARTIFACT=-; P_ARTIFACT_AT=-; P_TESTED_SHA=-
+  P_CHECK_RESULT=-; P_EVIDENCE=-; P_OUTCOME=-; P_RELATED=-
+  [ -n "$text" ] || return 1
+  IFS= read -r line < <(printf '%s\n' "$text") || return 1
+  [ "$line" = "$RECORD_KIND" ] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      '') continue ;;
+      *=*) ;;
+      *) return 1 ;;
+    esac
+    key=${line%%=*}
+    value=${line#*=}
+    case "$key" in
+      dispatch_id) P_DISPATCH=$value ;;
+      task_id) P_TASK=$value ;;
+      target) P_TARGET=$value ;;
+      worker) P_WORKER=$value ;;
+      model) P_MODEL=$value ;;
+      account) P_ACCOUNT=$value ;;
+      status) P_STATUS=$value ;;
+      artifact) P_ARTIFACT=$value ;;
+      artifact_at) P_ARTIFACT_AT=$value ;;
+      tested_sha) P_TESTED_SHA=$value ;;
+      check_result) P_CHECK_RESULT=$value ;;
+      evidence) P_EVIDENCE=$value ;;
+      outcome) P_OUTCOME=$value ;;
+      related) P_RELATED=$value ;;
+      *) ;;
+    esac
+  done < <(printf '%s\n' "$text" | tail -n +2)
+  valid_id "$P_DISPATCH" || return 1
+  valid_id "$P_TASK" || return 1
+  case "$P_TARGET" in captain|worker) ;; *) return 1 ;; esac
+  case "$P_STATUS" in sent|acknowledged|done|failed|superseded|stale) ;; *) return 1 ;; esac
+  return 0
+}
+
+# emit_body: print a record body from the P_* fields.
+emit_body() {
+  printf '%s\n' "$RECORD_KIND"
+  printf 'dispatch_id=%s\n' "$P_DISPATCH"
+  printf 'task_id=%s\n' "$P_TASK"
+  printf 'target=%s\n' "$P_TARGET"
+  printf 'worker=%s\n' "${P_WORKER:--}"
+  printf 'model=%s\n' "${P_MODEL:--}"
+  printf 'account=%s\n' "${P_ACCOUNT:--}"
+  printf 'status=%s\n' "$P_STATUS"
+  printf 'artifact=%s\n' "${P_ARTIFACT:--}"
+  printf 'artifact_at=%s\n' "${P_ARTIFACT_AT:--}"
+  printf 'tested_sha=%s\n' "${P_TESTED_SHA:--}"
+  printf 'check_result=%s\n' "${P_CHECK_RESULT:--}"
+  printf 'evidence=%s\n' "${P_EVIDENCE:--}"
+  printf 'outcome=%s\n' "${P_OUTCOME:--}"
+  printf 'related=%s\n' "${P_RELATED:--}"
+}
+
+print_dispatch_line() {  # prefix
+  printf '%s %s task=%s target=%s status=%s worker=%s model=%s account=%s artifact=%s artifact_at=%s\n' \
+    "$1" "$P_DISPATCH" "$P_TASK" "$P_TARGET" "$P_STATUS" "$P_WORKER" "$P_MODEL" \
+    "$P_ACCOUNT" "$P_ARTIFACT" "$P_ARTIFACT_AT"
+}
+
+# load_threads: fill THREAD_IDS, THREAD_BODIES, THREAD_REVS parallel arrays
+# from a channel read. Fail closed on a thread whose root is not a record.
+load_threads() {
+  local json n i id rev text
+  json=$(board_read_json "$CHANNEL")
+  THREAD_IDS=()
+  THREAD_BODIES=()
+  THREAD_REVS=()
+  if ! printf '%s' "$json" | jq -e 'type == "object" and (.threads | type == "array")' >/dev/null 2>&1; then
+    fail "board channel read is not a threads document"
+  fi
+  n=$(printf '%s' "$json" | jq -r '.threads | length')
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    id=$(printf '%s' "$json" | jq -r --argjson i "$i" '.threads[$i].message.id // empty')
+    text=$(printf '%s' "$json" | jq -r --argjson i "$i" '.threads[$i].message.text // empty')
+    rev=$(printf '%s' "$json" | jq -r --argjson i "$i" '.threads[$i].message.revision // 0')
+    fm_board_thread_valid "$id" || fail "board thread id is not numeric: $(fm_board_strip_controls "$id" 40)"
+    parse_body "$text" || fail "malformed dispatch record on thread $id"
+    THREAD_IDS+=("$id")
+    THREAD_BODIES+=("$text")
+    THREAD_REVS+=("$rev")
+    i=$((i + 1))
+  done
+}
+
+find_index_by_dispatch() {  # <dispatch_id> -> index on stdout, 1 if missing
+  local i=0
+  while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
+    parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
+    if [ "$P_DISPATCH" = "$1" ]; then
+      printf '%s\n' "$i"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# live_indexes_for_task <task_id>: print indexes whose status is sent or acknowledged.
+live_indexes_for_task() {
+  local i=0
+  while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
+    parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
+    if [ "$P_TASK" = "$1" ]; then
+      case "$P_STATUS" in sent|acknowledged) printf '%s\n' "$i" ;; esac
+    fi
+    i=$((i + 1))
+  done
+}
+
+post_record() {
+  local out id
+  out=$(emit_body | board post "$CHANNEL" --as "$BOARD_DEFAULT_PROFILE" \
+    --idempotency-key "$P_DISPATCH" \
+    --label "dispatch_id=$P_DISPATCH" \
+    --label "task_id=$P_TASK" \
+    --file -) || fail "board post failed"
+  id=${out#id: }
+  id=${id%%$'\n'*}
+  fm_board_thread_valid "$id" || fail "board post did not return a thread id"
+  printf '%s\n' "$id"
+}
+
+edit_record() {  # <thread-id> [revision]
+  local args=(edit "$1" --as "$BOARD_DEFAULT_PROFILE" --file -)
+  [ -z "${2-}" ] || args+=(--if-revision "$2")
+  emit_body | board "${args[@]}" >/dev/null || fail "board edit failed"
+}
+
+reply_stale() {  # <thread-id>
+  emit_body | board reply "$1" --as "$BOARD_DEFAULT_PROFILE" --file - >/dev/null \
+    || fail "board reply failed"
+}
+
+touch_artifact_time() {
+  P_ARTIFACT_AT=$(iso_of "$(fm_now)")
+}
+
+cmd_send() {
+  local dispatch='' task='' target='' worker=- model=- account=- artifact=-
+  local idx='' live='' old_id=''
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --dispatch-id) [ -n "${2-}" ] || usage_die "--dispatch-id needs a value"; dispatch=$2; shift 2 ;;
+      --task) [ -n "${2-}" ] || usage_die "--task needs a value"; task=$2; shift 2 ;;
+      --target) [ -n "${2-}" ] || usage_die "--target needs a value"; target=$2; shift 2 ;;
+      --worker) [ -n "${2-}" ] || usage_die "--worker needs a value"; worker=$2; shift 2 ;;
+      --model) [ -n "${2-}" ] || usage_die "--model needs a value"; model=$2; shift 2 ;;
+      --account) [ -n "${2-}" ] || usage_die "--account needs a value"; account=$2; shift 2 ;;
+      --artifact) [ -n "${2-}" ] || usage_die "--artifact needs a value"; artifact=$2; shift 2 ;;
+      *) usage_die "unknown flag: $1" ;;
+    esac
+  done
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]+"
+  case "$target" in captain|worker) ;; *) usage_die "target must be captain or worker" ;; esac
+  require_board
+  load_threads
+  if idx=$(find_index_by_dispatch "$dispatch"); then
+    printf 'replay %s\n' "$dispatch"
+    return 0
+  fi
+  live=$(live_indexes_for_task "$task" || true)
+  for idx in $live; do
+    [ -n "$idx" ] || continue
+    parse_body "${THREAD_BODIES[$idx]}"
+    old_id=$P_DISPATCH
+    P_STATUS=superseded
+    P_RELATED=$dispatch
+    touch_artifact_time
+    edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}"
+    printf 'superseded %s\n' "$old_id"
+  done
+  P_DISPATCH=$dispatch
+  P_TASK=$task
+  P_TARGET=$target
+  P_WORKER=$(fold_field "$worker")
+  P_MODEL=$(fold_field "$model")
+  P_ACCOUNT=$(fold_field "$account")
+  P_STATUS=sent
+  P_ARTIFACT=$(fold_field "$artifact")
+  P_TESTED_SHA=-
+  P_CHECK_RESULT=-
+  P_EVIDENCE=-
+  P_OUTCOME=-
+  P_RELATED=-
+  touch_artifact_time
+  post_record >/dev/null
+  printf 'sent %s\n' "$dispatch"
+}
+
+load_one() {  # <dispatch_id>
+  require_board
+  load_threads
+  idx=$(find_index_by_dispatch "$1") || fail "no dispatch record: $1"
+  parse_body "${THREAD_BODIES[$idx]}"
+}
+
+cmd_ack() {
+  local dispatch=''
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --dispatch-id) [ -n "${2-}" ] || usage_die "--dispatch-id needs a value"; dispatch=$2; shift 2 ;;
+      *) usage_die "unknown flag: $1" ;;
+    esac
+  done
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  load_one "$dispatch"
+  case "$P_STATUS" in
+    acknowledged) printf 'acknowledged %s\n' "$dispatch"; return 0 ;;
+    sent) ;;
+    *) fail "dispatch $dispatch is $P_STATUS and cannot be acknowledged" ;;
+  esac
+  P_STATUS=acknowledged
+  touch_artifact_time
+  edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}"
+  printf 'acknowledged %s\n' "$dispatch"
+}
+
+settle() {  # done|failed
+  local want=$1 dispatch='' outcome='' tested_sha=- check_result=- evidence=-
+  local idx='' live='' live_id='' live_idx=''
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --dispatch-id) [ -n "${2-}" ] || usage_die "--dispatch-id needs a value"; dispatch=$2; shift 2 ;;
+      --outcome) [ -n "${2-}" ] || usage_die "--outcome needs a value"; outcome=$2; shift 2 ;;
+      --tested-sha) [ -n "${2-}" ] || usage_die "--tested-sha needs a value"; tested_sha=$2; shift 2 ;;
+      --check-result) [ -n "${2-}" ] || usage_die "--check-result needs a value"; check_result=$2; shift 2 ;;
+      --evidence) [ -n "${2-}" ] || usage_die "--evidence needs a value"; evidence=$2; shift 2 ;;
+      *) usage_die "unknown flag: $1" ;;
+    esac
+  done
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  [ -n "$outcome" ] || usage_die "--outcome is required"
+  require_board
+  load_threads
+  idx=$(find_index_by_dispatch "$dispatch") || fail "no dispatch record: $dispatch"
+  parse_body "${THREAD_BODIES[$idx]}"
+  live=$(live_indexes_for_task "$P_TASK" || true)
+  for live_idx in $live; do
+    [ -n "$live_idx" ] || continue
+    parse_body "${THREAD_BODIES[$live_idx]}"
+    live_id=$P_DISPATCH
+  done
+  parse_body "${THREAD_BODIES[$idx]}"
+  if [ "$live_id" != "$dispatch" ]; then
+    P_STATUS=stale
+    P_OUTCOME=$(fold_field "$outcome")
+    P_TESTED_SHA=$(fold_field "$tested_sha")
+    P_CHECK_RESULT=$(fold_field "$check_result")
+    P_EVIDENCE=$(fold_field "$evidence")
+    P_RELATED=${live_id:--}
+    touch_artifact_time
+    reply_stale "${THREAD_IDS[$idx]}"
+    printf 'stale %s live=%s\n' "$dispatch" "${live_id:-none}"
+    exit 3
+  fi
+  P_STATUS=$want
+  P_OUTCOME=$(fold_field "$outcome")
+  P_TESTED_SHA=$(fold_field "$tested_sha")
+  P_CHECK_RESULT=$(fold_field "$check_result")
+  P_EVIDENCE=$(fold_field "$evidence")
+  [ "$evidence" = - ] || P_ARTIFACT=$(fold_field "$evidence")
+  touch_artifact_time
+  edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}"
+  printf '%s %s\n' "$want" "$dispatch"
+}
+
+cmd_list() {
+  local task='' dispatch='' i=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --task) [ -n "${2-}" ] || usage_die "--task needs a value"; task=$2; shift 2 ;;
+      --dispatch-id) [ -n "${2-}" ] || usage_die "--dispatch-id needs a value"; dispatch=$2; shift 2 ;;
+      *) usage_die "unknown flag: $1" ;;
+    esac
+  done
+  [ -z "$task" ] || valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]+"
+  [ -z "$dispatch" ] || valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  require_board
+  load_threads
+  while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
+    parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
+    i=$((i + 1))
+    [ -z "$task" ] || [ "$P_TASK" = "$task" ] || continue
+    [ -z "$dispatch" ] || [ "$P_DISPATCH" = "$dispatch" ] || continue
+    print_dispatch_line DISPATCH
+  done
+}
+
+cmd_show() {
+  local dispatch=${1-}
+  [ -n "$dispatch" ] || usage_die "show needs a dispatch id"
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
+  load_one "$dispatch"
+  print_dispatch_line STATE
+  emit_body
+}
+
+cmd_check() {
+  local i=0
+  require_board
+  load_threads
+  while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
+    parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
+    case "$P_STATUS" in
+      sent|acknowledged) print_dispatch_line LIVE ;;
+    esac
+    i=$((i + 1))
+  done
+}
+
+case "${1-}" in
+  -h|--help|help) usage; exit 0 ;;
+  send) shift; cmd_send "$@" ;;
+  ack) shift; cmd_ack "$@" ;;
+  complete) shift; settle "done" "$@" ;;
+  fail) shift; settle failed "$@" ;;
+  list) shift; cmd_list "$@" ;;
+  show) shift; cmd_show "$@" ;;
+  check) shift; [ "$#" -eq 0 ] || usage_die "check takes no arguments"; cmd_check ;;
+  '') usage >&2; exit 2 ;;
+  *) usage_die "unknown command: $1" ;;
+esac

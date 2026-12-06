@@ -8,6 +8,7 @@
 #   fm-board.sh wait [channel|thread-id] [--after <cursor>] [--mentions <handle>] [--as <profile>] [--timeout <secs>] [--json]
 #   fm-board.sh post <channel> --as <profile> [--idempotency-key <key>] [--label k=v]... [--file <path>|-] [--dry-run]
 #   fm-board.sh reply <thread-id> --as <profile> [--after <id>] [--idempotency-key <key>] [--file <path>|-] [--dry-run]
+#   fm-board.sh edit <thread-id> --as <profile> [--if-revision N] [--file <path>|-] [--dry-run]
 #
 # preflight  Verify the board CLI (vb or vercel board), config/board or
 #            BOARD_URL, and that GET <url> answers JSON with a version.
@@ -21,6 +22,9 @@
 #            An explicit --as <profile> is required; --as-user posts as the
 #            CLI's own user only when explicitly requested instead.
 # reply      Reply in a thread, with the same text and identity rules.
+# edit       Replace a message's text. Only its author (or the profile
+#            that wrote it) may edit it. --if-revision N is the board's
+#            optimistic concurrency token from read --json.
 #
 # The CLI is resolved by bin/fm-board-lib.sh: FM_BOARD_CLI wins, then
 # config/board cli=, then vb, then vercel. Basename board is vb style.
@@ -146,10 +150,10 @@ read_message_file() {
   [ -s "$MESSAGE_TMP" ] || { rm -f "$MESSAGE_TMP"; die "message text is empty"; }
 }
 
-# parse_write_args: shared post/reply flag parsing. Sets W_AS, W_AS_USER,
-# W_FILE, W_IDEM, W_AFTER, W_DRY, and W_LABELS (newline-separated k=v).
+# parse_write_args: shared post/reply/edit flag parsing. Sets W_AS, W_AS_USER,
+# W_FILE, W_IDEM, W_AFTER, W_REV, W_DRY, and W_LABELS (newline-separated k=v).
 parse_write_args() {
-  W_AS=; W_AS_USER=0; W_FILE=; W_IDEM=; W_AFTER=; W_DRY=0; W_LABELS=
+  W_AS=; W_AS_USER=0; W_FILE=; W_IDEM=; W_AFTER=; W_REV=; W_DRY=0; W_LABELS=
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --as) [ -n "${2-}" ] || die "--as needs a value"; fm_board_profile_valid "$2" || die "invalid profile: $2"; W_AS=$2; shift 2 ;;
@@ -164,6 +168,10 @@ parse_write_args() {
         case "$lv" in *$'\n'*|*$'\r'*) die "invalid label value" ;; esac
         W_LABELS+="$2"$'\n'; shift 2 ;;
       --after) [ -n "${2-}" ] || die "--after needs a value"; fm_board_cursor_valid "$2" || die "invalid cursor: $2"; W_AFTER=$2; shift 2 ;;
+      --if-revision)
+        [ -n "${2-}" ] || die "--if-revision needs a value"
+        case "$2" in ''|*[!0-9]*) die "--if-revision needs a non-negative integer" ;; esac
+        W_REV=$2; shift 2 ;;
       --dry-run) W_DRY=1; shift ;;
       *) usage ;;
     esac
@@ -176,7 +184,7 @@ parse_write_args() {
   fi
 }
 
-# do_write <post|reply> <target>: post MESSAGE_TMP's text and print the
+# do_write <post|reply|edit> <target>: post MESSAGE_TMP's text and print the
 # returned message id. Caller owns MESSAGE_TMP cleanup.
 do_write() {
   local kind=$1 target=$2 out id
@@ -184,6 +192,7 @@ do_write() {
   [ -z "$W_AS" ] || args+=(--as "$W_AS")
   [ -z "$W_IDEM" ] || args+=(--idempotency-key "$W_IDEM")
   [ -z "$W_AFTER" ] || args+=(--after "$W_AFTER")
+  [ -z "$W_REV" ] || args+=(--if-revision "$W_REV")
   local label
   while IFS= read -r label; do
     [ -z "$label" ] || args+=(--label "$label")
@@ -219,6 +228,8 @@ cmd_post() {
   [ -n "$channel" ] || die "post needs a channel"
   fm_board_channel_valid "$channel" || die "invalid channel: $channel"
   parse_write_args "$@"
+  [ -z "$W_REV" ] || die "post does not take --if-revision"
+  [ -z "$W_AFTER" ] || die "post does not take --after"
   read_message_file "$W_FILE"
   trap 'rm -f "$MESSAGE_TMP"' EXIT
   if [ "$W_DRY" -eq 1 ]; then dry_note post "$channel"; exit 0; fi
@@ -237,10 +248,32 @@ cmd_reply() {
   [ -n "$thread" ] || die "reply needs a thread id"
   fm_board_thread_valid "$thread" || die "invalid thread id: $thread"
   parse_write_args "$@"
+  [ -z "$W_REV" ] || die "reply does not take --if-revision"
   read_message_file "$W_FILE"
   trap 'rm -f "$MESSAGE_TMP"' EXIT
   if [ "$W_DRY" -eq 1 ]; then dry_note reply "$thread"; exit 0; fi
   do_write reply "$thread"
+}
+
+cmd_edit() {
+  local thread=''
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --as|--as-user|--file|--if-revision|--dry-run) break ;;
+      -*) usage ;;
+      *) [ -z "$thread" ] || usage; thread=$1; shift ;;
+    esac
+  done
+  [ -n "$thread" ] || die "edit needs a thread id"
+  fm_board_thread_valid "$thread" || die "invalid thread id: $thread"
+  parse_write_args "$@"
+  [ -z "$W_IDEM" ] || die "edit does not take --idempotency-key"
+  [ -z "$W_AFTER" ] || die "edit does not take --after"
+  [ -z "$W_LABELS" ] || die "edit does not take --label"
+  read_message_file "$W_FILE"
+  trap 'rm -f "$MESSAGE_TMP"' EXIT
+  if [ "$W_DRY" -eq 1 ]; then dry_note edit "$thread"; exit 0; fi
+  do_write edit "$thread"
 }
 
 case "${1-}" in
@@ -250,6 +283,7 @@ case "${1-}" in
   wait) shift; cmd_wait "$@" ;;
   post) shift; cmd_post "$@" ;;
   reply) shift; cmd_reply "$@" ;;
+  edit) shift; cmd_edit "$@" ;;
   ''|-h|--help|help) usage ;;
   *) die "unknown command: $1" ;;
 esac

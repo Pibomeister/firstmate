@@ -3722,10 +3722,18 @@ The stored reason is a fixed code, the wait exit status, and the CLI output byte
 It never includes CLI stdout, stderr, or error message text.
 Captured board content is untrusted input: `bin/fm-procevent-board.sh read <result-file>` renders a bounded, control-stripped summary framed as data only, and no board byte is ever executed or treated as instruction or authority.
 
-For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, and `reply`.
+For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, `reply`, and `edit`.
 Posting requires an explicit `--as <profile>`, or an explicit `--as-user` for the board CLI's own user, and refuses a silently unattributed post.
 Message text comes only from `--file <path>` or `--file -` and reaches the board CLI as a file, so `$`, backticks, and `!` in the text are never expanded, and every invocation passes its arguments as an argv array with no `eval`.
 The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
+
+Each worker spawn or captain-order send writes one dispatch record as a thread on channel `fm/dispatch`, keyed by spawn_gen or the order id (`bin/fm-dispatch-record.sh`).
+The root message is the record and is edited in place for ack, complete, fail, and supersede.
+A completion whose dispatch id is not the live attempt is a stale reply on that thread and does not settle the task.
+`list`, `show`, and `check` read those threads.
+`check` is the hourly supervision read of live (sent or acknowledged) attempts.
+A missing, unreachable, or malformed board is reported and never guessed.
+Homes without `config/board` skip the write, so existing dispatch behavior is unchanged.
 
 **Capture and publish results**
 

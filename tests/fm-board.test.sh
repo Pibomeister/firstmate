@@ -58,7 +58,7 @@ case "$cmd" in
       error) printf 'connection refused\n'; exit 1 ;;
       *) printf '#500 boardbot via tester\n      hello from wait\n' ;;
     esac ;;
-  post|reply)
+  post|reply|edit)
     while [ $# -gt 0 ]; do
       if [ "$1" = --file ]; then cat -- "$2" > "$BOARD_STUB_POSTED"; shift 2; else shift; fi
     done
@@ -104,6 +104,7 @@ write_config() { printf '%s\n' "$2" > "$TEST_HOME/config/board"; chmod "${3:-600
 TEST_HOME="$TMP_ROOT/h-init"; mkdir -p "$TEST_HOME/config" "$TEST_HOME/state"
 if help=$(board --help 2>&1); then fail "help unexpectedly exited zero"; fi
 assert_contains "$help" "fm-board.sh post" "help names post"
+assert_contains "$help" "fm-board.sh edit" "help names edit"
 assert_not_contains "$help" "set -u" "help leaks executable source"
 pass "help renders only the header"
 
@@ -267,6 +268,14 @@ out=$(printf 'in thread\n' | board reply 436 --as tester --after 430 --file -)
 assert_contains "$out" "id: 777" "reply prints the read-back id"
 assert_grep "board reply 436 --file" "$STUB_LOG" "reply reaches the stub"
 assert_grep "--after 430" "$STUB_LOG" "reply carries its after cursor"
+: > "$STUB_LOG"
+out=$(printf 'revised text\n' | board edit 436 --as tester --if-revision 2 --file -)
+assert_contains "$out" "id: 777" "edit prints the read-back id"
+assert_grep "board edit 436 --file" "$STUB_LOG" "edit reaches the stub"
+assert_grep "--if-revision 2" "$STUB_LOG" "edit carries its revision token"
+assert_equals "revised text" "$(cat "$STUB_POSTED")" "edit sends the replacement text unexpanded"
+out=$(printf 'dry edit\n' | board edit 436 --as tester --file - --dry-run)
+assert_contains "$out" "dry-run: would edit to 436 as tester" "dry-run says what would happen"
 if err=$(board reply notanumber --as tester --file - </dev/null 2>&1); then
   fail "reply with a non-numeric thread unexpectedly succeeded"
 fi

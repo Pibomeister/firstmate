@@ -864,6 +864,11 @@
 # success line and state/<id>.meta omit them.
 # Every fresh spawn or relaunch records a new spawn_gen= incarnation token so durable
 # consumers can distinguish a replacement worker that reuses the same task id.
+# When config/board is present, a successful spawn writes one dispatch record
+# on the shared board (`bin/fm-dispatch-record.sh`) whose id is that spawn_gen;
+# a relaunch supersedes the previous live attempt. Absent config/board, spawn
+# is unchanged. A configured board that cannot be written is reported and
+# never guessed; launch still succeeds.
 # When the home session's frozen trace-context decision is enabled (see
 # docs/configuration.md and bin/fm-trace-context-lib.sh), the meta also records
 # one W3C traceparent= carrier, the same value injected into the pane as
@@ -10052,6 +10057,18 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+# Shared board dispatch record (bin/fm-dispatch-record.sh). Absent config/board
+# changes nothing. A configured board that cannot be written is reported and
+# never guessed; launch still succeeds.
+if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ]; then
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
+    bash "$SCRIPT_DIR/fm-dispatch-record.sh" send \
+      --dispatch-id "$SPAWN_GEN" --task "$ID" --target worker \
+      --worker "$HARNESS" --model "${MODEL:-default}" \
+      --account "${WORKER_ACCOUNT_DECLARED:--}" \
+      --artifact "data/$ID/brief.md" >/dev/null \
+    || echo "error: dispatch record for $ID was not written on the board" >&2
+fi
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
