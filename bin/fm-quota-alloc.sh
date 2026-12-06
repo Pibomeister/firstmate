@@ -39,19 +39,29 @@
 # gemini-fresh wins when both could apply.
 #
 # Unknown never authorizes a switch. action=stay when any of these hold:
-#   state.stale is true, state.status is not fresh, attention kind is stale,
-#   headroom_unknown, or auth_required, detail contains
+#   state.stale is true, state.status is not fresh, .state is missing on a
+#   JSON provider row, quotaSemantics.status is partial, attention kind is
+#   stale, headroom_unknown, or auth_required, detail contains
 #   keychain_prompt_required, a needed provider row is missing, the snapshot
-#   is malformed, dwell has not elapsed, remaining sits between switch-away
-#   and switch-back, the current window resets within resetStaySeconds
-#   and is not exhausted_now, from is "-", a limiting resetsAt is unparsable,
-#   or claude-out has no AGY headroom above switchAwayPercent.
+#   is malformed, dwell has not elapsed, setupSinceEpoch is omitted
+#   (why=dwell-unknown), remaining sits between switch-away and switch-back,
+#   a limiting window resets within resetStaySeconds (this bound applies to
+#   every switch) and is not exhausted_now, from is "-", a limiting resetsAt
+#   is unparsable (including the string unknown or a non-string), scenario
+#   is unknown (why=unknown-scenario), or claude-out has no AGY Gemini-scoped
+#   headroom above switchAwayPercent. Gemini-fresh and the claude-out AGY
+#   check read only Gemini-scoped AGY rows. They do not fall back to
+#   all_models.
+# TOON input still synthesizes state.status=fresh. TOON staleness comes
+# only from attention rows.
 #
 # Client seats. The seats map is the only client tag. A kind=client captain,
 # worker, or helper stays why=client-seat unless --project is one of that
-# seat's projects, on every harness. A recommended target whose harness
-# matches a kind=client seat is blocked the same way. The command never
-# infers client status from paths, pane text, or /status.
+# seat's projects, on every harness. A matching --project still stays
+# why=client-seat-harness when the target harness differs from the seat's
+# current harness. A recommended target whose harness matches a kind=client
+# seat is blocked the same way. The command never infers client status from
+# paths, pane text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
 # This header owns flags, the live read, the printed line, and the classifier.
@@ -222,7 +232,11 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def snapshot_unknown:
     ($snap.providers | type) != "array" or
     any($snap.providers[]?;
-      .state.stale == true or ((.state.status // "fresh") != "fresh")) or
+      (has("state") | not) or
+      (.state | type) != "object" or
+      .state.stale == true or
+      ((.state.status // "fresh") != "fresh") or
+      ((.quotaSemantics.status // "") == "partial")) or
     any(att_entries[];
       ((.kind // "") | tostring | test("^(stale|headroom_unknown|auth_required)$")) or
       ((.detail // "") | tostring | test("keychain_prompt_required")));
@@ -231,9 +245,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def gemini_rows:
     agy_row as $p |
     if $p == null then []
-    else
-      quota_applicable($p; "gemini-4-neon-high") as $g |
-      if ($g | length) > 0 then $g else quota_applicable($p; "default") end
+    else quota_applicable($p; "gemini-4-neon-high")
     end;
   def gemini_pct:
     ([gemini_rows[] | select(.status == "known") | .effectivePercentRemaining | numbers] | first) // null;
@@ -294,11 +306,16 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
       (project_ok(.value) | not));
   def client_blocks($seat; $target):
     seat_client_blocks($seat) or target_client_blocks($target);
+  def client_harness_blocks($seat; $from; $want):
+    ($cfg.seats[$seat] // {}) as $s |
+    (($s.kind // "") == "client") and
+    ($from != $want) and
+    (($from | split(":") | .[0]) != ($want | split(":") | .[0]));
+  def dwell_known:
+    ($cfg | has("setupSinceEpoch")) and (($cfg.setupSinceEpoch | numbers // null) != null);
   def dwell_ok:
-    (if ($cfg | has("setupSinceEpoch")) then ($cfg.setupSinceEpoch | numbers // null) else null end) as $since |
-    if $since == null then true
-    else ($now - $since) >= (cfg_num("minDwellSeconds") // 0)
-    end;
+    dwell_known and
+    ($now - ($cfg.setupSinceEpoch | numbers)) >= (cfg_num("minDwellSeconds") // 0);
   def reset_stay($reset; $runway):
     $reset != null and
     $runway != "exhausted_now" and
@@ -313,7 +330,11 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     elif $sc == "claude-out" then claude_runway
     else null end;
   def reset_unparsable($raw):
-    ($raw | type) == "string" and $raw != "" and $raw != "unknown" and (epoch($raw) == null);
+    if $raw == null then false
+    elif ($raw | type) != "string" then true
+    elif $raw == "" or $raw == "unknown" then true
+    else epoch($raw) == null
+    end;
   def provider_of($want):
     ($want | split(":") | .[0]) as $h |
     if $h == "muse" then "meta"
@@ -363,8 +384,12 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     reset_raw($sc) as $raw |
     if $unk then line($seat; $sc; $from; $from; "stay"; $unk_why; "true")
     elif client_blocks($seat; $want) then line($seat; $sc; $from; $from; "stay"; "client-seat"; "false")
+    elif client_harness_blocks($seat; $from; $want) then
+      line($seat; $sc; $from; $from; "stay"; "client-seat-harness"; "false")
     elif $from == "-" then line($seat; $sc; $from; $from; "stay"; "unknown-current"; "false")
+    elif $sc == "unknown" then line($seat; $sc; $from; $from; "stay"; "unknown-scenario"; "false")
     elif $from == $want then line($seat; $sc; $from; $want; "stay"; "already-on-scenario"; "false")
+    elif (dwell_known | not) then line($seat; $sc; $from; $from; "stay"; "dwell-unknown"; "false")
     elif (dwell_ok | not) then line($seat; $sc; $from; $from; "stay"; "dwell"; "false")
     elif $sc == "claude-out" and $seat == "captain" and $want == "-" then
       line($seat; $sc; $from; $from; "stay"; "no-headroom-target"; "false")
@@ -374,24 +399,27 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     elif reset_unparsable($raw) then line($seat; $sc; $from; $from; "stay"; "unparsable-reset"; "true")
     elif reset_stay(epoch($raw); reset_runway($sc)) then
       line($seat; $sc; $from; $from; "stay"; "reset-soon"; "false")
-    elif $sc == "unknown" then line($seat; $sc; $from; $from; "stay"; "unknown"; "false")
     else line($seat; $sc; $from; $want; "switch"; "switch-to-scenario"; "false")
     end;
-  (($snap | type) == "object" and (($snap.providers | type) == "array")) as $ok |
-  if ($ok | not) then
-    line("captain"; "unknown"; seat_pair("captain"); seat_pair("captain"); "stay"; "malformed"; "true"),
-    line("worker"; "unknown"; seat_pair("worker"); seat_pair("worker"); "stay"; "malformed"; "true")
-  else
-    scenario as $sc |
-    decide("captain"; $sc; captain_for($sc)),
-    decide("worker"; $sc; worker_for($sc)),
-    decide("helper"; $sc; helper_for($sc)),
+  def extra_lines($sc):
     (if ($reviewer // "") != "" then
       line("reviewer"; $sc; $reviewer; $reviewer; "stay"; "merge-review"; "false")
      else empty end),
     (if ($successor // "") != "" then
       line("captain-successor"; $sc; $successor; $successor; "stay"; "supervisor-failover-candidates"; "false")
-     else empty end)
+     else empty end);
+  (($snap | type) == "object" and (($snap.providers | type) == "array")) as $ok |
+  if ($ok | not) then
+    line("captain"; "unknown"; seat_pair("captain"); seat_pair("captain"); "stay"; "malformed"; "true"),
+    line("worker"; "unknown"; seat_pair("worker"); seat_pair("worker"); "stay"; "malformed"; "true"),
+    line("helper"; "unknown"; seat_pair("helper"); seat_pair("helper"); "stay"; "malformed"; "true"),
+    extra_lines("unknown")
+  else
+    scenario as $sc |
+    decide("captain"; $sc; captain_for($sc)),
+    decide("worker"; $sc; worker_for($sc)),
+    decide("helper"; $sc; helper_for($sc)),
+    extra_lines($sc)
   end
 '
 
@@ -464,7 +492,7 @@ if [ -n "$SNAPSHOT" ]; then
   RAW=$(cat -- "$SNAPSHOT") || die "cannot read snapshot: $SNAPSHOT" 1
 else
   if command -v quota-axi >/dev/null 2>&1; then
-    RAW=$(fm_run_timed "$READ_SECS" quota-axi --json --no-credential-refresh 2>/dev/null) || RAW=
+    RAW=$(fm_run_timed "$READ_SECS" quota-axi --json --no-credential-refresh 2>/dev/null </dev/null) || RAW=
   fi
 fi
 
