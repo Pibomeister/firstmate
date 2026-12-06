@@ -94,10 +94,17 @@ SH
 printf '%s\n' "$*" >> "$FM_TEST_CASE/merge-calls"
 printf '%s\n' "$@" > "$FM_TEST_CASE/merge-argv"
 printf '%s\n' "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256:-}" > "$FM_TEST_CASE/merge-env"
-printf '%s\n' "${FM_PR_MERGE_AUTOMERGE_PROOF_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_SHA256:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID:-}" > "$FM_TEST_CASE/merge-proof-env"
+printf '%s\n' "${FM_PR_MERGE_AUTOMERGE_PROOF_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_SHA256:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256:-}" > "$FM_TEST_CASE/merge-proof-env"
 if [ -e "$FM_TEST_CASE/merge-pre-submit-refused" ]; then
   echo 'fm-pr-merge: pre-submission refusal' >&2
   exit 1
+fi
+if [ -e "$FM_TEST_CASE/merge-spoofed-stderr-refusal" ]; then
+  echo 'fm-pr-merge: forge submission attempted' >&2
+  exit 1
+fi
+if [ -n "${FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE:-}" ]; then
+  printf 'attempted\n' > "$FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE"
 fi
 echo 'fm-pr-merge: forge submission attempted' >&2
 if [ -e "$FM_TEST_CASE/merge-failed-merged" ]; then
@@ -1074,9 +1081,11 @@ test_gh_api_uses_canonical_host() {
 
 setup_proof_state() { # <dir> <mode> [require_bwrap]
   local dir=$1 mode=$2 require_bwrap=${3:-true}
-  local state="$dir/runner-state" proj="$dir/project" gate="$dir/ak-gate.mjs"
+  local state="$dir/runner-state" proj="$dir/project" gate_dir="$dir/gatebin" gate="$dir/gatebin/ak-gate.mjs"
   local att_tmp att_hash att_path
-  mkdir -p "$state/attestations" "$state/evidence" "$proj"
+  mkdir -p "$state/attestations" "$state/evidence" "$proj" "$gate_dir"
+  chmod 700 "$state" "$state/attestations" "$state/evidence"
+  chmod 755 "$gate_dir"
   cat > "$gate" <<'JS'
 import fs from "node:fs";
 import path from "node:path";
@@ -1107,6 +1116,7 @@ if (fs.existsSync(decisionFile)) process.stdout.write(fs.readFileSync(decisionFi
 const code = fs.existsSync(exitFile) ? Number(fs.readFileSync(exitFile, "utf8").trim()) : 0;
 process.exit(code);
 JS
+  chmod 644 "$gate"
   att_tmp="$dir/att.tmp.json"
   cat > "$att_tmp" <<JSON
 {
@@ -1194,6 +1204,7 @@ test_verification_proof_runner_attestation_and_refusals() {
   dir=$(make_case proof-state-inside-task-data)
   setup_proof_state "$dir" runner-attestation true
   mkdir -p "$dir/home/data/private-state/attestations"
+  chmod 700 "$dir/home/data/private-state" "$dir/home/data/private-state/attestations"
   # shellcheck disable=SC2016 # $st is a jq variable.
   "$REAL_JQ" --arg st "$dir/home/data/private-state" '.verification_proof.state_dir=$st' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
   mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
@@ -1409,6 +1420,122 @@ test_verification_proof_python_sqlite_fallback() {
   pass "${FUNCNAME[0]}"
 }
 
+test_round2_and_deferred_hardening_guards() {
+  local dir gate_hash rc
+
+  # R2-SEC-1: group/world-writable state_dir/evidence refuses under require_protected_bubblewrap=true
+  dir=$(make_case proof-writable-evidence-dir)
+  setup_proof_state "$dir" both true
+  chmod 775 "$dir/runner-state/evidence"
+  expect_refusal "$dir" 'group-writable state_dir/evidence' \
+    'verification proof evidence dir must be owned and non-group/world-writable'
+
+  # R2-SEC-2: group/world-writable ak-gate.mjs or gate dir refuses; ak_gate_sha256 pin works
+  dir=$(make_case proof-writable-ak-gate-file)
+  setup_proof_state "$dir" both true
+  chmod 664 "$dir/gatebin/ak-gate.mjs"
+  expect_refusal "$dir" 'group-writable ak-gate.mjs' \
+    'verification proof gate script or dir must be owner/root and non-group/world-writable'
+
+  dir=$(make_case proof-writable-ak-gate-dir)
+  setup_proof_state "$dir" both true
+  chmod 775 "$dir/gatebin"
+  expect_refusal "$dir" 'group-writable gatebin dir' \
+    'verification proof gate script or dir must be owner/root and non-group/world-writable'
+
+  dir=$(make_case proof-writable-ak-gate-non-bwrap-mode)
+  setup_proof_state "$dir" ak-gate false
+  chmod 664 "$dir/gatebin/ak-gate.mjs"
+  expect_refusal "$dir" 'group-writable ak-gate.mjs in ak-gate non-bwrap mode' \
+    'verification proof gate script or dir must be owner/root and non-group/world-writable'
+
+  dir=$(make_case proof-pinned-ak-gate-hash-pass)
+  setup_proof_state "$dir" both true
+  gate_hash=$("$REAL_SHASUM" -a 256 "$dir/gatebin/ak-gate.mjs" | awk '{print $1}')
+  # shellcheck disable=SC2016 # $gh is a jq variable.
+  "$REAL_JQ" --arg gh "$gate_hash" '.verification_proof.ak_gate_sha256=$gh' \
+    "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
+  mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  run_gate "$dir" || fail "pinned ak_gate_sha256 match should merge: $(cat "$dir/output")"
+  [ "$(sed -n '4p' "$dir/merge-proof-env")" = "$gate_hash" ] \
+    || fail 'proof gate sha256 was not forwarded to fm-pr-merge'
+
+  dir=$(make_case proof-pinned-ak-gate-hash-mismatch)
+  setup_proof_state "$dir" both true
+  "$REAL_JQ" '.verification_proof.ak_gate_sha256="0000000000000000000000000000000000000000000000000000000000000000"' \
+    "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
+  mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  expect_refusal "$dir" 'mismatched ak_gate_sha256' 'verification proof gate script hash mismatch'
+
+  # R2-SEC-3: symlinked FM_HOME/data and FM_HOME/data/<TASK_ID> refuse
+  dir=$(make_case proof-symlinked-home-data)
+  mv "$dir/home/data" "$dir/real-data"
+  ln -s "$dir/real-data" "$dir/home/data"
+  expect_refusal "$dir" 'symlinked FM_HOME/data' 'symlinked handoff or state directory'
+
+  dir=$(make_case proof-symlinked-task-data)
+  mv "$dir/home/data/task-1" "$dir/real-task-1"
+  ln -s "$dir/real-task-1" "$dir/home/data/task-1"
+  expect_refusal "$dir" 'symlinked FM_HOME/data/<task>' 'task data unreadable'
+
+  # R2-SEC-4: concatenated multi-object config or merge record refuses
+  dir=$(make_case multi-object-config)
+  cp "$dir/home/config/merge-gate.json" "$dir/cfg.dup"
+  cat "$dir/cfg.dup" >> "$dir/home/config/merge-gate.json"
+  rm -f "$dir/cfg.dup"
+  expect_refusal "$dir" 'concatenated multi-object config' 'invalid merge-gate config'
+
+  dir=$(make_case multi-object-record)
+  cp "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" "$dir/rec.dup"
+  cat "$dir/rec.dup" >> "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  rm -f "$dir/rec.dup"
+  expect_refusal "$dir" 'concatenated multi-object merge record' 'invalid merge record'
+
+  # R2-SEC-5: duplicate non-running ci row refuses
+  dir=$(make_case duplicate-ci-failed-row)
+  sqlite3 "$dir/nm/state.sqlite" "INSERT INTO step_results (run_id, step_name, status) VALUES ('run-1', 'ci', 'failed')"
+  expect_refusal "$dir" 'duplicate failed ci row' 'pipeline steps incomplete or waived'
+
+  # R1-SEC-7: expanded single-line deletion SQL patterns refuse
+  local sql_case idx=0
+  for sql_case in \
+    'DELETE IGNORE FROM users;' \
+    'DELETE LOW_PRIORITY FROM users;' \
+    'DELETE t FROM users t;' \
+    'DROP TEMPORARY TABLE tmp_users;' \
+    'DROP POLICY p ON users;' \
+    'DROP TRIGGER tr_users;' \
+    'DROP FUNCTION fn_users;' \
+    'DROP ROLE app_admin;' \
+    'DROP OWNED BY app_admin;' \
+    'TRUNCATE [users];' \
+    'TRUNCATE TABLE [users];' \
+    'ALTER TABLE users DROP [email];'; do
+    idx=$((idx + 1))
+    dir=$(make_case "expanded-sql-$idx")
+    # shellcheck disable=SC2016 # $patch is a jq variable.
+    "$REAL_JQ" -n --arg patch "@@ -1 +1 @@"$'\n'"+$sql_case" \
+      '[{filename:"docs/note.md",status:"modified",additions:1,deletions:0,patch:$patch}]' > "$dir/files.json"
+    expect_refusal "$dir" "expanded SQL ($sql_case)" 'deletion SQL in diff'
+  done
+
+  # R1-SEC-9: spoofed stderr attempt line without private attempt file refuses
+  dir=$(make_case spoofed-stderr-attempt-marker)
+  touch "$dir/merge-spoofed-stderr-refusal" "$dir/merge-failed-merged"
+  run_gate "$dir"
+  rc=$?
+  expect_code 1 "$rc" 'spoofed stderr attempt marker must refuse'
+  [ "$(cat "$dir/output")" = 'merge-gate: refused pinned merge command refused before submission' ] \
+    || fail "spoofed stderr verdict: $(cat "$dir/output")"
+
+  # R2-COR-1: setup_proof_state works cleanly under umask 0002
+  dir=$(make_case proof-umask-0002)
+  (umask 0002 && setup_proof_state "$dir" both true)
+  run_gate "$dir" || fail "proof-gated merge should pass under umask 0002: $(cat "$dir/output")"
+
+  pass "${FUNCNAME[0]}"
+}
+
 fm_test_run \
   test_lowercase_branch_matches_ticket \
   test_review_blocks_and_missing_patch_refuse \
@@ -1421,6 +1548,7 @@ fm_test_run \
   test_verification_proof_runner_attestation_and_refusals \
   test_verification_proof_ak_gate_and_both_modes \
   test_verification_proof_python_sqlite_fallback \
+  test_round2_and_deferred_hardening_guards \
   test_absent_switch_refuses \
   test_absent_config_refuses \
   test_snapshot_allocation_emits_one_refusal \

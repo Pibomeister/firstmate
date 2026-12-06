@@ -5,7 +5,8 @@
 # fm_merge_gate_verify_attestation, fm_merge_gate_verify_ak_gate, and
 # fm_merge_gate_pre_submit with the gate's bound paths, hashes, repository, PR,
 # head, no-mistakes run, and optional verification_proof bindings
-# ([proof-file] [proof-hash] [proof-run-id] [fm-home]). On refusal every
+# ([proof-file] [proof-hash] [proof-run-id] [fm-home] [proof-gate-hash]). On
+# refusal every
 # helper sets FM_MERGE_GATE_ERROR and returns nonzero. The gate and
 # fm-pr-merge.sh call the same fm_merge_gate_pre_submit function so evidence
 # changed during helper preflight cannot be trusted.
@@ -73,7 +74,7 @@ fm_merge_gate_dir_owner_private() { # <dir>
   [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
   uid=$(id -u 2>/dev/null) || return 1
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$dir" "$uid" <<'PY'
+    python3 - "$dir" "$uid" 2>/dev/null <<'PY'
 import os, stat, sys
 st = os.lstat(sys.argv[1])
 uid = int(sys.argv[2])
@@ -88,6 +89,41 @@ PY
     owner=${meta%%:*}
     mode=${meta#*:}
     [ "$owner" = "$uid" ] || return 1
+    [[ "$mode" =~ ^[0-7]+$ ]] || return 1
+    [ $((8#$mode & 022)) -eq 0 ] || return 1
+    return 0
+  fi
+  return 1
+}
+
+fm_merge_gate_path_owner_or_root_nonwritable() { # <path> <file|dir>
+  local target=$1 kind=$2 uid meta owner mode
+  case "$kind" in
+    file) [ -f "$target" ] && [ ! -L "$target" ] || return 1 ;;
+    dir) [ -d "$target" ] && [ ! -L "$target" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  uid=$(id -u 2>/dev/null) || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$target" "$uid" "$kind" 2>/dev/null <<'PY'
+import os, stat, sys
+st = os.lstat(sys.argv[1])
+uid = int(sys.argv[2])
+kind = sys.argv[3]
+if kind == "file" and not stat.S_ISREG(st.st_mode):
+    sys.exit(1)
+if kind == "dir" and not stat.S_ISDIR(st.st_mode):
+    sys.exit(1)
+if st.st_uid not in (0, uid) or (st.st_mode & 0o022) != 0:
+    sys.exit(1)
+PY
+    return $?
+  fi
+  if meta=$(stat -c '%u:%a' "$target" 2>/dev/null) || meta=$(stat -f '%u:%Lp' "$target" 2>/dev/null); then
+    owner=${meta%%:*}
+    mode=${meta#*:}
+    [ "$owner" = 0 ] || [ "$owner" = "$uid" ] || return 1
+    [[ "$mode" =~ ^[0-7]+$ ]] || return 1
     [ $((8#$mode & 022)) -eq 0 ] || return 1
     return 0
   fi
@@ -95,7 +131,7 @@ PY
 }
 
 fm_merge_gate_validate_proof_config() { # <config-snapshot> [fm-home]
-  local config=$1 fm_home=${2:-} state_real home_real data_real state_fm_real proj_real gate_dir gate_dir_real gate_real
+  local config=$1 fm_home=${2:-} state_real home_real data_real state_fm_real proj_real gate_dir gate_dir_real gate_real pinned_gate_hash
   FM_MERGE_GATE_ERROR=
   FM_MERGE_GATE_PROOF_MODE=none
   FM_MERGE_GATE_PROOF_STATE_DIR=
@@ -104,16 +140,19 @@ fm_merge_gate_validate_proof_config() { # <config-snapshot> [fm-home]
   FM_MERGE_GATE_PROOF_PROJECT_DIR=
   FM_MERGE_GATE_PROOF_REQUIRE_BWRAP=true
   FM_MERGE_GATE_PROOF_CHECK=
-  if jq -e 'has("verification_proof") | not' "$config" >/dev/null 2>&1; then
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$config" >/dev/null 2>&1 \
+    || { FM_MERGE_GATE_ERROR='invalid verification proof config'; return 1; }
+  if jq -e -s 'length == 1 and (.[0] | has("verification_proof") | not)' "$config" >/dev/null 2>&1; then
     return 0
   fi
-  jq -e '
-    (.verification_proof | type == "object" and
-      (keys - ["mode", "state_dir", "ak_gate", "project_dir", "require_protected_bubblewrap", "check"] | length == 0) and
+  jq -e -s '
+    length == 1 and (.[0] | .verification_proof | type == "object" and
+      (keys - ["mode", "state_dir", "ak_gate", "ak_gate_sha256", "project_dir", "require_protected_bubblewrap", "check"] | length == 0) and
       (.mode | IN("runner-attestation", "ak-gate", "both")) and
       (.state_dir | type == "string" and test("^/") and (test("[[:cntrl:]]") | not)) and
       (if has("require_protected_bubblewrap") then (.require_protected_bubblewrap | type == "boolean") else true end) and
       (if has("check") then (.check | type == "string" and length > 0 and (test("[[:cntrl:]]") | not)) else true end) and
+      (if has("ak_gate_sha256") then (.ak_gate_sha256 | type == "string" and test("^[0-9a-f]{64}$")) else true end) and
       (if .mode == "ak-gate" or .mode == "both" then
         (.ak_gate | type == "string" and test("^/") and (test("[[:cntrl:]]") | not)) and
         (.project_dir | type == "string" and test("^/") and (test("[[:cntrl:]]") | not))
@@ -127,6 +166,8 @@ fm_merge_gate_validate_proof_config() { # <config-snapshot> [fm-home]
   FM_MERGE_GATE_PROOF_STATE_DIR=$(jq -r '.verification_proof.state_dir' "$config" 2>/dev/null) \
     || { FM_MERGE_GATE_ERROR='invalid verification proof config'; return 1; }
   FM_MERGE_GATE_PROOF_AK_GATE=$(jq -r '.verification_proof.ak_gate // empty' "$config" 2>/dev/null) \
+    || { FM_MERGE_GATE_ERROR='invalid verification proof config'; return 1; }
+  pinned_gate_hash=$(jq -r '.verification_proof.ak_gate_sha256 // empty' "$config" 2>/dev/null) \
     || { FM_MERGE_GATE_ERROR='invalid verification proof config'; return 1; }
   FM_MERGE_GATE_PROOF_PROJECT_DIR=$(jq -r '.verification_proof.project_dir // empty' "$config" 2>/dev/null) \
     || { FM_MERGE_GATE_ERROR='invalid verification proof config'; return 1; }
@@ -182,6 +223,11 @@ fm_merge_gate_validate_proof_config() { # <config-snapshot> [fm-home]
     gate_dir=$(dirname "$FM_MERGE_GATE_PROOF_AK_GATE")
     [ -d "$gate_dir" ] && [ ! -L "$gate_dir" ] \
       || { FM_MERGE_GATE_ERROR='verification proof gate dir missing or symlink'; return 1; }
+    if ! fm_merge_gate_path_owner_or_root_nonwritable "$FM_MERGE_GATE_PROOF_AK_GATE" file \
+      || ! fm_merge_gate_path_owner_or_root_nonwritable "$gate_dir" dir; then
+      FM_MERGE_GATE_ERROR='verification proof gate script or dir must be owner/root and non-group/world-writable'
+      return 1
+    fi
     [ -d "$FM_MERGE_GATE_PROOF_PROJECT_DIR" ] && [ ! -L "$FM_MERGE_GATE_PROOF_PROJECT_DIR" ] \
       || { FM_MERGE_GATE_ERROR='verification proof project dir missing or symlink'; return 1; }
     proj_real=$(cd -P "$FM_MERGE_GATE_PROOF_PROJECT_DIR" 2>/dev/null && pwd -P) \
@@ -201,6 +247,10 @@ fm_merge_gate_validate_proof_config() { # <config-snapshot> [fm-home]
       || { FM_MERGE_GATE_ERROR='verification proof gate script unreadable'; return 1; }
     [[ "$FM_MERGE_GATE_PROOF_AK_GATE_SHA256" =~ ^[0-9a-f]{64}$ ]] \
       || { FM_MERGE_GATE_ERROR='verification proof gate script unreadable'; return 1; }
+    if [ -n "$pinned_gate_hash" ] && [ "$FM_MERGE_GATE_PROOF_AK_GATE_SHA256" != "$pinned_gate_hash" ]; then
+      FM_MERGE_GATE_ERROR='verification proof gate script hash mismatch'
+      return 1
+    fi
   fi
 }
 
@@ -308,6 +358,10 @@ fm_merge_gate_verify_ak_gate() { # <ak-gate> <state-dir> <proof-run-id> <project
   ev_dir="${state_dir%/}/evidence"
   [ -d "$ev_dir" ] && [ ! -L "$ev_dir" ] \
     || { FM_MERGE_GATE_ERROR='verification proof evidence dir missing or symlink'; return 1; }
+  if [ "$require_bwrap" = true ]; then
+    fm_merge_gate_dir_owner_private "$ev_dir" \
+      || { FM_MERGE_GATE_ERROR='verification proof evidence dir must be owned and non-group/world-writable'; return 1; }
+  fi
   err_file=$(mktemp "${TMPDIR:-/tmp}/fm-merge-ak-err.XXXXXX" 2>/dev/null) \
     || { FM_MERGE_GATE_ERROR='verification proof stderr capture unavailable'; return 1; }
   out=$(cd / && env -u NODE_OPTIONS node "$ak_gate" check --evidence --dir "$ev_dir" --run "$proof_run_id" --project "$project_dir" --json 2>"$err_file") || rc=$?
@@ -397,7 +451,7 @@ fm_merge_gate_hold_labels() { # <owner/repo> <PR number> <head>
 }
 
 fm_merge_gate_pipeline_evidence() { # <db> <run> <branch> <head> <PR URL>
-  local db=$1 run=$2 branch=$3 head=$4 url=$5 evidence ready count ci_running unfinished waived
+  local db=$1 run=$2 branch=$3 head=$4 url=$5 evidence ready count ci_running ci_bad unfinished waived
   [ -f "$db" ] && [ ! -L "$db" ] || { FM_MERGE_GATE_ERROR='no-mistakes step records unreadable'; return 1; }
   [[ "$run" =~ ^[A-Za-z0-9-]+$ ]] \
     && [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] \
@@ -408,15 +462,16 @@ fm_merge_gate_pipeline_evidence() { # <db> <run> <branch> <head> <PR URL>
     (SELECT count(*) FROM runs WHERE id = '$run' AND status = 'running' AND branch = '$branch' AND head_sha = '$head' AND pr_url = '$url' AND review_approved_head_sha = '$head' AND last_pushed_sha = '$head' AND typeof(last_pushed_at) = 'integer' AND typeof(ci_ready_at) = 'integer' AND last_pushed_at > 0 AND ci_ready_at >= last_pushed_at),
     count(DISTINCT step_name),
     coalesce(sum(step_name = 'ci' AND status = 'running'), 0),
+    coalesce(sum(step_name = 'ci' AND coalesce(status, '') != 'running'), 0),
     coalesce(sum(coalesce(step_name, '') != 'ci' AND coalesce(status, '') != 'completed'), 0),
     coalesce(sum(trim(coalesce(override_reason, '')) != '' OR trim(coalesce(skip_reason, '')) != '' OR trim(coalesce(approval_reason, '')) != ''), 0)
     FROM step_results WHERE run_id = '$run'" 2>/dev/null) \
     || { FM_MERGE_GATE_ERROR='no-mistakes step records unreadable'; return 1; }
   case "$evidence" in '' | *$'\n'*) FM_MERGE_GATE_ERROR='no-mistakes step records unreadable'; return 1 ;; esac
-  IFS='|' read -r ready count ci_running unfinished waived <<< "$evidence"
+  IFS='|' read -r ready count ci_running ci_bad unfinished waived <<< "$evidence"
   [ "$ready" = 1 ] || { FM_MERGE_GATE_ERROR='pipeline not CI-ready at head'; return 1; }
   [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -ge 9 ] \
-    && [ "$ci_running|$unfinished|$waived" = '1|0|0' ] \
+    && [ "$ci_running|$ci_bad|$unfinished|$waived" = '1|0|0|0' ] \
     || { FM_MERGE_GATE_ERROR='pipeline steps incomplete or waived'; return 1; }
 }
 
@@ -427,11 +482,11 @@ fm_merge_gate_hash_matches() { # <path> <expected hash>
   [ "$actual" = "$2" ]
 }
 
-fm_merge_gate_pre_submit() { # <switch> <value> <config> <config-hash> <record> <record-hash> <receipt> <receipt-hash> <repo> <PR number> <head> <db> <run> <branch> <PR URL> [proof-file] [proof-hash] [proof-run-id] [fm-home]
+fm_merge_gate_pre_submit() { # <switch> <value> <config> <config-hash> <record> <record-hash> <receipt> <receipt-hash> <repo> <PR number> <head> <db> <run> <branch> <PR URL> [proof-file] [proof-hash] [proof-run-id] [fm-home] [proof-gate-hash]
   local switch_path=$1 value=$2 config=$3 config_hash=$4 record=$5 record_hash=$6
   local receipt=$7 receipt_hash=$8 repo=$9 number=${10} head=${11} db=${12}
   local run=${13} branch=${14} url=${15}
-  local proof_file=${16:-} proof_hash=${17:-} proof_run_id=${18:-} fm_home=${19:-}
+  local proof_file=${16:-} proof_hash=${17:-} proof_run_id=${18:-} fm_home=${19:-} proof_gate_hash=${20:-}
   local config_read='' record_read='' snapshot_hash att_expected_run='' ak_expected_rcpt=''
   FM_MERGE_GATE_ERROR=
   [ -f "$config" ] && [ ! -L "$config" ] \
@@ -458,6 +513,16 @@ fm_merge_gate_pre_submit() { # <switch> <value> <config> <config-hash> <record> 
     return 1
   fi
   rm -f "$config_read"
+  if [ "$FM_MERGE_GATE_PROOF_MODE" = ak-gate ] || [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
+    if [ -z "$proof_gate_hash" ]; then
+      FM_MERGE_GATE_ERROR='verification proof gate script binding missing'
+      return 1
+    fi
+    if [ "$FM_MERGE_GATE_PROOF_AK_GATE_SHA256" != "$proof_gate_hash" ]; then
+      FM_MERGE_GATE_ERROR='verification proof gate script changed before merge'
+      return 1
+    fi
+  fi
   fm_merge_gate_hold_labels "$repo" "$number" "$head" || return 1
   fm_merge_gate_vetoes "$repo" "$number" || { FM_MERGE_GATE_ERROR='final human review or hold veto'; return 1; }
 
@@ -478,9 +543,11 @@ fm_merge_gate_pre_submit() { # <switch> <value> <config> <config-hash> <record> 
     FM_MERGE_GATE_ERROR='merge record changed before merge'
     return 1
   fi
-  if ! jq -e --arg head "$head" --arg run "$run" --arg receipt "$receipt" --arg hash "$receipt_hash" '
-    .head_sha == $head and .pipeline_run == $run and
-    .verify_receipt == $receipt and .verify_sha256 == $hash
+  if ! jq -e -s --arg head "$head" --arg run "$run" --arg receipt "$receipt" --arg hash "$receipt_hash" '
+    length == 1 and (.[0] |
+      type == "object" and
+      .head_sha == $head and .pipeline_run == $run and
+      .verify_receipt == $receipt and .verify_sha256 == $hash)
   ' "$record_read" >/dev/null 2>&1; then
     rm -f "$record_read"
     FM_MERGE_GATE_ERROR='merge record binding changed before merge'
@@ -492,8 +559,8 @@ fm_merge_gate_pre_submit() { # <switch> <value> <config> <config-hash> <record> 
       FM_MERGE_GATE_ERROR='verification proof attestation binding missing'
       return 1
     fi
-    if ! jq -e --arg pf "$proof_file" --arg ph "$proof_hash" '
-      .proof_attestation == $pf and .proof_attestation_sha256 == $ph
+    if ! jq -e -s --arg pf "$proof_file" --arg ph "$proof_hash" '
+      length == 1 and (.[0] | type == "object" and .proof_attestation == $pf and .proof_attestation_sha256 == $ph)
     ' "$record_read" >/dev/null 2>&1; then
       rm -f "$record_read"
       FM_MERGE_GATE_ERROR='merge record proof binding changed before merge'
@@ -506,8 +573,8 @@ fm_merge_gate_pre_submit() { # <switch> <value> <config> <config-hash> <record> 
       FM_MERGE_GATE_ERROR='verification proof run binding missing'
       return 1
     fi
-    if ! jq -e --arg prid "$proof_run_id" '
-      .proof_run_id == $prid
+    if ! jq -e -s --arg prid "$proof_run_id" '
+      length == 1 and (.[0] | type == "object" and .proof_run_id == $prid)
     ' "$record_read" >/dev/null 2>&1; then
       rm -f "$record_read"
       FM_MERGE_GATE_ERROR='merge record proof run binding changed before merge'

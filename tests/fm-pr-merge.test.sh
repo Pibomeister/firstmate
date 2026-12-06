@@ -3194,8 +3194,10 @@ test_automerge_verification_proof_boundary() {
     prepare_automerge_case "$d" "$head"
     state="$d/runner-state"
     proj="$d/project"
-    gate="$d/ak-gate.mjs"
-    mkdir -p "$state/attestations" "$state/evidence" "$proj"
+    gate="$d/gatebin/ak-gate.mjs"
+    mkdir -p "$state/attestations" "$state/evidence" "$proj" "$d/gatebin"
+    chmod 700 "$state" "$state/attestations" "$state/evidence"
+    chmod 755 "$d/gatebin"
     cat > "$gate" <<'JS'
 import fs from "node:fs";
 import path from "node:path";
@@ -3209,6 +3211,7 @@ if (fs.existsSync(path.join(caseDir, "proof-gate-refuse"))) {
 process.stdout.write(fs.readFileSync(path.join(caseDir, "ak-decision.json"), "utf8"));
 process.exit(0);
 JS
+    chmod 644 "$gate"
     att_tmp="$d/att.tmp.json"
     cat > "$att_tmp" <<JSON
 {"schema":"runner-verifier-attestation","schema_version":3,"provenance":"supervisor-readback-bubblewrap-v3","oracle_hash":"sha256:1111111111111111111111111111111111111111111111111111111111111111","id":"att-1","run_id":"ak-run-1","receipt_id":"rcpt-1","check":"paired-check","verifier_seat":"seat-verifier","implementer_seat":"seat-impl","build_implementer_seats":["seat-impl"],"excluded_lineage":["seat-impl"],"source_revision":{"revision":"$head","diff_hash":"$empty_diff"},"exit_status":0,"recorded_by":"ak runner run-verify","structured_result":{"required":["setup","reproduction","neighbor"],"status":"passed"}}
@@ -3231,12 +3234,34 @@ JSON
 
   case_dir=$(make_case automerge-proof-pass)
   setup_pr_merge_proof "$case_dir"
+  : > "$case_dir/attempt-marker"
   FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
     FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
     FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$(shasum -a 256 "$gate" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE="$case_dir/attempt-marker" \
     run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "valid proof-gated automerge should merge: $(cat "$case_dir/stderr")"
   assert_grep 'pr merge' "$case_dir/gh.log" 'valid proof-gated automerge did not reach forge submission'
+  [ "$(cat "$case_dir/attempt-marker")" = attempted ] || fail 'private attempt marker was not written'
+
+  case_dir=$(make_case automerge-proof-gate-hash-mismatch)
+  setup_pr_merge_proof "$case_dir"
+  : > "$case_dir/attempt-marker"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256=0000000000000000000000000000000000000000000000000000000000000000 \
+    FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE="$case_dir/attempt-marker" \
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'changed proof gate hash must refuse before forge submission'
+  assert_grep 'verification proof gate script changed before merge' "$case_dir/stderr" \
+    "changed proof gate hash refusal must name the reason: $(cat "$case_dir/stderr")"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'changed proof gate hash reached forge submission'
+  [ -z "$(cat "$case_dir/attempt-marker")" ] || fail 'refused pre-submit must not write attempt marker'
 
   case_dir=$(make_case automerge-proof-omitted-env)
   setup_pr_merge_proof "$case_dir"
@@ -3254,6 +3279,7 @@ JSON
   FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
     FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
     FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$(shasum -a 256 "$gate" | awk '{print $1}')" \
     run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
@@ -3267,6 +3293,7 @@ JSON
   FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
     FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
     FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$(shasum -a 256 "$gate" | awk '{print $1}')" \
     run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
