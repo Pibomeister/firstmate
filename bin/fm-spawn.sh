@@ -2139,8 +2139,10 @@ spawn_orca_reclaim_launch_file() {
 spawn_abort_cleanup() {
   local status=$?
   local t3_release_hint="run 'treehouse return --force ${WT:-}' from ${PROJ_ABS:-}"
+  local t3_custody="the leased worktree ${WT:-} stays leased"
   if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
     t3_release_hint="recover the recorded Worktrunk allocation at $SPAWN_WORKTRUNK_PATH"
+    t3_custody="the Worktrunk checkout $SPAWN_WORKTRUNK_PATH is retained"
   fi
   # Once a launch may have run, preserve the record and its checkout even if
   # a later backlog operation fails or the endpoint disappears.
@@ -2261,19 +2263,20 @@ spawn_abort_cleanup() {
     T3CODE_HOME_ENV=0
     if [ "$T3CODE_LEASED" = 1 ]; then
       T3CODE_LEASED=0
-      echo "warning: the T3 thread launch for $ID did not report an outcome; retain $WT until any thread T3 bound to it is found and archived in T3 Code, then $t3_release_hint" >&2
+      echo "warning: the T3 thread launch for $ID did not report an outcome; $t3_custody until any thread T3 bound to it is found in T3 Code and archived, then $t3_release_hint" >&2
     else
       echo "warning: the T3 thread launch for $ID did not report an outcome; find and archive any thread it left in T3 Code, then remove the $PROJ_ABS/config/t3code-token link this spawn added, before reusing its home" >&2
     fi
   elif [ "$T3CODE_ABORT_CLEANUP" = 1 ]; then
     T3CODE_ABORT_CLEANUP=0
     if ! fm_backend_kill t3code "$T"; then
+      [ -z "$SPAWN_WORKTRUNK_PATH" ] || SPAWN_FRESH_COMMIT_PENDING=0
       T3CODE_HOME_ENV=0
       if [ "$T3CODE_LEASED" = 1 ]; then
         T3CODE_LEASED=0
         local t3_env_files="$WT/.claude/settings.local.json"
         [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" != 1 ] || t3_env_files="$t3_env_files and $WT/CLAUDE.local.md"
-        echo "warning: could not stop and archive T3 thread $T for $ID, so $WT is retained; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then $t3_release_hint" >&2
+        echo "warning: could not stop and archive T3 thread $T for $ID, so $t3_custody; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then $t3_release_hint" >&2
       else
         echo "warning: could not stop and archive T3 thread $T for $ID; archive it in T3 Code, then remove the T3 environment this spawn wrote into $PROJ_ABS: run '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $PROJ_ABS', remove the keys FM_T3CODE_ENV_KEYS lists, and FM_T3CODE_ENV_KEYS itself, from its .claude/settings.local.json, and remove its config/t3code-token link" >&2
       fi
@@ -2293,7 +2296,7 @@ spawn_abort_cleanup() {
     if ! "$SCRIPT_DIR/fm-t3code-codex-env.sh" cleanup "$WT" \
       || [ -e "$WT/.claude/settings.local.json" ] \
       || { [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" = 1 ] && [ -e "$WT/CLAUDE.local.md" ]; }; then
-      echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so it is retained; remove them, then $t3_release_hint" >&2
+      echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so $t3_custody; remove them, then $t3_release_hint" >&2
     else
       if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
         { [ "$SPAWN_LAUNCH_SENT" = 0 ] &&

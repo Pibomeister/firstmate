@@ -60,6 +60,11 @@ fi
 test -f "$worktree/unlanded.txt"
 rm -- "$worktree/unlanded.txt"
 
+# An allocator invoked from an allocated home must leave its child outside
+# the parent's reservation so the parent can be removed after the child.
+nested=$(fm_worktrunk_allocate "$worktree" nested "$FM_HOME")
+fm_worktrunk_remove "$worktree" "$nested" nested "$FM_HOME"
+
 # Changing the default for future allocations must not affect old custody.
 printf 'treehouse\n' > "$FM_HOME/config/worktree-allocator"
 fm_worktrunk_remove "$repo" "$worktree" first "$FM_HOME"
@@ -116,6 +121,8 @@ chmod +x "$LAB/fakebin/"*
 touch "$FM_HOME/state/.last-watcher-beat"
 project="$FM_HOME/projects/demo"
 fm_git_init_commit "$project"
+git -C "$project" config user.name 'Firstmate Tests'
+git -C "$project" config user.email tests@example.invalid
 printf '%s\n' '- demo [local-only] - Worktrunk fixture' > "$FM_HOME/data/projects.md"
 
 spawn_fixture() {
@@ -132,7 +139,8 @@ meta="$FM_HOME/state/$id.meta"
 copy=$(sed -n 's/^worktree=//p' "$meta")
 grep -Fx 'worktree_allocator=worktrunk' "$meta"
 test "$(git -C "$copy" rev-parse HEAD)" = "$(git -C "$project" rev-parse HEAD)"
-export TMUX="$socket,$(tmux display-message -p '#{pid}'),0"
+tmux_pid=$(tmux display-message -p '#{pid}')
+export TMUX="$socket,$tmux_pid,0"
 printf 'treehouse\n' > "$FM_HOME/config/worktree-allocator"
 "$ROOT/bin/fm-spawn.sh" "$id" --relaunch
 test "$(sed -n 's/^worktree=//p' "$meta")" = "$copy"
@@ -155,6 +163,13 @@ grep -F 'cannot verify Worktrunk ownership' "$LAB/ownership-refusal"
 test -f "$meta"
 test -d "$copy"
 mv "$LAB/task-owner" "$gitdir/firstmate-worktrunk-owner"
+git -C "$project" worktree move "$copy" "$LAB/moved-copy"
+if "$ROOT/bin/fm-teardown.sh" "$id" --force > "$LAB/missing-refusal" 2>&1; then
+  fail "forced teardown accepted an allocation whose checkout moved"
+fi
+grep -F 'cannot verify Worktrunk ownership' "$LAB/missing-refusal"
+test -f "$meta"
+git -C "$project" worktree move "$LAB/moved-copy" "$copy"
 "$ROOT/bin/fm-teardown.sh" "$id"
 test ! -e "$meta"
 test ! -e "$copy"
@@ -179,5 +194,6 @@ echo 'mapped change' >> "$failed_copy/README.md"
 "$ROOT/bin/fm-teardown.sh" "$failed" --force
 test ! -e "$failed_meta"
 test ! -e "$failed_copy"
+test "$(git -C "$project" show refs/wt-backup/HEAD:draft)" = 'worker draft'
 test ! -e "$FM_HOME/state/unexpected-treehouse"
 pass "Worktrunk spawn, relaunch, teardown, and ambiguous delivery preserve task custody"

@@ -2966,6 +2966,7 @@ If creation is interrupted, the error names the allocation directory for inspect
 A worker that may have run keeps its checkout for recovery.
 
 Firstmate runs Worktrunk without automatic hooks and leaves the task branch available after removal.
+Worktrunk backs up changes before a forced removal and needs a configured Git author identity to create that backup.
 Worktrunk commands such as `wt list` can inspect these copies.
 Firstmate's usual spawn, relaunch, and teardown commands continue to manage their lifecycle.
 
