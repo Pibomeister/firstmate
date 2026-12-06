@@ -290,4 +290,18 @@ for kind in post reply; do
 done
 pass "posting enforces attribution, never expands stdin text, and dry-run posts nothing"
 
+# --- read forwards --label and --before ------------------------------------------
+: > "$STUB_LOG"
+if err=$(board read fleet/onboarding --after 1 --before 2 --json 2>&1); then
+  fail "read --before with --after unexpectedly succeeded"
+fi
+assert_contains "$err" "--before cannot be combined with --after" "before and after cannot combine"
+: > "$STUB_LOG"
+out=$(board read fleet/onboarding --label dispatch_id=s1 --label origin=abc --before 790.771 --limit 2 --json --as tester)
+assert_grep "--label dispatch_id=s1" "$STUB_LOG" "read carries a dispatch_id label"
+assert_grep "--label origin=abc" "$STUB_LOG" "read carries an origin label"
+assert_grep "--before 790.771" "$STUB_LOG" "read carries the older cursor"
+assert_grep "--limit 2" "$STUB_LOG" "read carries --limit"
+pass "read forwards --label and --before and refuses combining --before with --after"
+
 printf 'fm-board: all scenarios passed\n'

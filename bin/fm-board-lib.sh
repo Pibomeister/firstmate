@@ -49,6 +49,7 @@ fm_board_channel_valid() {  # <channel>: slash path, no dot segments
 
 fm_board_thread_valid() { [[ "${1-}" =~ ^[0-9]{1,18}$ ]]; }
 fm_board_cursor_valid() { [[ "${1-}" =~ $FM_BOARD_CURSOR_RE ]]; }
+fm_board_older_valid() { [[ "${1-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; }
 fm_board_key_valid() { [[ "${1-}" =~ $FM_BOARD_KEY_RE ]]; }
 
 # fm_board_file_private <path>: succeed when no group/other permission bits

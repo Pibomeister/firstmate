@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # tests/fm-dispatch-record.test.sh - bin/fm-dispatch-record.sh records one
 # dispatch on the shared board: create, idempotent resend, supersede, stale
-# complete, receipt fields, and fail-closed reads of a missing or malformed
-# board. Every scenario drives the public CLI against the same stub-able
-# board adapter used by tests/fm-board.test.sh. No test contacts a real board.
+# complete, receipt fields, paging, origin scoping, and fail-closed reads of a
+# missing or malformed board. Every scenario drives the public CLI against the
+# same stub-able board adapter used by tests/fm-board.test.sh. No test contacts
+# a real board.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -14,6 +15,8 @@ ORDER_BIN="$ROOT/bin/fm-order.sh"
 TMP_ROOT=$(fm_test_tmproot fm-dispatch-record-tests)
 T0=1800000000
 ISO0=2027-01-15T08:00:00Z
+ORIGIN_A=11111111-1111-4111-8111-111111111111
+ORIGIN_B=22222222-2222-4222-8222-222222222222
 
 STUB_DIR="$TMP_ROOT/stubbin"; mkdir -p "$STUB_DIR"
 STUB="$STUB_DIR/fake-vercel"
@@ -22,6 +25,10 @@ cat > "$STUB" <<'SH'
 set -eu
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
+if [ "${BOARD_STUB_HANG:-}" = 1 ]; then
+  sleep 30
+  exit 1
+fi
 if [ "${BOARD_STUB_FAIL:-}" = 1 ]; then
   printf 'connection refused\n' >&2
   exit 1
@@ -36,6 +43,7 @@ import json, os, sys
 store_path = os.environ["BOARD_STUB_STORE"]
 cmd = sys.argv[1]
 args = sys.argv[2:]
+PAGE = int(os.environ.get("BOARD_STUB_PAGE", "2"))
 
 def load():
     if not os.path.exists(store_path):
@@ -61,6 +69,21 @@ def take_flag(flag):
         i += 1
     return out
 
+def take_labels():
+    global args
+    labels = {}
+    i = 0
+    while i < len(args):
+        if args[i] == "--label" and i + 1 < len(args):
+            raw = args[i + 1]
+            if "=" in raw:
+                k, v = raw.split("=", 1)
+                labels[k] = v
+            args = args[:i] + args[i + 2:]
+            continue
+        i += 1
+    return labels
+
 def drop_flags(*flags):
     global args
     i = 0
@@ -73,27 +96,27 @@ def drop_flags(*flags):
             continue
         i += 1
 
-drop_flags("--url", "--as", "--after", "--limit", "--label")
+labels = take_labels()
+drop_flags("--url", "--as", "--after", "--limit")
+before = take_flag("--before")
 target = next((a for a in args if not a.startswith("-")), None)
 data = load()
+
+def label_match(msg, wanted):
+    have = msg.get("labels") or {}
+    return all(have.get(k) == v for k, v in wanted.items())
 
 if cmd == "read":
     if os.environ.get("BOARD_STUB_NOCHANNEL") == "1":
         sys.stderr.write("No channel: fm/dispatch\n")
         sys.exit(1)
-    if os.environ.get("BOARD_STUB_BAD_RECORD") == "1":
-        print(json.dumps({
-            "threads": [{"message": {"id": "9", "text": "not a record", "revision": 1}, "replies": 0}],
-            "cursor": 9,
-        }))
-        sys.exit(0)
     if target and target.isdigit():
         msg = data["messages"].get(target)
         if not msg:
             sys.stderr.write("no such message\n")
             sys.exit(1)
         print(json.dumps({
-            "message": {"id": msg["id"], "text": msg["text"], "revision": msg["revision"]},
+            "message": {"id": msg["id"], "text": msg["text"], "revision": msg["revision"], "labels": msg.get("labels") or {}},
             "replies": msg.get("replies", []),
             "cursor": int(msg["id"]),
         }))
@@ -103,11 +126,26 @@ if cmd == "read":
         msg = data["messages"][mid]
         if msg.get("channel") != (target or "fm/dispatch"):
             continue
-        threads.append({
-            "message": {"id": msg["id"], "text": msg["text"], "revision": msg["revision"]},
-            "replies": len(msg.get("replies", [])),
-        })
-    print(json.dumps({"threads": threads, "cursor": data["next_id"] - 1}))
+        if labels and not label_match(msg, labels):
+            continue
+        threads.append(msg)
+    if before:
+        cut = int(str(before).split(".", 1)[0])
+        threads = [m for m in threads if int(m["id"]) < cut]
+    older = None
+    if len(threads) > PAGE:
+        page = threads[-PAGE:]
+        older = "%s.0" % page[0]["id"]
+    else:
+        page = threads
+    print(json.dumps({
+        "threads": [{
+            "message": {"id": m["id"], "text": m["text"], "revision": m["revision"], "labels": m.get("labels") or {}},
+            "replies": len(m.get("replies", [])),
+        } for m in page],
+        "cursor": data["next_id"] - 1,
+        "older": older,
+    }))
     sys.exit(0)
 
 if cmd == "post":
@@ -125,6 +163,7 @@ if cmd == "post":
         "revision": 1,
         "channel": target or "fm/dispatch",
         "replies": [],
+        "labels": labels,
     }
     if key:
         data["idem"][key] = mid
@@ -133,6 +172,9 @@ if cmd == "post":
     sys.exit(0)
 
 if cmd == "edit":
+    if os.environ.get("BOARD_STUB_REV_CONFLICT") == "1":
+        sys.stderr.write("revision conflict\n")
+        sys.exit(1)
     path = take_flag("--file")
     rev = take_flag("--if-revision")
     text = open(path, encoding="utf-8").read() if path else ""
@@ -169,10 +211,18 @@ PY
 SH
 chmod +x "$STUB"
 
+write_origin() {
+  mkdir -p "$1/state"
+  printf '{"v":1,"scope_id":"%s","host_digest":null,"created_at":1}\n' "$2" \
+    > "$1/state/producer-identity.json"
+}
+
 new_home() {
   TEST_HOME="$TMP_ROOT/$1"
   mkdir -p "$TEST_HOME/config" "$TEST_HOME/state" "$TEST_HOME/data"
   STORE="$TEST_HOME/board-store.json"
+  ORIGIN=${2:-$ORIGIN_A}
+  write_origin "$TEST_HOME" "$ORIGIN"
   printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$TEST_HOME/config/board"
   chmod 600 "$TEST_HOME/config/board"
 }
@@ -180,11 +230,14 @@ new_home() {
 dr() {
   local now=$1
   shift
-  env FM_HOME="$TEST_HOME" FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" \
+  env FM_HOME="$TEST_HOME" FM_STATE_OVERRIDE="$TEST_HOME/state" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 \
     ${BOARD_STUB_FAIL:+BOARD_STUB_FAIL=$BOARD_STUB_FAIL} \
     ${BOARD_STUB_MALFORMED:+BOARD_STUB_MALFORMED=$BOARD_STUB_MALFORMED} \
     ${BOARD_STUB_NOCHANNEL:+BOARD_STUB_NOCHANNEL=$BOARD_STUB_NOCHANNEL} \
-    ${BOARD_STUB_BAD_RECORD:+BOARD_STUB_BAD_RECORD=$BOARD_STUB_BAD_RECORD} \
+    ${BOARD_STUB_HANG:+BOARD_STUB_HANG=$BOARD_STUB_HANG} \
+    ${BOARD_STUB_REV_CONFLICT:+BOARD_STUB_REV_CONFLICT=$BOARD_STUB_REV_CONFLICT} \
+    ${FM_DISPATCH_BOARD_TIMEOUT:+FM_DISPATCH_BOARD_TIMEOUT=$FM_DISPATCH_BOARD_TIMEOUT} \
     FM_TEST_SEAM=1 FM_NOW="$now" bash "$CLI" "$@"
 }
 
@@ -201,6 +254,24 @@ d=json.load(open(os.environ["BOARD_STUB_STORE"]))
 print(sum(len(m.get("replies",[])) for m in d.get("messages",{}).values()))'
 }
 
+inject_thread() {
+  python3 - "$1" "$2" <<'PY'
+import json, os, sys
+text, labels_raw = sys.argv[1], sys.argv[2]
+p = os.environ["BOARD_STUB_STORE"]
+d = json.load(open(p)) if os.path.exists(p) else {"next_id": 1, "idem": {}, "messages": {}}
+labels = {}
+if labels_raw:
+    for pair in labels_raw.split(","):
+        k, v = pair.split("=", 1)
+        labels[k] = v
+mid = str(d["next_id"]); d["next_id"] += 1
+d["messages"][mid] = {"id": mid, "text": text, "revision": 1, "channel": "fm/dispatch", "replies": [], "labels": labels}
+json.dump(d, open(p, "w"))
+print(mid)
+PY
+}
+
 show_field() {
   dr "$T0" show "$1" | awk -F= -v k="$2" '$1==k {print substr($0, index($0,"=")+1); exit}'
 }
@@ -213,12 +284,13 @@ test_send_then_show_and_list() {
     || fail "send refused a new dispatch"
   assert_equals "sent s1" "$out" "send prints sent <id>"
   out=$(dr "$T0" list)
-  assert_equals "DISPATCH s1 task=t-ship target=worker status=sent worker=cursor model=default account=acme artifact=data/t-ship/brief.md artifact_at=$ISO0" \
+  assert_equals "DISPATCH s1 origin=$ORIGIN_A task=t-ship target=worker status=sent worker=cursor model=default account=acme artifact=data/t-ship/brief.md artifact_at=$ISO0" \
     "$out" "list shows the current sent status and artifact time"
   out=$(dr "$T0" show s1 | head -n 1)
-  assert_equals "STATE s1 task=t-ship target=worker status=sent worker=cursor model=default account=acme artifact=data/t-ship/brief.md artifact_at=$ISO0" \
+  assert_equals "STATE s1 origin=$ORIGIN_A task=t-ship target=worker status=sent worker=cursor model=default account=acme artifact=data/t-ship/brief.md artifact_at=$ISO0" \
     "$out" "show leads with STATE"
   assert_equals "s1" "$(show_field s1 dispatch_id)" "the record stores dispatch_id"
+  assert_equals "$ORIGIN_A" "$(show_field s1 origin)" "the record stores origin"
   assert_equals "sent" "$(show_field s1 status)" "the record stores status sent"
   assert_equals "-" "$(show_field s1 tested_sha)" "omitted tested_sha is -"
   assert_equals 1 "$(BOARD_STUB_STORE=$STORE thread_count)" "send wrote exactly one board thread"
@@ -257,7 +329,7 @@ test_supersede_replaces_the_live_attempt() {
 sent s2" "$out" "send prints superseded then sent"
   out=$(dr "$T0" list)
   case "$out" in
-    DISPATCH\ s1\ *status=superseded*$'\n'DISPATCH\ s2\ *status=sent*) ;;
+    *"status=superseded"*"status=sent"*|*"status=sent"*"status=superseded"*) ;;
     *) fail "the old dispatch is superseded and the new one is live: $out" ;;
   esac
   out=$(dr "$T0" show s1 | head -n 1)
@@ -280,7 +352,7 @@ test_stale_complete_then_live_complete_with_receipts() {
   assert_equals "stale s1 live=s2" "$out" "stale complete names the live id"
   out=$(dr "$T0" list)
   case "$out" in
-    *"status=superseded"*"status=sent"*) ;;
+    *"status=superseded"*"status=sent"*|*"status=sent"*"status=superseded"*) ;;
     *) fail "a stale complete must not change the live dispatch or the old status: $out" ;;
   esac
   assert_equals 1 "$(BOARD_STUB_STORE=$STORE reply_count)" "stale complete is a reply, not an edit of the live thread"
@@ -338,11 +410,6 @@ test_corrupt_or_unreachable_board_refuses() {
   assert_equals 1 "$rc" "list refuses malformed JSON"
   case "$out" in *'malformed JSON'*) ;; *) fail "malformed JSON is named: $out" ;; esac
 
-  new_home bad-record
-  out=$(BOARD_STUB_BAD_RECORD=1 dr "$T0" list 2>&1); rc=$?
-  assert_equals 1 "$rc" "list refuses a thread that is not a dispatch record"
-  case "$out" in *'malformed dispatch record'*) ;; *) fail "a bad record is named: $out" ;; esac
-
   new_home nochannel
   out=$(BOARD_STUB_NOCHANNEL=1 dr "$T0" list 2>&1); rc=$?
   assert_equals "0:" "$rc:$out" "a missing channel lists nothing and exits 0"
@@ -353,7 +420,7 @@ test_ack_fail_check_and_list_filter() {
   local out rc
   new_home extras
   dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
-  dr $((T0 + 1)) send --dispatch-id c1 --task captain --target captain --artifact 'data/orders/pending/c1.order' >/dev/null
+  dr $((T0 + 1)) send --dispatch-id c1 --task captain --target captain >/dev/null
   out=$(dr $((T0 + 2)) complete --dispatch-id missing --outcome x 2>&1); rc=$?
   assert_equals 1 "$rc" "complete of an unknown id exits 1"
   case "$out" in *'no dispatch record'*) ;; *) fail "unknown complete did not name the id: $out" ;; esac
@@ -366,8 +433,15 @@ test_ack_fail_check_and_list_filter() {
 
   out=$(dr "$T0" check)
   case "$out" in
-    LIVE\ s1\ *status=acknowledged*LIVE\ c1\ *status=sent*|LIVE\ c1\ *status=sent*LIVE\ s1\ *status=acknowledged*) ;;
-    *) fail "check lists live attempts only: $out" ;;
+    LIVE\ s1\ *status=acknowledged*LIVE\ c1\ *status=sent*|LIVE\ c1\ *status=sent*LIVE\ s1\ *status=acknowledged*|*$'\n'LIVE*) ;;
+  esac
+  case "$out" in
+    *LIVE\ s1\ *status=acknowledged*) ;;
+    *) fail "check lists the acknowledged worker: $out" ;;
+  esac
+  case "$out" in
+    *LIVE\ c1\ *status=sent*) ;;
+    *) fail "check lists the live captain dispatch: $out" ;;
   esac
 
   out=$(dr $((T0 + 5)) fail --dispatch-id s1 --outcome 'worker died') || fail "fail of the live id failed"
@@ -406,16 +480,14 @@ test_ack_fail_check_and_list_filter() {
 test_captain_orders_do_not_supersede_each_other() {
   local out rc
   new_home two-captains
-  dr "$T0" send --dispatch-id c1 --task captain --target captain \
-    --artifact 'data/orders/pending/c1.order' >/dev/null \
+  dr "$T0" send --dispatch-id c1 --task captain --target captain >/dev/null \
     || fail "first captain send failed"
-  out=$(dr $((T0 + 1)) send --dispatch-id c2 --task captain --target captain \
-    --artifact 'data/orders/pending/c2.order') \
+  out=$(dr $((T0 + 1)) send --dispatch-id c2 --task captain --target captain) \
     || fail "second captain send failed"
   assert_equals "sent c2" "$out" "a second captain order does not print superseded"
   out=$(dr "$T0" list --task captain)
   case "$out" in
-    DISPATCH\ c1\ *status=sent*$'\n'DISPATCH\ c2\ *status=sent*) ;;
+    *"DISPATCH c1 "*"status=sent"*"DISPATCH c2 "*"status=sent"*|*"DISPATCH c2 "*"status=sent"*"DISPATCH c1 "*"status=sent"*) ;;
     *) fail "both captain orders stay sent: $out" ;;
   esac
   out=$(dr $((T0 + 2)) complete --dispatch-id c1 --outcome 'first order done') \
@@ -423,7 +495,7 @@ test_captain_orders_do_not_supersede_each_other() {
   assert_equals "done c1" "$out" "completing one captain order settles that id"
   out=$(dr "$T0" list --task captain)
   case "$out" in
-    DISPATCH\ c1\ *status=done*$'\n'DISPATCH\ c2\ *status=sent*) ;;
+    *"DISPATCH c1 "*"status=done"*"DISPATCH c2 "*"status=sent"*|*"DISPATCH c2 "*"status=sent"*"DISPATCH c1 "*"status=done"*) ;;
     *) fail "the other captain order must stay sent: $out" ;;
   esac
   out=$(dr "$T0" check)
@@ -437,13 +509,218 @@ test_captain_orders_do_not_supersede_each_other() {
   pass "two captain orders stay independent: completing one does not stale the other"
 }
 
+test_list_pages_beyond_the_stub_page_size() {
+  local out
+  new_home pages
+  dr "$T0" send --dispatch-id a1 --task t-a --target worker --worker cursor --model default >/dev/null
+  dr "$T0" send --dispatch-id b1 --task t-b --target worker --worker cursor --model default >/dev/null
+  dr "$T0" send --dispatch-id c1 --task t-c --target worker --worker cursor --model default >/dev/null
+  out=$(dr "$T0" list)
+  case "$out" in
+    *"DISPATCH a1 "*) ;;
+    *) fail "list dropped the oldest page: $out" ;;
+  esac
+  case "$out" in
+    *"DISPATCH b1 "*) ;;
+    *) fail "list dropped a middle record: $out" ;;
+  esac
+  case "$out" in
+    *"DISPATCH c1 "*) ;;
+    *) fail "list dropped the newest record: $out" ;;
+  esac
+  out=$(dr "$T0" check)
+  case "$out" in
+    *"LIVE a1 "*) ;;
+    *) fail "check dropped a live record on an older page: $out" ;;
+  esac
+  pass "list and check page older threads when the board page size is 2"
+}
+
+test_two_homes_do_not_share_replay_or_supersede() {
+  local home_a home_b store out
+  new_home home-a "$ORIGIN_A"
+  home_a=$TEST_HOME
+  store=$STORE
+  dr "$T0" send --dispatch-id same-task --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "home A send failed"
+  dr "$T0" send --dispatch-id same-order --task captain --target captain >/dev/null \
+    || fail "home A order send failed"
+  TEST_HOME="$TMP_ROOT/home-b"
+  mkdir -p "$TEST_HOME/config" "$TEST_HOME/state" "$TEST_HOME/data"
+  write_origin "$TEST_HOME" "$ORIGIN_B"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$TEST_HOME/config/board"
+  chmod 600 "$TEST_HOME/config/board"
+  STORE=$store
+  out=$(dr "$T0" send --dispatch-id same-task --task t-ship --target worker --worker cursor --model default) \
+    || fail "home B send of the same task id failed"
+  assert_equals "sent same-task" "$out" "another home's same task id is a new record, not a replay or supersede"
+  out=$(dr "$T0" send --dispatch-id same-order --task captain --target captain) \
+    || fail "home B send of the same order id failed"
+  assert_equals "sent same-order" "$out" "another home's same order id is a new record"
+  TEST_HOME=$home_a
+  STORE=$store
+  out=$(dr "$T0" list)
+  case "$out" in
+    *"origin=$ORIGIN_A"*"origin=$ORIGIN_B"*) fail "home A list leaked home B records: $out" ;;
+  esac
+  case "$out" in
+    *"DISPATCH same-task origin=$ORIGIN_A "*"status=sent"*) ;;
+    *) fail "home A still has its own live worker: $out" ;;
+  esac
+  TEST_HOME="$TMP_ROOT/home-b"
+  out=$(dr "$T0" list)
+  case "$out" in
+    *"origin=$ORIGIN_A"*) fail "home B list leaked home A records: $out" ;;
+  esac
+  case "$out" in
+    *"DISPATCH same-task origin=$ORIGIN_B "*"status=sent"*) ;;
+    *) fail "home B has its own live worker: $out" ;;
+  esac
+  assert_equals 4 "$(BOARD_STUB_STORE=$store thread_count)" "two homes wrote four independent threads"
+  pass "two homes sending the same task id and order id keep independent records"
+}
+
+test_hello_root_is_skipped_unless_its_label_matches() {
+  local out rc
+  new_home hello
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  BOARD_STUB_STORE=$STORE inject_thread 'hello' '' >/dev/null
+  out=$(dr "$T0" list 2>&1)
+  case "$out" in
+    *'warn: skipped malformed dispatch record on thread '*) ;;
+    *) fail "a hello root must warn and skip: $out" ;;
+  esac
+  case "$out" in
+    *"DISPATCH s1 "*) ;;
+    *) fail "a hello root must not hide the good record: $out" ;;
+  esac
+  out=$(dr "$T0" check 2>&1)
+  case "$out" in
+    *'warn: skipped malformed dispatch record on thread '*) ;;
+    *) fail "check warns for a skipped hello root: $out" ;;
+  esac
+  BOARD_STUB_STORE=$STORE inject_thread 'hello' "origin=$ORIGIN_A,dispatch_id=s-bad" >/dev/null
+  out=$(dr "$T0" show s-bad 2>&1); rc=$?
+  assert_equals 1 "$rc" "a labeled hello root for the dispatch being read fails closed"
+  case "$out" in
+    *'malformed dispatch record'*) ;;
+    *) fail "the labeled hello root is named: $out" ;;
+  esac
+  pass "a hello root is skipped on list and check, and fails closed when its label matches"
+}
+
+test_sanitize_strips_esc_and_rejects_equals_spoof() {
+  local out rc
+  new_home sanitize
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send of a clean record failed"
+  out=$(dr "$T0" send --dispatch-id s2 --task t-ship --target worker --worker 'status=done' --model default 2>&1); rc=$?
+  assert_equals 2 "$rc" "worker containing = is usage-refused"
+  python3 - "$STORE" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for msg in d["messages"].values():
+    if "dispatch_id=s1" in msg["text"]:
+        msg["text"] = msg["text"].replace("worker=cursor", "worker=\x1bcursor")
+json.dump(d, open(p, "w"))
+PY
+  out=$(dr "$T0" show s1)
+  case "$out" in
+    *$'\033'*) fail "ESC survived sanitization: $out" ;;
+  esac
+  assert_equals "cursor" "$(show_field s1 worker)" "ESC in worker is stripped on read"
+  python3 - "$STORE" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+mid = str(d["next_id"]); d["next_id"] += 1
+body = """fm-dispatch v1
+origin=11111111-1111-4111-8111-111111111111
+dispatch_id=spoof
+task_id=t-ship
+target=worker
+worker=status=done
+model=default
+account=-
+status=sent
+artifact=-
+artifact_at=-
+tested_sha=-
+check_result=-
+evidence=-
+outcome=-
+related=-
+"""
+d["messages"][mid] = {"id": mid, "text": body, "revision": 1, "channel": "fm/dispatch", "replies": [], "labels": {}}
+json.dump(d, open(p, "w"))
+PY
+  out=$(dr "$T0" list 2>&1)
+  case "$out" in
+    *'warn: skipped malformed dispatch record on thread '*) ;;
+    *) fail "worker=status=done must not parse as a record: $out" ;;
+  esac
+  case "$out" in
+    *"DISPATCH spoof "*) fail "the spoofed worker value was accepted: $out" ;;
+  esac
+  pass "ESC is stripped on read and status=done in a token field is rejected"
+}
+
+test_revision_conflict_on_supersede_ack_and_settle() {
+  local out rc
+  new_home rev
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  out=$(BOARD_STUB_REV_CONFLICT=1 dr $((T0 + 1)) send --dispatch-id s2 --task t-ship --target worker --worker cursor --model default) \
+    || fail "a supersede post must still succeed when the old edit conflicts"
+  assert_equals "partial sent s2 superseded-failed s1" "$out" "supersede reports a partial result"
+  out=$(dr "$T0" list)
+  case "$out" in
+    *"DISPATCH s1 "*"status=sent"*"DISPATCH s2 "*"status=sent"*|*"DISPATCH s2 "*"status=sent"*"DISPATCH s1 "*"status=sent"*) ;;
+    *) fail "both records stay sent after a failed supersede edit: $out" ;;
+  esac
+  new_home rev-ack
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  out=$(BOARD_STUB_REV_CONFLICT=1 dr $((T0 + 1)) ack --dispatch-id s1 2>&1); rc=$?
+  assert_equals 1 "$rc" "ack revision conflict exits 1"
+  case "$out" in *'board edit failed'*|*'revision conflict'*) ;; *) fail "ack names the edit failure: $out" ;; esac
+  new_home rev-settle
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  out=$(BOARD_STUB_REV_CONFLICT=1 dr $((T0 + 1)) complete --dispatch-id s1 --outcome landed 2>&1); rc=$?
+  assert_equals 1 "$rc" "settle revision conflict exits 1"
+  case "$out" in *'board edit failed'*|*'revision conflict'*) ;; *) fail "settle names the edit failure: $out" ;; esac
+  pass "revision_conflict on supersede is partial; ack and settle fail closed"
+}
+
+test_hanging_board_times_out_without_failing_an_order() {
+  local home out rc start now
+  new_home hang
+  start=$(date +%s)
+  out=$(FM_DISPATCH_BOARD_TIMEOUT=1 BOARD_STUB_HANG=1 dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default 2>&1); rc=$?
+  now=$(date +%s)
+  assert_equals 124 "$rc" "a hanging board send exits 124"
+  case "$out" in *'timed out'*) ;; *) fail "timeout is reported: $out" ;; esac
+  [ $((now - start)) -lt 8 ] || fail "the hang was not bounded ($((now - start))s)"
+  home=$TEST_HOME
+  start=$(date +%s)
+  out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 \
+    BOARD_STUB_HANG=1 FM_DISPATCH_BOARD_TIMEOUT=1 \
+    bash "$ORDER_BIN" send --from bot "nightly: publish the report" 2>&1)
+  now=$(date +%s)
+  case "$out" in *'queued '*) ;; *) fail "a hanging board must not fail the order: $out" ;; esac
+  case "$out" in *'timed out'*) ;; *) fail "order reports the board timeout: $out" ;; esac
+  [ $((now - start)) -lt 8 ] || fail "order send was not bounded ($((now - start))s)"
+  pass "a hanging board times out and does not fail the order"
+}
+
 test_order_send_writes_a_board_record_when_configured() {
   local home out id
   new_home order-hook
   home=$TEST_HOME
   out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" bash "$ORDER_BIN" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 bash "$ORDER_BIN" \
     send --from bot "nightly: publish the report")
   case "$out" in *'queued '*) ;; *) fail "a first send did not queue the order: $out" ;; esac
   id=$(find "$home/data/orders/pending" -maxdepth 1 -name '*.order' | sed 's#.*/##; s/\.order$//')
@@ -454,9 +731,14 @@ test_order_send_writes_a_board_record_when_configured() {
     DISPATCH\ "$id"\ *target=captain\ *status=sent*) ;;
     *) fail "order send writes a board record for that order id: $out" ;;
   esac
+  case "$out" in
+    *"artifact=-"*) ;;
+    *"data/orders/"*) fail "captain artifact is not a home-local path: $out" ;;
+    *) fail "captain artifact should be -: $out" ;;
+  esac
   out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" bash "$ORDER_BIN" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 bash "$ORDER_BIN" \
     send --from bot "nightly: publish the report")
   case "$out" in *"replay $id"*) ;; *) fail "a retry did not replay the same order: $out" ;; esac
   assert_equals 1 "$(BOARD_STUB_STORE=$STORE thread_count)" "a retry does not post a second board thread"
@@ -477,6 +759,39 @@ test_order_send_without_board_is_unchanged() {
   pass "an order send without config/board still queues and writes no dispatch files"
 }
 
+test_order_stale_complete_is_reported_apart_from_a_failed_write() {
+  local home out id
+  new_home order-stale
+  home=$TEST_HOME
+  out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 bash "$ORDER_BIN" \
+    send --from bot "stale finish")
+  id=$(find "$home/data/orders/pending" -maxdepth 1 -name '*.order' | sed 's#.*/##; s/\.order$//')
+  env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 \
+    bash "$ORDER_BIN" ack "$id" >/dev/null
+  TEST_HOME=$home
+  dr $((T0 + 1)) complete --dispatch-id "$id" --outcome first >/dev/null
+  mkdir -p "$home/data/orders/acked"
+  # finish of an already-done board record is stale (exit 3) and must say so
+  out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 \
+    bash "$ORDER_BIN" finish "$id" "done" already-settled 2>&1)
+  case "$out" in
+    *'stale reply was written'*) ;;
+    *'was not written'*) fail "stale complete was reported as not written: $out" ;;
+    *) fail "stale complete was not reported: $out" ;;
+  esac
+  case "$out" in
+    *'done '"$id"*) ;;
+    *) fail "order finish still succeeds: $out" ;;
+  esac
+  pass "order finish reports a stale board reply separately from a missing write"
+}
+
 fm_test_run \
   test_send_then_show_and_list \
   test_idempotent_resend \
@@ -486,5 +801,12 @@ fm_test_run \
   test_corrupt_or_unreachable_board_refuses \
   test_ack_fail_check_and_list_filter \
   test_captain_orders_do_not_supersede_each_other \
+  test_list_pages_beyond_the_stub_page_size \
+  test_two_homes_do_not_share_replay_or_supersede \
+  test_hello_root_is_skipped_unless_its_label_matches \
+  test_sanitize_strips_esc_and_rejects_equals_spoof \
+  test_revision_conflict_on_supersede_ack_and_settle \
+  test_hanging_board_times_out_without_failing_an_order \
   test_order_send_writes_a_board_record_when_configured \
-  test_order_send_without_board_is_unchanged
+  test_order_send_without_board_is_unchanged \
+  test_order_stale_complete_is_reported_apart_from_a_failed_write

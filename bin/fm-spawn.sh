@@ -10059,9 +10059,11 @@ SPAWN_ACCOUNT=
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
 # Shared board dispatch record (bin/fm-dispatch-record.sh). Absent config/board
 # changes nothing. A configured board that cannot be written is reported and
-# never guessed; launch still succeeds.
+# never guessed; launch still succeeds. The board call is bounded so it cannot
+# delay the spawned line.
 if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ]; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
+    fm_run_timed "${FM_DISPATCH_BOARD_TIMEOUT:-8}" \
     bash "$SCRIPT_DIR/fm-dispatch-record.sh" send \
       --dispatch-id "$SPAWN_GEN" --task "$ID" --target worker \
       --worker "$HARNESS" --model "${MODEL:-default}" \

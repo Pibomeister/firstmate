@@ -596,6 +596,8 @@ LIVE_STATUS_REFRESH_SECS=${FM_LIVE_STATUS_REFRESH_SECS:-}
 case "$LIVE_STATUS_REFRESH_SECS" in ''|*[!0-9]*|0) LIVE_STATUS_REFRESH_SECS=60 ;; esac
 HUNG_LADDER_BUDGET=${FM_HUNG_LADDER_BUDGET:-}
 case "$HUNG_LADDER_BUDGET" in ''|*[!0-9]*|0) HUNG_LADDER_BUDGET=30 ;; esac
+DISPATCH_RECORD_CHECK_BUDGET=${FM_DISPATCH_RECORD_CHECK_BUDGET:-}
+case "$DISPATCH_RECORD_CHECK_BUDGET" in ''|*[!0-9]*|0) DISPATCH_RECORD_CHECK_BUDGET=15 ;; esac
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
@@ -3724,6 +3726,37 @@ hung_ladder_prune() {
   fm_run_timed "$HUNG_LADDER_BUDGET" "$BASH" "$SCRIPT_DIR/fm-hung-ladder.sh" prune >/dev/null 2>&1 || true
 }
 
+# Hourly read of this home's live board dispatch records. Absent config/board
+# skips. A bound timeout or a failed read is reported; live lines are not a wake.
+dispatch_record_hourly_check() {
+  local cfg now rc=0 out reason
+  cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/board"
+  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
+  now=$(date +%s)
+  [ $((now - ${DISPATCH_RECORD_CHECKED_AT:-0})) -ge 3600 ] || return 0
+  DISPATCH_RECORD_CHECKED_AT=$now
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    fm_run_timed "$DISPATCH_RECORD_CHECK_BUDGET" \
+    "$BASH" "$SCRIPT_DIR/fm-dispatch-record.sh" check 2>&1) || rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    triage_log "dispatch-record check timed out"
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then
+    reason="check: dispatch record: $(printf '%s' "${out:-failed}" | tr '\n' ' ' | cut -c1-200)"
+    fm_wake_append check dispatch-record "$reason" || true
+    return 0
+  fi
+  case "$out" in
+    *'warn:'*)
+      reason="check: dispatch record: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+      fm_wake_append check dispatch-record "$reason" || true
+      ;;
+  esac
+}
+
 task_captain_call_open() {  # <task>
   local task=$1
   CAPTAIN_CALL_IDENTITY=
@@ -6828,6 +6861,7 @@ EOF
     fi
   done < <(recorded_windows)
   hung_ladder_prune
+  dispatch_record_hourly_check
   watch_record_progress_beat
   parked_gate_scan_end
 

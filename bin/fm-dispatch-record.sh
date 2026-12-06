@@ -15,35 +15,55 @@
 # Each send is one attempt: a worker spawn or relaunch (dispatch id is spawn_gen)
 # or a captain-order send (dispatch id is the order id). The record lives on the
 # shared board every fleet bot can reach, not in a home-local ledger.
-# Channel: fm/dispatch. One thread per dispatch_id. The root message is the
-# record and is edited in place for ack, complete, fail, and supersede.
-# A stale completion is a reply on that thread and does not edit the live one.
+# Channel: fm/dispatch. One thread per (origin, dispatch_id). origin is this
+# home's producer scope_id (bin/fm-producer-identity-lib.sh): a write-once UUID,
+# not a host name or address. Replay, supersede, and settle match that origin.
+# The root message is the record and is edited in place for ack, complete, fail,
+# and supersede. A stale completion is a reply on that thread.
 #
-# send is idempotent: a second send of the same dispatch_id prints replay and
-# posts nothing new (board --idempotency-key plus a channel read). A worker send
-# for a task that already has a live worker attempt (status sent or acknowledged)
-# with a different dispatch_id edits that thread to superseded, then posts the
-# new one. Captain orders share task_id captain and do not supersede each other.
+# Lookup of one dispatch uses board labels (dispatch_id, origin). A worker
+# supersede lists live worker attempts for that origin and task_id the same way.
+# list and check page the channel with --before from each page's older cursor;
+# they do not rely on a single default page of 50. Board order is newest
+# activity last on each page; list prints that order, not a re-sort.
+#
+# send is idempotent: a second send of the same origin and dispatch_id prints
+# replay and posts nothing new (board --idempotency-key plus a labeled read).
+# A worker send for a task that already has a live worker attempt (status sent
+# or acknowledged) with a different dispatch_id posts the new thread first,
+# then edits the old one to superseded. If that edit fails it prints
+# `partial sent <new> superseded-failed <old>` and exits 0: the new record is
+# live. Captain orders share task_id captain and do not supersede each other.
 # complete and fail settle a dispatch whose own status is sent or acknowledged.
 # A completion whose dispatch_id is not live is recorded as a stale reply,
 # prints stale, and exits 3.
 # tested_sha, check_result, and evidence are separate fields. A done status
 # is never treated as a passing check.
+# Captain-order artifact is `-`: the order body is home-local and other bots
+# cannot read that path. Worker artifact is a fleet-relative pointer.
 #
-# list prints one DISPATCH line per record, oldest first. show prints STATE
-# then the record body. check prints one LIVE line per sent or acknowledged
-# record, for the hourly supervision pass. An empty channel is an empty list.
-# A missing, unreachable, or malformed board, or a body that is not
-# `fm-dispatch v1` with the required fields, is refused: report, write nothing,
-# exit 1. Absent config/board (and BOARD_URL) is that same refusal.
+# list prints one DISPATCH line per this-origin record in board order. show
+# prints STATE then the record body. check prints one LIVE line per sent or
+# acknowledged this-origin record, for the hourly supervision pass, and a
+# `warn:` line for each skipped malformed root. An empty channel is an empty
+# list. A missing, unreachable, or malformed board is refused: report, write
+# nothing, exit 1. Absent config/board (and BOARD_URL) is that same refusal
+# for this CLI; spawn and order skip the write when config/board is absent.
+# A malformed root on list or check is skipped with warn. A malformed root
+# whose labels match the dispatch or task being written is refused (exit 1,
+# write nothing). worker, model, account, and artifact reject space and `=`.
+# Board text is control-stripped on read.
 #
 # Writes use config/board profile= as --as. The board CLI owns authentication.
-# bin/fm-board.sh is the only board I/O path.
+# bin/fm-board.sh is the only board I/O path. Each board call is bounded by
+# fm_run_timed (FM_DISPATCH_BOARD_TIMEOUT, default 8s).
 #
-# Environment: FM_HOME, FM_STATE_OVERRIDE (unused for the record itself),
-# BOARD_URL, FM_BOARD_CLI, FM_TEST_SEAM, FM_NOW (bin/fm-clock-lib.sh).
-# Exit: 0 success or replay; 1 failure; 2 usage; 3 stale completion.
-set -eu
+# Environment: FM_HOME, FM_STATE_OVERRIDE (producer identity only),
+# BOARD_URL, FM_BOARD_CLI, FM_TEST_SEAM, FM_NOW (bin/fm-clock-lib.sh),
+# FM_DISPATCH_BOARD_TIMEOUT, FM_DISPATCH_PAGE_LIMIT.
+# Exit: 0 success, replay, or partial supersede; 1 failure; 2 usage; 3 stale
+# completion.
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -53,9 +73,15 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-clock-lib.sh"
 # shellcheck source=bin/fm-board-lib.sh
 . "$SCRIPT_DIR/fm-board-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-producer-identity-lib.sh
+. "$SCRIPT_DIR/fm-producer-identity-lib.sh"
 
 CHANNEL=fm/dispatch
 RECORD_KIND='fm-dispatch v1'
+BOARD_TIMEOUT=${FM_DISPATCH_BOARD_TIMEOUT:-8}
+PAGE_LIMIT=${FM_DISPATCH_PAGE_LIMIT:-50}
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -80,6 +106,16 @@ fold_field() {
   printf '%s' "${1:--}" | tr '\t\r\n' '   ' | tr -d '\000-\010\013-\037\177'
 }
 
+# token_field: worker, model, account, or artifact. No spaces or '='.
+token_field() {
+  local v
+  v=$(fold_field "$1")
+  case "$v" in
+    *[[:space:]]*|*=*) return 1 ;;
+  esac
+  printf '%s' "$v"
+}
+
 iso_of() {
   date -u -r "$1" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$1" '+%Y-%m-%dT%H:%M:%SZ'
 }
@@ -88,19 +124,38 @@ require_board() {
   fm_board_load_config || fail "$BOARD_CONFIG_ERROR"
   fm_board_resolve_cli || fail "$BOARD_CONFIG_ERROR"
   [ -n "$BOARD_DEFAULT_PROFILE" ] || fail "config/board profile= is required to write or read dispatch records"
+  fm_producer_identity_load "${FM_STATE_OVERRIDE:-$FM_HOME/state}" \
+    || fail "home origin is unavailable"
+  ORIGIN=$FM_PRODUCER_SCOPE_ID
+  valid_id "$ORIGIN" || fail "home origin is malformed"
 }
 
 board() {
-  FM_HOME="$FM_HOME" bash "$SCRIPT_DIR/fm-board.sh" "$@"
+  local out rc=0
+  out=$(FM_HOME="$FM_HOME" fm_run_timed "$BOARD_TIMEOUT" \
+    bash "$SCRIPT_DIR/fm-board.sh" "$@" 2>&1) || rc=$?
+  if [ "$rc" -eq 124 ] || fm_timed_out "$rc"; then
+    printf 'fm-dispatch-record: board timed out\n' >&2
+    return 124
+  fi
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$out" >&2
+    return "$rc"
+  fi
+  printf '%s' "$out"
 }
 
-# board_read_json <channel|id>: JSON from fm-board.sh read --json, or fail.
+# board_read_json <extra args...>: JSON from fm-board.sh read --json, or fail.
 board_read_json() {
   local out rc=0
-  out=$(board read "$1" --json --as "$BOARD_DEFAULT_PROFILE" 2>&1) || rc=$?
+  out=$(board read "$CHANNEL" --json --as "$BOARD_DEFAULT_PROFILE" "$@" 2>&1) || rc=$?
+  if [ "$rc" -eq 124 ]; then
+    printf '%s\n' "$out" >&2
+    exit 124
+  fi
   if [ "$rc" -ne 0 ]; then
     case "$out" in
-      *'no channel'*|*'No channel'*) printf '%s\n' '{"threads":[],"cursor":0}'; return 0 ;;
+      *'no channel'*|*'No channel'*) printf '%s\n' '{"threads":[],"cursor":0,"older":null}'; return 0 ;;
     esac
     printf '%s\n' "$(fm_board_strip_controls "$out" 300)" >&2
     fail "board read failed"
@@ -109,16 +164,22 @@ board_read_json() {
   printf '%s\n' "$out"
 }
 
+strip_line() {
+  printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177'
+}
+
 # parse_body <text>: set P_* fields or return 1 if the body is not a record.
 parse_body() {
   local text=$1 line key value
-  P_DISPATCH=; P_TASK=; P_TARGET=; P_WORKER=-; P_MODEL=-; P_ACCOUNT=-
+  P_ORIGIN=; P_DISPATCH=; P_TASK=; P_TARGET=; P_WORKER=-; P_MODEL=-; P_ACCOUNT=-
   P_STATUS=; P_ARTIFACT=-; P_ARTIFACT_AT=-; P_TESTED_SHA=-
   P_CHECK_RESULT=-; P_EVIDENCE=-; P_OUTCOME=-; P_RELATED=-
   [ -n "$text" ] || return 1
   IFS= read -r line < <(printf '%s\n' "$text") || return 1
+  line=$(strip_line "$line")
   [ "$line" = "$RECORD_KIND" ] || return 1
   while IFS= read -r line; do
+    line=$(strip_line "$line")
     case "$line" in
       '') continue ;;
       *=*) ;;
@@ -127,6 +188,7 @@ parse_body() {
     key=${line%%=*}
     value=${line#*=}
     case "$key" in
+      origin) P_ORIGIN=$value ;;
       dispatch_id) P_DISPATCH=$value ;;
       task_id) P_TASK=$value ;;
       target) P_TARGET=$value ;;
@@ -144,16 +206,26 @@ parse_body() {
       *) ;;
     esac
   done < <(printf '%s\n' "$text" | tail -n +2)
+  valid_id "$P_ORIGIN" || return 1
   valid_id "$P_DISPATCH" || return 1
   valid_id "$P_TASK" || return 1
   case "$P_TARGET" in captain|worker) ;; *) return 1 ;; esac
   case "$P_STATUS" in sent|acknowledged|done|failed|superseded|stale) ;; *) return 1 ;; esac
+  token_field "$P_WORKER" >/dev/null || return 1
+  token_field "$P_MODEL" >/dev/null || return 1
+  token_field "$P_ACCOUNT" >/dev/null || return 1
+  token_field "$P_ARTIFACT" >/dev/null || return 1
+  P_WORKER=$(token_field "$P_WORKER")
+  P_MODEL=$(token_field "$P_MODEL")
+  P_ACCOUNT=$(token_field "$P_ACCOUNT")
+  P_ARTIFACT=$(token_field "$P_ARTIFACT")
   return 0
 }
 
 # emit_body: print a record body from the P_* fields.
 emit_body() {
   printf '%s\n' "$RECORD_KIND"
+  printf 'origin=%s\n' "$P_ORIGIN"
   printf 'dispatch_id=%s\n' "$P_DISPATCH"
   printf 'task_id=%s\n' "$P_TASK"
   printf 'target=%s\n' "$P_TARGET"
@@ -171,34 +243,71 @@ emit_body() {
 }
 
 print_dispatch_line() {  # prefix
-  printf '%s %s task=%s target=%s status=%s worker=%s model=%s account=%s artifact=%s artifact_at=%s\n' \
-    "$1" "$P_DISPATCH" "$P_TASK" "$P_TARGET" "$P_STATUS" "$P_WORKER" "$P_MODEL" \
-    "$P_ACCOUNT" "$P_ARTIFACT" "$P_ARTIFACT_AT"
+  printf '%s %s origin=%s task=%s target=%s status=%s worker=%s model=%s account=%s artifact=%s artifact_at=%s\n' \
+    "$1" "$P_DISPATCH" "$P_ORIGIN" "$P_TASK" "$P_TARGET" "$P_STATUS" "$P_WORKER" \
+    "$P_MODEL" "$P_ACCOUNT" "$P_ARTIFACT" "$P_ARTIFACT_AT"
 }
 
-# load_threads: fill THREAD_IDS, THREAD_BODIES, THREAD_REVS parallel arrays
-# from a channel read. Fail closed on a thread whose root is not a record.
-load_threads() {
-  local json n i id rev text
-  json=$(board_read_json "$CHANNEL")
-  THREAD_IDS=()
-  THREAD_BODIES=()
-  THREAD_REVS=()
+# ingest_thread <thread-json>: append if parseable. FAIL_MALFORMED=1 refuses.
+ingest_thread() {
+  local th=$1 id text rev
+  id=$(printf '%s' "$th" | jq -r '.message.id // empty')
+  text=$(printf '%s' "$th" | jq -r '.message.text // empty')
+  rev=$(printf '%s' "$th" | jq -r '.message.revision // 0')
+  fm_board_thread_valid "$id" || fail "board thread id is not numeric: $(fm_board_strip_controls "$id" 40)"
+  if parse_body "$text"; then
+    THREAD_IDS+=("$id")
+    THREAD_BODIES+=("$text")
+    THREAD_REVS+=("$rev")
+    return 0
+  fi
+  if [ "${FAIL_MALFORMED:-0}" = 1 ]; then
+    fail "malformed dispatch record on thread $id"
+  fi
+  printf 'warn: skipped malformed dispatch record on thread %s\n' "$id"
+}
+
+ingest_page() {  # <json>
+  local json=$1 n i th
   if ! printf '%s' "$json" | jq -e 'type == "object" and (.threads | type == "array")' >/dev/null 2>&1; then
     fail "board channel read is not a threads document"
   fi
   n=$(printf '%s' "$json" | jq -r '.threads | length')
   i=0
   while [ "$i" -lt "$n" ]; do
-    id=$(printf '%s' "$json" | jq -r --argjson i "$i" '.threads[$i].message.id // empty')
-    text=$(printf '%s' "$json" | jq -r --argjson i "$i" '.threads[$i].message.text // empty')
-    rev=$(printf '%s' "$json" | jq -r --argjson i "$i" '.threads[$i].message.revision // 0')
-    fm_board_thread_valid "$id" || fail "board thread id is not numeric: $(fm_board_strip_controls "$id" 40)"
-    parse_body "$text" || fail "malformed dispatch record on thread $id"
-    THREAD_IDS+=("$id")
-    THREAD_BODIES+=("$text")
-    THREAD_REVS+=("$rev")
+    th=$(printf '%s' "$json" | jq -c --argjson i "$i" '.threads[$i]')
+    ingest_thread "$th"
     i=$((i + 1))
+  done
+}
+
+reset_threads() {
+  THREAD_IDS=()
+  THREAD_BODIES=()
+  THREAD_REVS=()
+}
+
+# load_labeled <k=v>...: threads matching every label. Malformed roots fail closed.
+load_labeled() {
+  local json
+  FAIL_MALFORMED=1
+  reset_threads
+  json=$(board_read_json --limit 500 "$@")
+  ingest_page "$json"
+}
+
+# load_pages: every channel page via older/--before. Malformed roots warn and skip.
+load_pages() {
+  local json older
+  FAIL_MALFORMED=0
+  reset_threads
+  json=$(board_read_json --limit "$PAGE_LIMIT")
+  ingest_page "$json"
+  older=$(printf '%s' "$json" | jq -r '.older // empty')
+  while [ -n "$older" ] && [ "$older" != null ]; do
+    json=$(board_read_json --limit "$PAGE_LIMIT" --before "$older")
+    ingest_page "$json"
+    older=$(printf '%s' "$json" | jq -r '.older // empty')
   done
 }
 
@@ -206,7 +315,7 @@ find_index_by_dispatch() {  # <dispatch_id> -> index on stdout, 1 if missing
   local i=0
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
     parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
-    if [ "$P_DISPATCH" = "$1" ]; then
+    if [ "$P_DISPATCH" = "$1" ] && [ "$P_ORIGIN" = "$ORIGIN" ]; then
       printf '%s\n' "$i"
       return 0
     fi
@@ -215,12 +324,11 @@ find_index_by_dispatch() {  # <dispatch_id> -> index on stdout, 1 if missing
   return 1
 }
 
-# live_indexes_for_task <task_id>: print indexes whose status is sent or acknowledged.
 live_indexes_for_task() {
   local i=0
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
     parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
-    if [ "$P_TASK" = "$1" ]; then
+    if [ "$P_TASK" = "$1" ] && [ "$P_ORIGIN" = "$ORIGIN" ] && [ "$P_TARGET" = worker ]; then
       case "$P_STATUS" in sent|acknowledged) printf '%s\n' "$i" ;; esac
     fi
     i=$((i + 1))
@@ -228,12 +336,16 @@ live_indexes_for_task() {
 }
 
 post_record() {
-  local out id
+  local out id rc=0
   out=$(emit_body | board post "$CHANNEL" --as "$BOARD_DEFAULT_PROFILE" \
-    --idempotency-key "$P_DISPATCH" \
+    --idempotency-key "${ORIGIN}~${P_DISPATCH}" \
+    --label "origin=$P_ORIGIN" \
     --label "dispatch_id=$P_DISPATCH" \
     --label "task_id=$P_TASK" \
-    --file -) || fail "board post failed"
+    --label "target=$P_TARGET" \
+    --file -) || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
+  [ "$rc" -eq 0 ] || fail "board post failed"
   id=${out#id: }
   id=${id%%$'\n'*}
   fm_board_thread_valid "$id" || fail "board post did not return a thread id"
@@ -241,14 +353,18 @@ post_record() {
 }
 
 edit_record() {  # <thread-id> [revision]
-  local args=(edit "$1" --as "$BOARD_DEFAULT_PROFILE" --file -)
+  local args=(edit "$1" --as "$BOARD_DEFAULT_PROFILE" --file -) rc=0
   [ -z "${2-}" ] || args+=(--if-revision "$2")
-  emit_body | board "${args[@]}" >/dev/null || fail "board edit failed"
+  emit_body | board "${args[@]}" >/dev/null || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
+  return "$rc"
 }
 
 reply_stale() {  # <thread-id>
-  emit_body | board reply "$1" --as "$BOARD_DEFAULT_PROFILE" --file - >/dev/null \
-    || fail "board reply failed"
+  local rc=0
+  emit_body | board reply "$1" --as "$BOARD_DEFAULT_PROFILE" --file - >/dev/null || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
+  [ "$rc" -eq 0 ] || fail "board reply failed"
 }
 
 touch_artifact_time() {
@@ -257,7 +373,7 @@ touch_artifact_time() {
 
 cmd_send() {
   local dispatch='' task='' target='' worker=- model=- account=- artifact=-
-  local idx='' live='' old_id=''
+  local live='' old_id='' old_idx=''
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --dispatch-id) [ -n "${2-}" ] || usage_die "--dispatch-id needs a value"; dispatch=$2; shift 2 ;;
@@ -273,34 +389,30 @@ cmd_send() {
   valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
   valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]+"
   case "$target" in captain|worker) ;; *) usage_die "target must be captain or worker" ;; esac
+  worker=$(token_field "$worker") || usage_die "worker must not contain space or ="
+  model=$(token_field "$model") || usage_die "model must not contain space or ="
+  account=$(token_field "$account") || usage_die "account must not contain space or ="
+  artifact=$(token_field "$artifact") || usage_die "artifact must not contain space or ="
   require_board
-  load_threads
-  if idx=$(find_index_by_dispatch "$dispatch"); then
+  load_labeled --label "origin=$ORIGIN" --label "dispatch_id=$dispatch"
+  if find_index_by_dispatch "$dispatch" >/dev/null; then
     printf 'replay %s\n' "$dispatch"
     return 0
   fi
+  live=''
   if [ "$target" = worker ]; then
+    load_labeled --label "origin=$ORIGIN" --label "task_id=$task" --label "target=worker"
     live=$(live_indexes_for_task "$task" || true)
-    for idx in $live; do
-      [ -n "$idx" ] || continue
-      parse_body "${THREAD_BODIES[$idx]}"
-      [ "$P_TARGET" = worker ] || continue
-      old_id=$P_DISPATCH
-      P_STATUS=superseded
-      P_RELATED=$dispatch
-      touch_artifact_time
-      edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}"
-      printf 'superseded %s\n' "$old_id"
-    done
   fi
+  P_ORIGIN=$ORIGIN
   P_DISPATCH=$dispatch
   P_TASK=$task
   P_TARGET=$target
-  P_WORKER=$(fold_field "$worker")
-  P_MODEL=$(fold_field "$model")
-  P_ACCOUNT=$(fold_field "$account")
+  P_WORKER=$worker
+  P_MODEL=$model
+  P_ACCOUNT=$account
   P_STATUS=sent
-  P_ARTIFACT=$(fold_field "$artifact")
+  P_ARTIFACT=$artifact
   P_TESTED_SHA=-
   P_CHECK_RESULT=-
   P_EVIDENCE=-
@@ -308,18 +420,31 @@ cmd_send() {
   P_RELATED=-
   touch_artifact_time
   post_record >/dev/null
+  for old_idx in $live; do
+    [ -n "$old_idx" ] || continue
+    parse_body "${THREAD_BODIES[$old_idx]}"
+    old_id=$P_DISPATCH
+    P_STATUS=superseded
+    P_RELATED=$dispatch
+    touch_artifact_time
+    if ! edit_record "${THREAD_IDS[$old_idx]}" "${THREAD_REVS[$old_idx]}"; then
+      printf 'partial sent %s superseded-failed %s\n' "$dispatch" "$old_id"
+      return 0
+    fi
+    printf 'superseded %s\n' "$old_id"
+  done
   printf 'sent %s\n' "$dispatch"
 }
 
 load_one() {  # <dispatch_id>; sets LOADED_IDX
   require_board
-  load_threads
+  load_labeled --label "origin=$ORIGIN" --label "dispatch_id=$1"
   LOADED_IDX=$(find_index_by_dispatch "$1") || fail "no dispatch record: $1"
   parse_body "${THREAD_BODIES[$LOADED_IDX]}"
 }
 
 cmd_ack() {
-  local dispatch=''
+  local dispatch='' rc=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --dispatch-id) [ -n "${2-}" ] || usage_die "--dispatch-id needs a value"; dispatch=$2; shift 2 ;;
@@ -335,13 +460,14 @@ cmd_ack() {
   esac
   P_STATUS=acknowledged
   touch_artifact_time
-  edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}"
+  edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
+  [ "$rc" -eq 0 ] || fail "board edit failed"
   printf 'acknowledged %s\n' "$dispatch"
 }
 
 settle() {  # done|failed
   local want=$1 dispatch='' outcome='' tested_sha=- check_result=- evidence=-
-  local idx='' live='' live_id='' live_idx=''
+  local live='' live_id='' live_idx='' rc=0
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -355,20 +481,18 @@ settle() {  # done|failed
   done
   valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
   [ -n "$outcome" ] || usage_die "--outcome is required"
-  require_board
-  load_threads
-  idx=$(find_index_by_dispatch "$dispatch") || fail "no dispatch record: $dispatch"
-  parse_body "${THREAD_BODIES[$idx]}"
+  load_one "$dispatch"
   case "$P_STATUS" in
     sent|acknowledged) ;;
     *)
+      load_labeled --label "origin=$ORIGIN" --label "task_id=$P_TASK"
       live=$(live_indexes_for_task "$P_TASK" || true)
       for live_idx in $live; do
         [ -n "$live_idx" ] || continue
         parse_body "${THREAD_BODIES[$live_idx]}"
         live_id=$P_DISPATCH
       done
-      parse_body "${THREAD_BODIES[$idx]}"
+      load_one "$dispatch"
       P_STATUS=stale
       P_OUTCOME=$(fold_field "$outcome")
       P_TESTED_SHA=$(fold_field "$tested_sha")
@@ -376,7 +500,7 @@ settle() {  # done|failed
       P_EVIDENCE=$(fold_field "$evidence")
       P_RELATED=${live_id:--}
       touch_artifact_time
-      reply_stale "${THREAD_IDS[$idx]}"
+      reply_stale "${THREAD_IDS[$LOADED_IDX]}"
       printf 'stale %s live=%s\n' "$dispatch" "${live_id:-none}"
       exit 3
       ;;
@@ -386,9 +510,12 @@ settle() {  # done|failed
   P_TESTED_SHA=$(fold_field "$tested_sha")
   P_CHECK_RESULT=$(fold_field "$check_result")
   P_EVIDENCE=$(fold_field "$evidence")
-  [ "$evidence" = - ] || P_ARTIFACT=$(fold_field "$evidence")
+  if [ "$evidence" != - ]; then
+    P_ARTIFACT=$(token_field "$evidence") || P_ARTIFACT=-
+  fi
   touch_artifact_time
-  edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}"
+  edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
+  [ "$rc" -eq 0 ] || fail "board edit failed"
   printf '%s %s\n' "$want" "$dispatch"
 }
 
@@ -404,10 +531,11 @@ cmd_list() {
   [ -z "$task" ] || valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]+"
   [ -z "$dispatch" ] || valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
   require_board
-  load_threads
+  load_pages
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
     parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
     i=$((i + 1))
+    [ "$P_ORIGIN" = "$ORIGIN" ] || continue
     [ -z "$task" ] || [ "$P_TASK" = "$task" ] || continue
     [ -z "$dispatch" ] || [ "$P_DISPATCH" = "$dispatch" ] || continue
     print_dispatch_line DISPATCH
@@ -426,12 +554,14 @@ cmd_show() {
 cmd_check() {
   local i=0
   require_board
-  load_threads
+  load_pages
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
     parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
-    case "$P_STATUS" in
-      sent|acknowledged) print_dispatch_line LIVE ;;
-    esac
+    if [ "$P_ORIGIN" = "$ORIGIN" ]; then
+      case "$P_STATUS" in
+        sent|acknowledged) print_dispatch_line LIVE ;;
+      esac
+    fi
     i=$((i + 1))
   done
 }

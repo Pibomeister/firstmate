@@ -253,10 +253,168 @@ test_unborn_head_project_is_refused_at_once() {
   pass "a project with an unborn HEAD is refused at once with its cause named"
 }
 
+make_board_stub() {
+  local stub=$1
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[ "${1:-}" = board ] && shift
+cmd=${1:-}; [ $# -gt 0 ] && shift
+if [ "${BOARD_STUB_HANG:-}" = 1 ]; then
+  sleep 30
+  exit 1
+fi
+python3 - "$cmd" "$@" <<'PY'
+import json, os, sys
+store = os.environ.get("BOARD_STUB_STORE", "")
+cmd = sys.argv[1]
+args = sys.argv[2:]
+def load():
+    if not store or not os.path.exists(store):
+        return {"next_id": 1, "idem": {}, "messages": {}}
+    return json.load(open(store, encoding="utf-8"))
+def save(data):
+    json.dump(data, open(store, "w"))
+def take_flag(flag):
+    global args
+    i = 0
+    while i < len(args):
+        if args[i] == flag and i + 1 < len(args):
+            val = args[i + 1]
+            args = args[:i] + args[i + 2:]
+            return val
+        i += 1
+    return None
+def take_labels():
+    global args
+    labels = {}
+    i = 0
+    while i < len(args):
+        if args[i] == "--label" and i + 1 < len(args):
+            raw = args[i + 1]
+            if "=" in raw:
+                k, v = raw.split("=", 1)
+                labels[k] = v
+            args = args[:i] + args[i + 2:]
+            continue
+        i += 1
+    return labels
+labels = take_labels()
+path = None
+i = 0
+while i < len(args):
+    if args[i] in ("--url", "--as", "--after", "--limit", "--if-revision", "--file") and i + 1 < len(args):
+        if args[i] == "--file":
+            path = args[i + 1]
+        args = args[:i] + args[i + 2:]
+        continue
+    if args[i] in ("--json",):
+        args = args[:i] + args[i + 1:]
+        continue
+    i += 1
+if cmd == "read":
+    data = load()
+    threads = list(data.get("messages", {}).values())
+    if labels:
+        threads = [m for m in threads if all((m.get("labels") or {}).get(k) == v for k, v in labels.items())]
+    print(json.dumps({"threads": [{"message": {"id": m["id"], "text": m["text"], "revision": m["revision"], "labels": m.get("labels") or {}}, "replies": 0} for m in threads], "cursor": 0, "older": None}))
+    sys.exit(0)
+if cmd == "post":
+    text = open(path, encoding="utf-8").read() if path else ""
+    data = load()
+    mid = str(data["next_id"]); data["next_id"] += 1
+    data["messages"][mid] = {"id": mid, "text": text, "revision": 1, "channel": "fm/dispatch", "replies": [], "labels": labels}
+    save(data)
+    print(json.dumps({"id": mid}))
+    sys.exit(0)
+if cmd == "edit":
+    text = open(path, encoding="utf-8").read() if path else ""
+    data = load()
+    msg = data["messages"].get(args[0] if args else "")
+    if not msg:
+        print("no such message", file=sys.stderr)
+        sys.exit(1)
+    msg["text"] = text
+    msg["revision"] = int(msg["revision"]) + 1
+    save(data)
+    print(json.dumps({"id": msg["id"]}))
+    sys.exit(0)
+if cmd == "reply":
+    print(json.dumps({"id": "1"}))
+    sys.exit(0)
+print("stub: unknown", cmd, file=sys.stderr)
+sys.exit(1)
+PY
+SH
+  chmod +x "$stub"
+}
+
+test_hanging_board_does_not_block_the_spawned_line() {
+  local rec id out status started elapsed stub
+  id=settle-board-hang-z6
+  rec=$(make_settle_case settle-board-hang "$id" 0)
+  read_settle_record "$rec"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
+  chmod 600 "$HOME_DIR/config/board"
+  stub="$FAKEBIN_DIR/hang-board"
+  make_board_stub "$stub"
+  started=$SECONDS
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_HANG=1 FM_DISPATCH_BOARD_TIMEOUT=1 \
+    BOARD_STUB_STORE="$HOME_DIR/board-store.json" run_settle_spawn "$id")
+  status=$?
+  elapsed=$((SECONDS - started))
+  expect_code 0 "$status" "spawn should succeed while the board hangs"$'\n'"$out"
+  assert_contains "$out" "spawned $id" "spawned line was missing while the board hung"
+  assert_contains "$out" "dispatch record for $id was not written on the board" "a board timeout must be reported"
+  [ "$elapsed" -lt 8 ] || fail "spawn waited ${elapsed}s on a hanging board"
+  pass "a hanging board does not delay the spawned line"
+}
+
+test_spawn_writes_and_teardown_settles_the_dispatch_record() {
+  local rec id out status stub store
+  id=settle-board-record-z7
+  rec=$(make_settle_case settle-board-record "$id" 0)
+  read_settle_record "$rec"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
+  chmod 600 "$HOME_DIR/config/board"
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" run_settle_spawn "$id")
+  status=$?
+  expect_code 0 "$status" "spawn with a board should succeed"$'\n'"$out"
+  assert_contains "$out" "spawned $id" "spawned line missing"
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_BOARD_CLI="$stub" \
+    BOARD_STUB_STORE="$store" bash "$ROOT/bin/fm-dispatch-record.sh" list)
+  case "$out" in
+    *"DISPATCH "*" task=$id "*"status=sent"*) ;;
+    *) fail "spawn did not write a sent dispatch record: $out" ;;
+  esac
+  fm_fake_exit0 "$FAKEBIN_DIR" gh-axi
+  fm_fake_exit0 "$FAKEBIN_DIR" gh
+  fm_fake_exit0 "$FAKEBIN_DIR" no-mistakes
+  if ! FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    FM_DATA_OVERRIDE="$HOME_DIR/data" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" PATH="$FAKEBIN_DIR:$PATH" \
+    bash "$ROOT/bin/fm-teardown.sh" "$id" --force >"$HOME_DIR/teardown.out" 2>"$HOME_DIR/teardown.err"
+  then
+    fail "teardown --force should complete so it can settle the dispatch record: $(cat "$HOME_DIR/teardown.err")"
+  fi
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_BOARD_CLI="$stub" \
+    BOARD_STUB_STORE="$store" bash "$ROOT/bin/fm-dispatch-record.sh" list)
+  case "$out" in
+    *"status=failed"*) ;;
+    *) fail "teardown --force did not fail-settle the dispatch record: $out / $(cat "$HOME_DIR/teardown.err")" ;;
+  esac
+  pass "spawn writes a dispatch record and teardown settles it"
+}
+
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_read
 test_transient_primary_checkout_is_not_accepted
 test_primary_checkout_that_never_settles_fails_at_the_deadline
 test_unborn_head_project_is_refused_at_once
+test_hanging_board_does_not_block_the_spawned_line
+test_spawn_writes_and_teardown_settles_the_dispatch_record
 
 echo "# all fm-spawn-worktree-settle tests passed"

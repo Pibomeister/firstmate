@@ -370,7 +370,8 @@ family_for_basename_var() {
     fm-watch-inbox-meta.test.sh|fm-watch-open-decisions.test.sh|fm-watch-stale-backoff.test.sh|\
     fm-watch-triage.test.sh|fm-watch-triage-pause.test.sh|fm-watch-triage-wedge-defer.test.sh|fm-watch-triage-fork.test.sh|fm-task-inbox.test.sh|fm-watch-inbox-recovery.test.sh|\
     fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-watch-wedge-cap.test.sh|\
-    fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh)
+    fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh|\
+    fm-watch-dispatch-record.test.sh)
       REPLY_FAMILY=watcher-wake-lock
       ;;
     fm-afk-inject-herdr-e2e.test.sh|fm-afk-launch.test.sh|fm-backend-autodetect-smoke.test.sh|\
@@ -522,7 +523,8 @@ family_for_basename_var() {
     fm-send-remote-delivery.test.sh|fm-soak-record.test.sh|fm-spawn-pool-base-freshen.test.sh|\
     fm-test-fixture-cleanup.test.sh|fm-test-fixtures.test.sh|\
     fm-voice-relay.test.sh|fm-wake-drain-open-decisions-cursor.test.sh|\
-    fm-wake-drain-open-decisions.test.sh|fm-wake-drain-outcome-backstop.test.sh|fm-wake-drain-latency.test.sh)
+    fm-wake-drain-open-decisions.test.sh|fm-wake-drain-outcome-backstop.test.sh|fm-wake-drain-latency.test.sh|\
+    fm-dispatch-record.test.sh)
       REPLY_FAMILY=standalone
       ;;
     *)
@@ -1190,6 +1192,8 @@ tests/fm-tmux-relaunch-input.test.sh 8356
 tests/fm-unpushed-reconcile.test.sh 150000
 tests/fm-agent-pgrp.test.sh 5000
 tests/fm-board.test.sh 5000
+tests/fm-dispatch-record.test.sh 30000
+tests/fm-watch-dispatch-record.test.sh 15000
 tests/fm-enumeration-completeness.test.sh 5000
 tests/fm-failover-live-e2e.test.sh 5000
 tests/fm-failover-relaunch.test.sh 30000

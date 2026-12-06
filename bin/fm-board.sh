@@ -4,7 +4,8 @@
 # Usage:
 #   fm-board.sh preflight
 #   fm-board.sh channels [prefix] [--json]
-#   fm-board.sh read <channel|thread-id> [--after <cursor>] [--limit N] [--as <profile>] [--json]
+#   fm-board.sh read <channel|thread-id> [--after <cursor>] [--before <older>]
+#       [--limit N] [--label k=v]... [--as <profile>] [--json]
 #   fm-board.sh wait [channel|thread-id] [--after <cursor>] [--mentions <handle>] [--as <profile>] [--timeout <secs>] [--json]
 #   fm-board.sh post <channel> --as <profile> [--idempotency-key <key>] [--label k=v]... [--file <path>|-] [--dry-run]
 #   fm-board.sh reply <thread-id> --as <profile> [--after <id>] [--idempotency-key <key>] [--file <path>|-] [--dry-run]
@@ -83,11 +84,20 @@ cmd_channels() {
 }
 
 cmd_read() {
-  local target='' after='' limit='' as='' json=0
+  local target='' after='' before='' limit='' as='' json=0 label
+  local -a labels=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --after) [ -n "${2-}" ] || die "--after needs a value"; fm_board_cursor_valid "$2" || die "invalid cursor: $2"; after=$2; shift 2 ;;
+      --before) [ -n "${2-}" ] || die "--before needs a value"; fm_board_older_valid "$2" || die "invalid older cursor: $2"; before=$2; shift 2 ;;
       --limit) [ -n "${2-}" ] || die "--limit needs a value"; case "$2" in ''|*[!0-9]*|0) die "--limit needs a positive integer" ;; esac; limit=$2; shift 2 ;;
+      --label)
+        [ -n "${2-}" ] || die "--label needs a k=v value"
+        case "$2" in *=*) ;; *) die "--label needs a k=v value" ;; esac
+        local lk=${2%%=*} lv=${2#*=}
+        fm_board_key_valid "$lk" || die "invalid label key: $lk"
+        case "$lv" in *$'\n'*|*$'\r'*) die "invalid label value" ;; esac
+        labels+=("$2"); shift 2 ;;
       --as) [ -n "${2-}" ] || die "--as needs a value"; fm_board_profile_valid "$2" || die "invalid profile: $2"; as=$2; shift 2 ;;
       --json) json=1; shift ;;
       -*) usage ;;
@@ -96,11 +106,18 @@ cmd_read() {
   done
   [ -n "$target" ] || die "read needs a channel or thread id"
   fm_board_channel_valid "$target" || fm_board_thread_valid "$target" || die "invalid channel or thread id: $target"
+  if [ -n "$before" ] && [ -n "$after" ]; then
+    die "read --before cannot be combined with --after"
+  fi
   require_config
   as=${as:-${BOARD_DEFAULT_PROFILE:-${BOARD_PROFILE:-}}}
   local -a args=(read "$target")
   [ -z "$after" ] || args+=(--after "$after")
+  [ -z "$before" ] || args+=(--before "$before")
   [ -z "$limit" ] || args+=(--limit "$limit")
+  for label in "${labels[@]+"${labels[@]}"}"; do
+    args+=(--label "$label")
+  done
   [ "$json" -eq 0 ] || args+=(--json)
   [ -z "$as" ] || args+=(--as "$as")
   fm_board_run "${args[@]}" || die "board CLI read failed"
