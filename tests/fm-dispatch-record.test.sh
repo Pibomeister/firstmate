@@ -191,6 +191,23 @@ if cmd == "edit":
     if os.environ.get("BOARD_STUB_REV_CONFLICT") == "1":
         sys.stderr.write("revision conflict\n")
         sys.exit(1)
+    race = os.environ.get("BOARD_STUB_EDIT_RACE")
+    if race:
+        msg = data["messages"].get(target or "")
+        if not msg:
+            sys.stderr.write("no such message\n")
+            sys.exit(1)
+        lines = []
+        for line in msg.get("text", "").split("\n"):
+            if line.startswith("status="):
+                lines.append("status=" + race)
+            else:
+                lines.append(line)
+        msg["text"] = "\n".join(lines)
+        msg["revision"] = int(msg["revision"]) + 1
+        save(data)
+        sys.stderr.write("revision conflict\n")
+        sys.exit(1)
     path = take_flag("--file")
     rev = take_flag("--if-revision")
     text = open(path, encoding="utf-8").read() if path else ""
@@ -285,6 +302,7 @@ dr() {
     ${BOARD_STUB_FAIL_ON:+BOARD_STUB_FAIL_ON=$BOARD_STUB_FAIL_ON} \
     ${BOARD_STUB_STDERR_NOTICE:+BOARD_STUB_STDERR_NOTICE=$BOARD_STUB_STDERR_NOTICE} \
     ${BOARD_STUB_REV_CONFLICT:+BOARD_STUB_REV_CONFLICT=$BOARD_STUB_REV_CONFLICT} \
+    ${BOARD_STUB_EDIT_RACE:+BOARD_STUB_EDIT_RACE=$BOARD_STUB_EDIT_RACE} \
     ${BOARD_STUB_LOG:+BOARD_STUB_LOG=$BOARD_STUB_LOG} \
     ${FM_DISPATCH_BOARD_TIMEOUT:+FM_DISPATCH_BOARD_TIMEOUT=$FM_DISPATCH_BOARD_TIMEOUT} \
     ${FM_DISPATCH_PAGE_LIMIT:+FM_DISPATCH_PAGE_LIMIT=$FM_DISPATCH_PAGE_LIMIT} \
@@ -1333,6 +1351,30 @@ json.dump(d, open(p, "w"))
   pass "settle re-reads once on revision_conflict and retries"
 }
 
+test_settle_revision_conflict_reread_of_a_non_live_status_is_stale() {
+  local out rc
+  new_home settle-stale-race
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send failed"
+  out=$(BOARD_STUB_EDIT_RACE=superseded dr $((T0 + 1)) complete --dispatch-id s1 --outcome landed 2>&1); rc=$?
+  assert_equals 3 "$rc" "complete of a record raced to superseded must exit 3"
+  case "$out" in
+    *'stale s1 live=none'*) ;;
+    *) fail "complete after a supersede race must print stale, got: $out" ;;
+  esac
+  assert_equals 1 "$(BOARD_STUB_STORE=$STORE reply_count)" "the stale complete is a reply"
+  new_home settle-fail-done-race
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send failed"
+  out=$(BOARD_STUB_EDIT_RACE="done" dr $((T0 + 1)) fail --dispatch-id s1 --outcome discarded 2>&1); rc=$?
+  assert_equals 3 "$rc" "fail of a record raced to done must exit 3"
+  case "$out" in
+    *'stale s1 live=none'*) ;;
+    *) fail "fail after a done race must print stale, got: $out" ;;
+  esac
+  pass "a revision_conflict re-read of superseded or done is a stale reply"
+}
+
 fm_test_run \
   test_send_then_show_and_list \
   test_idempotent_resend \
@@ -1369,4 +1411,5 @@ fm_test_run \
   test_retried_complete_drops_a_leftover_live_label \
   test_check_drops_live_on_settled_rows \
   test_refresh_does_not_move_artifact_at_backward \
-  test_settle_retries_once_on_revision_conflict
+  test_settle_retries_once_on_revision_conflict \
+  test_settle_revision_conflict_reread_of_a_non_live_status_is_stale

@@ -37,12 +37,17 @@
 # or acknowledged) with a different dispatch_id posts the new thread first,
 # then edits the old one to superseded. If that edit fails it prints
 # `partial sent <new> superseded-failed <old>` and exits 0: the new record is
-# live. Captain orders share task_id captain and do not supersede each other.
+# live. If the new post fails the old record stays live; fail it with
+# fm-dispatch-record.sh fail --dispatch-id <old>. Captain orders share task_id
+# captain and do not supersede each other.
 # complete and fail settle a dispatch whose own status is sent or acknowledged.
 # A settle edit that reports revision_conflict re-reads once and retries.
-# Settling a record already at the wanted status retries the live-label drop,
-# prints that status, and exits 0 with no reply. A completion whose dispatch_id is not live is recorded as a
-# stale reply, prints stale, and exits 3.
+# After that re-read, a status that is neither the wanted status nor
+# sent/acknowledged is a stale reply (exit 3), the same as a first load that
+# is not live. Settling a record already at the wanted status retries the
+# live-label drop, prints that status, and exits 0 with no reply. A completion
+# whose dispatch_id is not live is recorded as a stale reply, prints stale,
+# and exits 3.
 # tested_sha, check_result, and evidence are separate fields. A done status
 # is never treated as a passing check.
 # Captain-order artifact is `-`: the order body is home-local and other bots
@@ -615,9 +620,33 @@ cmd_ack() {
   printf 'acknowledged %s\n' "$dispatch"
 }
 
+# Stale completion of a dispatch that is not sent/acknowledged: reply, exit 3.
+stale_complete() {  # <dispatch> <outcome> <tested_sha> <check_result> <evidence>
+  local dispatch=$1 outcome=$2 tested_sha=$3 check_result=$4 evidence=$5
+  local live='' live_id='' live_idx=''
+  load_labeled --label "origin=$ORIGIN" --label "task_id=$P_TASK"
+  live=$(live_indexes_for_task "$P_TASK" || true)
+  for live_idx in $live; do
+    [ -n "$live_idx" ] || continue
+    apply_thread "$live_idx"
+    live_id=$P_DISPATCH
+  done
+  load_one "$dispatch"
+  P_STATUS=stale
+  P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
+  P_TESTED_SHA=$(fold_field "$tested_sha")
+  P_CHECK_RESULT=$(fold_field "$check_result")
+  P_EVIDENCE=$(fold_field "$evidence")
+  P_RELATED=${live_id:--}
+  touch_artifact_time
+  reply_stale "${THREAD_IDS[$LOADED_IDX]}"
+  printf 'stale %s live=%s\n' "$dispatch" "${live_id:-none}"
+  exit 3
+}
+
 settle() {  # done|failed
   local want=$1 dispatch='' outcome='' tested_sha=- check_result=- evidence=-
-  local live='' live_id='' live_idx='' rc=0
+  local rc=0
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -639,26 +668,7 @@ settle() {  # done|failed
   fi
   case "$P_STATUS" in
     sent|acknowledged) ;;
-    *)
-      load_labeled --label "origin=$ORIGIN" --label "task_id=$P_TASK"
-      live=$(live_indexes_for_task "$P_TASK" || true)
-      for live_idx in $live; do
-        [ -n "$live_idx" ] || continue
-        apply_thread "$live_idx"
-        live_id=$P_DISPATCH
-      done
-      load_one "$dispatch"
-      P_STATUS=stale
-      P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
-      P_TESTED_SHA=$(fold_field "$tested_sha")
-      P_CHECK_RESULT=$(fold_field "$check_result")
-      P_EVIDENCE=$(fold_field "$evidence")
-      P_RELATED=${live_id:--}
-      touch_artifact_time
-      reply_stale "${THREAD_IDS[$LOADED_IDX]}"
-      printf 'stale %s live=%s\n' "$dispatch" "${live_id:-none}"
-      exit 3
-      ;;
+    *) stale_complete "$dispatch" "$outcome" "$tested_sha" "$check_result" "$evidence" ;;
   esac
   P_STATUS=$want
   P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
@@ -692,6 +702,9 @@ settle() {  # done|failed
             touch_artifact_time
             rc=0
             edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
+            ;;
+          *)
+            stale_complete "$dispatch" "$outcome" "$tested_sha" "$check_result" "$evidence"
             ;;
         esac
         ;;

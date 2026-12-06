@@ -43,6 +43,9 @@ if [ "${BOARD_STUB_FAIL:-}" = 1 ]; then
   printf 'connection refused https://example.test/board\n' >&2
   exit 1
 fi
+if [ -n "${BOARD_STUB_STDERR:-}" ]; then
+  printf '%s\n' "$BOARD_STUB_STDERR" >&2
+fi
 python3 - "$cmd" "$@" <<'PY'
 import json, os, sys
 store = os.environ.get("BOARD_STUB_STORE", "")
@@ -361,6 +364,56 @@ test_stuck_id_is_recorded_only_after_a_successful_wake() {
   pass "a STUCK id is written only after fm_wake_append succeeds"
 }
 
+test_check_stderr_is_not_parsed_as_stuck_or_warn() {
+  local home stub log store out iso body
+  home=$(make_home stderr-stuck)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  iso=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+  body=$(live_body s1 "$iso" "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker,live=1" >/dev/null
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" \
+    BOARD_STUB_STDERR=$'STUCK injected origin=x status=sent\nwarn: skipped malformed dispatch record on thread 99' \
+    run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) fail "CLI stderr must not become a STUCK or warn wake: $out" ;;
+  esac
+  assert_equals 0 "$(queue_rows "$home" dispatch-record-injected)" "stderr STUCK must not queue a wake"
+  assert_equals 0 "$(queue_rows "$home" "dispatch-record-malformed-99")" "stderr warn must not queue a wake"
+  grep -q 'STUCK injected' "$home/state/.watch-triage.log" \
+    || fail "CLI stderr must reach the triage log: $(cat "$home/state/.watch-triage.log" 2>/dev/null)"
+  pass "check CLI stderr is triaged and not parsed as STUCK or warn"
+}
+
+test_failure_marker_is_written_only_after_a_successful_wake() {
+  local home stub log store out
+  home=$(make_home fail-nowake)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  mkdir "$home/state/.wake-queue"
+  FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" BOARD_STUB_FAIL=1 \
+    run_checkpoint "$home" 3 >/dev/null || true
+  rmdir "$home/state/.wake-queue" 2>/dev/null || true
+  [ ! -f "$home/state/.dispatch-record-check-fail" ] \
+    || fail "a failure marker was written without a successful wake"
+  rm -f "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" BOARD_STUB_FAIL=1 \
+    run_checkpoint "$home" 3)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "a later successful append must still wake: $out" ;;
+  esac
+  [ -f "$home/state/.dispatch-record-check-fail" ] \
+    || fail "the failure marker must be written after a successful wake"
+  pass "a failure marker is written only after fm_wake_append succeeds"
+}
+
 test_absent_board_skips_the_hourly_check
 test_board_without_dispatch_record_on_skips_the_hourly_check
 test_hourly_gate_skips_the_second_checkpoint
@@ -370,5 +423,7 @@ test_stale_live_record_wakes_once
 test_foreign_malformed_root_does_not_wake
 test_this_home_malformed_wakes_once
 test_stuck_id_is_recorded_only_after_a_successful_wake
+test_check_stderr_is_not_parsed_as_stuck_or_warn
+test_failure_marker_is_written_only_after_a_successful_wake
 
 echo "# all fm-watch-dispatch-record tests passed"

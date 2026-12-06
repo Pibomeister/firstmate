@@ -505,8 +505,8 @@ cmd_send() {
       write_order "$ORDERS/pending" "$id" "$sha" "$from" "$kind" "$bodyf"
       rm -f "$bodyf"
       log_event "$id" sent "$sha8" "from=$from kind=$kind"
-      deliver "$id" delivered queued
-      send_rc=$?
+      send_rc=0
+      deliver "$id" delivered queued || send_rc=$?
       board_dispatch send --dispatch-id "$id" --task captain --target captain
       return "$send_rc"
     fi
@@ -521,8 +521,8 @@ cmd_send() {
             # No delivery of this order ever appended its wake (the first
             # send exited 3): re-deliver the same file, so the retry repairs
             # the lost wake instead of reporting success over nothing.
-            deliver "$existing" resent replay
-            send_rc=$?
+            send_rc=0
+            deliver "$existing" resent replay || send_rc=$?
             board_dispatch send --dispatch-id "$existing" --task captain --target captain
             return "$send_rc"
           fi
@@ -538,8 +538,8 @@ cmd_send() {
       write_order "$ORDERS/pending" "$existing" "$sha" "$from" "$kind" "$bodyf"
       rm -f "$bodyf"
       log_event "$existing" sent "$sha8" "from=$from kind=$kind recovered-reservation"
-      deliver "$existing" delivered queued
-      send_rc=$?
+      send_rc=0
+      deliver "$existing" delivered queued || send_rc=$?
       board_dispatch send --dispatch-id "$existing" --task captain --target captain
       return "$send_rc"
     fi

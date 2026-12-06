@@ -3735,10 +3735,11 @@ hung_ladder_prune() {
 # (sent/acknowledged with no new artifact for dispatch-stale-hours) wake once
 # per dispatch id until that record settles; the id is recorded only after
 # fm_wake_append succeeds. A warn for a malformed root of this home's origin
-# wakes once per thread id. Failure wakes use fixed text; board stderr stays
-# in the triage log.
+# wakes once per thread id. Failure wakes use fixed text. The failure marker
+# is recorded only after fm_wake_append succeeds, like the STUCK id. Parse
+# stdout only; CLI stderr stays in the triage log.
 dispatch_record_hourly_check() {
-  local rc=0 out reason line id tid woke=0 fail_mark stuck_now malformed_now
+  local rc=0 out err errfile reason line id tid woke=0 fail_mark stuck_now malformed_now
   # shellcheck source=/dev/null
   command -v fm_board_dispatch_record_on >/dev/null 2>&1 \
     || . "$SCRIPT_DIR/fm-board-lib.sh"
@@ -3747,9 +3748,13 @@ dispatch_record_hourly_check() {
   touch "$STATE/.last-dispatch-record-check"
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-check.XXXXXX") || errfile=
   out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     fm_run_timed "$DISPATCH_RECORD_CHECK_BUDGET" \
-    "$BASH" "$SCRIPT_DIR/fm-dispatch-record.sh" check 2>&1) || rc=$?
+    "$BASH" "$SCRIPT_DIR/fm-dispatch-record.sh" check 2>"${errfile:-/dev/null}") || rc=$?
+  err=$(cat "$errfile" 2>/dev/null || true)
+  rm -f "$errfile"
+  [ -n "$err" ] && triage_log "dispatch-record check stderr: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-400)"
   fail_mark="$STATE/.dispatch-record-check-fail"
   if [ "$rc" -ne 0 ]; then
     if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
@@ -3757,11 +3762,11 @@ dispatch_record_hourly_check() {
     else
       reason="check: dispatch-record failed (exit $rc)"
     fi
-    triage_log "dispatch-record check rc=$rc: $(printf '%s' "${out:-}" | tr '\n' ' ' | cut -c1-400)"
     if [ ! -e "$fail_mark" ]; then
-      fm_wake_append check dispatch-record "$reason" || true
-      : > "$fail_mark"
-      woke=1
+      if fm_wake_append check dispatch-record "$reason"; then
+        : > "$fail_mark"
+        woke=1
+      fi
     fi
     [ "$woke" -eq 1 ] && wake "check: dispatch-record"
     return 0

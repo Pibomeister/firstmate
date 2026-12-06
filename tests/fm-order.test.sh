@@ -734,6 +734,25 @@ test_order_send_with_dispatch_record_on_writes_a_board_record() {
   pass "an order send with dispatch-record=on writes a board record"
 }
 
+test_order_send_writes_a_board_record_when_wake_append_fails() {
+  local home stub log store out rc=0
+  home=$(make_home order-board-wake-fail)
+  printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
+    > "$home/state/producer-identity.json"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  log="$home/board.log"
+  store="$home/board-store.json"
+  stub="$home/fake-board"
+  make_order_board_stub "$stub" "$log" "$store"
+  mkdir -p "$home/state/.wake-queue"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
+    run_order "$home" send --from bot "nightly: publish the report" 2>&1) || rc=$?
+  assert_equals 3 "$rc" "a send whose wake cannot be appended still exits 3"
+  grep -q 'post' "$log" || fail "exit 3 skipped the board record: $(cat "$log")"
+  pass "an order send that exits 3 still writes a board record"
+}
+
 test_send_retry_and_resend_never_run_twice
 test_two_stage_ack_separates_receipt_from_completion
 test_handle_is_resolved_at_send_time
@@ -753,3 +772,4 @@ test_legacy_inbox_note_still_works
 test_invalid_use
 test_order_send_without_dispatch_record_on_does_not_call_the_board
 test_order_send_with_dispatch_record_on_writes_a_board_record
+test_order_send_writes_a_board_record_when_wake_append_fails
