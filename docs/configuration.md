@@ -463,44 +463,56 @@ In `fmd`, a bash caller may defer only when `bin/fm-fmd-seam.sh` also finds a us
 
 ## Warm-cache compaction (config/warm-compact)
 
-Create the home-local `config/warm-compact` file to compact an idle Claude primary and the supervision host's engine conversation before their prompt cache expires.
+Create the home-local `config/warm-compact` file to compact an idle captain or supervisor session, or to hand it off, before the prompt cache expires.
 A session that sits idle past the cache lifetime re-writes its whole context at the cache-write price on its next turn.
 Compacting while the cache is still warm reads the old context at the read price, so the next turn writes only the summary.
+A harness with no native compact command writes a handoff and starts a successor instead, through the same launch and relaunch path as a planned fresh start.
 
 The feature is off when the file is absent.
 The file is local to each home and is not inherited.
-The host reads it at every check, so creating or removing it needs no restart.
-It acts only on a home that runs the [supervision host](#supervision-host-configsupervision-host) beside a Claude primary, because the host's park is the primary's idle episode.
+`bin/fm-warm-compact.sh --dry-run` prints the decision and does not act.
+The supervision host reads the file at every park check, so creating or removing it needs no restart of that host.
+The host acts on a parked primary and on its engine conversation.
+`bin/fm-warm-compact.sh` can check a captain or second-mate home that is not parked.
 
 The file may be empty or hold these lines, each optional:
 
-- `idle-seconds=<n>` is the idle time before a session is due (default 2700).
-- `min-context-tokens=<n>` is the context size below which a session is never due (default 80000).
+- `cache-ttl-seconds=<n>` is the prompt-cache lifetime (default 3600).
+  When `idle-seconds` or `deadline-seconds` are omitted, they are 90 percent of this value and 58 minutes of each 60 minutes of this value (3240 and 3480 at the default).
+- `idle-seconds=<n>` is the idle time before a session is due (default 3240).
+- `deadline-seconds=<n>` is the idle time after which compaction never starts (default 3480).
+- `min-context-tokens=<n>` is the context size below which a session is never due (default 200000).
+- `auto-compact=on|off` blocks when a provider or operator report says auto-compact is disabled (default `on`).
 
 Blank lines and lines that start with `#` are ignored, and an unusable value keeps its default.
 Context size is the last request's `input + cache_read + cache_creation` usage in the session's transcript.
-A session has no context size between a compaction and its next request, and it is not compacted then.
+A session has no context size between a compaction and its next request, and it is not due then.
+Unknown or unreadable idle time or context size is not due.
 
-A session is compacted when all of these hold:
+A session is due when all of these hold:
 
 - The home opted in.
-- The session has been idle for `idle-seconds`: the primary since its turn ended, the engine conversation since its last handled turn.
+- The session has been idle for `idle-seconds` and not longer than `deadline-seconds`: the primary since its turn ended, the engine conversation since its last handled turn.
 - Its context is at least `min-context-tokens`.
 - It was not already compacted in this idle episode.
   The host remembers a primary compaction for one park.
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
-- For the primary, the agent reads idle and the composer reads provably empty.
-  A busy agent, a non-empty composer, or an unproven state defers the compaction; nothing is typed.
+- Immediately before acting, the same turn is complete, the composer is empty, the launched account still matches `config/claude-account`, no dispatch-log goal is still `received` or `queued`, the workspace is not explicitly asleep, and auto-compact is not reported disabled.
+  A busy agent, a non-empty composer, an unproven state, a mismatched or unreadable account pin, or an open dispatch is blocked.
+  Nothing is typed and nothing is queued.
+  In-flight ships and scouts in their own copies are not a block.
 
-The primary receives `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
+Claude, Pi, and Pi-signed receive `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
 The engine conversation receives `/compact` as one resumed, bounded headless turn.
-A compaction is housekeeping: it adds no wake, outcome, or close line, and it is recorded only in the host's log.
+Any other harness writes a handoff with `bin/fm-ledger.sh handoff` and then launches a successor with `bin/fm-handoff-launch.sh`, or a second mate asks its parent to relaunch it with `bin/fm-handoff-relaunch.sh request`.
+Native compact targets live conversation context only, never durable memory files.
+A compaction or idle handoff is housekeeping: it adds no wake, outcome, or close line, and it is recorded only in the host's log or the handoff document.
 A compacted primary still picks up pending wakes and decisions from disk, because a wake is a record the next drain reads, not conversation state.
 
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
-`bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-warm-compact.test.sh`](../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../tests/fm-warm-compact-herdr-live-e2e.test.sh).
+`bin/fm-warm-compact-lib.sh` owns the guards, `bin/fm-warm-compact.sh` owns the check and dry-run, with coverage in [`tests/fm-warm-compact.test.sh`](../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../tests/fm-warm-compact-herdr-live-e2e.test.sh).
 
 ## Early handoff trigger (config/handoff-trigger)
 

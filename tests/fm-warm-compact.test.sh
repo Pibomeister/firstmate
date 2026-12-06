@@ -49,7 +49,9 @@ reset() {
   BUSY=idle
   COMPOSER=empty
   SUBMIT_VERDICT=empty
-  printf '' > "$CONFIG/warm-compact"
+  unset CLAUDE_CONFIG_DIR
+  rm -f "$CONFIG/claude-account" "$STATE/dispatch-log.tsv"
+  printf 'idle-seconds=2700\nmin-context-tokens=80000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 10 90000 5000
 }
 
@@ -140,6 +142,209 @@ test_config_tunables() {
   pass 'config tunables'
 }
 
+decide() {  # enabled idle tokens compacted idle_min deadline tokens_min busy composer account dispatches workspace auto
+  fm_warm_compact_decide "$@"
+}
+
+test_empty_opt_in_uses_cache_ttl_defaults() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  assert_equals young "$(fm_warm_compact_verdict "$CONFIG" 3239 200000 0)" 'idle below 90 percent of a 1h cache is not due'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3240 200000 0)" 'idle at 90 percent of a 1h cache is due'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3480 200000 0)" 'idle at 58 minutes of a 1h cache is due'
+  assert_equals deadline "$(fm_warm_compact_verdict "$CONFIG" 3481 200000 0)" 'idle past 58 minutes of a 1h cache is not due'
+  assert_equals small "$(fm_warm_compact_verdict "$CONFIG" 3240 199999 0)" 'context below 200000 is not due'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3240 200000 0)" 'context at 200000 is due'
+  pass 'empty opt-in file uses prompt-cache ttl defaults'
+}
+
+test_unreadable_idle_is_not_due() {
+  reset
+  assert_equals $'not-due\tstale' "$(decide 1 '' 200000 0 3240 3480 200000 idle empty match 0 awake on)" 'empty idle is stale'
+  assert_equals $'not-due\tstale' "$(decide 1 abc 200000 0 3240 3480 200000 idle empty match 0 awake on)" 'non-numeric idle is stale'
+  assert_equals stale "$(fm_warm_compact_verdict "$CONFIG" '' 95010 0)" 'the verdict word for unreadable idle is stale'
+  pass 'unreadable idle is not due'
+}
+
+test_deadline_window_is_not_due() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  assert_equals deadline "$(fm_warm_compact_verdict "$CONFIG" 3481 200000 0)" 'idle past the deadline is not due'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3240 200000 0)" 'idle at 90 percent of ttl is due'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3480 200000 0)" 'idle at the deadline is still due'
+  pass 'deadline window'
+}
+
+test_busy_and_unknown_agent_are_blocked() {
+  reset
+  assert_equals $'blocked\tbusy' "$(decide 1 3240 200000 0 3240 3480 200000 busy empty match 0 awake on)" 'a busy agent is blocked'
+  assert_equals $'blocked\tbusy' "$(decide 1 3240 200000 0 3240 3480 200000 unknown empty match 0 awake on)" 'an unknown agent state is blocked'
+  pass 'busy and unknown agent'
+}
+
+test_queued_composer_is_blocked() {
+  reset
+  for composer in pending pending-unproven unknown; do
+    assert_equals $'blocked\tcomposer' "$(decide 1 3240 200000 0 3240 3480 200000 idle "$composer" match 0 awake on)" "composer $composer is blocked"
+  done
+  pass 'queued composer is blocked'
+}
+
+test_account_mismatch_and_unreadable_pin_are_blocked() {
+  reset
+  assert_equals $'blocked\taccount' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty mismatch 0 awake on)" 'a mismatched account is blocked'
+  assert_equals $'blocked\taccount' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty unknown 0 awake on)" 'an unreadable pin is blocked'
+  printf '/tmp/other-account\n' > "$CONFIG/claude-account"
+  CLAUDE_CONFIG_DIR=/tmp/other-account
+  assert_equals match "$(fm_warm_compact_account_match "$CONFIG")" 'a matching pin is a match'
+  CLAUDE_CONFIG_DIR=/tmp/wrong-account
+  assert_equals mismatch "$(fm_warm_compact_account_match "$CONFIG")" 'a different CLAUDE_CONFIG_DIR is a mismatch'
+  unset CLAUDE_CONFIG_DIR
+  assert_equals mismatch "$(fm_warm_compact_account_match "$CONFIG")" 'ordinary env against a path pin is a mismatch'
+  rm -f "$CONFIG/claude-account"
+  mkdir "$CONFIG/claude-account"
+  assert_equals unknown "$(fm_warm_compact_account_match "$CONFIG")" 'a pin that is not a file is unknown'
+  rmdir "$CONFIG/claude-account"
+  pass 'account match'
+}
+
+test_open_dispatch_is_blocked() {
+  reset
+  assert_equals $'blocked\tdispatches' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 1 awake on)" 'an open dispatch is blocked'
+  printf '2026-01-01T00:00:00Z\t1\treceived\tgoal-1\tsummary=ask\n' > "$STATE/dispatch-log.tsv"
+  assert_equals 1 "$(fm_warm_compact_dispatches_open "$STATE")" 'a received goal is open'
+  printf '2026-01-01T00:01:00Z\t2\tdispatched\tgoal-1\ttask=fm-1\n' >> "$STATE/dispatch-log.tsv"
+  assert_equals 0 "$(fm_warm_compact_dispatches_open "$STATE")" 'a dispatched goal is not open'
+  mkdir -p "$STATE/ship-1"
+  printf 'id=ship-1\n' > "$STATE/ship-1.meta"
+  assert_equals 0 "$(fm_warm_compact_dispatches_open "$STATE")" 'an in-flight task record is not an open dispatch'
+  pass 'open dispatch-log goals block, in-flight tasks do not'
+}
+
+test_asleep_workspace_is_blocked() {
+  reset
+  assert_equals $'blocked\tasleep' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 0 asleep on)" 'an asleep workspace is blocked'
+  assert_equals $'due\tidle-window' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 0 unknown on)" 'an unknown workspace is not a sleep signal'
+  pass 'asleep workspace'
+}
+
+test_disabled_auto_compact_is_blocked() {
+  reset
+  assert_equals $'blocked\tdisabled' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 0 awake off)" 'auto-compact off is blocked'
+  printf 'auto-compact=off\nidle-seconds=60\nmin-context-tokens=1000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 1 1000 0
+  assert_equals disabled "$(primary 60 0)" 'the primary does not type when auto-compact is off'
+  assert_equals 0 "$(submits)" 'nothing typed when auto-compact is off'
+  pass 'disabled auto-compact'
+}
+
+test_opt_in_absent_decide_is_not_due() {
+  reset
+  assert_equals $'not-due\toff' "$(decide 0 99999 999999 0 1 99999 1 idle empty match 0 awake on)" 'disabled gate is not due'
+  pass 'disabled gate'
+}
+
+cli() {  # extra args
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    FM_TEST_SEAM=1 FM_WARM_COMPACT_TRANSCRIPT="$TMP_ROOT/t.jsonl" \
+    FM_WARM_COMPACT_IDLE_SECONDS=3300 FM_WARM_COMPACT_BUSY=idle FM_WARM_COMPACT_COMPOSER=empty \
+    FM_WARM_COMPACT_LEDGER="$TMP_ROOT/fakebin/fm-ledger.sh" \
+    FM_WARM_COMPACT_LAUNCH="$TMP_ROOT/fakebin/fm-handoff-launch.sh" \
+    FM_WARM_COMPACT_RELAUNCH="$TMP_ROOT/fakebin/fm-handoff-relaunch.sh" \
+    "$ROOT/bin/fm-warm-compact.sh" "$@"
+}
+
+install_handoff_stubs() {
+  mkdir -p "$TMP_ROOT/fakebin" "$FM_HOME/data/handoffs"
+  cat > "$TMP_ROOT/fakebin/fm-ledger.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'ledger %s\n' "$*" >> "$FM_WARM_COMPACT_STUB_LOG"
+doc=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --doc) doc=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "$doc" ] || exit 1
+printf 'handoff\n' > "$doc"
+exit 0
+SH
+  cat > "$TMP_ROOT/fakebin/fm-handoff-launch.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'launch %s\n' "$*" >> "$FM_WARM_COMPACT_STUB_LOG"
+exit 0
+SH
+  cat > "$TMP_ROOT/fakebin/fm-handoff-relaunch.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'relaunch %s\n' "$*" >> "$FM_WARM_COMPACT_STUB_LOG"
+exit 0
+SH
+  chmod +x "$TMP_ROOT/fakebin"/fm-ledger.sh "$TMP_ROOT/fakebin"/fm-handoff-launch.sh "$TMP_ROOT/fakebin"/fm-handoff-relaunch.sh
+}
+
+test_dry_run_prints_due_and_does_not_act() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  install_handoff_stubs
+  : > "$TMP_ROOT/stub.log"
+  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" cli --dry-run --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" 'dry-run names due compact'
+  assert_equals 0 "$(submits)" 'dry-run does not type /compact'
+  [ ! -s "$TMP_ROOT/stub.log" ] || fail "dry-run wrote a handoff: $(cat "$TMP_ROOT/stub.log")"
+  pass 'dry-run prints the decision and does not act'
+}
+
+test_dry_run_off_prints_not_due() {
+  reset
+  rm -f "$CONFIG/warm-compact"
+  out=$(cli --dry-run --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=not-due reason=off action=none' "$out" 'absent config is not due'
+  assert_equals 0 "$(submits)" 'absent config types nothing'
+  pass 'dry-run off'
+}
+
+test_non_native_harness_writes_handoff_and_launches() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  install_handoff_stubs
+  : > "$TMP_ROOT/stub.log"
+  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" FM_HOME="$FM_HOME" cli --host captain --harness codex)
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=handoff result=launched' "$out" 'codex falls back to handoff'
+  grep -q 'handoff --doc' "$TMP_ROOT/stub.log" || fail "ledger was not asked to write a handoff: $(cat "$TMP_ROOT/stub.log")"
+  grep -q 'launch --reason idle-compact' "$TMP_ROOT/stub.log" || fail "successor was not launched: $(cat "$TMP_ROOT/stub.log")"
+  assert_equals 0 "$(submits)" 'a non-native harness does not type /compact'
+  pass 'non-native harness handoff plus launch'
+}
+
+test_secondmate_requests_relaunch() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  install_handoff_stubs
+  : > "$TMP_ROOT/stub.log"
+  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" FM_HOME="$FM_HOME" cli --host secondmate --harness codex)
+  assert_equals 'warm-compact host=secondmate decision=due reason=idle-window action=handoff result=requested' "$out" 'a second mate without native compact requests relaunch'
+  grep -q 'relaunch request' "$TMP_ROOT/stub.log" || fail "relaunch was not requested: $(cat "$TMP_ROOT/stub.log")"
+  grep -q 'launch --reason' "$TMP_ROOT/stub.log" && fail "a second mate must not launch its own successor: $(cat "$TMP_ROOT/stub.log")"
+  pass 'second mate handoff plus relaunch request'
+}
+
+test_dry_run_handoff_does_not_write() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  install_handoff_stubs
+  : > "$TMP_ROOT/stub.log"
+  out=$(FM_WARM_COMPACT_STUB_LOG="$TMP_ROOT/stub.log" cli --dry-run --host captain --harness codex)
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=handoff result=dry-run' "$out" 'dry-run names due handoff'
+  [ ! -s "$TMP_ROOT/stub.log" ] || fail "dry-run handoff wrote: $(cat "$TMP_ROOT/stub.log")"
+  pass 'dry-run handoff does not write'
+}
+
 STUB="$TMP_ROOT/claude-stub"
 cat > "$STUB" <<'SH'
 #!/usr/bin/env bash
@@ -184,4 +389,19 @@ test_young_session_is_not_compacted
 test_one_compaction_per_idle_episode
 test_failed_submit_is_reported
 test_config_tunables
+test_empty_opt_in_uses_cache_ttl_defaults
+test_unreadable_idle_is_not_due
+test_deadline_window_is_not_due
+test_busy_and_unknown_agent_are_blocked
+test_queued_composer_is_blocked
+test_account_mismatch_and_unreadable_pin_are_blocked
+test_open_dispatch_is_blocked
+test_asleep_workspace_is_blocked
+test_disabled_auto_compact_is_blocked
+test_opt_in_absent_decide_is_not_due
+test_dry_run_prints_due_and_does_not_act
+test_dry_run_off_prints_not_due
+test_non_native_harness_writes_handoff_and_launches
+test_secondmate_requests_relaunch
+test_dry_run_handoff_does_not_write
 test_engine_conversation_is_compacted_by_resume
