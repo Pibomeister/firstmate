@@ -24,7 +24,7 @@
 # disagrees with the detected lock harness is blocked (harness-mismatch).
 # A missing lock or a lock pid that is not a verified harness is blocked
 # (harness-unknown) and writes nothing. A known non-Claude lock holder is
-# not due (harness). A caller that is not the lock owner or its watcher is
+# not due (harness). A caller that is not the lock owner is
 # blocked (unauthorized): nothing is typed and the episode is not marked.
 # Test-only: FM_TEST_SEAM=1 enables FM_WARM_COMPACT_IDLE_SECONDS,
 # FM_WARM_COMPACT_TRANSCRIPT, FM_WARM_COMPACT_BUSY, FM_WARM_COMPACT_COMPOSER,
@@ -213,16 +213,14 @@ if [ "$decision" = due ]; then
         else
           result=$(fm_warm_compact_run_compact "$backend" "$target" "$STATE" "$stamp")
           case "$result" in
-            locked | episode)
+            locked | episode | stale)
               decision=not-due
-              reason=episode
+              reason=$result
               action=none
               result=''
               ;;
           esac
         fi
-      else
-        fm_warm_compact_note_attempt "$STATE" "$stamp" "$result"
       fi
     fi
   fi

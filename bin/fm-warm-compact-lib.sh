@@ -12,23 +12,16 @@
 # cache is still warm reads the old context at the read price, so the next turn
 # writes only the summary. Reach is Claude only: the Stop park tick and that
 # host's engine conversation. bin/fm-warm-compact.sh can check or dry-run; no
-# production caller runs it as lock owner or watcher. Idle compaction never queues.
+# production caller runs it as lock owner. Idle compaction never queues.
 # Anything that would queue it means the session is not idle.
 #
-# PRE-SEND RECHECKS, immediately before acting: the same turn is complete
-# (agent idle), nothing is queued (composer empty), no open dispatch-log goal
-# is waiting (received or queued), and auto-compact is not off. A busy,
-# unknown, or pending composer never types and never queues. An unknown
-# harness, or a --harness that disagrees with the lock, is blocked. A known
-# non-Claude lock holder is not due (reason=harness). In-flight ships and
-# scouts in their own copies are not a block: they do not share this
-# conversation. Native compact targets live conversation context only, never
-# durable memory files.
+# Pre-send guards, the due window, and the home gate are owned by
+# docs/configuration.md "Warm-cache compaction".
 #
 # THE PRIMARY. Native compact is Claude only. It types /compact through the
 # backend's verified submit primitive (fm_backend_send_text_submit, the one
 # the away-mode daemon injects through). Production acting is the Stop park
-# tick. The public command, if run as lock owner or watcher, authorizes first.
+# tick. The public command, if run as lock owner, authorizes first.
 # An unknown harness (no lock, or a lock pid that is not a verified harness)
 # is blocked. It never uses raw pane send-text or send-keys. One attempt is
 # recorded per idle episode, keyed on the transcript's last timestamp.
@@ -43,8 +36,9 @@
 FM_WARM_COMPACT_TTL_DEFAULT=3600
 FM_WARM_COMPACT_MIN_DEFAULT=200000
 FM_WARM_COMPACT_ENGINE_TIMEOUT_DEFAULT=300
-# Empty-pid locks and the takeover guard use the same age bound. Both are
-# held only for local mkdir/rm/write, so five seconds means the holder crashed.
+# Age after which an empty-pid lock or leftover takeover guard may be
+# reclaimed. Age is eligibility, not proof the holder is gone. Guard reclaim
+# is a unique mv; /compact is once per episode because of the stamp claim.
 FM_WARM_COMPACT_LOCK_STALE_SECS=5
 
 # fm_warm_compact_trim <text>: print text with leading and trailing ASCII
@@ -392,40 +386,47 @@ fm_warm_compact_verdict() {
   fi
 }
 
-# fm_warm_compact_episode_done <state-dir> <stamp>: succeed when this idle
-# episode already recorded an attempt.
-fm_warm_compact_episode_done() {
+# fm_warm_compact_episode_claim_dir <state-dir> <stamp>: print the claim path,
+# or fail when the stamp cannot be a directory name.
+fm_warm_compact_episode_claim_dir() {
   local state=$1 stamp=$2
+  case "$stamp" in
+    '' | *'/'* | *'..'* | *$'\n'*) return 1 ;;
+  esac
+  printf '%s/.warm-compact-episode.%s\n' "$state" "$stamp"
+}
+
+# fm_warm_compact_episode_done <state-dir> <stamp>: succeed when this idle
+# episode already has a claim, or an older stamp= file from before claims.
+fm_warm_compact_episode_done() {
+  local state=$1 stamp=$2 dir
   [ -n "$stamp" ] || return 1
+  dir=$(fm_warm_compact_episode_claim_dir "$state" "$stamp") || return 1
+  [ -d "$dir" ] && return 0
   [ "$(sed -n 's/^stamp=//p' "$state/.warm-compact-episode" 2>/dev/null | head -n 1)" = "$stamp" ]
 }
 
-# fm_warm_compact_episode_mark <state-dir> <stamp>: record one attempt for
-# this idle episode.
-fm_warm_compact_episode_mark() {
-  local state=$1 stamp=$2 tmp
-  [ -n "$state" ] && [ -n "$stamp" ] || return 1
+# fm_warm_compact_episode_claim <state-dir> <stamp>: mkdir-exclusive claim.
+# Succeed only when this caller created the directory.
+fm_warm_compact_episode_claim() {
+  local state=$1 stamp=$2 dir
+  dir=$(fm_warm_compact_episode_claim_dir "$state" "$stamp") || return 1
   mkdir -p "$state" || return 1
-  tmp=$(mktemp "$state/.warm-compact-episode.XXXXXX") || return 1
-  printf 'stamp=%s\n' "$stamp" > "$tmp" && mv -f "$tmp" "$state/.warm-compact-episode"
+  mkdir "$dir" 2>/dev/null
 }
 
-# fm_warm_compact_note_attempt <state-dir> <stamp> <result>: mark the episode
-# for a sent or failed native compact. Unauthorized, dry-run, and lock misses
-# do not mark.
-fm_warm_compact_note_attempt() {
-  local state=$1 stamp=$2 result=$3
-  case "$result" in
-    sent | failed)
-      [ -n "$state" ] && [ "$state" != /nonexistent ] && [ -n "$stamp" ] || return 0
-      fm_warm_compact_episode_mark "$state" "$stamp" || true
-      ;;
-  esac
+# fm_warm_compact_episode_mark <state-dir> <stamp>: record an attempt for
+# this idle episode. Succeeds when the claim already exists.
+fm_warm_compact_episode_mark() {
+  local state=$1 stamp=$2 dir
+  dir=$(fm_warm_compact_episode_claim_dir "$state" "$stamp") || return 1
+  mkdir -p "$state" || return 1
+  mkdir "$dir" 2>/dev/null || [ -d "$dir" ]
 }
 
-# fm_warm_compact_actor_authorized: succeed when the caller is the session lock
-# owner or its watcher. Under FM_TEST_SEAM=1, FM_WARM_COMPACT_AUTHORIZED=1|0
-# is the verdict.
+# fm_warm_compact_actor_authorized: succeed when the caller is the session
+# lock owner. Under FM_TEST_SEAM=1, FM_WARM_COMPACT_AUTHORIZED=1|0 is the
+# verdict.
 fm_warm_compact_actor_authorized() {
   local home=${FM_HOME:-} state bin
   if [ "${FM_TEST_SEAM:-}" = 1 ]; then
@@ -439,7 +440,7 @@ fm_warm_compact_actor_authorized() {
   bin=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   # shellcheck source=bin/fm-session-lock-lib.sh
   . "$bin/fm-session-lock-lib.sh"
-  fm_session_lock_handoff_actor_authorized "$state" "$home" "$bin/fm-watch.sh"
+  fm_session_lock_owned_by_self "$state"
 }
 
 # fm_warm_compact_lock_is_stale <lock-dir>: succeed when the lock is dead-pid
@@ -461,13 +462,12 @@ fm_warm_compact_lock_is_stale() {
 }
 
 # fm_warm_compact_act_guard_acquire <guard-dir>: mkdir-exclusive takeover
-# guard. Reclaim only when the guard itself is aged past
-# FM_WARM_COMPACT_LOCK_STALE_SECS. That is safe because the guard is not the
-# live lock and is held only for the local re-check, rm, mkdir, and pid write.
-# A live /compact does not hold it. Five seconds therefore means the holder
-# crashed, not that a live lock may be moved.
+# guard. Age is eligibility to reclaim a leftover, not proof the holder is
+# gone. Reclaim by moving the leftover to a unique name, then mkdir; two
+# reclaimers cannot both keep the original path. The send is once per
+# episode because of the stamp claim, not because of this guard.
 fm_warm_compact_act_guard_acquire() {
-  local guard=$1 mtime now
+  local guard=$1 mtime now stale
   if mkdir "$guard" 2>/dev/null; then
     return 0
   fi
@@ -477,7 +477,9 @@ fm_warm_compact_act_guard_acquire() {
   if [ "$((now - mtime))" -lt "$FM_WARM_COMPACT_LOCK_STALE_SECS" ]; then
     return 1
   fi
-  rm -rf "$guard"
+  stale=$guard.reclaim.${BASHPID:-$$}.$RANDOM.$RANDOM
+  mv "$guard" "$stale" 2>/dev/null || return 1
+  rm -rf "$stale"
   mkdir "$guard" 2>/dev/null
 }
 
@@ -515,7 +517,10 @@ fm_warm_compact_act_lock() {
     return 1
   fi
   if mkdir "$dir" 2>/dev/null; then
-    printf '%s\n' "$holder" > "$dir/pid"
+    if ! { printf '%s\n' "$holder" > "$dir/pid"; } 2>/dev/null; then
+      fm_warm_compact_act_guard_release "$guard"
+      return 1
+    fi
     fm_warm_compact_act_guard_release "$guard"
     return 0
   fi
@@ -528,7 +533,10 @@ fm_warm_compact_act_lock() {
     fm_warm_compact_act_guard_release "$guard"
     return 1
   fi
-  printf '%s\n' "$holder" > "$dir/pid"
+  if ! { printf '%s\n' "$holder" > "$dir/pid"; } 2>/dev/null; then
+    fm_warm_compact_act_guard_release "$guard"
+    return 1
+  fi
   fm_warm_compact_act_guard_release "$guard"
 }
 
@@ -536,16 +544,23 @@ fm_warm_compact_act_lock() {
 # file still names this holder (${BASHPID:-$$}). Takes the takeover guard so
 # a racer cannot swap the directory between the pid read and the rm.
 fm_warm_compact_act_unlock() {
-  local dir guard holder seen i
+  local dir guard holder seen i limit
   [ -n "$1" ] && [ "$1" != /nonexistent ] || return 0
   dir=$1/.warm-compact-act.lock
   guard=$1/.warm-compact-act.lock.takeover
   holder=${BASHPID:-$$}
   i=0
+  limit=1500
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    case "${FM_WARM_COMPACT_UNLOCK_WAIT:-}" in
+      '' | *[!0-9]*) ;;
+      *) limit=$FM_WARM_COMPACT_UNLOCK_WAIT ;;
+    esac
+  fi
   while ! fm_warm_compact_act_guard_acquire "$guard"; do
     sleep 0.02
     i=$((i + 1))
-    [ "$i" -lt 1500 ] || return 0
+    [ "$i" -lt "$limit" ] || return 0
   done
   seen=$(cat "$dir/pid" 2>/dev/null || true)
   if [ "$seen" = "$holder" ]; then
@@ -555,23 +570,32 @@ fm_warm_compact_act_unlock() {
 }
 
 # fm_warm_compact_run_compact <backend> <target> <state-dir> <stamp>
-# prints sent|failed|locked|episode. Marks the episode after taking the lock
-# and before typing /compact so a crash or failed send skips only this episode.
-# Rechecks the episode mark after taking the lock so a concurrent winner is
-# not followed by a second /compact.
+# prints sent|failed|locked|episode|stale. The lock keeps one typer on the
+# pane. The send is once per stamp because mkdir of the claim directory
+# succeeds for one caller; an empty or unusable stamp does not send.
 fm_warm_compact_run_compact() {
-  local backend=$1 target=$2 state=$3 stamp=$4 result
+  local backend=$1 target=$2 state=$3 stamp=$4 result dir
+  if [ -z "$stamp" ]; then
+    printf 'stale\n'
+    return 0
+  fi
+  dir=$(fm_warm_compact_episode_claim_dir "$state" "$stamp") || {
+    printf 'stale\n'
+    return 0
+  }
   if ! fm_warm_compact_act_lock "$state"; then
     printf 'locked\n'
     return 0
   fi
-  if [ -n "$stamp" ] && fm_warm_compact_episode_done "$state" "$stamp"; then
+  mkdir -p "$state" || {
+    fm_warm_compact_act_unlock "$state"
+    printf 'failed\n'
+    return 0
+  }
+  if ! mkdir "$dir" 2>/dev/null; then
     fm_warm_compact_act_unlock "$state"
     printf 'episode\n'
     return 0
-  fi
-  if [ -n "$stamp" ]; then
-    fm_warm_compact_episode_mark "$state" "$stamp" || true
   fi
   if [ "$(fm_backend_send_text_submit "$backend" "$target" /compact 3 0.4 0.4 2>/dev/null)" = empty ]; then
     result=sent
@@ -586,12 +610,15 @@ fm_warm_compact_run_compact() {
 # prints the first blocked reason after a due verdict, or due when every
 # pre-send guard still holds. Call immediately before acting.
 fm_warm_compact_recheck() {
-  local backend=$1 target=$2 state=$4
+  local backend=$1 target=$2 config=$3 state=$4
   local busy composer dispatches auto pair decision reason
   busy=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || printf unknown)
   composer=$(fm_backend_composer_state "$backend" "$target" 2>/dev/null || printf unknown)
   dispatches=$(fm_warm_compact_dispatches_open "$state")
-  auto=${FM_WARM_COMPACT_AUTO:-on}
+  auto=on
+  if [ -n "$config" ] && fm_warm_compact_config "$config"; then
+    auto=${FM_WARM_COMPACT_AUTO:-on}
+  fi
   pair=$(fm_warm_compact_decide 1 1 1 0 0 2 1 "$busy" "$composer" "$dispatches" "$auto")
   decision=${pair%%$'\t'*}
   reason=${pair#*$'\t'}
@@ -604,9 +631,9 @@ fm_warm_compact_recheck() {
 
 # fm_warm_compact_primary <config-dir> <backend> <target> <idle-seconds> <transcript> <compacted 0|1> [harness] [host] [dry 0|1]
 # prints off|episode|stale|young|deadline|window|small|busy|composer|
-# dispatches|disabled|config|harness-unknown|sent|failed|dry-run.
-# "sent" and "failed" mean an action was attempted, so this function marks the
-# episode. host defaults to captain. harness defaults to claude so existing
+# dispatches|disabled|config|harness-unknown|locked|sent|failed|dry-run.
+# "sent" and "failed" mean an action was attempted, so this function claims
+# the episode. host defaults to captain. harness defaults to claude so existing
 # callers keep native /compact. The Stop park tick is the session itself and
 # does not re-check lock ownership here; the public command does.
 fm_warm_compact_primary() {
@@ -622,6 +649,7 @@ fm_warm_compact_primary() {
   tokens=$(fm_warm_compact_context_tokens "$transcript")
   verdict=$(fm_warm_compact_verdict "$config" "$idle" "$tokens" "$compacted")
   if [ "$verdict" != due ]; then printf '%s\n' "$verdict"; return 0; fi
+  if [ -z "$stamp" ]; then printf 'stale\n'; return 0; fi
   [ -n "$state" ] || state=/nonexistent
   verdict=$(fm_warm_compact_recheck "$backend" "$target" "$config" "$state" "$harness" "$transcript")
   if [ "$verdict" != due ]; then printf '%s\n' "$verdict"; return 0; fi
@@ -636,12 +664,6 @@ fm_warm_compact_primary() {
   fi
   if [ "$dry" = 1 ]; then printf 'dry-run\n'; return 0; fi
   result=$(fm_warm_compact_run_compact "$backend" "$target" "$state" "$stamp")
-  case "$result" in
-    locked | episode)
-      printf 'episode\n'
-      return 0
-      ;;
-  esac
   printf '%s\n' "$result"
 }
 

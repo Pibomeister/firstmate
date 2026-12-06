@@ -472,7 +472,7 @@ The file is local to each home and is not inherited.
 `bin/fm-warm-compact.sh --dry-run` prints the decision and does not act.
 The supervision host reads the file at every park check, so creating or removing it needs no restart of that host.
 Reach is Claude only.
-Today no production caller runs `bin/fm-warm-compact.sh` as lock owner or watcher.
+Today no production caller runs `bin/fm-warm-compact.sh` as lock owner.
 Acting happens on a Claude primary through the Stop park tick (`bin/fm-claude-stop-autoarm.sh`), and for that host's engine conversation.
 `--host secondmate` is refused unless this home is a marked second-mate home.
 `--host engine` is check-only: that command never types `/compact`.
@@ -491,6 +491,8 @@ The file may be empty or hold these lines, each optional:
   Keys and values are trimmed and case-folded.
   Any other `auto-compact` value blocks the gate.
 
+A home that already holds `config/warm-compact` still receives these defaults for any omitted key: idle 3240, min-context 200000, a 58-minute cutoff of the cache ttl, a block on open dispatch-log goals, and no park compaction when `idle-seconds` is at or past 3480.
+
 Blank lines and lines that start with `#` are ignored.
 A numeric value is usable only as 1-10 plain digits with no leading zero; any other unusable value keeps its default, and an all-digit value longer than 10 digits blocks the gate.
 Context size is the last request's `input + cache_read + cache_creation` usage in the session's transcript.
@@ -504,7 +506,7 @@ A session is due when all of these hold:
 - Its context is at least `min-context-tokens`.
 - It was not already compacted in this idle episode.
   The host remembers a primary compaction for one park.
-  `bin/fm-warm-compact.sh` records one attempt per transcript timestamp in `state/.warm-compact-episode` before it types `/compact`, so a crash or failed send after that mark skips only this episode.
+  `bin/fm-warm-compact-lib.sh` claims one attempt per transcript timestamp by creating `state/.warm-compact-episode.<stamp>` immediately before it types `/compact`, so a crash or failed send after that claim skips only this episode.
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
@@ -512,7 +514,7 @@ A session is due when all of these hold:
   A missing lock, or a lock pid that is not a verified harness, is blocked (`harness-unknown`) and writes nothing.
   `--harness` fills in only when lock detection is unknown.
   A `--harness` that disagrees with the detected lock harness is blocked (`harness-mismatch`).
-  A caller that is not the lock owner or its watcher is blocked (`unauthorized`): nothing is typed and the episode is not marked.
+  A caller that is not the lock owner is blocked (`unauthorized`): nothing is typed and the episode is not marked.
   A busy agent, a non-empty composer, an unproven state, or an open dispatch is blocked.
   Nothing is typed and nothing is queued.
   In-flight ships and scouts in their own copies are not a block.

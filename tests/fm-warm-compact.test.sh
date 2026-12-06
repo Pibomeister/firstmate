@@ -32,30 +32,8 @@ BUSY=idle
 COMPOSER=empty
 SUBMIT_VERDICT=empty
 WAIT_LIMIT=1500
+STAMP=2026-01-01T00:00:00Z
 
-mv() {
-  local arg pid
-  command mv "$@" || return $?
-  [ -n "${FM_WARM_COMPACT_MV_GATE:-}" ] || return 0
-  for arg in "$@"; do
-    case "$arg" in
-      *.warm-compact-act.lock.stale.*)
-        pid=$(cat "$arg/pid" 2>/dev/null || true)
-        case "$pid" in
-          '' | *[!0-9]*) continue ;;
-        esac
-        kill -0 "$pid" 2>/dev/null || continue
-        mkdir -p "$FM_WARM_COMPACT_MV_GATE"
-        : > "$FM_WARM_COMPACT_MV_GATE/moved.${BASHPID:-$$}"
-        while [ ! -e "$FM_WARM_COMPACT_MV_GATE/go" ]; do
-          sleep 0.02
-        done
-        return 0
-        ;;
-    esac
-  done
-  return 0
-}
 fm_backend_busy_state() { printf '%s' "$BUSY"; }
 fm_backend_composer_state() { printf '%s' "$COMPOSER"; }
 fm_backend_send_text_submit() {
@@ -91,12 +69,38 @@ reset() {
   SUBMIT_VERDICT=empty
   unset CLAUDE_CONFIG_DIR FM_WARM_COMPACT_LOCK_HARNESS FM_WARM_COMPACT_AUTHORIZED
   unset FM_WARM_COMPACT_IDLE_SECONDS FM_WARM_COMPACT_ACT_LOCK_GATE FM_WARM_COMPACT_NOW FM_TEST_SEAM
-  unset FM_WARM_COMPACT_SUBMIT_GATE FM_WARM_COMPACT_MV_GATE
-  rm -f "$CONFIG/claude-account" "$STATE/dispatch-log.tsv" "$STATE/.warm-compact-episode" "$STATE/.lock"
+  unset FM_WARM_COMPACT_SUBMIT_GATE FM_WARM_COMPACT_UNLOCK_WAIT
+  rm -f "$CONFIG/claude-account" "$STATE/dispatch-log.tsv" "$STATE/.lock"
   rm -f "$FM_HOME/.fm-secondmate-home"
   rm -rf "$STATE/.warm-compact-act.lock" "$STATE/.warm-compact-act.lock.takeover"
+  find "$STATE" -maxdepth 1 \( -name '.warm-compact-act.lock.takeover.reclaim.*' \
+    -o -name '.warm-compact-episode' -o -name '.warm-compact-episode.*' \) \
+    -exec rm -rf {} + 2>/dev/null || true
   printf 'idle-seconds=2700\nmin-context-tokens=80000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
-  transcript "$TMP_ROOT/t.jsonl" 10 90000 5000
+  transcript "$TMP_ROOT/t.jsonl" 10 90000 5000 "$STAMP"
+}
+
+age_path() {  # <path> <seconds-ago>
+  python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-int(sys.argv[2]); os.utime(p,(t,t))' "$1" "$2"
+}
+
+claim_dir() {  # [stamp]
+  fm_warm_compact_episode_claim_dir "$STATE" "${1:-$STAMP}"
+}
+
+assert_no_act_leftovers() {  # <msg>
+  [ ! -e "$STATE/.warm-compact-act.lock" ] \
+    || fail "act lock leftover: $1"
+  [ ! -e "$STATE/.warm-compact-act.lock.takeover" ] \
+    || fail "takeover guard leftover: $1"
+  leftover=$(find "$STATE" -maxdepth 1 -name '.warm-compact-act.lock.takeover.reclaim.*' 2>/dev/null)
+  [ -z "$leftover" ] || fail "reclaim leftover ($1): $leftover"
+}
+
+assert_no_episode_claim() {  # <msg>
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail "episode file leftover: $1"
+  leftover=$(find "$STATE" -maxdepth 1 -name '.warm-compact-episode.*' 2>/dev/null)
+  [ -z "$leftover" ] || fail "episode claim leftover ($1): $leftover"
 }
 
 primary() {  # <idle> <compacted>
@@ -117,6 +121,7 @@ test_due_primary_gets_one_compact_through_the_backend_primitive() {
   reset
   assert_equals sent "$(primary 2700 0)" 'a due idle primary is compacted'
   assert_equals 'submit herdr sess:pane /compact' "$(cat "$CALLS")" 'one /compact through the backend submit primitive'
+  assert_no_act_leftovers 'after a due primary send'
   pass 'due primary is compacted once'
 }
 
@@ -180,9 +185,9 @@ test_failed_submit_is_reported() {
 test_config_tunables() {
   reset
   printf '# tuned\nidle-seconds=60\nmin-context-tokens=1000\nbad=line\nidle-seconds=abc\n' > "$CONFIG/warm-compact"
-  transcript "$TMP_ROOT/t.jsonl" 1 1000 0
-  assert_equals sent "$(primary 60 0)" 'the home tunables apply'
+  transcript "$TMP_ROOT/t.jsonl" 1 1000 0 "$STAMP"
   assert_equals young "$(primary 59 0)" 'the tuned window applies'
+  assert_equals sent "$(primary 60 0)" 'the home tunables apply'
   pass 'config tunables'
 }
 
@@ -349,7 +354,7 @@ test_dry_run_prints_due_and_does_not_act() {
   out=$(cli --dry-run --host captain --harness claude)
   assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" 'dry-run names due compact'
   assert_equals 0 "$(submits)" 'dry-run does not type /compact'
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'dry-run marked the episode'
+  assert_no_episode_claim 'dry-run marked the episode'
   pass 'dry-run prints the decision and does not act'
 }
 
@@ -368,7 +373,7 @@ test_unknown_harness_is_blocked() {
   transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
   out=$(cli --host captain)
   assert_equals 'warm-compact host=captain decision=blocked reason=harness-unknown action=none' "$out" 'a missing lock is blocked'
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'a missing lock marked the episode'
+  assert_no_episode_claim 'a missing lock marked the episode'
   sleep 30 &
   sleeper=$!
   printf '%s\n' "$sleeper" > "$STATE/.lock"
@@ -376,20 +381,23 @@ test_unknown_harness_is_blocked() {
   kill "$sleeper" 2>/dev/null || true
   wait "$sleeper" 2>/dev/null || true
   assert_equals 'warm-compact host=captain decision=blocked reason=harness-unknown action=none' "$out" 'a non-harness lock pid is blocked'
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'a non-harness lock marked the episode'
+  assert_no_episode_claim 'a non-harness lock marked the episode'
   pass 'unknown harness is blocked'
 }
 
-test_second_run_in_the_same_episode_is_a_noop() {
+test_cli_discovery_failure_does_not_mark() {
   reset
   printf '' > "$CONFIG/warm-compact"
-  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 2026-01-01T00:00:00Z
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 "$STAMP"
   out=$(cli --host captain --harness claude)
-  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=failed' "$out" 'the first CLI run attempts compact'
-  [ -f "$STATE/.warm-compact-episode" ] || fail 'the first run did not mark the episode'
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=failed' "$out" \
+    'a discovery failure reports failed'
+  assert_no_episode_claim 'a discovery failure must not claim the episode'
   out=$(cli --host captain --harness claude)
-  assert_equals 'warm-compact host=captain decision=not-due reason=episode action=none' "$out" 'the second run in the same episode is a no-op'
-  pass 'one compact attempt per idle episode'
+  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=failed' "$out" \
+    'a second discovery failure is still due'
+  assert_no_episode_claim 'a second discovery failure must not claim the episode'
+  pass 'CLI discovery failure does not mark the episode'
 }
 
 test_unauthorized_caller_does_not_type_or_mark() {
@@ -399,7 +407,7 @@ test_unauthorized_caller_does_not_type_or_mark() {
   out=$(FM_WARM_COMPACT_AUTHORIZED=0 cli --host captain --harness claude)
   assert_equals 'warm-compact host=captain decision=blocked reason=unauthorized action=none' "$out" 'an unauthorized caller is blocked'
   assert_equals 0 "$(submits)" 'an unauthorized caller types nothing'
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'an unauthorized caller marked the episode'
+  assert_no_episode_claim 'an unauthorized caller marked the episode'
   pass 'unauthorized caller types nothing and does not mark'
 }
 
@@ -411,7 +419,7 @@ test_host_secondmate_is_refused_outside_a_mate_home() {
   out=$(cli --host secondmate --harness claude --dry-run 2>"$TMP_ROOT/err") || rc=$?
   assert_equals 2 "$rc" '--host secondmate in a captain home exits 2'
   [ -z "$out" ] || fail "captain home wrote a decision for --host secondmate: $out"
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail '--host secondmate in a captain home marked the episode'
+  assert_no_episode_claim '--host secondmate in a captain home marked the episode'
   pass '--host secondmate is refused outside a second-mate home'
 }
 
@@ -426,7 +434,7 @@ test_secondmate_home_compacts_when_authorized() {
   out=$(FM_WARM_COMPACT_AUTHORIZED=0 cli --host secondmate --harness claude)
   assert_equals 'warm-compact host=secondmate decision=blocked reason=unauthorized action=none' "$out" \
     'an unauthorized caller in a second-mate home is blocked'
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'an unauthorized second-mate caller marked the episode'
+  assert_no_episode_claim 'an unauthorized second-mate caller marked the episode'
   pass 'second-mate host is authorized the same way'
 }
 
@@ -443,36 +451,33 @@ test_harness_flag_fills_in_only_when_unknown() {
   out=$(FM_WARM_COMPACT_LOCK_HARNESS=claude cli --host captain --harness codex)
   assert_equals 'warm-compact host=captain decision=blocked reason=harness-mismatch action=none' "$out" \
     'a disagreeing --harness is blocked'
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'harness-mismatch marked the episode'
+  assert_no_episode_claim 'harness-mismatch marked the episode'
   pass '--harness fills in only when detection is unknown'
 }
 
 test_act_lock_rechecks_episode_and_ages_empty_pid() {
   reset
-  transcript "$TMP_ROOT/t.jsonl" 10 90000 5000 2026-01-01T00:00:00Z
   stamp=$(fm_warm_compact_last_stamp "$TMP_ROOT/t.jsonl")
   fm_warm_compact_episode_mark "$STATE" "$stamp"
   assert_equals episode "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$stamp")" \
     'after the lock, a marked episode does not type'
   assert_equals 0 "$(submits)" 'a post-lock episode recheck types nothing'
-  rm -f "$STATE/.warm-compact-episode"
+  assert_no_act_leftovers 'after an episode return'
+  rm -rf "$(claim_dir "$stamp")"
   mkdir "$STATE/.warm-compact-act.lock"
-  assert_equals episode "$(primary 2700 0)" 'a fresh empty-pid lock is not taken over'
+  assert_equals locked "$(primary 2700 0)" 'a fresh empty-pid lock is not taken over'
   assert_equals 0 "$(submits)" 'a young empty-pid lock types nothing'
-  python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-10; os.utime(p,(t,t))' \
-    "$STATE/.warm-compact-act.lock"
+  age_path "$STATE/.warm-compact-act.lock" 10
   assert_equals sent "$(primary 2700 0)" 'an old empty-pid lock is taken over'
   assert_equals 'submit herdr sess:pane /compact' "$(cat "$CALLS")" 'takeover of an old empty-pid lock types /compact'
+  assert_no_act_leftovers 'after a successful takeover'
   : > "$CALLS"
-  rm -rf "$STATE/.warm-compact-act.lock" "$STATE/.warm-compact-episode"
+  rm -rf "$STATE/.warm-compact-act.lock" "$(claim_dir "$stamp")"
   mkdir "$STATE/.warm-compact-act.lock"
-  dead=65535
-  while kill -0 "$dead" 2>/dev/null; do
-    dead=$((dead - 1))
-    [ "$dead" -gt 2 ] || fail 'could not find a dead pid for lock takeover'
-  done
+  dead=$(dead_lock_pid)
   printf '%s\n' "$dead" > "$STATE/.warm-compact-act.lock/pid"
   assert_equals sent "$(primary 2700 0)" 'a dead-pid lock is taken over at once'
+  assert_no_act_leftovers 'after a dead-pid takeover'
   pass 'act lock rechecks episode and ages an empty pid'
 }
 
@@ -525,20 +530,6 @@ wait_live_lock() {  # <dead-pid>
     i=$((i + 1))
     [ "$i" -lt "$WAIT_LIMIT" ] || fail 'the first racer did not take the lock'
   done
-}
-
-wait_moved_or_exit() {  # <pid> <mv-gate>
-  local pid=$1 gate=$2 i=0
-  mkdir -p "$gate"
-  while kill -0 "$pid" 2>/dev/null; do
-    if [ "$(find "$gate" -maxdepth 1 -name 'moved.*' 2>/dev/null | wc -l | tr -d ' ')" -ge 1 ]; then
-      return 0
-    fi
-    sleep 0.02
-    i=$((i + 1))
-    [ "$i" -lt "$WAIT_LIMIT" ] || fail 'racer C did not finish or move the lock'
-  done
-  return 1
 }
 
 start_stale_racer() {  # <lock-gate> <submit-gate-or-empty> <outfile>
@@ -654,46 +645,136 @@ test_loser_unlock_leaves_winner_lock() {
   pass 'loser unlock leaves the winner lock'
 }
 
-test_three_racer_stale_takeover_one_holder() {
+test_n_racers_over_crashed_guard_submit_once() {
+  local n=8 iter i pids count sent gate
+  for iter in 1 2 3 4 5 6 7 8 9 10; do
+    reset
+    mkdir "$STATE/.warm-compact-act.lock"
+    printf '%s\n' "$(dead_lock_pid)" > "$STATE/.warm-compact-act.lock/pid"
+    mkdir "$STATE/.warm-compact-act.lock.takeover"
+    age_path "$STATE/.warm-compact-act.lock.takeover" 10
+    gate=$TMP_ROOT/n-racer-gate
+    rm -rf "$gate"
+    mkdir -p "$gate"
+    : > "$CALLS"
+    pids=
+    i=1
+    while [ "$i" -le "$n" ]; do
+      FM_TEST_SEAM=1 FM_WARM_COMPACT_ACT_LOCK_GATE=$gate \
+        fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP" \
+        >"$TMP_ROOT/n-racer-$i.out" &
+      pids="$pids $!"
+      i=$((i + 1))
+    done
+    wait_named "$gate" 'ready.*' "$n" "iter $iter: not all racers reached the lock gate"
+    : > "$gate/go"
+    for pid in $pids; do
+      wait "$pid" 2>/dev/null || true
+    done
+    count=$(submits)
+    [ "$count" = 1 ] || fail "iter $iter: expected 1 submit, got $count"
+    sent=0
+    i=1
+    while [ "$i" -le "$n" ]; do
+      case "$(cat "$TMP_ROOT/n-racer-$i.out")" in
+        sent | failed) sent=$((sent + 1)) ;;
+      esac
+      i=$((i + 1))
+    done
+    [ "$sent" = 1 ] || fail "iter $iter: expected 1 sent or failed racer, got $sent"
+    assert_no_act_leftovers "iter $iter after N racers"
+    assert_equals episode "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+      "iter $iter: a follow-up run is episode"
+    assert_equals 1 "$(submits)" "iter $iter: a follow-up run typed nothing"
+  done
+  pass 'N racers over a crashed guard and dead-pid lock submit once'
+}
+
+test_held_claim_and_guard_block() {
+  reset
+  mkdir "$(claim_dir)"
+  assert_equals episode "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a held episode claim does not send'
+  assert_equals 0 "$(submits)" 'a held episode claim types nothing'
+  assert_no_act_leftovers 'after a held claim'
+  [ -d "$(claim_dir)" ] || fail 'a held claim must still be there'
+  reset
+  mkdir "$STATE/.warm-compact-act.lock.takeover"
+  assert_equals locked "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a held young takeover guard does not send'
+  assert_equals 0 "$(submits)" 'a held young guard types nothing'
+  [ -d "$STATE/.warm-compact-act.lock.takeover" ] || fail 'a held young guard must still be there'
+  [ ! -d "$STATE/.warm-compact-act.lock" ] || fail 'a held young guard must not leave an act lock'
+  assert_no_episode_claim 'a held young guard must not claim the episode'
+  pass 'held claim and held young guard block'
+}
+
+test_aged_guard_is_reclaimed() {
+  reset
+  mkdir "$STATE/.warm-compact-act.lock.takeover"
+  age_path "$STATE/.warm-compact-act.lock.takeover" 10
+  assert_equals sent "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'an aged leftover guard is reclaimed'
+  assert_equals 1 "$(submits)" 'an aged leftover guard still types once'
+  assert_no_act_leftovers 'after reclaiming an aged guard'
+  [ -d "$(claim_dir)" ] || fail 'a successful reclaim claims the episode'
+  pass 'an aged leftover guard is reclaimed'
+}
+
+test_unlock_gives_up_on_a_stuck_guard() {
   reset
   mkdir "$STATE/.warm-compact-act.lock"
-  dead=$(dead_lock_pid)
-  printf '%s\n' "$dead" > "$STATE/.warm-compact-act.lock/pid"
-  gate_b=$TMP_ROOT/act-lock-b
-  gate_c=$TMP_ROOT/act-lock-c
-  submit_b=$TMP_ROOT/submit-b
-  mv_gate=$TMP_ROOT/mv-gate
-  rm -rf "$gate_b" "$gate_c" "$submit_b" "$mv_gate"
-  export FM_WARM_COMPACT_MV_GATE=$mv_gate
-  start_stale_racer "$gate_b" "$submit_b" "$TMP_ROOT/lock-b.out"
-  b=$!
-  start_stale_racer "$gate_c" '' "$TMP_ROOT/lock-c.out"
-  c=$!
-  wait_named "$gate_b" 'ready.*' 1 'racer B did not reach its lock gate'
-  wait_named "$gate_c" 'ready.*' 1 'racer C did not reach its lock gate'
-  : > "$gate_b/go"
-  wait_named "$submit_b" 'inside.*' 1 'racer B did not enter submit'
-  winner=$(cat "$STATE/.warm-compact-act.lock/pid" 2>/dev/null || true)
-  [ -n "$winner" ] || fail 'racer B did not write a lock pid'
-  export FM_WARM_COMPACT_MV_GATE=$mv_gate
-  : > "$gate_c/go"
-  if wait_moved_or_exit "$c" "$mv_gate"; then
-    fm_warm_compact_run_compact herdr sess:pane "$STATE" 2026-01-01T00:00:00Z >"$TMP_ROOT/lock-e.out"
-    : > "$mv_gate/go"
-    wait "$c" 2>/dev/null || true
-  else
-    fm_warm_compact_run_compact herdr sess:pane "$STATE" 2026-01-01T00:00:00Z >"$TMP_ROOT/lock-e.out"
-  fi
-  unset FM_WARM_COMPACT_MV_GATE
-  assert_equals locked "$(cat "$TMP_ROOT/lock-c.out")" 'racer C is locked'
-  assert_equals locked "$(cat "$TMP_ROOT/lock-e.out")" 'racer E is locked'
-  assert_equals 0 "$(submits)" 'neither C nor E typed while B was inside submit'
-  assert_winner_lock "$winner"
-  : > "$submit_b/go"
-  wait "$b" 2>/dev/null || true
-  assert_equals sent "$(cat "$TMP_ROOT/lock-b.out")" 'racer B sent /compact'
-  assert_equals 1 "$(submits)" 'three racers type /compact once'
-  pass 'three-racer stale takeover has one holder and one submit'
+  printf '%s\n' "${BASHPID:-$$}" > "$STATE/.warm-compact-act.lock/pid"
+  mkdir "$STATE/.warm-compact-act.lock.takeover"
+  FM_TEST_SEAM=1 FM_WARM_COMPACT_UNLOCK_WAIT=3 fm_warm_compact_act_unlock "$STATE"
+  [ -d "$STATE/.warm-compact-act.lock" ] || fail 'unlock must leave the lock when the guard is stuck'
+  [ -d "$STATE/.warm-compact-act.lock.takeover" ] || fail 'unlock must leave a stuck young guard'
+  pass 'unlock gives up on a stuck young guard'
+}
+
+test_empty_stamp_does_not_send() {
+  reset
+  transcript "$TMP_ROOT/t.jsonl" 10 90000 5000
+  assert_equals stale "$(primary 2700 0)" 'usage tokens without a timestamp do not send'
+  assert_equals 0 "$(submits)" 'an empty stamp types nothing'
+  assert_no_act_leftovers 'after an empty stamp'
+  assert_no_episode_claim 'an empty stamp must not claim'
+  assert_equals stale "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" '')" \
+    'run_compact refuses an empty stamp'
+  assert_equals 0 "$(submits)" 'run_compact types nothing for an empty stamp'
+  pass 'empty stamp fails closed'
+}
+
+test_act_outcomes_leave_no_lock_or_guard() {
+  reset
+  assert_equals sent "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a successful send is sent'
+  assert_no_act_leftovers 'after success'
+  [ -d "$(claim_dir)" ] || fail 'success claims the episode'
+  reset
+  SUBMIT_VERDICT=send-failed
+  assert_equals failed "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a failed send is failed'
+  assert_no_act_leftovers 'after a failed send'
+  [ -d "$(claim_dir)" ] || fail 'a failed send still claims the episode'
+  reset
+  mkdir "$(claim_dir)"
+  assert_equals episode "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a claimed stamp is episode'
+  assert_no_act_leftovers 'after an episode return'
+  reset
+  mkdir "$STATE/.warm-compact-act.lock"
+  sleep 60 &
+  live=$!
+  printf '%s\n' "$live" > "$STATE/.warm-compact-act.lock/pid"
+  assert_equals locked "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a live holder is locked'
+  [ -d "$STATE/.warm-compact-act.lock" ] || fail 'a live holder lock must remain'
+  [ ! -e "$STATE/.warm-compact-act.lock.takeover" ] || fail 'a live holder miss must not leave a guard'
+  assert_no_episode_claim 'a live holder miss must not claim'
+  kill "$live" 2>/dev/null || true
+  wait "$live" 2>/dev/null || true
+  pass 'success, failed, episode, and locked leave the expected leftovers'
 }
 
 test_failed_submit_marks_the_episode() {
@@ -721,8 +802,62 @@ test_unusable_numeric_only_keeps_defaults() {
       "idle-seconds=$bad is young at 3239"
     assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3240 200000 0)" \
       "idle-seconds=$bad is due at 3240"
+    printf 'deadline-seconds=%s\nidle-seconds=3240\nmin-context-tokens=200000\n' "$bad" > "$CONFIG/warm-compact"
+    assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3480 200000 0)" \
+      "deadline-seconds=$bad is still due at the default deadline"
+    assert_equals deadline "$(fm_warm_compact_verdict "$CONFIG" 3481 200000 0)" \
+      "deadline-seconds=$bad uses the default cutoff"
+    printf 'min-context-tokens=%s\nidle-seconds=3240\n' "$bad" > "$CONFIG/warm-compact"
+    assert_equals small "$(fm_warm_compact_verdict "$CONFIG" 3240 199999 0)" \
+      "min-context-tokens=$bad stays small below 200000"
+    assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3240 200000 0)" \
+      "min-context-tokens=$bad is due at 200000"
+    printf 'cache-ttl-seconds=%s\n' "$bad" > "$CONFIG/warm-compact"
+    assert_equals young "$(fm_warm_compact_verdict "$CONFIG" 3239 200000 0)" \
+      "cache-ttl-seconds=$bad is young at 3239"
+    assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 3240 200000 0)" \
+      "cache-ttl-seconds=$bad is due at 3240"
   done
-  pass 'unusable numeric-only idle-seconds keeps the default window'
+  pass 'unusable numeric-only values keep the default window'
+}
+
+test_ttl_with_explicit_idle_and_deadline() {
+  reset
+  printf 'cache-ttl-seconds=7200\nidle-seconds=60\ndeadline-seconds=120\nmin-context-tokens=1000\n' \
+    > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 1 1000 0
+  assert_equals young "$(fm_warm_compact_verdict "$CONFIG" 59 200000 0)" \
+    'explicit idle wins over ttl at 59'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 60 200000 0)" \
+    'explicit idle wins over ttl at 60'
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 120 200000 0)" \
+    'explicit deadline still due at 120'
+  assert_equals deadline "$(fm_warm_compact_verdict "$CONFIG" 121 200000 0)" \
+    'explicit deadline cuts off at 121'
+  pass 'cache-ttl-seconds with explicit idle and deadline keeps the explicit window'
+}
+
+test_cli_future_timestamp_and_non_numeric_now() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 2099-01-01T00:00:00Z
+  out=$(cli_from_transcript 100)
+  assert_equals 'warm-compact host=captain decision=not-due reason=stale action=none' "$out" \
+    'a future transcript timestamp is stale'
+  out=$(cli_from_transcript abc)
+  assert_equals 'warm-compact host=captain decision=not-due reason=stale action=none' "$out" \
+    'a non-numeric FM_WARM_COMPACT_NOW is stale'
+  assert_equals 0 "$(submits)" 'future or unreadable now types nothing'
+  pass 'CLI future timestamp and non-numeric now are stale'
+}
+
+test_parent_auto_off_does_not_override_config() {
+  reset
+  FM_WARM_COMPACT_AUTO=off
+  assert_equals sent "$(primary 2700 0)" 'the park path reads auto-compact from the home file'
+  assert_equals 1 "$(submits)" 'parent AUTO=off does not block a home that opted in'
+  unset FM_WARM_COMPACT_AUTO
+  pass 'pre-send recheck reads auto-compact where it is used'
 }
 
 test_cache_ttl_only_derives_idle_and_deadline() {
@@ -778,7 +913,7 @@ test_non_claude_lock_with_leftover_transcript_is_not_due() {
   out=$(FM_WARM_COMPACT_LOCK_HARNESS=codex cli --host captain)
   assert_equals 'warm-compact host=captain decision=not-due reason=harness action=none' "$out" \
     'a non-Claude lock holder with a leftover Claude transcript is not due'
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'a non-Claude leftover marked the episode'
+  assert_no_episode_claim 'a non-Claude leftover marked the episode'
   pass 'non-Claude lock with leftover transcript is not due'
 }
 
@@ -789,7 +924,7 @@ test_invalid_auto_compact_blocks_as_config() {
   assert_equals $'blocked\tdisabled' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty 0 ' OFF ')" \
     'a folded auto-compact off is disabled'
   printf ' Auto-Compact = OFF \nidle-seconds=60\nmin-context-tokens=1000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
-  transcript "$TMP_ROOT/t.jsonl" 1 1000 0
+  transcript "$TMP_ROOT/t.jsonl" 1 1000 0 "$STAMP"
   assert_equals disabled "$(primary 60 0)" 'folded auto-compact off does not type'
   printf 'auto-compact=yes\nidle-seconds=60\nmin-context-tokens=1000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
   assert_equals config "$(primary 60 0)" 'an invalid auto-compact value does not type'
@@ -816,7 +951,7 @@ test_engine_cli_is_check_only_both_ways() {
   out=$(FM_WARM_COMPACT_NOW=3301 FM_WARM_COMPACT_AUTHORIZED=0 cli --host engine --dry-run)
   assert_equals "$blocked" "$out" 'engine --dry-run checks authorization the same way'
   assert_equals 0 "$(submits)" 'engine CLI types nothing'
-  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'engine check-only marked the episode'
+  assert_no_episode_claim 'engine check-only marked the episode'
   pass 'engine CLI is check-only both ways'
 }
 
@@ -876,7 +1011,7 @@ test_opt_in_absent_decide_is_not_due
 test_dry_run_prints_due_and_does_not_act
 test_dry_run_off_prints_not_due
 test_unknown_harness_is_blocked
-test_second_run_in_the_same_episode_is_a_noop
+test_cli_discovery_failure_does_not_mark
 test_unauthorized_caller_does_not_type_or_mark
 test_host_secondmate_is_refused_outside_a_mate_home
 test_secondmate_home_compacts_when_authorized
@@ -886,10 +1021,18 @@ test_live_pid_lock_is_not_taken_over
 test_stale_takeover_second_racer_locked_during_submit
 test_stale_takeover_second_racer_locked_after_mkdir
 test_loser_unlock_leaves_winner_lock
-test_three_racer_stale_takeover_one_holder
+test_n_racers_over_crashed_guard_submit_once
+test_held_claim_and_guard_block
+test_aged_guard_is_reclaimed
+test_unlock_gives_up_on_a_stuck_guard
+test_empty_stamp_does_not_send
+test_act_outcomes_leave_no_lock_or_guard
 test_failed_submit_marks_the_episode
 test_unusable_numeric_only_keeps_defaults
+test_ttl_with_explicit_idle_and_deadline
 test_cache_ttl_only_derives_idle_and_deadline
+test_cli_future_timestamp_and_non_numeric_now
+test_parent_auto_off_does_not_override_config
 test_cli_dry_run_idle_from_transcript
 test_non_claude_lock_with_leftover_transcript_is_not_due
 test_invalid_auto_compact_blocks_as_config
