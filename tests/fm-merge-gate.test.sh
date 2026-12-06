@@ -1078,8 +1078,8 @@ setup_proof_state() { # <dir> <mode> [require_bwrap]
   local att_tmp att_hash att_path
   mkdir -p "$state/attestations" "$state/evidence" "$proj"
   cat > "$gate" <<'JS'
-const fs = require("node:fs");
-const path = require("node:path");
+import fs from "node:fs";
+import path from "node:path";
 const args = process.argv.slice(2);
 const idx = args.indexOf("--dir");
 const evDir = idx >= 0 ? args[idx + 1] : "";
@@ -1128,10 +1128,12 @@ JSON
   cat > "$dir/ak-decision.json" <<JSON
 {"run_id":"ak-run-1","transition":"ship","head":{"revision":"$HEAD","diff_hash":"$EMPTY_DIFF"},"outcome":"allowed","reasons":[],"inputs":{"phase":["build-checks","verify"],"evidence":[{"id":"rcpt-1","schema":"verification","hash":"sha256:4444444444444444444444444444444444444444444444444444444444444444"}],"admitted":[{"id":"rcpt-1","schema":"verification","hash":"sha256:4444444444444444444444444444444444444444444444444444444444444444"}]},"trust":"worker-attested","decided_at":"2026-12-06T20:00:00Z"}
 JSON
+  # shellcheck disable=SC2016 # The dollar-prefixed names belong to jq.
   "$REAL_JQ" --arg mode "$mode" --arg state "$state" --arg gate "$gate" --arg proj "$proj" --argjson req "$require_bwrap" '
     .verification_proof = {mode: $mode, state_dir: $state, ak_gate: $gate, project_dir: $proj, require_protected_bubblewrap: $req}
   ' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
   mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  # shellcheck disable=SC2016 # The dollar-prefixed names belong to jq.
   "$REAL_JQ" --arg pf "$att_path" --arg ph "$att_hash" --arg rid "ak-run-1" '
     .proof_attestation = $pf | .proof_attestation_sha256 = $ph | .proof_run_id = $rid
   ' "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" > "$dir/rec.tmp"
@@ -1149,6 +1151,7 @@ rewrite_attestation() { # <dir> <jq-filter>
   new_hash=$("$REAL_SHASUM" -a 256 "$new_tmp" | awk '{print $1}')
   new_path="$dir/runner-state/attestations/${new_hash}.json"
   mv "$new_tmp" "$new_path"
+  # shellcheck disable=SC2016 # The dollar-prefixed names belong to jq.
   "$REAL_JQ" --arg pf "$new_path" --arg ph "$new_hash" '
     .proof_attestation = $pf | .proof_attestation_sha256 = $ph
   ' "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" > "$dir/rec.tmp"
@@ -1181,6 +1184,7 @@ test_verification_proof_runner_attestation_and_refusals() {
   dir=$(make_case proof-state-inside-task-data)
   setup_proof_state "$dir" runner-attestation true
   mkdir -p "$dir/home/data/private-state/attestations"
+  # shellcheck disable=SC2016 # $st is a jq variable.
   "$REAL_JQ" --arg st "$dir/home/data/private-state" '.verification_proof.state_dir=$st' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
   mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
   expect_refusal "$dir" 'state_dir overlapping FM_HOME/data' 'verification proof state dir overlaps task data'
@@ -1202,6 +1206,7 @@ test_verification_proof_runner_attestation_and_refusals() {
   setup_proof_state "$dir" runner-attestation true
   att_path=$(cat "$dir/proof-att-path")
   mv "$att_path" "$dir/runner-state/attestations/wrong-name.json"
+  # shellcheck disable=SC2016 # $pf is a jq variable.
   "$REAL_JQ" --arg pf "$dir/runner-state/attestations/wrong-name.json" '.proof_attestation=$pf' "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" > "$dir/rec.tmp"
   mv "$dir/rec.tmp" "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
   expect_refusal "$dir" 'attestation filename stem != sha256' 'verification proof attestation filename hash mismatch'
@@ -1287,6 +1292,7 @@ JSON
 
   dir=$(make_case proof-ak-gate-wrong-head)
   setup_proof_state "$dir" ak-gate true
+  # shellcheck disable=SC2016 # $h is a jq variable.
   "$REAL_JQ" --arg h "$OTHER_HEAD" '.head.revision=$h' "$dir/ak-decision.json" > "$dir/dec.tmp"
   mv "$dir/dec.tmp" "$dir/ak-decision.json"
   expect_refusal "$dir" 'ak-gate decision for another head' 'agentkit verification proof decision invalid'

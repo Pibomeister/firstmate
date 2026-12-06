@@ -111,9 +111,11 @@ fm_merge_gate_validate_proof_config() { # <config-snapshot> [fm-home]
       || { FM_MERGE_GATE_ERROR='verification proof state dir overlaps task data'; return 1; }
   fi
   if [ "$FM_MERGE_GATE_PROOF_MODE" = ak-gate ] || [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
-    fm_merge_gate_path_safe_abs "$FM_MERGE_GATE_PROOF_AK_GATE" \
-      && fm_merge_gate_path_safe_abs "$FM_MERGE_GATE_PROOF_PROJECT_DIR" \
-      || { FM_MERGE_GATE_ERROR='unsafe verification proof gate or project path'; return 1; }
+    if ! fm_merge_gate_path_safe_abs "$FM_MERGE_GATE_PROOF_AK_GATE" \
+      || ! fm_merge_gate_path_safe_abs "$FM_MERGE_GATE_PROOF_PROJECT_DIR"; then
+      FM_MERGE_GATE_ERROR='unsafe verification proof gate or project path'
+      return 1
+    fi
     [ -f "$FM_MERGE_GATE_PROOF_AK_GATE" ] && [ ! -L "$FM_MERGE_GATE_PROOF_AK_GATE" ] \
       || { FM_MERGE_GATE_ERROR='verification proof gate script missing or symlink'; return 1; }
     [ -d "$FM_MERGE_GATE_PROOF_PROJECT_DIR" ] && [ ! -L "$FM_MERGE_GATE_PROOF_PROJECT_DIR" ] \

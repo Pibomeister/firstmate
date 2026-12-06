@@ -3197,8 +3197,8 @@ test_automerge_verification_proof_boundary() {
     gate="$d/ak-gate.mjs"
     mkdir -p "$state/attestations" "$state/evidence" "$proj"
     cat > "$gate" <<'JS'
-const fs = require("node:fs");
-const path = require("node:path");
+import fs from "node:fs";
+import path from "node:path";
 const args = process.argv.slice(2);
 const evDir = args[args.indexOf("--dir") + 1];
 const caseDir = path.dirname(path.dirname(evDir));

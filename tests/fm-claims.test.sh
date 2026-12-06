@@ -1386,7 +1386,8 @@ test_agentkit_v01155_decision_record_verify() {
   status "working [at=$T0]: tests pass now"
   ln=$(last_line)
   out=$(claims "$T0" scan t1)
-  assert_contains "$out" " tests-green refuted line=$ln:" "a refused AgentKit v0.1.155 DecisionRecord refutes"
+  assert_contains "$out" " tests-green unverifiable line=$ln: no check, no-mistakes run, or AgentKit verify gate confirms it; AgentKit verify gate is not current at ${head:0:12}" \
+    "a refused AgentKit v0.1.155 DecisionRecord does not verify"
 
   setup_task ak-decision-dirty local-only
   head=$(commit_work a.txt)
@@ -1396,8 +1397,9 @@ test_agentkit_v01155_decision_record_verify() {
   status "working [at=$T0]: tests pass now"
   ln=$(last_line)
   out=$(claims "$T0" scan t1)
-  assert_contains "$out" " tests-green refuted line=$ln:" "a dirty-tree AgentKit DecisionRecord refutes"
-  pass "AgentKit v0.1.155 DecisionRecord outcomes verify clean allowed heads and refute refused or dirty decisions"
+  assert_contains "$out" " tests-green unverifiable line=$ln: no check, no-mistakes run, or AgentKit verify gate confirms it; AgentKit verify gate is not current at ${head:0:12}" \
+    "a dirty-tree AgentKit DecisionRecord does not verify"
+  pass "AgentKit v0.1.155 DecisionRecord outcomes verify clean allowed heads and refuse refused or dirty decisions"
 }
 
 fm_test_run \
