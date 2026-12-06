@@ -223,12 +223,45 @@ test_inverted_window_is_not_due() {
   reset
   printf 'idle-seconds=3480\ndeadline-seconds=3240\nmin-context-tokens=1000\n' > "$CONFIG/warm-compact"
   err=$TMP_ROOT/window.err
+  : > "$err"
   fm_warm_compact_config "$CONFIG" >"$TMP_ROOT/window.out" 2>"$err" || fail 'inverted window still parses as opt-in'
-  grep -q 'idle-seconds=3480' "$err" || fail "warn did not name idle-seconds: $(cat "$err")"
-  grep -q 'deadline-seconds=3240' "$err" || fail "warn did not name deadline-seconds: $(cat "$err")"
+  [ ! -s "$err" ] || fail "config printed on stderr: $(cat "$err")"
+  : > "$err"
   assert_equals window "$(fm_warm_compact_verdict "$CONFIG" 3300 200000 0 2>"$err")" 'an inverted window is not due'
+  [ ! -s "$err" ] || fail "verdict printed on stderr: $(cat "$err")"
+  : > "$err"
+  assert_equals window "$(primary 3300 0 2>"$err")" 'the park path is not due on an inverted window'
+  [ ! -s "$err" ] || fail "park path printed on stderr: $(cat "$err")"
+  assert_equals 0 "$(submits)" 'an inverted window types nothing'
   assert_equals $'not-due\twindow' "$(decide 1 3300 200000 0 3480 3240 200000 idle empty 0 on)" 'decide does not clamp an inverted window'
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  out=$(cli --dry-run --host captain --harness claude 2>"$err")
+  grep -q 'idle-seconds=3480' "$err" || fail "CLI warn did not name idle-seconds: $(cat "$err")"
+  grep -q 'deadline-seconds=3240' "$err" || fail "CLI warn did not name deadline-seconds: $(cat "$err")"
+  assert_equals 'warm-compact host=captain decision=not-due reason=window action=none' "$out" \
+    'CLI --dry-run names the inverted window'
+  : > "$err"
+  out=$(cli --host captain --harness claude 2>"$err")
+  grep -q 'idle-seconds=3480' "$err" || fail "live CLI warn did not name idle-seconds: $(cat "$err")"
   pass 'inverted idle/deadline window'
+}
+
+test_oversized_numeric_config_is_not_due() {
+  reset
+  huge=99999999999999999999999
+  transcript "$TMP_ROOT/t.jsonl" 100000 150000 0
+  printf 'min-context-tokens=%s\nidle-seconds=60\ndeadline-seconds=99999\n' "$huge" > "$CONFIG/warm-compact"
+  assert_equals config "$(primary 3300 0)" 'an oversized min-context-tokens does not send'
+  assert_equals 0 "$(submits)" 'an oversized min-context-tokens types nothing'
+  printf 'idle-seconds=%s\nmin-context-tokens=1000\ndeadline-seconds=99999\n' "$huge" > "$CONFIG/warm-compact"
+  assert_equals config "$(primary 3300 0)" 'an oversized idle-seconds does not send'
+  assert_equals 0 "$(submits)" 'an oversized idle-seconds types nothing'
+  printf 'deadline-seconds=%s\nidle-seconds=60\nmin-context-tokens=1000\n' "$huge" > "$CONFIG/warm-compact"
+  assert_equals config "$(primary 3300 0)" 'an oversized deadline-seconds does not send'
+  assert_equals 0 "$(submits)" 'an oversized deadline-seconds types nothing'
+  printf 'min-context-tokens=%s\nauto-compact=on\nidle-seconds=60\ndeadline-seconds=99999\n' "$huge" > "$CONFIG/warm-compact"
+  assert_equals config "$(primary 3300 0)" 'a later auto-compact=on does not reopen an oversized numeric gate'
+  pass 'oversized numeric config is not due'
 }
 
 test_disabled_auto_compact_is_blocked() {
@@ -418,16 +451,24 @@ test_invalid_auto_compact_blocks_as_config() {
 }
 
 
-test_engine_without_dry_run_is_check_only() {
+test_engine_cli_is_check_only_both_ways() {
   reset
   printf '' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
   printf 'session=sess-1\nended=1\n' > "$STATE/.supervision-host-engine"
+  want='warm-compact host=engine decision=due reason=idle-window action=none'
   out=$(FM_WARM_COMPACT_NOW=3301 cli --host engine)
-  assert_equals 'warm-compact host=engine decision=due reason=idle-window action=none' "$out" \
-    'engine without --dry-run does not claim a dry-run compact'
+  assert_equals "$want" "$out" 'engine without --dry-run is check-only'
+  out=$(FM_WARM_COMPACT_NOW=3301 cli --host engine --dry-run)
+  assert_equals "$want" "$out" 'engine --dry-run matches the live check'
+  blocked='warm-compact host=engine decision=blocked reason=unauthorized action=none'
+  out=$(FM_WARM_COMPACT_NOW=3301 FM_WARM_COMPACT_AUTHORIZED=0 cli --host engine)
+  assert_equals "$blocked" "$out" 'engine without --dry-run still checks authorization'
+  out=$(FM_WARM_COMPACT_NOW=3301 FM_WARM_COMPACT_AUTHORIZED=0 cli --host engine --dry-run)
+  assert_equals "$blocked" "$out" 'engine --dry-run checks authorization the same way'
   assert_equals 0 "$(submits)" 'engine CLI types nothing'
-  pass 'engine CLI is check-only'
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'engine check-only marked the episode'
+  pass 'engine CLI is check-only both ways'
 }
 
 STUB="$TMP_ROOT/claude-stub"
@@ -495,5 +536,6 @@ test_act_lock_rechecks_episode_and_ages_empty_pid
 test_non_claude_lock_with_leftover_transcript_is_not_due
 test_invalid_auto_compact_blocks_as_config
 test_inverted_window_is_not_due
-test_engine_without_dry_run_is_check_only
+test_oversized_numeric_config_is_not_due
+test_engine_cli_is_check_only_both_ways
 test_engine_conversation_is_compacted_by_resume

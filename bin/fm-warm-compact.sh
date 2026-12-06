@@ -7,7 +7,9 @@
 #   fm-warm-compact.sh --help
 #
 # Off when config/warm-compact is absent. With --dry-run, prints the decision
-# and does not compact. --host engine is check-only: it never types /compact.
+# and does not compact. --host engine is check-only with or without --dry-run:
+# it never types /compact, and both forms share the lock-owner authorization
+# path and the same decision line.
 # --host secondmate is refused unless this home is a marked second-mate home.
 # docs/configuration.md "Warm-cache compaction" owns the gate and tunables.
 # bin/fm-warm-compact-lib.sh owns the decision and the Claude /compact act.
@@ -84,6 +86,7 @@ fi
 enabled=0
 if fm_warm_compact_config "$CONFIG"; then
   enabled=1
+  fm_warm_compact_window_warn
 fi
 
 idle=''
@@ -183,14 +186,14 @@ if [ "$decision" = due ]; then
     decision=not-due
     reason=harness
     action=none
-  elif [ "$HOST" = engine ] && [ "$DRY" = 0 ]; then
-    action=none
   elif [ "$action" = compact ]; then
     if ! fm_warm_compact_actor_authorized; then
       decision=blocked
       reason=unauthorized
       action=none
       result=''
+    elif [ "$HOST" = engine ]; then
+      action=none
     elif [ "$DRY" = 1 ]; then
       result='dry-run'
     else

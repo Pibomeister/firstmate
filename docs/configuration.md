@@ -485,13 +485,14 @@ The file may be empty or hold these lines, each optional:
   When `idle-seconds` or `deadline-seconds` are omitted, they are 90 percent of this value and 58 minutes of each 60 minutes of this value (3240 and 3480 at the default).
 - `idle-seconds=<n>` is the idle time before a session is due (default 3240).
 - `deadline-seconds=<n>` is the idle time after which compaction never starts (default 3480).
-  When `idle-seconds` is not less than `deadline-seconds`, a warn line names both values and no session is due.
+  A home with `idle-seconds` at or past the deadline never compacts, and `bin/fm-warm-compact.sh --dry-run` prints why.
 - `min-context-tokens=<n>` is the context size below which a session is never due (default 200000).
 - `auto-compact=on|off` blocks when the value is `off` (default `on`).
   Keys and values are trimmed and case-folded.
   Any other `auto-compact` value blocks the gate.
 
-Blank lines and lines that start with `#` are ignored, and an unusable numeric value keeps its default.
+Blank lines and lines that start with `#` are ignored.
+A numeric value is usable only as 1-10 plain digits with no leading zero; any other unusable value keeps its default, and an all-digit value longer than 10 digits blocks the gate.
 Context size is the last request's `input + cache_read + cache_creation` usage in the session's transcript.
 A session has no context size between a compaction and its next request, and it is not due then.
 Unknown or unreadable idle time or context size is not due.

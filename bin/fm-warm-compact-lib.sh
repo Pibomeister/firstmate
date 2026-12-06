@@ -29,17 +29,19 @@
 #   auto-compact=on|off       off blocks (default on). Keys and values are
 #                             trimmed and case-folded; any other auto-compact
 #                             value blocks the gate (reason=config).
-# Blank lines and lines starting with # are ignored; an unusable numeric value
-# keeps its default.
+# Blank lines and lines starting with # are ignored. A numeric value is
+# usable only as 1-10 plain digits with no leading zero; any other unusable
+# value keeps its default, and an all-digit value longer than 10 digits
+# blocks the gate (reason=config).
 #
 # A DUE SESSION is idle for at least idle-seconds and not past
 # deadline-seconds, holds at least min-context-tokens of context (the last
 # request's input + cache_read + cache_creation usage in its transcript), has
 # not been compacted in this idle episode, and passes the pre-send rechecks.
 # Unknown or unreadable idle or token state is not due. When idle-seconds is
-# not less than deadline-seconds, the window is empty: a warn names both
-# values and the session stays not due. fm_warm_compact_decide names the
-# first guard; the actions below act only on "due".
+# not less than deadline-seconds, the window is empty and the session stays
+# not due; the public command names both values on stderr. fm_warm_compact_decide
+# names the first guard; the actions below act only on "due".
 #
 # PRE-SEND RECHECKS, immediately before acting: the same turn is complete
 # (agent idle), nothing is queued (composer empty), no open dispatch-log goal
@@ -70,9 +72,6 @@ FM_WARM_COMPACT_TTL_DEFAULT=3600
 FM_WARM_COMPACT_MIN_DEFAULT=200000
 FM_WARM_COMPACT_ENGINE_TIMEOUT_DEFAULT=300
 
-# fm_warm_compact_config <config-dir>: succeed and set FM_WARM_COMPACT_IDLE,
-# FM_WARM_COMPACT_DEADLINE, FM_WARM_COMPACT_MIN, and FM_WARM_COMPACT_AUTO when
-# the home opted in; fail when it did not.
 # fm_warm_compact_trim <text>: print text with leading and trailing ASCII
 # whitespace removed.
 fm_warm_compact_trim() {
@@ -87,6 +86,29 @@ fm_warm_compact_fold() {
   fm_warm_compact_trim "$1" | tr '[:upper:]' '[:lower:]'
 }
 
+# fm_warm_compact_plain_int <text>: succeed for 1-10 decimal digits with no
+# leading zero, so later [ -lt ] never sees a value outside bash integer range.
+fm_warm_compact_plain_int() {
+  case "$1" in
+    '' | 0 | 0* | *[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 10 ]
+}
+
+# fm_warm_compact_uint <text>: succeed for at most 10 decimal digits, including
+# 0, so later [ -lt ] never overflows. Observed idle and token counts use this.
+fm_warm_compact_uint() {
+  case "$1" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 10 ]
+}
+
+# fm_warm_compact_config <config-dir>: succeed and set FM_WARM_COMPACT_IDLE,
+# FM_WARM_COMPACT_DEADLINE, FM_WARM_COMPACT_MIN, and FM_WARM_COMPACT_AUTO when
+# the home opted in; fail when it did not. A numeric key whose value is not
+# 1-10 plain digits keeps its default, except an all-digit value longer than
+# 10 digits blocks the gate (FM_WARM_COMPACT_AUTO=config). Does not print.
 fm_warm_compact_config() {
   local file=$1/warm-compact line key value ttl idle_set='' deadline_set='' min_set=''
   [ -f "$file" ] || return 1
@@ -102,13 +124,26 @@ fm_warm_compact_config() {
       auto-compact)
         value=$(fm_warm_compact_fold "$value")
         case "$value" in
-          on | off) FM_WARM_COMPACT_AUTO=$value ;;
+          on | off)
+            [ "$FM_WARM_COMPACT_AUTO" = config ] || FM_WARM_COMPACT_AUTO=$value
+            ;;
           *) FM_WARM_COMPACT_AUTO=config ;;
         esac
         continue
         ;;
     esac
-    case "$value" in '' | 0* | *[!0-9]*) continue ;; esac
+    if ! fm_warm_compact_plain_int "$value"; then
+      case "$value" in
+        *[!0-9]* | '' | 0 | 0*) continue ;;
+        *)
+          case "$FM_WARM_COMPACT_AUTO" in
+            off) ;;
+            *) FM_WARM_COMPACT_AUTO=config ;;
+          esac
+          continue
+          ;;
+      esac
+    fi
     case "$key" in
       cache-ttl-seconds) ttl=$value ;;
       idle-seconds) idle_set=$value ;;
@@ -131,11 +166,19 @@ fm_warm_compact_config() {
   else
     FM_WARM_COMPACT_MIN=$FM_WARM_COMPACT_MIN_DEFAULT
   fi
-  if [ "$FM_WARM_COMPACT_IDLE" -ge "$FM_WARM_COMPACT_DEADLINE" ]; then
+  return 0
+}
+
+# fm_warm_compact_window_warn: print the inverted idle/deadline warning to
+# stderr. Callers that must not write to a captured output file, such as the
+# Stop park tick, skip this.
+fm_warm_compact_window_warn() {
+  if fm_warm_compact_plain_int "${FM_WARM_COMPACT_IDLE:-}" \
+    && fm_warm_compact_plain_int "${FM_WARM_COMPACT_DEADLINE:-}" \
+    && [ "$FM_WARM_COMPACT_IDLE" -ge "$FM_WARM_COMPACT_DEADLINE" ]; then
     printf 'fm-warm-compact: idle-seconds=%s is not less than deadline-seconds=%s\n' \
       "$FM_WARM_COMPACT_IDLE" "$FM_WARM_COMPACT_DEADLINE" >&2
   fi
-  return 0
 }
 
 # fm_warm_compact_context_tokens <transcript>: print the context size of the
@@ -309,15 +352,11 @@ fm_warm_compact_decide() {
     printf 'not-due\tepisode\n'
     return 0
   fi
-  case "$idle" in
-    '' | *[!0-9]*) printf 'not-due\tstale\n'; return 0 ;;
-  esac
-  case "$idle_min" in
-    '' | *[!0-9]*) printf 'not-due\tstale\n'; return 0 ;;
-  esac
-  case "$deadline" in
-    '' | *[!0-9]*) printf 'not-due\tstale\n'; return 0 ;;
-  esac
+  if ! fm_warm_compact_uint "$idle" || ! fm_warm_compact_uint "$idle_min" \
+    || ! fm_warm_compact_uint "$deadline"; then
+    printf 'not-due\tstale\n'
+    return 0
+  fi
   if [ "$idle_min" -ge "$deadline" ]; then
     printf 'not-due\twindow\n'
     return 0
@@ -330,12 +369,14 @@ fm_warm_compact_decide() {
     printf 'not-due\tdeadline\n'
     return 0
   fi
-  case "$tokens" in
-    '' | *[!0-9]*) printf 'not-due\tsmall\n'; return 0 ;;
-  esac
-  case "$tokens_min" in
-    '' | *[!0-9]*) printf 'not-due\tstale\n'; return 0 ;;
-  esac
+  if ! fm_warm_compact_uint "$tokens"; then
+    printf 'not-due\tsmall\n'
+    return 0
+  fi
+  if ! fm_warm_compact_uint "$tokens_min"; then
+    printf 'not-due\tstale\n'
+    return 0
+  fi
   if [ "$tokens" -lt "$tokens_min" ]; then
     printf 'not-due\tsmall\n'
     return 0
