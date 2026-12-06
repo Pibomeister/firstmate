@@ -51,9 +51,14 @@
 #   is unknown (why=unknown-scenario), or claude-out has no AGY Gemini-scoped
 #   headroom above switchAwayPercent. Gemini-fresh and the claude-out AGY
 #   check read only Gemini-scoped AGY rows. They do not fall back to
-#   all_models.
+#   all_models. generatedAt missing, unparsable, or older than
+#   maxSnapshotAgeSeconds (default 900) stays why=stale-snapshot. A wanted
+#   target of "-" stays why=no-target. A target provider with any applicable
+#   known row at 0 percent or exhausted_now, or below the Cursor pool floor,
+#   stays why=exhausted-target. A switch target needs at least one known
+#   applicable row above 0 percent.
 # TOON input still synthesizes state.status=fresh. TOON staleness comes
-# only from attention rows.
+# only from attention rows. TOON generatedAt is taken from the preamble.
 #
 # Client seats. The seats map is the only client tag. A kind=client captain,
 # worker, or helper stays why=client-seat unless --project is one of that
@@ -163,7 +168,11 @@ alloc_toon_keep_fields() {
         ($attention_rows | map(decoded_row | keyed_row($k) + {
           scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
         })) as $attention |
+        ($head | map(select(startswith("generatedAt: "))) | first // "") as $genline |
+        ($genline | sub("^generatedAt: "; "") |
+          if startswith("\"") then (try fromjson catch .) else . end) as $generatedAt |
         {
+          generatedAt: $generatedAt,
           schemaVersion: (if $k == 1 then 6 else 5 end),
           attention: $attention,
           providers: ($rows | group_by([.provider, .accountKey]) | map(
@@ -230,7 +239,9 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     elif $ar != null then "auth_required"
     elif $hu != null then "headroom_unknown"
     elif $st != null then "stale"
-    elif any($snap.providers[]?; .state.stale == true or ((.state.status // "fresh") != "fresh")) then "stale"
+    elif any($snap.providers[]?;
+      ((.state | type) == "object") and
+      (.state.stale == true or ((.state.status // "fresh") != "fresh"))) then "stale"
     else "unknown" end;
   def snapshot_unknown:
     ($snap.providers | type) != "array" or
@@ -282,9 +293,13 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
       select((.why // "") | tostring | startswith("quota-alloc:" + $id))] | first) as $rule |
     if $rule == null then
       if $id == "gemini-fresh" or $id == "claude-out" then "codex:gpt-6.2-sol" else "-" end
+    elif ($rule.use | type) != "array" then error("malformed quota-alloc use")
     else
-      ($rule.use | if type == "array" then .[0] else . end) as $p |
-      pair($p.harness; $p.model)
+      ($rule.use[0]) as $p |
+      if $p == null then "-"
+      elif ($p | type) != "object" then error("malformed quota-alloc use")
+      else pair($p.harness; $p.model)
+      end
     end;
   def helper_for($id):
     if $id == "gemini-fresh" or $id == "claude-out" then "droid:glm-5.3-flash" else "-" end;
@@ -354,22 +369,39 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     else $h end;
   def usable_row($r; $model):
     $r != null and
+    (($r.state | type) == "object") and
     ($r.state.stale != true) and
     (($r.state.status // "fresh") == "fresh") and
-    (any(quota_applicable($r; $model)[];
-      .status == "known" and
-      .runway.status != "exhausted_now" and
-      ((.effectivePercentRemaining | type) == "number" and .effectivePercentRemaining > 0)));
+    (quota_applicable($r; $model) as $app |
+      ($app | map(select(.status == "known"))) as $known |
+      ($app | length) > 0 and
+      ($known | length) > 0 and
+      (any($app[]; (.runway.status // "") == "exhausted_now") | not) and
+      (any($known[]; .effectivePercentRemaining == 0) | not) and
+      (any($known[]; quota_below_pool_floor(.)) | not) and
+      any($known[];
+        (.effectivePercentRemaining | type) == "number" and
+        .effectivePercentRemaining > 0));
+  def target_provider_rows($want):
+    provider_of($want) as $p |
+    [$snap.providers[]? | select(.provider == $p)];
   def missing_target($want):
+    ($want | split(":")) as $parts |
+    ($parts[0] // "") as $h |
+    if $h == "" or $h == "-" then false
+    else (target_provider_rows($want) | length) == 0 end;
+  def exhausted_target($want):
     ($want | split(":")) as $parts |
     ($parts[0] // "") as $h |
     (($parts[1:] | join(":")) | if . == "" then "default" else . end) as $model |
     if $h == "" or $h == "-" then false
     else
-      provider_of($want) as $p |
-      ([$snap.providers[]? | select(.provider == $p)]) as $rows |
-      ($rows | length) == 0 or (any($rows[]; usable_row(.; $model)) | not)
+      target_provider_rows($want) as $rows |
+      ($rows | length) > 0 and (any($rows[]; usable_row(.; $model)) | not)
     end;
+  def snapshot_stale:
+    (epoch(($snap.generatedAt // "") | tostring) as $g |
+      $g == null or ($now - $g) > (cfg_num("maxSnapshotAgeSeconds") // 900));
   def on_claude($from):
     $from == "claude" or ($from | startswith("claude:"));
   def classify:
@@ -395,6 +427,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     (if $unk then why_unknown else "ok" end) as $unk_why |
     reset_raw($sc) as $raw |
     if $unk then line($seat; $sc; $from; $from; "stay"; $unk_why; "true")
+    elif snapshot_stale then line($seat; $sc; $from; $from; "stay"; "stale-snapshot"; "true")
     elif client_blocks($seat; $want) then line($seat; $sc; $from; $from; "stay"; "client-seat"; "false")
     elif client_harness_blocks($seat; $from; $want) then
       line($seat; $sc; $from; $from; "stay"; "client-seat-harness"; "false")
@@ -405,9 +438,11 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     elif (dwell_ok | not) then line($seat; $sc; $from; $from; "stay"; "dwell"; "false")
     elif $sc == "claude-out" and $seat == "captain" and $want == "-" then
       line($seat; $sc; $from; $from; "stay"; "no-headroom-target"; "false")
+    elif $want == "-" then line($seat; $sc; $from; $from; "stay"; "no-target"; "false")
     elif $sc == "claude-out" and (on_claude($from) | not) then
       line($seat; $sc; $from; $from; "stay"; "not-on-claude"; "false")
     elif missing_target($want) then line($seat; $sc; $from; $from; "stay"; "missing-provider"; "true")
+    elif exhausted_target($want) then line($seat; $sc; $from; $from; "stay"; "exhausted-target"; "true")
     elif reset_unparsable($raw) then line($seat; $sc; $from; $from; "stay"; "unparsable-reset"; "true")
     elif reset_stay(epoch($raw); reset_runway($sc)) then
       line($seat; $sc; $from; $from; "stay"; "reset-soon"; "false")
@@ -488,6 +523,8 @@ if ! jq -e '
   (.minDwellSeconds | type) == "number" and .minDwellSeconds >= 0 and
   (.resetStaySeconds | type) == "number" and .resetStaySeconds >= 0 and
   ((has("setupSinceEpoch") | not) or ((.setupSinceEpoch | type) == "number")) and
+  ((has("maxSnapshotAgeSeconds") | not) or
+    ((.maxSnapshotAgeSeconds | type) == "number" and .maxSnapshotAgeSeconds >= 0)) and
   (.seats | type) == "object" and
   all(.seats[];
     type == "object" and
@@ -573,8 +610,12 @@ case "$NOW" in
     ;;
 esac
 
-jq -n -r --slurpfile cfgfile "$ALLOC_CONF" --slurpfile snapfile "$WORK" \
+OUT=
+if ! OUT=$(jq -n -r --slurpfile cfgfile "$ALLOC_CONF" --slurpfile snapfile "$WORK" \
   --slurpfile dispatchfile "$DISP_WORK" \
   --argjson now "$NOW" --arg project "${PROJECT:-}" \
   --arg reviewer "${REVIEWER:-}" --arg successor "${SUCCESSOR:-}" \
-  "$ALLOC_CLASSIFY_JQ" || die "classifier failed" 1
+  "$ALLOC_CLASSIFY_JQ" 2>/dev/null); then
+  die "classifier failed" 1
+fi
+[ -n "$OUT" ] && printf '%s\n' "$OUT"

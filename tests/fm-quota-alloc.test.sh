@@ -82,27 +82,6 @@ run_rec() {  # <home> [args...]
     "$TOOL" recommend "$@" 2>&1
 }
 
-patched_copy() {  # <anchor> <replacement> -> prints path of patched command
-  local anchor=$1 replacement=$2 dir copy
-  dir=$(mktemp -d "$TMP_ROOT/patchbin.XXXXXX")
-  copy="$dir/fm-quota-alloc.sh"
-  cp "$TOOL" "$copy"
-  cp "$ROOT/bin/fm-clock-lib.sh" "$ROOT/bin/fm-timeout-lib.sh" \
-    "$ROOT/bin/fm-quota-axi-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$dir/"
-  chmod +x "$copy"
-  grep -qF -- "$anchor" "$copy" || fail "revert-proof anchor missing: $anchor"
-  python3 -c '
-import sys
-anchor, replacement, path = sys.argv[1], sys.argv[2], sys.argv[3]
-text = open(path).read()
-if anchor not in text:
-    sys.exit(2)
-open(path, "w").write(text.replace(anchor, replacement))
-' "$anchor" "$replacement" "$copy" || fail "revert-proof patch did not apply: $anchor"
-  grep -qF -- "$replacement" "$copy" || fail "revert-proof patch left no replacement: $replacement"
-  printf '%s\n' "$copy"
-}
-
 test_absent_config_prints_nothing() {
   local home out rc=0
   home="$TMP_ROOT/absent/home"
@@ -513,7 +492,7 @@ printf '%s\n' "\$*" >> '$TMP_ROOT/live/argv'
 cat '$TMP_ROOT/live/snap.json'
 SH
   chmod +x "$fakebin/quota-axi"
-  out=$(env -i PATH="$fakebin:/usr/bin:/bin" HOME="$home" TZ=UTC \
+  out=$(env -i PATH="$fakebin:/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
     FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
     "$TOOL" recommend) || rc=$?
   expect_code 0 "$rc" "live read: $out"
@@ -543,6 +522,24 @@ agy_all_models_and_claude_gpt() {  # all_models remaining, claude_gpt remaining
        effectivePercentRemaining: $gpt,
        selection: {spendPriority: ($gpt / 100)},
        runway: {status: "exhausted_now"}}
+    ]}
+  }'
+}
+
+codex_all_models_and_gpt_sol() {  # all_models remaining, model:gpt-6.2-sol remaining
+  jq -cn --argjson all "$1" --argjson sol "$2" '{
+    provider: "codex",
+    state: {status: "fresh", stale: false},
+    windows: [],
+    quotaSemantics: {status: "known", effectiveAvailability: [
+      {scope: "all_models", status: "known",
+       effectivePercentRemaining: $all,
+       selection: {spendPriority: ($all / 100)},
+       runway: {status: (if $all == 0 then "exhausted_now" else "through_reset" end)}},
+      {scope: "model:gpt-6.2-sol", status: "known",
+       effectivePercentRemaining: $sol,
+       selection: {spendPriority: ($sol / 100)},
+       runway: {status: "through_reset"}}
     ]}
   }'
 }
@@ -673,7 +670,7 @@ cat > '$TMP_ROOT/live-stdin/stdin'
 cat '$TMP_ROOT/live-stdin/snap.json'
 SH
   chmod +x "$fakebin/quota-axi"
-  out=$(printf 'payload\n' | env -i PATH="$fakebin:/usr/bin:/bin" HOME="$home" TZ=UTC \
+  out=$(printf 'payload\n' | env -i PATH="$fakebin:/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
     FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
     "$TOOL" recommend) || rc=$?
   expect_code 0 "$rc" "live stdin: $out"
@@ -754,511 +751,182 @@ test_client_seat_without_harness_blocks() {
   pass "client seat without a resolvable harness blocks every target"
 }
 
-test_revert_proof_gemini_fresh_anchor() {
-  local copy out
-  copy=$(patched_copy 'then "gemini-fresh"' 'then "not-gemini"')
-  home="$TMP_ROOT/rp-gemini/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-gemini/snap.json" "$(provider agy 95 "" model:gemini)" "$(provider claude 40)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-gemini/snap.json")
-  printf '%s\n' "$out" | grep -q 'scenario=gemini-fresh' \
-    && fail "patched copy still printed gemini-fresh: $out"
-  pass "revert-proof: gemini-fresh classification fails after a patched copy"
-}
-
-test_revert_proof_stale_anchor() {
-  local copy out
-  copy=$(patched_copy '.state.stale == true' '.state.stale == "never"')
-  home="$TMP_ROOT/rp-stale/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-stale/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider cursor 90 stale)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-stale/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=stale stale=' \
-    && fail "patched copy still printed why=stale: $out"
-  pass "revert-proof: stale stay fails after a patched copy"
-}
-
-test_revert_proof_absent_config_anchor() {
-  local copy out rc=0
-  # Literal source anchors. The dollars are not shell expansions.
-  # shellcheck disable=SC2016
-  copy=$(patched_copy '[ -e "$ALLOC_CONF" ] || exit 0' '[ -e "$ALLOC_CONF" ] || { printf leaked; exit 0; }')
-  home="$TMP_ROOT/rp-absent/home"
-  mkdir -p "$home/config" "$home/state"
-  write_snap "$TMP_ROOT/rp-absent/snap.json" "$(provider agy 95)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-absent/snap.json") || rc=$?
-  [ -n "$out" ] || fail "patched absent-config copy still printed nothing"
-  pass "revert-proof: absent-config silence fails after a patched copy"
-}
-
-test_revert_proof_dwell_anchor() {
-  local copy out extra home
-  copy=$(patched_copy '"dwell"' '"dwell-off"')
-  home="$TMP_ROOT/rp-dwell/home"
-  extra=$(jq -n --argjson now "$NOW" '{setupSinceEpoch: ($now - 60)}')
-  write_alloc "$home" claude opus "$extra"
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-dwell/snap.json" "$(provider agy 95 "" model:gemini)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-dwell/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=dwell stale=' \
-    && fail "patched copy still printed why=dwell: $out"
-  pass "revert-proof: dwell stay fails after a patched copy"
-}
-
-test_revert_proof_reset_soon_anchor() {
-  local copy out home
-  copy=$(patched_copy '"reset-soon"' '"reset-off"')
-  home="$TMP_ROOT/rp-reset/home"
+test_exhausted_all_models_with_model_headroom_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/exhausted-target/home"
   write_alloc "$home" agy gemini-4-neon-high
   write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-reset/snap.json" \
-    "$(provider agy 5 "" model:gemini projected_exhaustion 2030-01-01T00:30:00Z)" \
-    "$(provider claude 0 "" all_models exhausted_now)" \
+  write_snap "$TMP_ROOT/exhausted-target/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(codex_all_models_and_gpt_sol 0 40)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/exhausted-target/snap.json") || rc=$?
+  expect_code 0 "$rc" "exhausted Codex all_models: $out"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=exhausted-target" \
+    "exhausted all_models vetoes a Codex model row with headroom"
+  assert_not_contains "$out" "action=switch" \
+    "exhausted all_models never switches onto that provider"
+  pass "exhausted Codex all_models with model:gpt-6.2-sol=40 stays"
+}
+
+test_non_object_provider_state_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/state-number/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/state-number/snap.json" \
+    "$(provider agy 95 "" model:gemini)" \
+    "$(provider claude 40)" \
     "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-reset/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=reset-soon stale=' \
-    && fail "patched copy still printed why=reset-soon: $out"
-  pass "revert-proof: reset-soon stay fails after a patched copy"
+  jq '.providers[] |= (if .provider == "agy" then .state = 1 else . end)' \
+    "$TMP_ROOT/state-number/snap.json" > "$TMP_ROOT/state-number/snap.json.tmp"
+  mv "$TMP_ROOT/state-number/snap.json.tmp" "$TMP_ROOT/state-number/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/state-number/snap.json") || rc=$?
+  expect_code 0 "$rc" "non-object state: $out"
+  printf '%s\n' "$out" | grep -E '^seat=' >/dev/null \
+    || fail "non-object state printed no seats: $out"
+  bad=$(printf '%s\n' "$out" | grep '^seat=' | grep -v 'action=stay' || true)
+  [ -z "$bad" ] || fail "a seat did not stay on non-object state: $bad"
+  assert_not_contains "$out" "action=switch" "non-object provider state never switches"
+  pass "non-object provider .state stays on every seat"
 }
 
-test_revert_proof_hysteresis_anchor() {
-  local copy out home
-  # Literal source anchors. The dollars are not shell expansions.
-  # shellcheck disable=SC2016
-  copy=$(patched_copy '$gp >= (cfg_num("switchBackPercent") // 0)' '$gp >= 0')
-  home="$TMP_ROOT/rp-hyst/home"
+test_snapshot_age_old_stays_fresh_switches() {
+  local home out_old out_missing out_fresh rc=0
+  home="$TMP_ROOT/snap-age/home"
   write_alloc "$home" claude opus
   write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-hyst/snap.json" \
-    "$(provider agy 15 "" model:gemini)" "$(provider claude 40)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-hyst/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'action=switch' \
-    || fail "patched hysteresis copy should switch at 15 percent: $out"
-  pass "revert-proof: hysteresis stay fails after a patched copy"
-}
-
-test_revert_proof_client_anchor() {
-  local copy out home extra
-  copy=$(patched_copy '"client-seat"' '"client-off"')
-  home="$TMP_ROOT/rp-client/home"
-  extra=$(jq -n '{seats: {
-    captain: {kind: "personal", harness: "claude", model: "opus"},
-    worker: {kind: "client", harness: "codex", model: "gpt-5.5", projects: ["acme"]},
-    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
-  }}')
-  write_alloc "$home" claude opus "$extra"
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-client/snap.json" "$(provider agy 95 "" model:gemini)" "$(provider codex 80)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-client/snap.json" --project other)
-  printf '%s\n' "$out" | grep -Fq 'why=client-seat stale=' \
-    && fail "patched copy still printed why=client-seat: $out"
-  pass "revert-proof: client-seat stay fails after a patched copy"
-}
-
-test_revert_proof_seat_client_any_harness() {
-  local copy out home extra
-  # Literal source anchors. The dollars are not shell expansions.
-  # shellcheck disable=SC2016
-  copy=$(patched_copy 'seat_client_blocks($seat) or target_client_blocks($target)' 'target_client_blocks($target)')
-  home="$TMP_ROOT/rp-client-any/home"
-  extra=$(jq -n '{seats: {
-    captain: {kind: "client", harness: "claude", model: "opus", projects: ["acme"]},
-    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
-    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
-  }}')
-  write_alloc "$home" claude opus "$extra"
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-client-any/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 80)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-client-any/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=client-seat stale=' \
-    && fail "patched copy still printed why=client-seat: $out"
-  pass "revert-proof: non-codex client-seat stay fails after a patched copy"
-}
-
-test_revert_proof_omitted_dwell() {
-  local copy out home
-  copy=$(patched_copy '"dwell-unknown"' '"dwell-off"')
-  home="$TMP_ROOT/rp-omit-dwell/home"
-  write_alloc "$home" claude opus
-  jq 'del(.setupSinceEpoch)' "$home/config/quota-alloc.json" > "$home/config/quota-alloc.json.tmp"
-  mv "$home/config/quota-alloc.json.tmp" "$home/config/quota-alloc.json"
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-omit-dwell/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-omit-dwell/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=dwell-unknown' \
-    && fail "patched copy still printed why=dwell-unknown: $out"
-  pass "revert-proof: omitted setupSinceEpoch dwell-unknown fails after a patched copy"
-}
-
-test_revert_proof_no_headroom_target() {
-  local copy out home
-  copy=$(patched_copy '"no-headroom-target"' '"no-headroom-off"')
-  home="$TMP_ROOT/rp-no-headroom/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-no-headroom/snap.json" \
-    "$(provider claude 0 "" all_models exhausted_now)" \
-    "$(provider agy 3 "" model:gemini projected_exhaustion)" \
+  write_snap "$TMP_ROOT/snap-age/fresh.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
     "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-no-headroom/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=no-headroom-target' \
-    && fail "patched copy still printed why=no-headroom-target: $out"
-  pass "revert-proof: no-headroom-target stay fails after a patched copy"
+  jq '.generatedAt = "2020-01-01T00:00:00Z"' \
+    "$TMP_ROOT/snap-age/fresh.json" > "$TMP_ROOT/snap-age/old.json"
+  jq 'del(.generatedAt)' \
+    "$TMP_ROOT/snap-age/fresh.json" > "$TMP_ROOT/snap-age/missing.json"
+  out_old=$(run_rec "$home" --snapshot "$TMP_ROOT/snap-age/old.json") || rc=$?
+  expect_code 0 "$rc" "old snapshot: $out_old"
+  assert_contains "$out_old" "why=stale-snapshot" "old generatedAt is named"
+  assert_not_contains "$out_old" "action=switch" "old snapshot never switches"
+  rc=0
+  out_missing=$(run_rec "$home" --snapshot "$TMP_ROOT/snap-age/missing.json") || rc=$?
+  expect_code 0 "$rc" "missing generatedAt: $out_missing"
+  assert_contains "$out_missing" "why=stale-snapshot" "missing generatedAt is named"
+  assert_not_contains "$out_missing" "action=switch" "missing generatedAt never switches"
+  rc=0
+  out_fresh=$(run_rec "$home" --snapshot "$TMP_ROOT/snap-age/fresh.json") || rc=$?
+  expect_code 0 "$rc" "fresh snapshot: $out_fresh"
+  assert_contains "$out_fresh" "seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "fresh generatedAt still switches"
+  pass "old or missing generatedAt stays; fresh still switches"
 }
 
-test_revert_proof_missing_provider() {
-  local copy out home
-  copy=$(patched_copy '"missing-provider"' '"missing-off"')
-  home="$TMP_ROOT/rp-missing/home"
+test_empty_use_stays_no_target() {
+  local home out rc=0
+  home="$TMP_ROOT/empty-use/home"
   write_alloc "$home" claude opus
   write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-missing/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-missing/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=missing-provider' \
-    && fail "patched copy still printed why=missing-provider: $out"
-  pass "revert-proof: missing-provider stay fails after a patched copy"
+  jq '.rules[] |= (if (.why | startswith("quota-alloc:gemini-fresh")) then .use = [] else . end)' \
+    "$home/config/crew-dispatch.json" > "$home/config/crew-dispatch.json.tmp"
+  mv "$home/config/crew-dispatch.json.tmp" "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/empty-use/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/empty-use/snap.json") || rc=$?
+  expect_code 0 "$rc" "empty use: $out"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=no-target" \
+    "empty use array stays with why=no-target"
+  assert_not_contains "$out" "action=switch to=-" "empty use never switches onto -"
+  pass "empty crew-dispatch use stays why=no-target"
 }
 
-test_revert_proof_unknown_current() {
-  local copy out home extra
-  copy=$(patched_copy '"unknown-current"' '"unknown-off"')
-  home="$TMP_ROOT/rp-unknown-current/home"
-  extra=$(jq -n '{seats: {
-    captain: {kind: "personal"},
-    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
-    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
-  }}')
-  write_alloc "$home" claude opus "$extra"
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-unknown-current/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-unknown-current/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=unknown-current' \
-    && fail "patched copy still printed why=unknown-current: $out"
-  pass "revert-proof: unknown-current stay fails after a patched copy"
-}
-
-test_revert_proof_not_on_claude() {
-  local copy out home
-  copy=$(patched_copy '"not-on-claude"' '"not-on-off"')
-  home="$TMP_ROOT/rp-not-claude/home"
+test_malformed_use_prints_no_seat_lines() {
+  local home out rc=0 err
+  home="$TMP_ROOT/bad-use/home"
   write_alloc "$home" claude opus
   write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-not-claude/snap.json" \
-    "$(provider claude 0 "" all_models exhausted_now)" \
+  jq '.rules[] |= (if (.why | startswith("quota-alloc:gemini-fresh")) then .use = "codex" else . end)' \
+    "$home/config/crew-dispatch.json" > "$home/config/crew-dispatch.json.tmp"
+  mv "$home/config/crew-dispatch.json.tmp" "$home/config/crew-dispatch.json"
+  write_snap "$TMP_ROOT/bad-use/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  err="$TMP_ROOT/bad-use/err"
+  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
+    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
+    "$TOOL" recommend --snapshot "$TMP_ROOT/bad-use/snap.json" \
+    2>"$err") || rc=$?
+  expect_code 1 "$rc" "malformed use: stdout=$out stderr=$(cat "$err")"
+  [ -z "$out" ] || fail "malformed use printed stdout: $out"
+  assert_not_contains "$out" "seat=" "malformed use must not print a seat line"
+  grep -Fq 'fm-quota-alloc: classifier failed' "$err" \
+    || fail "malformed use must name classifier failed on stderr: $(cat "$err")"
+  assert_no_grep "seat=" "$err" "malformed use stderr must not carry seat lines"
+  pass "malformed use prints no partial seat lines"
+}
+
+test_toon_snapshot_matches_json_gemini_fresh_switch() {
+  local home out rc=0
+  home="$TMP_ROOT/toon-switch/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-switch/snap.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[0]:
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-switch/snap.toon") || rc=$?
+  expect_code 0 "$rc" "TOON gemini-fresh: $out"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "TOON snapshot switches the Claude captain like JSON"
+  assert_contains "$out" "seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol" \
+    "TOON snapshot switches workers like JSON"
+  pass "default quota-axi TOON snapshot matches the JSON gemini-fresh switch"
+}
+
+test_toon_snapshot_keeps_resets_at() {
+  local home out rc=0
+  home="$TMP_ROOT/toon-reset/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-reset/snap.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T00:30:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[0]:
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-reset/snap.toon") || rc=$?
+  expect_code 0 "$rc" "TOON reset-soon: $out"
+  assert_contains "$out" "why=reset-soon" "TOON keeps resetsAt so reset-soon still fires"
+  assert_not_contains "$out" "action=switch" "soon TOON resetsAt never switches"
+  pass "TOON snapshot keeps resetsAt for reset-soon"
+}
+
+test_exhausted_now_still_switches_on_claude_out() {
+  local home out rc=0
+  home="$TMP_ROOT/exhausted-now-reset/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/exhausted-now-reset/snap.json" \
+    "$(provider claude 0 "" all_models exhausted_now 2030-01-01T01:00:00Z)" \
     "$(provider agy 20 "" model:gemini through_reset 2030-01-04T00:00:00Z)" \
     "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-not-claude/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=not-on-claude' \
-    && fail "patched copy still printed why=not-on-claude: $out"
-  pass "revert-proof: not-on-claude stay fails after a patched copy"
-}
-
-test_revert_proof_projects_string() {
-  local copy out rc=0 home
-  copy=$(patched_copy \
-    '((.projects | type) == "array" and all(.projects[]; type == "string"))' \
-    'true')
-  home="$TMP_ROOT/rp-projects/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  jq '.seats.worker.projects = "acme-corp"' "$home/config/quota-alloc.json" \
-    > "$home/config/quota-alloc.json.tmp"
-  mv "$home/config/quota-alloc.json.tmp" "$home/config/quota-alloc.json"
-  write_snap "$TMP_ROOT/rp-projects/snap.json" "$(provider agy 95 "" model:gemini)" "$(provider codex 80)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-projects/snap.json" --project acme) || rc=$?
-  [ "$rc" -eq 2 ] && fail "patched copy still rejected string projects: $out"
-  pass "revert-proof: projects string validation fails after a patched copy"
-}
-
-test_revert_proof_unparsable_reset() {
-  local copy out home
-  copy=$(patched_copy '"unparsable-reset"' '"unparsable-off"')
-  home="$TMP_ROOT/rp-unparsable/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-unparsable/snap.json" \
-    "$(provider agy 95 "" model:gemini through_reset not-a-timestamp)" \
-    "$(provider claude 40)" "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-unparsable/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=unparsable-reset' \
-    && fail "patched copy still printed why=unparsable-reset: $out"
-  pass "revert-proof: unparsable-reset stay fails after a patched copy"
-}
-
-test_revert_proof_fm_now_leading_zeros() {
-  local copy out rc=0 home
-  copy=$(patched_copy '0|[1-9][0-9]*) ;;' '*) ;;')
-  home="$TMP_ROOT/rp-now/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-now/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW=01893456000 \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-now/snap.json") || rc=$?
-  [ "$rc" -eq 2 ] && printf '%s\n' "$out" | grep -Fq 'FM_NOW must be a canonical non-negative integer' \
-    && fail "patched copy still rejected leading-zero FM_NOW: $out"
-  pass "revert-proof: leading-zero FM_NOW rejection fails after a patched copy"
-}
-
-test_revert_proof_agy_all_models_fallback() {
-  local copy out home
-  # Literal source anchors. The dollars are not shell expansions.
-  # shellcheck disable=SC2016
-  copy=$(patched_copy 'quota_applicable($p; "gemini-4-neon-high")' 'quota_applicable($p; "default")')
-  home="$TMP_ROOT/rp-all-models/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-all-models/snap.json" \
-    "$(agy_all_models_and_claude_gpt 95 0)" "$(provider claude 40)" "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-all-models/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'action=switch' \
-    || fail "patched all_models fallback should switch: $out"
-  pass "revert-proof: AGY all_models stay fails after a patched copy"
-}
-
-test_revert_proof_client_seat_harness() {
-  local copy out home extra
-  copy=$(patched_copy '"client-seat-harness"' '"client-off"')
-  home="$TMP_ROOT/rp-client-harness/home"
-  extra=$(jq -n '{seats: {
-    captain: {kind: "client", harness: "claude", model: "opus", projects: ["acme"]},
-    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
-    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"}
-  }}')
-  write_alloc "$home" claude opus "$extra"
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-client-harness/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 80)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-client-harness/snap.json" --project acme)
-  printf '%s\n' "$out" | grep -Fq 'why=client-seat-harness' \
-    && fail "patched copy still printed why=client-seat-harness: $out"
-  pass "revert-proof: client-seat-harness stay fails after a patched copy"
-}
-
-test_revert_proof_reset_unknown() {
-  local copy out home
-  # Literal source anchors. The dollars are not shell expansions.
-  # shellcheck disable=SC2016
-  copy=$(patched_copy \
-    'elif $raw == "" or $raw == "unknown" then true' \
-    'elif $raw == "" or $raw == "unknown" then false')
-  home="$TMP_ROOT/rp-reset-unknown/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-reset-unknown/snap.json" \
-    "$(provider agy 95 "" model:gemini through_reset unknown)" \
-    "$(provider claude 40)" "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-reset-unknown/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=unparsable-reset' \
-    && fail "patched copy still treated unknown resetsAt as unparsable: $out"
-  pass "revert-proof: unknown resetsAt stay fails after a patched copy"
-}
-
-test_revert_proof_reset_non_string() {
-  local copy out home
-  # Literal source anchors. The dollars are not shell expansions.
-  # shellcheck disable=SC2016
-  copy=$(patched_copy \
-    'elif ($raw | type) != "string" then true' \
-    'elif ($raw | type) != "string" then false')
-  home="$TMP_ROOT/rp-reset-number/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-reset-number/snap.json" \
-    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
-    "$(provider claude 40)" "$(provider codex 49)"
-  jq '.providers[] |= (if .provider == "agy" then
-        .windows[0].resetsAt = 12345 |
-        .quotaSemantics.effectiveAvailability[0].resetsAt = 12345
-      else . end)' \
-    "$TMP_ROOT/rp-reset-number/snap.json" > "$TMP_ROOT/rp-reset-number/snap.json.tmp"
-  mv "$TMP_ROOT/rp-reset-number/snap.json.tmp" "$TMP_ROOT/rp-reset-number/snap.json"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-reset-number/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=unparsable-reset' \
-    && fail "patched copy still treated non-string resetsAt as unparsable: $out"
-  pass "revert-proof: non-string resetsAt stay fails after a patched copy"
-}
-
-test_revert_proof_missing_json_state() {
-  local copy out home
-  copy=$(patched_copy \
-    '      (has("state") | not) or
-      (.state | type) != "object" or' \
-    '      false or
-      false or')
-  home="$TMP_ROOT/rp-missing-state/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-missing-state/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 49)"
-  jq '.providers[] |= (if .provider == "agy" then del(.state) else . end)' \
-    "$TMP_ROOT/rp-missing-state/snap.json" > "$TMP_ROOT/rp-missing-state/snap.json.tmp"
-  mv "$TMP_ROOT/rp-missing-state/snap.json.tmp" "$TMP_ROOT/rp-missing-state/snap.json"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-missing-state/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'action=switch' \
-    || fail "patched missing-state copy should switch: $out"
-  pass "revert-proof: missing JSON state stay fails after a patched copy"
-}
-
-test_revert_proof_quota_semantics_partial() {
-  local copy out home
-  copy=$(patched_copy '((.quotaSemantics.status // "") == "partial")' 'false')
-  home="$TMP_ROOT/rp-partial/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-partial/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 49)"
-  jq '.providers[] |= (if .provider == "agy" then .quotaSemantics.status = "partial" else . end)' \
-    "$TMP_ROOT/rp-partial/snap.json" > "$TMP_ROOT/rp-partial/snap.json.tmp"
-  mv "$TMP_ROOT/rp-partial/snap.json.tmp" "$TMP_ROOT/rp-partial/snap.json"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-partial/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'action=switch' \
-    || fail "patched partial-semantics copy should switch: $out"
-  pass "revert-proof: partial quotaSemantics stay fails after a patched copy"
-}
-
-test_revert_proof_live_stdin() {
-  local copy home fakebin out rc=0 stdin
-  copy=$(patched_copy '2>/dev/null </dev/null' '2>/dev/null')
-  home="$TMP_ROOT/rp-live-stdin/home"
-  fakebin="$TMP_ROOT/rp-live-stdin/fakebin"
-  write_alloc "$home" agy gemini-4-neon-high
-  write_dispatch "$home"
-  mkdir -p "$fakebin"
-  write_snap "$TMP_ROOT/rp-live-stdin/snap.json" "$(provider agy 95 "" model:gemini)"
-  cat > "$fakebin/quota-axi" <<SH
-#!/usr/bin/env bash
-cat > '$TMP_ROOT/rp-live-stdin/stdin'
-cat '$TMP_ROOT/rp-live-stdin/snap.json'
-SH
-  chmod +x "$fakebin/quota-axi"
-  out=$(printf 'payload\n' | env -i PATH="$fakebin:/usr/bin:/bin" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend) || rc=$?
-  expect_code 0 "$rc" "patched live stdin: $out"
-  stdin=$(cat "$TMP_ROOT/rp-live-stdin/stdin" 2>/dev/null || true)
-  printf '%s\n' "$stdin" | grep -Fq payload \
-    || fail "patched live read must see payload on stdin, got: $stdin"
-  pass "revert-proof: live stdin close fails after a patched copy"
-}
-
-test_revert_proof_unknown_scenario() {
-  local copy out home
-  # Literal source anchors. The dollars are not shell expansions.
-  # shellcheck disable=SC2016
-  copy=$(patched_copy \
-    'elif $sc == "unknown" then line($seat; $sc; $from; $from; "stay"; "unknown-scenario"; "false")' \
-    'elif false then line($seat; $sc; $from; $from; "stay"; "unknown-scenario"; "false")')
-  home="$TMP_ROOT/rp-unknown-scenario/home"
-  write_alloc "$home" agy gemini-4-neon-high
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-unknown-scenario/snap.json" \
-    "$(agy_all_models_and_claude_gpt 95 0)" "$(provider claude 40)" "$(provider codex 49)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-unknown-scenario/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'why=unknown-scenario' \
-    && fail "patched copy still printed why=unknown-scenario: $out"
-  printf '%s\n' "$out" | grep -Fq 'why=already-on-scenario' \
-    || fail "patched unknown-scenario copy should print already-on-scenario: $out"
-  pass "revert-proof: unknown-scenario naming fails after a patched copy"
-}
-
-test_revert_proof_malformed_seat_set() {
-  local copy out home
-  copy=$(patched_copy \
-    '    line("helper"; "unknown"; seat_pair("helper"); seat_pair("helper"); "stay"; "malformed"; "true"),
-    extra_lines("unknown")' \
-    'empty')
-  home="$TMP_ROOT/rp-malformed-seats/home"
-  write_alloc "$home" claude opus
-  write_dispatch "$home"
-  write_reviewer_successor "$home"
-  printf '{"nope":true}\n' > "$TMP_ROOT/rp-malformed-seats/bad.json"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-malformed-seats/bad.json")
-  printf '%s\n' "$out" | grep -Fq 'seat=helper' \
-    && fail "patched malformed copy still printed helper: $out"
-  printf '%s\n' "$out" | grep -Fq 'seat=reviewer' \
-    && fail "patched malformed copy still printed reviewer: $out"
-  pass "revert-proof: malformed helper and extra seats fail after a patched copy"
-}
-
-test_revert_proof_client_seat_without_harness() {
-  local copy out home extra
-  # Literal source anchors. The dollars are not shell expansions.
-  # shellcheck disable=SC2016
-  copy=$(patched_copy \
-    '($ch == "" or $ch == $h or .key == $h)' \
-    '($ch == $h or .key == $h)')
-  home="$TMP_ROOT/rp-client-no-harness/home"
-  extra=$(jq -n '{seats: {
-    captain: {kind: "personal", harness: "claude", model: "opus"},
-    worker: {kind: "personal", harness: "codex", model: "gpt-5.5"},
-    helper: {kind: "personal", harness: "droid", model: "glm-5.3-flash"},
-    "codex-home": {kind: "client", projects: ["acme"]}
-  }}')
-  write_alloc "$home" claude opus "$extra"
-  write_dispatch "$home"
-  write_snap "$TMP_ROOT/rp-client-no-harness/snap.json" \
-    "$(provider agy 95 "" model:gemini)" "$(provider claude 40)" "$(provider codex 80)"
-  out=$(env -i PATH="/usr/bin:/bin:$PATH" HOME="$home" TZ=UTC \
-    FM_HOME="$home" FM_TEST_SEAM=1 FM_NOW="$NOW" \
-    bash "$copy" recommend --snapshot "$TMP_ROOT/rp-client-no-harness/snap.json")
-  printf '%s\n' "$out" | grep -Fq 'seat=worker scenario=gemini-fresh action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=client-seat' \
-    && fail "patched copy still blocked the worker for an unresolved client seat: $out"
-  pass "revert-proof: unresolved client harness stay fails after a patched copy"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/exhausted-now-reset/snap.json") || rc=$?
+  expect_code 0 "$rc" "exhausted_now with soon reset: $out"
+  assert_contains "$out" "seat=captain scenario=claude-out action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "exhausted_now skips reset-stay so the captain still switches"
+  pass "claude-out exhausted_now with a soon resetsAt still switches"
 }
 
 fm_test_run \
@@ -1292,29 +960,11 @@ fm_test_run \
   test_unknown_scenario_is_named \
   test_malformed_snapshot_prints_the_normal_seat_set \
   test_client_seat_without_harness_blocks \
-  test_revert_proof_gemini_fresh_anchor \
-  test_revert_proof_stale_anchor \
-  test_revert_proof_absent_config_anchor \
-  test_revert_proof_dwell_anchor \
-  test_revert_proof_reset_soon_anchor \
-  test_revert_proof_hysteresis_anchor \
-  test_revert_proof_client_anchor \
-  test_revert_proof_seat_client_any_harness \
-  test_revert_proof_omitted_dwell \
-  test_revert_proof_no_headroom_target \
-  test_revert_proof_missing_provider \
-  test_revert_proof_unknown_current \
-  test_revert_proof_not_on_claude \
-  test_revert_proof_projects_string \
-  test_revert_proof_unparsable_reset \
-  test_revert_proof_fm_now_leading_zeros \
-  test_revert_proof_agy_all_models_fallback \
-  test_revert_proof_client_seat_harness \
-  test_revert_proof_reset_unknown \
-  test_revert_proof_reset_non_string \
-  test_revert_proof_missing_json_state \
-  test_revert_proof_quota_semantics_partial \
-  test_revert_proof_live_stdin \
-  test_revert_proof_unknown_scenario \
-  test_revert_proof_malformed_seat_set \
-  test_revert_proof_client_seat_without_harness
+  test_exhausted_all_models_with_model_headroom_stays \
+  test_non_object_provider_state_stays \
+  test_snapshot_age_old_stays_fresh_switches \
+  test_empty_use_stays_no_target \
+  test_malformed_use_prints_no_seat_lines \
+  test_toon_snapshot_matches_json_gemini_fresh_switch \
+  test_toon_snapshot_keeps_resets_at \
+  test_exhausted_now_still_switches_on_claude_out

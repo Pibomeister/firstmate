@@ -3171,6 +3171,7 @@ It does not edit them.
 | `minDwellSeconds` | Stay while the current setup is younger than this, measured from `setupSinceEpoch`. |
 | `resetStaySeconds` | Stay instead of switching when the limiting window resets within this many seconds and is not exhausted now. This bound applies to every switch. |
 | `setupSinceEpoch` | Optional Unix epoch when the current setup started. Omit it to treat dwell as unknown. Any would-be switch stays with `why=dwell-unknown`, and the command still prints lines. |
+| `maxSnapshotAgeSeconds` | Optional max age of the snapshot `generatedAt`. Omit it to use 900. Missing, unparsable, or older `generatedAt` stays. |
 | `seats` | Captain-authored map. `kind` is `personal` or `client`. Optional `harness` and `model` are the current setup `from` values. A `client` seat requires `harness` (or a map key that is itself a harness name). A `client` seat may list `projects` it may run. |
 
 `switchAwayPercent` and `switchBackPercent` are percents from 0 to 100, and the away value must be less than the back value.
@@ -3178,33 +3179,11 @@ That gap is the hysteresis band.
 A remaining value inside the band does not flip either way.
 Optional `harness` and `model` values must be strings.
 A `kind=client` seat requires a resolvable `harness`: the `harness` field, else a map key that is a harness name.
-Without one, recommend prints `warn seat=<key> why=client-seat-no-harness` and treats that seat as matching every target harness.
 Optional `seats.*.projects` must be an array of strings.
 A string there is invalid config.
 
-The first worked case is FM-GEMINI-1224.
-`gemini-fresh` means a fresh AGY Gemini row at or above `switchBackPercent`.
-Captains on that scenario use AGY `gemini-4-neon-high`.
-Workers use Codex `gpt-6.2-sol`, then Droid.
-Helper uses Droid `glm-5.3-flash`.
-Droid remains crew and scout only.
-`claude-out` means every Claude row's `all_models` remaining is 0 or `exhausted_now` on fresh data, and `gemini-fresh` did not match.
-On `claude-out`, recommend the captain to AGY only when Gemini remaining is above `switchAwayPercent`.
-Otherwise the captain stays with `why=no-headroom-target`.
-A `claude-out` switch is only for a seat currently on Claude.
-
-A `kind=client` captain, worker, or helper stays with `why=client-seat` unless `recommend --project <id>` names one of that seat's `projects`, on every harness.
-A matching `--project` still stays with `why=client-seat-harness` when the target harness differs from that seat's current harness.
-A recommended target whose harness matches a `kind=client` seat is blocked the same way.
-The command never infers client status from a path, a pane, or `/status`.
-Untagged Codex stays personal.
-
-Stale or unknown data means `action=stay`.
-That includes `state.stale`, a missing JSON `.state`, `quotaSemantics.status` of `partial`, a `state.status` other than `fresh`, attention kinds `stale`, `headroom_unknown`, or `auth_required`, a `keychain_prompt_required` detail, a missing provider row, a malformed snapshot, `from=-`, an unparsable limiting `resetsAt` including the string `unknown` or a non-string, and `why=unknown-scenario` when no allowance matches.
-`gemini-fresh` and the claude-out AGY headroom check use Gemini-scoped AGY rows only, not `all_models`.
-A switch target needs a known, fresh, non-exhausted provider row, or the seat stays with `why=missing-provider`.
-Reset-soon uses Claude `resetsAt` on `claude-out` and AGY Gemini `resetsAt` on `gemini-fresh`.
-Production reads use `quota-axi --json --no-credential-refresh` and never `--allow-keychain-prompt`.
+The classifier, scenario table, stay-on-unknown list, client-seat rules, and live-read flags are owned by the `bin/fm-quota-alloc.sh` header.
+Stale or unknown data means stay.
 
 Run `FM_HOME=<home> bin/fm-quota-alloc.sh recommend` or pass `--snapshot FILE` with a captured quota-axi TOON or JSON document.
 
