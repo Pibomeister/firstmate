@@ -200,6 +200,8 @@ grep -q ' show ' "$ORCA_LOG" && fail "an all-items bot mismatch still read an it
 OTHERNAME=$(variant othername)
 list_page "[$ITEM13,$ITEM21]" null "$BOT_ID" "Renamed Bot" > "$OTHERNAME/list.first.json"
 ALLOW_ORCA=1 refused "the listed bot name differs" "Orca listed a different bot" "$OTHERNAME" plan --bot "Test Bot" --policy "$P_TWO"
+ALLOW_ORCA=1 refused "all-items: the listed bot name differs" "Orca listed a different bot" "$OTHERNAME" plan --bot "Test Bot" --policy "$P_FULL"
+grep -q ' show ' "$ORCA_LOG" && fail "an all-items bot-name mismatch still read an item"
 pass "the policy binds host and bot in both modes and a mismatch is rejected before rendering"
 
 # --- AC-4: the title+status-only contract, byte for byte --------------------------
@@ -291,6 +293,15 @@ assert_contains "$full" "PR: 1 linked. Head: unknown. Checks: unknown." "PR head
 for word in success succeeded green passing; do assert_not_contains "$full" "$word" "evidence lines"; done
 pass "a completed dispatch and an Orca check rollup never print as a green outcome"
 
+NOSTATE=$(variant nostate)
+ITEM13N=$(jq -c '.links[1].state = null' <<<"$ITEM13")
+list_page "[$ITEM13N,$ITEM21]" '"c2"' > "$NOSTATE/list.first.json"
+show_page "$ITEM13N" "$EVENTS13_P1" '"e50"' > "$NOSTATE/show.13.first.json"
+show_page "$ITEM13N" "$EVENTS13_P2" null > "$NOSTATE/show.13.e50.json"
+out=$(preview "$NOSTATE" plan --bot "Test Bot" --policy "$P_TWO" --now "$NOW") || fail "stateless-worker preview failed"
+assert_contains "$out" "Work: 2 workers linked (states: completed, unknown). Outcome: unknown." "a linked worker with no state prints unknown"
+pass "a linked worker whose state Orca does not report prints as unknown"
+
 P_REC=$(policy rec 'mode = allowlist
 items = th.u-13
 fields = recommended')
@@ -328,6 +339,17 @@ out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$(policy deny6 'mode = all
 fields = recommended
 deny = ^2$')" --now "$NOW") || fail "recommended deny preview failed"
 assert_contains "$out" "withheld: th.u-13 (deny pattern 1 matched field recommended)" "an allowed recommended option number is inspected"
+# Each allowed free-text field is inspected: one pattern per field, each
+# matching text only that field carries.
+for pair in "wait_note:WAIT-NOTE:th.u-21" "done_means:DONE-MEANS-TEXT 21:th.u-21" "question:which region:th.u-13" "options:No hold:th.u-13"; do
+  field=${pair%%:*}; rest=${pair#*:}; pattern=${rest%%:*}; key=${rest#*:}
+  out=$(preview "$MAIN" plan --bot "Test Bot" --policy "$(policy "deny-$field" "mode = all
+fields = $field
+deny = $pattern")" --now "$NOW") || fail "$field deny preview failed"
+  assert_contains "$out" "withheld: $key (deny pattern 1 matched field $field)" "an allowed $field is inspected"
+  assert_not_contains "$out" "item $key" "$field deny"
+  assert_not_contains "$out" "$pattern" "$field deny diagnostics"
+done
 refused "invalid deny pattern" "deny pattern is not a valid regular expression" "$MAIN" plan --bot "Test Bot" --policy "$(policy deny3 'mode = all
 fields = title
 deny = (unclosed')"
