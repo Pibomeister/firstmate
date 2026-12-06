@@ -10,9 +10,9 @@
 # WHY. A session that sits idle past its prompt-cache lifetime re-writes its
 # whole context at the cache-write price on the next turn. Compacting while the
 # cache is still warm reads the old context at the read price, so the next turn
-# writes only the summary. Reach is Claude only: the Stop park tick, that host's
-# engine conversation, and bin/fm-warm-compact.sh against a Claude captain or
-# Claude second-mate run as lock owner or watcher. Idle compaction never queues.
+# writes only the summary. Reach is Claude only: the Stop park tick and that
+# host's engine conversation. bin/fm-warm-compact.sh can check or dry-run; no
+# production caller runs it as lock owner or watcher. Idle compaction never queues.
 # Anything that would queue it means the session is not idle.
 #
 # THE GATE (config/warm-compact). Absent means off. A present file enables it;
@@ -42,22 +42,22 @@
 # first guard; the actions below act only on "due".
 #
 # PRE-SEND RECHECKS, immediately before acting: the same turn is complete
-# (agent idle), nothing is queued (composer empty), the launched Claude
-# account still matches the home pin, no open dispatch-log goal is waiting
-# (received or queued), and auto-compact is not reported disabled. A busy,
+# (agent idle), nothing is queued (composer empty), no open dispatch-log goal
+# is waiting (received or queued), and auto-compact is not off. A busy,
 # unknown, or pending composer never types and never queues. An unknown
-# harness, or a --harness that disagrees with the lock, is blocked. In-flight
-# ships and scouts in their own copies are not a block: they do not share this
+# harness, or a --harness that disagrees with the lock, is blocked. A known
+# non-Claude lock holder is not due (reason=harness). In-flight ships and
+# scouts in their own copies are not a block: they do not share this
 # conversation. Native compact targets live conversation context only, never
 # durable memory files.
 #
 # THE PRIMARY. Native compact is Claude only. It types /compact through the
 # backend's verified submit primitive (fm_backend_send_text_submit, the one
-# the away-mode daemon injects through). The public command authorizes the
-# caller as lock owner or watcher first. An unknown harness (no lock, or a
-# lock pid that is not a verified harness) is blocked. It never uses raw pane
-# send-text or send-keys. One attempt is recorded per idle episode, keyed on
-# the transcript's last timestamp.
+# the away-mode daemon injects through). Production acting is the Stop park
+# tick. The public command, if run as lock owner or watcher, authorizes first.
+# An unknown harness (no lock, or a lock pid that is not a verified harness)
+# is blocked. It never uses raw pane send-text or send-keys. One attempt is
+# recorded per idle episode, keyed on the transcript's last timestamp.
 #
 # THE ENGINE. fm_warm_compact_engine resumes the engine conversation with
 # /compact as a bounded headless turn (fm_supervision_engine_turn).
@@ -183,58 +183,6 @@ fm_warm_compact_idle_seconds() {
   printf '%s\n' "$age"
 }
 
-# fm_warm_compact_launched_account <transcript>: print ordinary or the Claude
-# config root that holds this transcript. Fail when that root cannot be read.
-fm_warm_compact_launched_account() {
-  local transcript=$1 root root_real home_claude
-  [ -n "$transcript" ] || return 1
-  case "$transcript" in
-    */projects/*) ;;
-    *) return 1 ;;
-  esac
-  root=${transcript%/projects/*}
-  [ -n "$root" ] || return 1
-  root_real=$(cd -P -- "$root" 2>/dev/null && pwd -P) || return 1
-  home_claude=$(cd -P -- "${HOME:-}/.claude" 2>/dev/null && pwd -P) || home_claude=
-  if [ -n "$home_claude" ] && [ "$root_real" = "$home_claude" ]; then
-    printf 'ordinary\n'
-  else
-    printf '%s\n' "$root"
-  fi
-}
-
-# fm_warm_compact_account_match <config-dir> [transcript]: print
-# match|mismatch|unreadable|unknown. A transcript that is not a Claude
-# projects path skips the pin. No pin is a match. The launched account is
-# the transcript's Claude root, not the invoking shell's CLAUDE_CONFIG_DIR.
-# Unknown launched account on a Claude transcript is unknown, never match.
-fm_warm_compact_account_match() {
-  local file=$1/claude-account transcript=${2:-} pin launched
-  case "$transcript" in
-    */projects/*)
-      launched=$(fm_warm_compact_launched_account "$transcript") || { printf 'unknown\n'; return 0; }
-      ;;
-    *)
-      printf 'match\n'
-      return 0
-      ;;
-  esac
-  [ -e "$file" ] || { printf 'match\n'; return 0; }
-  [ -f "$file" ] && [ -r "$file" ] || { printf 'unreadable\n'; return 0; }
-  IFS= read -r pin < "$file" || true
-  pin=${pin%$'\r'}
-  case "$pin" in
-    '' | *[[:cntrl:]]*) printf 'unreadable\n'; return 0 ;;
-    ordinary | /*) ;;
-    *) printf 'unreadable\n'; return 0 ;;
-  esac
-  if [ "$pin" = "$launched" ]; then
-    printf 'match\n'
-  else
-    printf 'mismatch\n'
-  fi
-}
-
 # fm_warm_compact_dispatches_open <state-dir>: print 1 when dispatch-log.tsv
 # has a goal whose latest state is received or queued, else 0. A missing log
 # is 0, not unknown. Delegates to bin/fm-dispatch-log.sh open.
@@ -330,18 +278,17 @@ fm_warm_compact_action() {
 
 # fm_warm_compact_decide <enabled 0|1> <idle> <tokens> <compacted 0|1>
 #   <idle-min> <deadline> <tokens-min>
-#   <busy> <composer> <account> <dispatches 0|1> <auto-compact>
+#   <busy> <composer> <dispatches 0|1> <auto-compact>
 # prints <decision>\t<reason> where decision is due|not-due|blocked.
 # Unknown or unreadable idle or tokens are not due. A disabled auto-compact
 # value, any auto-compact other than on or off, a non-idle agent, a non-empty
-# composer, an account mismatch, an unreadable pin, an unknown launched
-# account, or an open dispatch is blocked.
+# composer, or an open dispatch is blocked.
 # There is no workspace-asleep source in this repo, so that ADE recheck is
 # not a guard here.
 fm_warm_compact_decide() {
   local enabled=$1 idle=$2 tokens=$3 compacted=$4
   local idle_min=$5 deadline=$6 tokens_min=$7
-  local busy=$8 composer=$9 account=${10} dispatches=${11} auto=${12}
+  local busy=$8 composer=$9 dispatches=${10} auto=${11}
   if [ "$enabled" != 1 ]; then
     printf 'not-due\toff\n'
     return 0
@@ -401,14 +348,6 @@ fm_warm_compact_decide() {
     printf 'blocked\tcomposer\n'
     return 0
   fi
-  if [ "$account" = unknown ]; then
-    printf 'blocked\taccount-unknown\n'
-    return 0
-  fi
-  if [ "$account" != match ]; then
-    printf 'blocked\taccount\n'
-    return 0
-  fi
   if [ "$dispatches" != 0 ]; then
     printf 'blocked\tdispatches\n'
     return 0
@@ -424,7 +363,7 @@ fm_warm_compact_verdict() {
   fm_warm_compact_config "$config" || { printf 'off\n'; return 0; }
   pair=$(fm_warm_compact_decide 1 "$idle" "$tokens" "$compacted" \
     "$FM_WARM_COMPACT_IDLE" "$FM_WARM_COMPACT_DEADLINE" "$FM_WARM_COMPACT_MIN" \
-    idle empty match 0 "${FM_WARM_COMPACT_AUTO:-on}")
+    idle empty 0 "${FM_WARM_COMPACT_AUTO:-on}")
   decision=${pair%%$'\t'*}
   reason=${pair#*$'\t'}
   if [ "$decision" = due ]; then
@@ -485,9 +424,10 @@ fm_warm_compact_actor_authorized() {
 }
 
 # fm_warm_compact_act_lock <state-dir>: mkdir-exclusive lock around one act.
-# A stale lock whose pid is not alive is taken over.
+# A lock whose pid is not alive is taken over at once. An empty or unreadable
+# pid is taken over only when the lock directory is older than a few seconds.
 fm_warm_compact_act_lock() {
-  local dir=$1/.warm-compact-act.lock pid
+  local dir=$1/.warm-compact-act.lock pid mtime now
   [ -n "$1" ] && [ "$1" != /nonexistent ] || return 1
   mkdir -p "$1" || return 1
   if mkdir "$dir" 2>/dev/null; then
@@ -496,7 +436,14 @@ fm_warm_compact_act_lock() {
   fi
   pid=$(cat "$dir/pid" 2>/dev/null || true)
   case "$pid" in
-    '' | *[!0-9]*) ;;
+    '' | *[!0-9]*)
+      mtime=$(stat -c %Y "$dir" 2>/dev/null || stat -f %m "$dir" 2>/dev/null) || return 1
+      now=$(date +%s)
+      case "$mtime" in '' | *[!0-9]*) return 1 ;; esac
+      if [ "$((now - mtime))" -lt 5 ]; then
+        return 1
+      fi
+      ;;
     *)
       if kill -0 "$pid" 2>/dev/null; then
         return 1
@@ -515,11 +462,18 @@ fm_warm_compact_act_unlock() {
 }
 
 # fm_warm_compact_run_compact <backend> <target> <state-dir> <stamp>
-# prints sent|failed|locked. Marks the episode on sent or failed.
+# prints sent|failed|locked|episode. Marks the episode on sent or failed.
+# Rechecks the episode mark after taking the lock so a concurrent winner is
+# not followed by a second /compact.
 fm_warm_compact_run_compact() {
   local backend=$1 target=$2 state=$3 stamp=$4 result
   if ! fm_warm_compact_act_lock "$state"; then
     printf 'locked\n'
+    return 0
+  fi
+  if [ -n "$stamp" ] && fm_warm_compact_episode_done "$state" "$stamp"; then
+    fm_warm_compact_act_unlock "$state"
+    printf 'episode\n'
     return 0
   fi
   if [ "$(fm_backend_send_text_submit "$backend" "$target" /compact 3 0.4 0.4 2>/dev/null)" = empty ]; then
@@ -534,17 +488,15 @@ fm_warm_compact_run_compact() {
 
 # fm_warm_compact_recheck <backend> <target> <config-dir> <state-dir> <harness> <transcript>
 # prints the first blocked reason after a due verdict, or due when every
-# pre-send guard still holds. Call immediately before acting. harness is
-# accepted for caller compatibility and is not used for the account pin.
+# pre-send guard still holds. Call immediately before acting.
 fm_warm_compact_recheck() {
-  local backend=$1 target=$2 config=$3 state=$4 transcript=${6:-}
-  local busy composer account dispatches auto pair decision reason
+  local backend=$1 target=$2 state=$4
+  local busy composer dispatches auto pair decision reason
   busy=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || printf unknown)
   composer=$(fm_backend_composer_state "$backend" "$target" 2>/dev/null || printf unknown)
-  account=$(fm_warm_compact_account_match "$config" "$transcript")
   dispatches=$(fm_warm_compact_dispatches_open "$state")
   auto=${FM_WARM_COMPACT_AUTO:-on}
-  pair=$(fm_warm_compact_decide 1 1 1 0 0 2 1 "$busy" "$composer" "$account" "$dispatches" "$auto")
+  pair=$(fm_warm_compact_decide 1 1 1 0 0 2 1 "$busy" "$composer" "$dispatches" "$auto")
   decision=${pair%%$'\t'*}
   reason=${pair#*$'\t'}
   if [ "$decision" = blocked ]; then
@@ -555,8 +507,8 @@ fm_warm_compact_recheck() {
 }
 
 # fm_warm_compact_primary <config-dir> <backend> <target> <idle-seconds> <transcript> <compacted 0|1> [harness] [host] [dry 0|1]
-# prints off|episode|stale|young|deadline|window|small|busy|composer|account|
-# account-unknown|dispatches|disabled|config|harness-unknown|sent|failed|dry-run.
+# prints off|episode|stale|young|deadline|window|small|busy|composer|
+# dispatches|disabled|config|harness-unknown|sent|failed|dry-run.
 # "sent" and "failed" mean an action was attempted, so this function marks the
 # episode. host defaults to captain. harness defaults to claude so existing
 # callers keep native /compact. The Stop park tick is the session itself and
@@ -588,10 +540,12 @@ fm_warm_compact_primary() {
   fi
   if [ "$dry" = 1 ]; then printf 'dry-run\n'; return 0; fi
   result=$(fm_warm_compact_run_compact "$backend" "$target" "$state" "$stamp")
-  if [ "$result" = locked ]; then
-    printf 'episode\n'
-    return 0
-  fi
+  case "$result" in
+    locked | episode)
+      printf 'episode\n'
+      return 0
+      ;;
+  esac
   printf '%s\n' "$result"
 }
 

@@ -472,11 +472,12 @@ The file is local to each home and is not inherited.
 `bin/fm-warm-compact.sh --dry-run` prints the decision and does not act.
 The supervision host reads the file at every park check, so creating or removing it needs no restart of that host.
 Reach is Claude only.
-Automatic compact runs for a Claude primary through the Stop park tick (`bin/fm-claude-stop-autoarm.sh`), and for that host's engine conversation.
-`bin/fm-warm-compact.sh` types `/compact` only against a Claude captain or Claude second-mate run, and only when the caller is the lock owner or its watcher.
+Today no production caller runs `bin/fm-warm-compact.sh` as lock owner or watcher.
+Acting happens on a Claude primary through the Stop park tick (`bin/fm-claude-stop-autoarm.sh`), and for that host's engine conversation.
 `--host secondmate` is refused unless this home is a marked second-mate home.
 `--host engine` is check-only: that command never types `/compact`.
 The public command finds a transcript only under `CLAUDE_CONFIG_DIR/projects`, so a non-Claude home is never due.
+A non-Claude lock holder with a leftover Claude transcript is not due (`harness`).
 
 The file may be empty or hold these lines, each optional:
 
@@ -506,15 +507,12 @@ A session is due when all of these hold:
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
-- Immediately before acting, the same turn is complete, the composer is empty, the launched Claude account still matches `config/claude-account`, no dispatch-log goal is still `received` or `queued`, and auto-compact is not `off`.
-  The launched account is the Claude config root that holds the session transcript, not the invoking shell's `CLAUDE_CONFIG_DIR`.
-  A Claude transcript (`*/projects/*`) always checks that pin.
-  When that root cannot be known, the check is blocked (`account-unknown`) rather than treated as a match.
+- Immediately before acting, the same turn is complete, the composer is empty, no dispatch-log goal is still `received` or `queued`, and auto-compact is not `off`.
   A missing lock, or a lock pid that is not a verified harness, is blocked (`harness-unknown`) and writes nothing.
   `--harness` fills in only when lock detection is unknown.
   A `--harness` that disagrees with the detected lock harness is blocked (`harness-mismatch`).
   A caller that is not the lock owner or its watcher is blocked (`unauthorized`): nothing is typed and the episode is not marked.
-  A busy agent, a non-empty composer, an unproven state, a mismatched or unreadable account pin, or an open dispatch is blocked.
+  A busy agent, a non-empty composer, an unproven state, or an open dispatch is blocked.
   Nothing is typed and nothing is queued.
   In-flight ships and scouts in their own copies are not a block.
 

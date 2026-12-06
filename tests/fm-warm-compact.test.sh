@@ -149,7 +149,7 @@ test_config_tunables() {
   pass 'config tunables'
 }
 
-decide() {  # enabled idle tokens compacted idle_min deadline tokens_min busy composer account dispatches auto
+decide() {  # enabled idle tokens compacted idle_min deadline tokens_min busy composer dispatches auto
   fm_warm_compact_decide "$@"
 }
 
@@ -167,8 +167,8 @@ test_empty_opt_in_uses_cache_ttl_defaults() {
 
 test_unreadable_idle_is_not_due() {
   reset
-  assert_equals $'not-due\tstale' "$(decide 1 '' 200000 0 3240 3480 200000 idle empty match 0 on)" 'empty idle is stale'
-  assert_equals $'not-due\tstale' "$(decide 1 abc 200000 0 3240 3480 200000 idle empty match 0 on)" 'non-numeric idle is stale'
+  assert_equals $'not-due\tstale' "$(decide 1 '' 200000 0 3240 3480 200000 idle empty 0 on)" 'empty idle is stale'
+  assert_equals $'not-due\tstale' "$(decide 1 abc 200000 0 3240 3480 200000 idle empty 0 on)" 'non-numeric idle is stale'
   assert_equals stale "$(fm_warm_compact_verdict "$CONFIG" '' 95010 0)" 'the verdict word for unreadable idle is stale'
   pass 'unreadable idle is not due'
 }
@@ -185,44 +185,30 @@ test_deadline_window_is_not_due() {
 
 test_busy_and_unknown_agent_are_blocked() {
   reset
-  assert_equals $'blocked\tbusy' "$(decide 1 3240 200000 0 3240 3480 200000 busy empty match 0 on)" 'a busy agent is blocked'
-  assert_equals $'blocked\tbusy' "$(decide 1 3240 200000 0 3240 3480 200000 unknown empty match 0 on)" 'an unknown agent state is blocked'
+  assert_equals $'blocked\tbusy' "$(decide 1 3240 200000 0 3240 3480 200000 busy empty 0 on)" 'a busy agent is blocked'
+  assert_equals $'blocked\tbusy' "$(decide 1 3240 200000 0 3240 3480 200000 unknown empty 0 on)" 'an unknown agent state is blocked'
   pass 'busy and unknown agent'
 }
 
 test_queued_composer_is_blocked() {
   reset
   for composer in pending pending-unproven unknown; do
-    assert_equals $'blocked\tcomposer' "$(decide 1 3240 200000 0 3240 3480 200000 idle "$composer" match 0 on)" "composer $composer is blocked"
+    assert_equals $'blocked\tcomposer' "$(decide 1 3240 200000 0 3240 3480 200000 idle "$composer" 0 on)" "composer $composer is blocked"
   done
   pass 'queued composer is blocked'
 }
 
-test_account_mismatch_and_unreadable_pin_are_blocked() {
+test_worker_pin_does_not_block_park_compact() {
   reset
-  assert_equals $'blocked\taccount' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty mismatch 0 on)" 'a mismatched account is blocked'
-  assert_equals $'blocked\taccount' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty unreadable 0 on)" 'an unreadable pin is blocked'
-  assert_equals $'blocked\taccount-unknown' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty unknown 0 on)" 'an unknown launched account is blocked'
-  acct=$TMP_ROOT/acct
-  mkdir -p "$acct/projects/p"
-  transcript "$acct/projects/p/s.jsonl" 100000 100000 0
-  printf '%s\n' "$acct" > "$CONFIG/claude-account"
-  CLAUDE_CONFIG_DIR=/tmp/cron-wrong
-  assert_equals match "$(fm_warm_compact_account_match "$CONFIG" "$acct/projects/p/s.jsonl")" 'the launched transcript root matches the pin'
   printf '%s\n' "$TMP_ROOT/other-acct" > "$CONFIG/claude-account"
-  assert_equals mismatch "$(fm_warm_compact_account_match "$CONFIG" "$acct/projects/p/s.jsonl")" 'a different launched root is a mismatch'
-  assert_equals match "$(fm_warm_compact_account_match "$CONFIG" "$TMP_ROOT/t.jsonl")" 'a non-Claude transcript skips the pin'
-  rm -f "$CONFIG/claude-account"
-  mkdir "$CONFIG/claude-account"
-  assert_equals unreadable "$(fm_warm_compact_account_match "$CONFIG" "$acct/projects/p/s.jsonl")" 'a pin that is not a file is unreadable'
-  rmdir "$CONFIG/claude-account"
-  unset CLAUDE_CONFIG_DIR
-  pass 'account match'
+  assert_equals sent "$(primary 2700 0)" 'a worker pin on a different account still compact on the park path'
+  assert_equals 'submit herdr sess:pane /compact' "$(cat "$CALLS")" 'the park path types /compact despite the worker pin'
+  pass 'worker pin does not block Stop-park compact'
 }
 
 test_open_dispatch_is_blocked() {
   reset
-  assert_equals $'blocked\tdispatches' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 1 on)" 'an open dispatch is blocked'
+  assert_equals $'blocked\tdispatches' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty 1 on)" 'an open dispatch is blocked'
   printf '2026-01-01T00:00:00Z\t1\treceived\tgoal-1\tsummary=ask\n' > "$STATE/dispatch-log.tsv"
   assert_equals 1 "$(fm_warm_compact_dispatches_open "$STATE")" 'a received goal is open'
   printf '2026-01-01T00:01:00Z\t2\tdispatched\tgoal-1\ttask=fm-1\n' >> "$STATE/dispatch-log.tsv"
@@ -241,13 +227,13 @@ test_inverted_window_is_not_due() {
   grep -q 'idle-seconds=3480' "$err" || fail "warn did not name idle-seconds: $(cat "$err")"
   grep -q 'deadline-seconds=3240' "$err" || fail "warn did not name deadline-seconds: $(cat "$err")"
   assert_equals window "$(fm_warm_compact_verdict "$CONFIG" 3300 200000 0 2>"$err")" 'an inverted window is not due'
-  assert_equals $'not-due\twindow' "$(decide 1 3300 200000 0 3480 3240 200000 idle empty match 0 on)" 'decide does not clamp an inverted window'
+  assert_equals $'not-due\twindow' "$(decide 1 3300 200000 0 3480 3240 200000 idle empty 0 on)" 'decide does not clamp an inverted window'
   pass 'inverted idle/deadline window'
 }
 
 test_disabled_auto_compact_is_blocked() {
   reset
-  assert_equals $'blocked\tdisabled' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 0 off)" 'auto-compact off is blocked'
+  assert_equals $'blocked\tdisabled' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty 0 off)" 'auto-compact off is blocked'
   printf 'auto-compact=off\nidle-seconds=60\nmin-context-tokens=1000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 1 1000 0
   assert_equals disabled "$(primary 60 0)" 'the primary does not type when auto-compact is off'
@@ -257,7 +243,7 @@ test_disabled_auto_compact_is_blocked() {
 
 test_opt_in_absent_decide_is_not_due() {
   reset
-  assert_equals $'not-due\toff' "$(decide 0 99999 999999 0 1 99999 1 idle empty match 0 on)" 'disabled gate is not due'
+  assert_equals $'not-due\toff' "$(decide 0 99999 999999 0 1 99999 1 idle empty 0 on)" 'disabled gate is not due'
   pass 'disabled gate'
 }
 
@@ -374,31 +360,51 @@ test_harness_flag_fills_in_only_when_unknown() {
   pass '--harness fills in only when detection is unknown'
 }
 
-test_claude_transcript_checks_the_account_pin() {
+test_act_lock_rechecks_episode_and_ages_empty_pid() {
   reset
-  acct=$TMP_ROOT/pin-acct
-  mkdir -p "$acct/projects/p"
+  transcript "$TMP_ROOT/t.jsonl" 10 90000 5000 2026-01-01T00:00:00Z
+  stamp=$(fm_warm_compact_last_stamp "$TMP_ROOT/t.jsonl")
+  fm_warm_compact_episode_mark "$STATE" "$stamp"
+  assert_equals episode "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$stamp")" \
+    'after the lock, a marked episode does not type'
+  assert_equals 0 "$(submits)" 'a post-lock episode recheck types nothing'
+  rm -f "$STATE/.warm-compact-episode"
+  mkdir "$STATE/.warm-compact-act.lock"
+  assert_equals episode "$(primary 2700 0)" 'a fresh empty-pid lock is not taken over'
+  assert_equals 0 "$(submits)" 'a young empty-pid lock types nothing'
+  python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-10; os.utime(p,(t,t))' \
+    "$STATE/.warm-compact-act.lock"
+  assert_equals sent "$(primary 2700 0)" 'an old empty-pid lock is taken over'
+  assert_equals 'submit herdr sess:pane /compact' "$(cat "$CALLS")" 'takeover of an old empty-pid lock types /compact'
+  : > "$CALLS"
+  rm -rf "$STATE/.warm-compact-act.lock" "$STATE/.warm-compact-episode"
+  mkdir "$STATE/.warm-compact-act.lock"
+  dead=65535
+  while kill -0 "$dead" 2>/dev/null; do
+    dead=$((dead - 1))
+    [ "$dead" -gt 2 ] || fail 'could not find a dead pid for lock takeover'
+  done
+  printf '%s\n' "$dead" > "$STATE/.warm-compact-act.lock/pid"
+  assert_equals sent "$(primary 2700 0)" 'a dead-pid lock is taken over at once'
+  pass 'act lock rechecks episode and ages an empty pid'
+}
+
+test_non_claude_lock_with_leftover_transcript_is_not_due() {
+  reset
   printf '' > "$CONFIG/warm-compact"
-  transcript "$acct/projects/p/s.jsonl" 100000 100000 0
-  printf '%s\n' "$TMP_ROOT/other-acct" > "$CONFIG/claude-account"
-  out=$(FM_WARM_COMPACT_TRANSCRIPT="$acct/projects/p/s.jsonl" \
-    FM_WARM_COMPACT_LOCK_HARNESS=unknown \
-    cli --dry-run --host captain --harness grok)
-  assert_equals 'warm-compact host=captain decision=blocked reason=account action=none' "$out" \
-    'a Claude transcript checks the pin even when --harness is not claude'
-  printf '%s\n' "$acct" > "$CONFIG/claude-account"
-  out=$(FM_WARM_COMPACT_TRANSCRIPT="$acct/projects/p/s.jsonl" \
-    cli --dry-run --host captain --harness claude)
-  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
-    'a matching pin on a Claude transcript is due'
-  pass 'Claude transcript always checks the account pin'
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  out=$(FM_WARM_COMPACT_LOCK_HARNESS=codex cli --host captain)
+  assert_equals 'warm-compact host=captain decision=not-due reason=harness action=none' "$out" \
+    'a non-Claude lock holder with a leftover Claude transcript is not due'
+  [ ! -e "$STATE/.warm-compact-episode" ] || fail 'a non-Claude leftover marked the episode'
+  pass 'non-Claude lock with leftover transcript is not due'
 }
 
 test_invalid_auto_compact_blocks_as_config() {
   reset
-  assert_equals $'blocked\tconfig' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 0 maybe)" \
+  assert_equals $'blocked\tconfig' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty 0 maybe)" \
     'an auto-compact value other than on or off is blocked'
-  assert_equals $'blocked\tdisabled' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty match 0 ' OFF ')" \
+  assert_equals $'blocked\tdisabled' "$(decide 1 3240 200000 0 3240 3480 200000 idle empty 0 ' OFF ')" \
     'a folded auto-compact off is disabled'
   printf ' Auto-Compact = OFF \nidle-seconds=60\nmin-context-tokens=1000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 1 1000 0
@@ -411,22 +417,6 @@ test_invalid_auto_compact_blocks_as_config() {
   pass 'auto-compact is trimmed, folded, and on or off only'
 }
 
-test_cron_env_does_not_decide_account_match() {
-  reset
-  acct=$TMP_ROOT/cron-acct
-  mkdir -p "$acct/projects/p"
-  printf '' > "$CONFIG/warm-compact"
-  transcript "$acct/projects/p/s.jsonl" 100000 100000 0
-  printf '%s\n' "$acct" > "$CONFIG/claude-account"
-  out=$(CLAUDE_CONFIG_DIR=/tmp/cron-wrong \
-    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
-    FM_TEST_SEAM=1 FM_WARM_COMPACT_AUTHORIZED=1 FM_WARM_COMPACT_TRANSCRIPT="$acct/projects/p/s.jsonl" \
-    FM_WARM_COMPACT_IDLE_SECONDS=3300 FM_WARM_COMPACT_BUSY=idle FM_WARM_COMPACT_COMPOSER=empty \
-    "$ROOT/bin/fm-warm-compact.sh" --host captain --harness claude --dry-run)
-  assert_equals 'warm-compact host=captain decision=due reason=idle-window action=compact result=dry-run' "$out" \
-    'a cron CLAUDE_CONFIG_DIR does not mismatch a matching launched account'
-  pass 'cron env does not decide account match'
-}
 
 test_engine_without_dry_run_is_check_only() {
   reset
@@ -489,7 +479,7 @@ test_unreadable_idle_is_not_due
 test_deadline_window_is_not_due
 test_busy_and_unknown_agent_are_blocked
 test_queued_composer_is_blocked
-test_account_mismatch_and_unreadable_pin_are_blocked
+test_worker_pin_does_not_block_park_compact
 test_open_dispatch_is_blocked
 test_disabled_auto_compact_is_blocked
 test_opt_in_absent_decide_is_not_due
@@ -501,9 +491,9 @@ test_unauthorized_caller_does_not_type_or_mark
 test_host_secondmate_is_refused_outside_a_mate_home
 test_secondmate_home_compacts_when_authorized
 test_harness_flag_fills_in_only_when_unknown
-test_claude_transcript_checks_the_account_pin
+test_act_lock_rechecks_episode_and_ages_empty_pid
+test_non_claude_lock_with_leftover_transcript_is_not_due
 test_invalid_auto_compact_blocks_as_config
-test_cron_env_does_not_decide_account_match
 test_inverted_window_is_not_due
 test_engine_without_dry_run_is_check_only
 test_engine_conversation_is_compacted_by_resume

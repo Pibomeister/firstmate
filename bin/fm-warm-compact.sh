@@ -21,9 +21,9 @@
 # --harness fills in only when lock detection is unknown. A --harness that
 # disagrees with the detected lock harness is blocked (harness-mismatch).
 # A missing lock or a lock pid that is not a verified harness is blocked
-# (harness-unknown) and writes nothing. A caller that is not the lock owner
-# or its watcher is blocked (unauthorized): nothing is typed and the episode
-# is not marked.
+# (harness-unknown) and writes nothing. A known non-Claude lock holder is
+# not due (harness). A caller that is not the lock owner or its watcher is
+# blocked (unauthorized): nothing is typed and the episode is not marked.
 # Test-only: FM_TEST_SEAM=1 enables FM_WARM_COMPACT_IDLE_SECONDS,
 # FM_WARM_COMPACT_TRANSCRIPT, FM_WARM_COMPACT_BUSY, FM_WARM_COMPACT_COMPOSER,
 # FM_WARM_COMPACT_NOW, FM_WARM_COMPACT_AUTHORIZED, and
@@ -91,7 +91,6 @@ tokens=''
 compacted=0
 busy=unknown
 composer=unknown
-account=match
 dispatches=0
 auto=${FM_WARM_COMPACT_AUTO:-on}
 transcript=''
@@ -153,7 +152,6 @@ else
   if [ "${resolved#*$'\t'}" = mismatch ]; then
     mismatch=1
   fi
-  account=$(fm_warm_compact_account_match "$CONFIG" "$transcript")
   dispatches=$(fm_warm_compact_dispatches_open "$STATE")
   stamp=$(fm_warm_compact_last_stamp "$transcript") || stamp=
   if [ -n "$stamp" ] && fm_warm_compact_episode_done "$STATE" "$stamp"; then
@@ -165,7 +163,7 @@ tokens=$(fm_warm_compact_context_tokens "$transcript") || tokens=
 
 pair=$(fm_warm_compact_decide "$enabled" "$idle" "$tokens" "$compacted" \
   "${FM_WARM_COMPACT_IDLE:-0}" "${FM_WARM_COMPACT_DEADLINE:-0}" "${FM_WARM_COMPACT_MIN:-0}" \
-  "$busy" "$composer" "$account" "$dispatches" "$auto")
+  "$busy" "$composer" "$dispatches" "$auto")
 decision=${pair%%$'\t'*}
 reason=${pair#*$'\t'}
 
@@ -182,7 +180,9 @@ if [ "$decision" = due ]; then
     reason='harness-unknown'
     action=none
   elif [ "$action" = none ]; then
-    :
+    decision=not-due
+    reason=harness
+    action=none
   elif [ "$HOST" = engine ] && [ "$DRY" = 0 ]; then
     action=none
   elif [ "$action" = compact ]; then
@@ -209,12 +209,14 @@ if [ "$decision" = due ]; then
           action=none
         else
           result=$(fm_warm_compact_run_compact "$backend" "$target" "$STATE" "$stamp")
-          if [ "$result" = locked ]; then
-            decision=not-due
-            reason=episode
-            action=none
-            result=''
-          fi
+          case "$result" in
+            locked | episode)
+              decision=not-due
+              reason=episode
+              action=none
+              result=''
+              ;;
+          esac
         fi
       else
         fm_warm_compact_note_attempt "$STATE" "$stamp" "$result"
