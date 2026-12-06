@@ -230,9 +230,13 @@
 # home's data/bug-bot/handoff/automerge and FM_PR_MERGE_AUTOMERGE_EXPECTED to
 # the green or green,yellow value it verified. It also passes the SHA-256 of
 # its private config and decision record, the expected base branch and SHA,
-# and the bound no-mistakes run and task branch. For that caller only, GH_HOST
+# the bound no-mistakes run and task branch, and when merge-gate.json enables
+# verification_proof, the proof attestation path/hash and/or AgentKit run ID
+# (FM_PR_MERGE_AUTOMERGE_PROOF_FILE, FM_PR_MERGE_AUTOMERGE_PROOF_SHA256,
+# FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID). For that caller only, GH_HOST
 # is pinned to github.com and bin/fm-merge-gate-preconditions.sh rechecks the
-# bound evidence immediately before forge submission. An exact attempt marker
+# bound evidence (including verification_proof) immediately before forge
+# submission. An exact attempt marker
 # distinguishes a pre-submission refusal from an uncertain forge outcome.
 # After a confirmed merge it checks the landed head; remote APIs still race.
 #
@@ -2068,7 +2072,9 @@ case "$PROVIDER" in
         "$FM_PR_MERGE_AUTOMERGE_RECORD" "$FM_PR_MERGE_AUTOMERGE_RECORD_SHA256" \
         "$FM_PR_MERGE_AUTOMERGE_VERIFY_FILE" "$FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256" \
         "$PR_OWNER/$PR_REPO" "$PR_NUMBER" "$FM_PR_MERGE_HEAD" "$nm_db" \
-        "$FM_PR_MERGE_AUTOMERGE_RUN_ID" "$FM_PR_MERGE_AUTOMERGE_TASK_BRANCH" "$URL"; then
+        "$FM_PR_MERGE_AUTOMERGE_RUN_ID" "$FM_PR_MERGE_AUTOMERGE_TASK_BRANCH" "$URL" \
+        "${FM_PR_MERGE_AUTOMERGE_PROOF_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_SHA256:-}" \
+        "${FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID:-}" "$FM_HOME"; then
         case "$(fm_merge_gate_error)" in
           automerge*) echo 'error: bug-bot automerge switch changed before forge submission' >&2 ;;
           'merge-gate config changed before merge') echo 'error: bug-bot merge config changed before forge submission' >&2 ;;

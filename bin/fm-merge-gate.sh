@@ -18,9 +18,21 @@
 # task_id, pr_url, head_sha, intake_class, final_class, stop, red_reasons,
 # pipeline_run, verify_head, verify_receipt, and verify_sha256. The receipt is
 # exactly one JSON object in data/<task_id>/ with head_sha, pipeline_run,
-# repro_exit_code=0 and verify_exit_code=0; appended retry objects refuse. Both local records are worker-attested; their existence
-# is not a security boundary against a same-UID intake process. Live use must
-# wait for credential isolation and a trusted evidence producer.
+# repro_exit_code=0 and verify_exit_code=0; appended retry objects refuse.
+# When merge-gate.json configures verification_proof (mode runner-attestation,
+# ak-gate, or both, with a supervisor-private state_dir disjoint from
+# $FM_HOME/data and default require_protected_bubblewrap=true), the merge
+# record must also bind proof_attestation and proof_attestation_sha256 (for
+# runner-attestation/both) and/or proof_run_id (for ak-gate/both). The gate
+# verifies the content-addressed runner-verifier-attestation JSON at the exact
+# clean head (supervisor-readback-bubblewrap-v3 provenance, distinct verifier
+# and implementer seats, passing structured_result and regression_baseline)
+# and/or invokes `node <ak_gate> check --evidence --dir <state_dir>/evidence
+# --run <proof_run_id> --project <project_dir> --json` from `/`, then rechecks
+# those bindings and hashes immediately before invoking the merge helper.
+# Without verification_proof, both local records are worker-attested; their
+# existence is not a security boundary against a same-UID intake process. Live
+# use must wait for credential isolation and a trusted evidence producer.
 # The record and receipt are each hashed and validated from one snapshot, then
 # their live hashes are compared again immediately before invoking the merge helper.
 #
@@ -86,9 +98,10 @@ refuse() {
 [ "$#" -eq 2 ] || refuse 'usage: fm-merge-gate.sh <ticket-id> <PR URL>'
 TICKET_ID=$1
 PR_URL=$2
-for tool in jq gh no-mistakes shasum sqlite3 base64; do
+for tool in jq gh no-mistakes shasum base64; do
   command -v "$tool" >/dev/null 2>&1 || refuse "missing $tool"
 done
+command -v sqlite3 >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || refuse 'missing sqlite3'
 [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] || refuse 'merge-gate config absent'
 CONFIG_READ=$(mktemp "${TMPDIR:-/tmp}/fm-merge-gate.XXXXXX" 2>/dev/null) || refuse 'merge-gate config snapshot unavailable'
 VERIFY_READ=
@@ -112,6 +125,7 @@ jq -e '
   (.yellow_max_lines | type == "number" and . == floor and . > 0 and . <= 100) and
   (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3)
 ' "$CONFIG_READ" >/dev/null 2>&1 || refuse 'invalid merge-gate config'
+fm_merge_gate_validate_proof_config "$CONFIG_READ" "$FM_HOME" || refuse "$(fm_merge_gate_error)"
 REPO=$(jq -r .repository "$CONFIG_READ")
 PR_OWNER=${REPO%%/*}
 PR_REPO=${REPO#*/}
@@ -182,6 +196,28 @@ jq -e -s --arg head "$HEAD" --arg run "$RUN_ID" '
     type == "object" and .head_sha == $head and .pipeline_run == $run and
     .repro_exit_code == 0 and .verify_exit_code == 0)
 ' "$VERIFY_READ" >/dev/null 2>&1 || refuse 'verify receipt failed or stale'
+
+PROOF_FILE=
+PROOF_HASH=
+PROOF_RUN_ID=
+if [ "$FM_MERGE_GATE_PROOF_MODE" = runner-attestation ] || [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
+  jq -e '
+    (.proof_attestation | type == "string" and length > 0) and
+    (.proof_attestation_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+  ' "$RECORD_READ" >/dev/null 2>&1 || refuse 'missing verification proof attestation in merge record'
+  PROOF_FILE=$(jq -r .proof_attestation "$RECORD_READ")
+  PROOF_HASH=$(jq -r .proof_attestation_sha256 "$RECORD_READ")
+  fm_merge_gate_verify_attestation "$FM_MERGE_GATE_PROOF_STATE_DIR" "$PROOF_FILE" "$PROOF_HASH" "$HEAD" "$FM_MERGE_GATE_PROOF_REQUIRE_BWRAP" \
+    || refuse "$(fm_merge_gate_error)"
+fi
+if [ "$FM_MERGE_GATE_PROOF_MODE" = ak-gate ] || [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
+  jq -e '
+    .proof_run_id | type == "string" and test("^[A-Za-z0-9._-]+$")
+  ' "$RECORD_READ" >/dev/null 2>&1 || refuse 'missing verification proof run id in merge record'
+  PROOF_RUN_ID=$(jq -r .proof_run_id "$RECORD_READ")
+  fm_merge_gate_verify_ak_gate "$FM_MERGE_GATE_PROOF_AK_GATE" "$FM_MERGE_GATE_PROOF_STATE_DIR" "$PROOF_RUN_ID" "$FM_MERGE_GATE_PROOF_PROJECT_DIR" "$HEAD" "$FM_MERGE_GATE_PROOF_REQUIRE_BWRAP" \
+    || refuse "$(fm_merge_gate_error)"
+fi
 
 api_read() {
   gh api --hostname github.com "$1" 2>/dev/null || return 1
@@ -277,7 +313,7 @@ pipeline_field_equals pr "$PR_URL" || refuse 'pipeline for another PR'
 pipeline_field_equals status running || refuse 'pipeline not in CI-ready monitor'
 NM_DB="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
 [ -f "$NM_DB" ] || refuse 'no-mistakes step records unreadable'
-sqlite_read() { sqlite3 -readonly -batch -noheader -separator '|' -init /dev/null "$NM_DB" "$1"; }
+sqlite_read() { fm_merge_gate_sqlite_read "$NM_DB" "$1"; }
 sqlite_read 'SELECT approval_reason FROM step_results LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ approval_reason capability required'
 sqlite_read 'SELECT ci_ready_at, last_pushed_at, last_pushed_sha, review_approved_head_sha FROM runs LIMIT 0' >/dev/null 2>&1 || refuse 'no-mistakes v1.84.0+ CI readiness capability required'
 fm_merge_gate_pipeline_evidence "$NM_DB" "$RUN_ID" "$TASK_BRANCH" "$HEAD" "$PR_URL" || refuse "$(fm_merge_gate_error)"
@@ -312,12 +348,15 @@ read_live_base_tip
 fm_merge_gate_pre_submit "$switch_path" "$switch" "$CONFIG" "$CONFIG_HASH" \
   "$record_path" "$record_hash" "$VERIFY_FILE" "$VERIFY_HASH" "$REPO" \
   "$PR_NUMBER" "$HEAD" "$NM_DB" "$RUN_ID" "$TASK_BRANCH" "$PR_URL" \
+  "$PROOF_FILE" "$PROOF_HASH" "$PROOF_RUN_ID" "$FM_HOME" \
   || refuse "$(fm_merge_gate_error)"
 merge_status=0
 merged=$(FM_PR_MERGE_AUTOMERGE_SWITCH="$switch_path" FM_PR_MERGE_AUTOMERGE_EXPECTED="$switch" \
   FM_PR_MERGE_AUTOMERGE_CONFIG="$CONFIG" FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$CONFIG_HASH" \
   FM_PR_MERGE_AUTOMERGE_RECORD="$record_path" FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$record_hash" \
   FM_PR_MERGE_AUTOMERGE_VERIFY_FILE="$VERIFY_FILE" FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256="$VERIFY_HASH" \
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$PROOF_FILE" FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$PROOF_HASH" \
+  FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID="$PROOF_RUN_ID" \
   FM_PR_MERGE_AUTOMERGE_BASE_BRANCH="$BASE_BRANCH" FM_PR_MERGE_AUTOMERGE_BASE_SHA="$BASE_SHA" \
   FM_PR_MERGE_AUTOMERGE_RUN_ID="$RUN_ID" FM_PR_MERGE_AUTOMERGE_TASK_BRANCH="$TASK_BRANCH" \
   "$SCRIPT_DIR/fm-pr-merge.sh" "$TASK_ID" "$PR_URL" --expected-head "$HEAD" 2>&1) || merge_status=$?

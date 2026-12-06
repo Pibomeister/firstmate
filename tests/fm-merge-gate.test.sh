@@ -8,12 +8,65 @@ GATE="$ROOT/bin/fm-merge-gate.sh"
 REAL_JQ=$(command -v jq) || fail 'jq is required for merge-gate fixtures'
 REAL_SHASUM=$(command -v shasum) || fail 'shasum is required for merge-gate fixtures'
 REAL_GREP=$(command -v grep) || fail 'grep is required for merge-gate fixtures'
-REAL_SQLITE3=$(command -v sqlite3) || fail 'sqlite3 is required for merge-gate fixtures'
 TMP_ROOT=$(fm_test_tmproot fm-merge-gate-tests)
+if REAL_SQLITE3=$(command -v sqlite3 2>/dev/null); then
+  :
+elif command -v python3 >/dev/null 2>&1; then
+  mkdir -p "$TMP_ROOT/sqlite3-fallback"
+  cat > "$TMP_ROOT/sqlite3-fallback/sqlite3" <<'PY'
+#!/usr/bin/env python3
+import sqlite3, sys
+from pathlib import Path
+args = sys.argv[1:]
+readonly = False
+sep = "|"
+pos = []
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "-readonly":
+        readonly = True
+    elif a in ("-batch", "-noheader", "-bail"):
+        pass
+    elif a == "-separator":
+        i += 1
+        sep = args[i]
+    elif a == "-init":
+        i += 1
+    elif a.startswith("-"):
+        pass
+    else:
+        pos.append(a)
+    i += 1
+db_path = pos[0]
+sql = " ".join(pos[1:]) if len(pos) > 1 else sys.stdin.read()
+if readonly:
+    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+else:
+    conn = sqlite3.connect(db_path, timeout=30)
+try:
+    s = sql.strip()
+    if s.upper().startswith("SELECT") and ";" not in s.rstrip(";"):
+        for row in conn.execute(sql).fetchall():
+            print(sep.join("" if v is None else str(v) for v in row))
+    else:
+        conn.executescript(sql)
+        conn.commit()
+finally:
+    conn.close()
+PY
+  chmod +x "$TMP_ROOT/sqlite3-fallback/sqlite3"
+  PATH="$TMP_ROOT/sqlite3-fallback:$PATH"
+  export PATH
+  REAL_SQLITE3="$TMP_ROOT/sqlite3-fallback/sqlite3"
+else
+  fail 'sqlite3 or python3 is required for merge-gate fixtures'
+fi
 HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 BASE_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 OTHER_HEAD=cccccccccccccccccccccccccccccccccccccccc
 URL=https://github.com/example/repo/pull/7
+EMPTY_DIFF='sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
 make_case() {
   local name=$1 dir="$TMP_ROOT/$1" hash
@@ -41,6 +94,7 @@ SH
 printf '%s\n' "$*" >> "$FM_TEST_CASE/merge-calls"
 printf '%s\n' "$@" > "$FM_TEST_CASE/merge-argv"
 printf '%s\n' "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256:-}" > "$FM_TEST_CASE/merge-env"
+printf '%s\n' "${FM_PR_MERGE_AUTOMERGE_PROOF_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_SHA256:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID:-}" > "$FM_TEST_CASE/merge-proof-env"
 if [ -e "$FM_TEST_CASE/merge-pre-submit-refused" ]; then
   echo 'fm-pr-merge: pre-submission refusal' >&2
   exit 1
@@ -1018,6 +1072,259 @@ test_gh_api_uses_canonical_host() {
   pass "${FUNCNAME[0]}"
 }
 
+setup_proof_state() { # <dir> <mode> [require_bwrap]
+  local dir=$1 mode=$2 require_bwrap=${3:-true}
+  local state="$dir/runner-state" proj="$dir/project" gate="$dir/ak-gate.mjs"
+  local att_tmp att_hash att_path
+  mkdir -p "$state/attestations" "$state/evidence" "$proj"
+  cat > "$gate" <<'JS'
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const idx = args.indexOf("--dir");
+const evDir = idx >= 0 ? args[idx + 1] : "";
+const caseDir = path.dirname(path.dirname(evDir));
+const counterFile = path.join(caseDir, "ak-gate-calls");
+const count = (fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, "utf8").trim()) : 0) + 1;
+fs.writeFileSync(counterFile, String(count));
+const decisionFile = (count >= 2 && fs.existsSync(path.join(caseDir, "ak-decision-second.json")))
+  ? path.join(caseDir, "ak-decision-second.json")
+  : path.join(caseDir, "ak-decision.json");
+const exitFile = (count >= 2 && fs.existsSync(path.join(caseDir, "ak-exit-second")))
+  ? path.join(caseDir, "ak-exit-second")
+  : path.join(caseDir, "ak-exit");
+if (fs.existsSync(decisionFile)) process.stdout.write(fs.readFileSync(decisionFile, "utf8"));
+const code = fs.existsSync(exitFile) ? Number(fs.readFileSync(exitFile, "utf8").trim()) : 0;
+process.exit(code);
+JS
+  att_tmp="$dir/att.tmp.json"
+  cat > "$att_tmp" <<JSON
+{
+  "schema": "runner-verifier-attestation",
+  "schema_version": 3,
+  "provenance": "supervisor-readback-bubblewrap-v3",
+  "oracle_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "id": "att-1",
+  "run_id": "ak-run-1",
+  "receipt_id": "rcpt-1",
+  "check": "paired-check",
+  "verifier_seat": "seat-verifier",
+  "implementer_seat": "seat-impl",
+  "build_implementer_seats": ["seat-impl"],
+  "excluded_lineage": ["seat-impl"],
+  "argv": ["/runtime", "test"],
+  "export": {"method": "git-clone-shared", "revision": "$HEAD"},
+  "source_revision": {"revision": "$HEAD", "diff_hash": "$EMPTY_DIFF"},
+  "exit_status": 0,
+  "output_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "recorded_by": "ak runner run-verify",
+  "structured_result": {"required": ["setup", "reproduction", "neighbor"], "status": "passed", "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"},
+  "regression_baseline": {"revision": "$BASE_HEAD", "exit_status": 0, "outcome": {"status": "passed"}}
+}
+JSON
+  att_hash=$("$REAL_SHASUM" -a 256 "$att_tmp" | awk '{print $1}')
+  att_path="$state/attestations/${att_hash}.json"
+  mv "$att_tmp" "$att_path"
+  cat > "$dir/ak-decision.json" <<JSON
+{"run_id":"ak-run-1","transition":"ship","head":{"revision":"$HEAD","diff_hash":"$EMPTY_DIFF"},"outcome":"allowed","reasons":[],"inputs":{"phase":["build-checks","verify"],"evidence":[{"id":"rcpt-1","schema":"verification","hash":"sha256:4444444444444444444444444444444444444444444444444444444444444444"}],"admitted":[{"id":"rcpt-1","schema":"verification","hash":"sha256:4444444444444444444444444444444444444444444444444444444444444444"}]},"trust":"worker-attested","decided_at":"2026-12-06T20:00:00Z"}
+JSON
+  "$REAL_JQ" --arg mode "$mode" --arg state "$state" --arg gate "$gate" --arg proj "$proj" --argjson req "$require_bwrap" '
+    .verification_proof = {mode: $mode, state_dir: $state, ak_gate: $gate, project_dir: $proj, require_protected_bubblewrap: $req}
+  ' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
+  mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  "$REAL_JQ" --arg pf "$att_path" --arg ph "$att_hash" --arg rid "ak-run-1" '
+    .proof_attestation = $pf | .proof_attestation_sha256 = $ph | .proof_run_id = $rid
+  ' "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" > "$dir/rec.tmp"
+  mv "$dir/rec.tmp" "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  printf '%s\n' "$att_path" > "$dir/proof-att-path"
+  printf '%s\n' "$att_hash" > "$dir/proof-att-hash"
+}
+
+rewrite_attestation() { # <dir> <jq-filter>
+  local dir=$1 filter=$2 old_path new_tmp new_hash new_path
+  old_path=$(cat "$dir/proof-att-path")
+  new_tmp="$dir/att-mod.tmp"
+  "$REAL_JQ" "$filter" "$old_path" > "$new_tmp"
+  rm -f "$old_path"
+  new_hash=$("$REAL_SHASUM" -a 256 "$new_tmp" | awk '{print $1}')
+  new_path="$dir/runner-state/attestations/${new_hash}.json"
+  mv "$new_tmp" "$new_path"
+  "$REAL_JQ" --arg pf "$new_path" --arg ph "$new_hash" '
+    .proof_attestation = $pf | .proof_attestation_sha256 = $ph
+  ' "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" > "$dir/rec.tmp"
+  mv "$dir/rec.tmp" "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  printf '%s\n' "$new_path" > "$dir/proof-att-path"
+  printf '%s\n' "$new_hash" > "$dir/proof-att-hash"
+}
+
+test_verification_proof_runner_attestation_and_refusals() {
+  local dir att_path att_hash
+  dir=$(make_case proof-attestation-pass)
+  setup_proof_state "$dir" runner-attestation true
+  run_gate "$dir" || fail "valid runner-attestation proof should merge: $(cat "$dir/output")"
+  att_path=$(cat "$dir/proof-att-path")
+  att_hash=$(cat "$dir/proof-att-hash")
+  [ "$(sed -n '1p' "$dir/merge-proof-env")" = "$att_path" ] || fail 'proof attestation path was not forwarded to fm-pr-merge'
+  [ "$(sed -n '2p' "$dir/merge-proof-env")" = "$att_hash" ] || fail 'proof attestation hash was not forwarded to fm-pr-merge'
+
+  dir=$(make_case proof-bad-mode)
+  setup_proof_state "$dir" runner-attestation true
+  "$REAL_JQ" '.verification_proof.mode="worker-only"' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
+  mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  expect_refusal "$dir" 'unknown proof mode' 'invalid verification proof config'
+
+  dir=$(make_case proof-null-config)
+  "$REAL_JQ" '.verification_proof=null' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
+  mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  expect_refusal "$dir" 'null verification_proof' 'invalid verification proof config'
+
+  dir=$(make_case proof-state-inside-task-data)
+  setup_proof_state "$dir" runner-attestation true
+  mkdir -p "$dir/home/data/private-state/attestations"
+  "$REAL_JQ" --arg st "$dir/home/data/private-state" '.verification_proof.state_dir=$st' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
+  mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
+  expect_refusal "$dir" 'state_dir overlapping FM_HOME/data' 'verification proof state dir overlaps task data'
+
+  dir=$(make_case proof-missing-record-fields)
+  setup_proof_state "$dir" runner-attestation true
+  "$REAL_JQ" 'del(.proof_attestation, .proof_attestation_sha256)' "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" > "$dir/rec.tmp"
+  mv "$dir/rec.tmp" "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  expect_refusal "$dir" 'missing proof attestation in record' 'missing verification proof attestation in merge record'
+
+  dir=$(make_case proof-symlink-attestation)
+  setup_proof_state "$dir" runner-attestation true
+  att_path=$(cat "$dir/proof-att-path")
+  mv "$att_path" "$dir/outside.json"
+  ln -s "$dir/outside.json" "$att_path"
+  expect_refusal "$dir" 'symlinked attestation' 'verification proof attestation missing or symlink'
+
+  dir=$(make_case proof-filename-hash-mismatch)
+  setup_proof_state "$dir" runner-attestation true
+  att_path=$(cat "$dir/proof-att-path")
+  mv "$att_path" "$dir/runner-state/attestations/wrong-name.json"
+  "$REAL_JQ" --arg pf "$dir/runner-state/attestations/wrong-name.json" '.proof_attestation=$pf' "$dir/home/data/bug-bot/handoff/merge/TKT-1.json" > "$dir/rec.tmp"
+  mv "$dir/rec.tmp" "$dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  expect_refusal "$dir" 'attestation filename stem != sha256' 'verification proof attestation filename hash mismatch'
+
+  dir=$(make_case proof-hash-mismatch)
+  setup_proof_state "$dir" runner-attestation true
+  printf ' \n' >> "$(cat "$dir/proof-att-path")"
+  expect_refusal "$dir" 'tampered attestation bytes' 'verification proof attestation hash mismatch'
+
+  dir=$(make_case proof-wrong-head)
+  setup_proof_state "$dir" runner-attestation true
+  rewrite_attestation "$dir" ".source_revision.revision = \"$OTHER_HEAD\""
+  expect_refusal "$dir" 'attestation for another head' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-dirty-diff)
+  setup_proof_state "$dir" runner-attestation true
+  rewrite_attestation "$dir" '.source_revision.diff_hash = "sha256:9999999999999999999999999999999999999999999999999999999999999999"'
+  expect_refusal "$dir" 'dirty attestation diff_hash' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-self-verify)
+  setup_proof_state "$dir" runner-attestation true
+  rewrite_attestation "$dir" '.verifier_seat = .implementer_seat'
+  expect_refusal "$dir" 'verifier equals implementer' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-verifier-in-excluded-lineage)
+  setup_proof_state "$dir" runner-attestation true
+  rewrite_attestation "$dir" '.excluded_lineage += ["seat-verifier"]'
+  expect_refusal "$dir" 'verifier inside excluded_lineage' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-missing-bwrap-provenance)
+  setup_proof_state "$dir" runner-attestation true
+  rewrite_attestation "$dir" 'del(.provenance)'
+  expect_refusal "$dir" 'missing bubblewrap provenance' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-failed-structured-result)
+  setup_proof_state "$dir" runner-attestation true
+  rewrite_attestation "$dir" '.structured_result.status = "inconclusive"'
+  expect_refusal "$dir" 'inconclusive structured_result' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-failed-regression-baseline)
+  setup_proof_state "$dir" runner-attestation true
+  rewrite_attestation "$dir" '.regression_baseline.outcome.status = "inconclusive"'
+  expect_refusal "$dir" 'inconclusive regression_baseline' 'verification proof attestation failed or invalid'
+
+  dir=$(make_case proof-mid-gate-tamper)
+  setup_proof_state "$dir" runner-attestation true
+  att_path=$(cat "$dir/proof-att-path")
+  cp "$dir/fakebin/gh" "$dir/fakebin/gh-orig"
+  cat > "$dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [[ "\$a" == *"/pulls/7/reviews"* ]] && [ ! -e "$dir/tampered-proof" ]; then
+    printf ' ' >> "$att_path"
+    touch "$dir/tampered-proof"
+  fi
+done
+exec "$dir/fakebin/gh-orig" "\$@"
+SH
+  chmod +x "$dir/fakebin/gh"
+  expect_refusal "$dir" 'attestation tampered before pre-submit' 'verification proof attestation hash mismatch'
+  pass "${FUNCNAME[0]}"
+}
+
+test_verification_proof_ak_gate_and_both_modes() {
+  local dir
+  dir=$(make_case proof-ak-gate-pass)
+  setup_proof_state "$dir" ak-gate true
+  run_gate "$dir" || fail "valid ak-gate proof should merge: $(cat "$dir/output")"
+  [ "$(sed -n '3p' "$dir/merge-proof-env")" = 'ak-run-1' ] || fail 'proof_run_id was not forwarded to fm-pr-merge'
+  [ "$(cat "$dir/ak-gate-calls")" -ge 2 ] || fail 'ak-gate must be checked both during gate and pre-submit'
+
+  dir=$(make_case proof-both-pass)
+  setup_proof_state "$dir" both true
+  run_gate "$dir" || fail "valid both-mode proof should merge: $(cat "$dir/output")"
+
+  dir=$(make_case proof-ak-gate-unattested)
+  setup_proof_state "$dir" ak-gate true
+  cat > "$dir/ak-decision.json" <<JSON
+{"run_id":"ak-run-1","transition":"ship","head":{"revision":"$HEAD","diff_hash":"$EMPTY_DIFF"},"outcome":"refused","reasons":[{"code":"unattested-verifier","detail":"host-unattested"}],"inputs":{"phase":["verify"],"evidence":[]}}
+JSON
+  printf '1\n' > "$dir/ak-exit"
+  expect_refusal "$dir" 'ak-gate unattested-verifier refusal' 'agentkit verification proof gate refused'
+
+  dir=$(make_case proof-ak-gate-wrong-head)
+  setup_proof_state "$dir" ak-gate true
+  "$REAL_JQ" --arg h "$OTHER_HEAD" '.head.revision=$h' "$dir/ak-decision.json" > "$dir/dec.tmp"
+  mv "$dir/dec.tmp" "$dir/ak-decision.json"
+  expect_refusal "$dir" 'ak-gate decision for another head' 'agentkit verification proof decision invalid'
+
+  dir=$(make_case proof-ak-gate-empty-admitted)
+  setup_proof_state "$dir" ak-gate true
+  "$REAL_JQ" '.inputs.admitted=[]' "$dir/ak-decision.json" > "$dir/dec.tmp"
+  mv "$dir/dec.tmp" "$dir/ak-decision.json"
+  expect_refusal "$dir" 'ak-gate empty admitted list under protected bwrap' 'agentkit verification proof decision invalid'
+
+  dir=$(make_case proof-ak-gate-flips-before-submit)
+  setup_proof_state "$dir" ak-gate true
+  printf '1\n' > "$dir/ak-exit-second"
+  expect_refusal "$dir" 'ak-gate flips before pre-submit' 'agentkit verification proof gate refused'
+  pass "${FUNCNAME[0]}"
+}
+
+test_verification_proof_python_sqlite_fallback() {
+  local dir no_sqlite_bin tool rc=0
+  command -v python3 >/dev/null 2>&1 || { pass "${FUNCNAME[0]}"; return 0; }
+  dir=$(make_case python-sqlite-fallback)
+  setup_proof_state "$dir" both true
+  no_sqlite_bin="$dir/nosqlite-bin"
+  mkdir -p "$no_sqlite_bin"
+  for tool in bash jq shasum base64 awk sed grep cp mv rm cat mktemp dirname basename tr head tail wc env node python3; do
+    local found
+    found=$(command -v "$tool" 2>/dev/null) || continue
+    ln -sf "$found" "$no_sqlite_bin/$tool"
+  done
+  FM_HOME="$dir/home" NM_HOME="$dir/nm" FM_TEST_CASE="$dir" \
+    FM_TEST_EXPECTED_HEAD="$HEAD" FM_TEST_EXPECTED_BASE="$BASE_HEAD" \
+    FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_SHASUM="$REAL_SHASUM" FM_TEST_REAL_GREP="$REAL_GREP" \
+    PATH="$dir/fakebin:$no_sqlite_bin" \
+    "$dir/bin/fm-merge-gate.sh" TKT-1 "$URL" > "$dir/output" 2>&1 || rc=$?
+  expect_code 0 "$rc" "gate should work via python3 sqlite3 fallback when sqlite3 CLI is absent: $(cat "$dir/output")"
+  pass "${FUNCNAME[0]}"
+}
+
 fm_test_run \
   test_lowercase_branch_matches_ticket \
   test_review_blocks_and_missing_patch_refuse \
@@ -1027,6 +1334,9 @@ fm_test_run \
   test_failed_merge_queue_needs_live_confirmation \
   test_pre_submission_refusal_never_reports_queue \
   test_gh_api_uses_canonical_host \
+  test_verification_proof_runner_attestation_and_refusals \
+  test_verification_proof_ak_gate_and_both_modes \
+  test_verification_proof_python_sqlite_fallback \
   test_absent_switch_refuses \
   test_absent_config_refuses \
   test_snapshot_allocation_emits_one_refusal \

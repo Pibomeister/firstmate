@@ -1364,6 +1364,42 @@ test_tasks_are_isolated_and_locked() {
   pass "a scan of every task keeps each task's records and blockers apart, and a held task lock refuses the scan"
 }
 
+test_agentkit_v01155_decision_record_verify() {
+  local head out ln empty_diff
+  empty_diff='sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+  setup_task ak-decision-allowed local-only
+  head=$(commit_work a.txt)
+  : > "$FAKE/ak-gate.mjs"
+  printf '%s\n' "$FAKE/ak-gate.mjs" > "$H/config/agentkit-gate"
+  printf '{"run_id":"r1","transition":"ship","head":{"revision":"%s","diff_hash":"%s"},"outcome":"allowed","reasons":[],"inputs":{"phase":["verify"],"evidence":[{"id":"v1","schema":"verification","hash":"sha256:aaa"}]}}\n' "$head" "$empty_diff" > "$FAKE/ak-json"
+  status "working [at=$T0]: tests pass now"
+  ln=$(last_line)
+  out=$(claims "$T0" scan t1)
+  assert_contains "$out" " tests-green verified line=$ln: AgentKit verify gate is current at ${head:0:12}" \
+    "an allowed AgentKit v0.1.155 DecisionRecord at clean HEAD verifies"
+
+  setup_task ak-decision-refused local-only
+  head=$(commit_work a.txt)
+  : > "$FAKE/ak-gate.mjs"
+  printf '%s\n' "$FAKE/ak-gate.mjs" > "$H/config/agentkit-gate"
+  printf '{"run_id":"r1","transition":"ship","head":{"revision":"%s","diff_hash":"%s"},"outcome":"refused","reasons":[{"code":"unattested-verifier","detail":"host-unattested"}]}\n' "$head" "$empty_diff" > "$FAKE/ak-json"
+  status "working [at=$T0]: tests pass now"
+  ln=$(last_line)
+  out=$(claims "$T0" scan t1)
+  assert_contains "$out" " tests-green refuted line=$ln:" "a refused AgentKit v0.1.155 DecisionRecord refutes"
+
+  setup_task ak-decision-dirty local-only
+  head=$(commit_work a.txt)
+  : > "$FAKE/ak-gate.mjs"
+  printf '%s\n' "$FAKE/ak-gate.mjs" > "$H/config/agentkit-gate"
+  printf '{"run_id":"r1","transition":"ship","head":{"revision":"%s","diff_hash":"sha256:1111111111111111111111111111111111111111111111111111111111111111"},"outcome":"allowed","reasons":[]}\n' "$head" > "$FAKE/ak-json"
+  status "working [at=$T0]: tests pass now"
+  ln=$(last_line)
+  out=$(claims "$T0" scan t1)
+  assert_contains "$out" " tests-green refuted line=$ln:" "a dirty-tree AgentKit DecisionRecord refutes"
+  pass "AgentKit v0.1.155 DecisionRecord outcomes verify clean allowed heads and refute refused or dirty decisions"
+}
+
 fm_test_run \
   test_committed_verified_record_shape \
   test_refuted_claim_reopens_and_records_failure_class \
@@ -1393,4 +1429,5 @@ fm_test_run \
   test_order_rule_outcomes \
   test_one_tests_claim_per_scan \
   test_oversized_and_torn_input \
-  test_tasks_are_isolated_and_locked
+  test_tasks_are_isolated_and_locked \
+  test_agentkit_v01155_decision_record_verify

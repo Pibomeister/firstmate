@@ -1367,7 +1367,7 @@ These checks guard against mistakes and other users, not against a worker runnin
 ## Bug-bot merge gate
 
 The bot's private home calls the tracked [`bin/fm-merge-gate.sh`](../bin/fm-merge-gate.sh) directly rather than keeping another copy under `data/`.
-The script's header and `--help` own its private config, record, switch, and refusal contract.
+The script's header and `--help` own its private config, record, switch, optional `verification_proof` (AgentKit `runner-verifier-attestation` and/or `ak-gate.mjs check --evidence`), and refusal contract.
 Both config and switch are absent by default, so installing this script enables no live automatic merge.
 
 ## Merge review (config/merge-review)

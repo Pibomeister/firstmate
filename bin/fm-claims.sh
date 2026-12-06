@@ -675,7 +675,8 @@ cl_ak_gate() {
 # gate itself does not count as proof, such as a marker-only record.
 # CL_AK_NOTE explains. One read per task.
 cl_ak_verify() {
-  local gate out ok rev head notes
+  local gate out ok rev head notes outcome diff_hash bad_reason empty_diff
+  empty_diff='sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
   if [ -n "$CL_AK_READ" ]; then
     return "$CL_AK_READ"
   fi
@@ -689,7 +690,9 @@ cl_ak_verify() {
   else
     out=$(cl_net node "$gate" check --gates verify --json --project "$T_WT" 2>/dev/null) || true
     ok=$(printf '%s' "$out" | jq -r 'if type == "object" and (.ok | type) == "boolean" then (.ok | tostring) else "" end' 2>/dev/null) || ok=
+    outcome=$(printf '%s' "$out" | jq -r 'if type == "object" and (.outcome | type) == "string" then .outcome else "" end' 2>/dev/null) || outcome=
     rev=$(printf '%s' "$out" | jq -r '.head.revision // "" | strings' 2>/dev/null) || rev=
+    diff_hash=$(printf '%s' "$out" | jq -r '.head.diff_hash // "" | strings' 2>/dev/null) || diff_hash=
     notes=$(printf '%s' "$out" | jq -r 'if (.notes // null) == null or .notes == [] or .notes == "" then "" else "notes" end' 2>/dev/null) || notes=notes
     if [ "$ok" = true ] && [ "$rev" = "$head" ] && [ -n "$notes" ]; then
       CL_AK_NOTE="AgentKit verify gate at ${head:0:12} carries notes, so it is not proof"
@@ -700,6 +703,15 @@ cl_ak_verify() {
     elif [ "$ok" = true ] || [ "$ok" = false ]; then
       CL_AK_NOTE="AgentKit verify gate is not current at ${head:0:12}"
       CL_AK_READ=1
+    elif [ "$outcome" = allowed ] || [ "$outcome" = refused ] || [ "$outcome" = unavailable ]; then
+      bad_reason=$(printf '%s' "$out" | jq -r 'if (.reasons | type) == "array" and (.reasons | all(type == "object" and .code == "coverage-limit")) then "" else "bad" end' 2>/dev/null) || bad_reason=bad
+      if [ "$outcome" = allowed ] && [ "$rev" = "$head" ] && [ "$diff_hash" = "$empty_diff" ] && [ -z "$bad_reason" ]; then
+        CL_AK_NOTE="AgentKit verify gate is current at ${head:0:12}"
+        CL_AK_READ=0
+      else
+        CL_AK_NOTE="AgentKit verify gate is not current at ${head:0:12}"
+        CL_AK_READ=1
+      fi
     else
       CL_AK_NOTE="the AgentKit gate gave no readable answer"
     fi

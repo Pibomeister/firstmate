@@ -40,6 +40,55 @@ FJ_STALE_HEAD=dddddddddddddddddddddddddddddddddddddddd
 JQ_BIN=$(command -v jq) || fail "these tests read glab's JSON with the real jq, which was not found"
 REAL_MV=$(command -v mv) || fail "these tests need mv to simulate a failed poll publish"
 REAL_SHASUM=$(command -v shasum) || fail 'these tests need shasum for merge evidence'
+if ! command -v sqlite3 >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  mkdir -p "$TMP_ROOT/sqlite3-fallback"
+  cat > "$TMP_ROOT/sqlite3-fallback/sqlite3" <<'PY'
+#!/usr/bin/env python3
+import sqlite3, sys
+from pathlib import Path
+args = sys.argv[1:]
+readonly = False
+sep = "|"
+pos = []
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "-readonly":
+        readonly = True
+    elif a in ("-batch", "-noheader", "-bail"):
+        pass
+    elif a == "-separator":
+        i += 1
+        sep = args[i]
+    elif a == "-init":
+        i += 1
+    elif a.startswith("-"):
+        pass
+    else:
+        pos.append(a)
+    i += 1
+db_path = pos[0]
+sql = " ".join(pos[1:]) if len(pos) > 1 else sys.stdin.read()
+if readonly:
+    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+else:
+    conn = sqlite3.connect(db_path, timeout=30)
+try:
+    s = sql.strip()
+    if s.upper().startswith("SELECT") and ";" not in s.rstrip(";"):
+        for row in conn.execute(sql).fetchall():
+            print(sep.join("" if v is None else str(v) for v in row))
+    else:
+        conn.executescript(sql)
+        conn.commit()
+finally:
+    conn.close()
+PY
+  chmod +x "$TMP_ROOT/sqlite3-fallback/sqlite3"
+  PATH="$TMP_ROOT/sqlite3-fallback:$PATH"
+  BASE_PATH=$PATH
+  export PATH
+fi
 
 # Build a fresh sandbox for one test case: a state dir with task metadata and a
 # directory for its forge-command mocks. Echoes the case directory.
@@ -3135,6 +3184,97 @@ test_automerge_record_change_during_helper_preflight_refuses() {
   pass 'automerge record change during helper preflight refuses before forge submission'
 }
 
+test_automerge_verification_proof_boundary() {
+  local case_dir head empty_diff state proj gate att_tmp att_hash att_path rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  empty_diff='sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+
+  setup_pr_merge_proof() {
+    local d=$1
+    prepare_automerge_case "$d" "$head"
+    state="$d/runner-state"
+    proj="$d/project"
+    gate="$d/ak-gate.mjs"
+    mkdir -p "$state/attestations" "$state/evidence" "$proj"
+    cat > "$gate" <<'JS'
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const evDir = args[args.indexOf("--dir") + 1];
+const caseDir = path.dirname(path.dirname(evDir));
+if (fs.existsSync(path.join(caseDir, "proof-gate-refuse"))) {
+  process.stdout.write(JSON.stringify({run_id: "ak-run-1", outcome: "refused", reasons: [{code: "unattested-verifier"}]}));
+  process.exit(1);
+}
+process.stdout.write(fs.readFileSync(path.join(caseDir, "ak-decision.json"), "utf8"));
+process.exit(0);
+JS
+    att_tmp="$d/att.tmp.json"
+    cat > "$att_tmp" <<JSON
+{"schema":"runner-verifier-attestation","schema_version":3,"provenance":"supervisor-readback-bubblewrap-v3","oracle_hash":"sha256:1111111111111111111111111111111111111111111111111111111111111111","id":"att-1","run_id":"ak-run-1","receipt_id":"rcpt-1","check":"paired-check","verifier_seat":"seat-verifier","implementer_seat":"seat-impl","build_implementer_seats":["seat-impl"],"excluded_lineage":["seat-impl"],"source_revision":{"revision":"$head","diff_hash":"$empty_diff"},"exit_status":0,"recorded_by":"ak runner run-verify","structured_result":{"required":["setup","reproduction","neighbor"],"status":"passed"}}
+JSON
+    att_hash=$(shasum -a 256 "$att_tmp" | awk '{print $1}')
+    att_path="$state/attestations/${att_hash}.json"
+    mv "$att_tmp" "$att_path"
+    cat > "$d/ak-decision.json" <<JSON
+{"run_id":"ak-run-1","transition":"ship","head":{"revision":"$head","diff_hash":"$empty_diff"},"outcome":"allowed","reasons":[],"inputs":{"phase":["verify"],"evidence":[{"id":"rcpt-1","schema":"verification","hash":"sha256:4444444444444444444444444444444444444444444444444444444444444444"}],"admitted":[{"id":"rcpt-1","schema":"verification","hash":"sha256:4444444444444444444444444444444444444444444444444444444444444444"}]}}
+JSON
+    jq --arg st "$state" --arg g "$gate" --arg p "$proj" \
+      '.verification_proof={mode:"both",state_dir:$st,ak_gate:$g,project_dir:$p,require_protected_bubblewrap:true}' \
+      "$d/home/config/merge-gate.json" > "$d/cfg.tmp"
+    mv "$d/cfg.tmp" "$d/home/config/merge-gate.json"
+    jq --arg pf "$att_path" --arg ph "$att_hash" \
+      '.proof_attestation=$pf | .proof_attestation_sha256=$ph | .proof_run_id="ak-run-1"' \
+      "$d/home/data/bug-bot/handoff/merge/TKT-1.json" > "$d/rec.tmp"
+    mv "$d/rec.tmp" "$d/home/data/bug-bot/handoff/merge/TKT-1.json"
+  }
+
+  case_dir=$(make_case automerge-proof-pass)
+  setup_pr_merge_proof "$case_dir"
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "valid proof-gated automerge should merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" 'valid proof-gated automerge did not reach forge submission'
+
+  case_dir=$(make_case automerge-proof-omitted-env)
+  setup_pr_merge_proof "$case_dir"
+  set +e
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'omitting proof env vars under proof-gated config must refuse'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'omitted proof env reached forge submission'
+
+  case_dir=$(make_case automerge-proof-tampered-att)
+  setup_pr_merge_proof "$case_dir"
+  printf ' ' >> "$att_path"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'tampered proof attestation must refuse before forge submission'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'tampered proof attestation reached forge submission'
+
+  case_dir=$(make_case automerge-proof-ak-gate-refused)
+  setup_pr_merge_proof "$case_dir"
+  touch "$case_dir/proof-gate-refuse"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'refused ak-gate proof must refuse before forge submission'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'refused ak-gate proof reached forge submission'
+  pass 'automerge helper enforces verification_proof bindings before forge submission'
+}
+
 test_expected_head_mismatch_refuses_before_merge() {
   local case_dir rc old new
   old=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -6160,6 +6300,7 @@ test_automerge_pins_canonical_github_host
 test_automerge_config_snapshot_keeps_required_checks
 test_automerge_switch_off_during_helper_preflight_refuses
 test_automerge_record_change_during_helper_preflight_refuses
+test_automerge_verification_proof_boundary
 test_expected_head_mismatch_refuses_before_merge
 test_expected_head_push_after_verify_is_refused_by_the_forge
 test_expected_head_later_preflight_does_not_adopt_a_new_head
