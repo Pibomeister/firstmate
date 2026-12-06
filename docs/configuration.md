@@ -2686,7 +2686,9 @@ This single-provider table is separate from the frozen legacy mapping used by `f
 
 See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a starting point to copy into local `config/crew-dispatch.json`; its Pi default declares the `claude` provider required for typed resolution of that Anthropic model.
 Quota setup scenarios reuse this file rather than a second profile schema.
-Copying `quota-alloc:*` example rules into the live file is an operator opt-in that changes dispatch; see [Quota allocation](#quota-allocation-configquota-allocjson).
+Copying `quota-alloc:*` example rules into the live file is an operator opt-in that changes dispatch.
+`bin/fm-quota-alloc.sh recommend` reads only this home's `config/crew-dispatch.json`.
+Secondmate inheritance is not applied.
 
 **Validation and diagnostics**
 
@@ -3132,18 +3134,12 @@ That writes `state/usage-warner.check.sh` and binds its bytes with `bin/fm-check
 
 `config/quota-alloc.json` is an optional local, gitignored file that opts this home into recommend-only quota setup classification.
 Absent, `bin/fm-quota-alloc.sh recommend` prints nothing and exits 0.
-Present, it prints one line per seat naming the allowance scenario and whether to stay or switch.
-It never writes state, never launches, never relaunches, and never calls handoff or failover.
+It writes nothing.
 Copy [`docs/examples/quota-alloc.json`](examples/quota-alloc.json) into local `config/quota-alloc.json`.
 
 This section is the single owner of the canonical schema.
 `bin/fm-quota-alloc.sh` owns the live read, the printed line, and the classifier.
-Worker lists come from `quota-alloc:<id>` rules in this home's `config/crew-dispatch.json`.
-The `quota-alloc:*` opt-in merge is owned under [Crew dispatch profiles](#crew-dispatch-profiles-configcrew-dispatchjson).
-`bin/fm-quota-alloc.sh recommend` reads only this home's `config/crew-dispatch.json`.
-Secondmate inheritance is not applied.
-The script header owns the match.
-The resolver does not know the scenario from that prefix.
+The `quota-alloc:*` opt-in contract is owned under [Crew dispatch profiles](#crew-dispatch-profiles-configcrew-dispatchjson).
 Captain successor values stay in [`config/supervisor-failover-candidates`](#supervisor-failover).
 Reviewer values stay in [`config/merge-review`](#merge-review-configmerge-review).
 Recommend may print those files' current values.
@@ -3174,11 +3170,8 @@ It does not edit them.
 | `maxSnapshotAgeSeconds` | number | 900 | no | >= 0 |
 | `seats` | object | none | yes | map of seat objects |
 | `seats.*.kind` | string | none | yes | `personal` or `client` |
-
-Optional `harness` and `model` values must match `^[A-Za-z0-9._:/@+[\]-]+\z`.
-A `kind=client` seat requires a resolvable `harness`: the `harness` field, else a map key that is a harness name.
-A client `harness` is lowercase with no surrounding whitespace.
-A client seat never gets a switch recommendation.
+| `seats.*.harness` | string | omitted | no | `^[A-Za-z0-9._:/@+-]+\z`, not `-` |
+| `seats.*.model` | string | omitted | no | `^[A-Za-z0-9._:/@+[\]-]+\z`, including `[` and `]` |
 
 The classifier, scenario table, stay-on-unknown list, client-seat rules, and live-read flags are owned by the `bin/fm-quota-alloc.sh` header.
 

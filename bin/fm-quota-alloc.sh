@@ -15,18 +15,20 @@
 # config/crew-dispatch.json rules whose why equals quota-alloc:<id> or that
 # prefix plus a non-identifier delimiter, else the first-worked-case constants
 # in this header. Captain `to` is
-# agy:gemini-4-neon-high for gemini-fresh. Recommend may print the first
-# config/supervisor-failover-candidates line and config/merge-review seat=
-# values. It never edits those files.
+# agy:gemini-4-neon-high for gemini-fresh. Recommend may print every
+# config/merge-review seat= value and the first
+# config/supervisor-failover-candidates line. It never edits those files.
+# A non-object crew-dispatch rule is invalid config and exits 2.
 #
 # Snapshot. --snapshot FILE is a captured quota-axi default TOON or --json
 # document, a regular file, not a symlink. With the flag omitted, one live
 # read is quota-axi --json --no-credential-refresh, bounded by
 # FM_QUOTA_ALLOC_READ_SECS (default 60; empty, any non-digit, or
 # 0/leading-zero falls back to 60). This script never passes
-# --allow-keychain-prompt. Classification uses that snapshot as quota-axi
-# emitted it. It does not run fm_quota_toon_to_json, which drops
-# spendPriority, confidence, limitedBy, and resetsAt.
+# --allow-keychain-prompt. A non-zero quota-axi exit still classifies
+# stdout. Classification uses that snapshot as quota-axi emitted it. It
+# does not run fm_quota_toon_to_json, which drops spendPriority,
+# confidence, limitedBy, and resetsAt.
 #
 # Scenario table, first worked case:
 #   gemini-fresh  AGY gemini group remaining >= switchBackPercent on a fresh
@@ -41,49 +43,59 @@
 # gemini-fresh wins when both could apply.
 #
 # Unknown never authorizes a switch. action=stay when any of these hold:
-#   a provider is known only when .state.status is exactly "fresh" and
+#   a needed provider is known only when .state.status is exactly "fresh" and
 #   .state.stale is exactly false, .state is missing on a JSON provider row,
 #   quotaSemantics.status is partial, attention is present and not an array,
-#   attention kind (lowercase, trimmed) is stale, headroom_unknown, or
-#   auth_required, detail contains keychain_prompt_required, a needed
-#   provider row is missing, the snapshot is malformed, dwell has not
-#   elapsed, setupSinceEpoch is omitted (why=dwell-unknown), remaining sits
-#   between switch-away and switch-back, a limiting window resets within
-#   resetStaySeconds (this bound applies to every switch) and is not
-#   exhausted_now, from is "-", a limiting resetsAt is unparsable (including
-#   the string unknown or a non-string), scenario is unknown
-#   (why=unknown-scenario), or claude-out has no AGY Gemini-scoped headroom
-#   above switchAwayPercent. Gemini-fresh and the claude-out AGY check read
-#   only Gemini-scoped AGY rows. They do not fall back to all_models.
-#   generatedAt missing, unparsable, older than maxSnapshotAgeSeconds
-#   (default 900), or more than 60 seconds ahead of now stays
-#   why=stale-snapshot. A wanted target of "-" stays why=no-target. A target
-#   provider with any applicable known row at 0 percent or exhausted_now, or
-#   below the Cursor pool floor, stays why=exhausted-target. A switch target
-#   needs at least one known applicable row above 0 percent.
+#   a non-object attention entry, attention kind (lowercase, trimmed) is
+#   stale, headroom_unknown, or auth_required, detail contains
+#   keychain_prompt_required, a needed provider row is missing, the snapshot
+#   is malformed, dwell has not elapsed, setupSinceEpoch is omitted
+#   (why=dwell-unknown), remaining sits between switch-away and switch-back,
+#   a limiting window resets within resetStaySeconds (this bound applies to
+#   every switch) and is not exhausted_now, from is "-", a limiting resetsAt
+#   is unparsable (including the string unknown or a non-string), scenario is
+#   unknown (why=unknown-scenario), or claude-out has no AGY Gemini-scoped
+#   headroom above switchAwayPercent. Gemini-fresh and the claude-out AGY
+#   check read only Gemini-scoped AGY rows. They do not fall back to
+#   all_models. generatedAt missing, unparsable, older than
+#   maxSnapshotAgeSeconds (default 900), or more than 60 seconds ahead of now
+#   stays why=stale-snapshot. A wanted target of "-" stays why=no-target. A
+#   target provider with any applicable known row at 0 percent or
+#   exhausted_now, or below the Cursor pool floor, stays why=exhausted-target.
+#   A switch target needs at least one known applicable row above 0 percent.
+# Freshness and attention are judged only on providers that matter for the
+# scenario and the seat targets: agy, claude, and each target's provider.
+# Rows with notSetUp exactly true are skipped. A needed provider that is
+# absent still stays via missing-provider.
 # TOON input still synthesizes state.status=fresh. TOON staleness comes
 # only from attention rows. TOON generatedAt is taken from the preamble.
-# A missing attention section, fewer or extra attention or quota rows than
-# the declared count, or anything but section headers after the counted
-# attention rows, is unknown, so stay. A TOON percent outside 0-100 or
-# non-numeric, or a second attention section, is unknown, so stay.
+# Section headers and declared row counts are parsed as
+# fm_quota_toon_to_json in bin/fm-quota-axi-lib.sh does, including a required
+# exhaustion header and an optional help[N] tail. Rows beyond a declared
+# count, a missing required section, a TOON percent outside 0-100 or
+# non-numeric, or a second attention section, are unknown, so stay.
+# Non-numeric spendPriority becomes null.
 #
-# Printed key=value tokens (seat keys, harness, model, merge-review seat
-# value, first supervisor-failover-candidates line, selected quota-alloc:*
-# crew-dispatch harness and model) match ^[A-Za-z0-9._:/@+[\]-]+\z.
-# Otherwise exit 2 with no output. Model tokens may include [ and ].
+# Printed lines match the fixed key sequence
+# seat= scenario= action= from= to= why= stale= or warn seat= why=.
+# Printed values (seat keys, harness, model, merge-review seat value, first
+# supervisor-failover-candidates line, selected quota-alloc:* crew-dispatch
+# harness and model) match ^[A-Za-z0-9._:/@+[\]-]+\z. Otherwise exit 2 with
+# no output. Model tokens may include [ and ]. Harness tokens may not.
 #
 # Client seats. The seats map is the only client tag. A kind=client captain,
 # worker, or helper never gets a switch recommendation. Personal captain,
 # worker, and helper never switch onto a client seat's harness or provider
 # lane. A personal target is blocked when its harness equals the client's
 # literal harness, or when provider_of of the client harness:model equals
-# provider_of of the target, including a pi or pi-signed model with prefix
-# codex-native/ mapping to the codex provider. A kind=client seat needs a
+# provider_of of the target. provider_of matches
+# fm_quota_provider_for_harness in bin/fm-quota-axi-lib.sh, and maps gemini
+# to agy because that function does not. A kind=client seat needs a
 # resolvable harness: the harness field, else a map key that is a harness
-# name. Without one, recommend prints warn seat=… why=client-seat-no-harness
-# and treats that seat as matching every target harness. The command never
-# infers client status from paths, pane text, or /status.
+# name. Harness "-" is invalid config. Without a resolvable harness,
+# recommend prints warn seat=… why=client-seat-no-harness and treats that
+# seat as matching every target harness. The command never infers client
+# status from paths, pane text, or /status.
 #
 # Config schema is owned by docs/configuration.md "Quota allocation".
 # This header owns flags, the live read, the printed line, and the classifier.
@@ -118,7 +130,8 @@ usage() {
 }
 
 # Decode quota-axi default TOON on stdin, keeping spendPriority, limitedBy,
-# and resetsAt on each availability row. fm_quota_toon_to_json is not used.
+# and resetsAt on each availability row. Section walking matches
+# fm_quota_toon_to_json. That helper is not used because it drops those fields.
 alloc_toon_keep_fields() {
   jq -Rse '
     def valid_preamble:
@@ -129,6 +142,14 @@ alloc_toon_keep_fields() {
        (.[0] | test("^bin: (quota-axi|.*/quota-axi)$")) and
        (.[1] | test("^description: .+$")) and
        (.[2] | test("^generatedAt: .+$")));
+    def valid_zero_head:
+      (length == 0) or valid_preamble;
+    def valid_help_tail:
+      if length == 0 then true
+      else
+        (.[0] | capture("^help\\[(?<count>[0-9]+)\\]:$").count | tonumber) as $count |
+        (.[1:] | length) == $count and all(.[1:][]; startswith("  "))
+      end;
     def decoded_fields:
       def parse($remaining; $fields):
         if $remaining == "" then $fields
@@ -146,79 +167,128 @@ alloc_toon_keep_fields() {
         end;
       parse(.; []);
     def decoded_row: sub("^  "; "") | decoded_fields;
+    def valid_rows($field_count):
+      all(.[];
+        startswith("  ") and
+        ((decoded_row | length) == $field_count) and
+        all(decoded_row[]; length > 0)
+      );
     def key_col($k): if $k == 1 then "accountKey," else "" end;
     def keyed_row($k): if $k == 1 then {provider: .[0], accountKey: .[1]} else {provider: .[0]} end;
     def pct($v):
       (try ($v | tonumber) catch error("non-numeric percent")) as $n |
       if ($n < 0 or $n > 100) then error("percent out of range") else $n end;
+    def spend($v): try ($v | tonumber) catch null;
+    def gen_at($head):
+      ($head | map(select(startswith("generatedAt: "))) | first // "") as $genline |
+      $genline | sub("^generatedAt: "; "") |
+        if startswith("\"") then (try fromjson catch .) else . end;
+    def exhaustion_count($k):
+      if . == "exhaustion[0]:" or . == "exhaustion: []" then 0
+      else
+        capture("^exhaustion\\[(?<count>[1-9][0-9]*)\\]\\{provider," + key_col($k) + "scope,usableRunwaySeconds,projectedExhaustedAt,limitingWindowId\\}:$").count |
+        tonumber
+      end;
     def attention_count($k):
       if . == "attention[0]:" or . == "attention: []" then 0
       else
         capture("^attention\\[(?<count>[1-9][0-9]*)\\]\\{provider," + key_col($k) + "scope,kind,detail,remedy\\}:$").count |
         tonumber
       end;
-    (split("\n") | map(select(length > 0))) as $lines |
-    ($lines | map(test("^quota\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt\\}:$")) | index(true)) as $quota_index |
-    if $quota_index == null then error("missing quota section")
-    else
-      (if ($lines[$quota_index] | contains("{provider,accountKey,")) then 1 else 0 end) as $k |
-      ($lines[:$quota_index]) as $head |
-      ($lines[$quota_index] | capture("^quota\\[(?<count>[1-9][0-9]*)\\]").count | tonumber) as $quota_count |
-      ($lines[($quota_index + 1):($quota_index + 1 + $quota_count)]) as $quota_lines |
-      ($quota_index + 1 + $quota_count) as $rest_index |
-      ($lines[$rest_index:] | map(test("^attention\\[")) | index(true)) as $att_rel |
-      def is_header: test("^[A-Za-z][A-Za-z0-9]*\\[");
-      if (($head | valid_preamble) | not) or ($quota_lines | length) != $quota_count then
-        error("invalid quota-axi TOON envelope")
-      elif $att_rel == null then
-        error("missing attention section")
-      elif (($lines[$rest_index:] | map(select(test("^attention\\["))) | length) > 1) then
-        error("second attention section")
-      elif any($lines[$rest_index:$rest_index+$att_rel][]; is_header | not) then
-        error("extra quota rows")
-      else
-        ($lines[$rest_index + $att_rel] | attention_count($k)) as $attention_count |
-        $lines[($rest_index + $att_rel + 1):($rest_index + $att_rel + 1 + $attention_count)] as $attention_rows |
-        if ($attention_rows | length) != $attention_count then
-          error("truncated attention")
-        elif any($lines[$rest_index+$att_rel+1+$attention_count:][]; is_header | not) then
-          error("trailing attention rows")
-        else
-          ($quota_lines | map(decoded_row | keyed_row($k) + {
-            scope: .[1 + $k],
-            effectivePercentRemaining: pct(.[2 + $k]),
-            spendPriority: (.[3 + $k] | tonumber),
-            runway: .[4 + $k],
-            confidence: .[5 + $k],
-            limitedBy: .[6 + $k],
-            resetsAt: .[7 + $k]
-          })) as $rows |
-          ($attention_rows | map(decoded_row | keyed_row($k) + {
-            scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
-          })) as $attention |
-          ($head | map(select(startswith("generatedAt: "))) | first // "") as $genline |
-          ($genline | sub("^generatedAt: "; "") |
-            if startswith("\"") then (try fromjson catch .) else . end) as $generatedAt |
-          {
-            generatedAt: $generatedAt,
-            schemaVersion: (if $k == 1 then 6 else 5 end),
-            attention: $attention,
-            providers: ($rows | group_by([.provider, .accountKey]) | map(
-              (.[0] | {provider} + (if has("accountKey") then {accountKey} else {} end)) + {
-                state: {status: "fresh", stale: false},
-                quotaSemantics: {
-                  status: "known",
-                  effectiveAvailability: [.[] | {
-                    scope, status: "known",
-                    effectivePercentRemaining,
-                    selection: {spendPriority},
-                    runway: {status: .runway, resetsAt: .resetsAt},
-                    limitedBy, resetsAt, confidence
-                  }]
-                }
-              }
-            ))
+    def attention_entries($k):
+      map(decoded_row | keyed_row($k) + {
+        scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
+      });
+    def snapshot($generatedAt; $k; $rows; $attention):
+      {
+        generatedAt: $generatedAt,
+        schemaVersion: (if $k == 1 then 6 else 5 end),
+        attention: $attention,
+        providers: ($rows | group_by([.provider, .accountKey]) | map(
+          (.[0] | {provider} + (if has("accountKey") then {accountKey} else {} end)) + {
+            state: {status: "fresh", stale: false},
+            quotaSemantics: {
+              status: "known",
+              effectiveAvailability: [.[] | {
+                scope, status: "known",
+                effectivePercentRemaining,
+                selection: {spendPriority},
+                runway: {status: .runway, resetsAt: .resetsAt},
+                limitedBy, resetsAt, confidence
+              }]
+            }
           }
+        ))
+      };
+    (split("\n") | map(select(length > 0))) as $lines |
+    ($lines | map(. == "quota[0]:" or . == "quota: []") | index(true)) as $zero_index |
+    if $zero_index != null then
+      ($lines[:$zero_index]) as $head |
+      if ($head | valid_zero_head) then
+        ($lines[($zero_index + 1):]) as $tail |
+        if ($tail | length) >= 2 and
+             ($tail[0] == "exhaustion[0]:" or $tail[0] == "exhaustion: []") then
+          if ($tail[1] == "attention[0]:" or $tail[1] == "attention: []") and
+             ($tail[2:] | valid_help_tail) then
+            {generatedAt: gen_at($head), schemaVersion: 5, providers: [], attention: []}
+          elif ($tail[1] | test("^attention\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,kind,detail,remedy\\}:$")) then
+            (if ($tail[1] | contains("{provider,accountKey,")) then 1 else 0 end) as $k |
+            ($tail[1] | attention_count($k)) as $attention_count |
+            ($tail[2:(2 + $attention_count)]) as $attention_rows |
+            if ($attention_rows | length) == $attention_count and
+               ($attention_rows | valid_rows(5 + $k)) and
+               ($tail[(2 + $attention_count):] | valid_help_tail) then
+              snapshot(gen_at($head); $k; []; ($attention_rows | attention_entries($k)))
+            else error("invalid zero-row attention section")
+            end
+          elif ($tail[1] | startswith("attention: ")) then
+            ($tail[1] | sub("^attention: "; "") | fromjson) as $entries |
+            if ($entries | type) == "array" and ($tail[2:] | valid_help_tail) then
+              snapshot(gen_at($head); 0; []; $entries)
+            else error("invalid zero-row attention array")
+            end
+          else error("invalid zero-row attention section")
+          end
+        else error("invalid zero-row quota sections")
+        end
+      else error("invalid zero-row quota header")
+      end
+    else
+      ($lines | map(test("^quota\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt\\}:$")) | index(true)) as $quota_index |
+      if $quota_index == null then error("missing quota section")
+      else
+        (if ($lines[$quota_index] | contains("{provider,accountKey,")) then 1 else 0 end) as $k |
+        ($lines[:$quota_index]) as $head |
+        ($lines[$quota_index] | capture("^quota\\[(?<count>[1-9][0-9]*)\\]").count | tonumber) as $quota_count |
+        ($lines[($quota_index + 1):($quota_index + 1 + $quota_count)]) as $quota_lines |
+        ($quota_index + 1 + $quota_count) as $exhaustion_index |
+        ($lines[$exhaustion_index] | exhaustion_count($k)) as $exhaustion_count |
+        ($lines[($exhaustion_index + 1):($exhaustion_index + 1 + $exhaustion_count)]) as $exhaustion_rows |
+        ($exhaustion_index + 1 + $exhaustion_count) as $attention_index |
+        ($lines[$attention_index] | attention_count($k)) as $attention_count |
+        ($lines[($attention_index + 1):($attention_index + 1 + $attention_count)]) as $attention_rows |
+        ($lines[($attention_index + 1 + $attention_count):]) as $tail |
+        if (($head | valid_preamble) | not) or
+           ($quota_lines | length) != $quota_count or
+           (($quota_lines | valid_rows(8 + $k)) | not) or
+           ($exhaustion_rows | length) != $exhaustion_count or
+           (($exhaustion_rows | valid_rows(5 + $k)) | not) or
+           ($attention_rows | length) != $attention_count or
+           (($attention_rows | valid_rows(5 + $k)) | not) or
+           (($tail | valid_help_tail) | not) then
+          error("invalid quota-axi TOON envelope")
+        else
+          snapshot(gen_at($head); $k;
+            ($quota_lines | map(decoded_row | keyed_row($k) + {
+              scope: .[1 + $k],
+              effectivePercentRemaining: pct(.[2 + $k]),
+              spendPriority: spend(.[3 + $k]),
+              runway: .[4 + $k],
+              confidence: .[5 + $k],
+              limitedBy: .[6 + $k],
+              resetsAt: .[7 + $k]
+            }));
+            ($attention_rows | attention_entries($k)))
         end
       end
     end
@@ -265,32 +335,6 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     [att_list($snap.attention), ($snap.providers[]? | att_list(.attention))];
   def attention_bad($obj):
     ($obj | has("attention")) and (($obj.attention | type) != "array");
-  def why_unknown:
-    (att_entries | map(select((.detail // "") | tostring | test("keychain_prompt_required"))) | first) as $kc |
-    (att_entries | map(select(att_kind == "auth_required")) | first) as $ar |
-    (att_entries | map(select(att_kind == "headroom_unknown")) | first) as $hu |
-    (att_entries | map(select(att_kind == "stale")) | first) as $st |
-    if $kc != null then "keychain_prompt_required"
-    elif $ar != null then "auth_required"
-    elif $hu != null then "headroom_unknown"
-    elif $st != null then "stale"
-    elif any($snap.providers[]?;
-      ((.state | type) == "object") and
-      ((.state.status == "fresh" and .state.stale == false) | not)) then "stale"
-    else "unknown" end;
-  def snapshot_unknown:
-    ($snap.providers | type) != "array" or
-    attention_bad($snap) or
-    any($snap.providers[]?;
-      (has("state") | not) or
-      (.state | type) != "object" or
-      .state.status != "fresh" or
-      .state.stale != false or
-      ((.quotaSemantics.status // "") == "partial") or
-      attention_bad(.)) or
-    any(att_entries[];
-      (att_kind == "stale" or att_kind == "headroom_unknown" or att_kind == "auth_required") or
-      ((.detail // "") | tostring | test("keychain_prompt_required")));
   def agy_row:
     quota_row($snap; "agy"; "");
   def gemini_rows:
@@ -362,10 +406,62 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     ($want | split(":")) as $parts |
     ($parts[0] // "") as $h |
     (($parts[1:] | join(":")) // "") as $m |
-    if $h == "muse" then "meta"
+    if $h == "omp" then
+      if ($m | startswith("openai-codex/")) then "codex"
+      elif ($m | startswith("claude-bridge/")) then "claude"
+      else $h end
+    elif $h == "muse" then "meta"
     elif $h == "opencode" then "codex"
-    elif ($h == "pi" or $h == "pi-signed") and ($m | startswith("codex-native/")) then "codex"
+    elif $h == "pi" or $h == "pi-signed" then "pi"
+    elif $h == "gemini" then "agy"
     else $h end;
+  def needed_providers:
+    (["agy", "claude"] +
+     [provider_of(captain_for("gemini-fresh")),
+      provider_of(captain_for("claude-out")),
+      provider_of(worker_for("gemini-fresh")),
+      provider_of(worker_for("claude-out")),
+      provider_of(helper_for("gemini-fresh")),
+      provider_of(helper_for("claude-out"))]
+     | map(select(. != null and . != "" and . != "-")) | unique);
+  def provider_needed:
+    needed_providers as $need |
+    (.notSetUp == true | not) and ((.provider as $p | ($need | index($p))) != null);
+  def relevant_providers:
+    [$snap.providers[]? | select(provider_needed)];
+  def relevant_attention:
+    needed_providers as $need |
+    [att_entries[] |
+      select(type == "object" and
+        ((.provider as $p | ($need | index($p))) != null))];
+  def why_unknown:
+    (relevant_attention | map(select((.detail // "") | tostring | test("keychain_prompt_required"))) | first) as $kc |
+    (relevant_attention | map(select(att_kind == "auth_required")) | first) as $ar |
+    (relevant_attention | map(select(att_kind == "headroom_unknown")) | first) as $hu |
+    (relevant_attention | map(select(att_kind == "stale")) | first) as $st |
+    if (att_entries | any(type != "object")) then "unknown"
+    elif $kc != null then "keychain_prompt_required"
+    elif $ar != null then "auth_required"
+    elif $hu != null then "headroom_unknown"
+    elif $st != null then "stale"
+    elif any(relevant_providers[];
+      ((.state | type) == "object") and
+      ((.state.status == "fresh" and .state.stale == false) | not)) then "stale"
+    else "unknown" end;
+  def snapshot_unknown:
+    ($snap.providers | type) != "array" or
+    attention_bad($snap) or
+    (att_entries | any(type != "object")) or
+    any(relevant_providers[];
+      (has("state") | not) or
+      (.state | type) != "object" or
+      .state.status != "fresh" or
+      .state.stale != false or
+      ((.quotaSemantics.status // "") == "partial") or
+      attention_bad(.)) or
+    any(relevant_attention[];
+      (att_kind == "stale" or att_kind == "headroom_unknown" or att_kind == "auth_required") or
+      ((.detail // "") | tostring | test("keychain_prompt_required")));
   def client_harness_of($ent):
     (($ent.value.harness // "") | if type == "string" then . else "" end) as $h |
     if $h != "" then $h
@@ -429,7 +525,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
         .effectivePercentRemaining > 0));
   def target_provider_rows($want):
     provider_of($want) as $p |
-    [$snap.providers[]? | select(.provider == $p)];
+    [$snap.providers[]? | select(.provider == $p and (.notSetUp == true | not))];
   def missing_target($want):
     ($want | split(":")) as $parts |
     ($parts[0] // "") as $h |
@@ -494,9 +590,8 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     else line($seat; $sc; $from; $want; "switch"; "switch-to-scenario"; "false")
     end;
   def extra_lines($sc):
-    (if ($reviewer // "") != "" then
-      line("reviewer"; $sc; $reviewer; $reviewer; "stay"; "merge-review"; "false")
-     else empty end),
+    (($reviewers // [])[] |
+      line("reviewer"; $sc; .; .; "stay"; "merge-review"; "false")),
     (if ($successor // "") != "" then
       line("captain-successor"; $sc; $successor; $successor; "stay"; "supervisor-failover-candidates"; "false")
      else empty end);
@@ -547,14 +642,29 @@ done
 [ "$CMD" = recommend ] || die "unknown command: $CMD"
 
 # Absent config keeps current behavior: nothing printed, exit 0.
-[ -e "$ALLOC_CONF" ] || exit 0
-[ -f "$ALLOC_CONF" ] && [ ! -L "$ALLOC_CONF" ] || die "config/quota-alloc.json is not a regular file"
+# A dangling symlink is present and invalid.
+if [ -e "$ALLOC_CONF" ] || [ -L "$ALLOC_CONF" ]; then
+  [ -f "$ALLOC_CONF" ] && [ ! -L "$ALLOC_CONF" ] \
+    || die "config/quota-alloc.json is not a regular file"
+else
+  exit 0
+fi
 
 command -v jq >/dev/null 2>&1 || die "jq is required" 1
 
-if ! jq -e '
+WORK=
+DISP_WORK=
+ALLOC_WORK=
+trap 'rm -f "$WORK" "$DISP_WORK" "$ALLOC_WORK"' EXIT
+WORK=$(mktemp "${TMPDIR:-/tmp}/fm-quota-alloc.XXXXXX") || die "cannot create a scratch file" 1
+DISP_WORK=$(mktemp "${TMPDIR:-/tmp}/fm-quota-alloc.XXXXXX") || die "cannot create a scratch file" 1
+ALLOC_WORK=$(mktemp "${TMPDIR:-/tmp}/fm-quota-alloc.XXXXXX") || die "cannot create a scratch file" 1
+cat -- "$ALLOC_CONF" > "$ALLOC_WORK" || die "cannot read config/quota-alloc.json" 1
+
+if ! jq -se '
   def token: type == "string" and test("^[A-Za-z0-9._:/@+-]+\\z");
   def model_token: type == "string" and test("^[A-Za-z0-9._:/@+[\\]-]+\\z");
+  length == 1 and (.[0] |
   type == "object" and
   (.switchAwayPercent | type) == "number" and
   (.switchBackPercent | type) == "number" and
@@ -573,19 +683,15 @@ if ! jq -e '
     ((.value.kind == "personal") or (.value.kind == "client")) and
     ((.value | has("harness") | not) or (
       (.value.harness | token) and
+      .value.harness != "-" and
       (.value.kind != "client" or (
         (.value.harness == (.value.harness | ascii_downcase)) and
         (.value.harness == (.value.harness | gsub("^\\s+|\\s+$"; ""))))))) and
     ((.value | has("model") | not) or (.value.model | model_token)))
-' "$ALLOC_CONF" >/dev/null 2>&1; then
+  )
+' "$ALLOC_WORK" >/dev/null 2>&1; then
   die "invalid config/quota-alloc.json"
 fi
-
-WORK=
-DISP_WORK=
-trap 'rm -f "$WORK" "$DISP_WORK"' EXIT
-WORK=$(mktemp "${TMPDIR:-/tmp}/fm-quota-alloc.XXXXXX") || die "cannot create a scratch file" 1
-DISP_WORK=$(mktemp "${TMPDIR:-/tmp}/fm-quota-alloc.XXXXXX") || die "cannot create a scratch file" 1
 
 RAW=
 if [ -n "$SNAPSHOT" ]; then
@@ -593,12 +699,14 @@ if [ -n "$SNAPSHOT" ]; then
   RAW=$(cat -- "$SNAPSHOT") || die "cannot read snapshot: $SNAPSHOT" 1
 else
   if command -v quota-axi >/dev/null 2>&1; then
-    RAW=$(fm_run_timed "$READ_SECS" quota-axi --json --no-credential-refresh 2>/dev/null </dev/null) || RAW=
+    # quota-axi --json still prints a document when providers are not signed in
+    # and then exits 1. Keep stdout and let the snapshot parser decide.
+    RAW=$(fm_run_timed "$READ_SECS" quota-axi --json --no-credential-refresh 2>/dev/null </dev/null) || true
   fi
 fi
 
 SNAP_JSON=
-if [ -n "$RAW" ] && printf '%s\n' "$RAW" | jq -e 'type == "object"' >/dev/null 2>&1; then
+if [ -n "$RAW" ] && printf '%s\n' "$RAW" | jq -se 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then
   schema=$(printf '%s\n' "$RAW" | jq -r '.schemaVersion // empty' 2>/dev/null) || schema=
   case "$schema" in
     5|6)
@@ -620,10 +728,8 @@ fi
 DISP="$CONFIG/crew-dispatch.json"
 if [ -e "$DISP" ] || [ -L "$DISP" ]; then
   [ -f "$DISP" ] && [ ! -L "$DISP" ] || die "config/crew-dispatch.json is not a regular file"
-  if ! jq -e 'type == "object"' "$DISP" >/dev/null 2>&1; then
-    die "invalid config/crew-dispatch.json"
-  fi
-  if ! jq -e '
+  cat -- "$DISP" > "$DISP_WORK" || die "cannot read config/crew-dispatch.json" 1
+  if ! jq -se '
     def token: type == "string" and test("^[A-Za-z0-9._:/@+-]+\\z");
     def model_token: type == "string" and test("^[A-Za-z0-9._:/@+[\\]-]+\\z");
     def rule_matches($why; $id):
@@ -634,19 +740,32 @@ if [ -e "$DISP" ] || [ -L "$DISP" ]; then
         (($w[($p | length):(($p | length) + 1)] | test("[^A-Za-z0-9_-]"))));
     def alloc_rule:
       rule_matches(.why // ""; "gemini-fresh") or rule_matches(.why // ""; "claude-out");
-    ((has("rules") | not) or (
-      (.rules | type) == "array" and
-      all(.rules[] | select(alloc_rule);
-        ((has("use") | not) or (.use | type) != "array" or
-          all(.use[];
-            type != "object" or (
+    length == 1 and (.[0] |
+      type == "object" and
+      (
+        (has("rules") | not) or (
+          (.rules | type) == "array" and
+          all(.rules[]; type == "object") and
+          all(.rules[] | select(alloc_rule);
+            (.use | type) == "array" and
+            all(.use[]; type == "object") and
+            (
+              (.use | length) == 0 or (
+                ((.use[0] | has("harness") | not) or ((.use[0].harness | token) and .use[0].harness != "-")) and
+                ((.use[0] | has("model") | not) or (.use[0].model | model_token))
+              )
+            ) and
+            all(.use[];
               ((has("harness") | not) or ((.harness | token) and .harness != "-")) and
-              ((has("model") | not) or (.model | model_token)))))))
+              ((has("model") | not) or (.model | model_token))
+            )
+          )
+        )
+      )
     )
-  ' "$DISP" >/dev/null 2>&1; then
+  ' "$DISP_WORK" >/dev/null 2>&1; then
     die "invalid config/crew-dispatch.json"
   fi
-  cat -- "$DISP" > "$DISP_WORK"
 else
   printf '{}\n' > "$DISP_WORK"
 fi
@@ -665,7 +784,7 @@ alloc_token_ok() {
   return 0
 }
 
-REVIEWER=
+REVIEWERS=()
 if [ -e "$CONFIG/merge-review" ] || [ -L "$CONFIG/merge-review" ]; then
   [ -f "$CONFIG/merge-review" ] && [ ! -L "$CONFIG/merge-review" ] \
     || die "config/merge-review is not a regular file"
@@ -674,23 +793,29 @@ if [ -e "$CONFIG/merge-review" ] || [ -L "$CONFIG/merge-review" ]; then
     case "$line" in
       ''|'#'*) continue ;;
       *=*) ;;
-      *) continue ;;
+      *) die "invalid config/merge-review" ;;
     esac
     key=$(alloc_trim "${line%%=*}")
     val=$(alloc_trim "${line#*=}")
-    [ "$key" = seat ] || continue
-    rest=${val#*:}
-    [ "$rest" != "$val" ] || die "invalid config/merge-review"
-    case "$rest" in
-      *:*) ;;
+    case "$key" in
+      seat)
+        rest=${val#*:}
+        [ "$rest" != "$val" ] || die "invalid config/merge-review"
+        case "$rest" in
+          *:*) ;;
+          *) die "invalid config/merge-review" ;;
+        esac
+        harness=${rest%%:*}
+        model=${rest#*:}
+        model=${model%%:*}
+        [ -n "$harness" ] && [ -n "$model" ] || die "invalid config/merge-review"
+        pair="${harness}:${model}"
+        alloc_token_ok "$pair" || die "invalid config/merge-review"
+        REVIEWERS+=("$pair")
+        ;;
+      spare|require|post|timeout|council-config) ;;
       *) die "invalid config/merge-review" ;;
     esac
-    harness=${rest%%:*}
-    model=${rest#*:}
-    model=${model%%:*}
-    [ -n "$harness" ] && [ -n "$model" ] || die "invalid config/merge-review"
-    REVIEWER="${harness}:${model}"
-    break
   done < "$CONFIG/merge-review"
 fi
 
@@ -706,9 +831,6 @@ if [ -e "$CONFIG/supervisor-failover-candidates" ] || [ -L "$CONFIG/supervisor-f
   done < "$CONFIG/supervisor-failover-candidates"
 fi
 
-if [ -n "$REVIEWER" ] && ! alloc_token_ok "$REVIEWER"; then
-  die "invalid config/merge-review"
-fi
 if [ -n "$SUCCESSOR" ] && ! alloc_token_ok "$SUCCESSOR"; then
   die "invalid config/supervisor-failover-candidates"
 fi
@@ -728,11 +850,17 @@ case "$NOW" in
     ;;
 esac
 
+REVIEWERS_JSON='[]'
+if [ "${#REVIEWERS[@]}" -gt 0 ]; then
+  REVIEWERS_JSON=$(printf '%s\n' "${REVIEWERS[@]}" | jq -R . | jq -s .) \
+    || die "invalid config/merge-review"
+fi
+
 OUT=
-if ! OUT=$(jq -n -r --slurpfile cfgfile "$ALLOC_CONF" --slurpfile snapfile "$WORK" \
+if ! OUT=$(jq -n -r --slurpfile cfgfile "$ALLOC_WORK" --slurpfile snapfile "$WORK" \
   --slurpfile dispatchfile "$DISP_WORK" \
   --argjson now "$NOW" \
-  --arg reviewer "${REVIEWER:-}" --arg successor "${SUCCESSOR:-}" \
+  --argjson reviewers "$REVIEWERS_JSON" --arg successor "${SUCCESSOR:-}" \
   "$ALLOC_CLASSIFY_JQ" 2>/dev/null); then
   die "classifier failed" 1
 fi
@@ -740,7 +868,13 @@ if [ -n "$OUT" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     case "$line" in
-      seat=*|warn*) ;;
+      seat=*\ scenario=*\ action=*\ from=*\ to=*\ why=*\ stale=*)
+        case "$line" in
+          'seat='*' scenario='*' action='*' from='*' to='*' why='*' stale='*) ;;
+          *) die "invalid printed token" ;;
+        esac
+        ;;
+      'warn seat='*' why='*) ;;
       *) die "invalid printed token" ;;
     esac
     set -f
@@ -748,9 +882,33 @@ if [ -n "$OUT" ]; then
     # shellcheck disable=SC2086
     set -- $line
     set +f
+    case "$1" in
+      seat=*)
+        [ $# -eq 7 ] || die "invalid printed token"
+        [ "$1" = "${1#seat=}" ] && die "invalid printed token"
+        case "$2" in scenario=*) ;; *) die "invalid printed token" ;; esac
+        case "$3" in action=stay|action=switch) ;; *) die "invalid printed token" ;; esac
+        case "$4" in from=*) ;; *) die "invalid printed token" ;; esac
+        case "$5" in to=*) ;; *) die "invalid printed token" ;; esac
+        case "$6" in why=*) ;; *) die "invalid printed token" ;; esac
+        case "$7" in stale=true|stale=false) ;; *) die "invalid printed token" ;; esac
+        ;;
+      warn)
+        [ $# -eq 3 ] || die "invalid printed token"
+        case "$2" in seat=*) ;; *) die "invalid printed token" ;; esac
+        case "$3" in why=*) ;; *) die "invalid printed token" ;; esac
+        ;;
+      *) die "invalid printed token" ;;
+    esac
+    seen=
     for field in "$@"; do
       case "$field" in
         *=*)
+          key=${field%%=*}
+          case " $seen " in
+            *" $key "*) die "invalid printed token" ;;
+          esac
+          seen="$seen $key"
           alloc_token_ok "${field#*=}" || die "invalid printed token"
           ;;
         warn) ;;
