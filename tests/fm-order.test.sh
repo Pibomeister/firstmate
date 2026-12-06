@@ -687,7 +687,7 @@ if cmd == "post":
     save(data)
     print(json.dumps({"id": mid}))
     sys.exit(0)
-if cmd in ("edit", "reply"):
+if cmd in ("edit", "reply", "label"):
     print(json.dumps({"id": "1"}))
     sys.exit(0)
 sys.stderr.write("stub: unknown %s\n" % cmd)

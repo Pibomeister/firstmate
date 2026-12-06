@@ -26,7 +26,7 @@ set -eu
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
 if [ -n "${BOARD_STUB_LOG:-}" ]; then
-  printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
+  printf '%s\n' "$cmd $*" >> "$BOARD_STUB_LOG"
 fi
 if [ "${BOARD_STUB_HANG:-}" = 1 ] || [ "${BOARD_STUB_HANG_ON:-}" = "$cmd" ]; then
   sleep 30
@@ -115,6 +115,9 @@ if os.environ.get("BOARD_STUB_STDERR_NOTICE") == "1":
 if cmd == "read":
     if os.environ.get("BOARD_STUB_NOCHANNEL") == "1":
         sys.stderr.write("Couldn't find channel fm/dispatch.\n")
+        sys.exit(1)
+    if os.environ.get("BOARD_STUB_NOCHANNEL") == "other":
+        sys.stderr.write("replica has no channel cache\n")
         sys.exit(1)
     if target and target.isdigit():
         msg = data["messages"].get(target)
@@ -212,6 +215,34 @@ if cmd == "reply":
     msg.setdefault("replies", []).append({"id": rid, "text": text})
     save(data)
     print(json.dumps({"id": rid}))
+    sys.exit(0)
+
+if cmd == "label":
+    unsets = []
+    sets = {}
+    i = 0
+    while i < len(args):
+        if args[i] == "--unset" and i + 1 < len(args):
+            unsets.append(args[i + 1])
+            args = args[:i] + args[i + 2:]
+            continue
+        if "=" in args[i] and not args[i].startswith("-"):
+            k, v = args[i].split("=", 1)
+            sets[k] = v
+            args = args[:i] + args[i + 1:]
+            continue
+        i += 1
+    target = next((a for a in args if not a.startswith("-")), None)
+    msg = data["messages"].get(target or "")
+    if not msg:
+        sys.stderr.write("no such message\n")
+        sys.exit(1)
+    have = msg.setdefault("labels", {})
+    for k in unsets:
+        have.pop(k, None)
+    have.update(sets)
+    save(data)
+    print(json.dumps({"id": msg["id"], "outcome": "labeled"}))
     sys.exit(0)
 
 sys.stderr.write("stub: unknown %s\n" % cmd)
@@ -559,7 +590,7 @@ test_list_pages_beyond_the_stub_page_size() {
 }
 
 test_two_homes_do_not_share_replay_or_supersede() {
-  local home_a home_b store out
+  local home_a store out
   new_home home-a "$ORIGIN_A"
   home_a=$TEST_HOME
   store=$STORE
@@ -615,12 +646,12 @@ test_hello_root_is_skipped_unless_its_label_matches() {
     *"DISPATCH s1 "*) ;;
     *) fail "a hello root must not hide the good record: $out" ;;
   esac
-  BOARD_STUB_STORE=$STORE inject_thread 'hello' "origin=$ORIGIN_B" >/dev/null
+  BOARD_STUB_STORE=$STORE inject_thread 'hello' "origin=$ORIGIN_B,live=1" >/dev/null
   out=$(dr "$T0" check 2>&1)
   case "$out" in
     *'warn: skipped malformed dispatch record on thread '*) fail "another home's hello root must not warn: $out" ;;
   esac
-  BOARD_STUB_STORE=$STORE inject_thread 'hello' "origin=$ORIGIN_A" >/dev/null
+  BOARD_STUB_STORE=$STORE inject_thread 'hello' "origin=$ORIGIN_A,live=1" >/dev/null
   out=$(dr "$T0" check 2>&1)
   case "$out" in
     *'warn: skipped malformed dispatch record on thread '*) ;;
@@ -941,7 +972,7 @@ for i in range(300):
         "revision": 1,
         "channel": "fm/dispatch",
         "replies": [],
-        "labels": {"origin": origin, "dispatch_id": "s%d" % i, "task_id": "t%d" % i, "target": "worker"},
+        "labels": {"origin": origin, "dispatch_id": "s%d" % i, "task_id": "t%d" % i, "target": "worker", "live": "1"},
     }
 json.dump(d, open(store, "w"))
 PY
@@ -1001,6 +1032,147 @@ test_order_send_without_dispatch_record_on_does_not_call_the_board() {
   pass "an order send with config/board but no dispatch-record=on does not call the board"
 }
 
+test_other_no_channel_error_is_a_failed_read() {
+  local out rc
+  new_home nochannel-other
+  out=$(BOARD_STUB_NOCHANNEL=other dr "$T0" list 2>&1); rc=$?
+  assert_equals 1 "$rc" "a non-empty-channel error mentioning no channel must fail"
+  case "$out" in
+    *'board read failed'*|*'no channel cache'*) ;;
+    *) fail "the other no-channel error must fail the read: $out" ;;
+  esac
+  pass "a different error mentioning no channel is a failed read"
+}
+
+test_check_of_settled_history_reads_only_live_records() {
+  local out started elapsed live reads log
+  new_home history
+  log="$TEST_HOME/board.log"
+  : > "$log"
+  ORIGIN=$ORIGIN python3 - "$STORE" "$ORIGIN_A" "$ISO0" <<'PY'
+import json, sys
+store, origin, iso = sys.argv[1], sys.argv[2], sys.argv[3]
+d = {"next_id": 1, "idem": {}, "messages": {}}
+done = (
+    "fm-dispatch v1\norigin=%s\ndispatch_id=d%d\ntask_id=t%d\ntarget=worker\n"
+    "worker=cursor\nmodel=default\naccount=-\nstatus=done\nartifact=-\n"
+    "artifact_at=%s\ntested_sha=-\ncheck_result=-\nevidence=-\noutcome=landed\nrelated=-\n"
+)
+live = (
+    "fm-dispatch v1\norigin=%s\ndispatch_id=l%d\ntask_id=live%d\ntarget=worker\n"
+    "worker=cursor\nmodel=default\naccount=-\nstatus=sent\nartifact=-\n"
+    "artifact_at=%s\ntested_sha=-\ncheck_result=-\nevidence=-\noutcome=-\nrelated=-\n"
+)
+for i in range(1000):
+    mid = str(d["next_id"]); d["next_id"] += 1
+    d["messages"][mid] = {
+        "id": mid,
+        "text": done % (origin, i, i, iso),
+        "revision": 1,
+        "channel": "fm/dispatch",
+        "replies": [],
+        "labels": {"origin": origin, "dispatch_id": "d%d" % i, "task_id": "t%d" % i, "target": "worker"},
+    }
+for i in range(3):
+    mid = str(d["next_id"]); d["next_id"] += 1
+    d["messages"][mid] = {
+        "id": mid,
+        "text": live % (origin, i, i, iso),
+        "revision": 1,
+        "channel": "fm/dispatch",
+        "replies": [],
+        "labels": {"origin": origin, "dispatch_id": "l%d" % i, "task_id": "live%d" % i, "target": "worker", "live": "1"},
+    }
+json.dump(d, open(store, "w"))
+PY
+  BOARD_STUB_PAGE=50
+  FM_DISPATCH_PAGE_LIMIT=50
+  started=$SECONDS
+  out=$(BOARD_STUB_LOG="$log" dr "$T0" check)
+  elapsed=$((SECONDS - started))
+  [ "$elapsed" -lt 10 ] || fail "check of 1000 settled plus 3 live took ${elapsed}s"
+  live=$(printf '%s\n' "$out" | grep -c '^LIVE ' || true)
+  assert_equals 3 "$live" "check must list only the live records: got $live"
+  case "$out" in
+    *LIVE\ l0\ *|*LIVE\ l1\ *|*LIVE\ l2\ *) ;;
+    *) fail "check must name the live records: $out" ;;
+  esac
+  case "$out" in
+    *LIVE\ d0\ *|*DISPATCH\ d0\ *) fail "check listed settled history: $out" ;;
+  esac
+  reads=$(grep -c '^read ' "$log" || true)
+  [ "$reads" -ge 1 ] && [ "$reads" -le 2 ] || fail "check issued $reads board reads against 1000 settled records"
+  grep -q '^read ' "$log" || fail "check issued no board reads"
+  while IFS= read -r line; do
+    case "$line" in
+      read\ *live=1*) ;;
+      read\ *) fail "a check read was not bounded to live records: $line" ;;
+    esac
+  done < "$log"
+  printf 'history-check elapsed=%ss reads=%s live=%s\n' "$elapsed" "$reads" "$live"
+  pass "check of 1000 settled plus 3 live records reads only the live set"
+}
+
+test_spaced_filename_counts_as_progress_and_failed_refresh_uses_local_mtime() {
+  local out
+  new_home space-name
+  mkdir -p "$TEST_HOME/data/t-ship"
+  printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
+  touch -d "@$T0" "$TEST_HOME/data/t-ship/brief.md"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
+    --artifact data/t-ship/brief.md >/dev/null
+  printf 'later\n' > "$TEST_HOME/data/t-ship/my file.txt"
+  touch -d "@$((T0 + 10800))" "$TEST_HOME/data/t-ship/my file.txt"
+  out=$(dr $((T0 + 10800)) check)
+  case "$out" in
+    *STUCK*) fail "a newest file whose name has a space must count as progress: $out" ;;
+    *LIVE\ s1\ *) ;;
+    *) fail "check must still list the live record: $out" ;;
+  esac
+  printf 'later2\n' > "$TEST_HOME/data/t-ship/later.md"
+  touch -d "@$((T0 + 10801))" "$TEST_HOME/data/t-ship/later.md"
+  out=$(BOARD_STUB_REV_CONFLICT=1 dr $((T0 + 10801)) check 2>&1)
+  case "$out" in
+    *STUCK*) fail "a failed refresh must still use the local newest mtime: $out" ;;
+  esac
+  case "$out" in
+    *'artifact refresh edit failed'*) ;;
+    *) fail "a failed refresh must be logged: $out" ;;
+  esac
+  pass "a spaced filename and a failed refresh still count as progress"
+}
+
+test_order_finish_parked_outcome_says_parked() {
+  local home out id
+  new_home order-parked
+  home=$TEST_HOME
+  out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 bash "$ORDER_BIN" \
+    send --from bot "hold the merge")
+  id=$(find "$home/data/orders/pending" -maxdepth 1 -name '*.order' | sed 's#.*/##; s/\.order$//')
+  env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 \
+    bash "$ORDER_BIN" ack "$id" >/dev/null
+  mkdir -p "$home/data/orders/acked"
+  out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 \
+    bash "$ORDER_BIN" finish "$id" parked "waiting on the merge")
+  case "$out" in
+    *'parked '"$id"*) ;;
+    *) fail "order finish parked still succeeds: $out" ;;
+  esac
+  TEST_HOME=$home
+  out=$(show_field "$id" outcome)
+  case "$out" in
+    parked:*) ;;
+    *) fail "parked finish must store parked in the board outcome: $out" ;;
+  esac
+  pass "a parked order finish stores parked in the board outcome"
+}
+
 fm_test_run \
   test_send_then_show_and_list \
   test_idempotent_resend \
@@ -1027,4 +1199,8 @@ fm_test_run \
   test_stderr_notice_does_not_break_json_or_id_parse \
   test_outcome_is_truncated_to_200_utf8_bytes \
   test_edit_timeout_after_post_is_partial_not_unwritten \
-  test_check_reports_stuck_live_records
+  test_check_reports_stuck_live_records \
+  test_other_no_channel_error_is_a_failed_read \
+  test_check_of_settled_history_reads_only_live_records \
+  test_spaced_filename_counts_as_progress_and_failed_refresh_uses_local_mtime \
+  test_order_finish_parked_outcome_says_parked

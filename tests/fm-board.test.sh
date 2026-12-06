@@ -63,6 +63,8 @@ case "$cmd" in
       if [ "$1" = --file ]; then cat -- "$2" > "$BOARD_STUB_POSTED"; shift 2; else shift; fi
     done
     printf '{"id":"777"}\n' ;;
+  label)
+    printf '{"id":"777","outcome":"labeled"}\n' ;;
   *) printf 'stub: unknown %s\n' "$cmd" >&2; exit 1 ;;
 esac
 SH
@@ -105,6 +107,7 @@ TEST_HOME="$TMP_ROOT/h-init"; mkdir -p "$TEST_HOME/config" "$TEST_HOME/state"
 if help=$(board --help 2>&1); then fail "help unexpectedly exited zero"; fi
 assert_contains "$help" "fm-board.sh post" "help names post"
 assert_contains "$help" "fm-board.sh edit" "help names edit"
+assert_contains "$help" "fm-board.sh label" "help names label"
 assert_not_contains "$help" "set -u" "help leaks executable source"
 pass "help renders only the header"
 
@@ -305,5 +308,28 @@ assert_grep "--label origin=abc" "$STUB_LOG" "read carries an origin label"
 assert_grep "--before 790.771" "$STUB_LOG" "read carries the older cursor"
 assert_grep "--limit 2" "$STUB_LOG" "read carries --limit"
 pass "read forwards --label and --before and refuses combining --before with --after"
+
+# --- label sets and unsets without a message file --------------------------------
+: > "$STUB_LOG"
+out=$(board label 436 --as tester live=1 --json)
+assert_contains "$out" "id: 777" "label prints the read-back id"
+assert_grep "board label 436 live=1 --json --as tester" "$STUB_LOG" "label forwards k=v"
+: > "$STUB_LOG"
+out=$(board label 436 --as tester --unset live --json)
+assert_contains "$out" "id: 777" "label --unset prints the read-back id"
+assert_grep "board label 436 --unset live --json --as tester" "$STUB_LOG" "label forwards --unset"
+if err=$(board label 436 --as tester --file - </dev/null 2>&1); then
+  fail "label with --file unexpectedly succeeded"
+fi
+assert_contains "$err" "label does not take --file" "label refuses --file"
+if err=$(printf 'nope\n' | board edit 436 --as tester --label live=1 --file - 2>&1); then
+  fail "edit with --label unexpectedly succeeded"
+fi
+assert_contains "$err" "edit does not take --label" "edit still refuses --label"
+: > "$STUB_LOG"
+out=$(board label 436 --as tester --unset live --dry-run)
+assert_contains "$out" "dry-run: would label 436 as tester" "label dry-run says what would happen"
+[ -s "$STUB_LOG" ] && fail "label dry-run invoked the board CLI: $(cat "$STUB_LOG")"
+pass "label sets and unsets labels and edit still cannot take --label"
 
 printf 'fm-board: all scenarios passed\n'

@@ -3698,7 +3698,7 @@ Settings come from the optional, private, gitignored `config/board`, one `key=va
   A basename of `board`, or a name containing `vb`, is invoked in `vb` style; any other basename is invoked as `vercel board`.
   When `FM_BOARD_CLI` and `cli=` are both set, `cli=` selects only that invocation style and does not change the executable.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
-- `dispatch-stale-hours=` is optional and is a positive integer. The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2).
+- `dispatch-stale-hours=` is optional and is a positive integer. The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2). Any file under `data/<id>/` counts as progress, including a name with space or `=`. Those names are not stored as the artifact pointer.
 - `dispatch-record=` is optional. The exact value `on` opts this home into writing a dispatch record on each worker spawn and captain-order send, settling it at teardown, and running the hourly stuck check. Absent, or any other value, means no dispatch write, no profile error, and no hourly check, so an existing `config/board` home is unchanged on pull.
 
 The config file must not be group- or world-readable, an unknown key is refused, and any credential-shaped key is refused outright: the board CLI owns authentication, so Firstmate never reads, stores, or logs a board credential or token.
@@ -3724,13 +3724,14 @@ The stored reason is a fixed code, the wait exit status, and the CLI output byte
 It never includes CLI stdout, stderr, or error message text.
 Captured board content is untrusted input: `bin/fm-procevent-board.sh read <result-file>` renders a bounded, control-stripped summary framed as data only, and no board byte is ever executed or treated as instruction or authority.
 
-For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, `reply`, and `edit`.
+For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, `reply`, `edit`, and `label`.
 Posting requires an explicit `--as <profile>`, or an explicit `--as-user` for the board CLI's own user, and refuses a silently unattributed post.
 Message text comes only from `--file <path>` or `--file -` and reaches the board CLI as a file, so `$`, backticks, and `!` in the text are never expanded, and every invocation passes its arguments as an argv array with no `eval`.
 The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
 
 When `config/board` contains the exact line `dispatch-record=on`, each worker spawn and captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh` owns the thread format, commands, and fail-closed reads).
-Teardown settles that record, including secondmate spawns, after releasing the task and shared project locks. Homes without that key skip the write, so existing `config/board` homes are unchanged.
+Teardown settles that record, including secondmate spawns, after releasing the task and shared project locks. Homes without that key skip the write and keep the shared project lock through clone refresh, so existing `config/board` homes are unchanged.
+The hourly check pages only live records (`--label origin=` plus `--label live=1`) with `--before` from each page. Vercel's hosted board rejects `--before` with a filter, so the self-hosted board is required.
 
 **Capture and publish results**
 

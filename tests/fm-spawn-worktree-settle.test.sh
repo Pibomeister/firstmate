@@ -391,6 +391,9 @@ if cmd == "edit":
 if cmd == "reply":
     print(json.dumps({"id": "1"}))
     sys.exit(0)
+if cmd == "label":
+    print(json.dumps({"id": "1", "outcome": "labeled"}))
+    sys.exit(0)
 print("stub: unknown", cmd, file=sys.stderr)
 sys.exit(1)
 PY
@@ -662,6 +665,57 @@ test_hanging_teardown_settle_does_not_block_a_same_project_spawn() {
   pass "a hanging teardown settle does not block a same-project spawn"
 }
 
+test_teardown_without_dispatch_record_holds_the_project_lock_through_fleet_sync() {
+  local rec id out stub store fake_root held
+  id=settle-board-lock-hold-z14
+  rec=$(make_settle_case settle-board-lock-hold "$id" 0)
+  read_settle_record "$rec"
+  write_board_config "$HOME_DIR" off
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  printf '{}\n' > "$(dirname "$(dirname "$WT_DIR")")/treehouse-state.json"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" run_settle_spawn "$id")
+  case "$out" in
+    *"spawned $id"*) ;;
+    *) fail "spawn should succeed: $out" ;;
+  esac
+  fake_root="$HOME_DIR/fmroot"
+  mkdir -p "$fake_root/bin"
+  cat > "$fake_root/bin/fm-fleet-sync.sh" <<SH
+#!/usr/bin/env bash
+set -eu
+held=0
+for p in '$HOME_DIR'/state/.treehouse-project-*.lock; do
+  [ -e "\$p" ] || continue
+  if [ -d "\$p" ] && [ -f "\$p/pid" ]; then
+    held=1
+  fi
+done
+printf 'lock_held=%s\\n' "\$held" > '$HOME_DIR/fleet-sync.lock-state'
+exit 0
+SH
+  chmod +x "$fake_root/bin/fm-fleet-sync.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_root/bin/fm-guard.sh"
+  chmod +x "$fake_root/bin/fm-guard.sh"
+  fm_fake_exit0 "$FAKEBIN_DIR" gh-axi
+  fm_fake_exit0 "$FAKEBIN_DIR" gh
+  fm_fake_exit0 "$FAKEBIN_DIR" no-mistakes
+  if ! env FM_ROOT_OVERRIDE="$fake_root" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    FM_DATA_OVERRIDE="$HOME_DIR/data" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" \
+    FM_FAKE_PANE_COUNTFILE="$COUNTFILE" \
+    PATH="$FAKEBIN_DIR:$PATH" bash "$ROOT/bin/fm-teardown.sh" "$id" --force \
+    >"$HOME_DIR/teardown.out" 2>"$HOME_DIR/teardown.err"
+  then
+    fail "teardown without dispatch-record=on should complete: $(cat "$HOME_DIR/teardown.err")"
+  fi
+  [ -f "$HOME_DIR/fleet-sync.lock-state" ] || fail "clone refresh did not run: $(cat "$HOME_DIR/teardown.err")"
+  held=$(cat "$HOME_DIR/fleet-sync.lock-state")
+  assert_equals "lock_held=1" "$held" "a non-opted-in teardown must hold the project lock through clone refresh"
+  pass "a non-opted-in teardown holds the project lock through clone refresh"
+}
+
 test_hanging_board_does_not_block_the_spawned_line
 test_spawn_writes_and_teardown_settles_the_dispatch_record
 test_edit_hang_after_post_does_not_report_unwritten
@@ -670,5 +724,6 @@ test_teardown_settles_a_secondmate_dispatch_record
 test_failed_settle_lets_teardown_cleanup_continue
 test_absent_dispatch_record_key_does_not_call_the_board_on_spawn_or_teardown
 test_hanging_teardown_settle_does_not_block_a_same_project_spawn
+test_teardown_without_dispatch_record_holds_the_project_lock_through_fleet_sync
 
 echo "# all fm-spawn-worktree-settle tests passed"

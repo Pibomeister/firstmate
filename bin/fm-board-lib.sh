@@ -6,8 +6,12 @@
 # docs/configuration.md's Board section owns the config/board schema,
 # environment overrides, and credential boundary.
 
-# fm_board_config_file: print the config path for the current FM_HOME.
-fm_board_config_file() { printf '%s/config/board\n' "${FM_HOME:-}"; }
+# fm_board_config_file: print the config path for this home. FM_CONFIG_OVERRIDE
+# wins, then FM_HOME/config/board. Spawn, teardown, order, and watch all use
+# this one resolution via fm_board_dispatch_record_on.
+fm_board_config_file() {
+  printf '%s/board\n' "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}"
+}
 
 # Validation regexes (kept as variables so bash 3.2 [[ =~ ]] stays portable).
 FM_BOARD_URL_RE='^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'

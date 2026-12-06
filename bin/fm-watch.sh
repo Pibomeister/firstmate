@@ -3738,10 +3738,11 @@ hung_ladder_prune() {
 # wakes once per thread id. Failure wakes use fixed text; board stderr stays
 # in the triage log.
 dispatch_record_hourly_check() {
-  local cfg rc=0 out reason line id tid woke=0 fail_mark stuck_now malformed_now
-  cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/board"
-  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
-  grep -qx 'dispatch-record=on' "$cfg" || return 0
+  local rc=0 out reason line id tid woke=0 fail_mark stuck_now malformed_now
+  # shellcheck source=/dev/null
+  command -v fm_board_dispatch_record_on >/dev/null 2>&1 \
+    || . "$SCRIPT_DIR/fm-board-lib.sh"
+  fm_board_dispatch_record_on || return 0
   [ "$(age_of "$STATE/.last-dispatch-record-check")" -ge 3600 ] || return 0
   touch "$STATE/.last-dispatch-record-check"
   # shellcheck source=bin/fm-timeout-lib.sh

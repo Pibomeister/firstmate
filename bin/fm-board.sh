@@ -10,6 +10,8 @@
 #   fm-board.sh post <channel> --as <profile> [--idempotency-key <key>] [--label k=v]... [--file <path>|-] [--dry-run]
 #   fm-board.sh reply <thread-id> --as <profile> [--after <id>] [--idempotency-key <key>] [--file <path>|-] [--dry-run]
 #   fm-board.sh edit <thread-id> --as <profile> [--if-revision N] [--file <path>|-] [--dry-run]
+#   fm-board.sh label <thread-id> --as <profile> [k=v]... [--unset <key>]...
+#       [--if <k=v>]... [--if-unset <key>]... [--json] [--dry-run]
 #
 # preflight  Verify the board CLI (vb or vercel board), config/board or
 #            BOARD_URL, and that GET <url> answers JSON with a version.
@@ -25,7 +27,12 @@
 # reply      Reply in a thread, with the same text and identity rules.
 # edit       Replace a message's text. Only its author (or the profile
 #            that wrote it) may edit it. --if-revision N is the board's
-#            optimistic concurrency token from read --json.
+#            optimistic concurrency token from read --json. edit does
+#            not change labels; use label.
+# label      Set or unset labels on a message. Matches @vercel/board 0.56.1
+#            `vb label <id> k=v... [--unset k]... [--if k=v]... [--if-unset k]...`.
+#            --if-revision is not a label option. A write needs at least one
+#            k=v or --unset.
 #
 # The CLI is resolved by bin/fm-board-lib.sh: FM_BOARD_CLI wins, then
 # config/board cli=, then vb, then vercel. Basename board is vb style.
@@ -293,6 +300,93 @@ cmd_edit() {
   do_write edit "$thread"
 }
 
+cmd_label() {
+  local thread='' json=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --as|--as-user|--unset|--if|--if-unset|--json|--dry-run) break ;;
+      *=*) break ;;
+      -*) usage ;;
+      *) [ -z "$thread" ] || usage; thread=$1; shift ;;
+    esac
+  done
+  [ -n "$thread" ] || die "label needs a thread id"
+  fm_board_thread_valid "$thread" || die "invalid thread id: $thread"
+  W_AS=; W_AS_USER=0; W_DRY=0
+  local -a sets=() unsets=() ifs=() ifunsets=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --as) [ -n "${2-}" ] || die "--as needs a value"; fm_board_profile_valid "$2" || die "invalid profile: $2"; W_AS=$2; shift 2 ;;
+      --as-user) W_AS_USER=1; shift ;;
+      --unset)
+        [ -n "${2-}" ] || die "--unset needs a key"
+        fm_board_key_valid "$2" || die "invalid label key: $2"
+        unsets+=("$2"); shift 2 ;;
+      --if)
+        [ -n "${2-}" ] || die "--if needs a k=v value"
+        case "$2" in *=*) ;; *) die "--if needs a k=v value" ;; esac
+        local ik=${2%%=*} iv=${2#*=}
+        fm_board_key_valid "$ik" || die "invalid label key: $ik"
+        case "$iv" in *$'\n'*|*$'\r'*) die "invalid label value" ;; esac
+        ifs+=("$2"); shift 2 ;;
+      --if-unset)
+        [ -n "${2-}" ] || die "--if-unset needs a key"
+        fm_board_key_valid "$2" || die "invalid label key: $2"
+        ifunsets+=("$2"); shift 2 ;;
+      --json) json=1; shift ;;
+      --dry-run) W_DRY=1; shift ;;
+      --file|--idempotency-key|--after|--if-revision|--label) die "label does not take $1" ;;
+      *=*)
+        local lk=${1%%=*} lv=${1#*=}
+        fm_board_key_valid "$lk" || die "invalid label key: $lk"
+        case "$lv" in *$'\n'*|*$'\r'*|'') die "invalid label value" ;; esac
+        sets+=("$1"); shift ;;
+      *) usage ;;
+    esac
+  done
+  if [ -n "$W_AS" ] && [ "$W_AS_USER" -eq 1 ]; then
+    die "--as and --as-user cannot be combined"
+  fi
+  if [ -z "$W_AS" ] && [ "$W_AS_USER" -eq 0 ]; then
+    die "refusing an unattributed label: pass --as <profile>, or --as-user to label as the board CLI user explicitly"
+  fi
+  if [ "${#sets[@]}" -eq 0 ] && [ "${#unsets[@]}" -eq 0 ]; then
+    die "label needs a k=v pair or --unset <key>"
+  fi
+  if [ "$W_DRY" -eq 1 ]; then
+    printf 'dry-run: would label %s as %s (not sent)\n' \
+      "$thread" "${W_AS:-the board CLI user}"
+    exit 0
+  fi
+  local -a args=(label "$thread")
+  local item
+  for item in "${sets[@]+"${sets[@]}"}"; do
+    args+=("$item")
+  done
+  for item in "${unsets[@]+"${unsets[@]}"}"; do
+    args+=(--unset "$item")
+  done
+  for item in "${ifs[@]+"${ifs[@]}"}"; do
+    args+=(--if "$item")
+  done
+  for item in "${ifunsets[@]+"${ifunsets[@]}"}"; do
+    args+=(--if-unset "$item")
+  done
+  [ "$json" -eq 0 ] || args+=(--json)
+  [ -z "$W_AS" ] || args+=(--as "$W_AS")
+  local out id
+  out=$(
+    if [ "$W_AS_USER" -eq 1 ]; then unset BOARD_PROFILE BOARD_AVATAR; fi
+    fm_board_run "${args[@]}"
+  ) || { printf '%s\n' "$(fm_board_strip_controls "$out" 300)" >&2; die "board CLI label failed"; }
+  id=$(printf '%s' "$out" | jq -r '.id // .message.id // empty' 2>/dev/null)
+  if [ -n "$id" ]; then
+    printf 'id: %s\n' "$(fm_board_strip_controls "$id" 64)"
+  else
+    printf '%s\n' "$(fm_board_strip_controls "$out" 300)"
+  fi
+}
+
 case "${1-}" in
   preflight) shift; cmd_preflight "$@" ;;
   channels) shift; cmd_channels "$@" ;;
@@ -301,6 +395,7 @@ case "${1-}" in
   post) shift; cmd_post "$@" ;;
   reply) shift; cmd_reply "$@" ;;
   edit) shift; cmd_edit "$@" ;;
+  label) shift; cmd_label "$@" ;;
   ''|-h|--help|help) usage ;;
   *) die "unknown command: $1" ;;
 esac

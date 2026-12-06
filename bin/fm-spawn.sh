@@ -10065,8 +10065,9 @@ SPAWN_ACCOUNT=
 # key changes nothing. A configured board that cannot be written is reported
 # and never guessed; launch still succeeds. Each board call is bounded inside
 # the CLI so a post-then-edit cannot be killed as "not written".
-if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ] \
-  && grep -qx 'dispatch-record=on' "$CONFIG/board"; then
+# shellcheck source=bin/fm-board-lib.sh
+. "$SCRIPT_DIR/fm-board-lib.sh"
+if fm_board_dispatch_record_on; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
     bash "$SCRIPT_DIR/fm-dispatch-record.sh" send \
       --dispatch-id "$SPAWN_GEN" --task "$ID" --target worker \

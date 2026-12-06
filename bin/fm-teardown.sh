@@ -433,6 +433,7 @@ for _teardown_source in \
   fm-wake-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh \
+  fm-board-lib.sh \
   fm-bash-compat-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
@@ -603,6 +604,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 # leases).
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
+# shellcheck source=bin/fm-board-lib.sh
+. "$SCRIPT_DIR/fm-board-lib.sh"
 # Role partition: forced teardown discards work, and the supervision branch
 # never discards anything - only an ordinary landed-work teardown is branch
 # territory (contract: bin/fm-lease-lib.sh).
@@ -696,7 +699,9 @@ teardown_release_locks() {
   return "$status"
 }
 # Release the task meta lock and Treehouse project lock, then settle the
-# dispatch record. A hanging board must not hold either lock.
+# dispatch record. Called only when dispatch-record=on so a home without that
+# opt-in keeps the project lock through fleet-sync. A hanging board must not
+# hold either lock.
 teardown_release_slot_locks_and_settle() {
   if [ "$META_LOCK_HELD" = 1 ]; then
     fm_lock_release "$META_LOCK" || true
@@ -4355,8 +4360,7 @@ TEARDOWN_DR_ENABLE=0
 TEARDOWN_GEN=
 TEARDOWN_DR_CMD=
 TEARDOWN_DR_OUTCOME=
-if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ] \
-  && grep -qx 'dispatch-record=on' "$CONFIG/board"; then
+if fm_board_dispatch_record_on; then
   TEARDOWN_GEN=$(fm_meta_get "$META" spawn_gen 2>/dev/null || true)
   if [ -n "$TEARDOWN_GEN" ]; then
     TEARDOWN_DR_ENABLE=1
@@ -4464,7 +4468,9 @@ else
     exit 1
   fi
 fi
-teardown_release_slot_locks_and_settle
+if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
+  teardown_release_slot_locks_and_settle
+fi
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi

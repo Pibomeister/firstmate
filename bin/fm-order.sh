@@ -240,9 +240,11 @@ log_event() {  # <id> <event> <sha8> [detail]
 # anything else is not written. Each board call is bounded inside
 # fm-dispatch-record.sh.
 board_dispatch() {
-  local cfg="$FM_HOME/config/board" rc=0
-  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
-  grep -qx 'dispatch-record=on' "$cfg" || return 0
+  local rc=0
+  # shellcheck source=bin/fm-board-lib.sh
+  command -v fm_board_dispatch_record_on >/dev/null 2>&1 \
+    || . "$SELF_DIR/fm-board-lib.sh"
+  fm_board_dispatch_record_on || return 0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     bash "$SELF_DIR/fm-dispatch-record.sh" "$@" >/dev/null || rc=$?
   case "$rc" in
@@ -708,7 +710,7 @@ cmd_finish() {
   if [ "$result" = "done" ]; then
     board_dispatch complete --dispatch-id "$id" --outcome "$outcome"
   else
-    board_dispatch fail --dispatch-id "$id" --outcome "$outcome"
+    board_dispatch fail --dispatch-id "$id" --outcome "parked: $outcome"
   fi
   printf '%s %s\n' "$result" "$id"
 }

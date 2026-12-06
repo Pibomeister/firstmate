@@ -270,7 +270,7 @@ test_stale_live_record_wakes_once() {
   make_board_stub "$stub" "$log"
   enable_board "$home"
   body=$(live_body s1 2020-01-01T00:00:00Z "$ORIGIN_A")
-  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker" >/dev/null
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker,live=1" >/dev/null
   out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
   case "$out" in
     *'check: dispatch-record'*) ;;
@@ -310,7 +310,7 @@ test_this_home_malformed_wakes_once() {
   store="$home/board-store.json"
   make_board_stub "$stub" "$log"
   enable_board "$home"
-  tid=$(inject_thread "$store" 'hello' "origin=$ORIGIN_A")
+  tid=$(inject_thread "$store" 'hello' "origin=$ORIGIN_A,live=1")
   out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
   case "$out" in
     *'check: dispatch-record'*) ;;
@@ -349,7 +349,7 @@ test_stuck_id_is_recorded_only_after_a_successful_wake() {
   make_board_stub "$stub" "$log"
   enable_board "$home"
   body=$(live_body s1 2020-01-01T00:00:00Z "$ORIGIN_A")
-  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker" >/dev/null
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker,live=1" >/dev/null
   mkdir "$home/state/.wake-queue"
   FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" \
     run_checkpoint "$home" 3 >/dev/null || true
