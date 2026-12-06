@@ -223,12 +223,10 @@ fm_merge_gate_validate_proof_config() { # <config-snapshot> [fm-home]
     gate_dir=$(dirname "$FM_MERGE_GATE_PROOF_AK_GATE")
     [ -d "$gate_dir" ] && [ ! -L "$gate_dir" ] \
       || { FM_MERGE_GATE_ERROR='verification proof gate dir missing or symlink'; return 1; }
-    if [ "$FM_MERGE_GATE_PROOF_REQUIRE_BWRAP" = true ]; then
-      if ! fm_merge_gate_path_owner_or_root_nonwritable "$FM_MERGE_GATE_PROOF_AK_GATE" file \
-        || ! fm_merge_gate_path_owner_or_root_nonwritable "$gate_dir" dir; then
-        FM_MERGE_GATE_ERROR='verification proof gate script or dir must be owner/root and non-group/world-writable'
-        return 1
-      fi
+    if ! fm_merge_gate_path_owner_or_root_nonwritable "$FM_MERGE_GATE_PROOF_AK_GATE" file \
+      || ! fm_merge_gate_path_owner_or_root_nonwritable "$gate_dir" dir; then
+      FM_MERGE_GATE_ERROR='verification proof gate script or dir must be owner/root and non-group/world-writable'
+      return 1
     fi
     [ -d "$FM_MERGE_GATE_PROOF_PROJECT_DIR" ] && [ ! -L "$FM_MERGE_GATE_PROOF_PROJECT_DIR" ] \
       || { FM_MERGE_GATE_ERROR='verification proof project dir missing or symlink'; return 1; }
@@ -516,7 +514,11 @@ fm_merge_gate_pre_submit() { # <switch> <value> <config> <config-hash> <record> 
   fi
   rm -f "$config_read"
   if [ "$FM_MERGE_GATE_PROOF_MODE" = ak-gate ] || [ "$FM_MERGE_GATE_PROOF_MODE" = both ]; then
-    if [ -n "$proof_gate_hash" ] && [ "$FM_MERGE_GATE_PROOF_AK_GATE_SHA256" != "$proof_gate_hash" ]; then
+    if [ -z "$proof_gate_hash" ]; then
+      FM_MERGE_GATE_ERROR='verification proof gate script binding missing'
+      return 1
+    fi
+    if [ "$FM_MERGE_GATE_PROOF_AK_GATE_SHA256" != "$proof_gate_hash" ]; then
       FM_MERGE_GATE_ERROR='verification proof gate script changed before merge'
       return 1
     fi

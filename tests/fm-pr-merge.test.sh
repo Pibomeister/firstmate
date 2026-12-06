@@ -3258,6 +3258,8 @@ JSON
   rc=$?
   set -e
   expect_code 1 "$rc" 'changed proof gate hash must refuse before forge submission'
+  assert_grep 'verification proof gate script changed before merge' "$case_dir/stderr" \
+    "changed proof gate hash refusal must name the reason: $(cat "$case_dir/stderr")"
   assert_no_grep 'pr merge' "$case_dir/gh.log" 'changed proof gate hash reached forge submission'
   [ -z "$(cat "$case_dir/attempt-marker")" ] || fail 'refused pre-submit must not write attempt marker'
 
@@ -3277,6 +3279,7 @@ JSON
   FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
     FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
     FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$(shasum -a 256 "$gate" | awk '{print $1}')" \
     run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
@@ -3290,6 +3293,7 @@ JSON
   FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
     FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
     FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$(shasum -a 256 "$gate" | awk '{print $1}')" \
     run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e

@@ -1204,6 +1204,7 @@ test_verification_proof_runner_attestation_and_refusals() {
   dir=$(make_case proof-state-inside-task-data)
   setup_proof_state "$dir" runner-attestation true
   mkdir -p "$dir/home/data/private-state/attestations"
+  chmod 700 "$dir/home/data/private-state" "$dir/home/data/private-state/attestations"
   # shellcheck disable=SC2016 # $st is a jq variable.
   "$REAL_JQ" --arg st "$dir/home/data/private-state" '.verification_proof.state_dir=$st' "$dir/home/config/merge-gate.json" > "$dir/cfg.tmp"
   mv "$dir/cfg.tmp" "$dir/home/config/merge-gate.json"
@@ -1440,6 +1441,12 @@ test_round2_and_deferred_hardening_guards() {
   setup_proof_state "$dir" both true
   chmod 775 "$dir/gatebin"
   expect_refusal "$dir" 'group-writable gatebin dir' \
+    'verification proof gate script or dir must be owner/root and non-group/world-writable'
+
+  dir=$(make_case proof-writable-ak-gate-non-bwrap-mode)
+  setup_proof_state "$dir" ak-gate false
+  chmod 664 "$dir/gatebin/ak-gate.mjs"
+  expect_refusal "$dir" 'group-writable ak-gate.mjs in ak-gate non-bwrap mode' \
     'verification proof gate script or dir must be owner/root and non-group/world-writable'
 
   dir=$(make_case proof-pinned-ak-gate-hash-pass)

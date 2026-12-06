@@ -306,8 +306,8 @@ files=$(printf '%s' "$comparison" | jq -c .files) || refuse 'pinned comparison f
 encoded_files=$(printf '%s' "$files" | jq -r '.[] | @base64') || refuse 'pinned comparison files unreadable'
 inspected=0
 sql_separator='([[:space:]]|/\*[^*]*\*+([^/*][^*]*\*+)*/)+'
-sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'(((LOW_PRIORITY|QUICK|IGNORE)|[[:alpha:]_][[:alnum:]_$.]*)'"$sql_separator"')*FROM|DROP'"$sql_separator"'((TEMPORARY'"$sql_separator"')?TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW|MATERIALIZED'"$sql_separator"'VIEW|POLICY|TRIGGER|FUNCTION|ROLE|OWNED))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`\[]?[[:alpha:]_])'
-sql_alter_drop_pattern='(^|[^[:alnum:]_])ALTER'"$sql_separator"'TABLE'"$sql_separator"'[^;]*'"$sql_separator"'DROP'"$sql_separator"'(COLUMN'"$sql_separator"')?["`\[]?[[:alpha:]_]'
+sql_deletion_pattern='(^|[^[:alnum:]_])((DELETE'"$sql_separator"'((LOW_PRIORITY|QUICK|IGNORE)'"$sql_separator"')*([[:alpha:]_][[:alnum:]_$.]*'"$sql_separator"')?FROM|DROP'"$sql_separator"'((TEMPORARY'"$sql_separator"')?TABLE|SCHEMA|DATABASE|INDEX|COLUMN|VIEW|MATERIALIZED'"$sql_separator"'VIEW|POLICY|TRIGGER|FUNCTION|ROLE|OWNED))([^[:alnum:]_]|$)|TRUNCATE'"$sql_separator"'(TABLE'"$sql_separator"')?["`[]?[[:alpha:]_])'
+sql_alter_drop_pattern='(^|[^[:alnum:]_])ALTER'"$sql_separator"'TABLE'"$sql_separator"'[^;]*'"$sql_separator"'DROP'"$sql_separator"'(COLUMN'"$sql_separator"')?["`[]?[[:alpha:]_]'
 while IFS= read -r encoded; do
   item=$(printf '%s' "$encoded" | base64 -d 2>/dev/null) || refuse 'invalid PR file record'
   printf '%s' "$item" | jq -e '.filename | type == "string" and (test("[[:cntrl:]]") | not)' >/dev/null 2>&1 || refuse 'unsafe changed path'

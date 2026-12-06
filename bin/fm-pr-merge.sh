@@ -2121,7 +2121,7 @@ case "$PROVIDER" in
           exit 1
         fi
         printf 'attempted\n' > "$FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE" \
-          || { echo 'error: bug-bot automerge attempt marker unreadable' >&2; exit 1; }
+          || { echo 'error: bug-bot automerge attempt marker unwritable' >&2; exit 1; }
       fi
       printf 'fm-pr-merge: forge submission attempted\n' >&2
     fi
