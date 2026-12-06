@@ -134,7 +134,9 @@ pass "missing, malformed, credential-bearing, and world-readable configs fail cl
 # --- preflight, channels, read, wait ----------------------------------------------
 write_config x "url=$API_URL
 profile=tester
-channel=fleet/onboarding"
+channel=fleet/onboarding
+dispatch-record=on
+dispatch-stale-hours=3"
 out=$(board preflight)
 assert_contains "$out" "ok: board API reachable (version 9.9.9-test)" "preflight reports the API version"
 assert_not_contains "$out" "$API_URL" "preflight never prints the board URL"

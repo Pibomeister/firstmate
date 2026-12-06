@@ -695,6 +695,25 @@ teardown_release_locks() {
   fm_lease_guard_release || true
   return "$status"
 }
+# Release the task meta lock and Treehouse project lock, then settle the
+# dispatch record. A hanging board must not hold either lock.
+teardown_release_slot_locks_and_settle() {
+  if [ "$META_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$META_LOCK" || true
+    META_LOCK_HELD=0
+  fi
+  if [ "$TREEHOUSE_PROJECT_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$TREEHOUSE_PROJECT_LOCK" || true
+    TREEHOUSE_PROJECT_LOCK_HELD=0
+  fi
+  if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
+    TEARDOWN_DR_ENABLE=0
+    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
+      bash "$SCRIPT_DIR/fm-dispatch-record.sh" "$TEARDOWN_DR_CMD" \
+      --dispatch-id "$TEARDOWN_GEN" --outcome "$TEARDOWN_DR_OUTCOME" >/dev/null \
+      || echo "warning: dispatch record for $ID was not settled on the board" >&2
+  fi
+}
 trap teardown_release_locks EXIT
 fm_lock_try_acquire "$CONTROL_LOCK" || {
   echo "error: another lifecycle action is already running for task $ID; nothing was changed" >&2
@@ -4327,22 +4346,26 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 # Opt-in fleet activity ledger (docs/fleet-ledger.md), before the status log is
 # retired so its last lines are captured; off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
-# Shared board dispatch record: settle this spawn_gen, including secondmates.
-# Absent config/board skips. A failed settle reports and cleanup continues.
+# Shared board dispatch record: capture this spawn_gen while meta still exists.
+# The board call runs after META_LOCK and TREEHOUSE_PROJECT_LOCK are released
+# so a slow board cannot block a same-project spawn. Opt-in with the exact
+# line dispatch-record=on. A failed settle reports and cleanup continues.
 # Each board call is bounded inside fm-dispatch-record.sh.
-if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ]; then
+TEARDOWN_DR_ENABLE=0
+TEARDOWN_GEN=
+TEARDOWN_DR_CMD=
+TEARDOWN_DR_OUTCOME=
+if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ] \
+  && grep -qx 'dispatch-record=on' "$CONFIG/board"; then
   TEARDOWN_GEN=$(fm_meta_get "$META" spawn_gen 2>/dev/null || true)
   if [ -n "$TEARDOWN_GEN" ]; then
+    TEARDOWN_DR_ENABLE=1
     TEARDOWN_DR_CMD=complete
     TEARDOWN_DR_OUTCOME=teardown
     if [ "$FORCE" = --force ]; then
       TEARDOWN_DR_CMD=fail
       TEARDOWN_DR_OUTCOME=discarded
     fi
-    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
-      bash "$SCRIPT_DIR/fm-dispatch-record.sh" "$TEARDOWN_DR_CMD" \
-      --dispatch-id "$TEARDOWN_GEN" --outcome "$TEARDOWN_DR_OUTCOME" >/dev/null \
-      || echo "warning: dispatch record for $ID was not settled on the board" >&2
   fi
 fi
 teardown_retire_status "$STATE" "$ID" || exit 1
@@ -4421,8 +4444,7 @@ if [ "$BACKLOG_CLOSED" = 1 ]; then
     }
   if ! fm_backlog_atomic_transition "$BACKLOG_TRANSITION" "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
       "$DATA" "$ID" "$STATE" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}"; then
-    fm_lock_release "$META_LOCK"
-    META_LOCK_HELD=0
+    teardown_release_slot_locks_and_settle
     if [ "$BACKLOG_TRANSITION" = retain ]; then
       echo "error: $ID's endpoint and local copy are cleaned up, but its captain-held backlog item could not be returned to Queued atomically ($FM_BACKLOG_TRANSITION_ERROR); the pending retention is recorded and the next session start retries it" >&2
     else
@@ -4437,14 +4459,12 @@ elif [ "$KIND" = secondmate ] && [ ! -e "$STATE" ] && [ ! -L "$STATE" ]; then
   :
 else
   if ! fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE"; then
-    fm_lock_release "$META_LOCK"
-    META_LOCK_HELD=0
+    teardown_release_slot_locks_and_settle
     echo "error: $ID's endpoint and local copy are cleaned up, but its task record could not be removed ($FM_BACKLOG_TRANSITION_ERROR)" >&2
     exit 1
   fi
 fi
-fm_lock_release "$META_LOCK"
-META_LOCK_HELD=0
+teardown_release_slot_locks_and_settle
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi

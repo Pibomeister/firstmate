@@ -25,6 +25,9 @@ cat > "$STUB" <<'SH'
 set -eu
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
+if [ -n "${BOARD_STUB_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
+fi
 if [ "${BOARD_STUB_HANG:-}" = 1 ] || [ "${BOARD_STUB_HANG_ON:-}" = "$cmd" ]; then
   sleep 30
   exit 1
@@ -229,7 +232,7 @@ new_home() {
   STORE="$TEST_HOME/board-store.json"
   ORIGIN=${2:-$ORIGIN_A}
   write_origin "$TEST_HOME" "$ORIGIN"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$TEST_HOME/config/board"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\n' > "$TEST_HOME/config/board"
   chmod 600 "$TEST_HOME/config/board"
 }
 
@@ -237,7 +240,8 @@ dr() {
   local now=$1
   shift
   env FM_HOME="$TEST_HOME" FM_STATE_OVERRIDE="$TEST_HOME/state" \
-    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 \
+    FM_DATA_OVERRIDE="$TEST_HOME/data" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" \
     ${BOARD_STUB_FAIL:+BOARD_STUB_FAIL=$BOARD_STUB_FAIL} \
     ${BOARD_STUB_MALFORMED:+BOARD_STUB_MALFORMED=$BOARD_STUB_MALFORMED} \
     ${BOARD_STUB_NOCHANNEL:+BOARD_STUB_NOCHANNEL=$BOARD_STUB_NOCHANNEL} \
@@ -245,7 +249,10 @@ dr() {
     ${BOARD_STUB_HANG_ON:+BOARD_STUB_HANG_ON=$BOARD_STUB_HANG_ON} \
     ${BOARD_STUB_STDERR_NOTICE:+BOARD_STUB_STDERR_NOTICE=$BOARD_STUB_STDERR_NOTICE} \
     ${BOARD_STUB_REV_CONFLICT:+BOARD_STUB_REV_CONFLICT=$BOARD_STUB_REV_CONFLICT} \
+    ${BOARD_STUB_LOG:+BOARD_STUB_LOG=$BOARD_STUB_LOG} \
     ${FM_DISPATCH_BOARD_TIMEOUT:+FM_DISPATCH_BOARD_TIMEOUT=$FM_DISPATCH_BOARD_TIMEOUT} \
+    ${FM_DISPATCH_PAGE_LIMIT:+FM_DISPATCH_PAGE_LIMIT=$FM_DISPATCH_PAGE_LIMIT} \
+    BOARD_STUB_PAGE="${BOARD_STUB_PAGE:-2}" \
     FM_TEST_SEAM=1 FM_NOW="$now" bash "$CLI" "$@"
 }
 
@@ -512,8 +519,15 @@ test_captain_orders_do_not_supersede_each_other() {
     *c1*) fail "check must not list the completed captain order: $out" ;;
     *) fail "check still lists the remaining live captain order: $out" ;;
   esac
-  dr $((T0 + 3)) complete --dispatch-id c1 --outcome 'late again' >/dev/null; rc=$?
-  assert_equals 3 "$rc" "a second complete of the settled captain id is stale"
+  out=$(dr $((T0 + 3)) complete --dispatch-id c1 --outcome 'late again'); rc=$?
+  assert_equals 0 "$rc" "a second complete of a done captain id is a no-op"
+  assert_equals "done c1" "$out" "a second complete of a done captain id prints done"
+  assert_equals 0 "$(BOARD_STUB_STORE=$STORE reply_count)" "a second complete of a done captain id posts no reply"
+  out=$(dr "$T0" list --dispatch-id c2)
+  case "$out" in
+    DISPATCH\ c2\ *status=sent*) ;;
+    *) fail "completing c1 must not change the other captain order: $out" ;;
+  esac
   pass "two captain orders stay independent: completing one does not stale the other"
 }
 
@@ -857,7 +871,7 @@ test_check_reports_stuck_live_records() {
   pass "check keeps LIVE lines and adds STUCK when artifact_at is older than 2h"
 }
 
-test_order_stale_complete_is_reported_apart_from_a_failed_write() {
+test_order_finish_of_an_already_done_record_is_a_noop() {
   local home out id
   new_home order-stale
   home=$TEST_HOME
@@ -873,21 +887,118 @@ test_order_stale_complete_is_reported_apart_from_a_failed_write() {
   TEST_HOME=$home
   dr $((T0 + 1)) complete --dispatch-id "$id" --outcome first >/dev/null
   mkdir -p "$home/data/orders/acked"
-  # finish of an already-done board record is stale (exit 3) and must say so
   out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_PAGE=2 \
     bash "$ORDER_BIN" finish "$id" "done" already-settled 2>&1)
   case "$out" in
-    *'stale reply was written'*) ;;
-    *'was not written'*) fail "stale complete was reported as not written: $out" ;;
-    *) fail "stale complete was not reported: $out" ;;
+    *'stale reply was written'*) fail "a second complete of a done record posted a stale reply: $out" ;;
+    *'was not written'*) fail "a second complete of a done record was reported as not written: $out" ;;
   esac
   case "$out" in
     *'done '"$id"*) ;;
     *) fail "order finish still succeeds: $out" ;;
   esac
-  pass "order finish reports a stale board reply separately from a missing write"
+  assert_equals 0 "$(BOARD_STUB_STORE=$STORE reply_count)" "an already-done complete must not reply"
+  pass "order finish of an already-done board record is a no-op"
+}
+
+test_complete_three_times_leaves_one_thread_and_no_replies() {
+  local out rc
+  new_home complete-thrice
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  out=$(dr $((T0 + 1)) complete --dispatch-id s1 --outcome landed); rc=$?
+  assert_equals 0 "$rc" "first complete exits 0"
+  assert_equals "done s1" "$out" "first complete prints done"
+  out=$(dr $((T0 + 2)) complete --dispatch-id s1 --outcome landed); rc=$?
+  assert_equals 0 "$rc" "second complete of a done record exits 0"
+  assert_equals "done s1" "$out" "second complete prints done"
+  out=$(dr $((T0 + 3)) complete --dispatch-id s1 --outcome landed); rc=$?
+  assert_equals 0 "$rc" "third complete of a done record exits 0"
+  assert_equals "done s1" "$out" "third complete prints done"
+  assert_equals 1 "$(BOARD_STUB_STORE=$STORE thread_count)" "complete three times leaves one thread"
+  assert_equals 0 "$(BOARD_STUB_STORE=$STORE reply_count)" "complete three times posts no replies"
+  pass "complete three times leaves one thread and no replies"
+}
+
+test_check_of_300_records_finishes_inside_the_budget() {
+  local out started elapsed live
+  new_home many
+  ORIGIN=$ORIGIN python3 - "$STORE" "$ORIGIN_A" "$ISO0" <<'PY'
+import json, sys
+store, origin, iso = sys.argv[1], sys.argv[2], sys.argv[3]
+d = {"next_id": 1, "idem": {}, "messages": {}}
+body = (
+    "fm-dispatch v1\norigin=%s\ndispatch_id=s%d\ntask_id=t%d\ntarget=worker\n"
+    "worker=cursor\nmodel=default\naccount=-\nstatus=sent\nartifact=-\n"
+    "artifact_at=%s\ntested_sha=-\ncheck_result=-\nevidence=-\noutcome=-\nrelated=-\n"
+)
+for i in range(300):
+    mid = str(d["next_id"]); d["next_id"] += 1
+    d["messages"][mid] = {
+        "id": mid,
+        "text": body % (origin, i, i, iso),
+        "revision": 1,
+        "channel": "fm/dispatch",
+        "replies": [],
+        "labels": {"origin": origin, "dispatch_id": "s%d" % i, "task_id": "t%d" % i, "target": "worker"},
+    }
+json.dump(d, open(store, "w"))
+PY
+  BOARD_STUB_PAGE=50
+  FM_DISPATCH_PAGE_LIMIT=50
+  started=$SECONDS
+  out=$(dr "$T0" check)
+  elapsed=$((SECONDS - started))
+  [ "$elapsed" -lt 10 ] || fail "check of 300 records took ${elapsed}s, over the 15s watcher budget"
+  live=$(printf '%s\n' "$out" | grep -c '^LIVE ' || true)
+  assert_equals 300 "$live" "check must list every live record: got $live"
+  case "$out" in
+    *STUCK*) fail "records at T0 must not be stuck: $out" ;;
+  esac
+  pass "check of 300 seeded records finishes inside the watcher budget"
+}
+
+test_new_artifact_is_not_stuck_and_a_silent_worker_is() {
+  local out
+  new_home artifact-age
+  mkdir -p "$TEST_HOME/data/t-ship"
+  printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
+  touch -d "@$T0" "$TEST_HOME/data/t-ship/brief.md"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
+    --artifact data/t-ship/brief.md >/dev/null
+  out=$(dr $((T0 + 10800)) check)
+  case "$out" in
+    *STUCK\ s1\ *) ;;
+    *) fail "a worker silent for 3h must be STUCK: $out" ;;
+  esac
+  printf 'later\n' > "$TEST_HOME/data/t-ship/out.txt"
+  touch -d "@$((T0 + 10800))" "$TEST_HOME/data/t-ship/out.txt"
+  out=$(dr $((T0 + 10800)) check)
+  case "$out" in
+    *STUCK*) fail "a worker that wrote a new artifact must not be STUCK: $out" ;;
+    *LIVE\ s1\ *artifact=data/t-ship/out.txt*) ;;
+    *) fail "check must refresh the latest artifact pointer: $out" ;;
+  esac
+  pass "a new on-disk artifact is not STUCK; a worker silent for 3h is"
+}
+
+test_order_send_without_dispatch_record_on_does_not_call_the_board() {
+  local home out log
+  new_home order-off
+  home=$TEST_HOME
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  log="$home/board.log"
+  : > "$log"
+  out=$(env -u FM_ORDER_NUDGE_CMD FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" BOARD_STUB_LOG="$log" \
+    bash "$ORDER_BIN" send --from bot "nightly: publish the report")
+  case "$out" in *'queued '*) ;; *) fail "send without dispatch-record=on must still queue: $out" ;; esac
+  [ ! -s "$log" ] || fail "absent dispatch-record=on still invoked the board: $(cat "$log")"
+  assert_equals 0 "$(BOARD_STUB_STORE=$STORE thread_count)" "absent dispatch-record=on posted nothing"
+  pass "an order send with config/board but no dispatch-record=on does not call the board"
 }
 
 fm_test_run \
@@ -907,7 +1018,11 @@ fm_test_run \
   test_hanging_board_times_out_without_failing_an_order \
   test_order_send_writes_a_board_record_when_configured \
   test_order_send_without_board_is_unchanged \
-  test_order_stale_complete_is_reported_apart_from_a_failed_write \
+  test_order_send_without_dispatch_record_on_does_not_call_the_board \
+  test_order_finish_of_an_already_done_record_is_a_noop \
+  test_complete_three_times_leaves_one_thread_and_no_replies \
+  test_check_of_300_records_finishes_inside_the_budget \
+  test_new_artifact_is_not_stuck_and_a_silent_worker_is \
   test_fresh_board_first_send_posts \
   test_stderr_notice_does_not_break_json_or_id_parse \
   test_outcome_is_truncated_to_200_utf8_bytes \

@@ -138,6 +138,15 @@ run_secondmate_spawn() {
     "$SPAWN" "$id" "$sm" --secondmate 2>&1
 }
 
+write_board_config() {  # <home> [on|off]
+  if [ "${2:-on}" = on ]; then
+    printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\n'
+  else
+    printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n'
+  fi > "$1/config/board"
+  chmod 600 "$1/config/board"
+}
+
 run_board_teardown() {
   local stub=$1 store=$2 id=$3
   shift 3
@@ -145,6 +154,9 @@ run_board_teardown() {
     FM_DATA_OVERRIDE="$HOME_DIR/data" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
     FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" \
     BOARD_STUB_REV_CONFLICT="${BOARD_STUB_REV_CONFLICT:-}" \
+    BOARD_STUB_HANG="${BOARD_STUB_HANG:-}" \
+    BOARD_STUB_LOG="${BOARD_STUB_LOG:-}" \
+    FM_DISPATCH_BOARD_TIMEOUT="${FM_DISPATCH_BOARD_TIMEOUT:-}" \
     FM_FAKE_PANE_COUNTFILE="$COUNTFILE" \
     PATH="$FAKEBIN_DIR:$PATH" bash "$ROOT/bin/fm-teardown.sh" "$id" "$@" \
     >"$HOME_DIR/teardown.out" 2>"$HOME_DIR/teardown.err"
@@ -283,6 +295,9 @@ make_board_stub() {
   cat > "$stub" <<'SH'
 #!/usr/bin/env bash
 set -eu
+if [ -n "${BOARD_STUB_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
+fi
 [ "${1:-}" = board ] && shift
 cmd=${1:-}; [ $# -gt 0 ] && shift
 if [ "${BOARD_STUB_HANG:-}" = 1 ] || [ "${BOARD_STUB_HANG_ON:-}" = "$cmd" ]; then
@@ -388,8 +403,7 @@ test_hanging_board_does_not_block_the_spawned_line() {
   id=settle-board-hang-z6
   rec=$(make_settle_case settle-board-hang "$id" 0)
   read_settle_record "$rec"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
-  chmod 600 "$HOME_DIR/config/board"
+  write_board_config "$HOME_DIR" on
   stub="$FAKEBIN_DIR/hang-board"
   make_board_stub "$stub"
   started=$SECONDS
@@ -409,8 +423,7 @@ test_spawn_writes_and_teardown_settles_the_dispatch_record() {
   id=settle-board-record-z7
   rec=$(make_settle_case settle-board-record "$id" 0)
   read_settle_record "$rec"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
-  chmod 600 "$HOME_DIR/config/board"
+  write_board_config "$HOME_DIR" on
   store="$HOME_DIR/board-store.json"
   stub="$FAKEBIN_DIR/board-cli"
   make_board_stub "$stub"
@@ -453,8 +466,7 @@ test_edit_hang_after_post_does_not_report_unwritten() {
   id=settle-board-edit-hang-z8
   rec=$(make_settle_case settle-board-edit-hang "$id" 0)
   read_settle_record "$rec"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
-  chmod 600 "$HOME_DIR/config/board"
+  write_board_config "$HOME_DIR" on
   store="$HOME_DIR/board-store.json"
   stub="$FAKEBIN_DIR/board-cli"
   make_board_stub "$stub"
@@ -480,8 +492,7 @@ test_teardown_completes_a_landed_local_only_record() {
   id=settle-board-complete-z9
   rec=$(make_settle_case settle-board-complete "$id" 0)
   read_settle_record "$rec"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
-  chmod 600 "$HOME_DIR/config/board"
+  write_board_config "$HOME_DIR" on
   store="$HOME_DIR/board-store.json"
   stub="$FAKEBIN_DIR/board-cli"
   make_board_stub "$stub"
@@ -512,8 +523,7 @@ test_teardown_settles_a_secondmate_dispatch_record() {
   id=settle-board-secondmate-z10
   rec=$(make_settle_case settle-board-secondmate "$id" 0)
   read_settle_record "$rec"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
-  chmod 600 "$HOME_DIR/config/board"
+  write_board_config "$HOME_DIR" on
   store="$HOME_DIR/board-store.json"
   stub="$FAKEBIN_DIR/board-cli"
   make_board_stub "$stub"
@@ -557,8 +567,7 @@ test_failed_settle_lets_teardown_cleanup_continue() {
   id=settle-board-fail-settle-z11
   rec=$(make_settle_case settle-board-fail-settle "$id" 0)
   read_settle_record "$rec"
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$HOME_DIR/config/board"
-  chmod 600 "$HOME_DIR/config/board"
+  write_board_config "$HOME_DIR" on
   store="$HOME_DIR/board-store.json"
   stub="$FAKEBIN_DIR/board-cli"
   make_board_stub "$stub"
@@ -583,11 +592,83 @@ test_failed_settle_lets_teardown_cleanup_continue() {
   pass "a failed board settle warns and still finishes cleanup"
 }
 
+test_absent_dispatch_record_key_does_not_call_the_board_on_spawn_or_teardown() {
+  local rec id out stub log store
+  id=settle-board-off-z12
+  rec=$(make_settle_case settle-board-off "$id" 0)
+  read_settle_record "$rec"
+  write_board_config "$HOME_DIR" off
+  log="$HOME_DIR/board.log"
+  : > "$log"
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" run_settle_spawn "$id")
+  case "$out" in
+    *"spawned $id"*) ;;
+    *) fail "spawn without dispatch-record=on should succeed: $out" ;;
+  esac
+  [ ! -s "$log" ] || fail "spawn without dispatch-record=on still called the board: $(cat "$log")"
+  fm_fake_exit0 "$FAKEBIN_DIR" gh-axi
+  fm_fake_exit0 "$FAKEBIN_DIR" gh
+  fm_fake_exit0 "$FAKEBIN_DIR" no-mistakes
+  if ! BOARD_STUB_LOG="$log" run_board_teardown "$stub" "$store" "$id" --force; then
+    fail "teardown without dispatch-record=on should complete: $(cat "$HOME_DIR/teardown.err")"
+  fi
+  [ ! -s "$log" ] || fail "teardown without dispatch-record=on still called the board: $(cat "$log")"
+  pass "absent dispatch-record=on makes zero board calls on spawn and teardown"
+}
+
+test_hanging_teardown_settle_does_not_block_a_same_project_spawn() {
+  local rec id id2 out stub store pid i
+  id=settle-board-lock-z13
+  id2=settle-board-lock-z13b
+  rec=$(make_settle_case settle-board-lock "$id" 0)
+  read_settle_record "$rec"
+  write_board_config "$HOME_DIR" on
+  store="$HOME_DIR/board-store.json"
+  stub="$FAKEBIN_DIR/board-cli"
+  make_board_stub "$stub"
+  printf '{}\n' > "$(dirname "$(dirname "$WT_DIR")")/treehouse-state.json"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" run_settle_spawn "$id")
+  case "$out" in
+    *"spawned $id"*) ;;
+    *) fail "first spawn should succeed: $out" ;;
+  esac
+  mkdir -p "$HOME_DIR/data/$id2"
+  cp "$HOME_DIR/data/$id/brief.md" "$HOME_DIR/data/$id2/brief.md"
+  fm_fake_exit0 "$FAKEBIN_DIR" gh-axi
+  fm_fake_exit0 "$FAKEBIN_DIR" gh
+  fm_fake_exit0 "$FAKEBIN_DIR" no-mistakes
+  BOARD_STUB_HANG=1 FM_DISPATCH_BOARD_TIMEOUT=8 run_board_teardown "$stub" "$store" "$id" --force &
+  pid=$!
+  i=0
+  while [ "$i" -lt 50 ]; do
+    [ ! -e "$HOME_DIR/state/$id.meta" ] && break
+    sleep 0.2
+    i=$((i + 1))
+  done
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || {
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "teardown did not finish cleanup before the hanging settle"
+  }
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" run_settle_spawn "$id2")
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  case "$out" in
+    *'another Treehouse slot allocation'*) fail "hanging settle still held the project lock: $out" ;;
+  esac
+  pass "a hanging teardown settle does not block a same-project spawn"
+}
+
 test_hanging_board_does_not_block_the_spawned_line
 test_spawn_writes_and_teardown_settles_the_dispatch_record
 test_edit_hang_after_post_does_not_report_unwritten
 test_teardown_completes_a_landed_local_only_record
 test_teardown_settles_a_secondmate_dispatch_record
 test_failed_settle_lets_teardown_cleanup_continue
+test_absent_dispatch_record_key_does_not_call_the_board_on_spawn_or_teardown
+test_hanging_teardown_settle_does_not_block_a_same_project_spawn
 
 echo "# all fm-spawn-worktree-settle tests passed"

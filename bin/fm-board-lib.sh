@@ -62,6 +62,17 @@ fm_board_file_private() {
   [ $((8#$mode % 64)) -eq 0 ]
 }
 
+# fm_board_dispatch_record_on: 0 only when config/board is a regular file
+# whose exact line is dispatch-record=on. Absent, any other value, or a
+# missing file is off, so an existing board home does not start writing
+# dispatch records on pull.
+fm_board_dispatch_record_on() {
+  local cfg
+  cfg=$(fm_board_config_file)
+  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 1
+  grep -qx 'dispatch-record=on' "$cfg"
+}
+
 # fm_board_load_config: load config/board (+ BOARD_URL override) into
 # BOARD_URL_RESOLVED, BOARD_DEFAULT_PROFILE, BOARD_CHANNEL, BOARD_CLI_PREF,
 # BOARD_DISPATCH_STALE_HOURS.
@@ -93,6 +104,7 @@ fm_board_load_config() {
             ''|*[!0-9]*|0) BOARD_CONFIG_ERROR='config/board dispatch-stale-hours= must be a positive integer'; return 1 ;;
           esac
           BOARD_DISPATCH_STALE_HOURS=$value ;;
+        dispatch-record) ;;
         *token*|*Token*|*TOKEN*|*secret*|*Secret*|*SECRET*|*password*|*Password*|*credential*|*Credential*|*auth*|*Auth*)
           BOARD_CONFIG_ERROR="config/board must not hold credentials (refused key: $key); the board CLI owns authentication"
           return 1 ;;

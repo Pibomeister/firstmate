@@ -864,11 +864,12 @@
 # success line and state/<id>.meta omit them.
 # Every fresh spawn or relaunch records a new spawn_gen= incarnation token so durable
 # consumers can distinguish a replacement worker that reuses the same task id.
-# When config/board is present, a successful spawn writes one dispatch record
-# on the shared board (`bin/fm-dispatch-record.sh`) whose id is that spawn_gen;
-# a relaunch supersedes the previous live attempt. Each board call is bounded
-# inside that CLI; a post that lands and a later edit that times out is a
-# partial write, not a missing one. Absent config/board, spawn is unchanged.
+# When config/board has the exact line dispatch-record=on, a successful spawn
+# writes one dispatch record on the shared board (`bin/fm-dispatch-record.sh`)
+# whose id is that spawn_gen; a relaunch supersedes the previous live attempt.
+# Each board call is bounded inside that CLI; a post that lands and a later
+# edit that times out is a partial write, not a missing one. Absent that key,
+# or any other value, spawn is unchanged and does not read the board profile.
 # A configured board that cannot be written is reported and never guessed;
 # launch still succeeds.
 # When the home session's frozen trace-context decision is enabled (see
@@ -10059,11 +10060,13 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
-# Shared board dispatch record (bin/fm-dispatch-record.sh). Absent config/board
-# changes nothing. A configured board that cannot be written is reported and
-# never guessed; launch still succeeds. Each board call is bounded inside the
-# CLI so a post-then-edit cannot be killed as "not written".
-if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ]; then
+# Shared board dispatch record (bin/fm-dispatch-record.sh). Opt-in with the
+# exact line dispatch-record=on in config/board; any other value or a missing
+# key changes nothing. A configured board that cannot be written is reported
+# and never guessed; launch still succeeds. Each board call is bounded inside
+# the CLI so a post-then-edit cannot be killed as "not written".
+if [ -f "$CONFIG/board" ] && [ ! -L "$CONFIG/board" ] \
+  && grep -qx 'dispatch-record=on' "$CONFIG/board"; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
     bash "$SCRIPT_DIR/fm-dispatch-record.sh" send \
       --dispatch-id "$SPAWN_GEN" --task "$ID" --target worker \

@@ -66,10 +66,11 @@
 #   skip, done, parked, escalated, escalate-failed.
 # Delivery counts, the last delivery time, and the escalation marker are read
 # from this log, so they survive any restart.
-# When config/board is present, each send also writes one dispatch record on
-# the shared board, keyed by the order id (bin/fm-dispatch-record.sh). A retry
-# of the same open order replays that record. ack and finish update it.
-# Absent config/board, send, ack, and finish are unchanged.
+# When config/board has the exact line dispatch-record=on, each send also
+# writes one dispatch record on the shared board, keyed by the order id
+# (bin/fm-dispatch-record.sh). A retry of the same open order replays that
+# record. ack and finish update it. Absent that key, or any other value,
+# send, ack, and finish are unchanged.
 #
 # IDEMPOTENCY. `send` of a body whose sha256 matches an open (pending or
 # acked) order of the same kind prints `replay <id>` and creates nothing, so a
@@ -233,13 +234,15 @@ log_event() {  # <id> <event> <sha8> [detail]
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(now_iso)" "$(now_epoch)" "$1" "$2" "$3" "$detail" >>"$LOG"
 }
 
-# Write a board dispatch record when this home has config/board. Report a
-# failure; never invent a local record and never change the order result.
-# rc 3 means a stale reply was written; 124 is a per-call bound; anything else
-# is not written. Each board call is bounded inside fm-dispatch-record.sh.
+# Write a board dispatch record when config/board has dispatch-record=on.
+# Report a failure; never invent a local record and never change the order
+# result. rc 3 means a stale reply was written; 124 is a per-call bound;
+# anything else is not written. Each board call is bounded inside
+# fm-dispatch-record.sh.
 board_dispatch() {
   local cfg="$FM_HOME/config/board" rc=0
   [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
+  grep -qx 'dispatch-record=on' "$cfg" || return 0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     bash "$SELF_DIR/fm-dispatch-record.sh" "$@" >/dev/null || rc=$?
   case "$rc" in

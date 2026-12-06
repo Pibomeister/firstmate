@@ -3729,15 +3729,19 @@ hung_ladder_prune() {
 # Hourly read of this home's live board dispatch records. Cadence is the mtime
 # of $STATE/.last-dispatch-record-check (age_of, missing is due immediately),
 # so a watcher that exits after a wake does not re-run the check every arm.
-# Absent config/board skips. A bound timeout is logged and not a wake. A failed
-# read wakes once until a later check succeeds. LIVE lines are not a wake.
-# STUCK lines (sent/acknowledged older than dispatch-stale-hours) wake once per
-# dispatch id until that record settles. A warn for a malformed root of this
-# home's origin wakes once per thread id.
+# Skips unless config/board has the exact line dispatch-record=on. A bound
+# timeout (124/137) is a failed check: one wake via the same failure marker
+# until a later check succeeds. LIVE lines are not a wake. STUCK lines
+# (sent/acknowledged with no new artifact for dispatch-stale-hours) wake once
+# per dispatch id until that record settles; the id is recorded only after
+# fm_wake_append succeeds. A warn for a malformed root of this home's origin
+# wakes once per thread id. Failure wakes use fixed text; board stderr stays
+# in the triage log.
 dispatch_record_hourly_check() {
   local cfg rc=0 out reason line id tid woke=0 fail_mark stuck_now malformed_now
   cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/board"
   [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
+  grep -qx 'dispatch-record=on' "$cfg" || return 0
   [ "$(age_of "$STATE/.last-dispatch-record-check")" -ge 3600 ] || return 0
   touch "$STATE/.last-dispatch-record-check"
   # shellcheck source=bin/fm-timeout-lib.sh
@@ -3746,13 +3750,14 @@ dispatch_record_hourly_check() {
     fm_run_timed "$DISPATCH_RECORD_CHECK_BUDGET" \
     "$BASH" "$SCRIPT_DIR/fm-dispatch-record.sh" check 2>&1) || rc=$?
   fail_mark="$STATE/.dispatch-record-check-fail"
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-    triage_log "dispatch-record check timed out"
-    return 0
-  fi
   if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+      reason="check: dispatch-record timed out (exit $rc)"
+    else
+      reason="check: dispatch-record failed (exit $rc)"
+    fi
+    triage_log "dispatch-record check rc=$rc: $(printf '%s' "${out:-}" | tr '\n' ' ' | cut -c1-400)"
     if [ ! -e "$fail_mark" ]; then
-      reason="check: dispatch record: $(printf '%s' "${out:-failed}" | tr '\n' ' ' | cut -c1-200)"
       fm_wake_append check dispatch-record "$reason" || true
       : > "$fail_mark"
       woke=1
@@ -3769,10 +3774,10 @@ dispatch_record_hourly_check() {
         id=${line#STUCK }
         id=${id%% *}
         [ -n "$id" ] || continue
-        [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
-        if ! grep -Fxq "$id" "$STATE/.dispatch-record-stuck" 2>/dev/null; then
-          reason="check: dispatch record $id is stuck"
-          fm_wake_append check "dispatch-record-$id" "$reason" || true
+        if grep -Fxq "$id" "$STATE/.dispatch-record-stuck" 2>/dev/null; then
+          [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
+        elif fm_wake_append check "dispatch-record-$id" "check: dispatch record $id is stuck"; then
+          [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
           woke=1
         fi
         ;;

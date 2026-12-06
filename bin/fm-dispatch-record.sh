@@ -23,8 +23,9 @@
 #
 # Lookup of one dispatch uses board labels (dispatch_id, origin). A worker
 # supersede lists live worker attempts for that origin and task_id the same way.
-# list and check page the channel with --before from each page's older cursor;
-# they do not rely on a single default page of 50. Board order is newest
+# list and check page this home's records with --label origin=$ORIGIN and
+# --before from each page's older cursor; they do not rely on a single default
+# page of 50. Each page is parsed in one jq pass. Board order is newest
 # activity last on each page; list prints that order, not a re-sort.
 #
 # send is idempotent: a second send of the same origin and dispatch_id prints
@@ -35,8 +36,9 @@
 # `partial sent <new> superseded-failed <old>` and exits 0: the new record is
 # live. Captain orders share task_id captain and do not supersede each other.
 # complete and fail settle a dispatch whose own status is sent or acknowledged.
-# A completion whose dispatch_id is not live is recorded as a stale reply,
-# prints stale, and exits 3.
+# Settling a record already at the wanted status prints that status and exits 0
+# with no reply. A completion whose dispatch_id is not live is recorded as a
+# stale reply, prints stale, and exits 3.
 # tested_sha, check_result, and evidence are separate fields. A done status
 # is never treated as a passing check.
 # Captain-order artifact is `-`: the order body is home-local and other bots
@@ -44,13 +46,16 @@
 #
 # list prints one DISPATCH line per this-origin record in board order. show
 # prints STATE then the record body. check prints one LIVE line per sent or
-# acknowledged this-origin record, plus a STUCK line when that record's
-# artifact_at is older than config/board dispatch-stale-hours (default 2).
-# An empty channel, including the board CLI's channel_not_found /
+# acknowledged this-origin record. Before judging STUCK it refreshes each live
+# worker record with the newest file under that worker's data/<id>/ and that
+# file's mtime, editing the thread only when the pointer or time changed
+# (--if-revision). STUCK then means no new artifact for dispatch-stale-hours
+# (default 2). An empty channel, including the board CLI's channel_not_found /
 # "Couldn't find channel" read, is an empty list. A missing, unreachable, or
 # malformed board is refused: report, write nothing, exit 1. Absent
-# config/board (and BOARD_URL) is that same refusal for this CLI; spawn and
-# order skip the write when config/board is absent.
+# config/board (and BOARD_URL) is that same refusal for this CLI; spawn, order,
+# and teardown skip the write unless config/board has the exact line
+# dispatch-record=on.
 # A malformed root whose labels.origin is this home is skipped with warn on
 # list and check. Other roots are skipped silently. A malformed root whose
 # labels match the dispatch or task being written is refused (exit 1, write
@@ -110,7 +115,11 @@ valid_id() {
 }
 
 fold_field() {
-  printf '%s' "${1:--}" | tr '\t\r\n' '   ' | tr -d '\000-\010\013-\037\177'
+  local v=${1:--}
+  v=${v//$'\t'/ }
+  v=${v//$'\r'/ }
+  v=${v//$'\n'/ }
+  printf '%s' "$v"
 }
 
 # token_field: worker, model, account, or artifact. No spaces or '='.
@@ -209,7 +218,17 @@ sys.stdout.buffer.write(b[:n])' "$n" 2>/dev/null || head -c "$n"
 }
 
 strip_line() {
-  printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177'
+  local v=$1
+  v=${v//$'\000'/}; v=${v//$'\001'/}; v=${v//$'\002'/}; v=${v//$'\003'/}
+  v=${v//$'\004'/}; v=${v//$'\005'/}; v=${v//$'\006'/}; v=${v//$'\007'/}
+  v=${v//$'\010'/}
+  v=${v//$'\013'/}; v=${v//$'\014'/}; v=${v//$'\015'/}; v=${v//$'\016'/}
+  v=${v//$'\017'/}; v=${v//$'\020'/}; v=${v//$'\021'/}; v=${v//$'\022'/}
+  v=${v//$'\023'/}; v=${v//$'\024'/}; v=${v//$'\025'/}; v=${v//$'\026'/}
+  v=${v//$'\027'/}; v=${v//$'\030'/}; v=${v//$'\031'/}; v=${v//$'\032'/}
+  v=${v//$'\033'/}; v=${v//$'\034'/}; v=${v//$'\035'/}; v=${v//$'\036'/}
+  v=${v//$'\037'/}; v=${v//$'\177'/}
+  printf '%s' "$v"
 }
 
 # parse_body <text>: set P_* fields or return 1 if the body is not a record.
@@ -292,19 +311,12 @@ print_dispatch_line() {  # prefix
     "$P_MODEL" "$P_ACCOUNT" "$P_ARTIFACT" "$P_ARTIFACT_AT"
 }
 
-# ingest_thread <thread-json>: append if parseable. FAIL_MALFORMED=1 refuses.
-# Warn only for a malformed root whose labels.origin is this home.
-ingest_thread() {
-  local th=$1 id text rev origin_label
-  id=$(printf '%s' "$th" | jq -r '.message.id // empty')
-  text=$(printf '%s' "$th" | jq -r '.message.text // empty')
-  rev=$(printf '%s' "$th" | jq -r '.message.revision // 0')
-  origin_label=$(printf '%s' "$th" | jq -r '.message.labels.origin // empty')
+# ingest_thread_fields: append one thread from id/rev/origin_label/text.
+# FAIL_MALFORMED=1 refuses. Warn only for a malformed root of this home.
+ingest_thread_fields() {
   fm_board_thread_valid "$id" || fail "board thread id is not numeric: $(fm_board_strip_controls "$id" 40)"
   if parse_body "$text"; then
-    THREAD_IDS+=("$id")
-    THREAD_BODIES+=("$text")
-    THREAD_REVS+=("$rev")
+    store_thread_fields "$id" "$rev"
     return 0
   fi
   if [ "${FAIL_MALFORMED:-0}" = 1 ]; then
@@ -315,24 +327,70 @@ ingest_thread() {
   fi
 }
 
-ingest_page() {  # <json>
-  local json=$1 n i th
-  if ! printf '%s' "$json" | jq -e 'type == "object" and (.threads | type == "array")' >/dev/null 2>&1; then
-    fail "board channel read is not a threads document"
-  fi
-  n=$(printf '%s' "$json" | jq -r '.threads | length')
-  i=0
-  while [ "$i" -lt "$n" ]; do
-    th=$(printf '%s' "$json" | jq -c --argjson i "$i" '.threads[$i]')
-    ingest_thread "$th"
-    i=$((i + 1))
-  done
+# ingest_page <json>: one jq pass over the threads array.
+ingest_page() {
+  local json=$1 snippet INGEST_BAD=0 id rev origin_label text
+  snippet=$(printf '%s' "$json" | jq -r '
+    if type != "object" or (.threads | type) != "array" then
+      "INGEST_BAD=1"
+    else
+      .threads[] |
+      "id=\(.message.id|tostring|@sh); rev=\(.message.revision // 0|@sh); origin_label=\(.message.labels.origin // ""|@sh); text=\(.message.text // ""|@sh); ingest_thread_fields"
+    end
+  ') || fail "board channel read is not a threads document"
+  eval "$snippet"
+  [ "$INGEST_BAD" != 1 ] || fail "board channel read is not a threads document"
 }
 
 reset_threads() {
   THREAD_IDS=()
   THREAD_BODIES=()
   THREAD_REVS=()
+  THREAD_ORIGIN=()
+  THREAD_DISPATCH=()
+  THREAD_TASK=()
+  THREAD_TARGET=()
+  THREAD_WORKER=()
+  THREAD_MODEL=()
+  THREAD_ACCOUNT=()
+  THREAD_STATUS=()
+  THREAD_ARTIFACT=()
+  THREAD_ARTIFACT_AT=()
+}
+
+apply_thread() {  # <index>
+  local i=$1
+  P_ORIGIN=${THREAD_ORIGIN[$i]}
+  P_DISPATCH=${THREAD_DISPATCH[$i]}
+  P_TASK=${THREAD_TASK[$i]}
+  P_TARGET=${THREAD_TARGET[$i]}
+  P_WORKER=${THREAD_WORKER[$i]}
+  P_MODEL=${THREAD_MODEL[$i]}
+  P_ACCOUNT=${THREAD_ACCOUNT[$i]}
+  P_STATUS=${THREAD_STATUS[$i]}
+  P_ARTIFACT=${THREAD_ARTIFACT[$i]}
+  P_ARTIFACT_AT=${THREAD_ARTIFACT_AT[$i]}
+  P_TESTED_SHA=-
+  P_CHECK_RESULT=-
+  P_EVIDENCE=-
+  P_OUTCOME=-
+  P_RELATED=-
+}
+
+store_thread_fields() {  # <id> <rev>
+  THREAD_IDS+=("$1")
+  THREAD_BODIES+=("$text")
+  THREAD_REVS+=("$2")
+  THREAD_ORIGIN+=("$P_ORIGIN")
+  THREAD_DISPATCH+=("$P_DISPATCH")
+  THREAD_TASK+=("$P_TASK")
+  THREAD_TARGET+=("$P_TARGET")
+  THREAD_WORKER+=("$P_WORKER")
+  THREAD_MODEL+=("$P_MODEL")
+  THREAD_ACCOUNT+=("$P_ACCOUNT")
+  THREAD_STATUS+=("$P_STATUS")
+  THREAD_ARTIFACT+=("$P_ARTIFACT")
+  THREAD_ARTIFACT_AT+=("$P_ARTIFACT_AT")
 }
 
 # load_labeled <k=v>...: threads matching every label. Malformed roots fail closed.
@@ -344,16 +402,17 @@ load_labeled() {
   ingest_page "$json"
 }
 
-# load_pages: every channel page via older/--before. Malformed roots warn and skip.
+# load_pages: this-origin pages via --label origin= and older/--before.
+# Malformed roots warn and skip.
 load_pages() {
   local json older
   FAIL_MALFORMED=0
   reset_threads
-  json=$(board_read_json --limit "$PAGE_LIMIT")
+  json=$(board_read_json --limit "$PAGE_LIMIT" --label "origin=$ORIGIN")
   ingest_page "$json"
   older=$(printf '%s' "$json" | jq -r '.older // empty')
   while [ -n "$older" ] && [ "$older" != null ]; do
-    json=$(board_read_json --limit "$PAGE_LIMIT" --before "$older")
+    json=$(board_read_json --limit "$PAGE_LIMIT" --before "$older" --label "origin=$ORIGIN")
     ingest_page "$json"
     older=$(printf '%s' "$json" | jq -r '.older // empty')
   done
@@ -362,8 +421,7 @@ load_pages() {
 find_index_by_dispatch() {  # <dispatch_id> -> index on stdout, 1 if missing
   local i=0
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
-    parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
-    if [ "$P_DISPATCH" = "$1" ] && [ "$P_ORIGIN" = "$ORIGIN" ]; then
+    if [ "${THREAD_DISPATCH[$i]}" = "$1" ] && [ "${THREAD_ORIGIN[$i]}" = "$ORIGIN" ]; then
       printf '%s\n' "$i"
       return 0
     fi
@@ -375,9 +433,9 @@ find_index_by_dispatch() {  # <dispatch_id> -> index on stdout, 1 if missing
 live_indexes_for_task() {
   local i=0
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
-    parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
-    if [ "$P_TASK" = "$1" ] && [ "$P_ORIGIN" = "$ORIGIN" ] && [ "$P_TARGET" = worker ]; then
-      case "$P_STATUS" in sent|acknowledged) printf '%s\n' "$i" ;; esac
+    if [ "${THREAD_TASK[$i]}" = "$1" ] && [ "${THREAD_ORIGIN[$i]}" = "$ORIGIN" ] \
+      && [ "${THREAD_TARGET[$i]}" = worker ]; then
+      case "${THREAD_STATUS[$i]}" in sent|acknowledged) printf '%s\n' "$i" ;; esac
     fi
     i=$((i + 1))
   done
@@ -530,6 +588,10 @@ settle() {  # done|failed
   valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]+"
   [ -n "$outcome" ] || usage_die "--outcome is required"
   load_one "$dispatch"
+  if [ "$P_STATUS" = "$want" ]; then
+    printf '%s %s\n' "$want" "$dispatch"
+    return 0
+  fi
   case "$P_STATUS" in
     sent|acknowledged) ;;
     *)
@@ -582,7 +644,7 @@ cmd_list() {
   require_board
   load_pages
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
-    parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
+    apply_thread "$i"
     i=$((i + 1))
     [ "$P_ORIGIN" = "$ORIGIN" ] || continue
     [ -z "$task" ] || [ "$P_TASK" = "$task" ] || continue
@@ -600,6 +662,62 @@ cmd_show() {
   emit_body
 }
 
+# newest_worker_artifact <task-id>: print "<epoch><TAB>data/<id>/<rel>" for the
+# newest file under data/<id>/, or return 1 when that directory is empty.
+newest_worker_artifact() {
+  local root
+  root="${FM_DATA_OVERRIDE:-$FM_HOME/data}/$1"
+  [ -d "$root" ] || return 1
+  python3 -c '
+import os, sys
+root, task = sys.argv[1], sys.argv[2]
+newest = None
+for dirpath, _dirs, files in os.walk(root):
+    for name in files:
+        path = os.path.join(dirpath, name)
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            continue
+        if not os.path.isfile(path):
+            continue
+        if newest is None or mtime > newest[0]:
+            newest = (mtime, path)
+if newest is None:
+    sys.exit(1)
+rel = os.path.relpath(newest[1], root).replace("\\", "/")
+if rel.startswith(".."):
+    sys.exit(1)
+sys.stdout.write("%d\tdata/%s/%s\n" % (int(newest[0]), task, rel))
+' "$root" "$1"
+}
+
+# refresh_live_worker_artifact <index>: edit the live worker record when the
+# newest on-disk artifact pointer or mtime changed.
+refresh_live_worker_artifact() {
+  local idx=$1 newest epoch ptr iso rc=0
+  [ "$P_TARGET" = worker ] || return 0
+  newest=$(newest_worker_artifact "$P_TASK") || return 0
+  epoch=${newest%%$'\t'*}
+  ptr=${newest#*$'\t'}
+  [ -n "$epoch" ] && [ -n "$ptr" ] || return 0
+  ptr=$(token_field "$ptr") || return 0
+  iso=$(iso_of "$epoch")
+  [ "$ptr" = "$P_ARTIFACT" ] && [ "$iso" = "$P_ARTIFACT_AT" ] && return 0
+  P_ARTIFACT=$ptr
+  P_ARTIFACT_AT=$iso
+  edit_record "${THREAD_IDS[$idx]}" "${THREAD_REVS[$idx]}" || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
+  if [ "$rc" -ne 0 ]; then
+    apply_thread "$idx"
+    return 0
+  fi
+  THREAD_BODIES[idx]=$(emit_body)
+  THREAD_REVS[idx]=$((THREAD_REVS[idx] + 1))
+  THREAD_ARTIFACT[idx]=$P_ARTIFACT
+  THREAD_ARTIFACT_AT[idx]=$P_ARTIFACT_AT
+}
+
 cmd_check() {
   local i=0 now stale_secs at_epoch
   require_board
@@ -607,10 +725,11 @@ cmd_check() {
   now=$(fm_now)
   stale_secs=$((STALE_HOURS * 3600))
   while [ "$i" -lt "${#THREAD_IDS[@]}" ]; do
-    parse_body "${THREAD_BODIES[$i]}" || fail "malformed dispatch record on thread ${THREAD_IDS[$i]}"
+    apply_thread "$i"
     if [ "$P_ORIGIN" = "$ORIGIN" ]; then
       case "$P_STATUS" in
         sent|acknowledged)
+          refresh_live_worker_artifact "$i"
           print_dispatch_line LIVE
           at_epoch=$(epoch_of_iso "$P_ARTIFACT_AT" 2>/dev/null || true)
           if [ -z "$at_epoch" ] || [ $((now - at_epoch)) -ge "$stale_secs" ]; then

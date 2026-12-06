@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The hourly watcher pass calls bin/fm-dispatch-record.sh check when
-# config/board is present, skips when it is absent, and bounds a hanging board.
-# The cadence is a state-file timestamp; a failed read or a stuck live record
-# wakes once until it recovers.
+# config/board has dispatch-record=on, skips when that key is absent, and
+# bounds a hanging board. The cadence is a state-file timestamp; a failed or
+# timed-out read or a stuck live record wakes once until it recovers.
 set -u
 
 # shellcheck source=tests/wake-helpers.sh
@@ -23,7 +23,7 @@ make_home() {
 }
 
 enable_board() {
-  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$1/config/board"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\n' > "$1/config/board"
   chmod 600 "$1/config/board"
 }
 
@@ -40,7 +40,7 @@ if [ "${BOARD_STUB_HANG:-}" = 1 ]; then
   exit 1
 fi
 if [ "${BOARD_STUB_FAIL:-}" = 1 ]; then
-  printf 'connection refused\n' >&2
+  printf 'connection refused https://example.test/board\n' >&2
   exit 1
 fi
 python3 - "$cmd" "$@" <<'PY'
@@ -150,6 +150,12 @@ queue_rows() {  # <home> <key>
   awk -F '\t' -v k="$2" '$4==k {n++} END {print n+0}' "$q"
 }
 
+queue_payload() {  # <home> <key>
+  local q="$1/state/.wake-queue"
+  [ -f "$q" ] || return 0
+  awk -F '\t' -v k="$2" '$4==k {print $5}' "$q"
+}
+
 run_checkpoint() {  # <home> <seconds>
   FM_HOME="$1" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
     FM_HEARTBEAT=999999 FM_DISPATCH_RECORD_CHECK_BUDGET="${FM_DISPATCH_RECORD_CHECK_BUDGET:-2}" \
@@ -189,24 +195,41 @@ test_hourly_gate_skips_the_second_checkpoint() {
   pass "two checkpoints inside an hour run the board read once"
 }
 
-test_hanging_board_is_bounded() {
-  local home stub log started elapsed
+test_hanging_board_wakes_once_like_failure() {
+  local home stub log started elapsed out
   home=$(make_home hang-board)
   log="$home/stub.log"
   stub="$home/fake-board"
   make_board_stub "$stub" "$log"
   enable_board "$home"
   started=$(date +%s)
-  FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$home/board-store.json" \
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$home/board-store.json" \
     BOARD_STUB_HANG=1 FM_DISPATCH_RECORD_CHECK_BUDGET=1 FM_DISPATCH_BOARD_TIMEOUT=1 \
-    run_checkpoint "$home" 4 >/dev/null
+    run_checkpoint "$home" 4)
   elapsed=$(( $(date +%s) - started ))
   [ "$elapsed" -lt 10 ] || fail "a hanging board held the hourly pass for ${elapsed}s"
-  pass "a hanging board does not hold the hourly pass past its budget"
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "a hanging board must wake like a failed check: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record)" "the hang queued one wake"
+  case "$(queue_payload "$home" dispatch-record)" in
+    *'timed out (exit 124)'*|*'timed out (exit 137)'*) ;;
+    *) fail "timeout wake must name the check and exit code: $(queue_payload "$home" dispatch-record)" ;;
+  esac
+  rm -f "$home/state/.last-dispatch-record-check"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$home/board-store.json" \
+    BOARD_STUB_HANG=1 FM_DISPATCH_RECORD_CHECK_BUDGET=1 FM_DISPATCH_BOARD_TIMEOUT=1 \
+    run_checkpoint "$home" 4)
+  case "$out" in
+    *'check: dispatch-record'*) fail "a second hang must not wake again: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record)" "the hang stays one queued wake"
+  pass "a hanging board wakes once like a failed check"
 }
 
 test_read_failure_wakes_once() {
-  local home stub log store out
+  local home stub log store out payload
   home=$(make_home fail-once)
   log="$home/stub.log"
   stub="$home/fake-board"
@@ -220,6 +243,14 @@ test_read_failure_wakes_once() {
     *) fail "a failed hourly read must wake: $out" ;;
   esac
   assert_equals 1 "$(queue_rows "$home" dispatch-record)" "the failed read queued one wake"
+  payload=$(queue_payload "$home" dispatch-record)
+  case "$payload" in
+    *'failed (exit 1)'*) ;;
+    *) fail "failure wake must name the check and exit code: $payload" ;;
+  esac
+  case "$payload$out" in
+    *example.test*|*'127.0.0.1'*) fail "board URL must not reach the wake: $payload / $out" ;;
+  esac
   rm -f "$home/state/.last-dispatch-record-check"
   out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" BOARD_STUB_FAIL=1 \
     run_checkpoint "$home" 3)
@@ -295,12 +326,49 @@ test_this_home_malformed_wakes_once() {
   pass "a malformed root of this home's origin wakes once"
 }
 
+test_board_without_dispatch_record_on_skips_the_hourly_check() {
+  local home stub log
+  home=$(make_home board-off)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  make_board_stub "$stub" "$log"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  run_checkpoint "$home" 3 >/dev/null
+  [ ! -s "$log" ] || fail "config/board without dispatch-record=on still invoked the board: $(cat "$log")"
+  [ ! -f "$home/state/.last-dispatch-record-check" ] || fail "the hourly pass ran without dispatch-record=on"
+  pass "config/board without dispatch-record=on skips the hourly check"
+}
+
+test_stuck_id_is_recorded_only_after_a_successful_wake() {
+  local home stub log store body
+  home=$(make_home stuck-nowake)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  body=$(live_body s1 2020-01-01T00:00:00Z "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker" >/dev/null
+  mkdir "$home/state/.wake-queue"
+  FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" \
+    run_checkpoint "$home" 3 >/dev/null || true
+  rmdir "$home/state/.wake-queue" 2>/dev/null || true
+  if [ -f "$home/state/.dispatch-record-stuck" ]; then
+    grep -Fxq s1 "$home/state/.dispatch-record-stuck" \
+      && fail "a STUCK id was recorded without a successful wake: $(cat "$home/state/.dispatch-record-stuck")"
+  fi
+  pass "a STUCK id is written only after fm_wake_append succeeds"
+}
+
 test_absent_board_skips_the_hourly_check
+test_board_without_dispatch_record_on_skips_the_hourly_check
 test_hourly_gate_skips_the_second_checkpoint
-test_hanging_board_is_bounded
+test_hanging_board_wakes_once_like_failure
 test_read_failure_wakes_once
 test_stale_live_record_wakes_once
 test_foreign_malformed_root_does_not_wake
 test_this_home_malformed_wakes_once
+test_stuck_id_is_recorded_only_after_a_successful_wake
 
 echo "# all fm-watch-dispatch-record tests passed"
