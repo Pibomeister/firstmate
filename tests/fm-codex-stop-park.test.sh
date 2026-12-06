@@ -195,31 +195,32 @@ test_unconfigured_home_keeps_the_foreground_checkpoint() {
 
 test_version_gate_selects_only_the_verified_cli() {
   local home out version
-  for version in 0.163.0 0.174.0 0.162.0 0.175.0 0.174.0-pre 0.174 \
+  local -a supported=(0.163.0 0.164.0 0.174.0 0.174.1)
+  for version in "${supported[@]}" 0.162.0 0.175.0 0.174.0-pre 0.174 \
     0.174.0. 00.174.0 0.0174.0 0.174.00 0.174..0 0.174.0.1; do
     home=$(make_home "version-$version" opted-in)
     out=$(under_codex "$home" '
       printf "%s" "{\"session_id\":\"$SESSION_ID\",\"transcript_path\":\"$FM_HOME/transcript.jsonl\"}" \
         | "$PARK" --session-start; echo "session-start=$?"
       test -f "$FM_HOME/state/.codex-park-session"; echo "session-registered=$?"
-      "$PARK" --capable; echo "capable=$?"
+      "$PARK" --capable; echo "native-capable=$?"
       '"$REGISTER"'
       "$PARK" --capable; echo "registered-capable=$?"
     ' FM_FAKE_CODEX_VERSION="$version" 2>&1)
     assert_contains "$out" "session-start=0" "session start under codex-cli $version: $out"
-    if [ "$version" = 0.163.0 ] || [ "$version" = 0.174.0 ]; then
+    if [[ " ${supported[*]} " == *" $version "* ]]; then
       assert_contains "$out" "session-registered=0" "a verified CLI must register at session start: $out"
       assert_equals "$SESSION_ID" "$(sed -n 1p "$home/state/.codex-park-session" 2>/dev/null)" \
         "the verified CLI's native session start must register the session"
       assert_equals "$SESSION_ID" "$(cat "$home/sessionstart-park-session")" \
         "the verified CLI's session start must select the park"
-      assert_contains "$out" "capable=0" "a registered verified session must be capable: $out"
+      assert_contains "$out" "native-capable=0" "a registered verified session must be capable: $out"
       assert_contains "$out" "registered-capable=0" "a verified CLI must remain capable when registered: $out"
     else
       assert_contains "$out" "session-registered=1" "an unverified CLI must not register at session start: $out"
       assert_equals "" "$(cat "$home/sessionstart-park-session")" \
         "an unverified CLI's session start must not select the park"
-      assert_contains "$out" "capable=1" "an unverified CLI must not be capable: $out"
+      assert_contains "$out" "native-capable=1" "an unverified CLI must not be capable: $out"
       assert_contains "$out" "registered-capable=1" "an unverified CLI must not be capable even when registered: $out"
     fi
   done
