@@ -2592,6 +2592,148 @@ test_non_boolean_notsetup_stays_malformed() {
   pass "a non-boolean notSetUp makes the snapshot malformed"
 }
 
+agy_two_gemini() {  # <model-pct> <model-reset-or-empty> <group-pct> <group-reset-or-empty>
+  jq -cn --argjson mp "$1" --arg mr "${2:-}" --argjson gp "$3" --arg gr "${4:-}" '{
+    provider: "agy",
+    state: {status: "fresh", stale: false},
+    windows: [],
+    quotaSemantics: {status: "known", effectiveAvailability: [
+      ({scope: "model:gemini-4-neon-high", status: "known",
+        effectivePercentRemaining: $mp,
+        selection: {spendPriority: ($mp / 100)},
+        runway: ({status: "through_reset"} +
+          (if $mr == "" then {} else {resetsAt: $mr} end))}
+       + (if $mr == "" then {} else {resetsAt: $mr} end)
+       | with_entries(select(.value != null))),
+      ({scope: "model:gemini", status: "known",
+        effectivePercentRemaining: $gp,
+        selection: {spendPriority: ($gp / 100)},
+        runway: ({status: "through_reset"} +
+          (if $gr == "" then {} else {resetsAt: $gr} end))}
+       + (if $gr == "" then {} else {resetsAt: $gr} end)
+       | with_entries(select(.value != null)))
+    ]}
+  }'
+}
+
+test_every_applicable_reset_is_judged() {
+  local home out rc=0
+  home="$TMP_ROOT/reset-all/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/reset-all/no-reset.json" \
+    "$(agy_two_gemini 60 "" 95 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/reset-all/no-reset.json") || rc=$?
+  expect_code 0 "$rc" "model 60 no reset: $out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "a later group reset does not hide a missing model resetsAt"
+  assert_not_contains "$out" "action=switch" "missing model resetsAt never switches"
+  rc=0
+  write_snap "$TMP_ROOT/reset-all/soon.json" \
+    "$(agy_two_gemini 95 2030-01-01T12:00:00Z 60 2030-01-01T00:10:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/reset-all/soon.json") || rc=$?
+  expect_code 0 "$rc" "group reset in 10 min: $out"
+  assert_contains "$out" "why=reset-soon" \
+    "a later model reset does not hide a group reset in 10 minutes"
+  assert_not_contains "$out" "action=switch" "a group reset in 10 minutes never switches"
+  rc=0
+  write_snap "$TMP_ROOT/reset-all/garbage.json" \
+    "$(agy_two_gemini 95 2030-01-01T12:00:00Z 60 garbage)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/reset-all/garbage.json") || rc=$?
+  expect_code 0 "$rc" "group reset garbage: $out"
+  assert_contains "$out" "why=unparsable-reset" "a garbage group reset is unparsable"
+  assert_not_contains "$out" "action=switch" "a garbage group reset never switches"
+  rc=0
+  cat > "$TMP_ROOT/reset-all/unknown.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[4]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini-4-neon-high,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  agy,model:gemini,60,0.6,through_reset,high,five_hour,unknown
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[0]:
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/reset-all/unknown.toon") || rc=$?
+  expect_code 0 "$rc" "TOON lowest unknown reset: $out"
+  assert_contains "$out" "why=unparsable-reset" "TOON unknown reset on the lowest row is unparsable"
+  assert_not_contains "$out" "action=switch" "TOON unknown reset never switches"
+  rc=0
+  write_snap "$TMP_ROOT/reset-all/window.json" \
+    "$(jq -cn '{
+      provider: "agy",
+      state: {status: "fresh", stale: false},
+      windows: [{id: "five_hour", kind: "five_hour",
+        percentRemaining: 95, resetsAt: "2030-01-01T12:00:00Z"}],
+      quotaSemantics: {status: "known", effectiveAvailability: [
+        {scope: "model:gemini", status: "known",
+         effectivePercentRemaining: 95,
+         selection: {spendPriority: 0.95},
+         runway: {status: "through_reset"}}
+      ]}
+    }')" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/reset-all/window.json") || rc=$?
+  expect_code 0 "$rc" "five_hour window fallback: $out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "an agy five_hour window does not supply a missing Gemini-scoped resetsAt"
+  assert_not_contains "$out" "action=switch" "a five_hour window fallback never switches"
+  rc=0
+  write_snap "$TMP_ROOT/reset-all/claude-out.json" \
+    "$(jq -cn '{
+      provider: "claude",
+      state: {status: "fresh", stale: false},
+      windows: [],
+      quotaSemantics: {status: "known", effectiveAvailability: [
+        {scope: "all_models", status: "known",
+         effectivePercentRemaining: 0,
+         selection: {spendPriority: 0},
+         runway: {status: "through_reset", resetsAt: "2030-01-04T00:00:00Z"},
+         resetsAt: "2030-01-04T00:00:00Z"},
+        {scope: "all_products", status: "known",
+         effectivePercentRemaining: 0,
+         selection: {spendPriority: 0},
+         runway: {status: "through_reset"}}
+      ]}
+    }')" \
+    "$(provider agy 20 "" model:gemini through_reset 2030-01-04T00:00:00Z)" \
+    "$(provider codex 49)"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/reset-all/claude-out.json") || rc=$?
+  expect_code 0 "$rc" "claude-out all_products no reset: $out"
+  assert_contains "$out" "scenario=claude-out" "all_models 0 and all_products 0 still classifies claude-out"
+  assert_contains "$out" "why=unparsable-reset" \
+    "a valid all_models reset does not hide a missing all_products resetsAt"
+  assert_not_contains "$out" "action=switch" "claude-out with a missing all_products reset never switches"
+  pass "every applicable known row is judged for unparsable-reset and reset-soon"
+}
+
+test_unattributed_attention_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/att-none/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  write_snap "$TMP_ROOT/att-none/snap.json" \
+    "$(provider agy 95 "" model:gemini through_reset 2030-01-01T12:00:00Z)" \
+    "$(provider claude 40)" \
+    "$(provider codex 49)"
+  jq '.attention = [{kind:"stale",scope:"gemini",detail:"x",remedy:"y"}]' \
+    "$TMP_ROOT/att-none/snap.json" > "$TMP_ROOT/att-none/snap.json.tmp"
+  mv "$TMP_ROOT/att-none/snap.json.tmp" "$TMP_ROOT/att-none/snap.json"
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/att-none/snap.json") || rc=$?
+  expect_code 0 "$rc" "unattributed stale attention: $out"
+  assert_contains "$out" "why=stale" "top-level attention with no provider stays why=stale"
+  assert_not_contains "$out" "action=switch" "unattributed attention never switches"
+  pass "top-level attention with no provider stays"
+}
+
 fm_test_run \
   test_absent_config_prints_nothing \
   test_gemini_fresh_stay_when_already_there \
@@ -2681,4 +2823,6 @@ fm_test_run \
   test_gemini_pct_uses_minimum_applicable \
   test_needed_provider_attention_kinds_stay \
   test_json_missing_resets_at_stays \
-  test_non_boolean_notsetup_stays_malformed
+  test_non_boolean_notsetup_stays_malformed \
+  test_every_applicable_reset_is_judged \
+  test_unattributed_attention_stays

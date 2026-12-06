@@ -51,16 +51,18 @@
 #   quotaSemantics.status is partial, attention is present and not an array,
 #   a non-object attention entry, any attention entry on a needed provider
 #   (why=attention, or why=stale|headroom_unknown|auth_required when the
-#   kind is one of those), detail contains keychain_prompt_required, a
-#   needed provider row is missing, the snapshot is malformed, a notSetUp
-#   field is present and not a boolean, dwell has not elapsed,
-#   setupSinceEpoch is omitted (why=dwell-unknown), remaining sits between
-#   switch-away and switch-back, a limiting window resets within
-#   resetStaySeconds (this bound applies to every switch) and is not
-#   exhausted_now, from is "-", a limiting resetsAt is unparsable
-#   (including absent, null, the string unknown, or a non-string) unless
-#   runway is exhausted_now, scenario is unknown (why=unknown-scenario), or
+#   kind is one of those), an attention entry with no provider, detail
+#   contains keychain_prompt_required, a needed provider row is missing,
+#   the snapshot is malformed, a notSetUp field is present and not a
+#   boolean, dwell has not elapsed, setupSinceEpoch is omitted
+#   (why=dwell-unknown), remaining sits between switch-away and switch-back,
+#   any applicable known row resets within resetStaySeconds (this bound
+#   applies to every switch) and is not exhausted_now, from is "-", any
+#   applicable known row's resetsAt is unparsable (including absent, null,
+#   the string unknown, or a non-string) unless that row's runway is
+#   exhausted_now, scenario is unknown (why=unknown-scenario), or
 #   claude-out has no AGY Gemini-scoped headroom above switchAwayPercent.
+#   Gemini and Claude resets are not read from provider windows.
 #   generatedAt missing, unparsable, older
 #   than maxSnapshotAgeSeconds (default 900), or more than 60 seconds ahead
 #   of now stays why=stale-snapshot. A wanted target of "-" stays
@@ -381,22 +383,10 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
   def gemini_pct:
     ([gemini_rows[] | select(.status == "known") | .effectivePercentRemaining | numbers]) as $n |
     if ($n | length) == 0 then null else ($n | min) end;
-  def gemini_runway:
-    ([gemini_rows[] | select(.status == "known") | .runway.status // empty] | first) // null;
-  def gemini_reset_raw:
-    ([gemini_rows[] | .resetsAt // .runway.resetsAt // empty] | first) //
-    ([((agy_row // {}).windows // [])[] |
-      select((.kind // "") == "five_hour" or (.id // "") == "five_hour" or ((.id // "") | test("five_hour"))) |
-      .resetsAt // empty] | first) // null;
   def claude_rows:
     [$snap.providers[]? | select(.provider == "claude" and set_up_row(.))];
   def claude_avail:
     [claude_rows[] | quota_applicable(.; "default")[]];
-  def claude_reset_raw:
-    ([claude_avail[] | .resetsAt // .runway.resetsAt // empty] | first) //
-    ([claude_rows[] | (.windows // [])[] | .resetsAt // empty] | first) // null;
-  def claude_runway:
-    ([claude_avail[] | .runway.status // empty] | first) // null;
   def claude_out:
     (claude_rows | length) > 0 and
     all(claude_rows[];
@@ -486,7 +476,8 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     needed_providers as $need |
     [att_entries[] |
       select(type == "object" and
-        ((.provider as $p | ($need | index($p))) != null))];
+        ((.provider | type) != "string" or .provider == "" or
+         ((.provider as $p | ($need | index($p))) != null)))];
   def notsetup_typed:
     all($snap.providers[]?;
       (has("notSetUp") | not) or ((.notSetUp | type) == "boolean"));
@@ -551,14 +542,17 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     $runway != "exhausted_now" and
     ($reset - $now) >= 0 and
     ($reset - $now) <= (cfg_num("resetStaySeconds") // 0);
-  def reset_raw($sc):
-    if $sc == "gemini-fresh" then gemini_reset_raw
-    elif $sc == "claude-out" then claude_reset_raw
+  def known_limit_rows($sc):
+    if $sc == "gemini-fresh" then [gemini_rows[] | select(.status == "known")]
+    elif $sc == "claude-out" then [claude_avail[] | select(.status == "known")]
+    else [] end;
+  def row_reset($r):
+    if ($r | has("resetsAt")) then $r.resetsAt
+    elif (($r.runway | type) == "object") and ($r.runway | has("resetsAt")) then
+      $r.runway.resetsAt
     else null end;
-  def reset_runway($sc):
-    if $sc == "gemini-fresh" then gemini_runway
-    elif $sc == "claude-out" then claude_runway
-    else null end;
+  def row_runway($r):
+    $r.runway.status // "";
   def reset_unparsable($raw; $runway):
     if $runway == "exhausted_now" then false
     elif $raw == null then true
@@ -566,6 +560,12 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     elif $raw == "" or $raw == "unknown" then true
     else epoch($raw) == null
     end;
+  def any_reset_unparsable($sc):
+    any(known_limit_rows($sc)[];
+      reset_unparsable(row_reset(.); row_runway(.)));
+  def any_reset_soon($sc):
+    any(known_limit_rows($sc)[];
+      reset_stay(epoch(row_reset(.)); row_runway(.)));
   def usable_row($r; $model):
     $r != null and
     (($r.state | type) == "object") and
@@ -615,7 +615,7 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     (gemini_pct) as $gp |
     $on and $gp != null and (
       $gp > (cfg_num("switchAwayPercent") // 0) or
-      reset_stay(epoch(gemini_reset_raw); gemini_runway)
+      any_reset_soon("gemini-fresh")
     );
   def scenario:
     if hold_gemini then "gemini-fresh" else classify end;
@@ -626,7 +626,6 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
     ($to // "-") as $want |
     snapshot_unknown as $unk |
     (if $unk then why_unknown else "ok" end) as $unk_why |
-    reset_raw($sc) as $raw |
     if $unk then line($seat; $sc; $from; $from; "stay"; $unk_why; "true")
     elif snapshot_stale then line($seat; $sc; $from; $from; "stay"; "stale-snapshot"; "true")
     elif $from == "-" then line($seat; $sc; $from; $from; "stay"; "unknown-current"; "false")
@@ -642,8 +641,8 @@ ALLOC_CLASSIFY_JQ="$FM_QUOTA_ROW_JQ"'
       line($seat; $sc; $from; $from; "stay"; "not-on-claude"; "false")
     elif missing_target($want) then line($seat; $sc; $from; $from; "stay"; "missing-provider"; "false")
     elif exhausted_target($want) then line($seat; $sc; $from; $from; "stay"; "exhausted-target"; "false")
-    elif reset_unparsable($raw; reset_runway($sc)) then line($seat; $sc; $from; $from; "stay"; "unparsable-reset"; "true")
-    elif reset_stay(epoch($raw); reset_runway($sc)) then
+    elif any_reset_unparsable($sc) then line($seat; $sc; $from; $from; "stay"; "unparsable-reset"; "true")
+    elif any_reset_soon($sc) then
       line($seat; $sc; $from; $from; "stay"; "reset-soon"; "false")
     else line($seat; $sc; $from; $want; "switch"; "switch-to-scenario"; "false")
     end;
