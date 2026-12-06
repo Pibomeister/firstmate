@@ -99,6 +99,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 
 DRY=0
 SCAN=0
@@ -551,6 +553,10 @@ consider_worktree() {
       return 0
       ;;
   esac
+  if fm_worktrunk_managed_path "$phys"; then
+    emit "worktree-cleanup: report $phys Firstmate Worktrunk allocation owns it"
+    return 0
+  fi
   if fm_treehouse_pool_slot "$repo" "$phys"; then
     emit "worktree-cleanup: report $phys Treehouse pool owns it"
     return 0

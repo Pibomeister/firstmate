@@ -687,6 +687,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 # Supervision lease guard: post-landing cleanup is overlap territory between
 # the two Pi supervision actors; refuse while the OTHER actor holds this
 # task's live lease (contract: bin/fm-lease-lib.sh; no-op in homes without
@@ -717,7 +719,8 @@ if [ -f "$META" ] && [ ! -L "$META" ]; then
   TEARDOWN_LOCK_PROJECT=$(fm_meta_get "$META" project)
   if [ "$TEARDOWN_LOCK_KIND" != secondmate ] \
      && [ "$TEARDOWN_LOCK_BACKEND" != orca ] \
-     && fm_treehouse_pool_slot "$TEARDOWN_LOCK_PROJECT" "$TEARDOWN_LOCK_WT"; then
+     && { fm_treehouse_pool_slot "$TEARDOWN_LOCK_PROJECT" "$TEARDOWN_LOCK_WT" ||
+          fm_worktrunk_managed_path "$TEARDOWN_LOCK_WT"; }; then
     TREEHOUSE_SLOT_LOCK_REQUIRED=1
     TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$TEARDOWN_LOCK_PROJECT") || {
       echo "REFUSED: cannot resolve the shared Treehouse project lock for ${TEARDOWN_LOCK_PROJECT:-<missing>}; nothing was changed" >&2
@@ -1505,6 +1508,27 @@ fi
 # validator rather than probing or closing an ambient current window.
 WT=$(fm_meta_get "$META" worktree)
 PROJ=$(fm_meta_get "$META" project)
+teardown_worktrunk_preflight() { # <project> <worktree> <task-id> <owning home>
+  if [ ! -e "$2" ] && [ ! -L "$2" ]; then
+    if [ ! -e "${2%/*}" ] && [ ! -L "${2%/*}" ] && fm_worktrunk_checkout_absent "$1" "$2"; then
+      return 0
+    fi
+  elif fm_worktrunk_require_owner "$1" "$2" "$3" "$4"; then
+    fm_worktrunk_binary >/dev/null
+    return
+  fi
+  echo "REFUSED: cannot verify Worktrunk ownership for $3 at $2; nothing was changed" >&2
+  return 1
+}
+
+TEARDOWN_WORKTRUNK=0
+if [ "$(fm_meta_get "$META" worktree_allocator)" = worktrunk ] ||
+  fm_worktrunk_managed_path "$WT"; then
+  teardown_worktrunk_project=$PROJ
+  [ "$TEARDOWN_META_KIND" != secondmate ] || teardown_worktrunk_project=$FM_ROOT
+  teardown_worktrunk_preflight "$teardown_worktrunk_project" "$WT" "$ID" "$FM_HOME" || exit 1
+  TEARDOWN_WORKTRUNK=1
+fi
 T_ORCA=
 if [ "$TEARDOWN_WINDOWLESS" = 1 ]; then
   BACKEND=tmux
@@ -1545,7 +1569,7 @@ KIND=$TEARDOWN_META_KIND
 TEARDOWN_POOL_SLOT_LOST=0
 EXPECTED_TREEHOUSE_PROJECT_LOCK=
 if [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] \
-   && fm_treehouse_pool_slot "$PROJ" "$WT"; then
+   && { fm_treehouse_pool_slot "$PROJ" "$WT" || [ "$TEARDOWN_WORKTRUNK" = 1 ]; }; then
   EXPECTED_TREEHOUSE_PROJECT_LOCK=$(fm_treehouse_project_lock_path "$PROJ") || {
     echo "REFUSED: cannot resolve the shared Treehouse project lock for ${PROJ:-<missing>}; nothing was changed" >&2
     exit 1
@@ -3237,12 +3261,19 @@ t3code_secondmate_home_shutdown_barrier() {  # <home> <task-id>
   reap_task_worktree_processes "secondmate home" "$1"
 }
 
-remove_firstmate_home() {  # <home> <label> <task-id> <backend>
-  local home=$1 label=$2 expected_id=${3:-} backend=${4:-} abs_home_path process_event_backup
+remove_firstmate_home() {  # <home> <label> <task-id> <backend> [owning home]
+  local home=$1 label=$2 expected_id=${3:-} backend=${4:-} owner=${5:-$FM_HOME}
+  local abs_home_path process_event_backup allocator_project=${5:-$FM_ROOT}
   [ -n "$home" ] || return 0
   [ -e "$home" ] || return 0
   abs_home_path=$(validate_firstmate_home_for_removal "$home" "$label" "$expected_id") || return 1
   [ -n "$abs_home_path" ] || return 0
+  if fm_worktrunk_managed_path "$abs_home_path"; then
+    fm_worktrunk_require_owner "$allocator_project" "$abs_home_path" "$expected_id" "$owner" || {
+      echo "REFUSED: cannot verify Worktrunk ownership for $label $abs_home_path" >&2
+      return 1
+    }
+  fi
   # A T3 secondmate's home carries the environment its spawn wrote there.
   # Remove it after home validation and before returning its pooled Git index.
   if [ "$backend" = t3code ]; then
@@ -3261,6 +3292,14 @@ remove_firstmate_home() {  # <home> <label> <task-id> <backend>
   # Read-only strip dirs sit at state/<id>.git-hooks, and a remote secondmate's
   # own one under state/parent-route/, so search the whole state tree.
   find "$abs_home_path/state" -type d -name '*.git-hooks' -exec chmod u+w {} + 2>/dev/null || true
+  if fm_worktrunk_managed_path "$abs_home_path"; then
+    if ! fm_worktrunk_remove "$allocator_project" "$abs_home_path" "$expected_id" "$owner" "$FORCE"; then
+      restore_firstmate_home_process_events "$abs_home_path" "$label" "$process_event_backup" || return $?
+      return 1
+    fi
+    [ -z "$process_event_backup" ] || rm -rf -- "$process_event_backup"
+    return 0
+  fi
   if firstmate_home_has_treehouse_slot "$abs_home_path"; then
     command -v treehouse >/dev/null 2>&1 || {
       echo "error: treehouse command not found; cannot return $label $abs_home_path" >&2
@@ -3547,7 +3586,8 @@ preflight_descendant_treehouse_slots() {
     if [ "$kind" = secondmate ] || [ "$backend" = orca ]; then
       continue
     fi
-    if ! fm_treehouse_pool_slot "$project" "$worktree"; then
+    if ! fm_treehouse_pool_slot "$project" "$worktree" &&
+      ! fm_worktrunk_managed_path "$worktree"; then
       continue
     fi
     lock_path=$(fm_treehouse_project_lock_path "$project") || {
@@ -3613,6 +3653,10 @@ validate_firstmate_home_children_removal() {
       [ -n "$child_home" ] || child_home=$child_wt
       [ "$child_backend" != t3code ] || t3code_secondmate_lsof_check "$child_id" "$child_home" || return 1
       validate_firstmate_home_for_removal "$child_home" "child firstmate home" "$child_id" >/dev/null || return 1
+      if [ "$(meta_value "$child_meta" worktree_allocator)" = worktrunk ] ||
+        fm_worktrunk_managed_path "$child_home"; then
+        teardown_worktrunk_preflight "$home" "$child_home" "$child_id" "$home" || return 1
+      fi
       validate_firstmate_home_children_removal "$child_home" || return 1
     elif [ "$child_backend" = orca ]; then
       child_orca_worktree_id=$(require_orca_worktree_id "$child_meta") || return 1
@@ -3621,6 +3665,11 @@ validate_firstmate_home_children_removal() {
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
         require_orca_worktree_path_match "$child_orca_worktree_id" "$child_wt" || return 1
       fi
+    elif [ "$(meta_value "$child_meta" worktree_allocator)" = worktrunk ] ||
+      fm_worktrunk_managed_path "$child_wt"; then
+      child_proj=$(meta_value "$child_meta" project)
+      teardown_worktrunk_preflight "$child_proj" "$child_wt" "$child_id" "$home" || return 1
+      [ ! -e "$child_wt" ] || validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
     elif [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
       child_proj=$(meta_value "$child_meta" project)
       validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
@@ -3872,7 +3921,7 @@ cleanup_firstmate_home_children() {
         cleanup_firstmate_home_children "$child_home" "$archive_parent/children/$child_id" || return $?
         "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$sub_state/lane-budget" "$child_meta" || return 1
         teardown_receipt_handoffs "$child_home" "$child_home/state" "$child_home" || return 1
-        remove_firstmate_home "$child_home" "child firstmate home" "$child_id" "$child_backend" || return $?
+        remove_firstmate_home "$child_home" "child firstmate home" "$child_id" "$child_backend" "$home" || return $?
       fi
     elif [ "$child_backend" = orca ]; then
       if [ -n "$child_wt" ] && [ -d "$child_wt" ]; then
@@ -3911,7 +3960,10 @@ cleanup_firstmate_home_children() {
           git -C "$child_wt" ls-files --error-unmatch CLAUDE.local.md >/dev/null 2>&1 \
             || teardown_remove_artifacts "$STATE" -f "$child_wt/CLAUDE.local.md" || return 1
         fi
-        if [ -n "$child_proj" ] && [ -d "$child_proj" ] && command -v treehouse >/dev/null 2>&1; then
+        if fm_worktrunk_managed_path "$child_wt"; then
+          reap_task_worktree_processes "child worktree" "$child_wt" || return 1
+          fm_worktrunk_remove "$child_proj" "$child_wt" "$child_id" "$home" --force || return 1
+        elif [ -n "$child_proj" ] && [ -d "$child_proj" ] && command -v treehouse >/dev/null 2>&1; then
           teardown_scrub_scratch_copy "$child_wt" || return 1
           child_pool_slot=0
           fm_treehouse_pool_slot "$child_proj" "$child_wt" && child_pool_slot=1
@@ -4578,7 +4630,7 @@ elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
   :
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
-  if [ "$branch" != "HEAD" ]; then
+  if [ "$branch" != "HEAD" ] && [ "$TEARDOWN_WORKTRUNK" = 0 ]; then
     if git -C "$WT" checkout --detach -q 2>/dev/null; then
       git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
     fi
@@ -4601,21 +4653,24 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   if [ "$FORCE" != "--force" ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ]; then
     post_lock_cleanup_check=validate_worktree_teardown_safety
   fi
-  if [ "$KIND" = scout ] || [ "$FORCE" = "--force" ]; then
-    teardown_scrub_scratch_copy "$WT" || exit 1
+  if [ "$TEARDOWN_WORKTRUNK" = 1 ]; then
+    worktrunk_force=$FORCE
+    [ "$KIND" != scout ] || worktrunk_force=--force
+    fm_worktrunk_remove "$PROJ" "$WT" "$ID" "$FM_HOME" "$worktrunk_force" || exit 1
+  else
+    if [ "$KIND" = scout ] || [ "$FORCE" = "--force" ]; then
+      teardown_scrub_scratch_copy "$WT" || exit 1
+    fi
+    wt_pool_slot=0
+    fm_treehouse_pool_slot "$PROJ" "$WT" && wt_pool_slot=1
+    teardown_treehouse_return "$WT" "$PROJ" "worktree" "$post_lock_cleanup_check" || {
+      echo "error: treehouse return failed for worktree $WT; teardown aborted" >&2
+      exit 1
+    }
+    [ "$wt_pool_slot" = 0 ] || teardown_note_dirty_return "$WT"
+    # Drop the claim only when the slot is back in the pool.
+    fm_treehouse_slot_owner_release "$WT" "$ID"
   fi
-  wt_pool_slot=0
-  fm_treehouse_pool_slot "$PROJ" "$WT" && wt_pool_slot=1
-  teardown_treehouse_return "$WT" "$PROJ" "worktree" "$post_lock_cleanup_check" || {
-    echo "error: treehouse return failed for worktree $WT; teardown aborted" >&2
-    exit 1
-  }
-  [ "$wt_pool_slot" = 0 ] || teardown_note_dirty_return "$WT"
-  # The slot is back in the pool, so this task's claim on it is spent. Dropping
-  # it here - and only after a return that succeeded - keeps a returned slot
-  # unclaimed until its next holder claims it, and leaves the claim in place
-  # whenever the return did not actually happen.
-  fm_treehouse_slot_owner_release "$WT" "$ID"
 fi
 
 if [ "$BACKEND" = rex ] && [ "$KIND" = secondmate ] && [ "$TEARDOWN_WINDOWLESS" != 1 ]; then

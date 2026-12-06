@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Run with FM_WORKTRUNK_BIN pointing to the Worktrunk binary under test.
+set -euo pipefail
+
+# shellcheck source=tests/fixtures.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+fm_live_gate default-on FM_WORKTRUNK_TEST "${FM_WORKTRUNK_BIN:-wt}" jq tmux
+
+LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-worktrunk-test.XXXXXX")
+real_tmux=$(command -v tmux)
+socket="$LAB/test.sock"
+trap '"$real_tmux" -S "$socket" kill-server 2>/dev/null || true; fm_test_remove_tree "$LAB"; fm_test_cleanup' EXIT
+
+export FM_HOME="$LAB/firstmate"
+mkdir -p "$FM_HOME/config" "$LAB/main checkout"
+repo="$LAB/main checkout"
+git init -q -b main "$repo"
+printf '%s\n' 'cache/' '.env.local' > "$repo/.gitignore"
+printf 'cache/\n' > "$repo/.worktreeinclude"
+git -C "$repo" add .gitignore .worktreeinclude
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial
+mkdir "$repo/cache"
+printf 'fixture cache\n' > "$repo/cache/object"
+printf 'private fixture\n' > "$repo/.env.local"
+base=$(git -C "$repo" rev-parse HEAD)
+
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$ROOT/bin/fm-worktree-allocator.sh"
+
+test "$(fm_worktree_allocator "$FM_HOME/config")" = treehouse
+printf 'worktrunk\n' > "$FM_HOME/config/worktree-allocator"
+test "$(fm_worktree_allocator "$FM_HOME/config")" = worktrunk
+test "$(FM_WORKTREE_ALLOCATOR=treehouse fm_worktree_allocator "$FM_HOME/config")" = treehouse
+if FM_WORKTREE_ALLOCATOR=typo fm_worktree_allocator "$FM_HOME/config" >/dev/null 2>&1; then
+  echo "unknown allocator accepted" >&2
+  exit 1
+fi
+
+worktree=$(fm_worktrunk_allocate "$repo" first "$FM_HOME")
+second=$(fm_worktrunk_allocate "$repo" second "$FM_HOME" 1)
+test "$worktree" != "$second"
+test ! -e "$worktree/cache"
+cmp "$repo/cache/object" "$second/cache/object"
+test ! -e "$second/.env.local"
+test "$(git -C "$worktree" rev-parse HEAD)" = "$base"
+test "$(git -C "$repo" branch --show-current)" = main
+test -z "$(git -C "$worktree" branch --show-current)"
+test "$(git -C "$repo" for-each-ref --format='%(refname:short)' refs/heads)" = main
+fm_worktrunk_require_owner "$repo" "$worktree" first "$FM_HOME"
+
+if fm_worktrunk_remove "$repo" "$worktree" second "$FM_HOME" 2>/dev/null; then
+  echo "removal accepted another task's checkout" >&2
+  exit 1
+fi
+printf 'retain me\n' > "$worktree/unlanded.txt"
+if fm_worktrunk_remove "$repo" "$worktree" first "$FM_HOME" 2>/dev/null; then
+  echo "removal accepted a dirty checkout" >&2
+  exit 1
+fi
+test -f "$worktree/unlanded.txt"
+rm -- "$worktree/unlanded.txt"
+
+# Changing the default for future allocations must not affect old custody.
+printf 'treehouse\n' > "$FM_HOME/config/worktree-allocator"
+fm_worktrunk_remove "$repo" "$worktree" first "$FM_HOME"
+test ! -e "$worktree"
+test -d "$second"
+test -z "$(git -C "$repo" status --porcelain)"
+
+# A checkout recreated at the same path does not inherit the previous owner.
+git -C "$repo" worktree remove "$second"
+git -C "$repo" worktree add -q --detach "$second" "$base"
+if fm_worktrunk_require_owner "$repo" "$second" second "$FM_HOME" 2>/dev/null; then
+  echo "replacement checkout inherited a stale owner" >&2
+  exit 1
+fi
+test -d "$second"
+printf 'Worktrunk allocation, branch parity, removal and replacement tests passed\n'
+
+# Exercise the executable lifecycle with a private tmux server and a fixture
+# command that records its launch directory. No worker account is used.
+export HOME="$LAB/user" FM_BACKEND=tmux FM_SPAWN_NO_GUARD=1
+export FM_TEST_TMUX="$real_tmux" FM_TEST_TMUX_SOCKET="$socket"
+unset TMUX
+mkdir -p "$HOME" "$LAB/fakebin" "$FM_HOME"/{data,projects,state}
+export PATH="$LAB/fakebin:$PATH"
+cat > "$LAB/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  *" -l . '"*)
+    if [ -n "${FM_TEST_FAILED_DELIVERY:-}" ]; then
+      # Model a send that started the worker but returned a transport error.
+      copy=$(sed -n 's/^worktree=//p' "$FM_HOME/state/$FM_TEST_FAILED_DELIVERY.meta")
+      printf 'worker draft\n' > "$copy/draft"
+      exit 1
+    fi
+    ;;
+esac
+exec "$FM_TEST_TMUX" -S "$FM_TEST_TMUX_SOCKET" "$@"
+SH
+cat > "$LAB/fakebin/codex" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  echo 'codex-cli 0.190.0'
+  exit 0
+fi
+printf '%s\n' "$PWD" >> "$FM_HOME/state/fixture-worker-cwd"
+SH
+cat > "$LAB/fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/state/unexpected-treehouse"
+exit 1
+SH
+chmod +x "$LAB/fakebin/"*
+touch "$FM_HOME/state/.last-watcher-beat"
+project="$FM_HOME/projects/demo"
+fm_git_init_commit "$project"
+printf '%s\n' '- demo [local-only] - Worktrunk fixture' > "$FM_HOME/data/projects.md"
+
+spawn_fixture() {
+  mkdir -p "$FM_HOME/data/$1"
+  printf '# Task\n\n## Captain\x27s intent\nFixture worker.\n\n## Firstmate spec\nRecord the launch directory.\n' \
+    > "$FM_HOME/data/$1/brief.md"
+  "$ROOT/bin/fm-spawn.sh" "$1" "$project" codex --mode local-only --yolo off
+}
+
+id="wt-test-$$"
+printf 'worktrunk\n' > "$FM_HOME/config/worktree-allocator"
+spawn_fixture "$id"
+meta="$FM_HOME/state/$id.meta"
+copy=$(sed -n 's/^worktree=//p' "$meta")
+grep -Fx 'worktree_allocator=worktrunk' "$meta"
+test "$(git -C "$copy" rev-parse HEAD)" = "$(git -C "$project" rev-parse HEAD)"
+export TMUX="$socket,$(tmux display-message -p '#{pid}'),0"
+printf 'treehouse\n' > "$FM_HOME/config/worktree-allocator"
+"$ROOT/bin/fm-spawn.sh" "$id" --relaunch
+test "$(sed -n 's/^worktree=//p' "$meta")" = "$copy"
+for _ in $(seq 1 50); do
+  [ -f "$FM_HOME/state/fixture-worker-cwd" ] &&
+    [ "$(grep -Fxc "$copy" "$FM_HOME/state/fixture-worker-cwd")" = 2 ] && break
+  sleep 0.1
+done
+test "$(wc -l < "$FM_HOME/state/fixture-worker-cwd" | tr -d '[:space:]')" = 2
+test "$(sort -u "$FM_HOME/state/fixture-worker-cwd")" = "$copy"
+branch=$(sed -n 's/^branch=//p' "$meta")
+git -C "$copy" -c core.hooksPath=/dev/null switch --quiet --create "$branch"
+
+gitdir=$(git -C "$copy" rev-parse --absolute-git-dir)
+mv "$gitdir/firstmate-worktrunk-owner" "$LAB/task-owner"
+if "$ROOT/bin/fm-teardown.sh" "$id" > "$LAB/ownership-refusal" 2>&1; then
+  fail "teardown accepted a checkout with ambiguous ownership"
+fi
+grep -F 'cannot verify Worktrunk ownership' "$LAB/ownership-refusal"
+test -f "$meta"
+test -d "$copy"
+mv "$LAB/task-owner" "$gitdir/firstmate-worktrunk-owner"
+"$ROOT/bin/fm-teardown.sh" "$id"
+test ! -e "$meta"
+test ! -e "$copy"
+git -C "$project" show-ref --verify --quiet "refs/heads/$branch"
+
+failed="wt-send-fail-$$"
+if FM_TEST_FAILED_DELIVERY="$failed" FM_WORKTREE_ALLOCATOR=worktrunk \
+  spawn_fixture "$failed" > "$LAB/failed-delivery" 2>&1; then
+  fail "fixture send reported success"
+fi
+cat "$LAB/failed-delivery"
+failed_meta="$FM_HOME/state/$failed.meta"
+test -f "$failed_meta"
+failed_copy=$(sed -n 's/^worktree=//p' "$failed_meta")
+test "$(cat "$failed_copy/draft")" = 'worker draft'
+if "$ROOT/bin/fm-teardown.sh" "$failed" > "$LAB/dirty-refusal" 2>&1; then
+  fail "teardown accepted unlanded work after a failed launch delivery"
+fi
+test -f "$failed_meta"
+test -f "$failed_copy/draft"
+echo 'mapped change' >> "$failed_copy/README.md"
+"$ROOT/bin/fm-teardown.sh" "$failed" --force
+test ! -e "$failed_meta"
+test ! -e "$failed_copy"
+test ! -e "$FM_HOME/state/unexpected-treehouse"
+pass "Worktrunk spawn, relaunch, teardown, and ambiguous delivery preserve task custody"

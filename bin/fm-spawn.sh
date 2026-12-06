@@ -1109,6 +1109,8 @@ fi
 . "$SCRIPT_DIR/fm-ff-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 fm_backlog_directory_present "$STATE" "state directory" || {
@@ -2031,6 +2033,9 @@ LANE_GRANT=
 LANE_GATE=
 LANE_GATE_SHA256=
 LANE_ADAPTER=
+WORKTREE_ALLOCATOR=treehouse
+SPAWN_WORKTRUNK_PATH=
+SPAWN_WORKTRUNK_COPY_IGNORED=0
 SPAWN_FRESH_ENDPOINT_OPENED=0
 SPAWN_FRESH_WIRING_PENDING=0
 SPAWN_TASK_TMP_CREATED=0
@@ -2133,6 +2138,16 @@ spawn_orca_reclaim_launch_file() {
 
 spawn_abort_cleanup() {
   local status=$?
+  local t3_release_hint="run 'treehouse return --force ${WT:-}' from ${PROJ_ABS:-}"
+  if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
+    t3_release_hint="recover the recorded Worktrunk allocation at $SPAWN_WORKTRUNK_PATH"
+  fi
+  # Once a launch may have run, preserve the record and its checkout even if
+  # a later backlog operation fails or the endpoint disappears.
+  if [ -n "$SPAWN_WORKTRUNK_PATH" ] && [ "$SPAWN_LAUNCH_SENT" = 1 ]; then
+    SPAWN_FRESH_COMMIT_PENDING=0
+    HERDR_PROJECTION_ABORT_CLEANUP=0
+  fi
   if [ "$TMUX_RELAUNCH_PRESERVE_SNAPSHOT" != 1 ]; then
     [ -z "$TMUX_RELAUNCH_PRIOR_META_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_META_TMP"
     [ -z "$TMUX_RELAUNCH_PRIOR_STOP_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_STOP_TMP"
@@ -2246,7 +2261,7 @@ spawn_abort_cleanup() {
     T3CODE_HOME_ENV=0
     if [ "$T3CODE_LEASED" = 1 ]; then
       T3CODE_LEASED=0
-      echo "warning: the T3 thread launch for $ID did not report an outcome; the leased worktree $WT stays leased until any thread T3 bound to it is found in T3 Code and archived, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      echo "warning: the T3 thread launch for $ID did not report an outcome; retain $WT until any thread T3 bound to it is found and archived in T3 Code, then $t3_release_hint" >&2
     else
       echo "warning: the T3 thread launch for $ID did not report an outcome; find and archive any thread it left in T3 Code, then remove the $PROJ_ABS/config/t3code-token link this spawn added, before reusing its home" >&2
     fi
@@ -2258,7 +2273,7 @@ spawn_abort_cleanup() {
         T3CODE_LEASED=0
         local t3_env_files="$WT/.claude/settings.local.json"
         [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" != 1 ] || t3_env_files="$t3_env_files and $WT/CLAUDE.local.md"
-        echo "warning: could not stop and archive T3 thread $T for $ID, so the leased worktree $WT stays leased; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+        echo "warning: could not stop and archive T3 thread $T for $ID, so $WT is retained; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then $t3_release_hint" >&2
       else
         echo "warning: could not stop and archive T3 thread $T for $ID; archive it in T3 Code, then remove the T3 environment this spawn wrote into $PROJ_ABS: run '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $PROJ_ABS', remove the keys FM_T3CODE_ENV_KEYS lists, and FM_T3CODE_ENV_KEYS itself, from its .claude/settings.local.json, and remove its config/t3code-token link" >&2
       fi
@@ -2278,10 +2293,16 @@ spawn_abort_cleanup() {
     if ! "$SCRIPT_DIR/fm-t3code-codex-env.sh" cleanup "$WT" \
       || [ -e "$WT/.claude/settings.local.json" ] \
       || { [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" = 1 ] && [ -e "$WT/CLAUDE.local.md" ]; }; then
-      echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so it stays leased; remove them, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so it is retained; remove them, then $t3_release_hint" >&2
     else
-      (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1 \
-        || echo "warning: could not return the leased worktree $WT for $ID; run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
+        { [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+          fm_worktrunk_remove "$PROJ_ABS" "$WT" "$ID" "$FM_HOME"; } ||
+          echo "warning: Worktrunk checkout $WT is retained for $ID" >&2
+      else
+        (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1 \
+          || echo "warning: could not return the leased worktree $WT for $ID; run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      fi
     fi
   fi
   if [ "$SPAWN_TASK_LOCK_HELD" = 1 ]; then
@@ -2308,7 +2329,8 @@ spawn_abort_cleanup() {
   # follows the custody contract in the header, independently of endpoint close.
   # Once a launch was delivered into an endpoint still open, a worker may be
   # running there, so its wiring and task files stay for the operator.
-  if [ "$status" -ne 0 ] && { [ "${HARNESS:-}" = polytoken ] || [ "${HARNESS:-}" = agy ]; } &&
+  if [ "$status" -ne 0 ] && { [ "${HARNESS:-}" = polytoken ] || [ "${HARNESS:-}" = agy ] ||
+      { [ -n "$SPAWN_WORKTRUNK_PATH" ] && [ "$BACKEND" != t3code ]; }; } &&
     { [ "$SPAWN_FRESH_ENDPOINT_OPENED" = 1 ] || [ "$SPAWN_FRESH_WIRING_PENDING" = 1 ] ||
       [ "$SPAWN_TASK_TMP_CREATED" = 1 ] || [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; } &&
     [ "$RELAUNCH" -eq 0 ] &&
@@ -2349,6 +2371,15 @@ spawn_abort_cleanup() {
       else
         echo "warning: another spawn of $ID holds its spawn lock; leaving its $HARNESS wiring, temp root, and staged launch file in place" >&2
       fi
+    fi
+  fi
+  if [ "$status" -ne 0 ] && [ -n "$SPAWN_WORKTRUNK_PATH" ] && [ "$BACKEND" != t3code ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    if [ "$SPAWN_LAUNCH_SENT" = 0 ] && { [ -z "${T:-}" ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; } &&
+      fm_worktrunk_remove "$PROJ_ABS" "$SPAWN_WORKTRUNK_PATH" "$ID" "$FM_HOME"; then
+      :
+    else
+      echo "warning: Worktrunk checkout $SPAWN_WORKTRUNK_PATH is retained for $ID; inspect it before cleanup" >&2
     fi
   fi
   # A durable Herdr lease outlives the pane, unlike the process lease the
@@ -4042,11 +4073,18 @@ fi
 # came from config/backend or runtime detection instead moves this one task
 # to the first verified backend whose tools are present, herdr before tmux,
 # and says so; the task record names where it runs.
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
+  WORKTREE_ALLOCATOR=$(fm_worktree_allocator "$CONFIG") || exit 1
+fi
 agy_fallback_backend() {
   local candidate tool
   for candidate in herdr tmux; do
     # shellcheck disable=SC2046 # required-tools is a space-separated word list
     for tool in $(fm_backend_required_tools "$candidate"); do
+      if [ "$tool" = treehouse ] && [ "$WORKTREE_ALLOCATOR" = worktrunk ]; then
+        fm_worktrunk_binary >/dev/null 2>&1 || continue 2
+        continue
+      fi
       command -v "$tool" >/dev/null 2>&1 || continue 2
     done
     if [ "$candidate" = herdr ]; then
@@ -4095,12 +4133,16 @@ if [ "$HARNESS" = agy ] && [ "$(uname -s 2>/dev/null)" = Darwin ] \
   exit 1
 fi
 if [ "$HARNESS" = agy ]; then
-  if [ "$RELAUNCH" -eq 0 ]; then
+  if [ "$RELAUNCH" -eq 0 ] && [ "$WORKTREE_ALLOCATOR" = treehouse ]; then
     fm_treehouse_require_agy_custody || exit 1
   fi
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+fi
+if [ "$WORKTREE_ALLOCATOR" = worktrunk ] && [ "$BACKEND" != orca ]; then
+  fm_worktrunk_binary >/dev/null || exit 1
+  [ ! -f "$CONFIG/worktrunk-copy-ignored" ] || SPAWN_WORKTRUNK_COPY_IGNORED=1
 fi
 
 # Hermes is verified only as a visible tmux worker. Other backends do not
@@ -5160,6 +5202,20 @@ if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] &&
     exit 1
   }
 fi
+if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] &&
+  { [ "$(fm_meta_get "$RELAUNCH_META" worktree_allocator)" = worktrunk ] ||
+    fm_worktrunk_managed_path "$RELAUNCH_WT"; }; then
+  fm_worktrunk_require_owner "$PROJ_ABS" "$RELAUNCH_WT" "$ID" "$FM_HOME" || {
+    echo "error: cannot verify Worktrunk ownership for $ID at $RELAUNCH_WT; refusing to relaunch" >&2
+    exit 1
+  }
+fi
+if [ "$KIND" = secondmate ] && fm_worktrunk_managed_path "$PROJ_ABS"; then
+  fm_worktrunk_require_owner "$FM_ROOT" "$PROJ_ABS" "$ID" "$FM_HOME" || {
+    echo "error: cannot verify Worktrunk ownership for $ID at $PROJ_ABS; refusing to launch" >&2
+    exit 1
+  }
+fi
 # Backlog row probe and priority validation (bin/fm-backlog-transition-lib.sh),
 # ahead of the capacity admissions so a missing or mismatched --priority is
 # reported as such rather than masked by a deferral that leaves it looking
@@ -6167,6 +6223,12 @@ fi
 # durable fence through an uncertain failure, even if spawn cleanup removes meta.
 spawn_claim_transition begin || exit 1
 W="fm-$ID"
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
+  [ "$WORKTREE_ALLOCATOR" = worktrunk ] && [ "$BACKEND" != orca ] && [ "$BACKEND" != t3code ]; then
+  WT=$(fm_worktrunk_allocate "$PROJ_ABS" "$ID" "$FM_HOME" "$SPAWN_WORKTRUNK_COPY_IGNORED") || exit 1
+  SPAWN_WORKTRUNK_PATH=$WT
+  validate_spawn_worktree "Worktrunk" "$WT"
+fi
 if [ "$RELAUNCH" -eq 1 ]; then
   # A secondmate's home already resolved WT above through the same validation a
   # fresh secondmate spawn uses; every other kind takes the recorded worktree.
@@ -6712,12 +6774,18 @@ EOF
       # A durable lease (bin/fm-home-seed.sh's pattern): there is no pane to run
       # the interactive `treehouse get` in, and a slot a live T3 thread points at
       # must never be handed on while that thread could re-create it.
-      WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
-        echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS" >&2
-        exit 1
-      }
-      [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
-      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+      if [ "$WORKTREE_ALLOCATOR" = worktrunk ]; then
+        WT=$(fm_worktrunk_allocate "$PROJ_ABS" "$ID" "$FM_HOME" "$SPAWN_WORKTRUNK_COPY_IGNORED") || exit 1
+        SPAWN_WORKTRUNK_PATH=$WT
+        validate_spawn_worktree "Worktrunk" "$WT"
+      else
+        WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
+          echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS" >&2
+          exit 1
+        }
+        [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
+        validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+      fi
       T3CODE_LEASED=1
       if [ "$PR_BRANCH_SET" -eq 1 ]; then
         spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
@@ -6725,7 +6793,11 @@ EOF
         freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || {
           if [ "$?" -eq 2 ]; then
             T3CODE_LEASED=0
-            echo "error: $WT stays leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS" >&2
+            if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
+              echo "error: Worktrunk checkout $WT is retained for $ID; inspect it before cleanup" >&2
+            else
+              echo "error: $WT stays leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS" >&2
+            fi
           fi
           exit 1
         }
@@ -6744,7 +6816,8 @@ EOF
   # Orca and the Herdr projection own their own abort cleanup above; every other
   # endpoint a fresh AGY or polytoken spawn opened is closed by spawn_abort_cleanup when
   # the spawn ends with no record before its launch is delivered.
-  if { [ "$HARNESS" = polytoken ] || [ "$HARNESS" = agy ]; } &&
+  if { [ "$HARNESS" = polytoken ] || [ "$HARNESS" = agy ] ||
+    { [ -n "$SPAWN_WORKTRUNK_PATH" ] && [ "$BACKEND" != t3code ]; }; } &&
     [ "$BACKEND" != orca ] && [ "${HERDR_PROJECTED:-0}" -ne 1 ]; then
     SPAWN_FRESH_ENDPOINT_OPENED=1
   fi
@@ -7749,7 +7822,7 @@ elif [ "$RELAUNCH" -eq 1 ]; then
     fi
   fi
   [ "$KIND" = secondmate ] || validate_spawn_worktree "relaunch" "$T"
-elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
+elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] && [ -z "$SPAWN_WORKTRUNK_PATH" ]; then
   # A t3code slot was leased and validated in its target branch above.
   if [ -n "$LANE_RESERVED_WT" ]; then
     # The lane preflight already leased, claimed and verified this copy, and
@@ -9184,7 +9257,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= -v budget_owned="${SPAWN_BUDGET_RECORD:+1}" '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant ak_gate ak_gate_sha256 ak_adapter upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal orca_wake_incarnation orca_wake_process cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
+      split("window endpoint_task_id worktree worktree_allocator project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant ak_gate ak_gate_sha256 ak_adapter upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal orca_wake_incarnation orca_wake_process cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
       if (budget_owned) {
         split("budget_inclusive_hard budget_inclusive_stop budget_fresh_hard budget_fresh_stop budget_launch_at budget_worktree budget_log_root budget_launch_marker budget_launch_fingerprint budget_prior_inclusive budget_prior_fresh budget_started_at", budgets, " ")
@@ -9199,6 +9272,9 @@ preserve_relaunch_meta() {
   [ -z "$TMUX_RECORD" ] || printf '%s\n' "$TMUX_RECORD"
   echo "endpoint_task_id=$ID"
   echo "worktree=$WT"
+  if fm_worktrunk_managed_path "$WT"; then
+    echo "worktree_allocator=worktrunk"
+  fi
   echo "project=$PROJ_ABS"
   echo "harness=$HARNESS"
   if [ "$RAW_LAUNCH" = 0 ]; then
@@ -10037,6 +10113,7 @@ if [ "$BACKEND" = t3code ]; then
   SPAWN_LAUNCH_SENT=1
   fm_backend_t3code_turn_start "$T" "$T3CODE_BRIEF_TEXT" "$T3CODE_MODEL_SELECTION" || {
     if [ "$?" -ne 7 ]; then
+      [ -z "$SPAWN_WORKTRUNK_PATH" ] || SPAWN_LAUNCH_SENT=0
       echo "error: T3 refused the launch turn for $ID on thread $T; inspect the thread in T3 Code" >&2
       exit 1
     fi
@@ -10348,9 +10425,11 @@ else
 fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   if [ "$RELAUNCH" -eq 0 ]; then
-    if [ "$HARNESS" = agy ]; then
+    if [ "$HARNESS" = agy ] || [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
       SPAWN_FRESH_COMMIT_PENDING=0
-      echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its AGY record and worktree are preserved for recovery" >&2
+      preserved_record="AGY record"
+      [ -z "$SPAWN_WORKTRUNK_PATH" ] || preserved_record="Worktrunk task record"
+      echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its $preserved_record and worktree are preserved for recovery" >&2
     elif spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2
     else

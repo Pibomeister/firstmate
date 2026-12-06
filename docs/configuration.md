@@ -2948,6 +2948,31 @@ FM_DISPATCH_BASE_URL=http://127.0.0.1:8080
 
 The live rule-match evidence is recorded in [`verification/dispatch-resolve.md`](verification/dispatch-resolve.md).
 
+## Worktree allocator
+
+Write `worktrunk` to `config/worktree-allocator` to use Worktrunk v0.83.0 or later.
+A spawn or home seed can override the setting with `FM_WORKTREE_ALLOCATOR`.
+The accepted values are `treehouse` and `worktrunk`.
+The default is Treehouse.
+If `wt` points to a different executable, set `FM_WORKTRUNK_BIN` to the Worktrunk executable.
+[Worktrunk installation](https://worktrunk.dev/installation/)
+
+Worktrunk creates a separate checkout for each worker and each new secondmate home seeded with `-`.
+A secondmate seeded this way inherits the allocator setting for its workers.
+Orca manages its own worker worktrees.
+Relaunch and teardown follow the recorded checkout and allocator, including after the setting changes.
+Firstmate checks ownership before using or removing the copy.
+If creation is interrupted, the error names the allocation directory for inspection.
+A worker that may have run keeps its checkout for recovery.
+
+Firstmate runs Worktrunk without automatic hooks and leaves the task branch available after removal.
+Worktrunk commands such as `wt list` can inspect these copies.
+Firstmate's usual spawn, relaunch, and teardown commands continue to manage their lifecycle.
+
+To reuse a project's ignored build caches or dependencies in worker copies, create `config/worktrunk-copy-ignored` and list the intended paths in the project's `.worktreeinclude`.
+Worktrunk copies only matching ignored files.
+[Worktrunk copy-ignored](https://worktrunk.dev/step/#wt-step-copy-ignored)
+
 ## Toolchain
 
 On session start the first mate detects what its required toolchain is missing or too old and lists each problem with its exact install or upgrade command, or with manual instructions.
