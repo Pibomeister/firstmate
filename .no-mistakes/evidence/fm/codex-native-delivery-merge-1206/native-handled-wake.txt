@@ -1,0 +1,1 @@
+check: {run-worktree}/.validation-native/home/state/native-queue.check.sh: LAB_NATIVE_QUEUE_0174 synthetic custom check completed

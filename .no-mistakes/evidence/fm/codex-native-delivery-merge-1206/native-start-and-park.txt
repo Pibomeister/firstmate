@@ -1,0 +1,45 @@
+
+  >_ OpenAI Codex (v0.174.0)
+     ~/.no-mistakes/worktrees/075d7f40c28a/01M957YPR7TA29S9MXZ2FYF12F/.validation-native/home
+
+  Tip: Use the desktop app. Run codex app to open it. It installs automatically if needed.
+
+
+› This is an isolated Firstmate native-hook validation lab. Do not dispatch, publish, merge, install, or operate on any other home. The
+  native SessionStart hook owns startup; do not repeat it. On this initial turn do not call any tools. Reply exactly LAB_READY. On a queued
+  Firstmate watcher wake, run bin/fm-wake-drain.sh, handle only the lab synthetic check by recording its text in state/lab-observed, then
+  run the exact emitted WAKE_ACK_REQUIRED command. Do not start a foreground checkpoint: native Stop owns supervision. Reply
+  LAB_WAKE_HANDLED and finish.
+
+
+• LAB_READY
+
+  Worked for 33s • 2:50 AM
+
+
+› Ask Codex to do anything
+
+  GPT-6.1-Sol high · main · Context 97% left · 40.3K in · 21 out · weekly 54% left
+  ← for agents · ? for shortcuts                                                                                  ⚠ 5 warnings · f2 to view
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,8 @@
+native-park-registration=absent
+async-park-record=absent
+
+anchor_pid=43112
+anchor_start=1796547398.154916
+backend=tmux
+terminal=%0
+worktree={run-worktree}/.validation-native/home

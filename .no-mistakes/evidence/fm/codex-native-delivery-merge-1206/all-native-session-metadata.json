@@ -1,0 +1,26 @@
+[
+  {
+    "id": "01a24a90-230d-77f1-bded-d104c9f79400",
+    "originator": "codex-tui",
+    "cli_version": "0.162.0",
+    "cwd": "{run-worktree}/.validation-native/home"
+  },
+  {
+    "id": "01a24a8f-5086-7470-9d3a-3b75ea580c68",
+    "originator": "codex-tui",
+    "cli_version": "0.163.0",
+    "cwd": "{run-worktree}/.validation-native/home"
+  },
+  {
+    "id": "01a24a92-370e-7a32-a130-c1169bd28f82",
+    "originator": "codex-tui",
+    "cli_version": "0.174.0-alpha.17",
+    "cwd": "{run-worktree}/.validation-native/home"
+  },
+  {
+    "id": "01a24a8b-5186-7f00-874a-a35f617704a3",
+    "originator": "codex-tui",
+    "cli_version": "0.174.0",
+    "cwd": "{run-worktree}/.validation-native/home"
+  }
+]
