@@ -1005,13 +1005,18 @@ treehouse_supports_lease() {
 # never assumed current, so a development or vendored build cannot pass a floor
 # it was never checked against.
 tool_version_parts() {  # <tool>
-  local tool=$1 output parts major minor patch extra
+  local tool=$1 output line re='([0-9]+)\.([0-9]+)\.([0-9]+)'
   command -v "$tool" >/dev/null 2>&1 || return 1
   output=$("$tool" --version 2>/dev/null) || return 1
-  parts=$(printf '%s\n' "$output" | sed -nE 's/.*[vV]?([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p' | head -n 1)
-  IFS=' ' read -r major minor patch extra <<< "$parts"
-  [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] && [ -z "$extra" ] || return 1
-  printf '%s %s %s\n' "$major" "$minor" "$patch"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $re ]]; then
+      printf '%s %s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+      return 0
+    fi
+  done <<EOF
+$output
+EOF
+  return 1
 }
 
 version_parts_at_least() {  # <major minor patch> <min-version>
@@ -1396,7 +1401,7 @@ crew_dispatch_validate() {
 # snapshot's classifier and bin/fm-secondmate-reconcile.sh's nudge stay as
 # backstops for what this cannot see. Never reads or writes another home.
 backlog_record_reconcile() {
-  local marker meta control_lock meta_lock id row label gate_status kind cleanup_recovery
+  local marker meta control_lock meta_lock id row label gate_status
   # A fresh home with no state directory has no physical task records to pair.
   # Keep bootstrap diagnostics working without creating state just for a no-op.
   [ -e "$STATE" ] || [ -L "$STATE" ] || return 0
@@ -1462,13 +1467,34 @@ backlog_record_reconcile() {
   # A home that owns no records has nothing to pair, so it never pays for a
   # backlog read. A pending close remains authoritative even when replay failed:
   # the record sweep below must not start that item while its marker survives.
+  local -a meta_files=()
+  local meta_kind meta_cleanup meta_line
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || [ -L "$meta" ] || continue
-    if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
-      return 2
+    meta_files+=("$meta")
+  done
+  [ "${#meta_files[@]}" -gt 0 ] || return 0
+  if ! fm_backlog_records_present_batch "task record" "$STATE" "${meta_files[@]}"; then
+    echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
+    return 2
+  fi
+  local sweep_data='' _sif_sep=$'\x1f' sweep_in_flight=$'\x1f'
+  if sweep_data=$(fm_backlog_data_absolute "$DATA") && fm_backlog_source_present "$sweep_data" "$DATA"; then
+    FM_BACKLOG_SWEEP_DATA=$DATA
+    FM_BACKLOG_SWEEP_ROOT=$FM_BACKLOG_LAST_ROOT
+    if [ "${FM_BACKLOG_LAST_BACKEND:-}" = markdown ]; then
+      FM_BACKLOG_SWEEP_FILE=$FM_BACKLOG_LAST_FILE
+    else
+      FM_BACKLOG_SWEEP_FILE=
     fi
-    id=$(basename "$meta" .meta)
+    if [ "${#meta_files[@]}" -gt 1 ]; then
+      fm_backlog_list_in_flight_ids_var "$FM_BACKLOG_SWEEP_ROOT" "$FM_BACKLOG_SWEEP_FILE"
+      sweep_in_flight=$FM_BACKLOG_IN_FLIGHT_IDS
+    fi
+  fi
+  for meta in "${meta_files[@]}"; do
+    id=${meta##*/}
+    id=${id%.meta}
     meta_lock=$(fm_meta_lock_path "$meta") || continue
     fm_lock_try_acquire "$meta_lock" || continue
     if [ -e "$STATE/$id.backlog-close" ] || [ -L "$STATE/$id.backlog-close" ]; then
@@ -1478,12 +1504,29 @@ backlog_record_reconcile() {
     if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
       echo "BACKLOG_RECONCILE: $id: post-lock worker record check refused: $FM_BACKLOG_TRANSITION_ERROR"
       fm_lock_release "$meta_lock"
+      FM_BACKLOG_SWEEP_DATA=
+      FM_BACKLOG_SWEEP_ROOT=
+      FM_BACKLOG_SWEEP_FILE=
       return 2
     fi
-    fm_meta_get_into kind "$meta" kind
-    if [ "$kind" != secondmate ] \
-       && fm_meta_get_into cleanup_recovery "$meta" cleanup_recovery \
-       && [ "$cleanup_recovery" != orca ]; then
+    # Already-in_flight rows never trigger the queued->in_flight heal below.
+    # Post-lock containment was verified above; skip only the per-item
+    # tasks-axi show subprocess for confirmed in-flight items.
+    case "$sweep_in_flight" in
+      *"${_sif_sep}${id}${_sif_sep}"*)
+        fm_lock_release "$meta_lock"
+        continue
+        ;;
+    esac
+    meta_kind=''
+    meta_cleanup=''
+    while IFS= read -r meta_line || [ -n "$meta_line" ]; do
+      case "$meta_line" in
+        kind=*) meta_kind=${meta_line#kind=} ;;
+        cleanup_recovery=*) meta_cleanup=${meta_line#cleanup_recovery=} ;;
+      esac
+    done < "$meta" 2>/dev/null || true
+    if [ "$meta_kind" != secondmate ] && [ "$meta_cleanup" != orca ]; then
       row=
       if fm_backlog_row_probe "$DATA" "$id"; then
         row=$FM_BACKLOG_ROW_STATE
@@ -1503,6 +1546,9 @@ backlog_record_reconcile() {
     fi
     fm_lock_release "$meta_lock"
   done
+  FM_BACKLOG_SWEEP_DATA=
+  FM_BACKLOG_SWEEP_ROOT=
+  FM_BACKLOG_SWEEP_FILE=
 }
 
 startup_memory_budget_setup() {
@@ -1655,7 +1701,13 @@ detect_local_config() {
     fi
   fi
   crew=
-  [ -f "$CONFIG/crew-harness" ] && crew=$(tr -d '[:space:]' < "$CONFIG/crew-harness" || true)
+  if [ -f "$CONFIG/crew-harness" ]; then
+    local _ch_line=''
+    while IFS= read -r _ch_line || [ -n "$_ch_line" ]; do
+      crew="${crew}${_ch_line}"
+    done < "$CONFIG/crew-harness" 2>/dev/null || crew=
+    crew=${crew//[[:space:]]/}
+  fi
   if [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" = 1 ] && [ -n "$crew" ] && [ "$crew" != "default" ]; then
     echo "BOOTSTRAP_INFO: crew harness override active: $crew"
   fi
