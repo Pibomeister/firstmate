@@ -1388,7 +1388,7 @@ test_metrics_hardening_and_edge_cases() {
   # legacy dir without rounds ledger, failed-only PR, symlinks, poisoned URL,
   # multiple PRs median/max, and --since boundary inclusion).
   make_case metrics-edges "${TWO_SEATS[@]}"
-  root="$FM_HOME/data/merge-review"
+  root="$HOME_DIR/data/merge-review"
   h1='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   h2='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
   h3='cccccccccccccccccccccccccccccccccccccccc'

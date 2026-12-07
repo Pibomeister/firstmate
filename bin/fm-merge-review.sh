@@ -1564,38 +1564,32 @@ mr_parse_uint_bounded() {  # <value> <max-digits>
 mr_tokens() {  # <raw.json> <in|out>
   local LC_ALL=C filter out
   [ -f "$1" ] && [ ! -L "$1" ] || return 0
-  # shellcheck disable=SC2016 # $o is a jq variable, bound so each fallback reads the tool's object
+  # shellcheck disable=SC2016 # $o and $m are jq variables bound to the single top-level JSON object
   case "$2" in
     in)
       filter='. as $o | (
         [($o.modelUsage | objects)[]? | objects
-          | [.inputTokens, .cacheReadInputTokens, .cacheCreationInputTokens]
-          | select(all(numbers; (isnan | not) and (isinfinite | not) and . >= 0))
-          | map(numbers) | select(length > 0) | add]
-        | select(length > 0) | add
-      ) // (
-        ($o.usage | objects)
-        | [.input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens]
-        | select(all(numbers; (isnan | not) and (isinfinite | not) and . >= 0))
-        | map(numbers) | select(length > 0) | add
-      ) // empty'
+          | .inputTokens, .cacheReadInputTokens, .cacheCreationInputTokens | numbers]
+      ) as $m | (
+        if ($m | length) > 0 then $m
+        else [($o.usage | objects)
+          | .input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens | numbers]
+        end
+      ) | select(length > 0 and all(.[]; (isnan | not) and (isinfinite | not) and . >= 0)) | add'
       ;;
     *)
       filter='. as $o | (
         [($o.modelUsage | objects)[]? | objects
-          | [.outputTokens]
-          | select(all(numbers; (isnan | not) and (isinfinite | not) and . >= 0))
-          | map(numbers) | select(length > 0) | add]
-        | select(length > 0) | add
-      ) // (
-        ($o.usage | objects)
-        | [.output_tokens]
-        | select(all(numbers; (isnan | not) and (isinfinite | not) and . >= 0))
-        | map(numbers) | select(length > 0) | add
-      ) // empty'
+          | .outputTokens | numbers]
+      ) as $m | (
+        if ($m | length) > 0 then $m
+        else [($o.usage | objects)
+          | .output_tokens | numbers]
+        end
+      ) | select(length > 0 and all(.[]; (isnan | not) and (isinfinite | not) and . >= 0)) | add'
       ;;
   esac
-  out=$(jq -rs "if length == 1 and (.[0] | type == \"object\") then .[0] | ($filter) else empty end | select((isnan | not) and (isinfinite | not) and . >= 0 and . <= 999999999999999) | floor" "$1" 2>/dev/null) || return 0
+  out=$(jq -rs "if length == 1 and (.[0] | type == \"object\") then .[0] | ($filter) else empty end | select((isnan | not) and (isinfinite | not) and . >= 0 and . <= 999999999999999) | floor" < "$1" 2>/dev/null) || return 0
   mr_parse_uint_bounded "$out" 15 2>/dev/null || return 0
 }
 
@@ -1623,9 +1617,10 @@ mr_metrics_rounds() {  # <pr-dir>
 }
 
 # Read receipt/failure fields in a single size-capped pass (<= 64 KiB) to
-# avoid multi-open torn reads or unbounded scans on malformed files.
+# avoid multi-open torn reads or unbounded scans on malformed files. First-wins
+# matches mr_receipt_get.
 mr_metrics_read_record() {  # <file>
-  head -c 65536 -- "$1" 2>/dev/null | awk '
+  head -c 65536 -- "$1" 2>/dev/null | LC_ALL=C awk '
     BEGIN { u=""; v=""; s=""; ti=""; to=""; a="" }
     {
       eq = index($0, "=")
@@ -1634,12 +1629,12 @@ mr_metrics_read_record() {  # <file>
       val = substr($0, eq + 1)
       sub(/\r$/, "", val)
       gsub(/\t/, " ", val)
-      if (k == "url") u = val
-      else if (k == "verdict") v = val
-      else if (k == "started") s = val
-      else if (k == "tokens_in") ti = val
-      else if (k == "tokens_out") to = val
-      else if (k == "at") a = val
+      if (k == "url" && !su) { u = val; su = 1 }
+      else if (k == "verdict" && !sv) { v = val; sv = 1 }
+      else if (k == "started" && !ss) { s = val; ss = 1 }
+      else if (k == "tokens_in" && !sti) { ti = val; sti = 1 }
+      else if (k == "tokens_out" && !sto) { to = val; sto = 1 }
+      else if (k == "at" && !sa) { a = val; sa = 1 }
     }
     END { printf "%s\n%s\n%s\n%s\n%s\n%s\n", u, v, s, ti, to, a }
   '
@@ -1647,7 +1642,7 @@ mr_metrics_read_record() {  # <file>
 
 # Overflow-safe non-negative integer addition for metrics token totals.
 mr_sum_add() {  # <acc> <delta>
-  awk -v a="$1" -v b="$2" 'BEGIN { printf "%.0f\n", a + b }'
+  LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN { printf "%.0f\n", a + b }'
 }
 
 # Print one metrics line per pull request with review records in this home,
@@ -1668,7 +1663,7 @@ mr_metrics() {  # <since-epoch-or-empty>
       for head_dir in "$pr_dir"/*; do
         [ -d "$head_dir" ] && [ ! -L "$head_dir" ] || continue
         fm_pr_head_valid "${head_dir##*/}" || continue
-        for receipt in "$head_dir"/*.receipt "$head_dir"/*.failed.*; do
+        for receipt in "$head_dir"/*; do
           [ -f "$receipt" ] && [ ! -L "$receipt" ] || continue
           base=${receipt##*/}
           case "$base" in tie.* | *.council.*) continue ;; esac
@@ -1724,7 +1719,7 @@ mr_metrics() {  # <since-epoch-or-empty>
       [ "$calls" -gt 0 ] && [ -n "$last" ] || continue
       [ -z "$since" ] || [ "$last" -ge "$since" ] || continue
       if [ -z "$url" ]; then
-        safe_rel=$(printf '%s' "${pr_dir#"$root"/}" | LC_ALL=C tr '[:space:][:cntrl:]' '?')
+        safe_rel=$(printf '%s' "${pr_dir#"$root"/}" | LC_ALL=C tr -c 'A-Za-z0-9._/-' '?')
         url="unknown:$safe_rel"
       fi
       printf 'merge-review-metrics: pr url=%s rounds=%s seat_calls=%s failed_calls=%s blocks=%s tokens_in=%s tokens_out=%s tokens_unreported=%s first=%s last=%s\n' \
@@ -1749,7 +1744,7 @@ mr_metrics() {  # <since-epoch-or-empty>
   fi
   median=0 max=0
   if [ "$prs" -gt 0 ]; then
-    median=$(printf '%s' "$rounds_list" | LC_ALL=C sort -n | awk '{ v[NR] = $1 } END { print v[int((NR + 1) / 2)] }')
+    median=$(printf '%s' "$rounds_list" | LC_ALL=C sort -n | LC_ALL=C awk '{ v[NR] = $1 } END { print v[int((NR + 1) / 2)] }')
     max=$(printf '%s' "$rounds_list" | LC_ALL=C sort -n | tail -1)
   fi
   printf 'merge-review-metrics: summary prs=%s rounds_median=%s rounds_max=%s seat_calls=%s tokens_in=%s tokens_out=%s tokens_unreported=%s\n' \
