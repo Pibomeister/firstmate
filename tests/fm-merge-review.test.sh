@@ -4499,7 +4499,26 @@ test_converge_always_block_and_disputed_rows_accept_both_seats_closure() {
   run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
   expect_code 0 "$rc" "converge always-block: round 2 closure ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
   assert_grep "merge-review: approved head=$HEAD_SHA " "$CASE/stdout" "converge always-block: F1 did not close with both seats voting addressed"
-  pass "a single-seat security always_block finding closes when both seats vote addressed"
+
+  # Also verify a single-seat disputed finding accepts closure votes from both seats.
+  converge_case converge-disputed
+  echo block > "$STUB/claude.mode"
+  printf '%s\n' "$FINDING_P1" > "$STUB/claude.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge disputed: round 1"
+  rc=0
+  run_review respond "$PR_URL" --finding F1 --response dispute --claim unsupported --reason 'checked reader path' || rc=$?
+  expect_code 0 "$rc" "converge disputed: respond ($(cat "$CASE/stderr"))"
+  converge_next_head 'clarify reader'
+  rm -f "$STUB/claude.mode" "$STUB/claude.extra"
+  echo addressed > "$STUB/claude.close"
+  echo addressed > "$STUB/agy.close"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge disputed: round 2 closure ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$HEAD_SHA " "$CASE/stdout" "converge disputed: disputed F1 did not resolve with both seats agreeing"
+  pass "single-seat security always_block and disputed findings close when both seats vote addressed"
 }
 
 test_converge_relative_home_and_parser_hardening() {

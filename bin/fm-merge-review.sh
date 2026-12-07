@@ -2602,11 +2602,11 @@ mr_ak_seat() {  # <seat-id>
 # resolves its git binary from the working directory.
 mr_ak() {  # <review-subcommand> [args...]
   (
-    cd / &&
-      env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_PREFIX \
-        -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE \
-        -u BASH_ENV -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_TASK_INBOX -u AK_LIFECYCLE_POLICY \
-        fm_run_timed 300 "$MR_AK" review "$@" < /dev/null
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX \
+      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE \
+      BASH_ENV FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_TASK_INBOX AK_LIFECYCLE_POLICY &&
+      cd / &&
+      fm_run_timed 300 "$MR_AK" review "$@" < /dev/null
   )
 }
 
@@ -3149,9 +3149,11 @@ mr_converge_check() {  # <store> <approvals> <invalid> <family-count> <batch-pro
   [ -z "$batch" ] || failures+=(--integrity-failure "$batch")
   problem=$(mr_ledger_bind_problem "$store")
   [ -z "$problem" ] || failures+=(--integrity-failure "$problem")
-  outcome=$(mr_receipt_get "$store/ledger.bind" outcome)
-  bind_base=$(mr_receipt_get "$store/ledger.bind" base)
+  outcome=''
+  bind_base=''
   if [ -z "$problem" ]; then
+    outcome=$(mr_receipt_get "$store/ledger.bind" outcome)
+    bind_base=$(mr_receipt_get "$store/ledger.bind" base)
     if [ -n "$MR_EXPECTED_BASE" ] && [ "$bind_base" != "$MR_EXPECTED_BASE" ]; then
       failures+=(--integrity-failure 'the ledger round was recorded at another merge base')
     elif [ -z "$MR_EXPECTED_BASE" ] && [ -n "$live_base" ] && [ "$bind_base" != "$live_base" ]; then
@@ -3215,16 +3217,16 @@ mr_converge_append() {  # <events.json>
     *) event="$PWD/$event" ;;
   esac
   MR_APPEND_EVENT=$event
+  trap mr_converge_append_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   # shellcheck source=bin/fm-wake-lib.sh
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   MR_HEAD=
   MR_PR_DIR=$(mr_pr_dir)
   MR_LEDGER="$MR_PR_DIR/ledger.jsonl"
   { [ -f "$MR_LEDGER" ] && [ ! -L "$MR_LEDGER" ]; } || mr_die "no review ledger for $FM_PR_URL yet; run the review first"
-  trap mr_converge_append_cleanup EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
   mr_ledger_lock
   out=$(mr_ak ledger add --ledger "$MR_LEDGER" --event "$event") || mr_die 'ak review ledger add refused the line'
   printf '%s\n' "$out" | jq -c '.outcomes[] | {id, kind}'
@@ -4059,7 +4061,14 @@ if [ "$MR_COMMAND" = followup ] || [ "$MR_COMMAND" = respond ]; then
     fi
   else
     case "$MR_ARG_RESPONSE" in
-      fixed) [ -z "$MR_ARG_CLAIM" ] || mr_die '--claim belongs only to --response dispute' ;;
+      fixed)
+        [ -z "$MR_ARG_CLAIM" ] || mr_die '--claim belongs only to --response dispute'
+        if [ -n "$MR_ARG_REASON" ]; then
+          if [ "${#MR_ARG_REASON}" -gt 500 ] || ! [[ "$MR_ARG_REASON" =~ [^[:space:]] ]] || [[ "$MR_ARG_REASON" =~ [[:cntrl:]] ]]; then
+            mr_die 'respond --reason must be a single non-blank line up to 500 characters'
+          fi
+        fi
+        ;;
       dispute)
         case "$MR_ARG_CLAIM" in
           unsupported | pre-existing | out-of-scope | follow-up) ;;
