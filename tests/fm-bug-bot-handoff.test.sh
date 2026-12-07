@@ -582,7 +582,21 @@ rm -f "$STEER_BOX/outbox/ENG-1234-1700000021.json"
 followup_fixture 2
 FM_STATE_OVERRIDE="$TMP_ROOT/rogue-state" "$HANDOFF" steer "$STEER_BOX" "$STEER_BOX/outbox/ENG-1234-1700000022.json" --task task-eng-1234 || fail "steer with scrubbed FM_STATE_OVERRIDE failed"
 assert_grep 'state_override=unset' "$FM_SEND_CAPTURE" "steer scrubs FM_STATE_OVERRIDE before invoking fm-send.sh"
-pass "steer rejects completed records before fm-send.sh and scrubs FM_STATE_OVERRIDE"
+# Symlinked done/ must fail closed in steer BEFORE invoking fm-send.sh.
+: > "$FM_SEND_CAPTURE"
+followup_fixture 3
+mv "$STEER_BOX/done" "$STEER_BOX/done.real"
+mkdir -p "$TMP_ROOT/fake-done"
+chmod 700 "$TMP_ROOT/fake-done"
+ln -s "$TMP_ROOT/fake-done" "$STEER_BOX/done"
+if "$HANDOFF" steer "$STEER_BOX" "$STEER_BOX/outbox/ENG-1234-1700000023.json" --task task-eng-1234 >/dev/null 2>&1; then
+  fail "steer accepted a symlinked done directory"
+fi
+assert_equals '' "$(cat "$FM_SEND_CAPTURE")" "steer never invokes fm-send.sh when done/ is a symlink"
+rm "$STEER_BOX/done"
+mv "$STEER_BOX/done.real" "$STEER_BOX/done"
+rm -f "$STEER_BOX/outbox/ENG-1234-1700000023.json"
+pass "steer rejects completed records and unsafe archive dirs before fm-send.sh and scrubs FM_STATE_OVERRIDE"
 
 # 2. Private config permissions/symlink, state dir symlink, ak_grant symlink/task-id binding,
 #    non-UTF-8 meta, dangling attempts symlink, invalid --task on refused, and held/blocked states.
@@ -621,7 +635,27 @@ ln -s "$TMP_ROOT/does-not-exist.json" "$HARDEN_BOX/attempts/ENG-1234.json"
 "$HANDOFF" prepare "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 >/dev/null 2>&1 && fail "dangling attempts symlink bypassed attempt checks"
 rm "$HARDEN_BOX/attempts/ENG-1234.json"
 
-# Symlinked grant, mismatched task_id grant, and non-UTF-8 meta must refuse cleanly without traceback.
+# Symlinked FM_HOME/state, world-readable ak_grant, parent-dir symlink in ak_grant,
+# symlinked ak_grant, mismatched task_id grant, and non-UTF-8 meta must refuse cleanly.
+mv "$HARDEN_HOME/state" "$HARDEN_HOME/state.real"
+ln -s "$HARDEN_HOME/state.real" "$HARDEN_HOME/state"
+"$HANDOFF" prepare "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 >/dev/null 2>&1 && fail "symlinked FM_HOME/state was accepted"
+rm "$HARDEN_HOME/state"
+mv "$HARDEN_HOME/state.real" "$HARDEN_HOME/state"
+
+printf '{"task_id":"task-eng-1234"}\n' > "$TMP_ROOT/world-grant.json"
+chmod 644 "$TMP_ROOT/world-grant.json"
+printf 'ak_grant=%s\n' "$TMP_ROOT/world-grant.json" > "$HARDEN_HOME/state/task-eng-1234.meta"
+"$HANDOFF" complete "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 --state dispatched >/dev/null 2>&1 && fail "world-readable ak_grant was accepted"
+
+mkdir -p "$TMP_ROOT/real-grant-dir"
+chmod 700 "$TMP_ROOT/real-grant-dir"
+cp "$TMP_ROOT/grant.json" "$TMP_ROOT/real-grant-dir/grant.json"
+chmod 600 "$TMP_ROOT/real-grant-dir/grant.json"
+ln -s "$TMP_ROOT/real-grant-dir" "$TMP_ROOT/sym-grant-dir"
+printf 'ak_grant=%s\n' "$TMP_ROOT/sym-grant-dir/grant.json" > "$HARDEN_HOME/state/task-eng-1234.meta"
+"$HANDOFF" complete "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 --state dispatched >/dev/null 2>&1 && fail "parent-dir symlink in ak_grant was accepted"
+
 printf '{"task_id":"task-other"}\n' > "$TMP_ROOT/wrong-grant.json"
 chmod 600 "$TMP_ROOT/wrong-grant.json"
 ln -sf "$TMP_ROOT/grant.json" "$TMP_ROOT/sym-grant.json"

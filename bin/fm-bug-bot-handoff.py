@@ -114,7 +114,8 @@ def has_control_chars(value):
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
-def open_regular_ro(path, *, require_private=False, error_missing="missing path", error_type="wrong path type"):
+def open_regular_ro(path, *, require_private=False, require_owner=False, forbid_world_write=False,
+                    error_missing="missing path", error_type="wrong path type"):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
@@ -130,17 +131,22 @@ def open_regular_ro(path, *, require_private=False, error_missing="missing path"
             raise Refusal(error_type)
         if require_private:
             require(st.st_mode & 0o077 == 0, "insecure handoff permissions")
-            if hasattr(os, "getuid"):
-                require(st.st_uid == os.getuid(), "insecure handoff permissions")
+            require_owner = True
+        if forbid_world_write:
+            require(st.st_mode & 0o002 == 0, "insecure handoff permissions")
+        if require_owner and hasattr(os, "getuid"):
+            require(st.st_uid == os.getuid(), "insecure handoff permissions")
         return fd, st
     except BaseException:
         os.close(fd)
         raise
 
 
-def read_regular_bytes(path, limit=65536, *, require_private=False,
-                       error_missing="missing path", error_type="wrong path type"):
-    fd, st = open_regular_ro(path, require_private=require_private,
+def read_regular_bytes(path, limit=65536, *, require_private=False, require_owner=False,
+                       forbid_world_write=False, error_missing="missing path",
+                       error_type="wrong path type"):
+    fd, st = open_regular_ro(path, require_private=require_private, require_owner=require_owner,
+                             forbid_world_write=forbid_world_write,
                              error_missing=error_missing, error_type=error_type)
     try:
         require(st.st_size <= limit, "record too large")
@@ -158,9 +164,11 @@ def read_regular_bytes(path, limit=65536, *, require_private=False,
         os.close(fd)
 
 
-def read_json(path, limit=65536, *, require_private=False,
-              error_missing="missing path", error_type="wrong path type"):
+def read_json(path, limit=65536, *, require_private=False, require_owner=False,
+              forbid_world_write=False, error_missing="missing path",
+              error_type="wrong path type"):
     raw = read_regular_bytes(path, limit=limit, require_private=require_private,
+                             require_owner=require_owner, forbid_world_write=forbid_world_write,
                              error_missing=error_missing, error_type=error_type)
     try:
         return json.loads(raw.decode("utf-8"))
@@ -191,10 +199,7 @@ def safe_path(root, relative, *, file=True):
     return current
 
 
-def root_path(raw):
-    require(isinstance(raw, str) and raw and not has_control_chars(raw), "invalid handoff root")
-    path = Path(raw).absolute()
-    require(path.is_absolute() and ".." not in path.parts, "invalid handoff root")
+def check_no_symlink_ancestors(path, reason_missing, reason_unsafe):
     parts = path.parts
     current = Path(parts[0])
     for part in parts[1:]:
@@ -202,8 +207,28 @@ def root_path(raw):
         try:
             mode = current.lstat().st_mode
         except OSError:
-            raise Refusal("missing handoff root") from None
-        require(stat.S_ISDIR(mode) and not stat.S_ISLNK(mode), "unsafe handoff root")
+            raise Refusal(reason_missing) from None
+        require(stat.S_ISDIR(mode) and not stat.S_ISLNK(mode), reason_unsafe)
+
+
+def canonical_abs_path(raw, reason, *, allow_trailing_slash=False):
+    require(isinstance(raw, str) and raw.startswith("/") and not has_control_chars(raw), reason)
+    if allow_trailing_slash and raw != "/" and raw.endswith("/"):
+        trimmed = raw[:-1]
+    else:
+        require(not raw.endswith("/"), reason)
+        trimmed = raw
+    pieces = trimmed.split("/")[1:]
+    require(pieces and all(p not in ("", ".", "..") for p in pieces), reason)
+    return Path(trimmed)
+
+
+def root_path(raw):
+    require(isinstance(raw, str) and raw and not has_control_chars(raw), "invalid handoff root")
+    require(all(p not in (".", "..") for p in raw.split("/")), "invalid handoff root")
+    path = Path(raw).absolute()
+    require(path.is_absolute() and ".." not in path.parts, "invalid handoff root")
+    check_no_symlink_ancestors(path, "missing handoff root", "unsafe handoff root")
     st = path.lstat()
     require(st.st_mode & 0o077 == 0, "insecure handoff permissions")
     if hasattr(os, "getuid"):
@@ -214,13 +239,12 @@ def root_path(raw):
 def fm_home_path():
     raw = os.environ.get("FM_HOME", "")
     require(raw and not has_control_chars(raw), "FM_HOME unset")
-    home = Path(raw).absolute()
-    require(home.is_absolute() and ".." not in home.parts, "invalid FM_HOME")
-    try:
-        st = home.lstat()
-    except OSError:
-        raise Refusal("FM_HOME unavailable") from None
-    require(stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode), "unsafe FM_HOME")
+    home = canonical_abs_path(raw, "invalid FM_HOME", allow_trailing_slash=True)
+    check_no_symlink_ancestors(home, "FM_HOME unavailable", "unsafe FM_HOME")
+    st = home.lstat()
+    require(st.st_mode & 0o002 == 0, "unsafe FM_HOME")
+    if hasattr(os, "getuid"):
+        require(st.st_uid == os.getuid(), "unsafe FM_HOME")
     return home
 
 
@@ -232,6 +256,7 @@ def fm_home_subdir(name, reason):
     except OSError:
         raise Refusal(reason) from None
     require(stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode), reason)
+    require(st.st_mode & 0o002 == 0, reason)
     if hasattr(os, "getuid"):
         require(st.st_uid == os.getuid(), reason)
     return subdir
@@ -418,7 +443,8 @@ def recent_attempts(attempts):
 
 
 def verify_meta_regular(path, reason):
-    fd, _ = open_regular_ro(path, error_missing=reason, error_type=reason)
+    fd, _ = open_regular_ro(path, require_owner=True, forbid_world_write=True,
+                            error_missing=reason, error_type=reason)
     os.close(fd)
 
 
@@ -522,6 +548,10 @@ def create_exclusive_0600(path):
         os.fchmod(fd, 0o600)
     except BaseException:
         os.close(fd)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
         raise
     return fd
 
@@ -549,7 +579,8 @@ def archive_to_done(record_file, done_path):
     """Archive record_file into done_path with private 0600 permissions and no external hardlinks."""
     fd, st = open_regular_ro(record_file)
     try:
-        if st.st_mode & 0o077 == 0 and st.st_nlink == 1:
+        if (st.st_mode & 0o077 == 0 and st.st_nlink == 1
+                and (not hasattr(os, "getuid") or st.st_uid == os.getuid())):
             os.close(fd)
             fd = -1
             try:
@@ -647,7 +678,7 @@ def verify_dispatched_grant(task):
     state_dir = fm_home_subdir("state", "lane preflight not recorded")
     meta = state_dir / f"{task}.meta"
     try:
-        raw_meta = read_regular_bytes(meta, limit=65536,
+        raw_meta = read_regular_bytes(meta, limit=65536, require_owner=True, forbid_world_write=True,
                                       error_missing="lane preflight not recorded",
                                       error_type="lane preflight not recorded")
         meta_text = raw_meta.decode("utf-8")
@@ -656,12 +687,10 @@ def verify_dispatched_grant(task):
     grants = [line.removeprefix("ak_grant=") for line in meta_text.splitlines()
               if line.startswith("ak_grant=")]
     require(len(grants) == 1, "lane preflight not recorded")
-    grant_str = grants[0]
-    require(grant_str.startswith("/") and not has_control_chars(grant_str), "lane preflight not recorded")
-    grant_path = Path(grant_str)
-    require(".." not in grant_path.parts, "lane preflight not recorded")
+    grant_path = canonical_abs_path(grants[0], "lane preflight not recorded")
+    check_no_symlink_ancestors(grant_path.parent, "lane preflight not recorded", "lane preflight not recorded")
     try:
-        grant_doc = read_json(grant_path, limit=65536,
+        grant_doc = read_json(grant_path, limit=65536, require_private=True,
                               error_missing="lane preflight not recorded",
                               error_type="lane preflight not recorded")
     except OSError:
@@ -721,6 +750,12 @@ def complete(root, raw, task, state, reason):
 def steer_locked(root, raw, task):
     require(TASK.fullmatch(task), "invalid task")
     record_file, issue = record_path(root, raw)
+    if os.path.lexists(root / "acks"):
+        safe_path(root, "acks", file=False)
+        if os.path.lexists(root / "acks" / "records"):
+            safe_path(root, "acks/records", file=False)
+    if os.path.lexists(root / "done"):
+        safe_path(root, "done", file=False)
     require(not os.path.lexists(root / "acks" / "records" / record_file.name)
             and not os.path.lexists(root / "done" / record_file.name),
             "handoff already completed")
