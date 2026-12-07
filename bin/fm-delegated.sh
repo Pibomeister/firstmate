@@ -253,7 +253,7 @@ wake_ledger_has_key() {  # <ledger-file> <key>
       }
     }
     exit 1;
-  ' "$2" < "$1"
+  ' -- "$2" < "$1"
 }
 
 handoff_state() {
@@ -343,23 +343,23 @@ receiver_inbox_write() {
 }
 
 alt_dir_conflicts_with_state() {  # <alt-dir>
-  [ ! -L "$1" ] || return 0
   perl -MCwd=abs_path -MFile::Basename=dirname,basename -e '
     my ($alt, $state) = @ARGV;
     my $state_real = abs_path($state);
     exit 0 unless defined $state_real;
-    $state_real =~ s{/$}{} unless $state_real eq "/";
-    my @tail;
+    $state_real =~ s{/+$}{} unless $state_real eq "/";
     my $cur = $alt;
-    $cur =~ s{/$}{} unless $cur eq "/";
+    $cur =~ s{/+$}{} unless $cur eq "/";
+    exit 0 if -l $cur;
+    my @tail;
     while (1) {
-      exit 0 if -l $cur;
+      exit 0 if -l $cur && !-e $cur;
       if (-e $cur) {
         my $real = abs_path($cur);
         exit 0 unless defined $real;
-        $real =~ s{/$}{} unless $real eq "/";
+        $real =~ s{/+$}{} unless $real eq "/";
         for my $p (@tail) {
-          if ($p eq "..") { $real = dirname($real); $real =~ s{/$}{} unless $real eq "/"; }
+          if ($p eq "..") { $real = dirname($real); $real =~ s{/+$}{} unless $real eq "/"; }
           elsif ($p ne "" && $p ne ".") { $real = ($real eq "/" ? "" : $real) . "/" . $p; }
         }
         exit 0 if $real eq $state_real || index($real, ($state_real eq "/" ? "" : $state_real) . "/") == 0;
@@ -370,7 +370,7 @@ alt_dir_conflicts_with_state() {  # <alt-dir>
       unshift @tail, basename($cur);
       $cur = $parent;
     }
-  ' "$1" "$STATE"
+  ' -- "$1" "$STATE"
 }
 
 write_placement() {  # <read|alt> [alt-dir]
@@ -383,6 +383,7 @@ write_placement() {  # <read|alt> [alt-dir]
       H_MESSAGE=$(receiver_inbox_write "$H_RECEIVER" "$(handoff_body)") || return 1
     fi
   else
+    while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir=${dir%/}; done
     [ -n "$dir" ] && [ ! -L "$dir" ] && [ ! -L "$dir/handled" ] || return 1
     mkdir -p "$dir/handled" || return 1
     [ ! -L "$dir" ] && [ ! -L "$dir/handled" ] || return 1
@@ -403,7 +404,7 @@ artifact_under() {
     push @roots, abs_path($root) unless -l $root;
     push @roots, $parent . "/" . basename($root) if defined $parent;
     @roots = grep { defined } @roots;
-    for (@roots) { s{/$}{} unless $_ eq "/"; }
+    for (@roots) { s{/+$}{} unless $_ eq "/"; }
     my @parts = split m{/+}, $path;
     my $cursor = "/";
     my $links = 0;
@@ -424,7 +425,7 @@ artifact_under() {
       }
     }
     exit 1;
-  ' "$1" "$2"
+  ' -- "$1" "$2"
 }
 
 cmd_receipt() {
@@ -722,7 +723,9 @@ cmd_handoff() {
   lower=$(printf '%s' "$hash" | tr '[:upper:]' '[:lower:]')
   verdict=$(fm_del_verify_artifact "$path" "$lower") || true
   [ "$verdict" = ok ] || die "handoff artifact receipt does not verify: $verdict artifact=$path"
-  [ ! -L "$HANDOFF_DIR" ] && { [ ! -e "$HANDOFF_DIR" ] || [ -d "$HANDOFF_DIR" ]; } || die "unsafe handoff directory: $HANDOFF_DIR"
+  if [ -L "$HANDOFF_DIR" ] || { [ -e "$HANDOFF_DIR" ] && [ ! -d "$HANDOFF_DIR" ]; }; then
+    die "unsafe handoff directory: $HANDOFF_DIR"
+  fi
   mkdir -p "$HANDOFF_DIR" || die "cannot create $HANDOFF_DIR"
   H_FILE=$(handoff_file "$id")
   safe_create_target "$H_FILE" || die "handoff already recorded: $id"
@@ -796,7 +799,12 @@ case "${1:-}" in
   -h|--help|'') usage; exit 0 ;;
 esac
 [ ! -L "$STATE" ] || die 'unsafe state directory'
-[ ! -L "$DELEGATED_DIR" ] && { [ ! -e "$DELEGATED_DIR" ] || [ -d "$DELEGATED_DIR" ]; } || die 'unsafe delegated state directory'
+if [ -L "$DELEGATED_DIR" ] || { [ -e "$DELEGATED_DIR" ] && [ ! -d "$DELEGATED_DIR" ]; }; then
+  die 'unsafe delegated state directory'
+fi
+if [ -L "$HANDOFF_DIR" ] || { [ -e "$HANDOFF_DIR" ] && [ ! -d "$HANDOFF_DIR" ]; }; then
+  die 'unsafe handoff directory'
+fi
 mkdir -p "$DELEGATED_DIR" || die 'cannot create delegated state'
 DELEGATED_LOCK="$DELEGATED_DIR/.transaction.lock"
 [ ! -L "$DELEGATED_LOCK" ] || die 'unsafe delegated lock'

@@ -9287,13 +9287,12 @@ if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
   fm_lock_release "$SPAWN_TASK_SET_LOCK"
 fi
 if [ "$KIND" != secondmate ]; then
-  del_data=$(cd "$DATA" 2>/dev/null && pwd -P) || del_data=$DATA
   if [ "$RELAUNCH" -eq 0 ] && [ -f "$STATE/delegated/$ID.record" ] && [ ! -L "$STATE/delegated/$ID.record" ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" retire --task "$ID" >/dev/null || exit 1
   fi
   if [ ! -f "$STATE/delegated/$ID.record" ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" register \
-      --task "$ID" --deliverable report --artifact "$del_data/$ID/report.md" \
+      --task "$ID" --deliverable report --artifact "$DATA/$ID/report.md" \
       --heartbeat-secs 300 --silence-secs 7200 --supervisor firstmate >/dev/null || exit 1
   fi
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" dispatch --task "$ID" >/dev/null || exit 1
