@@ -27,8 +27,10 @@
 #                 "SECONDMATE_HANDOFF: secondmate <id>: pending delivery: <n> item(s)",
 #                 "FMX: X mode on ..." or "FMX: X mode off ...".
 #          When a RUNNING secondmate home is fast-forwarded, its target is
-#          firstmate's own current default-branch commit. A local worktree uses
-#          a purely local fast-forward with no origin fetch; a remote route hands
+#          firstmate's own current default-branch commit. A local home never
+#          fetches origin: a linked worktree advances in the shared object
+#          store, and a standalone .git clone imports that one commit from the
+#          primary checkout. A remote route hands
 #          the same commit to its host, which imports that commit into the home
 #          without moving the host's Firstmate copy. If either placement changes
 #          its loaded instruction surface
@@ -453,12 +455,14 @@ secondmate_sync() {
   # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   # Placement-specific secondmate sync: EVERY home, local or remote, follows the
-  # primary checkout's current default-branch commit. The local path is purely
-  # LOCAL - no fetch, no origin dependency: a linked-worktree home already holds
-  # the primary's commit (fm-ff-lib.sh), while a standalone clone without it is
-  # skipped until /updatefirstmate refreshes it from origin. A remote home is on
-  # another machine, so its host is handed that same commit and imports it there
-  # (bin/fm-remote-secondmate-control.sh); this side still fetches nothing.
+  # primary checkout's current default-branch commit. The local path never
+  # touches the network or origin: a linked-worktree home already holds the
+  # primary's commit (fm-ff-lib.sh), while a local standalone .git clone imports
+  # that one commit from $FM_ROOT on local disk (objects only, no ref mutation
+  # before safety checks) and advances under the exact same guards. A remote
+  # home is on another machine, so its host is handed that same commit and
+  # imports it there (bin/fm-remote-secondmate-control.sh); this side still
+  # fetches nothing over the network.
   # Startup sends reread nudges only for RUNNING secondmates whose instruction
   # surface (AGENTS.md, bin/, or .agents/skills/) actually changed, so a secondmate already on the primary's
   # version is never disturbed (AGENTS.md bootstrap + supervision). Unlike
@@ -479,6 +483,7 @@ secondmate_sync() {
   fi
   FF_NUDGE_WINDOWS=""
   FF_SEEN_HOMES=""
+  FF_IMPORT_FROM="$FM_ROOT"
   SECOND_MATE_NUDGE_MESSAGE=$FM_SECOND_MATE_NUDGE_MESSAGE
   REMOTE_SECOND_MATE_NUDGE_MESSAGE=$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE
   SECOND_MATE_NUDGE_PENDING_DIR="$STATE/.secondmate-nudge-pending"
