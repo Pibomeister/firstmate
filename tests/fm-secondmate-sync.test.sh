@@ -1705,10 +1705,35 @@ test_standalone_clone_security_and_edge_hardening() {
   git -C "$w/sm-sec" config --unset status.showUntrackedFiles
 
   # Relative local path with '/' before ':' (no leading ./ or ../) is classified as local, not scp-style network URL.
-  mkdir -p "$w/remotes/a:b.git"
   if ! origin_matches_import_source "$w" "remotes/a:b.git" "$w/main" "$w/remotes/a:b.git"; then
     fail "origin_matches_import_source failed to treat relative path with '/' before ':' as local"
   fi
+  if origin_matches_import_source "$w/sm-sec" "file://" "$w/main" "$w/sm-sec"; then
+    fail "origin_matches_import_source accepted empty file:// URL"
+  fi
+
+  # Concurrent worktree dirtiness introduced during a local import fetch must still skip.
+  local real_git racebin
+  real_git=$(command -v git)
+  racebin="$w/racebin"
+  mkdir -p "$racebin"
+  cat > "$racebin/git" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = fetch ]; then
+    printf 'concurrent edit\n' > '$w/sm-sec/CONCURRENT.md'
+    break
+  fi
+done
+exec '$real_git' "\$@"
+SH
+  chmod +x "$racebin/git"
+  FF_SEEN_HOMES=""
+  out=$(PATH="$racebin:$BASE_PATH" process_secondmate sm-sec "$w/sm-sec" "firstmate:fm-sm-sec" "$base" yes)
+  assert_contains "$out" "secondmate sm-sec: skipped: dirty working tree" \
+    "concurrent dirtiness during import fetch was not caught by post-fetch re-check (out: $out)"
+  [ "$(head_of "$w/sm-sec")" = "$c1" ] || fail "standalone clone moved despite concurrent edit during import fetch"
+  rm -f "$w/sm-sec/CONCURRENT.md"
 
   # Origin-less detached standalone clone with no local default branch falls back to import source default.
   add_sm_standalone "$w" sm-bare-det "$c1" yes

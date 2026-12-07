@@ -484,12 +484,13 @@ cmd_observe() {
 # home's own origin for that one commit. No pack transport beyond those two.
 import_home_commit() { # <home> <commit>
   local home=$1 commit=$2
+  ff_is_safe_commit_arg "$commit" || return 1
   if git -C "$home" cat-file -e "$commit^{commit}" 2>/dev/null; then return 0; fi
   if import_local_commit "$home" "$FM_ROOT" "$commit" >/dev/null; then
     return 0
   fi
   if git -C "$home" remote get-url origin >/dev/null 2>&1 \
-    && git -C "$home" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- origin "$commit" 2>/dev/null \
+    && git -C "$home" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= -- origin "$commit" 2>/dev/null \
     && git -C "$home" cat-file -e "$commit^{commit}" 2>/dev/null; then
     return 0
   fi

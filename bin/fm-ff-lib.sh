@@ -60,13 +60,32 @@ first_line() {
   printf '%s\n' "$1" | sed -n '1s/[[:space:]]\{1,\}/ /g;1p'
 }
 
+ff_is_hex_sha() { # <str>
+  case "$1" in
+    *[!0-9a-fA-F]* | '') return 1 ;;
+  esac
+  [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
+}
+
+ff_is_safe_commit_arg() { # <commit-ish>
+  case "$1" in
+    '' | -* | +* | ^* | *:* | *[[:space:]]*) return 1 ;;
+  esac
+  return 0
+}
+
 default_branch() {
-  local dir=$1 ref sym origin_head="" has_main=0 has_master=0
+  local dir=$1 ref sym candidate origin_head="" has_main=0 has_master=0
   while IFS=' ' read -r ref sym; do
     case "$ref" in
       refs/remotes/origin/HEAD)
         case "$sym" in
-          refs/remotes/origin/*) origin_head=${sym#refs/remotes/origin/} ;;
+          refs/remotes/origin/*)
+            candidate=${sym#refs/remotes/origin/}
+            if [ "$candidate" != "HEAD" ] && ff_is_safe_commit_arg "$candidate"; then
+              origin_head=$candidate
+            fi
+            ;;
         esac
         ;;
       refs/heads/main) has_main=1 ;;
@@ -240,6 +259,7 @@ validate_secondmate_home() {
 # each distinct git-common-dir at most once. Used ONLY by the origin base mode;
 # the local-HEAD sync never fetches origin.
 FETCHED=""
+FF_FETCH_RAN=0
 fetched_contains() { # <common-dir>
   [ -n "$1" ] || return 1
   case $'\n'"$FETCHED"$'\n' in
@@ -250,6 +270,7 @@ fetched_contains() { # <common-dir>
 
 fetch_once() {
   local dir=$1 common
+  FF_FETCH_RAN=0
   common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
   if fetched_contains "$common"; then
     return 0
@@ -257,6 +278,7 @@ fetch_once() {
   if ! git -C "$dir" remote get-url origin >/dev/null 2>&1; then
     return 2
   fi
+  FF_FETCH_RAN=1
   if git -C "$dir" fetch origin --prune --quiet 2>/dev/null; then
     if [ -n "$common" ]; then
       FETCHED="${FETCHED}${FETCHED:+$'\n'}${common}"
@@ -267,27 +289,19 @@ fetch_once() {
   return 1
 }
 
-ff_is_hex_sha() { # <str>
-  case "$1" in
-    *[!0-9a-fA-F]* | '') return 1 ;;
-  esac
-  [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
-}
-
-ff_is_safe_commit_arg() { # <commit-ish>
-  case "$1" in
-    '' | -* | +* | ^* | *:* | *[[:space:]]*) return 1 ;;
-  esac
-  return 0
-}
-
 # Normalize a local path relative to <base-dir> to its physical directory when
 # it exists, or a lexical collapse of . and .. when it does not yet exist.
 ff_local_path_identity() { # <path> [<base-dir>]
-  local p=$1 base=${2:-} abs seg out="" oldifs
+  local p=$1 base=${2:-} abs seg out="" had_ifs=0 oldifs="" was_noglob=0
   case $p in
-    \~/*) p=$HOME/${p#\~/} ;;
+    \~/*)
+      [ -n "${HOME:-}" ] || return 1
+      p=${HOME}/${p#\~/}
+      ;;
   esac
+  if [ -n "$base" ] && [ -d "$base" ]; then
+    base=$(resolved_existing_dir "$base") || base=${2:-}
+  fi
   case $p in
     /*) abs=$p ;;
     *) abs=${base:+$base/}$p ;;
@@ -299,7 +313,11 @@ ff_local_path_identity() { # <path> [<base-dir>]
     /*) ;;
     *) printf '%s\n' "$abs"; return 0 ;;
   esac
-  oldifs=$IFS
+  if [ "${IFS+x}" = x ]; then
+    had_ifs=1
+    oldifs=$IFS
+  fi
+  case $- in *f*) was_noglob=1 ;; esac
   IFS='/'
   set -f
   for seg in $abs; do
@@ -309,8 +327,12 @@ ff_local_path_identity() { # <path> [<base-dir>]
       *) out=$out/$seg ;;
     esac
   done
-  IFS=$oldifs
-  set +f
+  if [ "$had_ifs" -eq 1 ]; then
+    IFS=$oldifs
+  else
+    unset IFS
+  fi
+  [ "$was_noglob" -eq 1 ] || set +f
   printf '%s\n' "${out:-/}"
 }
 
@@ -318,10 +340,12 @@ ff_local_path_identity() { # <path> [<base-dir>]
 # file://, leading /, ./, ../, no colon, or a slash before the first colon) vs a
 # network URL. Echoes the local path (with file:// stripped) on 0, or returns 1.
 ff_extract_local_remote_path() { # <url>
-  local url=$1 prefix
+  local url=$1 path prefix
   case $url in
     file://*)
-      printf '%s\n' "${url#file://}"
+      path=${url#file://}
+      [ -n "$path" ] || return 1
+      printf '%s\n' "$path"
       return 0
       ;;
     *://*)
@@ -363,13 +387,13 @@ origin_matches_import_source() { # <dir> <dir-url> <src> <src-url>
     [ "$dir_url" = "$src_url" ]
     return
   fi
-  dir_id=$(ff_local_path_identity "$dir_local" "$dir")
+  dir_id=$(ff_local_path_identity "$dir_local" "$dir") || return 1
   src_abs=$(resolve_path "$src")
   [ "$src_abs" = "/" ] || src_abs=${src_abs%/}
   [ "$dir_id" = "$src_abs" ] && return 0
   [ -n "$src_url" ] || return 1
   src_local=$(ff_extract_local_remote_path "$src_url") || return 1
-  src_id=$(ff_local_path_identity "$src_local" "$src")
+  src_id=$(ff_local_path_identity "$src_local" "$src") || return 1
   [ "$dir_id" = "$src_id" ]
 }
 
@@ -384,7 +408,7 @@ import_local_commit() { # <dir> <src> <commit>
   ff_is_safe_commit_arg "$commit" || return 1
   commit_sha=$(git -C "$src" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null || true)
   ff_is_hex_sha "$commit_sha" || return 1
-  git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "$commit_sha" >/dev/null 2>&1 || true
+  git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= -- "$src" "$commit_sha" >/dev/null 2>&1 || true
   rev=$(git -C "$dir" rev-parse --verify --quiet "$commit_sha^{commit}" 2>/dev/null || true)
   if [ "$rev" = "$commit_sha" ]; then
     printf '%s\n' "$rev"
@@ -395,7 +419,7 @@ import_local_commit() { # <dir> <src> <commit>
   # refspec (objects only, no ref or FETCH_HEAD write) and re-verify the commit.
   src_default=$(default_branch "$src" 2>/dev/null || true)
   if [ -n "$src_default" ]; then
-    git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "refs/heads/$src_default" >/dev/null 2>&1 || true
+    git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= -- "$src" "refs/heads/$src_default" >/dev/null 2>&1 || true
     rev=$(git -C "$dir" rev-parse --verify --quiet "$commit_sha^{commit}" 2>/dev/null || true)
     if [ "$rev" = "$commit_sha" ]; then
       printf '%s\n' "$rev"
@@ -414,6 +438,7 @@ FF_IMPORT_SRC_ORIGIN_REV=""
 FF_IMPORT_SRC_ORIGIN_URL=""
 FF_ORIGIN_BASE=""
 FF_ORIGIN_BASE_REV=""
+FF_IMPORT_RAN=0
 
 # When <src> already fetched origin during this pass, reuse its fetched
 # origin/<src-default> locally for a standalone clone <dir> instead of issuing
@@ -424,6 +449,7 @@ import_fetched_origin_from() { # <dir> <src> <default> <local-rev>
   local dir=$1 src=$2 default=$3 local_rev=$4 dir_url cur_origin_rev
   FF_ORIGIN_BASE=""
   FF_ORIGIN_BASE_REV=""
+  FF_IMPORT_RAN=0
   [ -n "$src" ] || return 1
   src=$(resolved_existing_dir "$src") || return 1
   ! [ "$dir" -ef "$src" ] || return 1
@@ -448,9 +474,10 @@ import_fetched_origin_from() { # <dir> <src> <default> <local-rev>
     # fake refs/remotes/origin/* tracking ref or writing FETCH_HEAD.
     if [ "$local_rev" != "$FF_IMPORT_SRC_ORIGIN_REV" ] \
       && ! git -C "$dir" rev-parse --verify --quiet "$FF_IMPORT_SRC_ORIGIN_REV^{commit}" >/dev/null 2>&1; then
-      git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "$FF_IMPORT_SRC_ORIGIN_REV" >/dev/null 2>&1 || true
+      FF_IMPORT_RAN=1
+      git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= -- "$src" "$FF_IMPORT_SRC_ORIGIN_REV" >/dev/null 2>&1 || true
       if ! git -C "$dir" rev-parse --verify --quiet "$FF_IMPORT_SRC_ORIGIN_REV^{commit}" >/dev/null 2>&1; then
-        git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "refs/remotes/origin/$FF_IMPORT_SRC_DEFAULT" >/dev/null 2>&1 || return 1
+        git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= -- "$src" "refs/remotes/origin/$FF_IMPORT_SRC_DEFAULT" >/dev/null 2>&1 || return 1
         git -C "$dir" rev-parse --verify --quiet "$FF_IMPORT_SRC_ORIGIN_REV^{commit}" >/dev/null 2>&1 || return 1
       fi
     fi
@@ -464,9 +491,10 @@ import_fetched_origin_from() { # <dir> <src> <default> <local-rev>
   cur_origin_rev=$(git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" 2>/dev/null || true)
   if [ "$cur_origin_rev" != "$FF_IMPORT_SRC_ORIGIN_REV" ]; then
     if ! git -C "$dir" rev-parse --verify --quiet "$FF_IMPORT_SRC_ORIGIN_REV^{commit}" >/dev/null 2>&1; then
-      git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "$FF_IMPORT_SRC_ORIGIN_REV" >/dev/null 2>&1 || true
+      FF_IMPORT_RAN=1
+      git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= -- "$src" "$FF_IMPORT_SRC_ORIGIN_REV" >/dev/null 2>&1 || true
       if ! git -C "$dir" rev-parse --verify --quiet "$FF_IMPORT_SRC_ORIGIN_REV^{commit}" >/dev/null 2>&1; then
-        git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --refmap= -- "$src" "refs/remotes/origin/$FF_IMPORT_SRC_DEFAULT" >/dev/null 2>&1 || return 1
+        git -C "$dir" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= -- "$src" "refs/remotes/origin/$FF_IMPORT_SRC_DEFAULT" >/dev/null 2>&1 || return 1
         git -C "$dir" rev-parse --verify --quiet "$FF_IMPORT_SRC_ORIGIN_REV^{commit}" >/dev/null 2>&1 || return 1
       fi
     fi
@@ -477,7 +505,7 @@ import_fetched_origin_from() { # <dir> <src> <default> <local-rev>
   return 0
 }
 
-# Which watched instruction paths changed between HEAD and BASE (comma list).
+# Which watched instruction paths changed between FROM (default HEAD) and BASE (comma list).
 # These are the files a running agent actually reads or runs: its instructions
 # (AGENTS.md, which CLAUDE.md imports via @AGENTS.md), its agent-loaded skills
 # (.agents/skills/), and its tooling (bin/). Public skills/ is installer-facing
@@ -485,14 +513,14 @@ import_fetched_origin_from() { # <dir> <src> <default> <local-rev>
 # docs/learnings/: session start points at it and each AFK preflight prints it,
 # both from disk, so a change to it needs no re-read.
 changed_instr() {
-  local dir=$1 base=$2 path out="" has_agents=0 has_bin=0 has_skills=0
-  while IFS= read -r path; do
+  local dir=$1 base=$2 from=${3:-HEAD} path out="" has_agents=0 has_bin=0 has_skills=0
+  while IFS= read -r -d '' path; do
     case "$path" in
       AGENTS.md) has_agents=1 ;;
       bin|bin/*) has_bin=1 ;;
       .agents/skills|.agents/skills/*) has_skills=1 ;;
     esac
-  done < <(git -c core.quotePath=false -C "$dir" diff --name-only --no-renames HEAD "$base" \
+  done < <(git -C "$dir" diff --name-only --no-renames -z "$from" "$base" \
     -- AGENTS.md bin .agents/skills 2>/dev/null || true)
   [ "$has_agents" -eq 1 ] && out="AGENTS.md"
   [ "$has_bin" -eq 1 ] && out="$out${out:+, }bin"
@@ -705,7 +733,7 @@ ff_target() {
   fi
 
   local default="" base="" cur=$FF_WT_CUR local_rev=$FF_WT_HEAD dirty=$FF_WT_DIRTY
-  local base_rev="" instr="" before="" after="" out="" short_out="" fetch_rc=0
+  local base_rev="" instr="" before="" after="" out="" short_out="" fetch_rc=0 did_fetch=0
   local import_src=$FF_IMPORT_FROM
   if [ -z "$import_src" ] && [ -n "$secondmate_id" ] && [ -n "${FM_ROOT:-}" ]; then
     import_src=$FM_ROOT
@@ -714,7 +742,7 @@ ff_target() {
   # Resolve the fast-forward base from base_mode (see header).
   if [ "$base_mode" = origin ]; then
     default=$(default_branch "$dir" 2>/dev/null || true)
-    if [ -z "$default" ] && [ -z "$cur" ] && [ "$allow_detached" = yes ] && [ -n "$import_src" ]; then
+    if [ -z "$default" ] && [ -n "$import_src" ] && { [ -n "$cur" ] || [ "$allow_detached" = yes ]; }; then
       default=$(default_branch "$import_src" 2>/dev/null || true)
     fi
     if [ -z "$default" ]; then
@@ -742,6 +770,7 @@ ff_target() {
         && import_fetched_origin_from "$dir" "$import_src" "$default" "$local_rev"; then
         base="$FF_ORIGIN_BASE"
         base_rev="$FF_ORIGIN_BASE_REV"
+        [ "$FF_IMPORT_RAN" -eq 1 ] && did_fetch=1
       else
         fetch_rc=0
         fetch_once "$dir" || fetch_rc=$?
@@ -752,8 +781,9 @@ ff_target() {
           echo "$label: skipped: fetch failed"
           return 0
         fi
+        [ "$FF_FETCH_RAN" -eq 1 ] && did_fetch=1
         base="origin/$default"
-        base_rev=$(git -C "$dir" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)
+        base_rev=$(git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" 2>/dev/null || true)
       fi
     else
       fetch_rc=0
@@ -766,10 +796,19 @@ ff_target() {
         return 0
       fi
       base="origin/$default"
-      base_rev=$(git -C "$dir" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)
+      base_rev=$(git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" 2>/dev/null || true)
       if [ -z "$base_rev" ]; then
         echo "$label: skipped: $base does not exist"
         return 0
+      fi
+      if [ "$FF_FETCH_RAN" -eq 1 ]; then
+        if ! inspect_worktree_state "$dir" "$ignore_seed_marker"; then
+          echo "$label: skipped: not a git repo"
+          return 0
+        fi
+        cur=$FF_WT_CUR
+        local_rev=$FF_WT_HEAD
+        dirty=$FF_WT_DIRTY
       fi
       if [ -z "$cur" ] && [ "$allow_detached" != yes ]; then
         echo "$label: skipped: detached HEAD, expected $default"
@@ -827,6 +866,7 @@ ff_target() {
     else
       base_rev=$(git -C "$dir" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)
       if [ -z "$base_rev" ] && [ -n "$import_src" ] && is_standalone_git_clone "$dir"; then
+        did_fetch=1
         base_rev=$(import_local_commit "$dir" "$import_src" "$base" || true)
       fi
       if [ -z "$base_rev" ]; then
@@ -837,6 +877,42 @@ ff_target() {
         fi
         return 0
       fi
+    fi
+  fi
+
+  # Re-verify worktree state after any network fetch or local object import so
+  # concurrent edits, branch switches, or new commits are never overwritten.
+  if [ "$did_fetch" -eq 1 ]; then
+    if ! inspect_worktree_state "$dir" "$ignore_seed_marker"; then
+      echo "$label: skipped: not a git repo"
+      return 0
+    fi
+    cur=$FF_WT_CUR
+    local_rev=$FF_WT_HEAD
+    dirty=$FF_WT_DIRTY
+    if [ -z "$cur" ] && [ "$allow_detached" != yes ]; then
+      if [ -z "$default" ]; then
+        default=$(default_branch "$dir" 2>/dev/null || { [ -n "$import_src" ] && default_branch "$import_src" 2>/dev/null; } || true)
+      fi
+      echo "$label: skipped: detached HEAD, expected ${default:-default branch}"
+      return 0
+    fi
+    if [ -n "$cur" ]; then
+      if [ -z "$default" ]; then
+        default=$(default_branch "$dir" 2>/dev/null || { [ -n "$import_src" ] && default_branch "$import_src" 2>/dev/null; } || true)
+        if [ -z "$default" ]; then
+          echo "$label: skipped: cannot determine default branch"
+          return 0
+        fi
+      fi
+      if [ "$cur" != "$default" ]; then
+        echo "$label: skipped: on $cur, expected $default"
+        return 0
+      fi
+    fi
+    if [ -n "$dirty" ]; then
+      echo "$label: skipped: dirty working tree"
+      return 0
     fi
   fi
 
@@ -853,7 +929,7 @@ ff_target() {
   if ! git -C "$dir" merge-base --is-ancestor "$local_rev" "$base_rev" 2>/dev/null; then
     if [ -n "$secondmate_id" ] && [ -n "$reconciliation_state" ] \
       && divergence_is_redundant "$dir" "$local_rev" "$base_rev"; then
-      instr=$(changed_instr "$dir" "$base_rev")
+      instr=$(changed_instr "$dir" "$base_rev" "$local_rev")
       if git -C "$dir" reset --keep "$base_rev" >/dev/null 2>&1; then
         short_out=$(git -C "$dir" show -s --format='%h' "$local_rev" HEAD 2>/dev/null || true)
         before=${short_out%%$'\n'*}
@@ -884,7 +960,7 @@ ff_target() {
     return 0
   fi
 
-  instr=$(changed_instr "$dir" "$base_rev")
+  instr=$(changed_instr "$dir" "$base_rev" "$local_rev")
   if ! out=$(git -C "$dir" merge --ff-only "$base_rev" 2>&1); then
     echo "$label: skipped: fast-forward failed: $(first_line "$out")"
     return 0
