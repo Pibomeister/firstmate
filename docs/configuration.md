@@ -3745,7 +3745,8 @@ The adapter's header and `--help` own its commands, flags, result document, and 
 The optional `board` adapter (`bin/fm-procevent-board.sh`, with `bin/fm-board.sh` as the direct CLI adapter) watches one self-hosted Vercel Board (`@vercel/board`) channel or thread and captures matching events, including edits to older messages.
 It is off until an operator supplies an endpoint and arms a watch, has no built-in URL, host, channel, or profile, and speaks only to the board the operator named.
 Settings come from the optional, private, gitignored `config/board`, one `key=value` per line.
-When `FM_CONFIG_OVERRIDE` is set, it selects `config/board` for every board adapter.
+When `FM_CONFIG_OVERRIDE` is present for tests or specialized setup, it selects the config directory directly.
+Every board adapter reads `board` from that directory.
 
 - `url=` supplies the required board API endpoint, an `http` or `https` URL limited to a host, an optional port, and plain path segments.
   Credentials, a query string, a fragment, percent-encoding, `=`, and `;` are refused, because the URL reaches the board CLI's command line and diagnostics; keep it free of anything secret.
@@ -3757,7 +3758,7 @@ When `FM_CONFIG_OVERRIDE` is set, it selects `config/board` for every board adap
   A basename of `board`, or a name containing `vb`, is invoked in `vb` style; any other basename is invoked as `vercel board`.
   When `FM_BOARD_CLI` and `cli=` are both set, `cli=` selects only that invocation style and does not change the executable.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
-- `dispatch-stale-hours=` is optional and is a positive integer with no leading zeros.
+- `dispatch-stale-hours=` is optional and is a positive integer of 1-6 digits with no leading zeros.
   The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2).
   Any file under `data/<id>/` counts as progress, including a name with space or `=`.
   Those names are not stored as the artifact pointer.
@@ -3794,6 +3795,7 @@ Message text comes only from `--file <path>` or `--file -` and reaches the board
 The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
 
 When `config/board` contains the exact line `dispatch-record=on`, each worker spawn and captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh` owns the thread format, commands, and fail-closed reads).
+A worker spawn posts the account directory basename, the task id, the model, and `data/<id>/brief.md`.
 Teardown settles that record, including secondmate spawns, after releasing the task and shared project locks.
 Homes without that key skip the write and keep the shared project lock through clone refresh, so existing `config/board` homes are unchanged.
 The hourly check needs a self-hosted board (`bin/fm-dispatch-record.sh` owns the page and label filters).

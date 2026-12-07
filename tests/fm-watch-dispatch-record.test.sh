@@ -516,12 +516,46 @@ test_long_dispatch_id_does_not_reach_the_wake() {
   longid=$(python3 -c 'print("c"*80)')
   body=$(live_body "$longid" 2020-01-01T00:00:00Z "$ORIGIN_A")
   inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=$longid,task_id=t-ship,target=worker,live=1" >/dev/null
+  body=$(live_body s1 2020-01-01T00:00:00Z "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker,live=1" >/dev/null
   out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
   payload=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
   case "$payload$out" in
     *"$longid"*) fail "a long dispatch_id must not reach the wake: $payload / $out" ;;
   esac
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "a stuck 64-or-fewer-character id must still wake: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record-s1)" "the real stuck id queued a wake"
   pass "a dispatch_id longer than 64 characters does not reach the wake"
+}
+
+test_leading_dash_ids_do_not_silence_a_stuck_wake() {
+  local home stub log store out body payload
+  home=$(make_home dash-ids)
+  log="$home/stub.log"
+  stub="$home/fake-board"
+  store="$home/board-store.json"
+  make_board_stub "$stub" "$log"
+  enable_board "$home"
+  body=$(live_body '-v' 2020-01-01T00:00:00Z "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=-v,task_id=t-ship,target=worker,live=1" >/dev/null
+  body=$(live_body '-f' 2020-01-01T00:00:00Z "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=-f,task_id=t-ship,target=worker,live=1" >/dev/null
+  body=$(live_body s1 2020-01-01T00:00:00Z "$ORIGIN_A")
+  inject_thread "$store" "$body" "origin=$ORIGIN_A,dispatch_id=s1,task_id=t-ship,target=worker,live=1" >/dev/null
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_LOG="$log" BOARD_STUB_STORE="$store" run_checkpoint "$home" 3)
+  payload=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  case "$out" in
+    *'check: dispatch-record'*) ;;
+    *) fail "a real stuck id after -v and -f must still wake: $out" ;;
+  esac
+  assert_equals 1 "$(queue_rows "$home" dispatch-record-s1)" "the real stuck id queued a wake"
+  case "$payload" in
+    *dispatch-record--v*|*dispatch-record--f*) fail "a leading-dash id reached the stuck wake: $payload" ;;
+  esac
+  pass "leading-dash forged ids do not silence a stuck wake"
 }
 
 test_absent_board_skips_the_hourly_check
@@ -538,5 +572,6 @@ test_failure_marker_is_written_only_after_a_successful_wake
 test_read_failure_then_healthy_then_failure_wakes_again
 test_stuck_then_settled_then_stuck_wakes_again
 test_long_dispatch_id_does_not_reach_the_wake
+test_leading_dash_ids_do_not_silence_a_stuck_wake
 
 echo "# all fm-watch-dispatch-record tests passed"

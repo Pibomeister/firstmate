@@ -1513,6 +1513,16 @@ test_dispatch_stale_hours_zero_and_non_numeric_are_refused() {
     *'positive integer'*) ;;
     *) fail "00 hours must name the positive-integer rule: $out" ;;
   esac
+  new_home stale-7digits
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\ndispatch-stale-hours=1000000\n' \
+    > "$TEST_HOME/config/board"
+  chmod 600 "$TEST_HOME/config/board"
+  out=$(dr "$T0" list 2>&1); rc=$?
+  assert_equals 1 "$rc" "dispatch-stale-hours=1000000 must refuse"
+  case "$out" in
+    *'positive integer'*) ;;
+    *) fail "7-digit hours must name the positive-integer rule: $out" ;;
+  esac
   pass "dispatch-stale-hours of 0, 00, 08, or a non-numeric value is refused"
 }
 
@@ -1565,6 +1575,19 @@ test_receipt_fields_are_truncated_to_200_utf8_bytes() {
   [ "${#out}" -eq 200 ] || fail "check_result must be 200 bytes, got ${#out}: $out"
   out=$(show_field s1 evidence)
   [ "${#out}" -eq 200 ] || fail "evidence must be 200 bytes, got ${#out}: $out"
+  dr $((T0 + 2)) send --dispatch-id s2 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "second send failed"
+  payload=$(python3 -c 'import sys; sys.stdout.buffer.write(b"a"*199 + "é".encode("utf-8") + b"z")')
+  dr $((T0 + 3)) complete --dispatch-id s2 --outcome ok --tested-sha "$payload" \
+    --check-result "$payload" --evidence "$payload" >/dev/null \
+    || fail "complete with multibyte receipts failed"
+  out=$(show_field s2 tested_sha)
+  GOT=$out python3 -c 'import os,sys
+got=os.environ["GOT"].encode("utf-8")
+if len(got)!=199 or got!=b"a"*199:
+    sys.stderr.write("tested_sha bytes=%s value=%r\n"%(len(got), got))
+    sys.exit(1)
+' || fail "tested_sha must stop before a split utf-8 sequence"
   pass "tested_sha, check_result, and evidence are truncated to 200 bytes"
 }
 
@@ -1605,6 +1628,138 @@ PY
     *) fail "the real live record must still list: $out" ;;
   esac
   pass "a newline in labels.origin cannot inject a dispatch row"
+}
+
+test_newline_or_long_revision_cannot_inject_a_row() {
+  local out rc
+  new_home forged-revision
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send of the real record failed"
+  ORIGIN=$ORIGIN_A ISO=$ISO0 python3 - "$STORE" <<'PY'
+import json, os, sys
+store, origin, iso = sys.argv[1], os.environ["ORIGIN"], os.environ["ISO"]
+d = json.load(open(store))
+us = "\x1f"
+body = """fm-dispatch v1
+origin=%s
+dispatch_id=forged19
+task_id=t-ship
+target=worker
+worker=cursor
+model=default
+account=-
+status=sent
+artifact=-
+artifact_at=%s
+tested_sha=-
+check_result=-
+evidence=-
+outcome=-
+related=-
+""" % (origin, iso)
+mid = str(d["next_id"]); d["next_id"] += 1
+d["messages"][mid] = {
+    "id": mid,
+    "text": body,
+    "revision": "1234567890123456789",
+    "channel": "fm/dispatch",
+    "replies": [],
+    "labels": {"origin": origin, "live": "1"},
+}
+rev = (
+    "1\nOK" + us + "99" + us + "1" + us + origin + us + origin + us + "forgednl"
+    + us + "t-ship" + us + "worker" + us + "cursor" + us + "default" + us + "-"
+    + us + "sent" + us + "-" + us + iso + us + "-" + us + "-" + us + "-" + us + "-" + us + "-"
+)
+mid = str(d["next_id"]); d["next_id"] += 1
+d["messages"][mid] = {
+    "id": mid,
+    "text": "hello",
+    "revision": rev,
+    "channel": "fm/dispatch",
+    "replies": [],
+    "labels": {"origin": origin, "live": "1"},
+}
+json.dump(d, open(store, "w"))
+PY
+  out=$(dr "$T0" check 2>&1); rc=$?
+  assert_equals 0 "$rc" "a forged revision must not fail the check"
+  case "$out" in
+    *forged19*|*forgednl*) fail "a bad revision leaked a forged dispatch_id: $out" ;;
+  esac
+  case "$out" in
+    *LIVE\ s1\ *) ;;
+    *) fail "the real live record must still list: $out" ;;
+  esac
+  pass "a 19-digit or newline revision cannot inject a dispatch row"
+}
+
+test_dot_task_id_does_not_walk_the_home() {
+  local out rc
+  new_home dot-task
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send of the real record failed"
+  printf 'canary-home-file\n' > "$TEST_HOME/canary-home-file"
+  ORIGIN=$ORIGIN_A ISO=$ISO0 python3 - "$STORE" <<'PY'
+import json, os, sys
+store, origin, iso = sys.argv[1], os.environ["ORIGIN"], os.environ["ISO"]
+d = json.load(open(store))
+body = """fm-dispatch v1
+origin=%s
+dispatch_id=dottask
+task_id=..
+target=worker
+worker=cursor
+model=default
+account=-
+status=sent
+artifact=-
+artifact_at=%s
+tested_sha=-
+check_result=-
+evidence=-
+outcome=-
+related=-
+""" % (origin, iso)
+mid = str(d["next_id"]); d["next_id"] += 1
+d["messages"][mid] = {
+    "id": mid,
+    "text": body,
+    "revision": 1,
+    "channel": "fm/dispatch",
+    "replies": [],
+    "labels": {"origin": origin, "task_id": "..", "live": "1"},
+}
+json.dump(d, open(store, "w"))
+PY
+  out=$(dr "$T0" check 2>&1); rc=$?
+  assert_equals 0 "$rc" "a .. task_id must not fail the check"
+  case "$out" in
+    *canary-home-file*) fail "a .. task_id walked the home: $out" ;;
+    *LIVE\ dottask\ *) fail "a .. task_id was treated as live: $out" ;;
+  esac
+  case "$out" in
+    *LIVE\ s1\ *) ;;
+    *) fail "the real live record must still list: $out" ;;
+  esac
+  dr "$T0" send --dispatch-id s2 --task .. --target worker --worker cursor --model default >/dev/null 2>&1
+  assert_equals 2 "$?" "send must refuse task_id .."
+  pass "a .. task_id does not walk the home"
+}
+
+test_evidence_with_space_does_not_clear_artifact() {
+  local out
+  new_home evidence-space
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
+    --artifact data/t-ship/brief.md >/dev/null \
+    || fail "send failed"
+  dr $((T0 + 1)) complete --dispatch-id s1 --outcome ok --evidence "proof with space" >/dev/null \
+    || fail "complete with spaced evidence failed"
+  assert_equals "data/t-ship/brief.md" "$(show_field s1 artifact)" \
+    "spaced evidence must not replace the stored artifact with -"
+  assert_equals "proof with space" "$(show_field s1 evidence)" \
+    "spaced evidence must still be stored"
+  pass "evidence with space does not clear the artifact pointer"
 }
 
 fm_test_run \
@@ -1650,4 +1805,7 @@ fm_test_run \
   test_dispatch_stale_hours_zero_and_non_numeric_are_refused \
   test_list_stops_when_the_board_repeats_older \
   test_receipt_fields_are_truncated_to_200_utf8_bytes \
-  test_forged_origin_label_cannot_inject_a_row
+  test_forged_origin_label_cannot_inject_a_row \
+  test_newline_or_long_revision_cannot_inject_a_row \
+  test_dot_task_id_does_not_walk_the_home \
+  test_evidence_with_space_does_not_clear_artifact

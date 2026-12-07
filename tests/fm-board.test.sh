@@ -131,7 +131,9 @@ dispatch-stale-hours=00' \
   'url=http://127.0.0.1:1/api
 dispatch-stale-hours=08' \
   'url=http://127.0.0.1:1/api
-dispatch-stale-hours=abc'; do
+dispatch-stale-hours=abc' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=1000000'; do
   write_config x "$bad"
   if err=$(board preflight 2>&1); then fail "preflight with [$bad] unexpectedly succeeded"; fi
   case "$err" in *QSECRET1*) fail "a refused config value was echoed: $err" ;; esac

@@ -76,12 +76,18 @@
 # list and check. Other roots are skipped silently. A malformed root whose
 # labels match the dispatch or task being written is refused (exit 1, write
 # nothing). origin, dispatch_id, task_id, and labels.origin match
-# [A-Za-z0-9._~-]{1,64} (labels.origin may be empty). Thread id and revision
-# are 1-18 digits. Any other spelling is malformed. worker, model, account,
-# and artifact reject space and `=`. complete/fail store at most 200 UTF-8
-# bytes of outcome, tested_sha, check_result, and evidence, cut on a
-# codepoint boundary. Record body field values are control-stripped on read.
+# [A-Za-z0-9._~-]{1,64} (labels.origin may be empty), with no leading `-`
+# and not only dots. Thread id and revision are 1-18 digits, end to end.
+# Any other spelling is malformed. A malformed row with no numeric thread
+# id warns as thread unknown. worker, model, account, and artifact reject
+# space and `=`. On read, worker, model, account, related, and outcome are
+# capped at 200 characters, and artifact_at is `-` or `YYYY-MM-DDTHH:MM:SSZ`.
+# complete/fail store at most 200 UTF-8 bytes of outcome, tested_sha,
+# check_result, and evidence, cut on a codepoint boundary. Evidence with
+# space or `=` is stored on evidence and does not replace the artifact
+# pointer. Record body field values are control-stripped on read.
 # Board CLI stderr is not mixed into a successful payload.
+# EXIT and TERM remove fm-dr-err.*, fm-dr-read.*, and fm-dr-edit.* temps.
 #
 # Writes use config/board profile= as --as. The board CLI owns authentication.
 # bin/fm-board.sh is the only board I/O path. Each board call is bounded by
@@ -97,6 +103,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+DR_TEMPS=
+dr_cleanup() {
+  local f
+  # shellcheck disable=SC2086 # DR_TEMPS is a space-separated mktemp list.
+  for f in $DR_TEMPS; do
+    rm -f -- "$f"
+  done
+}
+trap dr_cleanup EXIT
+trap 'dr_cleanup; trap - EXIT; exit 143' TERM
 
 # shellcheck source=bin/fm-clock-lib.sh
 . "$SCRIPT_DIR/fm-clock-lib.sh"
@@ -132,7 +148,9 @@ usage_die() {
 }
 
 valid_id() {
-  case "$1" in ''|*[!A-Za-z0-9._~-]*) return 1 ;; esac
+  case "$1" in ''|-*) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9._~-]*) return 1 ;; esac
+  case "$1" in *[!.]*) ;; *) return 1 ;; esac
   [ "${#1}" -le 64 ]
 }
 
@@ -173,6 +191,7 @@ board() {
   local out err rc=0 errfile
   errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-err.XXXXXX") \
     || fail "cannot capture board stderr"
+  DR_TEMPS="$DR_TEMPS $errfile"
   out=$(FM_HOME="$FM_HOME" fm_run_timed "$BOARD_TIMEOUT" \
     bash "$SCRIPT_DIR/fm-board.sh" "$@" 2>"$errfile") || rc=$?
   err=$(cat "$errfile" 2>/dev/null || true)
@@ -198,6 +217,7 @@ board_read_json() {
   local out err rc=0 errfile
   errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-read.XXXXXX") \
     || fail "cannot capture board stderr"
+  DR_TEMPS="$DR_TEMPS $errfile"
   out=$(board read "$CHANNEL" --json --as "$BOARD_DEFAULT_PROFILE" "$@" 2>"$errfile") || rc=$?
   err=$(cat "$errfile" 2>/dev/null || true)
   rm -f "$errfile"
@@ -278,9 +298,15 @@ ingest_page() {
     def clean:
       strip | gsub("[\t\r\n]"; " ");
     def valid_id:
-      test("^[A-Za-z0-9._~-]{1,64}$");
+      test("\\A[A-Za-z0-9._~-]{1,64}\\z")
+      and (startswith("-") | not)
+      and (test("\\A\\.+\\z") | not);
     def numeric:
-      test("^[0-9]{1,18}$");
+      test("\\A[0-9]{1,18}\\z");
+    def cap:
+      if length > 200 then .[0:200] else . end;
+    def ts:
+      . == "-" or test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
     def token:
       . == "-" or (length > 0 and (test("[[:space:]=]") | not));
     def parse:
@@ -296,10 +322,11 @@ ingest_page() {
             | map(split("=") | {key: .[0], value: (.[1:] | join("=") | clean)})
             | from_entries
           ) as $f
-          | ($f.worker // "-") as $w
-          | ($f.model // "-") as $m
-          | ($f.account // "-") as $a
-          | ($f.artifact // "-") as $art
+          | ($f.worker // "-" | clean) as $w
+          | ($f.model // "-" | clean) as $m
+          | ($f.account // "-" | clean) as $a
+          | ($f.artifact // "-" | clean) as $art
+          | ($f.artifact_at // "-" | clean) as $at
           | if (($f.origin | type) == "string" and ($f.origin | valid_id))
               and (($f.dispatch_id | type) == "string" and ($f.dispatch_id | valid_id))
               and (($f.task_id | type) == "string" and ($f.task_id | valid_id))
@@ -307,23 +334,24 @@ ingest_page() {
               and ($f.status == "sent" or $f.status == "acknowledged" or $f.status == "done"
                    or $f.status == "failed" or $f.status == "superseded" or $f.status == "stale")
               and ($w | token) and ($m | token) and ($a | token) and ($art | token)
+              and ($at | ts)
             then
               {
                 origin: $f.origin,
                 dispatch: $f.dispatch_id,
                 task: $f.task_id,
                 target: $f.target,
-                worker: $w,
-                model: $m,
-                account: $a,
+                worker: ($w | cap),
+                model: ($m | cap),
+                account: ($a | cap),
                 status: $f.status,
                 artifact: $art,
-                artifact_at: ($f.artifact_at // "-" | clean),
+                artifact_at: $at,
                 tested_sha: ($f.tested_sha // "-" | clean),
                 check_result: ($f.check_result // "-" | clean),
                 evidence: ($f.evidence // "-" | clean),
-                outcome: ($f.outcome // "-" | clean),
-                related: ($f.related // "-" | clean)
+                outcome: ($f.outcome // "-" | clean | cap),
+                related: ($f.related // "-" | clean | cap)
               }
             else null end
         end;
@@ -337,7 +365,7 @@ ingest_page() {
       if ($id | numeric | not) or ($rev | numeric | not)
           or ($ol != "" and ($ol | valid_id | not)) then
         ["MALFORMED",
-         (if ($id | numeric) then $id else "" end),
+         (if ($id | numeric) then $id else "unknown" end),
          (if ($rev | numeric) then $rev else "" end),
          (if ($ol | valid_id) then $ol else "" end)] | join("\u001f")
       else
@@ -510,6 +538,7 @@ edit_record() {  # <thread-id> [revision]
   [ -z "${2-}" ] || args+=(--if-revision "$2")
   errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-edit.XXXXXX") \
     || return 1
+  DR_TEMPS="$DR_TEMPS $errfile"
   emit_body | board "${args[@]}" >/dev/null 2>"$errfile" || rc=$?
   EDIT_ERR=$(cat "$errfile" 2>/dev/null || true)
   rm -f "$errfile"
@@ -662,7 +691,7 @@ stale_complete() {  # <dispatch> <outcome> <tested_sha> <check_result> <evidence
 
 settle() {  # done|failed
   local want=$1 dispatch='' outcome='' tested_sha=- check_result=- evidence=-
-  local rc=0
+  local rc=0 art
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -692,7 +721,9 @@ settle() {  # done|failed
   P_CHECK_RESULT=$(fold_field "$check_result" | truncate_utf8_bytes 200)
   P_EVIDENCE=$(fold_field "$evidence" | truncate_utf8_bytes 200)
   if [ "$evidence" != - ]; then
-    P_ARTIFACT=$(token_field "$evidence") || P_ARTIFACT=-
+    if art=$(token_field "$P_EVIDENCE"); then
+      P_ARTIFACT=$art
+    fi
   fi
   touch_artifact_time
   edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
@@ -713,7 +744,9 @@ settle() {  # done|failed
             P_CHECK_RESULT=$(fold_field "$check_result" | truncate_utf8_bytes 200)
             P_EVIDENCE=$(fold_field "$evidence" | truncate_utf8_bytes 200)
             if [ "$evidence" != - ]; then
-              P_ARTIFACT=$(token_field "$evidence") || P_ARTIFACT=-
+              if art=$(token_field "$P_EVIDENCE"); then
+                P_ARTIFACT=$art
+              fi
             fi
             touch_artifact_time
             rc=0

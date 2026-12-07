@@ -3793,7 +3793,7 @@ dispatch_record_hourly_check() {
           fi
           continue
         fi
-        if grep -Fxq "$id" "$STATE/.dispatch-record-stuck" 2>/dev/null; then
+        if grep -Fxq -- "$id" "$STATE/.dispatch-record-stuck" 2>/dev/null; then
           [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
         elif fm_wake_append check "dispatch-record-$id" "check: dispatch record $id is stuck"; then
           [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
@@ -3805,7 +3805,7 @@ dispatch_record_hourly_check() {
         tid=${tid%%$'\n'*}
         case "$tid" in *[!0-9]*|'') continue ;; esac
         [ -n "$malformed_now" ] && printf '%s\n' "$tid" >> "$malformed_now"
-        if ! grep -Fxq "$tid" "$STATE/.dispatch-record-malformed" 2>/dev/null; then
+        if ! grep -Fxq -- "$tid" "$STATE/.dispatch-record-malformed" 2>/dev/null; then
           reason="check: dispatch record: $(printf '%s' "$line" | tr '\n' ' ' | cut -c1-200)"
           fm_wake_append check "dispatch-record-malformed-$tid" "$reason" || true
           woke=1

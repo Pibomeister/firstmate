@@ -1194,8 +1194,8 @@ tests/fm-tmux-relaunch-input.test.sh 8356
 tests/fm-unpushed-reconcile.test.sh 150000
 tests/fm-agent-pgrp.test.sh 5000
 tests/fm-board.test.sh 5000
-tests/fm-dispatch-record.test.sh 36923
-tests/fm-watch-dispatch-record.test.sh 39759
+tests/fm-dispatch-record.test.sh 39126
+tests/fm-watch-dispatch-record.test.sh 40239
 tests/fm-enumeration-completeness.test.sh 5000
 tests/fm-failover-live-e2e.test.sh 5000
 tests/fm-failover-relaunch.test.sh 30000
