@@ -8,8 +8,9 @@
 # the real local Orca and checks its answer against Orca's own.
 #
 # It spends no model tokens and writes nothing: the only Orca commands run are
-# `orca bot item list` and `orca bot item show`, and the policy it uses emits
-# status only, so no item text is printed.
+# `orca bot item list` and `orca bot item show`. Its first check uses a
+# status-only policy; its second also reads question text, which it compares
+# in scratch files and never prints.
 #
 #   FM_ORCA_BOARD_LIVE_BOT=<bot name> bash tests/fm-orca-board-live-e2e.test.sh
 #

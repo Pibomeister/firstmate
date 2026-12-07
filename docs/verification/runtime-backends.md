@@ -4377,7 +4377,8 @@ Rerun the guard after any upgrade of these tools.
 
 Verified on 2026-12-06 (UTC) on macOS (Darwin 25.5.0, arm64) with the Orca CLI 1.4.274.
 The behavior contract is owned by the header of [`bin/fm-orca-board.sh`](../../bin/fm-orca-board.sh), whose read-only preview depends on the JSON that `orca bot item list` and `orca bot item show` return.
-The guard runs that preview against the real local Orca for one named bot under a status-only policy, so it prints no item text and writes nothing.
+The guard runs that preview against the real local Orca for one named bot and writes nothing.
+Its first check uses a status-only policy; its second also reads question text, which it compares in scratch files and never prints.
 
 ```sh
 FM_ORCA_BOARD_LIVE=1 FM_ORCA_BOARD_LIVE_BOT='M3 Supervisor' bash tests/fm-orca-board-live-e2e.test.sh
