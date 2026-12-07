@@ -231,7 +231,7 @@ close
 alive "$STRANGER" || fail 'the unrelated pane selected after the checks must survive'
 wait_gone "$PRED" || fail 'the predecessor must be gone'
 alive "$SUCC" || fail 'the successor must survive'
-grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:firstmate:0 reason=closed\$" "$STATE/handoff-events.log" \
+grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:firstmate:0 reason=self_exit\$" "$STATE/handoff-events.log" \
   || fail "the close row must name the recorded endpoint: $(cat "$STATE/handoff-events.log")"
 kill "$STRANGER" 2>/dev/null || true
 rm -f "$TMP_ROOT"/stranger.*
@@ -257,7 +257,7 @@ close
 [ "$(cat "$FAKE/closed")" = 'tmux %5' ] || fail "only the recorded pane closes: $(cat "$FAKE/closed")"
 wait_gone "$PRED" || fail 'the predecessor must be gone'
 alive "$SUCC" || fail 'the successor must survive'
-grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:%5 reason=closed\$" "$STATE/handoff-events.log" \
+grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:%5 reason=self_exit\$" "$STATE/handoff-events.log" \
   || fail "the close row must name the handoff, endpoint, and result: $(cat "$STATE/handoff-events.log")"
 [ "$(grep -c ' event=predecessor_' "$STATE/handoff-events.log")" = 1 ] || fail 'one row per close'
 pass 'a committed transfer closes the recorded tmux pane and records one row'
@@ -305,7 +305,7 @@ chmod +x "$FAKEBIN/ps"
 setup tmux %5
 close
 [ "$CLOSE_RC" = 0 ] || fail "a ps without -o must still prove a clean close: $CLOSE_OUT"
-grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:%5 reason=closed\$" "$STATE/handoff-events.log" \
+grep -q "^HANDOFF v1 ts=[0-9]* event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=tmux:%5 reason=self_exit\$" "$STATE/handoff-events.log" \
   || fail "a ps without -o must record a clean close: $(cat "$STATE/handoff-events.log")"
 survivor_reported tmux %5 'tmux %5'
 rm -f "$FAKEBIN/ps"
@@ -318,7 +318,7 @@ close
 [ "$(cat "$FAKE/closed")" = 'orca term_pred' ] || fail "only the recorded terminal closes: $(cat "$FAKE/closed")"
 wait_gone "$PRED" || fail 'the predecessor must be gone'
 alive "$SUCC" || fail 'the successor must survive'
-grep -q " event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=orca:term_pred reason=closed\$" "$STATE/handoff-events.log" \
+grep -q " event=predecessor_closed nonce=$NONCE attempt=0 pid=$PRED handle=orca:term_pred reason=self_exit\$" "$STATE/handoff-events.log" \
   || fail "the Orca close row: $(cat "$STATE/handoff-events.log")"
 pass 'a committed transfer closes the recorded Orca terminal and records one row'
 
@@ -395,10 +395,21 @@ refused no_endpoint none
 setup orca term_successor
 close
 refused own_endpoint orca:term_successor
+pass 'a missing endpoint or the successor own terminal is refused'
+
+# The self-exit runs from the predecessor's own pane, so that caller closes it.
 setup tmux %5
 TMUX_PANE=%5 close
-refused own_endpoint tmux:%5
-pass 'a missing endpoint or the successor own terminal is refused'
+[ "$CLOSE_RC" = 0 ] || fail "the predecessor's own pane must close itself: $CLOSE_OUT"
+[ "$(cat "$FAKE/closed")" = 'tmux %5' ] || fail "only the recorded pane closes: $(cat "$FAKE/closed")"
+wait_gone "$PRED" || fail 'the predecessor must be gone'
+alive "$SUCC" || fail 'the successor must survive'
+# A run from the successor's own terminal would end the predecessor from the
+# successor side, so it is refused before any endpoint probe.
+setup tmux %5
+FM_SUPERVISOR_TARGET=term_successor close
+refused successor_caller tmux:%5
+pass 'the predecessor own pane may close itself, the successor may not'
 
 # The recorded endpoint must still host the predecessor, and only it.
 setup tmux %5

@@ -42,13 +42,17 @@
 # The launch prompt names the handoff by path and never includes its text.
 # bin/fm-handoff-lib.sh owns the warning when that document is longer than 60 lines.
 # Each claim records the predecessor's own endpoint from state/.lock-session.
-# After a committed verified transfer, the successor's fm-handoff-ack.sh runs
-# bin/fm-handoff-close.sh, which closes only that endpoint once it proves the
-# endpoint still hosts this predecessor; its header owns the proof and the one
-# event it records. This launcher never signals the predecessor itself. A
-# failed, expired, or unresolved handoff closes nothing: the predecessor and,
-# on Orca, failed attempts' panes stay for diagnosis. A failed attempt's nonce
-# expires and cannot take ownership.
+# The predecessor exits itself: once this launcher has recorded a committed
+# verified transfer in state/.handoff-successor and released its locks, it
+# starts bin/fm-handoff-close.sh in its own session, hangup ignored,
+# and exits 0, also when a signal arrives after that record; a predecessor
+# already dead, as after a stale takeover, starts none. That close ends this
+# predecessor's session by closing only its recorded endpoint, once it proves
+# the endpoint still hosts this predecessor;
+# its header owns the proof and the one event it records. The successor never
+# closes or signals the predecessor. A failed, expired, or unresolved handoff
+# starts no close: the predecessor and, on Orca, failed attempts' panes stay
+# for diagnosis. A failed attempt's nonce expires and cannot take ownership.
 # Every unfinished exit after handoff_started emits one handoff_failed event,
 # unless the lock already moved to a successor with a valid ack: that exit
 # records completion instead. Completion and failure are decided only while
@@ -281,6 +285,9 @@ cleanup() {
     && transfer_committed && record_completion; then
     rc=0
   fi
+  # A recorded completion is a success even when a signal ended this launch
+  # after the record, so the self-exit below still starts.
+  [ "$HANDOFF_COMPLETE" != 1 ] || rc=0
   if [ "$HANDOFF_COMPLETE" -eq 0 ] \
     && { [ "$HANDOFF_STARTED" -eq 1 ] || [ "$HANDOFF_FAIL_REQUESTED" -eq 1 ]; }; then
     fm_handoff_event handoff_failed "$NONCE" "$attempt" "$PRED_PID" none "$HANDOFF_FAILURE_REASON" >&9
@@ -299,6 +306,20 @@ cleanup() {
   if [ "$CLAIM_HELD" = 1 ]; then fm_lock_release "$STATE/.lock.acquire"; fi
   fm_lock_release "$STATE/.handoff-launch.lock"
   exec 9>&-
+  # The predecessor's self-exit, only after a recorded committed transfer from
+  # this still-live predecessor; a stale takeover of a dead one ends nothing.
+  if [ "$HANDOFF_COMPLETE" = 1 ] && [ "$rc" = 0 ] && fm_harness_pid_alive "$PRED_PID" \
+    && [ "$(fm_session_process_start "$PRED_PID" 2>/dev/null)" = "$PRED_START" ]; then
+    # In its own session, so neither this terminal's hangup, which the close
+    # itself delivers, nor a reap of this process group can reach it.
+    local close_cmd=(bash "$SCRIPT_DIR/fm-handoff-close.sh" "$NONCE")
+    if command -v perl >/dev/null 2>&1; then
+      close_cmd=(perl -MPOSIX=setsid -e 'setsid(); exec @ARGV or exit 127' "${close_cmd[@]}")
+    fi
+    (trap - INT TERM; trap '' HUP
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" exec "${close_cmd[@]}" \
+        </dev/null >/dev/null 2>&1) &
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
@@ -343,7 +364,7 @@ record_completion() {
   fm_failover_log "event=successor_ready pid=$(cat "$STATE/.lock") $SUCC_RECORD" || true
 }
 
-# The predecessor's own endpoint, for bin/fm-handoff-close.sh after a committed
+# The predecessor's own endpoint, for its self-exit after a committed
 # transfer. Read under the claim lock from the sidecar fm-lock.sh wrote for
 # this exact instance in this home; anything less concrete records none.
 predecessor_endpoint() {

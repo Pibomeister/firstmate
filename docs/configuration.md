@@ -555,7 +555,7 @@ A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` 
 The launcher and `bin/fm-handoff-ack.sh` implement the acknowledgement and lock-transfer contract owned by `bin/fm-handoff-lib.sh`; its header defines the records and watchdog events.
 Codex successors on Orca can acknowledge with `ORCA_TERMINAL_HANDLE` or `TERM_PROGRAM` stripped, including when a shared daemon serves their tool shells.
 The launcher binds the successor endpoint before acknowledgement, and the contract above owns its verification and refusal rules.
-The launcher refuses rather than guess when the backend or harness cannot be determined, and it never kills or interrupts the current session itself.
+The launcher refuses rather than guess when the backend or harness cannot be determined, and it does not end the current session before a committed transfer.
 Its `--help` owns background-launch and unfinished-exit behavior.
 Orca uses `orca agent launch` with a prompt argument; tmux executes direct argv.
 A tmux pane does not inherit the session's environment, so a tmux successor launched without an account choice is given the session's own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
@@ -572,7 +572,8 @@ A document longer than 60 lines warns, and the launch still passes only the path
 The predecessor remains alive until the acknowledgement is validated and the lock transfers under the existing claim and task-lease locks.
 It must not continue fleet mutations after the transfer.
 Each claim records the predecessor's own terminal from the lock sidecar.
-Right after a committed transfer, the successor's acknowledgement closes that exact tmux pane or Orca terminal through `bin/fm-handoff-close.sh`, without waiting for the hourly idle-shell reap.
+Right after a committed transfer, the predecessor exits itself: its own launcher closes that exact tmux pane or Orca terminal through `bin/fm-handoff-close.sh`, without waiting for the hourly idle-shell reap.
+The successor's acknowledgement never closes or signals the predecessor.
 The close happens only when it can prove that the recorded terminal still hosts the same predecessor process and not the successor.
 Every close attempt writes one `handoff-events.log` row that names the handoff nonce, the terminal, and the result, or the reason nothing was closed; the script's header owns the proof and the reasons.
 A terminal on another backend, or one that cannot be proven, is reported in that row and left open.
@@ -669,7 +670,7 @@ The whole failover call, every relaunch included, ends strictly inside the watch
 A Claude captain is detected by the tracked StopFailure hook in `.claude/settings.json`.
 When the session holds the lock and the home has open work, the hook writes a handoff with `bin/fm-ledger.sh handoff` and starts a successor on the next eligible primary runtime through `bin/fm-handoff-launch.sh`.
 The successor takes the lock after its verified acknowledgement, so the old session never holds the lock against it.
-The successor then closes the old session's terminal under the proof that the handoff section above describes.
+The old session then exits itself by closing its own terminal under the proof that the handoff section above describes.
 A second mate's home leaves its own captain failover to its parent, which uses [supervisor failover](#supervisor-failover).
 
 Every switch is recorded in the dispatch log as a `failover` event with its time, task, from, to, and reason (`bin/fm-dispatch-log.sh`).

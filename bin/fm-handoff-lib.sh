@@ -17,7 +17,7 @@
 # The successor reads the document and calls fm-handoff-ack.sh.
 # Ack: data/handoff-ack-<nonce>.json version=1, nonce, harness_pid, fm_lock_pid,
 # harness_start, terminal_handle, sha256, plus the claim's handoff and
-# predecessor fields for bin/fm-handoff-close.sh. fm_lock_pid is the proposed anchor;
+# predecessor fields for the predecessor's self-exit (bin/fm-handoff-close.sh). fm_lock_pid is the proposed anchor;
 # it becomes authoritative only after fm-lock.sh validates it under .lock.acquire
 # and .fm-lease-command.lock and replaces the predecessor. Endpoint publication
 # must name a supported backend and the ack's terminal before ownership commits;
@@ -46,9 +46,10 @@
 # handoff_ack reason=lock_transferred is a verified transfer from a live
 # predecessor; reason=stale_takeover means the predecessor was proven dead and
 # the successor took the lock through the ordinary stale-owner path.
-# The predecessor_* events follow a lock_transferred ack: one per handoff, with
-# pid=<predecessor pid> and handle=<backend>:<terminal>; bin/fm-handoff-close.sh
-# owns their reasons.
+# The predecessor_* events follow a lock_transferred ack: at most one per
+# handoff, from the predecessor's own self-exit, with pid=<predecessor pid> and
+# handle=<backend>:<terminal>; bin/fm-handoff-close.sh owns their reasons, and
+# predecessor_closed reason=self_exit names that path.
 #
 # Launch failure: state/.handoff-launch-failed is one line,
 #   at=<epoch> pid=<predecessor-pid> nonce=<hex-or-none> attempt=<0|1|2> reason=<safe-token>
