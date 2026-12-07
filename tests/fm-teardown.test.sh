@@ -2502,6 +2502,33 @@ SH
   pass "a dirty return is reported even when a later teardown step refuses"
 }
 
+test_treehouse_secondmate_retirement_with_local_project_history() {
+  local mode case_dir home project rc
+  local -a options
+  for mode in ordinary forced; do
+    case_dir=$(make_case "treehouse-secondmate-local-history-$mode")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
+    printf 'task-x1\n' > "$home/.fm-secondmate-home"
+    printf 'treehouse\n' > "$home/config/worktree-allocator"
+    printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+    project="$home/projects/local"
+    git clone -q "$case_dir/project" "$project"
+    git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid \
+      commit --allow-empty -qm 'Landed on local main'
+    options=()
+    [ "$mode" != forced ] || options+=(--force)
+    rc=0
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" "${options[@]}" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "Treehouse-only $mode retirement should succeed"$'\n'"$(cat "$case_dir/stderr")"
+    assert_absent "$home" "retired Treehouse-only secondmate home survived"
+    assert_absent "$case_dir/state/task-x1.meta" "retired Treehouse-only secondmate record survived"
+  done
+  pass "Treehouse-only retirement allows commits landed on local main"
+}
+
 test_forced_secondmate_child_scout_nested_clone_returns_clean() {
   local case_dir home child_wt rc
   case_dir=$(make_case secondmate-child-nested-clean)
@@ -6973,6 +7000,7 @@ test_ship_nested_clone_is_refused_and_bytes_stay
 test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
 test_forced_secondmate_child_scout_nested_clone_returns_clean
+test_treehouse_secondmate_retirement_with_local_project_history
 test_forced_secondmate_dirty_child_return_warns_and_completes
 test_return_that_removes_copy_warns_cannot_verify
 test_scout_ignored_files_survive_scratch_clean

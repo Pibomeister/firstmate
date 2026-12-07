@@ -3307,14 +3307,24 @@ validate_firstmate_home_worktrunk_custody() {
     common=$(fm_worktrunk_common_dir "$project") || return 1
     path_is_ancestor_of "$home" "$common" || continue
     refs=$(git -C "$project" for-each-ref --count=1 --format='%(refname)' refs/wt-backup) || return 1
-    if [ -z "$refs" ]; then
-      refs=$(git -C "$project" rev-list --max-count=1 --branches --not --remotes) || return 1
-    fi
     if [ -n "$refs" ]; then
-      echo "REFUSED: retiring $home would delete unpublished Git history or Worktrunk recovery refs in $project" >&2
+      echo "REFUSED: retiring $home would delete Worktrunk recovery refs in $project" >&2
       return 1
     fi
   done
+}
+
+validate_retiring_worktrunk_project() {
+  local home=$1 project=$2 worktree=$3 task=$4 common dirty unpublished
+  common=$(fm_worktrunk_common_dir "$project") || return 1
+  if path_is_ancestor_of "$HOME_PATH" "$common" || path_is_ancestor_of "$home" "$common"; then
+    dirty=$(GIT_OPTIONAL_LOCKS=0 git -C "$worktree" status --porcelain --ignore-submodules=none --untracked-files=all) || return 1
+    unpublished=$(git -C "$worktree" rev-list --max-count=1 HEAD --branches --not --remotes) || return 1
+    if [ -n "$dirty$unpublished" ]; then
+      echo "REFUSED: retiring project $project would delete recovery data for $task" >&2
+      return 1
+    fi
+  fi
 }
 
 # t3code_secondmate_home_shutdown_barrier: T3 detaches a provider session as a
@@ -3711,7 +3721,6 @@ preflight_descendant_treehouse_slots() {
 
 validate_firstmate_home_children_removal() {
   local home=$1 sub_state child_meta child_id child_wt child_proj child_kind child_home child_backend child_orca_worktree_id
-  local common dirty unpublished
   validate_firstmate_home_worktrunk_custody "$home" --force || return 1
   sub_state="$home/state"
   [ -d "$sub_state" ] || return 0
@@ -3748,15 +3757,7 @@ validate_firstmate_home_children_removal() {
       teardown_worktrunk_preflight "$child_proj" "$child_wt" "$child_id" "$home" || return 1
       if [ -e "$child_wt" ]; then
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
-        common=$(fm_worktrunk_common_dir "$child_proj") || return 1
-        if path_is_ancestor_of "$HOME_PATH" "$common" || path_is_ancestor_of "$home" "$common"; then
-          dirty=$(GIT_OPTIONAL_LOCKS=0 git -C "$child_wt" status --porcelain --untracked-files=all) || return 1
-          unpublished=$(git -C "$child_wt" rev-list --max-count=1 HEAD --not --remotes) || return 1
-          if [ -n "$dirty$unpublished" ]; then
-            echo "REFUSED: retiring project $child_proj would delete recovery data for $child_id" >&2
-            return 1
-          fi
-        fi
+        validate_retiring_worktrunk_project "$home" "$child_proj" "$child_wt" "$child_id" || return 1
       fi
     elif [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
       child_proj=$(meta_value "$child_meta" project)
@@ -4050,6 +4051,7 @@ cleanup_firstmate_home_children() {
         fi
         if fm_worktrunk_managed_path "$child_wt"; then
           reap_task_worktree_processes "child worktree" "$child_wt" || return 1
+          validate_retiring_worktrunk_project "$home" "$child_proj" "$child_wt" "$child_id" || return 1
           fm_worktrunk_remove "$child_proj" "$child_wt" "$child_id" "$home" --force || return 1
         elif [ -n "$child_proj" ] && [ -d "$child_proj" ] && command -v treehouse >/dev/null 2>&1; then
           teardown_scrub_scratch_copy "$child_wt" || return 1

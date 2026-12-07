@@ -26,6 +26,8 @@ base=$(git -C "$repo" rev-parse HEAD)
 
 # shellcheck source=bin/fm-worktree-allocator.sh
 . "$ROOT/bin/fm-worktree-allocator.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$ROOT/bin/fm-wake-lib.sh"
 
 test "$(fm_worktree_allocator "$FM_HOME/config")" = treehouse
 printf 'worktrunk\n' > "$FM_HOME/config/worktree-allocator"
@@ -71,6 +73,36 @@ fm_worktrunk_remove "$repo" "$worktree" first "$FM_HOME"
 test ! -e "$worktree"
 test -d "$second"
 test -z "$(git -C "$repo" status --porcelain)"
+
+detached=$(fm_worktrunk_allocate "$repo" detached "$FM_HOME")
+git -C "$detached" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  commit -qm 'Detached draft' --allow-empty
+detached_commit=$(git -C "$detached" rev-parse HEAD)
+if fm_worktrunk_remove "$repo" "$detached" detached "$FM_HOME" --force > "$LAB/detached-refusal" 2>&1; then
+  fail "forced removal lost a detached commit"
+fi
+grep -F 'has no durable ref' "$LAB/detached-refusal"
+test "$(git -C "$detached" rev-parse HEAD)" = "$detached_commit"
+test -f "${detached%/*}/owner.json"
+git -C "$repo" branch recovered-draft "$detached_commit"
+fm_worktrunk_remove "$repo" "$detached" detached "$FM_HOME"
+test "$(git -C "$repo" rev-parse recovered-draft)" = "$detached_commit"
+
+parent_repo="$LAB/submodule-parent"
+fm_git_init_commit "$parent_repo"
+git -C "$parent_repo" -c protocol.file.allow=always submodule add -q "$repo" nested
+git -C "$parent_repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'Add submodule'
+submodule_copy=$(fm_worktrunk_allocate "$parent_repo" submodule-draft "$FM_HOME")
+git -C "$submodule_copy" -c protocol.file.allow=always submodule update -q --init
+git -C "$submodule_copy" config submodule.nested.ignore all
+printf 'nested draft\n' > "$submodule_copy/nested/draft"
+if fm_worktrunk_remove "$parent_repo" "$submodule_copy" submodule-draft "$FM_HOME" --force \
+  > "$LAB/submodule-refusal" 2>&1; then
+  fail "forced removal lost a submodule draft"
+fi
+grep -F 'cannot preserve submodule changes' "$LAB/submodule-refusal"
+test "$(cat "$submodule_copy/nested/draft")" = 'nested draft'
+test -f "${submodule_copy%/*}/owner.json"
 
 # A checkout recreated at the same path does not inherit the previous owner.
 git -C "$repo" worktree remove "$second"
@@ -266,18 +298,20 @@ expect_retirement_refusal 'would delete recovery data for retained-worker' --for
 test "$(cat "$child/draft")" = 'unpublished draft'
 test -f "$child_meta"
 rm -- "$child/draft"
-fm_worktrunk_remove "$seeded_project" "$child" retained-worker "$mate"
-rm -- "$child_meta"
 
 git -C "$seeded_project" switch -q -c local-draft
 git -C "$seeded_project" -c user.name=Fixture -c user.email=fixture@example.invalid \
   commit -qm unpublished --allow-empty
 unpublished=$(git -C "$seeded_project" rev-parse HEAD)
-expect_retirement_refusal 'would delete unpublished Git history' --force
+printf 'treehouse\n' > "$mate/config/worktree-allocator"
+expect_retirement_refusal 'would delete recovery data for retained-worker' --force
 test "$(git -C "$seeded_project" rev-parse refs/heads/local-draft)" = "$unpublished"
 git -C "$seeded_project" switch -q -
 git -C "$seeded_project" branch -D local-draft
+fm_worktrunk_remove "$seeded_project" "$child" retained-worker "$mate"
+rm -- "$child_meta"
 
+printf 'worktrunk\n' > "$mate/config/worktree-allocator"
 FM_HOME="$mate" FM_ROOT_OVERRIDE="$mate" FM_SECONDMATE_CHARTER='Fixture nested mate' \
   FM_SECONDMATE_SCOPE='Fixture scope' "$ROOT/bin/fm-home-seed.sh" seeded-mate - --no-projects
 expect_retirement_refusal 'registered secondmate home'
