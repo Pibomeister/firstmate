@@ -193,7 +193,8 @@ def _resolve_git_dirs(wt: str):
     if not gdir or _has_ctrl(gdir):
         return None, None
     if not os.path.isabs(gdir):
-        gdir = os.path.normpath(os.path.join(wt, gdir))
+        gdir = os.path.join(wt, gdir)
+    gdir = os.path.normpath(gdir)
     if os.path.islink(gdir) or not os.path.isdir(gdir):
         return None, None
     cfile = os.path.join(gdir, "commondir")
@@ -204,7 +205,7 @@ def _resolve_git_dirs(wt: str):
         crel = craw.decode("utf-8", errors="replace").splitlines()[0].strip() if craw else ""
         if not crel or _has_ctrl(crel):
             return None, None
-        common = crel if os.path.isabs(crel) else os.path.normpath(os.path.join(gdir, crel))
+        common = os.path.normpath(crel if os.path.isabs(crel) else os.path.join(gdir, crel))
         if os.path.islink(common) or not os.path.isdir(common):
             return None, None
     else:
@@ -710,7 +711,7 @@ def cmd_snapshot_prep(args: list) -> int:
 
     nm_cfg = cfg.get("nm_batch")
     nm_out_dir = ""
-    nm_pinned_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fm-nm-snapshot.py")
+    nm_pinned_script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fm-nm-snapshot.py")
     if nm_cfg and nm_cfg.get("lines") and os.path.isfile(nm_pinned_script) and not os.path.islink(nm_pinned_script):
         try:
             spec = importlib.util.spec_from_file_location("_fm_nm_snap_mod", nm_pinned_script)

@@ -415,8 +415,9 @@ PY
   (
     # shellcheck source=bin/fm-nm-run-lib.sh
     . "$ROOT/bin/fm-nm-run-lib.sh"
-    NM_SNAPSHOT_OVERVIEW_OUT="runs[1]{id,branch,status}:
-  01ABC,branch-a,running"
+    NM_SNAPSHOT_OVERVIEW_OUT="count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  01ABC,branch-a,running,1234567,none"
     NM_SNAPSHOT_SELECT_OUT="selected|01ABC|running|01ABC"
     NM_SNAPSHOT_SELECT_BRANCH="branch-a"
     out_a=$(fm_nm_select_run "branch-a" "$NM_SNAPSHOT_OVERVIEW_OUT" "$work")
