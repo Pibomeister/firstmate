@@ -126,6 +126,7 @@ Each effective `FM_HOME` contains private operational directories.
 - One-shot Bearings reconcile requests under `state/reconcile-notify/`.
 - Private secondmate config-reread generations with their retry and quarantine state.
 - Per-task steering-inbox records under `state/<id>.inbox/`, with their append-only typed receipts in `state/<id>.inbox/receipts.jsonl` (`bin/fm-task-inbox-lib.sh`).
+- Delegated progress and handoff receipts ([delegated-agent progress contract](watchdog.md#delegated-agent-progress-contract)).
 - Per-task live status files, `state/<id>.live.json` ([Task live status](#task-live-status)).
 - Copies of cleaned-up tasks' metadata, status, and steering records under `state/task-records/`, read only by the RSI instrument and never by supervision (`bin/fm-task-records.sh`).
 - The home's write-once producer identity, `state/producer-identity.json` (`bin/fm-producer-identity-lib.sh`), and the fleet ledger's record counters, `state/.fleet-ledger.seq` and `state/.<id>.fleet-ledger-rev` (`bin/fm-fleet-ledger.sh`).
@@ -1646,9 +1647,9 @@ The flag is a home-local preference and is not inherited by secondmate homes; [`
 
 The optional local, gitignored `config/status-archive` presence flag opts this home into retaining task status history during teardown.
 Create it with `touch "$FM_HOME/config/status-archive"`; remove it to disable future archival and pruning.
-It is off by default: without the flag, teardown deletes status logs as before and leaves existing archives untouched.
+It is off by default: without the flag, teardown retires live status logs subject to the [delegated receipt-retention boundary](watchdog.md#delegated-agent-progress-contract) and leaves existing archives untouched.
 The flag applies to teardown run by this home, including forced retirement of its secondmate children; it is not inherited by other homes.
-Each opted-in archival prunes owned logs older than 30 completed days by mtime; housekeeping failures warn and never abort teardown.
+Each opted-in archival attempts to prune owned logs older than 30 completed days by mtime, subject to the same receipt-retention boundary; housekeeping failures warn and never abort teardown.
 Age-based retention works independently of the selected backlog backend and keeps histories available for a predictable audit period.
 [`architecture.md`](architecture.md#task-status-archives) describes archive locations and isolation from live state; [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) owns the mechanics.
 
