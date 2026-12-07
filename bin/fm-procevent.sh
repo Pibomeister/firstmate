@@ -392,10 +392,14 @@ adapter_result_is_terminal() {  # <adapter> <result-file>
 # Whether a captured result reports that the adapter's own tool is missing: a
 # terminal round whose owner re-arms after the tool is restored.
 adapter_result_is_tool_missing() {  # <adapter> <result-file>
-  local script
+  local script owner_state state
+  owner_state=0
+  fm_procevent_result_extension_load "$2" || owner_state=$?
+  [ "$owner_state" -eq 1 ] || return 1
   script=$(adapter_script "$1")
   [ -f "$script" ] && [ ! -L "$script" ] || return 1
-  [ "$("$script" classify "$2" 2>/dev/null)" = tool-missing ]
+  state=$("$script" classify "$2" 2>/dev/null) || return 1
+  [ "$state" = tool-missing ]
 }
 
 # Ask the source's own adapter whether a captured result is a routine no-op that

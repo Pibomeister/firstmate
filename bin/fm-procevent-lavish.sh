@@ -211,38 +211,74 @@ apply_session_host() {  # <artifact>
 
 lavish_reply_compatible() {
   local status=0
-  "$FM_ROOT/bin/fm-bootstrap.sh" lavish-reply-compatible >/dev/null 2>&1 || status=$?
+  PATH="$LAVISH_AXI_DIR${PATH:+:$PATH}" "$FM_ROOT/bin/fm-bootstrap.sh" lavish-reply-compatible "$LAVISH_AXI" >/dev/null 2>&1 || status=$?
   case "$status" in
     0|1) return "$status" ;;
   esac
+  if [ ! -f "$LAVISH_AXI" ] || [ ! -x "$LAVISH_AXI" ]; then
+    LAVISH_AXI_MISSING="$LAVISH_AXI is not an executable file"
+    return 2
+  fi
   die "cannot confirm a supported lavish-axi version, so the staged reply was not posted; retry once \`lavish-axi --version\` reports a supported release"
+}
+
+# Validate that an absolute path for lavish-axi carries no PATH separators or
+# control characters and names a lavish-axi executable (preserving symlinks
+# used by Homebrew/nvm/npm shims).
+lavish_valid_tool_path() {  # <path>
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *:*|*[[:cntrl:]]*) return 1 ;;
+  esac
+  [ "${1##*/}" = "lavish-axi" ]
 }
 
 # The lavish-axi this listener runs: the path arm recorded, or a PATH search for
 # a registration without one (poll's header entry owns the contract). On success
-# LAVISH_AXI holds its absolute path and its directory leads PATH; otherwise
-# LAVISH_AXI_MISSING says why and nothing else is searched.
+# LAVISH_AXI holds its validated absolute path and LAVISH_AXI_DIR holds its
+# directory for scoped PATH invocation; otherwise LAVISH_AXI_MISSING says why
+# and nothing else is searched.
 LAVISH_TOOL_MISSING_CODE=FM_LAVISH_TOOL_MISSING
+LAVISH_AXI=
+LAVISH_AXI_DIR=
+LAVISH_AXI_MISSING=
 resolve_lavish_tool() {  # [<recorded-path>]
-  local tool=${1-}
+  local tool=${1-} dir
   LAVISH_AXI=
+  LAVISH_AXI_DIR=
   LAVISH_AXI_MISSING=
-  if [ -z "$tool" ]; then
+  if [ -n "$tool" ]; then
+    if ! lavish_valid_tool_path "$tool"; then
+      LAVISH_AXI_MISSING='recorded --lavish-axi path is invalid'
+      return 1
+    fi
+  else
     tool=$(type -P lavish-axi) || { LAVISH_AXI_MISSING='lavish-axi is not on PATH'; return 1; }
+    case "$tool" in /*) ;; *) tool=$PWD/$tool ;; esac
+    if ! lavish_valid_tool_path "$tool"; then
+      LAVISH_AXI_MISSING='resolved lavish-axi path is invalid'
+      return 1
+    fi
   fi
-  case "$tool" in /*) ;; *) tool=$PWD/$tool ;; esac
   if [ ! -f "$tool" ] || [ ! -x "$tool" ]; then
     LAVISH_AXI_MISSING="$tool is not an executable file"
     return 1
   fi
+  dir=${tool%/*}
+  [ -n "$dir" ] || dir=/
   LAVISH_AXI=$tool
-  PATH="${tool%/*}:$PATH"
-  export PATH
+  LAVISH_AXI_DIR=$dir
 }
 
-# Print a missing lavish-axi as this listener's result and stop.
+# Print a missing lavish-axi as this listener's result and stop. Control
+# characters are scrubbed so line 1 cannot split or forge code:/session: lines.
 lavish_tool_missing() {
-  printf 'error: lavish-axi is not available to this listener: %s\n' "$LAVISH_AXI_MISSING"
+  local reason
+  reason=$(printf '%s' "$LAVISH_AXI_MISSING" | LC_ALL=C tr '\000-\037\177' ' ')
+  printf 'error: lavish-axi is not available to this listener: %s\n' "$reason"
   printf 'code: %s\n' "$LAVISH_TOOL_MISSING_CODE"
   exit 1
 }
@@ -273,7 +309,7 @@ parse_listener_argv() {
 
 post_lavish_reply() {  # <artifact> <reply-file>
   local output
-  if ! output=$("$LAVISH_AXI" reply "$1" --agent-reply-file "$2" 2>&1); then
+  if ! output=$(PATH="$LAVISH_AXI_DIR${PATH:+:$PATH}" "$LAVISH_AXI" reply "$1" --agent-reply-file "$2" 2>&1); then
     [ -n "$output" ] || output="lavish-axi reply exited nonzero"
     die "Lavish did not accept the staged reply: $output"
   fi
@@ -365,13 +401,19 @@ cmd_arm() {
 }
 
 cmd_deliver_reply() {
+  local compat_rc=0
   [ "${1-}" = poll ] || usage
   shift
   parse_listener_argv "$@"
   [ -n "$LISTENER_REPLY_FILE" ] || usage
   resolve_lavish_tool "$LISTENER_TOOL" \
     || die "cannot post the staged reply: $LAVISH_AXI_MISSING"
-  lavish_reply_compatible || exit 3
+  lavish_reply_compatible || compat_rc=$?
+  case "$compat_rc" in
+    0) ;;
+    1) exit 3 ;;
+    *) die "cannot post the staged reply: $LAVISH_AXI_MISSING" ;;
+  esac
   apply_session_host "$LISTENER_ARTIFACT"
   post_lavish_reply "$LISTENER_ARTIFACT" "$LISTENER_REPLY_FILE"
 }
@@ -475,7 +517,7 @@ poll_iteration_floor_wait() {
 
 cmd_poll() {
   local artifact delay attempt=0 response cleanup_command rc filter_rc iteration_started
-  local pipeline_status reply_file
+  local pipeline_status reply_file compat_rc
   local reply_text='' reply_pending=0
   parse_listener_argv "$@"
   artifact=$LISTENER_ARTIFACT
@@ -509,20 +551,28 @@ cmd_poll() {
     # confirmation; older compatible builds retain the published poll reply
     # behavior and its best-effort delivery boundary.
     if [ -f "$reply_file" ] && [ ! -L "$reply_file" ]; then
-      if lavish_reply_compatible; then
-        post_lavish_reply "$artifact" "$reply_file"
-        rm -f -- "$reply_file" || die "cannot consume agent reply file: $reply_file"
-      else
-        reply_text=$(cat -- "$reply_file") \
-          || die "cannot read agent reply file: $reply_file"
-        rm -f -- "$reply_file" || die "cannot consume agent reply file: $reply_file"
-        reply_pending=1
-      fi
+      compat_rc=0
+      lavish_reply_compatible || compat_rc=$?
+      case "$compat_rc" in
+        0)
+          post_lavish_reply "$artifact" "$reply_file"
+          rm -f -- "$reply_file" || die "cannot consume agent reply file: $reply_file"
+          ;;
+        1)
+          reply_text=$(cat -- "$reply_file") \
+            || die "cannot read agent reply file: $reply_file"
+          rm -f -- "$reply_file" || die "cannot consume agent reply file: $reply_file"
+          reply_pending=1
+          ;;
+        *)
+          lavish_tool_missing
+          ;;
+      esac
     fi
     if [ "$reply_pending" -eq 1 ]; then
-      "$LAVISH_AXI" poll "$artifact" --agent-reply "$reply_text" | poll_response_filter "$response"
+      PATH="$LAVISH_AXI_DIR${PATH:+:$PATH}" "$LAVISH_AXI" poll "$artifact" --agent-reply "$reply_text" | poll_response_filter "$response"
     else
-      "$LAVISH_AXI" poll "$artifact" | poll_response_filter "$response"
+      PATH="$LAVISH_AXI_DIR${PATH:+:$PATH}" "$LAVISH_AXI" poll "$artifact" | poll_response_filter "$response"
     fi
     pipeline_status=("${PIPESTATUS[@]}")
     reply_pending=0
