@@ -16,7 +16,7 @@ The folder prompt was recorded again on 2026-10-23 with Kimi Code CLI 2.3.0 and 
 | Interrupt | Single Escape, which prints `Interrupted by user`. |
 | Skill invocation | `/<skill>`, for example `/no-mistakes`; Firstmate skills are discovered. |
 | Autonomy | `--auto` is the `Never Ask` tier; `-y` and `--yolo` now select the distinct, weaker `Ask When Needed` tier and are not used. |
-| Trust dialog | A fresh worktree shows `Trust this folder?` with the affirmative option pre-selected; spawn reads the visible pane, recognizes the complete dialog (its title, both navigation-hint tokens `↑↓ navigate` and `Enter select` - matched separately so a hint wrapped in a narrow pane still counts - and one recorded option pair: `❯ Trust this folder` with `Don't trust` on 2.0.0, `❯ Trust and continue` with `Exit` on 2.3.0), sends Enter on every poll the complete dialog is still there, verifies that a later visible-pane capture no longer contains it, and then continues the ordinary readiness gate. A 2.3.0 prompt that announces project MCP servers (`Start N MCP server(s) automatically` over `Config: <file>`) is never answered, because Enter starts those servers before any login and Kimi's per-folder trust is not a consent decision that covers them; the launch fails naming that reason, and the operator removes the servers from the file the `Config:` line names. A prompt that pages its disclosure (`←→ page · N / M`) receives no key either, because the announcement can sit on a page that is not shown, and a prompt collapsed for a short terminal is never the complete dialog. `bin/fm-kimi-trust-lib.sh` owns the predicates and `tests/captures/kimi-code-2.3.0/README.md` the recorded wordings. Trust is never pre-registered in `config.toml`; the dialog is answered live. |
+| Trust dialog | See [Readiness-gated start](#readiness-gated-start) for the trust checks and refusal reasons. |
 | Slash submission | One Enter submits, with no popup swallow or settle hazard. |
 | Environment marker | None; identity comes from process ancestry command name `kimi`, which `../../../bin/fm-harness.sh` keeps a retained foreign marker from overriding. |
 | Composer | Bordered box with a bare `>` prompt glyph and no observed ghost or placeholder text; `FM_COMPOSER_KIMI_CONTEXT_RE_DEFAULT` in `bin/fm-composer-lib.sh` owns recognition of the footer below it. |
@@ -24,7 +24,18 @@ The folder prompt was recorded again on 2026-10-23 with Kimi Code CLI 2.3.0 and 
 
 ## Readiness-gated start
 
-`../../../bin/fm-spawn.sh` launches Kimi bare, handles the complete trust dialog when it appears in a wording `bin/fm-kimi-trust-lib.sh` recognizes, waits for the composer box or `Welcome to Kimi Code!`, sends only `Read the brief at <absolute-path> and follow it exactly.`, and requires a cleared composer plus either the echoed `✨` submission or nonzero context before accepting delivery.
+`../../../bin/fm-spawn.sh` launches Kimi bare, handles the complete trust dialog when it appears in a wording `bin/fm-kimi-trust-lib.sh` recognizes, waits for the composer box or `Welcome to Kimi Code!`, sends only `Read the brief at <absolute-path> and follow it exactly.`, and requires a cleared composer plus either the echoed submission or nonzero context before accepting delivery.
+Kimi 2.8 echoes the submission as `❯ Read the brief at` and keeps the context cell at `0%` until the turn ends, so the echo is the only signal inside the delivery window; `kimi_pane_echoes_pointer` in [fm-spawn.sh](../../../../../bin/fm-spawn.sh) owns the accepted glyphs and the rule that the echo counts only above Kimi's own context cell.
+[Runtime backend verification](../../../../../docs/verification/runtime-backends.md#2026-12-02-kimi-code-cli-28-echoed-pointer-and-wrapped-footer) owns the 2.8 evidence.
+A fresh worktree may show a trust prompt, including the project-titled dialog introduced in Kimi 2.9.
+Firstmate answers live and never pre-registers trust in `config.toml`.
+Before sending Enter, spawn requires a complete, recognized layout with both navigation hints and the affirmative option selected.
+The hints can wrap, and the legacy option description can wrap between the choices.
+[The trust predicates](../../../../../bin/fm-kimi-trust-lib.sh) own the exact title and option pairings.
+A prompt announcing project MCP servers receives no key because Enter starts those servers before login and folder trust does not cover them.
+The refusal names the reason, and the prompt's `Config:` line identifies the file from which to remove the project servers.
+A paged disclosure receives no key because an announcement can be on a hidden page.
+A prompt collapsed for a short terminal lacks the complete layout and blocks readiness.
 Kimi 2.3.0 reads a root `.mcp.json` at the git worktree root as a project MCP declaration in addition to `.kimi-code/mcp.json`, while its documentation names only the latter; the prompt names whichever file declared the servers on its `Config:` line, which is why the refusal reads the prompt rather than any file.
 Every trust predicate reads `fm_backend_visible_capture` - the viewport with no scrollback - never the 120-line history read the delivery gate uses: the dialog is a TUI frame, and a history-backed capture would keep reporting it after Kimi redrew past it, storming Enter into a live composer and then failing an already trusted spawn.
 `FM_BACKEND_VISIBLE_CAPTURE` in `bin/fm-backend.sh` is the authoritative capability list; [`docs/rex-backend.md`](../../../../../docs/rex-backend.md#current-operation-and-safety) explains Rex's derived viewport.
@@ -36,7 +47,10 @@ Trust is accepted only after a later viewport capture proves that the dialog cle
 Before cleanup can close the pane, a readiness refusal attempts to save evidence at the path named in its failure detail; if that write fails, the detail reports the failure.
 `kimi_ready_refusal` in [fm-spawn.sh](../../../../../bin/fm-spawn.sh) owns that record's format.
 Start a readiness diagnosis from the saved capture, when available, and compare it against the predicate in the Firstmate code root that actually ran the spawn; a secondmate home may run a different revision.
-Any single marker of the dialog on that visible pane - `Trust this folder`, `Trust and continue`, or the negative `Don't trust` option - withholds the ready verdict, because a capture caught mid-redraw and a capture that has painted only the box title both miss the complete dialog while the banner above it would otherwise read as ready. The banner also prints before the dialog paints at all, which no single capture can distinguish from a ready pane, so the verdict additionally requires two consecutive captures that are each ready and free of dialog text; a capture that is not ready, and a blank one, restarts that count, which is what keeps the pre-banner boot captures and redraw frames from spending it.
+A trust marker in the visible pane withholds readiness even if the welcome banner is already visible.
+In particular, a standalone `Trust this project?` title blocks readiness during redraws, while that phrase embedded in a launch path does not count as a marker.
+The banner can appear before the dialog paints, so readiness requires two consecutive ready captures free of trust markers.
+A blank or otherwise unready capture restarts the count.
 `spawn_gate_endpoint_cleanup` in [fm-spawn.sh](../../../../../bin/fm-spawn.sh) owns failed-gate endpoint cleanup and provisional-record retention.
 This launch-then-send shape is mandatory because Kimi rejects positional instructions as an unknown command.
 The path must be absolute because the instructions live outside the task worktree and Kimi reads them there without `--add-dir`.
