@@ -126,6 +126,10 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-procevent-quota.sh`  | Wake Firstmate when tracked quota drops below a threshold, is exhausted, or cannot be polled |
 | `fm-procevent-factory.sh` | Optional Mastra Factory (`@mastra/factory`) adapter: wake Firstmate once per new automation-failed item, and preflight whether a project's run sessions would get a usable model |
 | `fm-procevent-when.sh`   | Fire a trust-bound deterministic action at most once when its registered condition holds, then wake with the outcome |
+| `fm-board.sh`            | Direct Vercel Board adapter: preflight, channels, read, wait, and attributed post/reply/edit/label over a stub-able board CLI |
+| `fm-dispatch-record.sh`  | One shared-board thread per worker spawn or captain-order send, with idempotent resend, worker-relaunch supersede, stale completion, and an hourly stuck check |
+| `fm-board-lib.sh`        | Shared config/board validation, board CLI resolution, and safe invocation helpers for the board adapters |
+| `fm-procevent-board.sh`  | Optional Vercel Board process-event adapter: capture matching events on a watched channel or thread ([setup](configuration.md#process-to-event-sources-stateprocevent)) |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
 | `fm-watch-checkpoint.sh` | Run one bounded foreground watcher checkpoint for Codex-style supervision            |
@@ -139,7 +143,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-afk-preallow.sh`     | Own the away-mode pre-allow list: derive candidate Bash entries from recorded permission dialogs, write the owner's review page, record the approval bound to that exact list, and print approved entries |
 | `fm-supervisor-target-lib.sh` | Resolve the shared supervisor target and backend for the daemon and launcher       |
 | `fm-supervise-daemon.sh` | Presence-gated away-mode sub-supervisor: self-handle routine wakes, guard injection by the detected primary harness, escalate batched digests, alert on failed delivery |
-| `fm-agent-kit-pin.sh`    | Prove the vendored Cursor agent-kit bin files match the sha256 pin in `.cursor/agent-kit.md` |
+| `fm-agent-kit-pin.sh`    | Prove the vendored Cursor agent-kit bin files match the sha256 pin and proof-gate version floor (`0.1.155+`) in `.cursor/agent-kit.md`, and optionally fail on divergence from a configured proof-gate `ak-gate.mjs` |
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-nm-run-lib.sh`       | Single owner of shared no-mistakes run-attribution primitives and rules             |
 | `fm-pipeline-spend.sh`   | Attribute a task's no-mistakes pipeline spend to the task and keep it in the private spend ledger |
@@ -157,6 +161,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-quota-choose.sh`     | Choose the first candidate with known positive quota from an ordered harness:model list |
 | `fm-quota-reroute.sh`    | Name a quota-reroute pick for a usage-limited worker and check Claude-specific tooling |
 | `fm-quota-guard.sh`      | Check supervisor pools from one TOON snapshot with bounded history, or run the watchdog's account-aware night-window checks |
+| `fm-quota-alloc.sh`      | Recommend-only quota setup lines per seat from one snapshot, silent when config/quota-alloc.json is absent |
 | `fm-vendor-auth-probe.sh`| Run one hard-bounded, non-destructive authentication probe of a named vendor CLI and report the fact |
 | `fm-wake-drain.sh`       | Present and acknowledge the current actor's claimed wake rows alongside status, outcome-backstop, decision, divergence, supervision-host outcome, recovery, and supervision checks |
 | `fm-wake-grant.sh`       | Serialize Pi supervision-branch wake-row claim activation, publication, release, and deactivation |
@@ -206,6 +211,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-host-cleanup.sh`     | Report free disk and worktree sizes, delete only whole old allowlisted cache and old log entries, and render the 6-hour LaunchAgent that runs this periodic host disk hygiene with its log |
 | `fm-host-audit.sh`       | Read-only host audit: report disk, growth, load, memory, processes, working copies, and stale owner claims, append a heartbeat, and wake or order on crossed levels |
 | `fm-compact-point-lib.sh` | Compute a Claude session's percent left before auto-compact, shared by the handoff trigger and the context-burn recorder |
+| `fm-warm-compact.sh` | Check or dry-run idle Claude warm-cache compaction; today no production caller runs it as lock owner; `--host engine` is check-only ([configuration](configuration.md#warm-cache-compaction-configwarm-compact)) |
+| `fm-warm-compact-lib.sh` | Idle due/not-due/blocked decision and Claude `/compact` submit for warm-cache compaction |
 | `fm-pstack-verify-hook.sh` | Inject four pstack verification principles; the script header owns the triggers and host emit schema |
 | `fm-handoff-trigger.sh` | Claude hook that tells a primary session once per context cycle, when context left before auto-compact reaches the threshold, to capture its open work before auto-compaction or, at the drift cap, to hand off to a fresh session, and enforces the captain-order and successor restart gates when that session stops |
 | `fm-handoff-launch.sh` | Launch a handing-off primary's successor in a fresh terminal on the home's Orca or tmux backend, optionally on Codex, agy, or another signed-in Claude account, after checking the successor's quota; wait for its verified acknowledgement and lock transfer, and record the completed successor for the restart gate |
@@ -229,6 +236,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-review-check.sh`    | Record a forge=external task's validated `review=` and `review_head=` without arming a merge watch ([design](external-review-forge.md)) |
 | `fm-external-review-lib.sh` | Shared readers for the forge=external review tool adapter, ready-URL pattern, backup remote, and remote URLs |
 | `fm-pr-merge.sh`         | Record PR metadata, merge a task's canonical full GitHub, GitLab, or Forgejo URL, refuse a Gerrit change because firstmate never submits one, then refuse an outcome it cannot prove landed or queued |
+| `fm-merge-gate.sh`       | Dormant, fail-closed bug-bot merge entrypoint: validates private `config/merge-gate.json`, kill switch, PR diff/size/SQL policy, no-mistakes pipeline readiness, optional AgentKit `verification_proof` (runner attestation and/or `ak-gate.mjs check --evidence`), and two-model merge review before delegating to `fm-pr-merge.sh` |
+| `fm-merge-gate-preconditions.sh` | Shared mutable-evidence and verification-proof pre-submission checks sourced by both `fm-merge-gate.sh` and `fm-pr-merge.sh` |
 | `fm-merge-review.sh`     | Run the two-model merge review at one exact head in a background worker, carry its findings across review rounds, and print the one verdict line a supervisor and `fm-pr-merge.sh` read |
 | `fm-self-land.sh`        | Opt-in: let a lane owner land its own approved pull request through `fm-pr-merge.sh`, only for a repository `config/self-land` names, with no waiver option (see [configuration.md](configuration.md#self-landing-configself-land)) |
 | `fm-pr-state.sh`         | Read-only: print one line per GitHub pull-request blocker it can see, reporting on checks that have reported rather than verdicting merge-readiness |

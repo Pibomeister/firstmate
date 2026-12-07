@@ -396,15 +396,86 @@ cycle_mark_predecessor_successor() {
   fm_lock_release "$CYCLE_LOG_LOCK"
 }
 
+watcher_pid_is_home_watcher() {
+  local pid=$1 proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc} args token env_lines live_home live_state live_root
+  if [ -r "$proc_root/$pid/cmdline" ]; then
+    args=$(tr '\000' ' ' < "$proc_root/$pid/cmdline" 2>/dev/null) || return 1
+    [ -r "$proc_root/$pid/environ" ] || return 1
+    env_lines=$(tr '\000' '\n' < "$proc_root/$pid/environ" 2>/dev/null) || return 1
+    live_home=$(printf '%s\n' "$env_lines" | sed -n 's/^FM_HOME=//p')
+    live_root=$(printf '%s\n' "$env_lines" | sed -n 's/^FM_ROOT_OVERRIDE=//p')
+    live_state=$(printf '%s\n' "$env_lines" | sed -n 's/^FM_STATE_OVERRIDE=//p')
+    live_home=${live_home:-${live_root:-$FM_WAKE_DEFAULT_ROOT}}
+    live_state=${live_state:-$live_home/state}
+    [ "$live_home" = "$FM_HOME" ] && [ "$live_state" = "$STATE" ] || return 1
+  elif [ "$_FM_UNAME" = Darwin ]; then
+    args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || return 1
+  else
+    return 1
+  fi
+  [ -n "$args" ] || return 1
+  for token in $args; do
+    [ "$token" = "$WATCH" ] && return 0
+  done
+  return 1
+}
+
+EMPTY_IDENTITY_REPLACED_PID=
+# Recovery and startup identity publication share the steal mutex. Without it,
+# an arm could clear a holder whose identity became valid after its first read.
+# The held helper binds an empty record to the lock owner's pid-start before
+# trusting the command path (shared by homes on macOS); /proc also proves the
+# effective home/state, including defaults. Capture identity before that proof
+# and recheck it before stopping, then recheck the lock generation after marker
+# publication so neither PID reuse nor a successor authorizes stale cleanup.
 clear_stale_recorded_watcher_lock() {
-  local lock_home lock_path lock_identity
+  local rc
+  EMPTY_IDENTITY_REPLACED_PID=
+  fm_lock_acquire_wait_max "$WATCH_LOCK.steal" "$CONFIRM_TIMEOUT" || return 1
+  clear_stale_recorded_watcher_lock_held
+  rc=$?
+  fm_lock_release "$WATCH_LOCK.steal"
+  return "$rc"
+}
+
+clear_stale_recorded_watcher_lock_held() {
+  local lock_home lock_path lock_identity lock_pid current_identity lock_start owner
+  owner=$(fm_lock_link_owner "$WATCH_LOCK" 2>/dev/null || true)
   lock_home=$(cat "$WATCH_LOCK/fm-home" 2>/dev/null || true)
   lock_path=$(cat "$WATCH_LOCK/watcher-path" 2>/dev/null || true)
   lock_identity=$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)
+  lock_pid=$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)
+  lock_start=$(cat "$WATCH_LOCK/pid-start" 2>/dev/null || true)
   [ "$lock_home" = "$FM_HOME" ] || return 0
   [ "$lock_path" = "$WATCH" ] || return 0
-  [ -n "$lock_identity" ] || return 0
-  fm_recovery_transition "$STATE/.watcher-down" clear-stale-lock "$WATCH_LOCK" downtime
+  if [ -n "$lock_identity" ]; then
+    fm_lock_holder_alive "$WATCH_LOCK" "$lock_pid" && return 0
+  else
+    case "$lock_pid" in ''|*[!0-9]*) return 0 ;; esac
+    fm_pid_alive "$lock_pid" || return 0
+    [ -n "$owner" ] && [ -n "$lock_start" ] || return 1
+    current_identity=$(fm_pid_identity "$lock_pid" 2>/dev/null) || return 1
+    [ -n "$current_identity" ] || return 1
+    [ "$(fm_pid_start_time "$lock_pid" 2>/dev/null)" = "$lock_start" ] || return 1
+    watcher_pid_is_home_watcher "$lock_pid" || return 1
+    fm_lock_points_to_owner "$WATCH_LOCK" "$owner" || return 0
+    [ -z "$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)" ] || return 0
+    [ "$(fm_pid_identity "$lock_pid" 2>/dev/null)" = "$current_identity" ] || return 1
+    fm_watcher_stop_tree "$lock_pid" "$current_identity" 5 || true
+    fm_pid_alive "$lock_pid" && return 1
+    EMPTY_IDENTITY_REPLACED_PID=$lock_pid
+  fi
+  fm_recovery_transition "$STATE/.watcher-down" publish downtime || return 1
+  if [ -n "$owner" ]; then
+    fm_lock_points_to_owner "$WATCH_LOCK" "$owner" || return 0
+  else
+    [ ! -L "$WATCH_LOCK" ] || return 0
+  fi
+  [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "$lock_pid" ] || return 0
+  [ "$(cat "$WATCH_LOCK/pid-start" 2>/dev/null || true)" = "$lock_start" ] || return 0
+  [ "$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)" = "$lock_identity" ] || return 0
+  fm_lock_holder_alive "$WATCH_LOCK" "$lock_pid" && return 0
+  fm_lock_remove_path "$WATCH_LOCK"
 }
 
 # A watcher is "healthy" iff the lock names a live process that is genuinely THIS
@@ -805,6 +876,15 @@ if [ "$mode" = detach-hold ]; then
     report_attached
     exit 0
   fi
+  # The empty-identity recovery the plain arm path below performs: a detached
+  # hold started over that lock would only be refused by its live holder.
+  if [ -e "$WATCH_LOCK/pid" ] \
+    && [ -z "$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)" ]; then
+    if ! clear_stale_recorded_watcher_lock; then
+      echo "watcher: FAILED - empty-identity watcher lock could not be recovered safely"
+      exit 1
+    fi
+  fi
   FM_WATCH_GROK_CONTINUITY=1
   export FM_WATCH_GROK_CONTINUITY
   if start_grok_continuity_successor; then
@@ -841,23 +921,31 @@ stop_home_watcher() {
     fi
     return 0
   fi
-  if fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
-    identity=$FM_WATCHER_MATCHED_IDENTITY
-    fm_watcher_stop_tree "$lock_pid" "$identity" 5 || true
-    STOPPED_PID=$lock_pid
-    if ! fm_pid_alive "$lock_pid"; then
-      watcher_cleanup_complete "$lock_pid" "$identity" || rc=1
-      if [ "$mode" = stop ] || [ "$rc" -ne 0 ]; then
-        cycle_begin "$lock_pid" attached "$identity"
-        consume_cycle_delivery || true
-      fi
-      [ "$mode" != stop ] || return "$rc"
+  if ! fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME"; then
+    if ! clear_stale_recorded_watcher_lock; then
+      echo "watcher: FAILED - stale watcher recovery state could not be persisted" >&2
+      return 1
+    fi
+    if [ -n "$EMPTY_IDENTITY_REPLACED_PID" ]; then
+      STOPPED_PID=$EMPTY_IDENTITY_REPLACED_PID
       return 0
     fi
-  elif ! clear_stale_recorded_watcher_lock; then
-    echo "watcher: FAILED - stale watcher recovery state could not be persisted" >&2
+    fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$lock_pid" "$FM_HOME" || return 0
+  fi
+  identity=$FM_WATCHER_MATCHED_IDENTITY
+  fm_watcher_stop_tree "$lock_pid" "$identity" 5 || true
+  STOPPED_PID=$lock_pid
+  if fm_pid_alive "$lock_pid"; then
+    echo "watcher: FAILED - pid=$lock_pid did not stop"
     return 1
   fi
+  watcher_cleanup_complete "$lock_pid" "$identity" || rc=1
+  if [ "$mode" = stop ] || [ "$rc" -ne 0 ]; then
+    cycle_begin "$lock_pid" attached "$identity"
+    consume_cycle_delivery || true
+  fi
+  [ "$mode" != stop ] || return "$rc"
+  return 0
 }
 
 if [ "$mode" = restart ]; then
@@ -947,6 +1035,17 @@ if [ "$mode" = arm ] && healthy_watcher; then
   report_attached
   attach_and_wait "$HEALTHY_PID"
   exit $?
+fi
+
+# An empty pid-identity fails health checks but pid-liveness keeps a fresh child
+# out. Use the shared recovery boundary before launching another child; it also
+# preserves a holder that completes identity publication during this race.
+if [ "$mode" = arm ] && [ -e "$WATCH_LOCK/pid" ] \
+  && [ -z "$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)" ]; then
+  if ! clear_stale_recorded_watcher_lock; then
+    echo "watcher: FAILED - empty-identity watcher lock could not be recovered safely"
+    exit 1
+  fi
 fi
 
 # Start a watcher as a tracked child and confirm it before settling in. The child

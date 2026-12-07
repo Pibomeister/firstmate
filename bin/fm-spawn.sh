@@ -867,6 +867,14 @@
 # success line and state/<id>.meta omit them.
 # Every fresh spawn or relaunch records a new spawn_gen= incarnation token so durable
 # consumers can distinguish a replacement worker that reuses the same task id.
+# When config/board has the exact line dispatch-record=on, a successful spawn
+# writes one dispatch record on the shared board (`bin/fm-dispatch-record.sh`)
+# whose id is that spawn_gen; a relaunch supersedes the previous live attempt.
+# Each board call is bounded inside that CLI; a post that lands and a later
+# edit that times out is a partial write, not a missing one. Absent that key,
+# or any other value, spawn is unchanged and does not read the board profile.
+# A configured board that cannot be written is reported and never guessed;
+# launch still succeeds.
 # When the home session's frozen trace-context decision is enabled (see
 # docs/configuration.md and bin/fm-trace-context-lib.sh), the meta also records
 # one W3C traceparent= carrier, the same value injected into the pane as
@@ -6830,7 +6838,7 @@ kimi_ready_refusal() { # <missing-lines> <last-pane> <last-poll> <polls> <max> <
 kimi_wait_for_ready() {
   local pane capture_rc i=0 max=${FM_KIMI_READY_POLLS:-60} interval=${FM_KIMI_POLL_INTERVAL:-0.5}
   local trust_enters=0 trust_seen=0 trust_still_visible=0 trust_markers_pending=0
-  local ready_captures=0 last_pane='' last_poll=0 missing
+  local ready_captures=0 last_pane='' last_poll=0 missing trust_title=''
   local ready_signal="verified ready signal: the 'Welcome to Kimi Code!' banner or an empty composer on two consecutive captures free of trust dialog text"
   KIMI_READY_FAILURE_DETAIL='kimi did not show a verified ready signal before brief delivery'
   while [ "$i" -lt "$max" ]; do
@@ -6867,8 +6875,7 @@ kimi_wait_for_ready() {
       trust_still_visible=1
       trust_markers_pending=0
       ready_captures=0
-      trust_affirmative=$KIMI_TRUST_AFFIRMATIVE
-      trust_negative=$KIMI_TRUST_NEGATIVE
+      trust_title=$KIMI_TRUST_TITLE
       # Kimi swallows keypresses during its startup window - the same hazard
       # FM_KIMI_SUBMIT_RETRIES covers for the brief pointer - so the
       # affirmative selection is re-sent on every poll the complete dialog is
@@ -6904,23 +6911,49 @@ kimi_wait_for_ready() {
   done
   missing=$ready_signal
   if [ "$trust_still_visible" -eq 1 ]; then
-    KIMI_READY_FAILURE_DETAIL="kimi trust dialog did not clear after submitting the affirmative selection on $trust_enters poll(s); saw 'Trust this folder?', the navigation hint, a selected affirmative option, and a negative option"
+    KIMI_READY_FAILURE_DETAIL="kimi trust dialog did not clear after submitting the affirmative selection on $trust_enters poll(s); saw '$trust_title', the navigation hint, a selected affirmative option, and a negative option"
     missing="trust dialog dismissal after $trust_enters Enter key(s)"
   elif [ "$trust_seen" -eq 1 ]; then
-    KIMI_READY_FAILURE_DETAIL="kimi trust dialog was answered but the pane never advanced to a verified ready signal; saw 'Trust this folder?', the navigation hint, a selected affirmative option, and a negative option"
+    KIMI_READY_FAILURE_DETAIL="kimi trust dialog was answered but the pane never advanced to a verified ready signal; saw '$trust_title', the navigation hint, a selected affirmative option, and a negative option"
   elif [ "$trust_markers_pending" -eq 1 ]; then
     missing=$(kimi_trust_dialog_missing "$last_pane")
+    missing=${missing:-matching title, navigation hint, and options in a single dialog}
     KIMI_READY_FAILURE_DETAIL="kimi did not show a verified ready signal before brief delivery; trust dialog text stayed on screen without the complete dialog (missing: ${missing//$'\n'/; }), so the pane was never safe to answer or to treat as ready"
   fi
   kimi_ready_refusal "$missing" "$last_pane" "$last_poll" "$i" "$max" "$trust_enters"
   return 1
 }
 
+# Kimi echoes a submitted message as a transcript row opening with its user
+# glyph: `✨` (U+2728) before 2.8 and `❯` (U+276F) on 2.8.1. `✦` (U+2726),
+# which 2.8 draws on its notices, is accepted as well; it is safe because a
+# notice row never continues with the pointer text. The context cell
+# stays at 0% until the whole turn ends, so on 2.8 the echo is the only
+# signal inside the delivery window. A pane whose agent exited to a shell
+# with a `❯` prompt shows the pointer the same way, and the shared classifier
+# reads that prompt as an empty composer, so the echo counts only above a row
+# that is Kimi's own anchored context cell (FM_COMPOSER_KIMI_CONTEXT_RE_DEFAULT
+# in bin/fm-composer-lib.sh), which a dead shell never draws below it.
+kimi_pane_echoes_pointer() { # <plain-pane-capture>
+  local line echoed=0 echo_re ctx_re=${FM_COMPOSER_KIMI_CONTEXT_RE:-${FM_COMPOSER_KIMI_CONTEXT_RE_DEFAULT:-}}
+  echo_re='^[[:space:]]*(✨|✦|❯)[[:space:]]+Read the brief at'
+  [ -n "$ctx_re" ] || return 1
+  while IFS= read -r line; do
+    if [[ $line =~ $echo_re ]]; then
+      echoed=1
+    elif [ "$echoed" -eq 1 ] && [[ $line =~ $ctx_re ]]; then
+      return 0
+    fi
+  done <<EOF
+$1
+EOF
+  return 1
+}
+
 kimi_delivery_is_confirmed() { # <plain-pane-capture>
   local pane=$1
   kimi_composer_is_empty || return 1
-  if { printf '%s\n' "$pane" | grep -Fq '✨' &&
-    printf '%s\n' "$pane" | grep -Fq 'Read the brief at'; } ||
+  if kimi_pane_echoes_pointer "$pane" ||
     printf '%s\n' "$pane" |
     grep -qiE 'context:[[:space:]]*(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*([.][0-9]+)?)[[:space:]]*%'; then
     return 0
@@ -6930,11 +6963,17 @@ kimi_delivery_is_confirmed() { # <plain-pane-capture>
 
 kimi_wait_for_delivery() {
   local pane i=0 max=${FM_KIMI_DELIVERY_POLLS:-40} interval=${FM_KIMI_POLL_INTERVAL:-0.5}
-  while [ "$i" -lt "$max" ]; do
+  # Capture and composer classification spend the same 20-second acceptance
+  # window as polling sleeps. A slow backend must never confirm late evidence.
+  local deadline=$((SECONDS + 20))
+  while [ "$i" -lt "$max" ] && [ "$SECONDS" -lt "$deadline" ]; do
     pane=$(kimi_capture)
-    kimi_delivery_is_confirmed "$pane" && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    if kimi_delivery_is_confirmed "$pane" && [ "$SECONDS" -lt "$deadline" ]; then
+      return 0
+    fi
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || [ "$SECONDS" -ge "$deadline" ] || sleep "$interval"
   done
   return 1
 }
@@ -10126,6 +10165,27 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+# Shared board dispatch record (bin/fm-dispatch-record.sh). Opt-in with the
+# exact line dispatch-record=on in config/board; any other value or a missing
+# key changes nothing. A configured board that cannot be written is reported
+# and never guessed; launch still succeeds. Each board call is bounded inside
+# the CLI so a post-then-edit cannot be killed as "not written".
+# shellcheck source=bin/fm-board-lib.sh
+. "$SCRIPT_DIR/fm-board-lib.sh"
+if fm_board_dispatch_record_on; then
+  board_account=-
+  if [ -n "${WORKER_ACCOUNT_DECLARED:-}" ]; then
+    board_account=${WORKER_ACCOUNT_DECLARED##*/}
+    [ -n "$board_account" ] || board_account=-
+  fi
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
+    bash "$SCRIPT_DIR/fm-dispatch-record.sh" send \
+      --dispatch-id "$SPAWN_GEN" --task "$ID" --target worker \
+      --worker "$HARNESS" --model "${MODEL:-default}" \
+      --account "$board_account" \
+      --artifact "data/$ID/brief.md" >/dev/null \
+    || echo "error: dispatch record for $ID was not written on the board" >&2
+fi
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
