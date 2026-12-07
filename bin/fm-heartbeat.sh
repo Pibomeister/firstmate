@@ -395,7 +395,7 @@ heartbeat_transcript_metrics() {  # <transcript>
   tail -n 400 "$transcript" 2>/dev/null | jq -Rrs '
     (rtrimstr("\n") | split("\n")) as $lines
     | ($lines[-200:] | map(try fromjson catch empty | select(type == "object")
-        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp | type) == "string") and (.timestamp != "") and ((.timestamp | test("[\\u0000-\\u001f]")) | not))
+        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp | type) == "string") and (.timestamp != "") and ((.timestamp | test("[[:cntrl:]]")) | not))
         | .timestamp) | last // "") as $ts
     | ($ts | if . == "" then ""
         else ((sub("\\.[^Z]*Z$"; "Z") | (try fromdateiso8601 catch "")) | tostring) end) as $epoch
@@ -1071,7 +1071,8 @@ heartbeat_preload_nm_batch() {
           ''|*[!0-9]*) ;;
           *)
             _p_now=${EPOCHSECONDS:-$(date +%s)}
-            _p_ttl=${FM_NM_SNAPSHOT_TTL%%.*}
+            _p_ttl=${FM_NM_SNAPSHOT_TTL:-15}
+            _p_ttl=${_p_ttl%%.*}
             case "$_p_ttl" in ''|*[!0-9]*) _p_ttl=0 ;; esac
             _p_age=$(( _p_now - 10#$_p_at ))
             if [ "$_p_age" -ge -60 ] && [ "$_p_age" -le "$_p_ttl" ]; then

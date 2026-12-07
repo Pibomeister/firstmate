@@ -784,6 +784,8 @@ def read_ci_log_marker(run: dict, db_real: str) -> str:
     if not run:
         return ""
     for path in ci_log_candidates(run, db_real):
+        if "\x00" in path:
+            return ""
         if not os.path.lexists(path):
             continue
         fd, st = _open_confined_ci_log(path, db_real)
@@ -796,7 +798,10 @@ def read_ci_log_marker(run: dict, db_real: str) -> str:
             last_match = ""
             total = 0
             with os.fdopen(fd, "rb") as fh:
-                for raw_ln in fh:
+                while True:
+                    raw_ln = fh.readline(MAX_CI_LOG_MARKER_BYTES - total + 1)
+                    if not raw_ln:
+                        break
                     total += len(raw_ln)
                     if total > MAX_CI_LOG_MARKER_BYTES:
                         return ""
@@ -814,6 +819,8 @@ def read_ci_log_full(run: dict, db_real: str):
     if not run:
         return None
     for path in ci_log_candidates(run, db_real):
+        if "\x00" in path:
+            return None
         if not os.path.lexists(path):
             continue
         fd, st = _open_confined_ci_log(path, db_real)

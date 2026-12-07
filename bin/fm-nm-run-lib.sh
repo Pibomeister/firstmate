@@ -1004,7 +1004,8 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
             ''|*[!0-9]*) pre_fresh=0 ;;
             *)
               pre_now=${EPOCHSECONDS:-$(date +%s)}
-              pre_ttl=${FM_NM_SNAPSHOT_TTL%%.*}
+              pre_ttl=${FM_NM_SNAPSHOT_TTL:-5}
+              pre_ttl=${pre_ttl%%.*}
               case "$pre_ttl" in ''|*[!0-9]*) pre_ttl=0 ;; esac
               pre_age=$(( pre_now - 10#$pre_at ))
               if [ "$pre_age" -lt -60 ] || [ "$pre_age" -gt "$pre_ttl" ]; then
