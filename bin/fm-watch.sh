@@ -3926,8 +3926,8 @@ away_decision_retry_page() {  # <claim-file> <now-epoch>
       print task[k] FS key[k] FS opened[k] FS status[k] FS stamp[k] }
   ' "$file") || return 1
   while IFS=$'\t' read -r task key opened _ last; do
-    watch_record_progress_beat
     [ -n "$task" ] || continue
+    watch_record_progress_beat
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
     [ "$now" -ge "$last" ] && [ "$((now - last))" -ge 60 ] || continue
     open=$(status_open_decisions_incremental "$STATE/$task.status" '' timed) || return 1
@@ -4044,7 +4044,8 @@ EOF
   page_state=${page_result#page: }
   case "$page_state" in sent|failed|pending) ;; *) page_state=pending ;; esac
   printf '%s\t%s\t%s\t%s\tpage-%s\t%s\n' \
-    "$due_task" "$due_key" "$due_opened" "$confirmed" "$page_state" "$now" >> "$claim_file"
+    "$due_task" "$due_key" "$due_opened" "$confirmed" "$page_state" "$now" >> "$claim_file" || return 1
+  watch_record_progress_beat
 }
 
 # Away gate council trigger. While an away record exists and the home-local
@@ -4150,8 +4151,8 @@ gate_council_surface() {  # <claims-file> <now>
   rows=$(awk -F '\t' '{ k=$1 FS $2 FS $3; row[k]=$0; if (!(k in seen)) { seen[k]=1; order[++n]=k } }
     END { for (i = 1; i <= n; i++) { split(row[order[i]], f, FS); if (f[4] == "running") print row[order[i]] } }' "$file") || return 1
   while IFS=$'\t' read -r task key opened state stamp dir; do
-    watch_record_progress_beat
     [ -n "$task" ] && [ -n "$dir" ] || continue
+    watch_record_progress_beat
     case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
     if [ -f "$dir/exit" ]; then
       code=$(head -n 1 "$dir/exit" 2>/dev/null | tr -cd '0-9')
@@ -4771,11 +4772,38 @@ procevent_surface_after_output() {
   return "$status"
 }
 
+# Verify this process still owns the home's singleton watcher lock before
+# refreshing shared liveness/stage files mid-cycle. Live watchers must match
+# $WATCH_LOCK/pid == $WATCHER_PID; sourced callers/tests without WATCHER_PID
+# refuse if another process holds a live lock file at $STATE/.watch.lock/pid.
+watch_owns_singleton_lock() {
+  local lock_dir="${WATCH_LOCK:-$STATE/.watch.lock}" lock_pid_file owner=''
+  lock_pid_file="$lock_dir/pid"
+  if [ -n "${WATCHER_PID:-}" ]; then
+    [ -f "$lock_pid_file" ] && [ ! -L "$lock_pid_file" ] || return 1
+    owner=$(cat "$lock_pid_file" 2>/dev/null || true)
+    [ "$owner" = "$WATCHER_PID" ]
+    return $?
+  fi
+  if [ -e "$lock_pid_file" ] || [ -L "$lock_pid_file" ]; then
+    [ -f "$lock_pid_file" ] && [ ! -L "$lock_pid_file" ] || return 1
+    owner=$(cat "$lock_pid_file" 2>/dev/null || true)
+    [ "$owner" = "$$" ]
+    return $?
+  fi
+  return 0
+}
+
 # Call only after scan pre-checks, a prior record, or the scan itself returns;
 # a blocked fold, page, or capture must not refresh its own liveness evidence.
 # docs/turnend-guard.md "Guard grace and the poll cadence" owns the contract.
+# Never follows symlinks, never beats for a superseded watcher, and never
+# aborts the caller on a beacon write failure.
 watch_record_progress_beat() {
-  touch "$STATE/.last-watcher-beat"
+  local beat="$STATE/.last-watcher-beat"
+  watch_owns_singleton_lock || return 0
+  [ ! -L "$beat" ] && [ ! -d "$beat" ] || return 0
+  touch -- "$beat" 2>/dev/null || return 0
 }
 
 # watch_stage <name>: record which part of its poll this watcher is in, as one
@@ -4783,10 +4811,12 @@ watch_record_progress_beat() {
 # watcher-down banner can name where a stalled watcher stopped (bin/fm-guard.sh).
 # Publish by rename so concurrent readers always see a complete record.
 watch_stage() {  # <name>
-  local now tmp
+  local now tmp stage_file="$STATE/.watcher-stage"
+  watch_owns_singleton_lock || return 0
+  [ ! -L "$stage_file" ] && [ ! -d "$stage_file" ] || return 0
   fm_watch_now now
   tmp=$(mktemp "$STATE/.watcher-stage-XXXXXX" 2>/dev/null) || return 0
-  if ! { printf '%s\t%s\t%s\n' "$$" "$now" "$1" > "$tmp" && mv -f -- "$tmp" "$STATE/.watcher-stage"; } 2>/dev/null; then
+  if ! { printf '%s\t%s\t%s\n' "${WATCHER_PID:-$$}" "$now" "$1" > "$tmp" && mv -f -- "$tmp" "$stage_file"; } 2>/dev/null; then
     rm -f -- "$tmp" 2>/dev/null || true
   fi
 }
@@ -6070,7 +6100,7 @@ while :; do
 
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
-  touch "$STATE/.last-watcher-beat"
+  watch_record_progress_beat
 
   captain_provider_failover_check || true
 

@@ -646,6 +646,7 @@ test_gate_council_status_read_failure_keeps_ruling() {
 }
 
 test_away_age_scan_refreshes_beacon() {
+  local age
   reset_case
   printf 'needs-decision [at=1000] [key=api]: choose\n' > "$STATE/worker.status"
   printf 'working [at=1001]: busy\n' > "$STATE/idle.status"
@@ -662,7 +663,7 @@ test_away_age_scan_refreshes_beacon() {
 }
 
 test_away_gate_council_scan_refreshes_beacon() {
-  local dir="$FM_HOME/data/worker/gate-council-nm-r1-review-1000"
+  local dir="$FM_HOME/data/worker/gate-council-nm-r1-review-1000" age
   gate_council_setup
   FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
   touch "$STATE/.last-watcher-beat"
@@ -815,7 +816,7 @@ test_real_watcher_records_truthful_away_stage() {
   }
   # The page is still in flight inside the away decision scan, so the recorded
   # stage must name that scan, not the stall-watch tick that precedes it.
-  stage_line=$(cat "$dir/state/.watcher-stage" 2>/dev/null)
+  stage_line=$(cat "$dir/state/.watcher-stage" 2>/dev/null || true)
   stage=${stage_line##*$'\t'}
   [ "$stage" = away-decision-age ] \
     || fail "the overdue-decision page ran under stage '${stage:-none}' instead of away-decision-age"
@@ -837,19 +838,59 @@ test_away_page_in_flight_does_not_beat_beacon() {
   tick_pid=$!
   while [ "$i" -lt 200 ] && [ ! -e "$marker" ]; do sleep 0.1; i=$((i + 1)); done
   [ -e "$marker" ] || {
+    kill "$tick_pid" 2>/dev/null || true
     wait "$tick_pid" 2>/dev/null || true
     fail 'the away decision scan never reached its captain page'
   }
   before=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
   sleep 3
   during=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
-  [ "$before" = "$during" ] \
-    || fail 'the liveness beacon was refreshed while the captain page was still in flight'
+  if [ "$before" != "$during" ]; then
+    kill "$tick_pid" 2>/dev/null || true
+    wait "$tick_pid" 2>/dev/null || true
+    fail 'the liveness beacon was refreshed while the captain page was still in flight'
+  fi
   wait "$tick_pid" || fail 'the away decision scan failed after its captain page completed'
   unset FM_AWAY_DECISION_OVERDUE_SECS FM_WEDGE_ALARM_CHANNEL
   grep -F $'worker\tapi\t1000\t' "$STATE/.away-decision-age-claims" 2>/dev/null | grep -qF page-sent \
     || fail 'the slow captain page never completed its claim record'
   pass 'a captain page in flight does not refresh the beacon, and its scan still completes'
+}
+
+test_beacon_and_stage_enforce_lock_ownership_and_refuse_symlinks() {
+  local outside="$TMP_ROOT/outside-beacon-target" before after stage_before stage_after
+  reset_case
+  # 1. Superseded watcher (lock pid belongs to another watcher) must neither beat nor clobber stage.
+  mkdir -p "$STATE/.watch.lock"
+  printf '999999\n' > "$STATE/.watch.lock/pid"
+  touch "$STATE/.last-watcher-beat"
+  perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  before=$(perl -e 'print((stat $ARGV[0])[9])' "$STATE/.last-watcher-beat")
+  printf '999999\t1000\tstall-watch\n' > "$STATE/.watcher-stage"
+  stage_before=$(cat "$STATE/.watcher-stage")
+  WATCHER_PID="$$" WATCH_LOCK="$STATE/.watch.lock" watch_record_progress_beat
+  WATCHER_PID="$$" WATCH_LOCK="$STATE/.watch.lock" watch_stage away-decision-age
+  after=$(perl -e 'print((stat $ARGV[0])[9])' "$STATE/.last-watcher-beat")
+  stage_after=$(cat "$STATE/.watcher-stage")
+  [ "$before" = "$after" ] || fail "superseded watcher refreshed foreign beacon ($before -> $after)"
+  [ "$stage_before" = "$stage_after" ] || fail "superseded watcher clobbered foreign stage ($stage_after)"
+
+  # 2. Symlinks at .last-watcher-beat and .watcher-stage are refused without following or failing caller.
+  printf '%s\n' "$$" > "$STATE/.watch.lock/pid"
+  rm -f "$STATE/.last-watcher-beat" "$STATE/.watcher-stage"
+  printf 'orig\n' > "$outside"
+  perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$outside"
+  before=$(perl -e 'print((stat $ARGV[0])[9])' "$outside")
+  ln -s "$outside" "$STATE/.last-watcher-beat"
+  ln -s "$outside" "$STATE/.watcher-stage"
+  WATCHER_PID="$$" WATCH_LOCK="$STATE/.watch.lock" watch_record_progress_beat \
+    || fail 'watch_record_progress_beat exited non-zero on symlinked beacon'
+  WATCHER_PID="$$" WATCH_LOCK="$STATE/.watch.lock" watch_stage away-decision-age \
+    || fail 'watch_stage exited non-zero on symlinked stage'
+  after=$(perl -e 'print((stat $ARGV[0])[9])' "$outside")
+  [ "$before" = "$after" ] || fail "watch_record_progress_beat followed symlink to outside target ($before -> $after)"
+  [ "$(cat "$outside")" = orig ] || fail 'watch_stage overwrote symlink target'
+  pass 'beacon and stage helpers enforce lock ownership and refuse symlinks without failing callers'
 }
 
 test_invalid_gate_council_config_keeps_watcher_running() {
@@ -889,4 +930,5 @@ fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct
   test_away_age_scan_refreshes_beacon test_away_gate_council_scan_refreshes_beacon \
   test_away_scans_refresh_after_final_fold \
   test_away_claim_scans_refresh_between_records test_away_claim_scan_blocked_fold_does_not_beat \
-  test_real_watcher_records_truthful_away_stage test_away_page_in_flight_does_not_beat_beacon
+  test_real_watcher_records_truthful_away_stage test_away_page_in_flight_does_not_beat_beacon \
+  test_beacon_and_stage_enforce_lock_ownership_and_refuse_symlinks
