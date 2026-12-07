@@ -2944,7 +2944,7 @@ if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
   && [ "$JOBS" -gt "$SLOT_JOBS_MAX" ]; then
   log "inside a served test-queue ticket: lowering --jobs $JOBS to $SLOT_JOBS_MAX inner scripts per slot"
   case "$SELECTION_DESC" in
-    *";jobs=$JOBS") SELECTION_DESC="${SELECTION_DESC%;jobs=$JOBS};jobs=$SLOT_JOBS_MAX" ;;
+    *";jobs=$JOBS") SELECTION_DESC="${SELECTION_DESC%;jobs="$JOBS"};jobs=$SLOT_JOBS_MAX" ;;
   esac
   JOBS=$SLOT_JOBS_MAX
 fi

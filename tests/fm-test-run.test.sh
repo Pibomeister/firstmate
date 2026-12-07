@@ -2639,14 +2639,16 @@ test_broad_selections_wait_in_the_machine_wide_queue() {
   qenv=(FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load")
 
   # Occupy the reserved slot so load_ceiling gates the next queued run.
+  # shellcheck disable=SC2016 # positional params expand in the blocker shell.
   queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-queue.sh" run --label "reserved-slot-blocker" -- \
-    bash -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.05; done' _ "$blocker_ready" "$blocker_release" \
+    bash -c 'touch "$1"; n=0; while [ ! -e "$2" ] && [ "$n" -lt 1200 ] && kill -0 "$3" 2>/dev/null; do n=$((n + 1)); sleep 0.05; done' \
+    _ "$blocker_ready" "$blocker_release" "$$" \
     >"$tmp/blocker.out" 2>"$tmp/blocker.err" &
   blocker_pid=$!
   i=0
   until [ -e "$blocker_ready" ]; do
     i=$((i + 1))
-    [ "$i" -lt 150 ] || { kill -TERM "$blocker_pid" 2>/dev/null || true; fail "blocker never took the reserved slot: $(cat "$tmp/blocker.err")"; }
+    [ "$i" -lt 150 ] || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "blocker never took the reserved slot: $(cat "$tmp/blocker.err")"; }
     sleep 0.1
   done
 
@@ -2659,6 +2661,7 @@ test_broad_selections_wait_in_the_machine_wide_queue() {
     && printf '%s\n' "$status_out" | grep -q '^waiting .*label=fm-test-run family=pure-contract-unit;jobs=4$'; do
     i=$((i + 1))
     [ "$i" -lt 150 ] || {
+      : >"$blocker_release"
       kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true
       fail "broad selection never joined the queue: $status_out"
     }
@@ -2666,6 +2669,7 @@ test_broad_selections_wait_in_the_machine_wide_queue() {
   done
   for f in "$probe"/held.*; do
     [ ! -e "$f" ] || {
+      : >"$blocker_release"
       kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true
       fail "a queued broad selection ran a script before it was served"
     }
@@ -2675,29 +2679,29 @@ test_broad_selections_wait_in_the_machine_wide_queue() {
   queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-run.sh" tests/fm-brief.test.sh tests/fm-lint.test.sh \
     >"$tmp/targeted.out" 2>"$tmp/targeted.err" &
   queue_fixture_wait $! "a targeted selection behind a waiting broad suite" \
-    || { kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true; fail "targeted fixture run failed: $(cat "$tmp/targeted.err")"; }
+    || { : >"$blocker_release"; kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true; fail "targeted fixture run failed: $(cat "$tmp/targeted.err")"; }
   [ -z "$(cat "$probe/held.fm-brief.test.sh")" ] \
-    || { kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true; fail "a targeted selection must not hold a queue ticket"; }
+    || { : >"$blocker_release"; kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true; fail "a targeted selection must not hold a queue ticket"; }
   rm -f "$probe"/held.* "$probe/concurrency"
 
   # Lowering the load serves the ticket in the second slot; it runs at most two scripts.
   echo 0.5 >"$tmp/load"
   queue_fixture_wait "$pid" "the served broad selection" \
-    || { kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served broad selection failed: $(cat "$tmp/broad.err")"; }
+    || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served broad selection failed: $(cat "$tmp/broad.err")"; }
   for f in "$probe"/held.*; do
     held=$(cat "$f")
     case "$held" in
       "$spool"/*) ;;
-      *) kill -TERM "$blocker_pid" 2>/dev/null || true; fail "a served broad script saw no ticket from the private queue: '$held'" ;;
+      *) : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "a served broad script saw no ticket from the private queue: '$held'" ;;
     esac
   done
   [ "$(find "$probe" -maxdepth 1 -name 'held.*' | wc -l | tr -d ' ')" -eq 6 ] \
-    || { kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served broad selection did not run all six scripts"; }
+    || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served broad selection did not run all six scripts"; }
   max=$(sort -n "$probe/concurrency" | tail -n 1)
   [ "$max" -le 2 ] \
-    || { kill -TERM "$blocker_pid" 2>/dev/null || true; fail "a served slot ran $max inner scripts at once (cap is 2)"; }
+    || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "a served slot ran $max inner scripts at once (cap is 2)"; }
   [ "$(queue_fixture_selection "$tmp/broad.json")" = "family=pure-contract-unit;jobs=2" ] \
-    || { kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served timing artifact must record the lowered worker count: $(queue_fixture_selection "$tmp/broad.json")"; }
+    || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served timing artifact must record the lowered worker count: $(queue_fixture_selection "$tmp/broad.json")"; }
   assert_contains "$(cat "$tmp/broad.err")" "lowering --jobs 4 to 2" "the per-slot cap was not reported"
 
   # off and a GitHub Actions runner under auto run at once with the full count,
@@ -2713,11 +2717,11 @@ test_broad_selections_wait_in_the_machine_wide_queue() {
         --family pure-contract-unit --jobs 4 --json "$tmp/$mode.json" >"$tmp/$mode.out" 2>"$tmp/$mode.err" &
     fi
     queue_fixture_wait $! "broad selection with admission $mode" \
-      || { kill -TERM "$blocker_pid" 2>/dev/null || true; fail "broad selection with admission $mode failed: $(cat "$tmp/$mode.err")"; }
+      || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "broad selection with admission $mode failed: $(cat "$tmp/$mode.err")"; }
     [ -z "$(cat "$probe/held.fm-brief.test.sh")" ] \
-      || { kill -TERM "$blocker_pid" 2>/dev/null || true; fail "admission $mode must not take a ticket"; }
+      || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "admission $mode must not take a ticket"; }
     [ "$(queue_fixture_selection "$tmp/$mode.json")" = "family=pure-contract-unit;jobs=4" ] \
-      || { kill -TERM "$blocker_pid" 2>/dev/null || true; fail "admission $mode must keep the requested worker count"; }
+      || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "admission $mode must keep the requested worker count"; }
   done
 
   : >"$blocker_release"
@@ -2731,6 +2735,8 @@ test_broad_selections_wait_in_the_machine_wide_queue() {
     "$repo/bin/fm-test-run.sh" --family pure-contract-unit >"$tmp/nested.out" 2>"$tmp/nested.err" &
   queue_fixture_wait $! "a broad selection wrapped in the queue" \
     || fail "wrapped broad selection failed: $(cat "$tmp/nested.err")"
+  [ "$(find "$probe" -maxdepth 1 -name 'held.*' | wc -l | tr -d ' ')" -eq 6 ] \
+    || fail "wrapped broad selection did not run all six scripts"
   held=$(cat "$probe"/held.* | LC_ALL=C sort -u)
   [ "$(printf '%s\n' "$held" | wc -l | tr -d ' ')" -eq 1 ] \
     || fail "a wrapped broad selection must run under exactly one ticket"
