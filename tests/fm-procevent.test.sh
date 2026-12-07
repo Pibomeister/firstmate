@@ -858,6 +858,169 @@ out=$(PATH="$LAVISH_BIN:$PATH" FM_HOME="$HLT" "$ROOT/bin/fm-procevent-lavish.sh"
 assert_contains "$out" "retired: $lavish_id" "explicit adapter retirement stays supported after automatic retirement"
 pass "one Send & End yields exactly one captured result, automatic retirement, and no recurring poll"
 
+# --- end-user-aligned regression: a relaunched listener keeps its lavish-axi --
+# The watcher's reconcile, not the arming shell, relaunches a listener after a
+# handled round, and its PATH may not search the directory lavish-axi was
+# installed in. The stub lives alone in a per-user-style directory and, like an
+# npm install, runs through an interpreter installed beside it, so only that
+# directory makes it runnable. Before the fix the relaunched poll looked the
+# tool up by name, died on stderr the runner discards, and every relaunch ended
+# as a silent no-result.
+LPATH="$TMP_ROOT/lavish-path"
+LPATH_BIN="$LPATH/userbin"
+mkdir -p "$LPATH_BIN"
+export LPATH
+cat > "$LPATH_BIN/lavish-test-node" <<'SH'
+#!/usr/bin/env bash
+exec bash "$@"
+SH
+cat > "$LPATH_BIN/lavish-axi" <<'SH'
+#!/usr/bin/env lavish-test-node
+[ "${1-}" != --version ] || { printf '0.1.79\n'; exit 0; }
+printf '%s %s\n' "$0" "$*" >> "$LPATH/calls"
+printf 'session:\n  status: feedback\nprompts[1]{uid,prompt,selector,tag,text}:\n  "","round","","message",""\n'
+SH
+chmod +x "$LPATH_BIN/lavish-test-node" "$LPATH_BIN/lavish-axi"
+# The runner's PATH: this suite's PATH with no lavish-axi anywhere on it, even
+# on a host where Lavish is installed.
+LPATH_RUNNER=$(fm_test_base_path_sans "$PATH" lavish-axi) || fail 'cannot build the runner PATH fixture'
+PATH=$LPATH_RUNNER command -v lavish-axi >/dev/null && fail 'runner PATH fixture still finds lavish-axi'
+PATH=$LPATH_RUNNER command -v lavish-test-node >/dev/null && fail 'runner PATH fixture still finds the stub interpreter'
+# <home> <name>: an armable board and its saved session, printing its source id.
+lpath_board() {
+  new_home "$1"
+  fm_test_track_procevent_home "$1"
+  printf '<h1>%s</h1>\n' "$2" > "$LPATH/$2.html"
+  lavish_session "$LPATH/$2.html"
+  "$ROOT/bin/fm-procevent-lavish.sh" source-id "$LPATH/$2.html"
+}
+# <home> <source-id>: arm already captured round 1; acknowledge it so a later
+# start is the relaunch a watcher reconcile would make.
+lpath_first_round() {
+  wait_capture "$1" "$2" || fail "the arming listener did not capture its round: $2"
+  pe "$1" handled "$2" 1 >/dev/null || fail "round 1 acknowledgement failed: $2"
+}
+
+HPATHR="$TMP_ROOT/hpath-relaunch"
+lpath_id=$(lpath_board "$HPATHR" relaunch)
+out=$(PATH="$LPATH_BIN:$PATH" FM_HOME="$HPATHR" "$ROOT/bin/fm-procevent-lavish.sh" arm "$LPATH/relaunch.html" 2>&1) \
+  || fail "arm with lavish-axi on PATH failed: $out"
+lpath_first_round "$HPATHR" "$lpath_id"
+out=$(PATH=$LPATH_RUNNER pe "$HPATHR" start "$lpath_id" 2>&1)
+assert_not_contains "$out" "no-result" "a relaunch without lavish-axi on PATH ended as a silent no-result"
+[ "$(count_results "$HPATHR" "$lpath_id")" = 2 ] \
+  || fail "a relaunch without lavish-axi on PATH captured no round: $out"
+[ "$(grep -cF "$LPATH_BIN/lavish-axi poll " "$LPATH/calls")" = 2 ] \
+  || fail "the relaunch did not poll through the armed lavish-axi: $(cat "$LPATH/calls")"
+pass "a listener relaunched without lavish-axi on PATH polls through the one arm found"
+
+# A relative PATH entry is resolved where arm ran, not in the runner's directory.
+HPATHL="$TMP_ROOT/hpath-relative"
+lpath_id=$(lpath_board "$HPATHL" relative)
+out=$( (cd "$LPATH" && PATH="userbin:$LPATH_RUNNER" FM_HOME="$HPATHL" \
+  "$ROOT/bin/fm-procevent-lavish.sh" arm "$LPATH/relative.html") 2>&1) \
+  || fail "arm through a relative PATH entry failed: $out"
+lpath_first_round "$HPATHL" "$lpath_id"
+out=$( (cd "$TMP_ROOT" && PATH=$LPATH_RUNNER pe "$HPATHL" start "$lpath_id") 2>&1)
+[ "$(count_results "$HPATHL" "$lpath_id")" = 2 ] \
+  || fail "a lavish-axi found through a relative PATH entry was lost on relaunch: $out"
+pass "a lavish-axi found through a relative PATH entry survives the relaunch"
+
+# A lavish-axi removed after arming is reported once, by path: never replaced
+# by another lavish-axi the runner can see, never relaunched in silence.
+HPATHG="$TMP_ROOT/hpath-gone"
+lpath_id=$(lpath_board "$HPATHG" gone)
+mkdir -p "$LPATH/gonebin"
+cp "$LPATH_BIN/lavish-axi" "$LPATH_BIN/lavish-test-node" "$LPATH/gonebin/"
+out=$(PATH="$LPATH/gonebin:$PATH" FM_HOME="$HPATHG" "$ROOT/bin/fm-procevent-lavish.sh" arm "$LPATH/gone.html" 2>&1) \
+  || fail "arm with the soon-removed lavish-axi failed: $out"
+lpath_first_round "$HPATHG" "$lpath_id"
+rm -f "$LPATH/gonebin/lavish-axi"
+: > "$LPATH/calls"
+out=$(PATH="$LPATH_BIN:$LPATH_RUNNER" pe "$HPATHG" start "$lpath_id" 2>&1)
+assert_not_contains "$out" "no-result" "a removed lavish-axi ended as a silent no-result"
+[ "$(count_results "$HPATHG" "$lpath_id")" = 2 ] || fail "a removed lavish-axi was not captured: $out"
+lpath_result="$HPATHG/state/procevent-inbox/$lpath_id.2.result"
+assert_grep "$LPATH/gonebin/lavish-axi" "$lpath_result" "the missing-tool result names the armed path"
+grep -qx 'code: FM_LAVISH_TOOL_MISSING' "$lpath_result" || fail "the missing-tool result carries no code: $(cat "$lpath_result")"
+[ "$("$ROOT/bin/fm-procevent-lavish.sh" classify "$lpath_result")" = tool-missing ] \
+  || fail "a missing-tool result was not classified as a missing tool"
+[ ! -s "$LPATH/calls" ] || fail "another lavish-axi replaced the removed one: $(cat "$LPATH/calls")"
+assert_contains "$(wake_payloads "$HPATHG")" "procevent lavish $lpath_id 2" "the missing tool is announced"
+assert_absent "$HPATHG/state/procevent/$lpath_id.source" "a source with a missing lavish-axi retires instead of relaunching"
+PATH=$LPATH_RUNNER pe "$HPATHG" reconcile >/dev/null 2>&1 || true
+PATH=$LPATH_RUNNER pe "$HPATHG" reconcile >/dev/null 2>&1 || true
+[ "$(count_results "$HPATHG" "$lpath_id")" = 2 ] || fail "a missing lavish-axi was retried"
+pass "a lavish-axi removed after arming is reported once, by path, without substitution or retry"
+
+HPATHN="$TMP_ROOT/hpath-none"
+lpath_id=$(lpath_board "$HPATHN" none)
+out=$(PATH=$LPATH_RUNNER FM_HOME="$HPATHN" "$ROOT/bin/fm-procevent-lavish.sh" arm "$LPATH/none.html" 2>&1) \
+  && fail "arm without lavish-axi was accepted"
+assert_contains "$out" "lavish-axi is not installed" "arm without lavish-axi named the missing tool"
+assert_absent "$HPATHN/state/procevent/$lpath_id.source" "a refused arm left no registration"
+pass "arm without lavish-axi refuses plainly and registers nothing"
+
+# A registration published before arm recorded the tool carries only the
+# artifact: it still finds lavish-axi through PATH, and reports a miss the
+# same way instead of relaunching in silence.
+HPATHO="$TMP_ROOT/hpath-legacy"
+lpath_id=$(lpath_board "$HPATHO" legacy)
+pe_register "$HPATHO" lavish "$lpath_id" -- "$ROOT/bin/fm-procevent-lavish.sh" poll "$LPATH/legacy.html" >/dev/null \
+  || fail "legacy registration failed"
+: > "$LPATH/calls"
+out=$(PATH="$LPATH_BIN:$LPATH_RUNNER" pe "$HPATHO" start "$lpath_id" 2>&1)
+[ "$(count_results "$HPATHO" "$lpath_id")" = 1 ] && [ -s "$LPATH/calls" ] \
+  || fail "an artifact-only registration did not poll through PATH: $out"
+pe "$HPATHO" handled "$lpath_id" 1 >/dev/null || fail "legacy round acknowledgement failed"
+out=$(PATH=$LPATH_RUNNER pe "$HPATHO" start "$lpath_id" 2>&1)
+assert_not_contains "$out" "no-result" "an artifact-only registration without lavish-axi ended as a silent no-result"
+grep -qx 'code: FM_LAVISH_TOOL_MISSING' "$HPATHO/state/procevent-inbox/$lpath_id.2.result" \
+  || fail "an artifact-only registration without lavish-axi did not report the missing tool: $out"
+assert_absent "$HPATHO/state/procevent/$lpath_id.source" "an artifact-only source without lavish-axi retires"
+pass "an artifact-only registration still polls through PATH and reports a missing lavish-axi"
+
+# A task-owned board whose lavish-axi goes missing tells its worker to report
+# the missing tool and re-arm once it is restored, never to conclude a review
+# the captain has not ended; that re-arm is admitted and acknowledges the round.
+HPATHT="$TMP_ROOT/hpath-task"
+lpath_id=$(lpath_board "$HPATHT" task)
+new_task_endpoint "$HPATHT" worker-1
+mkdir -p "$LPATH/taskbin"
+cp "$LPATH_BIN/lavish-axi" "$LPATH_BIN/lavish-test-node" "$LPATH/taskbin/"
+out=$(PATH="$LPATH/taskbin:$PATH" FM_HOME="$HPATHT" "$ROOT/bin/fm-procevent-lavish.sh" arm "$LPATH/task.html" --for worker-1 2>&1) \
+  || fail "task-owned arm failed: $out"
+lpath_first_round "$HPATHT" "$lpath_id"
+rm -f "$LPATH/taskbin/lavish-axi"
+out=$(PATH=$LPATH_RUNNER pe "$HPATHT" start "$lpath_id" 2>&1)
+grep -qx 'code: FM_LAVISH_TOOL_MISSING' "$HPATHT/state/procevent-inbox/$lpath_id.2.result" \
+  || fail "the task-owned relaunch did not report the missing tool: $out"
+task_msg=$(cat "$HPATHT"/state/worker-1.inbox/*.msg 2>/dev/null | tail -n 40)
+assert_contains "$task_msg" "report the missing lavish-axi to firstmate" "the worker was not told to report the missing tool"
+assert_contains "$task_msg" "After lavish-axi is restored, re-arm the board" "the worker was not told to re-arm after the tool is restored"
+assert_not_contains "$task_msg" "stop and conclude the review" "the worker was told to conclude a review the captain never ended"
+assert_present "$HPATHT/state/procevent/$lpath_id.source" "the task keeps its board while the missing-tool round is open"
+cp "$LPATH_BIN/lavish-axi" "$LPATH/taskbin/"
+out=$(PATH="$LPATH/taskbin:$PATH" FM_HOME="$HPATHT" "$ROOT/bin/fm-procevent-lavish.sh" arm "$LPATH/task.html" --for worker-1 2>&1) \
+  || fail "re-arm after the tool was restored was refused: $out"
+[ -f "$HPATHT/state/procevent-inbox/$lpath_id.2.handled" ] \
+  || fail "the re-arm did not acknowledge the missing-tool round"
+pass "a task-owned board with a missing lavish-axi asks its worker to report it and re-arm, and admits that re-arm"
+
+# A staged reply's version probe resolves the same armed lavish-axi, so an
+# older release keeps its legacy poll-with-reply path under the runner's PATH.
+lpath_board "$TMP_ROOT/hpath-reply" reply >/dev/null
+printf 'reply text\n' > "$LPATH/reply"
+: > "$LPATH/calls"
+out=$(PATH=$LPATH_RUNNER "$ROOT/bin/fm-procevent-lavish.sh" poll "$LPATH/reply.html" \
+  --lavish-axi "$LPATH_BIN/lavish-axi" --agent-reply-file "$LPATH/reply" 2>&1) \
+  || fail "a staged reply under the runner PATH failed: $out"
+assert_contains "$out" "status: feedback" "the staged-reply poll returned its round"
+grep -qFx "$LPATH_BIN/lavish-axi poll $LPATH/reply.html --agent-reply reply text" "$LPATH/calls" \
+  || fail "the staged reply was not posted through the armed lavish-axi's legacy path: $(cat "$LPATH/calls")"
+assert_absent "$LPATH/reply" "the posted reply was consumed"
+pass "a staged reply's version probe and post use the armed lavish-axi"
+
 # --- end-user-aligned regression: an empty board close is not news ------------
 # The captain's report: closing a review surface he had said nothing on still
 # put a wake in his chat whose entire content was that nothing happened. The

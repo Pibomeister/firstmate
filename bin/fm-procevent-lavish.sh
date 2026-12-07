@@ -11,11 +11,11 @@
 #   fm-procevent-lavish.sh read <result-file>
 #   fm-procevent-lavish.sh source-id <artifact.html>
 #   fm-procevent-lavish.sh retire <artifact.html>
-#   fm-procevent-lavish.sh poll <artifact.html> [--agent-reply-file <path>]
-#   fm-procevent-lavish.sh deliver-reply poll <artifact.html> --agent-reply-file <path>
+#   fm-procevent-lavish.sh poll <artifact.html> [--lavish-axi <path>] [--agent-reply-file <path>]
+#   fm-procevent-lavish.sh deliver-reply poll <artifact.html> [--lavish-axi <path>] --agent-reply-file <path>
 #
 # classify   Print the lifecycle state a handler should act on: feedback, ended,
-#            waiting, disconnected, missing, or unknown.
+#            waiting, disconnected, missing, tool-missing, or unknown.
 # read       Print a structured presentation of one already-captured result so a
 #            handler consumes every queued item without grepping the raw file.
 #            It is read-only over the capture: it does not arm, poll, or change
@@ -47,6 +47,16 @@
 #            present when it starts is posted before the long-poll: through
 #            `lavish-axi reply` when supported, otherwise through the legacy
 #            best-effort `poll --agent-reply` path.
+#            The watcher may relaunch it with a PATH that does not search the
+#            directory lavish-axi was installed in, so `arm` records the absolute
+#            path of the lavish-axi it found as --lavish-axi and poll runs that
+#            one, with its directory leading PATH so an interpreter installed
+#            beside it and the reply version probe resolve the same install. A
+#            registration without the path searches PATH. A lavish-axi that is
+#            not found or is gone is never replaced by another: poll prints an
+#            `error:` result with `code: FM_LAVISH_TOOL_MISSING` naming it on
+#            stdout, because the runner discards stderr and would otherwise
+#            record a silent no-result and relaunch the listener every cycle.
 # deliver-reply
 #            Run by `fm-procevent.sh register-task` under the source lock, only
 #            after the task is eligible to own the board, with the listener argv
@@ -58,6 +68,9 @@
 #            produce another result, so the runner may retire it; any other exit
 #            keeps it armed. This is the generic adapter contract bin/fm-procevent.sh
 #            calls, and the only place Lavish's notion of "ended" is decided.
+#            A listener whose lavish-axi is missing is terminal too: no later
+#            poll can succeed until the board is armed again. Its task owner is
+#            told to report the missing tool and re-arm once it is restored.
 # silent     Exit 0 when the captured result is a routine no-op the runner should
 #            record and never announce; any other exit publishes the wake. This
 #            is the generic no-op contract bin/fm-procevent.sh calls, and the
@@ -205,9 +218,62 @@ lavish_reply_compatible() {
   die "cannot confirm a supported lavish-axi version, so the staged reply was not posted; retry once \`lavish-axi --version\` reports a supported release"
 }
 
+# The lavish-axi this listener runs: the path arm recorded, or a PATH search for
+# a registration without one (poll's header entry owns the contract). On success
+# LAVISH_AXI holds its absolute path and its directory leads PATH; otherwise
+# LAVISH_AXI_MISSING says why and nothing else is searched.
+LAVISH_TOOL_MISSING_CODE=FM_LAVISH_TOOL_MISSING
+resolve_lavish_tool() {  # [<recorded-path>]
+  local tool=${1-}
+  LAVISH_AXI=
+  LAVISH_AXI_MISSING=
+  if [ -z "$tool" ]; then
+    tool=$(type -P lavish-axi) || { LAVISH_AXI_MISSING='lavish-axi is not on PATH'; return 1; }
+  fi
+  case "$tool" in /*) ;; *) tool=$PWD/$tool ;; esac
+  if [ ! -f "$tool" ] || [ ! -x "$tool" ]; then
+    LAVISH_AXI_MISSING="$tool is not an executable file"
+    return 1
+  fi
+  LAVISH_AXI=$tool
+  PATH="${tool%/*}:$PATH"
+  export PATH
+}
+
+# Print a missing lavish-axi as this listener's result and stop.
+lavish_tool_missing() {
+  printf 'error: lavish-axi is not available to this listener: %s\n' "$LAVISH_AXI_MISSING"
+  printf 'code: %s\n' "$LAVISH_TOOL_MISSING_CODE"
+  exit 1
+}
+
+# <artifact> [--lavish-axi <path>] [--agent-reply-file <path>]: the
+# listener argv arm publishes, in any flag order, for poll and deliver-reply.
+parse_listener_argv() {
+  LISTENER_ARTIFACT=${1-}
+  LISTENER_TOOL=
+  LISTENER_REPLY_FILE=
+  [ -n "$LISTENER_ARTIFACT" ] || usage
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --lavish-axi)
+        [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$LISTENER_TOOL" ] || usage
+        LISTENER_TOOL=$2
+        ;;
+      --agent-reply-file)
+        [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$LISTENER_REPLY_FILE" ] || usage
+        LISTENER_REPLY_FILE=$2
+        ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+}
+
 post_lavish_reply() {  # <artifact> <reply-file>
   local output
-  if ! output=$(lavish-axi reply "$1" --agent-reply-file "$2" 2>&1); then
+  if ! output=$("$LAVISH_AXI" reply "$1" --agent-reply-file "$2" 2>&1); then
     [ -n "$output" ] || output="lavish-axi reply exited nonzero"
     die "Lavish did not accept the staged reply: $output"
   fi
@@ -255,12 +321,12 @@ cmd_arm() {
   done
   [ -n "$artifact" ] || usage
   [ -z "$reply_file" ] || [ -n "$task" ] || usage
-  command -v lavish-axi >/dev/null 2>&1 || die "lavish-axi is not installed"
+  resolve_lavish_tool || die "lavish-axi is not installed"
   poll_retry_delay >/dev/null
   id=$(cmd_source_id "$artifact") || exit 1
   real=$(perl -MCwd=realpath -e '$p = realpath($ARGV[0]); defined($p) or exit 1; print "$p\n"' "$artifact" 2>/dev/null) \
     || die "cannot resolve the artifact path: $artifact"
-  listener=("$SCRIPT_DIR/fm-procevent-lavish.sh" poll "$real")
+  listener=("$SCRIPT_DIR/fm-procevent-lavish.sh" poll "$real" --lavish-axi "$LAVISH_AXI")
   [ -z "$reply_file" ] || listener+=(--agent-reply-file "$reply_file")
   if [ -n "$task" ]; then
     FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-procevent.sh" register-task lavish "$id" "$task" -- \
@@ -299,10 +365,15 @@ cmd_arm() {
 }
 
 cmd_deliver_reply() {
-  [ "$#" -eq 4 ] && [ "$1" = poll ] && [ "$3" = --agent-reply-file ] || usage
+  [ "${1-}" = poll ] || usage
+  shift
+  parse_listener_argv "$@"
+  [ -n "$LISTENER_REPLY_FILE" ] || usage
+  resolve_lavish_tool "$LISTENER_TOOL" \
+    || die "cannot post the staged reply: $LAVISH_AXI_MISSING"
   lavish_reply_compatible || exit 3
-  apply_session_host "$2"
-  post_lavish_reply "$2" "$4"
+  apply_session_host "$LISTENER_ARTIFACT"
+  post_lavish_reply "$LISTENER_ARTIFACT" "$LISTENER_REPLY_FILE"
 }
 
 cmd_retire() {
@@ -403,16 +474,13 @@ poll_iteration_floor_wait() {
 }
 
 cmd_poll() {
-  local artifact=${1-} delay attempt=0 response cleanup_command rc filter_rc iteration_started
-  local pipeline_status reply_file=''
+  local artifact delay attempt=0 response cleanup_command rc filter_rc iteration_started
+  local pipeline_status reply_file
   local reply_text='' reply_pending=0
-  [ -n "$artifact" ] || usage
-  if [ "$#" -eq 3 ] && [ "${2-}" = --agent-reply-file ]; then
-    reply_file=$3
-  elif [ "$#" -ne 1 ]; then
-    usage
-  fi
-  command -v lavish-axi >/dev/null 2>&1 || die "lavish-axi is not installed"
+  parse_listener_argv "$@"
+  artifact=$LISTENER_ARTIFACT
+  reply_file=$LISTENER_REPLY_FILE
+  resolve_lavish_tool "$LISTENER_TOOL" || lavish_tool_missing
   delay=$(poll_retry_delay) || exit 1
   response=$(mktemp "${TMPDIR:-/tmp}/fm-lavish-poll.XXXXXX") || die "cannot stage the poll response"
   printf -v cleanup_command 'rm -f -- %q' "$response"
@@ -431,6 +499,10 @@ cmd_poll() {
     iteration_started=$(poll_iteration_started) || die "cannot start the poll rate governor"
     [ -f "$artifact" ] && [ ! -L "$artifact" ] && [ -r "$artifact" ] \
       || die "artifact is no longer a readable file: $artifact"
+    if [ ! -f "$LAVISH_AXI" ] || [ ! -x "$LAVISH_AXI" ]; then
+      LAVISH_AXI_MISSING="$LAVISH_AXI is not an executable file"
+      lavish_tool_missing
+    fi
     apply_session_host "$artifact"
     # Newer Lavish builds expose a one-shot reply command whose success is the
     # server's acceptance receipt. Consume the staged file only after that
@@ -448,9 +520,9 @@ cmd_poll() {
       fi
     fi
     if [ "$reply_pending" -eq 1 ]; then
-      lavish-axi poll "$artifact" --agent-reply "$reply_text" | poll_response_filter "$response"
+      "$LAVISH_AXI" poll "$artifact" --agent-reply "$reply_text" | poll_response_filter "$response"
     else
-      lavish-axi poll "$artifact" | poll_response_filter "$response"
+      "$LAVISH_AXI" poll "$artifact" | poll_response_filter "$response"
     fi
     pipeline_status=("${PIPESTATUS[@]}")
     reply_pending=0
@@ -489,6 +561,16 @@ session_field() {  # <result-file> <field>
   ' "$1"
 }
 
+# The `code:` of a result that opens with an `error:` line, if any.
+result_error_code() {  # <result-file>
+  awk '
+    NR == 1 && /^error:[[:space:]]*/ { in_error=1; next }
+    in_error && /^code:[[:space:]]*[A-Z_]+[[:space:]]*$/ {
+      sub(/^code:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }
+    in_error { exit }
+  ' "$1"
+}
+
 # Classify a completed result into a lifecycle state for the handler.
 cmd_classify() {
   local file=${1-} status error_code error_message
@@ -502,13 +584,10 @@ cmd_classify() {
     browser_disconnected) printf 'disconnected\n'; return 0 ;;
   esac
   error_message=$(awk 'NR == 1 && /^error:[[:space:]]*/ { sub(/^error:[[:space:]]*/, ""); print }' "$file")
-  error_code=$(awk '
-    NR == 1 && /^error:[[:space:]]*/ { in_error=1; next }
-    in_error && /^code:[[:space:]]*[A-Z_]+[[:space:]]*$/ {
-      sub(/^code:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }
-    in_error { exit }
-  ' "$file")
-  if [ "$error_code" = NOT_FOUND ] || [[ "$error_message" == "No active Lavish Editor session"* ]]; then
+  error_code=$(result_error_code "$file")
+  if [ "$error_code" = "$LAVISH_TOOL_MISSING_CODE" ]; then
+    printf 'tool-missing\n'
+  elif [ "$error_code" = NOT_FOUND ] || [[ "$error_message" == "No active Lavish Editor session"* ]]; then
     printf 'missing\n'
   else
     printf 'unknown\n'
@@ -520,13 +599,15 @@ cmd_classify() {
 # session produces nothing further, a missing session has nothing left to
 # produce, and the published poll delivers the final feedback of a `Send & End`
 # review marked with session_ended and returns only empty ended sessions after
-# it. Anything else - including an unreadable result - keeps the source armed.
+# it. A listener whose lavish-axi is missing produces nothing further until the
+# board is armed again. Anything else - including an unreadable result - keeps
+# the source armed.
 cmd_terminal() {
   local file=${1-}
   [ -n "$file" ] || usage
   [ -f "$file" ] || die "result file does not exist: $file"
   case "$(cmd_classify "$file")" in
-    ended|missing) return 0 ;;
+    ended|missing|tool-missing) return 0 ;;
   esac
   case "$(session_field "$file" session_ended)" in
     true|True|TRUE) return 0 ;;
