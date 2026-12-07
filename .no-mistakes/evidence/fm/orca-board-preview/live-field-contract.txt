@@ -1,0 +1,9 @@
+Live title+status-only run over all 22 items of M3 Supervisor (output text withheld from evidence):
+  unapproved strings from open-card items checked (question, option labels, description, wait note, done means): 19; found in output: 0
+  lines naming 'Open ask' with no question lines: 4; question lines (q0:/q?:): 0
+  Outcome lines: 22 of 22 items say 'Outcome: unknown'; 'Checks: unknown': 22
+  any 'pass'/'green'/'success' evidence word: 0
+  repeat run byte-identical: yes
+  labels (non-text routing only), sample:
+    labels: source=orca item=m3.670aa82a-b3a1-4047-adbc-de14ec8cb572 bot=m3-supervisor status=needs_you v=53 ask=e379 help=open
+    labels: source=orca item=m3.25d41e33-9ece-44b1-82fe-8fbd6ec1f491 bot=m3-supervisor status=needs_you v=24 ask=e359 help=open

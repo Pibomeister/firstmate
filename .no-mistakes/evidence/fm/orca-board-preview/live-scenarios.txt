@@ -1,0 +1,101 @@
+$ fm-orca-board.sh plan --bot 'M3 Supervisor' --policy <status-only>
+  policy| host = m3
+  policy| bot = M3 Supervisor
+  policy| bot_id = ec337dc1-2308-4036-bbb8-e043650fd505
+  policy| mode = allowlist
+  policy| items = m3.d235b30c-ad72-40b0-bba8-9fde6f58a597
+  policy| fields = status
+fm-orca-board plan: read-only preview. Nothing was written to the Board or to Orca.
+bot: M3 Supervisor (ec337dc1-2308-4036-bbb8-e043650fd505)  host: m3  as of: 2026-12-06T00:00:00Z
+baseline: none - projection only, not a difference against the Board
+
+item m3.d235b30c-ad72-40b0-bba8-9fde6f58a597
+operation: post root
+labels: source=orca item=m3.d235b30c-ad72-40b0-bba8-9fde6f58a597 bot=m3-supervisor status=done v=5
+root:
+  [M3 Supervisor #20]
+  Status: Done
+  Work: none linked. Outcome: unknown.
+  PR: none linked. Head: unknown. Checks: unknown.
+  Mirrored from Orca version 5.
+
+local summary (never published):
+  items read: 22; opted in: 1; not opted in: 21; rendered: 1; withheld: 0
+exit=0
+
+$ fm-orca-board.sh plan --bot 'M3 Supervisor' --policy <wrong-botid>
+  policy| host = m3
+  policy| bot = M3 Supervisor
+  policy| bot_id = 00000000-wrong
+  policy| mode = all
+  policy| fields = status
+error: Orca listed a different bot than the policy is bound to, or a malformed item list
+exit=1
+
+$ fm-orca-board.sh plan --bot 'M3 Supervisor' --policy <wrong-bot>
+  policy| host = m3
+  policy| bot = Other Bot
+  policy| bot_id = ec337dc1-2308-4036-bbb8-e043650fd505
+  policy| mode = all
+  policy| fields = status
+error: policy: --bot does not match the bot this policy is bound to
+exit=1
+
+$ fm-orca-board.sh plan --bot 'M3 Supervisor' --policy <bare-number>
+  policy| host = m3
+  policy| bot = M3 Supervisor
+  policy| bot_id = ec337dc1-2308-4036-bbb8-e043650fd505
+  policy| mode = allowlist
+  policy| items = 20
+  policy| fields = status
+error: policy: every items entry must be m3.<uid>, never a bare number or another host
+exit=1
+
+$ fm-orca-board.sh plan --bot 'M3 Supervisor' --policy <other-host>
+  policy| host = m3
+  policy| bot = M3 Supervisor
+  policy| bot_id = ec337dc1-2308-4036-bbb8-e043650fd505
+  policy| mode = allowlist
+  policy| items = studio.d235b30c-ad72-40b0-bba8-9fde6f58a597
+  policy| fields = status
+error: policy: every items entry must be m3.<uid>, never a bare number or another host
+exit=1
+
+$ fm-orca-board.sh plan --bot 'M3 Supervisor' --policy <deny-all>
+  policy| host = m3
+  policy| bot = M3 Supervisor
+  policy| bot_id = ec337dc1-2308-4036-bbb8-e043650fd505
+  policy| mode = all
+  policy| fields = title, status
+  policy| deny = .
+fm-orca-board plan: read-only preview. Nothing was written to the Board or to Orca.
+bot: M3 Supervisor (ec337dc1-2308-4036-bbb8-e043650fd505)  host: m3  as of: 2026-12-06T00:00:00Z
+baseline: none - projection only, not a difference against the Board
+
+local summary (never published):
+  items read: 22; opted in: 22; not opted in: 0; rendered: 0; withheld: 22
+  withheld: m3.d235b30c-ad72-40b0-bba8-9fde6f58a597 (deny pattern 1 matched field title)
+  withheld: m3.f680ecdf-4fbc-4996-9fa5-a414d2aa31dd (deny pattern 1 matched field title)
+  withheld: m3.977ca137-dff3-45cf-8a4a-d23f8bc0df3a (deny pattern 1 matched field title)
+  withheld: m3.ec704b04-cb15-4eb2-bf49-9508f882eef1 (deny pattern 1 matched field title)
+  withheld: m3.670aa82a-b3a1-4047-adbc-de14ec8cb572 (deny pattern 1 matched field title)
+  withheld: m3.25d41e33-9ece-44b1-82fe-8fbd6ec1f491 (deny pattern 1 matched field title)
+  withheld: m3.a20adc7b-6f25-485b-911e-bd837f254893 (deny pattern 1 matched field title)
+  withheld: m3.6c0a36a5-2dfd-4ef6-a9e1-a52c4d253157 (deny pattern 1 matched field title)
+  withheld: m3.ed3f6a14-b1c1-474a-867f-9b0f60f43b46 (deny pattern 1 matched field title)
+  withheld: m3.9b19a16b-741c-4890-955b-9d80cbd754ae (deny pattern 1 matched field title)
+  withheld: m3.e1643650-8b06-48bb-960b-9c78d5c34b86 (deny pattern 1 matched field title)
+  withheld: m3.0bfc87c6-5e6b-4168-9a4c-d017980cbba2 (deny pattern 1 matched field title)
+  withheld: m3.796dd20c-9670-4e9e-b97f-728724e8af2c (deny pattern 1 matched field title)
+  withheld: m3.791a9873-6cb5-44f0-bb27-f6a8ac1c3bee (deny pattern 1 matched field title)
+  withheld: m3.0b97be44-163c-47a7-8fa6-2686129b97f8 (deny pattern 1 matched field title)
+  withheld: m3.62333971-b64e-40aa-843a-aae50f6c3b5b (deny pattern 1 matched field title)
+  withheld: m3.925de76f-0736-4a90-b9bf-1e191736c6cf (deny pattern 1 matched field title)
+  withheld: m3.99f4f2f5-d0e9-4adb-8aaf-5048b1dc9263 (deny pattern 1 matched field title)
+  withheld: m3.3f10d90e-4268-48e1-a89b-3c8bed58324f (deny pattern 1 matched field title)
+  withheld: m3.fb69e80a-5403-4889-a6f4-c9c373ad5c76 (deny pattern 1 matched field title)
+  withheld: m3.4c31ddf2-5016-467c-ba88-394736e945af (deny pattern 1 matched field title)
+  withheld: m3.e4042a8a-293a-4ba5-8901-3d88c6f0fde3 (deny pattern 1 matched field title)
+exit=0
+
+ORCA ITEMS UNCHANGED (uid/version/status of all 22 items identical before and after)
