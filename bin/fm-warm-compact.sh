@@ -23,9 +23,9 @@
 # --harness fills in only when lock detection is unknown. A --harness that
 # disagrees with the detected lock harness is blocked (harness-mismatch).
 # A missing lock or a lock pid that is not a verified harness is blocked
-# (harness-unknown) and writes nothing. A known non-Claude lock holder is
-# not due (harness). A caller that is not the lock owner is
-# blocked (unauthorized): nothing is typed and the episode is not marked.
+# (harness-unknown): nothing is typed and the episode is not marked. A known
+# non-Claude lock holder is not due (harness). A caller that is not the lock
+# owner is blocked (unauthorized): nothing is typed and the episode is not marked.
 # Test-only: FM_TEST_SEAM=1 enables FM_WARM_COMPACT_IDLE_SECONDS,
 # FM_WARM_COMPACT_TRANSCRIPT, FM_WARM_COMPACT_BUSY, FM_WARM_COMPACT_COMPOSER,
 # FM_WARM_COMPACT_NOW, FM_WARM_COMPACT_AUTHORIZED, and
@@ -205,8 +205,14 @@ if [ "$decision" = due ]; then
         fi
       fi
       if [ -z "$result" ]; then
-        if [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || printf unknown)" != idle ] \
-          || [ "$(fm_backend_composer_state "$backend" "$target" 2>/dev/null || printf unknown)" != empty ]; then
+        if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WARM_COMPACT_BUSY:-}" ]; then
+          busy=$FM_WARM_COMPACT_BUSY
+          composer=${FM_WARM_COMPACT_COMPOSER:-empty}
+        else
+          busy=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || printf unknown)
+          composer=$(fm_backend_composer_state "$backend" "$target" 2>/dev/null || printf unknown)
+        fi
+        if [ "$busy" != idle ] || [ "$composer" != empty ]; then
           decision=blocked
           reason=busy
           action=none

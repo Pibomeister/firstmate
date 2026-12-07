@@ -33,6 +33,27 @@ COMPOSER=empty
 SUBMIT_VERDICT=empty
 WAIT_LIMIT=1500
 STAMP=2026-01-01T00:00:00Z
+WARM_COMPACT_SLEEPERS=
+
+reap_warm_compact_sleepers() {
+  local pid
+  for pid in $WARM_COMPACT_SLEEPERS; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  WARM_COMPACT_SLEEPERS=
+}
+
+start_sleeper() {  # <seconds>; call in this shell, pid is $!
+  sleep "$1" &
+  WARM_COMPACT_SLEEPERS="$WARM_COMPACT_SLEEPERS $!"
+}
+
+trap 'reap_warm_compact_sleepers; fm_test_cleanup' EXIT
+trap 'reap_warm_compact_sleepers; fm_test_cleanup; exit 130' INT
+trap 'reap_warm_compact_sleepers; fm_test_cleanup; exit 143' TERM
+trap 'reap_warm_compact_sleepers; fm_test_cleanup; exit 129' HUP
+trap 'reap_warm_compact_sleepers; fm_test_cleanup; exit 131' QUIT
 
 fm_backend_busy_state() { printf '%s' "$BUSY"; }
 fm_backend_composer_state() { printf '%s' "$COMPOSER"; }
@@ -70,18 +91,20 @@ reset() {
   unset CLAUDE_CONFIG_DIR FM_WARM_COMPACT_LOCK_HARNESS FM_WARM_COMPACT_AUTHORIZED
   unset FM_WARM_COMPACT_IDLE_SECONDS FM_WARM_COMPACT_ACT_LOCK_GATE FM_WARM_COMPACT_NOW FM_TEST_SEAM
   unset FM_WARM_COMPACT_SUBMIT_GATE FM_WARM_COMPACT_UNLOCK_WAIT
+  unset FM_SUPERVISOR_BACKEND FM_SUPERVISOR_TARGET
   rm -f "$CONFIG/claude-account" "$STATE/dispatch-log.tsv" "$STATE/.lock"
   rm -f "$FM_HOME/.fm-secondmate-home"
   rm -rf "$STATE/.warm-compact-act.lock" "$STATE/.warm-compact-act.lock.takeover"
   find "$STATE" -maxdepth 1 \( -name '.warm-compact-act.lock.takeover.reclaim.*' \
     -o -name '.warm-compact-episode' -o -name '.warm-compact-episode.*' \) \
     -exec rm -rf {} + 2>/dev/null || true
+  chmod u+rw "$CONFIG/warm-compact" 2>/dev/null || true
   printf 'idle-seconds=2700\nmin-context-tokens=80000\ndeadline-seconds=99999\n' > "$CONFIG/warm-compact"
   transcript "$TMP_ROOT/t.jsonl" 10 90000 5000 "$STAMP"
 }
 
 age_path() {  # <path> <seconds-ago>
-  python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-int(sys.argv[2]); os.utime(p,(t,t))' "$1" "$2"
+  fm_touch_epoch "$(( $(date +%s) - $2 ))" "$1"
 }
 
 claim_dir() {  # [stamp]
@@ -374,7 +397,7 @@ test_unknown_harness_is_blocked() {
   out=$(cli --host captain)
   assert_equals 'warm-compact host=captain decision=blocked reason=harness-unknown action=none' "$out" 'a missing lock is blocked'
   assert_no_episode_claim 'a missing lock marked the episode'
-  sleep 30 &
+  start_sleeper 30
   sleeper=$!
   printf '%s\n' "$sleeper" > "$STATE/.lock"
   out=$(cli --host captain)
@@ -458,7 +481,7 @@ test_harness_flag_fills_in_only_when_unknown() {
 test_act_lock_rechecks_episode_and_ages_empty_pid() {
   reset
   stamp=$(fm_warm_compact_last_stamp "$TMP_ROOT/t.jsonl")
-  fm_warm_compact_episode_mark "$STATE" "$stamp"
+  mkdir "$(claim_dir "$stamp")"
   assert_equals episode "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$stamp")" \
     'after the lock, a marked episode does not type'
   assert_equals 0 "$(submits)" 'a post-lock episode recheck types nothing'
@@ -484,7 +507,7 @@ test_act_lock_rechecks_episode_and_ages_empty_pid() {
 test_live_pid_lock_is_not_taken_over() {
   reset
   mkdir "$STATE/.warm-compact-act.lock"
-  sleep 60 &
+  start_sleeper 60
   live=$!
   printf '%s\n' "$live" > "$STATE/.warm-compact-act.lock/pid"
   assert_equals locked "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" 2026-01-01T00:00:00Z)" \
@@ -726,7 +749,9 @@ test_unlock_gives_up_on_a_stuck_guard() {
   mkdir "$STATE/.warm-compact-act.lock"
   printf '%s\n' "${BASHPID:-$$}" > "$STATE/.warm-compact-act.lock/pid"
   mkdir "$STATE/.warm-compact-act.lock.takeover"
+  start=$SECONDS
   FM_TEST_SEAM=1 FM_WARM_COMPACT_UNLOCK_WAIT=3 fm_warm_compact_act_unlock "$STATE"
+  [ $((SECONDS - start)) -le 1 ] || fail "unlock did not return promptly ($((SECONDS - start))s)"
   [ -d "$STATE/.warm-compact-act.lock" ] || fail 'unlock must leave the lock when the guard is stuck'
   [ -d "$STATE/.warm-compact-act.lock.takeover" ] || fail 'unlock must leave a stuck young guard'
   pass 'unlock gives up on a stuck young guard'
@@ -764,7 +789,7 @@ test_act_outcomes_leave_no_lock_or_guard() {
   assert_no_act_leftovers 'after an episode return'
   reset
   mkdir "$STATE/.warm-compact-act.lock"
-  sleep 60 &
+  start_sleeper 60
   live=$!
   printf '%s\n' "$live" > "$STATE/.warm-compact-act.lock/pid"
   assert_equals locked "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
@@ -935,6 +960,144 @@ test_invalid_auto_compact_blocks_as_config() {
 }
 
 
+cli_act() {  # extra args; live CLI path with a fake herdr endpoint
+  FM_SUPERVISOR_BACKEND=herdr FM_SUPERVISOR_TARGET=sess:pane cli "$@"
+}
+
+test_unreadable_config_is_off() {
+  if [ "$(id -u)" = 0 ]; then
+    pass 'unreadable config is off # SKIP root can read chmod 000 files'
+    return
+  fi
+  reset
+  chmod 000 "$CONFIG/warm-compact"
+  assert_equals off "$(fm_warm_compact_verdict "$CONFIG" 2700 95010 0)" \
+    'an unreadable opt-in file is off'
+  assert_equals off "$(primary 2700 0)" 'the park path is off when the opt-in is unreadable'
+  assert_equals 0 "$(submits)" 'an unreadable opt-in types nothing'
+  chmod u+rw "$CONFIG/warm-compact"
+  reset
+  assert_equals due "$(fm_warm_compact_verdict "$CONFIG" 2700 95010 0)" \
+    'a readable opt-in is due before the recheck'
+  chmod 000 "$CONFIG/warm-compact"
+  assert_equals config "$(fm_warm_compact_recheck herdr sess:pane "$CONFIG" "$STATE" claude "$TMP_ROOT/t.jsonl")" \
+    'a recheck against an opt-in that became unreadable is config'
+  chmod u+rw "$CONFIG/warm-compact"
+  pass 'unreadable config is off and recheck is config'
+}
+
+test_unusable_claim_stamp_is_stale() {
+  reset
+  for stamp in '2026/01/01T00:00:00Z' '2026-01-01T00:00:00Z..x' $'2026-01-01T00:00:00Z\nx'; do
+    : > "$CALLS"
+    find "$STATE" -maxdepth 1 -name '.warm-compact-episode.*' -exec rm -rf {} + 2>/dev/null || true
+    assert_equals stale "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$stamp")" \
+      "run_compact stamp $(printf %q "$stamp") is stale"
+    assert_equals 0 "$(submits)" "run_compact stamp $(printf %q "$stamp") types nothing"
+    leftover=$(find "$STATE" -maxdepth 1 -name '.warm-compact-episode.*' 2>/dev/null)
+    [ -z "$leftover" ] || fail "run_compact stamp $(printf %q "$stamp") left a claim: $leftover"
+    json_stamp=$stamp
+    case "$stamp" in
+      *$'\n'*) json_stamp=${stamp//$'\n'/\\n} ;;
+    esac
+    transcript "$TMP_ROOT/t.jsonl" 10 90000 5000 "$json_stamp"
+    : > "$CALLS"
+    assert_equals stale "$(primary 2700 0)" "primary stamp $(printf %q "$stamp") is stale"
+    assert_equals 0 "$(submits)" "primary stamp $(printf %q "$stamp") types nothing"
+    leftover=$(find "$STATE" -maxdepth 1 -name '.warm-compact-episode.*' 2>/dev/null)
+    [ -z "$leftover" ] || fail "primary stamp $(printf %q "$stamp") left a claim: $leftover"
+  done
+  pass 'unusable claim stamps are stale'
+}
+
+test_cli_maps_locked_episode_and_stale() {
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 "$STAMP"
+  mkdir "$(claim_dir "$STAMP")"
+  out=$(cli --dry-run --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=not-due reason=episode action=none' "$out" \
+    'CLI --dry-run with a pre-made claim is episode'
+  assert_equals 0 "$(submits)" 'CLI --dry-run with a claim types nothing'
+  [ -d "$(claim_dir "$STAMP")" ] || fail 'CLI --dry-run must leave the pre-made claim'
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 "$STAMP"
+  mkdir "$(claim_dir "$STAMP")"
+  out=$(cli_act --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=not-due reason=episode action=none' "$out" \
+    'CLI maps a held claim to not-due episode'
+  assert_equals 0 "$(submits)" 'CLI episode mapping types nothing'
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0 "$STAMP"
+  mkdir "$STATE/.warm-compact-act.lock"
+  start_sleeper 60
+  live=$!
+  printf '%s\n' "$live" > "$STATE/.warm-compact-act.lock/pid"
+  out=$(cli_act --host captain --harness claude)
+  kill "$live" 2>/dev/null || true
+  wait "$live" 2>/dev/null || true
+  assert_equals 'warm-compact host=captain decision=not-due reason=locked action=none' "$out" \
+    'CLI maps a live lock to not-due locked'
+  assert_equals 0 "$(submits)" 'CLI locked mapping types nothing'
+  reset
+  printf '' > "$CONFIG/warm-compact"
+  transcript "$TMP_ROOT/t.jsonl" 100000 100000 0
+  out=$(cli_act --host captain --harness claude)
+  assert_equals 'warm-compact host=captain decision=not-due reason=stale action=none' "$out" \
+    'CLI maps an empty stamp to not-due stale'
+  assert_equals 0 "$(submits)" 'CLI stale mapping types nothing'
+  assert_no_episode_claim 'CLI stale mapping must not claim'
+  pass 'CLI maps locked, episode, and stale'
+}
+
+test_episode_claim_beats_busy() {
+  reset
+  mkdir "$(claim_dir)"
+  BUSY=busy
+  assert_equals episode "$(primary 2700 0)" 'a held claim is episode even when the agent is busy'
+  assert_equals 0 "$(submits)" 'a held claim types nothing when the agent is busy'
+  pass 'episode claim beats busy'
+}
+
+test_unparseable_stamp_is_stale_before_due() {
+  reset
+  transcript "$TMP_ROOT/t.jsonl" 10 90000 5000 'not-an-iso-stamp'
+  assert_equals stale "$(primary 2700 0)" 'an unparseable transcript stamp is stale'
+  assert_equals 0 "$(submits)" 'an unparseable stamp types nothing'
+  assert_no_episode_claim 'an unparseable stamp must not claim'
+  pass 'unparseable stamp is stale before due'
+}
+
+test_old_claim_dirs_are_pruned_after_send() {
+  reset
+  old=2025-01-01T00:00:00Z
+  mkdir "$(claim_dir "$old")"
+  age_path "$(claim_dir "$old")" $((31 * 86400))
+  assert_equals sent "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a send still goes through with an old leftover claim'
+  [ ! -d "$(claim_dir "$old")" ] || fail 'an old claim directory must be pruned after a send'
+  [ -d "$(claim_dir "$STAMP")" ] || fail 'the current episode claim must remain'
+  pass 'claim directories older than 30 days are pruned after a send'
+}
+
+test_aged_live_pid_lock_is_taken_over() {
+  reset
+  mkdir "$STATE/.warm-compact-act.lock"
+  start_sleeper 60
+  live=$!
+  printf '%s\n' "$live" > "$STATE/.warm-compact-act.lock/pid"
+  age_path "$STATE/.warm-compact-act.lock" 400
+  assert_equals sent "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a live pid whose lock is older than a few minutes is taken over'
+  assert_equals 1 "$(submits)" 'an aged live-pid lock types /compact once'
+  assert_no_act_leftovers 'after an aged live-pid takeover'
+  kill "$live" 2>/dev/null || true
+  wait "$live" 2>/dev/null || true
+  pass 'aged live-pid lock is taken over'
+}
+
 test_engine_cli_is_check_only_both_ways() {
   reset
   printf '' > "$CONFIG/warm-compact"
@@ -1038,5 +1201,12 @@ test_non_claude_lock_with_leftover_transcript_is_not_due
 test_invalid_auto_compact_blocks_as_config
 test_inverted_window_is_not_due
 test_oversized_numeric_config_is_not_due
+test_unreadable_config_is_off
+test_unusable_claim_stamp_is_stale
+test_cli_maps_locked_episode_and_stale
+test_episode_claim_beats_busy
+test_unparseable_stamp_is_stale_before_due
+test_old_claim_dirs_are_pruned_after_send
+test_aged_live_pid_lock_is_taken_over
 test_engine_cli_is_check_only_both_ways
 test_engine_conversation_is_compacted_by_resume

@@ -4,27 +4,8 @@
 #
 # Sourced, never executed. The supervision host (bin/fm-supervision-host.sh)
 # calls it while it is parked. bin/fm-warm-compact.sh is the public check and
-# dry-run. docs/configuration.md "Warm-cache compaction" owns the home gate
-# and its tunables.
-#
-# WHY. A session that sits idle past its prompt-cache lifetime re-writes its
-# whole context at the cache-write price on the next turn. Compacting while the
-# cache is still warm reads the old context at the read price, so the next turn
-# writes only the summary. Reach is Claude only: the Stop park tick and that
-# host's engine conversation. bin/fm-warm-compact.sh can check or dry-run; no
-# production caller runs it as lock owner. Idle compaction never queues.
-# Anything that would queue it means the session is not idle.
-#
-# Pre-send guards, the due window, and the home gate are owned by
-# docs/configuration.md "Warm-cache compaction".
-#
-# THE PRIMARY. Native compact is Claude only. It types /compact through the
-# backend's verified submit primitive (fm_backend_send_text_submit, the one
-# the away-mode daemon injects through). Production acting is the Stop park
-# tick. The public command, if run as lock owner, authorizes first.
-# An unknown harness (no lock, or a lock pid that is not a verified harness)
-# is blocked. It never uses raw pane send-text or send-keys. One attempt is
-# recorded per idle episode, keyed on the transcript's last timestamp.
+# dry-run. docs/configuration.md "Warm-cache compaction" owns the home gate,
+# the due window, and the pre-send guards.
 #
 # THE ENGINE. fm_warm_compact_engine resumes the engine conversation with
 # /compact as a bounded headless turn (fm_supervision_engine_turn).
@@ -40,6 +21,10 @@ FM_WARM_COMPACT_ENGINE_TIMEOUT_DEFAULT=300
 # reclaimed. Age is eligibility, not proof the holder is gone. Guard reclaim
 # is a unique mv; /compact is once per episode because of the stamp claim.
 FM_WARM_COMPACT_LOCK_STALE_SECS=5
+# A lock whose pid is still alive is treated as stale when the lock directory
+# is this old, because the pid may have been reused after SIGKILL. The stamp
+# claim still makes /compact unique.
+FM_WARM_COMPACT_LOCK_LIVE_MAX_SECS=300
 
 # fm_warm_compact_trim <text>: print text with leading and trailing ASCII
 # whitespace removed.
@@ -80,7 +65,7 @@ fm_warm_compact_uint() {
 # 10 digits blocks the gate (FM_WARM_COMPACT_AUTO=config). Does not print.
 fm_warm_compact_config() {
   local file=$1/warm-compact line key value ttl idle_set='' deadline_set='' min_set=''
-  [ -f "$file" ] || return 1
+  [ -f "$file" ] && [ -r "$file" ] || return 1
   ttl=$FM_WARM_COMPACT_TTL_DEFAULT
   FM_WARM_COMPACT_AUTO=on
   while IFS= read -r line || [ -n "$line" ]; do
@@ -119,7 +104,7 @@ fm_warm_compact_config() {
       deadline-seconds) deadline_set=$value ;;
       min-context-tokens) min_set=$value ;;
     esac
-  done < "$file"
+  done < "$file" 2>/dev/null || return 1
   if [ -n "$idle_set" ]; then
     FM_WARM_COMPACT_IDLE=$idle_set
   else
@@ -178,16 +163,24 @@ fm_warm_compact_last_stamp() {
 
 # fm_warm_compact_idle_seconds <transcript> [now]: print seconds since the last
 # assistant or turn_ended timestamp, or nothing when that time cannot be read.
-fm_warm_compact_idle_seconds() {
-  local transcript=$1 now=${2:-} line stamp ts age
-  line=$(fm_warm_compact_last_stamp "$transcript") || return 1
+# fm_warm_compact_stamp_epoch <stamp>: print the epoch second for an ISO
+# timestamp, or fail when it cannot be parsed.
+fm_warm_compact_stamp_epoch() {
+  local line=$1 stamp ts
   [ -n "$line" ] || return 1
-  [ -n "$now" ] || now=$(date +%s)
-  case "$now" in '' | *[!0-9]*) return 1 ;; esac
   stamp=${line%%.*}
   stamp=${stamp%Z}Z
   ts=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$stamp" +%s 2>/dev/null \
     || date -u -d "$stamp" +%s 2>/dev/null) || return 1
+  printf '%s\n' "$ts"
+}
+
+fm_warm_compact_idle_seconds() {
+  local transcript=$1 now=${2:-} line ts age
+  line=$(fm_warm_compact_last_stamp "$transcript") || return 1
+  [ -n "$now" ] || now=$(date +%s)
+  case "$now" in '' | *[!0-9]*) return 1 ;; esac
+  ts=$(fm_warm_compact_stamp_epoch "$line") || return 1
   if [ "$now" -lt "$ts" ]; then
     return 1
   fi
@@ -397,13 +390,12 @@ fm_warm_compact_episode_claim_dir() {
 }
 
 # fm_warm_compact_episode_done <state-dir> <stamp>: succeed when this idle
-# episode already has a claim, or an older stamp= file from before claims.
+# episode already has a claim directory.
 fm_warm_compact_episode_done() {
   local state=$1 stamp=$2 dir
   [ -n "$stamp" ] || return 1
   dir=$(fm_warm_compact_episode_claim_dir "$state" "$stamp") || return 1
-  [ -d "$dir" ] && return 0
-  [ "$(sed -n 's/^stamp=//p' "$state/.warm-compact-episode" 2>/dev/null | head -n 1)" = "$stamp" ]
+  [ -d "$dir" ]
 }
 
 # fm_warm_compact_episode_claim <state-dir> <stamp>: mkdir-exclusive claim.
@@ -415,13 +407,13 @@ fm_warm_compact_episode_claim() {
   mkdir "$dir" 2>/dev/null
 }
 
-# fm_warm_compact_episode_mark <state-dir> <stamp>: record an attempt for
-# this idle episode. Succeeds when the claim already exists.
-fm_warm_compact_episode_mark() {
-  local state=$1 stamp=$2 dir
-  dir=$(fm_warm_compact_episode_claim_dir "$state" "$stamp") || return 1
-  mkdir -p "$state" || return 1
-  mkdir "$dir" 2>/dev/null || [ -d "$dir" ]
+# fm_warm_compact_episode_prune <state-dir>: remove claim directories older
+# than 30 days.
+fm_warm_compact_episode_prune() {
+  local state=$1
+  [ -n "$state" ] && [ "$state" != /nonexistent ] || return 0
+  find "$state" -maxdepth 1 -name '.warm-compact-episode.*' -type d -mtime +30 \
+    -exec rm -rf {} + 2>/dev/null || true
 }
 
 # fm_warm_compact_actor_authorized: succeed when the caller is the session
@@ -443,8 +435,9 @@ fm_warm_compact_actor_authorized() {
   fm_session_lock_owned_by_self "$state"
 }
 
-# fm_warm_compact_lock_is_stale <lock-dir>: succeed when the lock is dead-pid
-# or an empty pid aged at least FM_WARM_COMPACT_LOCK_STALE_SECS.
+# fm_warm_compact_lock_is_stale <lock-dir>: succeed when the lock is dead-pid,
+# an empty pid aged at least FM_WARM_COMPACT_LOCK_STALE_SECS, or a live pid
+# whose lock directory is older than FM_WARM_COMPACT_LOCK_LIVE_MAX_SECS.
 fm_warm_compact_lock_is_stale() {
   local dir=$1 pid mtime now
   pid=$(cat "$dir/pid" 2>/dev/null || true)
@@ -456,16 +449,22 @@ fm_warm_compact_lock_is_stale() {
       [ "$((now - mtime))" -ge "$FM_WARM_COMPACT_LOCK_STALE_SECS" ]
       ;;
     *)
-      ! kill -0 "$pid" 2>/dev/null
+      if ! kill -0 "$pid" 2>/dev/null; then
+        return 0
+      fi
+      mtime=$(stat -c %Y "$dir" 2>/dev/null || stat -f %m "$dir" 2>/dev/null) || return 1
+      now=$(date +%s)
+      case "$mtime" in '' | *[!0-9]*) return 1 ;; esac
+      [ "$((now - mtime))" -ge "$FM_WARM_COMPACT_LOCK_LIVE_MAX_SECS" ]
       ;;
   esac
 }
 
 # fm_warm_compact_act_guard_acquire <guard-dir>: mkdir-exclusive takeover
 # guard. Age is eligibility to reclaim a leftover, not proof the holder is
-# gone. Reclaim by moving the leftover to a unique name, then mkdir; two
-# reclaimers cannot both keep the original path. The send is once per
-# episode because of the stamp claim, not because of this guard.
+# gone. Reclaim moves that leftover to a unique name, re-stats it, and
+# gives up when it is still younger than the stale bound. The send is once
+# per episode because of the stamp claim, not because of this guard.
 fm_warm_compact_act_guard_acquire() {
   local guard=$1 mtime now stale
   if mkdir "$guard" 2>/dev/null; then
@@ -479,13 +478,23 @@ fm_warm_compact_act_guard_acquire() {
   fi
   stale=$guard.reclaim.${BASHPID:-$$}.$RANDOM.$RANDOM
   mv "$guard" "$stale" 2>/dev/null || return 1
-  rm -rf "$stale"
+  mtime=$(stat -c %Y "$stale" 2>/dev/null || stat -f %m "$stale" 2>/dev/null) || {
+    rm -rf "$stale" 2>/dev/null
+    return 1
+  }
+  now=$(date +%s)
+  case "$mtime" in '' | *[!0-9]*) rm -rf "$stale" 2>/dev/null; return 1 ;; esac
+  if [ "$((now - mtime))" -lt "$FM_WARM_COMPACT_LOCK_STALE_SECS" ]; then
+    mv "$stale" "$guard" 2>/dev/null || rm -rf "$stale" 2>/dev/null
+    return 1
+  fi
+  rm -rf "$stale" 2>/dev/null
   mkdir "$guard" 2>/dev/null
 }
 
 # fm_warm_compact_act_guard_release <guard-dir>
 fm_warm_compact_act_guard_release() {
-  rm -rf "$1"
+  rm -rf "$1" 2>/dev/null
 }
 
 # fm_warm_compact_act_lock <state-dir>: mkdir-exclusive lock around one act.
@@ -528,7 +537,7 @@ fm_warm_compact_act_lock() {
     fm_warm_compact_act_guard_release "$guard"
     return 1
   fi
-  rm -rf "$dir"
+  rm -rf "$dir" 2>/dev/null
   if ! mkdir "$dir" 2>/dev/null; then
     fm_warm_compact_act_guard_release "$guard"
     return 1
@@ -564,22 +573,22 @@ fm_warm_compact_act_unlock() {
   done
   seen=$(cat "$dir/pid" 2>/dev/null || true)
   if [ "$seen" = "$holder" ]; then
-    rm -rf "$dir"
+    rm -rf "$dir" 2>/dev/null
   fi
   fm_warm_compact_act_guard_release "$guard"
 }
 
 # fm_warm_compact_run_compact <backend> <target> <state-dir> <stamp>
 # prints sent|failed|locked|episode|stale. The lock keeps one typer on the
-# pane. The send is once per stamp because mkdir of the claim directory
-# succeeds for one caller; an empty or unusable stamp does not send.
+# pane. It does not make /compact unique; the stamp claim does. An empty
+# or unusable stamp does not send.
 fm_warm_compact_run_compact() {
-  local backend=$1 target=$2 state=$3 stamp=$4 result dir
+  local backend=$1 target=$2 state=$3 stamp=$4 result
   if [ -z "$stamp" ]; then
     printf 'stale\n'
     return 0
   fi
-  dir=$(fm_warm_compact_episode_claim_dir "$state" "$stamp") || {
+  fm_warm_compact_episode_claim_dir "$state" "$stamp" >/dev/null || {
     printf 'stale\n'
     return 0
   }
@@ -587,12 +596,7 @@ fm_warm_compact_run_compact() {
     printf 'locked\n'
     return 0
   fi
-  mkdir -p "$state" || {
-    fm_warm_compact_act_unlock "$state"
-    printf 'failed\n'
-    return 0
-  }
-  if ! mkdir "$dir" 2>/dev/null; then
+  if ! fm_warm_compact_episode_claim "$state" "$stamp"; then
     fm_warm_compact_act_unlock "$state"
     printf 'episode\n'
     return 0
@@ -602,6 +606,7 @@ fm_warm_compact_run_compact() {
   else
     result=failed
   fi
+  fm_warm_compact_episode_prune "$state"
   fm_warm_compact_act_unlock "$state"
   printf '%s\n' "$result"
 }
@@ -615,10 +620,11 @@ fm_warm_compact_recheck() {
   busy=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || printf unknown)
   composer=$(fm_backend_composer_state "$backend" "$target" 2>/dev/null || printf unknown)
   dispatches=$(fm_warm_compact_dispatches_open "$state")
-  auto=on
-  if [ -n "$config" ] && fm_warm_compact_config "$config"; then
-    auto=${FM_WARM_COMPACT_AUTO:-on}
+  if [ -z "$config" ] || ! fm_warm_compact_config "$config"; then
+    printf 'config\n'
+    return 0
   fi
+  auto=${FM_WARM_COMPACT_AUTO:-on}
   pair=$(fm_warm_compact_decide 1 1 1 0 0 2 1 "$busy" "$composer" "$dispatches" "$auto")
   decision=${pair%%$'\t'*}
   reason=${pair#*$'\t'}
@@ -649,7 +655,7 @@ fm_warm_compact_primary() {
   tokens=$(fm_warm_compact_context_tokens "$transcript")
   verdict=$(fm_warm_compact_verdict "$config" "$idle" "$tokens" "$compacted")
   if [ "$verdict" != due ]; then printf '%s\n' "$verdict"; return 0; fi
-  if [ -z "$stamp" ]; then printf 'stale\n'; return 0; fi
+  if ! fm_warm_compact_stamp_epoch "$stamp" >/dev/null; then printf 'stale\n'; return 0; fi
   [ -n "$state" ] || state=/nonexistent
   verdict=$(fm_warm_compact_recheck "$backend" "$target" "$config" "$state" "$harness" "$transcript")
   if [ "$verdict" != due ]; then printf '%s\n' "$verdict"; return 0; fi

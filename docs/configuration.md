@@ -474,6 +474,7 @@ The file is local to each home and is not inherited.
 `bin/fm-warm-compact.sh --dry-run` prints the decision and does not act.
 The supervision host reads the file at every park check, so creating or removing it needs no restart of that host.
 Reach is Claude only.
+The home must run the supervision host for park compaction to act.
 Today no production caller runs `bin/fm-warm-compact.sh` as lock owner.
 Acting happens on a Claude primary through the Stop park tick (`bin/fm-claude-stop-autoarm.sh`), and for that host's engine conversation.
 `--host secondmate` is refused unless this home is a marked second-mate home.
@@ -509,19 +510,21 @@ A session is due when all of these hold:
 - It was not already compacted in this idle episode.
   The host remembers a primary compaction for one park.
   `bin/fm-warm-compact-lib.sh` claims one attempt per transcript timestamp by creating `state/.warm-compact-episode.<stamp>` immediately before it types `/compact`, so a crash or failed send after that claim skips only this episode.
+  Claim directories older than 30 days are removed after a send.
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
 - Immediately before acting, the same turn is complete, the composer is empty, no dispatch-log goal is still `received` or `queued`, and auto-compact is not `off`.
-  A missing lock, or a lock pid that is not a verified harness, is blocked (`harness-unknown`) and writes nothing.
-  `--harness` fills in only when lock detection is unknown.
-  A `--harness` that disagrees with the detected lock harness is blocked (`harness-mismatch`).
-  A caller that is not the lock owner is blocked (`unauthorized`): nothing is typed and the episode is not marked.
+  A missing lock, or a lock pid that is not a verified harness, is blocked (`harness-unknown`): nothing is typed and the episode is not marked.
   A busy agent, a non-empty composer, an unproven state, or an open dispatch is blocked.
   Nothing is typed and nothing is queued.
   In-flight ships and scouts in their own copies are not a block.
   Only backends whose busy state is readable can reach due: herdr, rex, t3code, tern, and hc.
   tmux, zellij, orca, cmux, and paseo report busy=unknown and never compact.
+
+`--harness` fills in only when lock detection is unknown.
+A `--harness` that disagrees with the detected lock harness is blocked (`harness-mismatch`).
+A caller that is not the lock owner is blocked (`unauthorized`): nothing is typed and the episode is not marked.
 
 Claude receives `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
 The engine conversation receives `/compact` as one resumed, bounded headless turn, from the host, not from `bin/fm-warm-compact.sh`.
