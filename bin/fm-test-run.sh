@@ -950,7 +950,7 @@ tests/fm-merge-local.test.sh 8251
 tests/fm-merge-review-live.test.sh 60
 tests/fm-merge-review.test.sh 8500
 tests/fm-monitor-watchdog-manager.test.sh 336
-tests/fm-monitor-watchdog.test.sh 56986
+tests/fm-monitor-watchdog.test.sh 302047
 tests/fm-muse-harness.test.sh 58029
 tests/fm-muse-signals-live-e2e.test.sh 50
 tests/fm-nm-test-contract.test.sh 2593

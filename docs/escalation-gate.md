@@ -61,7 +61,7 @@ A send that fails or finds no channel is reported on the result line, and the le
 ## Not built yet
 
 This gate holds no quiet-hours window, withholds no secret text, retries no send and keeps no durable send record.
-It builds no digest, and no existing sender routes through it yet.
+It builds no digest.
 Those belong to later work on the same PRD.
 
 ## Verification

@@ -29,6 +29,7 @@ It changes no merge, release, or deploy gate.
 | The watchdog detects a dead lock owner | The agent-gone row in `docs/watchdog.md` restarts only after the transcript stays quiet for `frozen-secs` | Present |
 | A watcher heartbeat older than a bound is a gap | `watcher-stale-secs` uses the per-home default in `docs/watchdog.md` | Present |
 | An outer process manager keeps one watcher arm alive | `bin/fm-monitor-watchdog.sh` runs under launchd or systemd and owns `run`, `status`, and `manager-status` | Present |
+| Outer guard restart budget | The `bin/fm-monitor-watchdog.sh` header owns the opt-in budget whose default is the uncapped one-second loop | Present (opt-in, default off) |
 | A home watchdog restores lost watchers | Firstmate PR #61 adds the home watchdog that restores lost watchers | Merged |
 | A second mate whose endpoint vanished on restart respawns on its recorded backend | `respawn_gone_mate` in `bin/fm-secondmate-restart.sh` takes the mate through the secondmate respawn path, and `bin/fm-spawn.sh --secondmate` keeps the backend its record names; Firstmate PR #158 added it | Merged |
 | The assistant watchdog recovers stalled supervisors | Firstmate PR #121 adds `bin/fm-watchdog.sh` as an opt-in per-machine watchdog | Merged |
@@ -41,7 +42,7 @@ It changes no merge, release, or deploy gate.
 | A stale heartbeat and a dead lock owner surface through different paths | The same failure can raise two escalations or none |
 | Three freshness records move at different rates and the PRD names none of them | Each reader picks a different record and a different stale verdict |
 | A long supervisor turn stops the between-turn watcher without any failure | The watcher reads stale during healthy long turns |
-| The outer guard can restart with no budget or backoff | A failing watcher arm can restart about once a second forever |
+| The outer guard restart budget is off by default | A failing watcher arm can restart about once a second until `restart-budget=on` |
 | Self-heal of the outer guard itself has no stated owner | A dead outer guard has no defined recovery path inside this repo |
 | Restarting a dead primary has no single owner | With no restarter nothing restarts it, and with two both can launch |
 | The captain record has no verdict when no lock holder is recorded | A failed successor leaves a state no reader maps to a verdict |
@@ -70,11 +71,9 @@ Any requirement on that loop is a dependency to confirm with its owner, not a cl
 - HB-10: The named record `.last-heartbeat` never feeds the verdict.
 - HB-11: Watcher polling progress comes from `state/.last-watcher-beat`, with the mid-turn and idle-home exemptions preserved.
 - HB-12: Loss of polling progress for two poll cycles raises one gap record and no duplicate.
-- HB-13: The monitor's `watchdog_alert` (`bin/fm-monitor-watchdog.sh:136-158`) is the one sender for watcher freshness, routed through the escalation gate under class `watcher-recovery-failed`, and no second path pages for the same signal.
+- HB-13: The monitor's `watchdog_alert` in `bin/fm-monitor-watchdog.sh` is the one sender for watcher freshness, routed through the escalation gate under class `watcher-recovery-failed`, and no second path pages for the same signal.
 - The watchdog's heartbeat-age watcher gap is always status-only and never pages.
-- HB-14: The outer guard restarts under a budget with backoff.
-- The budget persists in the state marker `state/.monitor-watchdog-budget`, with `count` and `window_start`, so a service relaunch never resets it.
-- An exhausted budget writes one escalated marker, and while that marker exists the service stays alive and idle and restarts nothing until the marker clears.
+- HB-14: The outer guard's opt-in restart budget follows the persistence, backoff, exhaustion, and recovery contract in the [`bin/fm-monitor-watchdog.sh` header](../../../bin/fm-monitor-watchdog.sh).
 - HB-15: Each layer is checked by exactly one layer above it, in the chain monitor unit, then watcher arm, then heartbeat, then watchdog.
 - `bin/fm-watchdog.sh` runs `fm-monitor-watchdog.sh manager-status` on each pass and folds a missing or disabled unit into `unknown` with the layer named.
 - When the watchdog is absent, session start runs the same check once.
@@ -131,7 +130,7 @@ No second component restarts, types into, or re-arms a layer another row owns.
 - AT-HB-8: Recovery of each layer returns the verdict to `ok` without a manual record edit.
 - AT-HB-9: A supervisor turn longer than the stale bound produces no stale verdict and no gap.
 - AT-HB-10: A captain record of `none` with open work produces `dead`, and `none` with no open work and no away record produces `ok` (idle).
-- AT-HB-11: Outer guard restarts stop at the budget and write one escalated marker, and a service relaunch after exhaustion restarts nothing further while the marker exists.
+- AT-HB-11: `tests/fm-monitor-watchdog.test.sh` verifies exhaustion, relaunch, and recovery against the HB-14 owner contract.
 - AT-HB-12: Two restarter paths armed on one dead primary produce exactly one restart.
 - AT-HB-13: Existing suites `tests/fm-heartbeat.test.sh` and `tests/fm-watchdog.test.sh` still pass.
 - AT-HB-14: A disabled monitor unit yields `unknown` naming the outer guard within one watchdog pass.
@@ -186,8 +185,11 @@ No savings figure is stated until both windows exist.
 | HB-F5 | B gemini-argon | Heartbeat naming the lock session updates the captain record only when its writer runs inside the lock owner, and a writer outside the owner updates no terminal | HB-19, HB-20 |
 | F-HB-1 | FINAL opus-5-5 | Monitor `watchdog_alert` named as the one sender through the gate under class `watcher-recovery-failed`; watchdog gap always status-only and never pages | HB-13, Ownership |
 | F-HB-2 | FINAL opus-5-5 | Watchdog runs `manager-status` each pass and folds a missing unit into `unknown`; session start does the same when the watchdog is absent | HB-15, AT-HB-14 |
-| F-HB-3 | FINAL opus-5-5 | Restart budget persisted in a state marker; the service stays alive and idle while the marker exists | HB-14, AT-HB-11 |
+| F-HB-3 | FINAL opus-5-5 | Persistence and recovery follow the script-header contract linked from HB-14 | HB-14, AT-HB-11 |
 | F-HB-4 | FINAL opus-5-5 | `none` with no open work and no away record reports `ok` (idle); open work defined as `fm_health_open_work` with no secondmate exclusion | HB-8, AT-HB-10 |
 | F-HB-5 | FINAL opus-5-5 | Same-session provenance required for endpoint comparison and parent-record precedence during a mismatch | HB-20, AT-HB-15, AT-HB-16 |
 
-Status: FINAL. Every BLOCKING finding from both Stage 2 reviews and the FINAL opus-5-5 review is closed above.
+Status: FINAL.
+HB-14 is present in `bin/fm-monitor-watchdog.sh` when `config/monitor-watchdog` has `restart-budget=on` (default off).
+The script header owns the delays, window, files, and escalation path.
+Every BLOCKING finding from both Stage 2 reviews and the FINAL opus-5-5 review is closed above.
