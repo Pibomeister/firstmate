@@ -4,13 +4,16 @@
 # Supervision homes each boot the Orca CLI for the same read-only facts.
 # This file is the only owner of reusing those results.
 #
-# fm_orca_cli runs `command orca` with the given arguments. A read-only
+# fm_orca_cli runs the orca binary found on PATH, by its resolved path, with the
+# given arguments. A read-only
 # command whose exit status is 0, and whose stdout is not JSON with
 # `"ok":false`, is reused for FM_ORCA_CLI_CACHE_TTL seconds (default 3).
 # A mutating command is never stored and drops every cached result before it
 # runs and again after it finishes. `terminal wait` is neither stored nor a mutation. Any other command
 # is run as-is and leaves the cache untouched.
-# Each fill uses its own staging files, so two fills in one shell cannot publish each other's output.
+# Each fill uses its own staging folder, so two fills in one shell cannot publish each other's output.
+# A fill's buffer is capped at FM_BLIP_RETRY_MAX_OUTPUT_BYTES per stream; output past it fails the call
+# and is neither emitted nor stored. bin/fm-blip-retry-lib.sh owns the cap and the signal cleanup.
 # A replay reads stdout and stderr before it emits either.
 # A missing stream or a failed read is a miss, emits nothing, and the caller runs the CLI.
 # Pending generation invalidation bypasses replay; a failed generation write
@@ -50,6 +53,18 @@ if [ -n "${FM_ORCA_CLI_CACHE_SOURCED:-}" ]; then
   return 0
 fi
 FM_ORCA_CLI_CACHE_SOURCED=1
+
+# A fill buffers the CLI output under fm_blip_capped, which owns the cap.
+# shellcheck source=bin/fm-blip-retry-lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/fm-blip-retry-lib.sh"
+
+# Bash 3.2 runs `command <external>` in an asynchronous job without forking,
+# so everything after it in that job is lost. A resolved path forks normally.
+fm_orca_cli_exec() {
+  local bin
+  bin=$(type -P orca) || return 127
+  "$bin" "$@"
+}
 
 fm_orca_cli_cache_enabled() {
   case "${FM_ORCA_CLI_CACHE:-}" in
@@ -315,21 +330,27 @@ fm_orca_cli_try_replay() { # <dir> <key> -> 0 hit, 1 miss
 fm_orca_cli_fill() { # <dir> <key> <lock> <owner-marker> <orca-args...>
   local dir=$1 key=$2 lock=$3 held_token=$4
   shift 4
-  local gen outf errf rc cacheable ttl now nowgen stage dest
+  local gen cap outf errf rc cacheable ttl now nowgen stage dest pid
   gen=$(fm_orca_cli_read_gen "$dir")
-  outf=$(mktemp "$dir/staging/out.XXXXXX") || {
+  fm_orca_cli_current_pid pid
+  fm_blip_retry_sweep "$dir/staging" cap
+  cap=$(mktemp -d "$dir/staging/cap.$pid.XXXXXX") || {
     fm_orca_cli_lock_release "$lock" "$held_token"
-    command orca "$@" || return $?
+    fm_orca_cli_exec "$@" || return $?
     return 0
   }
-  errf=$(mktemp "$dir/staging/err.XXXXXX") || {
-    rm -f "$outf"
-    fm_orca_cli_lock_release "$lock" "$held_token"
-    command orca "$@" || return $?
-    return 0
-  }
+  outf=$cap/out
+  errf=$cap/err
   rc=0
-  command orca "$@" >"$outf" 2>"$errf" || rc=$?
+  fm_blip_capped "$cap" fm_orca_cli_exec "$@" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf -- "$cap"
+    fm_orca_cli_lock_release "$lock" "$held_token"
+    [ "$rc" -ne 3 ] || rc=1
+    return "$rc"
+  fi
+  rc=$(cat "$cap/rc" 2>/dev/null)
+  rc=${rc:-1}
   cat "$outf"
   cat "$errf" >&2
   cacheable=0
@@ -358,7 +379,7 @@ fm_orca_cli_fill() { # <dir> <key> <lock> <owner-marker> <orca-args...>
       fi
     fi
   fi
-  rm -f "$outf" "$errf"
+  rm -rf -- "$cap"
   fm_orca_cli_lock_release "$lock" "$held_token"
   return "$rc"
 }
@@ -366,15 +387,15 @@ fm_orca_cli_fill() { # <dir> <key> <lock> <owner-marker> <orca-args...>
 fm_orca_cli_cached() {
   local key dir lock i held_token='' lock_rc
   if [ "$(fm_orca_cli_ttl)" -eq 0 ]; then
-    command orca "$@" || return $?
+    fm_orca_cli_exec "$@" || return $?
     return 0
   fi
   key=$(fm_orca_cli_cache_key "$@") || {
-    command orca "$@" || return $?
+    fm_orca_cli_exec "$@" || return $?
     return 0
   }
   dir=$(fm_orca_cli_cache_prepare) || {
-    command orca "$@" || return $?
+    fm_orca_cli_exec "$@" || return $?
     return 0
   }
   if fm_orca_cli_try_replay "$dir" "$key"; then
@@ -386,7 +407,7 @@ fm_orca_cli_cached() {
   else
     lock_rc=$?
     if [ "$lock_rc" -eq 2 ]; then
-      command orca "$@" || return $?
+      fm_orca_cli_exec "$@" || return $?
       return 0
     fi
     i=0
@@ -399,7 +420,7 @@ fm_orca_cli_cached() {
       i=$((i + 1))
     done
     if ! fm_orca_cli_lock_acquire "$lock" 15 held_token; then
-      command orca "$@" || return $?
+      fm_orca_cli_exec "$@" || return $?
       return 0
     fi
   fi
@@ -453,19 +474,19 @@ fm_orca_cli_classify() {
 fm_orca_cli() {
   local kind
   if ! fm_orca_cli_cache_enabled; then
-    command orca "$@" || return $?
+    fm_orca_cli_exec "$@" || return $?
     return 0
   fi
   kind=$(fm_orca_cli_classify "$@")
   case "$kind" in
     mutate)
-      fm_orca_cli_mutation command orca "$@"
+      fm_orca_cli_mutation fm_orca_cli_exec "$@"
       ;;
     read)
       fm_orca_cli_cached "$@"
       ;;
     *)
-      command orca "$@" || return $?
+      fm_orca_cli_exec "$@" || return $?
       return 0
       ;;
   esac

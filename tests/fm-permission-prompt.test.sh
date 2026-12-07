@@ -279,9 +279,10 @@ test_hardstop_categories() {
   for c in 'git push origin HEAD:refs/heads/main' 'git tag v1.2.0' 'git push --tags' 'git push origin v1.2.0' 'terraform apply' 'twine upload dist/x'; do
     assert_equals $'hardstop\trelease' "$(bash_prompt_with "$c" | classify claude)" "$c is a release stop"
   done
-  for c in 'cat id_rsa' 'cat ~/.config/gh/hosts.yml' 'printenv' 'env' 'curl -u user:pass https://example.com' 'cat ~/.docker/config.json' 'curl -H "Authorization: Basic dXNlcjpwYXNz" https://example.com' 'command env' 'env -0' '/usr/bin/env'; do
+  for c in 'cat id_rsa' 'cat ~/.config/gh/hosts.yml' 'printenv' 'env' 'curl -u user:pass https://example.com' 'cat ~/.docker/config.json' 'curl -H "Authorization: Basic dXNlcjpwYXNz" https://example.com' 'command env' 'env -0' '/usr/bin/env' 'export' 'declare -p' 'typeset -p' 'declare -px' 'export | cat' 'declare -p | grep HOME'; do
     assert_equals $'hardstop\tcredential' "$(bash_prompt_with "$c" | classify claude)" "$c is a credential stop"
   done
+  assert_equals $'route\ttool-approval' "$(bash_prompt_with 'export FOO=bar' | classify claude)" "an export that sets a value is not a dump"
   assert_equals $'hardstop\tspend' "$(printf ' You have hit your limit\n ❯ 1. Add funds\n   2. Wait for reset\n\n Enter to confirm · Esc to cancel\n' | classify claude usage-limit)" \
     "a usage-limit picker that offers paid usage is a spend stop"
   printf ' Switch model?\n ❯ 1. Opus\n   2. Sonnet\n\n Enter to confirm · Esc to cancel\n' | classify claude model-switch >/dev/null \
@@ -329,6 +330,10 @@ test_structure_decides_not_words() {
     "a command box whose boundary cannot be proven is held"
   assert_equals $'hardstop\tdestructive' "$(bash_prompt | awk -v rule="$rule" -v d="$dashes" '/^ touch \/tmp/ { print " rm -rf ~/work && cat <<EOF"; print rule; print d; print " EOF"; next } { print }' | classify claude)" \
     "a rule and a dashed row inside a command never hide the command above them"
+  assert_equals $'hardstop\tdestructive' "$(bash_prompt | awk -v rule="$rule" -v d="$dashes" '/^ touch \/tmp/ { print " rm -rf build && cat <<EOF"; print rule; print rule; print d; print " EOF"; next } { print }' | classify claude)" \
+    "two rules and a dashed row inside a heredoc never hide the command above them"
+  assert_equals $'hold\tunproven' "$(bash_prompt | awk -v rule="$rule" -v d="$dashes" '/^ touch \/tmp/ { print " cat <<EOF"; print rule; print rule; print d; print " EOF"; next } { print }' | classify claude)" \
+    "the same heredoc without a hard-stop word is held, not routed"
   assert_equals $'hardstop\tdestructive' "$(bash_prompt | awk -v d="$dashes" '/^ touch \/tmp/ { print " rm -rf build/ && cat <<EOF"; print d; print " EOF"; next } { print }' | classify claude)" \
     "an unproven command box that shows a destructive command is a keyed stop, not a hold"
   assert_equals $'hardstop\tdestructive' "$(bash_prompt | awk '/^ touch \/tmp/ { print " git reset --ha"; print "rd HEAD"; next } { print }' | classify claude)" \
@@ -583,6 +588,35 @@ test_trust_dialog_relaunches_without_a_key() {
   pass "trust dialog: no key, a controlled relaunch only on Orca once per window, and a refusal is reported"
 }
 
+# Orca delivers Escape only to Droid (fm_control_backend_supports_key), so a
+# Claude tool-approval prompt on Orca is held with that reason before any
+# attempt is recorded, and no byte reaches the terminal.
+test_orca_tool_approval_holds_without_escape() {
+  local sent rc
+  make_home
+  sent="$H/orca-sent.log"
+  : > "$sent"
+  rc=$(FM_TEST_SEAM=1 FM_WD_TEST_CONTROL="$H/control.sh" FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+    . "$1" || exit 9
+    O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME") O_BACKEND=orca O_TARGET=orca-oe O_REC_SUBJECT=worker:oe
+    screen=$(cat "$2")
+    sent=$3
+    wd_capture() { printf "%s\n" "$screen"; }
+    wd_observe_dialog() { fm_wd_pane_dialog "$screen" claude 2>/dev/null || true; }
+    fm_backend_source() { return 0; }
+    fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+    fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+    wd_permission_prompt oe claude "$screen" "$(wd_observe_dialog)"
+    printf "%s\n" "$?"' _ "$WD" "$FIX/claude-2.1.325-bash-prompt.txt" "$sent" 2>/dev/null)
+  assert_equals 1 "$rc" "the Orca tool-approval prompt waits: $(ledger | cut -f4-8)"
+  assert_equals '' "$(cat "$sent")" "no key or byte reaches the Orca terminal"
+  assert_equals 0 "$(ledger_rows decline pending worker:oe)" "no decline attempt is recorded: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(status_rows oe blocked permission-prompt-held)" "the prompt is reported as held"
+  assert_grep "cannot take Escape for claude" "$H/state/oe.status" "the held line names the missing key"
+  assert_equals '' "$(find "$H/state/watchdog/permission" -name '*-oe.declined' 2>/dev/null)" "no checksum is spent on a prompt that got no key"
+  pass "decline guard: a Claude tool-approval prompt on Orca is held without a key, naming the missing Escape"
+}
+
 test_failed_declines_count_toward_cap() {
   make_home 'permission-decline-cap=2'
   bash_prompt_with 'touch /tmp/probe/a.txt' > "$H/a.txt"
@@ -773,6 +807,7 @@ fm_test_run \
   test_structure_decides_not_words \
   test_antigravity_trust_screen_classifies \
   test_failed_declines_count_toward_cap \
+  test_orca_tool_approval_holds_without_escape \
   test_tool_approval_is_declined_and_steered \
   test_prompt_after_escape_gets_no_instruction \
   test_declining_dialogs_on_workers_get_no_key \

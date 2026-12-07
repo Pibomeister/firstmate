@@ -1412,7 +1412,10 @@ test_watch_restart_replaces_term_resistant_peer() {
   touch "$state/.last-watcher-beat"
   append_wake "$state" check term-resistant-holder \
     'check: queued work behind a TERM-resistant lock'
-  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_ARM_ATTACH_POLL=0.1 FM_ARM_CONFIRM_TIMEOUT=1 "$WATCH_ARM" --restart > "$out" 2> "$dir/arm.err" &
+  # This checks bounded peer replacement, not a one-second cold start. Give
+  # confirmation the arm's existing minimum; keep TERM grace and the outer
+  # replacement deadline unchanged.
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_ARM_ATTACH_POLL=0.1 FM_ARM_CONFIRM_TIMEOUT=10 "$WATCH_ARM" --restart > "$out" 2> "$dir/arm.err" &
   armpid=$!
   i=0
   while [ "$i" -lt 150 ] && is_live_non_zombie "$armpid"; do
@@ -1624,6 +1627,9 @@ test_arm_term_during_steal_waits_for_watcher_cleanup_trap() {
   mkdir "$state/.watch.lock"
   dead=$(dead_pid)
   printf '%s\n' "$dead" > "$state/.watch.lock/pid"
+  # A previously published identity routes stale-lock recovery to the watcher
+  # child. An empty identity takes the arm's separate pre-launch recovery path.
+  printf '%s\n' dead-watcher-identity > "$state/.watch.lock/pid-identity"
   mkdir -p "$fakebin"
   cat > "$fakebin/ln" <<'SH'
 #!/usr/bin/env bash
@@ -1633,6 +1639,8 @@ case "$last" in
   *.watch.lock.steal)
     sleep 0.2
     arm_pid=$(cat "$FM_TEST_ARM_PID_FILE" 2>/dev/null || true)
+    # Prove the interrupted acquirer is the arm's watcher child.
+    [ "$(ps -o ppid= -p "$PPID" | tr -d '[:space:]')" = "$arm_pid" ] || exit 23
     [ -n "$arm_pid" ] && kill -TERM "$arm_pid" 2>/dev/null || true
     ;;
 esac
@@ -2281,6 +2289,227 @@ test_msys_pid_identity_uses_proc() {
   pass "MSYS process identity uses compatible /proc fields"
 }
 
+# Install a ps wrapper that transiently fails the fm_pid_identity probe
+# (ps -o lstart= -o command=) for a live fm-watch.sh process: the first
+# FM_FAKE_PS_IDENTITY_FAILS such probes exit 1 with no output, later probes
+# delegate to the real ps. Probes of any other process always delegate. The
+# cases launch the watcher with FM_PROC_ROOT_OVERRIDE pointing at an empty
+# directory so fm_pid_identity takes this ps fallback on /proc hosts too.
+make_identity_flaky_ps() {  # <fakebin>
+  cat > "$1/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *lstart=*command=*) ;;
+  *) exec /bin/ps "$@" ;;
+esac
+target=
+prev=
+for arg in "$@"; do
+  [ "$prev" = -p ] && target=$arg
+  prev=$arg
+done
+case "$target" in ''|*[!0-9]*) exec /bin/ps "$@" ;; esac
+/bin/ps -ww -o args= -p "$target" 2>/dev/null | grep -q 'fm-watch\.sh' || exec /bin/ps "$@"
+counter=${FM_FAKE_PS_IDENTITY_COUNTER:?}
+count=0
+[ ! -f "$counter" ] || count=$(cat "$counter" 2>/dev/null || echo 0)
+case "$count" in ''|*[!0-9]*) count=0 ;; esac
+count=$((count + 1))
+printf '%s\n' "$count" > "$counter" || exec /bin/ps "$@"
+if [ "$count" -le "${FM_FAKE_PS_IDENTITY_FAILS:-0}" ]; then
+  exit 1
+fi
+exec /bin/ps "$@"
+SH
+  chmod +x "$1/ps"
+}
+
+test_watch_identity_transient_empty_recovers() {
+  local dir state fakebin out pid i identity recorded count
+  if ! /bin/ps -ww -o args= -p "$$" >/dev/null 2>&1 \
+    || ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+    pass "ps identity fault injection skipped: required fields unavailable"
+    return
+  fi
+  dir=$(make_case identity-transient-empty)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  make_identity_flaky_ps "$fakebin"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_PROC_ROOT_OVERRIDE="$dir/no-proc" \
+    FM_FAKE_PS_IDENTITY_COUNTER="$dir/ps-count" FM_FAKE_PS_IDENTITY_FAILS=2 \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2>&1 &
+  pid=$!
+  i=0
+  while [ "$i" -lt 100 ]; do
+    [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$pid" ] \
+      && [ -n "$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)" ] && break
+    is_live_non_zombie "$pid" || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  is_live_non_zombie "$pid" \
+    || fail "watcher died on a transient empty identity read: $(cat "$out")"
+  recorded=$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)
+  [ -n "$recorded" ] \
+    || fail "watcher left an empty pid-identity after a transient identity failure"
+  identity=$(FM_PROC_ROOT_OVERRIDE="$dir/no-proc" FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$pid") \
+    || fail "could not re-read the recovered watcher identity"
+  [ "$recorded" = "$identity" ] \
+    || fail "recovered pid-identity does not match the live watcher ('$recorded' vs '$identity')"
+  count=$(cat "$dir/ps-count" 2>/dev/null || echo 0)
+  [ "$count" -ge 3 ] || fail "identity was not retried after transient failures (probes=$count)"
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  pass "watcher recovers from a transient empty pid-identity read via bounded retry"
+}
+
+test_watch_identity_all_empty_fails_without_empty_record() {
+  local dir state fakebin out pid status
+  if ! /bin/ps -ww -o args= -p "$$" >/dev/null 2>&1 \
+    || ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+    pass "ps identity fault injection skipped: required fields unavailable"
+    return
+  fi
+  dir=$(make_case identity-all-empty)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  make_identity_flaky_ps "$fakebin"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
+    FM_PROC_ROOT_OVERRIDE="$dir/no-proc" \
+    FM_FAKE_PS_IDENTITY_COUNTER="$dir/ps-count" FM_FAKE_PS_IDENTITY_FAILS=999999 \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2>&1 &
+  pid=$!
+  wait_for_exit "$pid" 200
+  status=$?
+  [ "$status" -ne 124 ] \
+    || fail "watcher stayed live with no readable pid identity instead of failing cleanly: $(cat "$out")"
+  [ "$status" -ne 0 ] \
+    || fail "watcher exited cleanly despite never reading its pid identity: $(cat "$out")"
+  grep -qF 'watcher: FAILED' "$out" \
+    || fail "watcher did not report its identity failure as a typed failure: $(cat "$out")"
+  grep -qiF 'pid identity' "$out" \
+    || fail "watcher failure did not name the pid identity cause: $(cat "$out")"
+  if [ -e "$state/.watch.lock/pid-identity" ]; then
+    [ -n "$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)" ] \
+      || fail "a 1-byte empty pid-identity was left behind after the identity failure"
+  fi
+  [ ! -e "$state/.watch.lock/pid" ] \
+    || fail "failed watcher did not release its lock (lock pid record remains)"
+  pass "watcher fails cleanly and releases its lock when every pid-identity read is empty"
+}
+
+test_stop_tree_preserves_verified_identity() {
+  local dir holder child real_ps status variant i
+  if ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1 \
+    || ! /bin/ps -A -o pid= -o ppid= >/dev/null 2>&1; then
+    pass "stop identity race skipped: required ps fields unavailable"
+    return
+  fi
+  real_ps=$(command -v ps)
+  for variant in childless unrelated-descendant; do
+    dir=$(make_case "stop-tree-identity-race-$variant")
+    child=
+    if [ "$variant" = unrelated-descendant ]; then
+      bash -c 'sleep 300 & printf "%s\n" "$!" > "$1"; wait' _ "$dir/child" &
+      holder=$!
+      i=0
+      while [ "$i" -lt 100 ] && [ ! -s "$dir/child" ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+      child=$(cat "$dir/child")
+      is_live_non_zombie "$child" || fail "fixture did not start the unrelated child"
+      [ "$(/bin/ps -p "$child" -o ppid= | tr -d '[:space:]')" = "$holder" ] \
+        || fail "fixture child did not belong to the reused root"
+    else
+      sleep 300 &
+      holder=$!
+    fi
+    cat > "$dir/fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+prev=
+target=
+for arg in "$@"; do
+  [ "$prev" = -p ] && target=$arg
+  prev=$arg
+done
+case "$*" in
+  *lstart=*command=*)
+    if [ "$target" = "$FM_RACE_ROOT" ]; then
+      if [ ! -e "$FM_RACE_DIR/checked" ]; then
+        touch "$FM_RACE_DIR/checked"
+        printf 'verified-generation\n'
+      else
+        printf 'recycled-generation\n'
+      fi
+      exit 0
+    fi
+    ;;
+esac
+exec "$FM_REAL_PS" "$@"
+SH
+    chmod +x "$dir/fakebin/ps"
+    PATH="$dir/fakebin:$PATH" FM_PROC_ROOT_OVERRIDE="$dir/no-proc" \
+      FM_STATE_OVERRIDE="$dir/state" FM_REAL_PS="$real_ps" FM_RACE_DIR="$dir" FM_RACE_ROOT="$holder" \
+      bash -c '. "$1"; fm_watcher_stop_tree "$2" verified-generation 0' _ "$LIB" "$holder"
+    status=$?
+    [ "$status" -eq 0 ] || fail "identity mismatch did not safely stand down"
+    [ -e "$dir/checked" ] || fail "fixture never verified the original identity"
+    if [ -n "$child" ]; then
+      is_live_non_zombie "$child" || fail "stop tree signalled an unrelated descendant of the reused root"
+    fi
+    is_live_non_zombie "$holder" || fail "stop tree authorized a recycled identity"
+    [ -z "$child" ] || kill -TERM "$child" 2>/dev/null || true
+    kill -TERM "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    pass "stop tree rejects a reused root generation with $variant topology"
+  done
+}
+
+test_stop_tree_stops_verified_descendants() {
+  local dir holder child i
+  if ! /bin/ps -A -o pid= -o ppid= >/dev/null 2>&1; then
+    pass "verified stop tree skipped: process table unavailable"
+    return
+  fi
+  dir=$(make_case stop-tree-verified-descendants)
+  bash -c 'sleep 300 & printf "%s\n" "$!" > "$1"; wait' _ "$dir/child" &
+  holder=$!
+  i=0
+  while [ "$i" -lt 100 ] && [ ! -s "$dir/child" ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  child=$(cat "$dir/child")
+  is_live_non_zombie "$child" || fail "verified fixture did not start its child"
+  i=0
+  while [ "$i" -lt 100 ]; do
+    case "$(/bin/ps -p "$child" -o comm= 2>/dev/null | tr -d '[:space:]')" in sleep|*/sleep) break ;; esac
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ "$i" -lt 100 ] || fail "verified descendant did not complete exec"
+  FM_STATE_OVERRIDE="$dir/state" bash -c '
+    . "$1"
+    identity=$(fm_pid_identity "$2") || exit 1
+    fm_watcher_stop_tree "$2" "$identity" 0
+  ' _ "$LIB" "$holder" || true
+  i=0
+  while [ "$i" -lt 50 ] && { is_live_non_zombie "$holder" || is_live_non_zombie "$child"; }; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  ! is_live_non_zombie "$holder" || fail "verified root survived tree stop"
+  ! is_live_non_zombie "$child" || fail "verified descendant survived tree stop"
+  wait "$holder" 2>/dev/null || true
+  pass "stop tree stops the root and descendants when the root generation remains verified"
+}
+
 # Optional function names allow focused regression verification without running
 # unrelated watcher scenarios.
 if [ "$#" -gt 0 ]; then
@@ -2298,6 +2527,10 @@ test_pid_identity_is_terminal_width_invariant
 test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
 test_msys_pid_identity_uses_proc
 test_stale_watch_lock_reclaimed
+test_stop_tree_preserves_verified_identity
+test_stop_tree_stops_verified_descendants
+test_watch_identity_transient_empty_recovers
+test_watch_identity_all_empty_fails_without_empty_record
 test_ack_before_startup_arm_check_stays_silent
 test_stale_watch_reclaim_publishes_before_clear
 test_live_stale_watch_lock_is_actionable

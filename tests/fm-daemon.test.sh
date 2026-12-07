@@ -94,6 +94,21 @@ test_afk_start_refuses_orca_home_without_terminal() {
   dir=$(make_supercase afk-start-orca-no-terminal)
   state="$dir/state"
 
+  # An empty sweep keeps this refusal off whatever live Orca terminal the suite itself is in.
+  cat > "$dir/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-} ${2:-}" in
+  'terminal list')
+    printf '%s\n' '{"ok":true,"result":{"truncated":false,"totalCount":0,"terminals":[]}}'
+    ;;
+  'diagnostics memory')
+    printf '%s\n' '{"ok":true,"result":{"worktrees":[]}}'
+    ;;
+  *) exit 91 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/orca"
   out=$(fm_run_timed 30 env PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_PANE_ALIVE=0 FM_STATE_OVERRIDE="$state" FM_BACKEND=orca \
     FM_SUPERVISOR_BACKEND='' FM_SUPERVISOR_TARGET='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' TERM_PROGRAM='' \
     "$AFK_START" 2>&1)
@@ -1014,6 +1029,7 @@ test_stale_diagnostic_wedge_survives_busy_housekeeping() {
       kill() { printf 'kill %s\n' "$*" >> "$action_log"; }
       fm_backend_send_text_submit() { printf 'interrupt %s\n' "$*" >> "$action_log"; }
       # A live agent holds the endpoint, so the paused case is a wait, not a dead worker.
+      # shellcheck disable=SC2030 # Scoped to this subshell on purpose.
       export PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CURRENT_COMMAND=claude
       LOG="$dir/daemon.log" FM_STATE_OVERRIDE="$state" handle_wake "$reason" "$state"
       FM_FAKE_TMUX_CAPTURE="$pane" \
@@ -1070,6 +1086,7 @@ test_enriched_wedge_under_declared_wait_uses_pause_cadence() {
   printf 'idle prompt $\n' > "$pane"
   # A live agent holds the recorded endpoint for the whole case: a declared wait
   # whose agent is gone is a dead worker, not this healthy wait (Refs #149).
+  # shellcheck disable=SC2031 # This function's own export, not the subshell export in the case above.
   local -x PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CURRENT_COMMAND=claude
   case "$(FM_STATE_OVERRIDE="$state" classify_stale "$win" "$state")" in
     pause\|*) ;;
@@ -1819,6 +1836,27 @@ test_paused_dead_agent_surfaces_for_recovery() {
     && fail "a vanished endpoint was reported as a healthy external wait"
   [ -e "$state/.subsuper-paused-$key" ] || fail "the recheck dropped the window instead of resetting it"
   pass "a dead or vanished agent behind an ordinary paused: wait is surfaced for recovery"
+}
+
+# A tmux record names the server its window lives on. A daemon addressing
+# another server cannot see that window, so its absence there is not a gone
+# worker; the same record on the daemon's own server still surfaces.
+test_paused_worker_on_another_tmux_server_is_not_gone() {
+  local dir state task=paused-other-server win out
+  dir=$(paused_liveness_case paused-other-server "$task"); state="$dir/state"
+  win="sess:fm-$task"
+  mkdir -p "$dir/own-server" "$dir/other-server"
+  printf 'tmux_socket=%s\n' "$dir/other-server/default" >> "$state/$task.meta"
+  out=$(PATH="$dir/fakebin:$PATH" TMUX="$dir/own-server/default,1,0" FM_FAKE_TMUX_WINDOW="sess:some-other-window" \
+    FM_STATE_OVERRIDE="$state" classify_stale "$win" "$state")
+  case "$out" in pause\|paused\ \(awaiting\ external\)*) ;;
+    *) fail "a paused worker recorded on another tmux server was judged from this one: $out" ;; esac
+  fm_write_meta "$state/$task.meta" "window=$win" "backend=tmux" "kind=ship" "tmux_socket=$dir/own-server/default"
+  out=$(PATH="$dir/fakebin:$PATH" TMUX="$dir/own-server/default,1,0" FM_FAKE_TMUX_WINDOW="sess:some-other-window" \
+    FM_STATE_OVERRIDE="$state" classify_stale "$win" "$state")
+  case "$out" in "escalate|paused worker gone: $win (agent missing - "*) ;;
+    *) fail "a vanished worker recorded on the daemon's own tmux server was not surfaced: $out" ;; esac
+  pass "a paused worker recorded on another tmux server is not reported gone from this one"
 }
 
 # A dead worker whose `paused:` line names an `until` time already past is
@@ -3472,9 +3510,9 @@ test_fm_send_exits_nonzero_on_unproven_submit() {
 # Discovery, busy/pending dispatch, and the full inject_msg guard chain must
 # work through the herdr backend, not just tmux. Env-var prefix assignments
 # (e.g. `TMUX_PANE= HERDR_ENV=1 ... discover_supervisor_target`) neutralize
-# whatever ambient TMUX_PANE/HERDR_ENV the CURRENT dev/CI shell happens to carry
-# for the duration of that one call only, so these tests are deterministic
-# regardless of what runtime backend is running this test suite itself.
+# whatever ambient TMUX_PANE, HERDR_ENV, TERM_PROGRAM, or ORCA_TERMINAL_HANDLE
+# the current shell carries for that one call, so a suite running inside Orca
+# still tests the rule it names.
 
 test_discover_supervisor_backend_precedence() {
   local out
@@ -3490,7 +3528,9 @@ test_discover_supervisor_backend_precedence() {
   # The adapter reads its bearer from FM_BACKEND_CONFIG_DIR (pinned when
   # fm-backend.sh was sourced); pointing it at no bearer keeps the t3code rule
   # closed whatever T3 state this dev box carries.
-  if out=$(FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' FM_BACKEND_CONFIG_DIR="$TMP_ROOT/no-t3" discover_supervisor_backend); then
+  if out=$(FM_SUPERVISOR_BACKEND='' FM_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' \
+    TERM_PROGRAM='' ORCA_TERMINAL_HANDLE='' FM_BACKEND_CONFIG_DIR="$TMP_ROOT/no-t3" \
+    discover_supervisor_backend); then
     fail "bare fallback (no override, no TMUX_PANE, no HERDR_ENV, no T3 bearer) should return non-zero"
   fi
   [ "$out" = tmux ] || fail "bare fallback should still print tmux: $out"
@@ -3512,7 +3552,9 @@ test_discover_supervisor_target_herdr() {
   out=$(FM_SUPERVISOR_TARGET='' TMUX_PANE='' HERDR_ENV=1 HERDR_PANE_ID=w1:p9 HERDR_SESSION=iso1 discover_supervisor_target)
   [ "$out" = "iso1:w1:p9" ] || fail "herdr target should use an explicit HERDR_SESSION: $out"
 
-  if out=$(FM_SUPERVISOR_TARGET='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' FM_BACKEND_CONFIG_DIR="$TMP_ROOT/no-t3" discover_supervisor_target); then
+  if out=$(FM_SUPERVISOR_TARGET='' FM_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' \
+    TERM_PROGRAM='' ORCA_TERMINAL_HANDLE='' FM_BACKEND_CONFIG_DIR="$TMP_ROOT/no-t3" \
+    discover_supervisor_target); then
     fail "bare fallback should return non-zero"
   fi
   [ "$out" = "firstmate:0" ] || fail "bare fallback should still print firstmate:0: $out"
@@ -3559,17 +3601,39 @@ orca_discovery_cases() {  # <case-dir>; run with the neutral discovery env prefi
   [ "$rc" = 3 ] && [ -z "$out" ] || fail "Zellij inside an Orca terminal must refuse the backend with status 3, got $rc '$out'"
 
   # Explicit orca selection with no Orca terminal refuses too, from env or config.
+  # The stub is an empty sweep, so a live Orca terminal around the suite cannot satisfy it.
+  cat > "$dir/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-} ${2:-}" in
+  'terminal list')
+    printf '%s\n' '{"ok":true,"result":{"truncated":false,"totalCount":0,"terminals":[]}}'
+    ;;
+  'diagnostics memory')
+    printf '%s\n' '{"ok":true,"result":{"worktrees":[]}}'
+    ;;
+  *) exit 91 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/orca"
   for selection in env config; do
     rc=0
     if [ "$selection" = env ]; then
-      out=$(FM_BACKEND=orca TERM_PROGRAM='' discover_supervisor_target) || rc=$?
+      out=$(PATH="$dir/fakebin:$PATH" FM_BACKEND=orca TERM_PROGRAM='' discover_supervisor_target) || rc=$?
     else
       printf 'orca\n' > "$dir/config/backend"
-      out=$(TERM_PROGRAM='' discover_supervisor_target) || rc=$?
-      rm -f "$dir/config/backend"
+      out=$(PATH="$dir/fakebin:$PATH" TERM_PROGRAM='' discover_supervisor_target) || rc=$?
     fi
     [ "$rc" = 3 ] || fail "an explicit orca selection ($selection) without an Orca terminal must refuse with status 3, got $rc"
     [ -z "$out" ] || fail "an explicit orca selection ($selection) must print no target, got '$out'"
+    rc=0
+    if [ "$selection" = env ]; then
+      out=$(PATH="$dir/fakebin:$PATH" FM_BACKEND=orca TERM_PROGRAM='' discover_supervisor_backend) || rc=$?
+    else
+      out=$(PATH="$dir/fakebin:$PATH" TERM_PROGRAM='' discover_supervisor_backend) || rc=$?
+      rm -f "$dir/config/backend"
+    fi
+    [ "$rc" = 3 ] && [ -z "$out" ] || fail "an explicit orca selection ($selection) must refuse the backend with status 3 and no name, got $rc '$out'"
   done
   assert_contains "$(FM_BACKEND=orca TERM_PROGRAM='' fm_supervisor_orca_refusal)" "backend orca is selected but this process runs in no Orca terminal" \
     "the refusal must name the missing Orca terminal"
@@ -3589,6 +3653,7 @@ test_discover_supervisor_orca_terminal() {
   mkdir -p "$dir/config"
   FM_HOME="$dir" FM_BACKEND_CONFIG_DIR="$dir/config" FM_BACKEND='' ZELLIJ='' \
     FM_SUPERVISOR_TARGET='' FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' \
+    TERM_PROGRAM='' ORCA_TERMINAL_HANDLE='' \
     orca_discovery_cases "$dir"
   pass "discover_supervisor_*: an Orca terminal resolves after env, tmux, herdr, rex, and T3; an Orca home without one refuses instead of falling back to firstmate:0"
 }
@@ -3739,6 +3804,7 @@ test_discover_supervisor_t3code_after_env_tmux_and_herdr() {
     t3_discovery_stub
     export FM_FAKE_T3_CALLS="$dir/calls" FM_FAKE_T3_THREAD=thread-captain
     export FM_HOME="$dir" FM_BACKEND_CONFIG_DIR="$dir/config" FM_T3CODE_ORIGIN=http://127.0.0.1:9 FM_BACKEND=
+    export TERM_PROGRAM='' ORCA_TERMINAL_HANDLE=''
     local out
     if out=$(FM_SUPERVISOR_TARGET='' FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' discover_supervisor_target); then
       fail "T3 supervisor discovery must require explicit backend selection"
@@ -3907,6 +3973,7 @@ test_inject_msg_herdr_composer_guard_defers() {
   (
     fm_backend_target_exists() { return 0; }
     pane_is_busy() { return 1; }
+    fm_backend_visible_capture() { printf '%s\n' '❯ '; }
     fm_backend_composer_state() { [ "$1" = herdr ] && [ "$2" = "default:w1:p2" ] || fail "unexpected composer_state args: $1 $2"; printf 'pending'; }
     fm_backend_send_text_submit() { fail "send_text_submit should not run when the composer-guard defers"; }
     if FM_SUPERVISOR_BACKEND=herdr FM_SUPERVISOR_TARGET="default:w1:p2" inject_msg "hello" "$state"; then
@@ -3941,6 +4008,7 @@ test_inject_msg_herdr_submits_through_backend_dispatch() {
     fm_backend_target_exists() { return 0; }
     pane_is_busy() { return 1; }
     fm_backend_composer_state() { printf 'empty'; }
+    fm_backend_visible_capture() { printf '%s\n' '❯ '; }
     fm_backend_send_text_submit() {
       [ "$1" = herdr ] && [ "$2" = "default:w1:p2" ] || fail "unexpected send_text_submit args: $1 $2"
       printf '%s\n' "$3" > "$dir/sent.log"
@@ -3952,6 +4020,58 @@ test_inject_msg_herdr_submits_through_backend_dispatch() {
   delivered_digest "$dir/sent.log" | grep -F 'hello' >/dev/null \
     || fail "digest text missing from send_text_submit: $(cat "$dir/sent.log")"
   pass "inject_msg: dispatches busy-guard/composer-guard/submit through the herdr backend and succeeds on a confirmed empty composer"
+}
+
+# A survey can open between the daemon's capture and the helper's own. With a
+# marker left from an earlier dismissal, the helper reads the live pane; a
+# dialog there must hold the inject even though the first capture was idle.
+test_inject_msg_defers_when_dialog_opens_after_first_capture() {
+  local dir state
+  dir=$(make_supercase inject-dialog-race)
+  state="$dir/state"
+  afk_enter "$state"
+  (
+    : > "$state/.feedback-dismissed-$(fm_control_feedback_window_key herdr "default:w1:p2")"
+    fm_backend_target_exists() { return 0; }
+    pane_is_busy() { return 1; }
+    fm_backend_composer_state() { printf 'empty'; }
+    fm_backend_visible_capture() { printf '%s\n' 'some work' '────────────────' '❯ ' '────────────────'; }
+    fm_control_capture_feedback_pane() { printf '%s\n' 'some work' '● How is Claude doing this session? (optional)' '  1: Bad    2: Fine   3: Good   0: Dismiss' '────────────────' '❯ ' '────────────────'; }
+    fm_backend_send_text_submit() { fail "send_text_submit must not run while the live pane shows a feedback dialog"; }
+    if FM_SUPERVISOR_BACKEND=herdr FM_SUPERVISOR_TARGET="default:w1:p2" inject_msg "hello" "$state"; then
+      fail "inject_msg should defer when the live pane shows a feedback dialog"
+    fi
+    case "${INJECT_LAST_FAILURE:-}" in
+      *"not proven clear (rc=2)"*) ;;
+      *) fail "inject_msg deferred for the wrong reason: ${INJECT_LAST_FAILURE:-unset}" ;;
+    esac
+  ) || fail "dialog-race inject_msg subshell failed"
+  pass "inject_msg: a feedback dialog that opens after the first capture defers the digest"
+}
+
+# A capture that fails after printing part of the pane is not an observation:
+# a survey heading without its choices would read as no dialog, and the digest
+# and Enter would land in the survey. The oracle is that nothing is submitted.
+test_inject_msg_defers_when_capture_fails_with_partial_output() {
+  local dir state
+  dir=$(make_supercase inject-partial-capture)
+  state="$dir/state"
+  afk_enter "$state"
+  (
+    fm_backend_target_exists() { return 0; }
+    pane_is_busy() { return 1; }
+    fm_backend_composer_state() { printf 'empty'; }
+    fm_backend_visible_capture() { printf '%s\n' 'some work' '● How is Claude doing this session? (optional)'; return 124; }
+    fm_backend_send_text_submit() { fail "send_text_submit must not run after a failed pane capture"; }
+    if FM_SUPERVISOR_BACKEND=herdr FM_SUPERVISOR_TARGET="default:w1:p2" inject_msg "hello" "$state"; then
+      fail "inject_msg should defer when the pane capture failed"
+    fi
+    case "${INJECT_LAST_FAILURE:-}" in
+      *"could not be observed"*) ;;
+      *) fail "inject_msg deferred for the wrong reason: ${INJECT_LAST_FAILURE:-unset}" ;;
+    esac
+  ) || fail "partial-capture inject_msg subshell failed"
+  pass "inject_msg: a failed pane capture with partial output defers the digest instead of reading it as no dialog"
 }
 
 # Safety-critical (task fm-composer-shellglyph-safety): the away-mode injector
@@ -3967,6 +4087,7 @@ test_inject_msg_defers_on_dead_shell_unknown() {
   (
     fm_backend_target_exists() { return 0; }
     pane_is_busy() { return 1; }
+    fm_backend_visible_capture() { printf '%s\n' '❯ '; }
     fm_backend_composer_state() { printf 'unknown'; }
     fm_backend_send_text_submit() { fail "send_text_submit must NOT run when the composer is a dead shell (unknown)"; }
     if FM_SUPERVISOR_BACKEND=herdr FM_SUPERVISOR_TARGET="default:w1:p2" inject_msg "hello" "$state"; then
@@ -3974,6 +4095,105 @@ test_inject_msg_defers_on_dead_shell_unknown() {
     fi
   ) || fail "dead-shell inject_msg subshell failed"
   pass "inject_msg: defers on a dead-shell/unreadable composer (unknown), never typing the escalation into a shell"
+}
+
+# Away inject must not type a digest or press Enter into a feedback dialog
+# whose composer is the idle prompt. The oracle is the sent log: a blocked
+# dialog may receive the dismiss shortcut and nothing else; a pane with no
+# dialog, or a near miss, receives the digest and Enter; a pending composer
+# receives neither.
+test_inject_msg_withholds_digest_when_empty_composer_shows_feedback_dialog() {
+  local nb=$'\xc2\xa0' survey draft near pending empty_box
+  survey=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n────────────────────────────────────────\n❯'"$nb"$'\n────────────────────────────────────────\n  [opus-4.6] workspace/firstmate · main'
+  draft=$'some work\n● Bug report drafted: tool timeout on large file\n  1 to review · 2 to send · 0 to dismiss\n────────────────────────────────────────\n❯'"$nb"$'\n────────────────────────────────────────'
+  near=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good\n────────────────────────────────────────\n❯ \n────────────────────────────────────────'
+  pending=$'╭─────────────────╮\n│ > human draft   │\n╰─────────────────╯\n'
+  empty_box=$'╭─────╮\n│ >   │\n╰─────╯\n'
+
+  inject_screen() {  # <name> <screen> <cursor-row> <token> <expect: blocked|delivered|silent>
+    local name=$1 screen=$2 cursor=$3 token=$4 expect=$5
+    local dir state fakebin sent capture rc=0 delivered
+    dir=$(make_supercase "inject-dialog-$name")
+    state="$dir/state"
+    fakebin="$dir/fakebin"
+    sent="$dir/sent.log"
+    capture="$dir/pane.txt"
+    printf '%s\n' "$screen" > "$capture"
+    : > "$sent"
+    cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  display-message)
+    for _a in "$@"; do
+      case "$_a" in *cursor_y*) printf '%s\n' "${FM_FAKE_TMUX_CURSOR_Y:-0}"; exit 0 ;; esac
+    done
+    printf 'fakepane\n'
+    exit 0 ;;
+  list-windows)
+    printf '@0|0|supervisor\n'
+    exit 0 ;;
+  capture-pane)
+    cat "${FM_FAKE_TMUX_CAPTURE:?}"
+    exit 0 ;;
+  send-keys)
+    shift
+    lit=0
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -t) shift ;;
+        -l) lit=1 ;;
+        Enter) printf '[ENTER]\n' >> "${FM_FAKE_TMUX_SENT:?}" ;;
+        *) [ "$lit" = 1 ] && printf '%s\n' "$1" >> "${FM_FAKE_TMUX_SENT:?}" ;;
+      esac
+      shift
+    done
+    exit 0 ;;
+esac
+exit 1
+SH
+    chmod +x "$fakebin/tmux"
+    afk_enter "$state"
+    PATH="$fakebin:$PATH" FM_FAKE_TMUX_CAPTURE="$capture" FM_FAKE_TMUX_CURSOR_Y="$cursor" \
+      FM_FAKE_TMUX_SENT="$sent" FM_SUPERVISOR_BACKEND=tmux FM_SUPERVISOR_TARGET=firstmate:0 \
+      FM_INJECT_CONFIRM_SLEEP=0 FM_INJECT_CONFIRM_RETRIES=1 \
+      inject_msg "needs-decision: $token" "$state" || rc=$?
+    delivered=$(delivered_digest "$sent" 2>/dev/null || true)
+    case "$expect" in
+      blocked)
+        [ "$rc" -ne 0 ] || fail "$name: inject submitted into a feedback dialog"
+        [ "${INJECT_SUBMIT_ATTEMPTED:-0}" -eq 0 ] || fail "$name: inject attempted a submit into a feedback dialog"
+        if printf '%s\n' "$delivered" | grep -F "$token" >/dev/null; then
+          fail "$name: digest text was delivered into the dialog: $delivered"
+        fi
+        if grep -F '[ENTER]' "$sent" >/dev/null; then
+          fail "$name: Enter was delivered into the dialog: $(cat "$sent")"
+        fi
+        [ "$(cat "$sent")" = "0" ] || fail "$name: expected only the dismiss shortcut, got: $(cat "$sent")"
+        ;;
+      delivered)
+        [ "$rc" -eq 0 ] || fail "$name: inject withheld a pane with no feedback dialog (${INJECT_LAST_FAILURE:-rc=$rc})"
+        printf '%s\n' "$delivered" | grep -F "$token" >/dev/null \
+          || fail "$name: the digest was not delivered: $delivered"
+        grep -F '[ENTER]' "$sent" >/dev/null \
+          || fail "$name: Enter was not delivered: $(cat "$sent")"
+        ;;
+      silent)
+        [ "$rc" -ne 0 ] || fail "$name: inject submitted into a pending composer"
+        [ ! -s "$sent" ] || fail "$name: a pending composer received input: $(cat "$sent")"
+        printf '%s\n' "$delivered" | grep -F "$token" >/dev/null \
+          && fail "$name: digest text was delivered into a pending composer"
+        ;;
+      *) fail "unknown expect $expect" ;;
+    esac
+  }
+
+  inject_screen survey "$survey" 4 'survey-stall-token' blocked
+  inject_screen draft "$draft" 4 'draft-stall-token' blocked
+  inject_screen pending "$pending" 1 'pending-stall-token' silent
+  inject_screen nodialog "$empty_box" 1 'nodialog-stall-token' delivered
+  inject_screen nearmiss "$near" 4 'nearmiss-stall-token' delivered
+  pass "inject_msg: an empty-composer feedback dialog receives no digest or Enter; a pending composer, a clear pane, and a near miss keep their own outcomes"
 }
 
 test_inject_msg_defers_on_unrecognized_composer_state() {
@@ -3984,6 +4204,7 @@ test_inject_msg_defers_on_unrecognized_composer_state() {
   (
     fm_backend_target_exists() { return 0; }
     pane_is_busy() { return 1; }
+    fm_backend_visible_capture() { printf '%s\n' '❯ '; }
     fm_backend_composer_state() { printf 'future-state'; }
     fm_backend_send_text_submit() { fail "send_text_submit must not run for an unrecognized composer state"; }
     if FM_SUPERVISOR_BACKEND=herdr FM_SUPERVISOR_TARGET="default:w1:p2" inject_msg "hello" "$state"; then
@@ -4038,6 +4259,7 @@ test_housekeeping_pause_marker_transitions_to_clear
 test_paused_live_agent_stays_a_healthy_wait
 test_paused_dead_agent_under_backlog_captain_hold_stays_quiet
 test_paused_dead_agent_surfaces_for_recovery
+test_paused_worker_on_another_tmux_server_is_not_gone
 test_paused_dead_agent_with_passed_until_surfaces_once
 test_housekeeping_herdr_persistent_stale_resolves_meta
 test_housekeeping_herdr_idle_busy_record_clears_stale
@@ -4153,6 +4375,8 @@ test_inject_msg_herdr_busy_guard_defers
 test_inject_msg_herdr_composer_guard_defers
 test_inject_msg_herdr_pane_gone_defers
 test_inject_msg_herdr_submits_through_backend_dispatch
+test_inject_msg_defers_when_capture_fails_with_partial_output
+test_inject_msg_defers_when_dialog_opens_after_first_capture
 test_inject_msg_orca_submits_into_idle_captain_terminal
 test_inject_msg_orca_busy_guard_defers
 test_inject_msg_orca_defers_mid_turn_without_spinner
@@ -4161,6 +4385,7 @@ test_home_claude_settings_disable_prompt_suggestion
 test_inject_msg_orca_composer_guard_defers
 test_inject_msg_orca_missing_terminal_defers
 test_inject_msg_defers_on_dead_shell_unknown
+test_inject_msg_withholds_digest_when_empty_composer_shows_feedback_dialog
 test_inject_msg_defers_on_unrecognized_composer_state
 
 # The Claude background-task exit picker names itself on the stale reason.

@@ -33,13 +33,45 @@
 #       group, KILLs it 0.5 s later and exits, so a bound nested inside another
 #       never strands its command; GNU/BSD timeout places its command in a group
 #       of its own that an outer group signal does not reach, so there the
-#       inner deadline still applies.
+#       inner deadline still applies. After such a bound fires, the external
+#       runner KILLs what is left in its group 0.2 s later, before restoring
+#       the caller's traps. Callers overlapping a bounded command in the
+#       background should exec fm_exec_timed directly in the backgrounded
+#       subshell (falling back to a subshell with
+#       `trap 'fm_cancel_bash_timeout; exit 143' TERM INT HUP` around
+#       fm_run_timed under the bash fallback) rather than wrapping fm_run_timed
+#       in an un-trapped helper function, so cancelling the job PID forwards
+#       TERM/INT/HUP across Bash 3.2, external timeout, perl, and bash
+#       mechanisms without stranding the bounded child.
 #
 #   fm_run_timed_fn <seconds> <function-or-command> [args...]
 #       fm_run_timed for a shell function too: the call runs in a subshell in
 #       its own process group under the bash mechanism, with the same status
 #       contract (124 when the bound fired). Variables the call sets do not
 #       reach the caller.
+#
+#   fm_run_timed_cmd <seconds> <command> [args...]
+#       The lean bound for a short local external read, such as git rev-parse
+#       on a local repository or sed on a local file: the external timeout
+#       runs the program itself with a 1 s KILL escalation, so the bound costs
+#       one process where fm_run_timed_fn's watchdog subshell costs about
+#       ten. Stdin, stdout and stderr are the caller's. Exit status is the
+#       program's own, 124 when the bound fired, or 137 when the KILL
+#       escalation fired; fm_timed_out accepts both, so a program that can
+#       itself exit 124 or 137 does not belong here. It neither forwards the
+#       caller's signals nor reaps a group a wrapper leaves behind, so a
+#       wrapper script, a network read, or a terminal backend call keeps
+#       fm_run_timed or fm_run_timed_fn. A shell function, a host with no
+#       external timeout, or FM_TIMEOUT_MECHANISM_OVERRIDE=bash runs the call
+#       through fm_run_timed_fn with the same bound instead.
+#
+#   fm_run_cancellable_fn <function-or-command> [args...]
+#       fm_run_timed_fn with no deadline: the call runs in a subshell in its
+#       own process group until it returns, with its own status. A trap in the
+#       calling shell stops and reaps it through fm_cancel_bash_timeout, and
+#       the group also ends within about two seconds of the calling shell's
+#       death. It returns 125 without running the call when the runner cannot
+#       start (no temporary file), never the bound status 124.
 #
 #   fm_exec_timed <seconds> <grace-seconds> <command> [args...]
 #       Replaces the calling shell with the bounded command, so it must be the
@@ -138,29 +170,111 @@ fm_timeout_background() {
   fi
 }
 
+# The command runs in its own subshell: stock macOS Bash 3.2 execs a function's
+# `command <program>` without a fork in an asynchronous context, which would
+# replace this child, skip the rest of the function, and lose its status. The
+# subshell stays in this child's process group, so the watchdog still ends it.
 fm_bash_timeout_child() {
   local status_file=$1 command_rc
   shift
   set +m
-  "$@"
+  ( "$@" )
   command_rc=$?
   printf '%s\n' "$command_rc" > "$status_file"
   exit "$command_rc"
 }
 
+# Read $! without tripping set -u before the shell has started any job.
+_fm_bash_timeout_last_job() {  # sets _FM_BASH_TIMEOUT_LAST_JOB
+  local nounset=0
+  case $- in *u*) nounset=1; set +u ;; esac
+  _FM_BASH_TIMEOUT_LAST_JOB=$!
+  [ "$nounset" -eq 0 ] || set -u
+}
+
+# Signal a bounded job's process group, or the job itself when job control
+# could not give it a group of its own.
+_fm_bash_timeout_signal() {  # <signal> <pid>
+  [ -n "${2:-}" ] || return 0
+  kill "-$1" -- "-$2" 2>/dev/null || kill "-$1" "$2" 2>/dev/null || true
+}
+
+# Stop the active fm_run_bash_timeout call from a trap in the calling shell.
+# The pid variables are that call's dynamically scoped locals. A job launched
+# but not yet recorded is recovered from $!, and a reaped job is never
+# signalled because each pid is cleared as soon as it is reaped. The watchdog
+# stays alive until the command is reaped, so a caller killed during the grace
+# below still has its command stopped. A cancel that lands before the watchdog
+# is launched has nothing to outlive its caller, so it skips the grace and
+# KILLs the command at once.
+fm_cancel_bash_timeout() {
+  case "${_FM_BASH_TIMEOUT_LAUNCHING:-}" in
+    child|watchdog)
+      _fm_bash_timeout_last_job
+      if [ -n "$_FM_BASH_TIMEOUT_LAST_JOB" ] \
+        && [ "$_FM_BASH_TIMEOUT_LAST_JOB" != "${_FM_BASH_TIMEOUT_PREVIOUS_JOB:-}" ]; then
+        if [ "$_FM_BASH_TIMEOUT_LAUNCHING" = child ]; then
+          _FM_BASH_TIMEOUT_CHILD_PID=$_FM_BASH_TIMEOUT_LAST_JOB
+        else
+          _FM_BASH_TIMEOUT_WATCHDOG_PID=$_FM_BASH_TIMEOUT_LAST_JOB
+        fi
+      fi
+      ;;
+  esac
+  _FM_BASH_TIMEOUT_LAUNCHING=
+  if [ -n "${_FM_BASH_TIMEOUT_CHILD_PID:-}" ]; then
+    _fm_bash_timeout_signal TERM "$_FM_BASH_TIMEOUT_CHILD_PID"
+    [ -z "${_FM_BASH_TIMEOUT_WATCHDOG_PID:-}" ] || command -p sleep 1
+    _fm_bash_timeout_signal KILL "$_FM_BASH_TIMEOUT_CHILD_PID"
+    wait "$_FM_BASH_TIMEOUT_CHILD_PID" 2>/dev/null || true
+    _FM_BASH_TIMEOUT_CHILD_PID=
+  fi
+  if [ -n "${_FM_BASH_TIMEOUT_WATCHDOG_PID:-}" ]; then
+    _fm_bash_timeout_signal KILL "$_FM_BASH_TIMEOUT_WATCHDOG_PID"
+    wait "$_FM_BASH_TIMEOUT_WATCHDOG_PID" 2>/dev/null || true
+    _FM_BASH_TIMEOUT_WATCHDOG_PID=
+  fi
+  [ -z "${_FM_BASH_TIMEOUT_STATUS_FILE:-}" ] \
+    || command -p rm -f "$_FM_BASH_TIMEOUT_STATUS_FILE" "${_FM_BASH_TIMEOUT_DEADLINE_FILE:-}" 2>/dev/null || true
+}
+
+# A killed caller its parent has not reaped yet still answers kill -0, so a
+# zombie counts as gone.
+# The zombie probe costs a ps process, so a check made before the watchdog has
+# slept uses kill -0 alone: most bounded commands finish inside that first
+# second, and a caller that dies sooner is still caught one second later.
+_fm_bash_timeout_caller_alive() {  # <pid> <seconds-slept>
+  kill -0 "$1" 2>/dev/null || return 1
+  [ "$2" -gt 0 ] || return 0
+  case "$(command -p ps -o stat= -p "$1" 2>/dev/null)" in *Z*) return 1 ;; esac
+  return 0
+}
+
 fm_run_bash_timeout() {
-  local seconds=$1 command_status deadline_status child_pid watchdog_pid command_rc recorded_rc monitor_was_on=0 caller
+  local seconds=$1 _FM_BASH_TIMEOUT_STATUS_FILE='' _FM_BASH_TIMEOUT_DEADLINE_FILE=''
+  local _FM_BASH_TIMEOUT_CHILD_PID='' _FM_BASH_TIMEOUT_WATCHDOG_PID='' command_rc recorded_rc monitor_was_on=0 caller
+  local _FM_BASH_TIMEOUT_LAUNCHING='' _FM_BASH_TIMEOUT_PREVIOUS_JOB='' _FM_BASH_TIMEOUT_LAST_JOB=''
   shift
   # Its helper tools come from the default PATH (an absolute sh, command -p
   # otherwise), so a caller with a trimmed PATH still gets a real bound rather
   # than an immediate 124.
   caller=$(exec /bin/sh -c 'echo "$PPID"')
-  command_status=$(command -p mktemp "${TMPDIR:-/tmp}/fm-bash-timeout-command.XXXXXX" 2>/dev/null) || return 124
-  deadline_status="${command_status}.deadline"
+  # With no deadline there is no bound to report, so a runner that cannot
+  # start says so with 125 instead of the bound status.
+  if ! _FM_BASH_TIMEOUT_STATUS_FILE=$(command -p mktemp "${TMPDIR:-/tmp}/fm-bash-timeout-command.XXXXXX" 2>/dev/null); then
+    [ "$seconds" != none ] || return 125
+    return 124
+  fi
+  _FM_BASH_TIMEOUT_DEADLINE_FILE="${_FM_BASH_TIMEOUT_STATUS_FILE}.deadline"
   case $- in *m*) monitor_was_on=1 ;; esac
   set -m
-  fm_timeout_background fm_bash_timeout_child "$command_status" "$@"
-  child_pid=$!
+  _fm_bash_timeout_last_job
+  _FM_BASH_TIMEOUT_PREVIOUS_JOB=$_FM_BASH_TIMEOUT_LAST_JOB
+  _FM_BASH_TIMEOUT_LAUNCHING=child
+  fm_timeout_background fm_bash_timeout_child "$_FM_BASH_TIMEOUT_STATUS_FILE" "$@"
+  _FM_BASH_TIMEOUT_CHILD_PID=$!
+  _FM_BASH_TIMEOUT_PREVIOUS_JOB=$_FM_BASH_TIMEOUT_CHILD_PID
+  _FM_BASH_TIMEOUT_LAUNCHING=watchdog
   # The watchdog's sleeps come from the default PATH (command -p): a bound is
   # wall-clock time even where a caller's PATH puts a stub or wrapper first.
   # Its own group outlives a caller stopped from outside, so it also ends the
@@ -168,45 +282,138 @@ fm_run_bash_timeout() {
   (
     set +m
     case "$seconds" in
+      none)
+        i=0
+        while _fm_bash_timeout_caller_alive "$caller" "$i"; do
+          command -p sleep 1
+          i=1
+        done ;;
       *[!0-9]*) command -p sleep "$seconds" ;;
       *)
         i=0
-        while [ "$i" -lt "$seconds" ] && kill -0 "$caller" 2>/dev/null; do
+        while [ "$i" -lt "$seconds" ] && _fm_bash_timeout_caller_alive "$caller" "$i"; do
           command -p sleep 1
           i=$((i + 1))
         done ;;
     esac
-    printf 'expired\n' > "$deadline_status"
-    kill -TERM -- "-$child_pid" 2>/dev/null || true
+    printf 'expired\n' > "$_FM_BASH_TIMEOUT_DEADLINE_FILE"
+    kill -TERM -- "-$_FM_BASH_TIMEOUT_CHILD_PID" 2>/dev/null || true
     command -p sleep 1
-    kill -KILL -- "-$child_pid" 2>/dev/null || true
+    kill -KILL -- "-$_FM_BASH_TIMEOUT_CHILD_PID" 2>/dev/null || true
     exit 124
   ) &
-  watchdog_pid=$!
+  _FM_BASH_TIMEOUT_WATCHDOG_PID=$!
+  _FM_BASH_TIMEOUT_LAUNCHING=
   [ "$monitor_was_on" -eq 1 ] || set +m
 
-  if wait "$child_pid" 2>/dev/null; then
+  if wait "$_FM_BASH_TIMEOUT_CHILD_PID" 2>/dev/null; then
     command_rc=0
   else
     command_rc=$?
   fi
-  if [ -s "$deadline_status" ]; then
-    wait "$watchdog_pid" 2>/dev/null || true
+  if [ -s "$_FM_BASH_TIMEOUT_DEADLINE_FILE" ]; then
+    # The watchdog still owns the KILL escalation for the child's group.
+    wait "$_FM_BASH_TIMEOUT_WATCHDOG_PID" 2>/dev/null || true
+    _FM_BASH_TIMEOUT_WATCHDOG_PID=
+    _FM_BASH_TIMEOUT_CHILD_PID=
     command_rc=124
   else
-    kill -TERM -- "-$watchdog_pid" 2>/dev/null || kill "$watchdog_pid" 2>/dev/null || true
-    wait "$watchdog_pid" 2>/dev/null || true
-    recorded_rc=$(command -p cat "$command_status" 2>/dev/null || true)
+    _FM_BASH_TIMEOUT_CHILD_PID=
+    # The command is reaped and the watchdog holds no state, so KILL ends it:
+    # a TERM ignored since this shell started would leave the wait below
+    # hanging until the bound, or forever with no deadline.
+    _fm_bash_timeout_signal KILL "$_FM_BASH_TIMEOUT_WATCHDOG_PID"
+    wait "$_FM_BASH_TIMEOUT_WATCHDOG_PID" 2>/dev/null || true
+    _FM_BASH_TIMEOUT_WATCHDOG_PID=
+    recorded_rc=$(command -p cat "$_FM_BASH_TIMEOUT_STATUS_FILE" 2>/dev/null || true)
     case "$recorded_rc" in ''|*[!0-9]*) ;; *) command_rc=$recorded_rc ;; esac
   fi
-  command -p rm -f "$command_status" "$deadline_status" 2>/dev/null || true
+  command -p rm -f "$_FM_BASH_TIMEOUT_STATUS_FILE" "$_FM_BASH_TIMEOUT_DEADLINE_FILE" 2>/dev/null || true
   return "$command_rc"
 }
 
+# Only signals the caller left at their default disposition carry a forwarding
+# trap, so restoring resets exactly those and is a no-op once already done. A
+# trap the caller installed on one of them during the wait is the caller's and
+# stays in place, even one that calls the forwarding handler itself: a signal
+# is reset only while its trap -p text is exactly the one recorded at install.
+_fm_external_timeout_restore_traps() {
+  local signal current
+  for signal in ${_FM_EXTERNAL_TIMEOUT_SIGNALS:-}; do
+    current=$(trap -p "$signal")
+    [ -n "$current" ] || continue
+    case "${_FM_EXTERNAL_TIMEOUT_TRAPS:-}" in
+      *"
+$current
+"*) trap - "$signal" ;;
+    esac
+  done
+  _FM_EXTERNAL_TIMEOUT_SIGNALS=
+  _FM_EXTERNAL_TIMEOUT_TRAPS=
+  _FM_EXTERNAL_TIMEOUT_PID=
+  _FM_EXTERNAL_TIMEOUT_STATUS=
+  _FM_EXTERNAL_TIMEOUT_PENDING_SIG=
+}
+
+# shellcheck disable=SC2317,SC2329 # Invoked by the traps fm_run_external_timeout installs.
+_fm_external_timeout_forward() {  # <signal>
+  local signal=$1 pid=${_FM_EXTERNAL_TIMEOUT_PID:-} self
+  if [ -n "$pid" ]; then
+    kill "-$signal" -- "-$pid" 2>/dev/null || kill "-$signal" "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    kill -KILL -- "-$pid" 2>/dev/null || true
+  else
+    _FM_EXTERNAL_TIMEOUT_PENDING_SIG=$signal
+    return 0
+  fi
+  [ -z "${_FM_EXTERNAL_TIMEOUT_STATUS:-}" ] || rm -f "$_FM_EXTERNAL_TIMEOUT_STATUS" 2>/dev/null || true
+  _fm_external_timeout_restore_traps
+  # A caller trap that replaced the runner's during the wait owns the signal,
+  # even when it calls this handler as one of its steps: re-raising would run
+  # that trap again without end, so control returns to it instead.
+  [ -z "$(trap -p "$signal")" ] || return 0
+  self=$(exec /bin/sh -c 'echo "$PPID"')
+  kill "-$signal" "$self"
+}
+
 fm_run_external_timeout() {
-  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc
+  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal recorded_rc caller_trap
   shift 2
   status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null) || return 124
+  # Like the perl path, a TERM, INT or HUP that would end the caller first
+  # stops the runner's group and is then re-raised, so no command outlives it.
+  # A signal the caller already traps or ignores is the caller's deliberate
+  # choice: its trap stays in place, the command keeps running to its own
+  # bound, and the wait resumes after that trap returns.
+  _FM_EXTERNAL_TIMEOUT_SIGNALS=
+  _FM_EXTERNAL_TIMEOUT_TRAPS='
+'
+  _FM_EXTERNAL_TIMEOUT_PID=
+  _FM_EXTERNAL_TIMEOUT_STATUS=$status_file
+  _FM_EXTERNAL_TIMEOUT_PENDING_SIG=
+  # Bash 4.3+ drops inherited inactive trap strings on any trap change;
+  # older Bash (3.2) retains them across `trap -`. Probe each signal the same
+  # way the perl path does: preserve an active trap or inherited ignore, and
+  # install our forwarding trap on default/inactive signals before spawning.
+  trap - KILL
+  for signal in INT TERM HUP; do
+    caller_trap=$(trap -p "$signal")
+    if [ -n "$caller_trap" ]; then
+      case "$caller_trap" in
+        "trap -- '' "*) continue ;;
+      esac
+      trap - "$signal"
+      if [ "$caller_trap" != "$(trap -p "$signal")" ]; then
+        eval "$caller_trap"
+        continue
+      fi
+    fi
+    _FM_EXTERNAL_TIMEOUT_SIGNALS="$_FM_EXTERNAL_TIMEOUT_SIGNALS $signal"
+    # shellcheck disable=SC2064  # The signal name is fixed when the trap is set.
+    trap "_fm_external_timeout_forward $signal" "$signal"
+    _FM_EXTERNAL_TIMEOUT_TRAPS="$_FM_EXTERNAL_TIMEOUT_TRAPS$(trap -p "$signal")
+"
+  done
   # Run the executable path asynchronously (never a bare name: that is the omp
   # timeout builtin, and backgrounding it leaves $! empty) so its pid - also
   # the process-group id created by GNU/BSD timeout without --foreground -
@@ -225,11 +432,35 @@ fm_run_external_timeout() {
     exit "$command_rc"
   ' _ "$status_file" "$@"
   runner_pid=$!
-  if wait "$runner_pid"; then
-    runner_rc=0
-  else
-    runner_rc=$?
+  _FM_EXTERNAL_TIMEOUT_PID=$runner_pid
+  if [ -n "$_FM_EXTERNAL_TIMEOUT_PENDING_SIG" ]; then
+    _fm_external_timeout_forward "$_FM_EXTERNAL_TIMEOUT_PENDING_SIG"
   fi
+  while :; do
+    if wait "$runner_pid"; then
+      runner_rc=0
+    else
+      runner_rc=$?
+    fi
+    if [ "$runner_rc" -le 128 ] || ! kill -0 "$runner_pid" 2>/dev/null; then
+      break
+    fi
+  done
+  # End what the bound left in the runner's group before anything else, while
+  # the forwarding traps still cover a late outer stop. The short grace lets a
+  # nested bound in that group finish ending its own command first; it ignores
+  # TERM, INT and HUP so a caller trap that exits runs only after the kill.
+  # builtin: a caller-defined read function must not run inside this cleanup.
+  recorded_rc=
+  [ ! -s "$status_file" ] || builtin read -r recorded_rc < "$status_file"
+  if { { [ -z "$recorded_rc" ] && { [ "$runner_rc" -eq 124 ] || [ "$runner_rc" -eq 137 ]; }; } \
+      || { [ "$runner_rc" -eq 124 ] && [ "${recorded_rc:-0}" -ge 128 ]; }; } \
+    && kill -0 -- "-$runner_pid" 2>/dev/null; then
+    ( trap '' TERM INT HUP
+      command -p sleep 0.2
+      kill -KILL -- "-$runner_pid" ) 2>/dev/null || true
+  fi
+  _fm_external_timeout_restore_traps
   command_rc=$(cat "$status_file" 2>/dev/null || true)
   rm -f "$status_file" 2>/dev/null || true
   case "$command_rc" in
@@ -244,10 +475,7 @@ fm_run_external_timeout() {
       ;;
   esac
   case "$runner_rc" in
-    124|137)
-      kill -KILL -- "-$runner_pid" 2>/dev/null || true
-      return 124
-      ;;
+    124|137) return 124 ;;
     *) return "$runner_rc" ;;
   esac
 }
@@ -344,6 +572,41 @@ $caller_trap"
 
 fm_run_timed_fn() {  # <seconds> <function-or-command> [args...]
   fm_run_bash_timeout "$@"
+}
+
+# The PATH walk is fm_external_timeout_path's selection (the first executable
+# timeout, else gtimeout, never a builtin of that name) done in this shell:
+# that lookup's command substitution would cost a large part of what
+# fm_run_timed_cmd saves, and callers mostly run it inside one already, where
+# a cached answer would not survive.
+_fm_run_timed_cmd_runner() {  # sets _FM_RUN_TIMED_CMD_RUNNER, or returns 1
+  local name dir dirs
+  [ -n "${PATH:-}" ] || return 1
+  IFS=: read -r -a dirs <<< "$PATH"
+  for name in timeout gtimeout; do
+    for dir in "${dirs[@]}"; do
+      dir=${dir:-.}
+      if [ -f "$dir/$name" ] && [ -x "$dir/$name" ]; then
+        _FM_RUN_TIMED_CMD_RUNNER=$dir/$name
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+fm_run_timed_cmd() {  # <seconds> <command> [args...]
+  local _FM_RUN_TIMED_CMD_RUNNER=
+  if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" = bash ] || declare -F "${2:-}" >/dev/null \
+    || ! _fm_run_timed_cmd_runner; then
+    fm_run_timed_fn "$@"
+    return
+  fi
+  "$_FM_RUN_TIMED_CMD_RUNNER" -k 1 "$@"
+}
+
+fm_run_cancellable_fn() {  # <function-or-command> [args...]
+  fm_run_bash_timeout none "$@"
 }
 
 fm_timed_out() {  # <status>

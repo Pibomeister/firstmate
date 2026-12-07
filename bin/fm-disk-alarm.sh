@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm-disk-alarm.sh - read free space on /System/Volumes/Data before a launch.
+# fm-disk-alarm.sh - read free space on the host data volume before a launch.
 #
 # Usage:
 #   fm-disk-alarm.sh
@@ -13,10 +13,13 @@
 #       Exit 0 on ok, warn, pause, and absent.
 #   fm-disk-alarm.sh --help
 #
-# The volume is /System/Volumes/Data. When that path is not a directory, including
-# when it is a file, the alarm is not in force: both gates allow, and df is not
-# called. A directory whose free space cannot be read is unreadable. Both gates
-# refuse unreadable the same way they refuse a stop.
+# The volume is /System/Volumes/Data. On macOS (uname -s is Darwin), when that
+# path is not a directory, including when it is a file, the alarm is not in
+# force: both gates allow, and df is not called. On any other host, when that
+# path is not a directory, the volume is ${FM_HOME:-$HOME} instead, and a
+# fallback path that is missing or whose free space cannot be read is
+# unreadable. A directory whose free space cannot be read is unreadable. Both
+# gates refuse unreadable the same way they refuse a stop.
 #
 # Levels are strict less-than comparisons of df -Pk Available, in 1024-byte
 # blocks. This header is the only statement of the numbers:
@@ -44,12 +47,14 @@
 # Exit 2 is a usage error: an unknown flag, --gate without crew or lane, or
 # extra arguments. Usage errors do not probe.
 #
-# FM_DISK_ALARM_VOLUME replaces the volume only when FM_TEST_SEAM=1. Any other
-# launch probes /System/Volumes/Data.
+# FM_DISK_ALARM_VOLUME replaces the volume only when FM_TEST_SEAM=1, and then
+# no host fallback applies. Any other launch probes the volume chosen above.
 #
 # This script does not notify a leash. A separate host check does that.
 # "tell the captain" is an instruction to whoever reads a warn line.
 # A refusal is not a retry on this host. Place the work on another host or cloud.
+# bin/fm-disk-retry.sh records a refused crew launch and dispatches it again
+# when this gate admits a launch again.
 set -u
 
 WARN_KIB=15728640
@@ -91,13 +96,19 @@ else
 fi
 
 volume=$DEFAULT_VOLUME
+host_fallback=0
 if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_DISK_ALARM_VOLUME:-}" ]; then
   volume=$FM_DISK_ALARM_VOLUME
+elif [ ! -d "$volume" ] && [ "$(uname -s 2>/dev/null)" != Darwin ]; then
+  volume=${FM_HOME:-${HOME:-}}
+  host_fallback=1
 fi
 
 level=absent
 free=unknown
-if [ -d "$volume" ]; then
+if [ "$host_fallback" = 1 ] && [ ! -d "$volume" ]; then
+  level=unreadable
+elif [ -d "$volume" ]; then
   avail=$(df -Pk "$volume" 2>/dev/null | awk 'NR == 2 { print $4 }') || avail=
   case "$avail" in
     '' | *[!0-9]*)

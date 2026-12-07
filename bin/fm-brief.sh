@@ -122,9 +122,11 @@
 # apart.
 # Ship briefs begin with a worktree-isolation assertion before the branch step.
 # Both crewmate scaffolds carry one shared rule against administering the
-# infrastructure every lane shares - the no-mistakes daemon and the worktree pool
-# their own slot came from - so ship and scout cannot drift apart. A secondmate
-# charter omits it: that home allocates and returns slots for its own crewmates.
+# infrastructure every lane shares - the no-mistakes daemon, the worktree pool
+# their own slot came from, shared git config (global, system, or the primary
+# clone's .git/config), and shared databases - so ship and scout cannot drift
+# apart. A secondmate charter omits it: that home allocates and returns slots
+# for its own crewmates.
 # --mode, --forge, --shape, and --pr are refused on scout and secondmate scaffolds: a
 # scout's deliverable is a report rather than a merge, and a charter is not a
 # delivery contract.
@@ -593,6 +595,7 @@ IFS= read -r -d '' WAIT_SECTION <<'EOF' || true
 # Waiting
 Every turn you take resends your whole context, so a wait must cost no turns.
 After you append `needs-decision:` or `blocked:`, end your turn at once: do not check the inbox, the status file, or anything else, because the answer arrives as a terminal message that starts your next turn.
+A `blocked [key=human-step-<slug>]` line is the exception: keep working on everything that does not depend on that step.
 For your own no-mistakes run and its PR CI, follow the completion-listener contract in Definition of done.
 For a PR check outside that run, firstmate arms the named PR check watch and steers you its watch reference, bound head, exact check name, and trusted App ID. Do not poll that check yourself. If the reference is missing, report `blocked:` to firstmate and end the turn.
 Once firstmate supplies it, append `paused [at=<epoch>]: external PR check <exact name> check-watch=<watch-ref> head=<bound-sha> producer=app:<id>` and end the turn. The watch wakes firstmate, which validates the current check and steers you to resume or update the pause with a new reference.
@@ -772,11 +775,12 @@ EOF
 TASK_SECTION=${TASK_SECTION%$'\n'}
 
 # One shared string keeps the ship and scout infrastructure rule identical.
-# Rule 2 governs file edits, so it does not prohibit pool administration.
+# Rule 2 governs file edits, so it does not prohibit pool administration,
+# shared git config mutations via git config, or shared database changes.
 # The secondmate charter deliberately omits this rule because a secondmate
 # legitimately allocates and returns slots for crewmates in its own home.
 IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
-7. Never administer infrastructure that every lane shares. Two things are shared:
+7. Never administer infrastructure that every lane shares. Four things are shared:
    - The `no-mistakes` daemon - one instance serving every lane/home, so stopping, restarting, or
      updating it kills other lanes' in-flight pipeline runs; only firstmate manages the daemon.
      Before you append `blocked:` about the pipeline, run `no-mistakes daemon status` and
@@ -785,9 +789,10 @@ IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
      fixing, because that record can be stale after the daemon exits. A run record failed with a
      daemon error is also a real block.
      Only after ruling out socket refusal, if the run is still running or fixing, reattach and keep
-     going. A drive-call error, timeout, slow read, or generic unreachability is NOT a daemon error:
-     the daemon accepts `respond` immediately and runs the round in the background, so a killed or
-     timed-out call was only waiting for a read while the run kept working.
+     going; if it is still parked at the same gate, your response was never taken, so answer it.
+     A drive-call error, timeout, slow read, or generic unreachability is NOT evidence the daemon
+     died: `no-mistakes axi status` shows whether a response is still owed (gate still parked) or
+     was taken (step running or fixing).
    - The worktree pool your own worktree came from, and the repository every lane's worktree
      shares. Never create, remove, return, prune, move, or reassign a worktree or pool slot, and
      never write into a sibling slot's directory. Rule 2 does not cover this: removing a worktree
@@ -796,8 +801,20 @@ IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
      get/return/remove/prune, the equivalent operations on any other worktree provider or runtime
      backend, and `git worktree add|remove|move|prune`. A slot that looks unused is not evidence
      that it is free, and returning your own worktree is firstmate's job at cleanup, not yours.
-   If you genuinely need a second checkout, another slot, or the daemon touched, append
-   `blocked [at=<epoch>]: {what you need}` and stop; firstmate arranges it.
+   - Shared git configuration - global git config (`~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`,
+     `GIT_CONFIG_GLOBAL`), system git config (`git config --system`), and the primary clone's
+     `.git/config`, which linked worktrees share by default unless `extensions.worktreeConfig` is
+     enabled and `--worktree` is passed. Never run `git config --global`, `git config --system`, or
+     an unguarded `git config` / `git config --local` that writes to the shared `.git/config`, and
+     never edit those files directly (normal remote or branch bookkeeping by sanctioned setup
+     commands such as `no-mistakes init` is fine); pass per-invocation `git -c key=value` flags
+     or isolate test `HOME`/`GIT_CONFIG_GLOBAL` in a scratch directory instead.
+   - Shared databases - the shared `no-mistakes` state database (`state.sqlite`) and any other
+     database shared across lanes, homes, or services. Never run DDL or direct writes, drop or
+     recreate tables, run migrations, or delete or replace database files on a shared database; use
+     an isolated temporary database for tests and reproductions.
+   If you genuinely need a second checkout, another slot, a shared git config or database change,
+   or the daemon touched, append `blocked [at=<epoch>]: {what you need}` and stop; firstmate arranges it.
 EOF
 SHARED_INFRA_RULE=${SHARED_INFRA_RULE%$'\n'}
 
@@ -812,6 +829,17 @@ SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 # One shared string keeps the ship and scout test-queue rule identical;
 # bin/fm-test-queue.sh owns the queue contract.
 TEST_QUEUE_RULE="9. Run heavy test suites only through the machine-wide test line, \`$(shell_quote "$FM_ROOT/bin/fm-test-queue.sh") run -- <command>\`, which waits for your turn, a free slot, and a low load; run targeted tests directly."
+# One shared string keeps the ship and scout human-only-step rule identical;
+# bin/fm-watchdog.sh escalates a prompt still showing after 10 minutes.
+IFS= read -r -d '' HUMAN_STEP_RULE <<'EOF' || true
+11. A human-only step - a sign-in, verification code, OTP, approval, or captcha - is the one blocker you report without stopping.
+   Within 10 minutes of meeting one, close or cancel the interactive prompt rather than leave it open, and append
+   `blocked [key=human-step-<slug>] [at=<epoch>]: human-only step: {what a person must do, and where}`.
+   That key keeps the step visible to firstmate and the captain but never holds the away return; append `resolved [key=human-step-<slug>] [at=<epoch>]: {how}` only once a person has completed the step or it is no longer needed, never just to clear it.
+   Never enter a credential or code yourself, and never hold a PR, a deploy, or other work on it.
+   Keep working on everything that does not depend on it; firstmate escalates it, and overnight it goes into the morning handoff.
+EOF
+HUMAN_STEP_RULE=${HUMAN_STEP_RULE%$'\n'}
 LEDGER_NEXT_RULE="10. To see the next ready backlog item without firstmate, run the read-only \`FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/fm-ledger.sh") next --project $(shell_quote "$REPO")\`."
 
 if [ -n "$PR_BRANCH" ]; then
@@ -876,6 +904,7 @@ $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 $TEST_QUEUE_RULE
 $LEDGER_NEXT_RULE
+$HUMAN_STEP_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
@@ -963,6 +992,7 @@ $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 $TEST_QUEUE_RULE
 $LEDGER_NEXT_RULE
+$HUMAN_STEP_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 

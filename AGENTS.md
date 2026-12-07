@@ -212,7 +212,7 @@ Treat file or subsystem overlap as a risk signal rather than an automatic reason
 A project's declared machine capacity (`config/project-capacity`) still bounds that dispatch: a spawn beyond it exits 75 without launching, and its item stays queued rather than blocked.
 `bin/fm-spawn.sh` reads `bin/fm-disk-alarm.sh` before every fresh crewmate or scout launch, including when crew-dispatch resolution runs first.
 Tell the captain when that reading warns.
-A refusal is not retried on this host, so place the work on another host or cloud.
+A refusal is not retried on this host while the alarm stands; place the work on another host or cloud, or let `bin/fm-disk-retry.sh` re-resolve its routing and dispatch it again through `bin/fm-spawn.sh` by itself when the alarm clears, and record each re-dispatch its `check: disk alarm cleared` notification names.
 Serialize only for a true semantic dependency, shared mutable external state, incompatible concurrent migration, or another concrete condition that makes independent progress or reconciliation unsafe; same-file editing alone is insufficient, and genuine blockers remain durable.
 Write the task-specific brief under section 11 before spawning.
 Fill the task subsections according to section 11.
@@ -223,6 +223,7 @@ Spawn only through `bin/fm-spawn.sh` after the profile and backend checks in sec
 The spawn must resolve a genuine isolated task worktree distinct from the primary checkout; a failed isolation assertion stops the task.
 When the configured tasks-axi backlog gate applies, the spawn itself moves the work item to In flight and refuses rather than dispatching work this home has no item for, so recording the dispatch is never a separate step to remember; a manual-backend home retains the hand-editing contract in `docs/configuration.md`.
 After spawning, confirm the worker is processing the brief and handle any trust dialog through `harness-adapters`.
+When `config/board` has `dispatch-record=on`, each spawn and each captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh`), so a completion can only settle the attempt that produced it.
 A persistent secondmate is recorded in the secondmate registry and runtime state, never as a backlog work item.
 
 Steer a worker with ordinary text through fail-closed `fm-send`: the message becomes a durable record in the task's steering inbox (multi-line text is legal, local and remote alike) and the worker's terminal receives only a constant doorbell line, with the watcher re-ringing an unacknowledged local message and escalating a stuck one (`bin/fm-task-inbox-lib.sh`; `bin/fm-send.sh` owns the typed-plane carve-outs).
@@ -366,7 +367,7 @@ Reach the captain immediately for:
 - Gate findings that `ask-user-authority` escalates.
 - A real blocker or failure after the relevant playbook is exhausted.
 - Anything destructive, irreversible, or security-sensitive.
-- A needed credential or login.
+- A needed credential or login, or any other human-only step (verification code, OTP, approval, captcha), within about 10 minutes of a worker or firstmate meeting it; overnight it goes into the morning handoff rather than a page, and it never holds an interactive auth prompt open, a PR, a deploy, or unrelated work (`docs/watchdog.md` owns the stall class).
 
 - In a secondmate home, reaching the captain means appending the outcome to the parent channel your charter names; a captain-facing sentence in that home's chat has not been sent, and [`docs/secondmate-parent-channel.md`](docs/secondmate-parent-channel.md) owns which outcomes the home's own scripts deliver there without you.
 - Do not surface automatic fixes, retries, routine progress, or internal supervision mechanics.

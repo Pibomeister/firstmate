@@ -45,6 +45,7 @@ unset _FM_SESSION_LOCK_LIB_DIR
 # version-suffixed `muse-bin-<version>`, so only the bare name or that prefix
 # matches, never a substring such as amuse or musescore.
 # agy is anchored exactly too: its process name is the bare word `agy`.
+# Keep in sync with the case match in _fm_harness_process_matches_raw below.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^muse$|^muse-bin-|^agy$'
 
 # The same harnesses as exact executable names. Keep in sync with
@@ -100,8 +101,33 @@ fm_session_process_start() {
 #   ps -f -p PID  UID PID PPID TTY STIME COMMAND               (full argv)
 # A genuinely dead or inaccessible pid still fails both paths, so this widens
 # nothing: it only stops a supported platform from failing on ps syntax alone.
+# Use Linux /proc directly when ps is the standard system binary (never bypass a
+# test-injected fake ps earlier in PATH).
+_FM_PS_USE_PROC_PATH=
+_FM_PS_USE_PROC_RES=
+_fm_ps_use_proc() {
+  if [ "$_FM_PS_USE_PROC_PATH" = "$PATH" ] && [ -n "$_FM_PS_USE_PROC_RES" ]; then
+    [ "$_FM_PS_USE_PROC_RES" = 1 ]
+    return
+  fi
+  _FM_PS_USE_PROC_PATH=$PATH
+  _FM_PS_USE_PROC_RES=0
+  [ -r /proc/self/stat ] || return 1
+  local _ps_path
+  _ps_path=$(command -v ps 2>/dev/null) || return 1
+  case "$_ps_path" in
+    /bin/ps|/usr/bin/ps) _FM_PS_USE_PROC_RES=1; return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_ps_comm() {  # <pid> -> executable name or path
-  local pid=$1 out
+  local pid=$1 out=''
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  if _fm_ps_use_proc && [ -r "/proc/$pid/comm" ]; then
+    IFS= read -r out < "/proc/$pid/comm" 2>/dev/null || true
+    if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+  fi
   out=$(ps -o comm= -p "$pid" 2>/dev/null) && [ -n "$out" ] && { printf '%s' "$out"; return 0; }
   out=$(ps -p "$pid" 2>/dev/null | awk 'NR == 2 { for (i = 8; i <= NF; i++) printf "%s%s", (i > 8 ? " " : ""), $i; exit }')
   [ -n "$out" ] || return 1
@@ -109,7 +135,15 @@ fm_ps_comm() {  # <pid> -> executable name or path
 }
 
 fm_ps_args() {  # <pid> -> full command line
-  local pid=$1 out
+  local pid=$1 out='' tok=''
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  if _fm_ps_use_proc && [ -r "/proc/$pid/cmdline" ]; then
+    while IFS= read -r -d '' tok; do
+      out="${out:+$out }$tok"
+    done < "/proc/$pid/cmdline" 2>/dev/null || true
+    [ -n "$tok" ] && out="${out:+$out }$tok"
+    if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+  fi
   out=$(ps -o args= -p "$pid" 2>/dev/null) && [ -n "$out" ] && { printf '%s' "$out"; return 0; }
   out=$(ps -f -p "$pid" 2>/dev/null | awk 'NR == 2 { for (i = 6; i <= NF; i++) printf "%s%s", (i > 6 ? " " : ""), $i; exit }')
   [ -n "$out" ] || return 1
@@ -117,8 +151,22 @@ fm_ps_args() {  # <pid> -> full command line
 }
 
 fm_ps_ppid() {  # <pid> -> parent pid
-  local pid=$1 out
-  out=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') && [ -n "$out" ] && { printf '%s' "$out"; return 0; }
+  local pid=$1 out stat_line _st _ppid=''
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  if _fm_ps_use_proc && [ -r "/proc/$pid/stat" ]; then
+    if IFS= read -r stat_line < "/proc/$pid/stat" 2>/dev/null; then
+      stat_line=${stat_line##*') '}
+      read -r _st _ppid _ <<< "$stat_line"
+      case "$_ppid" in
+        ''|*[!0-9]*) ;;
+        *) printf '%s' "$_ppid"; return 0 ;;
+      esac
+    fi
+  fi
+  if out=$(ps -o ppid= -p "$pid" 2>/dev/null); then
+    out=${out//[[:space:]]/}
+    if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+  fi
   out=$(ps -f -p "$pid" 2>/dev/null | awk 'NR == 2 { print $3; exit }')
   [ -n "$out" ] || return 1
   printf '%s' "$out"
@@ -186,14 +234,17 @@ _fm_harness_process_matches_raw() {  # <comm> <args>
   local comm=$1 args=$2 base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   FM_HARNESS_IS_CODEX=0
-  base=$(basename -- "$comm")
-  if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
-    case "$base" in
-      *claude*) FM_HARNESS_IS_CLAUDE=1 ;;
-      *codex*) FM_HARNESS_IS_CODEX=1 ;;
-    esac
-    return 0
-  fi
+  base=${comm%/}
+  base=${base##*/}
+  case "$base" in
+    *claude*|*codex*|*opencode*|*grok*|*kimi*|pi|pi-signed|omp|muse|muse-bin-*|agy)
+      case "$base" in
+        *claude*) FM_HARNESS_IS_CLAUDE=1 ;;
+        *codex*) FM_HARNESS_IS_CODEX=1 ;;
+      esac
+      return 0
+      ;;
+  esac
   argv0=${args%% *}
   if name=$(fm_harness_path_name "$comm") || name=$(fm_harness_path_name "$argv0"); then
     case "$name" in
@@ -782,9 +833,13 @@ fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
 # that session's ownership proof (fm_session_lock_owned_by_self).
 # A trusted Windows session's run is its tagged CLAUDE_PID alone, so it
 # records that tagged pid.
-fm_session_lock_anchor_pid() {
+fm_session_lock_anchor_pid() {  # [<ancestry-pids>]
   local pids
-  pids=$(fm_harness_ancestry_pids) || pids=''
+  if [ "$#" -gt 0 ]; then
+    pids=$1
+  else
+    pids=$(fm_harness_ancestry_pids) || pids=''
+  fi
   if [ -n "$pids" ]; then
     if fm_session_lock_trusted_claude_session_id "$pids" >/dev/null \
       && fm_harness_pid_listed "$CLAUDE_PID" "$pids"; then
@@ -824,6 +879,17 @@ fm_session_lock_owned_by_self() {
     return 0
   fi
   fm_session_lock_trusted_codex_session_id >/dev/null
+}
+
+fm_session_lock_handoff_actor_authorized() {
+  local state=$1 home=$2 watch_path=$3 watcher_pid
+  fm_session_lock_owned_by_self "$state" && return 0
+  [ "${FM_CAPTAIN_WATCHER_FAILOVER:-}" = 1 ] || return 1
+  watcher_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null) || return 1
+  case "$watcher_pid" in ''|*[!0-9]*) return 1 ;; esac
+  fm_watcher_lock_matches_pid "$state" "$watch_path" "$watcher_pid" "$home" || return 1
+  fm_pid_descends_from "$$" "$watcher_pid" || return 1
+  fm_session_lock_recorded_owner_live "$state"
 }
 
 # True when state dir $1 records a live owner outside this session, using

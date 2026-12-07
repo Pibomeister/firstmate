@@ -18,8 +18,10 @@
 # filesystem, is never mistaken for one this child could hold - and the
 # .fm-secondmate-home marker commits the complete seed last.
 # A home that does not exist yet is refused before staging or cloning when
-# bin/fm-disk-alarm.sh --gate lane refuses on this host. An existing home is not
-# gated. bin/fm-disk-alarm.sh owns that reading.
+# bin/fm-disk-alarm.sh --gate lane refuses on this host. The gate runs with
+# FM_HOME set to the home's existing parent directory, because the home itself
+# does not exist yet. An existing home is not gated. bin/fm-disk-alarm.sh owns
+# that reading.
 # A newly created home is removed on failure. An existing matching seeded home
 # is converged only through guarded ordinary-file updates and new project clones.
 set -eu
@@ -180,7 +182,7 @@ if [ -e "$FM_HOME" ] || [ -L "$FM_HOME" ]; then
     die "unmarked existing remote home contains operational data"
   fi
 else
-  "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || exit 1
+  FM_HOME="$HOME_PARENT" "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || exit 1
   # Clone into a staging path this attempt owns, then publish by rename: a
   # competing cleanup or rollback aimed at the absent public home cannot
   # remove a directory a live clone is still writing. Verify the sentinel
