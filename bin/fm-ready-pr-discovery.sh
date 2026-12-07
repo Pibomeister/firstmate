@@ -43,16 +43,27 @@
 # the home exactly as in bin/fm-heartbeat.sh.
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+_RPR_DIR=${BASH_SOURCE[0]%/*}
+[ "$_RPR_DIR" != "${BASH_SOURCE[0]}" ] || _RPR_DIR=.
+case "$_RPR_DIR" in
+  /*)
+    case "$_RPR_DIR" in
+      */.|*/..|*/./*|*/../*) SCRIPT_DIR="$(cd -- "$_RPR_DIR" && pwd)" ;;
+      *) SCRIPT_DIR=${_RPR_DIR%/} ;;
+    esac ;;
+  *) SCRIPT_DIR="$(cd -- "$_RPR_DIR" && pwd)" ;;
+esac
+unset _RPR_DIR
+FM_ROOT="${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 NM_TIMEOUT=${FM_READY_PR_NM_TIMEOUT:-5}
 case "$NM_TIMEOUT" in ''|*[!0-9]*|0) NM_TIMEOUT=5 ;; esac
-NOW=${FM_READY_PR_NOW:-$(date +%s)}
-case "$NOW" in ''|*[!0-9]*) NOW=$(date +%s) ;; esac
+NOW=${FM_READY_PR_NOW:-${EPOCHSECONDS:-$(date +%s)}}
+case "$NOW" in ''|*[!0-9]*) NOW=${EPOCHSECONDS:-$(date +%s)} ;; esac
 
 MODE=compact
 case "${1:-}" in
@@ -65,6 +76,46 @@ esac
 [ "$#" -le 1 ] || { echo 'fm-ready-pr-discovery: too many arguments' >&2; exit 2; }
 
 command -v jq >/dev/null 2>&1 || { echo 'fm-ready-pr-discovery: jq is required' >&2; exit 1; }
+
+DISCOVERY_START=${EPOCHSECONDS:-$(date +%s)}
+if [ -n "${FM_NM_PASS_SNAPSHOT_FILE:-}" ] \
+  && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] \
+  && [ ! -f "$CONFIG/nm-home-resolver" ] \
+  && [ -r "$SCRIPT_DIR/fm-nm-snapshot.py" ]; then
+  _rpr_ttl=${FM_NM_SNAPSHOT_TTL:-5}
+  _rpr_ttl_ok=1
+  case "$_rpr_ttl" in
+    ''|-*|*[!0-9.]*|*.*.*) _rpr_ttl_ok=0 ;;
+  esac
+  case "${_rpr_ttl//0/}" in
+    ''|'.') _rpr_ttl_ok=0 ;;
+  esac
+  if [ "$_rpr_ttl_ok" -eq 1 ]; then
+    # Relative NM_HOME resolves per-clone in fm_nm_state_db; only use the single-DB fast path when NM_HOME is empty or absolute.
+    _rpr_nm_root=${NM_HOME:-$HOME/.no-mistakes}
+    case "$_rpr_nm_root" in
+      /*)
+        _rpr_db="$_rpr_nm_root/state.sqlite"
+        if [ -f "$_rpr_db" ] && [ -r "$_rpr_db" ]; then
+          _rpr_tbin=''
+          if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" != bash ]; then
+            _rpr_tbin=$(type -P timeout 2>/dev/null || type -P gtimeout 2>/dev/null || true)
+          fi
+          if [ -n "$_rpr_tbin" ] && [ -x "$_rpr_tbin" ]; then
+            _rpr_fast_out=$("$_rpr_tbin" -k 1 "$NM_TIMEOUT" python3 "$SCRIPT_DIR/fm-nm-snapshot.py" ready-pr-discover \
+              "$MODE" "$NOW" "$DATA" "$PROJECTS" "$STATE" \
+              "$FM_NM_PASS_SNAPSHOT_FILE" "$_rpr_db" \
+              "${FM_NM_SNAPSHOT_SCHEMA_VERSION:-3}" "${FM_NM_SQLITE_USER_VERSION:-0}" "$_rpr_ttl" "$DISCOVERY_START" "$NM_TIMEOUT" "${FM_READY_PR_TIMEOUT:-0}" 2>/dev/null) \
+              && {
+                [ -z "$_rpr_fast_out" ] || printf '%s\n' "$_rpr_fast_out"
+                exit 0
+              }
+          fi
+        fi
+        ;;
+    esac
+  fi
+fi
 
 # shellcheck source=bin/fm-nm-run-lib.sh
 # shellcheck disable=SC1091
@@ -83,16 +134,20 @@ note_unreadable() {  # <repo> <reason>
 
 # Registered project names, one per line, in registry order.
 registry_names() {
+  local line rest
   [ -f "$DATA/projects.md" ] || return 0
-  awk '
-    /^- / {
-      line = substr($0, 3)
-      idx = index(line, " [")
-      if (idx > 0) { print substr(line, 1, idx - 1); next }
-      idx = index(line, " - ")
-      if (idx > 0) { print substr(line, 1, idx - 1); next }
-      print line
-    }' "$DATA/projects.md"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "- "*)
+        rest=${line#"- "}
+        case "$rest" in
+          *" ["*) printf '%s\n' "${rest%% \[*}" ;;
+          *" - "*) printf '%s\n' "${rest%% - *}" ;;
+          *) printf '%s\n' "$rest" ;;
+        esac
+        ;;
+    esac
+  done < "$DATA/projects.md"
 }
 
 # Live (pending/running) overview rows as TSV: id, branch, status, head, pr.
@@ -146,14 +201,25 @@ ulid_epoch() {  # <run-id>
 
 # Owning task id for a branch/PR from state/*.meta, or empty.
 owner_for() {  # <branch> <pr>
-  local branch=$1 pr=$2 meta b p
+  local branch=$1 pr=$2 meta line b p base
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
-    b=$(sed -n 's/^branch=//p' "$meta" | head -1)
-    if [ -n "$branch" ] && [ "$b" = "$branch" ]; then basename "$meta" .meta; return 0; fi
-    if [ -n "$pr" ]; then
-      p=$(sed -n 's/^pr=//p' "$meta" | head -1)
-      [ "$p" = "$pr" ] && { basename "$meta" .meta; return 0; }
+    b=''; p=''
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        branch=*) [ -n "$b" ] || b=${line#branch=} ;;
+        pr=*) [ -n "$p" ] || p=${line#pr=} ;;
+      esac
+    done < "$meta"
+    if [ -n "$branch" ] && [ "$b" = "$branch" ]; then
+      base=${meta##*/}
+      printf '%s\n' "${base%.meta}"
+      return 0
+    fi
+    if [ -n "$pr" ] && [ "$p" = "$pr" ]; then
+      base=${meta##*/}
+      printf '%s\n' "${base%.meta}"
+      return 0
     fi
   done
   return 0
@@ -165,8 +231,15 @@ owner_for() {  # <branch> <pr>
 # verified the PR (no_ci or zero reported checks) and only merge is awaited;
 # not-ready = checks are still running or failed; unknown = no readable marker.
 ci_log_state() {  # <clone> <run-id>
-  local log marker
-  log=$(fm_nm_run_checked "$1" "$NM_TIMEOUT" axi logs --step ci --run "$2" --full 2>/dev/null) || log=''
+  local log='' marker
+  if [ -n "${RPR_PRELOAD_DIR:-}" ] \
+    && [ -f "$RPR_PRELOAD_DIR/run.$2.ci_log.ok" ] \
+    && [ -f "$RPR_PRELOAD_DIR/run.$2.meta" ] \
+    && [ "$(< "$RPR_PRELOAD_DIR/run.$2.meta")" = "${1}	$(fm_nm_state_db "$1")" ]; then
+    log=$(< "$RPR_PRELOAD_DIR/run.$2.ci_log")
+  else
+    log=$(fm_nm_run_checked "$1" "$NM_TIMEOUT" axi logs --step ci --run "$2" --full 2>/dev/null) || log=''
+  fi
   [ -n "$log" ] || { printf 'unknown'; return; }
   marker=$(printf '%s\n' "$log" \
     | grep -E 'CI checks passed|repository declares no CI \(no_ci: true\)|no CI checks reported - still monitoring|no CI checks reported yet|checks failed|issues detected|CI checks running' \
@@ -186,10 +259,10 @@ ci_log_state() {  # <clone> <run-id>
 # so the sweep ends inside the budget. Callers bound the
 # whole sweep with this, so a slow fleet degrades to partial results plus
 # unreadable entries for what was not read instead of no output at all.
-DISCOVERY_START=$(date +%s)
+DISCOVERY_START=${EPOCHSECONDS:-$(date +%s)}
 discovery_expired() {
   case "${FM_READY_PR_TIMEOUT:-}" in ''|*[!0-9]*|0) return 1 ;; esac
-  [ $(( $(date +%s) - DISCOVERY_START + 2 * NM_TIMEOUT )) -ge "$FM_READY_PR_TIMEOUT" ]
+  [ $(( ${EPOCHSECONDS:-$(date +%s)} - DISCOVERY_START + 2 * NM_TIMEOUT )) -ge "$FM_READY_PR_TIMEOUT" ]
 }
 
 # Every live run of the gate repo named by the overview's `repo:` line, read
@@ -280,13 +353,48 @@ for row in rows:
 PY
 }
 
-discover_sibling_gates() {  # <name> <clone> <gate-repo>
-  local name=$1 clone=$2 gate_repo=$3 siblings path rows
+RPR_PRELOAD_DIR=
+ready_pr_preload_batch() {  # names...
+  local idx=0 name clone db_path batch_in=''
+  RPR_PRELOAD_DIR=
+  [ -n "${FM_NM_PASS_SNAPSHOT_FILE:-}" ] || return 0
+  [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
+  fm_nm_snapshot_ttl_positive || return 0
+  [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
+  [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
+  for name in "$@"; do
+    case "$name" in *$'\t'*|*$'\n'*|*$'\r'*) idx=$((idx + 1)); continue ;; esac
+    clone=$PROJECTS/$name
+    case "$clone" in *$'\t'*|*$'\n'*|*$'\r'*) idx=$((idx + 1)); continue ;; esac
+    if [ -d "$clone" ]; then
+      db_path=$(fm_nm_state_db "$clone")
+      case "$db_path" in *$'\t'*|*$'\n'*|*$'\r'*) idx=$((idx + 1)); continue ;; esac
+      if [ -f "$db_path" ] && [ -r "$db_path" ]; then
+        batch_in="${batch_in}${idx}	${name}	${clone}	${db_path}
+"
+      fi
+    fi
+    idx=$((idx + 1))
+  done
+  [ -n "$batch_in" ] || return 0
+  RPR_PRELOAD_DIR="$WORK/nm-preload"
+  fm_nm_bounded "$WORK" "$NM_TIMEOUT" python3 "$FM_NM_SNAPSHOT_PY" ready-pr-preload \
+    "$FM_NM_PASS_SNAPSHOT_FILE" "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" \
+    "$FM_NM_SNAPSHOT_TTL" "$RPR_PRELOAD_DIR" <<< "$batch_in" >/dev/null 2>&1 || true
+}
+
+discover_sibling_gates() {  # <name> <clone> <gate-repo> [preload-key]
+  local name=$1 clone=$2 gate_repo=$3 pkey=${4:-} siblings path rows
   if discovery_expired; then
     note_unreadable "$name" "discovery budget ${FM_READY_PR_TIMEOUT}s reached; gates of other checkouts not read"
     return 0
   fi
-  if ! siblings=$(sibling_live_rows "$clone" "$gate_repo" "$name"); then
+  if [ -n "$pkey" ] && [ -n "${RPR_PRELOAD_DIR:-}" ] \
+    && [ -f "$RPR_PRELOAD_DIR/$pkey.siblings.ok" ] \
+    && [ -f "$RPR_PRELOAD_DIR/$pkey.meta" ] \
+    && [ "$(< "$RPR_PRELOAD_DIR/$pkey.meta")" = "${clone}	$(fm_nm_state_db "$clone")" ]; then
+    siblings=$(< "$RPR_PRELOAD_DIR/$pkey.siblings")
+  elif ! siblings=$(sibling_live_rows "$clone" "$gate_repo" "$name"); then
     note_unreadable "$name" "gates of other checkouts unreadable (state database query failed); their live runs were not read"
     return 0
   fi
@@ -304,14 +412,15 @@ $(printf '%s\n' "$siblings" | cut -f1 | awk '!seen[$0]++')
 EOF
 }
 
-discover_repo() {  # <name>
-  local name=$1 clone=$PROJECTS/$1 overview rc=0 rows inventory gate_repo count_line shown total mode
+discover_repo() {  # <name> [preload-key]
+  local name=$1 pkey=${2:-} clone=$PROJECTS/$1 overview rc=0 rows inventory gate_repo count_line shown='' total='' _of _rest mode mode_line
   # Projects whose registered mode publishes no no-mistakes gate (direct-PR,
   # local-only) have nothing to discover; skip them silently rather than
   # reporting a permanent unreadable line. bin/fm-project-mode.sh owns the
   # registry reading; its mapped output already folds no-mistakes-prod-only
   # into no-mistakes.
-  mode=$("$SCRIPT_DIR/fm-project-mode.sh" "$name" 2>/dev/null | awk '{print $1}')
+  mode_line=$("$SCRIPT_DIR/fm-project-mode.sh" "$name" 2>/dev/null) || mode_line=''
+  mode=${mode_line%% *}
   case "$mode" in
     direct-PR|local-only) return 0 ;;
   esac
@@ -319,7 +428,14 @@ discover_repo() {  # <name>
     note_unreadable "$name" "no local clone at $clone"
     return 0
   fi
-  overview=$(fm_nm_run_checked "$clone" "$NM_TIMEOUT" axi </dev/null) || rc=$?
+  if [ -n "$pkey" ] && [ -n "${RPR_PRELOAD_DIR:-}" ] \
+    && [ -f "$RPR_PRELOAD_DIR/$pkey.ok" ] \
+    && [ -f "$RPR_PRELOAD_DIR/$pkey.meta" ] \
+    && [ "$(< "$RPR_PRELOAD_DIR/$pkey.meta")" = "${clone}	$(fm_nm_state_db "$clone")" ]; then
+    overview=$(< "$RPR_PRELOAD_DIR/$pkey.overview")
+  else
+    overview=$(fm_nm_run_checked "$clone" "$NM_TIMEOUT" axi </dev/null) || rc=$?
+  fi
   if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$overview" error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
     # No gate by design (never initialized): nothing to discover, silently.
     return 0
@@ -330,7 +446,7 @@ discover_repo() {  # <name>
   fi
   gate_repo=$(fm_nm_strip_quotes "$(fm_nm_field "$overview" repo)")
   count_line=$(fm_nm_field "$overview" count)
-  shown=$(printf '%s' "$count_line" | awk '{print $1}'); total=$(printf '%s' "$count_line" | awk '{print $3}')
+  read -r shown _of total _rest <<< "$count_line"
   case "$shown" in ''|*[!0-9]*) shown='' ;; esac
   case "$total" in ''|*[!0-9]*) total='' ;; esac
   rows=$(overview_live_rows "$overview")
@@ -342,7 +458,7 @@ discover_repo() {  # <name>
     fi
   fi
   read_runs "$name" "$clone" "$gate_repo" "$rows"
-  discover_sibling_gates "$name" "$clone" "$gate_repo"
+  discover_sibling_gates "$name" "$clone" "$gate_repo" "$pkey"
 }
 
 # Reads each live run row (TSV id, branch, status, head, pr) through the gate
@@ -357,7 +473,14 @@ read_runs() {  # <name> <dir> <gate-repo> <rows>
       note_unreadable "$name" "discovery budget ${FM_READY_PR_TIMEOUT}s reached; remaining live runs not read"
       break
     fi
-    detail=$(fm_nm_run_checked "$clone" "$NM_TIMEOUT" axi status --run "$id" </dev/null) || detail=''
+    if [ -n "${RPR_PRELOAD_DIR:-}" ] \
+      && [ -f "$RPR_PRELOAD_DIR/run.$id.status.ok" ] \
+      && [ -f "$RPR_PRELOAD_DIR/run.$id.meta" ] \
+      && [ "$(< "$RPR_PRELOAD_DIR/run.$id.meta")" = "${clone}	$(fm_nm_state_db "$clone")" ]; then
+      detail=$(< "$RPR_PRELOAD_DIR/run.$id.status")
+    else
+      detail=$(fm_nm_run_checked "$clone" "$NM_TIMEOUT" axi status --run "$id" </dev/null) || detail=''
+    fi
     if [ -z "$detail" ] || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$detail" id)")" != "$id" ]; then
       note_warning "repo $name: run $id unreadable"
       continue
@@ -409,16 +532,30 @@ $rows
 EOF
 }
 
+RPR_NAMES=()
 while IFS= read -r name; do
   [ -n "$name" ] || continue
-  if discovery_expired; then
-    note_unreadable "$name" "discovery budget ${FM_READY_PR_TIMEOUT}s reached before this repo was read"
-    continue
-  fi
-  discover_repo "$name"
+  RPR_NAMES+=("$name")
 done <<EOF
 $(registry_names)
 EOF
+
+if [ "${#RPR_NAMES[@]}" -gt 0 ] && ! discovery_expired; then
+  ready_pr_preload_batch "${RPR_NAMES[@]}"
+fi
+
+_rpr_idx=0
+if [ "${#RPR_NAMES[@]}" -gt 0 ]; then
+  for name in "${RPR_NAMES[@]}"; do
+    if discovery_expired; then
+      note_unreadable "$name" "discovery budget ${FM_READY_PR_TIMEOUT}s reached before this repo was read"
+      _rpr_idx=$((_rpr_idx + 1))
+      continue
+    fi
+    discover_repo "$name" "$_rpr_idx"
+    _rpr_idx=$((_rpr_idx + 1))
+  done
+fi
 
 if [ "$MODE" = json ]; then
   jq -n --argjson epoch "$NOW" --slurpfile runs "$WORK/runs.jsonl" \

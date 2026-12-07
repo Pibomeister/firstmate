@@ -5,6 +5,9 @@
 # scout tasks before reporting success (a secondmate teardown transitions none,
 # since secondmates are not backlog items), then refresh/prune the project's
 # clone for PR-based ship tasks.
+# A task with no task record but a lane-preflight reservation
+# (state/<id>.lane-reserve) is a held lane that never launched: teardown only
+# releases that reservation (bin/fm-lane-preflight-lib.sh fm_lane_release).
 # An endpoint whose close could not do its job REFUSES before any record naming
 # it is removed: those records are the only thing that names what survived, so
 # reporting such a close as a completed cleanup strands the endpoint instead of
@@ -18,9 +21,10 @@
 # completion links (the PR, the report path, a local-main or discarded note) live
 # only in the record being removed, the intended transition is recorded in
 # state/<id>.backlog-close first, so a process killed between the halves leaves
-# the next session start enough to finish it; a landed close removes that record.
-# A close that fails is fatal and loud, preserves its pending-close record, and
-# is retried by the next session start. The transition is skipped on a
+# the next session start enough to finish it once physical cleanup is verified.
+# An interrupted return leaves both the marker and task record for teardown retry.
+# A backlog close that fails after physical cleanup preserves its pending
+# record for the next session start to replay. The transition is skipped on a
 # config/backlog-backend=manual home and in a markdown home that keeps no
 # data/backlog.md; those cases print the manual follow-up. A configured
 # non-markdown adapter remains active without a markdown file; any active
@@ -227,7 +231,7 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force] [--legacy-record]
+# Usage: fm-teardown.sh <task-id> [--force] [--legacy-record] [--expect-spawn-gen <gen>]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
@@ -258,6 +262,9 @@
 #   landed-work checks. Every other windowless record, including one with a
 #   spawn_gen, a non-tmux backend, or an ambiguous field, still faces the
 #   validator and refuses.
+#   --expect-spawn-gen refuses, with nothing changed, unless the record read
+#   under the control and metadata locks still carries that spawn_gen, so a
+#   caller that decided on one launch never removes a later one.
 #
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
@@ -361,9 +368,15 @@
 # logs and orphaned staging files older than 30 completed days by mtime.
 # Pruning failures warn, never abort teardown, and leave other task data and
 # symlinks alone.
+# Before status, metadata, or inbox records are removed, bin/fm-task-records.sh
+# keeps a copy of them; it owns that archive and its retention, and a failure
+# only warns.
 # Opt-in config/record-export-root delegates the record archive transaction to
 # bin/fm-record-export.sh immediately before status, metadata, or inbox records
 # for the retiring task are removed. A failed commit retains those sources.
+# When config/board has the exact line dispatch-record=on, teardown settles
+# that spawn's dispatch record, including secondmate, after releasing
+# META_LOCK and the project lock. Homes without that key skip the settle.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -426,6 +439,7 @@ for _teardown_source in \
   fm-wake-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh \
+  fm-board-lib.sh \
   fm-bash-compat-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
@@ -561,11 +575,22 @@ ID=$1
 TEARDOWN_LOST_SLOT_EXIT=4
 FORCE=
 LEGACY_RECORD_GIVEN=0
+EXPECT_SPAWN_GEN=
+EXPECT_SPAWN_GEN_GIVEN=0
 shift
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force) FORCE=--force ;;
     --legacy-record) LEGACY_RECORD_GIVEN=1 ;;
+    --expect-spawn-gen)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "error: invalid teardown request" >&2
+        exit 2
+      fi
+      EXPECT_SPAWN_GEN=$2
+      EXPECT_SPAWN_GEN_GIVEN=1
+      shift
+      ;;
     *)
       echo "error: invalid teardown request" >&2
       exit 2
@@ -585,6 +610,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 # leases).
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
+# shellcheck source=bin/fm-board-lib.sh
+. "$SCRIPT_DIR/fm-board-lib.sh"
 # Role partition: forced teardown discards work, and the supervision branch
 # never discards anything - only an ordinary landed-work teardown is branch
 # territory (contract: bin/fm-lease-lib.sh).
@@ -624,6 +651,8 @@ CONTROL_LOCK="$STATE/.control-$ID.lock"
 CONTROL_LOCK_HELD=0
 FAILOVER_LOCK=
 FAILOVER_LOCK_HELD=0
+SPAWN_TASK_LOCK=
+SPAWN_TASK_LOCK_HELD=0
 SM_LIVENESS_LOCK=
 META_LOCK=
 META_LOCK_HELD=0
@@ -662,6 +691,10 @@ teardown_release_locks() {
     fm_lock_release "$SM_LIVENESS_LOCK" || true
     SM_LIVENESS_LOCK=
   fi
+  if [ "$SPAWN_TASK_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$SPAWN_TASK_LOCK" || true
+    SPAWN_TASK_LOCK_HELD=0
+  fi
   if [ "$FAILOVER_LOCK_HELD" = 1 ]; then
     fm_lock_release "$FAILOVER_LOCK" || true
     FAILOVER_LOCK_HELD=0
@@ -676,6 +709,27 @@ teardown_release_locks() {
   fi
   fm_lease_guard_release || true
   return "$status"
+}
+# Release both slot locks then settle the dispatch record. Called only on the
+# dispatch-record=on paths so a home without that opt-in keeps the project
+# lock through fleet-sync and only releases META_LOCK before it, matching
+# main. A hanging board must not hold either lock.
+teardown_release_slot_locks_and_settle() {
+  if [ "$META_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$META_LOCK" || true
+    META_LOCK_HELD=0
+  fi
+  if [ "$TREEHOUSE_PROJECT_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$TREEHOUSE_PROJECT_LOCK" || true
+    TREEHOUSE_PROJECT_LOCK_HELD=0
+  fi
+  if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
+    TEARDOWN_DR_ENABLE=0
+    FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
+      bash "$SCRIPT_DIR/fm-dispatch-record.sh" "$TEARDOWN_DR_CMD" \
+      --dispatch-id "$TEARDOWN_GEN" --outcome "$TEARDOWN_DR_OUTCOME" >/dev/null \
+      || echo "warning: dispatch record for $ID was not settled on the board" >&2
+  fi
 }
 trap teardown_release_locks EXIT
 fm_lock_try_acquire "$CONTROL_LOCK" || {
@@ -696,6 +750,31 @@ FAILOVER_LOCK_HELD=1
 fm_refuse_if_gate_agent
 FM_LOCK_LOG_PREFIX=teardown
 
+# A lane the preflight held never got a task record; its cleanup is releasing
+# the reservation (bin/fm-lane-preflight-lib.sh fm_lane_release). Refuse when
+# the caller asked for a specific launched spawn_gen, and serialize with
+# fm-spawn.sh's per-task lock before re-checking for a live task record.
+if [ "$EXPECT_SPAWN_GEN_GIVEN" != 1 ] && [ ! -e "$META" ] && [ ! -L "$META" ] &&
+  [ ! -e "$STATE/$ID.backlog-close" ] && [ ! -L "$STATE/$ID.backlog-close" ] &&
+  [ -e "$STATE/$ID.lane-reserve" ]; then
+  SPAWN_TASK_LOCK="$STATE/.spawn-$ID.lock"
+  fm_lock_try_acquire "$SPAWN_TASK_LOCK" || {
+    echo "error: a spawn is already running for task $ID; nothing was changed" >&2
+    exit 1
+  }
+  SPAWN_TASK_LOCK_HELD=1
+  if [ ! -e "$META" ] && [ ! -L "$META" ] &&
+    [ ! -e "$STATE/$ID.backlog-close" ] && [ ! -L "$STATE/$ID.backlog-close" ] &&
+    [ -e "$STATE/$ID.lane-reserve" ]; then
+    # shellcheck source=bin/fm-lane-preflight-lib.sh
+    . "$SCRIPT_DIR/fm-lane-preflight-lib.sh"
+    fm_lane_release "$ID" "$STATE"
+    exit $?
+  fi
+  fm_lock_release "$SPAWN_TASK_LOCK" || true
+  SPAWN_TASK_LOCK_HELD=0
+fi
+
 fm_backlog_record_present "$META" "task record" "$STATE" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
@@ -707,6 +786,10 @@ fm_backlog_record_present "$META" "task record" "$STATE" || {
   echo "error: teardown refused after locking: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
 }
+if [ "$EXPECT_SPAWN_GEN_GIVEN" = 1 ] && [ "$(fm_meta_get "$META" spawn_gen)" != "$EXPECT_SPAWN_GEN" ]; then
+  echo "REFUSED: task $ID's record is not the launch this teardown was asked for (expected spawn_gen $EXPECT_SPAWN_GEN); nothing was changed" >&2
+  exit 1
+fi
 TEARDOWN_META_KIND=$(fm_meta_get "$META" kind)
 [ -n "$TEARDOWN_META_KIND" ] || TEARDOWN_META_KIND=ship
 # Retiring a persistent secondmate is main's alone in both postures; the kind
@@ -1265,7 +1348,8 @@ remote_secondmate_teardown() {
   fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE" || return 1
   rm -f -- "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
-    "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
+    "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
+    "$STATE/$ID.live.json" "$STATE/.$ID.fleet-ledger-beat" "$STATE/.$ID.fleet-ledger-rev"
   printf 'teardown %s complete (remote %s:%s)\n' "$ID" "$remote_host" "$remote_home"
   return "$rc"
 }
@@ -3572,10 +3656,10 @@ preflight_firstmate_home_herdr_children() {  # <home>
 # than override it, and would contradict the adjacent Herdr child gate that
 # stops forced cleanup for this same hazard.
 #
-# What is retained is this run's records, not a durable guarantee: a task
-# carrying a backlog transition already wrote its pending-close marker, and the
-# next session start replays that marker and removes the retained record. The
-# message says so rather than promising a retention teardown does not own.
+# A task carrying a backlog transition already wrote its pending-close marker,
+# but that marker lacks verified physical cleanup, so session start refuses to
+# replay it and keeps both the record and the pending close until a teardown
+# rerun completes the cleanup.
 endpoint_close_refusal() {  # <subject> <backend> <target> <honors-force>
   local subject=$1 backend=$2 target=$3 honors_force=$4
   echo "error: the $backend endpoint $target for $subject could not be closed, so it may still be live." >&2
@@ -3584,7 +3668,7 @@ endpoint_close_refusal() {  # <subject> <backend> <target> <honors-force>
     return 0
   fi
   echo "error: stopping this cleanup without removing the task's records, so the record naming $target is still here to reconcile from." >&2
-  echo "error: that retention is not durable across a session start: if this task carries a backlog transition, the next session replays its pending close and removes the retained record, so reconcile the surviving endpoint yourself rather than trusting the retention." >&2
+  echo "error: if this task carries a backlog transition, session start keeps its pending close unreplayed and the record in place until a teardown rerun verifies cleanup." >&2
   if [ "$honors_force" = 1 ]; then
     echo "error: rerun teardown once the close can succeed, or rerun with --force to discard this task's records deliberately." >&2
   fi
@@ -4246,6 +4330,9 @@ if [ "$KIND" != secondmate ]; then
   fi
 fi
 teardown_export_records "$STATE" "$ID" || exit 1
+# Keep a copy of the records removed below for later measurement; best effort.
+FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-task-records.sh" keep "$ID" \
+  || echo "warning: could not keep $ID's task records; cleanup continues" >&2
 if [ "$KIND" = secondmate ]; then
   [ -n "$HOME_PATH" ] || HOME_PATH=$WT
   "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
@@ -4301,6 +4388,27 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 # Opt-in fleet activity ledger (docs/fleet-ledger.md), before the status log is
 # retired so its last lines are captured; off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
+# Shared board dispatch record: capture this spawn_gen while meta still exists.
+# The board call runs after META_LOCK and TREEHOUSE_PROJECT_LOCK are released
+# so a slow board cannot block a same-project spawn. Opt-in with the exact
+# line dispatch-record=on. A failed settle reports and cleanup continues.
+# Each board call is bounded inside fm-dispatch-record.sh.
+TEARDOWN_DR_ENABLE=0
+TEARDOWN_GEN=
+TEARDOWN_DR_CMD=
+TEARDOWN_DR_OUTCOME=
+if fm_board_dispatch_record_on; then
+  TEARDOWN_GEN=$(fm_meta_get "$META" spawn_gen 2>/dev/null || true)
+  if [ -n "$TEARDOWN_GEN" ]; then
+    TEARDOWN_DR_ENABLE=1
+    TEARDOWN_DR_CMD=complete
+    TEARDOWN_DR_OUTCOME=teardown
+    if [ "$FORCE" = --force ]; then
+      TEARDOWN_DR_CMD=fail
+      TEARDOWN_DR_OUTCOME=discarded
+    fi
+  fi
+fi
 teardown_retire_status "$STATE" "$ID" || exit 1
 fm_wake_queue_prune_task "$STATE" "$ID" "$T" 2>/dev/null || true
 if [ "$KIND" != secondmate ]; then
@@ -4323,8 +4431,10 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
   "$STATE/.$ID.branch-outcome-index" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
   "$STATE/.crew-relaunch-$ID" "$STATE/.crew-stopped-$ID" "$STATE/$ID.agent-exit" \
-  "$STATE/$ID.provider-error" "$STATE/.failover-$ID" \
-  "$STATE/$ID.failover-seen" "$STATE/$ID.failover-judged"
+  "$STATE/$ID.live.json" "$STATE/.$ID.fleet-ledger-beat" "$STATE/.$ID.fleet-ledger-rev" \
+  "$STATE/$ID.provider-error" "$STATE/.failover-$ID" "$STATE/.pr-behind-$ID" \
+  "$STATE/$ID.failover-seen" "$STATE/$ID.failover-judged" \
+  "$STATE/$ID.lane-reserve"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.
@@ -4368,10 +4478,24 @@ fi
 # ordering, the row returns to Queued with its deliverable recorded.
 if [ "$BACKLOG_CLOSED" = 1 ]; then
   BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
+  # Replay may retire the task record only after the return, endpoint close,
+  # parent report, and record export all succeeded. Earlier failure leaves
+  # the pending marker and task record intact for a teardown retry.
+  fm_backlog_close_marker_mark_cleanup_verified "$STATE" "$BACKLOG_CLOSE_MARKER" \
+    "$ID" "$DATA" "$META_SPAWN_GEN" \
+    "${BACKLOG_TRANSITION_FLAGS[@]+"${BACKLOG_TRANSITION_FLAGS[@]}"}" \
+    "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || {
+      echo "error: could not record verified cleanup for $ID ($FM_BACKLOG_TRANSITION_ERROR); retaining its task record and pending close for teardown retry" >&2
+      exit 1
+    }
   if ! fm_backlog_atomic_transition "$BACKLOG_TRANSITION" "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
       "$DATA" "$ID" "$STATE" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}"; then
-    fm_lock_release "$META_LOCK"
-    META_LOCK_HELD=0
+    if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
+      teardown_release_slot_locks_and_settle
+    else
+      fm_lock_release "$META_LOCK"
+      META_LOCK_HELD=0
+    fi
     if [ "$BACKLOG_TRANSITION" = retain ]; then
       echo "error: $ID's endpoint and local copy are cleaned up, but its captain-held backlog item could not be returned to Queued atomically ($FM_BACKLOG_TRANSITION_ERROR); the pending retention is recorded and the next session start retries it" >&2
     else
@@ -4386,14 +4510,22 @@ elif [ "$KIND" = secondmate ] && [ ! -e "$STATE" ] && [ ! -L "$STATE" ]; then
   :
 else
   if ! fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE"; then
-    fm_lock_release "$META_LOCK"
-    META_LOCK_HELD=0
+    if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
+      teardown_release_slot_locks_and_settle
+    else
+      fm_lock_release "$META_LOCK"
+      META_LOCK_HELD=0
+    fi
     echo "error: $ID's endpoint and local copy are cleaned up, but its task record could not be removed ($FM_BACKLOG_TRANSITION_ERROR)" >&2
     exit 1
   fi
 fi
-fm_lock_release "$META_LOCK"
-META_LOCK_HELD=0
+if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
+  teardown_release_slot_locks_and_settle
+else
+  fm_lock_release "$META_LOCK"
+  META_LOCK_HELD=0
+fi
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi

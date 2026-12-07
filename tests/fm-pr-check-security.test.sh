@@ -1401,12 +1401,20 @@ test_static_poll_contract() {
     || fail "could not prepare authenticated watcher poll"
   fm_pr_poll_publish_prepared || fail "could not publish authenticated watcher poll"
   rm -f "$dir/home/state/.last-check"
+  # An entry for a task that no longer exists: the sweep's closeout run drops it.
+  printf 'merged_at=1\n' > "$dir/home/state/task-gone.closeout-due"
   set +e
   FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err"
   rc=$?
   set -e
   [ "$rc" -eq 0 ] || fail "watcher did not surface merged poll"
   [ "$(grep -c '^check: .*: merged$' "$dir/watch.out")" -eq 1 ] || fail "watcher did not convert merged output into exactly one wake"
+  assert_present "$dir/home/state/task-a.closeout-due" "the merge did not queue the task's closeout"
+  for _ in $(seq 1 200); do
+    [ -e "$dir/home/state/task-gone.closeout-due" ] || break
+    sleep 0.1
+  done
+  assert_absent "$dir/home/state/task-gone.closeout-due" "the sweep did not run the queued closeouts"
   pass "static poll is silent except for one merged line and remains watcher-bounded"
 }
 
