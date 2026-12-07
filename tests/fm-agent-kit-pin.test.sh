@@ -282,6 +282,15 @@ test_proof_gate_path_match_divergence_and_cli_hygiene() {
   out=$("$PIN" --root "$repo" --proof-gate "$repo/divergent-gate.mjs" --proof-gate "$repo/matching-gate.mjs" 2>&1) || rc=$?
   expect_code 2 "$rc" "duplicate --proof-gate must fail with usage error"
 
+  # Symlinked parent directory behind '/./' traversal segment must be refused
+  mkdir -p "$repo/real-gate-dir"
+  cp "$repo/.cursor/bin/ak-gate.mjs" "$repo/real-gate-dir/ak-gate.mjs"
+  ln -s "$repo/real-gate-dir" "$repo/sym-gate-dir"
+  rc=0
+  out=$("$PIN" --root "$repo" --proof-gate "$repo/sym-gate-dir/./ak-gate.mjs" 2>&1) || rc=$?
+  expect_code 1 "$rc" "symlinked parent with '/./' segment must fail"
+  assert_contains "$out" "unsafe path segments" "refusal did not reject '/./' traversal segment"
+
   # Literal filename '-' must hash the file, not stdin
   (
     cd "$repo" || exit 1
@@ -289,8 +298,10 @@ test_proof_gate_path_match_divergence_and_cli_hygiene() {
     rc=0
     out=$("$PIN" --root "$repo" --proof-gate - < "$repo/matching-gate.mjs" 2>&1) || rc=$?
     expect_code 1 "$rc" "literal file '-' must not read matching bytes from stdin"
-  )
-  pass "--proof-gate accepts identical gates and refuses divergence, symlinks, empty/duplicate flags, and '-' stdin spoofing"
+    assert_contains "$out" "diverges from vendored .cursor/bin/ak-gate.mjs" \
+      "refusal did not come from hashing literal './-'"
+  ) || exit 1
+  pass "--proof-gate accepts identical gates and refuses divergence, symlinks, traversal, empty/duplicate flags, and '-' stdin spoofing"
 }
 
 test_merge_gate_config_divergence() {
@@ -312,6 +323,10 @@ test_merge_gate_config_divergence() {
   jq -n '{verification_proof:{mode:"runner-attestation"}}' >"$repo/mg-att.json"
   out=$("$PIN" --root "$repo" --merge-gate-config "$repo/mg-att.json") \
     || fail "runner-attestation --merge-gate-config should pass: $out"
+
+  jq -n --arg h "$gate_hash" '{verification_proof:{mode:"runner-attestation",ak_gate_sha256:$h}}' >"$repo/mg-att-match-sha.json"
+  out=$("$PIN" --root "$repo" --merge-gate-config "$repo/mg-att-match-sha.json") \
+    || fail "runner-attestation with matching ak_gate_sha256 and omitted ak_gate should pass: $out"
 
   jq -n '{schema:"fm-merge-gate-config.v1"}' >"$repo/mg-none.json"
   out=$("$PIN" --root "$repo" --merge-gate-config "$repo/mg-none.json") \
@@ -340,6 +355,17 @@ test_merge_gate_config_divergence() {
   rc=0
   out=$("$PIN" --root "$repo" --merge-gate-config "$repo/mg-att-drift-sha.json" 2>&1) || rc=$?
   expect_code 1 "$rc" "divergent optional ak_gate_sha256 under runner-attestation must fail"
+  assert_contains "$out" "ak_gate_sha256" "runner-attestation refusal did not reach ak_gate_sha256 check"
+
+  # Literal filename '-' for --merge-gate-config must read './-', not stdin
+  (
+    cd "$repo" || exit 1
+    cp "$repo/mg-drift-sha.json" ./-
+    rc=0
+    out=$("$PIN" --root "$repo" --merge-gate-config - < "$repo/mg-none.json" 2>&1) || rc=$?
+    expect_code 1 "$rc" "literal config file '-' must not read valid JSON from stdin"
+    assert_contains "$out" "ak_gate_sha256" "refusal did not come from reading literal config './-'"
+  ) || exit 1
 
   # Malformed / fail-open verification_proof shapes must all exit 1 cleanly
   for bad_json in \
@@ -351,7 +377,8 @@ test_merge_gate_config_divergence() {
     '{"verification_proof":{"mode":"both","ak_gate":"relative/ak-gate.mjs"}}' \
     '{"verification_proof":{"mode":"both","ak_gate":"'"$repo"'/matching-gate.mjs","ak_gate_sha256":false}}' \
     '{"verification_proof":{"mode":"both","ak_gate":"'"$repo"'/matching-gate.mjs","ak_gate_sha256":null}}' \
-    '{"verification_proof":{"mode":"both","ak_gate":"'"$repo"'/matching-gate.mjs","ak_gate_sha256":""}}'
+    '{"verification_proof":{"mode":"both","ak_gate":"'"$repo"'/matching-gate.mjs","ak_gate_sha256":""}}' \
+    '{"verification_proof":{"mode":"both","ak_gate":"'"$repo"'/matching-gate.mjs","ak_gate_sha256":"'"$gate_hash"'\n"}}'
   do
     printf '%s\n' "$bad_json" >"$repo/mg-bad.json"
     rc=0

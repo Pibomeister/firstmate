@@ -110,8 +110,13 @@ semver_ge() { # <actual X.Y.Z> <minimum X.Y.Z>
 }
 
 check_parent_non_symlink() { # <path> <label>
-  local parent label=$2
-  parent=$(dirname -- "$1")
+  local p=$1 parent label=$2
+  case "$p" in
+    */./* | */../* | */. | */.. | ../* | .. | *$'\n'* | *$'\r'*)
+      fail "$label contains unsafe path segments: $p"
+      ;;
+  esac
+  parent=$(dirname -- "$p")
   [ -d "$parent" ] && [ ! -L "$parent" ] || fail "$label parent directory is missing or a symlink: $parent"
 }
 
@@ -122,7 +127,7 @@ check_safe_abs_path() { # <path> <label>
     *) fail "$label must be an absolute path: $p" ;;
   esac
   case "$p" in
-    */.. | */../* | */. | */./* | *$'\n'* | *$'\r'*)
+    / | */ | *//* | */.. | */../* | */. | */./* | *$'\n'* | *$'\r'*)
       fail "$label contains unsafe path segments: $p"
       ;;
   esac
@@ -230,23 +235,23 @@ if [ "$MERGE_GATE_CONFIG_SET" -eq 1 ]; then
     if length != 1 or (.[0] | type != "object") then
       error("invalid-root")
     elif (.[0] | has("verification_proof") | not) then
-      "absent\t\t"
+      "absent\u001f\u001f"
     else
       .[0].verification_proof |
       if (type != "object")
         or (.mode | type != "string" or (IN("runner-attestation", "ak-gate", "both") | not))
         or (if has("ak_gate") then (.ak_gate | type != "string" or (test("^/") | not) or test("[[:cntrl:]]")) else (.mode == "ak-gate" or .mode == "both") end)
-        or (if has("ak_gate_sha256") then (.ak_gate_sha256 | type != "string" or (test("^[0-9a-f]{64}$") | not)) else false end)
+        or (if has("ak_gate_sha256") then (.ak_gate_sha256 | type != "string" or length != 64 or (test("^[0-9a-f]{64}$") | not)) else false end)
       then
         error("invalid-vp")
       else
-        [.mode, (.ak_gate // ""), (.ak_gate_sha256 // "")] | join("\t")
+        [.mode, (.ak_gate // ""), (.ak_gate_sha256 // "")] | join("\u001f")
       end
     end
-  ' -- "$MERGE_GATE_CONFIG" 2>/dev/null); then
+  ' < "$MERGE_GATE_CONFIG" 2>/dev/null); then
     fail "invalid merge-gate config or verification_proof schema: $MERGE_GATE_CONFIG"
   fi
-  IFS=$'\t' read -r vp_mode vp_gate vp_gate_sha <<< "$parsed_vp"
+  IFS=$'\x1f' read -r vp_mode vp_gate vp_gate_sha <<< "$parsed_vp"
   if [ "$vp_mode" != "absent" ]; then
     if [ -n "$vp_gate" ]; then
       check_safe_abs_path "$vp_gate" "merge-gate config verification_proof.ak_gate"
