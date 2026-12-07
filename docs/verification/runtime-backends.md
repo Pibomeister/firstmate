@@ -703,10 +703,10 @@ The Orca close refuses under `--force` too.
 The step immediately after it removes the Orca worktree through the same CLI whose absence is the only thing that arm ever reports, so a forced continue would die there having removed nothing while claiming the records were already gone.
 The two child close sites inside forced secondmate cleanup also keep refusing: that path is only ever reached under `--force`, so honoring force there would delete the refusal rather than override it, and would contradict the adjacent Herdr child gate that stops forced cleanup for the same hazard.
 
-The retained record is this run's, not a durable guarantee.
-A task carrying a backlog transition writes its pending-close marker before the endpoint close, and the marker survives the refusal; the next `bin/fm-bootstrap.sh` replays it and removes the retained record.
+A task carrying a backlog transition writes its pending-close marker before the endpoint close, and the marker survives the refusal without verified physical cleanup.
+`bin/fm-bootstrap.sh` refuses to replay such a marker, so the retained record and the pending close both stay until a teardown rerun verifies cleanup.
 The pre-existing Herdr confirmed-gone gate has the identical property.
-The refusal message says so rather than promising a retention teardown does not own, so an operator reconciles the surviving endpoint instead of trusting the record to still be there later.
+The refusal message says so, so an operator reruns teardown once the close can succeed.
 
 Both directions are proven non-vacuous.
 Restoring the swallowed status makes the refusal case report `teardown <id> complete`, delete the endpoint record, and leave the window live.
@@ -723,7 +723,9 @@ Kimi 2.3.0 reworded its folder prompt: the options read `Trust and continue` and
 It also reads a root `.mcp.json` at the git worktree root as a project declaration, which its documentation does not name; the prompt's `Config:` line names whichever file declared the servers.
 Pressing Enter on an announcing prompt started the declared stdio command before any login, so `bin/fm-spawn.sh` never answers one.
 In a pane too short for the prompt Kimi shows only the title and `Enlarge terminal to review sources. Esc exit.`, and in a pane a few rows taller it keeps the complete dialog and pages the lines between the directory and the options, marked `←→ page · N / M`, which can hide the announcement.
-`bin/fm-kimi-trust-lib.sh` owns the predicates and `tests/captures/kimi-code-2.3.0/README.md` the recorded panes.
+[The trust predicates](../../bin/fm-kimi-trust-lib.sh) own recognition.
+The [2.3.0 captures](../../tests/captures/kimi-code-2.3.0/README.md) and the [2.9.0 capture](../../tests/captures/kimi-code-2.9/README.md) preserve the observed layouts.
+The live guard searches 100-column panes from 12 through 15 rows for a paged disclosure and requires the complete trust dialog at the first height where paging appears.
 The default-on live guard launches the installed Kimi bare in a private tmux server, spends no tokens, needs no login, and refreshes this evidence:
 
 ```sh
@@ -1339,7 +1341,7 @@ user@host project % . '/tmp/fm-<id>+<hash>/launch.s<stamp>.sh'
  ──────────────────────────────────────────────────────────────────────────────
 ```
 
-`kimi_trust_dialog_missing` in [fm-kimi-trust-lib.sh](../../bin/fm-kimi-trust-lib.sh) finds every required element in that capture, so it is the complete dialog that spawn answers.
+`kimi_trust_dialog_is_visible` in [fm-kimi-trust-lib.sh](../../bin/fm-kimi-trust-lib.sh) recognizes this complete dialog.
 For a readiness refusal, compare the saved capture with the recognition code that actually ran; `kimi_ready_refusal` in [fm-spawn.sh](../../bin/fm-spawn.sh) owns the evidence record, and the failure detail reports whether it could be written.
 
 The end-to-end proof ran one real scout spawn with the default `PATH`, from a scratch `FM_HOME` and a scratch git project whose worktree path Kimi had never seen:
@@ -1370,6 +1372,44 @@ fm-kimi-turnend-hook: install Python 3.11 or newer (for example "uv python insta
 `tests/fm-kimi-harness.test.sh` pins this capture shape below its preamble, the refusal record with its missing elements and last capture, and the interpreter search order and refusal.
 The [Kimi folder-prompt live guard](#kimi-folder-prompt) refreshes trust-dialog recognition after a Kimi upgrade without model tokens or credentials.
 Rerun the scout spawn above to refresh the complete spawn and installer evidence.
+
+### 2026-12-02 Kimi Code CLI 2.8 echoed pointer and wrapped footer
+
+Verified on 2026-12-02 on macOS arm64.
+The [capture provenance](../../tests/captures/kimi-code-2.8/README.md) identifies the Kimi Code CLI 2.8.0 Herdr ready pane and the 2.8.1 tmux submission frames.
+`test_matrix_kimi_280_wrapped_footer_frames` in [fm-composer-lib.test.sh](../../tests/fm-composer-lib.test.sh) reads the ready pane `empty` on the tmux, Herdr, Zellij, and cmux/Orca capability profiles.
+
+Kimi Code CLI 2.8.1 (`kimi --version` prints `2.8.1`) was driven in a private tmux 3.6a server at 54x24, from a scratch directory, with a brief that asked only for the reply `OK`:
+
+```text
+$ tmux -L <private> new-session -d -s p -x 54 -y 24 -c <scratch-dir> "kimi --auto"
+$ tmux -L <private> send-keys -t p Enter        # once, on the folder prompt
+$ tmux -L <private> send-keys -t p -l "Read the brief at <brief> and follow it exactly."
+$ tmux -L <private> send-keys -t p Enter
+$ tmux -L <private> capture-pane -p -t p        # every 0.5 seconds
+```
+
+One second after Enter, the pane showed:
+
+```text
+ ❯ Read the brief at
+   /Users/<user>/orca/projects/firstmate/data/
+   ...
+  🌑
+ ╭──────────────────────────────────────────────────╮
+ │ >                                                │
+ ╰──────────────────────────────────────────────────╯
+ Never Ask  K2.8 Preview thinking: max  …/fm-kimi-28…
+                                   context: 0% (0/1M)
+```
+
+The echoed message opens with `❯` (U+276F), not the `✨` (U+2728) that delivery confirmation had required.
+In this probe, the context cell stayed at `0%` until the turn ended 7 seconds later, when it read `context: 4% (35k/1M)`.
+About a second after Enter, Kimi printed its loaded skill list, which pushed the echo above a 24-row viewport, so the delivery read must include scrollback: Herdr's `pane read --source recent` and tmux's history capture both do.
+A shell left behind by an exited agent with a `❯` prompt also reads `empty` to the shared classifier, so `kimi_pane_echoes_pointer` in [fm-spawn.sh](../../bin/fm-spawn.sh) counts an echo only above Kimi's own anchored context cell.
+The `test_kimi_280_*` cases in [fm-kimi-harness.test.sh](../../tests/fm-kimi-harness.test.sh) replay the delivery frames, including refusal when only the model notice remains or the pointer is still pending.
+`test_kimi_delivery_deadline_includes_backend_reads` in that suite pins rejection of confirmation after the 20-second acceptance window, including time spent reading the backend and classifying the composer.
+The live probe submits a prompt, so it is not part of a token-free guard: rerun it after a Kimi upgrade to refresh this evidence.
 
 ### 2026-10-14 opencode 1.19.0 de-emphasised mode/footer row in the left-bar composer
 
@@ -2059,6 +2099,32 @@ rc=1
 The refusal is a JSON error on stderr with exit 1 and empty stdout, and both client generations report `.server.compatible` and `.server.protocol` per named session, which is what the selection in `bin/backends/herdr.sh` reads.
 `tests/fm-backend-herdr.test.sh` pins the bypass, same-process same-session caching, cross-session isolation, forced reselection, and both status shapes against fakes; `tests/fm-backend-herdr-smoke.test.sh` refreshes the real status normalization against the installed binary's running lab server.
 
+The opposite order was seen on 2026-11-30 on a macOS host whose fleet server runs Herdr 0.7.4 (protocol 16, as the fleet supervisor reported it), with a newer client first on `PATH`:
+
+```sh
+which -a herdr | awk '!s[$0]++' | while read -r b; do printf '%s: ' "$b"; "$b" --version | head -1; done
+```
+
+```text
+~/.local/bin/herdr: herdr 0.8.2
+/opt/homebrew/bin/herdr: herdr 0.7.4
+```
+
+A doorbell ring was then timed with real `fm_task_inbox_ring` and the real adapter against a lab-only `herdr` stub pair: one stub refuses every operation with `protocol_mismatch` and reports `.server.compatible` false, as the 0.8.2 client was reported to, and the other maps each pane call onto a disposable tmux pane running Claude Code 2.1.332.
+The stub models the refusal shape from the measurement above; a 0.8.2 client's refusal against a 0.7.4 server was not captured here.
+Counted calls per ring, with the stale stub first on `PATH` unless noted:
+
+| Ring | Herdr calls | Calls to the stale client |
+| --- | --- | --- |
+| Before the client memo, compatible client first | 23 | 0 |
+| Before the client memo | 64 | 35 |
+| With the memo, first ring | 26 | 2 |
+| With the memo, next ring | 22 | 0 |
+
+Before the memo, every read in a command substitution lost the exported choice and paid the refusal plus two status reads again.
+On a host with a load average near 200 on 16 cores, that tripled cost pushes a ring toward its time budget.
+`tests/fm-backend-herdr.test.sh` pins the memo across subshells and processes, its `PATH` validation, its removal when reselection keeps the `PATH` client, and its absence on the happy path.
+
 ### Session directory
 
 Measured 2026-10-15 on Linux x86_64 with Herdr 0.9.5, reading only `status`: the default and an empty `sessions/probe` session under a fresh `XDG_CONFIG_HOME` with no server, then the host's running `firstmate` session.
@@ -2136,6 +2202,49 @@ FM_HERDR_SUBMIT_CONFIRM_LIVE=1 tests/fm-herdr-submit-confirm-live-e2e.test.sh
 ```text
 ok - live Herdr submit confirm: Claude Code (2.1.283 (Claude Code)) on herdr 0.9.0 proves and submits a typed /exit behind its command popup
 ```
+
+### Claude payload proof under a stalled render
+
+Measured 2026-11-30 on macOS with Claude Code 2.1.332, on a host whose load average stayed between about 190 and 300 on 16 cores.
+Claude ran in a disposable tmux server (`tmux -L fmdqlab`), and the real adapter and `fm_task_inbox_ring` reached it through the lab-only `herdr` stub described under "Client selection".
+After each `pane send-text`, the stub stopped the Claude process with `SIGSTOP` and resumed it with `SIGCONT` after a set delay, which models a render that lags behind accepted input.
+
+Observed before the fix, with a 1.5-second stop:
+
+- The single proof read, 0.3 seconds after the send, saw an empty composer.
+- The adapter pressed Ctrl+U once, read the composer as empty again, and reported `send-failed`.
+- When Claude resumed, it drew the doorbell and then applied that Ctrl+U, which deleted only the last wrapped row.
+- The head of the doorbell stayed in the composer.
+- The next ring read that head as pending text that was not its own line and skipped, so no later ring could submit it.
+
+A separate Ctrl+U into an idle, empty Claude 2.1.332 composer changed nothing on screen, so an empty read cannot show whether a press is still pending behind the draw.
+A blind clear is therefore never safe while the payload has not been drawn.
+
+Observed after the fix, with the default `FM_BACKEND_HERDR_PROOF_WAIT=3`:
+
+- With a 2-second stop, the proof re-read the composer four times over about 2.4 seconds, saw the payload, pressed Enter, and Claude started working.
+- With a 5-second stop, the proof saw no text within the wait, pressed no key, and reported `unknown`, which the ring records as rung.
+- Claude then drew the whole doorbell, and the next ring found its own complete line pending and submitted it with Enter alone.
+
+Portable regressions (they fail against the single-read proof and pass against the waiting proof):
+
+```sh
+tests/fm-backend-herdr.test.sh
+```
+
+```text
+ok - fm_backend_herdr_send_text_submit: a Claude payload drawn after an empty and a partial read is still proven and submitted
+ok - fm_backend_herdr_send_text_submit: a Claude payload never drawn within the proof wait reports unknown and presses nothing
+```
+
+The real-Herdr refresh is the fifth and sixth scenarios of the opt-in live guard, which stop the pane's Claude process just before each send.
+The fifth resumes Claude after 2 seconds; the sixth sets a 1-second proof wait and keeps Claude stopped until the composer has been checked, because on a loaded host the reads stretch the wait past any timed stop:
+
+```sh
+FM_HERDR_SUBMIT_CONFIRM_LIVE=1 tests/fm-herdr-submit-confirm-live-e2e.test.sh
+```
+
+This entry records only the tmux lab result above; refresh it with that guard's output after a real-Herdr run.
 
 ### Claude background-task exit picker
 

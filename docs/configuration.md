@@ -21,9 +21,11 @@ Start with the directory layout, then use the setting reference for the behavior
 | One periodic report of disk, load, processes, working copies, and stale claims | [Host audit](#host-audit-confighost-audit) |
 | Restarting relays that go stale after a network daemon restart | [Relay guard](#relay-guard-configrelay-guard) |
 | Host identity, credential, and reachability probes for an outside watchdog | [Host-health probe](#host-health-probe) |
+| Recommend-only quota setup for each seat | [Quota allocation](#quota-allocation-configquota-allocjson) |
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
+| Private bug-bot merge entrypoint | [Bug-bot merge gate](#bug-bot-merge-gate) |
 | Closing merged tasks without a supervisor turn | [Automatic closeout](#automatic-closeout-configauto-closeout) |
 | Letting a lane owner land its own approved pull request | [Self-landing](#self-landing-configself-land) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
@@ -129,6 +131,7 @@ Each effective `FM_HOME` contains private operational directories.
 - The home's write-once producer identity, `state/producer-identity.json` (`bin/fm-producer-identity-lib.sh`), and the fleet ledger's record counters, `state/.fleet-ledger.seq` and `state/.<id>.fleet-ledger-rev` (`bin/fm-fleet-ledger.sh`).
 - The dry-run unblocker's stall claims under `state/unblock/` and its candidate log, `state/unblock.jsonl` (`bin/fm-unblock.sh`).
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
+- Per-session Herdr client memos, `state/.herdr-client.<session>`, that carry a client selection past the command substitution that made it (`bin/backends/herdr.sh`; [`herdr-backend.md`](herdr-backend.md) "Client selection").
 - Per-task claim ledgers, `state/<id>.claims.jsonl` ([`claim-ledger.md`](claim-ledger.md)).
 - Opt-in dispatch claim receipts under `state/ledger-claims/` (`bin/fm-ledger.sh`).
 - Relay guard pass status, action log, probe streaks, relay logs, and pass lock under `state/relay-guard/` (`bin/fm-relay-guard.sh`).
@@ -462,50 +465,81 @@ In `fmd`, a bash caller may defer only when `bin/fm-fmd-seam.sh` also finds a us
 
 ## Warm-cache compaction (config/warm-compact)
 
-Create the home-local `config/warm-compact` file to compact an idle Claude primary and the supervision host's engine conversation before their prompt cache expires.
+Create the home-local `config/warm-compact` file to compact an idle Claude captain or Claude second-mate session before the prompt cache expires.
 A session that sits idle past the cache lifetime re-writes its whole context at the cache-write price on its next turn.
 Compacting while the cache is still warm reads the old context at the read price, so the next turn writes only the summary.
 
 The feature is off when the file is absent.
 The file is local to each home and is not inherited.
-The host reads it at every check, so creating or removing it needs no restart.
-It acts only on a home that runs the [supervision host](#supervision-host-configsupervision-host) beside a Claude primary, because the host's park is the primary's idle episode.
+`bin/fm-warm-compact.sh --dry-run` prints the decision and does not act.
+The supervision host reads the file at every park check, so creating or removing it needs no restart of that host.
+Reach is Claude only.
+The home must run the supervision host for park compaction to act.
+Today no production caller runs `bin/fm-warm-compact.sh` as lock owner.
+Acting happens on a Claude primary through the Stop park tick (`bin/fm-claude-stop-autoarm.sh`), and for that host's engine conversation.
+`--host secondmate` is refused unless this home is a marked second-mate home.
+`--host engine` is check-only: that command never types `/compact`.
+The public command finds a transcript only under `CLAUDE_CONFIG_DIR/projects`, so a non-Claude home is never due.
+A non-Claude lock holder with a leftover Claude transcript is not due (`harness`).
 
 The file may be empty or hold these lines, each optional:
 
-- `idle-seconds=<n>` is the idle time before a session is due (default 2700).
-- `min-context-tokens=<n>` is the context size below which a session is never due (default 80000).
+- `cache-ttl-seconds=<n>` is the prompt-cache lifetime (default 3600).
+  When `idle-seconds` or `deadline-seconds` are omitted, they are 90 percent of this value and 58 minutes of each 60 minutes of this value (3240 and 3480 at the default).
+- `idle-seconds=<n>` is the idle time before a session is due (default 3240).
+- `deadline-seconds=<n>` is the idle time after which compaction never starts (default 3480).
+  A home with `idle-seconds` at or past the deadline never compacts, and `bin/fm-warm-compact.sh` prints why.
+- `min-context-tokens=<n>` is the context size below which a session is never due (default 200000).
+- `auto-compact=on|off` blocks when the value is `off` (default `on`).
+  Keys and values are trimmed and case-folded.
+  Any other `auto-compact` value blocks the gate.
 
-Blank lines and lines that start with `#` are ignored, and an unusable value keeps its default.
+A home that already holds `config/warm-compact` still receives these defaults for any omitted key: idle 3240, min-context 200000, a 58-minute cutoff of the cache ttl, a block on open dispatch-log goals, and no park compaction when `idle-seconds` is at or past 3480.
+
+Blank lines and lines that start with `#` are ignored.
+A numeric value is usable only as 1-10 plain digits with no leading zero; any other unusable value keeps its default, and an all-digit value longer than 10 digits blocks the gate.
 Context size is the last request's `input + cache_read + cache_creation` usage in the session's transcript.
-A session has no context size between a compaction and its next request, and it is not compacted then.
+A session has no context size between a compaction and its next request, and it is not due then.
+Unknown or unreadable idle time or context size is not due.
 
-A session is compacted when all of these hold:
+A session is due when all of these hold:
 
 - The home opted in.
-- The session has been idle for `idle-seconds`: the primary since its turn ended, the engine conversation since its last handled turn.
+- The session has been idle for `idle-seconds` and not longer than `deadline-seconds`: the primary since its turn ended, the engine conversation since its last handled turn.
 - Its context is at least `min-context-tokens`.
 - It was not already compacted in this idle episode.
   The host remembers a primary compaction for one park.
+  `bin/fm-warm-compact-lib.sh` claims one attempt per transcript timestamp by creating `state/.warm-compact-episode.<stamp>` immediately before it types `/compact`, so a crash or failed send after that claim skips only this episode.
+  Claim directories older than 30 days are removed after a send.
   It records an engine compaction in the engine record, so a later host does not repeat it.
 - For the engine conversation, the next turn would resume it: the same engine, model, and prompt key, and below the rotation limit.
   An abandoned compaction is not recorded, so a later check retries it.
-- For the primary, the agent reads idle and the composer reads provably empty.
-  A busy agent, a non-empty composer, or an unproven state defers the compaction; nothing is typed.
+- Immediately before acting, the same turn is complete, the composer is empty, no dispatch-log goal is still `received` or `queued`, and auto-compact is not `off`.
+  A missing lock, or a lock pid that is not a verified harness, is blocked (`harness-unknown`): nothing is typed and the episode is not marked.
+  A busy agent, a non-empty composer, an unproven state, or an open dispatch is blocked.
+  Nothing is typed and nothing is queued.
+  In-flight ships and scouts in their own copies are not a block.
+  Only backends whose busy state is readable can reach due: herdr, rex, t3code, tern, and hc.
+  tmux, zellij, orca, cmux, and paseo report busy=unknown and never compact.
 
-The primary receives `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
-The engine conversation receives `/compact` as one resumed, bounded headless turn.
+`--harness` fills in only when lock detection is unknown.
+A `--harness` that disagrees with the detected lock harness is blocked (`harness-mismatch`).
+A caller that is not the lock owner is blocked (`unauthorized`): nothing is typed and the episode is not marked.
+
+Claude receives `/compact` through the backend's verified submit primitive (`fm_backend_send_text_submit`), the one the away-mode daemon injects through.
+The engine conversation receives `/compact` as one resumed, bounded headless turn, from the host, not from `bin/fm-warm-compact.sh`.
+Native compact targets live conversation context only, never durable memory files.
 A compaction is housekeeping: it adds no wake, outcome, or close line, and it is recorded only in the host's log.
 A compacted primary still picks up pending wakes and decisions from disk, because a wake is a record the next drain reads, not conversation state.
 
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
-`bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-warm-compact.test.sh`](../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../tests/fm-warm-compact-herdr-live-e2e.test.sh).
+`bin/fm-warm-compact-lib.sh` owns the guards, `bin/fm-warm-compact.sh` owns the check and dry-run, with coverage in [`tests/fm-warm-compact.test.sh`](../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../tests/fm-warm-compact-herdr-live-e2e.test.sh).
 
 ## Early handoff trigger (config/handoff-trigger)
 
 A Claude primary session receives one instruction per context cycle when its context left before auto-compact falls to a set percentage.
 Auto-compaction is the routine context reset on the same harness, so the instruction is normally a capture step.
-A capture asks the session to file every piece of open work that lives only in its chat into its durable record (ledger items, dispatch log, captain holds, and orders) and then let auto-compaction run.
+A capture asks the session to file every piece of open work that lives only in its chat into its durable record (ledger items, dispatch log, captain holds, and orders) before it starts any new work, to file anything new at once after that, and then to let auto-compaction run.
 A capture never asks for a handoff, a successor, or a manual `/compact`, and it never gates a stop.
 After the compaction, the Claude `compact` session open prints a short re-entry card instead of the full re-emit ([source routing](sessionstart-nudge.md#source-routing)), and the session re-checks volatile facts from live records before acting on them.
 
@@ -514,11 +548,13 @@ The instruction is a planned fresh start, a full handoff to a new session, only 
 - the session has auto-compacted `fresh-start-after` times (default 4);
 - or the first context reading after the latest compaction is at or above `fresh-start-context-tokens` (default 135000), so each cycle is getting shorter.
 
-A handoff for a quota limit or a harness switch is a deliberate handoff that the captain or the session starts on the same path.
+A handoff for a failed compaction, a quota limit, or a harness switch is a deliberate handoff that the captain or the session starts on the same path.
 A fresh start asks the session to file its open asks, proposals, and orders as ledger items first, persist its decisions and durable knowledge, write the handoff from the ledger with `bin/fm-ledger.sh handoff` (or, when the backlog cannot be read, write the document by hand and record it with `bin/fm-order.sh handoff --doc`), and hand off to a successor.
 Anything learned after the document is recorded goes into durable records, never into an addendum file, because the successor reads only the hashed document and re-checks live records at pickup.
 A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca or tmux backend.
 The launcher and `bin/fm-handoff-ack.sh` implement the acknowledgement and lock-transfer contract owned by `bin/fm-handoff-lib.sh`; its header defines the records and watchdog events.
+Codex successors on Orca can acknowledge with `ORCA_TERMINAL_HANDLE` or `TERM_PROGRAM` stripped, including when a shared daemon serves their tool shells.
+The launcher binds the successor endpoint before acknowledgement, and the contract above owns its verification and refusal rules.
 The launcher refuses rather than guess when the backend or harness cannot be determined, and it never kills or interrupts the current session itself.
 Its `--help` owns background-launch and unfinished-exit behavior.
 Orca uses `orca agent launch` with a prompt argument; tmux executes direct argv.
@@ -623,7 +659,10 @@ A ship or scout is detected two ways.
 A Claude worker's StopFailure hook, which `bin/fm-spawn.sh` installs, records the refusal for that turn end.
 For any runtime, the watcher also reads a refusal row the idle screen shows, except after a Claude turn end its hook already recorded as something else, and judges each screen once.
 On the first idle poll with either verdict, the watcher relaunches the worker in its same local copy, branch, and validation gates on the first eligible runtime in cyclic order after its current one, through `bin/fm-control.sh <id> relaunch`, with a note that carries the task's newest status events.
-It wakes firstmate with a check naming the switch, or why no runtime took over.
+It wakes firstmate with a check naming the runtime change, or why no runtime took over.
+After a relaunch it reads the new session's screen for a short settle window: a session waiting on a launch prompt, a usage-limit screen, an empty screen, or a boot spinner is reported as relaunched and waiting rather than as switched, and a session that ended at launch is reported as a failed move.
+If startup cannot be verified within the reading budget, it reports the session as relaunched with startup unverified and asks firstmate to check its terminal.
+A usage-limit screen is never reported with wording that tells a person to type into that pane.
 A captain-held, remote, finished, or deliberately stopped task is left alone, and each task allows 3 attempts an hour.
 The whole failover call, every relaunch included, ends strictly inside the watcher's stale grace, so a slow failover never makes the watcher itself look stopped.
 
@@ -749,7 +788,7 @@ A verdict from a worker or captain runtime that changed after screen capture is 
 - `waiting_on_human`, `auth`, `crashed`, a nudge that could not be delivered, and a screen judged `unsure` on two checks in a row each wake firstmate with one `check: <target> ...` notification; a captain waiting on its owner and an unknown result from unavailable Jev are recorded only.
 - `working`, `idle_done`, and a rule-recognized refusal do nothing.
 
-A failover that switched, found no eligible runtime, reached its attempt bound, or failed also wakes firstmate with one notification, and a failover lock held by another call is retried on the next check.
+A failover outcome also wakes firstmate with one notification under the [provider failover contract](#provider-failover-configfailover-order), and a failover lock held by another call is retried on the next check.
 
 Each check appends one row to `state/stall-watch.tsv` with its verdict, source, confidence, action, latency, and reported cost; per-target memory lives in `state/stall-watch/`.
 `bin/fm-stall-watch.sh check <task-id|captain> --dry-run` judges one target now without acting or recording, and `classify` judges a screen on stdin for evaluating recorded screens.
@@ -1018,11 +1057,15 @@ It supports `tmux`, `herdr`, and `rex` supervisor panes, `orca` supervisor termi
 Set `FM_SUPERVISOR_BACKEND=tmux|herdr|rex|t3code|orca` and `FM_SUPERVISOR_TARGET=<target>` to override both axes explicitly.
 For tmux, accepted targets are `%pane-id`, `@window-id`, `session:@window-id`, a bare session, `session:window-name`, `session:index`, `session:index.pane-index`, and the supported `=session:=window` exact-marker forms; the `fm_backend_target_exists` header in `bin/fm-backend.sh` owns this grammar.
 For herdr, the target is `"<session>:<pane-id>"`; for Rex it is `<session-uuid>:<block-uuid>`, with both kind prefixes removed; for t3code it is the thread id; and for Orca it is the `term_<uuid>` terminal handle.
-Without overrides, backend detection uses `$TMUX_PANE` first, then `HERDR_ENV=1` with `HERDR_PANE_ID`, then `TERM_PROGRAM=rex` with both `REX_SESSION` and `REX_BLOCK`, then a cwd match over T3's live threads only when T3 Code is explicitly selected, then `TERM_PROGRAM=Orca` with `ORCA_TERMINAL_HANDLE` outside Zellij, then falls back to `tmux`.
+Without overrides, backend detection uses `$TMUX_PANE` first, then `HERDR_ENV=1` with `HERDR_PANE_ID`, then `TERM_PROGRAM=rex` with both `REX_SESSION` and `REX_BLOCK`, then a cwd match over T3's live threads only when T3 Code is explicitly selected, then `TERM_PROGRAM=Orca` with `ORCA_TERMINAL_HANDLE` outside Zellij.
+When that pair is missing on an explicit Orca home, or `TERM_PROGRAM` is Orca and the handle is missing, `bin/fm-supervisor-target-lib.sh` resolves the one local terminal whose session root is in this process's ancestry below any shared Codex daemon, and refuses when that proof is missing, ambiguous, or conflicts with a leftover handle.
+During a nonce-bound Orca Codex handoff, discovery uses the [verified handoff contract](#early-handoff-trigger-confighandoff-trigger) before either override or the detection rules above.
+A handle inherited under Zellij or another terminal is not taken from the environment.
+Detection then falls back to `tmux` only off an Orca home.
 T3 discovery requires explicit `FM_BACKEND=t3code` or `config/backend=t3code` and the `config/t3code-token` credential from the [T3 sign-in](t3code-backend.md#sign-in) under the effective config directory before making a T3 call.
 
 That keeps a nested tmux or Herdr pane on its own transport, matching the runtime backend's innermost-first rule.
-Target detection uses `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_SESSION:-default}:${HERDR_PANE_ID}"` under herdr, then the prefix-stripped `REX_SESSION` and `REX_BLOCK` under Rex, then the thread id from that T3 cwd match, then `ORCA_TERMINAL_HANDLE` in an Orca terminal, then the legacy `firstmate:0` tmux fallback with a warning.
+Target detection uses `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_SESSION:-default}:${HERDR_PANE_ID}"` under herdr, then the prefix-stripped `REX_SESSION` and `REX_BLOCK` under Rex, then the thread id from that T3 cwd match, then `ORCA_TERMINAL_HANDLE` in an Orca terminal, or the handle proved by that same session-root match, then the legacy `firstmate:0` tmux fallback with a warning.
 An Orca home never takes that fallback: when Orca is explicitly selected, or an Orca terminal marker is inherited without Orca owning the screen, and no earlier rule resolves the endpoint, the daemon refuses at startup and names the reason.
 An Orca supervisor terminal has no native busy signal, so the daemon's busy guard reads the primary harness's rendered signature, and the shared composer guard still applies; [the Orca backend page](orca-backend.md) owns the two Orca-only holds the daemon adds to them.
 `bin/fm-afk-launch.sh start` has no non-visible Orca terminal launch, so on Orca the daemon runs as the captain harness's tracked background job through `start-native`.
@@ -1089,6 +1132,7 @@ See [`wedge-alarm.md`](wedge-alarm.md) for away and quiet alert behavior, channe
 ## Assistant watchdog (config/watchdog)
 
 See [`watchdog.md`](watchdog.md) for the watched homes, symptoms, action ladder, restart proof, hard boundaries, model fallback, status file, and every `config/watchdog` key.
+That page owns the `health-verdict` key, which defaults to `off`.
 A muse `restart-command` with no approval-off flag gets `--yolo` added by default; the `restart-command` row in [`watchdog.md`](watchdog.md) owns the exact rule.
 
 ## Relay guard (config/relay-guard)
@@ -1351,6 +1395,12 @@ Adding a task closes its open episode, and removing it starts a fresh eligibilit
 The skip list is honored only when this user owns it and no group or other user can write it.
 These checks guard against mistakes and other users, not against a worker running as the same user, which could also edit its own config; stage 1 has no action path for such a worker to reach.
 [`fm-hung-ladder.sh`'s header and help](../bin/fm-hung-ladder.sh) own every key, the tunables, the ledger fields, the sensors, and the state files.
+
+## Bug-bot merge gate
+
+The bot's private home calls the tracked [`bin/fm-merge-gate.sh`](../bin/fm-merge-gate.sh) directly rather than keeping another copy under `data/`.
+The script's header and `--help` own its private config, record, switch, optional `verification_proof` (AgentKit `runner-verifier-attestation` and/or `ak-gate.mjs check --evidence`), and refusal contract.
+Both config and switch are absent by default, so installing this script enables no live automatic merge.
 
 ## Merge review (config/merge-review)
 
@@ -2485,11 +2535,12 @@ This applies only to agents Firstmate launches; the captain's own primary Firstm
 
 ### Agent-kit lifecycle policy
 
-Every crewmate, scout, and secondmate Firstmate launches starts with `AK_LIFECYCLE_POLICY=unattended`, `AK_LIFECYCLE_SUPERVISOR=firstmate`, and, unless its location is refused as described below, `AK_LIFECYCLE_SUPERVISOR_DECLARATION` in its environment, on a fresh spawn and on a relaunch alike, on every runtime backend.
+By default, every crewmate, scout, and secondmate Firstmate launches starts with `AK_LIFECYCLE_POLICY=unattended`, `AK_LIFECYCLE_SUPERVISOR=firstmate`, and, unless its location is refused as described below, `AK_LIFECYCLE_SUPERVISOR_DECLARATION` in its environment, on a fresh spawn and on a relaunch alike, on every runtime backend.
+A ship or scout admitted with a supervisor-issued grant through [lane preflight](#lane-preflight-configlane-preflight) instead starts with `AK_LIFECYCLE_POLICY` exported empty, because agent-kit refuses bypass grants while a policy is set; its recorded grant and empty policy persist on relaunch without repeating admission checks.
 `AK_LIFECYCLE_POLICY=unattended` selects agent-kit's opt-in unattended lifecycle policy for every agent-kit lifecycle run a launched worker performs.
 `AK_LIFECYCLE_SUPERVISOR=firstmate` names Firstmate as the supervisor in place of a human, but agent-kit records it only from the release that includes its companion unattended opt-in change.
 `AK_LIFECYCLE_SUPERVISOR_DECLARATION` is the absolute real path of Firstmate's supervisor declaration, a JSON file that states how Firstmate meets agent-kit's six run-supervisor obligations.
-An older installed agent-kit, for example 0.1.96, ignores `AK_LIFECYCLE_SUPERVISOR` and the declaration, so only `AK_LIFECYCLE_POLICY=unattended` takes effect there and no supervisor is recorded.
+On unattended launches, an older installed agent-kit, for example 0.1.96, ignores `AK_LIFECYCLE_SUPERVISOR` and the declaration, so only `AK_LIFECYCLE_POLICY=unattended` takes effect there and no supervisor is recorded.
 As with the compact adviser setting, this covers raw launch commands, remote secondmates, and launches filtered by `config/launch-env-allowlist`, and Codex workers receive all three names in their tool shells even under a `[shell_environment_policy] inherit = "core"` configuration.
 
 Before each launch, Firstmate writes the declaration to `$XDG_STATE_HOME/firstmate/agent-kit/supervisor-declaration.json`, or to `~/.local/state/firstmate/agent-kit/supervisor-declaration.json` when `XDG_STATE_HOME` is unset or relative.
@@ -2505,9 +2556,9 @@ Those layers sit outside Firstmate launch provisioning for the declaration exact
 Agent-kit still validates the resolved declaration on every run: its real path, that no ancestor is a git repository, its schema, and its sha256.
 [`bin/fm-ak-supervisor-lib.sh`](../bin/fm-ak-supervisor-lib.sh) owns the declaration's exact content and write rules.
 
-The policy and supervisor values are fixed and have no setting.
+Firstmate selects the policy from the lane's authorization and fixes the supervisor value.
 An inherited value of any of the three names, whether in the environment that runs `bin/fm-spawn.sh` or in the destination pane, never replaces Firstmate's, even when it is empty or names another supervisor or file.
-A secondmate therefore launches its own workers with the same values, and a remote secondmate's host provisions its own declaration and applies the same values through its own `bin/fm-spawn.sh`.
+A secondmate therefore applies the same selection rules to its own workers, and a remote secondmate's host provisions its own declaration and applies those rules through its own `bin/fm-spawn.sh`.
 A raw launch command is routed through the same Codex launcher, with its arguments kept, only when the whole command string is one safe form: zero or more plain `NAME=value` words with no quote, backslash, `$` or shell operator, then `codex` or a literal path such as `/opt/bin/codex`, then arguments, with no other word on any line naming codex.
 Its tool shells then receive all three names.
 Any other raw command that names codex as a word refuses before launch, because Firstmate cannot be sure the launcher would carry the names into that Codex's tool shells.
@@ -2519,7 +2570,7 @@ This applies only to agents Firstmate launches; the captain's own primary Firstm
 A shared process that a launch starts and that outlives it does not hand any of them to later terminals, because Firstmate removes all three from the environment it starts that process with.
 That covers a tmux, Herdr, or zellij server, the Paseo daemon, the cmux app, a Herdr Core session's core, a Rex personal server, and a Tern session, and [`bin/fm-env-scrub.sh`](../bin/fm-env-scrub.sh) owns the removal.
 Orca and T3 Code only attach to an app or server the operator already runs, so Firstmate never starts one for them.
-Firstmate provides no configuration file or flag for this, and agent-kit's own unattended-policy checks, such as its refusal to ship onto an unprotected default branch, still apply.
+Agent-kit's own unattended-policy checks, such as its refusal to ship onto an unprotected default branch, still apply to unattended launches.
 
 [`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the delivery mechanics, with focused regression coverage in [`tests/fm-spawn-ak-lifecycle-policy.test.sh`](../tests/fm-spawn-ak-lifecycle-policy.test.sh).
 
@@ -2559,6 +2610,26 @@ When every place is held, `bin/fm-spawn.sh` launches nothing, creates no record,
 A malformed or unreadable file refuses every fresh ship or scout spawn until it is fixed, rather than guessing the intended limit, and so does a local home's state directory or task record that cannot be read while counting a capped project's holders.
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
+
+## Lane preflight (config/lane-preflight)
+
+The optional local, gitignored `config/lane-preflight` lists what a project's lanes need before they start, so a lane that cannot pass its first agent-kit phase or lacks access is held at dispatch instead of stopping after launch.
+A project with no line is not gated, and every fresh ship or scout spawn of a declared project runs the check before rendering a launch brief, creating an endpoint or task record, or moving the backlog item to In flight:
+
+```text
+# lanes on my-project run under a supervisor-issued agent-kit grant
+my-project ak-grant gate=/opt/agent-kit/ak-gate.mjs sha256=<64 hex digits> adapter=<fork@revision/adapter>
+my-project tool aws-creds aws sts get-caller-identity
+```
+
+`ak-grant` requires coverage of the fixed `super-align` entry phase, reserves one clean pool copy for the lane, and the supervisor issues the bypass grant bound to that copy and passes it with `fm-spawn.sh --ak-grant <file>`; spawn never issues a grant.
+It has no default gate: the line must pin the approved agent-kit gate bundle by absolute path, sha256 digest and adapter identity, so pin and test the approved fork, core and adapter revision before a project's lanes use it.
+Firstmate verifies the digest before reservation and again on a private copy immediately before executing the grant check, and refuses rather than substitute another bundle; a launched lane's task record keeps the gate, digest and adapter identity with its grant.
+A held lane that will not be resumed releases its reserved copy with `fm-teardown.sh <task>`, which the hold names; release refuses uncommitted changes or commits absent from remotes.
+Anything missing launches nothing and leaves an external hold naming the task, owner, missing check and resume commands, with the same summary immediately appended as a keyed blocked event in the task status for supervisor handoff.
+If the hold cannot be written, the event still reports the task as not held.
+A malformed line refuses every fresh ship or scout spawn of any project until it is fixed.
+[`bin/fm-lane-preflight-lib.sh`](../bin/fm-lane-preflight-lib.sh) owns the file format, the checks, the reservation and the hold.
 
 ## Crew dispatch profiles (config/crew-dispatch.json)
 
@@ -2673,6 +2744,9 @@ This single-provider table is separate from the frozen legacy mapping used by `f
 - Bootstrap reports unsupported harness/model/effort combinations as a `CREW_DISPATCH` diagnostic when they are visible in the file.
 
 See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a starting point to copy into local `config/crew-dispatch.json`; its Pi default declares the `claude` provider required for typed resolution of that Anthropic model.
+Quota setup scenarios reuse this file rather than a second profile schema.
+The `quota-alloc:*` opt-in contract is owned by the `bin/fm-quota-alloc.sh` header.
+Recommend reads this home's file and does not look at the primary's.
 
 **Validation and diagnostics**
 
@@ -3113,6 +3187,53 @@ Arm the check once per home with `bin/fm-usage-warner.sh arm`.
 That writes `state/usage-warner.check.sh` and binds its bytes with `bin/fm-check-register.sh`, so the existing watcher polls it on its normal cadence and turns a crossing into a `check:` wake; no separate schedule is involved.
 `arm` refuses on any platform other than macOS.
 `bin/fm-usage-warner.sh disarm` removes the shim, its trust binding, and the de-dupe record (`state/.usage-warner`).
+
+## Quota allocation (config/quota-alloc.json)
+
+`config/quota-alloc.json` is an optional local, gitignored file that opts this home into recommend-only quota setup classification.
+Absent, `bin/fm-quota-alloc.sh recommend` prints nothing and exits 0.
+It writes nothing.
+Copy [`docs/examples/quota-alloc.json`](examples/quota-alloc.json) into local `config/quota-alloc.json`.
+
+This section is the single owner of the canonical schema.
+`bin/fm-quota-alloc.sh` owns the live read, the printed line, the classifier, the `quota-alloc:*` opt-in contract, and the token and harness "-" rules.
+Recommend reads this home's file and does not look at the primary's.
+Captain successor values stay in [`config/supervisor-failover-candidates`](#supervisor-failover).
+Reviewer values stay in [`config/merge-review`](#merge-review-configmerge-review).
+Recommend may print those files' current values.
+It does not edit them.
+
+```json
+{
+  "switchAwayPercent": 8,
+  "switchBackPercent": 25,
+  "minDwellSeconds": 7200,
+  "resetStaySeconds": 14400,
+  "seats": {
+    "captain": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "worker": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "helper": { "kind": "personal", "harness": "<adapter>", "model": "<id>" },
+    "acme-home": { "kind": "client", "harness": "cursor" }
+  }
+}
+```
+
+| Field | Type | Default | Required | Allowed values |
+| --- | --- | --- | --- | --- |
+| `switchAwayPercent` | number | none | yes | 0-100, less than `switchBackPercent` |
+| `switchBackPercent` | number | none | yes | 0-100 |
+| `minDwellSeconds` | number | none | yes | >= 0 |
+| `resetStaySeconds` | number | none | yes | >= 0 |
+| `setupSinceEpoch` | number | omitted | no | Unix epoch |
+| `maxSnapshotAgeSeconds` | number | 900 | no | >= 0 |
+| `seats` | object | none | yes | map of seat objects |
+| `seats.*.kind` | string | none | yes | `personal` or `client` |
+| `seats.*.harness` | string | omitted | no | see `bin/fm-quota-alloc.sh` header |
+| `seats.*.model` | string | omitted | no | see `bin/fm-quota-alloc.sh` header |
+
+The classifier, scenario table, stay-on-unknown list, client-seat rules, live-read flags, quota-alloc:* worker lookup, and AGY Gemini untriggered-window rule are owned by the `bin/fm-quota-alloc.sh` header.
+
+Run `FM_HOME=<home> bin/fm-quota-alloc.sh recommend` or pass `--snapshot FILE` with a captured quota-axi TOON or JSON document.
 
 ## Mail plane (.env)
 
@@ -3671,6 +3792,69 @@ It exits 0 when the project's default model is in the Factory's credentialed mod
 That catalog proves a provider credential is present, not that it is still valid, so a preflight pass does not rule out an expired credential.
 The adapter's header and `--help` own its commands, flags, result document, and exit codes.
 
+**Watch a Vercel Board channel or thread (config/board)**
+
+The optional `board` adapter (`bin/fm-procevent-board.sh`, with `bin/fm-board.sh` as the direct CLI adapter) watches one self-hosted Vercel Board (`@vercel/board`) channel or thread and captures matching events, including edits to older messages.
+It is off until an operator supplies an endpoint and arms a watch, has no built-in URL, host, channel, or profile, and speaks only to the board the operator named.
+Settings come from the optional, private, gitignored `config/board`, one `key=value` per line.
+When `FM_CONFIG_OVERRIDE` is present for tests or specialized setup, it selects the config directory directly.
+Every board adapter reads `board` from that directory.
+
+- `url=` supplies the required board API endpoint, an `http` or `https` URL limited to a host, an optional port, and plain path segments.
+  Credentials, a query string, a fragment, percent-encoding, `=`, and `;` are refused, because the URL reaches the board CLI's command line and diagnostics; keep it free of anything secret.
+  The environment variable `BOARD_URL` overrides `url=`, is validated the same way, and permits use without a config file.
+- `profile=` is optional and is the default profile for reads and waits, after an explicit `--as` and before the CLI environment's `BOARD_PROFILE`; writes require explicit attribution.
+- `channel=` is optional and is the channel displayed by preflight.
+- `cli=` is optional and is `vb` or `vercel`, preferring that board CLI when both are installed.
+  The environment variable `FM_BOARD_CLI` overrides which executable is used for every board invocation, which is how tests substitute a stub with zero network calls.
+  A basename of `board`, or a name containing `vb`, is invoked in `vb` style; any other basename is invoked as `vercel board`.
+  When `FM_BOARD_CLI` and `cli=` are both set, `cli=` selects only that invocation style and does not change the executable.
+  With neither set, `vb` wins when present and `vercel board` is the fallback.
+- `dispatch-stale-hours=` is optional and is a positive integer of 1-6 digits with no leading zeros.
+  The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2).
+  A live record labeled `parked=1` is not stuck.
+  Any file under `data/<id>/` counts as progress, including a name with space or `=`.
+  Those names are not stored as the artifact pointer.
+- `dispatch-record=` is optional.
+  The exact value `on` opts this home into writing a dispatch record on each worker spawn and captain-order send, settling it at teardown, and running the hourly stuck check.
+  Absent, or any other value, means no dispatch write, no profile error, and no hourly check, so an existing `config/board` home is unchanged on pull.
+
+The config file must not be group- or world-readable, an unknown key is refused, and any credential-shaped key is refused outright: the board CLI owns authentication, so Firstmate never reads, stores, or logs a board credential or token.
+Validation stops safely on a missing or empty endpoint or a URL outside the accepted form.
+Profiles, channels, cursors, label keys, and idempotency keys use restricted character sets; label values reject carriage returns and newlines but may contain shell metacharacters passed as literal arguments.
+Only boards that issue numeric cursors and message ids matching `^[0-9]{1,18}$` are supported.
+Any other spelling fails closed.
+Channel-only targets reject numeric names and Board message or thread reference spellings, so a post or channel watch cannot silently target a thread.
+Numeric IDs remain valid thread targets for reads, waits, and replies; channel listing treats numeric and reserved-word prefixes as literal prefixes.
+
+Arm a watch with `bin/fm-procevent-board.sh arm <name> --channel <channel>` or `bin/fm-procevent-board.sh arm <name> --thread <thread-id>`, with optional `--after <cursor>`, `--mentions @handle` or `--mentions @person/agent`, `--as <profile>`, and `--timeout <secs>`; `arm` refuses when the board preflight fails.
+Without `--after`, arming reads the target's current cursor and saves it in the registration before polling begins.
+Each poll runs one structured board `wait` from that checkpoint or the newest event cursor captured for the same source, endpoint, channel or thread, mention filter, and effective profile.
+The poll uses the higher of its `--after` floor and those captured cursors.
+Re-arming a retired name on the same scope with an older `--after` does not replay earlier events.
+Message IDs identify messages; event cursors track progress, including edits to older messages.
+A nonempty effective profile is saved at arm time, so later default-profile changes do not retarget that watch.
+A changed endpoint, or a profile selected later for a watch armed without one, stops the watch with a scope error; retire and re-arm to change its scope.
+A retired name reused for a different scope never inherits its old cursor.
+A poll that matches nothing ends as a `timeout` result, which the adapter declares silent through its `silent` command, so an idle watch never wakes firstmate and the ordinary reconcile restarts it.
+A rate-limited or failed wait ends the watch with one terminal diagnostic result, so an outage wakes firstmate once instead of on every cycle; re-arm after fixing the cause.
+The stored reason is a fixed code, the wait exit status, and the CLI output byte count.
+It never includes CLI stdout, stderr, or error message text.
+Captured board content is untrusted input: `bin/fm-procevent-board.sh read <result-file>` renders a bounded, control-stripped summary framed as data only, and no board byte is ever executed or treated as instruction or authority.
+
+For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, `reply`, `edit`, and `label`.
+Posting requires an explicit `--as <profile>`, or an explicit `--as-user` for the board CLI's own user, and refuses a silently unattributed post.
+Message text comes only from `--file <path>` or `--file -` and reaches the board CLI as a file, so `$`, backticks, and `!` in the text are never expanded, and every invocation passes its arguments as an argv array with no `eval`.
+The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
+
+When `config/board` contains the exact line `dispatch-record=on`, each worker spawn and captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh` owns the thread format, commands, and fail-closed reads).
+A worker spawn posts the account directory basename, the task id, the model, and `data/<id>/brief.md`.
+Teardown settles that record, including secondmate spawns, after releasing the task and shared project locks.
+Homes without that key skip the write and keep the shared project lock through clone refresh, so existing `config/board` homes are unchanged.
+The hourly check needs a self-hosted board (`bin/fm-dispatch-record.sh` owns the page and label filters).
+Finish outcome text is posted to the shared board, so it must not hold secrets.
+A parked finish leaves that record live with a `parked=1` label; it never maps to board failed.
+
 **Capture and publish results**
 
 This section is the single owner of the runner's operating contract.
@@ -4024,6 +4208,7 @@ FM_TASK_INBOX=          # internal: absolute path of the task's steering inbox (
 HERDR_SESSION=default  # herdr-only: named session for normal backend ops; not enough for destructive cleanup (docs/herdr-backend.md)
 FM_BACKEND_HERDR_SUBMIT_POLLS=6  # herdr-only: agent-state samples spread across each Enter attempt's budget when confirming a submit (docs/herdr-backend.md "Current transport behavior")
 FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP=0.6  # herdr-only: minimum per-Enter confirmation budget before polling agent-state after an idle baseline
+FM_BACKEND_HERDR_PROOF_WAIT=3  # herdr-only: whole seconds of pauses between composer reads (read time not counted) a Claude composer may take to draw a typed payload before the submit gives up on the proof; 0 keeps one read (docs/herdr-backend.md "Claude composer proof")
 FM_ZELLIJ_SESSION=firstmate  # zellij-only: named session for normal backend ops and test isolation (docs/zellij-backend.md)
 FM_TERN_SESSION=        # tern-only: optional session NAME override for tests/smoke; default fm-<hometag> (docs/tern-backend.md)
 FM_BACKEND_TERN_CTL_TIMEOUT=5  # tern-only: seconds bounding each tern ctl call for native agent state (docs/tern-backend.md)
@@ -4140,6 +4325,7 @@ FM_CLAUDE_AUTOARM_EPOCH_FRESH=15   # seconds a recorded auto-arm outcome remains
 FM_CLAUDE_TURNEND_BLOCK_BUDGET=3   # consecutive --claude guard re-blocks before the verified one-time attended fail-open; safely below Claude Code's 8-block override
 FM_ARM_CONFIRM_TIMEOUT=10   # seconds fm-watch-arm waits to confirm a fresh watcher before reporting FAILED; default 30 on Git Bash/MSYS
 FM_ARM_ATTACH_POLL=0.5  # seconds between checks while fm-watch-arm follows an attached watcher cycle (bin/fm-watch-arm.sh header)
+FM_ARM_STALL_CHECK_SECS=5   # whole seconds between stall checks while fm-watch-arm waits on the watcher it started; the wait itself ends the moment that watcher exits (bin/fm-watch-arm.sh header)
 FM_OPENCODE_ARM_READY_TIMEOUT_MS=12000   # milliseconds the OpenCode primary watcher plugin waits for an arm attempt to report started, healthy, wake, or failure; default 35000 on Windows to stay above the MSYS confirm budget
 FM_PI_ARM_READY_TIMEOUT_MS=12000   # milliseconds the Pi watcher extension waits for a successor arm to report started or attached; default 35000 on Windows to stay above the MSYS confirm budget
 FM_WATCH_ARM_RETIRE_TIMEOUT_MS=1000   # milliseconds Pi/OpenCode wait for an unready successor arm to exit before abandoning retries
@@ -4160,6 +4346,7 @@ FM_FLEET_LEDGER_HEARTBEAT_SECS=300   # minimum seconds between screen-progress h
 FM_LIVE_STATUS_REFRESH_SECS=60   # longest interval between rewrites of an unchanged state/<id>.live.json while the watcher watches that task; zero or invalid values use 60
 FM_HUNG_LADDER_SAMPLE_SECS=60   # seconds between hung-worker ladder observations of one task when config/hung-ladder exists; zero or invalid values use 60
 FM_HUNG_LADDER_BUDGET=30   # seconds one hung-worker ladder observation may run before the watcher skips it for that pass; zero or invalid values use 30
+FM_DISPATCH_RECORD_CHECK_BUDGET=15   # seconds the watcher's hourly dispatch-record check may run before it is treated as a failed check; zero or invalid values use 15
 FM_WORKTREE_CLEANUP=1   # set to 0 to skip the watcher's linked-worktree cleanup pass; bin/fm-worktree-cleanup.sh owns the pass
 FM_PENDING_REPLY_SEND_BUDGET=120   # seconds the watcher's pending-reply recovery send may run; a send stopped at the bound is reconciled as delivery unknown, never failed; zero or invalid values use 120
 FM_PENDING_REPLY_OBSERVE_BUDGET=20   # seconds the watcher's busy-or-idle read of a pending-reply target pane may run; a read that does not finish counts as unknown for that cycle

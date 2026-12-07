@@ -223,11 +223,39 @@ SH
   fi
 }
 
+wd_current_test() {
+  local i
+  for ((i = 1; i < ${#FUNCNAME[@]}; i++)); do
+    if [ "${FUNCNAME[i]}" = fm_test_run ]; then
+      printf '%s' "${FUNCNAME[i - 1]}"
+      return 0
+    fi
+  done
+}
+
+# tmux 3.5a kill-server left the socket file after the server pid was already dead.
+WD_HOMES_TEST=''
+wd_release_earlier_tests_sessions() {
+  local current
+  current=$(wd_current_test)
+  [ "$current" != "$WD_HOMES_TEST" ] || return 0
+  WD_HOMES_TEST=$current
+  local pid waited=0
+  pid=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" list-sessions -F '#{pid}' 2>/dev/null | head -n 1) || true
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do
+    waited=$((waited + 1))
+    [ "$waited" -le 100 ] || fail "harness: the tmux server on $SOCKET did not exit after kill-server"
+    sleep 0.1
+  done
+}
+
 # make_home <screen-text> [extra-config]: builds a disposable home whose captain
 # pane shows <screen-text> and then echoes everything typed into typed.log.
 # Sets H (home), T (pane target), LOCKPID, SID.
 make_home() {
   local screen=$1 extra=${2:-} sess
+  wd_release_earlier_tests_sessions
   CASE_N=$((CASE_N + 1))
   H="$TMP_ROOT/home$CASE_N"
   SID="00000000-0000-4000-8000-00000000000$CASE_N"
@@ -296,7 +324,8 @@ owe_input() {  # <age-secs>
 run_wd() {  # <offset-secs> <args>...
   local off=$1
   shift
-  FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" FM_WD_NOW=$((BASE + off)) FM_HOME="$H" bash "$WD" "$@"
+  FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" FM_WD_NOW=$((BASE + off)) FM_HOME="$H" \
+    FM_WD_HEALTH_ESCALATE_SECS="${FM_WD_HEALTH_ESCALATE_SECS:-}" bash "$WD" "$@"
 }
 
 home_key() { local c; c=$(cd -P "$H" && pwd -P); printf '%s-%s' "$(basename "$c")" "$(printf '%s' "$c" | cksum | cut -d ' ' -f 1)"; }
@@ -4544,6 +4573,208 @@ test_dialog_keys_stop_after_two_failures() {
   pass "dialog keys stop after two failures in an hour, so a misread screen is never typed into repeatedly"
 }
 
+test_feedback_escape_honors_backend_key_gate() {
+  local claude_modal claude_survey codex_feedback dir state log out
+  claude_modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
+  claude_survey=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss'
+  codex_feedback=$'How was this?\n\n ❯ 1. bug         Crash, error message, hang, or broken UI/behavior\n   2. bad_result  Output was off-target, incorrect, incomplete, or unhelpful\n   3. other       Slowness, feature suggestion, UX feedback, or anything else\n\nPress enter to confirm or esc to go back'
+  dir="$TMP_ROOT/escape-gate-$CASE_N"
+  log="$dir/sent.log"
+  gate_run() {
+    bash -c '
+      . "$1/bin/fm-control-lib.sh"
+      shift
+      fm_backend_source() { return 0; }
+      fm_backend_send_key() { printf "KEY:%s:%s\n" "$1" "$3" >> "$GATE_LOG"; }
+      fm_backend_orca_send_literal() { printf "LITERAL:orca:%s\n" "$(printf "%s" "$2" | od -An -c | tr -d " ")" >> "$GATE_LOG"; }
+      fm_backend_tmux_send_literal() { printf "LITERAL:tmux:%s\n" "$2" >> "$GATE_LOG"; }
+      fm_control_capture_feedback_pane() { printf "%s\n" "$SCREEN"; }
+      rc=0; "$@" || rc=$?
+      printf "%s\n" "$rc"
+    ' _ "$ROOT" "$@"
+  }
+  check() {  # <label> <backend> <harness> <screen> <expected-rc> <expected-log>
+    rm -rf "$dir"; mkdir -p "$dir/state"; : > "$log"
+    out=$(GATE_LOG="$log" SCREEN="$4" gate_run fm_control_dismiss_feedback_dialog "$dir/state" "$2" term-1 "$3" "$4" "" 0 5)
+    assert_equals "$5" "$out" "$1: helper return code"
+    assert_equals "$6" "$(cat "$log")" "$1: keys sent"
+    if [ "$5" = 5 ]; then
+      assert_equals "" "$(find "$dir/state" -name '.feedback-*' 2>/dev/null)" "$1: no marker or claim left behind"
+    fi
+  }
+  check "Claude bug report on Orca" orca claude "$claude_modal" 5 ""
+  check "Codex feedback on Orca" orca codex "$codex_feedback" 5 ""
+  check "Claude survey on Orca" orca claude "$claude_survey" 4 "LITERAL:orca:0"
+  check "Claude bug report on tmux" tmux claude "$claude_modal" 4 "KEY:tmux:Escape"
+  rm -rf "$dir"; mkdir -p "$dir"; : > "$log"
+  out=$(GATE_LOG="$log" SCREEN='' gate_run fm_control_send_feedback_dismiss orca term-1 Escape "" claude)
+  assert_equals 5 "$out" "the sender refuses Escape for Claude on Orca"
+  assert_equals "" "$(cat "$log")" "the sender sends no byte for Claude on Orca"
+  rm -rf "$dir"; mkdir -p "$dir"; : > "$log"
+  out=$(GATE_LOG="$log" SCREEN='' gate_run fm_control_send_feedback_dismiss orca term-1 Escape "" droid)
+  assert_equals 5 "$out" "the sender refuses Escape for Droid on Orca without a recorded task label"
+  assert_equals "" "$(cat "$log")" "the sender sends no byte for unlabeled Droid on Orca"
+  pass "feedback dismiss: Escape honors the backend key gate, so no Escape reaches a non-Droid Orca terminal"
+}
+
+test_feedback_escape_recorded_droid_identity() {
+  local dir state log out modal gaps mode
+  dir="$TMP_ROOT/escape-recorded-$CASE_N"
+  state="$dir/state"
+  log="$dir/sent.log"
+  recorded_run() {
+    bash -c '
+      . "$1/bin/fm-backend.sh"
+      . "$1/bin/fm-control-lib.sh"
+      shift
+      fm_backend_send_key() { printf "KEY:%s:%s\n" "$1" "$3" >> "$GATE_LOG"; }
+      rc=0; "$@" || rc=$?
+      printf "%s\n" "$rc"
+    ' _ "$ROOT" "$@"
+  }
+  rm -rf "$dir"; mkdir -p "$state"; : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=droid' 'terminal=other-term'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 5 "$out" "wrong terminal: helper return code"
+  assert_equals "" "$(cat "$log")" "wrong terminal: no key sent"
+  : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=claude' 'terminal=term-1'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 5 "$out" "wrong harness: helper return code"
+  assert_equals "" "$(cat "$log")" "wrong harness: no key sent"
+  : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=droid' 'terminal=term-1'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 0 "$out" "matching meta: helper return code"
+  assert_equals "KEY:orca:Escape" "$(cat "$log")" "matching meta: Escape is delivered"
+  modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    fm_write_meta "$H/state/t1.meta" 'harness=droid' 'terminal=other-term'
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=droid O_ID=t1 O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_wd_feedback_dialog_key() { printf "Escape\n"; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode recorded-identity Orca Droid Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode wrong meta sent no key"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode wrong meta records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode wrong meta names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode wrong meta hold says no key was pressed: $gaps"
+  done
+  pass "feedback dismiss: Orca Droid Escape follows recorded terminal identity"
+}
+
+test_feedback_escape_dry_run_holds_when_backend_cannot_deliver() {
+  local modal log gaps mode
+  modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=claude O_ID= O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_backend_source() { return 0; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode Orca Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode sent no key when Orca cannot deliver Escape"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode hold says no key was pressed: $gaps"
+  done
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=droid O_ID=t1 O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_backend_source() { return 0; }
+      fm_wd_feedback_dialog_key() { printf "Escape\n"; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode unsourced Orca Droid Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode unsourced sent no key"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode unsourced records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode unsourced names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode unsourced hold says no key was pressed: $gaps"
+  done
+  pass "feedback dismiss: a backend that cannot deliver Escape records the same gap in act and dry-run"
+}
+
+test_earlier_tests_sessions_are_released() {
+  local first_sess sessions
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" new-session -d -s "leftover-$CASE_N" -x 80 -y 24 "sleep 100000"
+  make_home $'idle\n❯ '
+  first_sess="wd$CASE_N"
+  sessions=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" list-sessions -F '#{session_name}' 2>/dev/null)
+  assert_equals "$first_sess" "$sessions" "the first home of a test leaves only its own session"
+  make_home $'idle\n❯ '
+  sessions=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" list-sessions -F '#{session_name}' 2>/dev/null | sort | tr '\n' ' ')
+  assert_equals "$(printf '%s\n' "$first_sess" "wd$CASE_N" | sort | tr '\n' ' ')" "$sessions" "a second home in the same test keeps the first home's session"
+  pass "harness: earlier tests' tmux sessions end at the next test's first home, so a full run does not exhaust the host's terminals"
+}
+
+test_feedback_dialog_detection_without_a_locale() {
+  local survey_rule survey_box boxed_stale near screen
+  nolocale_lib() {
+    # shellcheck disable=SC2016
+    env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE /bin/bash -c '. "$1/bin/fm-watchdog-lib.sh"; shift; "$@"' _ "$ROOT" "$@"
+  }
+  survey_rule=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n────────────────────────────────────────\n❯\xc2\xa0\n────────────────────────────────────────\n  [opus-4.6] workspace/firstmate · main'
+  survey_box=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯\n  ? for shortcuts'
+  boxed_stale=$'● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯\n● Done.\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯'
+  near=$'● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good'
+  assert_equals "" "$(nolocale_lib printenv LANG LC_ALL LC_CTYPE)" "the no-locale environment carries no locale variable"
+  for screen in "$survey_rule" "$survey_box"; do
+    assert_equals $'claude-session-feedback\t0' "$(nolocale_lib fm_control_feedback_dialog_dismiss claude "$screen")" "no locale: the Claude session survey chooses 0/Dismiss: $screen"
+    assert_equals $'claude-session-feedback\t0' "$(lib fm_control_feedback_dialog_dismiss claude "$screen")" "UTF-8: the Claude session survey chooses 0/Dismiss: $screen"
+    assert_equals feedback "$(nolocale_lib fm_wd_pane_dialog "$screen")" "no locale: the watchdog classifies the survey as feedback: $screen"
+  done
+  ! nolocale_lib fm_control_feedback_dialog_dismiss claude "$boxed_stale" || fail "no locale: a survey above a newer input box matched"
+  ! nolocale_lib fm_control_feedback_dialog_dismiss claude "$near" || fail "no locale: a survey with no 0: Dismiss choice matched"
+
+  make_home "$survey_rule"
+  env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE \
+    FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER=empty FM_WD_NOW="$BASE" FM_HOME="$H" /bin/bash "$WD" once >/dev/null 2>&1 \
+    || fail "no locale: watchdog pass failed"
+  assert_equals 1 "$(ledger | awk -F'\t' '$5 == "dialog" && $6 == "key" && $7 == "pending" && $8 ~ /^press 0: dismiss the feedback survey/' | wc -l | tr -d ' ')" \
+    "no locale: the watchdog pressed 0 on the survey once: $(ledger)"
+  pass "feedback dialogs: detection and the watchdog's dismissal hold with no locale set"
+}
+
 # A ticking status percentage under the dialog's input box is not part of the
 # dialog. One dismiss key, then a changed percentage, must not send another.
 # A changed row above the footer still may.
@@ -6052,7 +6283,7 @@ SH
 # Guard, not proof. tmux already uses a true viewport on main, so this case
 # still passes there. The Orca scrollback false-positive is the proof case.
 test_home_usage_limit_ignores_grok_in_scrollback() {
-  local parent mate user snap grok picker mate_t observe history view
+  local parent mate user snap grok picker mate_t history view
   grok=$'                                                                                             █\n\n  ┃\n  ┃  You hit your weekly limit.\n  ┃\n  ┃\n  ┃  1 (○) Buy more credits  Purchase credits to keep using Grok Build\n  ┃  2 (○) Try Again         Resubmit the last prompt once you have usage again\n  ┃\n  ┃  ↑/↓ navigate · y copy                                                  Enter:submit\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss'
   picker=$'You have hit your weekly limit for Opus.\n\n ❯ 1. Switch to Sonnet\n   2. Wait for the limit to reset\n   3. Buy more credits\n\nEnter to confirm · Esc to cancel'
   observe() { bash -c '. "$1/bin/fm-watchdog-lib.sh"; . "$1/bin/fm-composer-lib.sh"; shift; "$@"' _ "$ROOT" "$@"; }
@@ -6136,7 +6367,7 @@ SH
 }
 
 test_orca_usage_limit_does_not_relaunch_from_scrollback() {
-  local parent mate user snap grok grok_json observe
+  local parent mate user snap grok grok_json
   grok=$'                                                                                             █\n\n  ┃\n  ┃  You hit your weekly limit.\n  ┃\n  ┃\n  ┃  1 (○) Buy more credits  Purchase credits to keep using Grok Build\n  ┃  2 (○) Try Again         Resubmit the last prompt once you have usage again\n  ┃\n  ┃  ↑/↓ navigate · y copy                                                  Enter:submit\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss'
   grok_json=$(printf '%s\n' "$grok" | jq -Rs 'split("\n")')
   observe() { bash -c '. "$1/bin/fm-watchdog-lib.sh"; . "$1/bin/fm-composer-lib.sh"; shift; "$@"' _ "$ROOT" "$@"; }
@@ -8020,6 +8251,394 @@ test_worker_permission_blocker_clears_on_a_human_step() {
   pass "human-only step: replacing a tool approval resolves its permission blocker without typing into the worker"
 }
 
+# hv_field <line> <name>: the value of name=value on a health-verdict line.
+hv_field() {
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"
+}
+
+# hv_ledger_action_count <state> <action>: health-verdict rows of that pair.
+hv_ledger_action_count() {
+  awk -F '\t' -v st="$1" -v act="$2" \
+    '$5 == "health-verdict" && $6 == st && $11 == act' \
+    "$H/state/incident-ledger.tsv" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# hv_dead_escalates: count of health-verdict dead escalate rows.
+hv_dead_escalates() {
+  hv_ledger_action_count dead escalate
+}
+
+# hv_force_unconfirmed: keep the lock pid alive and break the recorded
+# instance so the captain record reads unconfirmed after observe.
+hv_force_unconfirmed() {
+  printf 'session_id=%s\nanchor_pid=%s\nanchor_start=1\n' "$SID" "$LOCKPID" \
+    > "$H/state/.lock-session"
+}
+
+# hv_kill_lock: stop the fixture lock holder and wait until it is gone.
+hv_kill_lock() {
+  kill "$LOCKPID" 2>/dev/null
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
+}
+
+# hv_revive_lock: start a new lock holder so a later pass can read live again.
+hv_revive_lock() {
+  ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
+  LOCKPID=$(cat "$H/lockpid")
+  LOCK_PIDS="$LOCK_PIDS $LOCKPID"
+  printf '%s\n' "$LOCKPID" > "$H/state/.lock"
+  jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+}
+
+# enable_monitor_unit: install this home's monitor unit and a PATH-local
+# launchctl/systemctl fake so manager-status reads enabled. The fake lives
+# outside FAKEBIN so test_manager_units is unchanged.
+enable_monitor_unit() {
+  local name
+  HV_FAKE_USER="$TMP_ROOT/mon-user-$CASE_N"
+  HV_FAKEBIN="$TMP_ROOT/mon-bin-$CASE_N"
+  mkdir -p "$HV_FAKE_USER/Library/LaunchAgents" "$HV_FAKE_USER/.config/systemd/user" "$HV_FAKEBIN"
+  name=$(FM_HOME="$H" bash "$ROOT/bin/fm-monitor-watchdog.sh" manager-name)
+  : > "$HV_FAKE_USER/Library/LaunchAgents/$name.plist"
+  : > "$HV_FAKE_USER/.config/systemd/user/$name.service"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$HV_FAKEBIN/launchctl"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$HV_FAKEBIN/systemctl"
+  chmod +x "$HV_FAKEBIN/launchctl" "$HV_FAKEBIN/systemctl"
+}
+
+restore_monitor_fakes() {
+  HV_FAKE_USER=''
+  HV_FAKEBIN=''
+}
+
+run_wd_hv() {  # <offset-secs> <args...>: once pass with the escalate deliver stub
+  local off=$1 deliver=${FM_ESCALATE_DELIVER:-true}
+  shift
+  if [ -n "${HV_FAKEBIN:-}" ]; then
+    PATH="$HV_FAKEBIN:$PATH" HOME="$HV_FAKE_USER" XDG_CONFIG_HOME="$HV_FAKE_USER/.config" \
+      FM_ESCALATE_DELIVER="$deliver" run_wd "$off" "$@"
+  else
+    FM_ESCALATE_DELIVER="$deliver" run_wd "$off" "$@"
+  fi
+}
+
+test_health_verdict_off_writes_nothing() {
+  make_home $'Captain session\n> '
+  run_wd 0 once --dry-run >/dev/null 2>&1 || fail "the default once pass failed"
+  assert_absent "$H/state/health-verdict" "the default once pass writes no health-verdict file"
+  assert_absent "$H/state/incident-ledger.tsv" "the default once pass writes no incident ledger"
+  pass "health-verdict stays off unless config/watchdog sets it on"
+}
+
+test_health_verdict_on_writes_the_record() {
+  local rec
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "an enabled once pass failed"
+  assert_present "$H/state/health-verdict" "health-verdict=on writes the record"
+  rec=$(cat "$H/state/health-verdict")
+  case "$rec" in
+    verdict=*) ;;
+    *) fail "the record does not start with verdict=: $rec" ;;
+  esac
+  pass "health-verdict=on writes state/health-verdict on a once pass"
+}
+
+test_health_verdict_transition_escalates_once_without_wake() {
+  local n wake
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the first enabled pass failed"
+  assert_present "$H/state/health-verdict" "the first pass writes the record"
+  hv_kill_lock
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the dead-lock pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a dead lock holder records verdict=dead"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the dead transition escalates once"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "the report does not enqueue an incident wake"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the repeat dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a repeat of the same dead verdict does not escalate again"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "a repeat still enqueues no incident wake"
+  pass "a health-verdict transition escalates once and never passes --wake"
+}
+
+test_health_verdict_failed_escalate_retries_once() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  : > "$H/state/incident-ledger.tsv"
+  chmod a-w "$H/state/incident-ledger.tsv"
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the failing-escalate pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "the failed report still writes the verdict file"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "a failed escalate leaves no dead escalate row"
+  chmod u+w "$H/state/incident-ledger.tsv"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the retry pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the next pass retries the failed dead report"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the post-success pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a repeat after a successful report does not re-escalate"
+  pass "a failed health-verdict escalate retries once, then does not re-escalate"
+}
+
+test_health_verdict_lost_file_keeps_past_one_pass() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_force_unconfirmed
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the first unconfirmed pass failed"
+  assert_equals unconfirmed "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live mismatched instance records verdict=unconfirmed"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the second unconfirmed pass failed"
+  n=$(hv_ledger_action_count unconfirmed-past-one-pass escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a second consecutive unconfirmed escalates past-one-pass"
+  rm -f "$H/state/health-verdict"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the lost-file pass failed"
+  n=$(hv_ledger_action_count unconfirmed-past-one-pass escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a lost verdict file does not re-escalate past-one-pass"
+  n=$(hv_ledger_action_count unconfirmed closure)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "a lost verdict file does not close the past-one-pass episode"
+  pass "a lost verdict file keeps an open unconfirmed-past-one-pass episode"
+}
+
+test_health_verdict_dry_run_holds_the_page_and_act_delivers() {
+  local n stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  stub="$TMP_ROOT/hv-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$H/delivered.log"
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once --dry-run >/dev/null 2>&1 \
+    || fail "the dry-run live pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run emits no hold gap for a routine ok verdict"
+  [ ! -s "$H/delivered.log" ] || fail "dry-run delivered a page on ok: $(cat "$H/delivered.log")"
+  hv_kill_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 20 once --dry-run >/dev/null 2>&1 \
+    || fail "the dry-run dead pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "dry-run still writes the verdict file"
+  [ ! -s "$H/delivered.log" ] || fail "dry-run delivered a page: $(cat "$H/delivered.log")"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "dry-run writes no dead escalate row"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run records that a page was held for dead"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 40 once --dry-run >/dev/null 2>&1 \
+    || fail "the repeat dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run repeats the hold gap while dead persists"
+  hv_revive_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 60 once --dry-run >/dev/null 2>&1 \
+    || fail "the revived dry-run pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "the hold gap clears when the state returns to a routine verdict"
+  hv_force_unconfirmed
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 80 once --dry-run >/dev/null 2>&1 \
+    || fail "the unconfirmed dry-run pass failed"
+  assert_equals unconfirmed "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live mismatched instance records verdict=unconfirmed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run emits no hold gap for routine unconfirmed"
+  hv_kill_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 100 once --dry-run >/dev/null 2>&1 \
+    || fail "the second dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run gaps again on a second dead episode"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 120 once >/dev/null 2>&1 \
+    || fail "the act dead pass failed"
+  [ -s "$H/delivered.log" ] || fail "act did not deliver a page"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "act escalates the dead transition"
+  pass "dry-run repeats the hold gap while an exception persists; routine states emit nothing; act delivers"
+}
+
+test_health_verdict_failed_delivery_gaps_without_double_page() {
+  local n stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  stub="$TMP_ROOT/hv-fail-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$H/delivered.log"
+exit 1
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once >/dev/null 2>&1 \
+    || fail "the failing-delivery pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a failed delivery still appends the dead escalate row"
+  assert_equals 1 "$(wc -l < "$H/delivered.log" | tr -d ' ')" \
+    "a failed delivery attempts one page"
+  assert_grep "health verdict dead send=failed" "$H/data/watchdog/status.md" \
+    "a failed delivery records a gap naming the state"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 20 once >/dev/null 2>&1 \
+    || fail "the post-fail pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a failed delivery does not append a second escalate row"
+  assert_equals 1 "$(wc -l < "$H/delivered.log" | tr -d ' ')" \
+    "a failed delivery does not send a second page"
+  assert_grep "health verdict dead send=failed" "$H/data/watchdog/status.md" \
+    "the undelivered gap repeats until the state changes"
+  pass "a failed health-verdict delivery gaps without a second page"
+}
+
+test_health_verdict_truncated_ledger_row_is_ignored() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the dead transition escalates once"
+  printf 't2\tnot-a-complete-row\n' >> "$H/state/incident-ledger.tsv"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the truncated-ledger pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a truncated ledger row is ignored and does not re-escalate"
+  pass "a truncated health-verdict ledger row is ignored"
+}
+
+test_health_verdict_secondmate_pages_via_owner_config() {
+  local parent mate
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  parent=$H
+  make_home $'Captain session\n> '
+  mate=$H
+  printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  {
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "home=$mate"
+    echo "worktree=$mate"
+    echo "model=default"
+  } > "$parent/state/ghost-mate.meta"
+  printf "command:cat >> '%s'\n" "$parent/owner-page.log" > "$parent/config/wedge-alarm"
+  printf "command:cat >> '%s'\n" "$mate/mate-page.log" > "$mate/config/wedge-alarm"
+  hv_kill_lock
+  H=$parent
+  run_wd 0 once >/dev/null 2>&1 || fail "the owner pass over a dead secondmate failed"
+  [ -s "$parent/owner-page.log" ] || fail "the secondmate dead page did not use the owner config"
+  [ ! -s "$mate/mate-page.log" ] || fail "the secondmate dead page used the mate config"
+  assert_grep "home=$mate" "$parent/owner-page.log" \
+    "the page names the secondmate home"
+  pass "a secondmate health-verdict page uses the owner config"
+}
+
+test_health_verdict_pages_through_owner_config_not_override() {
+  local leaked
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  printf "command:cat >> '%s'\n" "$H/owner-page.log" > "$H/config/wedge-alarm"
+  leaked="$TMP_ROOT/leaked-cfg-$CASE_N"
+  mkdir -p "$leaked"
+  printf "command:cat >> '%s'\n" "$H/leaked-page.log" > "$leaked/wedge-alarm"
+  hv_kill_lock
+  FM_CONFIG_OVERRIDE="$leaked" run_wd 0 once >/dev/null 2>&1 \
+    || fail "the leaked-override pass failed"
+  [ -s "$H/owner-page.log" ] || fail "the page did not use the owner config"
+  [ ! -s "$H/leaked-page.log" ] || fail "the leaked FM_CONFIG_OVERRIDE received the page"
+  pass "a leaked FM_CONFIG_OVERRIDE does not take the health-verdict page"
+}
+
+test_health_verdict_timeout_records_send_timeout() {
+  local stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  stub="$TMP_ROOT/hv-slow-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+sleep 3
+printf '%s\n' "\$1" >> "$H/delivered.log"
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_WD_HEALTH_ESCALATE_SECS=1 FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once >/dev/null 2>&1 \
+    || fail "the timed-out escalate pass failed"
+  assert_grep "health verdict dead send=timeout" "$H/data/watchdog/status.md" \
+    "a timed-out report records send=timeout"
+  assert_present "$H/state/watchdog/health-verdict-undelivered" \
+    "a timed-out report leaves the undelivered marker"
+  pass "a timed-out health-verdict report records send=timeout"
+}
+
+test_health_verdict_ledger_matches_a_backslash_home() {
+  local n new
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  new="$TMP_ROOT/hv\\home$CASE_N"
+  mv "$H" "$new"
+  H=$new
+  hv_kill_lock
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the backslash-home dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a home path with a backslash still escalates dead once"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the backslash-home repeat pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the ledger awk matches a home path that contains a backslash"
+  pass "a health-verdict ledger compare matches a home path with a backslash"
+}
+
+test_health_verdict_dry_run_hold_clears_on_routine() {
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "the dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run records the hold gap while dead"
+  hv_revive_lock
+  run_wd_hv 20 once --dry-run >/dev/null 2>&1 || fail "the revived dry-run pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "the hold gap is gone when the verdict is routine again"
+  pass "the dry-run hold gap clears when the state returns to a routine verdict"
+}
+
+test_health_verdict_idle_home_keeps_watcher_exemption() {
+  local now n
+  make_home $'Captain session\n> ' 'health-verdict=on
+watcher-stale-secs=120'
+  enable_monitor_unit
+  now=$(date +%s)
+  jq -n --arg t "$T" --arg s "$SID" --argjson e "$now" --argjson p "$LOCKPID" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, published_epoch:$e, stale_after_secs:3600,
+      primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+  : > "$H/state/.last-watcher-beat"
+  fm_touch_epoch "$((now - 300))" "$H/state/.last-watcher-beat"
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "the idle-home pass failed"
+  restore_monitor_fakes
+  assert_equals ok "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live lock with no open work and no away record reads ok"
+  assert_equals fresh "$(hv_field "$(cat "$H/state/health-verdict")" reason)" \
+    "an old watcher beat on that idle home is not watcher-stale"
+  n=0
+  if [ -f "$H/state/incident-ledger.tsv" ]; then
+    n=$(awk -F '\t' '$5 == "health-verdict" && $11 == "escalate"' \
+      "$H/state/incident-ledger.tsv" | wc -l | tr -d ' ')
+  fi
+  assert_equals 0 "$n" "the idle watcher exemption does not escalate"
+  pass "an idle home with an old watcher beat stays ok/fresh through the watchdog caller"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -8036,6 +8655,11 @@ fm_test_run \
   test_mtime_uses_the_platform_stat_dialect \
   test_dismissed_dialog_in_scrollback_is_not_showing \
   test_dialog_keys_stop_after_two_failures \
+  test_earlier_tests_sessions_are_released \
+  test_feedback_dialog_detection_without_a_locale \
+  test_feedback_escape_honors_backend_key_gate \
+  test_feedback_escape_recorded_droid_identity \
+  test_feedback_escape_dry_run_holds_when_backend_cannot_deliver \
   test_statusline_percentage_does_not_rearm_feedback_dismiss \
   test_loop_verdicts \
   test_stall_proof_and_text_guards \
@@ -8243,4 +8867,18 @@ fm_test_run \
   test_heartbeat_ignores_orphan_and_previous_owner_receipts \
   test_heartbeat_recovery_serializes_with_handoff_launch \
   test_heartbeat_recovery_respects_recent_wake_activity \
-  test_heartbeat_recovery_requires_a_known_activity_source
+  test_heartbeat_recovery_requires_a_known_activity_source \
+  test_health_verdict_off_writes_nothing \
+  test_health_verdict_on_writes_the_record \
+  test_health_verdict_transition_escalates_once_without_wake \
+  test_health_verdict_failed_escalate_retries_once \
+  test_health_verdict_lost_file_keeps_past_one_pass \
+  test_health_verdict_dry_run_holds_the_page_and_act_delivers \
+  test_health_verdict_failed_delivery_gaps_without_double_page \
+  test_health_verdict_truncated_ledger_row_is_ignored \
+  test_health_verdict_secondmate_pages_via_owner_config \
+  test_health_verdict_pages_through_owner_config_not_override \
+  test_health_verdict_timeout_records_send_timeout \
+  test_health_verdict_ledger_matches_a_backslash_home \
+  test_health_verdict_dry_run_hold_clears_on_routine \
+  test_health_verdict_idle_home_keeps_watcher_exemption

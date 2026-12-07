@@ -49,7 +49,7 @@ Quiet hours never hold or delay a wake.
 No consumer handles an `incident` wake yet.
 The away-mode daemon loop skips a row of that kind, and its acknowledgement consumes it.
 The supervisor contract names no handling for it.
-Nothing calls the gate yet.
+The watchdog reports health-verdict transitions without `--wake` when `config/watchdog` `health-verdict=on`.
 No producer may call the gate with `--wake` until that handling lands, so that handling comes before any existing sender is routed through the gate.
 
 ## Delivery
