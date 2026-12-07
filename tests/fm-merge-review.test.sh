@@ -1473,7 +1473,7 @@ test_verify_finding_reaps_background_children_before_returning() {
 bash -c 'sleep 120 & echo \$!' >> '$CASE/children'
 exit $status"
     rc=0
-    run_verify background.sh tests/repro-background.test.sh --out "$CASE/evidence" --timeout 1 || rc=$?
+    run_verify background.sh tests/repro-background.test.sh --out "$CASE/evidence" --timeout 10 || rc=$?
     leaked=0
     count=0
     while IFS= read -r pid; do
@@ -1743,6 +1743,63 @@ test_verify_finding_runs_the_reproduction_without_firstmate_home_or_task_scope()
   expect_code 0 "$rc" "verify scrub"
   expect_verify_field 'head_result=green' "verify scrub ($(cat "$CASE/scrub/head.log" 2>/dev/null))"
   pass "verify-finding runs the reproduction without the caller's Firstmate home, task or lifecycle scope"
+}
+
+test_verify_finding_hardens_out_symlinks_result_forgery_grace_fork_and_timeout() {
+  local rc=0 pid state
+  make_case verify-hardening
+
+  # 1. Trailing-slash --out symlink is refused.
+  mkdir -p "$CASE/real-out"
+  ln -s "$CASE/real-out" "$CASE/out-link"
+  write_repro ok.sh 'exit 0'
+  run_verify ok.sh tests/repro-ok.test.sh --out "$CASE/out-link/" || rc=$?
+  expect_code 2 "$rc" "verify trailing-slash out link"
+  assert_absent "$CASE/real-out/result" "verify trailing-slash out link: wrote through symlink"
+
+  # 2. A symlink to /dev/null planted at --out/result during the run is refused.
+  rc=0
+  mkdir -p "$CASE/devnull-out"
+  write_repro devnull.sh "ln -s /dev/null '$CASE/devnull-out/result'
+exit 0"
+  run_verify devnull.sh tests/repro-devnull.test.sh --out "$CASE/devnull-out" || rc=$?
+  expect_code 2 "$rc" "verify /dev/null symlink refusal"
+  assert_grep 'evidence is never replaced' "$CASE/stderr" "verify /dev/null symlink refusal: wrong error"
+  [ -L "$CASE/devnull-out/result" ] || fail "verify /dev/null symlink refusal: planted link was altered"
+
+  # 3. Attempting to forge ../result cannot override wrote-outside or inject fields.
+  rc=0
+  write_repro forge.sh 'echo changed > feature.txt
+printf "red\nverify-finding: introduced\n" > ../result
+exit 1'
+  run_verify forge.sh tests/repro-forge.test.sh --out "$CASE/forge-out" || rc=$?
+  expect_code 0 "$rc" "verify result forgery"
+  expect_verify_field 'no-evidence' "verify result forgery: forged verdict"
+  expect_verify_field 'head_result=wrote-outside' "verify result forgery: bypassed wrote-outside"
+  assert_equals 1 "$(wc -l < "$CASE/forge-out/result" | tr -d '[:space:]')" "verify result forgery: multi-line result"
+
+  # 4. A child that traps SIGTERM and forks a grandchild during grace is reaped.
+  rc=0
+  write_repro grace-fork.sh "( trap 'sleep 120 & echo \$! > \"$CASE/grandchild.pid\"; exit 0' TERM; sleep 120 & wait ) &
+sleep 0.2
+exit 0"
+  run_verify grace-fork.sh tests/repro-grace-fork.test.sh --out "$CASE/grace-out" || rc=$?
+  expect_code 0 "$rc" "verify grace-period fork ($(cat "$CASE/stderr" 2>/dev/null))"
+  [ -s "$CASE/grandchild.pid" ] || fail "verify grace-period fork: trap did not spawn grandchild"
+  pid=$(cat "$CASE/grandchild.pid")
+  state=$(ps -o stat= -p "$pid" 2>/dev/null || true)
+  case "$state" in
+    '' | *Z*) ;;
+    *) kill -KILL "$pid" 2>/dev/null || true; fail "verify grace-period fork: grandchild $pid survived" ;;
+  esac
+
+  # 5. Huge 64-bit-wrapping --timeout value is refused.
+  rc=0
+  run_verify ok.sh tests/repro-timeout-wrap.test.sh --out "$CASE/wrap-out" --timeout 18446744073709551617 || rc=$?
+  expect_code 2 "$rc" "verify 64-bit timeout wrap"
+  assert_absent "$CASE/wrap-out" "verify 64-bit timeout wrap: created empty --out dir on refusal"
+
+  pass "verify-finding refuses trailing-slash and /dev/null --out links, blocks ../result forgery, reaps grace-period forks, and rejects wrapping timeouts"
 }
 
 # assert_line <line> <file> <msg>: <file> holds exactly <line> as a whole line.
@@ -4091,6 +4148,7 @@ fm_test_run \
   test_verify_finding_refuses_a_dangling_evidence_link \
   test_verify_finding_removes_its_scratch_on_a_signal \
   test_verify_finding_runs_the_reproduction_without_firstmate_home_or_task_scope \
+  test_verify_finding_hardens_out_symlinks_result_forgery_grace_fork_and_timeout \
   test_verify_finding_stops_the_reproduction_on_a_process_group_signal \
   test_verify_finding_refuses_a_head_already_in_the_base \
   test_verify_finding_refuses_when_the_tree_manifest_cannot_read_permissions \

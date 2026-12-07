@@ -2509,7 +2509,7 @@ mr_snapshot() {  # <repo> <commit> <scratch>
   mkdir "$scratch/snapshot" || mr_die 'cannot create the snapshot directory'
   object_dir=$(git --no-replace-objects -C "$repo" rev-parse --git-path objects) || mr_die 'cannot locate the source objects'
   case "$object_dir" in /*) ;; *) object_dir="$repo/$object_dir" ;; esac
-  object_dir=$(cd "$object_dir" && pwd -P) || mr_die 'cannot resolve the source objects directory'
+  object_dir=$(cd -- "$object_dir" && pwd -P) || mr_die 'cannot resolve the source objects directory'
   [ "${#commit}" -ne 64 ] || object_format=sha256
   # Override archive attributes without changing the source repository.
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_PARAMETERS='' GIT_CONFIG_COUNT=0 GIT_DEFAULT_HASH="$object_format" \
@@ -2534,24 +2534,42 @@ mr_snapshot() {  # <repo> <commit> <scratch>
   fi
 }
 
+# Print device:inode for <path> without following symlinks on GNU or BSD stat.
+mr_path_id() {  # <path>
+  if stat -c '%d:%i' -- "$1" 2>/dev/null; then
+    return 0
+  fi
+  stat -f '%d:%i' -- "$1" 2>/dev/null
+}
+
 # Print a manifest of <dir> outside its tests/ directory: one line per path,
 # with each path's permission bits, each regular file's digest and each link's
 # target.
 mr_tree_manifest() {  # <dir>
   local -a sum=(sha256sum) mode=(stat -c 'mode %a %n')
   ! command -v shasum >/dev/null 2>&1 || sum=(shasum -a 256)
-  stat -c '%a' "$1" >/dev/null 2>&1 || mode=(stat -f 'mode %Lp %N')
+  stat -c '%a' -- "$1" >/dev/null 2>&1 || mode=(stat -f 'mode %Lp %N')
   # Any part that cannot be read fails the manifest, so a comparison never
   # rests on a manifest missing its links, permission bits or digests.
   (
     set -o pipefail
-    cd "$1" || exit 1
-    find . -path ./tests -prune -o ! -type f -print | LC_ALL=C sort |
-      while IFS= read -r entry; do
-        if [ -L "$entry" ]; then printf 'link %s -> %s\n' "$entry" "$(readlink "$entry")"; else printf 'node %s\n' "$entry"; fi
-      done &&
+    cd -- "$1" || exit 1
+    find . -path ./tests -prune -o ! -type f -print0 |
+      while IFS= read -r -d '' entry; do
+        if [ -L "$entry" ]; then
+          target=$(readlink -- "$entry") || exit 1
+          printf 'link %s -> %s\n' "$entry" "$target"
+        else
+          printf 'node %s\n' "$entry"
+        fi
+      done | LC_ALL=C sort &&
       find . -path ./tests -prune -o -print0 | xargs -0 "${mode[@]}" | LC_ALL=C sort &&
-      find . -path ./tests -prune -o -type f -print0 | xargs -0 "${sum[@]}" | LC_ALL=C sort
+      find . -path ./tests -prune -o -type f -print0 |
+        {
+          if IFS= read -r -d '' first; then
+            { printf '%s\0' "$first"; cat; } | xargs -0 "${sum[@]}"
+          fi
+        } | LC_ALL=C sort
   ) || return 1
 }
 
@@ -2577,28 +2595,51 @@ mr_verify_path_free() {  # <repo> <commit> <path>
   done < <(git --no-replace-objects -C "$repo" ls-tree -z --name-only "$commit:tests" 2>/dev/null)
 }
 
-mr_verify_stop_group() {
-  local scratch=$1 group pid identity pids i
-  [ -s "$scratch/group" ] || return 0
-  group=$(tr -d '[:space:]' < "$scratch/group") || return 1
-  case "$group" in '' | 0 | *[!0-9]*) return 1 ;; esac
+mr_verify_stop_group() {  # <group-file> <children-ledger> [require-group]
+  local group_file=$1 ledger=$2 require_group=${3:-0}
+  local group self_pgid pass pid identity pids i
+  if [ ! -s "$group_file" ]; then
+    [ "$require_group" -eq 0 ] || return 1
+    return 0
+  fi
+  group=$(tr -d '[:space:]' < "$group_file") || return 1
+  case "$group" in '' | 0* | *[!0-9]*) return 1 ;; esac
+  self_pgid=$(sh -c 'ps -o pgid= -p "$PPID"' 2>/dev/null | tr -d '[:space:]') || self_pgid=''
+  if [ -n "$self_pgid" ] && [ "$group" = "$self_pgid" ]; then
+    return 1
+  fi
+  if [ -n "${MR_VERIFY_OWN_PGID:-}" ] && [ "$group" = "$MR_VERIFY_OWN_PGID" ]; then
+    return 1
+  fi
+  # Re-scan after each reap pass so children forked during the SIGTERM grace
+  # window are also caught and reaped before returning.
+  pass=0
+  while [ "$pass" -lt 5 ]; do
+    pids=$(ps -A -o pid= -o pgid= | awk -v group="$group" '$2 == group { print $1 }') || return 1
+    if [ -z "$pids" ]; then
+      rm -f -- "$group_file"
+      return 0
+    fi
+    : > "$ledger" || return 1
+    for pid in $pids; do
+      identity=$(fm_pid_identity_line "$pid") || continue
+      printf '%s\t%s\n' "$pid" "$identity" >> "$ledger" || return 1
+      fm_snapshot_descendants "$pid" "$ledger"
+    done
+    fm_reap_ledger "$ledger" 1 || return 1
+    # SIGKILL is delivered asynchronously, so a killed child can still look
+    # alive for a moment; only one that survives the bounded wait is a failure.
+    i=0
+    while mr_verify_group_survives "$ledger"; do
+      [ "$i" -lt 50 ] || return 1
+      sleep 0.1
+      i=$((i + 1))
+    done
+    pass=$((pass + 1))
+  done
   pids=$(ps -A -o pid= -o pgid= | awk -v group="$group" '$2 == group { print $1 }') || return 1
-  : > "$scratch/children" || return 1
-  for pid in $pids; do
-    identity=$(fm_pid_identity_line "$pid") || continue
-    printf '%s\t%s\n' "$pid" "$identity" >> "$scratch/children" || return 1
-    fm_snapshot_descendants "$pid" "$scratch/children"
-  done
-  fm_reap_ledger "$scratch/children" 1 || return 1
-  # SIGKILL is delivered asynchronously, so a killed child can still look
-  # alive for a moment; only one that survives the bounded wait is a failure.
-  i=0
-  while mr_verify_group_survives "$scratch/children"; do
-    [ "$i" -lt 50 ] || return 1
-    sleep 0.1
-    i=$((i + 1))
-  done
-  rm -f "$scratch/group"
+  [ -z "$pids" ] || return 1
+  rm -f -- "$group_file"
 }
 
 # Return 0 while a process the ledger names is alive with its recorded
@@ -2612,9 +2653,34 @@ mr_verify_group_survives() {  # <ledger>
   return 1
 }
 
+mr_verify_result_valid() {  # <word>
+  case "$1" in
+    red | green | timeout | error | wrote-outside) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Atomically publish <src> to <out>/<name> without following symlinks or
+# clobbering any existing entry (regular file, symlink, FIFO, or device).
+mr_verify_publish_file() {  # <out> <expected-out-id> <name> <src>
+  local out=$1 expected_id=$2 name=$3 src=$4 current_id tmp
+  { [ -d "$out" ] && [ ! -L "$out" ]; } || return 1
+  current_id=$(mr_path_id "$out") || return 1
+  [ "$current_id" = "$expected_id" ] || return 1
+  if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
+    return 1
+  fi
+  tmp=$(mktemp "$out/.verify-publish.XXXXXX") || return 1
+  if ! cat -- "$src" > "$tmp" || ! ln -- "$tmp" "$out/$name" 2>/dev/null; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  rm -f -- "$tmp"
+}
+
 # Run the reproduction in one snapshot and print its result word.
-mr_verify_side() {  # <scratch> <path> <log>
-  local scratch=$1 path=$2 log=$3 before after rc=0
+mr_verify_side() {  # <scratch> <path> <log> <group-file> <children-ledger>
+  local scratch=$1 path=$2 log=$3 group_file=$4 children_ledger=$5 before after rc=0 require_group=1
   if [ -L "$scratch/snapshot/tests" ] || { [ -e "$scratch/snapshot/tests" ] && [ ! -d "$scratch/snapshot/tests" ]; } ||
     [ -e "$scratch/snapshot/$path" ] || [ -L "$scratch/snapshot/$path" ]; then
     printf 'error: the snapshot resolves --path %s to an existing or linked entry\n' "$path" >&2
@@ -2623,7 +2689,7 @@ mr_verify_side() {  # <scratch> <path> <log>
   mkdir -p "$scratch/snapshot/tests" "$scratch/tmp" || return 1
   # Temporary files, the timeout helper's included, stay inside the scratch.
   export TMPDIR="$scratch/tmp"
-  cp "$MR_VERIFY_REPRO" "$scratch/snapshot/$path" || return 1
+  cp -- "$MR_VERIFY_REPRO" "$scratch/snapshot/$path" || return 1
   [ "$(mr_sha256 "$scratch/snapshot/$path")" = "$MR_VERIFY_REPRO_SHA" ] || {
     printf 'error: the reproduction copied into the snapshot does not match repro_sha256\n' >&2
     return 1
@@ -2631,13 +2697,18 @@ mr_verify_side() {  # <scratch> <path> <log>
   before=$(mr_tree_manifest "$scratch/snapshot") || return 1
   (
     # shellcheck disable=SC2016 # The child shell expands $$, $1, and $2.
-    cd "$scratch/snapshot" &&
-      fm_run_timed "$MR_VERIFY_TIMEOUT" "$SCRIPT_DIR/fm-env-scrub.sh" exec env -u FM_TEST_REVIEW_STUB bash -c '
-        ps -o pgid= -p "$$" > "$1" || exit 127
-        exec bash "$2"
-      ' _ "$scratch/group" "$path"
+    cd -- "$scratch/snapshot" &&
+      fm_run_timed "$MR_VERIFY_TIMEOUT" "$SCRIPT_DIR/fm-env-scrub.sh" exec env \
+        -u FM_TEST_REVIEW_STUB -u BASH_ENV -u FM_ROOT -u STATE -u FM_WAKE_QUEUE -u FM_WAKE_QUEUE_LOCK \
+        bash -c '
+          ps -o pgid= -p "$$" > "$1" || exit 127
+          exec bash "$2"
+        ' _ "$group_file" "$path"
   ) < /dev/null > "$log" 2>&1 || rc=$?
-  mr_verify_stop_group "$scratch" || return 1
+  case "$rc" in
+    126 | 127) require_group=0 ;;
+  esac
+  mr_verify_stop_group "$group_file" "$children_ledger" "$require_group" || return 1
   # A reproduction that leaves the tree unreadable changed it outside tests/.
   after=$(mr_tree_manifest "$scratch/snapshot") || after="unreadable after the reproduction"
   if [ "$before" != "$after" ]; then
@@ -2656,44 +2727,50 @@ mr_verify_side() {  # <scratch> <path> <log>
 # command interrupts the wait at once instead of waiting for the reproduction.
 # The side runs as its own process group, so a signal sent to this command's
 # whole group reaches only this command, whose cleanup then stops the side's
-# intact process tree. The side's result word lands in <scratch>/result.
-mr_verify_run_side() {  # <scratch> <path> <log>
+# intact process tree. The side's result word lands in <result-file>.
+mr_verify_run_side() {  # <scratch> <path> <log> <group-file> <children-ledger> <result-file>
+  local scratch=$1 path=$2 log=$3 group_file=$4 children_ledger=$5 result_file=$6
   local rc=0 monitor_was_on=0
   case $- in *m*) monitor_was_on=1 ;; esac
   set -m
-  mr_verify_side "$@" < /dev/null > "$1/result" &
+  mr_verify_side "$scratch" "$path" "$log" "$group_file" "$children_ledger" < /dev/null > "$result_file" &
   MR_VERIFY_SIDE_PID=$!
   [ "$monitor_was_on" -eq 1 ] || set +m
   wait "$MR_VERIFY_SIDE_PID" || rc=$?
   MR_VERIFY_SIDE_PID=
-  [ "$rc" -eq 0 ] && [ -s "$1/result" ]
+  [ "$rc" -eq 0 ] && [ -s "$result_file" ]
 }
 
 # Stop a side still running, with its whole process tree, then remove the
 # scratch even when the reproduction left a directory without write or search
 # permission.
 mr_verify_cleanup() {
-  local ledger side
+  local ledger side identity
+  trap '' INT TERM HUP
   [ -n "${MR_VERIFY_WORK:-}" ] || return 0
   if [ -n "${MR_VERIFY_SIDE_PID:-}" ] && fm_pid_alive "$MR_VERIFY_SIDE_PID"; then
     ledger="$MR_VERIFY_WORK/stop.ledger"
-    if printf '%s\t%s\n' "$MR_VERIFY_SIDE_PID" "$(fm_pid_identity_line "$MR_VERIFY_SIDE_PID")" > "$ledger"; then
+    if identity=$(fm_pid_identity_line "$MR_VERIFY_SIDE_PID") &&
+      printf '%s\t%s\n' "$MR_VERIFY_SIDE_PID" "$identity" > "$ledger"; then
       fm_snapshot_descendants "$MR_VERIFY_SIDE_PID" "$ledger"
       fm_reap_ledger "$ledger" 1 || true
     fi
     wait "$MR_VERIFY_SIDE_PID" 2>/dev/null || true
   fi
-  for side in head base; do
-    mr_verify_stop_group "$MR_VERIFY_WORK/$side" || true
-  done
+  if [ -n "${MR_VERIFY_CTRL:-}" ]; then
+    for side in head base; do
+      mr_verify_stop_group "$MR_VERIFY_CTRL/$side.group" "$MR_VERIFY_CTRL/$side.children" 0 || true
+    done
+  fi
   if [ -d "$MR_VERIFY_WORK" ] && [ ! -L "$MR_VERIFY_WORK" ]; then
     chmod -R u+rwx "$MR_VERIFY_WORK" 2>/dev/null || true
   fi
-  rm -rf "$MR_VERIFY_WORK"
+  rm -rf -- "$MR_VERIFY_WORK"
 }
 
 mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
   local repo=$1 base_ref=$2 repro=$3 path=$4 out=$5 repo_root name commit head_result base_result result line repro_sha evidence
+  local work_phys out_phys out_id ctrl
   if [ -z "${FM_TASK_ID:-}" ] || ! fm_pr_task_id_valid "$FM_TASK_ID"; then
     mr_die 'verify-finding belongs in a background worker: it runs a reviewer-written reproduction, and FM_TASK_ID is not set'
   fi
@@ -2710,11 +2787,11 @@ mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
     *.test.sh) ;;
     *) mr_die "--path $path must be a tests/<name>.test.sh file the project test command runs" ;;
   esac
-  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE \
     || mr_die 'cannot isolate Git repository location variables'
   git --no-replace-objects -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || mr_die "--repo $repo is not a git repository"
   repo_root=$(git --no-replace-objects -C "$repo" rev-parse --show-toplevel 2>/dev/null) || repo_root=$repo
-  repo=$(cd "$repo_root" && pwd -P) || mr_die 'cannot resolve the repository root'
+  repo=$(cd -- "$repo_root" && pwd -P) || mr_die 'cannot resolve the repository root'
   [ "$(git --no-replace-objects -C "$repo" rev-parse --verify --quiet "$MR_HEAD^{commit}" 2>/dev/null)" = "$MR_HEAD" ] \
     || mr_die "the head commit $MR_HEAD is not in $repo; fetch it there first"
   if [ -z "$base_ref" ]; then
@@ -2730,42 +2807,64 @@ mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
       || mr_die "--path $path already exists at $commit; a reproduction may only add a new test file"
     mr_verify_path_free "$repo" "$commit" "$path"
   done
+  while [ "$out" != / ] && [ "${out%/}" != "$out" ]; do
+    out=${out%/}
+  done
   [ ! -L "$out" ] || mr_die "--out $out is a link; evidence goes to a real directory"
+  if [ -e "$out" ] && [ ! -d "$out" ]; then
+    mr_die "--out $out is not a directory; evidence goes to a real directory"
+  fi
   for evidence in result head.log base.log; do
     if [ -e "$out/$evidence" ] || [ -L "$out/$evidence" ]; then
       mr_die "--out $out already holds a reproduction result; evidence is never replaced"
     fi
   done
-  mkdir -p "$out" || mr_die "cannot create --out $out"
 
   # shellcheck source=bin/fm-wake-lib.sh
   . "$SCRIPT_DIR/fm-wake-lib.sh"
+  MR_VERIFY_OWN_PGID=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]') || MR_VERIFY_OWN_PGID=''
   MR_VERIFY_WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-verify-finding.XXXXXX") || mr_die 'cannot create a temporary directory'
   trap mr_verify_cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  MR_VERIFY_WORK=$(cd "$MR_VERIFY_WORK" && pwd -P) || mr_die 'cannot resolve the temporary directory'
+  work_phys=$(cd -- "$MR_VERIFY_WORK" && pwd -P) || mr_die 'cannot resolve the temporary directory'
+  MR_VERIFY_WORK=$work_phys
   mr_scratch_outside_repositories "$MR_VERIFY_WORK" \
     || mr_die 'temporary directory is inside a repository; use a TMPDIR outside repositories'
+  ctrl=$(mktemp -d "$MR_VERIFY_WORK/.ctrl.XXXXXX") || mr_die 'cannot prepare control state'
+  MR_VERIFY_CTRL=$ctrl
   mkdir "$MR_VERIFY_WORK/head" "$MR_VERIFY_WORK/base" || mr_die 'cannot prepare the snapshots'
-  # Read the caller's file once: both sides run this frozen copy, and the
-  # size limit and repro_sha256 describe exactly its bytes.
-  cp "$repro" "$MR_VERIFY_WORK/repro" && chmod 0400 "$MR_VERIFY_WORK/repro" \
+  # Read the caller's file once with a hard byte bound: both sides run this
+  # frozen copy, and the size limit and repro_sha256 describe exactly its bytes.
+  head -c 262145 -- "$repro" > "$MR_VERIFY_WORK/repro" \
+    || mr_die 'cannot freeze a copy of the reproduction'
+  chmod 0400 "$MR_VERIFY_WORK/repro" \
     || mr_die 'cannot freeze a copy of the reproduction'
   [ "$(mr_file_bytes "$MR_VERIFY_WORK/repro")" -le 262144 ] || mr_die '--repro is larger than 262144 bytes'
   repro_sha=$(mr_sha256 "$MR_VERIFY_WORK/repro") || mr_die 'cannot hash the reproduction'
   MR_VERIFY_REPRO="$MR_VERIFY_WORK/repro"
   MR_VERIFY_REPRO_SHA=$repro_sha
 
+  mkdir -p -- "$out" || mr_die "cannot create --out $out"
+  { [ -d "$out" ] && [ ! -L "$out" ]; } || mr_die "--out $out is a link; evidence goes to a real directory"
+  out_phys=$(cd -- "$out" && pwd -P) || mr_die "cannot resolve --out $out"
+  out_id=$(mr_path_id "$out_phys") || mr_die "cannot inspect --out $out"
+
   mr_snapshot "$repo" "$MR_HEAD" "$MR_VERIFY_WORK/head"
-  mr_verify_run_side "$MR_VERIFY_WORK/head" "$path" "$MR_VERIFY_WORK/head.log" || mr_die 'cannot run the reproduction at the head'
-  head_result=$(cat "$MR_VERIFY_WORK/head/result")
+  mr_verify_run_side "$MR_VERIFY_WORK/head" "$path" "$MR_VERIFY_WORK/head.log" \
+    "$ctrl/head.group" "$ctrl/head.children" "$ctrl/head.result" \
+    || mr_die 'cannot run the reproduction at the head'
+  head_result=$(cat -- "$ctrl/head.result") || mr_die 'cannot read the head reproduction result'
+  mr_verify_result_valid "$head_result" || mr_die 'invalid head reproduction result'
   base_result=skipped
   if [ "$head_result" = red ]; then
     mr_snapshot "$repo" "$MR_BASE" "$MR_VERIFY_WORK/base"
-    mr_verify_run_side "$MR_VERIFY_WORK/base" "$path" "$MR_VERIFY_WORK/base.log" || mr_die 'cannot run the reproduction at the merge base'
-    base_result=$(cat "$MR_VERIFY_WORK/base/result")
+    mr_verify_run_side "$MR_VERIFY_WORK/base" "$path" "$MR_VERIFY_WORK/base.log" \
+      "$ctrl/base.group" "$ctrl/base.children" "$ctrl/base.result" \
+      || mr_die 'cannot run the reproduction at the merge base'
+    base_result=$(cat -- "$ctrl/base.result") || mr_die 'cannot read the merge-base reproduction result'
+    mr_verify_result_valid "$base_result" || mr_die 'invalid merge-base reproduction result'
   fi
   case "$head_result:$base_result" in
     red:green) result=introduced ;;
@@ -2773,17 +2872,17 @@ mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
     *) result=no-evidence ;;
   esac
   line="verify-finding: $result head=$MR_HEAD head_result=$head_result base=$MR_BASE base_result=$base_result path=$path repro_sha256=$repro_sha"
-  # Publish logs before the result that marks completed evidence. noclobber
-  # opens each file with O_EXCL, so publication never replaces evidence a
-  # concurrent run wrote or follows a link placed while the reproduction ran.
-  { [ -d "$out" ] && [ ! -L "$out" ]; } || mr_die "--out $out is no longer a real directory"
-  ( set -C; cat "$MR_VERIFY_WORK/head.log" > "$out/head.log" ) 2>/dev/null \
+  # Publish logs before the result that marks completed evidence. Atomic link
+  # publication fails on any existing file, link, FIFO, or device without
+  # following destination links.
+  printf '%s\n' "$line" > "$ctrl/final.result" || mr_die 'cannot stage the result'
+  mr_verify_publish_file "$out_phys" "$out_id" head.log "$MR_VERIFY_WORK/head.log" \
     || mr_die "cannot record the head log in $out; evidence is never replaced"
   if [ "$base_result" != skipped ]; then
-    ( set -C; cat "$MR_VERIFY_WORK/base.log" > "$out/base.log" ) 2>/dev/null \
+    mr_verify_publish_file "$out_phys" "$out_id" base.log "$MR_VERIFY_WORK/base.log" \
       || mr_die "cannot record the merge-base log in $out; evidence is never replaced"
   fi
-  ( set -C; printf '%s\n' "$line" > "$out/result" ) 2>/dev/null \
+  mr_verify_publish_file "$out_phys" "$out_id" result "$ctrl/final.result" \
     || mr_die "cannot record the result in $out; evidence is never replaced"
   printf '%s\n' "$line"
 }
@@ -3004,10 +3103,8 @@ if [ "$MR_COMMAND" = verify-finding ]; then
   [ -n "$MR_ARG_REPRO" ] || mr_die 'verify-finding requires --repro <file>'
   [ -n "$MR_ARG_PATH" ] || mr_die 'verify-finding requires --path tests/<name>.test.sh'
   [ -n "$MR_ARG_OUT" ] || mr_die 'verify-finding requires --out <dir> for the evidence'
-  case "$MR_VERIFY_TIMEOUT" in
-    '' | *[!0-9]*) mr_die '--timeout must be 1 to 3600 seconds' ;;
-  esac
-  MR_VERIFY_TIMEOUT=$((10#$MR_VERIFY_TIMEOUT))
+  MR_VERIFY_TIMEOUT=$(mr_parse_uint_bounded "$MR_VERIFY_TIMEOUT" 4) \
+    || mr_die '--timeout must be 1 to 3600 seconds'
   { [ "$MR_VERIFY_TIMEOUT" -ge 1 ] && [ "$MR_VERIFY_TIMEOUT" -le 3600 ]; } || mr_die '--timeout must be 1 to 3600 seconds'
   mr_verify_finding "$MR_ARG_REPO" "$MR_ARG_BASE" "$MR_ARG_REPRO" "$MR_ARG_PATH" "$MR_ARG_OUT"
   exit $?
