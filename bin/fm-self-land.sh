@@ -214,6 +214,8 @@ bin/fm-self-land.sh
 bin/fm-pr-merge.sh
 bin/fm-pr-check.sh
 bin/fm-pr-poll.sh
+bin/fm-merge-gate.sh
+bin/fm-merge-gate-preconditions.sh
 bin/fm-merge-local.sh
 bin/fm-merge-review.sh
 bin/fm-review-diff.sh

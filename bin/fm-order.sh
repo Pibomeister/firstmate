@@ -66,6 +66,12 @@
 #   skip, done, parked, escalated, escalate-failed.
 # Delivery counts, the last delivery time, and the escalation marker are read
 # from this log, so they survive any restart.
+# When config/board has the exact line dispatch-record=on, each send also
+# writes one dispatch record on the shared board, keyed by the order id
+# (bin/fm-dispatch-record.sh). A retry of the same open order replays that
+# record. ack and finish update it. A parked finish leaves that record live
+# with parked=1; it never maps to board failed. Absent that key, or any
+# other value, send, ack, and finish are unchanged.
 #
 # IDEMPOTENCY. `send` of a body whose sha256 matches an open (pending or
 # acked) order of the same kind prints `replay <id>` and creates nothing, so a
@@ -227,6 +233,28 @@ log_event() {  # <id> <event> <sha8> [detail]
   detail=$(printf '%s' "$detail" | tr '\t\n\r' '   ')
   mkdir -p "$ORDERS"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(now_iso)" "$(now_epoch)" "$1" "$2" "$3" "$detail" >>"$LOG"
+}
+
+# Write a board dispatch record when config/board has dispatch-record=on.
+# Report a failure; never invent a local record and never change the order
+# result. rc 3 means a stale reply was written; 124 is a per-call bound;
+# anything else is not written. Each board call is bounded inside
+# fm-dispatch-record.sh.
+board_dispatch() {
+  local rc=0
+  # shellcheck source=bin/fm-board-lib.sh
+  command -v fm_board_dispatch_record_on >/dev/null 2>&1 \
+    || . "$SELF_DIR/fm-board-lib.sh"
+  fm_board_dispatch_record_on || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+    bash "$SELF_DIR/fm-dispatch-record.sh" "$@" >/dev/null || rc=$?
+  case "$rc" in
+    0) ;;
+    3) printf 'fm-order: dispatch record stale reply was written on the board\n' >&2 ;;
+    124|137) printf 'fm-order: dispatch record timed out on the board\n' >&2 ;;
+    *) printf 'fm-order: dispatch record was not written on the board\n' >&2 ;;
+  esac
+  return 0
 }
 
 # Print the state directory name holding <id>, or return 1.
@@ -446,7 +474,7 @@ deliver() {  # <id> <event> <outcome>
 # ---------------------------------------------------------------- send
 
 cmd_send() {
-  local from=unknown kind=order bodyf sha sha8 id reserved existing state
+  local from=unknown kind=order bodyf sha sha8 id reserved existing state send_rc
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --from) [ "$#" -ge 2 ] || usage_die "send: --from needs a value"; from=$2; shift 2 ;;
@@ -478,8 +506,10 @@ cmd_send() {
       write_order "$ORDERS/pending" "$id" "$sha" "$from" "$kind" "$bodyf"
       rm -f "$bodyf"
       log_event "$id" sent "$sha8" "from=$from kind=$kind"
-      deliver "$id" delivered queued
-      return $?
+      send_rc=0
+      deliver "$id" delivered queued || send_rc=$?
+      board_dispatch send --dispatch-id "$id" --task captain --target captain
+      return "$send_rc"
     fi
     rm -f "$SHA_DIR/id-$id"
     existing=$(head -n 1 "$reserved" 2>/dev/null || true)
@@ -492,9 +522,12 @@ cmd_send() {
             # No delivery of this order ever appended its wake (the first
             # send exited 3): re-deliver the same file, so the retry repairs
             # the lost wake instead of reporting success over nothing.
-            deliver "$existing" resent replay
-            return $?
+            send_rc=0
+            deliver "$existing" resent replay || send_rc=$?
+            board_dispatch send --dispatch-id "$existing" --task captain --target captain
+            return "$send_rc"
           fi
+          board_dispatch send --dispatch-id "$existing" --task captain --target captain
           printf 'replay %s\n  kind=%s state=%s (the same %s is already open; nothing new was created)\n' \
             "$existing" "$kind" "$state" "$kind"
           return 0
@@ -506,8 +539,10 @@ cmd_send() {
       write_order "$ORDERS/pending" "$existing" "$sha" "$from" "$kind" "$bodyf"
       rm -f "$bodyf"
       log_event "$existing" sent "$sha8" "from=$from kind=$kind recovered-reservation"
-      deliver "$existing" delivered queued
-      return $?
+      send_rc=0
+      deliver "$existing" delivered queued || send_rc=$?
+      board_dispatch send --dispatch-id "$existing" --task captain --target captain
+      return "$send_rc"
     fi
     # A finished order left its reservation behind: the same text sent again is a new order.
     rm -f "$reserved"
@@ -617,6 +652,7 @@ cmd_ack() {
     order_body "$file"
     printf -- '--\n'
     holds_against "$id"
+    board_dispatch ack --dispatch-id "$id"
     if [ "$kind" = hold ]; then
       printf 'This hold stays in force until lifted: bin/fm-order.sh finish %s done|parked <outcome>\n' "$id"
     else
@@ -672,6 +708,11 @@ cmd_finish() {
     rm -f "$reserved"
   fi
   log_event "$id" "$result" "${id##*-}" "$(printf '%s' "$outcome" | head -c 200)"
+  if [ "$result" = "done" ]; then
+    board_dispatch complete --dispatch-id "$id" --outcome "$outcome"
+  else
+    board_dispatch park --dispatch-id "$id" --outcome "parked: $outcome"
+  fi
   printf '%s %s\n' "$result" "$id"
 }
 

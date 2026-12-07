@@ -86,6 +86,8 @@
 #                       unknown, and always unknown while a state or config directory
 #                       override is in use; no window size is ever assumed
 #   tasks[]           one row per snapshot task id, sorted by id
+#                     Local reads preserve the exact worktree pathname.
+#                     A NUL in the pathname leaves the task unread.
 #     id
 #     terminal          {backend, target, exists} from snapshot endpoint
 #                       (a remote task's worktree path names its own host, so it
@@ -93,6 +95,8 @@
 #                       last_commit, last_push and no_mistakes_run are unknown)
 #     session           {id} from the worktree's one Claude transcript written since
 #                       the spawn_gen epoch; unknown with no such transcript or epoch,
+#                       or when the path contains control characters that make the
+#                       Claude directory slug unsafe for transcript attribution,
 #                       and "ambiguous transcript" when more than one qualifies, which
 #                       also blanks last_turn and used_tokens; context_left.remaining
 #                       and a terminal last_output_time stay, and last_output_time
@@ -413,14 +417,14 @@ heartbeat_transcript_metrics() {  # <transcript>
   tail -n 400 "$transcript" 2>/dev/null | jq -Rrs '
     (rtrimstr("\n") | split("\n")) as $lines
     | ($lines[-200:] | map(try fromjson catch empty | select(type == "object")
-        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp | type) == "string") and (.timestamp != ""))
+        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp | type) == "string") and (.timestamp != "") and ((.timestamp | test("[[:cntrl:]]")) | not))
         | .timestamp) | last // "") as $ts
     | ($ts | if . == "" then ""
         else ((sub("\\.[^Z]*Z$"; "Z") | (try fromdateiso8601 catch "")) | tostring) end) as $epoch
     | ($lines | map(try fromjson catch empty | select(type == "object")
         | if .type? == "system" and .subtype? == "compact_boundary" then ""
           elif .type? == "assistant" and (.message | type) == "object" and (.message.usage | type) == "object" then
-            ((.message.usage.input_tokens // 0) + (.message.usage.cache_read_input_tokens // 0) + (.message.usage.cache_creation_input_tokens // 0) | tostring)
+            (try (((.message.usage.input_tokens // 0) + (.message.usage.cache_read_input_tokens // 0) + (.message.usage.cache_creation_input_tokens // 0)) | floor | tostring) catch empty)
           else empty end) | last // "") as $tok
     | "\($ts)\u001f\($epoch)\u001f\($tok)"
   ' 2>/dev/null
@@ -471,12 +475,14 @@ heartbeat_tmux_composer_and_context() {  # <target> [expected-label]
   if [ -z "$pane" ]; then
     pane=$(fm_backend_capture tmux "$target" 5 ${label:+"$label"} 2>/dev/null) || pane=''
   fi
-  case "$pane" in
-    *"until auto-compact"*)
-      plain=$(printf '%s\n' "$pane" | fm_composer_strip_ansi)
-      percent=$(printf '%s\n' "$plain" | awk 'NF' | tail -n 5 | fm_context_footer_percent_from_text || true)
-      ;;
-  esac
+  if [ -n "$pane" ]; then
+    plain=$(printf '%s\n' "$pane" | fm_composer_strip_ansi)
+    case "$plain" in
+      *"until auto-compact"*)
+        percent=$(printf '%s\n' "$plain" | awk 'NF' | tail -n 5 | fm_context_footer_percent_from_text || true)
+        ;;
+    esac
+  fi
   printf '%s\t%s\n' "${verdict:-unknown}" "$percent"
 }
 
@@ -704,8 +710,9 @@ heartbeat_spawn_epoch_into() {  # <out-var> <spawn-gen>
 # session in the same directory and must not be attributed to this mate.
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_worktree_transcript_info() {  # <worktree> <spawn-gen> -> "<mtime>\t<path>"
-  local LC_ALL=C slug dir file m found='' found_m=0 spawn_epoch='' count=0
-  local files=()
+  local LC_ALL=C slug dir file m found='' found_m=0 spawn_epoch='' count=0 idx=0
+  local files=() mtimes=()
+  [[ "$1" != *[[:cntrl:]]* ]] || return 1
   heartbeat_spawn_epoch_into spawn_epoch "$2" || return 1
   slug=${1//[^A-Za-z0-9]/-}
   dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug"
@@ -716,21 +723,31 @@ heartbeat_worktree_transcript_info() {  # <worktree> <spawn-gen> -> "<mtime>\t<p
   done
   [ "${#files[@]}" -gt 0 ] || return 1
   if [ "$_HB_STAT_FLAVOR" = gnu ]; then
-    while IFS=$'\t' read -r m file; do
-      case "$m" in ''|*[!0-9]*) continue ;; esac
-      [ "$m" -ge "$spawn_epoch" ] || continue
-      count=$((count + 1))
-      found=$file
-      found_m=$m
-    done < <(stat -c $'%Y\t%n' -- "${files[@]}" 2>/dev/null)
+    while IFS= read -r m; do
+      mtimes+=("$m")
+    done < <(stat -c '%Y' -- "${files[@]}" 2>/dev/null)
   else
-    while IFS=$'\t' read -r m file; do
+    while IFS= read -r m; do
+      mtimes+=("$m")
+    done < <(stat -f '%m' -- "${files[@]}" 2>/dev/null)
+  fi
+  if [ "${#mtimes[@]}" -eq "${#files[@]}" ]; then
+    for idx in "${!files[@]}"; do
+      m=${mtimes[$idx]}
       case "$m" in ''|*[!0-9]*) continue ;; esac
+      [ "$m" -ge "$spawn_epoch" ] || continue
+      count=$((count + 1))
+      found=${files[$idx]}
+      found_m=$m
+    done
+  else
+    for file in "${files[@]}"; do
+      m=$(file_mtime "$file") || continue
       [ "$m" -ge "$spawn_epoch" ] || continue
       count=$((count + 1))
       found=$file
       found_m=$m
-    done < <(stat -f $'%m\t%N' -- "${files[@]}" 2>/dev/null)
+    done
   fi
   [ "$count" -gt 1 ] && return 2
   [ -n "$found" ] || return 1
@@ -975,28 +992,21 @@ heartbeat_select_run() {  # <id> <worktree> <branch> <reason the worktree branch
   printf '%s\n' "$run_id"
 }
 
-heartbeat_task_row_into() {  # <out-var> <x1f-extracted-task-fields-line> [batched]
-  local __htr_out_var=$1
+heartbeat_task_row_into() {  # <out-var> <is_batched> <15 base fields...> [19 batched fields...]
+  local __htr_out_var=$1 is_batched=${2:-0}
   local wt_branch wt_branch_rc branch_problem
-  local task_fields=$2 is_batched=${3:-0} id wt branch backend target exists remote harness spawn_gen kind snapshot_run='' transcript=
-  local terminal_json stage_json pr_head_json open_decisions_json
-  local _b_tr_status='' _b_tr_path='' _b_tr_mtime='' _b_tr_ts='' _b_tr_ep='' _b_tr_tok=''
-  local _b_hash_m='' _b_inbox='' _b_git_br='' _b_git_rc='' _b_git_sha='' _b_push_ref='' _b_push_sha=''
-  local _b_pane_file='' _b_pane_cy='' _b_pane_tty='' _b_pane_cmd='' _b_pane_pct='' _b_pane_to='' _b_end=''
+  local id=$3 wt=$4 branch=$5 backend=$6 target=$7 exists=$8 remote=$9 harness=${10} spawn_gen=${11}
+  local kind=${12} snapshot_run=${13} terminal_json=${14} stage_json=${15} pr_head_json=${16} open_decisions_json=${17}
+  local transcript=
+  local _b_tr_status=${18:-} _b_tr_path=${19:-} _b_tr_mtime=${20:-} _b_tr_ts=${21:-} _b_tr_ep=${22:-} _b_tr_tok=${23:-}
+  local _b_hash_m=${24:-} _b_inbox=${25:-} _b_git_br=${26:-} _b_git_rc=${27:-} _b_git_sha=${28:-} _b_push_ref=${29:-} _b_push_sha=${30:-}
+  local _b_pane_file=${31:-} _b_pane_cy=${32:-} _b_pane_tty=${33:-} _b_pane_cmd=${34:-} _b_pane_pct=${35:-} _b_pane_to=${36:-}
   local transcript_rc=0 ambiguous_transcript='' no_worktree='no worktree'
   local turn_json='' context_json='' output_json=''
   local pane_backend='' pane_target='' pane_label=''
   local session='' composer=unknown last_commit='' last_push='' nm_json='' sha='' tbase='' br_json=''
   local _tt_metrics='' _tt_ts='' _tt_epoch='' _tt_tok='' _tt_preloaded=''
   local _htr_j1='' _htr_j2='' _htr_id_j='' _htr_comp_j=''
-  if [ "$is_batched" = 1 ]; then
-    IFS=$'\x1f' read -r id wt branch backend target exists remote harness spawn_gen kind snapshot_run terminal_json stage_json pr_head_json open_decisions_json \
-      _b_tr_status _b_tr_path _b_tr_mtime _b_tr_ts _b_tr_ep _b_tr_tok \
-      _b_hash_m _b_inbox _b_git_br _b_git_rc _b_git_sha _b_push_ref _b_push_sha \
-      _b_pane_file _b_pane_cy _b_pane_tty _b_pane_cmd _b_pane_pct _b_pane_to _b_end <<< "$task_fields"
-  else
-    IFS=$'\x1f' read -r id wt branch backend target exists remote harness spawn_gen kind snapshot_run terminal_json stage_json pr_head_json open_decisions_json <<< "$task_fields"
-  fi
   [ -n "$id" ] || return 1
   if [ -n "$remote" ]; then
     wt=
@@ -1170,24 +1180,88 @@ heartbeat_task_row_into() {  # <out-var> <x1f-extracted-task-fields-line> [batch
 }
 
 heartbeat_preload_nm_batch() {
-  local batch_in='' id wt branch _b _t _e remote _rest db_path fields_file="$HEARTBEAT_WORK/task-fields"
+  local batch_in='' valid id wt branch _b _t _e remote _h _sg _k _sr _tj _sj _pj _dj db_path
+  local _x1 _x2 _x3 _x4 _x5 _x6 _x7 _x8 _x9 _x10 _x11 _x12 _x13 _x14 _x15 _x16 _x17 _x18 _x19 _x20
+  local use_batch=0 fields_file="$HEARTBEAT_WORK/task-fields"
   HEARTBEAT_NM_BATCH_DIR=""
   [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
   fm_nm_snapshot_ttl_positive || return 0
   [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
   [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
-  if [ -n "${HEARTBEAT_BATCH_DIR:-}" ] && [ -f "$HEARTBEAT_BATCH_DIR/tasks.tsv" ]; then
-    fields_file="$HEARTBEAT_BATCH_DIR/tasks.tsv"
+  if [ -n "${HEARTBEAT_BATCH_DIR:-}" ] && [ -f "$HEARTBEAT_BATCH_DIR/tasks.nul" ]; then
+    use_batch=1
+    fields_file="$HEARTBEAT_BATCH_DIR/tasks.nul"
   fi
   [ -f "$fields_file" ] || return 0
   HEARTBEAT_NM_BATCH_DIR="$HEARTBEAT_WORK/nm-batch"
-  while IFS=$'\x1f' read -r id wt branch _b _t _e remote _rest; do
+  while IFS='' read -r -d '' valid &&
+    IFS='' read -r -d '' id &&
+    IFS='' read -r -d '' wt &&
+    IFS='' read -r -d '' branch &&
+    IFS='' read -r -d '' _b &&
+    IFS='' read -r -d '' _t &&
+    IFS='' read -r -d '' _e &&
+    IFS='' read -r -d '' remote &&
+    IFS='' read -r -d '' _h &&
+    IFS='' read -r -d '' _sg &&
+    IFS='' read -r -d '' _k &&
+    IFS='' read -r -d '' _sr &&
+    IFS='' read -r -d '' _tj &&
+    IFS='' read -r -d '' _sj &&
+    IFS='' read -r -d '' _pj &&
+    IFS='' read -r -d '' _dj; do
+    if [ "$use_batch" = 1 ]; then
+      IFS='' read -r -d '' _x1 &&
+        IFS='' read -r -d '' _x2 &&
+        IFS='' read -r -d '' _x3 &&
+        IFS='' read -r -d '' _x4 &&
+        IFS='' read -r -d '' _x5 &&
+        IFS='' read -r -d '' _x6 &&
+        IFS='' read -r -d '' _x7 &&
+        IFS='' read -r -d '' _x8 &&
+        IFS='' read -r -d '' _x9 &&
+        IFS='' read -r -d '' _x10 &&
+        IFS='' read -r -d '' _x11 &&
+        IFS='' read -r -d '' _x12 &&
+        IFS='' read -r -d '' _x13 &&
+        IFS='' read -r -d '' _x14 &&
+        IFS='' read -r -d '' _x15 &&
+        IFS='' read -r -d '' _x16 &&
+        IFS='' read -r -d '' _x17 &&
+        IFS='' read -r -d '' _x18 &&
+        IFS='' read -r -d '' _x19 &&
+        IFS='' read -r -d '' _x20 || break
+    fi
     [ "$SECONDS" -lt "$FM_HEARTBEAT_DEADLINE" ] || return 0
+    [ "$valid" = 1 ] || continue
     if [ -n "$id" ] && [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
-      if [ -f "$HEARTBEAT_NM_BATCH_DIR/$id.ok" ]; then
-        continue
+      # Restrict batch keys and skip paths/branches with tabs or newlines.
+      case "$id" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+      case "$wt$branch" in
+        *$'\t'* | *$'\n'* | *$'\r'*) continue ;;
+      esac
+      if [ -f "$HEARTBEAT_NM_BATCH_DIR/$id.ok" ] && [ ! -L "$HEARTBEAT_NM_BATCH_DIR/$id.ok" ] \
+        && [ -f "$HEARTBEAT_NM_BATCH_DIR/$id.meta" ] && [ ! -L "$HEARTBEAT_NM_BATCH_DIR/$id.meta" ]; then
+        local _p_wt='' _p_br='' _p_db='' _p_lim='' _p_at='' _p_now _p_ttl _p_age
+        IFS=$'\t' read -r _p_wt _p_br _p_db _p_lim _p_at < "$HEARTBEAT_NM_BATCH_DIR/$id.meta" || true
+        case "$_p_at" in
+          ''|*[!0-9]*) ;;
+          *)
+            _p_now=${EPOCHSECONDS:-$(date +%s)}
+            _p_ttl=${FM_NM_SNAPSHOT_TTL:-15}
+            _p_ttl=${_p_ttl%%.*}
+            case "$_p_ttl" in ''|*[!0-9]*) _p_ttl=0 ;; esac
+            _p_age=$(( _p_now - 10#$_p_at ))
+            if [ "$_p_age" -ge -60 ] && [ "$_p_age" -le "$_p_ttl" ]; then
+              continue
+            fi
+            ;;
+        esac
       fi
       db_path=$(fm_nm_state_db "$wt")
+      case "$db_path" in
+        *$'\t'* | *$'\n'* | *$'\r'*) continue ;;
+      esac
       if [ -f "$db_path" ] && [ -r "$db_path" ]; then
         batch_in="${batch_in}${id}	${wt}	${branch}	${db_path}	50
 "
@@ -1199,15 +1273,32 @@ heartbeat_preload_nm_batch() {
 }
 
 heartbeat_collect_tasks() {
-  local line row use_batch=0 fields_file="$HEARTBEAT_WORK/task-fields"
-  if [ -n "${HEARTBEAT_BATCH_DIR:-}" ] && [ -f "$HEARTBEAT_BATCH_DIR/tasks.tsv" ]; then
+  local valid id wt branch backend target exists remote harness spawn_gen kind snapshot_run
+  local terminal_json stage_json pr_head_json open_decisions_json row use_batch=0 fields_file="$HEARTBEAT_WORK/task-fields"
+  local _b_tr_status='' _b_tr_path='' _b_tr_mtime='' _b_tr_ts='' _b_tr_ep='' _b_tr_tok=''
+  local _b_hash_m='' _b_inbox='' _b_git_br='' _b_git_rc='' _b_git_sha='' _b_push_ref='' _b_push_sha=''
+  local _b_pane_file='' _b_pane_cy='' _b_pane_tty='' _b_pane_cmd='' _b_pane_pct='' _b_pane_to='' _b_end=''
+  if [ -n "${HEARTBEAT_BATCH_DIR:-}" ] && [ -f "$HEARTBEAT_BATCH_DIR/tasks.nul" ]; then
     use_batch=1
-    fields_file="$HEARTBEAT_BATCH_DIR/tasks.tsv"
+    fields_file="$HEARTBEAT_BATCH_DIR/tasks.nul"
     [ ! -f "$HEARTBEAT_BATCH_DIR/git-heads.tsv" ] || FM_GIT_PRELOAD_FILE="$HEARTBEAT_BATCH_DIR/git-heads.tsv"
     fm_backend_source tmux >/dev/null 2>&1 || true
   else
-    jq -r '
+    jq -j '
       def u(r): {unknown:true,reason:r};
+      # The run crew-state already selected for this task in the snapshot pass: the
+      # `run: <id>` field its run-step detail ends with, or that ends just before
+      # the `pr=<url>` field of a terminal reading (bin/fm-crew-state.sh owns that detail
+      # contract). Only a run-step reading counts, because its detail is composed
+      # entirely by crew-state; status-log notes are worker prose. Returns
+      # an empty string when the snapshot names no selected run.
+      def selected_run:
+        if .current_state.source == "run-step" and (.current_state.detail | type) == "string" then
+          (.current_state.detail | split(" · ")
+            | if length > 1 and (last | startswith("pr=")) then .[:-1] else . end
+            | last // "")
+          | if test("^run: [0-9A-Za-z]+$") then sub("^run: "; "") | sub("\n+$"; "") else "" end
+        else "" end;
       .tasks[]? | [
         (.id // ""),
         (.paths.worktree.path // ""),
@@ -1219,12 +1310,7 @@ heartbeat_collect_tasks() {
         (.harness // ""),
         (.spawn_gen // ""),
         (.kind // ""),
-        (if .current_state.source == "run-step" then
-          ((.current_state.detail // "") | split(" · ")
-            | if length > 1 and (last | startswith("pr=")) then .[:-1] else . end
-            | last // "")
-          | if test("^run: [0-9A-Za-z]+$") then sub("^run: "; "") else "" end
-        else "" end),
+        selected_run,
         ({
           backend:(.backend // u("no backend recorded")),
           target:(.endpoint.target // u("no endpoint recorded")),
@@ -1233,18 +1319,72 @@ heartbeat_collect_tasks() {
         ({state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null)} | tojson),
         ((.pr.head // (if .pr.url then u("PR head not recorded") else null end)) | tojson),
         ((.hints.open_decisions // u("open decisions not read")) | tojson)
-      ] | map(gsub("[\r\n\t\u001f]"; " ")) | join("\u001f")
+      ] | map(tostring)
+        | if any(.[]; index("\u0000") != null) then
+            (["0", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""] | map(. + "\u0000") | add)
+          else
+            (["1"] + . | map(. + "\u0000") | add)
+          end
     ' "$SNAPSHOT_FILE" > "$fields_file" 2>/dev/null || return 0
   fi
   heartbeat_preload_nm_batch
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
+  while IFS='' read -r -d '' valid &&
+    IFS='' read -r -d '' id &&
+    IFS='' read -r -d '' wt &&
+    IFS='' read -r -d '' branch &&
+    IFS='' read -r -d '' backend &&
+    IFS='' read -r -d '' target &&
+    IFS='' read -r -d '' exists &&
+    IFS='' read -r -d '' remote &&
+    IFS='' read -r -d '' harness &&
+    IFS='' read -r -d '' spawn_gen &&
+    IFS='' read -r -d '' kind &&
+    IFS='' read -r -d '' snapshot_run &&
+    IFS='' read -r -d '' terminal_json &&
+    IFS='' read -r -d '' stage_json &&
+    IFS='' read -r -d '' pr_head_json &&
+    IFS='' read -r -d '' open_decisions_json; do
+    if [ "$use_batch" = 1 ]; then
+      IFS='' read -r -d '' _b_tr_status &&
+        IFS='' read -r -d '' _b_tr_path &&
+        IFS='' read -r -d '' _b_tr_mtime &&
+        IFS='' read -r -d '' _b_tr_ts &&
+        IFS='' read -r -d '' _b_tr_ep &&
+        IFS='' read -r -d '' _b_tr_tok &&
+        IFS='' read -r -d '' _b_hash_m &&
+        IFS='' read -r -d '' _b_inbox &&
+        IFS='' read -r -d '' _b_git_br &&
+        IFS='' read -r -d '' _b_git_rc &&
+        IFS='' read -r -d '' _b_git_sha &&
+        IFS='' read -r -d '' _b_push_ref &&
+        IFS='' read -r -d '' _b_push_sha &&
+        IFS='' read -r -d '' _b_pane_file &&
+        IFS='' read -r -d '' _b_pane_cy &&
+        IFS='' read -r -d '' _b_pane_tty &&
+        IFS='' read -r -d '' _b_pane_cmd &&
+        IFS='' read -r -d '' _b_pane_pct &&
+        IFS='' read -r -d '' _b_pane_to &&
+        IFS='' read -r -d '' _b_end || break
+    fi
     if [ "$SECONDS" -ge "$FM_HEARTBEAT_DEADLINE" ]; then
       heartbeat_note_failure "deadline of ${FM_HEARTBEAT_DEADLINE}s hit before every task was read"
       return 0
     fi
+    if [ "$valid" != 1 ]; then
+      heartbeat_note_failure "a task row could not be assembled"
+      continue
+    fi
     row=''
-    if heartbeat_task_row_into row "$line" "$use_batch" </dev/null; then
+    if [ "$use_batch" = 1 ]; then
+      if heartbeat_task_row_into row 1 "$id" "$wt" "$branch" "$backend" "$target" "$exists" "$remote" "$harness" "$spawn_gen" "$kind" "$snapshot_run" "$terminal_json" "$stage_json" "$pr_head_json" "$open_decisions_json" \
+        "$_b_tr_status" "$_b_tr_path" "$_b_tr_mtime" "$_b_tr_ts" "$_b_tr_ep" "$_b_tr_tok" \
+        "$_b_hash_m" "$_b_inbox" "$_b_git_br" "$_b_git_rc" "$_b_git_sha" "$_b_push_ref" "$_b_push_sha" \
+        "$_b_pane_file" "$_b_pane_cy" "$_b_pane_tty" "$_b_pane_cmd" "$_b_pane_pct" "$_b_pane_to" </dev/null; then
+        printf '%s\n' "$row" >> "$HEARTBEAT_WORK/rows"
+      else
+        heartbeat_note_failure "a task row could not be assembled"
+      fi
+    elif heartbeat_task_row_into row 0 "$id" "$wt" "$branch" "$backend" "$target" "$exists" "$remote" "$harness" "$spawn_gen" "$kind" "$snapshot_run" "$terminal_json" "$stage_json" "$pr_head_json" "$open_decisions_json" </dev/null; then
       printf '%s\n' "$row" >> "$HEARTBEAT_WORK/rows"
     else
       heartbeat_note_failure "a task row could not be assembled"

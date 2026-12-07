@@ -24,7 +24,7 @@ mkdir -p "$STATE"
 # deliberately minimal recovery fixtures and remote installations.
 # Load the classifier only when a status presentation helper is actually used.
 _fm_wake_require_classify() {
-  command -v status_observed_signature >/dev/null 2>&1 && return 0
+  declare -F status_observed_signature >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-classify-lib.sh
   . "$FM_WAKE_LIB_DIR/fm-classify-lib.sh"
 }
@@ -32,7 +32,7 @@ _fm_wake_require_classify() {
 # Load the bounded-execution owner only for callers that use the presentation
 # lock deadline. Most wake-library consumers need no timeout machinery.
 _fm_wake_require_timeout() {
-  command -v fm_run_timed >/dev/null 2>&1 && return 0
+  declare -F fm_run_timed >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$FM_WAKE_LIB_DIR/fm-timeout-lib.sh"
 }
@@ -41,7 +41,7 @@ _fm_wake_require_timeout() {
 # which read the trusted session id beside state/.lock. Sourcing it eagerly
 # would pull harness identity machinery into every wake-library consumer.
 _fm_wake_require_session_lock() {
-  command -v fm_session_lock_recorded_session_id >/dev/null 2>&1 && return 0
+  declare -F fm_session_lock_recorded_session_id >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-session-lock-lib.sh
   . "$FM_WAKE_LIB_DIR/fm-session-lock-lib.sh"
 }
@@ -82,7 +82,7 @@ fm_pid_alive() {
 _fm_proc_starttime_to() {  # <output-variable> <proc-root> <pid>
   local _fm_pst_line _fm_pst_value
   local -a _fm_pst_fields
-  _fm_pst_line=$(cat "$2/$3/stat" 2>/dev/null) || return 1
+  IFS= read -r _fm_pst_line < "$2/$3/stat" 2>/dev/null || return 1
   # After the final comm delimiter, array index 19 is proc stat field 22.
   read -r -a _fm_pst_fields <<< "${_fm_pst_line##*)}"
   [ "${#_fm_pst_fields[@]}" -ge 20 ] || return 1
@@ -469,7 +469,7 @@ fm_extension_pair_owns_supervision() {  # <state> <extension-dir> <source:marker
   # home's verdict stays exactly the local liveness test below.
   case "$session_pid" in
     win:*)
-      if ! command -v fm_harness_pid_alive >/dev/null 2>&1; then
+      if ! declare -F fm_harness_pid_alive >/dev/null 2>&1; then
         # An analysis boundary, as in fm-lease-lib.sh: the session-lock library
         # is linted in its own right, and following it here would re-analyze it
         # for every consumer of this widely sourced library.
@@ -660,7 +660,7 @@ fm_lock_prepare_owner() {
   local ownerdir=$1 mypid back
   fm_current_pid mypid || return 1
   printf '%s\n' "$mypid" > "$ownerdir/pid" 2>/dev/null || return 1
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
+  IFS= read -r back < "$ownerdir/pid" 2>/dev/null || back=''
   [ "$back" = "$mypid" ] || return 1
   if [ "$_FM_LOCK_SELF_START_PID" != "$mypid" ]; then
     _FM_LOCK_SELF_START=$(fm_pid_start_time "$mypid" 2>/dev/null || true)
@@ -775,7 +775,7 @@ fm_lock_claim() {
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
+  IFS= read -r back < "$ownerdir/pid" 2>/dev/null || back=''
   if [ "$back" != "$mypid" ]; then
     fm_lock_discard_owner "$ownerdir"
     return 1
@@ -818,6 +818,9 @@ fm_lock_wait_pending_mutation() {
 fm_lock_try_create() {
   local lockdir=$1 allowed_steal_owner=${2:-} ownerdir
   FM_LOCK_OWNER_DIR=
+  if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
+    return 1
+  fi
   ownerdir=$(fm_lock_owner_dir "$lockdir") || return 1
   if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
     fm_lock_discard_owner "$ownerdir"
@@ -1091,6 +1094,9 @@ fm_recovery_marker_snapshot() {
   local marker=$1 lock
   FM_RECOVERY_MARKER_TOKEN=
   lock="${marker}.lock"
+  if [ ! -e "$marker" ] && [ ! -L "$marker" ] && [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+    return 0
+  fi
   fm_state_lock_acquire "$lock" || return $?
   fm_recovery_marker_read "$marker" || true
   fm_lock_release "$lock"
@@ -1178,6 +1184,7 @@ fm_recovery_lock_wait() {  # <lockdir> <bound-seconds>
 _fm_recovery_marker_arm_check() {
   local marker=$1 bound=${2:-} lock line quarantine
   FM_RECOVERY_MARKER_ACTION='none'
+  # shellcheck disable=SC2034 # Retained for sourcing callers inspecting arm-check state.
   FM_RECOVERY_MARKER_QUEUED=0
   lock="${marker}.lock"
   fm_wake_queue_lock_acquire || return $?
@@ -1906,12 +1913,15 @@ fm_watcher_stalled() {
 # arm, the watcher's stalled-holder eviction, the away daemon). A no-op unless
 # <pid> is alive and still answers to <identity>; an empty <identity> is only
 # for the caller's own unreaped child, whose pid cannot be recycled. The
-# descendants are snapshotted by parent links with their identities, so a
-# helper a bounded runner moved into its own process group is still reached;
+# descendants are snapshotted by parent links with their identities. The root's
+# verified identity is retained and checked again after the snapshot, before
+# any signals: otherwise a recycled root could admit unrelated descendants.
+# A helper a bounded runner moved into its own process group is still reached;
 # each is TERMed only while it still answers to its snapshotted identity, and
 # KILLed after the grace if it does. No process group is ever signalled, so a
 # backend server a descendant started (it reparents away at once) is never hit.
-# Returns 0 when nothing snapshotted survives.
+# Returns 0 when the root is gone or fails identity verification (no signals),
+# or no verified snapshotted process survives.
 fm_watcher_stop_tree() {  # <pid> <identity> <grace-seconds>
   local pid=$1 identity=$2 grace=${3:-5} ledger rc=0 line spid sidentity
   fm_pid_alive "$pid" || return 0
@@ -1919,8 +1929,17 @@ fm_watcher_stop_tree() {  # <pid> <identity> <grace-seconds>
     return 0
   fi
   ledger=$(mktemp "${TMPDIR:-/tmp}/fm-stop-tree.XXXXXX") || return 1
-  printf '%s\t%s\n' "$pid" "$(fm_pid_identity_line "$pid")" > "$ledger"
+  if [ -z "$identity" ]; then
+    identity=$(fm_pid_identity "$pid" 2>/dev/null) || { rm -f "$ledger"; return 1; }
+  fi
+  [ -n "$identity" ] || { rm -f "$ledger"; return 1; }
+  identity=$(printf '%s\n' "$identity" | tr '\t\n' '  ' | sed 's/ *$//')
+  printf '%s\t%s\n' "$pid" "$identity" > "$ledger"
   fm_snapshot_descendants "$pid" "$ledger"
+  if [ "$(fm_pid_identity_line "$pid")" != "$identity" ]; then
+    rm -f "$ledger" "$ledger.pids" "$ledger.next"
+    return 0
+  fi
   fm_reap_ledger "$ledger" "$grace"
   while IFS= read -r line; do
     spid=${line%%	*}
@@ -1979,14 +1998,14 @@ fm_lock_release() {
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     [ -n "$ownerdir" ] || return 0
-    pid=$(cat "$ownerdir/pid" 2>/dev/null || true)
+    IFS= read -r pid < "$ownerdir/pid" 2>/dev/null || pid=''
     [ "$pid" = "$current" ] || return 0
     fm_lock_points_to_owner "$lockdir" "$ownerdir" || return 0
     rm -f "$lockdir" 2>/dev/null || return 0
     fm_lock_discard_owner "$ownerdir"
     return 0
   fi
-  pid=$(cat "$lockdir/pid" 2>/dev/null || true)
+  IFS= read -r pid < "$lockdir/pid" 2>/dev/null || pid=''
   [ "$pid" = "$current" ] || return 0
   fm_lock_clean_known_files "$lockdir"
   rmdir "$lockdir" 2>/dev/null || true
@@ -2047,7 +2066,7 @@ fm_firstmate_root_home() {
   home=$(CDPATH='' cd -- "$home" 2>/dev/null && pwd -P) || return 1
   while [ -e "$home/.fm-secondmate-parent" ] || [ -L "$home/.fm-secondmate-parent" ]; do
     marker="$home/.fm-secondmate-parent"
-    if ! command -v fm_secondmate_parent_record_parse >/dev/null 2>&1; then
+    if ! declare -F fm_secondmate_parent_record_parse >/dev/null 2>&1; then
       # shellcheck source=bin/fm-secondmate-parent-lib.sh
       . "$FM_WAKE_LIB_DIR/fm-secondmate-parent-lib.sh"
     fi
@@ -3189,7 +3208,7 @@ fm_wake_restore_queue() {
 # it, like the classifier above. A missing ledger library is an error: the
 # removal stops rather than taking rows out with no ledger row.
 _fm_wake_require_ledger() {
-  command -v fm_wake_ledger_record_removal_locked >/dev/null 2>&1 && return 0
+  declare -F fm_wake_ledger_record_removal_locked >/dev/null 2>&1 && return 0
   # shellcheck source=bin/fm-wake-ledger-lib.sh
   . "$FM_WAKE_LIB_DIR/fm-wake-ledger-lib.sh"
 }
@@ -3598,7 +3617,7 @@ FM_WAKE_EVENT_LINE=
 FM_WAKE_UNREAD_LINES=
 fm_wake_status_cursor_offset() {  # <validated-status-path> -> already-presented byte offset
   local path=$1 offset
-  command -v status_presentation_cursor_offset >/dev/null 2>&1 || return 1
+  declare -F status_presentation_cursor_offset >/dev/null 2>&1 || return 1
   offset=$(status_presentation_cursor_offset "$path" 2>/dev/null) || return 1
   case "$offset" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s' "$offset"
@@ -3609,7 +3628,7 @@ fm_wake_status_cursor_offset() {  # <validated-status-path> -> already-presented
 # that offset are not replayed. Prints nothing and returns 1 when no unread
 # non-blank line exists.
 fm_wake_unread_events() {  # <validated-status-path> <unused-tail-byte-cap> <min-offset> [<end-offset>]
-  local path=$1 min_offset=$3 end_offset=${4:-} result size chunk chunk_start
+  local path=$1 min_offset=$3 end_offset=${4:-} result last_line unread_body
   local LC_ALL=C
   FM_WAKE_EVENT_LINE=
   FM_WAKE_UNREAD_LINES=
@@ -3623,34 +3642,41 @@ fm_wake_unread_events() {  # <validated-status-path> <unused-tail-byte-cap> <min
     exit 1 unless $size =~ /\A\d+\z/ && $start =~ /\A\d+\z/ && $start <= $size;
     $end = $size unless length $end;
     exit 1 unless $end =~ /\A\d+\z/ && $start <= $end && $end <= $size;
+    exit 1 unless $start < $end;
     seek($file, $start, 0) or exit 1;
-    printf "%s\t", $end or exit 1;
+    my $buf = "";
     my $remaining = $end - $start;
     while ($remaining > 0) {
-      my $read = read($file, my $buffer, $remaining);
+      my $read = read($file, my $chunk, $remaining);
       exit 1 unless defined $read;
       last unless $read;
-      print $buffer or exit 1;
+      $buf .= $chunk;
       $remaining -= $read;
     }
-  ' "$path" "$min_offset" "$end_offset" 2>/dev/null) || return 1
-  size=${result%%$'\t'*}
-  chunk=${result#*$'\t'}
-  case "$size" in ''|*[!0-9]*) return 1 ;; esac
-  [ -n "$chunk" ] || return 1
-  [ "$min_offset" -lt "$size" ] || return 1
-  chunk_start=$min_offset
-  FM_WAKE_UNREAD_LINES=$(printf '%s' "$chunk" | LC_ALL=C awk -v start="$chunk_start" -v min="$min_offset" '
-    BEGIN { pos = start + 0 }
-    {
-      line_start = pos
-      pos += length($0) + 1
-      if ($0 ~ /[^[:space:]]/ && line_start >= min) print $0
+    my @lines;
+    for my $line (split /\n/, $buf) {
+      next unless $line =~ /[^\s]/;
+      push @lines, $line;
     }
-  ') || return 1
-  [ -n "$FM_WAKE_UNREAD_LINES" ] || return 1
-  FM_WAKE_EVENT_LINE=$(printf '%s\n' "$FM_WAKE_UNREAD_LINES" | tail -1)
-  FM_WAKE_EVENT_LINE=$(printf '%s' "$FM_WAKE_EVENT_LINE" | LC_ALL=C tr '\t\r' '  ')
+    exit 1 unless @lines;
+    my $last = $lines[-1];
+    $last =~ tr/\t\r/  /;
+    print "$last\n";
+    for my $line (@lines) {
+      print "$line\n";
+    }
+  ' "$path" "$min_offset" "$end_offset" 2>/dev/null) || return 1
+  [ -n "$result" ] || return 1
+  case "$result" in
+    *$'\n'*)
+      last_line=${result%%$'\n'*}
+      unread_body=${result#*$'\n'}
+      ;;
+    *) return 1 ;;
+  esac
+  [ -n "$unread_body" ] || return 1
+  FM_WAKE_EVENT_LINE=$last_line
+  FM_WAKE_UNREAD_LINES=$unread_body
 }
 
 fm_wake_latest_event() {  # <validated-status-path> <tail-byte-cap>
@@ -3679,6 +3705,7 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
       for (i = 1; i <= count; i++) print order[i] "\t" mode[order[i]]
     }
   ') || return 0
+  [ -n "$manifest" ] || return 0
 
   # Test-only latency seam for proving that queue appends remain independent of
   # a slow best-effort annotation phase.
@@ -3688,19 +3715,135 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
     *) sleep "$FM_WAKE_ENRICH_TEST_DELAY" ;;
   esac
 
+  if [ -z "${FM_STATUS_IDENTITY_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ] \
+    && [ -z "${FM_STATUS_SPAN_READER:-}" ] \
+    && declare -F _fm_status_stat_batch_lines >/dev/null 2>&1 \
+    && command -v perl >/dev/null 2>&1; then
+    local -a c_keys=() c_modes=() c_eps=() c_files=() c_idents=() c_sizes=()
+    local stat_out dev_ino size mtime epoch birth rest idx=0 b_ident rc=0
+    while IFS=$'\t' read -r status_key mode; do
+      [ -n "$status_key" ] || continue
+      path="$STATE/$status_key"
+      if [ "$mode" = historical ] && fm_wake_signal_reported_current "$STATE" "$path"; then
+        continue
+      fi
+      [ -f "$path" ] && [ -r "$path" ] && [ ! -L "$path" ] || continue
+      endpoint=
+      if [ -n "$snapshot" ]; then
+        task=${status_key%.status}
+        while IFS=$'\t' read -r snapshot_task snapshot_endpoint _snapshot_ident; do
+          if [ "$snapshot_task" = "$task" ]; then endpoint=$snapshot_endpoint; break; fi
+        done <<EOF
+$snapshot
+EOF
+        [ -n "$endpoint" ] || continue
+      fi
+      c_keys+=("$status_key")
+      c_modes+=("$mode")
+      c_eps+=("$endpoint")
+      c_files+=("$path")
+    done <<EOF
+$manifest
+EOF
+    [ "${#c_files[@]}" -gt 0 ] || return 0
+    if stat_out=$(_fm_status_stat_batch_lines "${c_files[@]}"); then
+      local batch_stat_ok=1
+      while IFS=$'\t' read -r dev_ino size mtime epoch birth rest; do
+        if [ "$idx" -ge "${#c_files[@]}" ] || [ -n "${rest:-}" ]; then batch_stat_ok=0; break; fi
+        size=${size//[[:space:]]/}
+        [ "$epoch" != 0 ] || birth=''
+        case "$dev_ino$birth" in *$'\t'*|*$'\n'*|'') batch_stat_ok=0; break ;; esac
+        case "$size" in ''|*[!0-9]*) batch_stat_ok=0; break ;; esac
+        if [ -n "$birth" ]; then b_ident="strong:$dev_ino:$birth"; else b_ident="weak:$dev_ino"; fi
+        c_idents+=("$b_ident")
+        c_sizes+=("$size")
+        idx=$((idx + 1))
+      done <<EOF
+$stat_out
+EOF
+      if [ "$batch_stat_ok" -eq 1 ] && [ "$idx" -eq "${#c_files[@]}" ]; then
+        LC_ALL=C perl -MFcntl=:DEFAULT -e '
+      my ($manifest, $state) = @ARGV;
+      my %m_ident;
+      my %m_offset;
+      my $has_manifest = (-e $manifest || -l $manifest) ? 1 : 0;
+      if ($has_manifest) {
+        exit 2 if -l $manifest || !-f $manifest || !-r $manifest;
+        open my $mf, "<", $manifest or exit 2;
+        while (defined(my $line = <$mf>)) {
+          $line =~ s/\r?\n\z//;
+          next if $line eq "";
+          my @f = split /\t/, $line, -1;
+          exit 2 if @f > 4;
+          my ($rt, $ri, $rp, $rb) = @f;
+          $rb = "" unless defined $rb;
+          exit 2 unless defined($rt) && $rt ne "" && defined($ri) && $ri ne "" && defined($rp) && $rp ne "";
+          exit 2 if "$rp:$rb" =~ /[^0-9:]/;
+          exit 2 if exists $m_ident{$rt};
+          $m_ident{$rt} = $ri;
+          $m_offset{$rt} = $rp + 0;
+        }
+        close $mf;
+      }
+      while (defined(my $row = <STDIN>)) {
+        $row =~ s/\r?\n\z//;
+        my ($skey, $mode, $ep, $ci, $cs) = split /\t/, $row, 5;
+        (my $task = $skey) =~ s/\.status\z//;
+        my $off = 0;
+        if ($has_manifest && exists $m_ident{$task}) {
+          $off = ($m_ident{$task} eq $ci && $m_offset{$task} <= $cs) ? $m_offset{$task} : 0;
+        }
+        next if $ep ne "" && $off >= $ep;
+        my $path = "$state/$skey";
+        sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW) or next;
+        my @st = stat $file or do { close $file; next; };
+        if (!-f _) { close $file; next; }
+        my $size = $st[7];
+        my $end = $ep ne "" ? $ep + 0 : $size;
+        if ($off > $size || $end > $size || $off >= $end) { close $file; next; }
+        if (!seek($file, $off, 0)) { close $file; next; }
+        my $buf = "";
+        my $rem = $end - $off;
+        while ($rem > 0) {
+          my $r = read($file, my $chunk, $rem);
+          last unless defined($r) && $r > 0;
+          $buf .= $chunk;
+          $rem -= $r;
+        }
+        close $file;
+        my @lines;
+        for my $l (split /\n/, $buf) {
+          next unless $l =~ /[^\s]/;
+          $l =~ tr/\t\r/  /;
+          push @lines, $l;
+        }
+        next unless @lines;
+        my $last = $lines[-1];
+        my $hist = ($mode eq "historical") ? "; historical / not necessarily the triggering event" : "";
+        for my $l (@lines) {
+          my $prefix = ($l eq $last)
+            ? "wake annotation: latest wake-EVENT observed at drain, not current state"
+            : "wake annotation: unread wake-EVENT since last drain, not current state";
+          print "$prefix$hist: $skey: $l\n" or exit 1;
+        }
+      }
+    ' "$STATE/.status-presentation-cursor" "$STATE" "${c_files[@]}" <<EOF || rc=$?
+$(
+  idx=0
+  while [ "$idx" -lt "${#c_files[@]}" ]; do
+    printf '%s\t%s\t%s\t%s\t%s\n' "${c_keys[$idx]}" "${c_modes[$idx]}" "${c_eps[$idx]}" "${c_idents[$idx]}" "${c_sizes[$idx]}"
+    idx=$((idx + 1))
+  done
+)
+EOF
+        return "$rc"
+      fi
+    fi
+  fi
+
   while IFS=$(printf '\t') read -r status_key mode; do
     [ -n "$status_key" ] || continue
     path="$STATE/$status_key"
-    # A turn-ended-only (historical) row's annotation would show unread status
-    # lines even when those bytes are fully covered by the seen marker - already
-    # surfaced to firstmate or deliberately absorbed by the signal triage.
-    # Presenting such an already-announced line again makes a bare turn-end look
-    # like fresh progress, so skip the annotation when the status file's
-    # signature still matches its marker (a proven replay). Any uncertainty -
-    # missing marker, unreadable signature - keeps the annotation with its
-    # existing historical caveat. A direct status row is annotated for every
-    # still-unread line since the last drain presentation; already-presented
-    # bytes are not replayed.
     if [ "$mode" = historical ] && fm_wake_signal_reported_current "$STATE" "$path"; then
       continue
     fi
@@ -3717,16 +3860,13 @@ EOF
     fi
     if [ -n "$endpoint" ] && [ "$offset" -ge "$endpoint" ]; then continue; fi
     if ! fm_wake_unread_events "$path" 0 "$offset" "$endpoint"; then
-      # Annotation enrichment is supplemental to the already-printed durable
-      # wake rows. A file that disappears, rotates, or becomes unreadable after
-      # the snapshot must not suppress annotations for other status files; the
-      # presentation commit will reject a changed snapshot identity.
       continue
     fi
     last_event=$FM_WAKE_EVENT_LINE
     while IFS= read -r event_line || [ -n "$event_line" ]; do
       [ -n "$event_line" ] || continue
-      event_line=$(printf '%s' "$event_line" | LC_ALL=C tr '\t\r' '  ')
+      event_line=${event_line//$'\t'/ }
+      event_line=${event_line//$'\r'/ }
       prefix="wake annotation: latest wake-EVENT observed at drain, not current state"
       if [ "$event_line" != "$last_event" ]; then
         prefix="wake annotation: unread wake-EVENT since last drain, not current state"

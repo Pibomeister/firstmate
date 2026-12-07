@@ -106,6 +106,46 @@ test_slow_cycle_below_the_bound_is_left_alone() {
   pass "a cycle slower than a poll but under the stall bound is never stopped"
 }
 
+test_started_arm_waits_on_its_watcher_without_polling() {
+  local dir watcher real_sleep i offset naps watchdogs ppid gppid pid
+  dir=$(make_case started-quiet)
+  real_sleep=$(command -v sleep)
+  # Every timed nap in the case records its caller and that caller's parent, so
+  # the arm's own naps (made by the arm or by a helper it forked) can be told
+  # from the watcher's.
+  cat > "$dir/fakebin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s %s\n' "\$PPID" "\$(ps -o ppid= -p "\$PPID" 2>/dev/null | tr -d ' ')" >> "$dir/sleep.log"
+exec "$real_sleep" "\$@"
+SH
+  chmod +x "$dir/fakebin/sleep"
+  : > "$dir/sleep.log"
+  start_arm "$dir" FM_WATCHER_STALL_BOUND=900
+  i=0
+  while ! grep -q '^watcher: started' "$dir/arm.out" 2>/dev/null && [ "$i" -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+  grep -q '^watcher: started' "$dir/arm.out" || fail "the arm never confirmed its watcher: $(cat "$dir/arm.out")"
+  watcher=$(watcher_pid_of "$dir")
+  FIXTURE_PIDS="$FIXTURE_PIDS $watcher"
+  offset=$(wc -l < "$dir/sleep.log" | tr -d ' ')
+  sleep 4
+  kill -0 "$ARM_PID" 2>/dev/null || fail "the arm closed while its quiet watcher ran: $(cat "$dir/arm.out")"
+  naps=0
+  while read -r ppid gppid; do
+    if [ "$ppid" = "$ARM_PID" ] || { [ "$gppid" = "$ARM_PID" ] && [ "$ppid" != "$watcher" ]; }; then
+      naps=$((naps + 1))
+    fi
+  done < <(tail -n "+$((offset + 1))" "$dir/sleep.log")
+  [ "$naps" -le 2 ] || fail "a started arm took $naps timed naps in 4s beside a quiet watcher: it polls instead of waiting"
+  watchdogs=$(awk -v arm="$ARM_PID" -v w="$watcher" '$2 == arm && $1 != w && $1 != arm { print $1 }' "$dir/sleep.log" | sort -u)
+  kill -TERM "$ARM_PID"
+  gone_within "$ARM_PID" 150 || fail "the arm did not stop on TERM"
+  gone_within "$watcher" 50 || fail "the watcher survived its arm's TERM"
+  for pid in $watchdogs; do
+    gone_within "$pid" 50 || fail "the arm's stall check helper $pid survived the arm"
+  done
+  pass "a started arm blocks on its watcher instead of polling it and leaves no helper behind"
+}
+
 test_arm_signal_stops_a_watcher_that_cannot_run_its_trap() {
   local dir watcher reader rsleep
   dir=$(wedge_case signal-stop 600)
@@ -373,6 +413,7 @@ test_away_daemon_replaces_a_watcher_wedged_in_startup
 test_tree_stop_spares_servers_strangers_and_recycled_identities
 test_started_arm_replaces_a_stalled_watcher_and_its_tree
 test_slow_cycle_below_the_bound_is_left_alone
+test_started_arm_waits_on_its_watcher_without_polling
 test_arm_signal_stops_a_watcher_that_cannot_run_its_trap
 test_stop_takes_a_wedged_watchers_whole_tree
 test_new_arm_evicts_a_stalled_holder_and_its_tree

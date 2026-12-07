@@ -1182,7 +1182,7 @@ def _find_primary_transcript(session_id: str, claude_dir: str) -> str:
 
 def _find_worktree_transcript(wt: str, spawn_gen: str, claude_dir: str) -> tuple:
     m = SPAWN_GEN_RE.match(spawn_gen or "")
-    if not m or not wt:
+    if not m or not wt or any(ord(c) < 32 or ord(c) == 127 for c in wt):
         return "none", "", ""
     spawn_epoch = int(m.group(1))
     slug = NON_ALNUM_RE.sub("-", wt)
@@ -1216,9 +1216,9 @@ def _find_worktree_transcript(wt: str, spawn_gen: str, claude_dir: str) -> tuple
 
 
 def _footer_percent_from_pane(pane_text: str) -> str:
-    if "until auto-compact" not in pane_text:
-        return ""
     plain = ANSI_CSI_RE.sub("", pane_text)
+    if "until auto-compact" not in plain:
+        return ""
     non_empty = [ln for ln in plain.splitlines() if ln.strip()]
     tail5 = non_empty[-5:]
     val = ""
@@ -1371,6 +1371,7 @@ def cmd_heartbeat_batch(args: list) -> int:
     snap_file = cfg.get("snapshot_file") or ""
     if not cfg.get("snapshot_ok") or not snap_file or not os.path.isfile(snap_file):
         _atomic_write_private(os.path.join(out_dir, "tasks.tsv"), "")
+        _atomic_write_private(os.path.join(out_dir, "tasks.nul"), "")
         _atomic_write_private(os.path.join(out_dir, "git-heads.tsv"), "")
         return 0
 
@@ -1455,6 +1456,7 @@ def cmd_heartbeat_batch(args: list) -> int:
     git_lines = []
     seen_wts = set()
     task_lines = []
+    task_nul_records = []
     us = "\x1f"
 
     def u_obj(reason: str) -> dict:
@@ -1556,7 +1558,9 @@ def cmd_heartbeat_batch(args: list) -> int:
             git_sha = ginfo["head_sha"]
             push_ref = ginfo["push_ref"]
             push_sha = ginfo["push_sha"]
-            if local_wt not in seen_wts and (git_sha or git_br):
+            if local_wt not in seen_wts and (git_sha or git_br) \
+                    and not any(c in local_wt for c in ("\t", "\n", "\r")) \
+                    and not any(c in git_br for c in ("\t", "\n", "\r")):
                 seen_wts.add(local_wt)
                 git_lines.append(f"{local_wt}\t{git_br}\t{git_sha}\n")
 
@@ -1607,9 +1611,16 @@ def cmd_heartbeat_batch(args: list) -> int:
             git_br, git_br_rc, git_sha, push_ref, push_sha,
             pane_file, pane_cy, pane_tty, pane_cmd, pane_pct, pane_timeout, "END",
         ]
-        task_lines.append(us.join(_clean_field(str(f)) for f in fields) + "\n")
+        str_fields = [str(f) for f in fields]
+        task_lines.append(us.join(_clean_field(f) for f in str_fields) + "\n")
+        if any("\x00" in f for f in str_fields):
+            nul_row = ["0"] + [""] * len(str_fields)
+        else:
+            nul_row = ["1"] + str_fields
+        task_nul_records.append("".join(f + "\x00" for f in nul_row))
 
     _atomic_write_private(os.path.join(out_dir, "tasks.tsv"), "".join(task_lines))
+    _atomic_write_private(os.path.join(out_dir, "tasks.nul"), "".join(task_nul_records))
     _atomic_write_private(os.path.join(out_dir, "git-heads.tsv"), "".join(git_lines))
     return 0
 

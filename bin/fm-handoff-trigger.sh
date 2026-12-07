@@ -6,9 +6,10 @@
 # auto-compact falls to the configured percentage (default 15), the session
 # receives ONE instruction, as hook additionalContext, once per context cycle.
 # Compaction-first: auto-compaction is the routine reset on the same harness, so
-# the instruction is normally a CAPTURE step - file every piece of open work that
-# lives only in the chat into its durable record, then let auto-compaction run;
-# it never asks for a successor and never gates a stop. A cycle ends in a
+# the instruction is normally a CAPTURE step - before any new work, file every
+# piece of open work that lives only in the chat into its durable record, file
+# anything new at once after that, then let auto-compaction run; it never asks
+# for a successor and never gates a stop. A cycle ends in a
 # planned FRESH START (a handoff written from the mission ledger with
 # bin/fm-ledger.sh handoff, to a live successor the session launches with
 # bin/fm-handoff-launch.sh; a second mate asks its parent to relaunch it with
@@ -16,8 +17,9 @@
 # at the drift cap: once the transcript holds fresh-start-after compaction
 # boundaries, or when the first context reading after the latest compaction is
 # at or above fresh-start-context-tokens. fresh-start-after=0 restores a handoff
-# every cycle. A handoff for quota exhaustion or a harness switch is a
-# deliberate handoff the session or the captain starts on the same paths.
+# every cycle. A handoff for a failed compaction, quota exhaustion, or a harness
+# switch is a deliberate handoff the session or the captain starts on the same
+# paths.
 #
 # CONTEXT LEFT. Claude Code does not hand hooks its own "% until auto-compact"
 # figure, and the status line's context_window.remaining_percentage measures
@@ -361,7 +363,7 @@ LEFT=$(fm_compact_left_percent "$TOKENS" "$COMPACT_AT")
 find "$STATE" -maxdepth 1 -name '.handoff-trigger.*' -type f -mtime +30 -exec rm -f {} + 2>/dev/null
 
 if [ "$MODE" = capture ]; then
-  MESSAGE="Firstmate context capture, from this home's tracked Claude hook: about ${LEFT}% of context is left before auto-compact (${TOKENS} of ${COMPACT_AT} tokens). Auto-compaction is this session's routine reset, so do not hand off or launch a successor unless the captain asks for a handoff, such as for a quota limit or a harness switch, and do not run /compact by hand. Before it lands, file every piece of open work that lives only in this chat into its durable record: every open ask, approved proposal, and captain order with no backlog item yet as its own item with bin/fm-ledger.sh intake, each item's note brought current, new captain goals in the dispatch log (bin/fm-dispatch-log.sh), and pending captain calls as holds (bin/fm-captain-hold.sh); route durable knowledge as the stow skill describes. After compaction the re-entry card lists open orders, decisions, overdue goals, and workers; drain the wake queue and run bin/fm-crew-state.sh before acting on any PR, worker, or decision fact the summary carries, because the summary can be stale. Compactions so far: ${BOUNDARIES}; a planned fresh start comes after ${FRESH_AFTER}. This instruction fires once per context cycle."
+  MESSAGE="Firstmate context capture, from this home's tracked Claude hook: about ${LEFT}% of context is left before auto-compact (${TOKENS} of ${COMPACT_AT} tokens). Auto-compaction is this session's routine reset, so do not hand off or launch a successor unless a compaction fails, for a quota limit or a harness switch, or when the captain asks for a handoff, and do not run /compact by hand. Capture first, before you start any new work: file every piece of open work that lives only in this chat into its durable record: every open ask, approved proposal, and captain order with no backlog item yet as its own item with bin/fm-ledger.sh intake, each item's note brought current, new captain goals in the dispatch log (bin/fm-dispatch-log.sh), and pending captain calls as holds (bin/fm-captain-hold.sh); route durable knowledge as the stow skill describes. After that, file anything new at once, so the ledger stays current until the compaction lands. After compaction the re-entry card lists open orders, decisions, overdue goals, and workers; drain the wake queue and run bin/fm-crew-state.sh before acting on any PR, worker, or decision fact the summary carries, because the summary can be stale. Compactions so far: ${BOUNDARIES}; a planned fresh start comes after ${FRESH_AFTER}. This instruction fires once per context cycle."
 else
   MESSAGE="Firstmate planned fresh start, from this home's tracked Claude hook: about ${LEFT}% of context is left before auto-compact (${TOKENS} of ${COMPACT_AT} tokens), and ${REASON}, so this cycle ends in a handoff to a fresh session instead of another compaction. Capture first, because the limit can land at any point: file every open ask, approved proposal, and captain order that has no backlog item yet as its own item with bin/fm-ledger.sh intake, bring each item's note current, and persist every decision and piece of durable knowledge this session holds (the stow skill covers this). Then write a new handoff with bin/fm-ledger.sh handoff --doc <new handoff file> --note-file <short note of what is in flight right now>: it adds that note to the ledger plan, never continues an earlier handoff, and records the document with bin/fm-order.sh handoff --doc. If bin/fm-ledger.sh cannot read the backlog, do not skip the handoff: write a new handoff document yourself with the in-flight note, the open work, and bin/fm-dispatch-log.sh open, record it with bin/fm-order.sh handoff --doc <that file>, and say in it that the ledger was unreadable. A fact that arrives after you record the document goes into its durable record, never an addendum file, because the successor reads only the hashed document and re-checks live records at pickup."
   if fm_root_is_secondmate_home "$FM_ROOT"; then
