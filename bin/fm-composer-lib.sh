@@ -2919,32 +2919,68 @@ _fm_composer_classify_pi_rows() {  # <screen> <styled>
 # `? for shortcuts` on the row below the closing rule and the busy row
 # `esc to cancel` in that place while a turn runs. agy's native status is not
 # trusted here: only its own idle footer, read from this same screen, proves
-# the composer empty. Text after the prompt glyph is pending under any footer,
-# and a busy, missing, or unrecognised footer keeps the strict unknown.
-_fm_composer_agy_verdict() {  # <screen> <styled>
-  local screen=$1 styled=$2 row raw content footer glyph_seen=0
+# the composer empty. Non-placeholder text is pending under any footer;
+# otherwise a busy, missing, or unrecognised footer keeps the strict unknown.
+# AGY 1.5.22 on Herdr's Solarized theme draws the `>` glyph in Solarized Blue
+# (38;2;38;139;210, luminance 116.89) and its mode placeholder in base01
+# (38;2;101;123;131), both below the 128 ghost ceiling, so the ghost-stripped
+# row loses the glyph itself. The glyph is therefore proven from the plain
+# (ANSI-stripped) row, which no styling can erase. Only an exact mode
+# placeholder below is exempt from pending; extra or continuation text,
+# including muted spans, stays pending in either capture form. The idle
+# footer must still prove empty, optionally after one rewind hint.
+_fm_composer_agy_is_mode_placeholder() {  # <body-after-glyph>
+  case "$1" in
+    'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)') return 0 ;;
+    'Auto mode: edits & safe commands auto-approved (...') return 0 ;;
+    'Auto mode: edits & safe commands auto-approved (...)' ) return 0 ;;
+  esac
+  return 1
+}
+
+_fm_composer_agy_verdict() {  # <screen>
+  local screen=$1 row raw plain footer footer_row
+  local glyph_seen=0 pending_seen=0 is_first=1 body_plain
   [ "$FM_COMPOSER_SCAN_PI_PAIR_VALID" = 1 ] || { printf 'unknown'; return 0; }
   row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
   while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
-    content=$(_fm_composer_row_content "$raw" "$styled")
-    if [ "$glyph_seen" = 0 ]; then
-      case "$content" in
-        '>'*) glyph_seen=1; content=${content#>} ;;
+    plain=$(_fm_composer_row_content "$raw" 0)
+    if [ "$is_first" = 1 ]; then
+      is_first=0
+      case "$plain" in
+        '>'*) glyph_seen=1 ;;
         *) printf 'unknown'; return 0 ;;
       esac
-    fi
-    fm_composer_normalize_trim_var content
-    if [ -n "$content" ]; then
-      printf 'pending'
-      return 0
+      body_plain=${plain#>}
+      fm_composer_normalize_trim_var body_plain
+      if _fm_composer_agy_is_mode_placeholder "$body_plain"; then
+        :
+      elif [ -n "$body_plain" ]; then
+        pending_seen=1
+      fi
+    else
+      if [ -n "$plain" ]; then
+        pending_seen=1
+      fi
     fi
     row=$((row + 1))
   done
   [ "$glyph_seen" = 1 ] || { printf 'unknown'; return 0; }
-  raw=$(_fm_composer_screen_row "$((FM_COMPOSER_SCAN_PI_CLOSE + 1))" "$screen")
+  if [ "$pending_seen" = 1 ]; then
+    printf 'pending'
+    return 0
+  fi
+  footer_row=$((FM_COMPOSER_SCAN_PI_CLOSE + 1))
+  raw=$(_fm_composer_screen_row "$footer_row" "$screen")
   footer=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
   fm_composer_normalize_trim_var footer
+  if [ "$footer" = 'press esc again to rewind' ]; then
+    footer_row=$((footer_row + 1))
+    raw=$(_fm_composer_screen_row "$footer_row" "$screen")
+    footer=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
+    fm_composer_normalize_trim_var footer
+  fi
   if printf '%s\n' "$footer" | grep -Eq "$FM_DELIVERY_AGY_BUSY_REGEX_DEFAULT"; then
     printf 'unknown'
     return 0
@@ -3003,7 +3039,7 @@ _fm_composer_pi_verdict() {  # <screen> <styled> <has_identity> <identity>
   agent=${identity%%$'\t'*}
   agent_status=${identity#*$'\t'}
   if [ "$agent" = agy ]; then
-    _fm_composer_agy_verdict "$screen" "$styled"
+    _fm_composer_agy_verdict "$screen"
     return 0
   fi
   # polytoken is the second verified owner of the separated shape (verified
