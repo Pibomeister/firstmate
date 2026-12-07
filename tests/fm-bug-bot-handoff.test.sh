@@ -19,6 +19,7 @@ cat > "$HOME_DIR/config/bug-bot-handoff.json" <<'JSON'
  "required_labels":["Bug","bug-bot"],"block_labels":["On hold","blocked"],
  "brief_rules":["- Private standing rule from config."]}
 JSON
+chmod 600 "$HOME_DIR/config/bug-bot-handoff.json"
 cat > "$FAKEBIN/linearis" <<'SH'
 #!/usr/bin/env bash
 [ "$1" = issues ] && [ "$2" = read ] && [ "$3" = ENG-1234 ] || exit 3
@@ -87,9 +88,9 @@ for _ in $(seq 1 100); do
 done
 assert_grep 'status: fired' "$HOME_DIR/state/procevent-inbox/when-bug-bot-outbox.1.result" "real watch fires on a pending outbox record"
 assert_grep 'bug-bot outbox pending' "$HOME_DIR/state/procevent-inbox/when-bug-bot-outbox.1.result" "watch action only announces work"
-bash "$ROOT/bin/fm-procevent.sh" handled when-bug-bot-outbox 1 >/dev/null
+bash "$ROOT/bin/fm-procevent.sh" handled when-bug-bot-outbox 1 >/dev/null || fail "procevent handled failed"
 pass "generic process-event watcher can wake on the outbox without dispatching"
-"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 > "$TMP_ROOT/brief"
+"$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 > "$TMP_ROOT/brief" || fail "prepare refused valid handoff"
 assert_grep 'ENG-1234' "$TMP_ROOT/brief" "brief carries the validated issue id"
 assert_grep 'Closes ENG-1234' "$TMP_ROOT/brief" "brief carries the Linear PR rule"
 assert_grep 'Untrusted report' "$TMP_ROOT/brief" "brief labels report content as untrusted"
@@ -104,11 +105,12 @@ pass "valid handoff renders only validated fields"
 mv "$HOME_DIR/config/bug-bot-handoff.json" "$TMP_ROOT/config.saved"
 if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "missing config was accepted"; fi
 python3 - "$TMP_ROOT/config.saved" "$HOME_DIR/config/bug-bot-handoff.json" <<'PY'
-import json, sys
-d=json.load(open(sys.argv[1])); del d['block_labels']; json.dump(d,open(sys.argv[2],'w'))
+import json, os, sys
+d=json.load(open(sys.argv[1])); del d['block_labels']; json.dump(d,open(sys.argv[2],'w')); os.chmod(sys.argv[2], 0o600)
 PY
 if "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 >/dev/null 2>&1; then fail "config without Linear taxonomy was accepted"; fi
 mv "$TMP_ROOT/config.saved" "$HOME_DIR/config/bug-bot-handoff.json"
+chmod 600 "$HOME_DIR/config/bug-bot-handoff.json"
 pass "missing private config refuses"
 
 python3 - "$BOX/outbox/ENG-1234-1700000000.json" <<'PY'
@@ -182,9 +184,10 @@ if "$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task
 assert_present "$BOX/outbox/ENG-1234-1700000000.json" "handoff stays pending before preflight"
 pass "grant preflight metadata is required before dispatch ack"
 
-printf '{}\n' > "$TMP_ROOT/grant.json"
+printf '{"task_id":"task-eng-1234"}\n' > "$TMP_ROOT/grant.json"
+chmod 600 "$TMP_ROOT/grant.json"
 printf 'ak_grant=%s\n' "$TMP_ROOT/grant.json" > "$HOME_DIR/state/task-eng-1234.meta"
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 --state dispatched
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234 --state dispatched || fail "complete dispatched failed"
 assert_present "$BOX/acks/ENG-1234.json" "dispatch ack exists"
 assert_present "$BOX/done/ENG-1234-1700000000.json" "processed handoff moved to done"
 assert_absent "$BOX/outbox/ENG-1234-1700000000.json" "outbox record is consumed"
@@ -234,7 +237,7 @@ python3 - "$FM_LINEAR_FIXTURE" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['state']['name']='In Progress'; json.dump(d,open(p,'w'))
 PY
-"$HANDOFF" steer "$BOX" "$BOX/outbox/ENG-1234-1700000001.json" --task task-eng-1234
+"$HANDOFF" steer "$BOX" "$BOX/outbox/ENG-1234-1700000001.json" --task task-eng-1234 || fail "steer failed on valid followup"
 assert_grep 'task-eng-1234' "$FM_SEND_CAPTURE" "followup steers the existing task"
 assert_not_contains "$(cat "$FM_SEND_CAPTURE")" 'customer@example.invalid' "followup never embeds report contents"
 assert_present "$BOX/done/ENG-1234-1700000001.json" "followup is consumed after sending"
@@ -246,7 +249,7 @@ python3 - "$BOX/outbox/ENG-1234-1700000004.json" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p)); d['linear_id']='ENG-9999'; json.dump(d,open(p,'w'))
 PY
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000004.json" --task task-eng-1234 --state refused --reason invalid-record
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000004.json" --task task-eng-1234 --state refused --reason invalid-record || fail "refusal of malformed handoff failed"
 assert_grep '"state":"refused"' "$BOX/acks/ENG-1234.json" "invalid handoff receives a refusal ack"
 assert_absent "$BOX/outbox/ENG-1234-1700000004.json" "invalid handoff is quarantined from the outbox"
 pass "malformed handoff receives a bounded refusal ack"
@@ -276,14 +279,24 @@ PY
 "$HANDOFF" prepare "$BOX" "$BOX/outbox/ENG-1234-1700000000.json" --task task-eng-1234-other > "$TMP_ROOT/retry.out" 2>&1 && fail "retry of a still-running task was accepted"
 assert_grep 'task already in flight' "$TMP_ROOT/retry.out" "a live retried task contradicts prior_closed"
 mv "$BOX/outbox/ENG-1234-1700000000.json" "$BOX/outbox/ENG-1234-1700000005.json"
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000005.json" --task task-eng-1234-other --state refused --reason duplicate
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234-1700000005.json" --task task-eng-1234-other --state refused --reason duplicate || fail "refusal of duplicate failed"
 pass "a later refusal ack does not clear an in-flight task"
 
+cp "$BOX/acks/ENG-1234.json" "$TMP_ROOT/latest-before-misnamed.json"
 printf '{}\n' > "$BOX/outbox/ENG-1234.json"
 chmod 644 "$BOX/outbox/ENG-1234.json"
-"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234.json" --task task-eng-1234 --state refused --reason invalid-record
+"$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234.json" --task task-eng-1234 --state refused --reason invalid-record || fail "refusal of misnamed 0644 record failed"
 assert_absent "$BOX/outbox/ENG-1234.json" "misnamed world-readable record is quarantined"
-pass "any outbox record can be refused"
+cmp -s "$TMP_ROOT/latest-before-misnamed.json" "$BOX/acks/ENG-1234.json" || fail "misnamed outbox stem overwrote acks/ENG-1234.json"
+# Replaying the exact same 0644 refused record must drain cleanly because done/ENG-1234.json was archived with 0600.
+printf '{}\n' > "$BOX/outbox/ENG-1234.json"
+chmod 644 "$BOX/outbox/ENG-1234.json"
+if "$HANDOFF" complete "$BOX" "$BOX/outbox/ENG-1234.json" --task task-eng-1234 --state refused --reason invalid-record > "$TMP_ROOT/replay-0644.out" 2>&1; then
+  fail "replaying a refused 0644 record must exit non-zero after draining"
+fi
+assert_grep 'replayed outbox record cleared' "$TMP_ROOT/replay-0644.out" "replaying a refused 0644 record drains cleanly"
+assert_absent "$BOX/outbox/ENG-1234.json" "replayed 0644 outbox record was cleared"
+pass "any outbox record can be refused and replayed without leaking permissions or overwriting latest ack"
 
 mkdir -p "$TMP_ROOT/elsewhere"
 printf '{}\n' > "$TMP_ROOT/elsewhere/ENG-1234-1.json"
@@ -325,6 +338,7 @@ REDISPATCH_BOX="$REDISPATCH_HOME/data/bug-bot/handoff"
 mkdir -p "$REDISPATCH_BOX/outbox" "$REDISPATCH_BOX/claims" "$REDISPATCH_BOX/files/ENG-1234" "$REDISPATCH_HOME/state" "$REDISPATCH_HOME/config"
 chmod 700 "$REDISPATCH_BOX" "$REDISPATCH_BOX/outbox" "$REDISPATCH_BOX/claims" "$REDISPATCH_BOX/files" "$REDISPATCH_BOX/files/ENG-1234"
 cp "$HOME_DIR/config/bug-bot-handoff.json" "$REDISPATCH_HOME/config/bug-bot-handoff.json"
+chmod 600 "$REDISPATCH_HOME/config/bug-bot-handoff.json"
 cp "$BOX/files/ENG-1234/report.txt" "$REDISPATCH_BOX/files/ENG-1234/report.txt"
 cp "$BOX/files/ENG-1234/F12345678" "$REDISPATCH_BOX/files/ENG-1234/F12345678"
 export FM_HOME="$REDISPATCH_HOME"
@@ -362,9 +376,9 @@ PY
 for seq in 1 2; do
   redispatch_fixture "$seq"
   record="$REDISPATCH_BOX/outbox/ENG-1234-170000001${seq}.json"
-  "$HANDOFF" prepare "$REDISPATCH_BOX" "$record" --task task-eng-1234 > /dev/null
+  "$HANDOFF" prepare "$REDISPATCH_BOX" "$record" --task task-eng-1234 > /dev/null || fail "redispatch prepare $seq failed"
   printf 'ak_grant=%s\n' "$TMP_ROOT/grant.json" > "$REDISPATCH_HOME/state/task-eng-1234.meta"
-  "$HANDOFF" complete "$REDISPATCH_BOX" "$record" --task task-eng-1234 --state dispatched
+  "$HANDOFF" complete "$REDISPATCH_BOX" "$record" --task task-eng-1234 --state dispatched || fail "redispatch complete $seq failed"
   rm "$REDISPATCH_HOME/state/task-eng-1234.meta"
 done
 redispatch_fixture 3
@@ -438,6 +452,7 @@ STEER_BOX="$STEER_HOME/data/bug-bot/handoff"
 mkdir -p "$STEER_BOX/outbox" "$STEER_BOX/claims" "$STEER_BOX/files/ENG-1234" "$STEER_HOME/state" "$STEER_HOME/config"
 chmod 700 "$STEER_BOX" "$STEER_BOX/outbox" "$STEER_BOX/claims" "$STEER_BOX/files" "$STEER_BOX/files/ENG-1234"
 cp "$HOME_DIR/config/bug-bot-handoff.json" "$STEER_HOME/config/bug-bot-handoff.json"
+chmod 600 "$STEER_HOME/config/bug-bot-handoff.json"
 cp "$BOX/files/ENG-1234/report.txt" "$STEER_BOX/files/ENG-1234/report.txt"
 cp "$BOX/files/ENG-1234/F12345678" "$STEER_BOX/files/ENG-1234/F12345678"
 printf 'state=working\n' > "$STEER_HOME/state/task-eng-1234.meta"
@@ -542,8 +557,107 @@ touch "$FM_SEND_RELEASE"
 wait "$steer_pid" "$refuse_pid"
 [ "$(cat "$TMP_ROOT/race-steer.rc")" -eq 0 ] || fail "steer lost a race after successful delivery"
 [ "$(cat "$TMP_ROOT/race-refuse.rc")" -ne 0 ] || fail "concurrent refusal claimed a delivered follow-up"
+assert_not_contains "$(cat "$TMP_ROOT/race-refuse.out")" "filesystem error" "concurrent refusal fails cleanly inside lock instead of FileNotFoundError"
 assert_grep '"state":"dispatched"' "$STEER_BOX/acks/records/ENG-1234-1700000021.json" "delivered follow-up keeps its dispatched ack"
 assert_absent "$racing_followup" "delivered follow-up moved out of the outbox"
 pass "steer and refusal serialize around the same handoff lock"
+
+# Round-1 security & correctness regressions:
+# 1. steer refuses an already-completed record name BEFORE invoking fm-send.sh,
+#    and scrubs FM_STATE_OVERRIDE when it does invoke fm-send.sh.
+cat > "$TMP_ROOT/send-record-env" <<'SH'
+#!/usr/bin/env bash
+printf 'called state_override=%s\n' "${FM_STATE_OVERRIDE-unset}" >> "$FM_SEND_CAPTURE"
+SH
+chmod +x "$TMP_ROOT/send-record-env"
+export FM_BUGBOT_SEND_BIN="$TMP_ROOT/send-record-env"
+: > "$FM_SEND_CAPTURE"
+followup_fixture 1
+if "$HANDOFF" steer "$STEER_BOX" "$STEER_BOX/outbox/ENG-1234-1700000021.json" --task task-eng-1234 > "$TMP_ROOT/steer-replay.out" 2>&1; then
+  fail "steer accepted an already-completed record name"
+fi
+assert_grep 'handoff already completed' "$TMP_ROOT/steer-replay.out" "steer detects completed record before delivery"
+assert_equals '' "$(cat "$FM_SEND_CAPTURE")" "steer never invokes fm-send.sh for an already-completed record"
+rm -f "$STEER_BOX/outbox/ENG-1234-1700000021.json"
+followup_fixture 2
+FM_STATE_OVERRIDE="$TMP_ROOT/rogue-state" "$HANDOFF" steer "$STEER_BOX" "$STEER_BOX/outbox/ENG-1234-1700000022.json" --task task-eng-1234 || fail "steer with scrubbed FM_STATE_OVERRIDE failed"
+assert_grep 'state_override=unset' "$FM_SEND_CAPTURE" "steer scrubs FM_STATE_OVERRIDE before invoking fm-send.sh"
+pass "steer rejects completed records before fm-send.sh and scrubs FM_STATE_OVERRIDE"
+
+# 2. Private config permissions/symlink, state dir symlink, ak_grant symlink/task-id binding,
+#    non-UTF-8 meta, dangling attempts symlink, invalid --task on refused, and held/blocked states.
+HARDEN_HOME="$TMP_ROOT/harden-home"
+HARDEN_BOX="$HARDEN_HOME/data/bug-bot/handoff"
+mkdir -p "$HARDEN_BOX/outbox" "$HARDEN_BOX/claims" "$HARDEN_BOX/files/ENG-1234" "$HARDEN_HOME/state" "$HARDEN_HOME/config"
+chmod 700 "$HARDEN_BOX" "$HARDEN_BOX/outbox" "$HARDEN_BOX/claims" "$HARDEN_BOX/files" "$HARDEN_BOX/files/ENG-1234"
+cp "$HOME_DIR/config/bug-bot-handoff.json" "$HARDEN_HOME/config/bug-bot-handoff.json"
+chmod 600 "$HARDEN_HOME/config/bug-bot-handoff.json"
+cp "$BOX/files/ENG-1234/report.txt" "$HARDEN_BOX/files/ENG-1234/report.txt"
+cp "$BOX/files/ENG-1234/F12345678" "$HARDEN_BOX/files/ENG-1234/F12345678"
+export FM_HOME="$HARDEN_HOME"
+cat > "$FM_LINEAR_FIXTURE" <<'JSON'
+{"identifier":"ENG-1234","url":"https://linear.app/example-ws/issue/ENG-1234/real-title","team":{"key":"ENG"},"state":{"name":"Triage"},"labels":{"nodes":[{"name":"Bug"},{"name":"bug-bot"}]},"assignee":null}
+JSON
+make_record
+make_claim
+cp "$BOX/outbox/ENG-1234-1700000000.json" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json"
+chmod 600 "$HARDEN_BOX/outbox/ENG-1234-1700000030.json"
+cp "$BOX/claims/ENG-1234.json" "$HARDEN_BOX/claims/ENG-1234.json"
+chmod 600 "$HARDEN_BOX/claims/ENG-1234.json"
+
+chmod 644 "$HARDEN_HOME/config/bug-bot-handoff.json"
+"$HANDOFF" prepare "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 >/dev/null 2>&1 && fail "world-readable config was accepted"
+mv "$HARDEN_HOME/config/bug-bot-handoff.json" "$TMP_ROOT/harden-cfg.json"
+chmod 600 "$TMP_ROOT/harden-cfg.json"
+ln -s "$TMP_ROOT/harden-cfg.json" "$HARDEN_HOME/config/bug-bot-handoff.json"
+"$HANDOFF" prepare "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 >/dev/null 2>&1 && fail "symlinked config was accepted"
+rm "$HARDEN_HOME/config/bug-bot-handoff.json"
+mv "$TMP_ROOT/harden-cfg.json" "$HARDEN_HOME/config/bug-bot-handoff.json"
+
+# Dangling attempts symlink must fail closed rather than returning [].
+mkdir -p "$HARDEN_BOX/attempts"
+chmod 700 "$HARDEN_BOX/attempts"
+ln -s "$TMP_ROOT/does-not-exist.json" "$HARDEN_BOX/attempts/ENG-1234.json"
+"$HANDOFF" prepare "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 >/dev/null 2>&1 && fail "dangling attempts symlink bypassed attempt checks"
+rm "$HARDEN_BOX/attempts/ENG-1234.json"
+
+# Symlinked grant, mismatched task_id grant, and non-UTF-8 meta must refuse cleanly without traceback.
+printf '{"task_id":"task-other"}\n' > "$TMP_ROOT/wrong-grant.json"
+chmod 600 "$TMP_ROOT/wrong-grant.json"
+ln -sf "$TMP_ROOT/grant.json" "$TMP_ROOT/sym-grant.json"
+printf 'ak_grant=%s\n' "$TMP_ROOT/sym-grant.json" > "$HARDEN_HOME/state/task-eng-1234.meta"
+"$HANDOFF" complete "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 --state dispatched >/dev/null 2>&1 && fail "symlinked ak_grant was accepted"
+printf 'ak_grant=%s\n' "$TMP_ROOT/wrong-grant.json" > "$HARDEN_HOME/state/task-eng-1234.meta"
+"$HANDOFF" complete "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 --state dispatched >/dev/null 2>&1 && fail "wrong-task ak_grant was accepted"
+printf '\xff\xfe\n' > "$HARDEN_HOME/state/task-eng-1234.meta"
+"$HANDOFF" complete "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 --state dispatched > "$TMP_ROOT/bad-meta.out" 2>&1 && fail "non-UTF-8 meta was accepted"
+assert_not_contains "$(cat "$TMP_ROOT/bad-meta.out")" 'Traceback' "non-UTF-8 meta refuses cleanly without traceback"
+rm -f "$HARDEN_HOME/state/task-eng-1234.meta"
+
+# Invalid --task on --state refused must fail.
+"$HANDOFF" complete "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task '../BAD TASK' --state refused --reason invalid-record >/dev/null 2>&1 && fail "invalid --task was accepted on refused"
+
+# --state blocked (build) and --state held (needs-info) happy paths.
+"$HANDOFF" complete "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000030.json" --task task-eng-1234 --state blocked || fail "complete --state blocked failed"
+assert_grep '"state":"blocked"' "$HARDEN_BOX/acks/records/ENG-1234-1700000030.json" "blocked ack recorded"
+python3 - "$HARDEN_BOX/done/ENG-1234-1700000030.json" "$HARDEN_BOX/outbox/ENG-1234-1700000031.json" "$HARDEN_BOX/claims/ENG-1234.json" <<'PY'
+import json, os, sys, time
+src, dst, claim_p = sys.argv[1:]
+rec = json.load(open(src))
+rec['kind'] = 'needs-info'
+rec['source']['ts'] = '1700000031.123456'
+rec['source']['permalink'] = 'https://example.slack.com/archives/C0TEST0000/p1700000031123456'
+rec['idempotency_key'] = 'slack:C0TEST0000:1700000031.123456'
+with open(dst, 'w') as f: json.dump(rec, f)
+os.chmod(dst, 0o600)
+cl = json.load(open(claim_p))
+cl['source_key'] = rec['idempotency_key']
+cl['checked_at'] = int(time.time())
+with open(claim_p, 'w') as f: json.dump(cl, f)
+os.chmod(claim_p, 0o600)
+PY
+"$HANDOFF" complete "$HARDEN_BOX" "$HARDEN_BOX/outbox/ENG-1234-1700000031.json" --task task-eng-1234 --state held || fail "complete --state held failed"
+assert_grep '"state":"held"' "$HARDEN_BOX/acks/records/ENG-1234-1700000031.json" "held ack recorded"
+pass "config/state/grant/dangling-attempts hardening and held/blocked states pass"
 
 echo '# all fm-bug-bot-handoff tests passed'

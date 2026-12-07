@@ -462,7 +462,7 @@ family_for_basename_var() {
     fm-trace-context-spawn.test.sh|fm-spawn-worktree-settle.test.sh|\
     fm-spawn-compact-adviser-disable.test.sh|\
     fm-spawn-compact-adviser-disable-remote.test.sh|fm-codex-shell-env.test.sh|\
-    fm-project-capacity.test.sh|fm-lane-preflight.test.sh|\
+    fm-project-capacity.test.sh|fm-lane-preflight.test.sh|fm-bug-bot-handoff.test.sh|\
     fm-teardown-endpoint-safety.test.sh)
       REPLY_FAMILY=backend-dispatch
       ;;
@@ -1194,6 +1194,7 @@ tests/fm-tmux-relaunch-input.test.sh 8356
 tests/fm-unpushed-reconcile.test.sh 150000
 tests/fm-agent-pgrp.test.sh 5000
 tests/fm-board.test.sh 5000
+tests/fm-bug-bot-handoff.test.sh 15000
 tests/fm-dispatch-record.test.sh 44781
 tests/fm-watch-dispatch-record.test.sh 41145
 tests/fm-enumeration-completeness.test.sh 5000
@@ -1986,6 +1987,9 @@ families_for_changed_path() {
       ;;
     bin/fm-lane-preflight-lib.sh)
       printf '%s\n' "__script__:fm-lane-preflight.test.sh"
+      ;;
+    bin/fm-bug-bot-handoff.py)
+      printf '%s\n' "__script__:fm-bug-bot-handoff.test.sh"
       ;;
     bin/fm-capacity.sh)
       printf '%s\n' "__script__:fm-capacity.test.sh"
