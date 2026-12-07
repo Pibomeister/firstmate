@@ -28,9 +28,9 @@
 # with TMUX and TMUX_PANE unset.
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd -P)" || exit 1
 # shellcheck source=bin/fm-gate-refuse-lib.sh
-. "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
+. "$SCRIPT_DIR/fm-gate-refuse-lib.sh" || exit 1
 
 fm_lab_home_error() {
   echo "fm-lab-home: $*" >&2
@@ -51,7 +51,7 @@ fm_lab_home_socket_dir() {  # <lab-home> <subcommand> [create]
   local dir=$1 record
   socket_dir=
   [ -n "$dir" ] || { fm_lab_home_error "$2 requires a marked lab home"; return 2; }
-  [ -f "$dir/.fm-lab-home" ] && [ -d "$dir/state" ] \
+  fm_gate_lab_home "$dir" && [ ! -L "$dir/.fm-lab-home" ] && [ -d "$dir/state" ] \
     || { fm_lab_home_error "refusing '$dir': not a marked lab home"; return 1; }
   record=$(fm_lab_home_tmux_record "$dir")
   if [ -f "$record" ]; then
@@ -75,20 +75,30 @@ case "${1:-}" in
   create)
     dir=${2:-}
     [ -n "$dir" ] || { fm_lab_home_error "create requires a directory path"; exit 2; }
-    if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+    case "$dir" in
+      -*)
+        fm_lab_home_error "refusing '$dir': directory path must not start with '-'"
+        exit 2
+        ;;
+      *$'\n'*)
+        fm_lab_home_error "refusing '$dir': directory path must not contain a newline"
+        exit 1
+        ;;
+    esac
+    if { [ -e "$dir" ] || [ -L "$dir" ]; } && [ ! -d "$dir" ]; then
       fm_lab_home_error "refusing '$dir': exists and is not a directory"
       exit 1
     fi
-    mkdir -p "$dir" || exit 1
+    mkdir -p -- "$dir" || exit 1
     # Resolve first: the marker, the stock dirs and the printed path all use the
     # resolved path. Refuse when that path is not the directory the caller named.
     # The "." keeps $(...) from trimming a newline that belongs to the name, and
-    # a path ending in one is refused because a caller's $(...) would trim it.
+    # any path containing a newline is refused (including symlink targets).
     canonical=$(CDPATH='' cd -P -- "$dir" >/dev/null && pwd -P && printf .) || exit 1
     canonical=${canonical%$'\n.'}
     case "$canonical" in
-      *$'\n')
-        fm_lab_home_error "refusing '$dir': its resolved path ends in a newline"
+      *$'\n'*)
+        fm_lab_home_error "refusing '$dir': its resolved path contains a newline"
         exit 1
         ;;
     esac
@@ -100,7 +110,7 @@ case "${1:-}" in
       fm_lab_home_error "refusing '$dir': a lab marker is only ever stamped on a fresh empty dir"
       exit 1
     }
-    mkdir -p "$canonical/state" "$canonical/data" "$canonical/config" "$canonical/projects" || exit 1
+    mkdir -p -- "$canonical/state" "$canonical/data" "$canonical/config" "$canonical/projects" || exit 1
     printf '%s\n' "$canonical"
     ;;
   tmux-dir)

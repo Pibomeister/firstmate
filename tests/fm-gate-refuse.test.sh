@@ -472,13 +472,39 @@ test_lab_home_helper() {
   assert_absent "$named/.fm-lab-home" "lab-home: a refused create must not mark the populated directory"
   [ "$(find "$named/" | sort)" = "$before" ] \
     || fail "lab-home: a refused create must leave the populated directory unchanged"
-  # "-" names a directory called "-", never the previous working directory.
+  # "-" names a directory called "-", never the previous working directory,
+  # leaves cwd clean, and refuses even if OLDPWD points to $PWD/-.
   mkdir -p "$TMP/dash-cwd" "$TMP/dash-previous"
   out=$(cd "$TMP/dash-cwd" && OLDPWD="$TMP/dash-previous" "$LABHOME" create - 2>/dev/null); rc=$?
   [ "$rc" -ne 0 ] || fail "lab-home: create - must refuse rather than mark the previous working directory"
   [ -z "$out" ] || fail "lab-home: a refused create - must print no path, got '$out'"
   [ -z "$(find "$TMP/dash-previous" -mindepth 1 -maxdepth 1)" ] \
     || fail "lab-home: create - must leave the previous working directory empty"
+  [ -z "$(find "$TMP/dash-cwd" -mindepth 1 -maxdepth 1)" ] \
+    || fail "lab-home: create - must leave cwd clean without creating ./-"
+  out=$(cd "$TMP/dash-cwd" && OLDPWD="$TMP/dash-cwd/-" "$LABHOME" create - 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create - must refuse even when OLDPWD matches ./-"
+  [ -z "$out" ] || fail "lab-home: refused create - printed stdout: '$out'"
+  # Leading-dash option-like names (e.g. --version) must fail closed with empty stdout.
+  out=$(cd "$TMP/dash-cwd" && "$LABHOME" create --version 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create --version must refuse"
+  [ -z "$out" ] || fail "lab-home: create --version must not leak mkdir stdout, got '$out'"
+  [ -z "$(find "$TMP/dash-cwd" -mindepth 1 -maxdepth 1)" ] \
+    || fail "lab-home: create --version must not create any directory"
+  # Symlink to a newline-ending directory and embedded-newline paths are refused.
+  mkdir -p "$TMP/nl-target/empty"$'\n'
+  ln -s "$TMP/nl-target/empty"$'\n' "$TMP/nl-link"
+  out=$("$LABHOME" create "$TMP/nl-link" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create must refuse a symlink whose target ends in a newline"
+  [ -z "$out" ] || fail "lab-home: refused symlink-to-newline printed stdout: '$out'"
+  out=$("$LABHOME" create "$TMP/embed"$'\n'"mid" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create must refuse an embedded newline path"
+  [ -z "$out" ] || fail "lab-home: refused embedded-newline path printed stdout: '$out'"
+  [ ! -e "$TMP/embed"$'\n'"mid" ] || fail "lab-home: refused embedded-newline path left stray directory"
+  # Relative invocation under CDPATH=. must succeed cleanly without corrupting SCRIPT_DIR.
+  out=$(cd "$ROOT" && CDPATH=. bin/fm-lab-home.sh create "$TMP/cdpath-lab" 2>/dev/null); rc=$?
+  expect_code 0 "$rc" "lab-home: relative invocation under CDPATH=. failed"
+  [ "$out" = "$TMP/cdpath-lab" ] || fail "lab-home: relative invocation under CDPATH=. printed '$out'"
   pass "fm-lab-home: create mints marked stock homes only on fresh empty dirs and prints the canonical path the gate admits; anything else is refused"
 }
 
