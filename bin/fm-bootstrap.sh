@@ -1574,7 +1574,18 @@ if [ "${1:-}" = "lavish-compatible" ]; then
 fi
 
 if [ "${1:-}" = "lavish-reply-compatible" ]; then
-  lavish_parts=$(tool_version_parts lavish-axi) || exit 2
+  lavish_tool=${2:-lavish-axi}
+  if [ "$lavish_tool" != "lavish-axi" ]; then
+    case "$lavish_tool" in
+      /*) [ -f "$lavish_tool" ] && [ -x "$lavish_tool" ] || exit 2 ;;
+      *) exit 2 ;;
+    esac
+    case "$lavish_tool" in
+      *:*|*[[:cntrl:]]*) exit 2 ;;
+    esac
+    [ "${lavish_tool##*/}" = "lavish-axi" ] || exit 2
+  fi
+  lavish_parts=$(tool_version_parts "$lavish_tool") || exit 2
   version_parts_at_least "$lavish_parts" "$LAVISH_AXI_MIN" && exit 0
   version_parts_at_least "$lavish_parts" "$LAVISH_AXI_BOARD_MIN" && exit 1
   exit 2
