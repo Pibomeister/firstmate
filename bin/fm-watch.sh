@@ -3744,6 +3744,7 @@ hung_ladder_prune() {
 # stdout only; CLI stderr stays in the triage log.
 dispatch_record_hourly_check() {
   local rc=0 out err errfile reason line id tid woke=0 fail_mark stuck_now malformed_now
+  local dr_watch_tmp=
   # shellcheck source=/dev/null
   command -v fm_board_dispatch_record_on >/dev/null 2>&1 \
     || . "$SCRIPT_DIR/fm-board-lib.sh"
@@ -3752,12 +3753,13 @@ dispatch_record_hourly_check() {
   touch "$STATE/.last-dispatch-record-check"
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
-  errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-check.XXXXXX") || errfile=
+  dr_watch_tmp=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-dr-watch.XXXXXX") || dr_watch_tmp=
+  errfile=
+  [ -n "$dr_watch_tmp" ] && errfile="$dr_watch_tmp/check"
   out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     fm_run_timed "$DISPATCH_RECORD_CHECK_BUDGET" \
     "$BASH" "$SCRIPT_DIR/fm-dispatch-record.sh" check 2>"${errfile:-/dev/null}") || rc=$?
   err=$(cat "$errfile" 2>/dev/null || true)
-  rm -f "$errfile"
   [ -n "$err" ] && triage_log "dispatch-record check stderr: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-400)"
   fail_mark="$STATE/.dispatch-record-check-fail"
   if [ "$rc" -ne 0 ]; then
@@ -3772,12 +3774,19 @@ dispatch_record_hourly_check() {
         woke=1
       fi
     fi
+    [ -n "$dr_watch_tmp" ] && rm -rf -- "$dr_watch_tmp"
     [ "$woke" -eq 1 ] && wake "check: dispatch-record"
     return 0
   fi
   rm -f "$fail_mark"
-  stuck_now=$(mktemp "${TMPDIR:-/tmp}/fm-dr-stuck.XXXXXX") || stuck_now=
-  malformed_now=$(mktemp "${TMPDIR:-/tmp}/fm-dr-malformed.XXXXXX") || malformed_now=
+  stuck_now=
+  malformed_now=
+  if [ -n "$dr_watch_tmp" ]; then
+    stuck_now="$dr_watch_tmp/stuck"
+    malformed_now="$dr_watch_tmp/malformed"
+    : > "$stuck_now"
+    : > "$malformed_now"
+  fi
   while IFS= read -r line; do
     case "$line" in
       STUCK\ *)
@@ -3819,6 +3828,7 @@ dispatch_record_hourly_check() {
   if [ -n "$malformed_now" ]; then
     mv -f "$malformed_now" "$STATE/.dispatch-record-malformed"
   fi
+  [ -n "$dr_watch_tmp" ] && rm -rf -- "$dr_watch_tmp"
   [ "$woke" -eq 1 ] && wake "check: dispatch-record"
 }
 

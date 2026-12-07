@@ -1772,41 +1772,86 @@ test_evidence_with_space_does_not_clear_artifact() {
   pass "evidence with space does not clear the artifact pointer"
 }
 
-test_term_on_a_hanging_check_removes_temp_files() {
-  local tmpdir pid waited leftover p
-  command -v setsid >/dev/null || fail "setsid is required for the temp-file check"
+test_control_characters_do_not_make_a_record_unreadable() {
+  local out rc
+  new_home ctrl-chars
+  dr "$T0" send --dispatch-id s1 --task t1 --target worker --worker cursor --model default \
+    --artifact data/t1/brief.md >/dev/null \
+    || fail "send of a readable artifact failed"
+  out=$(dr $((T0 + 1)) complete --dispatch-id s1 --outcome ok --evidence $'\x01' 2>&1); rc=$?
+  [ "$rc" -eq 0 ] || fail "complete with control-only evidence failed: $out"
+  case "$out" in
+    done\ s1) ;;
+    *) fail "complete with control-only evidence must print done: $out" ;;
+  esac
+  out=$(dr "$T0" show s1 2>&1); rc=$?
+  [ "$rc" -eq 0 ] || fail "show must still work after control-only evidence: $out"
+  assert_equals "data/t1/brief.md" "$(show_field s1 artifact)" \
+    "control-only evidence must not replace the stored artifact"
+  out=$(dr "$T0" send --dispatch-id s2 --task t2 --target worker --worker cursor --model default \
+    --artifact $'\x01' 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "send of a control-only artifact must be refused: $out"
+  out=$(dr "$T0" show s2 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a refused control-only artifact must not leave a showable record: $out"
+  pass "control characters do not make a record unreadable"
+}
+
+test_term_int_hup_on_a_hanging_check_remove_temp_files() {
+  local tmpdir pid waited leftover sig n
+  command -v perl >/dev/null || fail "perl is required for the temp-file check"
   new_home term-temps
   tmpdir="$TEST_HOME/dr-tmp"
   mkdir -p "$tmpdir"
-  (
-    exec setsid env FM_HOME="$TEST_HOME" FM_STATE_OVERRIDE="$TEST_HOME/state" \
+  for sig in TERM INT HUP; do
+    rm -rf "$tmpdir"/fm-dr*
+    perl -MPOSIX=setsid -e '
+      setsid() >= 0 or exit 1;
+      $SIG{INT} = "DEFAULT";
+      $SIG{HUP} = "DEFAULT";
+      $SIG{TERM} = "DEFAULT";
+      exec @ARGV;
+    ' \
+      env FM_HOME="$TEST_HOME" FM_STATE_OVERRIDE="$TEST_HOME/state" \
       FM_DATA_OVERRIDE="$TEST_HOME/data" \
       FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" \
       BOARD_STUB_HANG=1 FM_DISPATCH_BOARD_TIMEOUT=30 \
       TMPDIR="$tmpdir" FM_TEST_SEAM=1 FM_NOW="$T0" \
-      bash "$CLI" check
-  ) >/dev/null 2>&1 &
-  pid=$!
-  waited=0
-  leftover=
-  while [ "$waited" -lt 40 ]; do
-    leftover=$(find "$tmpdir" -name 'fm-dr*' 2>/dev/null || true)
-    [ -n "$leftover" ] && break
-    sleep 0.05
-    waited=$((waited + 1))
-  done
-  if [ -z "$leftover" ]; then
-    kill -TERM "$pid" 2>/dev/null || true
+      bash "$CLI" check >/dev/null 2>&1 &
+    pid=$!
+    waited=0
+    leftover=
+    while [ "$waited" -lt 40 ]; do
+      leftover=$(find "$tmpdir" -name 'fm-dr-err.*' 2>/dev/null || true)
+      [ -n "$leftover" ] && break
+      sleep 0.05
+      waited=$((waited + 1))
+    done
+    if [ -z "$leftover" ]; then
+      kill -s TERM -- "-$pid" 2>/dev/null || kill -s TERM "$pid" 2>/dev/null || true
+      n=0
+      while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 40 ]; do
+        sleep 0.05
+        n=$((n + 1))
+      done
+      wait "$pid" 2>/dev/null || true
+      fail "a hanging check never created fm-dr-err.* before $sig"
+    fi
+    kill -s "$sig" -- "-$pid" 2>/dev/null || kill -s "$sig" "$pid" 2>/dev/null || true
+    n=0
+    while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 40 ]; do
+      sleep 0.05
+      n=$((n + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -s KILL -- "-$pid" 2>/dev/null || kill -s KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "a hanging check did not exit on $sig"
+    fi
     wait "$pid" 2>/dev/null || true
-    fail "a hanging check never created a temp file"
-  fi
-  for p in $(ps -o pid= --sid "$pid" 2>/dev/null); do
-    kill -TERM "$p" 2>/dev/null || true
+    leftover=$(find "$tmpdir" -name 'fm-dr*' 2>/dev/null || true)
+    [ -z "$leftover" ] || fail "$sig left temp files: $leftover"
   done
-  wait "$pid" 2>/dev/null || true
-  leftover=$(find "$tmpdir" -name 'fm-dr*' 2>/dev/null || true)
-  [ -z "$leftover" ] || fail "TERM left temp files: $leftover"
-  pass "TERM on a hanging check removes temp files"
+  pass "TERM, INT, and HUP on a hanging check remove temp files"
 }
 
 fm_test_run \
@@ -1856,4 +1901,5 @@ fm_test_run \
   test_newline_or_long_revision_cannot_inject_a_row \
   test_dot_task_id_does_not_walk_the_home \
   test_evidence_with_space_does_not_clear_artifact \
-  test_term_on_a_hanging_check_removes_temp_files
+  test_control_characters_do_not_make_a_record_unreadable \
+  test_term_int_hup_on_a_hanging_check_remove_temp_files

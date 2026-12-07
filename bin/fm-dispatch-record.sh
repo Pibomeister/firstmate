@@ -80,14 +80,16 @@
 # and not only dots. Thread id and revision are 1-18 digits, end to end.
 # Any other spelling is malformed. A malformed row with no numeric thread
 # id warns as thread unknown. worker, model, account, and artifact reject
-# space and `=`. On read, worker, model, account, related, and outcome are
-# capped at 200 characters, and artifact_at is `-` or `YYYY-MM-DDTHH:MM:SSZ`.
+# space, `=`, and control characters; empty after stripping is refused. On
+# read, worker, model, account, related, and outcome are capped at 200
+# characters, and artifact_at is `-` or `YYYY-MM-DDTHH:MM:SSZ`.
 # complete/fail store at most 200 UTF-8 bytes of outcome, tested_sha,
 # check_result, and evidence, cut on a codepoint boundary. Evidence with
-# space or `=`, or evidence longer than 200 bytes, is stored on evidence
-# and does not replace the artifact pointer. Record body field values are
-# control-stripped on read. Board CLI stderr is not mixed into a successful
-# payload. EXIT, TERM, INT, and HUP remove the per-run temp directory.
+# space or `=`, only control characters, or longer than 200 bytes, is
+# stored on evidence and does not replace the artifact pointer. Writes
+# strip the same control characters as reads. Board CLI stderr is not
+# mixed into a successful payload. EXIT, TERM, INT, and HUP remove the
+# per-run temp directory.
 #
 # Writes use config/board profile= as --as. The board CLI owns authentication.
 # bin/fm-board.sh is the only board I/O path. Each board call is bounded by
@@ -158,18 +160,24 @@ valid_id() {
 
 fold_field() {
   local v=${1:--}
+  v=$(printf '%s' "$v" | LC_ALL=C tr -d '\000-\010\013-\037\177')
   v=${v//$'\t'/ }
   v=${v//$'\r'/ }
   v=${v//$'\n'/ }
   printf '%s' "$v"
 }
 
-# token_field: worker, model, account, or artifact. No spaces or '='.
+# token_field: worker, model, account, or artifact. No spaces, '=', or
+# control characters. Empty after stripping is refused, including when
+# the input was only control characters. Does not map empty to `-`.
 token_field() {
   local v
-  v=$(fold_field "$1")
+  v=$(printf '%s' "${1-}" | LC_ALL=C tr -d '\000-\010\013-\037\177')
+  v=${v//$'\t'/ }
+  v=${v//$'\r'/ }
+  v=${v//$'\n'/ }
   case "$v" in
-    *[[:space:]]*|*=*) return 1 ;;
+    ''|*[[:space:]]*|*=*) return 1 ;;
   esac
   printf '%s' "$v"
 }
@@ -266,6 +274,7 @@ apply_evidence() {
   folded=$(fold_field "$evidence")
   P_EVIDENCE=$(printf '%s' "$folded" | truncate_utf8_bytes 200)
   [ "$evidence" != - ] || return 0
+  [ -n "$folded" ] || return 0
   [ "$P_EVIDENCE" = "$folded" ] || return 0
   art=$(token_field "$P_EVIDENCE") || return 0
   P_ARTIFACT=$art
@@ -598,10 +607,10 @@ cmd_send() {
   valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]{1,64}"
   valid_id "$task" || usage_die "task id must match [A-Za-z0-9._~-]{1,64}"
   case "$target" in captain|worker) ;; *) usage_die "target must be captain or worker" ;; esac
-  worker=$(token_field "$worker") || usage_die "worker must not contain space or ="
-  model=$(token_field "$model") || usage_die "model must not contain space or ="
-  account=$(token_field "$account") || usage_die "account must not contain space or ="
-  artifact=$(token_field "$artifact") || usage_die "artifact must not contain space or ="
+  worker=$(token_field "$worker") || usage_die "worker must not contain space, =, or control characters"
+  model=$(token_field "$model") || usage_die "model must not contain space, =, or control characters"
+  account=$(token_field "$account") || usage_die "account must not contain space, =, or control characters"
+  artifact=$(token_field "$artifact") || usage_die "artifact must not contain space, =, or control characters"
   require_board
   load_labeled --label "origin=$ORIGIN" --label "dispatch_id=$dispatch"
   if find_index_by_dispatch "$dispatch" >/dev/null; then
