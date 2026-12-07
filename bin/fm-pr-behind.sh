@@ -23,7 +23,8 @@
 # the terminal line's [at=]: firstmate steered the worker after it finished.
 # Each candidate is probed at most once per FM_PR_BEHIND_INTERVAL seconds
 # (default 900): one bounded `git ls-remote` of origin's branch. A head equal to
-# the local branch, or one this task already settled, ends the probe there.
+# or an ancestor of the local branch, or one this task already settled, ends the
+# probe there.
 # Otherwise `fm-pr-resync.sh --check` (objects-only fetch, no ref change)
 # classifies the branch:
 #   - exit 3: an active no-mistakes run holds the branch; record `active`, no
@@ -114,17 +115,17 @@ record() {  # <event> <head>
   if [ "${n:-0}" -gt 64 ]; then
     [ ! -L "$LEDGER" ] && [ ! -d "$LEDGER" ] || return 1
     tmp=$(mktemp "$LEDGER.tmp.XXXXXX" 2>/dev/null) || return 0
-    if tail -n 64 "$LEDGER" > "$tmp" 2>/dev/null && mv -f "$tmp" "$LEDGER" 2>/dev/null; then
+    if tail -n 64 "$LEDGER" > "$tmp" 2>/dev/null && mv -f -- "$tmp" "$LEDGER" 2>/dev/null; then
       :
     else
-      rm -f "$tmp"
+      rm -f -- "$tmp"
     fi
   fi
   return 0
 }
 last_probe() {
   local t
-  t=$(awk -F '\t' '$1 ~ /^[0-9]{1,12}$/ { t = $1 } END { sub(/^0+/, "", t); print (t == "" ? "0" : t) }' "$LEDGER" 2>/dev/null)
+  t=$(awk -F '\t' '$1 ~ /^[0-9]+$/ && length($1) <= 12 { t = $1 } END { sub(/^0+/, "", t); print (t == "" ? "0" : t) }' "$LEDGER" 2>/dev/null)
   case "$t" in ''|*[!0-9]*) echo 0 ;; *) printf '%s\n' "$t" ;; esac
 }
 # The head whose relaunch question is closed: a request, a not-behind reading,
@@ -193,6 +194,7 @@ for meta in "$STATE"/*.meta; do
   [ ! -e "$STATE/.crew-stopped-$id" ] && [ ! -L "$STATE/.crew-stopped-$id" ] || continue
   [ ! -e "$STATE/$id.backlog-close" ] && [ ! -L "$STATE/$id.backlog-close" ] || continue
   gen=$(meta_get "$meta" spawn_gen)
+  [ ! -L "$STATE/$id.agent-exit" ] && [ ! -d "$STATE/$id.agent-exit" ] || continue
   [ -z "$gen" ] || [ "$(cat "$STATE/$id.agent-exit" 2>/dev/null || true)" != "$gen"$'\t'0 ] || continue
   statusf="$STATE/$id.status"
   [ ! -L "$statusf" ] && [ ! -d "$statusf" ] || continue
@@ -210,7 +212,7 @@ for meta in "$STATE"/*.meta; do
   pub=$(REF="refs/heads/$branch" awk -F '\t' '$2 == ENVIRON["REF"] { print $1; exit }' <<< "$out")
   case "$pub" in
     '') record probe - || true; continue ;;
-    *[!0-9a-f]*) record unreadable - || true; continue ;;
+    *[!0123456789abcdef]*) record unreadable - || true; continue ;;
   esac
   [ "${#pub}" -eq 40 ] || [ "${#pub}" -eq 64 ] || { record unreadable - || true; continue; }
   if [ "$pub" = "$local_head" ] || git -C "$wt" merge-base --is-ancestor "$pub" "$local_head" 2>/dev/null; then

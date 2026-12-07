@@ -419,11 +419,12 @@ test_ahead_dirty_and_active_with_nm_remote_stay_current() {
   git -C "$WT" remote add no-mistakes "$D/origin.git"
   cm "$WT" local1
   printf 'wip\n' > "$WT/wip.txt"
-  printf '{"status":"active"}\n' > "$D/nm-response"
+  printf 'branch_sync:\n  state: pipeline_owned\n  changed: false\n  pipeline:\n    run: "01RUN"\n    status: running\n    current_head: ""\n  relation: ahead\n  safety: pipeline_owned_active\n  next_action:\n    code: continue_active_run\n    command: no-mistakes axi run\n' > "$D/nm-response"
   scan
   assert_equals 0 "$(calls)" "ahead dirty with active nm remote: no relaunch"
   assert_equals "" "$OUT" "ahead dirty with active nm remote: silent"
   assert_equals "current " "$(events)" "ahead dirty with active nm remote: recorded current"
+  [ ! -f "$NM_CALLS" ] || fail "ahead ship should short-circuit before calling no-mistakes"
   pass "an ahead ship with a no-mistakes remote, uncommitted edits, or an active run stays current"
 }
 
