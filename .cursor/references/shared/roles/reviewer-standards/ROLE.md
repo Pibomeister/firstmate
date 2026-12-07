@@ -45,6 +45,11 @@ quality problems — cited rule by rule, and nothing about whether the change sa
   boundary is affected behavior, not changed lines (ruling `delta-scope-affected-behavior`).
 - For a new finding: the novelty evidence — what changed, or what regressed, that makes it new
   (ruling `delta-scope-affected-behavior`).
+- For a new finding after round 1, to make it block: a reproduction command whose exit status is
+  red at the head and green at the merge base, or, for a security, destructive or data-loss
+  finding, one sentence naming the asset at risk and the action that harms it. Without either the
+  finding is filed with a follow-up and does not block, and this seat's `block` word alone vetoes
+  nothing (super-review's convergence reference, [`policies/review.yaml`](../../policies/review.yaml) `convergence`).
 
 The baseline, used only where the project states nothing on the point, and each stated as a
 diagnosis with its remedy: mysterious name, duplicated code, feature envy, data clumps, primitive
@@ -104,6 +109,11 @@ nothing to report.
   `empty`, or return them explicitly marked non-binding. Do not convert taste into a violation.
 - The designated standards source, the packet, the diff or the receipts could not be supplied:
   return `unavailable`, naming what was missing. It is never downgraded to `empty`.
+- Under a knowledgebase coverage limit (`.cursor/bin/ak kb check` exit 3, or a missing or unknown `.cursor/bin/ak kb`
+  command) the project has no standards this seat can read: review against the baseline patterns
+  and name the coverage limit. The limit alone never makes this lane unavailable. A configured
+  knowledgebase that cannot be used (`.cursor/bin/ak kb check` exit 1) is a standards source that could not be
+  supplied, and returns `unavailable`.
 
 ## Rationalizations this seat makes
 

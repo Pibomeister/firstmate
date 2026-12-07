@@ -25,7 +25,7 @@ schema_version: 1
 package:
   id: ak
   name: agent-kit
-  version: 0.1.92
+  version: 0.1.155
   # Canonical explicit-start namespace. Host adapters render this plus a skill
   # id into the host's native form when packaging (ADR-0011).
   namespace: "/ak:"
@@ -35,7 +35,7 @@ package:
   # different texts about different objects, and adapters/codex/CONTRACT.md §5.2
   # is what keeps them from being forced to agree. Stated verbatim by
   # adapters/claude-code/CONTRACT.md §1.
-  description: "One engineering lifecycle, amalgamated from eleven donors: ten MIT, one Apache-2.0."
+  description: "One engineering lifecycle, amalgamated from twelve donors: ten MIT, two Apache-2.0."
   # Emitted into both host manifests from here, so the two cannot drift apart or
   # drift from the catalog. Both values are specified verbatim by
   # adapters/claude-code/CONTRACT.md §1 and are not chosen here.
@@ -43,7 +43,7 @@ package:
   license: MIT
 
 # ---------------------------------------------------------------------------
-# Skills — 40 public entrypoints
+# Skills — 36 public entrypoints
 # ---------------------------------------------------------------------------
 skills:
 
@@ -593,7 +593,7 @@ protocols:
       shown to a seat that judges the change.
 
 # ---------------------------------------------------------------------------
-# Roles — 38. Role prompts, not skills. Never individually invocable.
+# Roles — 39. Role prompts, not skills. Never individually invocable.
 # ---------------------------------------------------------------------------
 roles:
   # Core (6)
@@ -653,7 +653,7 @@ roles:
     status: authored
     summary: Adversarial judgment on the same snapshot, without seeing the architect's analysis.
 
-  # Code review (15) — arch 6.1 keeps the CE panel. Donor names that encode a person
+  # Code review (16) — arch 6.1 keeps the CE panel. Donor names that encode a person
   # are given functional ids here; adaptations.yaml holds the donor path for each.
   - id: code-review/correctness
     batch: 2
@@ -661,6 +661,14 @@ roles:
     status: authored
     tier: always-on
     summary: Logic errors, edge cases, state bugs, error propagation, intent-vs-implementation.
+  - id: code-review/generalist
+    batch: 2
+    provenance_origin: conversation
+    status: authored
+    tier: single-reviewer
+    summary: >-
+      The only baseline seat of a single-depth review: conventions, project rules, likely
+      defects, reuse and correctness against the acceptance criteria.
   - id: code-review/project-standards
     batch: 2
     provenance_origin: donor
@@ -752,7 +760,7 @@ roles:
     tier: stack-conditional
     summary: SwiftUI state, concurrency, Core Data threading, entitlements, accessibility.
 
-  # Doc review (7) — arch 6.5, a different catalog from code review.
+  # Doc review (8) — arch 6.5, a different catalog from code review.
   - id: doc-review/coherence
     batch: 2
     provenance_origin: donor
@@ -800,6 +808,14 @@ roles:
     summary: >-
       Challenges premises and stress-tests decisions rather than evaluating document quality.
       Not activated on a routine in-scope plan with validated upstream provenance.
+  - id: doc-review/comprehension
+    batch: 16
+    provenance_origin: donor
+    status: authored
+    tier: always-on
+    summary: >-
+      Naive restatement of a document. Flags unparaphrasable sections and undefined project
+      terms. Seated when review.comprehension is shadow or on; default off. (phase 1b, GS-004h)
 
   # Learn (5) — judgement prompts for the opt-in learning runtime. `ak learn` reads each body
   # verbatim and appends the output contract and the inputs; the judge that fills the seat is
@@ -943,11 +959,11 @@ references:
     loaded_by: [super-align, super-bound, super-scout, super-build, super-verify, super-review, super-ship]
     summary: >-
       The opt-in unattended policy: starting phases with no human or grant, recording each gate with
-      the evidence commands the gate tool runs, the advances that replace waits, the live merge-gate
-      read before ship and the operator setup it rests on.
+      the evidence commands the gate tool runs, the advances that replace waits, the declared run
+      supervisor ship rests on and the operator setup it needs.
 
 # ---------------------------------------------------------------------------
-# Schemas — 38. `common` holds shared $defs and validates no document itself.
+# Schemas — 42. `common` holds shared $defs and validates no document itself.
 # ---------------------------------------------------------------------------
 schemas:
   - id: common
@@ -1008,6 +1024,13 @@ schemas:
     summary: >-
       An independent read of one implementation ticket: the reader's paraphrase, open decisions,
       unresolved terms, exists-or-proposed claims, and one observation per readiness criterion.
+  - id: behavior-contract
+    batch: 17
+    status: authored
+    summary: >-
+      Intent-backed behavior for one subsystem: classified requirements, states, events,
+      properties and assumptions. Accepted intent is distinct from proposed, unresolved and
+      observed behavior.
   - id: verification
     batch: 1
     status: authored
@@ -1085,6 +1108,18 @@ schemas:
     summary: >-
       The auditor's comparison of a ticket's trail with what the run left behind, with no transcript:
       every stretch by state, the material read, one result and an attention list.
+  - id: supervisor-declaration
+    batch: 15
+    status: authored
+    summary: >-
+      The file a run supervisor keeps outside the checkout to declare how it meets the six
+      obligations of the unattended policy. Shape only.
+  - id: supervisor-attestation
+    batch: 15
+    status: authored
+    summary: >-
+      The file a run supervisor supplies at final ship to attest validation and independent review
+      at one head. Shape only.
   - id: install
     batch: 5
     status: authored
@@ -1161,6 +1196,13 @@ schemas:
       One registered constitution article: source span, tier, exceptions, related articles, triggers
       and the checks that cover it, each naming the exact predicate it verifies. Registries live in an
       overlay; this package holds only the shape and invented fixtures.
+  - id: review-ledger
+    batch: 18
+    status: authored
+    summary: >-
+      One line of a review convergence ledger: the append-only JSONL file `ak review ledger add`
+      writes for one pull request and `ak review decide` reads the verdict from (ADR-0018). A status
+      change is a new line for the same finding id, and the state is a fold over the lines.
 
 # ---------------------------------------------------------------------------
 # Policies — 5. Machine-referenceable rulings.
@@ -1221,7 +1263,7 @@ profiles:
       compound-refresh read its ledgers. Never required: every skill works without it.
 
 # ---------------------------------------------------------------------------
-# Adapters — 12. Host and evidence-source contracts.
+# Adapters — 13. Host and evidence-source contracts.
 # Arch 4 also sketched issue-tracker and repository-events directories. repository-events is
 # folded into runner-contract, which owns the event-delivery capability
 # (schemas/common.schema.json#/$defs/capability); splitting it out would create an adapter with no
@@ -1284,6 +1326,13 @@ adapters:
       Firstmate supervises, agent-kit judges inside the worker, no-mistakes delivers. The
       ownership boundary, the task-local child contract, the deprecated legacy upstream patch and
       the status lines it may write.
+  - id: supervisor
+    batch: 15
+    status: authored
+    summary: >-
+      The contract a run supervisor meets under the unattended policy: six obligations declared in
+      a file outside the checkout, an attestation at final ship, and what agent-kit checks and
+      cannot authenticate. Names no vendor.
   - id: tracker
     batch: 1
     status: authored
