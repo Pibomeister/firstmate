@@ -85,3 +85,16 @@ Keep every entry general: no person, company, project, customer, host, account, 
 - Failure: host-suite cases failed with `this session does not own supervision` when run inside a live agent session, and passed in a clean environment on both the change and its base.
 - Rule: when a host-suite case fails only inside a live agent session, rerun it under `env -i` (passing only `HOME`, `PATH`, and `TERM`) on both the change and its base before attributing the failure to the change.
 - Rule: report a failure as caused by the change only when it fails in the clean environment on the change and passes there on the base.
+
+## 2026-11-30 (from the leash and compaction reconciliation)
+
+### 1. The leash and the compaction rule disagreed
+- Failure: after auto-compaction became the routine reset, a leash still enforced "hand off at 15% context left, never compact", so a supervisor handed off 8 times in one day, once after 40 minutes.
+- Failure: the 15% margin exists to write down open work before the reset, but no rule put that capture before new work, and a failed compaction had no stated fallback.
+- Rule: this entry supersedes the rule of the 2026-10-31 entry 3 and is the one rule for the leash, the watchdog, and the session.
+- Rule: measure context left externally (the trigger's reading, the footer, or the auto-compact percentage, read by the watcher or leash), never by self-estimate.
+- Rule: at about 15% context left, capture first: before any new work, file every piece of open work that lives only in the chat into its durable record, then file anything new at once.
+- Rule: on the same harness, auto-compaction is the routine reset; do not hand off or run `/compact` by hand in its place, and re-check volatile facts from live records after it.
+- Rule: do a full handoff only when a compaction fails, for quota exhaustion, for a harness switch, or for the planned fresh start at the drift cap (after about 4 compactions, or when the context is already heavy right after a compaction).
+- Rule: a handoff is the ledger plus a short in-flight note, never a continuation of an earlier handoff; it carries every open order, and the old session stops only after the new session acknowledges the handoff and takes the lock.
+- Rule: a leash or watchdog checks that the ledger was current before the reset and that the session did not stall; a compaction is not a fault.
