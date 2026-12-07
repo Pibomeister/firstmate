@@ -4431,7 +4431,7 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
   "$STATE/.crew-relaunch-$ID" "$STATE/.crew-stopped-$ID" "$STATE/$ID.agent-exit" \
   "$STATE/$ID.live.json" "$STATE/.$ID.fleet-ledger-beat" "$STATE/.$ID.fleet-ledger-rev" \
-  "$STATE/$ID.provider-error" "$STATE/.failover-$ID" \
+  "$STATE/$ID.provider-error" "$STATE/.failover-$ID" "$STATE/.pr-behind-$ID" \
   "$STATE/$ID.failover-seen" "$STATE/$ID.failover-judged" \
   "$STATE/$ID.lane-reserve"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook

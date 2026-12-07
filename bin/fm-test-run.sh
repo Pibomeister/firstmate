@@ -404,7 +404,7 @@ family_for_basename_var() {
     fm-wake-queue.test.sh|fm-wake-ledger.test.sh|fm-watch-arm.test.sh|fm-watch-checkpoint.test.sh|fm-watch-recovery-loop.test.sh|\
     fm-watch-inbox-meta.test.sh|fm-watch-open-decisions.test.sh|fm-watch-stale-backoff.test.sh|\
     fm-watch-triage.test.sh|fm-watch-triage-pause.test.sh|fm-watch-triage-wedge-defer.test.sh|fm-watch-triage-fork.test.sh|fm-task-inbox.test.sh|fm-watch-inbox-recovery.test.sh|\
-    fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-watch-wedge-cap.test.sh|\
+    fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-pr-behind.test.sh|fm-watch-wedge-cap.test.sh|\
     fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh|\
     fm-watch-dispatch-record.test.sh)
       REPLY_FAMILY=watcher-wake-lock
@@ -1245,6 +1245,7 @@ tests/fm-lane-preflight.test.sh 121903
 tests/fm-load-throttle.test.sh 80000
 tests/fm-orca-watchdog.test.sh 130000
 tests/fm-procevent-board.test.sh 15000
+tests/fm-pr-behind.test.sh 15000
 tests/fm-refresh-singleflight.test.sh 40000
 tests/fm-stall-watch.test.sh 125000
 tests/fm-task-inbox-receipts.test.sh 15000
@@ -2161,6 +2162,9 @@ families_for_changed_path() {
     bin/fm-merge-review.sh)
       printf '%s\n' pr-forge
       printf '%s\n' "__script__:fm-merge-review-live.test.sh"
+      ;;
+    bin/fm-pr-behind.sh)
+      printf '%s\n' "__script__:fm-pr-behind.test.sh"
       ;;
     bin/fm-pr-*|bin/fm-merge-gate*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|bin/fm-self-land.sh|\
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)

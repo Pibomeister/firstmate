@@ -123,9 +123,12 @@ note_change() { changed="${changed:+$changed; }$1"; }
 clean() { [ -z "$(g status --porcelain --untracked-files=all 2>&1)" ]; }
 network_git() { fm_nm_bounded "$wt" "$NM_TIMEOUT" git "$@"; }
 advertised() {
-  local out
+  local out pub
   out=$(network_git ls-remote --heads origin "refs/heads/$branch" 2>/dev/null) || return 1
-  printf '%s\n' "$out" | awk 'NR == 1 { print $1 }'
+  pub=$(REF="refs/heads/$branch" awk -F '\t' '$2 == ENVIRON["REF"] { print $1; exit }' <<< "$out")
+  case "$pub" in ''|*[!0123456789abcdef]*) return 0 ;; esac
+  [ "${#pub}" -eq 40 ] || [ "${#pub}" -eq 64 ] || return 0
+  printf '%s\n' "$pub"
 }
 
 monitoring_only() {  # <rc-3 result>
