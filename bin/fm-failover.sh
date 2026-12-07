@@ -871,7 +871,7 @@ cmd_worker() {
   [ "$from_h" != claude ] || run_a=${from_a:-${CLAUDE_CONFIG_DIR:-ordinary}}
   local ledger_from
   ledger_from=$from
-  if [ "$from_h" = claude ] && [ -n "$run_a" ]; then
+  if [ "$from_h" = claude ] && [ -n "$run_a" ] && { [ -n "$from_a" ] || [ -f "$CONFIG/claude-accounts" ]; }; then
     ledger_from=$(fm_failover_label "$from_h" "$from_m" "$run_a")
   fi
   EVAL_KIND=$kind EVAL_WT=$wt
