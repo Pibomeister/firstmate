@@ -1,0 +1,55 @@
+
+===== S1 default off: no config, failing arm keeps 1s re-arm, no budget, no page =====
+attempts in 12s: 5
+no budget/marker files
+pages delivered: 0
+
+===== S1b non-'on' value (restart-budget=yes) stays off =====
+attempts in 8s: 4
+no budget/marker files
+
+===== S2 on (with inline comment): delays climb, fifth unhealthy re-arm exhausts and pages once, guard idles =====
+attempts at exhaustion: 6; 8s later: 6 (equal => idling)
+-- budget file:
+count=5
+window_start=1796617024
+-- marker:
+at=1796617043
+reason=exhausted
+-- watchdog log (budget lines):
+watchdog: escalate cleared rc=0 send=none transition=t1 action=record wake=none send=none
+watchdog: restart budget exhausted
+watchdog: escalate budget-exhausted rc=0 send=sent transition=t2 action=escalate wake=none send=sent
+watchdog: restart budget exhausted; idling until 1796624224; remove state/.monitor-watchdog-escalated and state/.monitor-watchdog-budget to clear
+-- delivered pages:
+escalation: signal=outer-guard-restarts subject=monitor state=budget-exhausted class=watcher-recovery-failed episode=e1 id=t2 - monitor restart budget exhausted for /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.sHusQx (home=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.sHusQx)
+---
+-- ledger rows:
+t1	1796617043	/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.sHusQx	monitor	outer-guard-restarts	cleared	routine	-	-	-	record
+t2	1796617043	/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.sHusQx	monitor	outer-guard-restarts	budget-exhausted	watcher-recovery-failed	e1	-	-	escalate
+
+===== S3 relaunch with marker present: idles, no new arm attempts, no new page =====
+attempts after relaunch: 0; pages before=1 after=1
+
+===== S5 hand-clear then real watcher arms healthy: budget cleared, cleared closure reported =====
+/tmp/fm-live-budget/run.sh: line 23: armenv[@]: unbound variable
+watcher healthy after hand-clear: no (pid )
+no budget/marker files
+-- ledger rows:
+t1	1796617043	/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.sHusQx	monitor	outer-guard-restarts	cleared	routine	-	-	-	record
+t2	1796617043	/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.sHusQx	monitor	outer-guard-restarts	budget-exhausted	watcher-recovery-failed	e1	-	-	escalate
+-- delivered:
+escalation: signal=outer-guard-restarts subject=monitor state=budget-exhausted class=watcher-recovery-failed episode=e1 id=t2 - monitor restart budget exhausted for /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.sHusQx (home=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.sHusQx)
+---
+
+===== S4 corrupt budget file with no healthy watcher: exhausts reason=corrupt and pages =====
+attempts: 0
+-- marker:
+at=1796617140
+reason=corrupt
+-- delivered:
+escalation: signal=outer-guard-restarts subject=monitor state=budget-exhausted class=watcher-recovery-failed episode=e1 id=t2 - monitor restart budget corrupt for /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.8dcAVY (home=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.8dcAVY)
+---
+-- ledger:
+t1	1796617140	/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.8dcAVY	monitor	outer-guard-restarts	cleared	routine	-	-	-	record
+t2	1796617140	/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-lab.8dcAVY	monitor	outer-guard-restarts	budget-exhausted	watcher-recovery-failed	e1	-	-	escalate

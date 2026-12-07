@@ -1,0 +1,15 @@
+== Phase A: broken watcher, restart-budget=on -> exhaustion ==
+watchdog: escalate cleared rc=0 send=none transition=t1 action=record wake=none send=none
+watchdog: restart budget exhausted
+watchdog: escalate budget-exhausted rc=0 send=sent transition=t2 action=escalate wake=none send=sent
+watchdog: restart budget exhausted; idling until 1796624696; remove state/.monitor-watchdog-escalated and state/.monitor-watchdog-budget to clear
+marker: at=1796617515 reason=exhausted   budget: count=5 window_start=1796617496 
+== Phase B: operator hand-clear (rm marker + budget), relaunch with the real arm ==
+watchdog: watcher healthy pid=89665
+b.out:
+no budget/marker files after recovery
+-- ledger:
+t1	monitor	outer-guard-restarts	cleared	routine	-	record
+t2	monitor	outer-guard-restarts	budget-exhausted	watcher-recovery-failed	e1	escalate
+-- pages delivered:
+escalation: signal=outer-guard-restarts subject=monitor state=budget-exhausted class=watcher-recovery-failed episode=e1 id=t2 - monitor restart budget exhausted for /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.znEbwM (home=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.znEbwM)
