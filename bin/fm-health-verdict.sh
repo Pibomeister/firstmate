@@ -10,6 +10,8 @@
 #   verdict=<ok|stale|dead|unconfirmed|unknown> reason=<r> heartbeat_age=<secs|unknown>
 #   lock=<live|dead|mismatch|none|unknown> watcher_age=<secs|unknown>
 #   monitor=<enabled|disabled|uncovered|unreadable|missing> at=<epoch>
+# The watchdog is the periodic --write caller when config/watchdog
+# health-verdict=on (docs/watchdog.md).
 # <home> defaults to FM_HOME. reason is a comma-separated list of tokens.
 #
 # Inputs, and nothing else:

@@ -723,7 +723,7 @@ case "${1:-}" in
           ;;
       esac
       case "$payload" in
-        /exit|/quit) printf 'zsh' > "$D/command" ;;
+        /exit|/quit) cat "$D/shell" > "$D/command" ;;
         *'encode launch-brief'*) printf 'codex' > "$D/command" ;;
       esac
     fi
@@ -732,6 +732,7 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
+        *pane_pid*) cat "$D/pane_pid"; printf '\n'; exit 0 ;;
         *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
         *pane_current_path*) cat "$D/cwd"; printf '\n'; exit 0 ;;
       esac
@@ -748,7 +749,7 @@ SH
 }
 
 test_relaunch_rebuilds_the_values() {
-  local setting dir home proj wt id out status seen
+  local setting dir home proj wt id out status seen shell
   for setting in absent enabled; do
     id="relaunch-$setting-a1"
     dir="$TMP_ROOT/relaunch-$setting"
@@ -761,6 +762,13 @@ test_relaunch_rebuilds_the_values() {
     make_relaunch_stub "$dir"
     fm_git_worktree "$proj" "$wt" "wt-relaunch-$setting"
     fm_test_spawn_brief "$home" "$id"
+    # The test shell stays alive for the entire transaction, giving the pane
+    # double a real shell PID for the relaunch readiness check.
+    printf '%s' "$$" > "$dir/fake/pane_pid"
+    shell=$(ps -p "$$" -o comm=)
+    shell=${shell##*/}
+    shell=${shell#-}
+    printf '%s' "$shell" > "$dir/fake/shell"
     printf 'codex' > "$dir/fake/command"
     printf '%s\n' "fm-$id" > "$dir/fake/windows"
     printf '%s' "$wt" > "$dir/fake/cwd"

@@ -26,6 +26,7 @@ Open the Orca app to watch a task's terminal.
 Routine supervision uses the recorded endpoint through `bin/fm-peek.sh <id>` and `FM_HOME=<home> bin/fm-send.sh <id> '<text>'`.
 Enter and Ctrl-C are supported for every harness.
 Escape and Ctrl+U are verified for Droid on Orca 1.4.217 and 1.4.218 through raw terminal bytes; other harnesses do not inherit that lifecycle control capability.
+Delivery also requires that terminal's recorded Droid task identity, the `fm-<id>` label plus matching `harness=droid` and `terminal=` metadata, so an empty label cannot send the key.
 
 `config/launch-env-allowlist` alone cannot scope worker credentials on Orca, because allowlisted values resolve from the Orca terminal's own environment.
 When scoped worker credentials live in a tmux session, configure the [Orca environment source](configuration.md#orca-environment-source-configlaunch-env-tmux-session).
@@ -154,6 +155,7 @@ The [Orca environment source](configuration.md#orca-environment-source-configlau
 
 ```sh
 tests/fm-backend-orca.test.sh
+tests/fm-orca-buffer-cap.test.sh
 tests/fm-orca-cli-cache.test.sh
 tests/fm-spawn-orca-worktree.test.sh
 tests/fm-control.test.sh
