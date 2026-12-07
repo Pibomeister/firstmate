@@ -1521,8 +1521,8 @@ backlog_record_reconcile() {
     meta_cleanup=''
     while IFS= read -r meta_line || [ -n "$meta_line" ]; do
       case "$meta_line" in
-        kind=*) meta_kind=${meta_line#kind=} ;;
-        cleanup_recovery=*) meta_cleanup=${meta_line#cleanup_recovery=} ;;
+        kind=*) [ -n "$meta_kind" ] || meta_kind=${meta_line#kind=} ;;
+        cleanup_recovery=*) [ -n "$meta_cleanup" ] || meta_cleanup=${meta_line#cleanup_recovery=} ;;
       esac
     done < "$meta"
     if [ "$meta_kind" != secondmate ] && [ "$meta_cleanup" != orca ]; then
@@ -1647,6 +1647,7 @@ fi
 # Local detection: presence, version floors, and configuration. Nothing here
 # leaves this machine, so it stays on the session-start critical path.
 detect_local_tools() {
+  local lavish_parts
   [ "${FM_BASH_HEREDOC_WARNED:-}" = 1 ] || fm_bash_heredoc_startup_warnings
   if [ "$BACKEND_VALID" -eq 0 ]; then
     echo "BACKEND_INVALID: $BACKEND (known: $FM_BACKEND_KNOWN)"
@@ -1671,8 +1672,8 @@ detect_local_tools() {
   if command -v gh-axi >/dev/null 2>&1 && ! tool_version_at_least gh-axi "$GH_AXI_MIN"; then
     echo "OUTDATED: gh-axi (installed: $(tool_version gh-axi); requires $GH_AXI_MIN; upgrade: $(upgrade_cmd gh-axi))"
   fi
-  local lavish_parts=''
-  if ! lavish_parts=$(tool_version_parts lavish-axi) || ! version_parts_at_least "$lavish_parts" "$LAVISH_AXI_BOARD_MIN"; then
+  if ! lavish_parts=$(tool_version_parts lavish-axi) \
+     || ! version_parts_at_least "$lavish_parts" "$LAVISH_AXI_BOARD_MIN"; then
     echo "PRESENTATION_UNAVAILABLE: lavish-axi (requires >=$LAVISH_AXI_BOARD_MIN; install: $(install_cmd lavish-axi)) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish"
   elif ! version_parts_at_least "$lavish_parts" "$LAVISH_AXI_MIN"; then
     echo "BOOTSTRAP_INFO: lavish-axi >=$LAVISH_AXI_MIN enables confirmed board replies; this older compatible version retains the legacy reply path, but upgrade to prevent handing back a board before its reply is accepted"

@@ -482,6 +482,14 @@
       "audience": "operator-example"
     },
     {
+      "path": "docs/examples/crew-dispatch.quota-alloc.json",
+      "audience": "operator-example"
+    },
+    {
+      "path": "docs/examples/quota-alloc.json",
+      "audience": "operator-example"
+    },
+    {
       "path": "docs/examples/process-event-extension/file-signal.mjs",
       "audience": "operator-example"
     },
@@ -886,6 +894,14 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "tests/captures/kimi-code-2.8/README.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/captures/kimi-code-2.9/README.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": ".agents/skills/agent-skill-trigger-index/SKILL.md",
       "audience": "agent-runtime"
     },
@@ -942,6 +958,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/agents/code-review-generalist.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/agents/code-review-learnings.md",
       "audience": "agent-runtime"
     },
@@ -983,6 +1003,10 @@
     },
     {
       "path": ".cursor/agents/doc-review-coherence.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/agents/doc-review-comprehension.md",
       "audience": "agent-runtime"
     },
     {
@@ -1082,7 +1106,15 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/references/shared/adapters/firstmate/SUPERVISOR.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/references/shared/adapters/knowledgebase/CONTRACT.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/references/shared/adapters/knowledgebase/backends/in-repo.md",
       "audience": "agent-runtime"
     },
     {
@@ -1090,7 +1122,15 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/references/shared/adapters/runner-contract/CLI.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/references/shared/adapters/runner-contract/CONTRACT.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/references/shared/adapters/supervisor/CONTRACT.md",
       "audience": "agent-runtime"
     },
     {
@@ -1131,6 +1171,10 @@
     },
     {
       "path": ".cursor/references/shared/protocols/phase-operations/PROTOCOL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/references/shared/protocols/review-delta/PROTOCOL.md",
       "audience": "agent-runtime"
     },
     {
@@ -1262,6 +1306,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/references/shared/roles/doc-review/comprehension/ROLE.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/references/shared/roles/doc-review/design-lens/ROLE.md",
       "audience": "agent-runtime"
     },
@@ -1342,6 +1390,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/roles/code-review/generalist/ROLE.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/roles/code-review/learnings/ROLE.md",
       "audience": "agent-runtime"
     },
@@ -1383,6 +1435,10 @@
     },
     {
       "path": ".cursor/roles/doc-review/coherence/ROLE.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/roles/doc-review/comprehension/ROLE.md",
       "audience": "agent-runtime"
     },
     {
@@ -1575,6 +1631,10 @@
     },
     {
       "path": ".cursor/skills/super-review/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/skills/super-review/references/convergence.md",
       "audience": "agent-runtime"
     },
     {

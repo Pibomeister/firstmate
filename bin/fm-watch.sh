@@ -289,6 +289,10 @@
 # FM_CONTROL_BIN replaces bin/fm-control.sh for the automatic recovery interrupt.
 # With FM_WATCH_NOW and FM_WATCH_ONCE unset, the watcher keeps its normal clock
 # and continuous loop.
+# When config/board has the exact line dispatch-record=on, an hourly pass runs
+# bin/fm-dispatch-record.sh check, gated by the mtime of
+# state/.last-dispatch-record-check. Any other value, or a missing key, skips
+# that pass.
 set -u
 SECONDMATE_MODE=
 if [ "${FM_WATCH_NOW+x}" ] && ! [[ $FM_WATCH_NOW =~ ^(0|[1-9][0-9]*)$ ]]; then
@@ -596,6 +600,8 @@ LIVE_STATUS_REFRESH_SECS=${FM_LIVE_STATUS_REFRESH_SECS:-}
 case "$LIVE_STATUS_REFRESH_SECS" in ''|*[!0-9]*|0) LIVE_STATUS_REFRESH_SECS=60 ;; esac
 HUNG_LADDER_BUDGET=${FM_HUNG_LADDER_BUDGET:-}
 case "$HUNG_LADDER_BUDGET" in ''|*[!0-9]*|0) HUNG_LADDER_BUDGET=30 ;; esac
+DISPATCH_RECORD_CHECK_BUDGET=${FM_DISPATCH_RECORD_CHECK_BUDGET:-}
+case "$DISPATCH_RECORD_CHECK_BUDGET" in ''|*[!0-9]*|0) DISPATCH_RECORD_CHECK_BUDGET=15 ;; esac
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
@@ -2323,6 +2329,10 @@ crew_auto_relaunch() {  # <window> <task> <idle-age> <dead|missing> <spawn-gen>
   meta="$STATE/$task.meta"
   kind=$(fm_meta_get "$meta" kind 2>/dev/null || true)
   case "$kind" in ship|scout) ;; *) return 1 ;; esac
+  if [ -e "$STATE/$task.backlog-close" ] || [ -L "$STATE/$task.backlog-close" ]; then
+    CREW_RELAUNCH_NOTE="; automatic relaunch skipped because teardown is pending"
+    return 1
+  fi
   [ -z "$(fm_meta_get "$meta" remote_host 2>/dev/null || true)" ] || return 1
   # shellcheck source=bin/fm-control-lib.sh
   command -v fm_control_backend_relaunch_supported >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-control-lib.sh"
@@ -2417,7 +2427,7 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
 # or remote task is left to the ordinary stale path. Returns 0 when it ran and
 # queued a check wake, 1 when the window is out of scope or nothing ran.
 provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
-  local w=$1 task=$2 kind=$3 screen=$4 h=$5 seen judged class src out rc=0 line key now reason
+  local w=$1 task=$2 kind=$3 screen=$4 h=$5 seen judged class src out rc=0 line detail display key now reason
   case "$kind" in ship|scout) ;; *) return 1 ;; esac
   case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   seen="$STATE/$task.failover-seen"
@@ -2446,14 +2456,23 @@ provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
     FM_FAILOVER_DEADLINE=$((now + FAILOVER_WATCH_TIMEOUT - FAILOVER_WATCH_DEADLINE_MARGIN)) \
     fm_run_timed_fn "$FAILOVER_WATCH_TIMEOUT" bash "$SCRIPT_DIR/fm-failover.sh" worker "$task" \
     --reason "$class" --state "$STATE" </dev/null 2>&1) || rc=$?
-  line=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk '/^(switched|none|bound|off|busy|skip) / { l = $0 } END { print substr(l, 1, 240) }')
-  triage_log "provider failover ($class from $src) rc=$rc: $task ${line:-no result line}"
+  line=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk '/^(switched|relaunched|none|bound|off|busy|skip) / { l = $0 } END { print l }')
+  display=${line:0:240}
+  detail=${line#* }
+  detail=${detail:0:240}
+  triage_log "provider failover ($class from $src) rc=$rc: $task ${display:-no result line}"
   fm_watch_now now
   key="failover-$task-$now"
   case "$rc" in
-    0) reason="check: $task moved to the next runtime after a $class refusal from its provider (${line#switched }) - its local copy, branch, and gates were kept; reconcile its current state rather than relaunching it again" ;;
-    1) reason="check: $task stopped on a $class refusal from its provider and no runtime in the failover order took over (${line:-no result line}) - relaunch it by hand on an available runtime, or queue it until the limit resets" ;;
-    3) reason="check: $task stopped on a $class refusal from its provider again, and automatic failover paused at its attempt bound (${line:-no result line}) - recover it by hand" ;;
+    0)
+      case "$line" in
+        relaunched\ *waiting=usage-limit*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is on a usage-limit screen ($detail) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again" ;;
+        relaunched\ *waiting=launch_screen*|relaunched\ *launch=unverified*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, but the new session was not seen past its launch screen ($detail) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again" ;;
+        relaunched\ *) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is waiting on a prompt ($detail) - its local copy, branch, and gates were kept; answer the prompt in its terminal rather than relaunching it again" ;;
+        *) reason="check: $task moved to the next runtime after a $class refusal from its provider ($detail) - its local copy, branch, and gates were kept; reconcile its current state rather than relaunching it again" ;;
+      esac ;;
+    1) reason="check: $task stopped on a $class refusal from its provider and no runtime in the failover order took over (${display:-no result line}) - relaunch it by hand on an available runtime, or queue it until the limit resets" ;;
+    3) reason="check: $task stopped on a $class refusal from its provider again, and automatic failover paused at its attempt bound (${display:-no result line}) - recover it by hand" ;;
     5) rm -f "$seen"; return 1 ;;
     6) return 1 ;;
     *) reason="check: $task stopped on a $class refusal from its provider and its automatic failover failed (exit $rc): $(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk 'NF { l = $0 } END { print substr(l, 1, 240) }') - recover it by hand, and check for unlanded work before any cleanup" ;;
@@ -3709,6 +3728,108 @@ hung_ladder_prune() {
   [ $((now - ${HUNG_LADDER_PRUNED_AT:-0})) -ge 3600 ] || return 0
   HUNG_LADDER_PRUNED_AT=$now
   fm_run_timed "$HUNG_LADDER_BUDGET" "$BASH" "$SCRIPT_DIR/fm-hung-ladder.sh" prune >/dev/null 2>&1 || true
+}
+
+# Hourly read of this home's live board dispatch records. Cadence is the mtime
+# of $STATE/.last-dispatch-record-check (age_of, missing is due immediately),
+# so a watcher that exits after a wake does not re-run the check every arm.
+# Skips unless config/board has the exact line dispatch-record=on. A bound
+# timeout (124/137) is a failed check: one wake via the same failure marker
+# until a later check succeeds. LIVE lines are not a wake. STUCK lines
+# (sent/acknowledged with no new artifact for dispatch-stale-hours) wake once
+# per dispatch id until that record settles; the id is recorded only after
+# fm_wake_append succeeds. A warn for a malformed root of this home's origin
+# wakes once per thread id. Failure wakes use fixed text. The failure marker
+# is recorded only after fm_wake_append succeeds, like the STUCK id. Parse
+# stdout only; CLI stderr stays in the triage log.
+dispatch_record_hourly_check() {
+  local rc=0 out err errfile reason line id tid woke=0 fail_mark stuck_now malformed_now
+  local dr_watch_tmp=
+  # shellcheck source=/dev/null
+  command -v fm_board_dispatch_record_on >/dev/null 2>&1 \
+    || . "$SCRIPT_DIR/fm-board-lib.sh"
+  fm_board_dispatch_record_on || return 0
+  [ "$(age_of "$STATE/.last-dispatch-record-check")" -ge 3600 ] || return 0
+  touch "$STATE/.last-dispatch-record-check"
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  dr_watch_tmp=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-dr-watch.XXXXXX") || dr_watch_tmp=
+  errfile=
+  [ -n "$dr_watch_tmp" ] && errfile="$dr_watch_tmp/check"
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    fm_run_timed "$DISPATCH_RECORD_CHECK_BUDGET" \
+    "$BASH" "$SCRIPT_DIR/fm-dispatch-record.sh" check 2>"${errfile:-/dev/null}") || rc=$?
+  err=$(cat "$errfile" 2>/dev/null || true)
+  [ -n "$err" ] && triage_log "dispatch-record check stderr: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-400)"
+  fail_mark="$STATE/.dispatch-record-check-fail"
+  if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+      reason="check: dispatch-record timed out (exit $rc)"
+    else
+      reason="check: dispatch-record failed (exit $rc)"
+    fi
+    if [ ! -e "$fail_mark" ]; then
+      if fm_wake_append check dispatch-record "$reason"; then
+        : > "$fail_mark"
+        woke=1
+      fi
+    fi
+    [ -n "$dr_watch_tmp" ] && rm -rf -- "$dr_watch_tmp"
+    [ "$woke" -eq 1 ] && wake "check: dispatch-record"
+    return 0
+  fi
+  rm -f "$fail_mark"
+  stuck_now=
+  malformed_now=
+  if [ -n "$dr_watch_tmp" ]; then
+    stuck_now="$dr_watch_tmp/stuck"
+    malformed_now="$dr_watch_tmp/malformed"
+    : > "$stuck_now"
+    : > "$malformed_now"
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      STUCK\ *)
+        id=${line#STUCK }
+        id=${id%% *}
+        [ -n "$id" ] || continue
+        if [ "${#id}" -gt 64 ]; then
+          [ -n "$malformed_now" ] && printf '%s\n' long-id >> "$malformed_now"
+          if ! grep -Fxq long-id "$STATE/.dispatch-record-malformed" 2>/dev/null; then
+            fm_wake_append check "dispatch-record-malformed-id" \
+              "check: dispatch record: malformed dispatch_id" || true
+            woke=1
+          fi
+          continue
+        fi
+        if grep -Fxq -- "$id" "$STATE/.dispatch-record-stuck" 2>/dev/null; then
+          [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
+        elif fm_wake_append check "dispatch-record-$id" "check: dispatch record $id is stuck"; then
+          [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
+          woke=1
+        fi
+        ;;
+      warn:*)
+        tid=${line##*thread }
+        tid=${tid%%$'\n'*}
+        case "$tid" in *[!0-9]*|'') continue ;; esac
+        [ -n "$malformed_now" ] && printf '%s\n' "$tid" >> "$malformed_now"
+        if ! grep -Fxq -- "$tid" "$STATE/.dispatch-record-malformed" 2>/dev/null; then
+          reason="check: dispatch record: $(printf '%s' "$line" | tr '\n' ' ' | cut -c1-200)"
+          fm_wake_append check "dispatch-record-malformed-$tid" "$reason" || true
+          woke=1
+        fi
+        ;;
+    esac
+  done <<< "$out"
+  if [ -n "$stuck_now" ]; then
+    mv -f "$stuck_now" "$STATE/.dispatch-record-stuck"
+  fi
+  if [ -n "$malformed_now" ]; then
+    mv -f "$malformed_now" "$STATE/.dispatch-record-malformed"
+  fi
+  [ -n "$dr_watch_tmp" ] && rm -rf -- "$dr_watch_tmp"
+  [ "$woke" -eq 1 ] && wake "check: dispatch-record"
 }
 
 task_captain_call_open() {  # <task>
@@ -5321,6 +5442,7 @@ pr_poll_publish_release() {
 
 watcher_cleanup() {
   local cleanup_status=0 owns_lock=0 transition=release-lock
+  fm_lock_release "$WATCH_LOCK.steal"
   pr_poll_publish_release || cleanup_status=1
   pr_poll_control_release || cleanup_status=1
   if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "${WATCHER_PID:-}" ]; then
@@ -5401,12 +5523,41 @@ while ! fm_lock_try_acquire "$WATCH_LOCK" "$STARTUP_LOCK_BOUND"; do
   fi
   exit 0
 done
+if ! fm_lock_acquire_wait_max "$WATCH_LOCK.steal" "$STARTUP_LOCK_BOUND"; then
+  echo "watcher: FAILED - could not serialize pid identity publication"
+  exit 1
+fi
+if [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" != "$WATCHER_PID" ]; then
+  exit 1
+fi
 printf '%s\n' "$FM_HOME" > "$WATCH_LOCK/fm-home" || true
 printf '%s\n' "$WATCH_PATH" > "$WATCH_LOCK/watcher-path" || true
 # shellcheck disable=SC2034 # Consumed by wake() in the separately linted transition owner.
 FM_WATCH_DELIVERY_PID=$WATCHER_PID
-FM_WATCH_DELIVERY_IDENTITY=$(fm_pid_identity "$WATCHER_PID" 2>/dev/null || true)
-printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>/dev/null || true
+FM_WATCH_DELIVERY_IDENTITY=
+WATCH_IDENTITY_ATTEMPT=0
+while [ "$WATCH_IDENTITY_ATTEMPT" -lt 5 ]; do
+  WATCH_IDENTITY_ATTEMPT=$((WATCH_IDENTITY_ATTEMPT + 1))
+  FM_WATCH_DELIVERY_IDENTITY=$(fm_pid_identity "$WATCHER_PID" 2>/dev/null || true)
+  [ -n "$FM_WATCH_DELIVERY_IDENTITY" ] && break
+  [ "$WATCH_IDENTITY_ATTEMPT" -lt 5 ] && sleep 0.2
+done
+if [ -z "$FM_WATCH_DELIVERY_IDENTITY" ]; then
+  echo "watcher: FAILED - could not read own pid identity after 5 attempts; releasing the singleton lock for a clean relaunch"
+  exit 1
+fi
+if ! printf '%s\n' "$FM_WATCH_DELIVERY_IDENTITY" > "$WATCH_LOCK/pid-identity" 2>/dev/null \
+  || [ "$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)" != "$FM_WATCH_DELIVERY_IDENTITY" ]; then
+  # A lock or state directory torn down during publication is not an
+  # identity failure: the poll loop's teardown checks own that exit reason,
+  # so only a still-held lock makes an unpublished identity fatal here.
+  if [ -d "$STATE" ] && [ "$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)" = "$WATCHER_PID" ]; then
+    echo "watcher: FAILED - could not publish own pid identity; releasing the singleton lock for a clean relaunch"
+    exit 1
+  fi
+fi
+
+fm_lock_release "$WATCH_LOCK.steal"
 
 if [ -n "$EVICTED_PID" ]; then
   echo "watcher: replaced stalled pid $EVICTED_PID (beacon ${EVICTED_BEAT_AGE}s past hard bound ${WATCHER_STALL_BOUND}s)"
@@ -6785,6 +6936,7 @@ EOF
     fi
   done < <(recorded_windows)
   hung_ladder_prune
+  dispatch_record_hourly_check
   watch_record_progress_beat
   parked_gate_scan_end
 

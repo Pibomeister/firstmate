@@ -387,14 +387,18 @@ for attempt in 1 2; do
   [ "$CLAIM_DEADLINE" -le "$DEADLINE" ] || CLAIM_DEADLINE=$DEADLINE
   tmp=$(mktemp "$STATE/.handoff-pending.XXXXXX")
   jq -n --arg nonce "$NONCE" --arg doc "$HANDOFF" --arg sha "$SHA256" \
+    --arg backend "$BACKEND" --arg harness "$SUCC_HARNESS" \
     --arg start "$PRED_START" --argjson pid "$PRED_PID" --argjson deadline "$CLAIM_DEADLINE" --arg successor "$SUCC_RECORD" \
     --arg pbackend "$PRED_BACKEND" --arg pterminal "$PRED_TERMINAL" \
     '{version:1,nonce:$nonce,handoff:$doc,sha256:$sha,predecessor_pid:$pid,predecessor_start:$start,deadline:$deadline,successor:$successor,
+      successor_backend:$backend,successor_harness:$harness,
       predecessor_backend:($pbackend | if . == "" then null else . end),
       predecessor_terminal:($pterminal | if . == "" then null else . end)}' > "$tmp"
   mv "$tmp" "$STATE/.handoff-pending"
-  fm_lock_release "$STATE/.lock.acquire"
-  CLAIM_HELD=0
+  if [ "$BACKEND:$SUCC_HARNESS" != orca:codex ]; then
+    fm_lock_release "$STATE/.lock.acquire"
+    CLAIM_HELD=0
+  fi
   event=handoff_started
   [ "$attempt" = 1 ] || event=handoff_retry
   printf -v ACK_CMD 'FM_HOME=%q bash %q %q %q' "$FM_HOME" "$SCRIPT_DIR/fm-handoff-ack.sh" "$NONCE" "$SHA256"
@@ -406,8 +410,28 @@ for attempt in 1 2; do
       orca)
         HANDOFF_STARTED=1
         fm_handoff_event "$event" "$NONCE" "$attempt" "$PRED_PID" "$(fm_handoff_endpoint_handle || true)" awaiting_ack
+        launch_rc=0
         fm_orca_cli_mutation fm_run_timed "$remaining" "${BACKEND_EXEC[@]}" orca agent launch --agent "$SUCC_HARNESS" --worktree "path:$FM_HOME" \
-          --surface terminal ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} --prompt "$PROMPT" --json > "$STATE/.handoff-launch-result" 2>&1 || true
+          --surface terminal ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} --prompt "$PROMPT" --json > "$STATE/.handoff-launch-result" 2>&1 || launch_rc=$?
+        if [ "$SUCC_HARNESS" = codex ]; then
+          [ "$launch_rc" -eq 0 ] || fail_handoff launch_failed
+          terminal=$(jq -er 'select(.ok != false) | (.result.launch // .result // .).outcome |
+            select(.kind == "terminal") | (.handle // .terminal.handle) |
+            select(type == "string" and test("^[A-Za-z0-9_.:%-]+$"))' "$STATE/.handoff-launch-result") || fail_handoff invalid_launch
+          fm_backend_source orca || fail_handoff invalid_launch
+          endpoint=$(fm_backend_orca_handoff_terminal "$terminal" "$FM_HOME") || fail_handoff invalid_launch
+          tmp=$(mktemp "$STATE/.handoff-pending.XXXXXX")
+          if jq --arg nonce "$NONCE" --argjson endpoint "$endpoint" \
+            'if .nonce == $nonce then .successor_endpoint=$endpoint else error("stale nonce") end' \
+            "$STATE/.handoff-pending" > "$tmp" \
+            && mv "$tmp" "$STATE/.handoff-pending"; then
+            :
+          else
+            fail_handoff invalid_launch
+          fi
+          fm_lock_release "$STATE/.lock.acquire"
+          CLAIM_HELD=0
+        fi
         ;;
       tmux)
         SESS=

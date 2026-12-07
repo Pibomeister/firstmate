@@ -402,6 +402,15 @@ Branch acknowledgement retiring the check-row receipts of exactly its granted se
 
 `bin/fm-watch-arm.sh` never returns a clean empty success.
 
+### Startup identity and recovery
+
+The watcher retries transient process-identity read failures within a fixed bound before publishing its identity.
+It never publishes an empty identity; exhausted reads or failed publication while it still holds the lock cause a nonzero startup exit through the recovery cleanup described below.
+An arm can recover an existing live holder with an empty identity in ordinary arm, restart, stop, and detached-hold modes.
+It replaces that holder only after proving the recorded process generation and this home's watcher ownership; unverifiable live holders remain untouched and the arm reports failure.
+Startup publication and recovery are serialized, so recovery preserves a holder that finishes publishing its identity and does not remove a successor's lock.
+The recovery proof is owned by `clear_stale_recorded_watcher_lock` in [`bin/fm-watch-arm.sh`](../bin/fm-watch-arm.sh).
+
 ### How an arm resolves a close
 
 | Child return | What the arm does |
@@ -508,6 +517,7 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 - The manual-restart generation churn that makes a confirmation for the churned generation report a mismatch, which an arm check without a reopen leaves in place.
 - A take-over that stays quiet after a confirmed TERM, including one that lands inside a herdr event wait, still surfaces queued work and self-exit downtime, and attaches without stopping a cycle the named arm does not own.
 - The disposable-checkout arm refusal.
+- Empty-identity recovery across arm modes, effective home/state defaults, refusal of unverifiable holders, concurrent identity publication, successor preservation, and bounded stop failure.
 - The home-gone and state-gone watcher exits.
 - The test reaper that stops a watcher armed for a temporary home.
 
@@ -526,6 +536,8 @@ It also exercises a single TERM with a live foreign downtime-marker lock holder,
 
 - Verified-successor attach.
 - Recovery publication before stale-lock removal.
+- Transient identity-read recovery and clean startup failure when every identity read fails.
+- Process-tree stopping that rejects a changed root generation before signalling any snapshotted descendant, while still stopping a verified tree.
 - The typed self-eviction failure.
 - Bounded and successor-linked lifecycle rows.
 - A SIGSTOP counterfactual that distinguishes a live PID from a stale beacon before classifying termination.
