@@ -1748,7 +1748,7 @@ PY
 }
 
 test_evidence_with_space_does_not_clear_artifact() {
-  local out
+  local out payload
   new_home evidence-space
   dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
     --artifact data/t-ship/brief.md >/dev/null \
@@ -1759,7 +1759,54 @@ test_evidence_with_space_does_not_clear_artifact() {
     "spaced evidence must not replace the stored artifact with -"
   assert_equals "proof with space" "$(show_field s1 evidence)" \
     "spaced evidence must still be stored"
+  dr $((T0 + 2)) send --dispatch-id s2 --task t-other --target worker --worker cursor --model default \
+    --artifact data/t-other/brief.md >/dev/null \
+    || fail "second send failed"
+  payload=$(python3 -c 'print("a"*201)')
+  dr $((T0 + 3)) complete --dispatch-id s2 --outcome ok --evidence "$payload" >/dev/null \
+    || fail "complete with long evidence failed"
+  assert_equals "data/t-other/brief.md" "$(show_field s2 artifact)" \
+    "evidence over 200 bytes must not replace the stored artifact"
+  out=$(show_field s2 evidence)
+  [ "${#out}" -eq 200 ] || fail "long evidence must still truncate to 200 bytes, got ${#out}"
   pass "evidence with space does not clear the artifact pointer"
+}
+
+test_term_on_a_hanging_check_removes_temp_files() {
+  local tmpdir pid waited leftover p
+  command -v setsid >/dev/null || fail "setsid is required for the temp-file check"
+  new_home term-temps
+  tmpdir="$TEST_HOME/dr-tmp"
+  mkdir -p "$tmpdir"
+  (
+    exec setsid env FM_HOME="$TEST_HOME" FM_STATE_OVERRIDE="$TEST_HOME/state" \
+      FM_DATA_OVERRIDE="$TEST_HOME/data" \
+      FM_BOARD_CLI="$STUB" BOARD_STUB_STORE="$STORE" \
+      BOARD_STUB_HANG=1 FM_DISPATCH_BOARD_TIMEOUT=30 \
+      TMPDIR="$tmpdir" FM_TEST_SEAM=1 FM_NOW="$T0" \
+      bash "$CLI" check
+  ) >/dev/null 2>&1 &
+  pid=$!
+  waited=0
+  leftover=
+  while [ "$waited" -lt 40 ]; do
+    leftover=$(find "$tmpdir" -name 'fm-dr*' 2>/dev/null || true)
+    [ -n "$leftover" ] && break
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  if [ -z "$leftover" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "a hanging check never created a temp file"
+  fi
+  for p in $(ps -o pid= --sid "$pid" 2>/dev/null); do
+    kill -TERM "$p" 2>/dev/null || true
+  done
+  wait "$pid" 2>/dev/null || true
+  leftover=$(find "$tmpdir" -name 'fm-dr*' 2>/dev/null || true)
+  [ -z "$leftover" ] || fail "TERM left temp files: $leftover"
+  pass "TERM on a hanging check removes temp files"
 }
 
 fm_test_run \
@@ -1808,4 +1855,5 @@ fm_test_run \
   test_forged_origin_label_cannot_inject_a_row \
   test_newline_or_long_revision_cannot_inject_a_row \
   test_dot_task_id_does_not_walk_the_home \
-  test_evidence_with_space_does_not_clear_artifact
+  test_evidence_with_space_does_not_clear_artifact \
+  test_term_on_a_hanging_check_removes_temp_files

@@ -84,10 +84,10 @@
 # capped at 200 characters, and artifact_at is `-` or `YYYY-MM-DDTHH:MM:SSZ`.
 # complete/fail store at most 200 UTF-8 bytes of outcome, tested_sha,
 # check_result, and evidence, cut on a codepoint boundary. Evidence with
-# space or `=` is stored on evidence and does not replace the artifact
-# pointer. Record body field values are control-stripped on read.
-# Board CLI stderr is not mixed into a successful payload.
-# EXIT and TERM remove fm-dr-err.*, fm-dr-read.*, and fm-dr-edit.* temps.
+# space or `=`, or evidence longer than 200 bytes, is stored on evidence
+# and does not replace the artifact pointer. Record body field values are
+# control-stripped on read. Board CLI stderr is not mixed into a successful
+# payload. EXIT, TERM, INT, and HUP remove the per-run temp directory.
 #
 # Writes use config/board profile= as --as. The board CLI owns authentication.
 # bin/fm-board.sh is the only board I/O path. Each board call is bounded by
@@ -103,16 +103,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
-DR_TEMPS=
+DR_TMP=
 dr_cleanup() {
-  local f
-  # shellcheck disable=SC2086 # DR_TEMPS is a space-separated mktemp list.
-  for f in $DR_TEMPS; do
-    rm -f -- "$f"
-  done
+  [ -n "${DR_TMP:-}" ] || return 0
+  rm -rf -- "$DR_TMP"
+  DR_TMP=
 }
 trap dr_cleanup EXIT
-trap 'dr_cleanup; trap - EXIT; exit 143' TERM
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+DR_TMP=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-dr.XXXXXX") \
+  || { printf 'fm-dispatch-record: cannot create temp directory\n' >&2; exit 1; }
 
 # shellcheck source=bin/fm-clock-lib.sh
 . "$SCRIPT_DIR/fm-clock-lib.sh"
@@ -189,9 +191,8 @@ require_board() {
 
 board() {
   local out err rc=0 errfile
-  errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-err.XXXXXX") \
+  errfile=$(mktemp "$DR_TMP/fm-dr-err.XXXXXX") \
     || fail "cannot capture board stderr"
-  DR_TEMPS="$DR_TEMPS $errfile"
   out=$(FM_HOME="$FM_HOME" fm_run_timed "$BOARD_TIMEOUT" \
     bash "$SCRIPT_DIR/fm-board.sh" "$@" 2>"$errfile") || rc=$?
   err=$(cat "$errfile" 2>/dev/null || true)
@@ -215,9 +216,8 @@ board() {
 # mentions "no channel", are failures.
 board_read_json() {
   local out err rc=0 errfile
-  errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-read.XXXXXX") \
+  errfile=$(mktemp "$DR_TMP/fm-dr-read.XXXXXX") \
     || fail "cannot capture board stderr"
-  DR_TEMPS="$DR_TEMPS $errfile"
   out=$(board read "$CHANNEL" --json --as "$BOARD_DEFAULT_PROFILE" "$@" 2>"$errfile") || rc=$?
   err=$(cat "$errfile" 2>/dev/null || true)
   rm -f "$errfile"
@@ -257,6 +257,18 @@ if len(b)<=n:
 while n>0 and n<len(b) and (b[n]&0xc0)==0x80:
     n-=1
 sys.stdout.buffer.write(b[:n])' "$n" 2>/dev/null || head -c "$n"
+}
+
+# apply_evidence: truncate evidence to 200 bytes. Copy it to the artifact
+# pointer only when the folded value is a token and already fits the cap.
+apply_evidence() {
+  local folded art
+  folded=$(fold_field "$evidence")
+  P_EVIDENCE=$(printf '%s' "$folded" | truncate_utf8_bytes 200)
+  [ "$evidence" != - ] || return 0
+  [ "$P_EVIDENCE" = "$folded" ] || return 0
+  art=$(token_field "$P_EVIDENCE") || return 0
+  P_ARTIFACT=$art
 }
 
 # emit_body: print a record body from the P_* fields.
@@ -536,9 +548,8 @@ edit_record() {  # <thread-id> [revision]
   local args=(edit "$1" --as "$BOARD_DEFAULT_PROFILE" --file -) rc=0 errfile
   EDIT_ERR=
   [ -z "${2-}" ] || args+=(--if-revision "$2")
-  errfile=$(mktemp "${TMPDIR:-/tmp}/fm-dr-edit.XXXXXX") \
+  errfile=$(mktemp "$DR_TMP/fm-dr-edit.XXXXXX") \
     || return 1
-  DR_TEMPS="$DR_TEMPS $errfile"
   emit_body | board "${args[@]}" >/dev/null 2>"$errfile" || rc=$?
   EDIT_ERR=$(cat "$errfile" 2>/dev/null || true)
   rm -f "$errfile"
@@ -691,7 +702,7 @@ stale_complete() {  # <dispatch> <outcome> <tested_sha> <check_result> <evidence
 
 settle() {  # done|failed
   local want=$1 dispatch='' outcome='' tested_sha=- check_result=- evidence=-
-  local rc=0 art
+  local rc=0
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -719,12 +730,7 @@ settle() {  # done|failed
   P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
   P_TESTED_SHA=$(fold_field "$tested_sha" | truncate_utf8_bytes 200)
   P_CHECK_RESULT=$(fold_field "$check_result" | truncate_utf8_bytes 200)
-  P_EVIDENCE=$(fold_field "$evidence" | truncate_utf8_bytes 200)
-  if [ "$evidence" != - ]; then
-    if art=$(token_field "$P_EVIDENCE"); then
-      P_ARTIFACT=$art
-    fi
-  fi
+  apply_evidence
   touch_artifact_time
   edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
@@ -742,12 +748,7 @@ settle() {  # done|failed
             P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
             P_TESTED_SHA=$(fold_field "$tested_sha" | truncate_utf8_bytes 200)
             P_CHECK_RESULT=$(fold_field "$check_result" | truncate_utf8_bytes 200)
-            P_EVIDENCE=$(fold_field "$evidence" | truncate_utf8_bytes 200)
-            if [ "$evidence" != - ]; then
-              if art=$(token_field "$P_EVIDENCE"); then
-                P_ARTIFACT=$art
-              fi
-            fi
+            apply_evidence
             touch_artifact_time
             rc=0
             edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
