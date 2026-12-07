@@ -153,7 +153,7 @@ bin/fm-test-run.sh --family pure-contract-unit   # ordinary family-scoped local 
 bin/fm-test-run.sh --changed   # normal changed-file-informed path with automatic bounded concurrency
 bin/fm-test-run.sh --changed --jobs 1   # explicit serial override
 bin/fm-test-run.sh --changed --max-wall-ms 300000   # same automatic path with a post-run five-minute result check
-bin/fm-test-run.sh --proven-isolated --jobs 4   # explicit local parallel of the individually proven set
+bin/fm-test-run.sh --proven-isolated --jobs 4   # explicit local parallel of the individually proven set (queued; capped to 2 inner scripts per slot)
 bin/fm-test-run.sh --lane portable-serial   # portable serial remainder (watcher/AFK/tmux/stateful)
 bin/fm-test-run.sh --list-lanes   # discover exact lane names, including the current CI serial shards
 bin/fm-test-run.sh --check-coverage   # prove portable shards + serial + serial shards + Herdr equal the full inventory

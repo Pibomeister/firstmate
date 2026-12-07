@@ -241,7 +241,7 @@ now_ms() {
 RUN_STARTED_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 RUN_STARTED_MS=$(now_ms)
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SELF="$ROOT/bin/$(basename "${BASH_SOURCE[0]}")"
 ORIG_ARGS=("$@")
 cd "$ROOT" || exit 1
@@ -2925,13 +2925,13 @@ fi
 # a run that will execute scripts ever takes a ticket.
 if [ "${FM_TEST_RUN_ADMITTED:-}" = 1 ]; then
   unset FM_TEST_RUN_ADMITTED
-  [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
-    || die "queue admission returned without a served ticket (FM_TEST_QUEUE_HELD is empty)"
-elif [ -z "${FM_TEST_RUN_INNER:-}" ] && [ "$QUEUE_ADMISSION" -eq 1 ]; then
+  [ -f "${FM_TEST_QUEUE_HELD:-}" ] \
+    || die "queue admission returned without a served ticket (FM_TEST_QUEUE_HELD is empty or missing)"
+elif [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ "$QUEUE_ADMISSION" -eq 1 ]; then
   case "$MODE" in
     all|family|lane|proven-isolated)
       queue_bin="$ROOT/bin/fm-test-queue.sh"
-      [ -f "$queue_bin" ] \
+      [ -f "$queue_bin" ] && [ -r "$queue_bin" ] \
         || die "broad selection $SELECTION_DESC needs the machine-wide test queue, but $queue_bin is missing; set FM_TEST_RUN_QUEUE=off only on a dedicated machine"
       export FM_TEST_RUN_ADMITTED=1
       [ -z "$JSON_PATH" ] || export FM_TEST_QUEUE_REMOTE_DISABLE=1
@@ -2940,10 +2940,12 @@ elif [ -z "${FM_TEST_RUN_INNER:-}" ] && [ "$QUEUE_ADMISSION" -eq 1 ]; then
       ;;
   esac
 fi
-if [ -z "${FM_TEST_RUN_INNER:-}" ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
+if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
   && [ "$JOBS" -gt "$SLOT_JOBS_MAX" ]; then
   log "inside a served test-queue ticket: lowering --jobs $JOBS to $SLOT_JOBS_MAX inner scripts per slot"
-  SELECTION_DESC=${SELECTION_DESC/;jobs=$JOBS/;jobs=$SLOT_JOBS_MAX}
+  case "$SELECTION_DESC" in
+    *";jobs=$JOBS") SELECTION_DESC="${SELECTION_DESC%;jobs=$JOBS};jobs=$SLOT_JOBS_MAX" ;;
+  esac
   JOBS=$SLOT_JOBS_MAX
 fi
 export FM_TEST_RUN_INNER=1
