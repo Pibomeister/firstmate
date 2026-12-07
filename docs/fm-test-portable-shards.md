@@ -50,6 +50,7 @@ All 18 suites exited successfully in 289-291424 ms per script, with zero suite-l
 `tests/fm-goal-digest.test.sh` skipped its optional Bash 3.2 case because the binary was unavailable.
 Each recorded hint rounds its sample up to the next 5000 ms.
 Replace these provisional Linux weights with successful Ubuntu CI timing-artifact maxima when available.
+The two serial hints added on 2026-11-13 for the permission prompt route (`tests/fm-permission-route.test.sh` at 23332 ms and its live-guard skip at 60 ms) are local weights of the same provisional kind.
 Former provisional local hints for polytoken, approval-failover, Kimi live-guard skip, tap-verify, read-repetition, Antigravity primary, worktree-cleanup, order, and watchdog-live now use Ubuntu timing-artifact maxima from the 2026-11-03 refresh.
 `tests/fm-watchdog.test.sh` is 527813 ms from that refresh.
 The provisional `tests/fm-host-audit.test.sh` hint is 204035 ms from a successful macOS arm64 run on 2026-11-29 UTC at a one-minute load average near 60, using `bash bin/fm-test-run.sh --jobs 1 --json <timing-json> tests/fm-host-audit.test.sh`; all 13 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.

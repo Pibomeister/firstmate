@@ -204,6 +204,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-watchdog.sh`         | Opt-in per-machine assistant outside every session that detects stalled firstmates and second mates and nudges, settles, or restarts them within hard boundaries ([behavior](watchdog.md)) |
 | `fm-watchdog-lib.sh`     | Pure watchdog detectors for dialogs, timer loops, stall proof, guarded text, and the action ledger |
 | `fm-permission-prompt.sh` | Classify a worker permission prompt as held, hard stop, trust relaunch, or a declinable tool approval for the watchdog ([behavior](watchdog.md#worker-permission-prompts)) |
+| `fm-permission-route.sh` | Claude worker permission hook that refuses one proven prompt class, holds every other request for a person, and never grants one ([behavior](watchdog.md#the-workers-own-permission-hook)) |
 | `fm-orca-watchdog.sh`    | Opt-in launchd watchdog outside Orca for scheduled supervision rounds; its header owns health, alerts, restarts, and snapshots |
 | `fm-leash-fallback-needed.sh` | Precheck for a fallback supervision automation; its header owns the quota and failed-launch answer |
 | `fm-captain-nudge.sh`    | No-AI host-local typer that sends one fixed prompt when a configured captain is idle with open work ([behavior](captain-nudge.md), [formats](captain-nudge-spec.md)) |
