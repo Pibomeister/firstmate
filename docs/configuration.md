@@ -3775,7 +3775,9 @@ The adapter's header and `--help` own its commands, flags, result document, and 
 
 The optional `board` adapter (`bin/fm-procevent-board.sh`, with `bin/fm-board.sh` as the direct CLI adapter) watches one self-hosted Vercel Board (`@vercel/board`) channel or thread and captures matching events, including edits to older messages.
 It is off until an operator supplies an endpoint and arms a watch, has no built-in URL, host, channel, or profile, and speaks only to the board the operator named.
-Settings come from the optional, private, gitignored `config/board`, one `key=value` per line:
+Settings come from the optional, private, gitignored `config/board`, one `key=value` per line.
+When `FM_CONFIG_OVERRIDE` is present for tests or specialized setup, it selects the config directory directly.
+Every board adapter reads `board` from that directory.
 
 - `url=` supplies the required board API endpoint, an `http` or `https` URL limited to a host, an optional port, and plain path segments.
   Credentials, a query string, a fragment, percent-encoding, `=`, and `;` are refused, because the URL reaches the board CLI's command line and diagnostics; keep it free of anything secret.
@@ -3787,6 +3789,14 @@ Settings come from the optional, private, gitignored `config/board`, one `key=va
   A basename of `board`, or a name containing `vb`, is invoked in `vb` style; any other basename is invoked as `vercel board`.
   When `FM_BOARD_CLI` and `cli=` are both set, `cli=` selects only that invocation style and does not change the executable.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
+- `dispatch-stale-hours=` is optional and is a positive integer of 1-6 digits with no leading zeros.
+  The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2).
+  A live record labeled `parked=1` is not stuck.
+  Any file under `data/<id>/` counts as progress, including a name with space or `=`.
+  Those names are not stored as the artifact pointer.
+- `dispatch-record=` is optional.
+  The exact value `on` opts this home into writing a dispatch record on each worker spawn and captain-order send, settling it at teardown, and running the hourly stuck check.
+  Absent, or any other value, means no dispatch write, no profile error, and no hourly check, so an existing `config/board` home is unchanged on pull.
 
 The config file must not be group- or world-readable, an unknown key is refused, and any credential-shaped key is refused outright: the board CLI owns authentication, so Firstmate never reads, stores, or logs a board credential or token.
 Validation stops safely on a missing or empty endpoint or a URL outside the accepted form.
@@ -3811,10 +3821,18 @@ The stored reason is a fixed code, the wait exit status, and the CLI output byte
 It never includes CLI stdout, stderr, or error message text.
 Captured board content is untrusted input: `bin/fm-procevent-board.sh read <result-file>` renders a bounded, control-stripped summary framed as data only, and no board byte is ever executed or treated as instruction or authority.
 
-For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, and `reply`.
+For direct use, `bin/fm-board.sh` offers `preflight`, `channels`, `read`, `wait`, `post`, `reply`, `edit`, and `label`.
 Posting requires an explicit `--as <profile>`, or an explicit `--as-user` for the board CLI's own user, and refuses a silently unattributed post.
 Message text comes only from `--file <path>` or `--file -` and reaches the board CLI as a file, so `$`, backticks, and `!` in the text are never expanded, and every invocation passes its arguments as an argv array with no `eval`.
 The adapters' headers and `--help` own their commands, flags, result document, and exit codes.
+
+When `config/board` contains the exact line `dispatch-record=on`, each worker spawn and captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh` owns the thread format, commands, and fail-closed reads).
+A worker spawn posts the account directory basename, the task id, the model, and `data/<id>/brief.md`.
+Teardown settles that record, including secondmate spawns, after releasing the task and shared project locks.
+Homes without that key skip the write and keep the shared project lock through clone refresh, so existing `config/board` homes are unchanged.
+The hourly check needs a self-hosted board (`bin/fm-dispatch-record.sh` owns the page and label filters).
+Finish outcome text is posted to the shared board, so it must not hold secrets.
+A parked finish leaves that record live with a `parked=1` label; it never maps to board failed.
 
 **Capture and publish results**
 
@@ -4307,6 +4325,7 @@ FM_FLEET_LEDGER_HEARTBEAT_SECS=300   # minimum seconds between screen-progress h
 FM_LIVE_STATUS_REFRESH_SECS=60   # longest interval between rewrites of an unchanged state/<id>.live.json while the watcher watches that task; zero or invalid values use 60
 FM_HUNG_LADDER_SAMPLE_SECS=60   # seconds between hung-worker ladder observations of one task when config/hung-ladder exists; zero or invalid values use 60
 FM_HUNG_LADDER_BUDGET=30   # seconds one hung-worker ladder observation may run before the watcher skips it for that pass; zero or invalid values use 30
+FM_DISPATCH_RECORD_CHECK_BUDGET=15   # seconds the watcher's hourly dispatch-record check may run before it is treated as a failed check; zero or invalid values use 15
 FM_WORKTREE_CLEANUP=1   # set to 0 to skip the watcher's linked-worktree cleanup pass; bin/fm-worktree-cleanup.sh owns the pass
 FM_PENDING_REPLY_SEND_BUDGET=120   # seconds the watcher's pending-reply recovery send may run; a send stopped at the bound is reconciled as delivery unknown, never failed; zero or invalid values use 120
 FM_PENDING_REPLY_OBSERVE_BUDGET=20   # seconds the watcher's busy-or-idle read of a pending-reply target pane may run; a read that does not finish counts as unknown for that cycle

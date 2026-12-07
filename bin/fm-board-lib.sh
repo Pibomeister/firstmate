@@ -6,8 +6,12 @@
 # docs/configuration.md's Board section owns the config/board schema,
 # environment overrides, and credential boundary.
 
-# fm_board_config_file: print the config path for the current FM_HOME.
-fm_board_config_file() { printf '%s/config/board\n' "${FM_HOME:-}"; }
+# fm_board_config_file: print the config path for this home. FM_CONFIG_OVERRIDE
+# wins, then FM_HOME/config/board. Spawn, teardown, order, and watch all use
+# this one resolution via fm_board_dispatch_record_on.
+fm_board_config_file() {
+  printf '%s/board\n' "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}"
+}
 
 # Validation regexes (kept as variables so bash 3.2 [[ =~ ]] stays portable).
 FM_BOARD_URL_RE='^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
@@ -49,6 +53,7 @@ fm_board_channel_valid() {  # <channel>: slash path, no dot segments
 
 fm_board_thread_valid() { [[ "${1-}" =~ ^[0-9]{1,18}$ ]]; }
 fm_board_cursor_valid() { [[ "${1-}" =~ $FM_BOARD_CURSOR_RE ]]; }
+fm_board_older_valid() { [[ "${1-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; }
 fm_board_key_valid() { [[ "${1-}" =~ $FM_BOARD_KEY_RE ]]; }
 
 # fm_board_file_private <path>: succeed when no group/other permission bits
@@ -61,8 +66,20 @@ fm_board_file_private() {
   [ $((8#$mode % 64)) -eq 0 ]
 }
 
+# fm_board_dispatch_record_on: 0 only when config/board is a regular file
+# whose exact line is dispatch-record=on. Absent, any other value, or a
+# missing file is off, so an existing board home does not start writing
+# dispatch records on pull.
+fm_board_dispatch_record_on() {
+  local cfg
+  cfg=$(fm_board_config_file)
+  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 1
+  grep -qx 'dispatch-record=on' "$cfg"
+}
+
 # fm_board_load_config: load config/board (+ BOARD_URL override) into
-# BOARD_URL_RESOLVED, BOARD_DEFAULT_PROFILE, BOARD_CHANNEL, BOARD_CLI_PREF.
+# BOARD_URL_RESOLVED, BOARD_DEFAULT_PROFILE, BOARD_CHANNEL, BOARD_CLI_PREF,
+# BOARD_DISPATCH_STALE_HOURS.
 # Returns 1 with BOARD_CONFIG_ERROR set on any refusal.
 fm_board_load_config() {
   local cfg key value
@@ -72,6 +89,7 @@ fm_board_load_config() {
   BOARD_DEFAULT_PROFILE=
   BOARD_CHANNEL=
   BOARD_CLI_PREF=
+  BOARD_DISPATCH_STALE_HOURS=
   if [ -n "${BOARD_URL:-}" ]; then
     BOARD_URL_RESOLVED=${BOARD_URL%/}
   fi
@@ -85,6 +103,12 @@ fm_board_load_config() {
         profile) BOARD_DEFAULT_PROFILE=$value ;;
         channel) BOARD_CHANNEL=$value ;;
         cli) BOARD_CLI_PREF=$value ;;
+        dispatch-stale-hours)
+          case "$value" in
+            ''|*[!0-9]*|0*|???????*) BOARD_CONFIG_ERROR='config/board dispatch-stale-hours= must be a positive integer'; return 1 ;;
+          esac
+          BOARD_DISPATCH_STALE_HOURS=$value ;;
+        dispatch-record) ;;
         *token*|*Token*|*TOKEN*|*secret*|*Secret*|*SECRET*|*password*|*Password*|*credential*|*Credential*|*auth*|*Auth*)
           BOARD_CONFIG_ERROR="config/board must not hold credentials (refused key: $key); the board CLI owns authentication"
           return 1 ;;

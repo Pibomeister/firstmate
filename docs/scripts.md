@@ -125,7 +125,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-procevent-quota.sh`  | Wake Firstmate when tracked quota drops below a threshold, is exhausted, or cannot be polled |
 | `fm-procevent-factory.sh` | Optional Mastra Factory (`@mastra/factory`) adapter: wake Firstmate once per new automation-failed item, and preflight whether a project's run sessions would get a usable model |
 | `fm-procevent-when.sh`   | Fire a trust-bound deterministic action at most once when its registered condition holds, then wake with the outcome |
-| `fm-board.sh`            | Direct Vercel Board adapter: preflight, channels, read, wait, and attributed post/reply over a stub-able board CLI |
+| `fm-board.sh`            | Direct Vercel Board adapter: preflight, channels, read, wait, and attributed post/reply/edit/label over a stub-able board CLI |
+| `fm-dispatch-record.sh`  | One shared-board thread per worker spawn or captain-order send, with idempotent resend, worker-relaunch supersede, stale completion, and an hourly stuck check |
 | `fm-board-lib.sh`        | Shared config/board validation, board CLI resolution, and safe invocation helpers for the board adapters |
 | `fm-procevent-board.sh`  | Optional Vercel Board process-event adapter: capture matching events on a watched channel or thread ([setup](configuration.md#process-to-event-sources-stateprocevent)) |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |

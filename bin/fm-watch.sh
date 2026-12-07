@@ -289,6 +289,10 @@
 # FM_CONTROL_BIN replaces bin/fm-control.sh for the automatic recovery interrupt.
 # With FM_WATCH_NOW and FM_WATCH_ONCE unset, the watcher keeps its normal clock
 # and continuous loop.
+# When config/board has the exact line dispatch-record=on, an hourly pass runs
+# bin/fm-dispatch-record.sh check, gated by the mtime of
+# state/.last-dispatch-record-check. Any other value, or a missing key, skips
+# that pass.
 set -u
 SECONDMATE_MODE=
 if [ "${FM_WATCH_NOW+x}" ] && ! [[ $FM_WATCH_NOW =~ ^(0|[1-9][0-9]*)$ ]]; then
@@ -596,6 +600,8 @@ LIVE_STATUS_REFRESH_SECS=${FM_LIVE_STATUS_REFRESH_SECS:-}
 case "$LIVE_STATUS_REFRESH_SECS" in ''|*[!0-9]*|0) LIVE_STATUS_REFRESH_SECS=60 ;; esac
 HUNG_LADDER_BUDGET=${FM_HUNG_LADDER_BUDGET:-}
 case "$HUNG_LADDER_BUDGET" in ''|*[!0-9]*|0) HUNG_LADDER_BUDGET=30 ;; esac
+DISPATCH_RECORD_CHECK_BUDGET=${FM_DISPATCH_RECORD_CHECK_BUDGET:-}
+case "$DISPATCH_RECORD_CHECK_BUDGET" in ''|*[!0-9]*|0) DISPATCH_RECORD_CHECK_BUDGET=15 ;; esac
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
@@ -3724,6 +3730,108 @@ hung_ladder_prune() {
   fm_run_timed "$HUNG_LADDER_BUDGET" "$BASH" "$SCRIPT_DIR/fm-hung-ladder.sh" prune >/dev/null 2>&1 || true
 }
 
+# Hourly read of this home's live board dispatch records. Cadence is the mtime
+# of $STATE/.last-dispatch-record-check (age_of, missing is due immediately),
+# so a watcher that exits after a wake does not re-run the check every arm.
+# Skips unless config/board has the exact line dispatch-record=on. A bound
+# timeout (124/137) is a failed check: one wake via the same failure marker
+# until a later check succeeds. LIVE lines are not a wake. STUCK lines
+# (sent/acknowledged with no new artifact for dispatch-stale-hours) wake once
+# per dispatch id until that record settles; the id is recorded only after
+# fm_wake_append succeeds. A warn for a malformed root of this home's origin
+# wakes once per thread id. Failure wakes use fixed text. The failure marker
+# is recorded only after fm_wake_append succeeds, like the STUCK id. Parse
+# stdout only; CLI stderr stays in the triage log.
+dispatch_record_hourly_check() {
+  local rc=0 out err errfile reason line id tid woke=0 fail_mark stuck_now malformed_now
+  local dr_watch_tmp=
+  # shellcheck source=/dev/null
+  command -v fm_board_dispatch_record_on >/dev/null 2>&1 \
+    || . "$SCRIPT_DIR/fm-board-lib.sh"
+  fm_board_dispatch_record_on || return 0
+  [ "$(age_of "$STATE/.last-dispatch-record-check")" -ge 3600 ] || return 0
+  touch "$STATE/.last-dispatch-record-check"
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  dr_watch_tmp=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-dr-watch.XXXXXX") || dr_watch_tmp=
+  errfile=
+  [ -n "$dr_watch_tmp" ] && errfile="$dr_watch_tmp/check"
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    fm_run_timed "$DISPATCH_RECORD_CHECK_BUDGET" \
+    "$BASH" "$SCRIPT_DIR/fm-dispatch-record.sh" check 2>"${errfile:-/dev/null}") || rc=$?
+  err=$(cat "$errfile" 2>/dev/null || true)
+  [ -n "$err" ] && triage_log "dispatch-record check stderr: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-400)"
+  fail_mark="$STATE/.dispatch-record-check-fail"
+  if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+      reason="check: dispatch-record timed out (exit $rc)"
+    else
+      reason="check: dispatch-record failed (exit $rc)"
+    fi
+    if [ ! -e "$fail_mark" ]; then
+      if fm_wake_append check dispatch-record "$reason"; then
+        : > "$fail_mark"
+        woke=1
+      fi
+    fi
+    [ -n "$dr_watch_tmp" ] && rm -rf -- "$dr_watch_tmp"
+    [ "$woke" -eq 1 ] && wake "check: dispatch-record"
+    return 0
+  fi
+  rm -f "$fail_mark"
+  stuck_now=
+  malformed_now=
+  if [ -n "$dr_watch_tmp" ]; then
+    stuck_now="$dr_watch_tmp/stuck"
+    malformed_now="$dr_watch_tmp/malformed"
+    : > "$stuck_now"
+    : > "$malformed_now"
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      STUCK\ *)
+        id=${line#STUCK }
+        id=${id%% *}
+        [ -n "$id" ] || continue
+        if [ "${#id}" -gt 64 ]; then
+          [ -n "$malformed_now" ] && printf '%s\n' long-id >> "$malformed_now"
+          if ! grep -Fxq long-id "$STATE/.dispatch-record-malformed" 2>/dev/null; then
+            fm_wake_append check "dispatch-record-malformed-id" \
+              "check: dispatch record: malformed dispatch_id" || true
+            woke=1
+          fi
+          continue
+        fi
+        if grep -Fxq -- "$id" "$STATE/.dispatch-record-stuck" 2>/dev/null; then
+          [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
+        elif fm_wake_append check "dispatch-record-$id" "check: dispatch record $id is stuck"; then
+          [ -n "$stuck_now" ] && printf '%s\n' "$id" >> "$stuck_now"
+          woke=1
+        fi
+        ;;
+      warn:*)
+        tid=${line##*thread }
+        tid=${tid%%$'\n'*}
+        case "$tid" in *[!0-9]*|'') continue ;; esac
+        [ -n "$malformed_now" ] && printf '%s\n' "$tid" >> "$malformed_now"
+        if ! grep -Fxq -- "$tid" "$STATE/.dispatch-record-malformed" 2>/dev/null; then
+          reason="check: dispatch record: $(printf '%s' "$line" | tr '\n' ' ' | cut -c1-200)"
+          fm_wake_append check "dispatch-record-malformed-$tid" "$reason" || true
+          woke=1
+        fi
+        ;;
+    esac
+  done <<< "$out"
+  if [ -n "$stuck_now" ]; then
+    mv -f "$stuck_now" "$STATE/.dispatch-record-stuck"
+  fi
+  if [ -n "$malformed_now" ]; then
+    mv -f "$malformed_now" "$STATE/.dispatch-record-malformed"
+  fi
+  [ -n "$dr_watch_tmp" ] && rm -rf -- "$dr_watch_tmp"
+  [ "$woke" -eq 1 ] && wake "check: dispatch-record"
+}
+
 task_captain_call_open() {  # <task>
   local task=$1
   CAPTAIN_CALL_IDENTITY=
@@ -6828,6 +6936,7 @@ EOF
     fi
   done < <(recorded_windows)
   hung_ladder_prune
+  dispatch_record_hourly_check
   watch_record_progress_beat
   parked_gate_scan_end
 

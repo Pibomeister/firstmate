@@ -58,11 +58,13 @@ case "$cmd" in
       error) printf 'connection refused\n'; exit 1 ;;
       *) printf '#500 boardbot via tester\n      hello from wait\n' ;;
     esac ;;
-  post|reply)
+  post|reply|edit)
     while [ $# -gt 0 ]; do
       if [ "$1" = --file ]; then cat -- "$2" > "$BOARD_STUB_POSTED"; shift 2; else shift; fi
     done
     printf '{"id":"777"}\n' ;;
+  label)
+    printf '{"id":"777","outcome":"labeled"}\n' ;;
   *) printf 'stub: unknown %s\n' "$cmd" >&2; exit 1 ;;
 esac
 SH
@@ -104,6 +106,8 @@ write_config() { printf '%s\n' "$2" > "$TEST_HOME/config/board"; chmod "${3:-600
 TEST_HOME="$TMP_ROOT/h-init"; mkdir -p "$TEST_HOME/config" "$TEST_HOME/state"
 if help=$(board --help 2>&1); then fail "help unexpectedly exited zero"; fi
 assert_contains "$help" "fm-board.sh post" "help names post"
+assert_contains "$help" "fm-board.sh edit" "help names edit"
+assert_contains "$help" "fm-board.sh label" "help names label"
 assert_not_contains "$help" "set -u" "help leaks executable source"
 pass "help renders only the header"
 
@@ -119,7 +123,17 @@ for bad in \
   'url=https://board.example/api;token=QSECRET1' \
   'token=QSECRET1' \
   'url=http://127.0.0.1:1/api
-bogus=1'; do
+bogus=1' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=0' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=00' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=08' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=abc' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=1000000'; do
   write_config x "$bad"
   if err=$(board preflight 2>&1); then fail "preflight with [$bad] unexpectedly succeeded"; fi
   case "$err" in *QSECRET1*) fail "a refused config value was echoed: $err" ;; esac
@@ -133,7 +147,9 @@ pass "missing, malformed, credential-bearing, and world-readable configs fail cl
 # --- preflight, channels, read, wait ----------------------------------------------
 write_config x "url=$API_URL
 profile=tester
-channel=fleet/onboarding"
+channel=fleet/onboarding
+dispatch-record=on
+dispatch-stale-hours=3"
 out=$(board preflight)
 assert_contains "$out" "ok: board API reachable (version 9.9.9-test)" "preflight reports the API version"
 assert_not_contains "$out" "$API_URL" "preflight never prints the board URL"
@@ -267,6 +283,14 @@ out=$(printf 'in thread\n' | board reply 436 --as tester --after 430 --file -)
 assert_contains "$out" "id: 777" "reply prints the read-back id"
 assert_grep "board reply 436 --file" "$STUB_LOG" "reply reaches the stub"
 assert_grep "--after 430" "$STUB_LOG" "reply carries its after cursor"
+: > "$STUB_LOG"
+out=$(printf 'revised text\n' | board edit 436 --as tester --if-revision 2 --file -)
+assert_contains "$out" "id: 777" "edit prints the read-back id"
+assert_grep "board edit 436 --file" "$STUB_LOG" "edit reaches the stub"
+assert_grep "--if-revision 2" "$STUB_LOG" "edit carries its revision token"
+assert_equals "revised text" "$(cat "$STUB_POSTED")" "edit sends the replacement text unexpanded"
+out=$(printf 'dry edit\n' | board edit 436 --as tester --file - --dry-run)
+assert_contains "$out" "dry-run: would edit to 436 as tester" "dry-run says what would happen"
 if err=$(board reply notanumber --as tester --file - </dev/null 2>&1); then
   fail "reply with a non-numeric thread unexpectedly succeeded"
 fi
@@ -280,5 +304,42 @@ for kind in post reply; do
   assert_grep "--as firstmate" "$STUB_LOG" "explicit profile writes still select the profile"
 done
 pass "posting enforces attribution, never expands stdin text, and dry-run posts nothing"
+
+# --- read forwards --label and --before ------------------------------------------
+: > "$STUB_LOG"
+if err=$(board read fleet/onboarding --after 1 --before 2 --json 2>&1); then
+  fail "read --before with --after unexpectedly succeeded"
+fi
+assert_contains "$err" "--before cannot be combined with --after" "before and after cannot combine"
+: > "$STUB_LOG"
+out=$(board read fleet/onboarding --label dispatch_id=s1 --label origin=abc --before 790.771 --limit 2 --json --as tester)
+assert_grep "--label dispatch_id=s1" "$STUB_LOG" "read carries a dispatch_id label"
+assert_grep "--label origin=abc" "$STUB_LOG" "read carries an origin label"
+assert_grep "--before 790.771" "$STUB_LOG" "read carries the older cursor"
+assert_grep "--limit 2" "$STUB_LOG" "read carries --limit"
+pass "read forwards --label and --before and refuses combining --before with --after"
+
+# --- label sets and unsets without a message file --------------------------------
+: > "$STUB_LOG"
+out=$(board label 436 --as tester live=1 --json)
+assert_contains "$out" "id: 777" "label prints the read-back id"
+assert_grep "board label 436 live=1 --json --as tester" "$STUB_LOG" "label forwards k=v"
+: > "$STUB_LOG"
+out=$(board label 436 --as tester --unset live --json)
+assert_contains "$out" "id: 777" "label --unset prints the read-back id"
+assert_grep "board label 436 --unset live --json --as tester" "$STUB_LOG" "label forwards --unset"
+if err=$(board label 436 --as tester --file - </dev/null 2>&1); then
+  fail "label with --file unexpectedly succeeded"
+fi
+assert_contains "$err" "label does not take --file" "label refuses --file"
+if err=$(printf 'nope\n' | board edit 436 --as tester --label live=1 --file - 2>&1); then
+  fail "edit with --label unexpectedly succeeded"
+fi
+assert_contains "$err" "edit does not take --label" "edit still refuses --label"
+: > "$STUB_LOG"
+out=$(board label 436 --as tester --unset live --dry-run)
+assert_contains "$out" "dry-run: would label 436 as tester" "label dry-run says what would happen"
+[ -s "$STUB_LOG" ] && fail "label dry-run invoked the board CLI: $(cat "$STUB_LOG")"
+pass "label sets and unsets labels and edit still cannot take --label"
 
 printf 'fm-board: all scenarios passed\n'
