@@ -57,7 +57,9 @@ fm_worktrunk_allocate() { # <project> <task id> <owning home> [copy ignored]
   # Each allocation uses its own directory. Even if the worker or Firstmate
   # exits unexpectedly, no later task can get the same checkout.
   root="$(dirname "$project")/.firstmate-worktrunk"
-  if fm_worktrunk_managed_path "$project"; then
+  if [ "$#" -ge 4 ] && [ -f "$home/.fm-secondmate-home" ]; then
+    root="$home/projects/.firstmate-worktrunk"
+  elif fm_worktrunk_managed_path "$project"; then
     # A secondmate can seed another home from its own linked checkout.
     # Keep both reservations independent so either can be retired cleanly.
     root=$(dirname "$(dirname "$project")")
@@ -128,8 +130,8 @@ fm_worktrunk_checkout_absent() { # <project> <worktree>
   ! grep -Fxq -- "worktree $path" <<< "$rows"
 }
 
-fm_worktrunk_remove() { # <project> <worktree> <task id> <owning home> [--force]
-  local project=$1 path=$2 binary reply
+fm_worktrunk_remove() ( # <project> <worktree> <task id> <owning home> [--force]
+  local project=$1 path=$2 binary reply common backup_lock dirty branch refs
   local -a options=()
   case "${5:-}" in
     '') ;;
@@ -141,6 +143,26 @@ fm_worktrunk_remove() { # <project> <worktree> <task id> <owning home> [--force]
     return 1
   }
   binary=$(fm_worktrunk_binary) || return 1
+  if [ "${5:-}" = --force ]; then
+    common=$(fm_worktrunk_common_dir "$project") || return 1
+    backup_lock="$common/firstmate-worktrunk-backup.lock"
+    fm_lock_try_acquire "$backup_lock" || {
+      printf 'REFUSED: Worktrunk backup lock is held for %s\n' "$project" >&2
+      return 1
+    }
+    trap 'fm_lock_release "$backup_lock"' EXIT
+    dirty=$(GIT_OPTIONAL_LOCKS=0 git -C "$path" status --porcelain --untracked-files=all) || return 1
+    if [ -n "$dirty" ]; then
+      branch=$(git -C "$path" branch --show-current) || return 1
+      refs=$(git -C "$project" for-each-ref --format='%(refname)' refs/wt-backup) || return 1
+      if grep -Fxq "refs/wt-backup/${branch:-HEAD}" <<< "$refs"; then
+        printf 'REFUSED: Worktrunk removal would replace recovery ref refs/wt-backup/%s in %s\n' "${branch:-HEAD}" "$project" >&2
+        return 1
+      fi
+    else
+      options=()
+    fi
+  fi
   reply=$("$binary" -C "$project" remove --foreground --no-delete-branch \
     --no-hooks --format json "${options[@]}" "$path") || return 1
   jq -e --arg path "$path" \
@@ -149,4 +171,4 @@ fm_worktrunk_remove() { # <project> <worktree> <task id> <owning home> [--force]
   fm_worktrunk_checkout_absent "$project" "$path" || return 1
   rm -- "${path%/*}/owner.json" || return 1
   rmdir -- "${path%/*}"
-}
+)

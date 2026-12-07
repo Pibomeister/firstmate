@@ -195,6 +195,23 @@ echo 'mapped change' >> "$failed_copy/README.md"
 test ! -e "$failed_meta"
 test ! -e "$failed_copy"
 test "$(git -C "$project" show refs/wt-backup/HEAD:draft)" = 'worker draft'
+backup=$(git -C "$project" rev-parse refs/wt-backup/HEAD)
+collision="wt-collision-$$"
+if FM_TEST_FAILED_DELIVERY="$collision" FM_WORKTREE_ALLOCATOR=worktrunk \
+  spawn_fixture "$collision" > "$LAB/collision-delivery" 2>&1; then
+  fail "fixture send reported success"
+fi
+collision_meta="$FM_HOME/state/$collision.meta"
+collision_copy=$(sed -n 's/^worktree=//p' "$collision_meta")
+echo 'second draft' > "$collision_copy/draft"
+if "$ROOT/bin/fm-teardown.sh" "$collision" --force > "$LAB/collision-refusal" 2>&1; then
+  fail "forced teardown overwrote another detached checkout's backup"
+fi
+grep -F 'would replace recovery ref refs/wt-backup/HEAD' "$LAB/collision-refusal"
+test "$(git -C "$project" rev-parse refs/wt-backup/HEAD)" = "$backup"
+test "$(cat "$collision_copy/draft")" = 'second draft'
+test -f "$collision_meta"
+test -f "${collision_copy%/*}/owner.json"
 test ! -e "$FM_HOME/state/unexpected-treehouse"
 pass "Worktrunk spawn, relaunch, teardown, and ambiguous delivery preserve task custody"
 
@@ -210,3 +227,62 @@ test ! -e "$other_copy/.fm-secondmate-home"
 test ! -e "$FM_HOME/data/secondmates.md"
 fm_worktrunk_remove "$LAB/firstmate-code" "$other_copy" worker "$FM_HOME"
 pass "Worktrunk secondmate seed refuses to adopt a worker's checkout"
+
+export FM_ROOT_OVERRIDE="$LAB/firstmate-code"
+mate=$(fm_worktrunk_allocate "$FM_ROOT_OVERRIDE" retiring-mate "$FM_HOME")
+mkdir -p "$mate"/{config,data,projects,state}
+printf 'retiring-mate\n' > "$mate/.fm-secondmate-home"
+printf 'worktrunk\n' > "$mate/config/worktree-allocator"
+tmux new-session -d -s custody-fixture -n fm-retiring-mate
+mate_meta="$FM_HOME/state/retiring-mate.meta"
+printf '%s\n' 'kind=secondmate' 'backend=tmux' 'window=custody-fixture:fm-retiring-mate' \
+  'endpoint_task_id=retiring-mate' 'worktree_allocator=worktrunk' 'mode=local-only' 'spawn_gen=fixture-mate' \
+  "worktree=$mate" "home=$mate" "project=$FM_ROOT_OVERRIDE" > "$mate_meta"
+
+expect_retirement_refusal() {
+  local diagnostic=$1
+  shift
+  if "$ROOT/bin/fm-teardown.sh" retiring-mate "$@" > "$LAB/retirement-refusal" 2>&1; then
+    fail "retirement succeeded despite $diagnostic"
+  fi
+  grep -F "$diagnostic" "$LAB/retirement-refusal"
+  test -f "$mate_meta"
+  test -d "$mate"
+}
+
+seeded_project="$mate/projects/demo"
+git clone -q "$project" "$seeded_project"
+child=$(fm_worktrunk_allocate "$seeded_project" retained-worker "$mate")
+expect_retirement_refusal 'unresolved Worktrunk allocation'
+expect_retirement_refusal 'unresolved Worktrunk allocation' --force
+fm_worktrunk_require_owner "$seeded_project" "$child" retained-worker "$mate"
+
+child_meta="$mate/state/retained-worker.meta"
+printf '%s\n' 'kind=scout' 'backend=tmux' 'window=custody-fixture:fm-retained-worker' \
+  'endpoint_task_id=retained-worker' 'worktree_allocator=worktrunk' \
+  "worktree=$child" "project=$seeded_project" > "$child_meta"
+printf 'unpublished draft\n' > "$child/draft"
+expect_retirement_refusal 'would delete recovery data for retained-worker' --force
+test "$(cat "$child/draft")" = 'unpublished draft'
+test -f "$child_meta"
+rm -- "$child/draft"
+fm_worktrunk_remove "$seeded_project" "$child" retained-worker "$mate"
+rm -- "$child_meta"
+
+git -C "$seeded_project" switch -q -c local-draft
+git -C "$seeded_project" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  commit -qm unpublished --allow-empty
+unpublished=$(git -C "$seeded_project" rev-parse HEAD)
+expect_retirement_refusal 'would delete unpublished Git history' --force
+test "$(git -C "$seeded_project" rev-parse refs/heads/local-draft)" = "$unpublished"
+git -C "$seeded_project" switch -q -
+git -C "$seeded_project" branch -D local-draft
+
+FM_HOME="$mate" FM_ROOT_OVERRIDE="$mate" FM_SECONDMATE_CHARTER='Fixture nested mate' \
+  FM_SECONDMATE_SCOPE='Fixture scope' "$ROOT/bin/fm-home-seed.sh" seeded-mate - --no-projects
+expect_retirement_refusal 'registered secondmate home'
+expect_retirement_refusal 'registered secondmate home' --force
+nested_home=$(sed -n 's/.*(home: \([^;]*\);.*/\1/p' "$mate/data/secondmates.md")
+test "$(cat "$nested_home/.fm-secondmate-home")" = seeded-mate
+fm_worktrunk_require_owner "$mate" "$nested_home" seeded-mate "$mate"
+pass "Worktrunk retirement preserves unresolved allocations, drafts, and seeded homes"

@@ -3108,7 +3108,7 @@ validate_removal_target() {
 }
 
 registered_descendant_home_for_removal() {
-  local reg=$1 target=$2 line id registered_home registered_abs
+  local reg=$1 target=$2 own_registry=${3:-0} line id registered_home registered_abs meta recorded
   [ -f "$reg" ] || return 1
   if ! secondmate_registry_validate_bindings "$reg" secondmate_registry_path_key; then
     echo "REFUSED: $SECONDMATE_REGISTRY_ERROR" >&2
@@ -3124,6 +3124,20 @@ registered_descendant_home_for_removal() {
         id=$SECONDMATE_REGISTRY_ID
         registered_home=$SECONDMATE_REGISTRY_HOME
         registered_abs=$(removal_target_abs_path "$registered_home" 2>/dev/null || true)
+        if [ "$own_registry" -eq 1 ] && { [ -e "$registered_home" ] || [ -L "$registered_home" ]; }; then
+          meta="$target/state/$id.meta"
+          if [ -n "$registered_abs" ] && ! path_is_ancestor_of "$target" "$registered_abs" &&
+            [ "$FORCE" = --force ] && [ -f "$meta" ] &&
+            [ "$(meta_value "$meta" kind)" = secondmate ]; then
+            recorded=$(meta_value "$meta" home)
+            [ -n "$recorded" ] || recorded=$(meta_value "$meta" worktree)
+            if [ "$(removal_target_abs_path "$recorded" 2>/dev/null)" = "$registered_abs" ]; then
+              continue
+            fi
+          fi
+          printf '%s\t%s\n' "$id" "$registered_home"
+          return 0
+        fi
         [ -n "$registered_abs" ] || continue
         [ "$registered_abs" = "$target" ] && continue
         if path_is_ancestor_of "$target" "$registered_abs"; then
@@ -3232,7 +3246,7 @@ validate_firstmate_home_for_removal() {
     [ "$conflict_rc" -eq 1 ] || return 1
   fi
   if [ -z "$conflict" ]; then
-    if conflict=$(registered_descendant_home_for_removal "$abs_home_path/data/secondmates.md" "$abs_home_path"); then
+    if conflict=$(registered_descendant_home_for_removal "$abs_home_path/data/secondmates.md" "$abs_home_path" 1); then
       :
     else
       conflict_rc=$?
@@ -3247,6 +3261,60 @@ EOF
     return 1
   fi
   printf '%s\n' "$abs_home_path"
+}
+
+validate_firstmate_home_worktrunk_custody() {
+  local home=$1 inventory=${2:-} root reservation journal owner task checkout meta recorded project common refs
+  [ -d "$home" ] || return 0
+  home=$(removal_target_abs_path "$home") || return 1
+  local -a roots=("$home/projects/.firstmate-worktrunk" "$(dirname "$home")/.firstmate-worktrunk")
+  if fm_worktrunk_managed_path "$home"; then
+    roots+=("$(dirname "$(dirname "$home")")")
+  else
+    roots+=("$(dirname "$FM_ROOT")/.firstmate-worktrunk")
+  fi
+  for root in "${roots[@]}"; do
+    [ ! -L "$root" ] && { [ ! -e "$root" ] || [ -d "$root" ]; } || return 1
+    for reservation in "$root"/* "$root"/.[!.]* "$root"/..?*; do
+      [ -e "$reservation" ] || [ -L "$reservation" ] || continue
+      journal="$reservation/owner.json"
+      if [ -d "$reservation" ] && [ ! -L "$reservation" ] &&
+        [ -f "$journal" ] && [ ! -L "$journal" ] &&
+        owner=$(jq -er '.home | strings | select(length > 0)' "$journal"); then
+        if [ "$owner" != "$home" ] && [ "$root" != "$home/projects/.firstmate-worktrunk" ]; then
+          continue
+        fi
+        if [ "$inventory" = --force ] && [ "$owner" = "$home" ] &&
+          task=$(jq -er '.task | strings | select(test("^[a-zA-Z0-9._-]+$"))' "$journal"); then
+          meta="$home/state/$task.meta"
+          checkout="$reservation/checkout"
+          recorded=$(meta_value "$meta" worktree)
+          if [ "$(meta_value "$meta" kind)" = secondmate ]; then
+            recorded=$(meta_value "$meta" home)
+            [ -n "$recorded" ] || recorded=$(meta_value "$meta" worktree)
+          fi
+          if [ "$recorded" = "$checkout" ] && [ "$(fm_backend_of_meta "$meta")" != orca ]; then
+            continue
+          fi
+        fi
+      fi
+      echo "REFUSED: unresolved Worktrunk allocation at $reservation while retiring $home" >&2
+      return 1
+    done
+  done
+  for project in "$home/projects"/* "$home/projects"/.[!.]* "$home/projects"/..?*; do
+    [ ! -L "$project" ] && [ -d "$project/.git" ] && [ ! -L "$project/.git" ] || continue
+    common=$(fm_worktrunk_common_dir "$project") || return 1
+    path_is_ancestor_of "$home" "$common" || continue
+    refs=$(git -C "$project" for-each-ref --count=1 --format='%(refname)' refs/wt-backup) || return 1
+    if [ -z "$refs" ]; then
+      refs=$(git -C "$project" rev-list --max-count=1 --branches --not --remotes) || return 1
+    fi
+    if [ -n "$refs" ]; then
+      echo "REFUSED: retiring $home would delete unpublished Git history or Worktrunk recovery refs in $project" >&2
+      return 1
+    fi
+  done
 }
 
 # t3code_secondmate_home_shutdown_barrier: T3 detaches a provider session as a
@@ -3268,6 +3336,7 @@ remove_firstmate_home() {  # <home> <label> <task-id> <backend> [owning home]
   [ -e "$home" ] || return 0
   abs_home_path=$(validate_firstmate_home_for_removal "$home" "$label" "$expected_id") || return 1
   [ -n "$abs_home_path" ] || return 0
+  validate_firstmate_home_worktrunk_custody "$abs_home_path" || return 1
   if fm_worktrunk_managed_path "$abs_home_path"; then
     fm_worktrunk_require_owner "$allocator_project" "$abs_home_path" "$expected_id" "$owner" || {
       echo "REFUSED: cannot verify Worktrunk ownership for $label $abs_home_path" >&2
@@ -3451,7 +3520,7 @@ preflight_firstmate_home_process_event_tree() {
 }
 
 collect_descendant_task_locks() {
-  local home=$1 sub_state child_meta child_id child_kind child_wt child_home task_set_lock
+  local home=$1 sub_state child_meta child_id child_kind child_wt child_home task_set_lock registry_lock
   local -a child_ids
   sub_state="$home/state"
   if [ -L "$sub_state" ]; then
@@ -3490,6 +3559,12 @@ collect_descendant_task_locks() {
     return 1
   fi
   DESCENDANT_LOCK_PATHS+=("$task_set_lock")
+  registry_lock=$(secondmate_registry_lock_path "$sub_state")
+  fm_lock_try_acquire "$registry_lock" || {
+    echo "REFUSED: secondmate home $home is updating its registry." >&2
+    return 1
+  }
+  DESCENDANT_LOCK_PATHS+=("$registry_lock")
   child_ids=()
   for child_meta in "$sub_state"/*.meta; do
     [ -e "$child_meta" ] || continue
@@ -3636,6 +3711,8 @@ preflight_descendant_treehouse_slots() {
 
 validate_firstmate_home_children_removal() {
   local home=$1 sub_state child_meta child_id child_wt child_proj child_kind child_home child_backend child_orca_worktree_id
+  local common dirty unpublished
+  validate_firstmate_home_worktrunk_custody "$home" --force || return 1
   sub_state="$home/state"
   [ -d "$sub_state" ] || return 0
   for child_meta in "$sub_state"/*.meta; do
@@ -3669,7 +3746,18 @@ validate_firstmate_home_children_removal() {
       fm_worktrunk_managed_path "$child_wt"; then
       child_proj=$(meta_value "$child_meta" project)
       teardown_worktrunk_preflight "$child_proj" "$child_wt" "$child_id" "$home" || return 1
-      [ ! -e "$child_wt" ] || validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
+      if [ -e "$child_wt" ]; then
+        validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
+        common=$(fm_worktrunk_common_dir "$child_proj") || return 1
+        if path_is_ancestor_of "$HOME_PATH" "$common" || path_is_ancestor_of "$home" "$common"; then
+          dirty=$(GIT_OPTIONAL_LOCKS=0 git -C "$child_wt" status --porcelain --untracked-files=all) || return 1
+          unpublished=$(git -C "$child_wt" rev-list --max-count=1 HEAD --not --remotes) || return 1
+          if [ -n "$dirty$unpublished" ]; then
+            echo "REFUSED: retiring project $child_proj would delete recovery data for $child_id" >&2
+            return 1
+          fi
+        fi
+      fi
     elif [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
       child_proj=$(meta_value "$child_meta" project)
       validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
@@ -4052,6 +4140,7 @@ if [ "$KIND" = secondmate ]; then
   if [ "$FORCE" = "--force" ]; then
     validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
     preflight_descendant_task_locks "$HOME_PATH" || exit 1
+    validate_firstmate_home_for_removal "$HOME_PATH" "secondmate home" "$ID" >/dev/null || exit 1
     validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
     preflight_descendant_treehouse_slots || exit 1
     if [ "$BACKEND" = herdr ]; then
@@ -4063,6 +4152,24 @@ fi
 
 if [ "$KIND" = secondmate ] && [ "$FORCE" != "--force" ]; then
   SUB_STATE="$HOME_PATH/state"
+  if [ -d "$HOME_PATH" ]; then
+    if [ -d "$SUB_STATE" ]; then
+      ordinary_task_set_lock=$(fm_task_set_lock_path "$SUB_STATE") || exit 1
+      fm_lock_try_acquire "$ordinary_task_set_lock" || {
+        echo "REFUSED: secondmate $ID task set is locked." >&2
+        exit 1
+      }
+      DESCENDANT_LOCK_PATHS+=("$ordinary_task_set_lock")
+      ordinary_registry_lock=$(secondmate_registry_lock_path "$SUB_STATE")
+      fm_lock_try_acquire "$ordinary_registry_lock" || {
+        echo "REFUSED: secondmate $ID is updating its registry." >&2
+        exit 1
+      }
+      DESCENDANT_LOCK_PATHS+=("$ordinary_registry_lock")
+    fi
+    validate_firstmate_home_for_removal "$HOME_PATH" "secondmate home" "$ID" >/dev/null || exit 1
+    validate_firstmate_home_worktrunk_custody "$HOME_PATH" || exit 1
+  fi
   if [ -d "$SUB_STATE" ]; then
     for child_meta in "$SUB_STATE"/*.meta; do
       [ -e "$child_meta" ] || continue
