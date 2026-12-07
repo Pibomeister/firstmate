@@ -22,7 +22,7 @@ set -u
 
 # The runner may itself be a Firstmate launch carrying these names.
 unset TASKS_AXI_BACKEND AK_LIFECYCLE_POLICY AK_LIFECYCLE_SUPERVISOR \
-  AK_LIFECYCLE_SUPERVISOR_DECLARATION XDG_STATE_HOME || :
+  AK_LIFECYCLE_SUPERVISOR_DECLARATION XDG_STATE_HOME NODE_OPTIONS || :
 
 command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
@@ -335,7 +335,7 @@ test_valid_grant_launches_in_reserved_copy() {
   grant="$CASE_DIR/grants/lane-v.json"
   write_grant "$grant" lane-v "$copy" "$(iso_in 7200)"
   rc=0
-  out=$(cd "$copy" && node "$CASE_DIR/ak-gate.mjs" bypass check --grant "$grant" --task lane-v --project "$copy" 2>&1) || rc=$?
+  out=$(cd "$copy" && env -u NODE_OPTIONS node "$CASE_DIR/ak-gate.mjs" bypass check --grant "$grant" --task lane-v --project "$copy" 2>&1) || rc=$?
   expect_code 1 "$rc" "the gate fixture must refuse a detached copy without --run: $out"
   assert_contains "$out" "detached HEAD requires --run" "the fixture models the real gate's run resolution"
   rc=0
@@ -1001,6 +1001,15 @@ test_round1_security_and_portability_hardening() {
   out=$(spawn_ship "$copy" lane-grant-edge --ak-grant "$CASE_DIR/grants/sym-grant.json") || rc=$?
   expect_code "$HELD_EXIT" "$rc" "symlinked grant must be refused: $out"
   assert_held_naming lane-grant-edge "symlink grant" "missing=readable agent-kit grant"
+  release_hold lane-grant-edge
+  # Node CLI option injection in expires_at must neither execute JS nor bypass expiry.
+  local eval_canary="$CASE_DIR/eval-canary"
+  write_grant "$grant" lane-grant-edge "$copy" "--eval=require('node:fs').writeFileSync('$eval_canary','x');console.log(9999999999)"
+  rc=0
+  out=$(spawn_ship "$copy" lane-grant-edge --ak-grant "$grant") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "CLI-flag expires_at must be rejected without executing JS: $out"
+  assert_held_naming lane-grant-edge "node option injection expiry" "missing=agent-kit grant expiry"
+  assert_absent "$eval_canary" "expires_at must never execute Node --eval code"
   release_hold lane-grant-edge
   # Positive +02:00 offset whose actual UTC time is already within the 30m margin
   # (now + 7200s written as +02:00 equals now in UTC -> expired!).

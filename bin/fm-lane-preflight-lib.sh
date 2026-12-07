@@ -348,13 +348,17 @@ fm_lane_run_pinned_gate() (  # <task-id> <grant-file> <copy> <timeout>
 # whole epoch seconds using node's Date.parse (matching ak-gate.mjs on both
 # Linux and macOS).
 fm_lane_parse_iso_epoch() {  # <iso-timestamp>
+  case "${1:-}" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) ;;
+    *) return 1 ;;
+  esac
   env -u NODE_OPTIONS node -e '
     const s = process.argv[1] || "";
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(s)) process.exit(1);
     const ms = Date.parse(s);
     if (!Number.isFinite(ms)) process.exit(1);
     process.stdout.write(String(Math.floor(ms / 1000)) + "\n");
-  ' "$1" 2>/dev/null
+  ' -- "$1" 2>/dev/null
 }
 
 # Check the supplied grant (its path already screened for control characters)
@@ -470,6 +474,7 @@ fm_lane_check_push() {  # <project-dir>
 
 fm_lane_check_tools() {  # <project-dir>
   local i rc bound
+  [ "${#FM_LANE_TOOL_LABELS[@]}" -gt 0 ] || return 0
   bound=$(fm_lane_probe_bound)
   for i in "${!FM_LANE_TOOL_LABELS[@]}"; do
     rc=0

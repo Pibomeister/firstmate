@@ -8001,8 +8001,9 @@ esac
 # names it, so the Claude --settings env, the launch exports and the T3 Code env
 # block all carry the same value (docs/configuration.md "Agent-kit lifecycle
 # policy"). Claude applies a settings env value over the process environment,
-# so its per-launch settings pin the declaration too, empty when it could not
-# be provisioned, and no saved Claude env value can restore a stale path.
+# so its per-launch settings pin both AK_LIFECYCLE_POLICY (empty on grant-backed
+# lanes, unattended otherwise) and the declaration (empty when it could not be
+# provisioned), so no saved Claude env value can restore a stale policy or path.
 if ! AK_SUPERVISOR_DECLARATION=$(fm_ak_supervisor_declaration_ensure); then
   AK_SUPERVISOR_DECLARATION=
   echo "warning: launching $ID without AK_LIFECYCLE_SUPERVISOR_DECLARATION (reason above), so agent-kit will refuse its unattended lifecycle runs" >&2
