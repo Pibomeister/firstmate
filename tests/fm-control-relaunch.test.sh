@@ -2042,6 +2042,7 @@ test_secondmate_provider_failover_moves_to_a_declared_account_for_one_launch() {
   printf '%s\n' "$id" > "$dir/wt/.fm-secondmate-home"
   printf '# agents\n' > "$dir/wt/AGENTS.md"
   printf '# charter\n' > "$dir/wt/data/charter.md"
+  printf 'claude\n' > "$dir/home/config/secondmate-harness"
   {
     printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
     printf 'worktree=%s\nproject=%s\nhome=%s\n' "$dir/wt" "$dir/wt" "$dir/wt"
@@ -2067,11 +2068,17 @@ test_secondmate_provider_failover_moves_to_a_declared_account_for_one_launch() {
     [ "$(cat "$dir/fake/command")" = claude ] || fail "the $bad refusal must happen before the running mate stops"
   done
 
-  # Direct fm-spawn --relaunch --account on a secondmate without --provider-failover must refuse.
-  out=$(FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_FAKE_DIR="$dir/fake" PATH="$dir/fakebin:$PATH" \
-    "$ROOT/bin/fm-spawn.sh" "$id" --relaunch --account "$dir/charlie" 2>&1); rc=$?
+  # Direct fm-spawn --relaunch --account on a secondmate must refuse both
+  # without --provider-failover and without fm-control's FM_CONTROL_RELAUNCH_TX,
+  # whether the endpoint is alive or dead.
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" "$id" --relaunch --account "$dir/charlie"); rc=$?
   expect_code 2 "$rc" "direct fm-spawn --relaunch --account without --provider-failover must refuse"$'\n'"$out"
   assert_contains "$out" "only with --relaunch --provider-failover" "direct spawn refusal names --provider-failover"
+  out=$(run_spawn "$dir" "$id" --relaunch --provider-failover --account "$dir/charlie"); rc=$?
+  expect_code 2 "$rc" "direct fm-spawn --relaunch --provider-failover --account without control tx must refuse"$'\n'"$out"
+  assert_contains "$out" "only through fm-control relaunch --provider-failover" "direct spawn refusal names fm-control relaunch --provider-failover"
+  printf 'claude' > "$dir/fake/command"
 
   # Usage-limit picker close on a secondmate with --account --provider-failover (without --harness/--model)
   # triggers endpoint-gone rebind and must pass FM_CONTROL_RELAUNCH_TX cleanly.

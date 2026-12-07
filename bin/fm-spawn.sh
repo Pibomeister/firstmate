@@ -1443,6 +1443,10 @@ fi
 # from the relaunch record), where bin/fm-control.sh moves a refused mate to
 # another declared config/claude-accounts entry for that launch only; the pin
 # file is never edited, so a later relaunch without --account re-reads it.
+[ "$PROVIDER_FAILOVER" -eq 0 ] || [ "$RELAUNCH" -eq 1 ] || {
+  echo "error: --provider-failover is allowed only with --relaunch" >&2
+  exit 2
+}
 [ "$ACCOUNT_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
   echo "error: --account applies to ships and scouts; secondmate ${POS[0]:-} launches on its own config/secondmate-accounts/<id>/claude-account pin" >&2
   exit 1
@@ -2911,6 +2915,20 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: --relaunch refused after locking: $FM_BACKLOG_TRANSITION_ERROR" >&2
     exit 1
   }
+  # Fail fast on unauthorized secondmate --account relaunches regardless of
+  # whether the recorded endpoint is alive, dead, or missing.
+  if [ "$ACCOUNT_SET" -eq 1 ] && [ "$(fm_meta_get "$RELAUNCH_META" kind)" = secondmate ]; then
+    if [ "$PROVIDER_FAILOVER" -ne 1 ]; then
+      echo "error: --account for a secondmate is allowed only with --relaunch --provider-failover" >&2
+      exit 2
+    fi
+    recorded_tx=$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)
+    if [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] \
+       || [ "$recorded_tx" != "$FM_CONTROL_RELAUNCH_TX" ]; then
+      echo "error: --account for a secondmate is allowed only through fm-control relaunch --provider-failover" >&2
+      exit 2
+    fi
+  fi
   fm_backend_validate_task_endpoint "$RELAUNCH_META" "$ID" || exit 1
   BACKEND=$FM_BACKEND_VALIDATED_BACKEND
   RELAUNCH_TARGET=$FM_BACKEND_VALIDATED_TARGET

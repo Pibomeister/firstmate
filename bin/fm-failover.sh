@@ -877,7 +877,7 @@ cmd_worker() {
   EVAL_KIND=$kind EVAL_WT=$wt
   evaluate worker "$from_h" "$from_m" "$run_a" "$backend" "$ledger"
   if [ "${#CAND[@]}" -eq 0 ]; then
-    ledger_add "$ledger" none "$from" - "$reason"
+    ledger_add "$ledger" none "$ledger_from" - "$reason"
     why=${FM_EVALUATE_DEADLINE:+deadline_before_$FM_EVALUATE_DEADLINE}
     printf 'none task=%s from=%s reason=%s why=%s\n' "$TARGET" "$from" "$reason" "${why:-no_eligible_runtime}"
     exit 1
@@ -935,7 +935,7 @@ Re-read your charter, reconcile the work already under way in your home, and con
       exit 1
     fi
     detail=$(printf '%s\n' "$out" | LC_ALL=C tr -d '\r' | awk 'NF { line = $0 } END { print substr(line, 1, 200) }')
-    ledger_add "$ledger" failed "$from" "$label" "rc=$rc"
+    ledger_add "$ledger" failed "$ledger_from" "$label" "rc=$rc"
     printf 'failed task=%s to=%s rc=%s detail=%s\n' "$TARGET" "$label" "$rc" "$(tok "$detail")"
     # A refusal before the old agent stopped changes nothing; any other exit
     # still leaves the record fm-control kept, so the next runtime may try.

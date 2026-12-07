@@ -863,7 +863,11 @@ test_watcher_moves_a_secondmate_on_a_bare_usage_limit_menu() {
   printf 'paused: waiting on operator\n' > "$dir/state/fo.status"
   watch_once "$dir" FM_WATCH_ONCE=1
   [ ! -e "$dir/control.calls" ] || fail "a paused mate must not fail over on a usage-limit menu: $(cat "$dir/control.calls")"
-  printf 'ts=%s\nclass=usage_limit\nsource=hook\n' "$(date +%s)" > "$dir/state/fo.provider-error"
+  printf 'All done for now.\n\n❯ \n  ⏵⏵ auto mode on\n' > "$dir/pane.txt"
+  local gen
+  gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$dir/state" fo)
+  bash "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" fo idle --gen "$gen" --source claude-hook --event stop-failure >/dev/null
+  printf '%s' "$(payload rate_limit "You've hit your usage limit")" | bash "$FO" hook fo --gen "$gen" --state "$dir/state"
   watch_once "$dir" FM_WATCH_ONCE=1
   [ ! -e "$dir/control.calls" ] || fail "a paused mate must not fail over on a StopFailure hook record: $(cat "$dir/control.calls")"
   pass 'watcher: an idle second mate on the bare usage-limit menu moves once, with no hook record, and a paused mate never moves'
