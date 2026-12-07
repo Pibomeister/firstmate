@@ -444,7 +444,9 @@ fm_nm_run_is_newer_than() {  # <branch> <candidate-id> <reported-id> <candidate-
 fm_nm_select_run() {  # <branch> <axi-overview> <worktree> [timeout_secs]
   local selection inventory available_ids timeout_secs=${4:-10}
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
-  if [ -n "${NM_SNAPSHOT_SELECT_OUT:-}" ] && [ "${2:-}" = "${NM_SNAPSHOT_OVERVIEW_OUT:-}" ]; then
+  if [ -n "${NM_SNAPSHOT_SELECT_OUT:-}" ] \
+    && [ "${1:-}" = "${NM_SNAPSHOT_SELECT_BRANCH:-}" ] \
+    && [ "${2:-}" = "${NM_SNAPSHOT_OVERVIEW_OUT:-}" ]; then
     printf '%s\n' "$NM_SNAPSHOT_SELECT_OUT"
     return 0
   fi
@@ -1041,6 +1043,7 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
   NM_SNAPSHOT_SELECTED_ID=""
   NM_SNAPSHOT_SELECTED_OUT=""
   NM_SNAPSHOT_SELECT_OUT=""
+  NM_SNAPSHOT_SELECT_BRANCH=""
   NM_SNAPSHOT_RUNS_LIST=""
   NM_SNAPSHOT_CI_LOG=""
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
@@ -1086,6 +1089,7 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
             NM_SNAPSHOT_SELECTED_OUT=$(< "$pre_base.selected")
             if [ -f "$pre_base.select" ] && [ ! -L "$pre_base.select" ]; then
               NM_SNAPSHOT_SELECT_OUT=$(< "$pre_base.select")
+              NM_SNAPSHOT_SELECT_BRANCH=$branch
             fi
             if [ "$runs_limit" -eq 0 ]; then
               NM_SNAPSHOT_RUNS_LIST=""

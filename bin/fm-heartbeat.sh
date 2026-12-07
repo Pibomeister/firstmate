@@ -611,9 +611,18 @@ heartbeat_primary_json() {
     writer_session=${writer_pair#*$'\t'}
   fi
   transcript=
-  local _pt_metrics='' _pt_ts='' _pt_epoch='' _pt_tok='' _pt_preloaded='' _pt_end=''
-  if [ -n "${HEARTBEAT_BATCH_DIR:-}" ] && [ -f "$HEARTBEAT_BATCH_DIR/primary.tsv" ]; then
-    IFS=$'\x1f' read -r transcript _pt_ts _pt_epoch _pt_tok _pt_end < "$HEARTBEAT_BATCH_DIR/primary.tsv" || true
+  local _pt_metrics='' _pt_valid='' _pt_ts='' _pt_epoch='' _pt_tok='' _pt_preloaded='' _pt_end=''
+  if [ -n "${HEARTBEAT_BATCH_DIR:-}" ] && [ -f "$HEARTBEAT_BATCH_DIR/primary.nul" ] && [ ! -L "$HEARTBEAT_BATCH_DIR/primary.nul" ]; then
+    if IFS='' read -r -d '' _pt_valid \
+      && IFS='' read -r -d '' transcript \
+      && IFS='' read -r -d '' _pt_ts \
+      && IFS='' read -r -d '' _pt_epoch \
+      && IFS='' read -r -d '' _pt_tok \
+      && IFS='' read -r -d '' _pt_end; then
+      [ "$_pt_valid" = 1 ] || transcript=
+    else
+      transcript=
+    fi < "$HEARTBEAT_BATCH_DIR/primary.nul"
     if [ -n "$transcript" ]; then
       heartbeat_turn_json_from_metrics_into turn_json "$_pt_ts" "$_pt_epoch"
       _pt_preloaded=preloaded
@@ -1162,11 +1171,10 @@ heartbeat_task_row_into() {  # <out-var> <is_batched> <15 base fields...> [19 ba
   fi
   local inbox_json=''
   if [ "$is_batched" = 1 ]; then
-    if [ "$_b_inbox" = UNKNOWN ] || [ -z "$_b_inbox" ]; then
-      inbox_json='{"unknown":true,"reason":"no readable inbox directory"}'
-    else
-      inbox_json=$_b_inbox
-    fi
+    case "$_b_inbox" in
+      ''|*[!0-9]*) inbox_json='{"unknown":true,"reason":"no readable inbox directory"}' ;;
+      *) inbox_json=$((10#$_b_inbox)) ;;
+    esac
   else
     inbox_json=$(heartbeat_inbox_unhandled "$id")
   fi
@@ -1211,7 +1219,7 @@ heartbeat_preload_nm_batch() {
     IFS='' read -r -d '' _pj &&
     IFS='' read -r -d '' _dj; do
     if [ "$use_batch" = 1 ]; then
-      IFS='' read -r -d '' _x1 &&
+      if ! { IFS='' read -r -d '' _x1 &&
         IFS='' read -r -d '' _x2 &&
         IFS='' read -r -d '' _x3 &&
         IFS='' read -r -d '' _x4 &&
@@ -1230,7 +1238,9 @@ heartbeat_preload_nm_batch() {
         IFS='' read -r -d '' _x17 &&
         IFS='' read -r -d '' _x18 &&
         IFS='' read -r -d '' _x19 &&
-        IFS='' read -r -d '' _x20 || break
+        IFS='' read -r -d '' _x20; }; then
+        break
+      fi
     fi
     [ "$SECONDS" -lt "$FM_HEARTBEAT_DEADLINE" ] || return 0
     [ "$valid" = 1 ] || continue
@@ -1345,7 +1355,7 @@ heartbeat_collect_tasks() {
     IFS='' read -r -d '' pr_head_json &&
     IFS='' read -r -d '' open_decisions_json; do
     if [ "$use_batch" = 1 ]; then
-      IFS='' read -r -d '' _b_tr_status &&
+      if ! { IFS='' read -r -d '' _b_tr_status &&
         IFS='' read -r -d '' _b_tr_path &&
         IFS='' read -r -d '' _b_tr_mtime &&
         IFS='' read -r -d '' _b_tr_ts &&
@@ -1364,7 +1374,9 @@ heartbeat_collect_tasks() {
         IFS='' read -r -d '' _b_pane_cmd &&
         IFS='' read -r -d '' _b_pane_pct &&
         IFS='' read -r -d '' _b_pane_to &&
-        IFS='' read -r -d '' _b_end || break
+        IFS='' read -r -d '' _b_end; }; then
+        break
+      fi
     fi
     if [ "$SECONDS" -ge "$FM_HEARTBEAT_DEADLINE" ]; then
       heartbeat_note_failure "deadline of ${FM_HEARTBEAT_DEADLINE}s hit before every task was read"
@@ -1583,10 +1595,20 @@ heartbeat_stop_weekly() {
   fi
 }
 
+# shellcheck disable=SC2329 # Registered by the signal and EXIT traps below.
+heartbeat_stop_batch() {
+  if [ -n "${HEARTBEAT_BATCH_PID:-}" ]; then
+    kill "$HEARTBEAT_BATCH_PID" 2>/dev/null || true
+    wait "$HEARTBEAT_BATCH_PID" 2>/dev/null || true
+    HEARTBEAT_BATCH_PID=
+  fi
+}
+
 # shellcheck disable=SC2329 # Registered by the signal trap below.
 heartbeat_on_signal() {
   trap '' TERM INT HUP
   HEARTBEAT_STOPPED=1
+  heartbeat_stop_batch
   heartbeat_stop_weekly
   heartbeat_note_failure "heartbeat stopped by a signal before every read finished"
   heartbeat_publish
@@ -1646,9 +1668,10 @@ HEARTBEAT_WORK=$(mktemp -d "$STATE/.heartbeat-work.XXXXXX" 2>/dev/null) || {
   exit 0
 }
 HEARTBEAT_WEEKLY_PID=
+HEARTBEAT_BATCH_PID=
 HEARTBEAT_WEEKLY_FILE=$HEARTBEAT_WORK/weekly.json
 HEARTBEAT_STOPPED=0
-trap 'heartbeat_stop_weekly; rm -rf "$HEARTBEAT_WORK"; fm_lock_release "$HEARTBEAT_LOCK"' EXIT
+trap 'heartbeat_stop_batch; heartbeat_stop_weekly; rm -rf "$HEARTBEAT_WORK"; fm_lock_release "$HEARTBEAT_LOCK"' EXIT
 : > "$HEARTBEAT_WORK/failures"
 : > "$HEARTBEAT_WORK/rows"
 # One no-mistakes daemon answer for the whole run: the snapshot's crew-state
@@ -1709,8 +1732,22 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
     heartbeat_json_str_into _bj_sf "$SNAPSHOT_FILE"
     printf '{"claude_dir":%s,"state":%s,"read_timeout":%d,"deadline_secs":%d,"primary_session_id":%s,"snapshot_ok":%s,"snapshot_file":%s}\n' \
       "$_bj_cd" "$_bj_st" "$FM_HEARTBEAT_READ_TIMEOUT" "$_bj_rem" "$_bj_sid" "$SNAPSHOT_OK" "$_bj_sf" > "$HEARTBEAT_WORK/hb-batch-cfg.json"
-    fm_run_timed_cmd "$_bj_rem" python3 "$SCRIPT_DIR/fm-cpu-helper.py" heartbeat-batch "$HEARTBEAT_WORK/hb-batch-cfg.json" "$HEARTBEAT_WORK/hb-batch" 2>/dev/null </dev/null &
-    if wait "$!" && [ -f "$HEARTBEAT_WORK/hb-batch/primary.tsv" ]; then
+    if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" != bash ] \
+      && { command -v perl >/dev/null 2>&1 || fm_external_timeout_path >/dev/null 2>&1; }; then
+      (
+        fm_exec_timed "$_bj_rem" 1 python3 "$SCRIPT_DIR/fm-cpu-helper.py" heartbeat-batch "$HEARTBEAT_WORK/hb-batch-cfg.json" "$HEARTBEAT_WORK/hb-batch"
+      ) 2>/dev/null </dev/null &
+    else
+      (
+        trap 'fm_cancel_bash_timeout; exit 143' TERM INT HUP
+        fm_run_timed "$_bj_rem" python3 "$SCRIPT_DIR/fm-cpu-helper.py" heartbeat-batch "$HEARTBEAT_WORK/hb-batch-cfg.json" "$HEARTBEAT_WORK/hb-batch"
+      ) 2>/dev/null </dev/null &
+    fi
+    HEARTBEAT_BATCH_PID=$!
+    _bj_rc=0
+    wait "$HEARTBEAT_BATCH_PID" || _bj_rc=$?
+    HEARTBEAT_BATCH_PID=
+    if [ "$_bj_rc" -eq 0 ] && [ -f "$HEARTBEAT_WORK/hb-batch/primary.nul" ]; then
       HEARTBEAT_BATCH_DIR="$HEARTBEAT_WORK/hb-batch"
     fi
   fi

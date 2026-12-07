@@ -373,6 +373,79 @@ PY
   pass "python _strip_ghost_screen matches awk fm_composer_strip_ghost and Unicode trim stays exact"
 }
 
+test_security_boundaries_refs_tsv_transcript_and_select_branch() {
+  local work="$TMP_ROOT/sec-bounds"
+  mkdir -p "$work"
+  python3 -B - "$HELPER" "$work" <<'PY' || fail "python security boundary checks failed"
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("h", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+work = sys.argv[2]
+
+# 1. _resolve_ref_pure rejects leading slash, .., control chars, and symlinked loose refs
+gitdir = os.path.join(work, "repo", ".git")
+os.makedirs(os.path.join(gitdir, "refs", "heads"), exist_ok=True)
+outside = os.path.join(work, "outside-sha")
+with open(outside, "w") as fh:
+    fh.write("a" * 40 + "\n")
+assert mod._resolve_ref_pure(gitdir, gitdir, outside, {}) is None, "absolute ref must be refused"
+assert mod._resolve_ref_pure(gitdir, gitdir, "refs/heads/../../../outside-sha", {}) is None, "dotdot ref must be refused"
+sym_ref = os.path.join(gitdir, "refs", "heads", "sym")
+os.symlink(outside, sym_ref)
+assert mod._resolve_ref_pure(gitdir, gitdir, "refs/heads/sym", {}) is None, "symlink loose ref must be refused"
+
+# 2. _format_git_head_tsv_row skips control-char paths/branches and bad SHAs
+assert mod._format_git_head_tsv_row("/tmp/a\n/victim", "main", "a" * 40) == ""
+assert mod._format_git_head_tsv_row("/tmp/a\tb", "main", "a" * 40) == ""
+assert mod._format_git_head_tsv_row("/tmp/ok", "main", "not-a-sha") == ""
+assert mod._format_git_head_tsv_row("/tmp/ok", "main", "a" * 40) == f"/tmp/ok\tmain\t{'a'*40}\n"
+
+# 3. _transcript_metrics skips control-char timestamps and keeps valid ISO-8601
+tf = os.path.join(work, "tr.jsonl")
+with open(tf, "w") as fh:
+    fh.write('{"type":"assistant","timestamp":"2026-10-30T11:59:00.000Z","message":{"usage":{"input_tokens":42}}}\n')
+    fh.write('{"type":"turn_ended","timestamp":"2026-10-30\\u0000bad"}\n')
+    fh.write('{"type":"turn_ended","timestamp":"2026-10-30\\u001fbad"}\n')
+ts, ep, tok = mod._transcript_metrics(tf)
+assert ts == "2026-10-30T11:59:00.000Z" and ep.isdigit() and tok == "42", f"bad metrics: {(ts, ep, tok)!r}"
+PY
+
+  # 4. fm_nm_select_run requires matching NM_SNAPSHOT_SELECT_BRANCH
+  (
+    # shellcheck source=bin/fm-nm-run-lib.sh
+    . "$ROOT/bin/fm-nm-run-lib.sh"
+    NM_SNAPSHOT_OVERVIEW_OUT="runs[1]{id,branch,status}:
+  01ABC,branch-a,running"
+    NM_SNAPSHOT_SELECT_OUT="selected|01ABC|running|01ABC"
+    NM_SNAPSHOT_SELECT_BRANCH="branch-a"
+    out_a=$(fm_nm_select_run "branch-a" "$NM_SNAPSHOT_OVERVIEW_OUT" "$work")
+    [ "$out_a" = "selected|01ABC|running|01ABC" ] || exit 1
+    out_b=$(fm_nm_select_run "branch-b" "$NM_SNAPSHOT_OVERVIEW_OUT" "$work")
+    [ "$out_b" = "absent" ] || exit 2
+  ) || fail "fm_nm_select_run failed branch-binding check"
+
+  # 5. fm_tmux_preload_target_exists resists pipe characters in window names
+  (
+    # shellcheck source=bin/fm-backend.sh
+    . "$ROOT/bin/fm-backend.sh"
+    pf="$work/tmux-panes.list"
+    printf 'sess\x1f@1\x1f0\x1f%%1\x1f0\x1ffoo|%%99|0\n' > "$pf"
+    fm_tmux_preload_target_exists "sess:foo|%99|0" "$pf" || exit 1
+    ! fm_tmux_preload_target_exists "%99" "$pf" || exit 2
+  ) || fail "fm_tmux_preload_target_exists failed pipe-injection check"
+
+  # 6. fm_ps_* rejects non-numeric PID strings
+  (
+    # shellcheck source=bin/fm-session-lock-lib.sh
+    . "$ROOT/bin/fm-session-lock-lib.sh"
+    ! fm_ps_comm "../self" >/dev/null 2>&1 || exit 1
+    ! fm_ps_ppid "../self" >/dev/null 2>&1 || exit 2
+  ) || fail "fm_ps_* accepted non-numeric PID"
+
+  pass "security boundaries hold for git refs, git-heads TSV, transcript timestamps, select branch, tmux panes, and proc PIDs"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
 else
@@ -383,5 +456,6 @@ else
     test_atomic_private_write_and_symlink_refusal \
     test_session_lock_proc_fake_ps_guard \
     test_pr_lib_gh_auth_short_circuit \
-    test_composer_unicode_and_ghost_strip_parity
+    test_composer_unicode_and_ghost_strip_parity \
+    test_security_boundaries_refs_tsv_transcript_and_select_branch
 fi

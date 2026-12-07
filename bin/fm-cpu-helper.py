@@ -28,6 +28,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,26 +45,45 @@ WEEKLY_ID_RE = re.compile(r"week|seven_day", re.IGNORECASE)
 FOOTER_RE_1 = re.compile(r".*[^0-9]([0-9]{1,3})% until auto-compact.*")
 FOOTER_RE_2 = re.compile(r"^([0-9]{1,3})% until auto-compact.*")
 FOOTER_RE_3 = re.compile(r".*until auto-compact: ([0-9]{1,3})%.*")
+SAFE_TTY_RE = re.compile(r"^/dev/[A-Za-z0-9/_-]+$")
+
+MAX_GIT_META_BYTES = 4096
+MAX_PACKED_REFS_BYTES = 16 * 1024 * 1024
+MAX_TRANSCRIPT_TAIL_BYTES = 16 * 1024 * 1024
+
+
+def _has_ctrl(s: str) -> bool:
+    return any(ord(c) < 32 or ord(c) == 127 for c in s)
 
 
 def _safe_task_id(tid: str) -> bool:
-    return bool(tid) and "/" not in tid and "\\" not in tid and ".." not in tid and tid not in (".", "..")
+    return (
+        bool(tid)
+        and not _has_ctrl(tid)
+        and "/" not in tid
+        and "\\" not in tid
+        and ".." not in tid
+        and tid not in (".", "..")
+    )
 
 
 def _ensure_private_dir(path: str) -> None:
     if os.path.islink(path):
         raise OSError(f"refusing symlink directory: {path}")
     os.makedirs(path, mode=0o700, exist_ok=True)
-    if os.path.islink(path) or not os.path.isdir(path):
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise OSError(f"refusing non-directory or symlink: {path}")
-    try:
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise OSError(f"refusing directory not owned by current user: {path}")
+    if stat.S_IMODE(st.st_mode) & 0o077:
         os.chmod(path, 0o700)
-    except OSError:
-        pass
 
 
 def _atomic_write_private(path: str, data: str) -> None:
     parent = os.path.dirname(os.path.abspath(path))
+    if os.path.islink(parent):
+        raise OSError(f"refusing symlink parent directory: {parent}")
     if os.path.islink(path):
         raise OSError(f"refusing symlink target: {path}")
     fd, tmp = tempfile.mkstemp(prefix=".fm-cpu-", dir=parent)
@@ -88,87 +108,166 @@ def _atomic_write_private(path: str, data: str) -> None:
         raise
 
 
+def _read_regular_nofollow(path: str, max_bytes: int):
+    """Read a non-symlink regular file up to max_bytes, returning bytes or None."""
+    if not path or "\x00" in path or os.path.islink(path):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            os.close(fd)
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        return raw
+    except OSError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        return None
+
+
+def _is_safe_git_ref(refname: str, require_refs_prefix: bool = True) -> bool:
+    if not refname or _has_ctrl(refname):
+        return False
+    if refname.startswith(("/", "\\")) or "\\" in refname:
+        return False
+    if require_refs_prefix and not refname.startswith("refs/"):
+        return False
+    parts = refname.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
+    return True
+
+
+def _confined_child(root: str, rel: str):
+    if not root or not rel or "\x00" in root or "\x00" in rel:
+        return None
+    try:
+        root_real = os.path.realpath(root)
+        cand = os.path.join(root_real, rel)
+        if os.path.islink(cand):
+            return None
+        cand_real = os.path.realpath(cand)
+        if os.path.commonpath([root_real, cand_real]) != root_real or cand_real == root_real:
+            return None
+        return cand_real
+    except (OSError, ValueError):
+        return None
+
+
+def _format_git_head_tsv_row(wt: str, branch: str, head_sha: str) -> str:
+    if not wt or (not head_sha and not branch):
+        return ""
+    if _has_ctrl(wt) or _has_ctrl(branch) or _has_ctrl(head_sha):
+        return ""
+    if head_sha and not HEX40_RE.match(head_sha):
+        return ""
+    return f"{wt}\t{branch}\t{head_sha}\n"
+
+
 def _resolve_git_dirs(wt: str):
     """Return (gitdir, commondir) for worktree wt, or (None, None)."""
     dot_git = os.path.join(wt, ".git")
+    if os.path.islink(dot_git):
+        return None, None
     if os.path.isdir(dot_git):
         return dot_git, dot_git
-    if os.path.isfile(dot_git):
-        try:
-            with open(dot_git, "r", encoding="utf-8", errors="replace") as fh:
-                first = fh.readline().strip()
-        except OSError:
+    raw = _read_regular_nofollow(dot_git, MAX_GIT_META_BYTES)
+    if raw is None:
+        return None, None
+    first = raw.decode("utf-8", errors="replace").splitlines()[0].strip() if raw else ""
+    if not first.startswith("gitdir:"):
+        return None, None
+    gdir = first[7:].strip()
+    if not gdir or _has_ctrl(gdir):
+        return None, None
+    if not os.path.isabs(gdir):
+        gdir = os.path.normpath(os.path.join(wt, gdir))
+    if os.path.islink(gdir) or not os.path.isdir(gdir):
+        return None, None
+    cfile = os.path.join(gdir, "commondir")
+    if os.path.lexists(cfile):
+        craw = _read_regular_nofollow(cfile, MAX_GIT_META_BYTES)
+        if craw is None:
             return None, None
-        if not first.startswith("gitdir:"):
+        crel = craw.decode("utf-8", errors="replace").splitlines()[0].strip() if craw else ""
+        if not crel or _has_ctrl(crel):
             return None, None
-        gdir = first[7:].strip()
-        if not os.path.isabs(gdir):
-            gdir = os.path.normpath(os.path.join(wt, gdir))
-        if not os.path.isdir(gdir):
+        common = crel if os.path.isabs(crel) else os.path.normpath(os.path.join(gdir, crel))
+        if os.path.islink(common) or not os.path.isdir(common):
             return None, None
-        cfile = os.path.join(gdir, "commondir")
-        if os.path.isfile(cfile):
-            try:
-                with open(cfile, "r", encoding="utf-8", errors="replace") as cfh:
-                    crel = cfh.readline().strip()
-                common = crel if os.path.isabs(crel) else os.path.normpath(os.path.join(gdir, crel))
-            except OSError:
-                common = gdir
-        else:
-            common = gdir
-        return gdir, common
-    return None, None
+    else:
+        common = gdir
+    return gdir, common
 
 
-def _load_packed_refs(commondir: str, cache: dict) -> dict:
+def _load_packed_refs(commondir: str, cache: dict):
     if commondir in cache:
         return cache[commondir]
     refs = {}
     pfile = os.path.join(commondir, "packed-refs")
-    if os.path.isfile(pfile):
-        try:
-            with open(pfile, "r", encoding="utf-8", errors="replace") as fh:
+    if os.path.lexists(pfile):
+        raw = _read_regular_nofollow(pfile, MAX_PACKED_REFS_BYTES)
+        if raw is None:
+            cache[commondir] = None
+            return None
+        last_ref = None
+        for raw_ln in raw.decode("utf-8", errors="replace").splitlines():
+            line = raw_ln.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("^"):
+                # Peeled tag commit SHA supersedes tag object SHA for ^{commit}
+                if last_ref and HEX40_RE.match(line[1:]):
+                    refs[last_ref] = line[1:].lower()
+                continue
+            parts = line.split(None, 1)
+            if len(parts) == 2 and HEX40_RE.match(parts[0]):
+                refs[parts[1]] = parts[0].lower()
+                last_ref = parts[1]
+            else:
                 last_ref = None
-                for raw in fh:
-                    line = raw.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if line.startswith("^"):
-                        # Peeled tag commit SHA supersedes tag object SHA for ^{commit}
-                        if last_ref and HEX40_RE.match(line[1:]):
-                            refs[last_ref] = line[1:].lower()
-                        continue
-                    parts = line.split(None, 1)
-                    if len(parts) == 2 and HEX40_RE.match(parts[0]):
-                        refs[parts[1]] = parts[0].lower()
-                        last_ref = parts[1]
-                    else:
-                        last_ref = None
-        except OSError:
-            pass
     cache[commondir] = refs
     return refs
 
 
-def _resolve_ref_pure(gitdir: str, commondir: str, refname: str, packed_cache: dict, depth: int = 0) -> str:
-    if depth > 8:
-        return ""
+def _resolve_ref_pure(gitdir: str, commondir: str, refname: str, packed_cache: dict, depth: int = 0):
+    """Resolve refname to 40-hex SHA, "" if absent, or None if refused/unsafe (caller falls back to git)."""
+    if depth > 8 or not _is_safe_git_ref(refname, require_refs_prefix=True):
+        return None
     # Check loose ref in gitdir first, then commondir
-    candidates = [os.path.join(gitdir, refname)]
-    if commondir != gitdir:
-        candidates.append(os.path.join(commondir, refname))
-    for path in candidates:
-        if os.path.isfile(path):
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                    val = fh.readline().strip()
-            except OSError:
-                continue
+    roots = [gitdir] if commondir == gitdir else [gitdir, commondir]
+    for root in roots:
+        raw_cand = os.path.join(root, refname)
+        if os.path.islink(raw_cand):
+            return None
+        path = _confined_child(root, refname)
+        if path is None:
+            return None
+        if os.path.lexists(path):
+            raw = _read_regular_nofollow(path, MAX_GIT_META_BYTES)
+            if raw is None:
+                return None
+            val = raw.decode("utf-8", errors="replace").splitlines()[0].strip() if raw else ""
             if val.startswith("ref:"):
                 return _resolve_ref_pure(gitdir, commondir, val[4:].strip(), packed_cache, depth + 1)
             if HEX40_RE.match(val):
                 return val.lower()
+            return None
     packed = _load_packed_refs(commondir, packed_cache)
+    if packed is None:
+        return None
     return packed.get(refname, "")
 
 
@@ -217,25 +316,28 @@ def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: 
     is_reftable = bool(commondir and os.path.isdir(os.path.join(commondir, "reftable")))
     if use_direct and gitdir and commondir and not is_reftable:
         head_file = os.path.join(gitdir, "HEAD")
-        if os.path.isfile(head_file):
-            try:
-                with open(head_file, "r", encoding="utf-8", errors="replace") as fh:
-                    hline = fh.readline().strip()
-                if hline.startswith("ref:"):
-                    target_ref = hline[4:].strip()
+        hraw = _read_regular_nofollow(head_file, MAX_GIT_META_BYTES)
+        if hraw is not None:
+            hline = hraw.decode("utf-8", errors="replace").splitlines()[0].strip() if hraw else ""
+            if hline.startswith("ref:"):
+                target_ref = hline[4:].strip()
+                if _is_safe_git_ref(target_ref, require_refs_prefix=True):
                     if target_ref.startswith("refs/heads/"):
                         branch = target_ref[len("refs/heads/"):]
                         branch_rc = 0
                     else:
                         # Non-heads symbolic ref (rare); ask git for exact symbolic-ref --short
                         branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"], timeout)
-                    head_sha = _resolve_ref_pure(gitdir, commondir, target_ref, packed_cache)
-                elif HEX40_RE.match(hline):
-                    branch = ""
-                    branch_rc = 1
-                    head_sha = hline.lower()
-            except OSError:
-                pass
+                    resolved = _resolve_ref_pure(gitdir, commondir, target_ref, packed_cache)
+                    if resolved:
+                        head_sha = resolved
+                    elif resolved is None:
+                        branch = ""
+                        branch_rc = 1
+            elif HEX40_RE.match(hline):
+                branch = ""
+                branch_rc = 1
+                head_sha = hline.lower()
         if not head_sha:
             rc, out = _git_fallback(wt, ["rev-parse", "--verify", "HEAD"], timeout)
             if rc == 0 and out:
@@ -243,13 +345,27 @@ def read_worktree_git(wt: str, want_branch: str, packed_cache: dict, with_push: 
                 if branch_rc != 0 and not branch:
                     branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"], timeout)
         if with_push and want_branch:
-            for remote in ("no-mistakes", "origin"):
-                ref = f"refs/remotes/{remote}/{want_branch}"
-                sha = _resolve_ref_pure(gitdir, commondir, ref, packed_cache)
-                if sha:
-                    push_ref = f"{remote}/{want_branch}"
-                    push_sha = sha
-                    break
+            if _is_safe_git_ref(want_branch, require_refs_prefix=False):
+                for remote in ("no-mistakes", "origin"):
+                    ref = f"refs/remotes/{remote}/{want_branch}"
+                    sha = _resolve_ref_pure(gitdir, commondir, ref, packed_cache)
+                    if sha is None:
+                        rc, out = _git_fallback(wt, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], timeout)
+                        if rc == 0 and out:
+                            push_ref = f"{remote}/{want_branch}"
+                            push_sha = out
+                            break
+                    elif sha:
+                        push_ref = f"{remote}/{want_branch}"
+                        push_sha = sha
+                        break
+            else:
+                for remote in ("no-mistakes", "origin"):
+                    rc, out = _git_fallback(wt, ["rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{want_branch}^{{commit}}"], timeout)
+                    if rc == 0 and out:
+                        push_ref = f"{remote}/{want_branch}"
+                        push_sha = out
+                        break
     else:
         branch_rc, branch = _git_fallback(wt, ["symbolic-ref", "--quiet", "--short", "HEAD"], timeout)
         rc, out = _git_fallback(wt, ["rev-parse", "--verify", "HEAD"], timeout)
@@ -546,10 +662,12 @@ def parse_backlog(backlog_path: str, snapshot_today: str, snapshot_now: str, age
 
 def _tmux_target_in_panes(target: str, pane_lines: list) -> bool:
     for ln in pane_lines:
-        parts = ln.split("|")
+        parts = ln.split("\x1f", 5)
         if len(parts) < 6:
             continue
-        sess, wid, widx, wname, pid, pidx = parts[:6]
+        sess, wid, widx, pid, pidx, wname = parts
+        if not wid.startswith("@") or not pid.startswith("%"):
+            continue
         if target in (
             pid,
             f"{sess}:{wname}",
@@ -585,17 +703,17 @@ def cmd_snapshot_prep(args: list) -> int:
                 continue
             seen.add(wt)
             info = read_worktree_git(wt, "", packed_cache, with_push=False)
-            b = info["branch"].replace("\t", " ").replace("\n", "")
-            h = info["head_sha"].replace("\t", " ").replace("\n", "")
-            if h or b:
-                lines.append(f"{wt}\t{b}\t{h}\n")
+            row = _format_git_head_tsv_row(wt, info["branch"], info["head_sha"])
+            if row:
+                lines.append(row)
         _atomic_write_private(out_git, "".join(lines))
 
     nm_cfg = cfg.get("nm_batch")
     nm_out_dir = ""
-    if nm_cfg and nm_cfg.get("lines") and nm_cfg.get("script") and os.path.isfile(nm_cfg["script"]):
+    nm_pinned_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fm-nm-snapshot.py")
+    if nm_cfg and nm_cfg.get("lines") and os.path.isfile(nm_pinned_script) and not os.path.islink(nm_pinned_script):
         try:
-            spec = importlib.util.spec_from_file_location("_fm_nm_snap_mod", nm_cfg["script"])
+            spec = importlib.util.spec_from_file_location("_fm_nm_snap_mod", nm_pinned_script)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             nm_out_dir = nm_cfg["out_dir"]
@@ -622,7 +740,7 @@ def cmd_snapshot_prep(args: list) -> int:
                 p = subprocess.run(
                     [
                         "tmux", "list-panes", "-a", "-F",
-                        "#{session_name}|#{window_id}|#{window_index}|#{window_name}|#{pane_id}|#{pane_index}",
+                        "#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}",
                     ],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -635,7 +753,7 @@ def cmd_snapshot_prep(args: list) -> int:
             else:
                 p = None
             pane_lines = [ln for ln in p.stdout.splitlines() if ln] if (p is not None and p.returncode == 0) else []
-            if pane_lines and pane_lines[0].count("|") >= 5:
+            if pane_lines and pane_lines[0].count("\x1f") >= 5:
                 _atomic_write_private(tmux_cfg["out_panes"], "\n".join(pane_lines) + "\n")
                 tail_dir = tmux_cfg.get("tail40_dir") or ""
                 targets = tmux_cfg.get("targets") or []
@@ -651,7 +769,7 @@ def cmd_snapshot_prep(args: list) -> int:
                         # Skip pane tail capture if nm-batch already selected a run for this ship task
                         if nm_out_dir:
                             sel_p = os.path.join(nm_out_dir, f"{tid}.select")
-                            if os.path.isfile(sel_p):
+                            if os.path.isfile(sel_p) and not os.path.islink(sel_p):
                                 try:
                                     with open(sel_p, "r", encoding="utf-8") as sfh:
                                         sel_val = sfh.read().strip()
@@ -700,10 +818,9 @@ def cmd_snapshot_init(args: list) -> int:
                 continue
             seen.add(wt)
             info = read_worktree_git(wt, "", packed_cache, with_push=False)
-            b = info["branch"].replace("\t", " ").replace("\n", "")
-            h = info["head_sha"].replace("\t", " ").replace("\n", "")
-            if h or b:
-                lines.append(f"{wt}\t{b}\t{h}\n")
+            row = _format_git_head_tsv_row(wt, info["branch"], info["head_sha"])
+            if row:
+                lines.append(row)
         _atomic_write_private(out_git, "".join(lines))
     return 0
 
@@ -721,10 +838,9 @@ def cmd_git_batch(args: list) -> int:
             continue
         seen.add(wt)
         info = read_worktree_git(wt, "", packed_cache, with_push=False)
-        b = info["branch"].replace("\t", " ").replace("\n", "")
-        h = info["head_sha"].replace("\t", " ").replace("\n", "")
-        if h or b:
-            lines.append(f"{wt}\t{b}\t{h}\n")
+        row = _format_git_head_tsv_row(wt, info["branch"], info["head_sha"])
+        if row:
+            lines.append(row)
     _atomic_write_private(out_file, "".join(lines))
     return 0
 
@@ -798,6 +914,8 @@ def _build_tasks_list(manifest: dict) -> list:
 
     for item in manifest["tasks"]:
         tid = item["id"]
+        if not _safe_task_id(tid):
+            raise ValueError(f"unsafe task id in manifest: {tid!r}")
         meta_path = item["captured_meta"]
         original_meta = os.path.join(state_dir, f"{tid}.meta")
         m = _parse_meta(meta_path)
@@ -1084,22 +1202,47 @@ def cmd_assemble_final(args: list) -> int:
 
 
 def _tail_lines(path: str, n: int) -> list:
-    if not path or not os.path.isfile(path):
+    if not path or "\x00" in path or os.path.islink(path):
+        return []
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
         return []
     try:
-        with open(path, "rb") as fh:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return []
+        chunks = []
+        total_bytes = 0
+        nl_count = 0
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
             fh.seek(0, os.SEEK_END)
             pos = fh.tell()
-            buf = b""
-            while pos > 0 and buf.count(b"\n") <= n:
-                step = min(65536, pos)
+            while pos > 0 and nl_count <= n and total_bytes < MAX_TRANSCRIPT_TAIL_BYTES:
+                step = min(65536, pos, MAX_TRANSCRIPT_TAIL_BYTES - total_bytes)
+                if step <= 0:
+                    break
                 pos -= step
                 fh.seek(pos)
-                buf = fh.read(step) + buf
+                chunk = fh.read(step)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total_bytes += len(chunk)
+                nl_count += chunk.count(b"\n")
+        buf = b"".join(reversed(chunks))
         text = buf.decode("utf-8", errors="replace")
         lines = text.rstrip("\n").split("\n") if text else []
         return lines[-n:] if len(lines) > n else lines
     except OSError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         return []
 
 
@@ -1130,7 +1273,7 @@ def _transcript_metrics(path: str) -> tuple:
             continue
         if isinstance(obj, dict) and obj.get("type") in ("turn_ended", "assistant"):
             v = obj.get("timestamp")
-            if isinstance(v, str) and v:
+            if isinstance(v, str) and v and not _has_ctrl(v):
                 ts = v
     epoch = _iso_to_epoch(ts) if ts else ""
     tok = ""
@@ -1164,16 +1307,16 @@ def _transcript_metrics(path: str) -> tuple:
 
 
 def _find_primary_transcript(session_id: str, claude_dir: str) -> str:
-    if not session_id or "/" in session_id or ".." in session_id:
+    if not session_id or _has_ctrl(session_id) or "/" in session_id or "\\" in session_id or ".." in session_id:
         return ""
     proj_root = os.path.join(claude_dir, "projects")
-    if not os.path.isdir(proj_root):
+    if os.path.islink(proj_root) or not os.path.isdir(proj_root):
         return ""
     try:
         for entry in sorted(os.scandir(proj_root), key=lambda e: e.name):
-            if entry.is_dir():
+            if entry.is_dir(follow_symlinks=False):
                 cand = os.path.join(entry.path, f"{session_id}.jsonl")
-                if os.path.isfile(cand):
+                if not os.path.islink(cand) and os.path.isfile(cand):
                     return cand
     except OSError:
         pass
@@ -1182,12 +1325,12 @@ def _find_primary_transcript(session_id: str, claude_dir: str) -> str:
 
 def _find_worktree_transcript(wt: str, spawn_gen: str, claude_dir: str) -> tuple:
     m = SPAWN_GEN_RE.match(spawn_gen or "")
-    if not m or not wt or any(ord(c) < 32 or ord(c) == 127 for c in wt):
+    if not m or not wt or _has_ctrl(wt):
         return "none", "", ""
     spawn_epoch = int(m.group(1))
     slug = NON_ALNUM_RE.sub("-", wt)
     pdir = os.path.join(claude_dir, "projects", slug)
-    if not os.path.isdir(pdir):
+    if os.path.islink(pdir) or not os.path.isdir(pdir):
         return "none", "", ""
     found = ""
     found_m = 0
@@ -1196,10 +1339,10 @@ def _find_worktree_transcript(wt: str, spawn_gen: str, claude_dir: str) -> tuple
         for entry in os.scandir(pdir):
             if not entry.name.endswith(".jsonl"):
                 continue
-            if not entry.is_file():
+            if not entry.is_file(follow_symlinks=False):
                 continue
             try:
-                mt = int(entry.stat().st_mtime)
+                mt = int(entry.stat(follow_symlinks=False).st_mtime)
             except OSError:
                 continue
             if mt >= spawn_epoch:
@@ -1367,6 +1510,15 @@ def cmd_heartbeat_batch(args: list) -> int:
         os.path.join(out_dir, "primary.tsv"),
         "\x1f".join([_clean_field(pt_path), _clean_field(pt_ts), _clean_field(pt_ep), _clean_field(pt_tok), "END"]) + "\n",
     )
+    pt_nul_fields = [pt_path, pt_ts, pt_ep, pt_tok, "END"]
+    if any("\x00" in f for f in pt_nul_fields):
+        pt_nul_row = ["0", "", "", "", "", "END"]
+    else:
+        pt_nul_row = ["1"] + pt_nul_fields
+    _atomic_write_private(
+        os.path.join(out_dir, "primary.nul"),
+        "".join(f + "\x00" for f in pt_nul_row),
+    )
 
     snap_file = cfg.get("snapshot_file") or ""
     if not cfg.get("snapshot_ok") or not snap_file or not os.path.isfile(snap_file):
@@ -1394,7 +1546,7 @@ def cmd_heartbeat_batch(args: list) -> int:
             p = subprocess.run(
                 [
                     "tmux", "list-panes", "-a", "-F",
-                    "#{session_name}:#{window_name}|#{window_id}|#{pane_id}|#{pane_active}|#{cursor_y}|#{pane_tty}|#{pane_current_command}",
+                    "#{window_id}\x1f#{pane_id}\x1f#{pane_active}\x1f#{cursor_y}\x1f#{pane_tty}\x1f#{pane_current_command}\x1f#{session_name}:#{window_name}",
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -1406,9 +1558,9 @@ def cmd_heartbeat_batch(args: list) -> int:
             )
             if p.returncode == 0:
                 for raw in p.stdout.splitlines():
-                    parts = raw.split("|")
+                    parts = raw.split("\x1f", 6)
                     if len(parts) == 7:
-                        sw, wid, pid, active, cy, tty, cmd = parts
+                        wid, pid, active, cy, tty, cmd, sw = parts
                         info = (cy, tty, cmd)
                         tmux_meta[pid] = info
                         if active == "1":
@@ -1419,7 +1571,10 @@ def cmd_heartbeat_batch(args: list) -> int:
 
     ps_by_tty = {}
     if tmux_meta and shutil.which("ps") in ("/bin/ps", "/usr/bin/ps") and (deadline_at is None or time.monotonic() < deadline_at):
-        ttys = sorted({info[1][5:] for info in tmux_meta.values() if info[1].startswith("/dev/") and len(info[1]) > 5})
+        ttys = sorted({
+            info[1][5:] for info in tmux_meta.values()
+            if SAFE_TTY_RE.match(info[1]) and len(info[1]) > 5
+        })
         if ttys:
             try:
                 rem_t = read_timeout if deadline_at is None else min(read_timeout, max(0.1, deadline_at - time.monotonic()))
@@ -1480,8 +1635,8 @@ def cmd_heartbeat_batch(args: list) -> int:
 
         cs = t.get("current_state") or {}
         snapshot_run = ""
-        if cs.get("source") == "run-step":
-            detail = cs.get("detail") or ""
+        if cs.get("source") == "run-step" and isinstance(cs.get("detail"), str):
+            detail = cs["detail"]
             dparts = detail.split(" \u00b7 ")
             if len(dparts) > 1 and dparts[-1].startswith("pr="):
                 dparts = dparts[:-1]
@@ -1525,21 +1680,23 @@ def cmd_heartbeat_batch(args: list) -> int:
         # .hash-* mtime
         hash_mtime = ""
         if target and kind != "secondmate":
-            wkey = target.replace(":", "_").replace("/", "_").replace(".", "_")
-            hfile = os.path.join(state_dir, f".hash-{wkey}")
-            if os.path.isfile(hfile):
-                try:
-                    hash_mtime = str(int(os.stat(hfile).st_mtime))
-                except OSError:
-                    pass
+            # Match bash $(window_key "$target"): fold :/. to _ and strip trailing newlines.
+            wkey = target.replace(":", "_").replace("/", "_").replace(".", "_").rstrip("\n")
+            if wkey and "\x00" not in wkey and "/" not in wkey and "\\" not in wkey and ".." not in wkey:
+                hfile = os.path.join(state_dir, f".hash-{wkey}")
+                if not os.path.islink(hfile) and os.path.isfile(hfile):
+                    try:
+                        hash_mtime = str(int(os.lstat(hfile).st_mtime))
+                    except OSError:
+                        pass
 
         # Inbox unhandled count
-        inbox_dir = os.path.join(state_dir, f"{tid}.inbox")
-        if os.path.isdir(inbox_dir) and not os.path.islink(inbox_dir):
+        inbox_dir = os.path.join(state_dir, f"{tid}.inbox") if _safe_task_id(tid) else ""
+        if inbox_dir and os.path.isdir(inbox_dir) and not os.path.islink(inbox_dir):
             cnt = 0
             try:
                 for ent in os.scandir(inbox_dir):
-                    if ent.name.endswith(".msg") and ent.is_file():
+                    if ent.name.endswith(".msg") and ent.is_file(follow_symlinks=False):
                         cnt += 1
             except OSError:
                 pass
@@ -1558,11 +1715,11 @@ def cmd_heartbeat_batch(args: list) -> int:
             git_sha = ginfo["head_sha"]
             push_ref = ginfo["push_ref"]
             push_sha = ginfo["push_sha"]
-            if local_wt not in seen_wts and (git_sha or git_br) \
-                    and not any(c in local_wt for c in ("\t", "\n", "\r")) \
-                    and not any(c in git_br for c in ("\t", "\n", "\r")):
-                seen_wts.add(local_wt)
-                git_lines.append(f"{local_wt}\t{git_br}\t{git_sha}\n")
+            if local_wt not in seen_wts:
+                grow = _format_git_head_tsv_row(local_wt, git_br, git_sha)
+                if grow:
+                    seen_wts.add(local_wt)
+                    git_lines.append(grow)
 
         # Tmux pane capture + metadata + context footer percent
         pane_file, pane_cy, pane_tty, pane_cmd, pane_pct, pane_timeout = "", "", "", "", "", "0"

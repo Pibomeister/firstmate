@@ -501,12 +501,22 @@ pane_readable() {  # <target>
 crew_busy_verdict() {  # <target>
   local tail40
   if [ "$TASK_BACKEND" = tmux ]; then
-    if [ -n "${FM_TMUX_TAIL40_PRELOAD_DIR:-}" ] \
-      && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.ok" ] \
-      && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target" ] \
-      && [ "$(< "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target")" = "$1" ]; then
-      tail40=$(< "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40")
-    else
+    local _t40_ok=0
+    case "$ID" in
+      ''|*[!A-Za-z0-9_.-]*|*..*) ;;
+      *)
+        if [ -n "${FM_TMUX_TAIL40_PRELOAD_DIR:-}" ] \
+          && [ -d "$FM_TMUX_TAIL40_PRELOAD_DIR" ] && [ ! -L "$FM_TMUX_TAIL40_PRELOAD_DIR" ] \
+          && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.ok" ] && [ ! -L "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.ok" ] \
+          && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target" ] && [ ! -L "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target" ] && [ -r "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target" ] \
+          && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40" ] && [ ! -L "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40" ] && [ -r "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40" ] \
+          && [ "$(< "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target")" = "$1" ]; then
+          tail40=$(< "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40")
+          _t40_ok=1
+        fi
+        ;;
+    esac
+    if [ "$_t40_ok" -eq 0 ]; then
       tail40=$(fm_run_timed_cmd "$PANE_TIMEOUT" \
         tmux capture-pane -p -t "$1" -S -40 2>/dev/null) || tail40=''
     fi

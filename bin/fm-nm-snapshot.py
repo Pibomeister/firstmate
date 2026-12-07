@@ -1561,7 +1561,18 @@ def cmd_ready_pr_discover(argv) -> int:
                 continue
             if skip:
                 continue
+            if not name or any(ord(c) < 32 or ord(c) == 127 for c in name) or "/" in name or "\\" in name or name in (".", "..") or ".." in name:
+                return 2
+            projects_real = os.path.realpath(projects_dir)
             clone = os.path.join(projects_dir, name)
+            if os.path.islink(clone):
+                return 2
+            try:
+                clone_real = os.path.realpath(clone)
+                if os.path.commonpath([projects_real, clone_real]) != projects_real or clone_real == projects_real:
+                    return 2
+            except ValueError:
+                return 2
             if not os.path.isdir(clone):
                 unreadable_out.append({"repo": name, "reason": f"no local clone at {clone}"})
                 continue

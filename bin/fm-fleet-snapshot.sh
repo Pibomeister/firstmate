@@ -1092,7 +1092,7 @@ snapshot_preload_nm_batch() {
   fm_nm_snapshot_ttl_positive || return 0
   [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
   [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
-  if [ -n "$SNAPSHOT_PRE_NM_BATCH_DIR" ] && [ -d "$SNAPSHOT_PRE_NM_BATCH_DIR" ]; then
+  if [ -n "$SNAPSHOT_PRE_NM_BATCH_DIR" ] && [ -d "$SNAPSHOT_PRE_NM_BATCH_DIR" ] && [ ! -L "$SNAPSHOT_PRE_NM_BATCH_DIR" ]; then
     local pre_ok=1
     while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
       meta=${SNAPSHOT_TASK_METAS[idx]}
@@ -1103,7 +1103,10 @@ snapshot_preload_nm_batch() {
       fm_meta_get_into wt "$meta" worktree
       fm_meta_get_into branch "$meta" branch
       if [ "$kind" = ship ] && [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
-        if [ ! -f "$SNAPSHOT_PRE_NM_BATCH_DIR/$id.ok" ]; then pre_ok=0; break; fi
+        case "$id" in
+          ''|*[!A-Za-z0-9_-]*) pre_ok=0; break ;;
+        esac
+        if [ ! -f "$SNAPSHOT_PRE_NM_BATCH_DIR/$id.ok" ] || [ -L "$SNAPSHOT_PRE_NM_BATCH_DIR/$id.ok" ]; then pre_ok=0; break; fi
       fi
       idx=$((idx + 1))
     done
@@ -1169,12 +1172,12 @@ snapshot_preload_tmux_panes() {
   done
   [ "$need_tmux" -eq 1 ] || return 0
   if fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
-    tmux list-panes -a -F '#{session_name}|#{window_id}|#{window_index}|#{window_name}|#{pane_id}|#{pane_index}' \
+    tmux list-panes -a -F $'#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}' \
     > "$out_file" 2>/dev/null; then
     local first_line=''
     IFS= read -r first_line < "$out_file" || true
     case "$first_line" in
-      *'|'*'|'*'|'*'|'*'|'*) SNAPSHOT_TMUX_PANES_FILE=$out_file ;;
+      *$'\x1f'*$'\x1f'*$'\x1f'*$'\x1f'*$'\x1f'*) SNAPSHOT_TMUX_PANES_FILE=$out_file ;;
       *) rm -f -- "$out_file" ;;
     esac
   else
@@ -1223,7 +1226,7 @@ snapshot_preload_git_batch() {
     idx=$((idx + 1))
   done
   [ "${#wts[@]}" -gt 0 ] || return 0
-  if python3 "$SCRIPT_DIR/fm-cpu-helper.py" git-batch "$out_file" "${wts[@]}" 2>/dev/null && [ -f "$out_file" ]; then
+  if fm_run_timed_cmd "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" python3 "$SCRIPT_DIR/fm-cpu-helper.py" git-batch "$out_file" "${wts[@]}" 2>/dev/null && [ -f "$out_file" ]; then
     SNAPSHOT_GIT_PRELOAD_FILE=$out_file
   fi
 }
@@ -2716,7 +2719,7 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
     _need_pre_tmux=0
     _init_rem='' _init_wt='' _init_id='' _init_kind='' _init_br='' _init_be='' _init_tgt='' _js_tmp='' _js_tmp2=''
     for _init_meta in "$STATE"/*.meta; do
-      [ -f "$_init_meta" ] || continue
+      [ -f "$_init_meta" ] && [ ! -L "$_init_meta" ] || continue
       snapshot_meta_id_into _init_id "$_init_meta"
       fm_meta_get_into _init_rem "$_init_meta" remote_host
       [ -z "$_init_rem" ] || continue
@@ -2729,12 +2732,27 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
         _wt_json="${_wt_json}${_wt_sep}${_js_tmp}"
         _wt_sep=','
         if [ -n "$_pre_nm_dir" ] && [ "$_init_kind" = ship ] && [ -n "$_init_br" ]; then
-          _init_db=$(fm_nm_state_db "$_init_wt")
-          if [ -f "$_init_db" ] && [ -r "$_init_db" ]; then
-            snapshot_json_str_into _js_tmp "${_init_id}	${_init_wt}	${_init_br}	${_init_db}	${_pre_runs_limit}"
-            _nm_lines_json="${_nm_lines_json}${_nm_sep}${_js_tmp}"
-            _nm_sep=','
-          fi
+          case "$_init_id" in
+            ''|*[!A-Za-z0-9_-]*) ;;
+            *)
+              case "$_init_wt$_init_br" in
+                *$'\t'*|*$'\n'*|*$'\r'*) ;;
+                *)
+                  _init_db=$(fm_nm_state_db "$_init_wt")
+                  case "$_init_db" in
+                    *$'\t'*|*$'\n'*|*$'\r'*) ;;
+                    *)
+                      if [ -f "$_init_db" ] && [ -r "$_init_db" ]; then
+                        snapshot_json_str_into _js_tmp "${_init_id}	${_init_wt}	${_init_br}	${_init_db}	${_pre_runs_limit}"
+                        _nm_lines_json="${_nm_lines_json}${_nm_sep}${_js_tmp}"
+                        _nm_sep=','
+                      fi
+                      ;;
+                  esac
+                  ;;
+              esac
+              ;;
+          esac
         fi
       fi
       fm_backend_of_meta_into _init_be "$_init_meta"

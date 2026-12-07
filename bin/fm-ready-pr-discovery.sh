@@ -91,28 +91,29 @@ if [ -n "${FM_NM_PASS_SNAPSHOT_FILE:-}" ] \
     ''|'.') _rpr_ttl_ok=0 ;;
   esac
   if [ "$_rpr_ttl_ok" -eq 1 ]; then
+    # Relative NM_HOME resolves per-clone in fm_nm_state_db; only use the single-DB fast path when NM_HOME is empty or absolute.
     _rpr_nm_root=${NM_HOME:-$HOME/.no-mistakes}
     case "$_rpr_nm_root" in
-      /*) ;;
-      *) _rpr_nm_root="$FM_HOME/$_rpr_nm_root" ;;
+      /*)
+        _rpr_db="$_rpr_nm_root/state.sqlite"
+        if [ -f "$_rpr_db" ] && [ -r "$_rpr_db" ]; then
+          _rpr_tbin=''
+          if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" != bash ]; then
+            _rpr_tbin=$(type -P timeout 2>/dev/null || type -P gtimeout 2>/dev/null || true)
+          fi
+          if [ -n "$_rpr_tbin" ] && [ -x "$_rpr_tbin" ]; then
+            _rpr_fast_out=$("$_rpr_tbin" -k 1 "$NM_TIMEOUT" python3 "$SCRIPT_DIR/fm-nm-snapshot.py" ready-pr-discover \
+              "$MODE" "$NOW" "$DATA" "$PROJECTS" "$STATE" \
+              "$FM_NM_PASS_SNAPSHOT_FILE" "$_rpr_db" \
+              "${FM_NM_SNAPSHOT_SCHEMA_VERSION:-3}" "${FM_NM_SQLITE_USER_VERSION:-0}" "$_rpr_ttl" "$DISCOVERY_START" "$NM_TIMEOUT" "${FM_READY_PR_TIMEOUT:-0}" 2>/dev/null) \
+              && {
+                [ -z "$_rpr_fast_out" ] || printf '%s\n' "$_rpr_fast_out"
+                exit 0
+              }
+          fi
+        fi
+        ;;
     esac
-    _rpr_db="$_rpr_nm_root/state.sqlite"
-    if [ -f "$_rpr_db" ] && [ -r "$_rpr_db" ]; then
-      _rpr_tbin=''
-      if [ "${FM_TIMEOUT_MECHANISM_OVERRIDE:-}" != bash ]; then
-        _rpr_tbin=$(type -P timeout 2>/dev/null || type -P gtimeout 2>/dev/null || true)
-      fi
-      if [ -n "$_rpr_tbin" ] && [ -x "$_rpr_tbin" ]; then
-        _rpr_fast_out=$("$_rpr_tbin" -k 1 "$NM_TIMEOUT" python3 "$SCRIPT_DIR/fm-nm-snapshot.py" ready-pr-discover \
-          "$MODE" "$NOW" "$DATA" "$PROJECTS" "$STATE" \
-          "$FM_NM_PASS_SNAPSHOT_FILE" "$_rpr_db" \
-          3 0 "$_rpr_ttl" "$DISCOVERY_START" "$NM_TIMEOUT" "${FM_READY_PR_TIMEOUT:-0}" 2>/dev/null) \
-          && {
-            [ -z "$_rpr_fast_out" ] || printf '%s\n' "$_rpr_fast_out"
-            exit 0
-          }
-      fi
-    fi
   fi
 fi
 

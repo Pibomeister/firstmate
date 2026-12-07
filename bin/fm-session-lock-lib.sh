@@ -123,6 +123,7 @@ _fm_ps_use_proc() {
 
 fm_ps_comm() {  # <pid> -> executable name or path
   local pid=$1 out=''
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   if _fm_ps_use_proc && [ -r "/proc/$pid/comm" ]; then
     IFS= read -r out < "/proc/$pid/comm" 2>/dev/null || true
     if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
@@ -135,6 +136,7 @@ fm_ps_comm() {  # <pid> -> executable name or path
 
 fm_ps_args() {  # <pid> -> full command line
   local pid=$1 out='' tok=''
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   if _fm_ps_use_proc && [ -r "/proc/$pid/cmdline" ]; then
     while IFS= read -r -d '' tok; do
       out="${out:+$out }$tok"
@@ -150,6 +152,7 @@ fm_ps_args() {  # <pid> -> full command line
 
 fm_ps_ppid() {  # <pid> -> parent pid
   local pid=$1 out stat_line _st _ppid=''
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   if _fm_ps_use_proc && [ -r "/proc/$pid/stat" ]; then
     if IFS= read -r stat_line < "/proc/$pid/stat" 2>/dev/null; then
       stat_line=${stat_line##*') '}
