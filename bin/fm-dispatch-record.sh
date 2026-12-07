@@ -736,13 +736,13 @@ cmd_park() {
     sent|acknowledged) ;;
     *) fail "dispatch $dispatch is $P_STATUS and cannot be parked" ;;
   esac
+  set_parked_label "${THREAD_IDS[$LOADED_IDX]}" || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
+  [ "$rc" -eq 0 ] || fail "board label failed"
   P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
   edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
   [ "$rc" -eq 124 ] && exit 124
   [ "$rc" -eq 0 ] || fail "board edit failed"
-  set_parked_label "${THREAD_IDS[$LOADED_IDX]}" || rc=$?
-  [ "$rc" -eq 124 ] && exit 124
-  [ "$rc" -eq 0 ] || fail "board label failed"
   printf 'parked %s\n' "$dispatch"
 }
 

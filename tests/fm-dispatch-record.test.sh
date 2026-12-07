@@ -1284,6 +1284,30 @@ test_parked_worker_is_not_stuck_and_a_later_send_supersedes_it() {
   pass "a parked worker stays live, is not STUCK, and a later send supersedes it"
 }
 
+test_park_keeps_the_parked_label_when_the_outcome_edit_fails() {
+  local out rc
+  new_home park-edit-fail
+  mkdir -p "$TEST_HOME/data/t-ship"
+  printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
+  fm_touch_epoch "$T0" "$TEST_HOME/data/t-ship/brief.md"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
+    --artifact data/t-ship/brief.md >/dev/null
+  out=$(BOARD_STUB_FAIL_ON=edit dr $((T0 + 1)) park --dispatch-id s1 --outcome "waiting on review" 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a failed outcome edit must not report a completed park: $out"
+  case "$out" in
+    *'parked s1'*) fail "a failed outcome edit must not print parked: $out" ;;
+  esac
+  assert_equals "1" "$(BOARD_STUB_STORE=$STORE parked_label s1)" "park must set parked=1 before the outcome edit"
+  assert_equals "1" "$(BOARD_STUB_STORE=$STORE live_label s1)" "a partial park must keep live=1"
+  out=$(dr $((T0 + 10800)) check)
+  case "$out" in
+    *STUCK*) fail "a park whose outcome edit failed must not be STUCK: $out" ;;
+    *LIVE\ s1\ *) ;;
+    *) fail "a park whose outcome edit failed must stay LIVE: $out" ;;
+  esac
+  pass "a failed park outcome edit still leaves parked=1 and is not STUCK"
+}
+
 test_drop_timeout_does_not_abort_send_or_remaining_supersedes() {
   local out rc
   new_home drop-hang
@@ -2052,6 +2076,7 @@ fm_test_run \
   test_spaced_filename_counts_as_progress_and_failed_refresh_uses_local_mtime \
   test_order_finish_parked_outcome_says_parked \
   test_parked_worker_is_not_stuck_and_a_later_send_supersedes_it \
+  test_park_keeps_the_parked_label_when_the_outcome_edit_fails \
   test_drop_timeout_does_not_abort_send_or_remaining_supersedes \
   test_drop_timeout_does_not_fail_a_completed_settle \
   test_retried_complete_drops_a_leftover_live_label \
