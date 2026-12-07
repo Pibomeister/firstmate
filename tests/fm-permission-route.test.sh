@@ -707,14 +707,18 @@ test_hardening_guards_hold_bypasses_and_preserve_holds_on_bad_state() {
   # 1. command_shape bypasses: fd-dups, time -p, coproc, and <<EOF in comments/quotes
   assert_equals "hold wrapper" "$(classify "$(printf 'cat <<EOF\n%strue%s\nEOF\n2>&1 python3 -c 1' "$BT" "$BT")")" \
     "classify: fd-dup before wrapper is held"
+  # shellcheck disable=SC2016 # literal shell command text under test
   assert_equals "hold computed" "$(classify "$(printf 'cat <<EOF\n%strue%s\nEOF\n2>&1 r${x}m target' "$BT" "$BT")")" \
     "classify: fd-dup before computed command is held"
+  # shellcheck disable=SC2016 # literal shell command text under test
   assert_equals "hold wrapper" "$(classify "$(printf 'cat <<EOF\n%strue%s\nEOF\ntime -p eval "$X"' "$BT" "$BT")")" \
     "classify: time -p before wrapper is held"
+  # shellcheck disable=SC2016 # literal shell command text under test
   assert_equals "hold computed" "$(classify "$(printf 'cat <<EOF\n%strue%s\nEOF\ncoproc eval "$X"' "$BT" "$BT")")" \
     "classify: coproc is held"
   assert_equals "hold unidentified" "$(classify "$(printf '# <<EOF\npython3 -c 1\n%strue%s\nEOF' "$BT" "$BT")")" \
     "classify: commented <<EOF is not a heredoc"
+  # shellcheck disable=SC2016 # literal shell command text under test
   assert_equals "hold unidentified" "$(classify "$(printf 'echo "<<EOF "\neval "$X"\n%strue%s\nEOF' "$BT" "$BT")")" \
     "classify: quoted <<EOF is not a heredoc"
 
@@ -751,14 +755,16 @@ test_hardening_guards_hold_bypasses_and_preserve_holds_on_bad_state() {
   RC=$?
   assert_held "$home" ceiling "zero refusal ceiling holds even before first ledger row"
 
-  home=$(new_home r2-unreadable-ledger)
-  : > "$home/state/task.permission-route.tsv"
-  chmod 0200 "$home/state/task.permission-route.tsv"
-  request "$home" "$(bash_payload "$(class_command)")"
-  chmod 0644 "$home/state/task.permission-route.tsv"
-  expect_code 0 "$RC" "unreadable ledger exit"
-  assert_equals "" "$OUT" "unreadable existing ledger never refuses"
-  assert_equals "$HELD" "$(open_keys "$home")" "unreadable existing ledger opens a hold"
+  if [ "$(id -u)" -ne 0 ]; then
+    home=$(new_home r2-unreadable-ledger)
+    : > "$home/state/task.permission-route.tsv"
+    chmod 0200 "$home/state/task.permission-route.tsv"
+    request "$home" "$(bash_payload "$(class_command)")"
+    chmod 0644 "$home/state/task.permission-route.tsv"
+    expect_code 0 "$RC" "unreadable ledger exit"
+    assert_equals "" "$OUT" "unreadable existing ledger never refuses"
+    assert_equals "$HELD" "$(open_keys "$home")" "unreadable existing ledger opens a hold"
+  fi
 
   # 4. Symlinked marker fails closed in held-keys and symlinked ledger is never followed
   home=$(new_home r2-symlinks)
@@ -776,17 +782,19 @@ test_hardening_guards_hold_bypasses_and_preserve_holds_on_bad_state() {
   assert_absent "$home/outside.tsv" "symlinked ledger target must not be written"
 
   # 5. Unreadable or symlinked task.status never wipes owner-reserved holds during pane-clear or hold
-  home=$(new_home r2-unreadable-status)
-  request "$home" "$(bash_payload "rm -rf /tmp/x")"
-  assert_equals "$HARDSTOP" "$(open_keys "$home")" "hardstop hold is open"
-  before=$(cat "$home/state/task.permission-held")
-  chmod 000 "$home/state/task.status"
-  pane_clear "$home" 0
-  request "$home" "$(bash_payload "echo hi")"
-  chmod 0644 "$home/state/task.status"
-  after=$(cat "$home/state/task.permission-held")
-  assert_not_contains "$after" $'\tdone' "unreadable task.status must never prune/wipe open hardstop rows"
-  assert_contains "$after" "$before" "original hardstop row stays intact"
+  if [ "$(id -u)" -ne 0 ]; then
+    home=$(new_home r2-unreadable-status)
+    request "$home" "$(bash_payload "rm -rf /tmp/x")"
+    assert_equals "$HARDSTOP" "$(open_keys "$home")" "hardstop hold is open"
+    before=$(cat "$home/state/task.permission-held")
+    chmod 000 "$home/state/task.status"
+    pane_clear "$home" 0
+    request "$home" "$(bash_payload "echo hi")"
+    chmod 0644 "$home/state/task.status"
+    after=$(cat "$home/state/task.permission-held")
+    assert_not_contains "$after" $'\tdone' "unreadable task.status must never prune/wipe open hardstop rows"
+    assert_contains "$after" "$before" "original hardstop row stays intact"
+  fi
 
   pass "hardening guards block parser/payload/ledger/symlink bypasses and never wipe holds on unreadable status"
 }
