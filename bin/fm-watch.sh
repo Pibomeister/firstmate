@@ -6541,13 +6541,17 @@ EOF
     # relaunch request per new head (bin/fm-pr-behind.sh owns the contract).
     pr_behind_reason=
     if [ "${FM_PR_BEHIND:-1}" != 0 ]; then
-      # Bounded like provider failover, inside the watcher stale grace.
+      # Refresh the watcher beacon before and after the bounded scan so prior
+      # check polls plus a relaunch never age .last-watcher-beat past stale grace.
+      watch_record_progress_beat
+      watch_stage pr-behind
       pr_behind_now=0
       fm_watch_now pr_behind_now
       pr_behind_out=$(fm_run_timed "$FAILOVER_WATCH_TIMEOUT" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
         FM_PR_BEHIND_DEADLINE=$((pr_behind_now + FAILOVER_WATCH_TIMEOUT - FAILOVER_WATCH_DEADLINE_MARGIN)) \
         FM_PR_BEHIND_RELAUNCH_TIMEOUT="$FAILOVER_WATCH_RELAUNCH_TIMEOUT" \
-        "$SCRIPT_DIR/fm-pr-behind.sh" scan 2>/dev/null) || triage_log "PR-behind scan ended early"
+        "$SCRIPT_DIR/fm-pr-behind.sh" scan </dev/null 2>/dev/null) || triage_log "PR-behind scan ended early"
+      watch_record_progress_beat
       while IFS=$'\t' read -r pr_behind_key pr_behind_line; do
         [ -n "$pr_behind_key" ] && [ -n "$pr_behind_line" ] || continue
         fm_wake_append check "$pr_behind_key" "$pr_behind_line" || exit 1

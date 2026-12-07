@@ -292,13 +292,29 @@ test_relaunch_that_left_the_branch_behind_is_reported() {
   rm "$WT/late.txt"
   age_ledger
   CTL_SYNC=none scan
-  assert_equals 2 "$(calls)" "unsynced: the same head is requested again once clean"
-  assert_equals "" "$OUT" "unsynced again: reported only once per head"
+  assert_equals 2 "$(calls)" "unsynced: the same head gets one automatic retry once clean"
+  assert_contains "$OUT" "pr-behind-unsynced-cap-$TASK-" "second unsynced: escalates and caps retries"
   age_ledger
   scan
-  assert_equals 3 "$(calls)" "unsynced twice: still reopened"
-  assert_contains "$OUT" "the relaunch resynced it" "synced at last: success reported"
-  pass "a relaunch that leaves the branch behind its PR head is reported honestly and retried"
+  assert_equals 2 "$(calls)" "unsynced-cap: stops automatic retries for the same head"
+  assert_equals "" "$OUT" "unsynced-cap: reported only once per head"
+  publish fix2
+  age_ledger
+  scan
+  assert_equals 3 "$(calls)" "new head after unsynced-cap: opens cleanly and relaunches"
+  assert_contains "$OUT" "the relaunch resynced it" "new head after unsynced-cap: success reported"
+
+  # A single retry that succeeds resyncs cleanly without hitting the cap.
+  fixture unsynced_recover
+  publish fix1
+  CTL_SYNC=dirty scan
+  assert_equals 1 "$(calls)" "unsynced recover: first attempt"
+  rm "$WT/late.txt"
+  age_ledger
+  scan
+  assert_equals 2 "$(calls)" "unsynced recover: single retry succeeds"
+  assert_contains "$OUT" "the relaunch resynced it" "unsynced recover: success reported"
+  pass "a relaunch that leaves the branch behind its PR head is reported, retried once, and capped"
 }
 
 test_relaunch_past_the_probed_head_counts_as_resynced() {
@@ -398,6 +414,98 @@ test_usage() {
   pass "the scan verb is required, and --help prints the contract"
 }
 
+test_ahead_dirty_and_active_with_nm_remote_stay_current() {
+  fixture aheadnm
+  git -C "$WT" remote add no-mistakes "$D/origin.git"
+  cm "$WT" local1
+  printf 'wip\n' > "$WT/wip.txt"
+  printf '{"status":"active"}\n' > "$D/nm-response"
+  scan
+  assert_equals 0 "$(calls)" "ahead dirty with active nm remote: no relaunch"
+  assert_equals "" "$OUT" "ahead dirty with active nm remote: silent"
+  assert_equals "current " "$(events)" "ahead dirty with active nm remote: recorded current"
+  pass "an ahead ship with a no-mistakes remote, uncommitted edits, or an active run stays current"
+}
+
+test_dirty_refused_check_reports_refused_not_dirty() {
+  local gitstub real_git
+  fixture dirtyrefused
+  publish fix1
+  printf 'wip\n' > "$WT/wip.txt"
+  real_git=$(command -v git)
+  gitstub=$D/git-stub
+  mkdir -p "$gitstub"
+  # shellcheck disable=SC2016 # the stub body must not expand here
+  printf '#!/usr/bin/env bash\nfor a; do [ "$a" != fetch ] || exit 128; done\nexec "%s" "$@"\n' "$real_git" > "$gitstub/git"
+  chmod +x "$gitstub/git"
+  PATH="$gitstub:$PATH" scan
+  assert_equals 0 "$(calls)" "dirty fetch failure: no relaunch"
+  assert_contains "$OUT" "pr-behind-refused-$TASK-" "dirty fetch failure: reported as refused"
+  assert_equals "refused " "$(events)" "dirty fetch failure: recorded refused, not dirty"
+  pass "a dirty copy whose resync fetch fails reports refused instead of dirty"
+}
+
+test_git_status_failure_fails_closed() {
+  local gitstub real_git
+  fixture statusfail
+  publish fix1
+  real_git=$(command -v git)
+  gitstub=$D/git-stub
+  mkdir -p "$gitstub"
+  # shellcheck disable=SC2016 # the stub body must not expand here
+  printf '#!/usr/bin/env bash\nfor a; do [ "$a" != status ] || exit 128; done\nexec "%s" "$@"\n' "$real_git" > "$gitstub/git"
+  chmod +x "$gitstub/git"
+  PATH="$gitstub:$PATH" scan
+  assert_equals 0 "$(calls)" "git status failure: fails closed without relaunch"
+  assert_equals "unreadable " "$(events)" "git status failure: recorded unreadable"
+  pass "a failing git status check fails closed without relaunching"
+}
+
+test_ls_remote_tail_match_spoof_uses_exact_ref() {
+  local spoof_ref
+  fixture spoofref
+  spoof_ref="a/refs/heads/$B"
+  # Push a lexicographically earlier tail-matching ref pointing at local_head
+  # before publishing fix1 on the real branch.
+  git -C "$WT" push -q origin "HEAD:refs/heads/$spoof_ref"
+  publish fix1
+  scan
+  assert_equals 1 "$(calls)" "tail-match spoof ref: exact refs/heads/$B still triggers relaunch"
+  assert_contains "$OUT" "pr-behind-relaunched-$TASK-" "tail-match spoof ref: relaunched on real PR head"
+  pass "git ls-remote matches exact refs/heads/<branch> rather than lexicographically earlier tail matches"
+}
+
+test_pending_teardown_clean_exit_and_symlinks_are_skipped() {
+  fixture guards
+  publish fix1
+  : > "$S/$TASK.backlog-close"
+  scan
+  assert_equals 0 "$(calls)" "backlog-close: skipped"
+  assert_equals "" "$(events)" "backlog-close: never probed"
+  rm "$S/$TASK.backlog-close"
+
+  printf '4\t0\n' > "$S/$TASK.agent-exit"
+  scan
+  assert_equals 0 "$(calls)" "clean agent-exit: skipped"
+  assert_equals "" "$(events)" "clean agent-exit: never probed"
+  rm "$S/$TASK.agent-exit"
+
+  printf 'secret line\n' > "$D/secret.txt"
+  rm "$S/$TASK.status"
+  ln -s "$D/secret.txt" "$S/$TASK.status"
+  scan
+  assert_equals 0 "$(calls)" "symlinked status: skipped"
+  assert_equals "" "$(events)" "symlinked status: never probed"
+  rm "$S/$TASK.status"
+  printf 'working [at=1]: building\n' > "$S/$TASK.status"
+
+  ln -s "$D/secret.txt" "$S/.pr-behind-$TASK"
+  scan
+  assert_equals 0 "$(calls)" "symlinked ledger: skipped"
+  assert_equals "secret line" "$(cat "$D/secret.txt")" "symlinked ledger: target untouched"
+  pass "pending teardown, clean agent exit, and symlinked status/ledger files are skipped"
+}
+
 fm_test_run \
   test_behind_and_clean_requests_one_relaunch \
   test_same_head_again_does_not_repeat \
@@ -416,4 +524,9 @@ fm_test_run \
   test_relaunch_past_the_probed_head_counts_as_resynced \
   test_steer_check_reads_only_the_newest_record \
   test_watcher_sweep_queues_the_relaunch \
+  test_ahead_dirty_and_active_with_nm_remote_stay_current \
+  test_dirty_refused_check_reports_refused_not_dirty \
+  test_git_status_failure_fails_closed \
+  test_ls_remote_tail_match_spoof_uses_exact_ref \
+  test_pending_teardown_clean_exit_and_symlinks_are_skipped \
   test_usage
