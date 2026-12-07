@@ -1040,7 +1040,10 @@ snapshot_preload_nm_batch() {
     fm_meta_get_into wt "$meta" worktree
     fm_meta_get_into branch "$meta" branch
     if [ "$kind" = ship ] && [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
+      case "$id" in ''|*[!A-Za-z0-9_-]*) idx=$((idx + 1)); continue ;; esac
+      case "$wt$branch" in *$'\t'*|*$'\n'*|*$'\r'*) idx=$((idx + 1)); continue ;; esac
       db_path=$(fm_nm_state_db "$wt")
+      case "$db_path" in *$'\t'*|*$'\n'*|*$'\r'*) idx=$((idx + 1)); continue ;; esac
       if [ -f "$db_path" ] && [ -r "$db_path" ]; then
         batch_in="${batch_in}${id}	${wt}	${branch}	${db_path}	${runs_limit}
 "

@@ -323,9 +323,12 @@ ready_pr_preload_batch() {  # names...
   [ -r "${FM_NM_SNAPSHOT_PY:-}" ] || return 0
   [ ! -f "$CONFIG/nm-home-resolver" ] || return 0
   for name in "$@"; do
+    case "$name" in *$'\t'*|*$'\n'*|*$'\r'*) idx=$((idx + 1)); continue ;; esac
     clone=$PROJECTS/$name
+    case "$clone" in *$'\t'*|*$'\n'*|*$'\r'*) idx=$((idx + 1)); continue ;; esac
     if [ -d "$clone" ]; then
       db_path=$(fm_nm_state_db "$clone")
+      case "$db_path" in *$'\t'*|*$'\n'*|*$'\r'*) idx=$((idx + 1)); continue ;; esac
       if [ -f "$db_path" ] && [ -r "$db_path" ]; then
         batch_in="${batch_in}${idx}	${name}	${clone}	${db_path}
 "

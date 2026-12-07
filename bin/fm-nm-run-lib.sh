@@ -984,27 +984,53 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
   if [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] \
     && fm_nm_snapshot_ttl_positive \
     && [ -n "${FM_NM_PRELOADED_DIR:-}" ] && [ -n "${FM_NM_PRELOADED_KEY:-}" ] \
-    && [ -f "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.ok" ] \
-    && [ -f "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.meta" ]; then
-    local pre_wt='' pre_branch='' pre_db='' pre_limit=''
-    IFS=$'\t' read -r pre_wt pre_branch pre_db pre_limit < "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.meta" || true
-    case "$pre_limit" in ''|*[!0-9]*) pre_limit=-1 ;; esac
-    if [ "$pre_wt" = "$wt" ] && [ "$pre_branch" = "$branch" ] && [ "$pre_db" = "$db_path" ] \
-      && { [ "$runs_limit" -eq 0 ] || [ "$pre_limit" -ge "$runs_limit" ]; }; then
-      NM_SNAPSHOT_STATUS_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.status")
-      NM_SNAPSHOT_OVERVIEW_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.overview")
-      NM_SNAPSHOT_SELECTED_ID=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected_id")
-      NM_SNAPSHOT_SELECTED_OUT=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.selected")
-      if [ "$runs_limit" -eq 0 ]; then
-        NM_SNAPSHOT_RUNS_LIST=""
-      elif [ "$pre_limit" -eq "$runs_limit" ]; then
-        NM_SNAPSHOT_RUNS_LIST=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.runs_list")
-      else
-        NM_SNAPSHOT_RUNS_LIST=$(head -n "$runs_limit" "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.runs_list")
-      fi
-      NM_SNAPSHOT_CI_LOG=$(< "$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY.ci_log")
-      return 0
-    fi
+    && [ ! -L "$FM_NM_PRELOADED_DIR" ] && [ -d "$FM_NM_PRELOADED_DIR" ]; then
+    case "$FM_NM_PRELOADED_KEY" in
+      '' | *[!A-Za-z0-9_-]*) ;;
+      *)
+        local pre_base="$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY"
+        if [ -f "$pre_base.ok" ] && [ ! -L "$pre_base.ok" ] \
+          && [ -f "$pre_base.meta" ] && [ ! -L "$pre_base.meta" ] \
+          && [ -f "$pre_base.status" ] && [ ! -L "$pre_base.status" ] \
+          && [ -f "$pre_base.overview" ] && [ ! -L "$pre_base.overview" ] \
+          && [ -f "$pre_base.selected_id" ] && [ ! -L "$pre_base.selected_id" ] \
+          && [ -f "$pre_base.selected" ] && [ ! -L "$pre_base.selected" ] \
+          && [ -f "$pre_base.runs_list" ] && [ ! -L "$pre_base.runs_list" ] \
+          && [ -f "$pre_base.ci_log" ] && [ ! -L "$pre_base.ci_log" ]; then
+          local pre_wt='' pre_branch='' pre_db='' pre_limit='' pre_at='' pre_fresh=1 pre_now pre_ttl pre_age
+          IFS=$'\t' read -r pre_wt pre_branch pre_db pre_limit pre_at < "$pre_base.meta" || true
+          case "$pre_limit" in ''|*[!0-9]*) pre_limit=-1 ;; esac
+          case "$pre_at" in
+            ''|*[!0-9]*) pre_fresh=0 ;;
+            *)
+              pre_now=${EPOCHSECONDS:-$(date +%s)}
+              pre_ttl=${FM_NM_SNAPSHOT_TTL%%.*}
+              case "$pre_ttl" in ''|*[!0-9]*) pre_ttl=0 ;; esac
+              pre_age=$(( pre_now - 10#$pre_at ))
+              if [ "$pre_age" -lt -60 ] || [ "$pre_age" -gt "$pre_ttl" ]; then
+                pre_fresh=0
+              fi
+              ;;
+          esac
+          if [ "$pre_fresh" -eq 1 ] && [ "$pre_wt" = "$wt" ] && [ "$pre_branch" = "$branch" ] && [ "$pre_db" = "$db_path" ] \
+            && { [ "$runs_limit" -eq 0 ] || [ "$pre_limit" -ge "$runs_limit" ]; }; then
+            NM_SNAPSHOT_STATUS_OUT=$(< "$pre_base.status")
+            NM_SNAPSHOT_OVERVIEW_OUT=$(< "$pre_base.overview")
+            NM_SNAPSHOT_SELECTED_ID=$(< "$pre_base.selected_id")
+            NM_SNAPSHOT_SELECTED_OUT=$(< "$pre_base.selected")
+            if [ "$runs_limit" -eq 0 ]; then
+              NM_SNAPSHOT_RUNS_LIST=""
+            elif [ "$pre_limit" -eq "$runs_limit" ]; then
+              NM_SNAPSHOT_RUNS_LIST=$(< "$pre_base.runs_list")
+            else
+              NM_SNAPSHOT_RUNS_LIST=$(head -n "$runs_limit" "$pre_base.runs_list")
+            fi
+            NM_SNAPSHOT_CI_LOG=$(< "$pre_base.ci_log")
+            return 0
+          fi
+        fi
+        ;;
+    esac
   fi
   [ -r "$FM_NM_SNAPSHOT_PY" ] || return 1
   [ -f "$db_path" ] && [ -r "$db_path" ] || return 1

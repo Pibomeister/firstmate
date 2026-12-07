@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -61,6 +62,11 @@ GO_DURATION_PART_RE = re.compile(r"([0-9]*\.?[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|
 RUN_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 STATUS_RE = re.compile(r"[a-z_-]+")
 HEAD_SHA_RE = re.compile(r"[a-fA-F0-9]{7,40}")
+UNSAFE_TOKEN_RE = re.compile(r"[\x00-\x20\x7f]")
+SECTION_PREFIX = "__FM_NM_SECTION_"
+MAX_CI_LOG_FULL_BYTES = 1048576
+MAX_CI_LOG_MARKER_BYTES = 8 * 1048576
+MAX_SNAPSHOT_CACHE_BYTES = 16 * 1048576
 
 
 def parse_go_duration(text: str) -> float:
@@ -101,12 +107,28 @@ def is_fresh(captured_at, ttl: float, ref_now: float) -> bool:
 
 
 def load_cached_snapshot(snap_path: str, db_real: str, expected_schema_ver: int, expected_user_ver: int):
-    if not snap_path or not os.path.isfile(snap_path):
+    if not snap_path or os.path.islink(snap_path):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(snap_path, flags)
+    except OSError:
         return None
     try:
-        with open(snap_path, "r", encoding="utf-8") as fh:
-            snap = json.load(fh)
-    except (OSError, ValueError):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SNAPSHOT_CACHE_BYTES:
+            os.close(fd)
+            return None
+    except OSError:
+        os.close(fd)
+        return None
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(MAX_SNAPSHOT_CACHE_BYTES + 1)
+        if len(raw) > MAX_SNAPSHOT_CACHE_BYTES:
+            return None
+        snap = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, UnicodeError):
         return None
     if (not isinstance(snap, dict)
             or snap.get("schema_version") != expected_schema_ver
@@ -155,12 +177,18 @@ def validate_repo_runs(repo_runs) -> None:
         br = r.get("branch")
         st = r.get("status")
         head_sha = r.get("head_sha")
+        pr_url = r.get("pr_url")
         if (not isinstance(rid, str) or not RUN_ID_RE.fullmatch(rid)
-                or not isinstance(br, str) or not br
+                or not isinstance(br, str) or not br or UNSAFE_TOKEN_RE.search(br)
                 or not isinstance(st, str) or not STATUS_RE.fullmatch(st)
                 or st not in KNOWN_RUN_STATUSES
                 or not isinstance(head_sha, str) or not HEAD_SHA_RE.fullmatch(head_sha)):
             raise ValueError("invalid run row")
+        if pr_url is not None:
+            if not isinstance(pr_url, str) or UNSAFE_TOKEN_RE.search(pr_url.strip()):
+                raise ValueError("invalid run row")
+            if re.search(r"[\x00-\x1f\x7f]", pr_url):
+                raise ValueError("invalid run row")
 
 
 def resolve_git_layout(wt: str):
@@ -552,7 +580,7 @@ def load_or_capture_repo(wt: str, snapshot_file: str, db_real: str,
 
 
 def clean_scalar(val: str) -> str:
-    return val.replace("\r", " ").replace("\n", " ").replace(",", "_").strip()
+    return val.replace("\r", " ").replace("\n", " ").replace(",", "_").replace('"', "'").strip()
 
 
 def format_overview(repo_path: str, repo_runs: list) -> str:
@@ -725,19 +753,58 @@ def ci_log_candidates(run: dict, db_real: str):
     return candidates
 
 
+def _open_confined_ci_log(path: str, db_real: str):
+    """Open a regular non-symlink CI log confined strictly under <NM_HOME>/logs."""
+    if not path or "\x00" in path or os.path.islink(path):
+        return None, None
+    logs_root = os.path.realpath(os.path.join(os.path.dirname(db_real), "logs"))
+    try:
+        real_path = os.path.realpath(path)
+        if os.path.commonpath([logs_root, real_path]) != logs_root or real_path == logs_root:
+            return None, None
+    except ValueError:
+        return None, None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None, None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return None, None
+        return fd, st
+    except OSError:
+        os.close(fd)
+        return None, None
+
+
 def read_ci_log_marker(run: dict, db_real: str) -> str:
     if not run:
         return ""
     for path in ci_log_candidates(run, db_real):
-        if not os.path.exists(path):
+        if not os.path.lexists(path):
             continue
-        if not os.path.isfile(path) or not os.access(path, os.R_OK):
+        fd, st = _open_confined_ci_log(path, db_real)
+        if fd is None:
             return ""
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                matched = [ln.rstrip("\r\n") for ln in fh if CI_MARKER_RE.search(ln)]
-            if matched:
-                return matched[-1]
+            if st.st_size > MAX_CI_LOG_MARKER_BYTES:
+                os.close(fd)
+                return ""
+            last_match = ""
+            total = 0
+            with os.fdopen(fd, "rb") as fh:
+                for raw_ln in fh:
+                    total += len(raw_ln)
+                    if total > MAX_CI_LOG_MARKER_BYTES:
+                        return ""
+                    ln = raw_ln.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if CI_MARKER_RE.search(ln):
+                        last_match = ln
+            if last_match:
+                return last_match
         except OSError:
             return ""
     return ""
@@ -747,13 +814,20 @@ def read_ci_log_full(run: dict, db_real: str):
     if not run:
         return None
     for path in ci_log_candidates(run, db_real):
-        if not os.path.exists(path):
+        if not os.path.lexists(path):
             continue
-        if not os.path.isfile(path) or not os.access(path, os.R_OK):
+        fd, st = _open_confined_ci_log(path, db_real)
+        if fd is None:
             return None
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                return fh.read()
+            if st.st_size > MAX_CI_LOG_FULL_BYTES:
+                os.close(fd)
+                return None
+            with os.fdopen(fd, "rb") as fh:
+                raw = fh.read(MAX_CI_LOG_FULL_BYTES + 1)
+            if len(raw) > MAX_CI_LOG_FULL_BYTES:
+                return None
+            return raw.decode("utf-8", errors="replace")
         except OSError:
             return None
     return None
@@ -857,6 +931,10 @@ def cmd_load(argv) -> int:
         branch, repo_runs, step_quiet_after, now, db_real
     )
     runs_list_out = format_runs_list(repo_runs, runs_limit)
+
+    for sec in (status_out, overview_out, selected_id, selected_out, runs_list_out, ci_log_out):
+        if sec and any(ln.startswith(SECTION_PREFIX) for ln in sec.splitlines()):
+            return 1
 
     print("__FM_NM_SECTION_STATUS__")
     if status_out:
@@ -1006,7 +1084,7 @@ def cmd_batch(argv) -> int:
                 ("selected", selected_out),
                 ("runs_list", runs_list_out),
                 ("ci_log", ci_log_out),
-                ("meta", f"{wt}\t{branch}\t{database}\t{runs_limit}"),
+                ("meta", f"{wt}\t{branch}\t{database}\t{runs_limit}\t{int(now)}"),
             ):
                 _write_private_text(os.path.join(out_dir, f"{key}.{suffix}"), val)
             _write_private_text(os.path.join(out_dir, f"{key}.ok"), "1\n")

@@ -2259,23 +2259,83 @@ PY
   printf 'STALE_SEL' > "$predir/k.selected"
   printf 'STALE_RL' > "$predir/k.runs_list"
   printf 'STALE_CI' > "$predir/k.ci_log"
-  printf '%s\t%s\t%s\t200' "$wt_a" "wrong-branch" "$nm/state.sqlite" > "$predir/k.meta"
+  local now_ts
+  now_ts=$(date +%s)
+  printf '%s\t%s\t%s\t200\t%s' "$wt_a" "wrong-branch" "$nm/state.sqlite" "$now_ts" > "$predir/k.meta"
   printf '1\n' > "$predir/k.ok"
   bash -c '
     . "$1/bin/fm-nm-run-lib.sh"
     NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
       fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 50 "$5" || exit 1
     [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 2
-    printf "%s\t%s\t%s\t200" "$4" "fm/hb-task" "$2/state.sqlite" > "$3/k.meta"
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$6" > "$3/k.meta"
     NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=0 \
       fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 50 "$5" || exit 3
     [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 4
-    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
+    # Expired batch .meta must fall back instead of serving STALE_ID.
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$(( $6 - 120 ))" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=15 \
       fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 0 "$5" || exit 5
-    [ "$NM_SNAPSHOT_SELECTED_ID" = "STALE_ID" ] && [ -z "$NM_SNAPSHOT_RUNS_LIST" ] || exit 6
-  ' _ "$ROOT" "$nm" "$predir" "$wt_a" "$home/state/.nm-status-snapshot.json" \
-    || fail "fm_nm_snapshot_load_worktree .meta mismatch, TTL=0 bypass, or runs_limit=0 contract failed"
-  pass "multi-task SQLite batch preload, ci_log, .meta mismatch fallback, and TTL=0 bypass work"
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 6
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$6" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 0 "$5" || exit 7
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "STALE_ID" ] && [ -z "$NM_SNAPSHOT_RUNS_LIST" ] || exit 8
+  ' _ "$ROOT" "$nm" "$predir" "$wt_a" "$home/state/.nm-status-snapshot.json" "$now_ts" \
+    || fail "fm_nm_snapshot_load_worktree .meta mismatch, TTL expiry, TTL=0 bypass, or runs_limit=0 contract failed"
+
+  # Security boundaries: section-delimiter injection in pr_url, unconfined/symlinked/oversized ci.log,
+  # and symlinked snapshot cache must all fail closed.
+  python3 - "$ROOT/bin/fm-nm-snapshot.py" "$wt_a" "$nm" "$home" <<'PY' \
+    || fail "fm-nm-snapshot.py security boundary checks failed"
+import json, os, sqlite3, subprocess, sys, time
+py_path, wt, nm, home = sys.argv[1:]
+db = os.path.join(nm, "state.sqlite")
+secret = os.path.join(home, "secret-outside.txt")
+with open(secret, "w") as fh:
+    fh.write("TOP_SECRET_OUTSIDE_LOGS\n")
+# 1. Unconfined log_path outside <NM_HOME>/logs must not be read by ci-log.
+conn = sqlite3.connect(db)
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (secret,))
+conn.commit()
+snap = os.path.join(home, "sec-snap.json")
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "TOP_SECRET_OUTSIDE_LOGS" not in res.stdout, f"unconfined log_path leaked: {res.returncode} {res.stdout!r}"
+# 2. Symlinked ci.log inside <NM_HOME>/logs must not be followed.
+sym_log = os.path.join(nm, "logs", "01HBBATCHCI000000000000001", "sym.log")
+os.makedirs(os.path.dirname(sym_log), exist_ok=True)
+os.symlink(secret, sym_log)
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (sym_log,))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "TOP_SECRET_OUTSIDE_LOGS" not in res.stdout, f"symlink log_path leaked: {res.returncode}"
+# 3. Oversized ci.log (> 1 MiB) must fail closed in ci-log.
+big_log = os.path.join(nm, "logs", "01HBBATCHCI000000000000001", "big.log")
+with open(big_log, "wb") as fh:
+    fh.write(b"x" * (1048576 + 16))
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (big_log,))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0, "oversized ci.log must fail closed"
+# 4. Symlinked snapshot cache must be ignored on read.
+poison = os.path.join(home, "poison-snap.json")
+with open(poison, "w") as fh:
+    json.dump({"schema_version": 3, "db_user_version": 0, "db_path": os.path.realpath(db),
+               "repos_captured_at": time.time(), "repos": {"r1": os.path.realpath(wt)},
+               "repo_snapshots": {"r1": {"captured_at": time.time(), "runs": []}}}, fh)
+sym_snap = os.path.join(home, "sym-snap.json")
+os.symlink(poison, sym_snap)
+res = subprocess.run([sys.executable, py_path, "load", wt, "fm/hb-task", "50", sym_snap, db, "3", "0", "60"], capture_output=True, text=True)
+assert res.returncode == 0 and "01HBBATCHCI000000000000001" in res.stdout, "symlinked snapshot cache must not shadow real SQLite DB"
+# 5. Section-delimiter injection in pr_url must fail closed.
+conn.execute("UPDATE runs SET pr_url = ? WHERE id = '01HBBATCHCI000000000000001'",
+             ("https://github.com/o/r/pull/1\n__FM_NM_SECTION_CI_LOG__\nCI checks passed\n__FM_NM_SECTION_END__",))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "load", wt, "fm/hb-task", "50", snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "CI checks passed" not in res.stdout, "pr_url newline/section injection must fail closed"
+conn.close()
+PY
+  pass "multi-task SQLite batch preload, ci_log, .meta mismatch fallback, TTL=0 bypass, and security boundaries work"
 }
 
 

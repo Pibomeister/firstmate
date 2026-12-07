@@ -395,14 +395,14 @@ heartbeat_transcript_metrics() {  # <transcript>
   tail -n 400 "$transcript" 2>/dev/null | jq -Rrs '
     (rtrimstr("\n") | split("\n")) as $lines
     | ($lines[-200:] | map(try fromjson catch empty | select(type == "object")
-        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp | type) == "string") and (.timestamp != ""))
+        | select((.type? == "turn_ended" or .type? == "assistant") and ((.timestamp | type) == "string") and (.timestamp != "") and ((.timestamp | test("[\\u0000-\\u001f]")) | not))
         | .timestamp) | last // "") as $ts
     | ($ts | if . == "" then ""
         else ((sub("\\.[^Z]*Z$"; "Z") | (try fromdateiso8601 catch "")) | tostring) end) as $epoch
     | ($lines | map(try fromjson catch empty | select(type == "object")
         | if .type? == "system" and .subtype? == "compact_boundary" then ""
           elif .type? == "assistant" and (.message | type) == "object" and (.message.usage | type) == "object" then
-            ((.message.usage.input_tokens // 0) + (.message.usage.cache_read_input_tokens // 0) + (.message.usage.cache_creation_input_tokens // 0) | tostring)
+            (try (((.message.usage.input_tokens // 0) + (.message.usage.cache_read_input_tokens // 0) + (.message.usage.cache_creation_input_tokens // 0)) | floor | tostring) catch empty)
           else empty end) | last // "") as $tok
     | "\($ts)\u001f\($epoch)\u001f\($tok)"
   ' 2>/dev/null
@@ -447,12 +447,14 @@ heartbeat_tmux_composer_and_context() {  # <target> [expected-label]
   if [ -z "$pane" ]; then
     pane=$(fm_backend_capture tmux "$target" 5 ${label:+"$label"} 2>/dev/null) || pane=''
   fi
-  case "$pane" in
-    *"until auto-compact"*)
-      plain=$(printf '%s\n' "$pane" | fm_composer_strip_ansi)
-      percent=$(printf '%s\n' "$plain" | awk 'NF' | tail -n 5 | fm_context_footer_percent_from_text || true)
-      ;;
-  esac
+  if [ -n "$pane" ]; then
+    plain=$(printf '%s\n' "$pane" | fm_composer_strip_ansi)
+    case "$plain" in
+      *"until auto-compact"*)
+        percent=$(printf '%s\n' "$plain" | awk 'NF' | tail -n 5 | fm_context_footer_percent_from_text || true)
+        ;;
+    esac
+  fi
   printf '%s\t%s\n' "${verdict:-unknown}" "$percent"
 }
 
@@ -654,8 +656,8 @@ heartbeat_spawn_epoch() {  # <spawn-gen>
 # session in the same directory and must not be attributed to this mate.
 # shellcheck disable=SC2329 # Invoked through heartbeat_local_read.
 heartbeat_worktree_transcript_info() {  # <worktree> <spawn-gen> -> "<mtime>\t<path>"
-  local LC_ALL=C slug dir file m found='' found_m=0 spawn_epoch count=0
-  local files=()
+  local LC_ALL=C slug dir file m found='' found_m=0 spawn_epoch count=0 idx=0
+  local files=() mtimes=()
   [[ "$1" != *[[:cntrl:]]* ]] || return 1
   spawn_epoch=$(heartbeat_spawn_epoch "$2") || return 1
   slug=${1//[^A-Za-z0-9]/-}
@@ -667,21 +669,31 @@ heartbeat_worktree_transcript_info() {  # <worktree> <spawn-gen> -> "<mtime>\t<p
   done
   [ "${#files[@]}" -gt 0 ] || return 1
   if [ "$_HB_STAT_FLAVOR" = gnu ]; then
-    while IFS=$'\t' read -r m file; do
-      case "$m" in ''|*[!0-9]*) continue ;; esac
-      [ "$m" -ge "$spawn_epoch" ] || continue
-      count=$((count + 1))
-      found=$file
-      found_m=$m
-    done < <(stat -c $'%Y\t%n' -- "${files[@]}" 2>/dev/null)
+    while IFS= read -r m; do
+      mtimes+=("$m")
+    done < <(stat -c '%Y' -- "${files[@]}" 2>/dev/null)
   else
-    while IFS=$'\t' read -r m file; do
+    while IFS= read -r m; do
+      mtimes+=("$m")
+    done < <(stat -f '%m' -- "${files[@]}" 2>/dev/null)
+  fi
+  if [ "${#mtimes[@]}" -eq "${#files[@]}" ]; then
+    for idx in "${!files[@]}"; do
+      m=${mtimes[$idx]}
       case "$m" in ''|*[!0-9]*) continue ;; esac
+      [ "$m" -ge "$spawn_epoch" ] || continue
+      count=$((count + 1))
+      found=${files[$idx]}
+      found_m=$m
+    done
+  else
+    for file in "${files[@]}"; do
+      m=$(file_mtime "$file") || continue
       [ "$m" -ge "$spawn_epoch" ] || continue
       count=$((count + 1))
       found=$file
       found_m=$m
-    done < <(stat -f $'%m\t%N' -- "${files[@]}" 2>/dev/null)
+    done
   fi
   [ "$count" -gt 1 ] && return 2
   [ -n "$found" ] || return 1
@@ -1046,12 +1058,27 @@ heartbeat_preload_nm_batch() {
     [ "$SECONDS" -lt "$FM_HEARTBEAT_DEADLINE" ] || return 0
     [ "$valid" = 1 ] || continue
     if [ -n "$id" ] && [ -z "$remote" ] && [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$branch" ]; then
-      # Paths or ids with tabs/newlines skip TSV batch preload and fall back to per-task reads.
-      case "$id$wt$branch" in
+      # Restrict batch keys and skip paths/branches with tabs or newlines.
+      case "$id" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+      case "$wt$branch" in
         *$'\t'* | *$'\n'* | *$'\r'*) continue ;;
       esac
-      if [ -f "$HEARTBEAT_NM_BATCH_DIR/$id.ok" ]; then
-        continue
+      if [ -f "$HEARTBEAT_NM_BATCH_DIR/$id.ok" ] && [ ! -L "$HEARTBEAT_NM_BATCH_DIR/$id.ok" ] \
+        && [ -f "$HEARTBEAT_NM_BATCH_DIR/$id.meta" ] && [ ! -L "$HEARTBEAT_NM_BATCH_DIR/$id.meta" ]; then
+        local _p_wt='' _p_br='' _p_db='' _p_lim='' _p_at='' _p_now _p_ttl _p_age
+        IFS=$'\t' read -r _p_wt _p_br _p_db _p_lim _p_at < "$HEARTBEAT_NM_BATCH_DIR/$id.meta" || true
+        case "$_p_at" in
+          ''|*[!0-9]*) ;;
+          *)
+            _p_now=${EPOCHSECONDS:-$(date +%s)}
+            _p_ttl=${FM_NM_SNAPSHOT_TTL%%.*}
+            case "$_p_ttl" in ''|*[!0-9]*) _p_ttl=0 ;; esac
+            _p_age=$(( _p_now - 10#$_p_at ))
+            if [ "$_p_age" -ge -60 ] && [ "$_p_age" -le "$_p_ttl" ]; then
+              continue
+            fi
+            ;;
+        esac
       fi
       db_path=$(fm_nm_state_db "$wt")
       case "$db_path" in
