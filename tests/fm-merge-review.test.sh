@@ -51,10 +51,24 @@ done
 [ "$tool" != claude ] || prompt=$(cat)
 head=$(printf '%s\n' "$prompt" | sed -n 's/^Head commit under review: //p' | head -1)
 reported=$(cat "$stub/$tool.model" 2>/dev/null || echo "$model-build")
+# <stub>/<tool>.tokens holds "<input> <output> <cache-read>" to report usage.
+usage='{}'
+if [ -f "$stub/$tool.tokens" ]; then
+  read -r t_in t_out t_cache < "$stub/$tool.tokens"
+  usage=$(jq -n --argjson i "$t_in" --argjson o "$t_out" --argjson c "$t_cache" \
+    '{inputTokens: $i, outputTokens: $o, cacheReadInputTokens: $c}')
+fi
 answer() {
+  # <stub>/<tool>.usage holds a top-level snake_case usage object, reported
+  # beside a model entry that carries no token counts.
+  if [ -f "$stub/$tool.usage" ]; then
+    jq -n --arg t "$1" --arg m "$reported" --slurpfile u "$stub/$tool.usage" \
+      '{result: $t, is_error: false, modelUsage: {($m): {}}, usage: $u[0]}'
+    return 0
+  fi
   case "$tool" in
-    claude) jq -n --arg t "$1" --arg m "$reported" '{result: $t, is_error: false, modelUsage: {($m): {}}}' ;;
-    grok) jq -n --arg t "$1" --arg m "$reported" '{text: ("I will read the diff first." + $t), modelUsage: {($m): {}}}' ;;
+    claude) jq -n --arg t "$1" --arg m "$reported" --argjson u "$usage" '{result: $t, is_error: false, modelUsage: {($m): $u}}' ;;
+    grok) jq -n --arg t "$1" --arg m "$reported" --argjson u "$usage" '{text: ("I will read the diff first." + $t), modelUsage: {($m): $u}}' ;;
     agy) jq -n --arg t "$1" '{status: "SUCCESS", response: $t, num_turns: 1}' ;;
   esac
 }
@@ -1260,6 +1274,179 @@ test_intent_reaches_the_prompt_the_receipt_binds() {
   assert_grep "Add the feature file for the reader." "$prompt" "intent: the stored prompt lacks the stated intent"
   assert_grep "VERDICT: BLOCK $HEAD_SHA" "$prompt" "intent: the stored prompt does not bind the verdict to the head"
   pass "the stated intent is part of the stored prompt each receipt is bound to"
+}
+
+# assert_line <line> <file> <msg>: <file> holds exactly <line> as a whole line.
+assert_line() {
+  grep -Fx -- "$1" "$2" >/dev/null || fail "$3"
+}
+
+test_receipts_record_round_scope_and_tokens() {
+  local first second receipt
+  make_case round-tokens "${TWO_SEATS[@]}"
+  echo '1200 80 300' > "$STUB/claude.tokens"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "rounds: the first head did not approve"
+  first=$(store_dir)
+  receipt="$first/anthropic.claude.claude-test-1.receipt"
+  assert_line 'round=1' "$receipt" "rounds: the first reviewed head is not round 1"
+  assert_line 'scope=full' "$receipt" "rounds: a first round without a delta does not name a full review scope"
+  assert_line 'tokens_in=1500' "$receipt" "rounds: input and cache-read tokens were not summed"
+  assert_line 'tokens_out=80' "$receipt" "rounds: output tokens were not recorded"
+  assert_line 'tokens_in=' "$first/google.agy.gemini-test-high.receipt" \
+    "rounds: a tool that reports no usage must leave the token fields empty"
+
+  next_head 'second round'
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "rounds: the second head did not approve"
+  second=$(store_dir)
+  assert_line 'round=2' "$second/anthropic.claude.claude-test-1.receipt" "rounds: the next reviewed head is not round 2"
+  assert_line 'round=2' "$second/google.agy.gemini-test-high.receipt" "rounds: seats at one head disagree on the round"
+  assert_line 'scope=delta' "$second/anthropic.claude.claude-test-1.receipt" "rounds: a round given the delta does not name a delta scope"
+  [ -n "$(sed -n 's/^delta_sha256=//p' "$second/anthropic.claude.claude-test-1.receipt")" ] \
+    || fail "rounds: a delta scope has no delta digest"
+
+  rm -f "$second/google.agy.gemini-test-high."*
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "rounds: the rerun did not approve"
+  assert_line 'round=2' "$second/google.agy.gemini-test-high.receipt" "rounds: a rerun at the same head moved the round"
+  pass "receipts record the review round across heads, the scope it was given, and the tokens the tool reported"
+}
+
+test_receipts_read_tokens_from_top_level_usage() {  # a model entry without counts
+  local receipt
+  make_case usage-only "${TWO_SEATS[@]}"
+  echo '{"input_tokens": 5, "cache_read_input_tokens": 2, "output_tokens": 9}' > "$STUB/claude.usage"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "usage-only: the head did not approve"
+  receipt="$(store_dir)/anthropic.claude.claude-test-1.receipt"
+  assert_line 'tokens_in=7' "$receipt" "usage-only: input and cache-read tokens in top-level usage were not summed"
+  assert_line 'tokens_out=9' "$receipt" "usage-only: output tokens in top-level usage were not recorded"
+  pass "receipts read token counts a tool reports only in top-level usage"
+}
+
+test_metrics_count_rounds_calls_and_tokens_per_pull_request() {
+  local rc=0 line field
+  make_case metrics "${TWO_SEATS[@]}"
+  run_supervisor metrics || rc=$?
+  expect_code 0 "$rc" "metrics: an empty home"
+  assert_grep 'merge-review-metrics: summary prs=0 ' "$CASE/stdout" "metrics: an empty home must still print the summary"
+
+  echo '1000 50 0' > "$STUB/claude.tokens"
+  echo block > "$STUB/agy.mode"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || true
+  next_head 'fixed'
+  echo approve > "$STUB/agy.mode"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "metrics: the second head did not approve"
+
+  printf 'at=1\n' > "$(store_dir)/tie.f1.failed.1"
+  printf '{}\n' > "$(store_dir)/tie.f1.failed.1.json"
+  printf 'log\n' > "$(store_dir)/tie.f1.failed.1.log"
+  printf 'at=1\n' > "$(store_dir)/anthropic.claude.claude-test-1.council.failed.1"
+  printf 'at=1\n' > "$(store_dir)/anthropic.claude.claude-test-1.failed.1"
+  printf '{}\n' > "$(store_dir)/anthropic.claude.claude-test-1.failed.1.raw.json"
+  printf 'err\n' > "$(store_dir)/anthropic.claude.claude-test-1.failed.1.stderr"
+  rc=0
+  run_supervisor metrics || rc=$?
+  expect_code 0 "$rc" "metrics: a supervisor reads the metrics"
+  line=$(grep '^merge-review-metrics: pr ' "$CASE/stdout")
+  assert_equals 1 "$(printf '%s\n' "$line" | grep -c .)" "metrics: one line per pull request"
+  case "$line" in
+    *" url=$PR_URL "*) ;;
+    *) fail "metrics: the line does not name the pull request: $line" ;;
+  esac
+  for field in rounds=2 seat_calls=5 failed_calls=1 blocks=1 tokens_in=2000 tokens_out=100 tokens_unreported=2; do
+    case " $line " in
+      *" $field "*) ;;
+      *) fail "metrics: expected $field in: $line" ;;
+    esac
+  done
+  assert_grep 'merge-review-metrics: summary prs=1 rounds_median=2 rounds_max=2 seat_calls=5 ' "$CASE/stdout" \
+    "metrics: the summary does not total the pull requests"
+  assert_equals 4 "$(( $(calls claude) + $(calls agy) ))" "metrics: reading metrics called a reviewer"
+
+  run_supervisor metrics --since "$(( $(date +%s) + 3600 ))" || fail "metrics: --since failed"
+  assert_grep 'merge-review-metrics: summary prs=0 ' "$CASE/stdout" "metrics: --since kept older review activity"
+  rc=0
+  run_supervisor metrics --since soon || rc=$?
+  expect_code 2 "$rc" "metrics: a malformed --since"
+  rc=0
+  run_supervisor metrics --since 9223372036854775808 || rc=$?
+  expect_code 2 "$rc" "metrics: an overflowing --since must be refused"
+  pass "metrics count rounds, seat calls, blocks, and tokens per pull request and in one summary"
+}
+
+test_metrics_hardening_and_edge_cases() {
+  local root h1 h2 h3 pr_dot pr_legacy pr_fail pr_poison rc=0 line receipt
+  make_case metrics-hardening "${TWO_SEATS[@]}"
+
+  # Hostile token usage payloads (negative, non-finite, huge, non-object, multi-object)
+  # must produce empty token fields without corrupting receipts.
+  printf '{"input_tokens": -5, "output_tokens": 1e309}\n' > "$STUB/claude.usage"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "hardening: hostile usage broke review"
+  receipt="$(store_dir)/anthropic.claude.claude-test-1.receipt"
+  assert_line 'tokens_in=' "$receipt" "hardening: negative token usage must not be recorded"
+  assert_line 'tokens_out=' "$receipt" "hardening: non-finite token usage must not be recorded"
+
+  # Fresh home for synthetic metrics edge cases (dots/.failed. in repo path,
+  # legacy dir without rounds ledger, failed-only PR, symlinks, poisoned URL,
+  # multiple PRs median/max, and --since boundary inclusion).
+  make_case metrics-edges "${TWO_SEATS[@]}"
+  root="$HOME_DIR/data/merge-review"
+  h1='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  h2='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  h3='cccccccccccccccccccccccccccccccccccccccc'
+
+  # 1) Repo path containing .failed. with 2 rounds and valid receipts.
+  pr_dot="$root/github/github.com/org/job.failed.repro/7"
+  mkdir -p "$pr_dot/$h1" "$pr_dot/$h2"
+  printf '%s\t100\n%s\t200\n' "$h1" "$h2" > "$pr_dot/rounds"
+  printf 'url=https://github.com/org/job.failed.repro/pull/7\nverdict=BLOCK\nstarted=100\ntokens_in=500\ntokens_out=50\n' > "$pr_dot/$h1/seat.a.receipt"
+  printf 'url=https://github.com/org/job.failed.repro/pull/7\nverdict=APPROVE\nstarted=200\ntokens_in=\ntokens_out=25\n' > "$pr_dot/$h2/seat.a.receipt"
+
+  # 2) Legacy PR directory without rounds ledger and receipt without token fields.
+  pr_legacy="$root/github/github.com/org/legacy/9"
+  mkdir -p "$pr_legacy/$h1"
+  printf 'url=https://github.com/org/legacy/pull/9\nverdict=APPROVE\nstarted=150\n' > "$pr_legacy/$h1/seat.a.receipt"
+
+  # 3) Failed-only PR (rounds=0, url=unknown:...) plus symlinked receipt & head dir (must be skipped).
+  pr_fail="$root/github/github.com/org/onlyfail/11"
+  mkdir -p "$pr_fail/$h1"
+  printf 'at=300\n' > "$pr_fail/$h1/seat.a.failed.1"
+  printf 'url=https://github.com/secret/leak/pull/99\nverdict=BLOCK\nstarted=301\n' > "$CASE/outside.receipt"
+  ln -s "$CASE/outside.receipt" "$pr_fail/$h1/symlink.receipt"
+  ln -s "$pr_dot/$h1" "$pr_fail/$h3"
+
+  # 4) Poisoned URL with spaces/injected fields must be rejected and fall back to sanitized unknown:.
+  pr_poison="$root/github/github.com/org/poison/12"
+  mkdir -p "$pr_poison/$h1"
+  printf 'url=https://github.com/org/poison/pull/12 rounds=99\nverdict=APPROVE\nstarted=250\ntokens_in=10\ntokens_out=5\n' > "$pr_poison/$h1/seat.a.receipt"
+
+  rc=0
+  run_supervisor metrics || rc=$?
+  expect_code 0 "$rc" "edges: metrics exit"
+  line=$(grep 'url=https://github.com/org/job.failed.repro/pull/7 ' "$CASE/stdout") \
+    || fail "edges: .failed. in repo path dropped receipts: $(cat "$CASE/stdout")"
+  local field
+  for field in rounds=2 seat_calls=2 failed_calls=0 blocks=1 tokens_in=500 tokens_out=75 tokens_unreported=0 first=100 last=200; do
+    case " $line " in
+      *" $field "*) ;;
+      *) fail "edges: expected $field in .failed. repo metrics line: $line" ;;
+    esac
+  done
+  assert_grep 'url=https://github.com/org/legacy/pull/9 rounds=1 seat_calls=1 failed_calls=0 blocks=0 tokens_in=0 tokens_out=0 tokens_unreported=1 first=150 last=150' \
+    "$CASE/stdout" "edges: legacy PR without rounds ledger or tokens mismatch"
+  assert_grep 'url=unknown:github/github.com/org/onlyfail/11 rounds=0 seat_calls=1 failed_calls=1 blocks=0 ' \
+    "$CASE/stdout" "edges: failed-only PR or symlink filtering mismatch"
+  case "$(cat "$CASE/stdout")" in
+    *"secret/leak"*) fail "edges: symlinked receipt leaked into metrics" ;;
+    *"rounds=99"*) fail "edges: poisoned url injected fields into metrics" ;;
+  esac
+  assert_grep 'url=unknown:github/github.com/org/poison/12 rounds=1 seat_calls=1 ' \
+    "$CASE/stdout" "edges: poisoned url did not fall back to unknown:"
+  assert_grep 'merge-review-metrics: summary prs=4 rounds_median=1 rounds_max=2 seat_calls=5 tokens_in=510 tokens_out=80 tokens_unreported=1' \
+    "$CASE/stdout" "edges: multi-PR summary mismatch"
+
+  # --since boundary is inclusive (last >= since).
+  run_supervisor metrics --since 250 || fail "edges: --since 250 failed"
+  assert_grep 'merge-review-metrics: summary prs=2 ' "$CASE/stdout" "edges: --since 250 must include last=250 and last=300"
+  pass "metrics rejects hostile tokens, preserves .failed. repo paths, skips symlinks, sanitizes urls, and handles multi-PR/legacy cases"
 }
 
 # Commit one more change on the reviewed branch and move HEAD_SHA to it.
@@ -3364,6 +3551,10 @@ test_the_council_answer_is_stored_from_a_relative_home() {
 }
 
 fm_test_run \
+  test_receipts_record_round_scope_and_tokens \
+  test_receipts_read_tokens_from_top_level_usage \
+  test_metrics_count_rounds_calls_and_tokens_per_pull_request \
+  test_metrics_hardening_and_edge_cases \
   test_two_families_approve_and_a_supervisor_reads_one_line \
   test_run_refuses_in_a_supervisor_session \
   test_reviewers_work_read_only_outside_every_repository \
