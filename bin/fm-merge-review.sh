@@ -255,9 +255,9 @@
 # keys. The ship-landing skill owns when a supervisor dispatches the worker.
 #
 # Exit status: run and check exit 0 on approved and 1 on blocked or
-# incomplete; covers exits 0 or 1 as above; findings and followup exit 0 when
-# they print or record; 2 is a usage, configuration, or refusal error, with
-# nothing called.
+# incomplete; covers exits 0 or 1 as above; findings, followup, and metrics
+# exit 0 when they print or record; 2 is a usage, configuration, or refusal
+# error, with nothing called.
 set -u
 set -o pipefail
 
@@ -648,8 +648,9 @@ mr_pr_dir() {
 
 mr_dir_has_receipt() {  # <head-store>
   local receipt
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
   for receipt in "$1"/*.receipt; do
-    [ -f "$receipt" ] && return 0
+    [ -f "$receipt" ] && [ ! -L "$receipt" ] && return 0
   done
   return 1
 }
@@ -1543,40 +1544,77 @@ mr_seat_call() {  # <seat-index>
   printf 'seat %s: %s\n' "$id" "$verdict"
 }
 
+# Print a canonical non-negative base-10 integer with at most <max-digits>
+# digits (leading zeros stripped), or fail if invalid/out of range.
+mr_parse_uint_bounded() {  # <value> <max-digits>
+  local LC_ALL=C val=$1 max_digits=$2 trimmed
+  case "$val" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  trimmed=${val#"${val%%[!0]*}"}
+  [ -n "$trimmed" ] || trimmed=0
+  [ "${#trimmed}" -le "$max_digits" ] || return 1
+  printf '%s\n' "$trimmed"
+}
+
 # Print the tokens a tool reported in its JSON output: <in> sums input and
-# cache tokens, <out> is output tokens. Prints nothing when none are reported.
+# cache tokens, <out> is output tokens. Prints nothing when none are reported
+# or when the payload is malformed, multi-object, negative, non-finite, or
+# exceeds 15 decimal digits.
 mr_tokens() {  # <raw.json> <in|out>
-  local filter
+  local LC_ALL=C filter out
+  [ -f "$1" ] && [ ! -L "$1" ] || return 0
   # shellcheck disable=SC2016 # $o is a jq variable, bound so each fallback reads the tool's object
   case "$2" in
     in)
-      filter='. as $o | ([($o.modelUsage // {})[]? | objects | [.inputTokens, .cacheReadInputTokens, .cacheCreationInputTokens] | map(numbers) | add // empty] | add)
-        // (($o.usage // {}) | [.input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens] | map(numbers) | add)
-        // empty'
+      filter='. as $o | (
+        [($o.modelUsage | objects)[]? | objects
+          | [.inputTokens, .cacheReadInputTokens, .cacheCreationInputTokens]
+          | select(all(numbers; (isnan | not) and (isinfinite | not) and . >= 0))
+          | map(numbers) | select(length > 0) | add]
+        | select(length > 0) | add
+      ) // (
+        ($o.usage | objects)
+        | [.input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens]
+        | select(all(numbers; (isnan | not) and (isinfinite | not) and . >= 0))
+        | map(numbers) | select(length > 0) | add
+      ) // empty'
       ;;
     *)
-      filter='. as $o | ([($o.modelUsage // {})[]? | objects | [.outputTokens] | map(numbers) | add // empty] | add)
-        // (($o.usage // {}) | [.output_tokens] | map(numbers) | add)
-        // empty'
+      filter='. as $o | (
+        [($o.modelUsage | objects)[]? | objects
+          | [.outputTokens]
+          | select(all(numbers; (isnan | not) and (isinfinite | not) and . >= 0))
+          | map(numbers) | select(length > 0) | add]
+        | select(length > 0) | add
+      ) // (
+        ($o.usage | objects)
+        | [.output_tokens]
+        | select(all(numbers; (isnan | not) and (isinfinite | not) and . >= 0))
+        | map(numbers) | select(length > 0) | add
+      ) // empty'
       ;;
   esac
-  jq -r "if type == \"object\" then ($filter) else empty end | floor" "$1" 2>/dev/null
+  out=$(jq -rs "if length == 1 and (.[0] | type == \"object\") then .[0] | ($filter) else empty end | select((isnan | not) and (isinfinite | not) and . >= 0 and . <= 999999999999999) | floor" "$1" 2>/dev/null) || return 0
+  mr_parse_uint_bounded "$out" 15 2>/dev/null || return 0
 }
 
 # Print the review rounds of one pull request: the heads in its rounds ledger
 # that hold a review, counted as mr_round_begin counts them, or, before the
 # ledger exists, the heads that hold a receipt.
 mr_metrics_rounds() {  # <pr-dir>
-  local pr=$1 head started count=0
-  if [ -f "$pr/rounds" ]; then
-    while IFS="$(printf '\t')" read -r head started; do
+  local LC_ALL=C pr=$1 head count=0 seen=$'\n'
+  if [ -f "$pr/rounds" ] && [ ! -L "$pr/rounds" ]; then
+    while IFS="$(printf '\t')" read -r head _ || [ -n "$head" ]; do
       fm_pr_head_valid "$head" || continue
+      case "$seen" in *$'\n'"$head"$'\n'*) continue ;; esac
+      seen="$seen$head"$'\n'
       mr_dir_has_receipt "$pr/$head" || mr_dir_has_unbound_review "$pr/$head" || continue
       count=$((count + 1))
-    done < "$pr/rounds"
-  else
-    for head in "$pr"/*/; do
-      head=${head%/}
+    done < <(head -c 65536 -- "$pr/rounds" 2>/dev/null)
+  elif [ ! -e "$pr/rounds" ] && [ ! -L "$pr/rounds" ]; then
+    for head in "$pr"/*; do
+      [ -d "$head" ] && [ ! -L "$head" ] || continue
       fm_pr_head_valid "${head##*/}" || continue
       mr_dir_has_receipt "$head" && count=$((count + 1))
     done
@@ -1584,68 +1622,129 @@ mr_metrics_rounds() {  # <pr-dir>
   printf '%s\n' "$count"
 }
 
+# Read receipt/failure fields in a single size-capped pass (<= 64 KiB) to
+# avoid multi-open torn reads or unbounded scans on malformed files.
+mr_metrics_read_record() {  # <file>
+  head -c 65536 -- "$1" 2>/dev/null | awk '
+    BEGIN { u=""; v=""; s=""; ti=""; to=""; a="" }
+    {
+      eq = index($0, "=")
+      if (eq <= 1) next
+      k = substr($0, 1, eq - 1)
+      val = substr($0, eq + 1)
+      sub(/\r$/, "", val)
+      gsub(/\t/, " ", val)
+      if (k == "url") u = val
+      else if (k == "verdict") v = val
+      else if (k == "started") s = val
+      else if (k == "tokens_in") ti = val
+      else if (k == "tokens_out") to = val
+      else if (k == "at") a = val
+    }
+    END { printf "%s\n%s\n%s\n%s\n%s\n%s\n", u, v, s, ti, to, a }
+  '
+}
+
+# Overflow-safe non-negative integer addition for metrics token totals.
+mr_sum_add() {  # <acc> <delta>
+  awk -v a="$1" -v b="$2" 'BEGIN { printf "%.0f\n", a + b }'
+}
+
 # Print one metrics line per pull request with review records in this home,
 # then one summary line. Reads only; validates nothing.
 mr_metrics() {  # <since-epoch-or-empty>
-  local since=$1 root="$FM_HOME/data/merge-review" pr_dir head_dir receipt url
-  local rounds calls failed_calls blocks t_in t_out unreported first last value stamp
+  local LC_ALL=C since=$1 root="$FM_HOME/data/merge-review" find_root pr_dir head_dir receipt base url
+  local rounds calls failed_calls blocks t_in t_out unreported first last stamp
+  local rec_url rec_verdict rec_started rec_in rec_out rec_at v_in v_out
   local prs=0 all_calls=0 all_in=0 all_out=0 all_unreported=0 rounds_list=''
-  local median max
-  if [ -d "$root" ]; then
+  local median max safe_rel
+  if [ -d "$root" ] && [ ! -L "$root" ]; then
+    find_root=$root
+    case "$find_root" in -*) find_root="./$find_root" ;; esac
     while IFS= read -r pr_dir; do
+      [ -d "$pr_dir" ] && [ ! -L "$pr_dir" ] || continue
       rounds=0 calls=0 failed_calls=0 blocks=0 t_in=0 t_out=0 unreported=0 first='' last='' url=''
       rounds=$(mr_metrics_rounds "$pr_dir")
       for head_dir in "$pr_dir"/*; do
-        [ -d "$head_dir" ] || continue
-        fm_pr_head_valid "$(basename "$head_dir")" || continue
+        [ -d "$head_dir" ] && [ ! -L "$head_dir" ] || continue
+        fm_pr_head_valid "${head_dir##*/}" || continue
         for receipt in "$head_dir"/*.receipt "$head_dir"/*.failed.*; do
-          [ -f "$receipt" ] || continue
-          case "${receipt##*/}" in tie.* | *.council.*) continue ;; esac
-          case "$receipt" in *.failed.*) case "${receipt##*.failed.}" in '' | *[!0-9]*) continue ;; esac ;; esac
+          [ -f "$receipt" ] && [ ! -L "$receipt" ] || continue
+          base=${receipt##*/}
+          case "$base" in tie.* | *.council.*) continue ;; esac
+          case "$base" in
+            *.receipt) ;;
+            *.failed.*)
+              case "${base##*.failed.}" in '' | *[!0-9]*) continue ;; esac
+              ;;
+            *) continue ;;
+          esac
           calls=$((calls + 1))
-          case "$receipt" in
+          rec_url='' rec_verdict='' rec_started='' rec_in='' rec_out='' rec_at=''
+          {
+            IFS= read -r rec_url || true
+            IFS= read -r rec_verdict || true
+            IFS= read -r rec_started || true
+            IFS= read -r rec_in || true
+            IFS= read -r rec_out || true
+            IFS= read -r rec_at || true
+          } < <(mr_metrics_read_record "$receipt")
+          case "$base" in
             *.receipt)
-              [ -n "$url" ] || url=$(mr_receipt_get "$receipt" url)
-              [ "$(mr_receipt_get "$receipt" verdict)" != BLOCK ] || blocks=$((blocks + 1))
-              stamp=$(mr_receipt_get "$receipt" started)
-              value=$(mr_receipt_get "$receipt" tokens_in)
-              case "$value" in
-                '' | *[!0-9]*) unreported=$((unreported + 1)) ;;
-                *)
-                  t_in=$((t_in + 10#$value))
-                  value=$(mr_receipt_get "$receipt" tokens_out)
-                  case "$value" in '' | *[!0-9]*) ;; *) t_out=$((t_out + 10#$value)) ;; esac
-                  ;;
-              esac
+              if [ -z "$url" ] && [ -n "$rec_url" ]; then
+                case "$rec_url" in
+                  *[[:space:][:cntrl:]]*) ;;
+                  *)
+                    if ( fm_pr_url_parse "$rec_url" >/dev/null 2>&1 ); then
+                      url=$rec_url
+                    fi
+                    ;;
+                esac
+              fi
+              [ "$rec_verdict" != BLOCK ] || blocks=$((blocks + 1))
+              stamp=$rec_started
+              v_in=$(mr_parse_uint_bounded "$rec_in" 15 2>/dev/null) || v_in=''
+              v_out=$(mr_parse_uint_bounded "$rec_out" 15 2>/dev/null) || v_out=''
+              if [ -n "$v_in" ]; then t_in=$(mr_sum_add "$t_in" "$v_in"); fi
+              if [ -n "$v_out" ]; then t_out=$(mr_sum_add "$t_out" "$v_out"); fi
+              if [ -z "$v_in" ] && [ -z "$v_out" ]; then unreported=$((unreported + 1)); fi
               ;;
             *)
               failed_calls=$((failed_calls + 1))
-              stamp=$(mr_receipt_get "$receipt" at)
+              stamp=$rec_at
               ;;
           esac
-          case "$stamp" in
-            '' | *[!0-9]*) ;;
-            *)
-              if [ -z "$first" ] || [ "$stamp" -lt "$first" ]; then first=$stamp; fi
-              if [ -z "$last" ] || [ "$stamp" -gt "$last" ]; then last=$stamp; fi
-              ;;
-          esac
+          stamp=$(mr_parse_uint_bounded "$stamp" 18 2>/dev/null) || stamp=''
+          if [ -n "$stamp" ]; then
+            if [ -z "$first" ] || [ "$stamp" -lt "$first" ]; then first=$stamp; fi
+            if [ -z "$last" ] || [ "$stamp" -gt "$last" ]; then last=$stamp; fi
+          fi
         done
       done
       [ "$calls" -gt 0 ] && [ -n "$last" ] || continue
       [ -z "$since" ] || [ "$last" -ge "$since" ] || continue
-      [ -n "$url" ] || url="unknown:${pr_dir#"$root"/}"
+      if [ -z "$url" ]; then
+        safe_rel=$(printf '%s' "${pr_dir#"$root"/}" | LC_ALL=C tr '[:space:][:cntrl:]' '?')
+        url="unknown:$safe_rel"
+      fi
       printf 'merge-review-metrics: pr url=%s rounds=%s seat_calls=%s failed_calls=%s blocks=%s tokens_in=%s tokens_out=%s tokens_unreported=%s first=%s last=%s\n' \
         "$url" "$rounds" "$calls" "$failed_calls" "$blocks" "$t_in" "$t_out" "$unreported" "$first" "$last"
       prs=$((prs + 1))
       all_calls=$((all_calls + calls))
-      all_in=$((all_in + t_in))
-      all_out=$((all_out + t_out))
+      all_in=$(mr_sum_add "$all_in" "$t_in")
+      all_out=$(mr_sum_add "$all_out" "$t_out")
       all_unreported=$((all_unreported + unreported))
       rounds_list="$rounds_list$rounds
 "
-    done < <(find "$root" -mindepth 2 -type d 2>/dev/null | while IFS= read -r head_dir; do
-      ! fm_pr_head_valid "${head_dir##*/}" || printf '%s\n' "${head_dir%/*}"
+    done < <(find "$find_root" -mindepth 2 -maxdepth 24 -type d -print0 2>/dev/null | while IFS= read -r -d '' head_dir; do
+      case "$head_dir" in *$'\n'*) continue ;; esac
+      if [ "$find_root" != "$root" ]; then head_dir=${head_dir#./}; fi
+      case "$head_dir" in "$root"/*) ;; *) continue ;; esac
+      [ ! -L "$head_dir" ] || continue
+      fm_pr_head_valid "${head_dir##*/}" || continue
+      pr_dir=${head_dir%/*}
+      [ ! -L "$pr_dir" ] || continue
+      printf '%s\n' "$pr_dir"
     done | LC_ALL=C sort -u)
   fi
   median=0 max=0
@@ -1774,8 +1873,9 @@ mr_seat_has_no_receipt() {  # <head-store> <seat-id>
 # True when the head store holds a review with no receipt.
 mr_dir_has_unbound_review() {  # <head-store>
   local review
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
   for review in "$1"/*.review.md; do
-    [ -f "$review" ] || continue
+    [ -f "$review" ] && [ ! -L "$review" ] || continue
     review=${review%.review.md}
     ! mr_seat_has_no_receipt "$1" "${review##*/}" || return 0
   done
@@ -2559,10 +2659,8 @@ if [ "$MR_COMMAND" = metrics ]; then
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --since)
-        case "${2:-}" in
-          '' | *[!0-9]*) mr_die '--since requires a whole-second epoch' ;;
-        esac
-        MR_SINCE=$((10#$2))
+        MR_SINCE=$(mr_parse_uint_bounded "${2:-}" 18) \
+          || mr_die '--since requires a whole-second epoch'
         shift 2
         ;;
       *) mr_die "unknown argument: $1" ;;

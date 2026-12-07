@@ -1282,7 +1282,7 @@ assert_line() {
 }
 
 test_receipts_record_round_scope_and_tokens() {
-  local first second store receipt
+  local first second receipt
   make_case round-tokens "${TWO_SEATS[@]}"
   echo '1200 80 300' > "$STUB/claude.tokens"
   run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "rounds: the first head did not approve"
@@ -1322,7 +1322,7 @@ test_receipts_read_tokens_from_top_level_usage() {  # a model entry without coun
 }
 
 test_metrics_count_rounds_calls_and_tokens_per_pull_request() {
-  local rc=0 line
+  local rc=0 line field
   make_case metrics "${TWO_SEATS[@]}"
   run_supervisor metrics || rc=$?
   expect_code 0 "$rc" "metrics: an empty home"
@@ -1366,7 +1366,84 @@ test_metrics_count_rounds_calls_and_tokens_per_pull_request() {
   rc=0
   run_supervisor metrics --since soon || rc=$?
   expect_code 2 "$rc" "metrics: a malformed --since"
+  rc=0
+  run_supervisor metrics --since 9223372036854775808 || rc=$?
+  expect_code 2 "$rc" "metrics: an overflowing --since must be refused"
   pass "metrics count rounds, seat calls, blocks, and tokens per pull request and in one summary"
+}
+
+test_metrics_hardening_and_edge_cases() {
+  local root h1 h2 h3 pr_dot pr_legacy pr_fail pr_poison rc=0 line receipt
+  make_case metrics-hardening "${TWO_SEATS[@]}"
+
+  # Hostile token usage payloads (negative, non-finite, huge, non-object, multi-object)
+  # must produce empty token fields without corrupting receipts.
+  printf '{"input_tokens": -5, "output_tokens": 1e309}\n' > "$STUB/claude.usage"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || fail "hardening: hostile usage broke review"
+  receipt="$(store_dir)/anthropic.claude.claude-test-1.receipt"
+  assert_line 'tokens_in=' "$receipt" "hardening: negative token usage must not be recorded"
+  assert_line 'tokens_out=' "$receipt" "hardening: non-finite token usage must not be recorded"
+
+  # Fresh home for synthetic metrics edge cases (dots/.failed. in repo path,
+  # legacy dir without rounds ledger, failed-only PR, symlinks, poisoned URL,
+  # multiple PRs median/max, and --since boundary inclusion).
+  make_case metrics-edges "${TWO_SEATS[@]}"
+  root="$FM_HOME/data/merge-review"
+  h1='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  h2='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  h3='cccccccccccccccccccccccccccccccccccccccc'
+
+  # 1) Repo path containing .failed. with 2 rounds and valid receipts.
+  pr_dot="$root/github/github.com/org/job.failed.repro/7"
+  mkdir -p "$pr_dot/$h1" "$pr_dot/$h2"
+  printf '%s\t100\n%s\t200\n' "$h1" "$h2" > "$pr_dot/rounds"
+  printf 'url=https://github.com/org/job.failed.repro/pull/7\nverdict=BLOCK\nstarted=100\ntokens_in=500\ntokens_out=50\n' > "$pr_dot/$h1/seat.a.receipt"
+  printf 'url=https://github.com/org/job.failed.repro/pull/7\nverdict=APPROVE\nstarted=200\ntokens_in=\ntokens_out=25\n' > "$pr_dot/$h2/seat.a.receipt"
+
+  # 2) Legacy PR directory without rounds ledger and receipt without token fields.
+  pr_legacy="$root/github/github.com/org/legacy/9"
+  mkdir -p "$pr_legacy/$h1"
+  printf 'url=https://github.com/org/legacy/pull/9\nverdict=APPROVE\nstarted=150\n' > "$pr_legacy/$h1/seat.a.receipt"
+
+  # 3) Failed-only PR (rounds=0, url=unknown:...) plus symlinked receipt & head dir (must be skipped).
+  pr_fail="$root/github/github.com/org/onlyfail/11"
+  mkdir -p "$pr_fail/$h1"
+  printf 'at=300\n' > "$pr_fail/$h1/seat.a.failed.1"
+  printf 'url=https://github.com/secret/leak/pull/99\nverdict=BLOCK\nstarted=301\n' > "$CASE/outside.receipt"
+  ln -s "$CASE/outside.receipt" "$pr_fail/$h1/symlink.receipt"
+  ln -s "$pr_dot/$h1" "$pr_fail/$h3"
+
+  # 4) Poisoned URL with spaces/injected fields must be rejected and fall back to sanitized unknown:.
+  pr_poison="$root/github/github.com/org/poison/12"
+  mkdir -p "$pr_poison/$h1"
+  printf 'url=https://github.com/org/poison/pull/12 rounds=99\nverdict=APPROVE\nstarted=250\ntokens_in=10\ntokens_out=5\n' > "$pr_poison/$h1/seat.a.receipt"
+
+  rc=0
+  run_supervisor metrics || rc=$?
+  expect_code 0 "$rc" "edges: metrics exit"
+  line=$(grep 'url=https://github.com/org/job.failed.repro/pull/7 ' "$CASE/stdout") \
+    || fail "edges: .failed. in repo path dropped receipts: $(cat "$CASE/stdout")"
+  case " $line " in
+    *" rounds=2 "*" seat_calls=2 "*" blocks=1 "*" tokens_in=500 "*" tokens_out=75 "*" tokens_unreported=0 "*) ;;
+    *) fail "edges: unexpected .failed. repo metrics line: $line" ;;
+  esac
+  assert_grep 'url=https://github.com/org/legacy/pull/9 rounds=1 seat_calls=1 failed_calls=0 blocks=0 tokens_in=0 tokens_out=0 tokens_unreported=1 first=150 last=150' \
+    "$CASE/stdout" "edges: legacy PR without rounds ledger or tokens mismatch"
+  assert_grep 'url=unknown:github/github.com/org/onlyfail/11 rounds=0 seat_calls=1 failed_calls=1 blocks=0 ' \
+    "$CASE/stdout" "edges: failed-only PR or symlink filtering mismatch"
+  case "$(cat "$CASE/stdout")" in
+    *"secret/leak"*) fail "edges: symlinked receipt leaked into metrics" ;;
+    *"rounds=99"*) fail "edges: poisoned url injected fields into metrics" ;;
+  esac
+  assert_grep 'url=unknown:github/github.com/org/poison/12 rounds=1 seat_calls=1 ' \
+    "$CASE/stdout" "edges: poisoned url did not fall back to unknown:"
+  assert_grep 'merge-review-metrics: summary prs=4 rounds_median=1 rounds_max=2 seat_calls=5 tokens_in=510 tokens_out=80 tokens_unreported=1' \
+    "$CASE/stdout" "edges: multi-PR summary mismatch"
+
+  # --since boundary is inclusive (last >= since).
+  run_supervisor metrics --since 250 || fail "edges: --since 250 failed"
+  assert_grep 'merge-review-metrics: summary prs=2 ' "$CASE/stdout" "edges: --since 250 must include last=250 and last=300"
+  pass "metrics rejects hostile tokens, preserves .failed. repo paths, skips symlinks, sanitizes urls, and handles multi-PR/legacy cases"
 }
 
 # Commit one more change on the reviewed branch and move HEAD_SHA to it.
@@ -3474,6 +3551,7 @@ fm_test_run \
   test_receipts_record_round_scope_and_tokens \
   test_receipts_read_tokens_from_top_level_usage \
   test_metrics_count_rounds_calls_and_tokens_per_pull_request \
+  test_metrics_hardening_and_edge_cases \
   test_two_families_approve_and_a_supervisor_reads_one_line \
   test_run_refuses_in_a_supervisor_session \
   test_reviewers_work_read_only_outside_every_repository \
