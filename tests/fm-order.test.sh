@@ -622,6 +622,155 @@ test_invalid_use() {
   pass "invalid use and unknown ids are refused"
 }
 
+make_order_board_stub() {  # <stub> <log> <store>
+  cat > "$1" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [ -n "${BOARD_STUB_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
+fi
+[ "${1:-}" = board ] && shift
+cmd=${1:-}; [ $# -gt 0 ] && shift
+python3 - "$cmd" "$@" <<'PY'
+import json, os, sys
+store = os.environ.get("BOARD_STUB_STORE", "")
+cmd = sys.argv[1]
+args = sys.argv[2:]
+def load():
+    if not store or not os.path.exists(store):
+        return {"next_id": 1, "idem": {}, "messages": {}}
+    return json.load(open(store, encoding="utf-8"))
+def save(data):
+    json.dump(data, open(store, "w"))
+def take_flag(flag):
+    global args
+    i = 0
+    while i < len(args):
+        if args[i] == flag and i + 1 < len(args):
+            val = args[i + 1]
+            args = args[:i] + args[i + 2:]
+            return val
+        i += 1
+    return None
+def take_labels():
+    global args
+    labels = {}
+    i = 0
+    while i < len(args):
+        if args[i] == "--label" and i + 1 < len(args):
+            raw = args[i + 1]
+            if "=" in raw:
+                k, v = raw.split("=", 1)
+                labels[k] = v
+            args = args[:i] + args[i + 2:]
+            continue
+        i += 1
+    return labels
+labels = take_labels()
+i = 0
+while i < len(args):
+    if args[i] in ("--url", "--as", "--after", "--limit", "--before", "--if-revision", "--file", "--idempotency-key") and i + 1 < len(args):
+        args = args[:i] + args[i + 2:]
+        continue
+    if args[i] in ("--json",):
+        args = args[:i] + args[i + 1:]
+        continue
+    i += 1
+if cmd == "read":
+    data = load()
+    print(json.dumps({"threads": [{"message": {"id": m["id"], "text": m["text"], "revision": m.get("revision", 1), "labels": m.get("labels") or {}}, "replies": 0} for m in data.get("messages", {}).values()], "cursor": 0, "older": None}))
+    sys.exit(0)
+if cmd == "post":
+    data = load()
+    mid = str(data["next_id"]); data["next_id"] += 1
+    data["messages"][mid] = {"id": mid, "text": "", "revision": 1, "channel": "fm/dispatch", "replies": [], "labels": labels}
+    save(data)
+    print(json.dumps({"id": mid}))
+    sys.exit(0)
+if cmd in ("edit", "reply", "label"):
+    print(json.dumps({"id": "1"}))
+    sys.exit(0)
+sys.stderr.write("stub: unknown %s\n" % cmd)
+sys.exit(1)
+PY
+SH
+  chmod +x "$1"
+  : > "$2"
+}
+
+order_store_has_dispatch() {  # <store> <dispatch_id>
+  python3 -c '
+import json, sys
+store, want = sys.argv[1], sys.argv[2]
+d = json.load(open(store))
+for m in d.get("messages", {}).values():
+    if (m.get("labels") or {}).get("dispatch_id") == want:
+        sys.exit(0)
+sys.exit(1)
+' "$1" "$2"
+}
+
+test_order_send_without_dispatch_record_on_does_not_call_the_board() {
+  local home stub log store out
+  home=$(make_home order-board-off)
+  printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
+    > "$home/state/producer-identity.json"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  log="$home/board.log"
+  store="$home/board-store.json"
+  stub="$home/fake-board"
+  make_order_board_stub "$stub" "$log" "$store"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
+    run_order "$home" send --from bot "nightly: publish the report")
+  case "$out" in *'queued '*) ;; *) fail "send without dispatch-record=on must still queue: $out" ;; esac
+  [ ! -s "$log" ] || fail "absent dispatch-record=on still invoked the board: $(cat "$log")"
+  pass "an order send with config/board but no dispatch-record=on does not call the board"
+}
+
+test_order_send_with_dispatch_record_on_writes_a_board_record() {
+  local home stub log store out id
+  home=$(make_home order-board-on)
+  printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
+    > "$home/state/producer-identity.json"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  log="$home/board.log"
+  store="$home/board-store.json"
+  stub="$home/fake-board"
+  make_order_board_stub "$stub" "$log" "$store"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
+    run_order "$home" send --from bot "nightly: publish the report")
+  case "$out" in *'queued '*) ;; *) fail "send with dispatch-record=on must queue: $out" ;; esac
+  id=$(printf '%s\n' "$out" | sed -n 's/^queued //p')
+  [ -n "$id" ] || fail "send did not print a queued id: $out"
+  order_store_has_dispatch "$store" "$id" \
+    || fail "stub store has no record with dispatch_id=$id: $(cat "$store")"
+  pass "an order send with dispatch-record=on writes a board record"
+}
+
+test_order_send_writes_a_board_record_when_wake_append_fails() {
+  local home stub log store out rc=0 id
+  home=$(make_home order-board-wake-fail)
+  printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
+    > "$home/state/producer-identity.json"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  log="$home/board.log"
+  store="$home/board-store.json"
+  stub="$home/fake-board"
+  make_order_board_stub "$stub" "$log" "$store"
+  mkdir -p "$home/state/.wake-queue"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
+    run_order "$home" send --from bot "nightly: publish the report" 2>&1) || rc=$?
+  assert_equals 3 "$rc" "a send whose wake cannot be appended still exits 3"
+  id=$(printf '%s\n' "$out" | sed -n 's/^queued //p')
+  [ -n "$id" ] || fail "exit 3 send did not print a queued id: $out"
+  order_store_has_dispatch "$store" "$id" \
+    || fail "exit 3 skipped the board record for $id: $(cat "$store")"
+  pass "an order send that exits 3 still writes a board record"
+}
+
 test_send_retry_and_resend_never_run_twice
 test_two_stage_ack_separates_receipt_from_completion
 test_handle_is_resolved_at_send_time
@@ -639,3 +788,6 @@ test_sender_retry_repairs_a_lost_wake_and_verify_reports_the_ack
 test_status_flags_resend_due_for_the_sender_recheck
 test_legacy_inbox_note_still_works
 test_invalid_use
+test_order_send_without_dispatch_record_on_does_not_call_the_board
+test_order_send_with_dispatch_record_on_writes_a_board_record
+test_order_send_writes_a_board_record_when_wake_append_fails
