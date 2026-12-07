@@ -89,7 +89,7 @@
 # (FM_FAILOVER_MAX_ATTEMPTS, default 3, captain 2, inside
 # FM_FAILOVER_WINDOW_SECS, default 3600), 5 when
 # another failover of the same target holds its lock, 6 when the target needs
-# none (a finished, stopped, or not ship/scout task, or a captain with no
+# none (a finished, stopped, or not ship/scout/secondmate task, or a captain with no
 # lock or no open work).
 # Bounds: each relaunch FM_FAILOVER_RELAUNCH_TIMEOUT (300s), each handoff
 # FM_FAILOVER_HANDOFF_TIMEOUT (900s), each preflight call
@@ -247,10 +247,22 @@ preflight_verdict() {
 }
 
 claude_root() {  # <account-entry> -> config root for quota reads
+  local home=${HOME:?HOME is required}
+  while [ "$home" != / ] && [ "${home%/}" != "$home" ]; do home=${home%/}; done
   case "$1" in
-    ''|ordinary) printf '%s\n' "${HOME:?HOME is required}/.claude" ;;
+    ''|ordinary) printf '%s/.claude\n' "$home" ;;
     *) printf '%s\n' "$1" ;;
   esac
+}
+
+canonical_root() {  # <path> -> normalized physical path when existing, else slash-trimmed
+  local p=$1 phys
+  while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
+  if [ -d "$p" ] && phys=$(CDPATH='' cd -P -- "$p" 2>/dev/null && pwd -P); then
+    printf '%s\n' "$phys"
+  else
+    printf '%s\n' "$p"
+  fi
 }
 
 # same_account <account-entry> <account-entry>: true when both name one Claude
@@ -259,8 +271,9 @@ claude_root() {  # <account-entry> -> config root for quota reads
 same_account() {
   local x y
   [ -n "$1" ] && [ -n "$2" ] || return 1
-  x=$(claude_root "$1") y=$(claude_root "$2")
-  [ "${x%/}" = "${y%/}" ]
+  x=$(canonical_root "$(claude_root "$1")")
+  y=$(canonical_root "$(claude_root "$2")")
+  [ "$x" = "$y" ]
 }
 
 claude_signed_in() {  # <account-entry>
@@ -856,6 +869,11 @@ cmd_worker() {
     from_a=${pin%%$'\t'*}
   fi
   [ "$from_h" != claude ] || run_a=${from_a:-${CLAUDE_CONFIG_DIR:-ordinary}}
+  local ledger_from
+  ledger_from=$from
+  if [ "$from_h" = claude ] && [ -n "$run_a" ]; then
+    ledger_from=$(fm_failover_label "$from_h" "$from_m" "$run_a")
+  fi
   EVAL_KIND=$kind EVAL_WT=$wt
   evaluate worker "$from_h" "$from_m" "$run_a" "$backend" "$ledger"
   if [ "${#CAND[@]}" -eq 0 ]; then
@@ -893,7 +911,7 @@ Re-read your charter, reconcile the work already under way in your home, and con
       fi
       [ "$left" -ge "$rto" ] || rto=$left
     fi
-    ledger_add "$ledger" attempt "$from" "$label" "$reason"
+    ledger_add "$ledger" attempt "$ledger_from" "$label" "$reason"
     rm -f "$(fm_failover_record_path "$STATE" "$TARGET")"
     rc=0
     out=$(FM_HOME=$FM_HOME FM_CONTROL_EXPECTED_SPAWN_GEN=$gen fm_run_timed "$rto" "$CONTROL_BIN" "${args[@]}" </dev/null 2>&1) || rc=$?
@@ -902,12 +920,12 @@ Re-read your charter, reconcile the work already under way in your home, and con
     if [ "$rc" -eq 0 ] || { [ -n "$published_gen" ] && [ "$published_gen" != "$gen" ] && [ "$published_h" = "$h" ]; }; then
       launch_settle "$TARGET" "$h"
       if [ "$LAUNCH" = gone ]; then
-        ledger_add "$ledger" failed "$from" "$label" launch_gone
+        ledger_add "$ledger" failed "$ledger_from" "$label" launch_gone
         printf 'failed task=%s to=%s rc=launch_gone detail=the_new_session_ended_at_launch\n' "$TARGET" "$label"
         printf 'none task=%s from=%s reason=%s why=replacement_ended_at_launch\n' "$TARGET" "$from" "$reason"
         exit 1
       fi
-      ledger_add "$ledger" switched "$from" "$label" "$reason"
+      ledger_add "$ledger" switched "$ledger_from" "$label" "$reason"
       dispatch_record "$TARGET" "$from" "$label" "$reason"
       launch_result "$TARGET" "$from" "$label" "$reason"
       exit 0

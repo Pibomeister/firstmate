@@ -114,8 +114,8 @@ if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_SUPERVISOR_FAILOVER_TEST_BIN:-}" ];
   DELEGATE_BIN=$FM_SUPERVISOR_FAILOVER_TEST_BIN
 fi
 
-if [ "${#CANDIDATES[@]}" -eq 0 ] && [ -e "$CONFIG/supervisor-failover-candidates" ]; then
-  [ -f "$CONFIG/supervisor-failover-candidates" ] && [ -r "$CONFIG/supervisor-failover-candidates" ] \
+if [ "${#CANDIDATES[@]}" -eq 0 ] && { [ -e "$CONFIG/supervisor-failover-candidates" ] || [ -L "$CONFIG/supervisor-failover-candidates" ]; }; then
+  [ ! -L "$CONFIG/supervisor-failover-candidates" ] && [ -f "$CONFIG/supervisor-failover-candidates" ] && [ -r "$CONFIG/supervisor-failover-candidates" ] \
     || die 'config/supervisor-failover-candidates must be a readable regular file'
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
@@ -123,7 +123,7 @@ if [ "${#CANDIDATES[@]}" -eq 0 ] && [ -e "$CONFIG/supervisor-failover-candidates
     CANDIDATES+=("$line")
   done < "$CONFIG/supervisor-failover-candidates"
 fi
-if [ "${#CANDIDATES[@]}" -eq 0 ] && [ ! -e "$CONFIG/supervisor-failover-candidates" ]; then
+if [ "${#CANDIDATES[@]}" -eq 0 ] && [ ! -e "$CONFIG/supervisor-failover-candidates" ] && [ ! -L "$CONFIG/supervisor-failover-candidates" ]; then
   # The shipped comparable models, in order (Claude accounts are step 1). An
   # empty or comment-only candidates file declares none, so it keeps step 1 only.
   while IFS= read -r line; do
@@ -174,12 +174,20 @@ report() { # <harness> <model> <account> <result>
   printf 'candidate harness=%s model=%s account=%s %s\n' "$1" "$(fm_failover_token "$2")" "$(fm_failover_token "$3")" "$4"
 }
 # same_claude_root <entry> <entry>: true when both name one Claude config root,
-# so `ordinary` and $HOME/.claude are the same account.
+# so `ordinary` and $HOME/.claude (or a symlinked alias) are the same account.
+canonical_claude_root() {
+  local p=$1 home=${HOME:-} phys
+  while [ "$home" != / ] && [ "${home%/}" != "$home" ]; do home=${home%/}; done
+  case "$p" in ''|ordinary) p="${home}/.claude" ;; esac
+  while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
+  if [ -d "$p" ] && phys=$(CDPATH='' cd -P -- "$p" 2>/dev/null && pwd -P); then
+    printf '%s\n' "$phys"
+  else
+    printf '%s\n' "$p"
+  fi
+}
 same_claude_root() {
-  local x=$1 y=$2
-  case "$x" in ''|ordinary) x="${HOME:-}/.claude" ;; esac
-  case "$y" in ''|ordinary) y="${HOME:-}/.claude" ;; esac
-  [ "${x%/}" = "${y%/}" ]
+  [ "$(canonical_claude_root "$1")" = "$(canonical_claude_root "$2")" ]
 }
 take() { # <harness> <model> <launch-account> <report-account> <via> <quota>
   CHOICE_HARNESS=$1 CHOICE_MODEL=$2 CHOICE_ACCOUNT=$3 CHOICE_REPORT_ACCOUNT=$4 CHOICE_VIA=$5 CHOICE_QUOTA=$6
@@ -190,9 +198,12 @@ take() { # <harness> <model> <launch-account> <report-account> <via> <quota>
 ACCOUNT_STEP=1
 [ "$SCOPE" = primary ] || [ "$FROM_HARNESS" = claude ] || ACCOUNT_STEP=0
 if [ "$SCOPE" = secondmate ] && [ "$ACCOUNT_STEP" = 1 ] && [ "$FROM_ACCOUNT" = pin ]; then
-  # An unrecorded account is the mate's pin; name it so it is not re-chosen.
-  if selection=$(fm_worker_account_select claude "$CONFIG" default claude '' "$TARGET" 2>/dev/null) && [ -n "$selection" ]; then
-    FROM_ACCOUNT=${selection%%$'\t'*}
+  # An unrecorded account is the mate's pin (or ambient Claude root when
+  # unpinned); read the pin file directly without invoking claude auth status.
+  if pin=$(fm_worker_account_read claude "$CONFIG/secondmate-accounts/$TARGET/claude-account" 2>/dev/null) && [ -n "$pin" ]; then
+    FROM_ACCOUNT=${pin%%$'\t'*}
+  else
+    FROM_ACCOUNT=${CLAUDE_CONFIG_DIR:-ordinary}
   fi
 fi
 listed=''

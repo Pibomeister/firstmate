@@ -855,7 +855,18 @@ test_watcher_moves_a_secondmate_on_a_bare_usage_limit_menu() {
   cp "$dir/pane.menu" "$dir/pane.txt"
   watch_once "$dir" FM_WATCH_ONCE=1
   assert_equals "$calls" "$(cat "$dir/control.calls")" 'the same menu screen is judged once'
-  pass 'watcher: an idle second mate on the bare usage-limit menu moves once, with no hook record'
+
+  # A paused second mate must never fail over on a usage-limit menu or a StopFailure hook record.
+  dir=$(watch_case watch-mate-paused-menu $' You have hit your limit\n\n \xe2\x9d\xaf 1. Add funds\n   2. Wait for reset\n\n Enter to confirm \xc2\xb7 Esc to cancel')
+  sed 's/^kind=ship$/kind=secondmate/' "$dir/state/fo.meta" > "$dir/state/fo.meta.next"
+  mv "$dir/state/fo.meta.next" "$dir/state/fo.meta"
+  printf 'paused: waiting on operator\n' > "$dir/state/fo.status"
+  watch_once "$dir" FM_WATCH_ONCE=1
+  [ ! -e "$dir/control.calls" ] || fail "a paused mate must not fail over on a usage-limit menu: $(cat "$dir/control.calls")"
+  printf 'ts=%s\nclass=usage_limit\nsource=hook\n' "$(date +%s)" > "$dir/state/fo.provider-error"
+  watch_once "$dir" FM_WATCH_ONCE=1
+  [ ! -e "$dir/control.calls" ] || fail "a paused mate must not fail over on a StopFailure hook record: $(cat "$dir/control.calls")"
+  pass 'watcher: an idle second mate on the bare usage-limit menu moves once, with no hook record, and a paused mate never moves'
 }
 
 test_watcher_moves_an_idle_refused_captain_in_one_poll() {
@@ -1155,6 +1166,13 @@ test_secondmate_follows_the_same_order_on_its_pin() {
   assert_contains "$OUT" 'candidate runtime=muse:muse-wonder-1.0 skip=not_verified_for_secondmate' 'muse is skipped for a mate'
   assert_contains "$OUT" 'switched task=m1 from=claude to=codex:gpt-6.2-sol' 'the mate continues to gpt sol'
   assert_equals "$before" "$(cksum < "$pin")" 'the mate pin file is still unchanged'
+
+  # With codex exhausted too, kimi is also skipped for a second mate.
+  quota_fixture codex 0 0 > "$QUOTA/codex.json"
+  rm -f "$LAB/control.n" "$LAB/state/.failover-m1"
+  fo worker m1 --reason usage_limit
+  expect_code 1 "$RC" "with codex exhausted, kimi is not verified for secondmate: $OUT"
+  assert_contains "$OUT" 'candidate runtime=kimi:kimi-code/k3.1-pro skip=not_verified_for_secondmate' 'kimi is skipped for a mate'
   drop_runtimes
   pass 'secondmate: the same order, charlie first on a one-launch account, its pin file untouched, mate-unverified runtimes skipped'
 }

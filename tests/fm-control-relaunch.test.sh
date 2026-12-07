@@ -2067,13 +2067,26 @@ test_secondmate_provider_failover_moves_to_a_declared_account_for_one_launch() {
     [ "$(cat "$dir/fake/command")" = claude ] || fail "the $bad refusal must happen before the running mate stops"
   done
 
-  out=$(run_control "$dir" "$id" relaunch --account "$dir/charlie" --provider-failover --note "usage limit"); rc=$?
-  expect_code 0 "$rc" "a secondmate provider failover onto charlie should succeed"$'\n'"$out"
+  # Direct fm-spawn --relaunch --account on a secondmate without --provider-failover must refuse.
+  out=$(FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_FAKE_DIR="$dir/fake" PATH="$dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" "$id" --relaunch --account "$dir/charlie" 2>&1); rc=$?
+  expect_code 2 "$rc" "direct fm-spawn --relaunch --account without --provider-failover must refuse"$'\n'"$out"
+  assert_contains "$out" "only with --relaunch --provider-failover" "direct spawn refusal names --provider-failover"
+
+  # Usage-limit picker close on a secondmate with --account --provider-failover (without --harness/--model)
+  # triggers endpoint-gone rebind and must pass FM_CONTROL_RELAUNCH_TX cleanly.
+  local sock
+  sock=$(trust_endpoint "$dir" "$id")
+  claude_limit_picker "$dir/fake/capture"
+  out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
+    run_control "$dir" "$id" relaunch --account "$dir/charlie" --provider-failover --note "usage limit"); rc=$?
+  expect_code 0 "$rc" "a secondmate provider failover onto charlie from a usage-limit picker should succeed"$'\n'"$out"
   assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$dir/charlie'" "the replacement mate runs on charlie"
   [ "$(meta_field "$dir" "$id" account)" = "$dir/charlie" ] || fail "the mate record names the account it now runs on"
   [ "$(cksum < "$pin")" = "$pin_before" ] || fail "the mate pin file must not change"
 
   : > "$dir/fake/literal"
+  printf '%s\n' 'ready' '❯ ' > "$dir/fake/capture"
   out=$(run_control "$dir" "$id" relaunch --note "back home"); rc=$?
   expect_code 0 "$rc" "a plain relaunch after the failover should succeed"$'\n'"$out"
   assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$dir/mate'" "a plain relaunch returns the mate to its pin"

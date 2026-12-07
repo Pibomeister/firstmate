@@ -2461,6 +2461,9 @@ provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
   if status_is_captain_held "$(status_declared_wait_line "$STATE/$task.status")" || task_captain_call_open "$task"; then
     return 1
   fi
+  if [ "$kind" = secondmate ] && status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")"; then
+    return 1
+  fi
   if [ "$src" = screen ]; then
     printf '%s' "$h" > "$judged" 2>/dev/null || true
     ! fm_failover_turn_end_known "$STATE" "$task" || return 1
@@ -6778,7 +6781,7 @@ EOF
       echo 1 > "$cf"
       continue
     fi
-    if [ "$busy_now" -ne 0 ] && provider_failover_check "$w" "$task" "$kind" "$tail40" "$h"; then
+    if [ "$kind" != secondmate ] && [ "$busy_now" -ne 0 ] && provider_failover_check "$w" "$task" "$kind" "$tail40" "$h"; then
       echo "$h" > "$hf"
       echo 1 > "$cf"
       printf '%s' "$h" > "$sf"

@@ -128,6 +128,9 @@ fm_worker_account_config() {
     printf '%s\n' "$config"
     return 0
   fi
+  case "$mate" in
+    */* | *..* | *[[:cntrl:]]*) return 1 ;;
+  esac
   candidate="$config/secondmate-accounts/$mate"
   fm_worker_account_read "$harness" "$candidate/$file" >/dev/null
   rc=$?
