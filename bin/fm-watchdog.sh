@@ -2381,7 +2381,7 @@ wd_handle_human_step() {  # <kind>
 # the work finished, so a done line stays the task's report after one.
 wd_stall_task_line() {
   local f=$1 scan=''
-  [ -f "$f" ] && [ -r "$f" ] || return 0
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || return 0
   if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | wd_stall_drop_closers | _fm_status_event_scan); then
     scan=$(wd_stall_drop_closers < "$f" | _fm_status_event_scan) || :
   fi
@@ -2391,7 +2391,8 @@ wd_stall_task_line() {
 wd_stall_drop_closers() {
   local line closer_verb
   while IFS= read -r line || [ -n "$line" ]; do
-    closer_verb=$(status_line_verb "$line" 2>/dev/null) || closer_verb=''
+    closer_verb=''
+    status_line_verb "$line" closer_verb 2>/dev/null || closer_verb=''
     case "$closer_verb" in
       "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}"|"${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}") continue ;;
     esac
@@ -2418,6 +2419,7 @@ wd_stall_delivered_pr() {
 # (bin/fm-captain-hold.sh owns the hold). An absent item, no hold, or a read that
 # cannot complete returns 1, so a stall is never hidden by an unreadable record.
 wd_stall_captain_held() {
+  case "${1:-}" in ''|-*) return 1 ;; esac
   FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_DATA_OVERRIDE=$O_HOME/data FM_CONFIG_OVERRIDE=$O_HOME/config \
     fm_run_timed "$(cfgi call-timeout-secs 20)" "$SCRIPT_DIR/fm-captain-hold.sh" open "$1" --distinguish-absent \
     </dev/null >/dev/null 2>&1
@@ -2426,13 +2428,13 @@ wd_stall_captain_held() {
 # wd_stall_scan: sets S_FLIGHT, S_WAITS, S_IN_N, S_IN_AGE, S_PR_N, S_PR_AGE, and
 # S_PRS for the subject wd_observe just read, from its own home's records.
 wd_stall_scan() {
-  local st=$O_HOME/state now id meta sf last verb kind mode url at age key tid f m in_old=''
+  local st=$O_HOME/state now id meta sf last verb kind mode url at age key tid f m in_old='' wline rest
   now=$(wd_now)
   S_FLIGHT=0 S_WAITS=$'\n' S_IN_N=0 S_IN_AGE=0 S_PR_N=0 S_PR_AGE=0 S_PRS=''
   while IFS=$'\t' read -r id meta; do
     [ -n "$id" ] || continue
     sf=$st/$id.status
-    if [ -f "$sf" ] && [ -n "$(status_declared_wait_line "$sf" 2>/dev/null)" ]; then
+    if [ -f "$sf" ] && [ ! -L "$sf" ] && [ -n "$(status_declared_wait_line "$sf" 2>/dev/null)" ]; then
       S_WAITS="$S_WAITS$id"$'\n'
       for key in terminal t3_thread_id window; do
         m=$(fm_meta_get "$meta" "$key" 2>/dev/null) || m=''
@@ -2441,8 +2443,8 @@ wd_stall_scan() {
       continue
     fi
     last='' verb=''
-    if [ -f "$sf" ] && last=$(wd_stall_task_line "$sf" 2>/dev/null); then
-      verb=$(status_line_verb "$last" 2>/dev/null) || verb=''
+    if [ -f "$sf" ] && [ ! -L "$sf" ] && last=$(wd_stall_task_line "$sf" 2>/dev/null); then
+      status_line_verb "$last" verb 2>/dev/null || verb=''
     fi
     kind=$(fm_meta_get "$meta" kind 2>/dev/null) || kind=''
     # In no-mistakes mode a ship's pre-validation done: is the pipeline handoff,
@@ -2477,22 +2479,33 @@ $(wd_worker_metas "$O_HOME")
 EOF
   # Unhandled input: wake rows not yet drained, except rows about a task in a
   # declared wait, and captain inbox notes not yet handled.
-  if [ -s "$st/.wake-queue" ]; then
-    while IFS=$'\t' read -r at _ _ key _; do
+  if [ -f "$st/.wake-queue" ] && [ ! -L "$st/.wake-queue" ] && [ -s "$st/.wake-queue" ]; then
+    while IFS= read -r wline || [ -n "$wline" ]; do
+      at=${wline%%$'\t'*}
+      [ "$at" != "$wline" ] || continue
       fm_wd_epoch_ok "$at" || continue
+      rest=${wline#*$'\t'}
+      case "$rest" in *$'\t'*$'\t'*) ;; *) continue ;; esac
+      rest=${rest#*$'\t'}
+      rest=${rest#*$'\t'}
+      key=${rest%%$'\t'*}
       tid=${key%.*}
-      case "$S_WAITS" in *$'\n'"$key"$'\n'*|*$'\n'"$tid"$'\n'*) continue ;; esac
+      if [ -n "$key" ]; then
+        case "$S_WAITS" in *$'\n'"$key"$'\n'*|*$'\n'"$tid"$'\n'*) continue ;; esac
+      fi
       S_IN_N=$((S_IN_N + 1))
       if [ -z "$in_old" ] || [ "$at" -lt "$in_old" ]; then in_old=$at; fi
     done < "$st/.wake-queue"
   fi
-  for f in "$st"/inbox/*.note; do
-    [ -f "$f" ] || continue
-    m=$(wd_mtime "$f")
-    fm_wd_epoch_ok "$m" || continue
-    S_IN_N=$((S_IN_N + 1))
-    if [ -z "$in_old" ] || [ "$m" -lt "$in_old" ]; then in_old=$m; fi
-  done
+  if [ -d "$st/inbox" ] && [ ! -L "$st/inbox" ]; then
+    for f in "$st"/inbox/*.note; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      m=$(wd_mtime "$f")
+      fm_wd_epoch_ok "$m" || continue
+      S_IN_N=$((S_IN_N + 1))
+      if [ -z "$in_old" ] || [ "$m" -lt "$in_old" ]; then in_old=$m; fi
+    done
+  fi
   if [ -n "$in_old" ] && [ "$in_old" -le "$now" ]; then S_IN_AGE=$((now - in_old)); fi
 }
 
@@ -3046,7 +3059,7 @@ wd_worker_metas() {  # <home>
     [ -f "$f" ] && [ ! -L "$f" ] || continue
     id=$(basename "$f" .meta)
     case "$id" in
-      ''|.*|*[!A-Za-z0-9._-]*) continue ;;
+      ''|.*|-*|*[!A-Za-z0-9._-]*) continue ;;
     esac
     kind=$(fm_meta_get "$f" kind)
     case "$kind" in

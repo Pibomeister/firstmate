@@ -2519,7 +2519,94 @@ if [ "$#" -gt 0 ]; then
   exit 0
 fi
 
+test_pid_alive_rejects_pid_zero_and_lock_symlink_guards() {
+  local dir state lock victim dead rc
+  dir=$(make_case lock-pid0-symlink-guards)
+  state="$dir/state"
+  lock="$state/.guard.lock"
+  victim="$dir/victim"
+  dead=$(dead_pid)
+
+  # PID 0 / 00 must never be treated as alive or queried via kill -0 0.
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    ! fm_pid_alive 0 || exit 11
+    ! fm_pid_alive 00 || exit 12
+    ! fm_pid_identity 0 || exit 13
+    ! fm_pid_start_time 0 || exit 14
+  ' _ "$LIB" || fail "fm_pid_alive / identity / start_time accepted PID 0"
+
+  # A corrupt PID 0 lock directory is reclaimed cleanly instead of wedging busy.
+  mkdir -p "$lock"
+  printf '0\n' > "$lock/pid"
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_lock_try_acquire "$2" || exit 21
+    fm_lock_release "$2"
+  ' _ "$LIB" "$lock" || fail "corrupt PID 0 lock was not reclaimed"
+
+  # fm_lock_discard_owner and fm_lock_clean_known_files must never follow a symlink.
+  mkdir -p "$victim"
+  printf 'keep\n' > "$victim/pid"
+  ln -s "$victim" "$dir/victim-link"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_discard_owner "$2"' _ "$LIB" "$dir/victim-link"
+  [ -L "$dir/victim-link" ] || fail "fm_lock_discard_owner unlinked symlink"
+  [ "$(cat "$victim/pid")" = keep ] || fail "fm_lock_discard_owner modified symlink target"
+  rm -f "$dir/victim-link"
+
+  # 1-hop external symlink lock: refused, neither symlink nor victim modified.
+  printf '%s\n' "$dead" > "$victim/pid"
+  ln -s "$victim" "$lock"
+  rc=0
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_try_acquire "$2"' _ "$LIB" "$lock" || rc=$?
+  [ "$rc" -ne 0 ] || fail "1-hop external symlink lock was acquired"
+  [ -L "$lock" ] || fail "1-hop external symlink lock was unlinked"
+  [ "$(cat "$victim/pid")" = "$dead" ] || fail "1-hop external symlink victim/pid was modified"
+  rc=0
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_reap_dead_link "$2"' _ "$LIB" "$lock" || rc=$?
+  [ "$rc" -ne 0 ] || fail "fm_lock_reap_dead_link accepted 1-hop external symlink"
+  [ -L "$lock" ] && [ "$(cat "$victim/pid")" = "$dead" ] || fail "fm_lock_reap_dead_link disturbed 1-hop external symlink"
+  rm -f "$lock"
+
+  # 2-hop owned-name symlink lock ($lock -> $lock.owner.evil -> $victim): refused.
+  ln -s "$victim" "$lock.owner.evil"
+  ln -s "$lock.owner.evil" "$lock"
+  rc=0
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_try_acquire "$2"' _ "$LIB" "$lock" || rc=$?
+  [ "$rc" -ne 0 ] || fail "2-hop owned-name symlink lock was acquired"
+  [ -L "$lock" ] && [ -L "$lock.owner.evil" ] || fail "2-hop symlink chain was unlinked"
+  [ "$(cat "$victim/pid")" = "$dead" ] || fail "2-hop symlink victim/pid was modified"
+  rc=0
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_reap_dead_link "$2"' _ "$LIB" "$lock" || rc=$?
+  [ "$rc" -ne 0 ] || fail "fm_lock_reap_dead_link accepted 2-hop owned-name symlink"
+  [ "$(cat "$victim/pid")" = "$dead" ] || fail "fm_lock_reap_dead_link modified 2-hop victim"
+  rm -f "$lock" "$lock.owner.evil"
+
+  # Symlinked tombstone ($lock.owner.dead.reaped.<dead> -> $victim): ignored.
+  ln -s "$lock.owner.dead" "$lock"
+  ln -s "$victim" "$lock.owner.dead.reaped.$dead"
+  rc=0
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_reap_dead_link "$2"' _ "$LIB" "$lock" || rc=$?
+  [ "$rc" -ne 0 ] || fail "fm_lock_reap_dead_link followed symlinked tombstone"
+  [ -L "$lock.owner.dead.reaped.$dead" ] && [ "$(cat "$victim/pid")" = "$dead" ] \
+    || fail "symlinked tombstone target was disturbed"
+  rm -f "$lock" "$lock.owner.dead.reaped.$dead"
+
+  # Nested .steal.steal 2-hop symlink: refused without disturbing victim.
+  mkdir -p "$lock"
+  printf '%s\n' "$dead" > "$lock/pid"
+  ln -s "$victim" "$lock.steal.steal.owner.evil"
+  ln -s "$lock.steal.steal.owner.evil" "$lock.steal.steal"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_reap_dead_link "$2.steal.steal"' _ "$LIB" "$lock" && fail "reaped 2-hop .steal.steal"
+  [ -L "$lock.steal.steal" ] && [ -L "$lock.steal.steal.owner.evil" ] && [ "$(cat "$victim/pid")" = "$dead" ] \
+    || fail "2-hop .steal.steal target was disturbed"
+  rm -rf "$lock" "$lock.steal.steal" "$lock.steal.steal.owner.evil"
+
+  pass "fm_pid_alive rejects PID 0 and lock cleanup/reap paths reject external, 2-hop, and tombstone symlinks"
+}
+
 test_lock_tombstone_tracks_reaper_start_time || exit 1
+test_pid_alive_rejects_pid_zero_and_lock_symlink_guards
 test_wait_deadline_reaps_a_stopped_child
 test_singleton_start
 test_pid_identity_is_locale_invariant
