@@ -97,6 +97,7 @@ printf '%s\n' "$prompt" > "$stub/$tool.prompt"
   [ -f snapshot/feature.txt ] && echo snapshot=yes || echo snapshot=no
   git rev-parse --git-dir >/dev/null 2>&1 && echo repo=yes || echo repo=no
 } > "$stub/$tool.saw"
+printf '%s\n' "$prompt" > "$stub/$tool.prompt"
 [ ! -f snapshot/feature.txt ] || cp snapshot/feature.txt "$stub/$tool.feature"
 [ ! -f snapshot/README.md ] || cp snapshot/README.md "$stub/$tool.readme"
 if [ -e "$stub/$tool.wait" ]; then
@@ -109,6 +110,18 @@ body='Summary: the change adds one feature file and nothing else.
 Files read: diff.patch, snapshot/feature.txt, snapshot/README.md.
 Findings: none that block. The file is plain text, nothing executes it, and no test or document contradicts it.
 This stand-in review is long enough to be more than a bare verdict line for the receipt floor.'
+# <stub>/<tool>.extra is added to the review before its verdict line, and
+# <stub>/<tool>.close holds the vote for every open finding the prompt lists.
+if [ -f "$stub/$tool.extra" ]; then
+  body="$body
+$(cat "$stub/$tool.extra")"
+fi
+if [ -f "$stub/$tool.close" ]; then
+  for id in $(printf '%s\n' "$prompt" | sed -n '/^<open-findings>$/,/^<\/open-findings>$/s/^\(F[0-9]*\) | .*/\1/p'); do
+    body="$body
+CLOSURE: $id | $(cat "$stub/$tool.close") | feature.txt:1"
+  done
+fi
 case "$mode" in
   approve) text="$body
 VERDICT: APPROVE $head" ;;
@@ -1373,7 +1386,7 @@ if [ -f feature.txt ]; then exit 1; fi"
   pass "verify-finding: publication refuses to replace evidence that appeared while the reproduction ran"
 }
 
-test_verify_finding_red_at_both_keeps_the_finding_blocking() {
+test_verify_finding_red_at_both_is_classified_red_at_both() {
   local rc=0
   make_case verify-red-at-both
   write_repro repro.sh 'echo "always broken"; exit 1'
@@ -1382,7 +1395,7 @@ test_verify_finding_red_at_both_keeps_the_finding_blocking() {
   expect_verify_field 'red-at-both' "verify red at both"
   expect_verify_field 'head_result=red' "verify red at both"
   expect_verify_field 'base_result=red' "verify red at both"
-  pass "verify-finding: red at both the head and the merge base is red-at-both, never pre-existing"
+  pass "verify-finding: red at both the head and the merge base is red-at-both"
 }
 
 test_verify_finding_red_at_both_on_a_script_the_head_adds() {
@@ -1396,7 +1409,7 @@ test_verify_finding_red_at_both_on_a_script_the_head_adds() {
   expect_verify_field 'red-at-both' "verify new script"
   expect_verify_field 'head_result=red' "verify new script"
   expect_verify_field 'base_result=red' "verify new script"
-  pass "verify-finding: a failing script the head adds is red-at-both, so the finding still blocks"
+  pass "verify-finding: a failing script the head adds is red-at-both"
 }
 
 test_verify_finding_red_at_both_on_a_function_the_head_adds_to_an_existing_file() {
@@ -1995,6 +2008,41 @@ test_metrics_hardening_and_edge_cases() {
 # Commit one more change on the reviewed branch and move HEAD_SHA to it.
 next_head() {  # <line>
   printf '%s\n' "$1" >> "$REPO/feature.txt"
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qam "$1"
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+}
+
+# ---- Converging review (config/merge-review ak=) ---------------------------
+# These cases run the real agent-kit ak, because ak review owns the rule:
+# FM_TEST_AK names it, or the vendored .cursor/bin/ak when it has the review
+# command. A host with neither skips them by name.
+converge_ak() {
+  local ak=${FM_TEST_AK:-$ROOT/.cursor/bin/ak}
+  [ -x "$ak" ] || return 1
+  ( cd / && "$ak" review 2>&1 ) | grep -q '^usage: ak review ledger add' || return 1
+  printf '%s\n' "$ak"
+}
+
+CONVERGE_AK=$(converge_ak) || CONVERGE_AK=
+
+converge_skip() {  # <case>
+  [ -z "$CONVERGE_AK" ] || return 1
+  pass "SKIP: $1 (no ak with the review command; set FM_TEST_AK)"
+}
+
+# The pull request adds twenty lines, so a one-line fix stays inside the
+# reviewed scope rather than growing it past ak's limit.
+converge_case() {  # <name>
+  make_case "$1" "${TWO_SEATS[@]}" "ak=$CONVERGE_AK"
+  seq 1 20 | sed 's/^/feature line /' > "$REPO/feature.txt"
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -q --amend -am feature
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+}
+
+# Commit a one-line change to feature.txt and make it the head under review.
+converge_next_head() {  # <text>
+  { printf '%s\n' "$1"; sed 1d "$REPO/feature.txt"; } > "$REPO/feature.txt.new"
+  mv "$REPO/feature.txt.new" "$REPO/feature.txt"
   git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qam "$1"
   HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
 }
@@ -4093,9 +4141,462 @@ test_the_council_answer_is_stored_from_a_relative_home() {
   pass "a home named by a relative path still stores the council's answer"
 }
 
+ledger_file() {
+  printf '%s/data/merge-review/github/github.com/example/repo/7/ledger.jsonl\n' "$HOME_DIR"
+}
+
+FINDING_P1='FINDING: P1 | correctness | introduced | feature.txt:1 | reader-breaks | feature.txt breaks the reader.'
+
+test_converge_full_round_records_the_ledger_and_approves() {
+  local rc=0 store
+  converge_skip 'converge: full round' && return 0
+  converge_case converge-full
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge full: run with two approving families ($(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$HEAD_SHA seats=" "$CASE/stdout" "converge full: run did not end approved"
+  assert_grep ' round=1 action=none ' "$CASE/stdout" "converge full: the line did not name round 1 and no next action"
+  assert_grep '"mode":"full"' "$(ledger_file)" "converge full: the ledger has no full round"
+  store=$(store_dir)
+  assert_grep 'scope=full' "$store/anthropic.claude.claude-test-1.receipt" "converge full: the receipt is not a full-scope review"
+  assert_grep 'full round of a converging review' "$STUB/claude.prompt" "converge full: the prompt did not name the round"
+  assert_grep 'FINDING: <P0|P1|P2|P3>' "$STUB/claude.prompt" "converge full: the prompt did not give the finding grammar"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 0 "$rc" "converge full: a supervisor check"
+  assert_equals 1 "$(wc -l < "$CASE/stdout" | tr -d ' ')" "converge full: check must print exactly one line"
+  pass "a converging full round records the ledger and approves through ak review decide"
+}
+
+test_converge_a_near_miss_category_is_dropped_not_recorded() {
+  local rc=0
+  converge_skip 'converge: near-miss category' && return 0
+  converge_case converge-near-miss
+  {
+    printf '%s\n' 'FINDING: P2 | correct | introduced | feature.txt:1 | near-correct | A prefix of a declared category.'
+    printf '%s\n' 'FINDING: P2 | doc | introduced | feature.txt:2 | near-docs | A prefix of a declared category.'
+    printf '%s\n' 'FINDING: P2 |  | introduced | feature.txt:3 | no-category | An empty category.'
+  } > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge near-miss: run with malformed categories ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$HEAD_SHA seats=" "$CASE/stdout" "converge near-miss: the round was not recorded and approved"
+  assert_no_grep 'near-correct' "$(ledger_file)" "converge near-miss: a category prefix reached the ledger"
+  assert_no_grep 'near-docs' "$(ledger_file)" "converge near-miss: a category prefix reached the ledger"
+  assert_no_grep 'no-category' "$(ledger_file)" "converge near-miss: an empty category reached the ledger"
+  pass "a converging round drops a finding whose category only resembles a declared one"
+}
+
+test_converge_a_finding_in_a_path_with_a_space_blocks() {
+  local rc=0
+  converge_skip 'converge: path with a space' && return 0
+  converge_case converge-space-path
+  printf '%s\n' 'FINDING: P0 | correctness | introduced | docs/My Notes.md:12 | note-parser | The parser drops this file.' > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge space path: run with a P0 finding in a path with a space ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge space path: the finding did not block ($(cat "$CASE/stdout"))"
+  assert_grep 'docs/My Notes.md' "$(ledger_file)" "converge space path: the finding never reached the ledger"
+  pass "a converging round records and blocks on a finding whose path contains a space"
+}
+
+test_converge_fix_only_round_closes_a_blocking_finding() {
+  local rc=0 store
+  converge_skip 'converge: fix-only round' && return 0
+  converge_case converge-fix
+  echo block > "$STUB/claude.mode"
+  printf '%s\n' "$FINDING_P1" > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge fix: run with a blocking P1 finding ($(cat "$CASE/stderr"))"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge fix: the P1 finding did not block ($(cat "$CASE/stdout"))"
+  assert_grep ' blocks=F1 ' "$CASE/stdout" "converge fix: the line did not name the blocking row"
+  rc=0
+  run_review respond "$PR_URL" --finding F1 --response dispute || rc=$?
+  expect_code 2 "$rc" "converge fix: a dispute without a claim"
+  rc=0
+  run_review respond "$PR_URL" --finding F1 --response fixed --claim unsupported || rc=$?
+  expect_code 2 "$rc" "converge fix: a claim on a fixed response"
+  rc=0
+  run_review respond "$PR_URL" --finding F1 --response fixed || rc=$?
+  expect_code 0 "$rc" "converge fix: the author's response ($(cat "$CASE/stderr"))"
+
+  converge_next_head 'the fixed feature'
+  rm -f "$STUB/claude.mode" "$STUB/claude.extra"
+  echo addressed > "$STUB/claude.close"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge fix: the closure round ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep ' round=2 action=none ' "$CASE/stdout" "converge fix: the closure round is not round 2 ($(cat "$CASE/stdout"))"
+  store=$(store_dir)
+  assert_grep 'scope=closure' "$store/google.agy.gemini-test-high.receipt" "converge fix: the receipt is not a closure-scope review"
+  assert_grep 'delta=yes' "$STUB/claude.given" "converge fix: the reviewer had no delta.patch"
+  assert_grep 'fix-only round of a converging review' "$STUB/claude.prompt" "converge fix: the prompt did not name the fix-only round"
+  assert_grep 'F1 | P1 | correctness | feature.txt:1 | ' "$STUB/claude.prompt" "converge fix: the prompt did not list the open finding"
+  pass "a fix-only round reviews the delta and closes the finding its seat raised"
+}
+
+test_converge_a_new_finding_without_a_repro_is_filed_not_blocking() {
+  local rc=0
+  converge_skip 'converge: unproven new finding' && return 0
+  converge_case converge-followup
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge followup: round 1 ($(cat "$CASE/stderr"))"
+  converge_next_head 'a second change'
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' "$FINDING_P1" > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge followup: a closure round with a new unproven finding"
+  assert_no_grep 'merge-review: blocked' "$CASE/stdout" "converge followup: one seat's unproven finding blocked the change"
+  assert_grep ' action=file-follow-ups ' "$CASE/stdout" "converge followup: the line did not ask for the follow-up ($(cat "$CASE/stdout"))"
+  rc=0
+  run_review followup "$PR_URL" --finding F1 --ref https://github.com/example/repo/issues/9 || rc=$?
+  expect_code 0 "$rc" "converge followup: recording the follow-up ($(cat "$CASE/stderr"))"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 0 "$rc" "converge followup: check after the follow-up ($(cat "$CASE/stdout"))"
+  pass "after round 1 a new finding without a reproduction is filed as a follow-up, and no single seat vetoes"
+}
+
+test_converge_a_reproduced_new_finding_blocks() {
+  local rc=0 store
+  converge_skip 'converge: reproduced new finding' && return 0
+  converge_case converge-repro
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge repro: round 1 ($(cat "$CASE/stderr"))"
+  converge_next_head 'a second change'
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' "$FINDING_P1" 'REPRO-BEGIN' '[ ! -f feature.txt ]' 'REPRO-END' > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge repro: a closure round with a reproduced finding"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge repro: the reproduced finding did not block ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  store=$(store_dir)
+  assert_present "$(find "$store/evidence" -path "$store/evidence/F1.*/result" 2>/dev/null | head -n 1)" "converge repro: the reproduction evidence is missing"
+  assert_grep 'comes with a reproduction that fails at the head and passes at the merge base' "$STUB/agy.prompt" "converge repro: the closure prompt did not offer a blocking reproduction"
+  pass "a new finding whose reproduction fails at the head and passes at the merge base blocks"
+}
+
+test_converge_a_green_sibling_reproduction_keeps_the_introduced_one() {
+  local rc=0
+  converge_skip 'converge: introduced and green reproductions in one round' && return 0
+  converge_case converge-repro-sibling
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge sibling: round 1 ($(cat "$CASE/stderr"))"
+  converge_next_head 'a second change'
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' "$FINDING_P1" 'REPRO-BEGIN' '[ ! -f feature.txt ]' 'REPRO-END' > "$STUB/agy.extra"
+  printf '%s\n' 'FINDING: P1 | correctness | introduced | feature.txt:2 | other-break | feature.txt breaks the writer.' \
+    'REPRO-BEGIN' 'exit 0' 'REPRO-END' > "$STUB/claude.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge sibling: a closure round with an introduced and a green reproduction"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge sibling: the introduced reproduction did not block ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep '"kind":"round-close"' <(tail -n 1 "$(ledger_file)") "converge sibling: the round was left open"
+  pass "a green reproduction beside an introduced one in the same round never drops the introduced evidence"
+}
+
+test_converge_a_red_at_both_reproduction_does_not_block() {
+  local rc=0
+  converge_skip 'converge: red-at-both reproduction' && return 0
+  converge_case converge-repro-both
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge red-at-both: round 1 ($(cat "$CASE/stderr"))"
+  converge_next_head 'a second change'
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' "$FINDING_P1" 'REPRO-BEGIN' 'exit 1' 'REPRO-END' > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge red-at-both: a closure round with a reproduction red at both ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_no_grep 'merge-review: blocked' "$CASE/stdout" "converge red-at-both: a reproduction red at both blocked ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep ' action=file-follow-ups ' "$CASE/stdout" "converge red-at-both: the finding was not filed as a follow-up ($(cat "$CASE/stdout"))"
+  assert_grep '"kind":"round-close"' <(tail -n 1 "$(ledger_file)") "converge red-at-both: the round was left open"
+  pass "a correctness finding whose reproduction is red at the head and at the merge base does not block"
+}
+
+test_converge_a_red_at_both_security_reproduction_still_blocks() {
+  local rc=0
+  converge_skip 'converge: red-at-both security reproduction' && return 0
+  converge_case converge-repro-both-security
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge red-at-both security: round 1 ($(cat "$CASE/stderr"))"
+  converge_next_head 'a second change'
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' 'FINDING: P1 | security | introduced | feature.txt:1 | reader-leaks | feature.txt leaks a token.' \
+    'RISK: the deploy token -> anyone who reads feature.txt can deploy' 'REPRO-BEGIN' 'exit 1' 'REPRO-END' > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge red-at-both security: a closure round with a security finding red at both"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge red-at-both security: the security finding did not block ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  pass "a security finding whose reproduction is red at both still blocks"
+}
+
+test_converge_a_reproduction_runs_only_with_the_opt_in() {
+  local rc=0 store
+  converge_skip 'converge: reproduction without the opt-in' && return 0
+  converge_case converge-repro-off
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge repro-off: round 1 ($(cat "$CASE/stderr"))"
+  converge_next_head 'a second change'
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' "$FINDING_P1" 'REPRO-BEGIN' "touch '$CASE/repro-ran'" 'exit 1' 'REPRO-END' > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge repro-off: a closure round with a reproduction and no opt-in"
+  assert_absent "$CASE/repro-ran" "converge repro-off: the reviewer-written reproduction ran without repro=on"
+  store=$(store_dir)
+  assert_absent "$store/evidence" "converge repro-off: reproduction evidence was recorded without repro=on"
+  assert_no_grep 'merge-review: blocked' "$CASE/stdout" "converge repro-off: an unrun reproduction blocked the change ($(cat "$CASE/stdout"))"
+  assert_grep ' action=file-follow-ups ' "$CASE/stdout" "converge repro-off: the finding was not filed as a follow-up ($(cat "$CASE/stdout"))"
+  assert_grep 'This round runs no reproduction' "$STUB/agy.prompt" "converge repro-off: the closure prompt did not say no reproduction runs"
+  assert_no_grep 'comes with a reproduction' "$STUB/agy.prompt" "converge repro-off: the closure prompt promised a reproduction would block"
+  pass "without repro=on a reviewer's reproduction never runs and its finding is filed, not blocking"
+}
+
+test_converge_a_moved_merge_base_never_approves_the_old_round() {
+  local rc=0 base feature store
+  converge_skip 'converge: moved merge base' && return 0
+  converge_case converge-moved-base
+  base=$(git -C "$REPO" rev-parse refs/remotes/origin/main)
+  feature=$HEAD_SHA
+  git -C "$REPO" reset -q --hard "$base"
+  printf 'an upstream change\n' > "$REPO/upstream.txt"
+  git -C "$REPO" add upstream.txt
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm upstream
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' cherry-pick "$feature" >/dev/null
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge moved-base: round 1 at the first merge base ($(cat "$CASE/stderr"))"
+  git -C "$REPO" update-ref refs/remotes/origin/main "$(git -C "$REPO" rev-parse HEAD^)"
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' "$FINDING_P1" > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  [ "$rc" -ne 0 ] || fail "converge moved-base: the rerun at a moved merge base approved ($(cat "$CASE/stdout"))"
+  assert_no_grep 'merge-review: approved' "$CASE/stdout" "converge moved-base: the old round approved at the new merge base"
+  assert_equals 1 "$(calls agy)" "converge moved-base: a seat was called for a head the ledger already holds"
+  store=$(store_dir)
+  assert_equals "$base" "$(sed -n 's/^base=//p' "$store/ledger.bind")" "converge moved-base: the ledger binding was moved to the new merge base"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" --base "$(git -C "$REPO" rev-parse HEAD^)" || rc=$?
+  expect_code 1 "$rc" "converge moved-base: a supervisor check at the new merge base"
+  assert_grep 'merge-review: incomplete' "$CASE/stdout" "converge moved-base: the check is not incomplete ($(cat "$CASE/stdout"))"
+  pass "a head whose merge base moved after its round calls no seat and stays incomplete, never approved"
+}
+
+test_converge_an_unchanged_delta_carries_without_seats() {
+  local rc=0 before
+  converge_skip 'converge: carry' && return 0
+  converge_case converge-carry
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge carry: round 1 ($(cat "$CASE/stderr"))"
+  before=$(( $(calls claude) + $(calls agy) ))
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -q --amend -m 'feature, reworded'
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge carry: a reworded head ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_equals "$before" "$(( $(calls claude) + $(calls agy) ))" "converge carry: a seat was called for an unchanged delta"
+  pass "a head with the same patch carries the earlier verdict and calls no seat"
+}
+
+test_converge_a_changed_ledger_never_approves() {
+  local rc=0 ledger
+  converge_skip 'converge: changed ledger' && return 0
+  converge_case converge-tamper
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge tamper: round 1 ($(cat "$CASE/stderr"))"
+  ledger=$(ledger_file)
+  sed '$d' "$ledger" > "$ledger.new" && mv "$ledger.new" "$ledger"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 1 "$rc" "converge tamper: check after a ledger line was removed"
+  assert_no_grep 'merge-review: approved' "$CASE/stdout" "converge tamper: a changed ledger approved"
+  assert_grep 'review ledger' "$CASE/stdout" "converge tamper: the line did not name the ledger problem ($(cat "$CASE/stdout"))"
+  pass "a ledger changed after its round never approves"
+}
+
+test_converge_the_round_cap_parks_without_approving() {
+  local rc=0 n
+  converge_skip 'converge: round cap' && return 0
+  converge_case converge-cap
+  echo block > "$STUB/claude.mode"
+  printf '%s\n' "$FINDING_P1" > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge cap: round 1"
+  rm -f "$STUB/claude.extra"
+  echo not-addressed > "$STUB/claude.close"
+  for n in 2 3; do
+    converge_next_head "attempt $n"
+    rc=0
+    run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+    expect_code 1 "$rc" "converge cap: round $n ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  done
+  assert_grep ' round=3 ' "$CASE/stdout" "converge cap: the last line is not round 3"
+  converge_next_head 'attempt 4'
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  [ "$rc" -ne 0 ] || fail "converge cap: a fourth round approved ($(cat "$CASE/stdout"))"
+  assert_no_grep 'merge-review: approved' "$CASE/stdout" "converge cap: the change approved past the cap"
+  pass "at the three-round cap the review parks and never approves"
+}
+
+test_converge_configuration_refuses_an_unsafe_ak() {
+  local rc=0
+  make_case converge-config "${TWO_SEATS[@]}" 'ak=bin/ak'
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 2 "$rc" "converge config: a relative ak path"
+  assert_grep 'absolute path' "$CASE/stderr" "converge config: the refusal did not ask for an absolute path"
+  printf '#!/bin/sh\nexit 0\n' > "$CASE/ak"
+  chmod +x "$CASE/ak"
+  printf '%s\n' 'seat=anthropic:claude:m.1' 'seat=anthropic:claude:m-1' 'seat=google:agy:gemini-test-high' "ak=$CASE/ak" \
+    > "$HOME_DIR/config/merge-review"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 2 "$rc" "converge config: two seats with one agent-kit seat id"
+  assert_grep 'share the agent-kit seat id' "$CASE/stderr" "converge config: the refusal did not name the shared seat id"
+  pass "an ak setting refuses a relative path and seats that share one agent-kit seat id"
+}
+
+test_converge_new_scope_records_and_approves() {
+  local rc=0
+  converge_skip 'converge: new-scope' && return 0
+  converge_case converge-new-scope
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge new-scope: round 1 ($(cat "$CASE/stderr"))"
+  # Grow the PR beyond ak's closure delta budget so ak review scope emits new-scope.
+  seq 1 120 | sed 's/^/new file line /' > "$REPO/brand-new.txt"
+  git -C "$REPO" add brand-new.txt
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm 'major new scope'
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge new-scope: round 2 ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep '"kind":"scope-open"' "$(ledger_file)" "converge new-scope: ledger lacks scope-open line"
+  assert_grep "merge-review: approved head=$HEAD_SHA " "$CASE/stdout" "converge new-scope: new scope did not approve"
+  pass "new-scope records scope-open via ak review scope record and approves the fresh round"
+}
+
+test_converge_always_block_and_disputed_rows_accept_both_seats_closure() {
+  local rc=0
+  converge_skip 'converge: always-block and disputed closure' && return 0
+  converge_case converge-always-block
+  echo block > "$STUB/claude.mode"
+  printf '%s\n%s\n' \
+    'FINDING: P0 | security | introduced | feature.txt:1 | auth-bypass | feature.txt skips token check.' \
+    'RISK: user session -> forged token bypasses check' > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge always-block: round 1"
+  assert_grep ' blocks=F1 ' "$CASE/stdout" "converge always-block: F1 did not block"
+
+  # On round 2, BOTH seats must be able to cast CLOSURE: F1 | addressed so ak closes always_block.
+  converge_next_head 'fix auth bypass'
+  rm -f "$STUB/claude.mode" "$STUB/claude.extra"
+  echo addressed > "$STUB/claude.close"
+  echo addressed > "$STUB/agy.close"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge always-block: round 2 closure ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$HEAD_SHA " "$CASE/stdout" "converge always-block: F1 did not close with both seats voting addressed"
+
+  # Also verify a single-seat disputed finding accepts closure votes from both seats.
+  converge_case converge-disputed
+  echo block > "$STUB/claude.mode"
+  printf '%s\n' "$FINDING_P1" > "$STUB/claude.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge disputed: round 1"
+  rc=0
+  run_review respond "$PR_URL" --finding F1 --response dispute --claim unsupported --reason 'checked reader path' || rc=$?
+  expect_code 0 "$rc" "converge disputed: respond ($(cat "$CASE/stderr"))"
+  converge_next_head 'clarify reader'
+  rm -f "$STUB/claude.mode" "$STUB/claude.extra"
+  echo addressed > "$STUB/claude.close"
+  echo addressed > "$STUB/agy.close"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge disputed: round 2 closure ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$HEAD_SHA " "$CASE/stdout" "converge disputed: disputed F1 did not resolve with both seats agreeing"
+  pass "single-seat security always_block and disputed findings close when both seats vote addressed"
+}
+
+test_converge_relative_home_and_parser_hardening() {
+  local rc=0
+  converge_skip 'converge: relative home and parser hardening' && return 0
+  converge_case converge-hardening
+  # 1. Run with relative FM_HOME and verify REPRO-BEGIN is ignored when repro=off,
+  #    and a finding with file=. does not abort the round batch.
+  printf '%s\n' \
+    'REPRO-BEGIN' \
+    'FINDING: P1 | correctness | introduced | feature.txt:1 | after-repro-off | finding after REPRO-BEGIN with repro off.' \
+    'FINDING: P1 | correctness | introduced | .:1 | dot-path | dot path must be ignored.' > "$STUB/claude.extra"
+  (
+    cd "$CASE" && FM_HOME=home FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w1 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" > "$CASE/stdout" 2> "$CASE/stderr"
+  ) || rc=$?
+  expect_code 1 "$rc" "converge hardening: relative home round 1 ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep ' blocks=F1 ' "$CASE/stdout" "converge hardening: REPRO-BEGIN with repro=off swallowed real FINDING or dot-path aborted round ($(cat "$CASE/stdout"))"
+  assert_no_grep '"cause_key":"dot-path"' "$(ledger_file)" "converge hardening: dot-path finding entered ledger"
+
+  # 2. Fail-closed CLOSURE dedup: addressed followed by not-addressed keeps F1 open.
+  converge_next_head 'partial fix'
+  printf '%s\n%s\n' \
+    'CLOSURE: F1 | addressed | feature.txt:1' \
+    'CLOSURE: F1 | not-addressed | feature.txt:1' > "$STUB/claude.extra"
+  rc=0
+  (
+    cd "$CASE" && FM_HOME=home FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w1 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" > "$CASE/stdout" 2> "$CASE/stderr"
+  ) || rc=$?
+  expect_code 1 "$rc" "converge hardening: conflicting closure votes must fail closed ($(cat "$CASE/stdout"))"
+  assert_grep ' blocks=F1 ' "$CASE/stdout" "converge hardening: earlier addressed beat later not-addressed ($(cat "$CASE/stdout"))"
+
+  # 3. Unterminated REPRO-BEGIN when repro=on must not execute the trailing review text.
+  make_case converge-unterminated "${TWO_SEATS[@]}" "ak=$CONVERGE_AK" 'repro=on'
+  seq 1 20 | sed 's/^/feature line /' > "$REPO/feature.txt"
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -q --amend -am feature
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge unterminated: round 1"
+  converge_next_head 'second change'
+  printf '%s\n%s\n%s\n' \
+    "$FINDING_P1" \
+    'REPRO-BEGIN' \
+    "echo RAN > '$CASE/ran.marker'; exit 1" > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge unterminated: round 2"
+  assert_absent "$CASE/ran.marker" "converge unterminated: unterminated REPRO-BEGIN executed"
+  assert_grep ' action=file-follow-ups ' "$CASE/stdout" "converge unterminated: unterminated repro was treated as blocking ($(cat "$CASE/stdout"))"
+
+  pass "converging review supports relative FM_HOME, ignores REPRO-BEGIN when off or unterminated, rejects dot paths, and fails closed on conflicting closure votes"
+}
+
 fm_test_run \
+  test_converge_full_round_records_the_ledger_and_approves \
+  test_converge_a_near_miss_category_is_dropped_not_recorded \
+  test_converge_a_finding_in_a_path_with_a_space_blocks \
+  test_converge_fix_only_round_closes_a_blocking_finding \
+  test_converge_a_new_finding_without_a_repro_is_filed_not_blocking \
+  test_converge_a_reproduced_new_finding_blocks \
+  test_converge_a_green_sibling_reproduction_keeps_the_introduced_one \
+  test_converge_a_red_at_both_reproduction_does_not_block \
+  test_converge_a_red_at_both_security_reproduction_still_blocks \
+  test_converge_a_reproduction_runs_only_with_the_opt_in \
+  test_converge_a_moved_merge_base_never_approves_the_old_round \
+  test_converge_an_unchanged_delta_carries_without_seats \
+  test_converge_a_changed_ledger_never_approves \
+  test_converge_the_round_cap_parks_without_approving \
+  test_converge_configuration_refuses_an_unsafe_ak \
+  test_converge_new_scope_records_and_approves \
+  test_converge_always_block_and_disputed_rows_accept_both_seats_closure \
+  test_converge_relative_home_and_parser_hardening \
   test_verify_finding_red_at_head_and_green_at_base_is_introduced_evidence \
-  test_verify_finding_red_at_both_keeps_the_finding_blocking \
+  test_verify_finding_red_at_both_is_classified_red_at_both \
   test_verify_finding_red_at_both_on_a_script_the_head_adds \
   test_verify_finding_red_at_both_on_a_function_the_head_adds_to_an_existing_file \
   test_verify_finding_a_wrong_helper_path_at_the_head_is_introduced \
