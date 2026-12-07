@@ -5840,6 +5840,54 @@ test_stall_page_ignores_a_live_holder_and_fresh_heartbeat() {
   pass "stall page: no live or dead holder and no fresh heartbeat hides it, and mode=dry-run records without paging"
 }
 
+test_stall_page_symlink_leading_dash_and_wake_queue_hardening() {
+  local url=https://github.com/o/r/pull/99 outside
+  stall_home
+  outside="$TMP_ROOT/stall-outside-secret"
+  printf 'done [at=%s]: PR %s checks green\n' "$((BASE - 1000))" "$url" > "$outside"
+
+  # Symlinked .status, symlinked .wake-queue, symlinked inbox note, and leading-hyphen task ID
+  # must all be ignored rather than followed or passed as options.
+  printf 'kind=ship\nyolo=on\n' > "$H/state/fm-sym.meta"
+  ln -s "$outside" "$H/state/fm-sym.status"
+  printf 'kind=ship\nyolo=on\n' > "$H/state/-evil.meta"
+  printf 'done [at=%s]: PR %s checks green\n' "$((BASE - 1000))" "$url" > "$H/state/-evil.status"
+  printf '%s\t1\tcheck\tfm-sym.check\tcheck: old\n' "$((BASE - 1000))" > "$TMP_ROOT/stall-outside-queue"
+  ln -s "$TMP_ROOT/stall-outside-queue" "$H/state/.wake-queue"
+  mkdir -p "$H/state/inbox"
+  printf 'urgent note\n' > "$TMP_ROOT/stall-outside-note"
+  fm_touch_epoch "$((BASE - 1000))" "$TMP_ROOT/stall-outside-note"
+  ln -s "$TMP_ROOT/stall-outside-note" "$H/state/inbox/old.note"
+  run_wd 0 once >/dev/null 2>&1 || fail "symlink/leading-dash pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "symlinked records and leading-dash task IDs must not page: $(ledger | cut -f5-8)"
+  [ ! -e "$H/paged.log" ] || fail "symlinked records paged the owner: $(cat "$H/paged.log")"
+  rm -f "$H/state/inbox/old.note"
+
+  # Symlinked inbox directory must also be ignored.
+  rmdir "$H/state/inbox"
+  mkdir -p "$TMP_ROOT/stall-outside-inbox"
+  printf 'urgent dir note\n' > "$TMP_ROOT/stall-outside-inbox/old.note"
+  fm_touch_epoch "$((BASE - 1000))" "$TMP_ROOT/stall-outside-inbox/old.note"
+  ln -s "$TMP_ROOT/stall-outside-inbox" "$H/state/inbox"
+  run_wd 0 once >/dev/null 2>&1 || fail "symlinked inbox dir pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "symlinked inbox dir must not page: $(ledger | cut -f5-8)"
+  rm -f "$H/state/inbox"
+
+  # Wake queue row with empty intermediate columns still matches declared waits
+  # without tab-collapsing, and unterminated EOF rows for non-waited work still page.
+  stall_home
+  stall_task fm-wait off "paused [at=$((BASE - 100))]: waiting on external CI"
+  stall_task fm-work off "working [at=$((BASE - 100))]: building"
+  printf '%s\t\t\tfm-wait.check\tpayload\n' "$((BASE - 1000))" > "$H/state/.wake-queue"
+  run_wd 0 once >/dev/null 2>&1 || fail "empty-col waited row pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "empty-col wake row for declared wait must stay quiet: $(ledger | cut -f5-8)"
+
+  printf '%s\t\t\tfm-work.check\tpayload' "$((BASE - 1000))" > "$H/state/.wake-queue"
+  run_wd 0 once >/dev/null 2>&1 || fail "empty-col non-waited row pass failed"
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "unterminated empty-col wake row for in-flight work must page: $(ledger | cut -f5-8)"
+  pass "stall page: symlinks and leading-dash task IDs are ignored, and wake-queue tab parsing handles empty columns and EOF without newline"
+}
+
 test_never_merges_deploys_or_messages_owner() {
   # Every act-mode case above ran with gh, gh-axi, notifiers, and mail faked.
   # The away permission-dialog page reaches only a home's configured alert
@@ -9210,6 +9258,7 @@ fm_test_run \
   test_stall_page_reads_the_delivered_pr_and_the_latest_report \
   test_stall_page_captain_hold_is_the_owners_wait \
   test_stall_page_ignores_a_live_holder_and_fresh_heartbeat \
+  test_stall_page_symlink_leading_dash_and_wake_queue_hardening \
   test_never_merges_deploys_or_messages_owner \
   test_default_heartbeat_freeze_stays_above_a_quiet_home \
   test_default_heartbeat_freeze_uses_published_deadline \

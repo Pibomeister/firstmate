@@ -270,7 +270,7 @@ else
   fetched=$(g rev-parse -q --verify "refs/remotes/origin/$branch^{commit}")
   pub=$(advertised) || refuse "could not read origin $branch (network failure or ${NM_TIMEOUT}s timeout)"
 fi
-[ "$pub" = "$fetched" ] || refuse "origin advertises $branch at $pub but the fetch produced ${fetched:-nothing}"
+[ -n "$pub" ] && [ "$pub" = "$fetched" ] || refuse "origin advertises $branch at ${pub:-nothing} but the fetch produced ${fetched:-nothing}"
 
 local_head=$(g rev-parse -q --verify "refs/heads/$branch^{commit}")
 if [ -z "$cur" ]; then

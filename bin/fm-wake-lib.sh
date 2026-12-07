@@ -71,7 +71,7 @@ fi
 fm_pid_alive() {
   local pid=$1
   case "$pid" in
-    ''|*[!0-9]*) return 1 ;;
+    ''|0*|*[!0-9]*) return 1 ;;
   esac
   kill -0 "$pid" 2>/dev/null
 }
@@ -96,7 +96,7 @@ _fm_proc_starttime_to() {  # <output-variable> <proc-root> <pid>
 fm_pid_identity() {
   local pid=$1 out proc_root starttime cmdline_hex identity_key
   case "$pid" in
-    ''|*[!0-9]*) return 1 ;;
+    ''|0*|*[!0-9]*) return 1 ;;
   esac
   proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
   # Prefer a Linux-compatible /proc when present: stat field 22 (starttime, clock ticks since boot) is
@@ -146,7 +146,7 @@ fm_pid_identity() {
 fm_pid_start_time() {
   local pid=$1 proc_root starttime out
   case "$pid" in
-    ''|*[!0-9]*) return 1 ;;
+    ''|0*|*[!0-9]*) return 1 ;;
   esac
   proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
   if [ -r "$proc_root/$pid/stat" ] && [ -r "$proc_root/$pid/cmdline" ]; then
@@ -603,7 +603,9 @@ fm_watcher_supervision_verdict() {
 
 fm_lock_clean_known_files() {
   local lockdir=$1
-  rm -f \
+  case "$lockdir" in ''|*/) return 0 ;; esac
+  [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || return 0
+  rm -f -- \
     "$lockdir/pid" \
     "$lockdir/pid".tmp.* \
     "$lockdir/fm-home" \
@@ -724,11 +726,33 @@ fm_lock_points_to_owner() {
   [ "$actual" = "$ownerdir" ]
 }
 
+fm_lock_owner_path_is_owned() {  # <lockdir> <ownerdir>
+  local lockdir=$1 ownerdir=$2 lock_abs suffix
+  [ -n "$lockdir" ] && [ -n "$ownerdir" ] || return 1
+  case "$ownerdir" in
+    "$lockdir".owner.?*)
+      suffix=${ownerdir#"$lockdir".owner.}
+      case "$suffix" in */*|.|..) return 1 ;; esac
+      return 0
+      ;;
+  esac
+  lock_abs=$(fm_lock_abs_path "$lockdir" 2>/dev/null) || return 1
+  case "$ownerdir" in
+    "$lock_abs".owner.?*)
+      suffix=${ownerdir#"$lock_abs".owner.}
+      case "$suffix" in */*|.|..) return 1 ;; esac
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 fm_lock_discard_owner() {
   local ownerdir=$1
-  [ -n "$ownerdir" ] || return 0
+  case "$ownerdir" in ''|*/) return 0 ;; esac
+  [ -d "$ownerdir" ] && [ ! -L "$ownerdir" ] || return 0
   fm_lock_clean_known_files "$ownerdir"
-  rmdir "$ownerdir" 2>/dev/null || true
+  rmdir -- "$ownerdir" 2>/dev/null || true
 }
 
 # Discard only this caller's unpublished staging directories. A foreign
@@ -847,14 +871,17 @@ fm_lock_try_create() {
 
 fm_lock_remove_path() {
   local lockdir=$1 ownerdir
+  case "$lockdir" in ''|*/) return 1 ;; esac
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
-    rm -f "$lockdir" 2>/dev/null || return 1
-    [ -n "$ownerdir" ] && fm_lock_discard_owner "$ownerdir"
+    fm_lock_owner_path_is_owned "$lockdir" "$ownerdir" && [ ! -L "$ownerdir" ] || return 1
+    rm -f -- "$lockdir" 2>/dev/null || return 1
+    fm_lock_discard_owner "$ownerdir"
     return 0
   fi
+  [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || return 1
   fm_lock_clean_known_files "$lockdir"
-  rmdir "$lockdir" 2>/dev/null
+  rmdir -- "$lockdir" 2>/dev/null
 }
 
 fm_lock_mid_acquire_is_fresh() {
@@ -874,6 +901,7 @@ fm_lock_recheck_stale_owner() {
   local lockdir=$1 expected_owner=$2 expected_pid=$3 actual_pid
   if [ -n "$expected_owner" ]; then
     fm_lock_points_to_owner "$lockdir" "$expected_owner" || return 1
+    fm_lock_owner_path_is_owned "$lockdir" "$expected_owner" && [ ! -L "$expected_owner" ] || return 1
   elif [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
     [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || return 1
   fi
@@ -1456,6 +1484,8 @@ fm_lock_reap_dead_link() {
   local lockdir=$1 owner pid token tomb current reaper recorded start
   [ -L "$lockdir" ] || return 1
   owner=$(fm_lock_link_owner "$lockdir" 2>/dev/null) || return 1
+  fm_lock_owner_path_is_owned "$lockdir" "$owner" || return 1
+  [ ! -L "$owner" ] || return 1
   fm_current_pid current || return 1
   if [ -d "$owner" ]; then
     pid=$(cat "$owner/pid" 2>/dev/null || true)
@@ -1464,7 +1494,7 @@ fm_lock_reap_dead_link() {
   else
     token=
     for tomb in "$owner".reaped.*; do
-      [ -d "$tomb" ] || continue
+      [ -d "$tomb" ] && [ ! -L "$tomb" ] || continue
       reaper=${tomb##*.reaped.}
       pid=${reaper%%.start-*}
       if [ "$pid" != "$current" ] && fm_pid_alive "$pid"; then
@@ -1489,10 +1519,11 @@ fm_lock_reap_dead_link() {
     tomb="$tomb.start-$start"
   fi
   if [ "$token" != "$tomb" ]; then
+    [ -d "$token" ] && [ ! -L "$token" ] && [ ! -L "$tomb" ] && [ ! -e "$tomb" ] || return 1
     mv -- "$token" "$tomb" 2>/dev/null || return 1
   fi
   if fm_lock_points_to_owner "$lockdir" "$owner"; then
-    rm -f "$lockdir" 2>/dev/null || true
+    rm -f -- "$lockdir" 2>/dev/null || true
   fi
   fm_lock_discard_owner "$tomb"
 }
@@ -1956,7 +1987,7 @@ fm_watcher_stop_tree() {  # <pid> <identity> <grace-seconds>
 # argument list, which can carry message text.
 fm_lock_holder_name() {
   local pid=${1:-} name
-  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  case "$pid" in '' | 0* | *[!0-9]*) return 0 ;; esac
   name=$(ps -o args= -p "$pid" 2>/dev/null \
     | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /\.sh$/) { n = $i; sub(/.*\//, "", n); print n; exit } }')
   [ -n "$name" ] || name=$(ps -o comm= -p "$pid" 2>/dev/null) || return 0
@@ -1994,21 +2025,24 @@ fm_wake_queue_lock_acquire() {
 
 fm_lock_release() {
   local lockdir=$1 pid current ownerdir
+  case "$lockdir" in ''|*/) return 0 ;; esac
   fm_current_pid current || return 1
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     [ -n "$ownerdir" ] || return 0
+    fm_lock_owner_path_is_owned "$lockdir" "$ownerdir" && [ -d "$ownerdir" ] && [ ! -L "$ownerdir" ] || return 0
     IFS= read -r pid < "$ownerdir/pid" 2>/dev/null || pid=''
     [ "$pid" = "$current" ] || return 0
     fm_lock_points_to_owner "$lockdir" "$ownerdir" || return 0
-    rm -f "$lockdir" 2>/dev/null || return 0
+    rm -f -- "$lockdir" 2>/dev/null || return 0
     fm_lock_discard_owner "$ownerdir"
     return 0
   fi
+  [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || return 0
   IFS= read -r pid < "$lockdir/pid" 2>/dev/null || pid=''
   [ "$pid" = "$current" ] || return 0
   fm_lock_clean_known_files "$lockdir"
-  rmdir "$lockdir" 2>/dev/null || true
+  rmdir -- "$lockdir" 2>/dev/null || true
 }
 
 fm_meta_lock_path() {
