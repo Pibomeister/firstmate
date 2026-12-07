@@ -69,8 +69,9 @@
 # When config/board has the exact line dispatch-record=on, each send also
 # writes one dispatch record on the shared board, keyed by the order id
 # (bin/fm-dispatch-record.sh). A retry of the same open order replays that
-# record. ack and finish update it. Absent that key, or any other value,
-# send, ack, and finish are unchanged.
+# record. ack and finish update it. A parked finish leaves that record live
+# with parked=1; it never maps to board failed. Absent that key, or any
+# other value, send, ack, and finish are unchanged.
 #
 # IDEMPOTENCY. `send` of a body whose sha256 matches an open (pending or
 # acked) order of the same kind prints `replay <id>` and creates nothing, so a
@@ -710,7 +711,7 @@ cmd_finish() {
   if [ "$result" = "done" ]; then
     board_dispatch complete --dispatch-id "$id" --outcome "$outcome"
   else
-    board_dispatch fail --dispatch-id "$id" --outcome "parked: $outcome"
+    board_dispatch park --dispatch-id "$id" --outcome "parked: $outcome"
   fi
   printf '%s %s\n' "$result" "$id"
 }

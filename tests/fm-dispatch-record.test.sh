@@ -356,6 +356,20 @@ else:
 ' "$1"
 }
 
+parked_label() {
+  python3 -c 'import json,os,sys
+want=sys.argv[1]
+d=json.load(open(os.environ["BOARD_STUB_STORE"]))
+for m in d.get("messages", {}).values():
+  labels=m.get("labels") or {}
+  if labels.get("dispatch_id")==want:
+    print(labels.get("parked") or "")
+    break
+else:
+  sys.exit(1)
+' "$1"
+}
+
 inject_thread() {
   python3 - "$1" "$2" <<'PY'
 import json, os, sys
@@ -1225,7 +1239,49 @@ test_order_finish_parked_outcome_says_parked() {
     parked:*) ;;
     *) fail "parked finish must store parked in the board outcome: $out" ;;
   esac
+  out=$(show_field "$id" status)
+  case "$out" in
+    failed) fail "a parked finish must not store status=failed: $out" ;;
+    sent|acknowledged) ;;
+    *) fail "a parked finish must keep a live status: $out" ;;
+  esac
+  assert_equals "1" "$(BOARD_STUB_STORE=$STORE live_label "$id")" "a parked finish keeps live=1"
+  assert_equals "1" "$(BOARD_STUB_STORE=$STORE parked_label "$id")" "a parked finish stores parked=1"
   pass "a parked order finish stores parked in the board outcome"
+}
+
+test_parked_worker_is_not_stuck_and_a_later_send_supersedes_it() {
+  local out
+  new_home park-worker
+  mkdir -p "$TEST_HOME/data/t-ship"
+  printf 'brief\n' > "$TEST_HOME/data/t-ship/brief.md"
+  fm_touch_epoch "$T0" "$TEST_HOME/data/t-ship/brief.md"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default \
+    --artifact data/t-ship/brief.md >/dev/null
+  out=$(dr $((T0 + 1)) park --dispatch-id s1 --outcome "waiting on review")
+  assert_equals "parked s1" "$out" "park prints parked <id>"
+  assert_equals "sent" "$(show_field s1 status)" "park keeps status sent"
+  assert_equals "waiting on review" "$(show_field s1 outcome)" "park stores the outcome"
+  assert_equals "1" "$(BOARD_STUB_STORE=$STORE live_label s1)" "park keeps live=1"
+  assert_equals "1" "$(BOARD_STUB_STORE=$STORE parked_label s1)" "park stores parked=1"
+  out=$(dr $((T0 + 10800)) check)
+  case "$out" in
+    *STUCK*) fail "a parked record must not be STUCK: $out" ;;
+    *LIVE\ s1\ *) ;;
+    *) fail "a parked record must stay LIVE: $out" ;;
+  esac
+  out=$(dr $((T0 + 10801)) send --dispatch-id s2 --task t-ship --target worker \
+    --worker cursor --model default --artifact data/t-ship/brief.md)
+  case "$out" in
+    *'superseded s1'*$'\n'*'sent s2'*|*'sent s2'*$'\n'*'superseded s1'*) ;;
+    *) fail "a later send must supersede a parked worker record: $out" ;;
+  esac
+  assert_equals "superseded" "$(show_field s1 status)" "the parked record is superseded"
+  assert_equals "" "$(BOARD_STUB_STORE=$STORE live_label s1)" "supersede drops live on the parked record"
+  assert_equals "" "$(BOARD_STUB_STORE=$STORE parked_label s1)" "supersede drops parked on the parked record"
+  assert_equals "sent" "$(show_field s2 status)" "the new send is live"
+  assert_equals "1" "$(BOARD_STUB_STORE=$STORE live_label s2)" "the new send has live=1"
+  pass "a parked worker stays live, is not STUCK, and a later send supersedes it"
 }
 
 test_drop_timeout_does_not_abort_send_or_remaining_supersedes() {
@@ -1920,6 +1976,7 @@ fm_test_run \
   test_check_of_settled_history_reads_only_live_records \
   test_spaced_filename_counts_as_progress_and_failed_refresh_uses_local_mtime \
   test_order_finish_parked_outcome_says_parked \
+  test_parked_worker_is_not_stuck_and_a_later_send_supersedes_it \
   test_drop_timeout_does_not_abort_send_or_remaining_supersedes \
   test_drop_timeout_does_not_fail_a_completed_settle \
   test_retried_complete_drops_a_leftover_live_label \

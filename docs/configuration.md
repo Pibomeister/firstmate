@@ -3760,6 +3760,7 @@ Every board adapter reads `board` from that directory.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
 - `dispatch-stale-hours=` is optional and is a positive integer of 1-6 digits with no leading zeros.
   The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2).
+  A live record labeled `parked=1` is not stuck.
   Any file under `data/<id>/` counts as progress, including a name with space or `=`.
   Those names are not stored as the artifact pointer.
 - `dispatch-record=` is optional.
@@ -3800,6 +3801,7 @@ Teardown settles that record, including secondmate spawns, after releasing the t
 Homes without that key skip the write and keep the shared project lock through clone refresh, so existing `config/board` homes are unchanged.
 The hourly check needs a self-hosted board (`bin/fm-dispatch-record.sh` owns the page and label filters).
 Finish outcome text is posted to the shared board, so it must not hold secrets.
+A parked finish leaves that record live with a `parked=1` label; it never maps to board failed.
 
 **Capture and publish results**
 

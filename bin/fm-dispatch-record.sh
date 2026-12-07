@@ -8,6 +8,7 @@
 #   fm-dispatch-record.sh complete --dispatch-id <id> --outcome <text>
 #       [--tested-sha <sha>] [--check-result <result>] [--evidence <pointer>]
 #   fm-dispatch-record.sh fail --dispatch-id <id> --outcome <text>
+#   fm-dispatch-record.sh park --dispatch-id <id> --outcome <text>
 #   fm-dispatch-record.sh list [--task <task-id>] [--dispatch-id <id>]
 #   fm-dispatch-record.sh show <dispatch-id>
 #   fm-dispatch-record.sh check
@@ -19,7 +20,12 @@
 # home's producer scope_id (bin/fm-producer-identity-lib.sh): a write-once UUID,
 # not a host name or address. Replay, supersede, and settle match that origin.
 # The root message is the record and is edited in place for ack, complete, fail,
-# and supersede. A stale completion is a reply on that thread.
+# park, and supersede. A stale completion is a reply on that thread.
+# Parked never maps to status=failed. @vercel/board 0.56.1 thread commands
+# (post, edit, label, read) have no blocked or waiting state; waiting and
+# block exist only on `vb tasks`, which this adapter does not wrap. Park
+# therefore leaves the record live (status sent or acknowledged, live=1)
+# and sets parked=1.
 #
 # Lookup of one dispatch uses board labels (dispatch_id, origin). A worker
 # supersede lists live worker attempts for that origin and task_id the same way.
@@ -27,7 +33,8 @@
 # each page's older cursor. A previously seen older cursor ends paging.
 # check pages only live records: --label origin=$ORIGIN
 # plus --label live=1, which post sets and complete, fail, and supersede drop
-# via board label --unset live. Each page is parsed in one jq pass with no
+# via board label --unset live --unset parked. Park sets parked=1 and keeps
+# live=1. Each page is parsed in one jq pass with no
 # per-record shell subshells. Board order is newest activity last on each page;
 # list prints that order, not a re-sort. --before with a label filter needs a
 # self-hosted board; Vercel's hosted board rejects that combination.
@@ -41,7 +48,9 @@
 # exits 0: the new record is live. If the new post fails the old record
 # stays live; fail it with fm-dispatch-record.sh fail --dispatch-id <old>.
 # Captain orders share task_id captain and do not supersede each other.
-# complete and fail settle a dispatch whose own status is sent or acknowledged.
+# complete and fail settle a dispatch whose own status is sent or acknowledged,
+# including one that is parked. park requires the same live status, stores
+# outcome, and does not change status.
 # A settle edit that reports revision_conflict re-reads once and retries.
 # After that re-read, a status that is neither the wanted status nor
 # sent/acknowledged is a stale reply (exit 3), the same as a first load that
@@ -56,11 +65,14 @@
 #
 # list prints one DISPATCH line per this-origin record in board order. show
 # prints STATE then the record body. check prints one LIVE line per sent or
-# acknowledged this-origin record that still has live=1. Before judging STUCK
-# it refreshes each live worker record with the newest file under that worker's
-# data/<id>/ and that file's mtime, editing the thread only when that mtime is
-# newer than the stored artifact_at or stored is empty (--if-revision). A
-# live-labeled done, failed, or superseded row has live dropped during check.
+# acknowledged this-origin record that still has live=1. A live record labeled
+# parked=1 is not STUCK: a parked wait is a deliberate hold, not a silent
+# worker, and a STUCK wake would present that hold as a failure. Before judging
+# STUCK it refreshes each unparked live worker record with the newest file
+# under that worker's data/<id>/ and that file's mtime, editing the thread
+# only when that mtime is newer than the stored artifact_at or stored is empty
+# (--if-revision). A live-labeled done, failed, or superseded row has live
+# and parked dropped during check.
 # Any file under data/<id>/ counts as progress,
 # including a name with space or `=`; those names are not stored as the artifact
 # pointer. If that edit fails for a non-timeout reason, check logs the failure
@@ -133,6 +145,8 @@ CHANNEL=fm/dispatch
 RECORD_KIND='fm-dispatch v1'
 LIVE_LABEL=live
 LIVE_VALUE=1
+PARKED_LABEL=parked
+PARKED_VALUE=1
 BOARD_TIMEOUT=${FM_DISPATCH_BOARD_TIMEOUT:-8}
 PAGE_LIMIT=${FM_DISPATCH_PAGE_LIMIT:-50}
 STALE_HOURS=2
@@ -386,6 +400,7 @@ ingest_page() {
       (.message.id | tostring) as $id |
       (.message.revision // 0 | tostring) as $rev |
       (.message.labels.origin // "" | tostring) as $ol |
+      (.message.labels.parked // "" | tostring) as $pl |
       if ($id | numeric | not) or ($rev | numeric | not)
           or ($ol != "" and ($ol | valid_id | not)) then
         ["MALFORMED",
@@ -399,12 +414,12 @@ ingest_page() {
         else
           ["OK", $id, $rev, $ol, $p.origin, $p.dispatch, $p.task, $p.target,
            $p.worker, $p.model, $p.account, $p.status, $p.artifact, $p.artifact_at,
-           $p.tested_sha, $p.check_result, $p.evidence, $p.outcome, $p.related] | join("\u001f")
+           $p.tested_sha, $p.check_result, $p.evidence, $p.outcome, $p.related, $pl] | join("\u001f")
         end
       end
     end
   ') || fail "board channel read is not a threads document"
-  while IFS="$us" read -r kind id rev origin_label origin dispatch task target worker model account status artifact artifact_at tested_sha check_result evidence outcome related || [ -n "${kind:-}" ]; do
+  while IFS="$us" read -r kind id rev origin_label origin dispatch task target worker model account status artifact artifact_at tested_sha check_result evidence outcome related parked || [ -n "${kind:-}" ]; do
     [ -n "${kind:-}" ] || continue
     if [ "$kind" = INGEST_BAD ]; then
       fail "board channel read is not a threads document"
@@ -437,6 +452,7 @@ ingest_page() {
     THREAD_EVIDENCE+=("$evidence")
     THREAD_OUTCOME+=("$outcome")
     THREAD_RELATED+=("$related")
+    THREAD_PARKED+=("$parked")
   done <<< "$snippet"
 }
 
@@ -458,6 +474,7 @@ reset_threads() {
   THREAD_EVIDENCE=()
   THREAD_OUTCOME=()
   THREAD_RELATED=()
+  THREAD_PARKED=()
 }
 
 apply_thread() {  # <index>
@@ -477,6 +494,7 @@ apply_thread() {  # <index>
   P_EVIDENCE=${THREAD_EVIDENCE[$i]:--}
   P_OUTCOME=${THREAD_OUTCOME[$i]:--}
   P_RELATED=${THREAD_RELATED[$i]:--}
+  P_PARKED=${THREAD_PARKED[$i]:-}
   P_PROGRESS_EPOCH=
 }
 
@@ -572,10 +590,23 @@ edit_record() {  # <thread-id> [revision]
 # Timeout returns 124 so send and settle can keep going. Do not exit.
 drop_live_label() {  # <thread-id>
   local rc=0
-  board label "$1" --as "$BOARD_DEFAULT_PROFILE" --json --unset "$LIVE_LABEL" >/dev/null || rc=$?
+  board label "$1" --as "$BOARD_DEFAULT_PROFILE" --json \
+    --unset "$LIVE_LABEL" --unset "$PARKED_LABEL" >/dev/null || rc=$?
   [ "$rc" -eq 124 ] && return 124
   if [ "$rc" -ne 0 ]; then
     printf 'fm-dispatch-record: live label was not dropped on thread %s\n' "$1" >&2
+    return "$rc"
+  fi
+  return 0
+}
+
+set_parked_label() {  # <thread-id>
+  local rc=0
+  board label "$1" --as "$BOARD_DEFAULT_PROFILE" --json \
+    "${PARKED_LABEL}=${PARKED_VALUE}" >/dev/null || rc=$?
+  [ "$rc" -eq 124 ] && return 124
+  if [ "$rc" -ne 0 ]; then
+    printf 'fm-dispatch-record: parked label was not set on thread %s\n' "$1" >&2
     return "$rc"
   fi
   return 0
@@ -687,6 +718,32 @@ cmd_ack() {
   [ "$rc" -eq 124 ] && exit 124
   [ "$rc" -eq 0 ] || fail "board edit failed"
   printf 'acknowledged %s\n' "$dispatch"
+}
+
+cmd_park() {
+  local dispatch='' outcome='' rc=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --dispatch-id) [ -n "${2-}" ] || usage_die "--dispatch-id needs a value"; dispatch=$2; shift 2 ;;
+      --outcome) [ -n "${2-}" ] || usage_die "--outcome needs a value"; outcome=$2; shift 2 ;;
+      *) usage_die "unknown flag: $1" ;;
+    esac
+  done
+  valid_id "$dispatch" || usage_die "dispatch id must match [A-Za-z0-9._~-]{1,64}"
+  [ -n "$outcome" ] || usage_die "--outcome is required"
+  load_one "$dispatch"
+  case "$P_STATUS" in
+    sent|acknowledged) ;;
+    *) fail "dispatch $dispatch is $P_STATUS and cannot be parked" ;;
+  esac
+  P_OUTCOME=$(fold_field "$outcome" | truncate_utf8_bytes 200)
+  edit_record "${THREAD_IDS[$LOADED_IDX]}" "${THREAD_REVS[$LOADED_IDX]}" || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
+  [ "$rc" -eq 0 ] || fail "board edit failed"
+  set_parked_label "${THREAD_IDS[$LOADED_IDX]}" || rc=$?
+  [ "$rc" -eq 124 ] && exit 124
+  [ "$rc" -eq 0 ] || fail "board label failed"
+  printf 'parked %s\n' "$dispatch"
 }
 
 # Stale completion of a dispatch that is not sent/acknowledged: reply, exit 3.
@@ -896,10 +953,14 @@ cmd_check() {
     if [ "$P_ORIGIN" = "$ORIGIN" ]; then
       case "$P_STATUS" in
         sent|acknowledged)
-          refresh_live_worker_artifact "$i"
-          print_dispatch_line LIVE
-          if [ -z "${P_PROGRESS_EPOCH:-}" ] || [ $((now - P_PROGRESS_EPOCH)) -ge "$stale_secs" ]; then
-            print_dispatch_line STUCK
+          if [ "${P_PARKED:-}" = "$PARKED_VALUE" ]; then
+            print_dispatch_line LIVE
+          else
+            refresh_live_worker_artifact "$i"
+            print_dispatch_line LIVE
+            if [ -z "${P_PROGRESS_EPOCH:-}" ] || [ $((now - P_PROGRESS_EPOCH)) -ge "$stale_secs" ]; then
+              print_dispatch_line STUCK
+            fi
           fi
           ;;
         done|failed|superseded)
@@ -917,6 +978,7 @@ case "${1-}" in
   ack) shift; cmd_ack "$@" ;;
   complete) shift; settle "done" "$@" ;;
   fail) shift; settle failed "$@" ;;
+  park) shift; cmd_park "$@" ;;
   list) shift; cmd_list "$@" ;;
   show) shift; cmd_show "$@" ;;
   check) shift; [ "$#" -eq 0 ] || usage_die "check takes no arguments"; cmd_check ;;
