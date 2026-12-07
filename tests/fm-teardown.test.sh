@@ -6259,6 +6259,45 @@ test_status_archive_opt_in() {
   pass "status archival is opt-in and preserves the complete log"
 }
 
+test_teardown_keeps_task_records_outside_supervision() {
+  local case_dir rc entry state_line
+  case_dir=$(make_case task-records-kept)
+  write_meta "$case_dir" local-only ship
+  printf 'done [at=1795502000]: committed on the branch\n' > "$case_dir/state/task-x1.status"
+  mkdir -p "$case_dir/state/task-x1.inbox/handled"
+  printf 'schema=fm-task-inbox.v1\nat=2026-11-24T06:25:00Z\n--\nsteer\n' > "$case_dir/state/task-x1.inbox/handled/001.msg"
+  cp "$case_dir/state/task-x1.meta" "$case_dir/expected-meta"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "teardown with kept records: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "live meta survived teardown"
+  assert_absent "$case_dir/state/task-x1.status" "live status survived teardown"
+  assert_absent "$case_dir/state/task-x1.inbox" "live inbox survived teardown"
+  entry=$(find "$case_dir/state/task-records" -mindepth 1 -maxdepth 1 -type d -name 'task-x1.*')
+  [ -n "$entry" ] || fail "teardown kept no task records"
+  cmp -s "$case_dir/expected-meta" "$entry/task-x1.meta" || fail "kept meta differs from the live one"
+  assert_grep 'committed on the branch' "$entry/task-x1.status" "kept status lost its history"
+  assert_present "$entry/task-x1.inbox/handled/001.msg" "kept inbox lost a steer"
+  state_line=$(FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_CREW_STATE_NO_FORGE=1 \
+    "$ROOT/bin/fm-crew-state.sh" task-x1 2>&1 || true)
+  assert_contains "$state_line" "no metadata for task-x1" "current-state read treated kept records as a live task"
+  pass "teardown keeps a copy of the task records that current-state reads ignore"
+}
+
+test_teardown_continues_when_task_records_cannot_be_kept() {
+  local case_dir rc
+  case_dir=$(make_case task-records-unsafe)
+  write_meta "$case_dir" local-only ship
+  printf 'done: complete\n' > "$case_dir/state/task-x1.status"
+  printf 'not a directory\n' > "$case_dir/state/task-records"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "teardown with an unusable record archive"
+  assert_grep "could not keep task-x1's task records" "$case_dir/stderr" "the lost copy was not reported"
+  assert_absent "$case_dir/state/task-x1.meta" "live meta survived teardown"
+  pass "a failed record copy warns and cleanup still completes"
+}
+
 test_record_export_config_absent_never_reads_the_exporter() {
   local case_dir rc=0
   case_dir=$(make_case record-export-off)
@@ -6830,6 +6869,8 @@ test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved
 test_status_archive_opt_in
+test_teardown_keeps_task_records_outside_supervision
+test_teardown_continues_when_task_records_cannot_be_kept
 test_record_export_config_absent_never_reads_the_exporter
 test_record_export_unopted_symlinked_config_does_not_block_teardown
 test_record_export_archives_before_teardown_or_preserves_sources_on_failure

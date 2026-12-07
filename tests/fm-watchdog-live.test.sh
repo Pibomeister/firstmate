@@ -66,8 +66,11 @@ T=$("$REAL_TMUX" -L "$SOCKET" list-panes -t wd -F '#{pane_id}' | head -n 1)
 PANE_PID=$("$REAL_TMUX" -L "$SOCKET" list-panes -t wd -F '#{pane_pid}' | head -n 1)
 printf '%s\n' "$PANE_PID" > "$H/state/.lock"
 printf '%s\n' "$SID" > "$H/state/.lock-session"
-jq -n --arg t "$T" --arg s "$SID" --argjson e "$(date +%s)" \
-  '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s}}}' \
+# The writer block is what bin/fm-heartbeat.sh publishes from inside the lock
+# owner's session; the watchdog reads the primary terminal only from a heartbeat
+# that proves its writer is that owner.
+jq -n --arg t "$T" --arg s "$SID" --argjson e "$(date +%s)" --argjson p "$PANE_PID" \
+  '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
   > "$H/state/heartbeat.json"
 printf 'mode=act\nmodels=\ncouncil-seats=\nkey-settle-secs=1\nquota-guard=off\n' > "$H/config/watchdog"
 

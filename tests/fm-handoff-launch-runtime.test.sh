@@ -64,17 +64,34 @@ EOF2
 cat > "$FAKEBIN/orca" <<'EOF2'
 #!/usr/bin/env bash
 set -eu
-[ "$1 $2" = 'agent launch' ] || exit 91
-shift 2
-printf '%s\n' "$@" > "$FM_HOME/state/argv"
-agent=''
-while [ $# -gt 0 ]; do
-  case "$1" in --agent) agent=$2; shift 2 ;; --json) shift ;; *) shift 2 ;; esac
-done
-echo 1 > "$FM_HOME/state/attempts"
-ORCA_TERMINAL_HANDLE=term_lab_1 "$agent" "$FM_HOME/successor.sh" >/dev/null 2>&1 &
-echo "$!" >> "$FM_TEST_PIDS"
-printf '{"outcome":{"kind":"terminal","terminal":{"handle":"term_lab_1"}}}\n'
+case "$1 $2" in
+  'agent launch')
+    shift 2
+    printf '%s\n' "$@" > "$FM_HOME/state/argv"
+    agent=''
+    while [ $# -gt 0 ]; do
+      case "$1" in --agent) agent=$2; shift 2 ;; --json) shift ;; *) shift 2 ;; esac
+    done
+    echo 1 > "$FM_HOME/state/attempts"
+    CODEX_THREAD_ID=runtime-successor CODEX_SESSION_ID=runtime-successor \
+      ORCA_TERMINAL_HANDLE=term_lab_1 "$agent" "$FM_HOME/successor.sh" >/dev/null 2>&1 &
+    successor=$!
+    printf '%s\n' "$successor" > "$FM_HOME/state/orca-successor.pid"
+    printf '%s\n' "$successor" >> "$FM_TEST_PIDS"
+    printf '{"ok":true,"result":{"outcome":{"kind":"terminal","handle":"term_lab_1"}}}\n'
+    ;;
+  'terminal show')
+    [ "${4:-}" = term_lab_1 ] || exit 91
+    jq -n --arg home "$FM_HOME" \
+      '{ok:true,result:{terminal:{handle:"term_lab_1",ptyId:"runtime-pty",incarnationId:"runtime-incarnation",
+        worktreePath:$home,executionHostId:"local",agentIdentity:"codex",connected:true,writable:true}}}'
+    ;;
+  'diagnostics memory')
+    jq -n --argjson pid "$(cat "$FM_HOME/state/orca-successor.pid")" \
+      '{ok:true,result:{worktrees:[{sessions:[{sessionId:"runtime-pty",pid:$pid}]}]}}'
+    ;;
+  *) exit 91 ;;
+esac
 EOF2
 chmod +x "$FAKEBIN/auth" "$FAKEBIN/quota-axi" "$FAKEBIN/tmux" "$FAKEBIN/orca"
 cat > "$LAB/successor.sh" <<'EOF2'
@@ -134,7 +151,7 @@ run_case() {
   [ -f "$LAB/rc" ] || fail "launcher did not finish: $(cat "$LAB/launch.err" 2>/dev/null)"
 }
 assert_transferred_to() { # <harness> <label>
-  [ "$(cat "$LAB/rc")" = 0 ] || fail "$2: handoff must complete: $(cat "$LAB/launch.err") $(cat "$LAB/ack.out" 2>/dev/null)"
+  [ "$(cat "$LAB/rc")" = 0 ] || fail "$2: handoff must complete: $(cat "$LAB/launch.err") $(cat "$LAB/launch.out") $(cat "$LAB/ack.out" 2>/dev/null)"
   local pid
   pid=$(cat "$LAB/state/.lock")
   [ "$pid" != "$(cat "$LAB/pred.pid")" ] || fail "$2: the lock did not move"
@@ -193,6 +210,7 @@ rm -f "$QUOTA/codex.json"
 run_case orca --harness codex --model gpt-5.5
 assert_transferred_to codex 'orca codex successor'
 argv_is 'orca codex successor' --agent codex --worktree "path:$LAB" --surface terminal --model gpt-5.5 --prompt PROMPT --json
+assert_contains "$(cat "$LAB/state/.lock-session")" 'terminal=term_lab_1' 'the verified Orca endpoint is published with the transferred lock'
 assert_contains "$(cat "$LAB/state/.handoff-successor")" 'verdict=unknown why=no_valid_codex_snapshot' 'unmeasured quota is disclosed in the record'
 pass 'codex on orca: argv agent launch, unmeasured quota disclosed and not blocking'
 

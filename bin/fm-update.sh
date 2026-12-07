@@ -35,8 +35,11 @@
 # A tracked-files update never touches the gitignored operational
 # dirs (data/, state/, config/, projects/, .no-mistakes/), so a secondmate's
 # in-flight work is never disrupted. Worktrees of this repo share one object
-# store, so a single fetch refreshes them all; standalone-clone homes are
-# fetched on their own. Secondmate homes are leased at a detached HEAD on the
+# store, so a single fetch refreshes them all; local standalone-clone homes
+# tracking the same repository (or with no origin remote) reuse the primary's
+# freshly fetched origin target locally without a second network fetch, while
+# standalone clones pointing at a different origin still fetch their own remote.
+# Secondmate homes are leased at a detached HEAD on the
 # default branch, so a fast-forward there advances HEAD only and never touches
 # any other worktree's checkout or the shared `main` branch.
 #
@@ -254,9 +257,12 @@ fm_ff_after_secondmate_settled() {  # <id> <home> <window> <status> <instr>
   claim_settled_secondmate "$1"
 }
 
-# The local secondmate target: origin by default, or the primary's resulting
-# default-branch commit under a configured self-update source (see header).
+# The local secondmate target: origin by default (reusing the primary's freshly
+# fetched origin target locally for standalone clones via FF_IMPORT_FROM), or
+# the primary's resulting default-branch commit under a configured self-update
+# source (see header).
 secondmate_base=origin
+FF_IMPORT_FROM="$FM_ROOT"
 if [ -n "$SELF_UPDATE_REMOTE" ]; then
   if secondmate_base=$(primary_head_commit "$FM_ROOT"); then
     FF_IMPORT_FROM="$FM_ROOT"

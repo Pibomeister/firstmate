@@ -226,6 +226,40 @@ test_agy_composer_reads_its_own_prompt_row_and_idle_footer() {
   pass "fm-composer-lib: the agy composer reads empty, pending, and unknown exactly"
 }
 
+test_agy_composer_solarized_blue_glyph_and_auto_mode_placeholder() {
+  # Sanitized AGY 1.5.22 Herdr Solarized rows (2026-12-02): Solarized Blue
+  # prompt glyph, base01 placeholder/footer, optional rewind hint. No
+  # transcript rows from the live captures are reproduced.
+  local esc rule blue idle_footer busy_footer rewind empty_row auto_row typed_row screen out agy_idle
+  esc=$(printf '\033')
+  rule=$(printf '%.0s─' $(seq 1 54))
+  blue="${esc}[38;2;38;139;210m"
+  agy_idle=$(printf 'agy\tidle')
+  idle_footer="${esc}[0m${esc}[38;2;101;123;131m? for shortcuts${esc}[0m           ${esc}[0m${esc}[38;2;203;75;22mauto${esc}[0m${esc}[38;2;101;123;131m · Gemini 4 Neon · xhigh${esc}[0m"
+  busy_footer="${esc}[0m${esc}[38;2;101;123;131mesc to cancel${esc}[0m"
+  rewind="${esc}[0m${esc}[38;2;101;123;131m  press esc again to rewind${esc}[0m"
+  empty_row="${esc}[0m${blue}>${esc}[0m"
+  auto_row="${esc}[0m${blue}>${esc}[0m ${esc}[0m${esc}[38;2;101;123;131mAuto mode: edits & safe commands auto-approved (...${esc}[0m"
+  typed_row="${esc}[0m${blue}>${esc}[0m fix the login bug"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$idle_footer")
+  out=$(fm_composer_classify_screen "$AGY_CAPS_HERDR" "$screen" '' "$agy_idle")
+  [ "$out" = empty ] || fail "a Solarized Blue empty agy prompt must read empty, got '$out'"
+  out=$(fm_composer_classify_screen $'styled=0\ncursor=0\nidentity=1' "$screen" '' "$agy_idle")
+  [ "$out" = empty ] || fail "a Solarized Blue empty agy prompt must read empty unstyled, got '$out'"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$auto_row" "$rule" "$rewind" "$idle_footer")
+  out=$(fm_composer_classify_screen "$AGY_CAPS_HERDR" "$screen" '' "$agy_idle")
+  [ "$out" = empty ] || fail "an agy auto-mode placeholder with rewind hint must read empty, got '$out'"
+  out=$(fm_composer_classify_screen $'styled=0\ncursor=0\nidentity=1' "$screen" '' "$agy_idle")
+  [ "$out" = empty ] || fail "an agy auto-mode placeholder must read empty unstyled, got '$out'"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$typed_row" "$rule" "$idle_footer")
+  out=$(fm_composer_classify_screen "$AGY_CAPS_HERDR" "$screen" '' "$agy_idle")
+  [ "$out" = pending ] || fail "typed text after a Solarized Blue agy glyph must read pending, got '$out'"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$busy_footer")
+  out=$(fm_composer_classify_screen "$AGY_CAPS_HERDR" "$screen" '' "$agy_idle")
+  [ "$out" = unknown ] || fail "a busy agy footer must stay unknown, got '$out'"
+  pass "fm-composer-lib: the agy Solarized glyph and auto-mode placeholder read empty, typed stays pending"
+}
+
 test_agy_tmux_identity_names_the_agy_process() {
   local dir fakebin out
   dir="$TMP_ROOT/agy-identity"; mkdir -p "$dir"
@@ -2014,6 +2048,7 @@ test_agy_control_mechanics_are_the_verified_ones
 test_agy_busy_tail_needs_the_pinned_status_row
 test_agy_busy_signatures_are_harness_scoped
 test_agy_composer_reads_its_own_prompt_row_and_idle_footer
+test_agy_composer_solarized_blue_glyph_and_auto_mode_placeholder
 test_agy_tmux_identity_names_the_agy_process
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out
 test_agy_tmux_names_the_native_binary_an_agent
