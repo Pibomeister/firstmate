@@ -7310,9 +7310,16 @@ droid_trust_dialog_is_affirmative() { # <plain-pane-capture>
   printf '%s\n' "$1" | grep -Eq '^[[:space:]]*>[[:space:]]*1[.] Trust this folder[[:space:]]*$'
 }
 
+# Each viewport read defaults to 12s on Orca and 5s otherwise.
+# FM_DROID_CAPTURE_TIMEOUT overrides this with a decimal integer starting at 1-9;
+# unset, empty, zero-prefixed, or non-digit values use the backend default.
 droid_capture_visible() {
-  local bound=${FM_DROID_CAPTURE_TIMEOUT:-5}
-  case "$bound" in ''|*[!0-9]*|0*) bound=5 ;; esac
+  local default_bound=5 bound
+  # Orca's --screen read can fall back to an up-to-8s provider visible snapshot
+  # wait before it renders a fresh frame, so its default bound covers that.
+  [ "$BACKEND" != orca ] || default_bound=12
+  bound=${FM_DROID_CAPTURE_TIMEOUT:-$default_bound}
+  case "$bound" in ''|*[!0-9]*|0*) bound=$default_bound ;; esac
   (
     export FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME FM_STATE_OVERRIDE="$STATE_REAL" FM_CONFIG_OVERRIDE="$CONFIG"
     export FM_DROID_TRUST_PROBE_DIR
