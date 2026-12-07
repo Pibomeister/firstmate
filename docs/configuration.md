@@ -4292,6 +4292,7 @@ FM_FLEET_LEDGER_HEARTBEAT_SECS=300   # minimum seconds between screen-progress h
 FM_LIVE_STATUS_REFRESH_SECS=60   # longest interval between rewrites of an unchanged state/<id>.live.json while the watcher watches that task; zero or invalid values use 60
 FM_HUNG_LADDER_SAMPLE_SECS=60   # seconds between hung-worker ladder observations of one task when config/hung-ladder exists; zero or invalid values use 60
 FM_HUNG_LADDER_BUDGET=30   # seconds one hung-worker ladder observation may run before the watcher skips it for that pass; zero or invalid values use 30
+FM_DISPATCH_RECORD_CHECK_BUDGET=15   # seconds the watcher's hourly dispatch-record check may run before it is treated as a failed check; zero or invalid values use 15
 FM_WORKTREE_CLEANUP=1   # set to 0 to skip the watcher's linked-worktree cleanup pass; bin/fm-worktree-cleanup.sh owns the pass
 FM_PENDING_REPLY_SEND_BUDGET=120   # seconds the watcher's pending-reply recovery send may run; a send stopped at the bound is reconciled as delivery unknown, never failed; zero or invalid values use 120
 FM_PENDING_REPLY_OBSERVE_BUDGET=20   # seconds the watcher's busy-or-idle read of a pending-reply target pane may run; a read that does not finish counts as unknown for that cycle

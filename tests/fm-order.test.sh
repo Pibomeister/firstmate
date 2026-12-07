@@ -698,6 +698,18 @@ SH
   : > "$2"
 }
 
+order_store_has_dispatch() {  # <store> <dispatch_id>
+  python3 -c '
+import json, sys
+store, want = sys.argv[1], sys.argv[2]
+d = json.load(open(store))
+for m in d.get("messages", {}).values():
+    if (m.get("labels") or {}).get("dispatch_id") == want:
+        sys.exit(0)
+sys.exit(1)
+' "$1" "$2"
+}
+
 test_order_send_without_dispatch_record_on_does_not_call_the_board() {
   local home stub log store out
   home=$(make_home order-board-off)
@@ -717,7 +729,7 @@ test_order_send_without_dispatch_record_on_does_not_call_the_board() {
 }
 
 test_order_send_with_dispatch_record_on_writes_a_board_record() {
-  local home stub log store out
+  local home stub log store out id
   home=$(make_home order-board-on)
   printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
     > "$home/state/producer-identity.json"
@@ -730,12 +742,15 @@ test_order_send_with_dispatch_record_on_writes_a_board_record() {
   out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
     run_order "$home" send --from bot "nightly: publish the report")
   case "$out" in *'queued '*) ;; *) fail "send with dispatch-record=on must queue: $out" ;; esac
-  grep -q 'post' "$log" || fail "dispatch-record=on did not post a board record: $(cat "$log")"
+  id=$(printf '%s\n' "$out" | sed -n 's/^queued //p')
+  [ -n "$id" ] || fail "send did not print a queued id: $out"
+  order_store_has_dispatch "$store" "$id" \
+    || fail "stub store has no record with dispatch_id=$id: $(cat "$store")"
   pass "an order send with dispatch-record=on writes a board record"
 }
 
 test_order_send_writes_a_board_record_when_wake_append_fails() {
-  local home stub log store out rc=0
+  local home stub log store out rc=0 id
   home=$(make_home order-board-wake-fail)
   printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
     > "$home/state/producer-identity.json"
@@ -749,7 +764,10 @@ test_order_send_writes_a_board_record_when_wake_append_fails() {
   out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
     run_order "$home" send --from bot "nightly: publish the report" 2>&1) || rc=$?
   assert_equals 3 "$rc" "a send whose wake cannot be appended still exits 3"
-  grep -q 'post' "$log" || fail "exit 3 skipped the board record: $(cat "$log")"
+  id=$(printf '%s\n' "$out" | sed -n 's/^queued //p')
+  [ -n "$id" ] || fail "exit 3 send did not print a queued id: $out"
+  order_store_has_dispatch "$store" "$id" \
+    || fail "exit 3 skipped the board record for $id: $(cat "$store")"
   pass "an order send that exits 3 still writes a board record"
 }
 

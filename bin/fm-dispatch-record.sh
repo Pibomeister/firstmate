@@ -37,10 +37,10 @@
 # A worker send for a task that already has a live worker attempt (status sent
 # or acknowledged) with a different dispatch_id posts the new thread first,
 # then edits the old one to superseded. If that edit fails it prints
-# `partial sent <new> superseded-failed <old>` and exits 0: the new record is
-# live. If the new post fails the old record stays live; fail it with
-# fm-dispatch-record.sh fail --dispatch-id <old>. Captain orders share task_id
-# captain and do not supersede each other.
+# `partial sent <new> superseded-failed <old>` on stdout and stderr and
+# exits 0: the new record is live. If the new post fails the old record
+# stays live; fail it with fm-dispatch-record.sh fail --dispatch-id <old>.
+# Captain orders share task_id captain and do not supersede each other.
 # complete and fail settle a dispatch whose own status is sent or acknowledged.
 # A settle edit that reports revision_conflict re-reads once and retries.
 # After that re-read, a status that is neither the wanted status nor
@@ -80,8 +80,10 @@
 # and not only dots. Thread id and revision are 1-18 digits, end to end.
 # Any other spelling is malformed. A malformed row with no numeric thread
 # id warns as thread unknown. worker, model, account, and artifact reject
-# space, `=`, and control characters; empty after stripping is refused. On
-# read, worker, model, account, related, and outcome are capped at 200
+# ASCII whitespace, `=`, and control characters; empty after stripping is
+# refused. Write and read use the same ASCII class (space, tab, CR, LF,
+# VT, FF). On read, worker, model, account, artifact, tested_sha,
+# check_result, evidence, related, and outcome are capped at 200
 # characters, and artifact_at is `-` or `YYYY-MM-DDTHH:MM:SSZ`.
 # complete/fail store at most 200 UTF-8 bytes of outcome, tested_sha,
 # check_result, and evidence, cut on a codepoint boundary. Evidence with
@@ -167,9 +169,10 @@ fold_field() {
   printf '%s' "$v"
 }
 
-# token_field: worker, model, account, or artifact. No spaces, '=', or
-# control characters. Empty after stripping is refused, including when
-# the input was only control characters. Does not map empty to `-`.
+# token_field: worker, model, account, or artifact. No ASCII whitespace,
+# '=', or control characters. Empty after stripping is refused, including
+# when the input was only control characters. Does not map empty to `-`.
+# Unicode spaces are not ASCII whitespace; jq token uses the same class.
 token_field() {
   local v
   v=$(printf '%s' "${1-}" | LC_ALL=C tr -d '\000-\010\013-\037\177')
@@ -329,7 +332,7 @@ ingest_page() {
     def ts:
       . == "-" or test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z");
     def token:
-      . == "-" or (length > 0 and (test("[[:space:]=]") | not));
+      . == "-" or (length > 0 and (test("[ \\t\\n\\v\\f\\r=]") | not));
     def parse:
       (split("\n") | map(strip)) as $lines
       | if ($lines | length) == 0 or $lines[0] != $kind then
@@ -366,11 +369,11 @@ ingest_page() {
                 model: ($m | cap),
                 account: ($a | cap),
                 status: $f.status,
-                artifact: $art,
+                artifact: ($art | cap),
                 artifact_at: $at,
-                tested_sha: ($f.tested_sha // "-" | clean),
-                check_result: ($f.check_result // "-" | clean),
-                evidence: ($f.evidence // "-" | clean),
+                tested_sha: ($f.tested_sha // "-" | clean | cap),
+                check_result: ($f.check_result // "-" | clean | cap),
+                evidence: ($f.evidence // "-" | clean | cap),
                 outcome: ($f.outcome // "-" | clean | cap),
                 related: ($f.related // "-" | clean | cap)
               }
@@ -647,6 +650,7 @@ cmd_send() {
     touch_artifact_time
     if ! edit_record "${THREAD_IDS[$old_idx]}" "${THREAD_REVS[$old_idx]}"; then
       printf 'partial sent %s superseded-failed %s\n' "$dispatch" "$old_id"
+      printf 'partial sent %s superseded-failed %s\n' "$dispatch" "$old_id" >&2
       return 0
     fi
     drop_live_label "${THREAD_IDS[$old_idx]}" || true

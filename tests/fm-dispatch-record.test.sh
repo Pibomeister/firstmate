@@ -781,9 +781,11 @@ test_revision_conflict_on_supersede_ack_and_settle() {
   local out rc
   new_home rev
   dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
-  out=$(BOARD_STUB_REV_CONFLICT=1 dr $((T0 + 1)) send --dispatch-id s2 --task t-ship --target worker --worker cursor --model default) \
+  out=$(BOARD_STUB_REV_CONFLICT=1 dr $((T0 + 1)) send --dispatch-id s2 --task t-ship --target worker --worker cursor --model default 2>"$TEST_HOME/partial.err") \
     || fail "a supersede post must still succeed when the old edit conflicts"
   assert_equals "partial sent s2 superseded-failed s1" "$out" "supersede reports a partial result"
+  grep -Fxq 'partial sent s2 superseded-failed s1' "$TEST_HOME/partial.err" \
+    || fail "partial sent must also go to stderr: $(cat "$TEST_HOME/partial.err")"
   out=$(dr "$T0" list)
   case "$out" in
     *"DISPATCH s1 "*"status=sent"*"DISPATCH s2 "*"status=sent"*|*"DISPATCH s2 "*"status=sent"*"DISPATCH s1 "*"status=sent"*) ;;
@@ -1773,7 +1775,7 @@ test_evidence_with_space_does_not_clear_artifact() {
 }
 
 test_control_characters_do_not_make_a_record_unreadable() {
-  local out rc
+  local out rc ev
   new_home ctrl-chars
   dr "$T0" send --dispatch-id s1 --task t1 --target worker --worker cursor --model default \
     --artifact data/t1/brief.md >/dev/null \
@@ -1788,12 +1790,45 @@ test_control_characters_do_not_make_a_record_unreadable() {
   [ "$rc" -eq 0 ] || fail "show must still work after control-only evidence: $out"
   assert_equals "data/t1/brief.md" "$(show_field s1 artifact)" \
     "control-only evidence must not replace the stored artifact"
+  ev=$(show_field s1 evidence)
+  [ -z "$ev" ] || [ "$ev" = "-" ] || fail "control-only evidence must store empty or -, got: $ev"
   out=$(dr "$T0" send --dispatch-id s2 --task t2 --target worker --worker cursor --model default \
     --artifact $'\x01' 2>&1); rc=$?
   [ "$rc" -ne 0 ] || fail "send of a control-only artifact must be refused: $out"
   out=$(dr "$T0" show s2 2>&1); rc=$?
   [ "$rc" -ne 0 ] || fail "a refused control-only artifact must not leave a showable record: $out"
   pass "control characters do not make a record unreadable"
+}
+
+test_narrow_nbsp_filename_does_not_make_a_record_unreadable() {
+  local out rc shot
+  new_home nnbsp
+  mkdir -p "$TEST_HOME/data/t1"
+  printf 'brief\n' > "$TEST_HOME/data/t1/brief.md"
+  fm_touch_epoch "$T0" "$TEST_HOME/data/t1/brief.md"
+  dr "$T0" send --dispatch-id s1 --task t1 --target worker --worker cursor --model default \
+    --artifact data/t1/brief.md >/dev/null \
+    || fail "send of a readable artifact failed"
+  shot=$(python3 -c 'import sys; sys.stdout.buffer.write("Shot\u202f2.png".encode())')
+  printf 'shot\n' > "$TEST_HOME/data/t1/$shot"
+  fm_touch_epoch "$((T0 + 60))" "$TEST_HOME/data/t1/$shot"
+  out=$(dr $((T0 + 60)) check 2>&1); rc=$?
+  [ "$rc" -eq 0 ] || fail "check after a U+202F filename failed: $out"
+  case "$out" in
+    *malformed*) fail "U+202F filename made the record unreadable: $out" ;;
+    *LIVE\ s1\ *) ;;
+    *) fail "check must still list the live record: $out" ;;
+  esac
+  out=$(dr "$T0" show s1 2>&1); rc=$?
+  [ "$rc" -eq 0 ] || fail "show after a U+202F filename failed: $out"
+  out=$(dr $((T0 + 61)) send --dispatch-id s2 --task t1 --target worker --worker cursor --model default \
+    --artifact data/t1/brief.md 2>&1); rc=$?
+  [ "$rc" -eq 0 ] || fail "second send after a U+202F filename failed: $out"
+  case "$out" in
+    *sent\ s2*) ;;
+    *) fail "second send must still succeed: $out" ;;
+  esac
+  pass "a U+202F filename under data/<id>/ does not make a record unreadable"
 }
 
 test_term_int_hup_on_a_hanging_check_remove_temp_files() {
@@ -1902,4 +1937,5 @@ fm_test_run \
   test_dot_task_id_does_not_walk_the_home \
   test_evidence_with_space_does_not_clear_artifact \
   test_control_characters_do_not_make_a_record_unreadable \
+  test_narrow_nbsp_filename_does_not_make_a_record_unreadable \
   test_term_int_hup_on_a_hanging_check_remove_temp_files
