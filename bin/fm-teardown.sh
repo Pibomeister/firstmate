@@ -5,6 +5,9 @@
 # scout tasks before reporting success (a secondmate teardown transitions none,
 # since secondmates are not backlog items), then refresh/prune the project's
 # clone for PR-based ship tasks.
+# A task with no task record but a lane-preflight reservation
+# (state/<id>.lane-reserve) is a held lane that never launched: teardown only
+# releases that reservation (bin/fm-lane-preflight-lib.sh fm_lane_release).
 # An endpoint whose close could not do its job REFUSES before any record naming
 # it is removed: those records are the only thing that names what survived, so
 # reporting such a close as a completed cleanup strands the endpoint instead of
@@ -648,6 +651,8 @@ CONTROL_LOCK="$STATE/.control-$ID.lock"
 CONTROL_LOCK_HELD=0
 FAILOVER_LOCK=
 FAILOVER_LOCK_HELD=0
+SPAWN_TASK_LOCK=
+SPAWN_TASK_LOCK_HELD=0
 SM_LIVENESS_LOCK=
 META_LOCK=
 META_LOCK_HELD=0
@@ -685,6 +690,10 @@ teardown_release_locks() {
   if [ -n "${SM_LIVENESS_LOCK:-}" ]; then
     fm_lock_release "$SM_LIVENESS_LOCK" || true
     SM_LIVENESS_LOCK=
+  fi
+  if [ "$SPAWN_TASK_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$SPAWN_TASK_LOCK" || true
+    SPAWN_TASK_LOCK_HELD=0
   fi
   if [ "$FAILOVER_LOCK_HELD" = 1 ]; then
     fm_lock_release "$FAILOVER_LOCK" || true
@@ -740,6 +749,31 @@ FAILOVER_LOCK_HELD=1
 # down a worktree (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
 FM_LOCK_LOG_PREFIX=teardown
+
+# A lane the preflight held never got a task record; its cleanup is releasing
+# the reservation (bin/fm-lane-preflight-lib.sh fm_lane_release). Refuse when
+# the caller asked for a specific launched spawn_gen, and serialize with
+# fm-spawn.sh's per-task lock before re-checking for a live task record.
+if [ "$EXPECT_SPAWN_GEN_GIVEN" != 1 ] && [ ! -e "$META" ] && [ ! -L "$META" ] &&
+  [ ! -e "$STATE/$ID.backlog-close" ] && [ ! -L "$STATE/$ID.backlog-close" ] &&
+  [ -e "$STATE/$ID.lane-reserve" ]; then
+  SPAWN_TASK_LOCK="$STATE/.spawn-$ID.lock"
+  fm_lock_try_acquire "$SPAWN_TASK_LOCK" || {
+    echo "error: a spawn is already running for task $ID; nothing was changed" >&2
+    exit 1
+  }
+  SPAWN_TASK_LOCK_HELD=1
+  if [ ! -e "$META" ] && [ ! -L "$META" ] &&
+    [ ! -e "$STATE/$ID.backlog-close" ] && [ ! -L "$STATE/$ID.backlog-close" ] &&
+    [ -e "$STATE/$ID.lane-reserve" ]; then
+    # shellcheck source=bin/fm-lane-preflight-lib.sh
+    . "$SCRIPT_DIR/fm-lane-preflight-lib.sh"
+    fm_lane_release "$ID" "$STATE"
+    exit $?
+  fi
+  fm_lock_release "$SPAWN_TASK_LOCK" || true
+  SPAWN_TASK_LOCK_HELD=0
+fi
 
 fm_backlog_record_present "$META" "task record" "$STATE" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
@@ -4398,7 +4432,8 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
   "$STATE/.crew-relaunch-$ID" "$STATE/.crew-stopped-$ID" "$STATE/$ID.agent-exit" \
   "$STATE/$ID.live.json" "$STATE/.$ID.fleet-ledger-beat" "$STATE/.$ID.fleet-ledger-rev" \
   "$STATE/$ID.provider-error" "$STATE/.failover-$ID" \
-  "$STATE/$ID.failover-seen" "$STATE/$ID.failover-judged"
+  "$STATE/$ID.failover-seen" "$STATE/$ID.failover-judged" \
+  "$STATE/$ID.lane-reserve"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.

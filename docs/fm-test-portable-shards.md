@@ -60,6 +60,7 @@ The `tests/fm-self-land.test.sh` hint is a provisional 20000 ms: on 2026-11-17 i
 The provisional `tests/fm-rsi-conflicts.test.sh` hint is 4223 ms from a successful macOS arm64 run on 2026-11-28 UTC with Bash 5.3.20, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-rsi-conflicts.test.sh` at a one-minute load average near 13; all 6 cases passed, the same 6 cases also passed under Bash 3.2.57, and the hint is provisional until Ubuntu timing artifacts replace it.
 The provisional `tests/fm-rsi-instrument.test.sh` hint is 27571 ms from a successful macOS arm64 run on 2026-11-27 UTC with Bash 3.2.57, using `bash tests/fm-rsi-instrument.test.sh` under heavy host load; all 3 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.
 The provisional `tests/fm-task-records.test.sh` hint is 599 ms from a successful Linux x86_64 run on 2026-11-30 UTC with Bash 5.3.9, using `bash tests/fm-task-records.test.sh`; all 5 cases passed.
+The provisional `tests/fm-lane-preflight.test.sh` hint is 121903 ms from a successful Linux x86_64 measurement on 2026-12-01 with Bash 5.2.21 at `6d69e47dfa8d99fbfb3290636ee61c3d239006ac`, using `bash bin/fm-test-run.sh --jobs 1 --json <timing-json> tests/fm-lane-preflight.test.sh` with an unset `TMPDIR` so its secondmate fixture stays outside the repository; repeatability was not measured, failed samples never supply a hint, and Ubuntu CI timing-artifact maxima must replace this local weight.
 The provisional `tests/fm-rsi-measure.test.sh` hint is 1693 ms from a successful macOS arm64 run on 2026-11-27 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --json <timing-json> tests/fm-rsi-measure.test.sh` at a one-minute load average near 100; all 4 cases passed, and the hint is provisional until Ubuntu timing artifacts replace it.
 The `tests/fm-host-cleanup.test.sh` and `tests/fm-host-ledger.test.sh` hints are provisional 2500 ms local weights from successful macOS arm64 runs on 2026-11-19 on a loaded host, where wall time measured host contention rather than the suites; they are provisional until Ubuntu timing artifacts replace them.
 The provisional `tests/fm-quota-alloc.test.sh` hint is 9597 ms from a successful Linux x86_64 run on 2026-12-06 UTC with GNU bash 5.2.21(1)-release, using `TIMEFORMAT=%R` around `nice env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CI=true GITHUB_ACTIONS=true timeout 2400 bash tests/fm-quota-alloc.test.sh`; the recorded 9.597 s is multiplied by 1000, and the hint is provisional until Ubuntu timing artifacts replace it.
@@ -80,7 +81,7 @@ Its fifteen serial jobs took 16m56s to 19m50s, its parallel jobs took 16m58s and
 Herdr took 12m02s and stock macOS Bash took 9m21s.
 These are observed job durations, not queue delay or a percentile estimate.
 
-The serial layout now packs twenty-seven separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
+The serial layout now packs twenty-nine separate runners against a thirteen-minute script budget, leaving two minutes below the fifteen-minute healthy-job target for setup and variance.
 The former 29-case host suite took 896663 ms in that green run.
 Its five dialog-mirror cases now live in `tests/fm-supervision-host-mirror.test.sh`; every case and assertion is retained.
 The per-case log timestamps attribute about 414 seconds to those cases and 483 seconds to the remainder, including final cleanup.
@@ -193,7 +194,7 @@ No fast mode, path skips, or paid runner provisioning is part of this layout.
 
 The longer-term performance objective remains a complete green run under fifteen minutes including start delay, but the three watch-triage members still sum to about 32 minutes of CI test time.
 The immediate packing target is the runner's modeled script budget, not a claim that more shards alone can make an indivisible script faster.
-The layout uses thirty-six long-lived Linux jobs (twenty-seven serial, two parallel, Herdr, six lint), plus short checks and macOS; insufficient shared account capacity can erase the packing gain.
+The layout uses thirty-eight long-lived Linux jobs (twenty-nine serial, two parallel, Herdr, six lint), plus short checks and macOS; insufficient shared account capacity can erase the packing gain.
 Compare complete before/after runs, preserve cancelled and partial-run evidence, and measure a representative normal-run sample before claiming a P95 improvement.
 The workflow retains per-PR supersession and keeps only the newest of close main pushes' runs, without changing the compliance workflow's event semantics.
 

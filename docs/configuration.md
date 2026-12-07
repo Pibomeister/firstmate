@@ -2535,11 +2535,12 @@ This applies only to agents Firstmate launches; the captain's own primary Firstm
 
 ### Agent-kit lifecycle policy
 
-Every crewmate, scout, and secondmate Firstmate launches starts with `AK_LIFECYCLE_POLICY=unattended`, `AK_LIFECYCLE_SUPERVISOR=firstmate`, and, unless its location is refused as described below, `AK_LIFECYCLE_SUPERVISOR_DECLARATION` in its environment, on a fresh spawn and on a relaunch alike, on every runtime backend.
+By default, every crewmate, scout, and secondmate Firstmate launches starts with `AK_LIFECYCLE_POLICY=unattended`, `AK_LIFECYCLE_SUPERVISOR=firstmate`, and, unless its location is refused as described below, `AK_LIFECYCLE_SUPERVISOR_DECLARATION` in its environment, on a fresh spawn and on a relaunch alike, on every runtime backend.
+A ship or scout admitted with a supervisor-issued grant through [lane preflight](#lane-preflight-configlane-preflight) instead starts with `AK_LIFECYCLE_POLICY` exported empty, because agent-kit refuses bypass grants while a policy is set; its recorded grant and empty policy persist on relaunch without repeating admission checks.
 `AK_LIFECYCLE_POLICY=unattended` selects agent-kit's opt-in unattended lifecycle policy for every agent-kit lifecycle run a launched worker performs.
 `AK_LIFECYCLE_SUPERVISOR=firstmate` names Firstmate as the supervisor in place of a human, but agent-kit records it only from the release that includes its companion unattended opt-in change.
 `AK_LIFECYCLE_SUPERVISOR_DECLARATION` is the absolute real path of Firstmate's supervisor declaration, a JSON file that states how Firstmate meets agent-kit's six run-supervisor obligations.
-An older installed agent-kit, for example 0.1.96, ignores `AK_LIFECYCLE_SUPERVISOR` and the declaration, so only `AK_LIFECYCLE_POLICY=unattended` takes effect there and no supervisor is recorded.
+On unattended launches, an older installed agent-kit, for example 0.1.96, ignores `AK_LIFECYCLE_SUPERVISOR` and the declaration, so only `AK_LIFECYCLE_POLICY=unattended` takes effect there and no supervisor is recorded.
 As with the compact adviser setting, this covers raw launch commands, remote secondmates, and launches filtered by `config/launch-env-allowlist`, and Codex workers receive all three names in their tool shells even under a `[shell_environment_policy] inherit = "core"` configuration.
 
 Before each launch, Firstmate writes the declaration to `$XDG_STATE_HOME/firstmate/agent-kit/supervisor-declaration.json`, or to `~/.local/state/firstmate/agent-kit/supervisor-declaration.json` when `XDG_STATE_HOME` is unset or relative.
@@ -2555,9 +2556,9 @@ Those layers sit outside Firstmate launch provisioning for the declaration exact
 Agent-kit still validates the resolved declaration on every run: its real path, that no ancestor is a git repository, its schema, and its sha256.
 [`bin/fm-ak-supervisor-lib.sh`](../bin/fm-ak-supervisor-lib.sh) owns the declaration's exact content and write rules.
 
-The policy and supervisor values are fixed and have no setting.
+Firstmate selects the policy from the lane's authorization and fixes the supervisor value.
 An inherited value of any of the three names, whether in the environment that runs `bin/fm-spawn.sh` or in the destination pane, never replaces Firstmate's, even when it is empty or names another supervisor or file.
-A secondmate therefore launches its own workers with the same values, and a remote secondmate's host provisions its own declaration and applies the same values through its own `bin/fm-spawn.sh`.
+A secondmate therefore applies the same selection rules to its own workers, and a remote secondmate's host provisions its own declaration and applies those rules through its own `bin/fm-spawn.sh`.
 A raw launch command is routed through the same Codex launcher, with its arguments kept, only when the whole command string is one safe form: zero or more plain `NAME=value` words with no quote, backslash, `$` or shell operator, then `codex` or a literal path such as `/opt/bin/codex`, then arguments, with no other word on any line naming codex.
 Its tool shells then receive all three names.
 Any other raw command that names codex as a word refuses before launch, because Firstmate cannot be sure the launcher would carry the names into that Codex's tool shells.
@@ -2569,7 +2570,7 @@ This applies only to agents Firstmate launches; the captain's own primary Firstm
 A shared process that a launch starts and that outlives it does not hand any of them to later terminals, because Firstmate removes all three from the environment it starts that process with.
 That covers a tmux, Herdr, or zellij server, the Paseo daemon, the cmux app, a Herdr Core session's core, a Rex personal server, and a Tern session, and [`bin/fm-env-scrub.sh`](../bin/fm-env-scrub.sh) owns the removal.
 Orca and T3 Code only attach to an app or server the operator already runs, so Firstmate never starts one for them.
-Firstmate provides no configuration file or flag for this, and agent-kit's own unattended-policy checks, such as its refusal to ship onto an unprotected default branch, still apply.
+Agent-kit's own unattended-policy checks, such as its refusal to ship onto an unprotected default branch, still apply to unattended launches.
 
 [`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the delivery mechanics, with focused regression coverage in [`tests/fm-spawn-ak-lifecycle-policy.test.sh`](../tests/fm-spawn-ak-lifecycle-policy.test.sh).
 
@@ -2609,6 +2610,26 @@ When every place is held, `bin/fm-spawn.sh` launches nothing, creates no record,
 A malformed or unreadable file refuses every fresh ship or scout spawn until it is fixed, rather than guessing the intended limit, and so does a local home's state directory or task record that cannot be read while counting a capped project's holders.
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
+
+## Lane preflight (config/lane-preflight)
+
+The optional local, gitignored `config/lane-preflight` lists what a project's lanes need before they start, so a lane that cannot pass its first agent-kit phase or lacks access is held at dispatch instead of stopping after launch.
+A project with no line is not gated, and every fresh ship or scout spawn of a declared project runs the check before rendering a launch brief, creating an endpoint or task record, or moving the backlog item to In flight:
+
+```text
+# lanes on my-project run under a supervisor-issued agent-kit grant
+my-project ak-grant gate=/opt/agent-kit/ak-gate.mjs sha256=<64 hex digits> adapter=<fork@revision/adapter>
+my-project tool aws-creds aws sts get-caller-identity
+```
+
+`ak-grant` requires coverage of the fixed `super-align` entry phase, reserves one clean pool copy for the lane, and the supervisor issues the bypass grant bound to that copy and passes it with `fm-spawn.sh --ak-grant <file>`; spawn never issues a grant.
+It has no default gate: the line must pin the approved agent-kit gate bundle by absolute path, sha256 digest and adapter identity, so pin and test the approved fork, core and adapter revision before a project's lanes use it.
+Firstmate verifies the digest before reservation and again on a private copy immediately before executing the grant check, and refuses rather than substitute another bundle; a launched lane's task record keeps the gate, digest and adapter identity with its grant.
+A held lane that will not be resumed releases its reserved copy with `fm-teardown.sh <task>`, which the hold names; release refuses uncommitted changes or commits absent from remotes.
+Anything missing launches nothing and leaves an external hold naming the task, owner, missing check and resume commands, with the same summary immediately appended as a keyed blocked event in the task status for supervisor handoff.
+If the hold cannot be written, the event still reports the task as not held.
+A malformed line refuses every fresh ship or scout spawn of any project until it is fixed.
+[`bin/fm-lane-preflight-lib.sh`](../bin/fm-lane-preflight-lib.sh) owns the file format, the checks, the reservation and the hold.
 
 ## Crew dispatch profiles (config/crew-dispatch.json)
 
