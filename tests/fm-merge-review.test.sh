@@ -97,7 +97,6 @@ printf '%s\n' "$prompt" > "$stub/$tool.prompt"
   [ -f snapshot/feature.txt ] && echo snapshot=yes || echo snapshot=no
   git rev-parse --git-dir >/dev/null 2>&1 && echo repo=yes || echo repo=no
 } > "$stub/$tool.saw"
-{ [ -s delta.patch ] && echo delta=yes || echo delta=no; } > "$stub/$tool.delta"
 printf '%s\n' "$prompt" > "$stub/$tool.prompt"
 [ ! -f snapshot/feature.txt ] || cp snapshot/feature.txt "$stub/$tool.feature"
 [ ! -f snapshot/README.md ] || cp snapshot/README.md "$stub/$tool.readme"
@@ -4227,7 +4226,7 @@ test_converge_fix_only_round_closes_a_blocking_finding() {
   assert_grep ' round=2 action=none ' "$CASE/stdout" "converge fix: the closure round is not round 2 ($(cat "$CASE/stdout"))"
   store=$(store_dir)
   assert_grep 'scope=closure' "$store/google.agy.gemini-test-high.receipt" "converge fix: the receipt is not a closure-scope review"
-  assert_grep 'delta=yes' "$STUB/claude.delta" "converge fix: the reviewer had no delta.patch"
+  assert_grep 'delta=yes' "$STUB/claude.given" "converge fix: the reviewer had no delta.patch"
   assert_grep 'fix-only round of a converging review' "$STUB/claude.prompt" "converge fix: the prompt did not name the fix-only round"
   assert_grep 'F1 | P1 | correctness | feature.txt:1 | ' "$STUB/claude.prompt" "converge fix: the prompt did not list the open finding"
   pass "a fix-only round reviews the delta and closes the finding its seat raised"
@@ -4460,6 +4459,104 @@ test_converge_configuration_refuses_an_unsafe_ak() {
   pass "an ak setting refuses a relative path and seats that share one agent-kit seat id"
 }
 
+test_converge_new_scope_records_and_approves() {
+  local rc=0
+  converge_skip 'converge: new-scope' && return 0
+  converge_case converge-new-scope
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge new-scope: round 1 ($(cat "$CASE/stderr"))"
+  # Grow the PR beyond ak's closure delta budget so ak review scope emits new-scope.
+  seq 1 120 | sed 's/^/new file line /' > "$REPO/brand-new.txt"
+  git -C "$REPO" add brand-new.txt
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm 'major new scope'
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge new-scope: round 2 ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep '"kind":"scope-open"' "$(ledger_file)" "converge new-scope: ledger lacks scope-open line"
+  assert_grep "merge-review: approved head=$HEAD_SHA " "$CASE/stdout" "converge new-scope: new scope did not approve"
+  pass "new-scope records scope-open via ak review scope record and approves the fresh round"
+}
+
+test_converge_always_block_and_disputed_rows_accept_both_seats_closure() {
+  local rc=0
+  converge_skip 'converge: always-block and disputed closure' && return 0
+  converge_case converge-always-block
+  echo block > "$STUB/claude.mode"
+  printf '%s\n%s\n' \
+    'FINDING: P0 | security | introduced | feature.txt:1 | auth-bypass | feature.txt skips token check.' \
+    'RISK: user session -> forged token bypasses check' > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge always-block: round 1"
+  assert_grep ' blocks=F1 ' "$CASE/stdout" "converge always-block: F1 did not block"
+
+  # On round 2, BOTH seats must be able to cast CLOSURE: F1 | addressed so ak closes always_block.
+  converge_next_head 'fix auth bypass'
+  rm -f "$STUB/claude.mode" "$STUB/claude.extra"
+  echo addressed > "$STUB/claude.close"
+  echo addressed > "$STUB/agy.close"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge always-block: round 2 closure ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$HEAD_SHA " "$CASE/stdout" "converge always-block: F1 did not close with both seats voting addressed"
+  pass "a single-seat security always_block finding closes when both seats vote addressed"
+}
+
+test_converge_relative_home_and_parser_hardening() {
+  local rc=0
+  converge_skip 'converge: relative home and parser hardening' && return 0
+  converge_case converge-hardening
+  # 1. Run with relative FM_HOME and verify REPRO-BEGIN is ignored when repro=off,
+  #    and a finding with file=. does not abort the round batch.
+  printf '%s\n' \
+    'REPRO-BEGIN' \
+    'FINDING: P1 | correctness | introduced | feature.txt:1 | after-repro-off | finding after REPRO-BEGIN with repro off.' \
+    'FINDING: P1 | correctness | introduced | .:1 | dot-path | dot path must be ignored.' > "$STUB/claude.extra"
+  (
+    cd "$CASE" && FM_HOME=home FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w1 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" > "$CASE/stdout" 2> "$CASE/stderr"
+  ) || rc=$?
+  expect_code 1 "$rc" "converge hardening: relative home round 1 ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep ' blocks=F1 ' "$CASE/stdout" "converge hardening: REPRO-BEGIN with repro=off swallowed real FINDING or dot-path aborted round ($(cat "$CASE/stdout"))"
+  assert_no_grep '"cause_key":"dot-path"' "$(ledger_file)" "converge hardening: dot-path finding entered ledger"
+
+  # 2. Fail-closed CLOSURE dedup: addressed followed by not-addressed keeps F1 open.
+  converge_next_head 'partial fix'
+  printf '%s\n%s\n' \
+    'CLOSURE: F1 | addressed | feature.txt:1' \
+    'CLOSURE: F1 | not-addressed | feature.txt:1' > "$STUB/claude.extra"
+  rc=0
+  (
+    cd "$CASE" && FM_HOME=home FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w1 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" > "$CASE/stdout" 2> "$CASE/stderr"
+  ) || rc=$?
+  expect_code 1 "$rc" "converge hardening: conflicting closure votes must fail closed ($(cat "$CASE/stdout"))"
+  assert_grep ' blocks=F1 ' "$CASE/stdout" "converge hardening: earlier addressed beat later not-addressed ($(cat "$CASE/stdout"))"
+
+  # 3. Unterminated REPRO-BEGIN when repro=on must not execute the trailing review text.
+  make_case converge-unterminated "${TWO_SEATS[@]}" "ak=$CONVERGE_AK" 'repro=on'
+  seq 1 20 | sed 's/^/feature line /' > "$REPO/feature.txt"
+  git -C "$REPO" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -q --amend -am feature
+  HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge unterminated: round 1"
+  converge_next_head 'second change'
+  printf '%s\n%s\n%s\n' \
+    "$FINDING_P1" \
+    'REPRO-BEGIN' \
+    "echo RAN > '$CASE/ran.marker'; exit 1" > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge unterminated: round 2"
+  assert_absent "$CASE/ran.marker" "converge unterminated: unterminated REPRO-BEGIN executed"
+  assert_grep ' action=file-follow-ups ' "$CASE/stdout" "converge unterminated: unterminated repro was treated as blocking ($(cat "$CASE/stdout"))"
+
+  pass "converging review supports relative FM_HOME, ignores REPRO-BEGIN when off or unterminated, rejects dot paths, and fails closed on conflicting closure votes"
+}
+
 fm_test_run \
   test_converge_full_round_records_the_ledger_and_approves \
   test_converge_a_near_miss_category_is_dropped_not_recorded \
@@ -4476,6 +4573,9 @@ fm_test_run \
   test_converge_a_changed_ledger_never_approves \
   test_converge_the_round_cap_parks_without_approving \
   test_converge_configuration_refuses_an_unsafe_ak \
+  test_converge_new_scope_records_and_approves \
+  test_converge_always_block_and_disputed_rows_accept_both_seats_closure \
+  test_converge_relative_home_and_parser_hardening \
   test_verify_finding_red_at_head_and_green_at_base_is_introduced_evidence \
   test_verify_finding_red_at_both_is_classified_red_at_both \
   test_verify_finding_red_at_both_on_a_script_the_head_adds \
