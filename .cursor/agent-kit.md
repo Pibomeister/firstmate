@@ -20,8 +20,8 @@ This overlay does not replace Firstmate's supervisor contract in the repository-
 This overlay does not claim attested independent review or strict Cursor support.
 Firstmate's tracked `.cursor/hooks.json` is not part of the bundle and must stay in place.
 
-Recorded with `sha256sum .cursor/bin/ak .cursor/bin/ak-gate.mjs` at that commit.
-`bin/fm-agent-kit-pin.sh` checks these two lines against the files on disk, enforces the
+Recorded with `sha256sum .cursor/bin/ak .cursor/bin/ak.js .cursor/bin/ak-gate.mjs` at that commit.
+`bin/fm-agent-kit-pin.sh` checks these three lines against the files on disk, enforces the
 minimum proof-gate package version (`0.1.155`) and Bubblewrap v3 verification-proof contract
 markers in `.cursor/bin/ak-gate.mjs`, and (when passed `--proof-gate <path>` or
 `--merge-gate-config <path>`) refuses if a configured proof-gate `ak-gate.mjs` or
@@ -29,6 +29,7 @@ markers in `.cursor/bin/ak-gate.mjs`, and (when passed `--proof-gate <path>` or
 
 ```
 6df9b52c31bbd16e199349cee2c0ad33355e528199d978e88193ade79c63cfbc  .cursor/bin/ak
+164075b9a12eff34a177b7af5f6ca53c75bfb98a323b76b973b7ca8c662104b5  .cursor/bin/ak.js
 22f1806285515053fd9b5f0d0183478ca7e3645cf4530e665ff7587d70d35794  .cursor/bin/ak-gate.mjs
 ```
 
@@ -70,7 +71,7 @@ bun run ak build --host cursor --out /tmp/ak-cursor
 Copy the overlay trees with `rsync -a` as `adapters/cursor/README.md` specifies (identical to CONTRACT §5): `skills/`, `agents/`, `rules/`, `roles/`, `references/`, `schemas/`, `templates/`, `bin/`, and `licenses/`.
 Do not copy `.cursor/adapters/`; nothing in the vendored discovery trees links into that extra root.
 The documented `cp -n` of `.cursor/catalog.yaml` will not replace an existing catalog; overwrite `.cursor/catalog.yaml` with the upstream file so the recorded version is not left stale.
-Refresh the Package, Commit, and two `sha256sum` lines in this file from `.cursor/bin/ak` and `.cursor/bin/ak-gate.mjs`, then run `bin/fm-agent-kit-pin.sh` (and pass `--proof-gate <path>` or `--merge-gate-config <path>` when verifying against a live merge-gate configuration).
+Refresh the Package, Commit, and three `sha256sum` lines in this file from `.cursor/bin/ak`, `.cursor/bin/ak.js`, and `.cursor/bin/ak-gate.mjs`, then run `bin/fm-agent-kit-pin.sh` (and pass `--proof-gate <path>` or `--merge-gate-config <path>` when verifying against a live merge-gate configuration).
 Preserve Firstmate's local `pstack` additions on refresh: `.cursor/catalog.d/pstack-verify.yaml`, the four `.cursor/skills/principle-*/SKILL.md` copies, `.cursor/licenses/provenance/adaptations.yaml`, the `NOTICE` overlay note, the `catalog.yaml` fragment comment, and the four `principle-*` entries in `.cursor/references/shared/policies/invocation.yaml`.
 Merge a newly generated root `AGENTS.md` section rather than replacing Firstmate's supervisor contract.
 Keep that overlay section a short pointer: it does not replace the supervisor contract, reviewer isolation is `partial`, and super-review runs as `/super-review full|readiness|delta` in Cursor sessions only.

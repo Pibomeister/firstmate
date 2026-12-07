@@ -102,19 +102,23 @@ check_proof_gate_file() { # <path> <expected-overlay-sha256> <label>
 
 MANIFEST="$ROOT/.cursor/agent-kit.md"
 AK="$ROOT/.cursor/bin/ak"
+AK_JS="$ROOT/.cursor/bin/ak.js"
 GATE="$ROOT/.cursor/bin/ak-gate.mjs"
 
 [ -f "$MANIFEST" ] && [ ! -L "$MANIFEST" ] || fail "missing .cursor/agent-kit.md"
 [ -f "$AK" ] && [ ! -L "$AK" ] || fail "missing .cursor/bin/ak"
+[ -f "$AK_JS" ] && [ ! -L "$AK_JS" ] || fail "missing .cursor/bin/ak.js"
 [ -f "$GATE" ] && [ ! -L "$GATE" ] || fail "missing .cursor/bin/ak-gate.mjs"
 
 # shellcheck disable=SC2016 # Backticks are literal markdown syntax.
 recorded_version=$(tr -d '\r' < "$MANIFEST" | sed -n 's/^- Package: agent-kit `\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)`$/\1/p')
 expected_ak=$(tr -d '\r' < "$MANIFEST" | sed -n 's/^\([0-9a-f]\{64\}\)  \.cursor\/bin\/ak$/\1/p')
+expected_ak_js=$(tr -d '\r' < "$MANIFEST" | sed -n 's/^\([0-9a-f]\{64\}\)  \.cursor\/bin\/ak\.js$/\1/p')
 expected_gate=$(tr -d '\r' < "$MANIFEST" | sed -n 's/^\([0-9a-f]\{64\}\)  \.cursor\/bin\/ak-gate\.mjs$/\1/p')
 
 [ "$(count_lines "$recorded_version")" = 1 ] || fail "need exactly one recorded package version in .cursor/agent-kit.md"
 [ "$(count_lines "$expected_ak")" = 1 ] || fail "need exactly one recorded digest for .cursor/bin/ak"
+[ "$(count_lines "$expected_ak_js")" = 1 ] || fail "need exactly one recorded digest for .cursor/bin/ak.js"
 [ "$(count_lines "$expected_gate")" = 1 ] || fail "need exactly one recorded digest for .cursor/bin/ak-gate.mjs"
 
 if ! semver_ge "$recorded_version" "$MIN_PROOF_GATE_VERSION"; then
@@ -122,10 +126,14 @@ if ! semver_ge "$recorded_version" "$MIN_PROOF_GATE_VERSION"; then
 fi
 
 actual_ak=$(digest_file "$AK")
+actual_ak_js=$(digest_file "$AK_JS")
 actual_gate=$(digest_file "$GATE")
 
 if [ "$actual_ak" != "$expected_ak" ]; then
   fail ".cursor/bin/ak digest $actual_ak does not match recorded $expected_ak"
+fi
+if [ "$actual_ak_js" != "$expected_ak_js" ]; then
+  fail ".cursor/bin/ak.js digest $actual_ak_js does not match recorded $expected_ak_js"
 fi
 if [ "$actual_gate" != "$expected_gate" ]; then
   fail ".cursor/bin/ak-gate.mjs digest $actual_gate does not match recorded $expected_gate"
@@ -160,4 +168,4 @@ if [ -n "$MERGE_GATE_CONFIG" ]; then
   fi
 fi
 
-printf 'fm-agent-kit-pin: ok version=%s ak=%s ak-gate.mjs=%s\n' "$recorded_version" "$actual_ak" "$actual_gate"
+printf 'fm-agent-kit-pin: ok version=%s ak=%s ak.js=%s ak-gate.mjs=%s\n' "$recorded_version" "$actual_ak" "$actual_ak_js" "$actual_gate"
