@@ -74,6 +74,15 @@ FM_BACKLOG_ROW_HOLD_KIND=
 # retained_incomplete | answered | stale | noop.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_BACKLOG_CLOSE_REPLAY_RESULT=
+# Pass-scoped sweep cache populated only by callers inside a validated sweep.
+# Always initialized empty at source time so ambient env vars cannot bypass
+# fm_backlog_source_present.
+# shellcheck disable=SC2034 # Set by callers (fm-bootstrap.sh) and read in fm_backlog_row_probe.
+FM_BACKLOG_SWEEP_DATA=
+# shellcheck disable=SC2034
+FM_BACKLOG_SWEEP_ROOT=
+# shellcheck disable=SC2034
+FM_BACKLOG_SWEEP_FILE=
 
 # Bounded execution is fm-timeout-lib.sh's alone; source it rather than
 # re-deriving a deadline here. It is stateless, so the memoisation reason this
@@ -162,26 +171,6 @@ fm_backlog_data_absolute() {
     return 1
   fi
   printf '%s\n' "$data"
-}
-
-_fm_backlog_parent_of() {  # <abs-path> -> prints parent
-  local p=$1
-  case "$p" in
-    */*)
-      p=${p%/*}
-      [ -n "$p" ] || p=/
-      ;;
-    *) p=. ;;
-  esac
-  printf '%s\n' "$p"
-}
-
-_fm_backlog_file_for_abs() {  # <abs-data-dir>
-  if [ "$1" = / ]; then
-    printf '/backlog.md\n'
-  else
-    printf '%s/backlog.md\n' "$1"
-  fi
 }
 
 fm_backlog_file() {  # <data-dir>
@@ -278,15 +267,22 @@ fm_backlog_config_present() {  # <root> <authorized-root>
 # backlog's regular-file requirement is adapter-specific: another adapter keeps
 # its rows in its own workspace and need not carry <data>/backlog.md at all.
 fm_backlog_source_present() {  # <data-dir> <authorized-data-dir> [root authorized-root]
-  local data=$1 authorized_data=$2 root=${3:-} authorized_root=${4:-} file backend
+  local data=$1 authorized_data=$2 root=${3:-} authorized_root=${4:-} file backend fast_abs=0
+  case "$data" in
+    ''|*/|*/..|*/../*|*/.|*/./*|*[[:cntrl:]]*) fast_abs=0 ;;
+    /*)
+      if [ ! -L "$data" ] && [ -d "$data" ]; then
+        fast_abs=1
+      fi
+      ;;
+  esac
   if [ -z "$root" ]; then
-    case "$data" in
-      /*)
-        root=${data%/*}
-        [ -n "$root" ] || root=/
-        ;;
-      *) root=$(fm_backlog_root "$data") || return 1 ;;
-    esac
+    if [ "$fast_abs" -eq 1 ]; then
+      root=${data%/*}
+      [ -n "$root" ] || root=/
+    else
+      root=$(fm_backlog_root "$data") || return 1
+    fi
     authorized_root=$(fm_backlog_authorized_root "$authorized_data")
   fi
   if [ -z "$authorized_root" ]; then
@@ -297,11 +293,11 @@ fm_backlog_source_present() {  # <data-dir> <authorized-data-dir> [root authoriz
     FM_BACKLOG_TRANSITION_ERROR=$backend
     return 2
   }
-  case "$data" in
-    /) file=/backlog.md ;;
-    /*) file="${data%/}/backlog.md" ;;
-    *) file=$(fm_backlog_file "$data") || return 1 ;;
-  esac
+  if [ "$fast_abs" -eq 1 ]; then
+    file="${data}/backlog.md"
+  else
+    file=$(fm_backlog_file "$data") || return 1
+  fi
   FM_BACKLOG_LAST_ROOT=$root
   FM_BACKLOG_LAST_BACKEND=$backend
   FM_BACKLOG_LAST_FILE=$file
@@ -493,8 +489,8 @@ fm_backlog_row_list() {  # <resolved-data-dir> [flag...]
 # so wedged or partial backends fall back to bounded per-item probes.
 fm_backlog_list_in_flight_ids_var() {  # <axi-root> <axi-file-or-empty> -> sets FM_BACKLOG_IN_FLIGHT_IDS
   local axi_root=$1 axi_file=$2 secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10} out='' rc=0
-  local line id rest st saw_header=0 ids=' '
-  FM_BACKLOG_IN_FLIGHT_IDS=' '
+  local line id rest st saw_header=0 sep=$'\x1f' ids=$'\x1f'
+  FM_BACKLOG_IN_FLIGHT_IDS=$sep
   case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
   [ "$secs" -gt 0 ] 2>/dev/null || secs=10
   if [ -n "$axi_file" ]; then
@@ -502,18 +498,21 @@ fm_backlog_list_in_flight_ids_var() {  # <axi-root> <axi-file-or-empty> -> sets 
   else
     out=$(cd "$axi_root" 2>/dev/null && fm_run_timed "$secs" tasks-axi list --state in_flight 2>/dev/null) || rc=$?
   fi
+  [ "$rc" -ne 124 ] || FM_BACKLOG_ROW_SHOW_WEDGED=1
   [ "$rc" -eq 0 ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       items:*|tasks\[*\]*:) saw_header=1 ;;
+      'help['*) break ;;
       '  '*)
         [ "$saw_header" -eq 1 ] || continue
         rest=${line#"${line%%[![:space:]]*}"}
         id=${rest%%,*}
         rest=${rest#*,}
         st=${rest%%,*}
-        if [ -n "$id" ] && [ "$st" = in_flight ]; then
-          ids="${ids}${id} "
+        case "$id" in ''|.*|*[!A-Za-z0-9._-]*) continue ;; esac
+        if [ "$st" = in_flight ]; then
+          ids="${ids}${id}${sep}"
         fi
         ;;
     esac
@@ -535,8 +534,14 @@ fm_backlog_row_probe() {  # <data-dir> <id>
     && [ -n "${FM_BACKLOG_SWEEP_ROOT:-}" ]; then
     axi_root=$FM_BACKLOG_SWEEP_ROOT
     axi_file=${FM_BACKLOG_SWEEP_FILE:-}
-    if [ -n "$axi_file" ] && { [ ! -f "$axi_file" ] || [ -L "$axi_file" ]; }; then
+    if [ ! -d "$axi_root" ] || [ -L "$axi_root" ] \
+      || [ -L "$axi_root/.tasks.toml" ] \
+      || { [ -n "$axi_file" ] && { [ ! -f "$axi_file" ] || [ -L "$axi_file" ]; }; }; then
+      axi_root=''
+      axi_file=''
       FM_BACKLOG_SWEEP_DATA=
+      FM_BACKLOG_SWEEP_ROOT=
+      FM_BACKLOG_SWEEP_FILE=
     fi
   fi
   if [ -z "$axi_root" ]; then
@@ -880,8 +885,9 @@ fm_backlog_records_present_batch() {  # <label> <root> <path>...
     my %parent_cache;
     for my $path (@paths) {
       my ($parent, $base);
-      if ($path =~ m{^(.*)/([^/]+)$}) {
-        ($parent, $base) = (length($1) ? $1 : "/", $2);
+      my $slash = rindex($path, "/");
+      if ($slash >= 0) {
+        ($parent, $base) = ($slash > 0 ? substr($path, 0, $slash) : "/", substr($path, $slash + 1));
       } else {
         ($parent, $base) = (".", $path);
       }

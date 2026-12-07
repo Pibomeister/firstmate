@@ -371,10 +371,10 @@ def build_home_fixture(home: Path, *, mode: str) -> dict[str, Any]:
 
     sm_lines = [
         "# Secondmates\n\n",
-        "## mate-ops\n- Home: /tmp/nonexistent-mate-ops\n- Scope: ops work\n- Projects: alpha-app\n",
+        f"## mate-ops\n- Home: {home}/nonexistent-mate-ops\n- Scope: ops work\n- Projects: alpha-app\n",
     ]
     if mode == "holdout":
-        sm_lines.append("\n## mate-web\n- Home: /tmp/nonexistent-mate-web\n- Scope: frontend work\n- Projects: delta-web\n")
+        sm_lines.append(f"\n## mate-web\n- Home: {home}/nonexistent-mate-web\n- Scope: frontend work\n- Projects: delta-web\n")
     (home / "data" / "secondmates.md").write_text("".join(sm_lines), encoding="utf-8")
 
     (home / "config" / "backend").write_text("tmux\n", encoding="utf-8")

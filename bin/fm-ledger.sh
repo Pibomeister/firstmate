@@ -1170,7 +1170,7 @@ ledger_check_owned_or_absent() {
   local check="$STATE/$CHECK_ID.check.sh" _line1='' line2=''
   [ -e "$check" ] || [ -L "$check" ] || return 0
   [ -f "$check" ] && [ ! -L "$check" ] || return 1
-  { IFS= read -r _line1 && IFS= read -r line2; } < "$check" 2>/dev/null || return 1
+  { IFS= read -r _line1 && { IFS= read -r line2 || [ -n "$line2" ]; }; } < "$check" 2>/dev/null || return 1
   [ "$line2" = "$CHECK_MARK" ]
 }
 
@@ -1188,7 +1188,7 @@ case "${1:-}" in
   -h | --help) usage; exit 0 ;;
   intake) shift; load_quiet_hours_lib; cmd_intake "$@" ;;
   unfiled) shift; cmd_unfiled "$@" ;;
-  plan) shift; cmd_plan "$@" ;;
+  plan) shift; load_quiet_hours_lib; cmd_plan "$@" ;;
   next) shift; cmd_next "$@" ;;
   claim) shift; load_quiet_hours_lib; cmd_claim "$@" ;;
   claim-release) shift; cmd_claim_release "$@" ;;

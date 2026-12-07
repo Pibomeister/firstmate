@@ -1326,7 +1326,7 @@ elif not os.path.isfile(db_p) or not os.access(db_p, os.R_OK):
     n_rc, n_path, n_schema = 2, db_p, "unreadable"
 else:
     try:
-        with closing(sqlite3.connect(Path(db_p).as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+        with closing(sqlite3.connect(Path(db_p).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
             uv = db.execute("PRAGMA user_version").fetchone()
             rows = db.execute(
                 "SELECT type, name, tbl_name, COALESCE(sql, ?) "
@@ -1343,7 +1343,7 @@ else:
         n_rc, n_path, n_schema = 1, "", ""
     except sqlite3.DatabaseError:
         n_rc, n_path, n_schema = 2, db_p, "corrupt"
-    except OSError:
+    except (OSError, ValueError):
         n_rc, n_path, n_schema = 1, "", ""
 
 print(b_stat)
@@ -1369,10 +1369,11 @@ EOF
       if [ "$b_base" = absent ]; then
         baseline_ok=1
       elif [ "$b_base" = read ]; then
-        local _bl1='' _bl2='' _bl3='' _bl4='' _bl5='' _bl_extra=''
-        if {
-          IFS= read -r _bl1 && IFS= read -r _bl2 && IFS= read -r _bl3 && IFS= read -r _bl4 && ! IFS= read -r _bl5
-        } < "$SHARED_BASELINE_FILE" 2>/dev/null \
+        local _bl1='' _bl2='' _bl3='' _bl4='' _bl5=''
+        if [ -f "$SHARED_BASELINE_FILE" ] && [ ! -L "$SHARED_BASELINE_FILE" ] \
+          && {
+            IFS= read -r _bl1 && IFS= read -r _bl2 && IFS= read -r _bl3 && IFS= read -r _bl4 && ! IFS= read -r _bl5 && [ -z "$_bl5" ]
+          } < "$SHARED_BASELINE_FILE" 2>/dev/null \
           && [ -n "$_bl1" ] && [ -n "$_bl2" ] && [ -n "$_bl3" ] && [ -n "$_bl4" ]; then
           prev_git_slots=$_bl1
           prev_git_state=$_bl2
@@ -2097,7 +2098,7 @@ print_startup_task_observations() {
     my @entries = sort readdir($dh);
     closedir($dh);
     my %has_meta;
-    my @metas = grep { /\.meta\z/ && -f "$state_dir/$_" } @entries;
+    my @metas = grep { !/\A\./ && /\.meta\z/ && -f "$state_dir/$_" } @entries;
     for my $f (@metas) {
       (my $id = $f) =~ s/\.meta\z//;
       $has_meta{$id} = 1;
@@ -2144,7 +2145,7 @@ print_startup_task_observations() {
           if (index($v, "corr=") >= 0) {
             my @toks = split(/[ \t]+/, $v);
             my $first = shift @toks;
-            my @kept = grep { !/\Acorr=[A-Za-z0-9._-]+\z/ } @toks;
+            my @kept = grep { !/\Acorr=[0-9A-Fa-f]{16}\z/ } @toks;
             $v = join(" ", $first, @kept);
           }
           if ($v eq "done") {
@@ -2183,7 +2184,7 @@ print_startup_task_observations() {
       for ($id, $proj, $st_word, $pr, $age, $win, $be, $tgt) { tr/\x1f\t\r\n/    /; }
       print join($sep, "M", $id, $proj, $st_word, $pr, $age, $win, $be, $tgt), "\n";
     }
-    my @statuses = grep { /\.status\z/ && -f "$state_dir/$_" } @entries;
+    my @statuses = grep { !/\A\./ && /\.status\z/ && -f "$state_dir/$_" } @entries;
     for my $f (@statuses) {
       (my $id = $f) =~ s/\.status\z//;
       next if $has_meta{$id};
@@ -2237,7 +2238,7 @@ EOF
         while IFS="$_sep" read -r _id _be _tgt _lbl || [ -n "$_id" ]; do
           [ -n "$_id" ] || continue
           _rc=0
-          fm_backend_target_exists "$_be" "$_tgt" "$_lbl" >/dev/null 2>&1 || _rc=$?
+          fm_backend_target_exists "$_be" "$_tgt" "$_lbl" >/dev/null 2>&1 </dev/null || _rc=$?
           printf "%s%s%s\n" "$_id" "$_sep" "$_rc"
         done
       ' _ "$SCRIPT_DIR/fm-backend.sh" <<EOF

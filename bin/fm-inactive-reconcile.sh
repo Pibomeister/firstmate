@@ -193,8 +193,8 @@ if [ "$#" -le 2 ] && [ "${1:-scan}" = scan ] && [ "${2:-}" = '' ] \
     ''|*[!0-9]*) ;;
     *)
       reconcile_now_var
-      if [ "$_RECONCILE_NOW" -lt "$_fast_m" ] \
-        || [ $((_RECONCILE_NOW - _fast_m)) -lt "$FM_INACTIVE_RECONCILE_SECS" ]; then
+      if [ "$_RECONCILE_NOW" -lt "$((10#$_fast_m))" ] \
+        || [ $((_RECONCILE_NOW - 10#$_fast_m)) -lt "$FM_INACTIVE_RECONCILE_SECS" ]; then
         exit 0
       fi
       ;;
@@ -814,8 +814,8 @@ build_scan_preindex() {
         my @st = stat($p);
         if (@st && defined $st[9] && $st[9] > $newest) { $newest = $st[9]; }
       }
-      $kind =~ tr/|=://d;
-      $out .= "$id=$kind:$newest|";
+      my $is_sm = ($kind eq "secondmate") ? 1 : 0;
+      $out .= "$id=$is_sm:$newest|";
     }
     print $out;
   ' "$STATE" "${metas[@]}" 2>/dev/null || true)
@@ -849,7 +849,7 @@ scan_pass() { # <cursor> <after|through> <deadline> <secondmate-id-or-empty>
           pre=${pre%%|*}
           pre_kind=${pre%%:*}
           pre_mtime=${pre#*:}
-          if [ "$pre_kind" = secondmate ]; then
+          if [ "$pre_kind" = 1 ]; then
             continue
           fi
           case "$pre_mtime" in
