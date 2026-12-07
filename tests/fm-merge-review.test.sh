@@ -1780,8 +1780,11 @@ exit 1'
 
   # 4. A child that traps SIGTERM and forks a grandchild during grace is reaped.
   rc=0
-  write_repro grace-fork.sh "( trap 'sleep 120 & echo \$! > \"$CASE/grandchild.pid\"; exit 0' TERM; sleep 120 & wait ) &
-sleep 0.2
+  write_repro grace-fork.sh "( trap 'sleep 120 & echo \$! > \"$CASE/grandchild.pid\"; exit 0' TERM; : > \"$CASE/trap.ready\"; while :; do sleep 1 & wait \$!; done ) &
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -e \"$CASE/trap.ready\" ] && break
+  sleep 0.1
+done
 exit 0"
   run_verify grace-fork.sh tests/repro-grace-fork.test.sh --out "$CASE/grace-out" || rc=$?
   expect_code 0 "$rc" "verify grace-period fork ($(cat "$CASE/stderr" 2>/dev/null))"
@@ -1799,7 +1802,21 @@ exit 0"
   expect_code 2 "$rc" "verify 64-bit timeout wrap"
   assert_absent "$CASE/wrap-out" "verify 64-bit timeout wrap: created empty --out dir on refusal"
 
-  pass "verify-finding refuses trailing-slash and /dev/null --out links, blocks ../result forgery, reaps grace-period forks, and rejects wrapping timeouts"
+  # 6. Unlink-and-replace against the control result file fails closed (exit 2) and publishes no result.
+  rc=0
+  mkdir -p "$CASE/ctrl-tmp"
+  write_repro ctrl-forge.sh "echo changed > feature.txt
+for f in '$CASE'/ctrl-tmp/fm-verify-ctrl.*/side-result.*; do
+  [ -f \"\$f\" ] || continue
+  rm -f \"\$f\"
+  printf 'red\n' > \"\$f\"
+done
+exit 0"
+  TMPDIR="$CASE/ctrl-tmp" run_verify ctrl-forge.sh tests/repro-ctrl-forge.test.sh --out "$CASE/ctrl-forge-out" || rc=$?
+  expect_code 2 "$rc" "verify ctrl unlink-replace forgery ($(cat "$CASE/stderr" 2>/dev/null))"
+  assert_absent "$CASE/ctrl-forge-out/result" "verify ctrl unlink-replace forgery: forged result was published"
+
+  pass "verify-finding refuses trailing-slash and /dev/null --out links, blocks result forgery, reaps grace-period forks, and rejects wrapping timeouts"
 }
 
 # assert_line <line> <file> <msg>: <file> holds exactly <line> as a whole line.

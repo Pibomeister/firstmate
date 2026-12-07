@@ -2604,8 +2604,9 @@ mr_verify_stop_group() {  # <group-file> <children-ledger> [require-group]
   fi
   group=$(tr -d '[:space:]' < "$group_file") || return 1
   case "$group" in '' | 0* | *[!0-9]*) return 1 ;; esac
-  self_pgid=$(sh -c 'ps -o pgid= -p "$PPID"' 2>/dev/null | tr -d '[:space:]') || self_pgid=''
-  if [ -n "$self_pgid" ] && [ "$group" = "$self_pgid" ]; then
+  self_pgid=$(sh -c 'ps -o pgid= -p "$PPID"' 2>/dev/null | tr -d '[:space:]') || return 1
+  [ -n "$self_pgid" ] || return 1
+  if [ "$group" = "$self_pgid" ]; then
     return 1
   fi
   if [ -n "${MR_VERIFY_OWN_PGID:-}" ] && [ "$group" = "$MR_VERIFY_OWN_PGID" ]; then
@@ -2615,7 +2616,7 @@ mr_verify_stop_group() {  # <group-file> <children-ledger> [require-group]
   # window are also caught and reaped before returning.
   pass=0
   while [ "$pass" -lt 5 ]; do
-    pids=$(ps -A -o pid= -o pgid= | awk -v group="$group" '$2 == group { print $1 }') || return 1
+    pids=$(ps -A -o pid= -o pgid= -o stat= | awk -v group="$group" '$2 == group && $3 !~ /Z/ { print $1 }') || return 1
     if [ -z "$pids" ]; then
       rm -f -- "$group_file"
       return 0
@@ -2637,7 +2638,7 @@ mr_verify_stop_group() {  # <group-file> <children-ledger> [require-group]
     done
     pass=$((pass + 1))
   done
-  pids=$(ps -A -o pid= -o pgid= | awk -v group="$group" '$2 == group { print $1 }') || return 1
+  pids=$(ps -A -o pid= -o pgid= -o stat= | awk -v group="$group" '$2 == group && $3 !~ /Z/ { print $1 }') || return 1
   [ -z "$pids" ] || return 1
   rm -f -- "$group_file"
 }
@@ -2663,7 +2664,7 @@ mr_verify_result_valid() {  # <word>
 # Atomically publish <src> to <out>/<name> without following symlinks or
 # clobbering any existing entry (regular file, symlink, FIFO, or device).
 mr_verify_publish_file() {  # <out> <expected-out-id> <name> <src>
-  local out=$1 expected_id=$2 name=$3 src=$4 current_id tmp
+  local out=$1 expected_id=$2 name=$3 src=$4 current_id tmp tmp_id dest_id
   { [ -d "$out" ] && [ ! -L "$out" ]; } || return 1
   current_id=$(mr_path_id "$out") || return 1
   [ "$current_id" = "$expected_id" ] || return 1
@@ -2671,11 +2672,18 @@ mr_verify_publish_file() {  # <out> <expected-out-id> <name> <src>
     return 1
   fi
   tmp=$(mktemp "$out/.verify-publish.XXXXXX") || return 1
+  tmp_id=$(mr_path_id "$tmp") || { rm -f -- "$tmp"; return 1; }
   if ! cat -- "$src" > "$tmp" || ! ln -- "$tmp" "$out/$name" 2>/dev/null; then
     rm -f -- "$tmp"
     return 1
   fi
+  if [ ! -f "$out/$name" ] || [ -L "$out/$name" ]; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  dest_id=$(mr_path_id "$out/$name") || { rm -f -- "$tmp"; return 1; }
   rm -f -- "$tmp"
+  [ "$dest_id" = "$tmp_id" ]
 }
 
 # Run the reproduction in one snapshot and print its result word.
@@ -2727,10 +2735,13 @@ mr_verify_side() {  # <scratch> <path> <log> <group-file> <children-ledger>
 # command interrupts the wait at once instead of waiting for the reproduction.
 # The side runs as its own process group, so a signal sent to this command's
 # whole group reaches only this command, whose cleanup then stops the side's
-# intact process tree. The side's result word lands in <result-file>.
+# intact process tree. The side's result word lands in <result-file>, whose
+# device:inode is pinned across the run so unlink-and-replace cannot forge it.
 mr_verify_run_side() {  # <scratch> <path> <log> <group-file> <children-ledger> <result-file>
   local scratch=$1 path=$2 log=$3 group_file=$4 children_ledger=$5 result_file=$6
-  local rc=0 monitor_was_on=0
+  local rc=0 monitor_was_on=0 result_id post_id
+  [ -f "$result_file" ] && [ ! -L "$result_file" ] || return 1
+  result_id=$(mr_path_id "$result_file") || return 1
   case $- in *m*) monitor_was_on=1 ;; esac
   set -m
   mr_verify_side "$scratch" "$path" "$log" "$group_file" "$children_ledger" < /dev/null > "$result_file" &
@@ -2738,39 +2749,54 @@ mr_verify_run_side() {  # <scratch> <path> <log> <group-file> <children-ledger> 
   [ "$monitor_was_on" -eq 1 ] || set +m
   wait "$MR_VERIFY_SIDE_PID" || rc=$?
   MR_VERIFY_SIDE_PID=
-  [ "$rc" -eq 0 ] && [ -s "$result_file" ]
+  [ "$rc" -eq 0 ] || return 1
+  [ -f "$result_file" ] && [ ! -L "$result_file" ] && [ -s "$result_file" ] || return 1
+  post_id=$(mr_path_id "$result_file") || return 1
+  [ "$post_id" = "$result_id" ]
 }
 
 # Stop a side still running, with its whole process tree, then remove the
 # scratch even when the reproduction left a directory without write or search
 # permission.
 mr_verify_cleanup() {
-  local ledger side identity
+  local ledger identity
   trap '' INT TERM HUP
-  [ -n "${MR_VERIFY_WORK:-}" ] || return 0
   if [ -n "${MR_VERIFY_SIDE_PID:-}" ] && fm_pid_alive "$MR_VERIFY_SIDE_PID"; then
-    ledger="$MR_VERIFY_WORK/stop.ledger"
-    if identity=$(fm_pid_identity_line "$MR_VERIFY_SIDE_PID") &&
+    ledger="${MR_VERIFY_CTRL:-${MR_VERIFY_WORK:-}}/stop.ledger"
+    if [ -n "${MR_VERIFY_CTRL:-}${MR_VERIFY_WORK:-}" ] &&
+      identity=$(fm_pid_identity_line "$MR_VERIFY_SIDE_PID") &&
       printf '%s\t%s\n' "$MR_VERIFY_SIDE_PID" "$identity" > "$ledger"; then
       fm_snapshot_descendants "$MR_VERIFY_SIDE_PID" "$ledger"
       fm_reap_ledger "$ledger" 1 || true
     fi
     wait "$MR_VERIFY_SIDE_PID" 2>/dev/null || true
   fi
+  if [ -n "${MR_VERIFY_HEAD_GROUP:-}" ] && [ -n "${MR_VERIFY_HEAD_CHILDREN:-}" ]; then
+    mr_verify_stop_group "$MR_VERIFY_HEAD_GROUP" "$MR_VERIFY_HEAD_CHILDREN" 0 || true
+  fi
+  if [ -n "${MR_VERIFY_BASE_GROUP:-}" ] && [ -n "${MR_VERIFY_BASE_CHILDREN:-}" ]; then
+    mr_verify_stop_group "$MR_VERIFY_BASE_GROUP" "$MR_VERIFY_BASE_CHILDREN" 0 || true
+  fi
+  if [ -n "${MR_VERIFY_WORK:-}" ]; then
+    if [ -d "$MR_VERIFY_WORK" ] && [ ! -L "$MR_VERIFY_WORK" ]; then
+      chmod -R u+rwx -- "$MR_VERIFY_WORK" 2>/dev/null || true
+    fi
+    rm -rf -- "$MR_VERIFY_WORK"
+  fi
   if [ -n "${MR_VERIFY_CTRL:-}" ]; then
-    for side in head base; do
-      mr_verify_stop_group "$MR_VERIFY_CTRL/$side.group" "$MR_VERIFY_CTRL/$side.children" 0 || true
-    done
+    if [ -d "$MR_VERIFY_CTRL" ] && [ ! -L "$MR_VERIFY_CTRL" ]; then
+      chmod -R u+rwx -- "$MR_VERIFY_CTRL" 2>/dev/null || true
+    fi
+    rm -rf -- "$MR_VERIFY_CTRL"
   fi
-  if [ -d "$MR_VERIFY_WORK" ] && [ ! -L "$MR_VERIFY_WORK" ]; then
-    chmod -R u+rwx "$MR_VERIFY_WORK" 2>/dev/null || true
-  fi
-  rm -rf -- "$MR_VERIFY_WORK"
 }
 
 mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
   local repo=$1 base_ref=$2 repro=$3 path=$4 out=$5 repo_root name commit head_result base_result result line repro_sha evidence
-  local work_phys out_phys out_id ctrl
+  local work_phys ctrl_phys out_phys out_id ctrl
+  local head_group head_children head_result_file head_log head_log_id
+  local base_group base_children base_result_file base_log base_log_id
+  local final_result_file
   if [ -z "${FM_TASK_ID:-}" ] || ! fm_pr_task_id_valid "$FM_TASK_ID"; then
     mr_die 'verify-finding belongs in a background worker: it runs a reviewer-written reproduction, and FM_TASK_ID is not set'
   fi
@@ -2824,6 +2850,11 @@ mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   MR_VERIFY_OWN_PGID=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]') || MR_VERIFY_OWN_PGID=''
   MR_VERIFY_WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-verify-finding.XXXXXX") || mr_die 'cannot create a temporary directory'
+  MR_VERIFY_CTRL=''
+  MR_VERIFY_HEAD_GROUP=''
+  MR_VERIFY_HEAD_CHILDREN=''
+  MR_VERIFY_BASE_GROUP=''
+  MR_VERIFY_BASE_CHILDREN=''
   trap mr_verify_cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -2832,8 +2863,12 @@ mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
   MR_VERIFY_WORK=$work_phys
   mr_scratch_outside_repositories "$MR_VERIFY_WORK" \
     || mr_die 'temporary directory is inside a repository; use a TMPDIR outside repositories'
-  ctrl=$(mktemp -d "$MR_VERIFY_WORK/.ctrl.XXXXXX") || mr_die 'cannot prepare control state'
-  MR_VERIFY_CTRL=$ctrl
+  MR_VERIFY_CTRL=$(mktemp -d "${TMPDIR:-/tmp}/fm-verify-ctrl.XXXXXX") || mr_die 'cannot prepare control state'
+  ctrl_phys=$(cd -- "$MR_VERIFY_CTRL" && pwd -P) || mr_die 'cannot resolve control state directory'
+  MR_VERIFY_CTRL=$ctrl_phys
+  mr_scratch_outside_repositories "$MR_VERIFY_CTRL" \
+    || mr_die 'temporary directory is inside a repository; use a TMPDIR outside repositories'
+  ctrl=$MR_VERIFY_CTRL
   mkdir "$MR_VERIFY_WORK/head" "$MR_VERIFY_WORK/base" || mr_die 'cannot prepare the snapshots'
   # Read the caller's file once with a hard byte bound: both sides run this
   # frozen copy, and the size limit and repro_sha256 describe exactly its bytes.
@@ -2852,18 +2887,37 @@ mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
   out_id=$(mr_path_id "$out_phys") || mr_die "cannot inspect --out $out"
 
   mr_snapshot "$repo" "$MR_HEAD" "$MR_VERIFY_WORK/head"
-  mr_verify_run_side "$MR_VERIFY_WORK/head" "$path" "$MR_VERIFY_WORK/head.log" \
-    "$ctrl/head.group" "$ctrl/head.children" "$ctrl/head.result" \
+  head_group=$(mktemp "$ctrl/side-group.XXXXXX") || mr_die 'cannot prepare head group state'
+  head_children=$(mktemp "$ctrl/side-children.XXXXXX") || mr_die 'cannot prepare head reap ledger'
+  head_result_file=$(mktemp "$ctrl/side-result.XXXXXX") || mr_die 'cannot prepare head result state'
+  head_log=$(mktemp "$ctrl/side-log.XXXXXX") || mr_die 'cannot prepare head log'
+  head_log_id=$(mr_path_id "$head_log") || mr_die 'cannot inspect head log'
+  MR_VERIFY_HEAD_GROUP=$head_group
+  MR_VERIFY_HEAD_CHILDREN=$head_children
+  mr_verify_run_side "$MR_VERIFY_WORK/head" "$path" "$head_log" \
+    "$head_group" "$head_children" "$head_result_file" \
     || mr_die 'cannot run the reproduction at the head'
-  head_result=$(cat -- "$ctrl/head.result") || mr_die 'cannot read the head reproduction result'
+  { [ -f "$head_log" ] && [ ! -L "$head_log" ] && [ "$(mr_path_id "$head_log")" = "$head_log_id" ]; } \
+    || mr_die 'head log changed identity during the reproduction'
+  head_result=$(cat -- "$head_result_file") || mr_die 'cannot read the head reproduction result'
   mr_verify_result_valid "$head_result" || mr_die 'invalid head reproduction result'
   base_result=skipped
+  base_log=''
   if [ "$head_result" = red ]; then
     mr_snapshot "$repo" "$MR_BASE" "$MR_VERIFY_WORK/base"
-    mr_verify_run_side "$MR_VERIFY_WORK/base" "$path" "$MR_VERIFY_WORK/base.log" \
-      "$ctrl/base.group" "$ctrl/base.children" "$ctrl/base.result" \
+    base_group=$(mktemp "$ctrl/side-group.XXXXXX") || mr_die 'cannot prepare merge-base group state'
+    base_children=$(mktemp "$ctrl/side-children.XXXXXX") || mr_die 'cannot prepare merge-base reap ledger'
+    base_result_file=$(mktemp "$ctrl/side-result.XXXXXX") || mr_die 'cannot prepare merge-base result state'
+    base_log=$(mktemp "$ctrl/side-log.XXXXXX") || mr_die 'cannot prepare merge-base log'
+    base_log_id=$(mr_path_id "$base_log") || mr_die 'cannot inspect merge-base log'
+    MR_VERIFY_BASE_GROUP=$base_group
+    MR_VERIFY_BASE_CHILDREN=$base_children
+    mr_verify_run_side "$MR_VERIFY_WORK/base" "$path" "$base_log" \
+      "$base_group" "$base_children" "$base_result_file" \
       || mr_die 'cannot run the reproduction at the merge base'
-    base_result=$(cat -- "$ctrl/base.result") || mr_die 'cannot read the merge-base reproduction result'
+    { [ -f "$base_log" ] && [ ! -L "$base_log" ] && [ "$(mr_path_id "$base_log")" = "$base_log_id" ]; } \
+      || mr_die 'merge-base log changed identity during the reproduction'
+    base_result=$(cat -- "$base_result_file") || mr_die 'cannot read the merge-base reproduction result'
     mr_verify_result_valid "$base_result" || mr_die 'invalid merge-base reproduction result'
   fi
   case "$head_result:$base_result" in
@@ -2875,14 +2929,15 @@ mr_verify_finding() {  # <repo> <base-ref> <repro> <path> <out>
   # Publish logs before the result that marks completed evidence. Atomic link
   # publication fails on any existing file, link, FIFO, or device without
   # following destination links.
-  printf '%s\n' "$line" > "$ctrl/final.result" || mr_die 'cannot stage the result'
-  mr_verify_publish_file "$out_phys" "$out_id" head.log "$MR_VERIFY_WORK/head.log" \
+  final_result_file=$(mktemp "$ctrl/final-result.XXXXXX") || mr_die 'cannot stage the result'
+  printf '%s\n' "$line" > "$final_result_file" || mr_die 'cannot stage the result'
+  mr_verify_publish_file "$out_phys" "$out_id" head.log "$head_log" \
     || mr_die "cannot record the head log in $out; evidence is never replaced"
   if [ "$base_result" != skipped ]; then
-    mr_verify_publish_file "$out_phys" "$out_id" base.log "$MR_VERIFY_WORK/base.log" \
+    mr_verify_publish_file "$out_phys" "$out_id" base.log "$base_log" \
       || mr_die "cannot record the merge-base log in $out; evidence is never replaced"
   fi
-  mr_verify_publish_file "$out_phys" "$out_id" result "$ctrl/final.result" \
+  mr_verify_publish_file "$out_phys" "$out_id" result "$final_result_file" \
     || mr_die "cannot record the result in $out; evidence is never replaced"
   printf '%s\n' "$line"
 }
