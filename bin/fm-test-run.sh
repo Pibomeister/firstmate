@@ -1929,12 +1929,14 @@ families_for_changed_path() {
       # its verdicts, the wiring suite drives the hooks the spawn generates, and
       # the live guard asks the installed Claude Code.
       printf '%s\n' "__script__:fm-permission-route.test.sh"
+      printf '%s\n' "__script__:fm-permission-prompt.test.sh"
       printf '%s\n' "__script__:fm-busy-adapter-wiring.test.sh"
       printf '%s\n' "__script__:fm-permission-route-live-e2e.test.sh"
       ;;
     bin/fm-watchdog.sh|bin/fm-watchdog-lib.sh|bin/fm-permission-prompt.sh)
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-permission-prompt.test.sh"
+      printf '%s\n' "__script__:fm-permission-route.test.sh"
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
       printf '%s\n' "__script__:fm-watchdog.test.sh"
       printf '%s\n' "__script__:fm-watchdog-herdr-path.test.sh"

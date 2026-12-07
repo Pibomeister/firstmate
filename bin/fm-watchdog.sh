@@ -1846,9 +1846,9 @@ wd_page_permission() {
   subject=${O_REC_SUBJECT:-$O_TAG}
   fm_wd_rate_ok "$LEDGER" "$O_HOME" dialog page "$(cfgi nudge-secs 900)" "$(wd_now)" "$subject" || return 0
   text=$(fm_wd_dialog_text "$O_PANE")
-  # A credential or sign-in stop may already hold a typed value the secret
-  # detector cannot recognize, so its text is never recorded.
-  if case "${WD_PP_REASON:-}" in credential|sign-in) true ;; *) false ;; esac; then
+  # A credential, sign-in, or hook-reserved stop may already hold a typed value
+  # the secret detector cannot recognize, so its text is never recorded.
+  if case "${WD_PP_REASON:-}" in credential|sign-in|hook-hardstop) true ;; *) false ;; esac; then
     text='[withheld: a credential or sign-in prompt]'
   elif fm_secret_like "$text"; then text='[withheld: the dialog text looks like a secret]'; fi
   text=$(printf '%s' "$text" | sed -E 's/(╌)+/╌╌╌/g')
@@ -1973,7 +1973,7 @@ wd_pp_clear() {
 # hold. A hold that exists but cannot be read counts as both keys, so an
 # unreadable hold is never read as no hold.
 wd_pp_hook_keys() {
-  [ -s "$O_HOME/state/$1.permission-held" ] || return 0
+  [ -e "$O_HOME/state/$1.permission-held" ] || [ -L "$O_HOME/state/$1.permission-held" ] || return 0
   fm_run_timed 20 bash "$SCRIPT_DIR/fm-permission-route.sh" held-keys "$O_HOME/state" "$1" 2>/dev/null </dev/null \
     || printf 'permission-prompt-hardstop\npermission-prompt-held\n'
 }
@@ -1984,11 +1984,13 @@ wd_pp_hook_keys() {
 # match a prompt proves nothing, so it closes nothing. The hook's
 # owner-reserved key is never closed from here.
 wd_pp_hook_clear() {
-  local id=$1 harness=$2 screen=$3 dialog=$4 composer
+  local id=$1 harness=$2 screen=$3 dialog=$4 composer hook_keys
   [ "$(wd_permission_mode)" = act ] || return 0
   [ -n "$screen" ] || return 0
   case "$dialog" in ''|none) ;; *) return 0 ;; esac
-  wd_pp_hook_keys "$id" | grep -qx permission-prompt-held || return 0
+  [ -e "$O_HOME/state/$id.permission-held" ] || [ -L "$O_HOME/state/$id.permission-held" ] || return 0
+  hook_keys=$(fm_run_timed 20 bash "$SCRIPT_DIR/fm-permission-route.sh" held-keys "$O_HOME/state" "$id" 2>/dev/null </dev/null) || return 0
+  printf '%s\n' "$hook_keys" | grep -qx permission-prompt-held || return 0
   ! fm_wd_human_step "$screen" >/dev/null || return 0
   ! fm_pp_classify "$screen" "$harness" none >/dev/null || return 0
   [ -z "$(fm_wd_pane_dialog "$screen" "$harness")" ] || return 0
@@ -2254,7 +2256,7 @@ wd_permission_prompt() {
     hold|route|trust)
       if wd_pp_hook_keys "$id" | grep -qx permission-prompt-hardstop; then
         kind=hardstop
-        reason=reserved
+        reason=hook-hardstop
       fi ;;
   esac
   # A credential or sign-in reason from either read is kept, so neither

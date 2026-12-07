@@ -189,6 +189,10 @@ sha256_stdin() {
   fi
 }
 
+safe_regular_or_absent() {  # <path>
+  [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }
+}
+
 # Word lists for the reserved categories. Each is matched against lowercased
 # text, bounded so a longer identifier does not match by accident.
 FM_PR_B='(^|[^a-z0-9_])'
@@ -247,13 +251,42 @@ reserved_category() {  # <text>
 # trailing backslash continues on the next line.
 command_shape() {  # <text>
   printf '%s\n' "$1" | awk -v quote="'" '
-    function scan_segment(seg,    tok, base, guard) {
+    function pre_masks_heredoc(s,    k, ch, prev, sq, dq, esc) {
+      sq = 0; dq = 0; esc = 0; prev = ""
+      for (k = 1; k <= length(s); k++) {
+        ch = substr(s, k, 1)
+        if (esc) { esc = 0; prev = ch; continue }
+        if (!sq && ch == "\\") { esc = 1; prev = ch; continue }
+        if (!dq && ch == quote) { sq = !sq; prev = ch; continue }
+        if (!sq && ch == "\"") { dq = !dq; prev = ch; continue }
+        if (!sq && !dq && ch == "#" && (prev == "" || prev ~ /[ \t;|&(){}]/)) return 1
+        prev = ch
+      }
+      return (sq || dq || esc)
+    }
+    function strip_fd_dups(s,    lead) {
+      gsub(/&>>?/, " >", s)
+      while (match(s, /(^|[ \t;|&(){}])[0-9]*[<>]&[0-9-]+/)) {
+        lead = (substr(s, RSTART, 1) ~ /[ \t;|&(){}]/ ? substr(s, RSTART, 1) : "")
+        s = substr(s, 1, RSTART - 1) lead " " substr(s, RSTART + RLENGTH)
+      }
+      gsub(/[<>]&[0-9-]+/, " ", s)
+      return s
+    }
+    function scan_segment(seg,    tok, base, guard, in_time) {
+      in_time = 0
       for (guard = 0; guard < 64; guard++) {
         sub(/^[ \t]+/, "", seg)
         if (seg == "") return
         tok = seg
         sub(/[ \t].*$/, "", tok)
         seg = substr(seg, length(tok) + 1)
+        if (in_time) {
+          if (tok == "-p") continue
+          if (tok == "--") { in_time = 0; continue }
+          in_time = 0
+          if (tok ~ /^-/) { computed = 1; return }
+        }
         if (tok ~ /^[0-9]*[<>]/) {
           if (tok ~ /^[0-9]*[<>]+$/) {
             sub(/^[ \t]+/, "", seg)
@@ -268,7 +301,9 @@ command_shape() {  # <text>
           if (tok ~ quoted) { computed = 1; return }
           continue
         }
-        if (tok == "if" || tok == "then" || tok == "else" || tok == "elif" || tok == "do" || tok == "while" || tok == "until" || tok == "!" || tok == "time") continue
+        if (tok == "time") { in_time = 1; continue }
+        if (tok == "coproc") { computed = 1; return }
+        if (tok == "if" || tok == "then" || tok == "else" || tok == "elif" || tok == "do" || tok == "while" || tok == "until" || tok == "!") continue
         if (tok == "for" || tok == "case" || tok == "select" || tok == "function" || tok == "in" || tok == "done" || tok == "fi" || tok == "esac" || tok == "[" || tok == "[[" || tok ~ /^#/) return
         if (tok ~ /[$*?\[]/ || tok ~ /\\$/) { computed = 1; return }
         base = tolower(tok)
@@ -288,6 +323,7 @@ command_shape() {  # <text>
         pre = substr(line, 1, RSTART - 1)
         op = substr(line, RSTART, RLENGTH)
         rest = substr(line, RSTART + RLENGTH)
+        if (pre_masks_heredoc(out pre)) { bad = 1; break }
         if (rest ~ /^</) { out = out pre " "; sub(/^<+/, "", rest); line = rest; continue }
         if (!match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)) { bad = 1; break }
         delim = substr(rest, 1, RLENGTH)
@@ -322,7 +358,7 @@ command_shape() {  # <text>
       if (bad || inbody || !found) { print "unidentified"; exit }
       for (i = 1; i <= lines; i++) {
         if (index(outer[i], "`")) computed = 1
-        count = split(outer[i], segs, /[;&|(){}`]/)
+        count = split(strip_fd_dups(outer[i]), segs, /[;&|(){}`]/)
         for (j = 1; j <= count; j++) scan_segment(segs[j])
       }
       if (computed) print "computed"
@@ -353,14 +389,17 @@ classify_command() {  # <command>
 }
 
 meta_value() {  # <meta-file> <key>
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || return 1
   sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
 }
 
 ledger_row() {  # <verdict> <category> [<request hash>]
+  safe_regular_or_absent "$LEDGER" || return 1
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" "$TOOL" "$COMMAND_SHA" "$COMMAND_BYTES" "${3-$REQUEST_HASH}" >>"$LEDGER" 2>/dev/null
 }
 
 status_append() {  # <line>
+  safe_regular_or_absent "$STATUS" || return 1
   printf '%s\n' "$1" >>"$STATUS" 2>/dev/null || return 1
   if [ -e "$CONFIG/fleet-ledger" ]; then
     "$SCRIPT_DIR/fm-fleet-ledger.sh" appended "$CONFIG" "$STATUS" >/dev/null 2>&1 || true
@@ -368,15 +407,20 @@ status_append() {  # <line>
 }
 
 # 0 when the status log holds that key open, 1 when it does not, and 2 when
-# the fold cannot be loaded or run. bin/fm-classify-lib.sh owns that fold; it
-# is loaded only on the hold and settle paths.
+# the fold cannot be loaded or run, or the status log exists but is unreadable
+# or not a regular file. bin/fm-classify-lib.sh owns that fold; it is loaded
+# only on the hold and settle paths.
 key_open() {  # <key>
   local open
   if ! command -v status_open_decisions >/dev/null 2>&1; then
     # shellcheck source=bin/fm-classify-lib.sh
     . "$SCRIPT_DIR/fm-classify-lib.sh" || return 2
   fi
-  [ -e "$STATUS" ] || return 1
+  if [ -e "$STATUS" ] || [ -L "$STATUS" ]; then
+    [ -f "$STATUS" ] && [ ! -L "$STATUS" ] && [ -r "$STATUS" ] || return 2
+  else
+    return 1
+  fi
   open=$(status_open_decisions "$STATUS" 2>/dev/null) || return 2
   printf '%s\n' "$open" | grep -q "^$1"$'\t'
 }
@@ -407,14 +451,18 @@ hold_key() {  # <category>
 # Fails, with HELD empty, when the set exists and cannot be read.
 marker_read() {
   HELD=
-  [ -e "$MARKER" ] || return 0
+  if [ -e "$MARKER" ] || [ -L "$MARKER" ]; then
+    [ -f "$MARKER" ] && [ ! -L "$MARKER" ] && [ -r "$MARKER" ] || return 1
+  else
+    return 0
+  fi
   HELD=$(awk -F '\t' '
     $1 == "" { next }
     { k = $1 SUBSEP $2 }
     $5 == "done" { if ((k in token) && token[k] == $4) { delete token[k]; delete at[k] } next }
     { token[k] = $4; at[k] = $3 }
     END { for (k in token) { split(k, part, SUBSEP); printf "%s\t%s\t%s\t%s\n", part[1], part[2], at[k], token[k] } }
-    ' "$MARKER" 2>/dev/null) || { HELD=; return 1; }
+    ' < "$MARKER" 2>/dev/null) || { HELD=; return 1; }
 }
 
 held_rows() {  # <key> [<request hash>]: the open requests of that key in HELD, or that one
@@ -426,6 +474,7 @@ held_rows() {  # <key> [<request hash>]: the open requests of that key in HELD, 
 # Append one held row for a request under the current time.
 marker_put() {  # <key> <request hash>
   local now
+  safe_regular_or_absent "$MARKER" || return 1
   PUT_SEQ=$((${PUT_SEQ:-0} + 1))
   now=$(date +%s)
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$now" "$now.$$.$RANDOM.$PUT_SEQ" >>"$MARKER" 2>/dev/null
@@ -435,6 +484,7 @@ marker_put() {  # <key> <request hash>
 # Each done row is its own append.
 marker_end() {  # <key> [<request hash>]
   local key hash at token now
+  safe_regular_or_absent "$MARKER" || return 0
   now=$(date +%s)
   while IFS=$'\t' read -r key hash at token; do
     [ "$key" = "$1" ] || continue
@@ -472,7 +522,7 @@ EOF_ENDED
 pause_at() {  # <point>: the test seam the header names
   local n=0
   [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_PERMISSION_ROUTE_PAUSE_AT:-}" = "$1" ] || return 0
-  [ -d "${FM_PERMISSION_ROUTE_PAUSE_DIR:-}" ] || return 0
+  [ -d "${FM_PERMISSION_ROUTE_PAUSE_DIR:-}" ] && [ ! -L "$FM_PERMISSION_ROUTE_PAUSE_DIR/$1.reached" ] || return 0
   : >"$FM_PERMISSION_ROUTE_PAUSE_DIR/$1.reached" 2>/dev/null || return 0
   while [ ! -e "$FM_PERMISSION_ROUTE_PAUSE_DIR/$1.go" ] && [ "$n" -lt 300 ]; do
     sleep 0.1
@@ -515,10 +565,12 @@ close_key() {  # <key> <why>
 lock_acquire() {
   local tries=0
   LOCKED=0
+  [ ! -L "$LOCK" ] || return 1
   while ! mkdir "$LOCK" 2>/dev/null; do
+    [ ! -L "$LOCK" ] || return 1
     tries=$((tries + 1))
     [ "$tries" -lt 30 ] || return 1
-    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+    if [ -d "$LOCK" ] && [ ! -L "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
       rmdir "$LOCK" 2>/dev/null || true
       continue
     fi
@@ -652,7 +704,7 @@ bind_request() {  # <payload>
 }
 
 claude_request() {  # <state-dir> <id>
-  local payload event mode keys_ok command verdict max kind harness approval
+  local payload event mode exact_bash keys_ok nul_found category command verdict max kind harness approval
   [ "${AK_LIFECYCLE_POLICY:-}" = unattended ] || return 0
   bind_task "$@" || return 0
   payload=$(cat) || payload=
@@ -673,11 +725,25 @@ claude_request() {  # <state-dir> <id>
   if [ "$approval" != bypass ] || [ "$event" != PermissionRequest ] || [ "$mode" != bypassPermissions ]; then
     hold posture; return 0
   fi
-  [ "$TOOL" = Bash ] || { hold tool; return 0; }
+  exact_bash=$(printf '%s' "$payload" | jq -r '.tool_name == "Bash"' 2>/dev/null)
+  [ "$exact_bash" = true ] || { hold tool; return 0; }
   keys_ok=$(printf '%s' "$payload" | jq -r '
     (.tool_input | type) == "object"
-    and ((.tool_input | keys) - ["command", "description", "timeout", "run_in_background"] | length) == 0' 2>/dev/null)
+    and ((.tool_input | keys) - ["command", "description", "timeout", "run_in_background"] | length) == 0
+    and (.tool_input.command | type) == "string"
+    and ((.tool_input | has("description") | not) or (.tool_input.description == null) or ((.tool_input.description | type) == "string"))
+    and ((.tool_input | has("timeout") | not) or (.tool_input.timeout == null) or ((.tool_input.timeout | type) == "number"))
+    and ((.tool_input | has("run_in_background") | not) or (.tool_input.run_in_background == null) or ((.tool_input.run_in_background | type) == "boolean"))' 2>/dev/null)
   [ "$keys_ok" = true ] || { hold input; return 0; }
+  nul_found=$(printf '%s' "$payload" | jq -r '
+    (.tool_input.command | contains("\u0000"))
+    or ((.tool_input.description | type) == "string" and (.tool_input.description | contains("\u0000")))' 2>/dev/null)
+  if [ "$nul_found" != false ] || [ "$SCAN_OK" -ne 1 ]; then
+    hold shape; return 0
+  fi
+  if category=$(reserved_category "$SCAN_TEXT"); then
+    hold "$category"; return 0
+  fi
 
   verdict=$(classify_command "$command")
   if [ "$verdict" != refuse ]; then
@@ -686,9 +752,19 @@ claude_request() {  # <state-dir> <id>
   fi
   max=$(int_or "${FM_PERMISSION_ROUTE_MAX_REFUSALS:-}" 5)
   lock_acquire || { hold record nolock; return 0; }
-  verdict=$(awk -F '\t' -v sha="$COMMAND_SHA" -v max="$max" '
-    $2 == "refuse" { n++; if ($5 == sha) again = 1 }
-    END { if (again) print "repeat"; else if (n + 0 >= max + 0) print "ceiling"; else print "refuse" }' "$LEDGER" 2>/dev/null) || verdict=refuse
+  if [ "$max" -le 0 ]; then
+    verdict=ceiling
+  elif [ -e "$LEDGER" ] || [ -L "$LEDGER" ]; then
+    if [ -f "$LEDGER" ] && [ ! -L "$LEDGER" ] && [ -r "$LEDGER" ]; then
+      verdict=$(awk -F '\t' -v sha="$COMMAND_SHA" -v max="$max" '
+        $2 == "refuse" { n++; if ($5 == sha) again = 1 }
+        END { if (again) print "repeat"; else if (n + 0 >= max + 0) print "ceiling"; else print "refuse" }' < "$LEDGER" 2>/dev/null) || verdict=record
+    else
+      verdict=record
+    fi
+  else
+    verdict=refuse
+  fi
   if [ "$verdict" = refuse ] && ledger_row refuse class; then
     lock_release
     jq -cn --arg message "$FM_PERMISSION_ROUTE_MESSAGE" \
@@ -731,7 +807,10 @@ claude_settled() {  # <state-dir> <id> <event>
         newest=$(printf '%s\n' "$HELD" | awk -F '\t' '$3 + 0 > n { n = $3 + 0 } END { print n + 0 }')
         if [ "$(( $(date +%s) - $(int_or "$newest" 0) ))" -ge "$quiet" ]; then
           pause_at pane-clear-close
-          close_key "$FM_PERMISSION_ROUTE_HELD_KEY" 'the worker pane shows an empty composer and no permission prompt'
+          key_open "$FM_PERMISSION_ROUTE_HELD_KEY"
+          if [ "$?" -ne 2 ]; then
+            close_key "$FM_PERMISSION_ROUTE_HELD_KEY" 'the worker pane shows an empty composer and no permission prompt'
+          fi
         fi
       fi
       ;;
@@ -763,8 +842,10 @@ held_keys() {  # <state-dir> <id>
   # read, or a status fold that cannot be loaded or run, exits non-zero, so
   # the caller never reads it as no hold.
   bind_task "${1:-}" "${2:-}" || return 1
+  [ -e "$MARKER" ] || [ -L "$MARKER" ] || return 0
+  [ -f "$MARKER" ] && [ ! -L "$MARKER" ] && [ -r "$MARKER" ] || return 1
   [ -s "$MARKER" ] || return 0
-  [ -r "$MARKER" ] && marker_read || return 1
+  marker_read || return 1
   [ -n "$HELD" ] || return 0
   [ -f "$STATUS" ] && [ ! -L "$STATUS" ] && [ -r "$STATUS" ] || return 1
   if ! command -v status_open_decisions >/dev/null 2>&1; then

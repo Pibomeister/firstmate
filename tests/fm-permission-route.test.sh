@@ -109,7 +109,7 @@ test_identified_class_is_refused_with_a_fix_instruction() {
   assert_contains "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.decision.message')" "did not run" "the refusal says the command did not run"
   assert_contains "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.decision.message')" "<<'EOF'" "the refusal carries the fix"
   assert_not_contains "$OUT" "nonexistent" "the refusal never echoes the command"
-  sha=$(printf '%s' "$command" | shasum -a 256 | cut -d' ' -f1)
+  sha=$(printf '%s' "$command" | if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi | cut -d' ' -f1)
   assert_equals "refuse" "$(ledger_field "$home" 1 2)" "the refusal is recorded"
   assert_equals "class" "$(ledger_field "$home" 1 3)" "the refusal records its class"
   assert_equals "$sha" "$(ledger_field "$home" 1 5)" "the record names the command by hash"
@@ -702,6 +702,95 @@ test_bad_task_id_and_missing_state_touch_nothing() {
   pass "a bad task id or a missing state directory writes nothing and answers nothing"
 }
 
+test_hardening_guards_hold_bypasses_and_preserve_holds_on_bad_state() {
+  local home payload big_desc before after
+  # 1. command_shape bypasses: fd-dups, time -p, coproc, and <<EOF in comments/quotes
+  assert_equals "hold wrapper" "$(classify "$(printf 'cat <<EOF\n%strue%s\nEOF\n2>&1 python3 -c 1' "$BT" "$BT")")" \
+    "classify: fd-dup before wrapper is held"
+  assert_equals "hold computed" "$(classify "$(printf 'cat <<EOF\n%strue%s\nEOF\n2>&1 r${x}m target' "$BT" "$BT")")" \
+    "classify: fd-dup before computed command is held"
+  assert_equals "hold wrapper" "$(classify "$(printf 'cat <<EOF\n%strue%s\nEOF\ntime -p eval "$X"' "$BT" "$BT")")" \
+    "classify: time -p before wrapper is held"
+  assert_equals "hold computed" "$(classify "$(printf 'cat <<EOF\n%strue%s\nEOF\ncoproc eval "$X"' "$BT" "$BT")")" \
+    "classify: coproc is held"
+  assert_equals "hold unidentified" "$(classify "$(printf '# <<EOF\npython3 -c 1\n%strue%s\nEOF' "$BT" "$BT")")" \
+    "classify: commented <<EOF is not a heredoc"
+  assert_equals "hold unidentified" "$(classify "$(printf 'echo "<<EOF "\neval "$X"\n%strue%s\nEOF' "$BT" "$BT")")" \
+    "classify: quoted <<EOF is not a heredoc"
+
+  # 2. Pre-refusal payload checks: owner-reserved description, oversize SCAN_OK=0, NUL byte, non-exact tool_name
+  home=$(new_home r2-desc)
+  payload=$(bash_payload "$(class_command)" '{"description": "Deploy to production and rotate AWS credentials"}')
+  request "$home" "$payload"
+  assert_held "$home" credential "reserved description holds under owner-reserved key" "$HARDSTOP"
+
+  home=$(new_home r2-oversize)
+  big_desc=$(printf 'a%.0s' $(seq 1 200))
+  OUT=$(bash_payload "$(class_command)" "$(jq -cn --arg d "$big_desc" '{description: $d}')" \
+    | AK_LIFECYCLE_POLICY=unattended FM_PERMISSION_ROUTE_MAX_BYTES=64 bash "$ROUTE" claude-request "$home/state" task)
+  RC=$?
+  assert_held "$home" shape "oversize description holds under owner-reserved key" "$HARDSTOP"
+
+  home=$(new_home r2-nul)
+  payload=$(jq -cn --arg c "$(class_command)" '{
+    hook_event_name: "PermissionRequest", permission_mode: "bypassPermissions",
+    tool_name: "Bash", tool_input: {command: ($c + "\u0000"), description: "d"},
+    permission_suggestions: [], cwd: "/x", session_id: "s"}')
+  request "$home" "$payload"
+  assert_held "$home" shape "NUL byte in command holds under owner-reserved key" "$HARDSTOP"
+
+  home=$(new_home r2-toolname)
+  payload=$(bash_payload "$(class_command)" | jq -c '.tool_name = "Ba/sh"')
+  request "$home" "$payload"
+  assert_held "$home" tool "sanitized non-exact tool_name holds instead of refusing"
+
+  # 3. Unreadable existing ledger & zero refusal ceiling hold instead of refusing
+  home=$(new_home r2-zero-max)
+  OUT=$(bash_payload "$(class_command)" \
+    | AK_LIFECYCLE_POLICY=unattended FM_PERMISSION_ROUTE_MAX_REFUSALS=0 bash "$ROUTE" claude-request "$home/state" task)
+  RC=$?
+  assert_held "$home" ceiling "zero refusal ceiling holds even before first ledger row"
+
+  home=$(new_home r2-unreadable-ledger)
+  : > "$home/state/task.permission-route.tsv"
+  chmod 0200 "$home/state/task.permission-route.tsv"
+  request "$home" "$(bash_payload "$(class_command)")"
+  chmod 0644 "$home/state/task.permission-route.tsv"
+  expect_code 0 "$RC" "unreadable ledger exit"
+  assert_equals "" "$OUT" "unreadable existing ledger never refuses"
+  assert_equals "$HELD" "$(open_keys "$home")" "unreadable existing ledger opens a hold"
+
+  # 4. Symlinked marker fails closed in held-keys and symlinked ledger is never followed
+  home=$(new_home r2-symlinks)
+  ln -s /dev/null "$home/state/task.permission-held"
+  bash "$ROUTE" held-keys "$home/state" task >/dev/null 2>&1
+  expect_code 1 "$?" "symlinked permission-held to /dev/null must fail closed"
+  rm -f "$home/state/task.permission-held"
+  ln -s "$home/nonexistent" "$home/state/task.permission-held"
+  bash "$ROUTE" held-keys "$home/state" task >/dev/null 2>&1
+  expect_code 1 "$?" "dangling symlink permission-held must fail closed"
+  rm -f "$home/state/task.permission-held"
+  ln -s "$home/outside.tsv" "$home/state/task.permission-route.tsv"
+  request "$home" "$(bash_payload "$(class_command)")"
+  assert_equals "" "$OUT" "symlinked ledger must never refuse"
+  assert_absent "$home/outside.tsv" "symlinked ledger target must not be written"
+
+  # 5. Unreadable or symlinked task.status never wipes owner-reserved holds during pane-clear or hold
+  home=$(new_home r2-unreadable-status)
+  request "$home" "$(bash_payload "rm -rf /tmp/x")"
+  assert_equals "$HARDSTOP" "$(open_keys "$home")" "hardstop hold is open"
+  before=$(cat "$home/state/task.permission-held")
+  chmod 000 "$home/state/task.status"
+  pane_clear "$home" 0
+  request "$home" "$(bash_payload "echo hi")"
+  chmod 0644 "$home/state/task.status"
+  after=$(cat "$home/state/task.permission-held")
+  assert_not_contains "$after" $'\tdone' "unreadable task.status must never prune/wipe open hardstop rows"
+  assert_contains "$after" "$before" "original hardstop row stays intact"
+
+  pass "hardening guards block parser/payload/ledger/symlink bypasses and never wipe holds on unreadable status"
+}
+
 fm_test_run \
   test_identified_class_is_refused_with_a_fix_instruction \
   test_interpreter_heredoc_is_held_not_refused_into_a_retry \
@@ -722,4 +811,5 @@ fm_test_run \
   test_asked_again_never_hides_the_held_set \
   test_held_set_follows_the_latest_requests \
   test_unreadable_payload_never_matches_a_finished_call \
-  test_bad_task_id_and_missing_state_touch_nothing
+  test_bad_task_id_and_missing_state_touch_nothing \
+  test_hardening_guards_hold_bypasses_and_preserve_holds_on_bad_state
