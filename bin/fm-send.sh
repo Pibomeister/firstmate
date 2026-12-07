@@ -44,6 +44,11 @@
 # fire-and-forget request instead retries with its same caller-supplied delivery
 # id. A still-unconfirmed reply-bearing request keeps its reply expectation
 # preserved for the record that may have landed.
+# A local caller that may repeat one logical delivery sets FM_SEND_IDEMPOTENT=1:
+# the local enqueue then reuses an existing record with the same body, pending
+# or already handled, instead of writing a second one (bin/fm-promote.sh uses
+# it for promotion's ship instructions). Without it a repeated identical local
+# steer is a deliberate new instruction.
 # Pending-reply bookkeeping trouble after a durable enqueue NEVER exits
 # nonzero: with the recovery marker stored the watcher reconciles it silently,
 # and with both the commit and the marker lost the send prints a distinct
@@ -1288,7 +1293,7 @@ $HOLDS_BLOCK"
     fi
     case "$ring_rc" in
     1) echo "fm-send: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
-    2) echo "fm-send: doorbell did not reach $T; the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
+    2) echo "fm-send: doorbell did not reach $T (${FM_TASK_INBOX_RING_REASON:-reason not recorded}); the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
     3) echo "fm-send: doorbell not typed because the agent in $T has exited; the steer is durably recorded at $INBOX_RECORD for recovery (stuck-crewmate-recovery), and the watcher will not re-ring a dead pane" >&2 ;;
     esac
     exit 0

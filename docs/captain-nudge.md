@@ -13,6 +13,9 @@ The script header owns commands, flags, files, and the send/guard mechanics.
 
 ## When it types
 
+For Orca, the terminal inventory must be complete before the tool evaluates the gates below.
+The [event specification](captain-nudge-spec.md#events) names the visible refusal, covered by [`tests/fm-enumeration-completeness.test.sh`](../tests/fm-enumeration-completeness.test.sh).
+
 For each configured captain on this host, one pass fires the prompt only when every gate holds:
 
 1. Idle at least `idle_min` minutes (default 20), from the newer of Orca `lastOutputAt` and `state/heartbeat.json` `generated_epoch`.
@@ -95,3 +98,7 @@ Host notes:
 - macOS launchd jobs cannot read `~/Documents` without Full Disk Access, so keep the firstmate checkout that runs this tool outside `~/Documents`; a `fm_home` or `queue_file` there reads as absent under launchd, and open work then has to come from `open_work.repos`.
 - Herdr refuses a client whose protocol is newer than the running server. Install with `PATH` putting the herdr binary that matches the server first (for example `PATH="$HOME/.local/bin:$PATH" bin/fm-captain-nudge.sh install ...`); the unit records that `PATH`.
 - Herdr has no last-output time, so a Herdr captain's idle time is how long its visible screen has been unchanged (tracked in `state_dir/captains/<id>.screen`). The first pass after install starts that clock.
+- A Herdr `pane` pin goes stale when herdr restarts or the captain moves.
+  When an explicit `pane` pin cannot be read and the captain names `fm_home`, the nudge reads and types into the live captain terminal that home recorded in `state/captain-handle` at its last session start, provided the session that recorded it still holds the home's lock.
+  A `title` selector never falls back this way, even when the pane it matched cannot be read.
+  An explicit `test-nudge --pane` also disables this fallback: a failed read logs `skip_read_failed` and sends nothing.
