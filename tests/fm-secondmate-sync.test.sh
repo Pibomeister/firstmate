@@ -1673,6 +1673,60 @@ SH
   pass "S4 bootstrap and fm-spawn.sh --secondmate converge clean standalone .git clones and preserve dirty ones"
 }
 
+test_standalone_clone_security_and_edge_hardening() {
+  local w c1 base out
+  w=$(new_world standalone-hardening)
+  c1=$(head_of "$w/main")
+  add_sm_standalone "$w" sm-sec "$c1" no
+  bump_primary "$w" instr
+  base=$(primary_head_commit "$w/main")
+
+  # Refspec injection and flag-like targets must be rejected without writing refs.
+  if import_local_commit "$w/sm-sec" "$w/main" "$base:refs/heads/injected" >/dev/null 2>&1; then
+    fail "import_local_commit accepted a refspec with ':'"
+  fi
+  if git -C "$w/sm-sec" show-ref --verify --quiet refs/heads/injected; then
+    fail "import_local_commit wrote refs/heads/injected"
+  fi
+  if import_local_commit "$w/sm-sec" "$w/main" "--all" >/dev/null 2>&1; then
+    fail "import_local_commit accepted a flag-like commit argument"
+  fi
+
+  # status.showUntrackedFiles=no must not blind the dirty working tree guard.
+  git -C "$w/sm-sec" config status.showUntrackedFiles no
+  printf 'hidden untracked\n' > "$w/sm-sec/UNLANDED.md"
+  FM_ROOT="$w/main" FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state"
+  FF_SEEN_HOMES=""
+  out=$(process_secondmate sm-sec "$w/sm-sec" "firstmate:fm-sm-sec" "$base" yes)
+  assert_contains "$out" "secondmate sm-sec: skipped: dirty working tree" \
+    "status.showUntrackedFiles=no must not bypass dirty guard (out: $out)"
+  [ "$(head_of "$w/sm-sec")" = "$c1" ] || fail "untracked clone moved under status.showUntrackedFiles=no"
+  rm -f "$w/sm-sec/UNLANDED.md"
+  git -C "$w/sm-sec" config --unset status.showUntrackedFiles
+
+  # Relative local path with '/' before ':' (no leading ./ or ../) is classified as local, not scp-style network URL.
+  mkdir -p "$w/remotes/a:b.git"
+  if ! origin_matches_import_source "$w" "remotes/a:b.git" "$w/main" "$w/remotes/a:b.git"; then
+    fail "origin_matches_import_source failed to treat relative path with '/' before ':' as local"
+  fi
+
+  # Origin-less detached standalone clone with no local default branch falls back to import source default.
+  add_sm_standalone "$w" sm-bare-det "$c1" yes
+  git -C "$w/sm-bare-det" branch -D main >/dev/null 2>&1
+  git init -q --bare "$w/origin.git"
+  git -C "$w/main" remote add origin "$w/origin.git"
+  git -C "$w/main" push -q -u origin main
+  FETCHED=""
+  FF_IMPORT_SRC_CACHED=""
+  fetch_once "$w/main"
+  FF_SEEN_HOMES=""
+  out=$(process_secondmate sm-bare-det "$w/sm-bare-det" "firstmate:fm-sm-bare-det" origin yes)
+  assert_contains "$out" "secondmate sm-bare-det: updated " \
+    "origin-less detached standalone clone without local main did not converge under base_mode=origin (out: $out)"
+  [ "$(head_of "$w/sm-bare-det")" = "$base" ] || fail "origin-less detached clone did not reach origin/main"
+  pass "S5 standalone clone hardening rejects refspec injection, enforces untracked guard, and handles colon paths + branchless detached origin reuse"
+}
+
 test_ff_updated
 test_ff_current
 test_ff_dirty
@@ -1710,5 +1764,6 @@ test_standalone_clone_detection
 test_standalone_clone_converges_in_local_sweep
 test_standalone_clone_guards_preserve_unlanded_work
 test_bootstrap_and_spawn_converge_standalone_clone
+test_standalone_clone_security_and_edge_hardening
 
 echo "# all fm-secondmate-sync tests passed"
