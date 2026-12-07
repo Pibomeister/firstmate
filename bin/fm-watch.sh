@@ -476,12 +476,13 @@ watch_lock_age() {  # <path>; retain fm_path_age's future-mtime semantics
   fm_watch_now now
   echo $(( now - m ))
 }
-# The liveness beacon is touched at the start of each cycle, when a
+# The liveness beacon is touched at the start of each cycle, when an away
+# scan's pre-checks and each prior status fold have returned, when a
 # pane-staleness record begins after the previous record has returned, and
 # when that scan returns. A subordinate that has not returned does not refresh
-# it, so a stuck capture still ages past grace. After the scan, the beacon can
-# still age through the rest of the cycle and the terminal wait, up to one
-# in-flight record plus POLL seconds. fm_poll_derived_grace
+# it, so a stuck fold, page, or capture still ages past grace. After the scan,
+# the beacon can still age through the rest of the cycle and the terminal
+# wait, up to one in-flight record plus POLL seconds. fm_poll_derived_grace
 # (bin/fm-wake-lib.sh, already sourced transitively above) is the single owner
 # of the max(300, poll+60) derivation - see docs/turnend-guard.md
 # "Guard grace and the poll cadence".
@@ -4038,6 +4039,7 @@ away_decision_retry_page() {  # <claim-file> <now-epoch>
   ' "$file") || return 1
   while IFS=$'\t' read -r task key opened _ last; do
     [ -n "$task" ] || continue
+    watch_record_progress_beat
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
     [ "$now" -ge "$last" ] && [ "$((now - last))" -ge 60 ] || continue
     open=$(status_open_decisions_incremental "$STATE/$task.status" '' timed) || return 1
@@ -4052,6 +4054,7 @@ away_decision_retry_page() {  # <claim-file> <now-epoch>
       printf '%s\t%s\t%s\t%s\tpage-%s\t%s\n' "$task" "$key" "$opened" \
         "$(fm_afk_contract_read_field "$STATE/.afk-contract" confirmed_epoch)" \
         "$page_state" "$now" >> "$file" || return 1
+      watch_record_progress_beat
       return 0
     done <<EOF
 $open
@@ -4059,6 +4062,7 @@ EOF
   done <<EOF
 $candidates
 EOF
+  watch_record_progress_beat
 }
 
 away_decision_age_tick() {  # [now-epoch]
@@ -4084,6 +4088,10 @@ away_decision_age_tick() {  # [now-epoch]
   away_decision_retry_page "$claim_file" "$now" || return 1
   exclude=$(status_scan_parent_channel_exclude "$STATE")
   for f in "$STATE"/*.status; do
+    # The pre-scan checks have returned and so has every prior status fold, so
+    # a scan that keeps progressing refreshes the liveness beacon while a fold
+    # or page that never returns still ages past guard grace. Not a timer.
+    watch_record_progress_beat
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
     [ "$f" != "$exclude" ] || continue
     status_is_paused_or_captain_held "$(status_declared_wait_line "$f")" && continue
@@ -4103,6 +4111,7 @@ away_decision_age_tick() {  # [now-epoch]
 $open
 EOF
   done
+  watch_record_progress_beat
   [ -n "$due_task" ] || return 0
   claim_lock="$STATE/.away-decision-age-claims.lock"
   fm_lock_try_acquire "$claim_lock" || return 0
@@ -4147,7 +4156,8 @@ EOF
   page_state=${page_result#page: }
   case "$page_state" in sent|failed|pending) ;; *) page_state=pending ;; esac
   printf '%s\t%s\t%s\t%s\tpage-%s\t%s\n' \
-    "$due_task" "$due_key" "$due_opened" "$confirmed" "$page_state" "$now" >> "$claim_file"
+    "$due_task" "$due_key" "$due_opened" "$confirmed" "$page_state" "$now" >> "$claim_file" || return 1
+  watch_record_progress_beat
 }
 
 # Away gate council trigger. While an away record exists and the home-local
@@ -4254,6 +4264,7 @@ gate_council_surface() {  # <claims-file> <now>
     END { for (i = 1; i <= n; i++) { split(row[order[i]], f, FS); if (f[4] == "running") print row[order[i]] } }' "$file") || return 1
   while IFS=$'\t' read -r task key opened state stamp dir; do
     [ -n "$task" ] && [ -n "$dir" ] || continue
+    watch_record_progress_beat
     case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
     if [ -f "$dir/exit" ]; then
       code=$(head -n 1 "$dir/exit" 2>/dev/null | tr -cd '0-9')
@@ -4275,10 +4286,12 @@ gate_council_surface() {  # <claims-file> <now>
     fm_wake_append check "gate-council:$task:$key" "$reason" || return 1
     printf '%s\t%s\t%s\tsurfaced\t%s\t%s\n' "$task" "$key" "$opened" "$now" "$dir" >> "$file" || return 1
     GATE_COUNCIL_WAKE=$reason
+    watch_record_progress_beat
     return 0
   done <<EOT
 $rows
 EOT
+  watch_record_progress_beat
 }
 
 # Start `ak council run` in its own session so it outlives this watcher cycle.
@@ -4333,6 +4346,9 @@ away_gate_council_tick() {  # [now-epoch]
   confirmed=$(fm_afk_contract_read_field "$record" confirmed_epoch)
   exclude=$(status_scan_parent_channel_exclude "$STATE")
   for f in "$STATE"/*.status; do
+    # Same completed-boundary contract as the age scan above: every prior
+    # returned fold refreshes the beacon; a hanging one does not.
+    watch_record_progress_beat
     [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
     [ "$f" != "$exclude" ] || continue
     task=${f##*/}; task=${task%.status}
@@ -4364,6 +4380,7 @@ away_gate_council_tick() {  # [now-epoch]
 $open
 EOT
   done
+  watch_record_progress_beat
   [ -n "$due_task" ] || return 0
   claim_lock="$STATE/.away-gate-council-claims.lock"
   fm_lock_try_acquire "$claim_lock" || return 0
@@ -4867,12 +4884,38 @@ procevent_surface_after_output() {
   return "$status"
 }
 
-# Refresh the beacon at a completed pane-staleness boundary. The previous
-# record has returned, or the scan itself has. A capture that has not returned
-# never reaches the next call. This is not a timer.
+# Verify this process still owns the home's singleton watcher lock before
+# refreshing shared liveness/stage files mid-cycle. Live watchers must match
+# $WATCH_LOCK/pid == $WATCHER_PID; sourced callers/tests without WATCHER_PID
+# refuse if another process holds a live lock file at $STATE/.watch.lock/pid.
+watch_owns_singleton_lock() {
+  local lock_dir="${WATCH_LOCK:-$STATE/.watch.lock}" lock_pid_file owner=''
+  lock_pid_file="$lock_dir/pid"
+  if [ -n "${WATCHER_PID:-}" ]; then
+    [ -f "$lock_pid_file" ] && [ ! -L "$lock_pid_file" ] || return 1
+    owner=$(cat "$lock_pid_file" 2>/dev/null || true)
+    [ "$owner" = "$WATCHER_PID" ]
+    return $?
+  fi
+  if [ -e "$lock_pid_file" ] || [ -L "$lock_pid_file" ]; then
+    [ -f "$lock_pid_file" ] && [ ! -L "$lock_pid_file" ] || return 1
+    owner=$(cat "$lock_pid_file" 2>/dev/null || true)
+    [ "$owner" = "$$" ]
+    return $?
+  fi
+  return 0
+}
+
+# Call only after scan pre-checks, a prior record, or the scan itself returns;
+# a blocked fold, page, or capture must not refresh its own liveness evidence.
 # docs/turnend-guard.md "Guard grace and the poll cadence" owns the contract.
+# Never follows symlinks, never beats for a superseded watcher, and never
+# aborts the caller on a beacon write failure.
 watch_record_progress_beat() {
-  touch "$STATE/.last-watcher-beat"
+  local beat="$STATE/.last-watcher-beat"
+  watch_owns_singleton_lock || return 0
+  [ ! -L "$beat" ] && [ ! -d "$beat" ] || return 0
+  touch -- "$beat" 2>/dev/null || return 0
 }
 
 # watch_stage <name>: record which part of its poll this watcher is in, as one
@@ -4880,10 +4923,12 @@ watch_record_progress_beat() {
 # watcher-down banner can name where a stalled watcher stopped (bin/fm-guard.sh).
 # Publish by rename so concurrent readers always see a complete record.
 watch_stage() {  # <name>
-  local now tmp
+  local now tmp stage_file="$STATE/.watcher-stage"
+  watch_owns_singleton_lock || return 0
+  [ ! -L "$stage_file" ] && [ ! -d "$stage_file" ] || return 0
   fm_watch_now now
   tmp=$(mktemp "$STATE/.watcher-stage-XXXXXX" 2>/dev/null) || return 0
-  if ! { printf '%s\t%s\t%s\n' "$$" "$now" "$1" > "$tmp" && mv -f -- "$tmp" "$STATE/.watcher-stage"; } 2>/dev/null; then
+  if ! { printf '%s\t%s\t%s\n' "${WATCHER_PID:-$$}" "$now" "$1" > "$tmp" && mv -f -- "$tmp" "$stage_file"; } 2>/dev/null; then
     rm -f -- "$tmp" 2>/dev/null || true
   fi
 }
@@ -6167,7 +6212,7 @@ while :; do
 
   # Liveness beacon for fm-guard.sh: a fresh mtime here means a watcher is
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
-  touch "$STATE/.last-watcher-beat"
+  watch_record_progress_beat
 
   captain_provider_failover_check || true
 
@@ -6243,10 +6288,17 @@ while :; do
   stall_watch_tick
   [ -z "$STALL_WATCH_REASON" ] || wake "$STALL_WATCH_REASON"
 
+  # Each away tick is its own stage: their per-status scans and any captain
+  # page can run for minutes on a large fleet, so the guard's stage record
+  # must name where the watcher actually is instead of leaving that whole span
+  # under the stall-watch label (bin/fm-guard.sh names this record in its
+  # watcher-down banner).
+  watch_stage away-decision-age
   away_decision_age_tick || {
     echo 'watcher: away decision age check failed' >&2
     exit 1
   }
+  watch_stage away-gate-council
   away_gate_council_tick \
     || echo 'watcher: away gate council check failed; the council is skipped this cycle' >&2
   [ -z "$GATE_COUNCIL_WAKE" ] || wake "$GATE_COUNCIL_WAKE"
