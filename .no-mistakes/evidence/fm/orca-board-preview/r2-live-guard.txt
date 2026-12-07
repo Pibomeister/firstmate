@@ -1,0 +1,5 @@
+# orca 1.4.274
+# items=22 open cards checked=5
+ok - the preview reads every item of a live bot and reports each open card's ask event
+# card item: questions compared=1 event pages=1 ask event on page 1
+ok - a two-item allowlist renders exactly those items and the open question matches Orca's card

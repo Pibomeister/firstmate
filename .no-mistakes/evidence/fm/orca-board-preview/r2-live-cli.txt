@@ -1,0 +1,95 @@
+### A: all-items title+status policy
+fm-orca-board plan: read-only preview. Nothing was written to the Board or to Orca.
+bot: M3 Supervisor (ec337dc1-2308-4036-bbb8-e043650fd505)  host: m3  as of: 2026-12-06T00:00:00Z
+baseline: none - projection only, not a difference against the Board
+
+item m3.f680ecdf-4fbc-4996-9fa5-a414d2aa31dd
+operation: post root
+labels: source=orca item=m3.f680ecdf-4fbc-4996-9fa5-a414d2aa31dd bot=m3-supervisor status=needs_you v=22 ask=e417 help=open
+root:
+  [M3 Supervisor #21] Plan: Orca items ↔ Vercel Board ↔ Grokbots question/blocker hub
+  Status: Needs you
+  Open ask e417: 1 open on the card (q0)
+  Work: 4 workers linked (states: completed). Outcome: unknown.
+  PR: 1 linked. Head: unknown. Checks: unknown.
+  Only the owner decides, in Orca.
+  Mirrored from Orca version 22.
+
+item m3.d235b30c-ad72-40b0-bba8-9fde6f58a597
+operation: post root
+labels: source=orca item=m3.d235b30c-ad72-40b0-bba8-9fde6f58a597 bot=m3-supervisor status=done v=5
+root:
+  [M3 Supervisor #20] Safe pane cleanup on M3 and Hetzner (M4 item 115)
+  Status: Done
+  Work: none linked. Outcome: unknown.
+  PR: none linked. Head: unknown. Checks: unknown.
+  Mirrored from Orca version 5.
+
+item m3.977ca137-dff3-45cf-8a4a-d23f8bc0df3a
+operation: post root
+labels: source=orca item=m3.977ca137-dff3-45cf-8a4a-d23f8bc0df3a bot=m3-supervisor status=canceled v=8
+root:
+  [M3 Supervisor #22] Scratch: board bridge probes
+  Status: Canceled
+  Work: none linked. Outcome: unknown.
+  PR: none linked. Head: unknown. Checks: unknown.
+  Mirrored from Orca version 8.
+
+item m3.ec704b04-cb15-4eb2-bf49-9508f882eef1
+operation: post root
+labels: source=orca item=m3.ec704b04-cb15-4eb2-bf49-9508f882eef1 bot=m3-supervisor status=waiting v=21
+### B: one-UID allowlist status-only
+fm-orca-board plan: read-only preview. Nothing was written to the Board or to Orca.
+bot: M3 Supervisor (ec337dc1-2308-4036-bbb8-e043650fd505)  host: m3  as of: 2026-12-06T00:00:00Z
+baseline: none - projection only, not a difference against the Board
+
+item m3.f680ecdf-4fbc-4996-9fa5-a414d2aa31dd
+operation: post root
+labels: source=orca item=m3.f680ecdf-4fbc-4996-9fa5-a414d2aa31dd bot=m3-supervisor status=needs_you v=22 ask=e417 help=open
+root:
+  [M3 Supervisor #21]
+  Status: Needs you
+  Open ask e417: 1 open on the card (q0)
+  Work: 4 workers linked (states: completed). Outcome: unknown.
+  PR: 1 linked. Head: unknown. Checks: unknown.
+  Only the owner decides, in Orca.
+  Mirrored from Orca version 22.
+
+local summary (never published):
+  items read: 22; opted in: 1; not opted in: 21; rendered: 1; withheld: 0
+exit=0
+### C (adversarial): bare item number in allowlist
+error: policy: every items entry must be m3.<uid>, never a bare number or another host
+exit=1
+### D (adversarial): entry for another host
+error: policy: every items entry must be m3.<uid>, never a bare number or another host
+exit=1
+### E (adversarial): policy bot != --bot
+error: policy: --bot does not match the bot this policy is bound to
+exit=1
+### F (adversarial): bot_id mismatch in all-items mode
+error: Orca listed a different bot than the policy is bound to, or a malformed item list
+exit=1
+### G (adversarial): deny pattern withholds everything
+fm-orca-board plan: read-only preview. Nothing was written to the Board or to Orca.
+bot: M3 Supervisor (ec337dc1-2308-4036-bbb8-e043650fd505)  host: m3  as of: 2026-12-06T00:00:00Z
+baseline: none - projection only, not a difference against the Board
+
+local summary (never published):
+  items read: 22; opted in: 22; not opted in: 0; rendered: 0; withheld: 22
+  withheld: m3.f680ecdf-4fbc-4996-9fa5-a414d2aa31dd (deny pattern 1 matched field title)
+  withheld: m3.d235b30c-ad72-40b0-bba8-9fde6f58a597 (deny pattern 1 matched field title)
+  withheld: m3.977ca137-dff3-45cf-8a4a-d23f8bc0df3a (deny pattern 1 matched field title)
+  withheld: m3.ec704b04-cb15-4eb2-bf49-9508f882eef1 (deny pattern 1 matched field title)
+  withheld: m3.670aa82a-b3a1-4047-adbc-de14ec8cb572 (deny pattern 1 matched field title)
+  withheld: m3.25d41e33-9ece-44b1-82fe-8fbd6ec1f491 (deny pattern 1 matched field title)
+  withheld: m3.a20adc7b-6f25-485b-911e-bd837f254893 (deny pattern 1 matched field title)
+  withheld: m3.6c0a36a5-2dfd-4ef6-a9e1-a52c4d253157 (deny pattern 1 matched field title)
+  withheld: m3.ed3f6a14-b1c1-474a-867f-9b0f60f43b46 (deny pattern 1 matched field title)
+  withheld: m3.9b19a16b-741c-4890-955b-9d80cbd754ae (deny pattern 1 matched field title)
+  withheld: m3.e1643650-8b06-48bb-960b-9c78d5c34b86 (deny pattern 1 matched field title)
+  withheld: m3.0bfc87c6-5e6b-4168-9a4c-d017980cbba2 (deny pattern 1 matched field title)
+  withheld: m3.796dd20c-9670-4e9e-b97f-728724e8af2c (deny pattern 1 matched field title)
+ORCA_UNCHANGED
+   4 bot item list
+  49 bot item show

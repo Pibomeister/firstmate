@@ -1,0 +1,15 @@
+ok - a missing, unreadable or malformed policy refuses before any Orca read
+ok - the policy binds host and bot in both modes and a mismatch is rejected before rendering
+ok - a title+status-only policy emits exactly the documented fields, labels included
+ok - the preview only reads Orca items: zero board CLI, gh or home writes
+ok - list and event paging is complete, and any unreadable page fails with no item printed
+ok - the current card decides what is open, and never-published text stays out under every policy
+ok - a completed dispatch and an Orca check rollup never print as a green outcome
+ok - a linked worker whose state Orca does not report prints as unknown
+ok - each gated field is emitted only when the policy lists it
+ok - deny patterns withhold whole items and the local summary never echoes denied text
+ok - a shared item number selects exactly one uid, and a uid or owner mismatch fails the run
+ok - output is repeatable and no root carries a time of day
+ok - a supplied baseline yields no operation when unchanged and one edit when the status changed
+ok - across every scenario the board CLI and gh stubs recorded zero calls
+fm-orca-board: all scenarios passed
