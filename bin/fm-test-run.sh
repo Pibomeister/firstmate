@@ -338,7 +338,7 @@ family_for_basename_var() {
     fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|\
     fm-classify-decision-key.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|fm-context-reading.test.sh|\
-    fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
+    fm-cpu-helper.test.sh|fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
     fm-agent-kit-pin.test.sh|fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-forge-detect.test.sh|fm-grok-harness.test.sh|\
     fm-fork-free-helpers.test.sh|\
     fm-harness-precedence.test.sh|fm-install-herdr.test.sh|\
@@ -875,6 +875,7 @@ tests/fm-control-relaunch.test.sh 299339
 tests/fm-control.test.sh 102498
 tests/fm-cortex-harness.test.sh 10154
 tests/fm-cortex-signals-live-e2e.test.sh 56
+tests/fm-cpu-helper.test.sh 1500
 tests/fm-cursor-harness.test.sh 30092
 tests/fm-cursor-primary-live-e2e.test.sh 53
 tests/fm-cursor-primary.test.sh 102575
@@ -2176,6 +2177,11 @@ families_for_changed_path() {
       printf '%s\n' backend-dispatch
       printf '%s\n' watcher-wake-lock
       printf '%s\n' live-harness-optin
+      ;;
+    bin/fm-cpu-helper.py)
+      printf '%s\n' pure-contract-unit
+      printf '%s\n' snapshot-bearings
+      printf '%s\n' "__script__:fm-heartbeat.test.sh"
       ;;
     bin/fm-bearings-snapshot.sh|bin/fm-fleet-snapshot.sh|bin/fm-fleet-view.sh|bin/fm-contributions.sh|bin/fm-contributions.jq|\
     bin/fm-home-summary-refresh.sh)

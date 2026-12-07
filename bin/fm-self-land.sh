@@ -226,6 +226,7 @@ bin/fm-bash-compat-lib.sh
 bin/fm-brief-heading-lib.sh
 bin/fm-classify-lib.sh
 bin/fm-clock-lib.sh
+bin/fm-cpu-helper.py
 bin/fm-cursor-lib.sh
 bin/fm-dod-lib.sh
 bin/fm-external-review-lib.sh

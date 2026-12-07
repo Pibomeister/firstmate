@@ -148,6 +148,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-nm-run-lib.sh`       | Single owner of shared no-mistakes run-attribution primitives and rules             |
 | `fm-nm-snapshot.py`      | Read-only SQLite status snapshot helper invoked by `fm-nm-run-lib.sh` and `fm-ready-pr-discovery.sh` |
+| `fm-cpu-helper.py`       | Local Python batch helper for git refs, backlog parsing, snapshot assembly, and atomic heartbeat ledger publication invoked by `fm-fleet-snapshot.sh` and `fm-heartbeat.sh` |
 | `fm-pipeline-spend.sh`   | Attribute a task's no-mistakes pipeline spend to the task and keep it in the private spend ledger |
 | `fm-tangle-lib.sh`       | Shared default-branch resolution and primary-checkout tangle classification          |
 | `fm-timeout-lib.sh`      | Single owner of hard-bounded command execution and its fallback watchdog |

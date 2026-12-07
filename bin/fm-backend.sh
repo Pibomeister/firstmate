@@ -610,25 +610,37 @@ fm_meta_get_into() {  # <out-var> <meta-file> <key>
 
 # fm_backend_of_meta: the backend recorded in <meta-file>, defaulting to
 # `tmux` when the field is absent - the P1 compatibility contract.
+fm_backend_of_meta_into() {  # <out-var> <meta-file>
+  local __fm_bom_v=''
+  fm_meta_get_into __fm_bom_v "$2" backend
+  printf -v "$1" '%s' "${__fm_bom_v:-tmux}"
+}
+
 fm_backend_of_meta() {  # <meta-file>
-  local v
-  v=$(fm_meta_get "$1" backend)
-  printf '%s' "${v:-tmux}"
+  local __fm_bom_out=''
+  fm_backend_of_meta_into __fm_bom_out "$1"
+  printf '%s' "$__fm_bom_out"
+}
+
+fm_backend_target_of_meta_into() {  # <out-var> <meta-file> [<known-backend>]
+  local __fm_btm_out=$1 __fm_btm_meta=$2 __fm_btm_be=${3:-} __fm_btm_val=''
+  [ -n "$__fm_btm_be" ] || fm_backend_of_meta_into __fm_btm_be "$__fm_btm_meta"
+  if [ "$__fm_btm_be" = orca ]; then
+    fm_meta_get_into __fm_btm_val "$__fm_btm_meta" terminal
+    if [ -n "$__fm_btm_val" ]; then printf -v "$__fm_btm_out" '%s' "$__fm_btm_val"; return 0; fi
+  fi
+  if [ "$__fm_btm_be" = t3code ]; then
+    fm_meta_get_into __fm_btm_val "$__fm_btm_meta" t3_thread_id
+    if [ -n "$__fm_btm_val" ]; then printf -v "$__fm_btm_out" '%s' "$__fm_btm_val"; return 0; fi
+  fi
+  fm_meta_get_into __fm_btm_val "$__fm_btm_meta" window
+  printf -v "$__fm_btm_out" '%s' "$__fm_btm_val"
 }
 
 fm_backend_target_of_meta() {  # <meta-file>
-  local meta=$1 backend terminal window
-  backend=$(fm_backend_of_meta "$meta")
-  if [ "$backend" = orca ]; then
-    terminal=$(fm_meta_get "$meta" terminal)
-    [ -n "$terminal" ] && { printf '%s' "$terminal"; return 0; }
-  fi
-  if [ "$backend" = t3code ]; then
-    terminal=$(fm_meta_get "$meta" t3_thread_id)
-    [ -n "$terminal" ] && { printf '%s' "$terminal"; return 0; }
-  fi
-  window=$(fm_meta_get "$meta" window)
-  [ -n "$window" ] && printf '%s' "$window"
+  local __fm_btm_res=''
+  fm_backend_target_of_meta_into __fm_btm_res "$1"
+  [ -n "$__fm_btm_res" ] && printf '%s' "$__fm_btm_res"
 }
 
 # fm_backend_validate_task_endpoint: validate a task cleanup record entirely
@@ -1541,10 +1553,92 @@ fm_backend_composer_state() {  # <backend> <target> [expected-label] -> empty|pe
 # For tmux, TARGET accepts `%pane`, `@window`, `session:@window`, a bare exact
 # session, and `session:window`, `session:index`, or a window index with
 # a numeric `.pane` suffix; optional `=session:=window` markers stay exact too.
+fm_tmux_preload_target_exists() {  # <target> [preload-file]
+  local target=${1:-} pfile=${2:-${FM_TMUX_PANES_PRELOAD_FILE:-}}
+  [ -n "$target" ] && [ -n "$pfile" ] && [ -f "$pfile" ] && [ ! -L "$pfile" ] && [ -r "$pfile" ] || return 2
+  local s w_id w_idx p_id p_idx w_name session selector base pane_index
+  case "$target" in
+    %*)
+      while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
+        case "$w_id:$p_id" in @*:%*) ;; *) continue ;; esac
+        [ "$p_id" = "$target" ] && return 0
+      done < "$pfile"
+      return 1
+      ;;
+    @*)
+      while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
+        case "$w_id:$p_id" in @*:%*) ;; *) continue ;; esac
+        [ "$w_id" = "$target" ] && return 0
+      done < "$pfile"
+      return 1
+      ;;
+    *:*:*)
+      return 1
+      ;;
+    *:*)
+      session=${target%%:*}
+      selector=${target#*:}
+      case "$session" in =*) session=${session#=} ;; esac
+      case "$selector" in =*) selector=${selector#=} ;; esac
+      [ -n "$session" ] && [ -n "$selector" ] || return 1
+      case "$selector" in
+        @*)
+          while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
+            case "$w_id:$p_id" in @*:%*) ;; *) continue ;; esac
+            [ "$s" = "$session" ] && [ "$w_id" = "$selector" ] && return 0
+          done < "$pfile"
+          return 1
+          ;;
+        *[!0-9]*)
+          while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
+            case "$w_id:$p_id" in @*:%*) ;; *) continue ;; esac
+            [ "$s" = "$session" ] && [ "$w_name" = "$selector" ] && return 0
+          done < "$pfile"
+          case "$selector" in
+            *.*)
+              base=${selector%.*}
+              pane_index=${selector##*.}
+              case "$base" in ''|*[!0-9]*) return 1 ;; esac
+              case "$pane_index" in ''|*[!0-9]*) return 1 ;; esac
+              while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
+                case "$w_id:$p_id" in @*:%*) ;; *) continue ;; esac
+                [ "$s" = "$session" ] && [ "$w_idx" = "$base" ] && [ "$p_idx" = "$pane_index" ] && return 0
+              done < "$pfile"
+              return 1
+              ;;
+            *) return 1 ;;
+          esac
+          ;;
+        *)
+          while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
+            case "$w_id:$p_id" in @*:%*) ;; *) continue ;; esac
+            [ "$s" = "$session" ] && [ "$w_idx" = "$selector" ] && return 0
+          done < "$pfile"
+          return 1
+          ;;
+      esac
+      ;;
+    *)
+      session=$target
+      case "$session" in =*) session=${session#=} ;; esac
+      [ -n "$session" ] || return 1
+      while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
+        case "$w_id:$p_id" in @*:%*) ;; *) continue ;; esac
+        [ "$s" = "$session" ] && return 0
+      done < "$pfile"
+      return 1
+      ;;
+  esac
+}
+
 fm_backend_target_exists() {  # <backend> <target> [expected-label]
-  local backend=$1 target=$2 expected_label=${3:-} session pane orca_exists_rc
+  local backend=$1 target=$2 expected_label=${3:-} session pane orca_exists_rc preload_rc=0
   case "$backend" in
     tmux)
+      fm_tmux_preload_target_exists "$target" || preload_rc=$?
+      if [ "$preload_rc" -eq 0 ] || [ "$preload_rc" -eq 1 ]; then
+        return "$preload_rc"
+      fi
       fm_backend_source tmux || return 1
       fm_backend_tmux_target_exists "$target"
       ;;
