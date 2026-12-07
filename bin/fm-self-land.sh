@@ -234,6 +234,7 @@ bin/fm-lease-lib.sh
 bin/fm-merge-authority-lib.sh
 bin/fm-merge-outcome-lib.sh
 bin/fm-nm-run-lib.sh
+bin/fm-nm-snapshot.py
 bin/fm-parent-channel-lib.sh
 bin/fm-path-lib.sh
 bin/fm-pr-lib.sh

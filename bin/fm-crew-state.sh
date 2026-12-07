@@ -237,8 +237,18 @@
 # successful read regardless of state; exit 2 only on a usage error (no id).
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+_CS_DIR=${BASH_SOURCE[0]%/*}
+[ "$_CS_DIR" != "${BASH_SOURCE[0]}" ] || _CS_DIR=.
+case "$_CS_DIR" in
+  /*)
+    case "$_CS_DIR" in
+      */.|*/..|*/./*|*/../*) SCRIPT_DIR="$(cd -- "$_CS_DIR" && pwd)" ;;
+      *) SCRIPT_DIR=${_CS_DIR%/} ;;
+    esac ;;
+  *) SCRIPT_DIR="$(cd -- "$_CS_DIR" && pwd)" ;;
+esac
+unset _CS_DIR
+FM_ROOT="${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
@@ -314,14 +324,52 @@ emit_run() {  # <state> <detail> [pr]
 
 [ -f "$META" ] || emit unknown none "no metadata for $ID"
 
+_META_WORKTREE=''
+_META_KIND=''
+_META_HARNESS=''
+_META_REMOTE_HOST=''
+_META_MODE=''
+_META_PROJECT=''
+_META_BRANCH=''
+_META_PR=''
+while IFS= read -r _meta_line || [ -n "$_meta_line" ]; do
+  case "$_meta_line" in
+    worktree=*)    _META_WORKTREE=${_meta_line#worktree=} ;;
+    kind=*)        _META_KIND=${_meta_line#kind=} ;;
+    harness=*)     _META_HARNESS=${_meta_line#harness=} ;;
+    remote_host=*) _META_REMOTE_HOST=${_meta_line#remote_host=} ;;
+    mode=*)        _META_MODE=${_meta_line#mode=} ;;
+    project=*)     _META_PROJECT=${_meta_line#project=} ;;
+    branch=*)      _META_BRANCH=${_meta_line#branch=} ;;
+    pr=*)          _META_PR=${_meta_line#pr=} ;;
+  esac
+done < "$META"
+unset _meta_line
+
 meta_value() {  # <key>
-  grep "^$1=" "$META" 2>/dev/null | tail -1 | cut -d= -f2- || true
+  case "$1" in
+    worktree)    printf '%s\n' "$_META_WORKTREE"; return 0 ;;
+    kind)        printf '%s\n' "$_META_KIND"; return 0 ;;
+    harness)     printf '%s\n' "$_META_HARNESS"; return 0 ;;
+    remote_host) printf '%s\n' "$_META_REMOTE_HOST"; return 0 ;;
+    mode)        printf '%s\n' "$_META_MODE"; return 0 ;;
+    project)     printf '%s\n' "$_META_PROJECT"; return 0 ;;
+    branch)      printf '%s\n' "$_META_BRANCH"; return 0 ;;
+    pr)          printf '%s\n' "$_META_PR"; return 0 ;;
+  esac
+  local _mv_line _mv_val=''
+  while IFS= read -r _mv_line || [ -n "$_mv_line" ]; do
+    case "$_mv_line" in
+      "$1="*) _mv_val=${_mv_line#*=} ;;
+    esac
+  done < "$META" 2>/dev/null
+  printf '%s\n' "$_mv_val"
 }
 
-WT=$(meta_value worktree)
-KIND=$(meta_value kind)
-HARNESS=$(meta_value harness)
-REMOTE_HOST=$(meta_value remote_host)
+WT=$_META_WORKTREE
+KIND=$_META_KIND
+HARNESS=$_META_HARNESS
+REMOTE_HOST=$_META_REMOTE_HOST
 [ -n "$KIND" ] || KIND=ship
 
 # A torn-down (or never-created) worktree has no current state to read. A
@@ -657,6 +705,7 @@ nm_findings_count() {
 }
 nm_gate_step_row() {
   local row step rest status findings
+  case "$RUN_OUT" in *awaiting_approval*|*fix_review*) ;; *) return 0 ;; esac
   row=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_GATE_ROW_RE" | head -1)
   [ -n "$row" ] || return 0
   row=$(trim "$row")
@@ -669,6 +718,7 @@ nm_gate_step_row() {
 }
 nm_gate_status() {
   local s row
+  case "$RUN_OUT" in *awaiting_approval*|*fix_review*) ;; *) return 0 ;; esac
   s=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_GATE_SCALAR_RE" | head -1)
   if [ -n "$s" ]; then
     s=$(strip_quotes "$(trim "${s#*:}")")
@@ -679,10 +729,12 @@ nm_gate_status() {
   [ -n "$row" ] && { row=${row#*|}; printf '%s' "${row%%|*}"; }
 }
 nm_has_gate() {
+  case "$RUN_OUT" in *gate:*) ;; *) return 1 ;; esac
   printf '%s\n' "$RUN_OUT" | grep -Eq "$FM_NM_GATE_LINE_RE"
 }
 nm_gate_line_name() {
   local gate step
+  case "$RUN_OUT" in *gate:*) ;; *) return 0 ;; esac
   gate=$(strip_quotes "$(nm_field gate)")
   [ -n "$gate" ] && { printf '%s' "$gate"; return; }
   step=$(printf '%s\n' "$RUN_OUT" | sed -n '/^[[:space:]]*gate:[[:space:]]*$/,/^[^[:space:]][^:]*:/s/^[[:space:]]*step:[[:space:]]*\(.*\)/\1/p' | head -1)
@@ -828,8 +880,8 @@ log_reports_ci_ready() {
 # 0 when a status-log line reports positive daemon socket failure rather than a
 # client-side timeout or generic unreachability.
 log_reports_daemon_socket_down() {  # <line>
-  local line
-  line=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  local line=$1
+  case "$line" in *[A-Z]*) line=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]') ;; esac
   case "$line" in
     *daemon*|*no-mistakes*) ;;
     *) return 1 ;;
@@ -844,7 +896,9 @@ log_reports_daemon_socket_down() {  # <line>
 # None of these claims alone is evidence the daemon died: a drive call is only
 # waiting for a read while the fix round runs in the background.
 log_claims_pipeline_unreachable() {  # <line>
-  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+  local line=$1
+  case "$line" in *[A-Z]*) line=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]') ;; esac
+  case "$line" in
     *daemon*|*timeout*|*"timed out"*|*unreachab*) return 0 ;;
   esac
   return 1
@@ -1153,7 +1207,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
   else
     RUN_OUT=$(nm_run axi status)
   fi
-  if [ "$(strip_quotes "$(printf '%s\n' "$RUN_OUT" | sed -n 's/^error: //p')")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
+  if [ "$(strip_quotes "$(nm_field error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
     RUN_OUT=""
   fi
   if [ -n "$RUN_OUT" ]; then
@@ -1201,7 +1255,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
         selected_detail=
         if [ -n "$reported_id" ] && [ "$reported_branch" = "$CREW_BRANCH" ] \
           && [ "$reported_id" != "$selected_id" ] \
-          && { [ "$selected_status" = completed ] || [ "$selected_status" = cancelled ] || [ "$selected_status" = failed ]; } \
+          && { [ "$selected_status" = completed ] || [ "$selected_status" = cancelled ] || [ "$selected_status" = failed ] || [ "$selected_status" = handed_off ]; } \
           && fm_nm_run_is_active "$RUN_OUT"; then
           case ",$candidate_ids," in
             *,"$reported_id",*|*,\ "$reported_id",*)
@@ -1256,7 +1310,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
           emit unknown run-step "selected run unavailable or mismatched; run ids: $candidate_ids"
         fi
         case "$(strip_quotes "$(nm_field status)")" in
-          pending|running|fixing|ci|awaiting_approval|fix_review|completed|failed|cancelled) ;;
+          pending|running|fixing|ci|awaiting_approval|fix_review|completed|failed|cancelled|handed_off) ;;
           *) emit unknown run-step "selected run status unverified; run ids: $candidate_ids" ;;
         esac
         if fm_nm_run_is_active "$RUN_OUT"; then current_class=live; else current_class=terminal; fi
@@ -1374,6 +1428,7 @@ if [ "$HAVE_RUN" = 1 ]; then
           RUN_STATE=failed; RUN_DETAIL="run failed"
         fi ;;
       cancelled) RUN_STATE=unknown; RUN_DETAIL="run cancelled: no verdict" ;;
+      handed_off) RUN_STATE=unknown; RUN_DETAIL="run handed off: no verdict" ;;
       *)         RUN_STATE=unknown; RUN_DETAIL="runs list status: $COARSE_STATUS" ;;
     esac
   else
@@ -1408,6 +1463,8 @@ if [ "$HAVE_RUN" = 1 ]; then
           if nm_reclassify_failed_run_as_held_green; then :; else
             RUN_STATE=unknown; RUN_DETAIL="run cancelled: no verdict"
           fi ;;
+        handed-off)
+          RUN_STATE=unknown; RUN_DETAIL="run handed off: no verdict" ;;
         *)             RUN_STATE=unknown; RUN_DETAIL="outcome: $outcome" ;;
       esac
     elif [ -n "$awaiting" ] || [ "$status" = awaiting_approval ] || [ "$status" = fix_review ] || [ -n "$gate_status" ] || [ "$has_gate" = 1 ]; then
@@ -1453,6 +1510,7 @@ if [ "$HAVE_RUN" = 1 ]; then
           if nm_reclassify_failed_run_as_held_green; then :; else
             RUN_STATE=unknown; RUN_DETAIL="run cancelled: no verdict"
           fi ;;
+        handed_off)     RUN_STATE=unknown; RUN_DETAIL="run handed off: no verdict" ;;
         "")             RUN_STATE=working; RUN_DETAIL="run active" ;;
         *)              RUN_STATE=working; RUN_DETAIL="run active ($status)" ;;
       esac
@@ -1521,7 +1579,7 @@ if [ "$HAVE_RUN" = 1 ]; then
       fi
       if [ "$RUN_SOURCE" = coarse ]; then
         case "$LEDGER_STATUS" in
-          completed|failed|cancelled) TERMINAL_PR=$NEWEST_PR ;;
+          completed|failed|cancelled|handed_off) TERMINAL_PR=$NEWEST_PR ;;
         esac
       elif [ "$NEWEST_ROW_AGREES" = 1 ] || [ -z "$NEWEST_STATUS" ]; then
         TERMINAL_PR=$RUN_PR

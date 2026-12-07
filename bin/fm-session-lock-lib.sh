@@ -45,6 +45,7 @@ unset _FM_SESSION_LOCK_LIB_DIR
 # version-suffixed `muse-bin-<version>`, so only the bare name or that prefix
 # matches, never a substring such as amuse or musescore.
 # agy is anchored exactly too: its process name is the bare word `agy`.
+# Keep in sync with the case match in _fm_harness_process_matches_raw below.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^muse$|^muse-bin-|^agy$'
 
 # The same harnesses as exact executable names. Keep in sync with
@@ -118,7 +119,10 @@ fm_ps_args() {  # <pid> -> full command line
 
 fm_ps_ppid() {  # <pid> -> parent pid
   local pid=$1 out
-  out=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') && [ -n "$out" ] && { printf '%s' "$out"; return 0; }
+  if out=$(ps -o ppid= -p "$pid" 2>/dev/null); then
+    out=${out//[[:space:]]/}
+    if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+  fi
   out=$(ps -f -p "$pid" 2>/dev/null | awk 'NR == 2 { print $3; exit }')
   [ -n "$out" ] || return 1
   printf '%s' "$out"
@@ -186,14 +190,17 @@ _fm_harness_process_matches_raw() {  # <comm> <args>
   local comm=$1 args=$2 base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   FM_HARNESS_IS_CODEX=0
-  base=$(basename -- "$comm")
-  if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
-    case "$base" in
-      *claude*) FM_HARNESS_IS_CLAUDE=1 ;;
-      *codex*) FM_HARNESS_IS_CODEX=1 ;;
-    esac
-    return 0
-  fi
+  base=${comm%/}
+  base=${base##*/}
+  case "$base" in
+    *claude*|*codex*|*opencode*|*grok*|*kimi*|pi|pi-signed|omp|muse|muse-bin-*|agy)
+      case "$base" in
+        *claude*) FM_HARNESS_IS_CLAUDE=1 ;;
+        *codex*) FM_HARNESS_IS_CODEX=1 ;;
+      esac
+      return 0
+      ;;
+  esac
   argv0=${args%% *}
   if name=$(fm_harness_path_name "$comm") || name=$(fm_harness_path_name "$argv0"); then
     case "$name" in
@@ -782,9 +789,13 @@ fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
 # that session's ownership proof (fm_session_lock_owned_by_self).
 # A trusted Windows session's run is its tagged CLAUDE_PID alone, so it
 # records that tagged pid.
-fm_session_lock_anchor_pid() {
+fm_session_lock_anchor_pid() {  # [<ancestry-pids>]
   local pids
-  pids=$(fm_harness_ancestry_pids) || pids=''
+  if [ "$#" -gt 0 ]; then
+    pids=$1
+  else
+    pids=$(fm_harness_ancestry_pids) || pids=''
+  fi
   if [ -n "$pids" ]; then
     if fm_session_lock_trusted_claude_session_id "$pids" >/dev/null \
       && fm_harness_pid_listed "$CLAUDE_PID" "$pids"; then

@@ -162,53 +162,101 @@ EOF
 # it (a pi separator pair under the cursor) or the cursor-anchored read is
 # `unknown` (the Command Code check below), so an `unknown` read pays one
 # process probe and a definite read never does.
-fm_tmux_composer_state() {  # <target> -> empty|pending|pending-unproven|unknown
-  local target=$1 cy pane verdict identity
-  cy=$(fm_tmux_composer_cursor_row "$target") || { printf 'unknown'; return 0; }
-  case "$cy" in ''|*[!0-9]*) printf 'unknown'; return 0 ;; esac
-  pane=$(fm_tmux_composer_capture "$target") || { printf 'unknown'; return 0; }
-  verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$pane" "$cy")
-  if [ "$verdict" = need-identity ]; then
-    if ! identity=$(fm_tmux_composer_identity "$target") || [ -z "$identity" ]; then
-      identity='probe-absent'
+# Internal helper: classifies the tmux composer state and returns both the
+# verdict and the captured styled pane via caller-named variables, probing
+# pane_tty / ps / pane_current_command at most once when the cursor-anchored
+# verdict is unknown.
+fm_tmux_composer_state_into() {  # <verdict-var> <pane-var> <target>
+  local __fm_tcs_vvar=$1 __fm_tcs_pvar=$2 __fm_tcs_target=$3 __fm_tcs_cy __fm_tcs_pane='' __fm_tcs_verdict=unknown __fm_tcs_identity=''
+  local __fm_tcs_tty='' __fm_tcs_ps='' __fm_tcs_cmd='' __fm_tcs_pid __fm_tcs_pgid __fm_tcs_tpgid __fm_tcs_comm __fm_tcs_args __fm_tcs_argv0
+  local __fm_tcs_cursor=0 __fm_tcs_cortex=0 __fm_tcs_cc=0
+  __fm_tcs_cy=$(fm_tmux_composer_cursor_row "$__fm_tcs_target") || {
+    printf -v "$__fm_tcs_vvar" '%s' unknown
+    printf -v "$__fm_tcs_pvar" '%s' ''
+    return 0
+  }
+  case "$__fm_tcs_cy" in
+    ''|*[!0-9]*)
+      printf -v "$__fm_tcs_vvar" '%s' unknown
+      printf -v "$__fm_tcs_pvar" '%s' ''
+      return 0
+      ;;
+  esac
+  __fm_tcs_pane=$(fm_tmux_composer_capture "$__fm_tcs_target") || {
+    printf -v "$__fm_tcs_vvar" '%s' unknown
+    printf -v "$__fm_tcs_pvar" '%s' ''
+    return 0
+  }
+  __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy")
+  if [ "$__fm_tcs_verdict" = need-identity ]; then
+    if ! __fm_tcs_identity=$(fm_tmux_composer_identity "$__fm_tcs_target") || [ -z "$__fm_tcs_identity" ]; then
+      __fm_tcs_identity='probe-absent'
     fi
-    verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$pane" "$cy" "$identity")
-    [ "$verdict" != need-identity ] || verdict=unknown
+    __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" "$__fm_tcs_cy" "$__fm_tcs_identity")
+    [ "$__fm_tcs_verdict" != need-identity ] || __fm_tcs_verdict=unknown
   fi
-  # Cursor Agent CLI parks its terminal cursor OUTSIDE its composer, below the
-  # footer, with #{cursor_flag} 0 - so on a Cursor pane tmux's cursor row is not
-  # a composer locator and the cursor-anchored read can only ever answer
-  # `unknown`. Reclassify that pane the way every cursorless backend already
-  # classifies it, letting the bottom-most shape win, which is the same rule
-  # herdr, zellij, cmux, orca, and tern use for every harness including this one.
-  # Gated on Cursor's own structural process identity, never on the verdict
-  # alone, so the strict blank-row posture that owns `unknown` for every other
-  # harness is untouched.
-  if [ "$verdict" = unknown ] && fm_tmux_pane_is_cursor "$target"; then
-    verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$pane" '')
+  if [ "$__fm_tcs_verdict" = unknown ]; then
+    __fm_tcs_tty=$(tmux display-message -p -t "$__fm_tcs_target" '#{pane_tty}' 2>/dev/null) || __fm_tcs_tty=
+    case "$__fm_tcs_tty" in
+      /dev/*)
+        __fm_tcs_ps=$(LC_ALL=C ps -t "${__fm_tcs_tty#/dev/}" -o pid=,pgid=,tpgid=,comm= 2>/dev/null) || __fm_tcs_ps=
+        while read -r __fm_tcs_pid __fm_tcs_pgid __fm_tcs_tpgid __fm_tcs_comm; do
+          [ -n "$__fm_tcs_comm" ] || continue
+          [ "$__fm_tcs_pgid" = "$__fm_tcs_tpgid" ] || continue
+          case "${__fm_tcs_comm##*/}" in
+            cortex) __fm_tcs_cortex=1 ;;
+            command-code) __fm_tcs_cc=1 ;;
+          esac
+          if [ "$__fm_tcs_cursor" -eq 0 ]; then
+            __fm_tcs_argv0=
+            if [ -r "/proc/$__fm_tcs_pid/cmdline" ]; then
+              IFS= read -r -d '' __fm_tcs_argv0 < "/proc/$__fm_tcs_pid/cmdline" || true
+            else
+              __fm_tcs_args=$(LC_ALL=C ps -p "$__fm_tcs_pid" -o args= 2>/dev/null) || __fm_tcs_args=
+              __fm_tcs_args=${__fm_tcs_args#"${__fm_tcs_args%%[![:space:]]*}"}
+              __fm_tcs_argv0=${__fm_tcs_args%%[[:space:]]*}
+            fi
+            fm_cursor_process_matches "$__fm_tcs_comm" '' "$__fm_tcs_argv0" && __fm_tcs_cursor=1
+          fi
+        done <<EOF
+$__fm_tcs_ps
+EOF
+        ;;
+    esac
+    if [ "$__fm_tcs_cursor" -eq 1 ]; then
+      __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" '')
+    fi
+    if [ "$__fm_tcs_verdict" = unknown ]; then
+      __fm_tcs_cmd=$(tmux display-message -p -t "$__fm_tcs_target" '#{pane_current_command}' 2>/dev/null) || __fm_tcs_cmd=
+      if [ "$__fm_tcs_cmd" = droid ]; then
+        __fm_tcs_verdict=$(fm_tmux_droid_composer_state "$__fm_tcs_pane")
+      fi
+    fi
+    if [ "$__fm_tcs_verdict" = unknown ] && [ "$__fm_tcs_cortex" -eq 1 ]; then
+      __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)"$'\ncortex=1' "$__fm_tcs_pane" '')
+    fi
+    if [ "$__fm_tcs_verdict" = unknown ] && [ "$__fm_tcs_cc" -eq 1 ]; then
+      local __fm_tcs_cc_st
+      __fm_tcs_cc_st=$(fm_pane_busy_state "$__fm_tcs_target" commandcode)
+      case "$__fm_tcs_cc_st" in
+        busy) __fm_tcs_identity=$'commandcode\tworking' ;;
+        idle) __fm_tcs_identity=$'commandcode\tidle' ;;
+        *) __fm_tcs_identity='' ;;
+      esac
+      if [ -n "$__fm_tcs_identity" ]; then
+        __fm_tcs_verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$__fm_tcs_pane" '' "$__fm_tcs_identity")
+        [ "$__fm_tcs_verdict" != need-identity ] || __fm_tcs_verdict=unknown
+      fi
+    fi
   fi
-  if [ "$verdict" = unknown ] && fm_tmux_pane_is_droid "$target"; then
-    verdict=$(fm_tmux_droid_composer_state "$pane")
-  fi
-  # Cortex Code parks its terminal cursor in the first column of the blank row
-  # under its footer, before and after typing (verified cortex 1.1.104 in
-  # tmux), so the cursor row names no composer and the same cursorless read
-  # applies, gated on its anchored foreground process name rather than on the
-  # verdict alone. That proven identity is also what lets the classifier
-  # accept Cortex's titled top rule (the cortex=1 capability).
-  if [ "$verdict" = unknown ] && fm_tmux_pane_is_cortex "$target"; then
-    verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)"$'\ncortex=1' "$pane" '')
-  fi
-  # Command Code parks its terminal cursor below its footer too, drawing its
-  # own reverse-video cursor cell in the composer (verified live, Command Code
-  # 1.74.1), so it takes the same cursorless reclassification, gated on its own
-  # process identity and read with that identity.
-  if [ "$verdict" = unknown ] && identity=$(fm_tmux_composer_identity "$target") \
-     && [ "${identity%%$'\t'*}" = commandcode ]; then
-    verdict=$(fm_composer_classify_screen "$(fm_tmux_composer_caps)" "$pane" '' "$identity")
-    [ "$verdict" != need-identity ] || verdict=unknown
-  fi
-  printf '%s' "$verdict"
+  printf -v "$__fm_tcs_vvar" '%s' "$__fm_tcs_verdict"
+  printf -v "$__fm_tcs_pvar" '%s' "$__fm_tcs_pane"
+}
+
+fm_tmux_composer_state() {  # <target> -> empty|pending|pending-unproven|unknown
+  local _v _p
+  fm_tmux_composer_state_into _v _p "$1"
+  printf '%s' "$_v"
 }
 
 # Droid parks tmux's cursor below its bordered composer, so a cursor-anchored
