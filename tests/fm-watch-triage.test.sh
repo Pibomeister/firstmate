@@ -2747,6 +2747,26 @@ test_dead_crew_with_backlog_captain_hold_is_not_auto_relaunched() {
   pass "a dead worker whose decision is held for the captain keeps the ordinary report instead of an automatic relaunch"
 }
 
+test_dead_crew_with_pending_teardown_is_not_auto_relaunched() {
+  local dir state fakebin out capture window
+  local failed='state: failed · source: run-step · run failed'
+  window="test:fm-wedge"
+  dir=$(crew_relaunch_fixture auto-relaunch-skip-teardown 'working: still compiling')
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  : > "$state/wedge.backlog-close"
+  date +%s > "$state/.wedge-permanent-$(watch_window_key "$window")"
+  fake_crew_control "$dir" 0
+  FM_CONTROL_BIN="$dir/fake-control"; export FM_CONTROL_BIN
+  gone_endpoint_env dead; export FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS
+  wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$failed" exit \
+    || fail "a dead worker with pending teardown was never reported: $(cat "$out")"
+  grep -F "automatic relaunch skipped because teardown is pending" "$out" >/dev/null \
+    || fail "the report does not name pending teardown: $(cat "$out")"
+  [ "$(control_calls "$dir")" -eq 0 ] || fail "a worker pending teardown was auto-relaunched"
+  unset FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS FM_CONTROL_BIN
+  pass "a dead worker pending teardown is reported without an automatic relaunch"
+}
+
 # The two deaths that are not deliberate still relaunch: an agent the launch
 # wrapper saw end on SIGTERM (status 143) in this incarnation, even when an older
 # incarnation's record says it exited 0, and a gone tmux endpoint whose record
@@ -4987,7 +5007,7 @@ test_heartbeat_no_change_absorbed() {
 
 test_attended_open_work_heartbeat_floor() {
   local dir state fakebin out now mode
-  for mode in received queued task held paused closed secondmate; do
+  for mode in received loaded queued task held paused closed secondmate; do
     dir=$(make_case "attended-heartbeat-$mode")
     state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
     now=$(date +%s)
@@ -4995,7 +5015,7 @@ test_attended_open_work_heartbeat_floor() {
     set_mtime "$((now - 901))" "$state/.last-heartbeat"
     printf '3\n' > "$state/.heartbeat-streak"
     case "$mode" in
-      received|queued)
+      received|loaded|queued)
         printf '2026-10-31T00:00:00Z\t%s\treceived\tgoal\tsummary=work\n' "$now" > "$state/dispatch-log.tsv"
         [ "$mode" != queued ] || printf '2026-10-31T00:00:01Z\t%s\tqueued\tgoal\treason=waiting\n' "$now" >> "$state/dispatch-log.tsv"
         ;;
@@ -5025,8 +5045,9 @@ test_attended_open_work_heartbeat_floor() {
       FM_HOME="$dir" bash -c '. "$1"; fm_supervision_needed "$2"' bash \
         "$ROOT/bin/fm-supervision-lib.sh" "$state" || fail "open $mode did not need supervision"
     fi
+    printf '%s 0.00 0.00\n' "$([ "$mode" = loaded ] && echo 300.00 || echo 1.00)" > "$dir/load"
     PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_WATCH_NOW="$now" FM_WATCH_ONCE=1 \
-      FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=600 "$WATCH" > "$out" \
+      FM_LOAD_FILE="$dir/load" FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=600 "$WATCH" > "$out" \
       || fail "watcher failed for attended heartbeat $mode"
     case "$mode" in closed|secondmate|held|paused)
       [ ! -s "$out" ] || fail "$mode home caused an extra heartbeat: $(cat "$out")"
@@ -5038,7 +5059,7 @@ test_attended_open_work_heartbeat_floor() {
     awk -F '\t' '$3 == "heartbeat" && $4 == "heartbeat" { found=1 } END { exit !found }' \
       "$state/.wake-queue" || fail "open $mode did not queue a durable heartbeat"
   done
-  pass "primary open goals and tasks arm and surface the heartbeat; closed, secondmate, held and paused homes retain cadence"
+  pass "primary open goals and tasks arm and surface the heartbeat, under high load too; closed, secondmate, held and paused homes retain cadence"
 }
 
 test_heartbeat_backstop_surfaces_a_masked_status() {
@@ -5893,6 +5914,7 @@ fm_test_run \
   test_dead_crew_auto_relaunch_failures_and_exclusions_report_once \
   test_failed_busy_gen_relaunch_is_not_retried \
   test_dead_crew_with_backlog_captain_hold_is_not_auto_relaunched \
+  test_dead_crew_with_pending_teardown_is_not_auto_relaunched \
   test_signal_death_and_reclaimable_missing_endpoint_auto_relaunch \
   test_live_and_unproven_endpoints_still_wedge_escalate \
   test_wedge_guards_absent_config_keeps_the_unchanged_ladder \

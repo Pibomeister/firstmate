@@ -70,6 +70,13 @@ export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
 # under the marker. A case that verifies the refusal sets FM_TASK_ID itself.
 unset FM_TASK_ID
 
+# Clear the operational home a Firstmate session exports into every pane it
+# launches. bin/ scripts resolve FM_HOME ahead of the FM_ROOT_OVERRIDE a fixture
+# names, so an inherited value points a script at the operator's real config
+# and state instead of the fixture's (bin/fm-guard.sh read the real home's
+# config/x-mode.env this way). A case that needs a home sets FM_HOME itself.
+unset FM_HOME
+
 # Clear the tasks-axi env overrides. An operator shell exports TASKS_AXI_FILE
 # (and may export TASKS_AXI_BACKEND) at its real home's backlog, and tasks-axi
 # resolves that env AHEAD of the .tasks.toml a fixture copies, so a suite that

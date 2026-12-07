@@ -214,6 +214,8 @@ bin/fm-self-land.sh
 bin/fm-pr-merge.sh
 bin/fm-pr-check.sh
 bin/fm-pr-poll.sh
+bin/fm-merge-gate.sh
+bin/fm-merge-gate-preconditions.sh
 bin/fm-merge-local.sh
 bin/fm-merge-review.sh
 bin/fm-review-diff.sh
@@ -224,6 +226,7 @@ bin/fm-bash-compat-lib.sh
 bin/fm-brief-heading-lib.sh
 bin/fm-classify-lib.sh
 bin/fm-clock-lib.sh
+bin/fm-cpu-helper.py
 bin/fm-cursor-lib.sh
 bin/fm-dod-lib.sh
 bin/fm-external-review-lib.sh
@@ -232,6 +235,7 @@ bin/fm-lease-lib.sh
 bin/fm-merge-authority-lib.sh
 bin/fm-merge-outcome-lib.sh
 bin/fm-nm-run-lib.sh
+bin/fm-nm-snapshot.py
 bin/fm-parent-channel-lib.sh
 bin/fm-path-lib.sh
 bin/fm-pr-lib.sh

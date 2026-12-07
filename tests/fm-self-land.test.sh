@@ -671,6 +671,14 @@ test_refuses_a_diff_that_touches_a_protected_path() {
   land "$case_dir" task-x1 "$url" --head "$head"
   assert_refused "$case_dir" protected-path "protected-gate"
 
+  write_files "$case_dir" 321 '[{filename: "change.txt"}, {filename: "bin/fm-merge-gate.sh"}]'
+  land "$case_dir" task-x1 "$url" --head "$head"
+  assert_refused "$case_dir" protected-path "protected-merge-gate"
+
+  write_files "$case_dir" 321 '[{filename: "change.txt"}, {filename: "bin/fm-merge-gate-preconditions.sh"}]'
+  land "$case_dir" task-x1 "$url" --head "$head"
+  assert_refused "$case_dir" protected-path "protected-merge-gate-preconditions"
+
   # A gate moved away is a gate removed.
   write_files "$case_dir" 321 \
     '[{filename: "change.txt"}, {filename: "bin/renamed.sh", previous_filename: "bin/fm-merge-review.sh"}]'

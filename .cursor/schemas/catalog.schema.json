@@ -134,7 +134,14 @@
           "provenance_origin": { "$ref": "#/$defs/provenance_origin" },
           "status": { "$ref": "#/$defs/status" },
           "tier": {
-            "enum": ["always-on", "standards-gate", "generic-conditional", "conditional", "stack-conditional"]
+            "enum": [
+              "always-on",
+              "standards-gate",
+              "generic-conditional",
+              "conditional",
+              "stack-conditional",
+              "single-reviewer"
+            ]
           },
           "summary": { "$ref": "common.schema.json#/$defs/nonempty_string" }
         }
@@ -191,6 +198,7 @@
               "finding",
               "review",
               "cold-read",
+              "behavior-contract",
               "verification",
               "verification-recipe",
               "charter",
@@ -205,6 +213,8 @@
               "run-ledger",
               "trail",
               "trail-audit",
+              "supervisor-declaration",
+              "supervisor-attestation",
               "review-event",
               "review-pattern",
               "episode",
@@ -212,7 +222,8 @@
               "learn-state",
               "learn-span",
               "guard-policy",
-              "constitution-article"
+              "constitution-article",
+              "review-ledger"
             ]
           },
           "batch": { "$ref": "#/$defs/batch" },

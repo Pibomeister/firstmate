@@ -237,27 +237,38 @@
 # successful read regardless of state; exit 2 only on a usage error (no id).
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+_CS_DIR=${BASH_SOURCE[0]%/*}
+[ "$_CS_DIR" != "${BASH_SOURCE[0]}" ] || _CS_DIR=.
+case "$_CS_DIR" in
+  /*)
+    case "$_CS_DIR" in
+      */.|*/..|*/./*|*/../*) _FM_CREW_STATE_SCRIPT_DIR="$(cd -- "$_CS_DIR" && pwd)" ;;
+      *) _FM_CREW_STATE_SCRIPT_DIR=${_CS_DIR%/} ;;
+    esac ;;
+  *) _FM_CREW_STATE_SCRIPT_DIR="$(cd -- "$_CS_DIR" && pwd)" ;;
+esac
+unset _CS_DIR
+
+# Source shared libraries once; callers sourcing fm-crew-state.sh in library mode
+# skip re-parsing libraries already present in the shell.
+# shellcheck source=bin/fm-backend.sh
+declare -F fm_backend_target_exists >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+declare -F status_current_line >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-busy-lib.sh
+declare -F fm_busy_classify >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-nm-run-lib.sh
+declare -F fm_nm_run >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-nm-run-lib.sh"
+# shellcheck source=bin/fm-pr-lib.sh
+declare -F fm_pr_url_parse >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+declare -F fm_run_timed >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-timeout-lib.sh"
+
+fm_crew_state_exec() {
+SCRIPT_DIR=$_FM_CREW_STATE_SCRIPT_DIR
+FM_ROOT="${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
-
-# shellcheck source=bin/fm-tmux-lib.sh
-. "$SCRIPT_DIR/fm-tmux-lib.sh"
-# shellcheck source=bin/fm-backend.sh
-. "$SCRIPT_DIR/fm-backend.sh"
-# shellcheck source=bin/fm-classify-lib.sh
-. "$SCRIPT_DIR/fm-classify-lib.sh"
-# shellcheck source=bin/fm-busy-lib.sh
-. "$SCRIPT_DIR/fm-busy-lib.sh"
-# shellcheck source=bin/fm-nm-run-lib.sh
-. "$SCRIPT_DIR/fm-nm-run-lib.sh"
-# shellcheck source=bin/fm-pr-lib.sh
-. "$SCRIPT_DIR/fm-pr-lib.sh"
-# shellcheck source=bin/fm-timeout-lib.sh
-. "$SCRIPT_DIR/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-dod-lib.sh
-. "$SCRIPT_DIR/fm-dod-lib.sh"
 
 ID=${1:-}
 [ -n "$ID" ] || { echo "usage: fm-crew-state.sh <id>" >&2; exit 2; }
@@ -314,14 +325,52 @@ emit_run() {  # <state> <detail> [pr]
 
 [ -f "$META" ] || emit unknown none "no metadata for $ID"
 
+_META_WORKTREE=''
+_META_KIND=''
+_META_HARNESS=''
+_META_REMOTE_HOST=''
+_META_MODE=''
+_META_PROJECT=''
+_META_BRANCH=''
+_META_PR=''
+while IFS= read -r _meta_line || [ -n "$_meta_line" ]; do
+  case "$_meta_line" in
+    worktree=*)    _META_WORKTREE=${_meta_line#worktree=} ;;
+    kind=*)        _META_KIND=${_meta_line#kind=} ;;
+    harness=*)     _META_HARNESS=${_meta_line#harness=} ;;
+    remote_host=*) _META_REMOTE_HOST=${_meta_line#remote_host=} ;;
+    mode=*)        _META_MODE=${_meta_line#mode=} ;;
+    project=*)     _META_PROJECT=${_meta_line#project=} ;;
+    branch=*)      _META_BRANCH=${_meta_line#branch=} ;;
+    pr=*)          _META_PR=${_meta_line#pr=} ;;
+  esac
+done < "$META"
+unset _meta_line
+
 meta_value() {  # <key>
-  grep "^$1=" "$META" 2>/dev/null | tail -1 | cut -d= -f2- || true
+  case "$1" in
+    worktree)    printf '%s\n' "$_META_WORKTREE"; return 0 ;;
+    kind)        printf '%s\n' "$_META_KIND"; return 0 ;;
+    harness)     printf '%s\n' "$_META_HARNESS"; return 0 ;;
+    remote_host) printf '%s\n' "$_META_REMOTE_HOST"; return 0 ;;
+    mode)        printf '%s\n' "$_META_MODE"; return 0 ;;
+    project)     printf '%s\n' "$_META_PROJECT"; return 0 ;;
+    branch)      printf '%s\n' "$_META_BRANCH"; return 0 ;;
+    pr)          printf '%s\n' "$_META_PR"; return 0 ;;
+  esac
+  local _mv_line _mv_val=''
+  while IFS= read -r _mv_line || [ -n "$_mv_line" ]; do
+    case "$_mv_line" in
+      "$1="*) _mv_val=${_mv_line#*=} ;;
+    esac
+  done < "$META" 2>/dev/null
+  printf '%s\n' "$_mv_val"
 }
 
-WT=$(meta_value worktree)
-KIND=$(meta_value kind)
-HARNESS=$(meta_value harness)
-REMOTE_HOST=$(meta_value remote_host)
+WT=$_META_WORKTREE
+KIND=$_META_KIND
+HARNESS=$_META_HARNESS
+REMOTE_HOST=$_META_REMOTE_HOST
 [ -n "$KIND" ] || KIND=ship
 
 # A torn-down (or never-created) worktree has no current state to read. A
@@ -343,6 +392,8 @@ fi
 # not treated as finished-and-safe.
 emit_ship_status_done() {  # [extra-detail]
   local extra=${1:-} reason
+  # shellcheck source=bin/fm-dod-lib.sh
+  declare -F fm_dod_accept_ship_done >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-dod-lib.sh"
   if reason=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
     emit "done" status-log "$(status_line_note "$LOG_LINE")${extra:+${SEP}$extra}"
   fi
@@ -449,8 +500,30 @@ pane_readable() {  # <target>
 # to misread.
 crew_busy_verdict() {  # <target>
   local tail40
-  tail40=$(fm_run_timed_fn "$PANE_TIMEOUT" \
-    fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
+  if [ "$TASK_BACKEND" = tmux ]; then
+    local _t40_ok=0
+    case "$ID" in
+      ''|*[!A-Za-z0-9_.-]*|*..*) ;;
+      *)
+        if [ -n "${FM_TMUX_TAIL40_PRELOAD_DIR:-}" ] \
+          && [ -d "$FM_TMUX_TAIL40_PRELOAD_DIR" ] && [ ! -L "$FM_TMUX_TAIL40_PRELOAD_DIR" ] \
+          && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.ok" ] && [ ! -L "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.ok" ] \
+          && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target" ] && [ ! -L "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target" ] && [ -r "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target" ] \
+          && [ -f "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40" ] && [ ! -L "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40" ] && [ -r "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40" ] \
+          && [ "$(< "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40.target")" = "$1" ]; then
+          tail40=$(< "$FM_TMUX_TAIL40_PRELOAD_DIR/$ID.tail40")
+          _t40_ok=1
+        fi
+        ;;
+    esac
+    if [ "$_t40_ok" -eq 0 ]; then
+      tail40=$(fm_run_timed_cmd "$PANE_TIMEOUT" \
+        tmux capture-pane -p -t "$1" -S -40 2>/dev/null) || tail40=''
+    fi
+  else
+    tail40=$(fm_run_timed_fn "$PANE_TIMEOUT" \
+      fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
+  fi
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
 }
 
@@ -472,21 +545,7 @@ nm_field() {  # <key>
 }
 
 pr_read_record_bounded() {  # <host> <owner> <repo> <number>
-  local record state merged
-  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
-  if ! record=$(fm_run_timed 5 bash -c '
-    . "$1"
-    fm_pr_github_read_record "$2" "$3" "$4" "$5" || exit 1
-    printf "state=%s\nmerged=%s\n" "$FM_PR_RECORD_STATE" "$FM_PR_RECORD_MERGED"
-  ' _ "$SCRIPT_DIR/fm-pr-lib.sh" "$1" "$2" "$3" "$4" 2>/dev/null); then
-    return 1
-  fi
-  state=$(printf '%s\n' "$record" | sed -n 's/^state=//p' | head -1)
-  merged=$(printf '%s\n' "$record" | sed -n 's/^merged=//p' | head -1)
-  [ -n "$state" ] || return 1
-  [ "$merged" = true ] || [ "$merged" = false ] || return 1
-  FM_PR_RECORD_STATE=$state
-  FM_PR_RECORD_MERGED=$merged
+  fm_pr_github_read_record "$1" "$2" "$3" "$4" 5
 }
 
 mr_read_record_bounded() {  # <host> <path> <number>
@@ -657,6 +716,7 @@ nm_findings_count() {
 }
 nm_gate_step_row() {
   local row step rest status findings
+  case "$RUN_OUT" in *awaiting_approval*|*fix_review*) ;; *) return 0 ;; esac
   row=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_GATE_ROW_RE" | head -1)
   [ -n "$row" ] || return 0
   row=$(trim "$row")
@@ -669,6 +729,7 @@ nm_gate_step_row() {
 }
 nm_gate_status() {
   local s row
+  case "$RUN_OUT" in *awaiting_approval*|*fix_review*) ;; *) return 0 ;; esac
   s=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_GATE_SCALAR_RE" | head -1)
   if [ -n "$s" ]; then
     s=$(strip_quotes "$(trim "${s#*:}")")
@@ -679,10 +740,12 @@ nm_gate_status() {
   [ -n "$row" ] && { row=${row#*|}; printf '%s' "${row%%|*}"; }
 }
 nm_has_gate() {
+  case "$RUN_OUT" in *gate:*) ;; *) return 1 ;; esac
   printf '%s\n' "$RUN_OUT" | grep -Eq "$FM_NM_GATE_LINE_RE"
 }
 nm_gate_line_name() {
   local gate step
+  case "$RUN_OUT" in *gate:*) ;; *) return 0 ;; esac
   gate=$(strip_quotes "$(nm_field gate)")
   [ -n "$gate" ] && { printf '%s' "$gate"; return; }
   step=$(printf '%s\n' "$RUN_OUT" | sed -n '/^[[:space:]]*gate:[[:space:]]*$/,/^[^[:space:]][^:]*:/s/^[[:space:]]*step:[[:space:]]*\(.*\)/\1/p' | head -1)
@@ -737,6 +800,7 @@ nm_status_text() {
 }
 nm_parked_duration() {
   local line dur
+  case "$RUN_OUT" in *awaiting_agent:*) ;; *) return 0 ;; esac
   line=$(printf '%s\n' "$RUN_OUT" | grep -E "$FM_NM_AWAITING_AGENT_RE" | head -1 || true)
   dur=$(printf '%s' "$line" | sed -n 's/.*parked[[:space:]][[:space:]]*\([0-9][0-9A-Za-z]*\).*/\1/p')
   case "$dur" in ''|*[!0-9A-Za-z]*) return 0 ;; esac
@@ -822,14 +886,16 @@ EOF
 }
 log_reports_ci_ready() {
   [ "$LOG_VERB" = "done" ] || return 1
+  # shellcheck source=bin/fm-dod-lib.sh
+  declare -F fm_dod_note_reports_ci_ready >/dev/null 2>&1 || . "$_FM_CREW_STATE_SCRIPT_DIR/fm-dod-lib.sh"
   fm_dod_note_reports_ci_ready "$(status_line_note "$LOG_LINE")"
 }
 
 # 0 when a status-log line reports positive daemon socket failure rather than a
 # client-side timeout or generic unreachability.
 log_reports_daemon_socket_down() {  # <line>
-  local line
-  line=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  local line=$1
+  case "$line" in *[A-Z]*) line=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]') ;; esac
   case "$line" in
     *daemon*|*no-mistakes*) ;;
     *) return 1 ;;
@@ -844,7 +910,9 @@ log_reports_daemon_socket_down() {  # <line>
 # None of these claims alone is evidence the daemon died: a drive call is only
 # waiting for a read while the fix round runs in the background.
 log_claims_pipeline_unreachable() {  # <line>
-  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+  local line=$1
+  case "$line" in *[A-Z]*) line=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]') ;; esac
+  case "$line" in
     *daemon*|*timeout*|*"timed out"*|*unreachab*) return 0 ;;
   esac
   return 1
@@ -986,22 +1054,12 @@ nm_daemon_answered_down() {
 # call's own 124), and `down`. Collapsing `up` and `unanswered` into a single
 # not-down bucket is what would force a second subprocess, and on a wedged
 # daemon each probe burns the full timeout inside the supervisor's per-crew
-# polling loop.
+# polling loop. A composing pass may share one answer across its crew reads
+# through FM_CREW_STATE_NM_DAEMON_OVERRIDE; fm_nm_daemon_answer_shared in
+# bin/fm-nm-run-lib.sh owns that file's validity, freshness, and fallback.
 nm_daemon_probe() {
-  local rc=0 daemon_status
   [ -n "$NM_DAEMON_ANSWER" ] && return 0
-  daemon_status=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" daemon status) || rc=$?
-  case "$rc" in
-    0)
-      # A clean stop also exits 0, with "○ daemon not running".
-      if printf '%s\n' "$daemon_status" | grep -Eq '(^|[[:space:]])daemon running([[:space:]]|$)'; then
-        NM_DAEMON_ANSWER=up
-      else
-        NM_DAEMON_ANSWER=down
-      fi ;;
-    124) NM_DAEMON_ANSWER=unanswered ;;
-    *)   NM_DAEMON_ANSWER=down ;;
-  esac
+  NM_DAEMON_ANSWER=$(fm_nm_daemon_answer_shared "$WT" "$NM_TIMEOUT" "${FM_CREW_STATE_NM_DAEMON_OVERRIDE:-}")
 }
 
 nm_ci_step_status() {
@@ -1063,14 +1121,14 @@ nm_ci_checks_state() {
   run_id=$(strip_quotes "$(nm_field id)")
   [ -n "$run_id" ] || { printf 'unknown'; return; }
   if [ "${NM_SNAPSHOT_ACTIVE:-0}" = 1 ] && [ "$run_id" = "${NM_SNAPSHOT_SELECTED_ID:-}" ] && [ -n "${NM_SNAPSHOT_CI_LOG:-}" ]; then
-    ci_log=$NM_SNAPSHOT_CI_LOG
+    marker=$NM_SNAPSHOT_CI_LOG
   else
     ci_log=$(nm_run axi logs --step ci --run "$run_id" --full) || true
+    [ -n "$ci_log" ] || { printf 'unknown'; return; }
+    marker=$(printf '%s\n' "$ci_log" \
+      | grep -E 'CI checks passed|repository declares no CI \(no_ci: true\)|no CI checks reported - still monitoring|no CI checks reported yet|checks failed|issues detected|CI checks running' \
+      | tail -1)
   fi
-  [ -n "$ci_log" ] || { printf 'unknown'; return; }
-  marker=$(printf '%s\n' "$ci_log" \
-    | grep -E 'CI checks passed|repository declares no CI \(no_ci: true\)|no CI checks reported - still monitoring|no CI checks reported yet|checks failed|issues detected|CI checks running' \
-    | tail -1)
   case "$marker" in
     *"repository declares no CI (no_ci: true)"*) printf 'no-checks' ;;
     *"checks passed"*) printf 'green' ;;
@@ -1126,7 +1184,11 @@ runs_list_once() {
 
 # CREW_BRANCH is empty at detached HEAD (a just-spawned crew, or a scout's
 # scratch worktree); with no branch there is no run to attribute to this crew.
-CREW_BRANCH=$(git -C "$WT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+CREW_BRANCH=''
+_CS_PRE_HEAD=''
+if ! fm_nm_worktree_git_preloaded_into "$WT" CREW_BRANCH _CS_PRE_HEAD; then
+  CREW_BRANCH=$(git -C "$WT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+fi
 
 # 0 if the active axi-status run's head field matches this worktree's code
 # identity. Branch match is a precondition (caller). Rule owned by
@@ -1163,7 +1225,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
   else
     RUN_OUT=$(nm_run axi status)
   fi
-  if [ "$(strip_quotes "$(printf '%s\n' "$RUN_OUT" | sed -n 's/^error: //p')")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
+  if [ "$(strip_quotes "$(nm_field error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
     RUN_OUT=""
   fi
   if [ -n "$RUN_OUT" ]; then
@@ -1211,7 +1273,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
         selected_detail=
         if [ -n "$reported_id" ] && [ "$reported_branch" = "$CREW_BRANCH" ] \
           && [ "$reported_id" != "$selected_id" ] \
-          && { [ "$selected_status" = completed ] || [ "$selected_status" = cancelled ] || [ "$selected_status" = failed ]; } \
+          && { [ "$selected_status" = completed ] || [ "$selected_status" = cancelled ] || [ "$selected_status" = failed ] || [ "$selected_status" = handed_off ]; } \
           && fm_nm_run_is_active "$RUN_OUT"; then
           case ",$candidate_ids," in
             *,"$reported_id",*|*,\ "$reported_id",*)
@@ -1266,7 +1328,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
           emit unknown run-step "selected run unavailable or mismatched; run ids: $candidate_ids"
         fi
         case "$(strip_quotes "$(nm_field status)")" in
-          pending|running|fixing|ci|awaiting_approval|fix_review|completed|failed|cancelled) ;;
+          pending|running|fixing|ci|awaiting_approval|fix_review|completed|failed|cancelled|handed_off) ;;
           *) emit unknown run-step "selected run status unverified; run ids: $candidate_ids" ;;
         esac
         if fm_nm_run_is_active "$RUN_OUT"; then current_class=live; else current_class=terminal; fi
@@ -1384,6 +1446,7 @@ if [ "$HAVE_RUN" = 1 ]; then
           RUN_STATE=failed; RUN_DETAIL="run failed"
         fi ;;
       cancelled) RUN_STATE=unknown; RUN_DETAIL="run cancelled: no verdict" ;;
+      handed_off) RUN_STATE=unknown; RUN_DETAIL="run handed off: no verdict" ;;
       *)         RUN_STATE=unknown; RUN_DETAIL="runs list status: $COARSE_STATUS" ;;
     esac
   else
@@ -1418,6 +1481,8 @@ if [ "$HAVE_RUN" = 1 ]; then
           if nm_reclassify_failed_run_as_held_green; then :; else
             RUN_STATE=unknown; RUN_DETAIL="run cancelled: no verdict"
           fi ;;
+        handed-off)
+          RUN_STATE=unknown; RUN_DETAIL="run handed off: no verdict" ;;
         *)             RUN_STATE=unknown; RUN_DETAIL="outcome: $outcome" ;;
       esac
     elif [ -n "$awaiting" ] || [ "$status" = awaiting_approval ] || [ "$status" = fix_review ] || [ -n "$gate_status" ] || [ "$has_gate" = 1 ]; then
@@ -1463,6 +1528,7 @@ if [ "$HAVE_RUN" = 1 ]; then
           if nm_reclassify_failed_run_as_held_green; then :; else
             RUN_STATE=unknown; RUN_DETAIL="run cancelled: no verdict"
           fi ;;
+        handed_off)     RUN_STATE=unknown; RUN_DETAIL="run handed off: no verdict" ;;
         "")             RUN_STATE=working; RUN_DETAIL="run active" ;;
         *)              RUN_STATE=working; RUN_DETAIL="run active ($status)" ;;
       esac
@@ -1531,7 +1597,7 @@ if [ "$HAVE_RUN" = 1 ]; then
       fi
       if [ "$RUN_SOURCE" = coarse ]; then
         case "$LEDGER_STATUS" in
-          completed|failed|cancelled) TERMINAL_PR=$NEWEST_PR ;;
+          completed|failed|cancelled|handed_off) TERMINAL_PR=$NEWEST_PR ;;
         esac
       elif [ "$NEWEST_ROW_AGREES" = 1 ] || [ -z "$NEWEST_STATUS" ]; then
         TERMINAL_PR=$RUN_PR
@@ -1635,7 +1701,11 @@ fi
 # the current state.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
 PANE_RC=0
-fm_run_timed_fn "$PANE_TIMEOUT" pane_readable "$BACKEND_TARGET" || PANE_RC=$?
+if [ "$TASK_BACKEND" = tmux ] && [ -n "${FM_TMUX_PANES_PRELOAD_FILE:-}" ] && [ -f "$FM_TMUX_PANES_PRELOAD_FILE" ] && [ ! -L "$FM_TMUX_PANES_PRELOAD_FILE" ] && [ -r "$FM_TMUX_PANES_PRELOAD_FILE" ]; then
+  fm_tmux_preload_target_exists "$BACKEND_TARGET" "$FM_TMUX_PANES_PRELOAD_FILE" || PANE_RC=$?
+else
+  fm_run_timed_fn "$PANE_TIMEOUT" pane_readable "$BACKEND_TARGET" || PANE_RC=$?
+fi
 if fm_timed_out "$PANE_RC"; then
   emit unknown none "backend unreachable ($TASK_BACKEND endpoint probe timed out after ${PANE_TIMEOUT}s)"
 fi
@@ -1726,3 +1796,8 @@ if [ -n "$LOG_VERB" ]; then
 fi
 
 emit unknown none "no current-state source available"
+}
+
+if [ "${FM_CREW_STATE_LIB_ONLY:-0}" != 1 ]; then
+  fm_crew_state_exec "$@"
+fi

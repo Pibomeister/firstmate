@@ -18,7 +18,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-fleet-snapshot.sh`   | Print structured fleet snapshot JSON and refresh only its parent-side remote-ledger cache (schema `fm-fleet-snapshot.v1`) |
 | [`fm-goal-digest.sh`](../bin/fm-goal-digest.sh) | Collect recurring read-only goal digests from configured pull requests, status sources and review records ([setup](configuration.md#goal-digest-configgoal-digest)) |
 | `fm-heartbeat.sh`        | Atomically publish the bounded self-watching ledger `state/heartbeat.json` (schema `fm-heartbeat.v1`); unread fields report unknown, including weekly model allowance when quota-axi cannot be read |
-| `fm-health-verdict.sh`   | Print one read-only health verdict for a home (`ok`, `stale`, `dead`, `unconfirmed` or `unknown`) from the heartbeat ledger, the captain record's lock verdict and the watcher beat, and with `--write` record it in `state/health-verdict`. The mid-turn exemption uses the caller's own supervision model, so a caller on a different harness than the home's primary must set `FM_SUPERVISION_MODEL` |
+| `fm-health-verdict.sh`   | Print one read-only health verdict for a home (`ok`, `stale`, `dead`, `unconfirmed` or `unknown`) from the heartbeat ledger, the captain record's lock verdict and the watcher beat, and with `--write` record it in `state/health-verdict`. The watchdog is the periodic `--write` caller when `config/watchdog` `health-verdict=on`. The mid-turn exemption uses the caller's own supervision model, so a caller on a different harness than the home's primary must set `FM_SUPERVISION_MODEL` |
 | `fm-health-lib.sh`       | Shared health predicates, starting with the open-work test that the heartbeat floor and the health verdict both read |
 | `fm-ready-pr-discovery.sh` | List read-only the no-mistakes runs parked with a PR ready or at a gate in every registered repo, owned or orphan |
 | `fm-context-burn.sh`     | Record each turn's external until-auto-compact percent, from the pane footer or else the transcript formula, and name a long report by path and sha256 |
@@ -27,6 +27,9 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-captain-inbox-lib.sh` | Compute the unread captain inbox note age shared by the heartbeat ledger and `fm-inbox.sh ready` |
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
+| `fm-producer-identity-lib.sh` | Name who produced a supervision record: the machine, the home, and the actor and session ([contract](supervision-events.md)) |
+| `fm-task-snapshot.sh`    | Print one read-only JSON snapshot of a task's binding, ownership, queue, state, waits, and capabilities ([contract](supervision-events.md)) |
+| `fm-unblock.sh`          | Decide, in dry run only, which stalled steering message or ready backlog item one owner may resume or dispatch ([contract](supervision-events.md)) |
 | `fm-fleet-view.sh`       | Render the fleet snapshot, plus discovered ready PRs, as a human Markdown view       |
 | `fm-fleet-learnings.sh`  | Print the labeled tracked fleet learnings section for AFK preflight                   |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |
@@ -43,6 +46,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-remote-doctor.sh`    | Check, and with `--fix` repair, one remote account's second-mate readiness (remote job worker, Herdr, Aqua launch agents, PATH, and required tools) |
 | [`fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) | Move queued backlog items into a secondmate home; its header owns route-specific wake outcomes and retries |
 | `fm-backlog-receive.sh`  | Idempotently ingest one confined remote handoff outbox through tasks-axi             |
+| [`fm-bug-bot-handoff.py`](../bin/fm-bug-bot-handoff.py) | Validate disabled bug-bot outbox records against a private config, prepare a sanitized brief, acknowledge dispatch or refusal, and steer claimed follow-ups; its header owns the operator contract |
 | `fm-captain-hold.sh`     | Hold tasks for the captain, record the captain's answers, gate investigation completion, and report record divergence between the status log and the backlog |
 | [`fm-park.sh`](../bin/fm-park.sh) | Record a firstmate-written declared wait for a worker that cannot declare its own; its header and help own usage and limits |
 | `fm-decision-hold.sh`    | One-release compatibility shim mapping the retired decision commands onto fm-captain-hold.sh |
@@ -63,7 +67,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-ensure-agents-md.sh` | Manually initialize project agent-memory files (see the helper's header and help) |
 | `fm-capacity.sh`         | Report of open lanes against the optional `config/lane-capacity` target and host headroom for queued-work dispatch; `--publish` writes this home's `state/lane-capacity.json`; `--admit` is the full advisory verdict; `--spawn-gate` is the lane-cap and load-ceiling verdict `fm-spawn.sh` enforces |
 | `fm-load-relief.sh`      | Automatic host-load relief: after a sustained load at or over the ceiling, interrupt the lowest-priority live worker in place and steer it to resume when load falls |
-| `fm-disk-alarm.sh`       | Read free space on `/System/Volumes/Data` and gate a fresh crewmate launch or a new lane |
+| `fm-lane-preflight-lib.sh` | The lane preflight `fm-spawn.sh` runs for a project declared in `config/lane-preflight`: reserve the lane's copy, check its supervisor-issued agent-kit grant and declared repo and tool access, and hold the backlog item naming what is missing |
+| `fm-disk-alarm.sh`       | Read free space on `/System/Volumes/Data` (off macOS, `FM_HOME` or `HOME` when that volume is missing) and gate a fresh crewmate launch or a new lane |
 | `fm-disk-retry.sh`       | Record a launch the disk alarm refused, dispatch it again by itself when the alarm admits a launch again, and notify once with the result |
 | `fm-terminal-reap.sh`   | List Orca terminals and headless browsers this home left orphaned, closing with `--apply` only re-proven idle shells in this home's own roots whose title words (path and branch parts dropped) name a firstmate main or handoff session, also closing an external lane registered with this home through `fm-lane-register.sh`, when Orca roots its pane in the lane's repository or worktree, once that pane has exited or holds only an idle shell, and stopping browsers only with `--apply --browsers` when the script header's owner-gone rule matches (an automation browser must be at least `--browser-min-age` old, default one hour, and its parent must have exited), never a terminal in a task worktree (recorded or not), a session-lock holder, the protected `term_f25f1bc6`, a live helper whose whole title matches `sup-writer-*`, a live agent, or the captain's own tabs; `--schedule-plist` prints an hourly terminals-only LaunchAgent |
 | `fm-lane-register.sh`    | Register one lane an external launcher started outside Firstmate (id, repository, terminal handle, and a worktree no other lane names), so `fm-terminal-reap.sh` and `fm-worktree-cleanup.sh` judge it like any other lane |
@@ -106,7 +111,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-project-mode.sh`     | Resolve a project's registered delivery posture, forge binding, PR-text binding, or ship-branch prefix from `data/projects.md` for fleet sync, home seeding, and the forge and PR-text agreements a ship spawn or scout promotion applies |
 | `fm-forge-detect.sh`     | Propose a clone's forge binding from its origin remote for project-add intake, never recording it |
 | [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` project's local default branch to the approved recorded commit |
-| `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base          |
+| `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base, or with `--since` only the change after an already reviewed head |
 | `fm-marker-lib.sh`       | Compatibility entry point for the from-firstmate carrier owned by `fm-operational-input.sh` |
 | `fm-task-inbox-lib.sh`   | Single owner of durable steering-inbox records, acknowledgement, doorbells, and the delivery-attempt ladder |
 | `fm-pending-reply-lib.sh` | Parent-owned secondmate pending-reply expectations, recovery, and keyed escalation lifecycle |
@@ -122,6 +127,10 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-procevent-quota.sh`  | Wake Firstmate when tracked quota drops below a threshold, is exhausted, or cannot be polled |
 | `fm-procevent-factory.sh` | Optional Mastra Factory (`@mastra/factory`) adapter: wake Firstmate once per new automation-failed item, and preflight whether a project's run sessions would get a usable model |
 | `fm-procevent-when.sh`   | Fire a trust-bound deterministic action at most once when its registered condition holds, then wake with the outcome |
+| `fm-board.sh`            | Direct Vercel Board adapter: preflight, channels, read, wait, and attributed post/reply/edit/label over a stub-able board CLI |
+| `fm-dispatch-record.sh`  | One shared-board thread per worker spawn or captain-order send, with idempotent resend, worker-relaunch supersede, stale completion, and an hourly stuck check |
+| `fm-board-lib.sh`        | Shared config/board validation, board CLI resolution, and safe invocation helpers for the board adapters |
+| `fm-procevent-board.sh`  | Optional Vercel Board process-event adapter: capture matching events on a watched channel or thread ([setup](configuration.md#process-to-event-sources-stateprocevent)) |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
 | `fm-watch-checkpoint.sh` | Run one bounded foreground watcher checkpoint for Codex-style supervision            |
@@ -135,9 +144,11 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-afk-preallow.sh`     | Own the away-mode pre-allow list: derive candidate Bash entries from recorded permission dialogs, write the owner's review page, record the approval bound to that exact list, and print approved entries |
 | `fm-supervisor-target-lib.sh` | Resolve the shared supervisor target and backend for the daemon and launcher       |
 | `fm-supervise-daemon.sh` | Presence-gated away-mode sub-supervisor: self-handle routine wakes, guard injection by the detected primary harness, escalate batched digests, alert on failed delivery |
-| `fm-agent-kit-pin.sh`    | Prove the vendored Cursor agent-kit bin files match the sha256 pin in `.cursor/agent-kit.md` |
+| `fm-agent-kit-pin.sh`    | Prove the vendored Cursor agent-kit bin files match the sha256 pin and proof-gate version floor (`0.1.155+`) in `.cursor/agent-kit.md`, and optionally fail on divergence from a configured proof-gate `ak-gate.mjs` |
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-nm-run-lib.sh`       | Single owner of shared no-mistakes run-attribution primitives and rules             |
+| `fm-nm-snapshot.py`      | Read-only SQLite status snapshot helper invoked by `fm-nm-run-lib.sh` and `fm-ready-pr-discovery.sh` |
+| `fm-cpu-helper.py`       | Local Python batch helper for git refs, backlog parsing, snapshot assembly, and atomic heartbeat ledger publication invoked by `fm-fleet-snapshot.sh` and `fm-heartbeat.sh` |
 | `fm-pipeline-spend.sh`   | Attribute a task's no-mistakes pipeline spend to the task and keep it in the private spend ledger |
 | `fm-tangle-lib.sh`       | Shared default-branch resolution and primary-checkout tangle classification          |
 | `fm-timeout-lib.sh`      | Single owner of hard-bounded command execution and its fallback watchdog |
@@ -153,6 +164,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-quota-choose.sh`     | Choose the first candidate with known positive quota from an ordered harness:model list |
 | `fm-quota-reroute.sh`    | Name a quota-reroute pick for a usage-limited worker and check Claude-specific tooling |
 | `fm-quota-guard.sh`      | Check supervisor pools from one TOON snapshot with bounded history, or run the watchdog's account-aware night-window checks |
+| `fm-quota-alloc.sh`      | Recommend-only quota setup lines per seat from one snapshot, silent when config/quota-alloc.json is absent |
 | `fm-vendor-auth-probe.sh`| Run one hard-bounded, non-destructive authentication probe of a named vendor CLI and report the fact |
 | `fm-wake-drain.sh`       | Present and acknowledge the current actor's claimed wake rows alongside status, outcome-backstop, decision, divergence, supervision-host outcome, recovery, and supervision checks |
 | `fm-wake-grant.sh`       | Serialize Pi supervision-branch wake-row claim activation, publication, release, and deactivation |
@@ -192,16 +204,24 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-watchdog.sh`         | Opt-in per-machine assistant outside every session that detects stalled firstmates and second mates and nudges, settles, or restarts them within hard boundaries ([behavior](watchdog.md)) |
 | `fm-watchdog-lib.sh`     | Pure watchdog detectors for dialogs, timer loops, stall proof, guarded text, and the action ledger |
 | `fm-permission-prompt.sh` | Classify a worker permission prompt as held, hard stop, trust relaunch, or a declinable tool approval for the watchdog ([behavior](watchdog.md#worker-permission-prompts)) |
+| `fm-orca-watchdog.sh`    | Opt-in launchd watchdog outside Orca for scheduled supervision rounds; its header owns health, alerts, restarts, and snapshots |
+| `fm-leash-fallback-needed.sh` | Precheck for a fallback supervision automation; its header owns the quota and failed-launch answer |
 | `fm-captain-nudge.sh`    | No-AI host-local typer that sends one fixed prompt when a configured captain is idle with open work ([behavior](captain-nudge.md), [formats](captain-nudge-spec.md)) |
 | `fm-captain-nudge-lib.sh` | Decision procedure, JSONL, `NUDGE v1` beacon line, and read-only open-work probes for the captain self-nudge |
 | `fm-relay-guard.sh`      | Single owner of a host's network-daemon-bound relays: restart relays that predate a daemon restart, are missing, or keep failing their required probe, with backoff and a cap; renders its launchd or systemd unit ([example config](examples/relay-guard)) |
 | `fm-host-health.sh`      | Read-only host probes (identity, directory service, GitHub auth/TLS, optional SSH, uptime/load) that append one `HOSTHEALTH v1` beacon line for an external watchdog; renders its LaunchAgent plist |
+| `fm-host-ledger.sh`      | Append a per-minute host load ledger row (launch rate, load, swap, disk, live workers and RSS per agent CLI, account-wide quota-axi percent remaining and pace), summarize it with local worker-hours per CLI, render its 60-second LaunchAgent, and run the exec-cost microbench and process/file limits read |
+| `fm-host-cleanup.sh`     | Report free disk and worktree sizes, delete only whole old allowlisted cache and old log entries, and render the 6-hour LaunchAgent that runs this periodic host disk hygiene with its log |
+| `fm-host-audit.sh`       | Read-only host audit: report disk, growth, load, memory, processes, working copies, and stale owner claims, append a heartbeat, and wake or order on crossed levels |
 | `fm-compact-point-lib.sh` | Compute a Claude session's percent left before auto-compact, shared by the handoff trigger and the context-burn recorder |
+| `fm-warm-compact.sh` | Check or dry-run idle Claude warm-cache compaction; today no production caller runs it as lock owner; `--host engine` is check-only ([configuration](configuration.md#warm-cache-compaction-configwarm-compact)) |
+| `fm-warm-compact-lib.sh` | Idle due/not-due/blocked decision and Claude `/compact` submit for warm-cache compaction |
 | `fm-pstack-verify-hook.sh` | Inject four pstack verification principles; the script header owns the triggers and host emit schema |
 | `fm-handoff-trigger.sh` | Claude hook that tells a primary session once per context cycle, when context left before auto-compact reaches the threshold, to capture its open work before auto-compaction or, at the drift cap, to hand off to a fresh session, and enforces the captain-order and successor restart gates when that session stops |
 | `fm-handoff-launch.sh` | Launch a handing-off primary's successor in a fresh terminal on the home's Orca or tmux backend, optionally on Codex, agy, or another signed-in Claude account, after checking the successor's quota; wait for its verified acknowledgement and lock transfer, and record the completed successor for the restart gate |
 | `fm-supervisor-failover.sh` | Replace a primary or secondmate supervisor whose pool ran out with another signed-in Claude account, or a declared comparable model on another verified runtime, that still has quota headroom, and report the replacement and reason |
 | `fm-supervisor-failover-lib.sh` | Successor quota preflight, supported failover runtimes, agy trust check, and the `SUPERVISOR v1` failover log shared by the handoff launcher and supervisor failover |
+| `fm-handoff-relaunch.sh` | A second mate's planned-fresh-start relaunch request: publish it once on the parent channel as an open keyed blocker, answer the mate's restart gate from the local request record, and close it in the parent home when a relaunch completes |
 | `fm-failover.sh` | Preflight configured provider runtimes and move a refused worker or primary to an eligible successor ([configuration](configuration.md#provider-failover-configfailover-order)) |
 | `fm-failover-lib.sh` | Shared provider failover order parsing and refusal records |
 | `fm-stall-watch.sh` | Opt-in built-in stall check: read and redact a worker's or the captain's screen, judge it by rule first and by Jev only when ambiguous, and fail over, nudge, or notify ([configuration](configuration.md#stall-watch-configstall-watch)) |
@@ -219,20 +239,25 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-review-check.sh`    | Record a forge=external task's validated `review=` and `review_head=` without arming a merge watch ([design](external-review-forge.md)) |
 | `fm-external-review-lib.sh` | Shared readers for the forge=external review tool adapter, ready-URL pattern, backup remote, and remote URLs |
 | `fm-pr-merge.sh`         | Record PR metadata, merge a task's canonical full GitHub, GitLab, or Forgejo URL, refuse a Gerrit change because firstmate never submits one, then refuse an outcome it cannot prove landed or queued |
-| `fm-merge-review.sh`     | Run the two-model merge review at one exact head in a background worker, and print the one verdict line a supervisor and `fm-pr-merge.sh` read |
+| `fm-merge-gate.sh`       | Dormant, fail-closed bug-bot merge entrypoint: validates private `config/merge-gate.json`, kill switch, PR diff/size/SQL policy, no-mistakes pipeline readiness, optional AgentKit `verification_proof` (runner attestation and/or `ak-gate.mjs check --evidence`), and two-model merge review before delegating to `fm-pr-merge.sh` |
+| `fm-merge-gate-preconditions.sh` | Shared mutable-evidence and verification-proof pre-submission checks sourced by both `fm-merge-gate.sh` and `fm-pr-merge.sh` |
+| `fm-merge-review.sh`     | Run the two-model merge review at one exact head in a background worker, carry its findings across review rounds, and print the one verdict line a supervisor and `fm-pr-merge.sh` read |
 | `fm-self-land.sh`        | Opt-in: let a lane owner land its own approved pull request through `fm-pr-merge.sh`, only for a repository `config/self-land` names, with no waiver option (see [configuration.md](configuration.md#self-landing-configself-land)) |
 | `fm-pr-state.sh`         | Read-only: print one line per GitHub pull-request blocker it can see, reporting on checks that have reported rather than verdicting merge-readiness |
 | `fm-rsi-conflicts.sh`    | Read-only: per pull-request head, the paths that conflict with a base commit, and how many conflicted heads each path blocks, from a trial combine in a scratch object directory; the script header owns the output |
 | `fm-rsi-instrument.sh`   | Read-only: fill the review-round and intervention-free fields of an `fm-rsi-measure.sh` input from task status, steering, dispatch, and no-mistakes run records; the script header owns the sources |
 | `fm-rsi-measure.sh`      | Read-only: median open-to-land hours, aged-open class, review-round median, and intervention-free completion from one caller-supplied JSON file; the script header owns the calculation |
+| `fm-task-records.sh`     | Keep a copy of a cleaned-up task's metadata, status, and steering records under `state/task-records/` for `fm-rsi-instrument.sh`, with age-based retention; the script header owns the format |
 | `fm-pr-reviewers.sh`     | Read-only: suggest reviewers from GitHub's own author mapping of recent commits on a pull request's changed files, never requesting one |
 | `fm-self-heal-issue.sh`  | Label and file a failure-class root-cause issue on an approved repository, or comment with new evidence on the open issue for that class |
 | `fm-secret-lib.sh`       | Shared credential-pattern detection for self-heal issue input and watchdog judge evidence |
 | `fm-merge-outcome-lib.sh` | Publish a confirmed merge's durable, role-routed supervision outcome                 |
 | `fm-merge-authority-lib.sh` | Resolve merge authority at the gate, persist it against the accepted canonical PR, identity-check its later poll consumption, and load the self-landing grant and pending record |
 | `fm-parent-channel-lib.sh` | Resolve a secondmate home's parent channel and append a captain-facing outcome line to it at most once |
-| `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |
+| `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, deliver them to the worker once through its steering inbox, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |
 | `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, close Orca terminals in the task worktree once their session is proved dead or missing, close the task's recorded terminal when another host is running it, count path-only remote matches for that host's own cleanup, require completed scout deliverables, retire secondmate homes |
+| `fm-closeout.sh`         | Close a finished ship or scout task through teardown, then check that no terminal, stamped process, temp folder, owner record or validation run survived and write `data/<id>/closeout.receipt`; also queues and runs the automatic closeout of merged tasks |
+| `fm-task-reap.sh`        | Stop the processes a closed task left behind, matched by the task's launch stamp and never by name or path |
 | `fm-worktree-cleanup.sh` | Remove a linked worktree, of a project clone or of a registered external lane, whose pull request is merged, or closed while the worktree HEAD is already on the default branch, after pruning known caches and browser profiles that are its only untracked files (never in a registered lane, whose untracked files always keep it), and leave main checkouts, worktrees a task record or Treehouse pool owns, worktrees that contain another worktree, live Orca terminals, a registered lane whose terminal is still open, live processes, tracked changes, any other non-ignored untracked file, and commits that are not on that pull request head in place; each pass logs a warn, pause, stop, or unreadable disk alarm and does not block on it, and forgets a registered lane's record after its worktree is removed |
 | `fm-harness.sh`          | Detect the running harness, resolve crew or secondmate harness, model, and effort, and validate the native-only `ultra` effort |
 | `fm-lock.sh`             | Per-home firstmate session lock                                                      |
