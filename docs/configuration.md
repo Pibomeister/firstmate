@@ -3757,7 +3757,7 @@ When `FM_CONFIG_OVERRIDE` is set, it selects `config/board` for every board adap
   A basename of `board`, or a name containing `vb`, is invoked in `vb` style; any other basename is invoked as `vercel board`.
   When `FM_BOARD_CLI` and `cli=` are both set, `cli=` selects only that invocation style and does not change the executable.
   With neither set, `vb` wins when present and `vercel board` is the fallback.
-- `dispatch-stale-hours=` is optional and is a positive integer.
+- `dispatch-stale-hours=` is optional and is a positive integer with no leading zeros.
   The hourly dispatch-record check treats a this-home sent or acknowledged worker record as stuck when it has had no new artifact under `data/<id>/` for that many hours (default 2).
   Any file under `data/<id>/` counts as progress, including a name with space or `=`.
   Those names are not stored as the artifact pointer.

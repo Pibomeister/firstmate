@@ -127,6 +127,10 @@ bogus=1' \
   'url=http://127.0.0.1:1/api
 dispatch-stale-hours=0' \
   'url=http://127.0.0.1:1/api
+dispatch-stale-hours=00' \
+  'url=http://127.0.0.1:1/api
+dispatch-stale-hours=08' \
+  'url=http://127.0.0.1:1/api
 dispatch-stale-hours=abc'; do
   write_config x "$bad"
   if err=$(board preflight 2>&1); then fail "preflight with [$bad] unexpectedly succeeded"; fi

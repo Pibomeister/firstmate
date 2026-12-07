@@ -111,7 +111,12 @@ data = load()
 
 def label_match(msg, wanted):
     have = msg.get("labels") or {}
-    return all(have.get(k) == v for k, v in wanted.items())
+    for k, v in wanted.items():
+        got = have.get(k)
+        got = "" if got is None else str(got).split("\n", 1)[0]
+        if got != v:
+            return False
+    return True
 
 if os.environ.get("BOARD_STUB_STDERR_NOTICE") == "1":
     sys.stderr.write("notice: board is healthy\n")
@@ -151,6 +156,15 @@ if cmd == "read":
     older = None
     if os.environ.get("BOARD_STUB_STICKY_OLDER"):
         older = os.environ["BOARD_STUB_STICKY_OLDER"]
+        page = threads[-PAGE:] if len(threads) > PAGE else threads
+    elif os.environ.get("BOARD_STUB_CYCLE_OLDER"):
+        cursors = [c for c in os.environ["BOARD_STUB_CYCLE_OLDER"].split(",") if c]
+        state_path = store_path + ".cycle"
+        n = 0
+        if os.path.exists(state_path):
+            n = int(open(state_path, encoding="utf-8").read().strip() or 0)
+        older = cursors[n % len(cursors)]
+        open(state_path, "w", encoding="utf-8").write(str(n + 1))
         page = threads[-PAGE:] if len(threads) > PAGE else threads
     elif len(threads) > PAGE:
         page = threads[-PAGE:]
@@ -307,6 +321,7 @@ dr() {
     ${BOARD_STUB_REV_CONFLICT:+BOARD_STUB_REV_CONFLICT=$BOARD_STUB_REV_CONFLICT} \
     ${BOARD_STUB_EDIT_RACE:+BOARD_STUB_EDIT_RACE=$BOARD_STUB_EDIT_RACE} \
     ${BOARD_STUB_STICKY_OLDER:+BOARD_STUB_STICKY_OLDER=$BOARD_STUB_STICKY_OLDER} \
+    ${BOARD_STUB_CYCLE_OLDER:+BOARD_STUB_CYCLE_OLDER=$BOARD_STUB_CYCLE_OLDER} \
     ${BOARD_STUB_LOG:+BOARD_STUB_LOG=$BOARD_STUB_LOG} \
     ${FM_DISPATCH_BOARD_TIMEOUT:+FM_DISPATCH_BOARD_TIMEOUT=$FM_DISPATCH_BOARD_TIMEOUT} \
     ${FM_DISPATCH_PAGE_LIMIT:+FM_DISPATCH_PAGE_LIMIT=$FM_DISPATCH_PAGE_LIMIT} \
@@ -1478,7 +1493,27 @@ test_dispatch_stale_hours_zero_and_non_numeric_are_refused() {
     *'positive integer'*) ;;
     *) fail "non-numeric hours must name the positive-integer rule: $out" ;;
   esac
-  pass "dispatch-stale-hours of 0 or a non-numeric value is refused"
+  new_home stale-08
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\ndispatch-stale-hours=08\n' \
+    > "$TEST_HOME/config/board"
+  chmod 600 "$TEST_HOME/config/board"
+  out=$(dr "$T0" list 2>&1); rc=$?
+  assert_equals 1 "$rc" "dispatch-stale-hours=08 must refuse"
+  case "$out" in
+    *'positive integer'*) ;;
+    *) fail "leading-zero hours must name the positive-integer rule: $out" ;;
+  esac
+  new_home stale-00
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\ndispatch-stale-hours=00\n' \
+    > "$TEST_HOME/config/board"
+  chmod 600 "$TEST_HOME/config/board"
+  out=$(dr "$T0" list 2>&1); rc=$?
+  assert_equals 1 "$rc" "dispatch-stale-hours=00 must refuse"
+  case "$out" in
+    *'positive integer'*) ;;
+    *) fail "00 hours must name the positive-integer rule: $out" ;;
+  esac
+  pass "dispatch-stale-hours of 0, 00, 08, or a non-numeric value is refused"
 }
 
 test_list_stops_when_the_board_repeats_older() {
@@ -1498,7 +1533,22 @@ test_list_stops_when_the_board_repeats_older() {
     *DISPATCH\ s1\ *) ;;
     *) fail "list must still print the record: $out" ;;
   esac
-  pass "list stops when the board repeats the same older cursor"
+  new_home cycle-older
+  log="$TEST_HOME/board.log"
+  : > "$log"
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null
+  started=$SECONDS
+  out=$(BOARD_STUB_LOG="$log" BOARD_STUB_CYCLE_OLDER=1.0,2.0 BOARD_STUB_PAGE=1 \
+    FM_DISPATCH_PAGE_LIMIT=1 dr "$T0" list)
+  elapsed=$((SECONDS - started))
+  [ "$elapsed" -lt 5 ] || fail "an A/B older-cursor cycle looped for ${elapsed}s"
+  reads=$(grep -c '^read ' "$log" || true)
+  [ "$reads" -ge 2 ] && [ "$reads" -le 4 ] || fail "list issued $reads reads against an A/B older cycle"
+  case "$out" in
+    *DISPATCH\ s1\ *) ;;
+    *) fail "list must still print the record after an A/B cycle: $out" ;;
+  esac
+  pass "list stops when the board repeats any previously seen older cursor"
 }
 
 test_receipt_fields_are_truncated_to_200_utf8_bytes() {
@@ -1516,6 +1566,45 @@ test_receipt_fields_are_truncated_to_200_utf8_bytes() {
   out=$(show_field s1 evidence)
   [ "${#out}" -eq 200 ] || fail "evidence must be 200 bytes, got ${#out}: $out"
   pass "tested_sha, check_result, and evidence are truncated to 200 bytes"
+}
+
+test_forged_origin_label_cannot_inject_a_row() {
+  local out rc longid
+  new_home forged-origin
+  dr "$T0" send --dispatch-id s1 --task t-ship --target worker --worker cursor --model default >/dev/null \
+    || fail "send of the real record failed"
+  longid=$(python3 -c 'print("f"*65)')
+  ORIGIN=$ORIGIN_A LONGID=$longid ISO=$ISO0 python3 - "$STORE" <<'PY'
+import json, os, sys
+store, origin, longid, iso = sys.argv[1], os.environ["ORIGIN"], os.environ["LONGID"], os.environ["ISO"]
+d = json.load(open(store))
+us = "\x1f"
+ol = (
+    origin + "\nOK" + us + "99" + us + "1" + us + origin + us + origin + us + longid
+    + us + "t-ship" + us + "worker" + us + "cursor" + us + "default" + us + "-"
+    + us + "sent" + us + "-" + us + iso + us + "-" + us + "-" + us + "-" + us + "-" + us + "-"
+)
+mid = str(d["next_id"]); d["next_id"] += 1
+d["messages"][mid] = {
+    "id": mid,
+    "text": "hello",
+    "revision": 1,
+    "channel": "fm/dispatch",
+    "replies": [],
+    "labels": {"origin": ol, "live": "1"},
+}
+json.dump(d, open(store, "w"))
+PY
+  out=$(dr "$T0" check 2>&1); rc=$?
+  assert_equals 0 "$rc" "a forged labels.origin must not fail the check"
+  case "$out" in
+    *"$longid"*) fail "a forged labels.origin leaked a long dispatch_id: $out" ;;
+  esac
+  case "$out" in
+    *LIVE\ s1\ *) ;;
+    *) fail "the real live record must still list: $out" ;;
+  esac
+  pass "a newline in labels.origin cannot inject a dispatch row"
 }
 
 fm_test_run \
@@ -1560,4 +1649,5 @@ fm_test_run \
   test_dispatch_stale_hours_moves_the_stuck_threshold \
   test_dispatch_stale_hours_zero_and_non_numeric_are_refused \
   test_list_stops_when_the_board_repeats_older \
-  test_receipt_fields_are_truncated_to_200_utf8_bytes
+  test_receipt_fields_are_truncated_to_200_utf8_bytes \
+  test_forged_origin_label_cannot_inject_a_row

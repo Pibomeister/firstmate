@@ -24,7 +24,8 @@
 # Lookup of one dispatch uses board labels (dispatch_id, origin). A worker
 # supersede lists live worker attempts for that origin and task_id the same way.
 # list pages this home's records with --label origin=$ORIGIN and --before from
-# each page's older cursor. check pages only live records: --label origin=$ORIGIN
+# each page's older cursor. A previously seen older cursor ends paging.
+# check pages only live records: --label origin=$ORIGIN
 # plus --label live=1, which post sets and complete, fail, and supersede drop
 # via board label --unset live. Each page is parsed in one jq pass with no
 # per-record shell subshells. Board order is newest activity last on each page;
@@ -74,12 +75,13 @@
 # A malformed root whose labels.origin is this home is skipped with warn on
 # list and check. Other roots are skipped silently. A malformed root whose
 # labels match the dispatch or task being written is refused (exit 1, write
-# nothing). origin, dispatch_id, and task_id match [A-Za-z0-9._~-]{1,64};
-# a longer id is malformed. worker, model, account, and artifact reject space
-# and `=`. complete/fail store at most 200 UTF-8 bytes of outcome, tested_sha,
-# check_result, and evidence, cut on a codepoint boundary. Board text is
-# control-stripped on read. Board CLI stderr is not mixed into a successful
-# payload.
+# nothing). origin, dispatch_id, task_id, and labels.origin match
+# [A-Za-z0-9._~-]{1,64} (labels.origin may be empty). Thread id and revision
+# are 1-18 digits. Any other spelling is malformed. worker, model, account,
+# and artifact reject space and `=`. complete/fail store at most 200 UTF-8
+# bytes of outcome, tested_sha, check_result, and evidence, cut on a
+# codepoint boundary. Record body field values are control-stripped on read.
+# Board CLI stderr is not mixed into a successful payload.
 #
 # Writes use config/board profile= as --as. The board CLI owns authentication.
 # bin/fm-board.sh is the only board I/O path. Each board call is bounded by
@@ -277,6 +279,8 @@ ingest_page() {
       strip | gsub("[\t\r\n]"; " ");
     def valid_id:
       test("^[A-Za-z0-9._~-]{1,64}$");
+    def numeric:
+      test("^[0-9]{1,18}$");
     def token:
       . == "-" or (length > 0 and (test("[[:space:]=]") | not));
     def parse:
@@ -330,13 +334,21 @@ ingest_page() {
       (.message.id | tostring) as $id |
       (.message.revision // 0 | tostring) as $rev |
       (.message.labels.origin // "" | tostring) as $ol |
-      ((.message.text // "") | parse) as $p |
-      if $p == null then
-        ["MALFORMED", $id, $rev, $ol] | join("\u001f")
+      if ($id | numeric | not) or ($rev | numeric | not)
+          or ($ol != "" and ($ol | valid_id | not)) then
+        ["MALFORMED",
+         (if ($id | numeric) then $id else "" end),
+         (if ($rev | numeric) then $rev else "" end),
+         (if ($ol | valid_id) then $ol else "" end)] | join("\u001f")
       else
-        ["OK", $id, $rev, $ol, $p.origin, $p.dispatch, $p.task, $p.target,
-         $p.worker, $p.model, $p.account, $p.status, $p.artifact, $p.artifact_at,
-         $p.tested_sha, $p.check_result, $p.evidence, $p.outcome, $p.related] | join("\u001f")
+        ((.message.text // "") | parse) as $p |
+        if $p == null then
+          ["MALFORMED", $id, $rev, $ol] | join("\u001f")
+        else
+          ["OK", $id, $rev, $ol, $p.origin, $p.dispatch, $p.task, $p.target,
+           $p.worker, $p.model, $p.account, $p.status, $p.artifact, $p.artifact_at,
+           $p.tested_sha, $p.check_result, $p.evidence, $p.outcome, $p.related] | join("\u001f")
+        end
       end
     end
   ') || fail "board channel read is not a threads document"
@@ -345,7 +357,6 @@ ingest_page() {
     if [ "$kind" = INGEST_BAD ]; then
       fail "board channel read is not a threads document"
     fi
-    fm_board_thread_valid "$id" || fail "board thread id is not numeric: $(fm_board_strip_controls "$id" 40)"
     if [ "$kind" = MALFORMED ]; then
       if [ "${FAIL_MALFORMED:-0}" = 1 ]; then
         fail "malformed dispatch record on thread $id"
@@ -356,6 +367,7 @@ ingest_page() {
       continue
     fi
     [ "$kind" = OK ] || continue
+    fm_board_thread_valid "$id" || fail "board thread id is not numeric: $(fm_board_strip_controls "$id" 40)"
     THREAD_IDS+=("$id")
     THREAD_REVS+=("$rev")
     THREAD_ORIGIN+=("$origin")
@@ -426,17 +438,17 @@ load_labeled() {
 }
 
 # load_origin_pages [extra --label args]: this-origin pages via --before.
-# Malformed roots warn and skip. A repeated older cursor ends the loop.
+# Malformed roots warn and skip. A previously seen older cursor ends paging.
 load_origin_pages() {
-  local json older prev=
+  local json older seen=
   FAIL_MALFORMED=0
   reset_threads
   json=$(board_read_json --limit "$PAGE_LIMIT" --label "origin=$ORIGIN" "$@")
   ingest_page "$json"
   older=$(printf '%s' "$json" | jq -r '.older // empty')
   while [ -n "$older" ] && [ "$older" != null ]; do
-    [ "$older" != "$prev" ] || break
-    prev=$older
+    case " $seen " in *" $older "*) break ;; esac
+    seen="$seen $older"
     json=$(board_read_json --limit "$PAGE_LIMIT" --before "$older" --label "origin=$ORIGIN" "$@")
     ingest_page "$json"
     older=$(printf '%s' "$json" | jq -r '.older // empty')

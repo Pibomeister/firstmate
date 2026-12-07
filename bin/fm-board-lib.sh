@@ -105,7 +105,7 @@ fm_board_load_config() {
         cli) BOARD_CLI_PREF=$value ;;
         dispatch-stale-hours)
           case "$value" in
-            ''|*[!0-9]*|0) BOARD_CONFIG_ERROR='config/board dispatch-stale-hours= must be a positive integer'; return 1 ;;
+            ''|*[!0-9]*|0*) BOARD_CONFIG_ERROR='config/board dispatch-stale-hours= must be a positive integer'; return 1 ;;
           esac
           BOARD_DISPATCH_STALE_HOURS=$value ;;
         dispatch-record) ;;
