@@ -1423,10 +1423,13 @@ test_metrics_hardening_and_edge_cases() {
   expect_code 0 "$rc" "edges: metrics exit"
   line=$(grep 'url=https://github.com/org/job.failed.repro/pull/7 ' "$CASE/stdout") \
     || fail "edges: .failed. in repo path dropped receipts: $(cat "$CASE/stdout")"
-  case " $line " in
-    *" rounds=2 "*" seat_calls=2 "*" blocks=1 "*" tokens_in=500 "*" tokens_out=75 "*" tokens_unreported=0 "*) ;;
-    *) fail "edges: unexpected .failed. repo metrics line: $line" ;;
-  esac
+  local field
+  for field in rounds=2 seat_calls=2 failed_calls=0 blocks=1 tokens_in=500 tokens_out=75 tokens_unreported=0 first=100 last=200; do
+    case " $line " in
+      *" $field "*) ;;
+      *) fail "edges: expected $field in .failed. repo metrics line: $line" ;;
+    esac
+  done
   assert_grep 'url=https://github.com/org/legacy/pull/9 rounds=1 seat_calls=1 failed_calls=0 blocks=0 tokens_in=0 tokens_out=0 tokens_unreported=1 first=150 last=150' \
     "$CASE/stdout" "edges: legacy PR without rounds ledger or tokens mismatch"
   assert_grep 'url=unknown:github/github.com/org/onlyfail/11 rounds=0 seat_calls=1 failed_calls=1 blocks=0 ' \
