@@ -222,7 +222,7 @@ In its `--claude` mode it cooperates with the auto-arm.
 
 `bin/fm-monitor-watchdog.sh` can own a foreground arm from a native macOS
 LaunchAgent or Linux user service, independently of the captain's turn. The
-native manager restarts the owner if it exits; re-arm behavior follows the [monitor restart-budget policy](watchdog.md#what-it-watches).
+native manager restarts the owner if it exits; re-arm behavior follows the [monitor restart-budget policy](watchdog.md#layer-check-chain).
 A healthy watcher keeps its singleton lock,
 so this owner can coexist with the ordinary Stop hook or supervision host.
 The watchdog's arm owns a non-detached holding watcher: after an actionable
