@@ -45,6 +45,8 @@
 #                                 Without a filter, collect all acknowledgements.
 #                                 Refuse removal of unreceipted artifacts under
 #                                 each supplied removal path.
+#   retire --task <id>            Remove a task's delegated record once the task
+#                                 is torn down, keeping handoff receipts intact.
 #
 # Records and delivery locations (state defaults to FM_HOME/state):
 #   state/delegated/<task>.record       one key=value record per task.
@@ -86,7 +88,7 @@ usage_die() { printf 'fm-delegated: %s\n' "$*" >&2; exit 2; }
 now_epoch() { fm_del_now; }
 
 valid_secs() {  # <value>
-  case "$1" in ''|*[!0-9]*|0) return 1 ;; esac
+  case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
   [ "${#1}" -le 10 ]
 }
 
@@ -96,13 +98,16 @@ single_line() {  # <value>: no tab or newline
 }
 tab=$(printf '\t')
 
+safe_regular_record() { [ -f "$1" ] && [ ! -L "$1" ]; }
+safe_create_target() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+
 task_file() { printf '%s/%s.record' "$DELEGATED_DIR" "$1"; }
 handoff_file() { printf '%s/%s.record' "$HANDOFF_DIR" "$1"; }
 
 require_task() {  # <id>: fills T_FILE or dies
   fm_del_valid_id "$1" || die "invalid task id: $1"
   T_FILE=$(task_file "$1")
-  [ -f "$T_FILE" ] || die "no delegated task recorded: $1"
+  safe_regular_record "$T_FILE" || die "no delegated task recorded: $1"
 }
 
 load_task() {
@@ -138,6 +143,7 @@ load_task() {
 
 save_task() {  # <file>
   local tmp
+  [ ! -L "$1" ] && [ ! -d "$1" ] || return 1
   tmp=$(mktemp "${1%/*}/.record.XXXXXX") || return 1
   {
     printf 'task=%s\n' "$T_TASK"
@@ -158,7 +164,7 @@ save_task() {  # <file>
     printf 'escalated_at=%s\n' "$T_ESCALATED"
     printf 'last_attempt=%s\n' "$T_ATTEMPT"
   } > "$tmp" || { rm -f "$tmp"; return 1; }
-  mv "$tmp" "$1" || { rm -f "$tmp"; return 1; }
+  mv -f -- "$tmp" "$1" || { rm -f "$tmp"; return 1; }
 }
 
 last_activity() {  # prints newest of registered/dispatched/last-receipt epochs
@@ -205,6 +211,7 @@ load_handoff() {
 
 save_handoff() {  # <file>
   local tmp
+  [ ! -L "$1" ] && [ ! -d "$1" ] || return 1
   tmp=$(mktemp "${1%/*}/.record.XXXXXX") || return 1
   {
     printf 'task=%s\n' "$H_TASK"
@@ -219,7 +226,7 @@ save_handoff() {  # <file>
     printf 'location=%s\n' "$H_LOCATION"
     printf 'mirrored=%s\n' "$H_MIRRORED"
   } > "$tmp" || { rm -f "$tmp"; return 1; }
-  mv "$tmp" "$1" || { rm -f "$tmp"; return 1; }
+  mv -f -- "$tmp" "$1" || { rm -f "$tmp"; return 1; }
 }
 
 handoff_body() {
@@ -230,25 +237,44 @@ receiver_uses_remote_transport() {
   [ -n "$(fm_del_record_get "$STATE/$1.meta" remote_host)" ]
 }
 
+wake_ledger_has_key() {  # <ledger-file> <key>
+  safe_regular_record "$1" || return 1
+  perl -e '
+    my $want = shift @ARGV;
+    while (<STDIN>) {
+      chomp;
+      my @f = split /\t/, $_, -1;
+      next unless defined $f[1] && ($f[1] eq "ack" || $f[1] eq "consumed");
+      my $arr = defined $f[5] ? $f[5] : "";
+      while ($arr =~ /"((?:\\.|[^"\\])*)"/g) {
+        my $s = $1;
+        $s =~ s/\\(["\\\/bfnrt])/$1 eq "n" ? "\n" : $1 eq "r" ? "\r" : $1 eq "t" ? "\t" : $1 eq "b" ? "\b" : $1 eq "f" ? "\f" : $1/ge;
+        exit 0 if $s eq $want;
+      }
+    }
+    exit 1;
+  ' "$2" < "$1"
+}
+
 handoff_state() {
   local pending="$H_READ_DIR/${H_MESSAGE##*/}" handled="$H_READ_DIR/handled/${H_MESSAGE##*/}" body
   H_STATE=delivery-failure
-  if [ "$H_READ_RECEIPT" = "$H_PATH@$H_HASH" ]; then H_STATE='read'; return; fi
+  if [ -n "$H_PATH" ] && fm_del_valid_hash "$H_HASH" && [ "$H_READ_RECEIPT" = "$H_PATH@$H_HASH" ]; then
+    H_STATE='read'
+    return
+  fi
   fm_del_verify_artifact "$H_PATH" "$H_HASH" >/dev/null || return 0
   [ -n "$H_MESSAGE" ] && [ "$H_MIRRORED" = 1 ] || return 0
   if [ "$H_RECEIVER" = firstmate ]; then
-    if [ -f "$FM_WAKE_QUEUE" ] && FM_DELEGATED_BODY="$(handoff_body)" awk -F '\t' -v key="$H_MESSAGE" \
-      'BEGIN { body=ENVIRON["FM_DELEGATED_BODY"] } $4 == key && $5 == body { found=1 } END { exit !found }' "$FM_WAKE_QUEUE"; then
+    if safe_regular_record "$FM_WAKE_QUEUE" && FM_DELEGATED_BODY="$(handoff_body)" awk -F '\t' -v key="$H_MESSAGE" \
+      'BEGIN { body=ENVIRON["FM_DELEGATED_BODY"] } $4 == key && $5 == body { found=1 } END { exit !found }' < "$FM_WAKE_QUEUE"; then
       H_STATE=mirrored
       return
     fi
-    [ -f "$STATE/wake-ledger.tsv" ] || return 0
-    awk -F '\t' -v key="\"$H_MESSAGE\"" \
-      '($2 == "ack" || $2 == "consumed") && index($6, key) { found=1 } END { exit !found }' \
-      "$STATE/wake-ledger.tsv" || return 0
+    wake_ledger_has_key "$STATE/wake-ledger.tsv" "$H_MESSAGE" || return 0
   else
     receiver_uses_remote_transport "$H_RECEIVER" && return 0
-    if [ -f "$STATE/$H_RECEIVER.meta" ] && body=$(fm_task_inbox_body "$pending" 2>/dev/null) && [ "$body" = "$(handoff_body)" ]; then
+    if safe_regular_record "$STATE/$H_RECEIVER.meta" && body=$(fm_task_inbox_body "$pending" 2>/dev/null) && [ "$body" = "$(handoff_body)" ]; then
       H_STATE=mirrored
       return
     fi
@@ -262,14 +288,25 @@ handoff_state() {
 wake_once() {
   local key=$1 text=$2 status=0 delivered=0
   fm_wake_queue_lock_acquire || return 1
-  if [ -f "$FM_WAKE_QUEUE" ] && awk -F '\t' -v key="$key" \
-    '$4 == key { found=1 } END { exit !found }' "$FM_WAKE_QUEUE"; then
+  if safe_regular_record "$FM_WAKE_QUEUE" && awk -F '\t' -v key="$key" \
+    '$4 == key { found=1 } END { exit !found }' < "$FM_WAKE_QUEUE"; then
     delivered=1
-  elif [ -f "$STATE/wake-ledger.tsv" ] && awk -F '\t' -v key="\"$key\"" \
-    '($2 == "ack" || $2 == "consumed") && index($6, key) { found=1 } END { exit !found }' "$STATE/wake-ledger.tsv"; then
+  elif wake_ledger_has_key "$STATE/wake-ledger.tsv" "$key"; then
     delivered=1
   fi
   [ "$delivered" = 1 ] || fm_wake_append_locked check "$key" "$text" || status=1
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK" || status=1
+  return "$status"
+}
+
+wake_pending_once() {
+  local key=$1 text=$2 status=0 pending=0
+  fm_wake_queue_lock_acquire || return 1
+  if safe_regular_record "$FM_WAKE_QUEUE" && awk -F '\t' -v key="$key" \
+    '$4 == key { found=1 } END { exit !found }' < "$FM_WAKE_QUEUE"; then
+    pending=1
+  fi
+  [ "$pending" = 1 ] || fm_wake_append_locked check "$key" "$text" || status=1
   fm_lock_release "$FM_WAKE_QUEUE_LOCK" || status=1
   return "$status"
 }
@@ -278,7 +315,7 @@ receiver_inbox_write() {
   local receiver=$1 text=$2 marker=${3:-} lock status=0 f body
   lock=$(fm_meta_lock_path "$STATE/$receiver.meta") || return 1
   fm_lock_try_acquire "$lock" || return 75
-  if [ ! -f "$STATE/$receiver.meta" ]; then
+  if ! safe_regular_record "$STATE/$receiver.meta"; then
     fm_lock_release "$lock"
     return 75
   fi
@@ -305,9 +342,40 @@ receiver_inbox_write() {
   return "$status"
 }
 
-write_placement() {
-  local lock status=0
-  if [ "$1" = "$H_READ_DIR" ]; then
+alt_dir_conflicts_with_state() {  # <alt-dir>
+  [ ! -L "$1" ] || return 0
+  perl -MCwd=abs_path -MFile::Basename=dirname,basename -e '
+    my ($alt, $state) = @ARGV;
+    my $state_real = abs_path($state);
+    exit 0 unless defined $state_real;
+    $state_real =~ s{/$}{} unless $state_real eq "/";
+    my @tail;
+    my $cur = $alt;
+    $cur =~ s{/$}{} unless $cur eq "/";
+    while (1) {
+      exit 0 if -l $cur;
+      if (-e $cur) {
+        my $real = abs_path($cur);
+        exit 0 unless defined $real;
+        $real =~ s{/$}{} unless $real eq "/";
+        for my $p (@tail) {
+          if ($p eq "..") { $real = dirname($real); $real =~ s{/$}{} unless $real eq "/"; }
+          elsif ($p ne "" && $p ne ".") { $real = ($real eq "/" ? "" : $real) . "/" . $p; }
+        }
+        exit 0 if $real eq $state_real || index($real, ($state_real eq "/" ? "" : $state_real) . "/") == 0;
+        exit 1;
+      }
+      my $parent = dirname($cur);
+      exit 0 if $parent eq $cur;
+      unshift @tail, basename($cur);
+      $cur = $parent;
+    }
+  ' "$1" "$STATE"
+}
+
+write_placement() {  # <read|alt> [alt-dir]
+  local mode=$1 dir=${2:-} lock status=0
+  if [ "$mode" = read ]; then
     if [ "$H_RECEIVER" = firstmate ]; then
       H_MESSAGE="delegated-handoff:$H_ID:$H_HASH"
       fm_wake_append check "$H_MESSAGE" "$(handoff_body)" || return 1
@@ -315,10 +383,13 @@ write_placement() {
       H_MESSAGE=$(receiver_inbox_write "$H_RECEIVER" "$(handoff_body)") || return 1
     fi
   else
-    mkdir -p "$1/handled" || return 1
-    lock="$1/.seq.lock"
+    [ -n "$dir" ] && [ ! -L "$dir" ] && [ ! -L "$dir/handled" ] || return 1
+    mkdir -p "$dir/handled" || return 1
+    [ ! -L "$dir" ] && [ ! -L "$dir/handled" ] || return 1
+    lock="$dir/.seq.lock"
+    [ ! -L "$lock" ] || return 1
     fm_task_inbox_lock_acquire "$lock" || return 1
-    H_MESSAGE=$(_fm_task_inbox_write_record_locked "$1" "$(handoff_body)") || status=1
+    H_MESSAGE=$(_fm_task_inbox_write_record_locked "$dir" "$(handoff_body)") || status=1
     fm_lock_release "$lock" || status=1
     return "$status"
   fi
@@ -328,7 +399,9 @@ artifact_under() {
   perl -MCwd=abs_path -MFile::Basename=dirname,basename -e '
     my ($path, $root) = @ARGV;
     my $parent = abs_path(dirname($root));
-    my @roots = (abs_path($root), defined($parent) ? $parent . "/" . basename($root) : undef);
+    my @roots;
+    push @roots, abs_path($root) unless -l $root;
+    push @roots, $parent . "/" . basename($root) if defined $parent;
     @roots = grep { defined } @roots;
     for (@roots) { s{/$}{} unless $_ eq "/"; }
     my @parts = split m{/+}, $path;
@@ -371,7 +444,7 @@ cmd_receipt() {
     esac
   done
   for f in "$HANDOFF_DIR"/*.record; do
-    [ -f "$f" ] || continue
+    safe_regular_record "$f" || continue
     load_handoff "$f"
     [ -z "$receiver" ] || [ "$H_RECEIVER" = "$receiver" ] || continue
     handoff_state
@@ -413,12 +486,12 @@ closed_receipt() {
 
 notify_supervisor() {
   local text=$1 key="delegated:$T_SUPERVISOR:$2"
-  if [ -f "$STATE/$T_SUPERVISOR.meta" ]; then
+  if safe_regular_record "$STATE/$T_SUPERVISOR.meta"; then
     receiver_inbox_write "$T_SUPERVISOR" "$text" "delegated-notification=$key" >/dev/null || return $?
   fi
   case "$2" in
     silence:*) wake_once "$key" "$text" ;;
-    *) fm_wake_append check "$key" "$text" ;;
+    *) wake_pending_once "$key" "$text" ;;
   esac
 }
 
@@ -446,9 +519,10 @@ cmd_register() {
   valid_secs "$silence" || usage_die '--silence-secs must be a positive integer'
   [ "$silence" -gt "$heartbeat" ] || usage_die '--silence-secs must exceed --heartbeat-secs'
   fm_del_valid_id "$supervisor" || usage_die "invalid supervisor name: $supervisor"
+  [ ! -L "$DELEGATED_DIR" ] || die "unsafe delegated state directory: $DELEGATED_DIR"
   mkdir -p "$DELEGATED_DIR" || die "cannot create $DELEGATED_DIR"
   T_FILE=$(task_file "$task")
-  [ ! -f "$T_FILE" ] || die "delegated task already recorded: $task"
+  safe_create_target "$T_FILE" || die "delegated task already recorded: $task"
   T_TASK=$task T_DELIVERABLE=$deliverable T_ARTIFACT=$artifact
   T_HEARTBEAT=$heartbeat T_SILENCE=$silence T_SUPERVISOR=$supervisor
   T_REGISTERED=$(now_epoch) T_DISPATCHED='' T_LAST_KIND='' T_LAST_AT=''
@@ -473,7 +547,7 @@ cmd_dispatch() {
   if [ "$T_CLOSED" = 1 ]; then closed_receipt; return 0; fi
   T_DISPATCHED=$(now_epoch) T_LAST_KIND=dispatch T_LAST_AT=$T_DISPATCHED
   save_task "$T_FILE" || die "cannot record dispatch: $task"
-  printf 'dispatched task=%s state=dispatched-not-progressing\n' "$task"
+  printf 'dispatched task=%s state=%s\n' "$task" "$(fm_del_task_state "$T_CLOSED" "$T_HAS_PROGRESS" "$T_LAST_KIND" "$T_DISPATCHED")"
 }
 
 cmd_heartbeat() {
@@ -556,26 +630,31 @@ cmd_view() {
     return 0
   fi
   for f in "$DELEGATED_DIR"/*.record; do
-    [ -f "$f" ] || continue
+    safe_regular_record "$f" || continue
     print_task_view "$f"
   done
   for f in "$HANDOFF_DIR"/*.record; do
-    [ -f "$f" ] || continue
+    safe_regular_record "$f" || continue
     print_handoff_view "$f"
   done
 }
 
 cmd_check() {
   [ "$#" -eq 0 ] || usage_die 'check takes no flags'
-  local f now age hidden=' ' text status
+  local f now age hidden=' ' text status tf
   now=$(now_epoch)
   while IFS= read -r f; do
-    [ -f "$f" ] || continue
+    safe_regular_record "$f" || continue
     load_handoff "$f"
     handoff_state
     [ "$H_STATE" = delivery-failure ] || continue
     hidden="$hidden$H_TASK "
-    load_task "$(task_file "$H_TASK")"
+    T_SUPERVISOR=firstmate
+    if fm_del_valid_id "$H_TASK"; then
+      tf=$(task_file "$H_TASK")
+      if safe_regular_record "$tf"; then load_task "$tf"; fi
+    fi
+    [ -n "$T_SUPERVISOR" ] || T_SUPERVISOR=firstmate
     text="delivery-failure handoff=$H_ID task=$H_TASK receiver=$H_RECEIVER artifact=$H_PATH hash=$H_HASH filed=$H_LOCATION read_dir=$H_READ_DIR"
     status=0
     notify_supervisor "$text" "handoff:$H_ID" || status=$?
@@ -583,7 +662,7 @@ cmd_check() {
     printf '%s\n' "$text"
   done < <(monitor_files handoff "$HANDOFF_DIR")
   while IFS= read -r f; do
-    [ -f "$f" ] || continue
+    safe_regular_record "$f" || continue
     load_task "$f"
     case "$hidden" in *" $T_TASK "*) continue ;; esac
     [ -n "$T_ESCALATED" ] && continue
@@ -617,37 +696,43 @@ cmd_handoff() {
       *) usage_die "unknown flag: $1" ;;
     esac
   done
+  [ -n "$task" ] || usage_die 'handoff needs --task <id>'
+  [ -n "$id" ] || usage_die 'handoff needs --id <id>'
+  [ -n "$receiver" ] || usage_die 'handoff needs --receiver <id>'
+  [ -n "$path" ] || usage_die 'handoff needs --path <path>'
+  [ -n "$alt_dir" ] || usage_die 'handoff needs --alt-dir <abs-dir>'
+  fm_del_valid_id "$task" || usage_die "invalid task id: $task"
+  fm_del_valid_id "$id" || usage_die "invalid handoff id: $id"
+  fm_del_valid_id "$receiver" || usage_die "invalid receiver id: $receiver"
+  case "$path" in /*) ;; *) usage_die 'artifact path must be absolute' ;; esac
+  single_line "$path" || usage_die 'artifact path must be one line'
+  case "$alt_dir" in /*) ;; *) usage_die '--alt-dir must be an absolute path' ;; esac
+  single_line "$alt_dir" || usage_die 'alt-dir must be one line'
+  case "$location" in read|alt) ;; *) usage_die '--location must be read or alt' ;; esac
+  if alt_dir_conflicts_with_state "$alt_dir"; then
+    die "--alt-dir must stay outside state: $alt_dir"
+  fi
   require_task "$task"
   local read_dir="$STATE/$receiver.inbox"
   if [ "$receiver" = firstmate ]; then
     read_dir=$STATE
   else
-    [ -f "$STATE/$receiver.meta" ] || die "receiver has no task inbox consumer: $receiver"
+    safe_regular_record "$STATE/$receiver.meta" || die "receiver has no task inbox consumer: $receiver"
   fi
-  case "$path" in /*) ;; *) usage_die 'artifact path must be absolute' ;; esac
-  single_line "$path" || usage_die 'artifact path must be one line'
-  single_line "$alt_dir" || usage_die 'alt-dir must be one line'
-  [ -n "$id" ] || usage_die 'handoff needs --id <id>'
-  [ -n "$receiver" ] || usage_die 'handoff needs --receiver <id>'
-  [ -n "$path" ] || usage_die 'handoff needs --path <path>'
-  [ -n "$alt_dir" ] || usage_die 'handoff needs --alt-dir <abs-dir>'
-  fm_del_valid_id "$id" || usage_die "invalid handoff id: $id"
-  fm_del_valid_id "$receiver" || usage_die "invalid receiver id: $receiver"
-  case "$alt_dir" in /*) ;; *) usage_die '--alt-dir must be an absolute path' ;; esac
-  case "$location" in read|alt) ;; *) usage_die '--location must be read or alt' ;; esac
   lower=$(printf '%s' "$hash" | tr '[:upper:]' '[:lower:]')
   verdict=$(fm_del_verify_artifact "$path" "$lower") || true
   [ "$verdict" = ok ] || die "handoff artifact receipt does not verify: $verdict artifact=$path"
+  [ ! -L "$HANDOFF_DIR" ] && { [ ! -e "$HANDOFF_DIR" ] || [ -d "$HANDOFF_DIR" ]; } || die "unsafe handoff directory: $HANDOFF_DIR"
   mkdir -p "$HANDOFF_DIR" || die "cannot create $HANDOFF_DIR"
   H_FILE=$(handoff_file "$id")
-  [ ! -f "$H_FILE" ] || die "handoff already recorded: $id"
+  safe_create_target "$H_FILE" || die "handoff already recorded: $id"
   H_TASK=$task H_ID=$id H_RECEIVER=$receiver H_PATH=$path H_HASH=$lower
   H_READ_DIR=$read_dir H_ALT_DIR=$alt_dir H_LOCATION=$location H_MIRRORED=0 H_READ_RECEIPT=''
   if [ "$location" = read ]; then
-    write_placement "$read_dir" || die "cannot file handoff: $id"
+    write_placement read || die "cannot file handoff: $id"
     H_MIRRORED=1
   else
-    write_placement "$alt_dir" || die "cannot file handoff: $id"
+    write_placement alt "$alt_dir" || die "cannot file handoff: $id"
   fi
   save_handoff "$H_FILE" || die "cannot record handoff: $id"
   if [ "$location" = read ]; then
@@ -660,7 +745,7 @@ cmd_handoff() {
 require_handoff() {  # <id>: fills H_FILE or dies
   fm_del_valid_id "$1" || die "invalid handoff id: $1"
   H_FILE=$(handoff_file "$1")
-  [ -f "$H_FILE" ] || die "no handoff recorded: $1"
+  safe_regular_record "$H_FILE" || die "no handoff recorded: $1"
 }
 
 cmd_mirror() {
@@ -681,18 +766,40 @@ cmd_mirror() {
   fi
   fm_del_verify_artifact "$H_PATH" "$H_HASH" >/dev/null || die "handoff artifact no longer verifies: $id"
   if [ "$H_STATE" = delivery-failure ]; then
-    write_placement "$H_READ_DIR" || die "cannot mirror handoff: $id"
+    write_placement read || die "cannot mirror handoff: $id"
   fi
   H_MIRRORED=1 H_LOCATION=read
   save_handoff "$H_FILE" || die "cannot record mirror: $id"
   printf 'handoff=%s state=mirrored receiver=%s\n' "$id" "$H_RECEIVER"
 }
 
+cmd_retire() {
+  local task=''
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --task) [ "$#" -ge 2 ] || usage_die '--task needs a value'; task=$2; shift 2 ;;
+      *) usage_die "unknown flag: $1" ;;
+    esac
+  done
+  [ -n "$task" ] || usage_die 'retire needs --task <id>'
+  fm_del_valid_id "$task" || usage_die "invalid task id: $task"
+  T_FILE=$(task_file "$task")
+  if [ ! -e "$T_FILE" ] && [ ! -L "$T_FILE" ]; then
+    return 0
+  fi
+  safe_regular_record "$T_FILE" || die "unsafe delegated task record: $task"
+  rm -f -- "$T_FILE" || die "cannot retire delegated task: $task"
+  printf 'retired task=%s\n' "$task"
+}
+
 case "${1:-}" in
   -h|--help|'') usage; exit 0 ;;
 esac
+[ ! -L "$STATE" ] || die 'unsafe state directory'
+[ ! -L "$DELEGATED_DIR" ] && { [ ! -e "$DELEGATED_DIR" ] || [ -d "$DELEGATED_DIR" ]; } || die 'unsafe delegated state directory'
 mkdir -p "$DELEGATED_DIR" || die 'cannot create delegated state'
 DELEGATED_LOCK="$DELEGATED_DIR/.transaction.lock"
+[ ! -L "$DELEGATED_LOCK" ] || die 'unsafe delegated lock'
 fm_lock_acquire_wait_max "$DELEGATED_LOCK" 60 || die 'delegated state is busy'
 trap 'fm_lock_release "$DELEGATED_LOCK"' EXIT
 trap 'exit 130' INT
@@ -708,5 +815,6 @@ case "${1:-}" in
   handoff) shift; cmd_handoff "$@" ;;
   mirror) shift; cmd_mirror "$@" ;;
   receipt) shift; cmd_receipt "$@" ;;
+  retire) shift; cmd_retire "$@" ;;
   *) usage >&2; exit 2 ;;
 esac

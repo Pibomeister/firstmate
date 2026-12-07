@@ -1234,6 +1234,7 @@ tests/fm-unpushed-reconcile.test.sh 150000
 tests/fm-agent-pgrp.test.sh 5000
 tests/fm-board.test.sh 5000
 tests/fm-bug-bot-handoff.test.sh 15000
+tests/fm-delegated.test.sh 160000
 tests/fm-dispatch-record.test.sh 44781
 tests/fm-watch-dispatch-record.test.sh 41145
 tests/fm-enumeration-completeness.test.sh 5000

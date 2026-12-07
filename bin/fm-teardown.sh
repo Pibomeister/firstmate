@@ -472,31 +472,40 @@ unset _teardown_source
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 teardown_receipt_handoffs() {
-  local home=$1 state=$2 root owner_state
+  local home=$1 state=$2 root owner_state seen=' '
   local -a args=(receipt)
   shift 2
   for root in "$@"; do
     [ -z "$root" ] || args+=(--before-remove "$root")
   done
   for owner_state in "$STATE" "$state" ${DESCENDANT_TASK_STATES[@]+"${DESCENDANT_TASK_STATES[@]}"}; do
-    [ -d "$owner_state/delegated" ] || continue
+    [ -n "$owner_state" ] || continue
+    case "$seen" in *"|$owner_state|"*) continue ;; esac
+    seen="${seen}|$owner_state|"
+    [ -d "$owner_state/delegated" ] && [ ! -L "$owner_state/delegated" ] || continue
     FM_HOME="$home" FM_STATE_OVERRIDE="$owner_state" bash "$SCRIPT_DIR/fm-delegated.sh" "${args[@]}" || return 1
   done
 }
 
 teardown_remove_artifacts() {
-  local state=$1 mode=$2 path
-  local -a paths=()
+  local state=$1 mode=$2 path abs_pwd=''
+  local -a rm_paths=() abs_paths=()
   shift 2
   [ "${1:-}" != -- ] || shift
   for path in "$@"; do
     [ -n "$path" ] || continue
-    case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
-    paths+=("$path")
+    rm_paths+=("$path")
+    case "$path" in
+      /*) abs_paths+=("$path") ;;
+      *)
+        [ -n "$abs_pwd" ] || abs_pwd=$(pwd -P) || return 1
+        abs_paths+=("$abs_pwd/$path")
+        ;;
+    esac
   done
-  [ "${#paths[@]}" -gt 0 ] || return 0
-  teardown_receipt_handoffs "$FM_HOME" "$state" "${paths[@]}" || return 1
-  rm "$mode" -- "${paths[@]}"
+  [ "${#rm_paths[@]}" -gt 0 ] || return 0
+  teardown_receipt_handoffs "$FM_HOME" "$state" "${abs_paths[@]}" || return 1
+  rm "$mode" -- "${rm_paths[@]}"
 }
 
 teardown_guard_task_runtime() {
@@ -4392,12 +4401,12 @@ FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-task-records.sh" k
   || echo "warning: could not keep $ID's task records; cleanup continues" >&2
 if [ "$KIND" = secondmate ]; then
   [ -n "$HOME_PATH" ] || HOME_PATH=$WT
+  teardown_receipt_handoffs "$HOME_PATH" "$HOME_PATH/state" "$HOME_PATH" || exit 1
   "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
   handoff_wake_retire_stage \
     || { echo "error: receiver wake cleanup could not be staged; preserving the secondmate home and route" >&2; exit 1; }
   pending_replies_recovery_validate recheck \
     || { echo "error: local pending-reply recovery paths changed; preserving the secondmate home and route" >&2; exit 1; }
-  teardown_receipt_handoffs "$HOME_PATH" "$HOME_PATH/state" "$HOME_PATH" || exit 1
   if remove_firstmate_home "$HOME_PATH" "secondmate home" "$ID" "$BACKEND"; then
     :
   else
@@ -4544,6 +4553,9 @@ fi
 # row takes the retain transition here instead of the close: same record, same
 # ordering, the row returns to Queued with its deliverable recorded.
 teardown_receipt_handoffs "$FM_HOME" "$STATE" "$META" || exit 1
+if [ -f "$STATE/delegated/$ID.record" ] && [ ! -L "$STATE/delegated/$ID.record" ]; then
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" retire --task "$ID" >/dev/null || exit 1
+fi
 if [ "$BACKLOG_CLOSED" = 1 ]; then
   BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
   # Replay may retire the task record only after the return, endpoint close,

@@ -40,36 +40,42 @@ fm_del_now() {
 }
 
 fm_del_sha256() {  # <file>
-  [ -f "$1" ] || return 1
+  local out=''
+  [ -f "$1" ] && [ -r "$1" ] || return 1
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+    out=$(shasum -a 256 < "$1" 2>/dev/null) || return 1
   elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+    out=$(sha256sum < "$1" 2>/dev/null) || return 1
   else
     return 1
   fi
+  out=${out%%[[:space:]]*}
+  fm_del_valid_hash "$out" || return 1
+  printf '%s\n' "$out"
 }
 
 fm_del_valid_id() {  # <id>
-  case "$1" in ''|.*|*..*|*/*) return 1 ;; esac
+  local LC_ALL=C
+  case "$1" in ''|.*|-*|*..*|*/*) return 1 ;; esac
   [ "${#1}" -le 128 ] || return 1
   case "$1" in *[!A-Za-z0-9._-]*) return 1 ;; esac
   return 0
 }
 
 fm_del_valid_hash() {  # <hash>
+  local LC_ALL=C
   [ "${#1}" -eq 64 ] || return 1
   case "$1" in *[!0-9a-fA-F]*) return 1 ;; esac
   return 0
 }
 
 fm_del_record_get() {  # <file> <key>
-  [ -f "$1" ] || return 0
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || return 0
   awk -v k="$2" '
     { i = index($0, "="); if (i == 0) next
       if (substr($0, 1, i - 1) == k) { v = substr($0, i + 1); found = 1 } }
     END { if (found) print v }
-  ' "$1" 2>/dev/null
+  ' < "$1" 2>/dev/null
 }
 
 fm_del_task_state() {  # <closed> <has-progress> <last-kind> <dispatched-at>
@@ -96,9 +102,9 @@ fm_del_verify_artifact() {  # <path> <expected-hash>
 fm_del_silence_age() {  # <now> <last-activity> <silence-secs>
   local now=$1 last=$2 window=$3 age
   case "$now" in ''|*[!0-9]*) return 1 ;; esac
-  case "$window" in ''|*[!0-9]*|0) return 1 ;; esac
+  case "$window" in ''|0*|*[!0-9]*) return 1 ;; esac
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
-  age=$((now - last))
-  [ "$age" -gt "$window" ] || return 1
+  age=$((10#$now - 10#$last))
+  [ "$age" -gt $((10#$window)) ] || return 1
   printf '%s\n' "$age"
 }

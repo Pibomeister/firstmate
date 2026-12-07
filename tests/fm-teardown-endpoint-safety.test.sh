@@ -1625,7 +1625,7 @@ test_delegated_runtime_artifacts_survive_until_read() {
     esac
     printf 'done: completed producer evidence\n' > "$artifact"
     [ "$kind" != archived-status ] || touch "$dir/home/config/status-archive"
-    hash=$(shasum -a 256 "$artifact" | awk '{ print $1 }')
+    hash=$(if command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$artifact"; else sha256sum < "$artifact"; fi | awk '{ print $1 }')
     FM_HOME="$dir/home" bash "$ROOT/bin/fm-delegated.sh" register --task producer --deliverable report \
       --artifact "$dir/home/data/final-report.md" --heartbeat-secs 60 --silence-secs 300 >/dev/null || fail 'delegated register failed'
     FM_HOME="$dir/home" bash "$ROOT/bin/fm-delegated.sh" handoff --task producer --id evidence --receiver receiver \
@@ -1654,7 +1654,7 @@ test_unread_archive_pruning_is_best_effort() {
   archive="$dir/home/data/older-task/status.log"
   printf 'done: earlier producer evidence\n' > "$archive"
   touch -t 202001010000 "$archive"
-  hash=$(shasum -a 256 "$archive" | awk '{ print $1 }')
+  hash=$(if command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$archive"; else sha256sum < "$archive"; fi | awk '{ print $1 }')
   printf 'done: unrelated task completed\n' > "$dir/home/state/$id.status"
   FM_HOME="$dir/home" bash "$ROOT/bin/fm-delegated.sh" register --task earlier --deliverable report \
     --artifact "$dir/home/data/earlier-report.md" --heartbeat-secs 60 --silence-secs 300 >/dev/null || fail 'register failed'

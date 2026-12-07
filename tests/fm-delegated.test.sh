@@ -25,7 +25,11 @@ new_home() {  # <name>: fresh home plus artifact/read/alt dirs; prints home
 }
 
 sha_of() {  # <file>
-  shasum -a 256 "$1" | awk '{print $1}'
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 < "$1" | awk '{print $1}'
+  else
+    sha256sum < "$1" | awk '{print $1}'
+  fi
 }
 
 del() {  # <home> <now> <args...>
@@ -481,7 +485,7 @@ test_handoff_can_carry_separate_evidence() {
 }
 
 test_non_read_location_uses_supplied_directory() {
-  local h hash out body
+  local h hash body
   h=$(new_home supplied-directory)
   register_task "$h" "$T0" hermes-1 || fail 'register failed'
   hash=$(sha_of "$h/art/out.txt")
@@ -821,7 +825,7 @@ test_record_loaders_preserve_serialized_values() {
 }
 
 test_closed_history_has_constant_process_cost() {
-  local h hash real_awk i trial count baseline_count='' history_count='' out
+  local h hash real_awk i count baseline_count='' history_count='' out
   local -a homes
   real_awk=$(command -v awk)
   homes=("$(new_home process-baseline)" "$(new_home process-history)")
@@ -845,7 +849,7 @@ SH
     printf 'task=history-%s\n' "$i" >> "$h/state/delegated/history-$i.record"
     i=$((i+1))
   done
-  for trial in 1 2; do
+  for _ in 1 2; do
     for h in "${homes[@]}"; do
       : > "$h/processes"
       out=$(PATH="$h/fakebin:$PATH" FM_REAL_AWK="$real_awk" FM_AWK_PROCESS_TRACE="$h/processes" \
@@ -898,6 +902,51 @@ test_cleanup_preserves_symlink_ancestor_dependencies() {
   pass 'artifact retention follows every symlink ancestor and intermediate link dependency'
 }
 
+test_r2_security_and_lifecycle_hardening() {
+  local h hash rc out bad_alt
+  h=$(new_home r2-hardening)
+  register_task "$h" "$T0" hermes-1 || fail 'register failed'
+  hash=$(sha_of "$h/art/out.txt")
+
+  # 1. --alt-dir inside state (direct, trailing slash, inbox alias, or symlink) must refuse
+  ln -s "$h/state/worker.inbox" "$h/alt-link"
+  for bad_alt in "$h/state" "$h/state/" "$h/state/worker.inbox" "$h/state/worker.inbox/" "$h/alt-link"; do
+    rc=0
+    del "$h" "$T0" handoff --task hermes-1 --id bad-alt --receiver worker \
+      --path "$h/art/out.txt" --hash "$hash" --alt-dir "$bad_alt" --location alt >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "alt-dir $bad_alt must be refused"
+  done
+  [ ! -e "$h/state/worker.inbox/001.msg" ] || fail 'refused alt-dir must not write into receiver inbox'
+  [ ! -e "$h/state/001.msg" ] || fail 'refused alt-dir must not write into state root'
+
+  # 2. Escaped JSON quote in wake-ledger.tsv must not spoof read receipt
+  del "$h" "$T0" handoff --task hermes-1 --id spoof-test --receiver firstmate \
+    --path "$h/art/out.txt" --hash "$hash" --alt-dir "$h/hosted" --location read >/dev/null || fail 'primary handoff failed'
+  rm -f "$h/state/.wake-queue"
+  printf '1800000001\tack\t1\t1\ts1\t["prefix\\"delegated-handoff:spoof-test:%s"]\n' "$hash" > "$h/state/wake-ledger.tsv"
+  out=$(del "$h" "$T0" view)
+  assert_contains "$out" 'handoff=spoof-test state=delivery-failure' 'escaped quote substring in wake-ledger must not spoof read receipt'
+
+  # 3. Symlinked task record target must be rejected on register
+  mkdir -p "$h/outside"
+  ln -s "$h/outside" "$h/state/delegated/symtask.record"
+  rc=0
+  del "$h" "$T0" register --task symtask --deliverable postmortem \
+    --artifact "$h/art/out.txt" --heartbeat-secs 60 --silence-secs 300 >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail 'register must refuse symlinked task record path'
+  [ -z "$(ls -A "$h/outside")" ] || fail 'register must not write into symlink target directory'
+
+  # 4. retire removes task record cleanly while preserving handoff records and allowing ID reuse
+  del "$h" "$T0" deliver --task hermes-1 --path "$h/art/out.txt" --hash "$hash" >/dev/null || fail 'deliver failed'
+  del "$h" "$T0" retire --task hermes-1 >/dev/null || fail 'retire failed'
+  [ ! -e "$h/state/delegated/hermes-1.record" ] || fail 'retire must remove delegated task record'
+  [ -f "$h/state/delegated/handoffs/spoof-test.record" ] || fail 'retire must preserve handoff records'
+  register_task "$h" $((T0 + 10)) hermes-1 || fail 're-registering retired task id must succeed'
+  assert_contains "$(del "$h" $((T0 + 10)) view --task hermes-1)" 'state=registered' 're-registered task starts fresh'
+
+  pass 'hardening guards block alt-dir bypasses, wake-ledger spoofing, symlinks, and cleanly retire task records'
+}
+
 fm_test_run \
   test_dispatch_only_renders_dispatched_not_progressing \
   test_silent_task_escalates_exactly_once \
@@ -931,5 +980,6 @@ fm_test_run \
   test_cleanup_retains_artifact_until_receipted \
   test_record_loaders_preserve_serialized_values \
   test_closed_history_has_constant_process_cost \
-  test_cleanup_preserves_symlink_ancestor_dependencies
+  test_cleanup_preserves_symlink_ancestor_dependencies \
+  test_r2_security_and_lifecycle_hardening
 

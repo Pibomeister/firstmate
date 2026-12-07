@@ -6224,8 +6224,8 @@ while :; do
   # alive. Supervision scripts warn when this goes stale with tasks in flight.
   watch_record_progress_beat
 
-  if [ -d "$STATE/delegated" ]; then
-    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" check >/dev/null || exit 1
+  if [ -d "$STATE/delegated" ] && [ ! -L "$STATE/delegated" ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" fm_run_timed "$WATCH_HELPER_BUDGET" bash "$SCRIPT_DIR/fm-delegated.sh" check >/dev/null || true
   fi
 
   captain_provider_failover_check || true
