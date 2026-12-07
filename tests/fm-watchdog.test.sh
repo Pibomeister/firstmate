@@ -5856,19 +5856,29 @@ test_stall_page_symlink_leading_dash_and_wake_queue_hardening() {
   ln -s "$TMP_ROOT/stall-outside-queue" "$H/state/.wake-queue"
   mkdir -p "$H/state/inbox"
   printf 'urgent note\n' > "$TMP_ROOT/stall-outside-note"
-  touch -d "@$((BASE - 1000))" "$TMP_ROOT/stall-outside-note" 2>/dev/null || touch -t 202001010000 "$TMP_ROOT/stall-outside-note"
+  fm_touch_epoch "$((BASE - 1000))" "$TMP_ROOT/stall-outside-note"
   ln -s "$TMP_ROOT/stall-outside-note" "$H/state/inbox/old.note"
   run_wd 0 once >/dev/null 2>&1 || fail "symlink/leading-dash pass failed"
   assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "symlinked records and leading-dash task IDs must not page: $(ledger | cut -f5-8)"
   [ ! -e "$H/paged.log" ] || fail "symlinked records paged the owner: $(cat "$H/paged.log")"
   rm -f "$H/state/inbox/old.note"
 
-  # Wake queue row with empty intermediate columns and no trailing newline still
-  # matches declared waits without tab-collapsing, and counts non-waited rows.
+  # Symlinked inbox directory must also be ignored.
+  rmdir "$H/state/inbox"
+  mkdir -p "$TMP_ROOT/stall-outside-inbox"
+  printf 'urgent dir note\n' > "$TMP_ROOT/stall-outside-inbox/old.note"
+  fm_touch_epoch "$((BASE - 1000))" "$TMP_ROOT/stall-outside-inbox/old.note"
+  ln -s "$TMP_ROOT/stall-outside-inbox" "$H/state/inbox"
+  run_wd 0 once >/dev/null 2>&1 || fail "symlinked inbox dir pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "symlinked inbox dir must not page: $(ledger | cut -f5-8)"
+  rm -f "$H/state/inbox"
+
+  # Wake queue row with empty intermediate columns still matches declared waits
+  # without tab-collapsing, and unterminated EOF rows for non-waited work still page.
   stall_home
-  stall_task fm-wait off "needs-decision [at=$((BASE - 100))]: waiting on owner"
+  stall_task fm-wait off "paused [at=$((BASE - 100))]: waiting on external CI"
   stall_task fm-work off "working [at=$((BASE - 100))]: building"
-  printf '%s\t\t\tfm-wait.check\tpayload' "$((BASE - 1000))" > "$H/state/.wake-queue"
+  printf '%s\t\t\tfm-wait.check\tpayload\n' "$((BASE - 1000))" > "$H/state/.wake-queue"
   run_wd 0 once >/dev/null 2>&1 || fail "empty-col waited row pass failed"
   assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "empty-col wake row for declared wait must stay quiet: $(ledger | cut -f5-8)"
 

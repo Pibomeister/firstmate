@@ -2510,15 +2510,6 @@ test_stop_tree_stops_verified_descendants() {
   pass "stop tree stops the root and descendants when the root generation remains verified"
 }
 
-# Optional function names allow focused regression verification without running
-# unrelated watcher scenarios.
-if [ "$#" -gt 0 ]; then
-  for test_name in "$@"; do
-    case "$test_name" in test_*) "$test_name" || exit 1 ;; *) exit 2 ;; esac
-  done
-  exit 0
-fi
-
 test_pid_alive_rejects_pid_zero_and_lock_symlink_guards() {
   local dir state lock victim dead rc
   dir=$(make_case lock-pid0-symlink-guards)
@@ -2545,16 +2536,17 @@ test_pid_alive_rejects_pid_zero_and_lock_symlink_guards() {
     fm_lock_release "$2"
   ' _ "$LIB" "$lock" || fail "corrupt PID 0 lock was not reclaimed"
 
-  # fm_lock_discard_owner and fm_lock_clean_known_files must never follow a symlink.
+  # fm_lock_discard_owner and fm_lock_clean_known_files must never follow a symlink
+  # (including a trailing-slash symlink path).
   mkdir -p "$victim"
   printf 'keep\n' > "$victim/pid"
   ln -s "$victim" "$dir/victim-link"
-  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_discard_owner "$2"' _ "$LIB" "$dir/victim-link"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_discard_owner "$2"; fm_lock_discard_owner "$2/"' _ "$LIB" "$dir/victim-link"
   [ -L "$dir/victim-link" ] || fail "fm_lock_discard_owner unlinked symlink"
   [ "$(cat "$victim/pid")" = keep ] || fail "fm_lock_discard_owner modified symlink target"
   rm -f "$dir/victim-link"
 
-  # 1-hop external symlink lock: refused, neither symlink nor victim modified.
+  # 1-hop external symlink lock: refused by try_acquire, reap_dead_link, and release.
   printf '%s\n' "$dead" > "$victim/pid"
   ln -s "$victim" "$lock"
   rc=0
@@ -2566,9 +2558,12 @@ test_pid_alive_rejects_pid_zero_and_lock_symlink_guards() {
   FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_reap_dead_link "$2"' _ "$LIB" "$lock" || rc=$?
   [ "$rc" -ne 0 ] || fail "fm_lock_reap_dead_link accepted 1-hop external symlink"
   [ -L "$lock" ] && [ "$(cat "$victim/pid")" = "$dead" ] || fail "fm_lock_reap_dead_link disturbed 1-hop external symlink"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_current_pid me; printf "%s\n" "$me" > "$3/pid"; fm_lock_release "$2"' _ "$LIB" "$lock" "$victim"
+  [ -L "$lock" ] && [ -f "$victim/pid" ] || fail "fm_lock_release modified 1-hop external symlink or victim"
   rm -f "$lock"
 
   # 2-hop owned-name symlink lock ($lock -> $lock.owner.evil -> $victim): refused.
+  printf '%s\n' "$dead" > "$victim/pid"
   ln -s "$victim" "$lock.owner.evil"
   ln -s "$lock.owner.evil" "$lock"
   rc=0
@@ -2580,9 +2575,12 @@ test_pid_alive_rejects_pid_zero_and_lock_symlink_guards() {
   FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_lock_reap_dead_link "$2"' _ "$LIB" "$lock" || rc=$?
   [ "$rc" -ne 0 ] || fail "fm_lock_reap_dead_link accepted 2-hop owned-name symlink"
   [ "$(cat "$victim/pid")" = "$dead" ] || fail "fm_lock_reap_dead_link modified 2-hop victim"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_current_pid me; printf "%s\n" "$me" > "$3/pid"; fm_lock_release "$2"' _ "$LIB" "$lock" "$victim"
+  [ -L "$lock" ] && [ -L "$lock.owner.evil" ] && [ -f "$victim/pid" ] || fail "fm_lock_release modified 2-hop symlink or victim"
   rm -f "$lock" "$lock.owner.evil"
 
   # Symlinked tombstone ($lock.owner.dead.reaped.<dead> -> $victim): ignored.
+  printf '%s\n' "$dead" > "$victim/pid"
   ln -s "$lock.owner.dead" "$lock"
   ln -s "$victim" "$lock.owner.dead.reaped.$dead"
   rc=0
@@ -2602,8 +2600,17 @@ test_pid_alive_rejects_pid_zero_and_lock_symlink_guards() {
     || fail "2-hop .steal.steal target was disturbed"
   rm -rf "$lock" "$lock.steal.steal" "$lock.steal.steal.owner.evil"
 
-  pass "fm_pid_alive rejects PID 0 and lock cleanup/reap paths reject external, 2-hop, and tombstone symlinks"
+  pass "fm_pid_alive rejects PID 0 and lock cleanup/reap/release paths reject external, 2-hop, trailing-slash, and tombstone symlinks"
 }
+
+# Optional function names allow focused regression verification without running
+# unrelated watcher scenarios.
+if [ "$#" -gt 0 ]; then
+  for test_name in "$@"; do
+    case "$test_name" in test_*) "$test_name" || exit 1 ;; *) exit 2 ;; esac
+  done
+  exit 0
+fi
 
 test_lock_tombstone_tracks_reaper_start_time || exit 1
 test_pid_alive_rejects_pid_zero_and_lock_symlink_guards
