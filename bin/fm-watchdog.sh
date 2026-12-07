@@ -30,7 +30,8 @@
 # bin/fm-monitor-watchdog.sh; it changes none of them. It runs outside every
 # agent session, never in a terminal pane. docs/watchdog.md owns the behavior
 # contract (subjects, symptoms, the action ladder, hard boundaries, the status
-# file) and the config/watchdog keys. This header owns the commands and files.
+# file) and the config/watchdog keys, including health-verdict (default off).
+# This header owns the commands and files.
 #
 # Files, all under the owner home FM_HOME:
 #   config/watchdog              key=value configuration; absent means dry-run defaults.
@@ -69,10 +70,22 @@
 #                                row for each one it showed.
 #   <watched home>/state/monitor-status  one-line record of that home's monitor
 #                                unit status, rewritten atomically each pass and by monitor-read.
+#   <watched home>/state/health-verdict  one-line health verdict, rewritten each
+#                                once pass when config/watchdog health-verdict=on.
+#                                A verdict transition is reported to
+#                                bin/fm-escalate.sh without --wake when mode is
+#                                act, using the owner home's config/wedge-alarm.
+#                                Dry-run writes the file and records that a
+#                                page was held for an exception state, every
+#                                pass while that state persists; it does not
+#                                send a page.
+#   <watched home>/state/watchdog/health-verdict-undelivered  mapped state and
+#                                send= word when a report did not deliver.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
-# FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane, and
-# FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch.
+# FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane,
+# FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch,
+# and FM_WD_HEALTH_ESCALATE_SECS replaces the 30s health-verdict report bound.
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
@@ -1062,7 +1075,8 @@ wd_council_record() {
             prefix=(i == 1 ? "seat" i "=" : i "=")
             if (index(votes[i], prefix) != 1) exit 1
             vote=substr(votes[i],length(prefix)+1)
-            if (vote !~ /^(PROCEED [A-Za-z0-9]{1,3}( (APPROVE_PARK|DEFER_PARK))?|HOLD|FAILED)$/) exit 1
+            # mawk 1.3 panics on a nested optional group in one ERE.
+            if (vote != "HOLD" && vote != "FAILED" && vote !~ /^PROCEED [A-Za-z0-9]{1,3}$/ && vote !~ /^PROCEED [A-Za-z0-9]{1,3} (APPROVE_PARK|DEFER_PARK)$/) exit 1
             if (vote != "FAILED") answered++
             if (i == 1) first=vote; else if (vote != first) agreed=0
             choice=vote; sub(/ (APPROVE_PARK|DEFER_PARK)$/, "", choice)
@@ -1748,8 +1762,12 @@ wd_handle_dialog() {
       wd_rate_open dialog key "$(cfgi key-secs 120)" "${O_REC_SUBJECT:-$O_TAG}" || return 0
       id=$(wd_id)
       if wd_do_not_touch "$O_HOME" "$O_TARGET"; then wd_rec "$id" dialog key refused "endpoint is on do-not-touch"; return 0; fi
-      if [ "$(wd_mode)" != act ]; then wd_rec "$id" dialog key dry-run "would press $key: dismiss the feedback survey"; return 0; fi
       case "${O_ID:-}" in ''|-) ;; *) label=fm-$O_ID ;; esac
+      if [ "$key" = Escape ] && ! fm_control_backend_supports_key "$O_BACKEND" Escape "${O_HARNESS:-}" "$O_TARGET" "$label"; then
+        wd_gap "feedback dialog needs $key, which the $O_BACKEND backend cannot deliver to ${O_HARNESS:-this harness}; no key pressed"
+        return 0
+      fi
+      if [ "$(wd_mode)" != act ]; then wd_rec "$id" dialog key dry-run "would press $key: dismiss the feedback survey"; return 0; fi
       fm_control_dismiss_feedback_dialog "$O_HOME/state" "$O_BACKEND" "$O_TARGET" "${O_HARNESS:-}" "$dialog_pane" "$label" "$(cfgi key-settle-secs 2)" "$(cfgi call-timeout-secs 20)" || rc=$?
       case "$rc" in
         0)
@@ -1771,6 +1789,10 @@ wd_handle_dialog() {
           wd_rec "$id" dialog key pending "press $FM_CONTROL_FEEDBACK_DISMISS_KEY: dismiss the feedback survey"
           wd_rec "$id" dialog key failed "key delivery failed"
           return 1
+          ;;
+        5)
+          wd_gap "feedback dialog needs $FM_CONTROL_FEEDBACK_DISMISS_KEY, which the $O_BACKEND backend cannot deliver to ${O_HARNESS:-this harness}; no key pressed"
+          return 0
           ;;
         *)
           wd_rec "$id" dialog key pending "press $FM_CONTROL_FEEDBACK_DISMISS_KEY: dismiss the feedback survey"
@@ -1955,6 +1977,10 @@ wd_pp_decline() {
     wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and its endpoint is on do-not-touch; nothing was answered"
     return 1
   fi
+  if ! fm_control_backend_supports_key "$O_BACKEND" Escape "$harness" "$O_TARGET" "fm-$id"; then
+    wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and its $O_BACKEND terminal cannot take Escape for $harness; nothing was answered"
+    return 1
+  fi
   wd_rate_open permission-prompt decline "$(cfgi key-secs 120)" "$O_REC_SUBJECT" || return 1
   rid=$(wd_id)
   if [ "$(wd_permission_mode)" != act ]; then
@@ -1981,7 +2007,7 @@ wd_pp_decline() {
     wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and its checksum could not be saved; nothing was answered"
     return 1
   fi
-  if ! fm_run_timed_fn 10 fm_control_send_feedback_dismiss "$O_BACKEND" "$O_TARGET" Escape "fm-$id" >/dev/null 2>&1; then
+  if ! fm_run_timed_fn 10 fm_control_send_feedback_dismiss "$O_BACKEND" "$O_TARGET" Escape "fm-$id" "$harness" >/dev/null 2>&1; then
     wd_rec "$rid" permission-prompt decline failed "key delivery failed"
     wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and the Escape key could not be delivered; nothing was answered"
     return 1
@@ -2736,8 +2762,8 @@ wd_quota_name_pick_rated() {  # <id> <subject-label> [task-id]
 }
 
 wd_handle_quota() {
-  local task age line pick
-  wd_quota_floors "$O_HOME/state" "$(wd_now)" | while IFS=$'\t' read -r task age line; do
+  local task age pick
+  wd_quota_floors "$O_HOME/state" "$(wd_now)" | while IFS=$'\t' read -r task age _; do
     [ "$age" -ge "$(cfgi quota-secs 600)" ] || continue
     pick=$(wd_quota_pick "$task") || pick=none
     if [ -n "$pick" ] && [ "$pick" != none ]; then
@@ -3371,6 +3397,136 @@ wd_monitor_read() {  # <home>
   return 1
 }
 
+# --- health verdict (bin/fm-health-verdict.sh) ----------------------------------
+
+# wd_health_ledger_state <home>: last health-verdict state this home reported.
+# Empty when the ledger is absent or holds no such row. Selection matches
+# the gate: eleven columns, a t<N> id, a numeric epoch, and this home.
+# Truncated or unterminated last lines are ignored. The file just written is
+# not the compare source: a failed or interrupted report must retry.
+wd_health_ledger_state() {  # <home>
+  local ledger=$1/state/incident-ledger.tsv
+  [ -f "$ledger" ] || { printf '\n'; return 0; }
+  # Same sanitization as _fm_incident_field: tabs/newlines to spaces, 600 chars.
+  # ENVIRON avoids awk -v backslash-escape processing of the path.
+  _FM_HV_HOME=$(printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-600) \
+  LC_ALL=C awk -F '\t' '
+    BEGIN { home = ENVIRON["_FM_HV_HOME"] "" }
+    NF != 11 || $1 !~ /^t[0-9]+$/ || $2 !~ /^[0-9]+$/ { next }
+    $3 != home || $4 != "health" || $5 != "health-verdict" { next }
+    { last = $6 }
+    END { print last }
+  ' "$ledger"
+}
+
+# wd_health_verdict_pass <home>: when the owner config/watchdog key
+# health-verdict is on, write that home's verdict and report a transition to
+# the escalation gate without --wake. Off (the default) forks neither command.
+# Compare against the last reported ledger state so a failed report retries.
+# A missing verdict file seeds the consecutive-unconfirmed count from that
+# last reported state, so a lost file does not close an open past-one-pass
+# episode. Dry-run writes the file and records that a page was held for an
+# exception state every pass while that state persists; routine states emit
+# nothing. Act reports a transition through the owner home's config, the
+# same way the memory and quota guards use the owner config. The report call
+# is bounded at 30s, three times the default 10s per-channel notifier
+# timeout. A send of failed or pending, or a timed-out call, is a gap naming
+# the state. The gate does not re-send an already-appended row, so that gap
+# repeats until the mapped state changes. A failed write or report never
+# stops the pass.
+wd_health_verdict_pass() {  # <home>
+  local home=$1 prev='' prevline line new mapped rc=0 last out send trans undel_state='' undel_send='' esc_bound=30
+  local undelf="$1/state/watchdog/health-verdict-undelivered"
+  [ "$(cfg health-verdict off)" = on ] || return 0
+  last=$(wd_health_ledger_state "$home")
+  if [ -f "$home/state/health-verdict" ]; then
+    IFS= read -r prevline < "$home/state/health-verdict" || true
+    case "$prevline" in
+      verdict=*) prev=${prevline#verdict=}; prev=${prev%% *} ;;
+    esac
+  fi
+  if [ -z "$prev" ]; then
+    case "$last" in
+      unconfirmed|unconfirmed-past-one-pass) prev=unconfirmed ;;
+    esac
+  fi
+  line=$(fm_run_timed 10 env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" \
+    bash "$SCRIPT_DIR/fm-health-verdict.sh" --home "$home" --write </dev/null 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    wd_gap "health verdict write failed (exit $rc)"
+    return 0
+  fi
+  case "$line" in
+    verdict=*) new=${line#verdict=}; new=${new%% *} ;;
+    *) return 0 ;;
+  esac
+  [ -n "$new" ] || return 0
+  mapped=$new
+  if [ "$new" = unconfirmed ] && [ "$prev" = unconfirmed ]; then
+    mapped=unconfirmed-past-one-pass
+  fi
+  if [ "$(wd_mode)" != act ]; then
+    rm -f "$undelf"
+    case "$mapped" in
+      dead|unconfirmed-past-one-pass)
+        wd_gap "health verdict page held by dry-run"
+        ;;
+    esac
+    return 0
+  fi
+  if [ -f "$undelf" ]; then
+    read -r undel_state undel_send < "$undelf" || true
+  fi
+  if [ "$mapped" = "$last" ]; then
+    if [ "$undel_state" = "$mapped" ] && [ -n "$undel_send" ]; then
+      wd_gap "health verdict $mapped send=$undel_send"
+    fi
+    return 0
+  fi
+  rc=0
+  # 30s is three times the default 10s per-channel notifier timeout.
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    case "${FM_WD_HEALTH_ESCALATE_SECS:-}" in
+      ''|*[!0-9]*|0) ;;
+      *) esc_bound=$FM_WD_HEALTH_ESCALATE_SECS ;;
+    esac
+  fi
+  out=$(fm_run_timed "$esc_bound" env -u FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE="$OWNER_HOME/config" \
+    FM_HOME="$home" FM_NOW="$(wd_now)" \
+    bash "$SCRIPT_DIR/fm-escalate.sh" report --subject health --signal health-verdict \
+    --state "$mapped" --text "$line" --detail "home=$home" </dev/null 2>/dev/null) || rc=$?
+  send=none
+  trans=none
+  case "$out" in
+    *"transition="*) trans=${out#*transition=}; trans=${trans%% *} ;;
+  esac
+  case "$out" in
+    *" send="*) send=${out##* send=}; send=${send%% *} ;;
+  esac
+  if [ "$rc" -eq 124 ]; then
+    send=timeout
+  elif [ "$rc" -ne 0 ]; then
+    case "$send" in failed|pending|timeout) ;; *) send=failed ;; esac
+  fi
+  case "$send" in
+    failed|pending|timeout)
+      if [ "$trans" != none ] || [ "$send" = timeout ]; then
+        mkdir -p "$home/state/watchdog" 2>/dev/null || true
+        printf '%s %s\n' "$mapped" "$send" > "$undelf"
+      fi
+      wd_gap "health verdict $mapped send=$send"
+      ;;
+    sent)
+      rm -f "$undelf"
+      ;;
+    *)
+      rm -f "$undelf"
+      [ "$rc" -eq 0 ] || wd_gap "health verdict escalate failed"
+      ;;
+  esac
+  return 0
+}
+
 # --- memory guard (bin/fm-memory-guard.sh) --------------------------------------
 
 # wd_memory_guard_pass: one host memory and swap sample per pass, never per
@@ -3414,6 +3570,9 @@ wd_once() {  # [home-filter]
     wd_score_activity
     WD_SYMPTOM=ok WD_RESTARTED=0
     wd_handle_subject
+    wd_health_verdict_pass "$home"
+    # A home whose restart awaits pickup gets no action, quota checks included,
+    # and the ledger is read again so that holds from the pass that starts it.
     if [ "$parent" = - ] && ! wd_home_awaits_restart "$home"; then
       wd_quota_guard_pass
     fi

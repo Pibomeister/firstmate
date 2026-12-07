@@ -1681,17 +1681,43 @@ inject_msg() {  # <message> [state] [exact] [request-id]
   if [ "$composer" = empty ] && [ "$backend" = orca ] && fm_backend_orca_draft_present "$target"; then
     composer="pending-unproven"
   fi
-  if [ "$composer" != empty ] && [ "$backend" != t3code ]; then
-    local sup_screen
-    sup_screen=$(fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_capture "$backend" "$target" 40 2>/dev/null || true)
-    if [ -n "$sup_screen" ] \
-      && fm_control_dismiss_feedback_dialog "$state" "$backend" "$target" "$(fm_daemon_primary_harness)" "$sup_screen" "" 0.2 "$DAEMON_PROBE_BUDGET"; then
-      log "auto-dismissed feedback dialog ($FM_CONTROL_FEEDBACK_DIALOG_ID key=$FM_CONTROL_FEEDBACK_DISMISS_KEY): $target"
-      composer=$(fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_composer_state "$backend" "$target" 2>/dev/null || true)
-      if [ "$composer" = empty ] && [ "$backend" = orca ] && fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_orca_draft_present "$target"; then
-        composer="pending-unproven"
-      fi
+  # An empty composer is not permission to type. The session survey and the
+  # draft card sit on Claude's idle prompt, which classifies empty, and Enter
+  # there submits the digest as feedback. Consult the same helper the steer
+  # path uses, and continue only when it reports the dialog gone (0) or not
+  # shown (1). A still-visible dialog, a failed read, or a refused dismiss
+  # withholds the digest and Enter.
+  if [ "$backend" != t3code ]; then
+    local sup_screen dismiss_rc=0
+    if fm_backend_visible_capture_supported "$backend" 2>/dev/null; then
+      sup_screen=$(fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_visible_capture "$backend" "$target" 2>/dev/null) || sup_screen=
+    else
+      sup_screen=$(fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_capture "$backend" "$target" 40 2>/dev/null) || sup_screen=
     fi
+    # A failed or timed-out read is unobserved even when it printed part of
+    # the pane: a survey heading without its choices reads as no dialog.
+    if [ -z "$sup_screen" ]; then
+      INJECT_LAST_FAILURE="deferred: supervisor pane could not be observed for a feedback dialog"
+      log "inject $INJECT_LAST_FAILURE"
+      return 1
+    fi
+    fm_control_dismiss_feedback_dialog "$state" "$backend" "$target" "$(fm_daemon_primary_harness)" "$sup_screen" "" 0.2 "$DAEMON_PROBE_BUDGET" || dismiss_rc=$?
+    case "$dismiss_rc" in
+      0)
+        log "auto-dismissed feedback dialog ($FM_CONTROL_FEEDBACK_DIALOG_ID key=$FM_CONTROL_FEEDBACK_DISMISS_KEY): $target"
+        composer=$(fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_composer_state "$backend" "$target" 2>/dev/null || true)
+        if [ "$composer" = empty ] && [ "$backend" = orca ] && fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_orca_draft_present "$target"; then
+          composer="pending-unproven"
+        fi
+        ;;
+      1)
+        ;;
+      *)
+        INJECT_LAST_FAILURE="deferred: feedback dialog not proven clear (rc=$dismiss_rc)"
+        log "inject $INJECT_LAST_FAILURE"
+        return 1
+        ;;
+    esac
   fi
   if [ "$composer" != empty ]; then
     case "$composer" in
@@ -2112,11 +2138,8 @@ fm_super_main() {
   fi
 
   # --- auto-discover the supervisor BACKEND (tmux, herdr, rex, t3code, or orca)
-  # Priority: FM_SUPERVISOR_BACKEND override > $TMUX_PANE (tmux) > $HERDR_ENV=1
-  # (herdr) > TERM_PROGRAM=rex (rex) > a live T3 thread in this home (t3code) >
-  # TERM_PROGRAM=Orca (orca) > refusal on an Orca home > tmux fallback. Resolved before the target below, since target discovery
-  # composes a herdr "<session>:<pane-id>" string using the same
-  # $HERDR_PANE_ID/$HERDR_SESSION markers this checks. Exporting the result
+  # bin/fm-supervisor-target-lib.sh owns discovery precedence and refusal.
+  # Resolve the backend before the target below. Exporting the result
   # into FM_SUPERVISOR_BACKEND makes inject_msg/pane_is_busy/pane_input_pending
   # (which read that env var) dispatch through the right backend without an
   # extra global thread-through.
@@ -2144,6 +2167,8 @@ fm_super_main() {
       backend_source="T3_THREAD"
     elif fm_supervisor_in_orca; then
       backend_source="TERM_PROGRAM(Orca)"
+    elif [ "$discovered_backend" = orca ]; then
+      backend_source="ORCA_SESSION"
     else
       backend_source="FALLBACK($FM_SUPERVISOR_BACKEND_DEFAULT)"
     fi
@@ -2166,14 +2191,9 @@ fm_super_main() {
   fi
 
   # --- auto-discover the supervisor target (the endpoint running firstmate) ---
-  # Priority: FM_SUPERVISOR_TARGET override > $TMUX_PANE (tmux; inherited from
-  # the pane that launched the daemon, normally firstmate's own) >
-  # $HERDR_PANE_ID (herdr, composed into "<session>:<pane-id>") >
-  # $REX_SESSION/$REX_BLOCK (rex, composed into "<session-uuid>:<block-uuid>") >
-  # the live T3 thread in this home (t3code) > $ORCA_TERMINAL_HANDLE (orca) >
-  # refusal on an Orca home > firstmate:0 fallback. Exporting
-  # the result into FM_SUPERVISOR_TARGET makes inject_msg (which reads that env
-  # var) use the discovered endpoint without an extra global.
+  # The same discovery owner resolves the target. Exporting the result into
+  # FM_SUPERVISOR_TARGET makes inject_msg (which reads that env var) use the
+  # discovered endpoint without an extra global.
   local discovered target_source resolved=1 target_rc=0
   discovered=$(discover_supervisor_target) || { target_rc=$?; resolved=0; }
   # Backend discovery refused an Orca home above unless an override named the
@@ -2194,8 +2214,10 @@ fm_super_main() {
       target_source="HERDR_ENV(HERDR_PANE_ID)"
     elif fm_supervisor_in_rex; then
       target_source="TERM_PROGRAM(REX_BLOCK)"
-    elif [ "$resolved" = 1 ] && fm_supervisor_in_orca && [ "$discovered" = "$ORCA_TERMINAL_HANDLE" ]; then
+    elif [ "$resolved" = 1 ] && fm_supervisor_in_orca && [ "$discovered" = "${ORCA_TERMINAL_HANDLE:-}" ]; then
       target_source="ORCA_TERMINAL_HANDLE"
+    elif [ "$resolved" = 1 ] && [ "$BACKEND" = orca ]; then
+      target_source="ORCA_SESSION"
     elif [ "$resolved" = 1 ]; then
       target_source="T3_THREAD"
     else

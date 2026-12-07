@@ -223,6 +223,26 @@ test_matrix_claude_named_session_titled_rule() {
   out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$typed")
   [ "$out" = 'fix the login bug' ] \
     || fail "named claude composer content should extract the typed text, got '$out'"
+  # Typed text longer than the pane wraps onto rows below the glyph row, so the
+  # glyph no longer sits directly on the closing rule. The composer still
+  # reads pending and its whole text reads back, or a backend that proves its
+  # own typed payload before Enter withholds Enter on every narrow named pane.
+  wrapped="transcript line"$'\n'"$titled"$'\n'"❯ list the inbox, read each msg"$'\n'"in numeric order, then mv it"$'\n'"into handled/"$'\n'"$rule"$'\n  ⏵⏵ auto mode on (shift+tab to cycle)'
+  assert_screen "named claude wrapped typed on herdr" pending "$CAPS_STYLED" "$wrapped" '' "$claude_idle"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$wrapped")
+  [ "$out" = 'list the inbox, read each msg in numeric order, then mv it into handled/' ] \
+    || fail "named claude wrapped composer should extract the whole typed text, got '$out'"
+  # Different pending text in the same composer reads back as itself, so a
+  # payload comparison still refuses Enter on it.
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "${wrapped/in numeric order/captain draft}")
+  [ "$out" = 'list the inbox, read each msg captain draft, then mv it into handled/' ] \
+    || fail "named claude wrapped composer should extract other pending text as-is, got '$out'"
+  # A glyph under a titled rule with a blank row, or more rows than a composer
+  # holds, before the next rule is not proven to be that rule's composer.
+  assert_screen "named claude glyph over a blank row stays unknown" unknown "$CAPS_STYLED" \
+    "transcript line"$'\n'"$titled"$'\n'"❯ old prompt"$'\n\n'"reply"$'\n'"$rule" '' "$claude_idle"
+  assert_screen "named claude glyph over a long region stays unknown" unknown "$CAPS_STYLED" \
+    "transcript line"$'\n'"$titled"$'\n'"❯ old prompt"$'\n'"r1"$'\n'"r2"$'\n'"r3"$'\n'"r4"$'\n'"r5"$'\n'"r6"$'\n'"r7"$'\n'"r8"$'\n'"$rule" '' "$claude_idle"
   # Pi non-regression: a titled rule over a blank row never proves a pi
   # composer, even with a live idle pi identity.
   assert_screen "titled pair over a blank row is not pi" unknown "$CAPS_STYLED" \
@@ -1772,6 +1792,33 @@ test_matrix_kimi_status_bar_below_box() {
   pass "matrix: kimi 2.1.1's pinned status bar below the box classifies from the captured frames"
 }
 
+test_matrix_kimi_280_wrapped_footer_frames() {
+  # Kimi 2.8 in a 54-column pane wraps its footer: the status row is cut to
+  # the pane width and the context cell sits alone on the row below it. The
+  # real frames (tests/captures/kimi-code-2.8/README.md owns provenance) carry
+  # the `✦` model notice above the box, which is transcript, never composer.
+  local dir=$ROOT/tests/captures/kimi-code-2.8 name cursor screen
+  for name in herdr-ready:19 tmux-submitted:20 tmux-turn-done:14; do
+    cursor=${name#*:}
+    name=${name%%:*}
+    screen=$(cat "$dir/$name.pane") || fail "missing kimi 2.8 capture $name"
+    assert_screen "kimi 2.8 $name on tmux" empty "$CAPS_TMUX" "$screen" "$cursor"
+    assert_screen "kimi 2.8 $name on herdr" empty "$CAPS_STYLED" "$screen"
+    assert_screen "kimi 2.8 $name on zellij" empty "$CAPS_STYLED_NOID" "$screen"
+    assert_screen "kimi 2.8 $name on cmux/orca" empty "$CAPS_PLAIN" "$screen"
+  done
+  screen=$(cat "$dir/tmux-pointer-typed.pane") || fail "missing kimi 2.8 typed capture"
+  assert_screen "kimi 2.8 typed pointer on tmux" pending "$CAPS_TMUX" "$screen" 20
+  assert_screen "kimi 2.8 typed pointer on herdr" pending "$CAPS_STYLED" "$screen"
+  assert_screen "kimi 2.8 typed pointer on zellij" pending "$CAPS_STYLED_NOID" "$screen"
+  assert_screen "kimi 2.8 typed pointer on cmux/orca" pending "$CAPS_PLAIN" "$screen"
+  # Divergence pin: the wrapped context cell is still the pair's proof, so the
+  # 2.8 box with only its cut status row below stays refused.
+  screen=$(sed '$d' "$dir/herdr-ready.pane")
+  assert_screen "kimi 2.8 cut status row without its wrapped context cell" unknown "$CAPS_STYLED" "$screen"
+  pass "matrix: kimi 2.8's wrapped footer classifies from the captured 54-column frames"
+}
+
 test_matrix_claude_inside_zellij_ansi_dump() {
   # Real claude captured through `zellij action dump-screen --ansi`
   # (capability established by the audit): `ESC[m` `❯` U+00A0.
@@ -1986,6 +2033,101 @@ test_selected_content_is_composer_scoped_and_wrap_normalized() {
   pass "fm_composer_extract_selected_content: scopes user content and excludes furniture"
 }
 
+test_matrix_agy_solarized_prompt_glyph_and_mode_placeholder() {
+  # Sanitized from live AGY 1.5.22 Herdr captures (2026-12-02): the prompt
+  # glyph is Solarized Blue 38;2;38;139;210 (luminance 116.89, below the 128
+  # ghost ceiling), the mode placeholder and footer are Solarized base01
+  # 38;2;101;123;131, and the rules are Solarized base2 38;2;238;232;213.
+  # Only the separator, prompt, placeholder, rewind, and footer rows are
+  # kept; no transcript rows from the captures are reproduced.
+  local rule agy_idle agy_working pi_idle caps_styled caps_plain caps_tmux
+  local blue empty_row auto_row auto_full typed_row footer busy_footer rewind
+  local screen
+  rule=$(printf '%.0s─' $(seq 1 54))
+  agy_idle=$(printf 'agy\tidle')
+  agy_working=$(printf 'agy\tworking')
+  pi_idle=$(printf 'pi\tidle')
+  caps_styled=$'styled=1\ncursor=0\nidentity=1'
+  caps_plain=$'styled=0\ncursor=0\nidentity=1'
+  caps_tmux=$'styled=1\ncursor=1\nidentity=1'
+  blue="${ESC}[38;2;38;139;210m"
+  empty_row="${ESC}[0m${blue}>${ESC}[0m"
+  auto_row="${ESC}[0m${blue}>${ESC}[0m ${ESC}[0m${ESC}[38;2;101;123;131mAuto mode: edits & safe commands auto-approved (...${ESC}[0m"
+  auto_full="${ESC}[0m${blue}>${ESC}[0m ${ESC}[0m${ESC}[38;2;101;123;131mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)${ESC}[0m"
+  typed_row="${ESC}[0m${blue}>${ESC}[0m fix the login bug"
+  footer="${ESC}[0m${ESC}[38;2;101;123;131m? for shortcuts${ESC}[0m           ${ESC}[0m${ESC}[38;2;203;75;22mauto${ESC}[0m${ESC}[38;2;101;123;131m · Gemini 4 Neon · xhigh${ESC}[0m"
+  busy_footer="${ESC}[0m${ESC}[38;2;101;123;131mesc to cancel${ESC}[0m           ${ESC}[0m${ESC}[38;2;101;123;131m · Gemini 4 Neon · xhigh${ESC}[0m"
+  rewind="${ESC}[0m${ESC}[38;2;101;123;131m  press esc again to rewind${ESC}[0m"
+  # Case a: Solarized Blue empty prompt between rules, idle footer below.
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$footer")
+  assert_screen "agy solarized empty on herdr styled" empty "$caps_styled" "$screen" '' "$agy_idle"
+  assert_screen "agy solarized empty on herdr plain" empty "$caps_plain" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n>\n%s\n? for shortcuts           auto · Gemini 4 Neon · xhigh' "$rule" "$rule")
+  assert_screen "agy plain-text empty" empty "$caps_styled" "$screen" '' "$agy_idle"
+  assert_screen "agy plain-text empty unstyled" empty "$caps_plain" "$screen" '' "$agy_idle"
+  # Case b: mode placeholder on the prompt row, rewind hint below the rule.
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$auto_row" "$rule" "$rewind" "$footer")
+  assert_screen "agy auto-mode rewind on herdr styled" empty "$caps_styled" "$screen" '' "$agy_idle"
+  assert_screen "agy auto-mode rewind on herdr plain" empty "$caps_plain" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$auto_full" "$rule" "$footer")
+  assert_screen "agy auto-mode full placeholder styled" empty "$caps_styled" "$screen" '' "$agy_idle"
+  assert_screen "agy auto-mode full placeholder plain" empty "$caps_plain" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$auto_row" "$rule" "$footer")
+  assert_screen "agy auto-mode without rewind styled" empty "$caps_styled" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$footer")
+  assert_screen "agy solarized empty on tmux" empty "$caps_tmux" "$screen" 2 "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$auto_row" "$rule" "$rewind" "$footer")
+  assert_screen "agy auto-mode rewind on tmux" empty "$caps_tmux" "$screen" 2 "$agy_idle"
+  # Real typed text after the blue glyph stays pending in both captures.
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$typed_row" "$rule" "$footer")
+  assert_screen "agy typed after blue glyph styled" pending "$caps_styled" "$screen" '' "$agy_idle"
+  assert_screen "agy typed after blue glyph plain" pending "$caps_plain" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" \
+    "${ESC}[0m${blue}> fix the login bug${ESC}[0m" "$rule" "$footer")
+  assert_screen "agy typed in glyph colour styled" pending "$caps_styled" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" \
+    "${ESC}[0m${blue}>${ESC}[0m Auto mode: edits & safe commands auto-approved (shift+tab to cycle) extra words" \
+    "$rule" "$rewind" "$footer")
+  assert_screen "agy placeholder plus extra text is pending" pending "$caps_styled" "$screen" '' "$agy_idle"
+  assert_screen "agy placeholder plus extra text plain is pending" pending "$caps_plain" "$screen" '' "$agy_idle"
+  local draft caps cursor_row
+  for draft in \
+    "${ESC}[38;2;101;123;131mextra ${ESC}[0mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)" \
+    "Auto mode: edits & ${ESC}[38;2;101;123;131mextra ${ESC}[0msafe commands auto-approved (shift+tab to cycle)" \
+    "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)${ESC}[38;2;101;123;131m extra${ESC}[0m"; do
+    screen=$(printf 'transcript\n%s\n%s %s\n%s\n%s' "$rule" "$empty_row" "$draft" "$rule" "$footer")
+    for caps in "$caps_styled" "$caps_plain" "$caps_tmux"; do
+      cursor_row=''
+      [ "$caps" != "$caps_tmux" ] || cursor_row=2
+      assert_screen "agy muted draft around placeholder remains pending" pending "$caps" "$screen" "$cursor_row" "$agy_idle"
+    done
+  done
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$auto_full" \
+    "${ESC}[38;2;101;123;131mextra${ESC}[0m" "$rule" "$footer")
+  for caps in "$caps_styled" "$caps_plain" "$caps_tmux"; do
+    cursor_row=''
+    [ "$caps" != "$caps_tmux" ] || cursor_row=3
+    assert_screen "agy muted continuation remains pending" pending "$caps" "$screen" "$cursor_row" "$agy_idle"
+  done
+  # Busy, missing, and unrecognized footers keep the strict unknown.
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$busy_footer")
+  assert_screen "agy busy footer stays unknown" unknown "$caps_styled" "$screen" '' "$agy_working"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$auto_row" "$rule" "$rewind" "$busy_footer")
+  assert_screen "agy rewind over busy footer stays unknown" unknown "$caps_styled" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s' "$rule" "$empty_row" "$rule")
+  assert_screen "agy missing footer stays unknown" unknown "$caps_styled" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s\nsome other footer' "$rule" "$empty_row" "$rule")
+  assert_screen "agy unrecognized footer stays unknown" unknown "$caps_styled" "$screen" '' "$agy_idle"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$rewind" "$rewind")
+  assert_screen "agy double rewind stays unknown" unknown "$caps_styled" "$screen" '' "$agy_idle"
+  # The placeholder and glyph proofs are anchored to an agy identity.
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$auto_row" "$rule" "$rewind" "$footer")
+  assert_screen "agy shape under a non-owner identity stays unknown" unknown "$caps_styled" "$screen" '' "$(printf 'zsh\t')"
+  assert_screen "agy placeholder under pi identity stays pending" pending "$caps_plain" "$screen" '' "$pi_idle"
+  assert_screen "agy shape with absent identity stays unknown" unknown "$caps_styled" "$screen" '' probe-absent
+  pass "matrix: agy Solarized prompt glyph and mode placeholder read empty, typed and busy stay refused"
+}
+
 test_bare_shell_glyphs_are_unknown
 test_stripped_unbordered_content_uses_plain_content
 test_bare_shell_prompt_with_command_is_not_empty
@@ -2017,6 +2159,7 @@ test_codex_footer_run_preserves_following_draft
 test_codex_footer_order_and_multiplicity
 test_matrix_pi_separated_needs_identity
 test_matrix_pi_dollar_status_footer_is_empty
+test_matrix_agy_solarized_prompt_glyph_and_mode_placeholder
 test_matrix_opencode_leftbar_signals
 test_matrix_opencode_leftbar_cwd_furniture
 test_matrix_opencode_leftbar_abs_cwd_furniture
@@ -2028,6 +2171,7 @@ test_matrix_claude_titled_top_rule
 test_matrix_grok_144_approval_titled_bottom_border
 test_matrix_kimi_bordered_shell_glyph_box
 test_matrix_kimi_status_bar_below_box
+test_matrix_kimi_280_wrapped_footer_frames
 test_matrix_claude_inside_zellij_ansi_dump
 test_strict_blank_row_divergence
 test_bare_wrap_region_classifies
@@ -2287,3 +2431,41 @@ test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_note_skips_the_match_when_no_sink_is_set
 test_quoted_exit_picker_text_is_not_a_dialog
 test_grok_weekly_limit_choice_is_named_only_in_its_recorded_structure
+
+# A composer taller than the capture window. An external send guard once
+# scanned an 18-row tail, missed the opening prompt glyph of a 34-row pasted
+# composer, and read it as empty; it reported the send as not delivered, so the
+# failure was safe. This classifier receives an equally short tail (the
+# FM_COMPOSER_CAPTURE_LINES window), so the same race must refuse here too:
+# with the composer's opening row cut off, no window may read `empty`, while
+# the same shapes with nothing typed still do.
+test_composer_taller_than_the_capture_window_never_reads_empty() {
+  local i rule top bottom body boxed caps screen shape out
+  local -a shapes=()
+  rule=$(printf '─%.0s' $(seq 1 60))
+  top="╭$(printf '─%.0s' $(seq 1 58))╮"
+  bottom="╰$(printf '─%.0s' $(seq 1 58))╯"
+  body=''
+  boxed=''
+  for i in $(seq 2 34); do
+    body+=$(printf '  pasted order line %02d keeps going' "$i")$'\n'
+    boxed+=$(printf '│   pasted order line %02d keeps going%25s│' "$i" '')$'\n'
+  done
+  shapes+=("codex|$(printf 'old transcript\n› pasted order line 01\n%s\n  gpt-5 high · 80%% context left' "$body")")
+  shapes+=("claude|$(printf 'transcript\n%s\n❯ pasted order line 01\n%s%s\n  ? for shortcuts' "$rule" "$body" "$rule")")
+  shapes+=("boxed|$(printf 'transcript\n%s\n│ > pasted order line 01%37s│\n%s%s' "$top" '' "$boxed" "$bottom")")
+  for caps in "$CAPS_PLAIN" "$CAPS_STYLED_NOID"; do
+    for shape in "${shapes[@]}"; do
+      screen=$(printf '%s\n' "${shape#*|}" | tail -n "$FM_COMPOSER_CAPTURE_LINES")
+      out=$(fm_composer_classify_screen "$caps" "$screen")
+      [ "$out" != empty ] || fail "${shape%%|*} composer cut by a ${FM_COMPOSER_CAPTURE_LINES}-row window read empty (caps ${caps//$'\n'/,})"
+      out=$(LC_ALL=C fm_composer_classify_screen "$caps" "$screen")
+      [ "$out" != empty ] || fail "${shape%%|*} composer cut by the window read empty under LC_ALL=C"
+    done
+    assert_screen "empty codex control" empty "$caps" $'old transcript\n› \n\n  gpt-5 high · 80% context left'
+    assert_screen "empty claude control" empty "$caps" "$(printf 'transcript\n%s\n❯ \n%s\n  ? for shortcuts' "$rule" "$rule")"
+  done
+  pass "composer: a composer taller than the capture window never reads empty, and the same empty shapes still do"
+}
+
+test_composer_taller_than_the_capture_window_never_reads_empty
