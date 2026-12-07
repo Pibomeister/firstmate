@@ -8007,7 +8007,9 @@ if ! AK_SUPERVISOR_DECLARATION=$(fm_ak_supervisor_declaration_ensure); then
   AK_SUPERVISOR_DECLARATION=
   echo "warning: launching $ID without AK_LIFECYCLE_SUPERVISOR_DECLARATION (reason above), so agent-kit will refuse its unattended lifecycle runs" >&2
 fi
-CLAUDE_AK_ENV_JSON="\"env\":{\"AK_LIFECYCLE_SUPERVISOR_DECLARATION\":\"$(json_escape "$AK_SUPERVISOR_DECLARATION")\"}"
+CLAUDE_AK_POLICY=unattended
+[ -z "$LANE_GRANT" ] || CLAUDE_AK_POLICY=
+CLAUDE_AK_ENV_JSON="\"env\":{\"AK_LIFECYCLE_POLICY\":\"$(json_escape "$CLAUDE_AK_POLICY")\",\"AK_LIFECYCLE_SUPERVISOR_DECLARATION\":\"$(json_escape "$AK_SUPERVISOR_DECLARATION")\"}"
 # Arm the semantic busy-state contract (bin/fm-busy-lib.sh) for every
 # adapter with a verified semantic source, including a --secondmate launch.
 # The parent watcher reads this home's record; skipping the arm left a
@@ -9704,8 +9706,10 @@ if [ "$BACKEND" = t3code ]; then
   # (spawn_t3code_env_install). TRACEPARENT is delivered only once its meta
   # record exists, the same delivered-implies-recorded invariant the pane path
   # keeps by unsetting it when the record fails.
+  T3CODE_AK_POLICY=unattended
+  [ -z "$LANE_GRANT" ] || T3CODE_AK_POLICY=
   T3CODE_ENV=("GOTMPDIR=$TASK_TMP/gotmp" COMPACT_ADVISER_DISABLE=1 "FM_TASK_INBOX=$STATE_REAL/$ID.inbox"
-    AK_LIFECYCLE_POLICY=unattended AK_LIFECYCLE_SUPERVISOR=firstmate)
+    "AK_LIFECYCLE_POLICY=$T3CODE_AK_POLICY" AK_LIFECYCLE_SUPERVISOR=firstmate)
   # Always set, empty when provisioning failed: T3 never runs the LAUNCH
   # prefix that unsets it, so an omitted key would let a stale value from the
   # provider environment or preserved settings reach the worker.

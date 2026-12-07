@@ -83,6 +83,12 @@ if (process.env.FM_FAKE_GATE_LOG) appendFileSync(process.env.FM_FAKE_GATE_LOG, `
 const refuse = (why) => { console.error(`ak lifecycle bypass check: refused: ${why}`); process.exit(1); };
 if (args[0] !== "bypass" || args[1] !== "check") { console.error("stub gate: unsupported"); process.exit(2); }
 if ((process.env.AK_LIFECYCLE_POLICY ?? "") !== "") refuse("a bypass grant does not apply under the unattended policy");
+if (process.env.NODE_OPTIONS !== undefined) refuse("NODE_OPTIONS must be scrubbed before running pinned gate");
+if (process.env.AK_LIFECYCLE_SUPERVISOR !== undefined || process.env.AK_LIFECYCLE_SUPERVISOR_DECLARATION !== undefined) {
+  console.error("stub gate: ambient supervisor env must be unset");
+  process.exit(2);
+}
+if (process.env.FM_FAKE_GATE_EXIT2) { console.error("stub gate: usage error"); process.exit(2); }
 if (!get("--run") && spawnSync("git", ["symbolic-ref", "--quiet", "HEAD"]).status !== 0) refuse("detached HEAD requires --run");
 if (process.env.FM_FAKE_GATE_REFUSE) refuse("stub refusal");
 const grant = JSON.parse(readFileSync(get("--grant"), "utf8"));
@@ -233,17 +239,30 @@ assert_held_naming() {  # <id> <context> <text>...
 }
 
 # Run the emitted launch with a pane environment that carries contrary values
-# and a probe in place of codex that reports the policy it started with.
+# and a probe in place of codex that reports the policy and -c overrides it started with.
 emitted_policy() {
   cat > "$FAKEBIN_DIR/codex" <<'SH'
 #!/bin/sh
 printf 'policy=%s\n' "${AK_LIFECYCLE_POLICY-unset}"
+for a in "$@"; do
+  case "$a" in
+    shell_environment_policy.set.AK_LIFECYCLE_POLICY=*) printf 'codex-set=%s\n' "$a" ;;
+  esac
+done
 SH
   chmod +x "$FAKEBIN_DIR/codex"
   env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm TMUX=synthetic-pane \
     AK_LIFECYCLE_POLICY=pane-value FM_CODEX_BIN='' \
     /bin/sh -c "$(grep '^export ' "$CASE_DIR/pane.log")
 $(cat "$CASE_DIR/launch.log")" 2>/dev/null | grep '^policy=' | head -1
+}
+
+emitted_codex_policy_override() {
+  emitted_policy >/dev/null
+  env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm TMUX=synthetic-pane \
+    AK_LIFECYCLE_POLICY=pane-value FM_CODEX_BIN='' \
+    /bin/sh -c "$(grep '^export ' "$CASE_DIR/pane.log")
+$(cat "$CASE_DIR/launch.log")" 2>/dev/null | grep '^codex-set=' | head -1
 }
 
 # Reserve a copy for <id> by spawning it without a grant, then release the
@@ -334,9 +353,13 @@ test_valid_grant_launches_in_reserved_copy() {
   # The refused launch leaves its window for inspection; the operator closes it.
   : > "$FAKEBIN_DIR/.spawn-window"
   rc=0
-  # The supervisor itself runs under the unattended policy; the grant check
-  # must still see none.
-  out=$(AK_LIFECYCLE_POLICY=unattended spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
+  # The supervisor itself may carry unattended policy, ambient supervisor vars,
+  # or NODE_OPTIONS; the pinned gate check must scrub all of them. Use a valid
+  # NODE_OPTIONS flag so Node-based tasks-axi runs normally while write_stub_gate
+  # verifies NODE_OPTIONS is unset before executing the pinned gate bundle.
+  out=$(AK_LIFECYCLE_POLICY=unattended AK_LIFECYCLE_SUPERVISOR='' AK_LIFECYCLE_SUPERVISOR_DECLARATION='/stale' \
+    NODE_OPTIONS='--no-deprecation' \
+    spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
   expect_code 0 "$rc" "a lane with a valid grant must launch from a supervisor under the unattended policy: $out"
   assert_not_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'lane-preflight\t' "successful dispatch closes its preflight blocker"
   assert_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'separate-check\tblocked\t' "successful dispatch preserves unrelated blockers"
@@ -356,6 +379,8 @@ test_valid_grant_launches_in_reserved_copy() {
   assert_contains "$(cat "$CASE_DIR/gate.log")" "--run lane-preflight-lane-v" "the preflight supplies an explicit run identifier"
   assert_contains "$(cat "$CASE_DIR/gate.log")" "cwd=$copy" "the gate check runs from the reserved copy"
   assert_equals policy= "$(emitted_policy)" "a granted lane starts with the lifecycle policy exported empty, so the grant is its authority"
+  assert_equals 'codex-set=shell_environment_policy.set.AK_LIFECYCLE_POLICY=""' "$(emitted_codex_policy_override)" \
+    "a granted Codex lane pins empty AK_LIFECYCLE_POLICY in tool-shell overrides"
   pass "a valid grant launches the lane in its reserved copy with the grant named and no unattended policy"
 }
 
@@ -577,7 +602,7 @@ test_unreadable_backlog_refuses_before_reserving() {
 # bin/fm-control.sh relaunch: the pane's shell is a real process whose name the
 # pane reports once the old agent exits.
 test_relaunch_keeps_the_grant_and_skips_the_preflight() {
-  local dir home proj wt id=relaunch-g grant out rc shell_pid launch policy
+  local dir home proj wt id=relaunch-g grant out rc launch policy
   dir="$TMP_ROOT/relaunch"
   home="$dir/home"
   proj="$dir/project"
@@ -639,16 +664,14 @@ SH
   printf '%s\n' 'project ak-grant' 'project tool never false' > "$home/config/lane-preflight"
   grant="$dir/grants/$id.json"
   write_grant "$grant" "$id" "$wt" "$(iso_in 7200)"
-  # A real bash stands in for the pane's shell, so the pane reports a shell
-  # name once the old agent exits.
-  # Job control gives the background stand-in its own process group (portable,
-  # unlike setsid).
-  set -m
-  bash -c 'while :; do /bin/sleep 600; done' </dev/null >/dev/null 2>&1 &
-  shell_pid=$!
-  set +m
-  printf '%s' "$shell_pid" > "$dir/fake/pane_pid"
-  ps -p "$shell_pid" -o comm= | tr -d ' \n' > "$dir/fake/shell"
+  # The test shell stays alive for the entire transaction, giving the pane
+  # double a real shell PID and portable basename for the relaunch readiness check.
+  local shell
+  printf '%s' "$$" > "$dir/fake/pane_pid"
+  shell=$(ps -p "$$" -o comm=)
+  shell=${shell##*/}
+  shell=${shell#-}
+  printf '%s' "$shell" > "$dir/fake/shell"
   printf 'codex' > "$dir/fake/command"
   printf '%s\n' "fm-$id" > "$dir/fake/windows"
   printf '%s' "$wt" > "$dir/fake/cwd"
@@ -674,9 +697,6 @@ SH
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' XDG_STATE_HOME='' FM_SPAWN_NO_GUARD=1 \
     FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
     "$ROOT/bin/fm-control.sh" "$id" relaunch --note 'replacement continues the same task' 2>&1) || rc=$?
-  # The stand-in leads its own process group, so one signal ends it and its
-  # sleep together.
-  kill -- "-$shell_pid" 2>/dev/null || :
   expect_code 0 "$rc" "a relaunch of a granted lane must succeed without re-running the preflight: $out"
   assert_not_contains "$out" "blocked:" "a relaunch never holds its lane on a preflight check"
   assert_absent "$home/state/$id.lane-reserve" "a relaunch reserves no copy"
@@ -688,12 +708,20 @@ SH
   cat > "$dir/fakebin/codex" <<'SH'
 #!/bin/sh
 printf 'policy=%s\n' "${AK_LIFECYCLE_POLICY-unset}"
+for a in "$@"; do
+  case "$a" in
+    shell_environment_policy.set.AK_LIFECYCLE_POLICY=*) printf 'codex-set=%s\n' "$a" ;;
+  esac
+done
 SH
   chmod +x "$dir/fakebin/codex"
   launch=$(cat "$dir/fake/launch")
-  policy=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$dir/fakebin:$PATH" TERM=xterm TMUX=synthetic-pane \
-    AK_LIFECYCLE_POLICY=pane-value FM_CODEX_BIN='' /bin/sh -c "$launch" 2>/dev/null | grep '^policy=' | head -1)
+  out=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$dir/fakebin:$PATH" TERM=xterm TMUX=synthetic-pane \
+    AK_LIFECYCLE_POLICY=pane-value FM_CODEX_BIN='' /bin/sh -c "$launch" 2>/dev/null)
+  policy=$(printf '%s\n' "$out" | grep '^policy=' | head -1)
   assert_equals policy= "$policy" "a relaunched granted lane starts with the lifecycle policy exported empty"
+  assert_contains "$out" 'codex-set=shell_environment_policy.set.AK_LIFECYCLE_POLICY=""' \
+    "a relaunched granted Codex lane pins empty AK_LIFECYCLE_POLICY in tool-shell overrides"
   pass "a relaunch keeps the lane under its grant and never re-runs the preflight"
 }
 
@@ -837,16 +865,187 @@ test_dropped_held_lane_releases_its_copy() {
 
 test_gate_changed_during_reservation_is_refused() {
   local out rc=0 grant
-  make_case gate-swap lane-swap
+  make_case gate-swap lane-swap lane-swap-nogrant
   declare_preflight "$(ak_line project)"
   grant="$CASE_DIR/grants/lane-swap.json"
   write_grant "$grant" lane-swap "$POOL_DIR/1/project" "$(iso_in 7200)"
   out=$(FM_FAKE_GATE_REPLACE_ON_GET="$CASE_DIR/ak-gate.mjs" spawn_ship "$CASE_DIR/unused" lane-swap --ak-grant "$grant") || rc=$?
   expect_code "$HELD_EXIT" "$rc" "a gate changed during reservation must hold the lane: $out"
   assert_held_naming lane-swap "gate changed during reservation" "missing=pinned agent-kit gate"
+  assert_not_contains "$(row_field lane-swap hold_reason)" "bypass grant" "a gate changed during reservation must never be named in a bypass grant command"
   assert_not_launched lane-swap "a changed gate"
   assert_equals '' "$(cat "$CASE_DIR/gate.log")" "a changed gate is never executed"
-  pass "the gate executed after reservation must still match the configured digest"
+
+  # Also when no --ak-grant was supplied, a gate tampered during reservation must
+  # not be named in the hold's grant command.
+  write_stub_gate "$CASE_DIR/ak-gate.mjs"
+  declare_preflight "$(ak_line project)"
+  rc=0
+  out=$(FM_FAKE_GATE_REPLACE_ON_GET="$CASE_DIR/ak-gate.mjs" spawn_ship "$CASE_DIR/unused" lane-swap-nogrant) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "a gate changed during reservation without a grant must hold: $out"
+  assert_held_naming lane-swap-nogrant "gate changed during no-grant reservation" "missing=pinned agent-kit gate"
+  assert_not_contains "$(row_field lane-swap-nogrant hold_reason)" "bypass grant" "a tampered gate is never named in a no-grant hold command"
+  pass "the gate executed or named after reservation must still match the configured digest"
+}
+
+test_round1_security_and_portability_hardening() {
+  local out rc copy grant snap_tmp left_snaps claude_launch
+  make_case r1-hardening lane-exit2 lane-claude lane-lock lane-grant-edge lane-push-edge
+  declare_preflight "$(ak_line project)"
+
+  # 1. ak-gate.mjs exit code 2 must NOT be misclassified as a pinned-gate mismatch,
+  #    and fm_lane_run_pinned_gate must clean up its snapshot temp directory.
+  reserve_and_release lane-exit2
+  copy=$(reserved_copy lane-exit2)
+  grant="$CASE_DIR/grants/lane-exit2.json"
+  write_grant "$grant" lane-exit2 "$copy" "$(iso_in 7200)"
+  snap_tmp="$CASE_DIR/snap-tmp"
+  mkdir -p "$snap_tmp"
+  rc=0
+  out=$(TMPDIR="$snap_tmp" FM_FAKE_GATE_EXIT2=1 spawn_ship "$copy" lane-exit2 --ak-grant "$grant") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "gate exit 2 must hold the lane: $out"
+  assert_held_naming lane-exit2 "gate exit 2" "missing=agent-kit bypass check"
+  assert_not_contains "$(row_field lane-exit2 hold_reason)" "missing=pinned agent-kit gate" "gate exit 2 must not masquerade as a digest mismatch"
+  left_snaps=$(find "$snap_tmp" -maxdepth 1 -name 'fm-lane-gate.*' | wc -l | tr -d ' ')
+  assert_equals 0 "$left_snaps" "fm_lane_run_pinned_gate must clean up its snapshot temp directory"
+
+  # 2. Grant-backed Claude launch pins empty AK_LIFECYCLE_POLICY in --settings JSON.
+  fm_fake_exit0 "$FAKEBIN_DIR" claude
+  reserve_and_release lane-claude
+  copy=$(reserved_copy lane-claude)
+  grant="$CASE_DIR/grants/lane-claude.json"
+  write_grant "$grant" lane-claude "$copy" "$(iso_in 7200)"
+  rc=0
+  out=$(spawn_ship "$copy" lane-claude --harness claude --ak-grant "$grant") || rc=$?
+  expect_code 0 "$rc" "a valid grant on Claude harness must launch: $out"
+  claude_launch=$(cat "$CASE_DIR/launch.log")
+  assert_contains "$claude_launch" '"AK_LIFECYCLE_POLICY":""' \
+    "a grant-backed Claude launch must pin empty AK_LIFECYCLE_POLICY in --settings env"
+
+  # 3. Teardown refuses held-lane release when --expect-spawn-gen is given, when
+  #    the per-task spawn lock is held, or when a live meta record appears.
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-lock) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "lane-lock without grant must hold: $out"
+  rc=0
+  out=$(env PATH="$FAKEBIN_DIR:$PATH" HOME="$HOME_DIR/user-home" FM_HOME="$HOME_DIR" FM_GATE_REFUSE_BYPASS=1 FM_TEST_SEAM=1 \
+    "$ROOT/bin/fm-teardown.sh" lane-lock --expect-spawn-gen gen-123 2>&1) || rc=$?
+  expect_code 1 "$rc" "teardown with --expect-spawn-gen must refuse held-lane release: $out"
+  assert_present "$HOME_DIR/state/lane-lock.lane-reserve" "--expect-spawn-gen refusal keeps lane-reserve"
+  rc=0
+  out=$(FM_HOME="$HOME_DIR" PATH="$FAKEBIN_DIR:$PATH" HOME="$HOME_DIR/user-home" FM_GATE_REFUSE_BYPASS=1 FM_TEST_SEAM=1 \
+    bash -c '
+      . "$1/bin/fm-wake-lib.sh"
+      lock="$2/.spawn-lane-lock.lock"
+      fm_lock_try_acquire "$lock" || exit 99
+      rc=0
+      "$1/bin/fm-teardown.sh" lane-lock || rc=$?
+      fm_lock_release "$lock" || true
+      exit "$rc"
+    ' _ "$ROOT" "$HOME_DIR/state" 2>&1) || rc=$?
+  expect_code 1 "$rc" "teardown must refuse held-lane release while a spawn holds .spawn-<id>.lock: $out"
+  assert_present "$HOME_DIR/state/lane-lock.lane-reserve" "spawn-lock refusal keeps lane-reserve"
+  : > "$HOME_DIR/state/lane-lock.meta"
+  rc=0
+  out=$(FM_HOME="$HOME_DIR" PATH="$FAKEBIN_DIR:$PATH" bash -c '
+    . "$1/bin/fm-lane-preflight-lib.sh"
+    fm_lane_release lane-lock "$2"
+  ' _ "$ROOT" "$HOME_DIR/state" 2>&1) || rc=$?
+  rm -f "$HOME_DIR/state/lane-lock.meta"
+  expect_code 1 "$rc" "fm_lane_release must refuse when a live task record appears under the lock: $out"
+  assert_present "$HOME_DIR/state/lane-lock.lane-reserve" "live-meta refusal keeps lane-reserve"
+
+  # 4. Parser rejects symlinks (live & dangling), duplicates, margin overflow,
+  #    traversal in gate=, and unsafe adapter= characters.
+  local real_cfg="$CASE_DIR/real-lane-preflight" bad_line
+  printf '%s\n' "$(ak_line project)" > "$real_cfg"
+  ln -sf "$real_cfg" "$HOME_DIR/config/lane-preflight"
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-grant-edge) || rc=$?
+  expect_code 1 "$rc" "live symlink config/lane-preflight must refuse: $out"
+  ln -sf "$CASE_DIR/missing-target" "$HOME_DIR/config/lane-preflight"
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-grant-edge) || rc=$?
+  expect_code 1 "$rc" "dangling symlink config/lane-preflight must refuse rather than bypass: $out"
+  rm -f "$HOME_DIR/config/lane-preflight"
+  for bad_line in \
+    "$(ak_line project) margin=9999999999999999999" \
+    "$(ak_line project) margin=5 margin=10" \
+    "project ak-grant gate=$CASE_DIR/../ak-gate.mjs sha256=$(gate_sha256 "$CASE_DIR/ak-gate.mjs") adapter=$FIXTURE_ADAPTER" \
+    "project ak-grant gate=$CASE_DIR/ak-gate.mjs sha256=$(gate_sha256 "$CASE_DIR/ak-gate.mjs") adapter=bad;semi"; do
+    declare_preflight "$bad_line"
+    rc=0
+    out=$(spawn_ship "$CASE_DIR/unused" lane-grant-edge) || rc=$?
+    expect_code 1 "$rc" "parser must refuse '$bad_line': $out"
+  done
+  declare_preflight "$(ak_line project)" "$(ak_line project)"
+  rc=0
+  out=$(spawn_ship "$CASE_DIR/unused" lane-grant-edge) || rc=$?
+  expect_code 1 "$rc" "duplicate ak-grant lines for one project must refuse: $out"
+
+  # 5. Grant check rejects symlinked grants, space-injected covers, and handles
+  #    Z-without-ms and timezone offsets consistently.
+  declare_preflight "$(ak_line project)"
+  reserve_and_release lane-grant-edge
+  copy=$(reserved_copy lane-grant-edge)
+  grant="$CASE_DIR/grants/lane-grant-edge.json"
+  write_grant "$grant" lane-grant-edge "$copy" "$(iso_in 7200)" '["not super-align"]'
+  rc=0
+  out=$(spawn_ship "$copy" lane-grant-edge --ak-grant "$grant") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "space-injected covers element must not match super-align: $out"
+  assert_held_naming lane-grant-edge "covers space injection" "missing=agent-kit grant super-align coverage"
+  release_hold lane-grant-edge
+  write_grant "$grant" lane-grant-edge "$copy" "$(iso_in 7200)"
+  ln -sf "$grant" "$CASE_DIR/grants/sym-grant.json"
+  rc=0
+  out=$(spawn_ship "$copy" lane-grant-edge --ak-grant "$CASE_DIR/grants/sym-grant.json") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "symlinked grant must be refused: $out"
+  assert_held_naming lane-grant-edge "symlink grant" "missing=readable agent-kit grant"
+  release_hold lane-grant-edge
+  # Positive +02:00 offset whose actual UTC time is already within the 30m margin
+  # (now + 7200s written as +02:00 equals now in UTC -> expired!).
+  local offset_exp
+  offset_exp=$(node -e '
+    const d = new Date(Date.now() + 7200 * 1000);
+    process.stdout.write(d.toISOString().replace(/\.\d+Z$/, "+02:00"));
+  ')
+  write_grant "$grant" lane-grant-edge "$copy" "$offset_exp"
+  rc=0
+  out=$(spawn_ship "$copy" lane-grant-edge --ak-grant "$grant") || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "grant with +02:00 offset resolving to now must fail margin: $out"
+  assert_held_naming lane-grant-edge "offset expiry" "missing=agent-kit grant expiry margin"
+  release_hold lane-grant-edge
+  # Valid RFC 3339 without fractional seconds (trailing Z) must pass.
+  local z_exp
+  z_exp=$(node -e '
+    const d = new Date(Date.now() + 7200 * 1000);
+    process.stdout.write(d.toISOString().replace(/\.\d+Z$/, "Z"));
+  ')
+  write_grant "$grant" lane-grant-edge "$copy" "$z_exp"
+  rc=0
+  out=$(spawn_ship "$copy" lane-grant-edge --ak-grant "$grant") || rc=$?
+  expect_code 0 "$rc" "valid Z-suffixed RFC 3339 grant without ms must launch: $out"
+
+  # 6. Push check normalizes case/port/trailing-dot GitHub URLs and refuses traversal slugs.
+  declare_preflight 'project tool ok true'
+  git -C "$PROJ_DIR" remote set-url origin 'https://GitHub.com:443/org/repo.git'
+  : > "$CASE_DIR/gh.log"
+  rc=0
+  out=$(FM_FAKE_GH_PUSH=false spawn_ship "$(new_worktree push-norm)" lane-push-edge) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "mixed-case/port GitHub origin must still run push check: $out"
+  assert_held_naming lane-push-edge "normalized github url" "missing=repository push permission"
+  assert_contains "$(cat "$CASE_DIR/gh.log")" "gh api repos/org/repo --hostname github.com" \
+    "normalized GitHub URL queries repos/org/repo on github.com"
+  release_hold lane-push-edge
+  git -C "$PROJ_DIR" remote set-url origin 'https://github.com/victim/repo/../attacker/writable'
+  : > "$CASE_DIR/gh.log"
+  rc=0
+  out=$(FM_FAKE_GH_PUSH=true spawn_ship "$(new_worktree push-trav)" lane-push-edge) || rc=$?
+  expect_code "$HELD_EXIT" "$rc" "traversal GitHub slug must fail closed without calling gh: $out"
+  assert_held_naming lane-push-edge "traversal github slug" "missing=repository push permission"
+  assert_equals '' "$(cat "$CASE_DIR/gh.log")" "malformed GitHub slug must not invoke gh api"
+
+  pass "round-1 security and portability hardening holds across gate, env, teardown, parser, grant, and push checks"
 }
 
 test_failed_claim_keeps_one_recorded_lease() {
@@ -891,3 +1090,4 @@ test_unpinned_gate_bundle_holds
 test_dropped_held_lane_releases_its_copy
 test_gate_changed_during_reservation_is_refused
 test_failed_claim_keeps_one_recorded_lease
+test_round1_security_and_portability_hardening
