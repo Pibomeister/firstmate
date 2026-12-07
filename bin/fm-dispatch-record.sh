@@ -400,7 +400,7 @@ ingest_page() {
       (.message.id | tostring) as $id |
       (.message.revision // 0 | tostring) as $rev |
       (.message.labels.origin // "" | tostring) as $ol |
-      (.message.labels.parked // "" | tostring) as $pl |
+      (if (.message.labels.parked // "" | tostring) == "1" then "1" else "" end) as $pl |
       if ($id | numeric | not) or ($rev | numeric | not)
           or ($ol != "" and ($ol | valid_id | not)) then
         ["MALFORMED",
