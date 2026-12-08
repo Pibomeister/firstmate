@@ -49,7 +49,9 @@ while :; do
     orca bot item list --bot "$BOT" --all --json --cursor "$cursor" > "$TMP_ROOT/list-page.json" 2>/dev/null \
       || fail "orca bot item list --bot <bot> --all --json --cursor failed"
   fi
-  jq -e '.ok == true and (.result.botId | type) == "string" and (.result.items | type) == "array"' \
+  jq -e '.ok == true and (.result.botId | type) == "string" and (.result.botId | length) > 0 \
+    and (.result.items | type) == "array" \
+    and (.result.nextCursor == null or ((.result.nextCursor | type) == "string" and (.result.nextCursor | length) > 0))' \
     "$TMP_ROOT/list-page.json" >/dev/null 2>&1 || fail "an Orca list page was not usable"
   page_bot=$(jq -r '.result.botId' "$TMP_ROOT/list-page.json")
   if [ -z "$bot_id" ]; then
