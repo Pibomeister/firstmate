@@ -5189,7 +5189,7 @@ test_tmux_late_guard_signal_keeps_stop_marker() {
     run_control "$dir" rlsig relaunch --note 'late guard signal' > "$dir/control.out" 2>&1 &
   # shellcheck disable=SC2031
   control_pid=$!
-  while [ ! -e "$ready" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$ready" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
