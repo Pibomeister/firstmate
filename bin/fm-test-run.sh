@@ -105,6 +105,36 @@
 #   against. Inspection modes execute nothing and stay available, and a run with
 #   no FM_TASK_ID set is unchanged.
 #
+# Machine-wide admission:
+#   A broad selection (--all, --family, --lane, --proven-isolated) that would
+#   execute at least one script waits in the machine-wide test line
+#   (bin/fm-test-queue.sh, which owns the line, its slots, and its load ceiling)
+#   before it runs: the runner re-executes itself as that queue's served
+#   command, labelled with its selection. A targeted selection (--changed or
+#   script paths) runs at once, so prompt validation never waits behind a broad
+#   suite. Inspection modes, refusals, and an empty selection never queue.
+#   A run that already holds a served ticket (FM_TEST_QUEUE_HELD) is admitted by
+#   the queue's own nesting rule, so wrapping this runner in
+#   `fm-test-queue.sh run --` stays correct and never takes a second ticket.
+#   Inside a served ticket the run uses at most 2 concurrent inner scripts:
+#   a larger automatic or explicit --jobs is lowered to 2 after the --jobs
+#   admission checks above have passed, and the timing artifact records the
+#   lowered count. A runner started by one of this runner's own scripts
+#   (FM_TEST_RUN_INNER, exported to every script it runs) leaves admission and
+#   that cap to the outer run.
+#   The served command names its interpreter as plain `bash`, so a run the
+#   queue offloads to another host finds that host's own Bash; the Bash 5
+#   re-exec above then applies there. A run given --json is never offloaded:
+#   it may still wait in the local line, but it always runs on this machine, so
+#   the timing artifact lands at the path the caller named.
+#   FM_TEST_RUN_QUEUE selects admission: auto (default) queues broad
+#   selections except on a GitHub Actions runner (GITHUB_ACTIONS=true), whose
+#   dedicated machine needs no shared line; off runs them at once. Any other
+#   value is a usage error. When admission applies but
+#   bin/fm-test-queue.sh is missing beside this runner, the run refuses instead
+#   of bypassing the line. A queued run exits with the queue's status: the
+#   suite's own, 125 when the queue cannot run it, or 128+N for a signal.
+#
 # Exit status is non-zero if any selected script exits non-zero, a configured
 # --fail-on-gate-skip token appears, the measured duration exceeds
 # --max-wall-ms, timing-artifact finalization fails, or a concurrent worker
@@ -211,7 +241,9 @@ now_ms() {
 RUN_STARTED_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 RUN_STARTED_MS=$(now_ms)
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+SELF="$ROOT/bin/$(basename "${BASH_SOURCE[0]}")"
+ORIG_ARGS=("$@")
 cd "$ROOT" || exit 1
 
 MODE=
@@ -232,6 +264,9 @@ FAIL_ON_GATE_SKIP=
 JOBS=1
 JOBS_EXPLICIT=0
 JOBS_MAX=8
+# Concurrent inner scripts allowed inside one served test-queue slot (header
+# "Machine-wide admission").
+SLOT_JOBS_MAX=2
 MAX_WALL_MS=
 PER_SCRIPT_TIMEOUT_SECS=0
 # Bound applied automatically on the automatic --changed path, derived from
@@ -248,7 +283,7 @@ CHANGED_DEFAULT_TIMEOUT_SECS=1500
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
-PORTABLE_SERIAL_SHARDS=27
+PORTABLE_SERIAL_SHARDS=29
 
 # Fixed balance estimate for a portable-serial script with no measurement.
 # Replace it with a measured hint when CI timing becomes available.
@@ -338,16 +373,16 @@ family_for_basename_var() {
     fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|\
     fm-classify-decision-key.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|fm-context-reading.test.sh|\
-    fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
-    fm-agent-kit-pin.test.sh|fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-forge-detect.test.sh|fm-grok-harness.test.sh|\
+    fm-cpu-helper.test.sh|fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
+    fm-agent-kit-pin.test.sh|fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-forge-detect.test.sh|fm-formal-fleet-lock.test.sh|fm-grok-harness.test.sh|\
     fm-fork-free-helpers.test.sh|\
     fm-harness-precedence.test.sh|fm-install-herdr.test.sh|\
     fm-kimi-harness.test.sh|fm-devin-harness.test.sh|fm-commandcode-harness.test.sh|fm-cortex-harness.test.sh|fm-muse-harness.test.sh|fm-rovo-harness.test.sh|fm-agy-harness.test.sh|fm-droid-harness.test.sh|fm-omp-harness.test.sh|fm-polytoken-harness.test.sh|fm-herdr-lab.test.sh|fm-herdr-owned-xdg.test.sh|fm-lint.test.sh|\
     fm-lint-workflows.test.sh|\
     fm-operational-input.test.sh|fm-pi-primary-types.test.sh|fm-read-repetition.test.sh|\
     fm-calm-claude-mod.test.sh|\
-    fm-harness-adapter-references.test.sh|fm-project-mode.test.sh|fm-park.test.sh|\
-    fm-send-popup-settle.test.sh|fm-send-settle.test.sh|\
+    fm-harness-adapter-references.test.sh|fm-project-mode.test.sh|fm-park.test.sh|fm-parser-properties.test.sh|\
+    fm-send-popup-settle.test.sh|fm-send-settle.test.sh|fm-state-verify.test.sh|\
     fm-subagent-pretool-check.test.sh|fm-pstack-verify-hook.test.sh|\
     fm-supervision-instructions.test.sh|fm-task-delivery.test.sh|\
     fm-timeout-lib.test.sh|fm-bash-compat.test.sh|fm-quiet-hours.test.sh|\
@@ -369,8 +404,9 @@ family_for_basename_var() {
     fm-wake-queue.test.sh|fm-wake-ledger.test.sh|fm-watch-arm.test.sh|fm-watch-checkpoint.test.sh|fm-watch-recovery-loop.test.sh|\
     fm-watch-inbox-meta.test.sh|fm-watch-open-decisions.test.sh|fm-watch-stale-backoff.test.sh|\
     fm-watch-triage.test.sh|fm-watch-triage-pause.test.sh|fm-watch-triage-wedge-defer.test.sh|fm-watch-triage-fork.test.sh|fm-task-inbox.test.sh|fm-watch-inbox-recovery.test.sh|\
-    fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-watch-wedge-cap.test.sh|\
-    fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh)
+    fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-pr-behind.test.sh|fm-watch-wedge-cap.test.sh|\
+    fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh|\
+    fm-watch-dispatch-record.test.sh)
       REPLY_FAMILY=watcher-wake-lock
       ;;
     fm-afk-inject-herdr-e2e.test.sh|fm-afk-launch.test.sh|fm-backend-autodetect-smoke.test.sh|\
@@ -406,6 +442,7 @@ family_for_basename_var() {
       ;;
     fm-afk-pi-herdr-return-e2e.test.sh|\
     fm-bearings-board-lavish-live-e2e.test.sh|\
+    fm-orca-board-live-e2e.test.sh|\
     fm-claude-stop-autoarm-live-e2e.test.sh|\
     fm-cmux-claude-composer-live-e2e.test.sh|\
     fm-composer-matrix-live-e2e.test.sh|\
@@ -447,7 +484,8 @@ family_for_basename_var() {
     fm-warm-compact-herdr-live-e2e.test.sh|\
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
     fm-watchdog-live.test.sh|fm-usage-limit-pane-live.test.sh|\
-    fm-merge-review-live.test.sh|fm-failover-live-e2e.test.sh)
+    fm-merge-review-live.test.sh|fm-failover-live-e2e.test.sh|\
+    fm-permission-route-live-e2e.test.sh)
       REPLY_FAMILY=live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
@@ -461,13 +499,17 @@ family_for_basename_var() {
     fm-trace-context-spawn.test.sh|fm-spawn-worktree-settle.test.sh|\
     fm-spawn-compact-adviser-disable.test.sh|\
     fm-spawn-compact-adviser-disable-remote.test.sh|fm-codex-shell-env.test.sh|\
-    fm-project-capacity.test.sh|\
+    fm-project-capacity.test.sh|fm-lane-preflight.test.sh|fm-bug-bot-handoff.test.sh|\
     fm-teardown-endpoint-safety.test.sh)
       REPLY_FAMILY=backend-dispatch
       ;;
     fm-check-unregister.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
     fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
-    fm-merge-review.test.sh|fm-review-diff.test.sh|fm-teardown.test.sh|fm-x-mode.test.sh)
+    fm-rsi-conflicts.test.sh|fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
+    fm-task-records.test.sh|\
+    fm-merge-gate.test.sh|fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
+    fm-closeout.test.sh|fm-task-reap.test.sh|\
+    fm-x-mode.test.sh)
       REPLY_FAMILY=pr-forge
       ;;
     fm-afk-contract.test.sh|fm-afk-inject-e2e.test.sh|fm-afk-return.test.sh|fm-auto-away.test.sh|\
@@ -477,7 +519,7 @@ family_for_basename_var() {
       REPLY_FAMILY=afk
       ;;
     fm-bearings-board-render.test.sh|fm-bearings-snapshot.test.sh|fm-contributions.test.sh|\
-    fm-fleet-snapshot-view.test.sh|fm-home-summary-refresh.test.sh)
+    fm-fleet-snapshot-view.test.sh|fm-home-summary-refresh.test.sh|fm-refresh-singleflight.test.sh)
       REPLY_FAMILY=snapshot-bearings
       ;;
     fm-backend-cmux.test.sh|fm-backend-cmux-smoke.test.sh)
@@ -492,7 +534,7 @@ family_for_basename_var() {
     fm-backend-zellij.test.sh|fm-backend-zellij-smoke.test.sh)
       REPLY_FAMILY=zellij
       ;;
-    fm-backend-orca.test.sh|fm-orca-cli-cache.test.sh|fm-terminal-reap.test.sh)
+    fm-backend-orca.test.sh|fm-orca-buffer-cap.test.sh|fm-orca-cli-cache.test.sh|fm-terminal-reap.test.sh)
       REPLY_FAMILY=orca
       ;;
     fm-backend-tern.test.sh|fm-backend-tern-smoke.test.sh)
@@ -507,17 +549,19 @@ family_for_basename_var() {
     fm-claude-stop-autoarm.test.sh|fm-cursor-harness.test.sh|\
     fm-dispatch-resolve.test.sh|\
     fm-extension-binding.test.sh|fm-gitignore-config.test.sh|fm-health-verdict.test.sh|\
+    fm-host-audit.test.sh|fm-host-cleanup.test.sh|fm-host-ledger.test.sh|\
     fm-no-mistakes-required.test.sh|fm-peek-remote.test.sh|\
     fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-factory.test.sh|fm-procevent-no-mistakes.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
     fm-escalate.test.sh|fm-escalation-class-map.test.sh|\
     fm-incident-ledger.test.sh|fm-layer-chain.test.sh|fm-live-gate.test.sh|\
-    fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-choose.test.sh|\
+    fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-alloc.test.sh|fm-quota-choose.test.sh|\
     fm-remote-entrypoint.test.sh|fm-remote-secondmate-parent-binding.test.sh|\
     fm-send-remote-delivery.test.sh|fm-soak-record.test.sh|fm-spawn-pool-base-freshen.test.sh|\
     fm-test-fixture-cleanup.test.sh|fm-test-fixtures.test.sh|\
     fm-voice-relay.test.sh|fm-wake-drain-open-decisions-cursor.test.sh|\
-    fm-wake-drain-open-decisions.test.sh|fm-wake-drain-outcome-backstop.test.sh)
+    fm-wake-drain-open-decisions.test.sh|fm-wake-drain-outcome-backstop.test.sh|fm-wake-drain-latency.test.sh|\
+    fm-dispatch-record.test.sh)
       REPLY_FAMILY=standalone
       ;;
     *)
@@ -826,6 +870,7 @@ tests/fm-backlog-handoff.test.sh 69985
 tests/fm-backlog-read-bound.test.sh 25674
 tests/fm-bash-compat.test.sh 1094
 tests/fm-bearings-board-lavish-live-e2e.test.sh 77
+tests/fm-orca-board-live-e2e.test.sh 60
 tests/fm-bearings-board-render.test.sh 19733
 tests/fm-bearings-board.test.sh 48250
 tests/fm-bearings-snapshot.test.sh 226520
@@ -852,6 +897,7 @@ tests/fm-classify-decision-key.test.sh 4835
 tests/fm-claude-stop-autoarm-live-e2e.test.sh 68
 tests/fm-claude-stop-autoarm.test.sh 61708
 tests/fm-claude-trust.test.sh 20790
+tests/fm-closeout.test.sh 120000
 tests/fm-cmux-claude-composer-live-e2e.test.sh 84
 tests/fm-codex-catalog-live-e2e.test.sh 55
 tests/fm-codex-continuity-live-e2e.test.sh 82
@@ -867,6 +913,7 @@ tests/fm-control-relaunch.test.sh 299339
 tests/fm-control.test.sh 102498
 tests/fm-cortex-harness.test.sh 10154
 tests/fm-cortex-signals-live-e2e.test.sh 56
+tests/fm-cpu-helper.test.sh 1500
 tests/fm-cursor-harness.test.sh 30092
 tests/fm-cursor-primary-live-e2e.test.sh 53
 tests/fm-cursor-primary.test.sh 102575
@@ -888,6 +935,7 @@ tests/fm-fleet-snapshot-contribution-input.test.sh 508
 tests/fm-fleet-snapshot-view.test.sh 30073
 tests/fm-fleet-sync.test.sh 40304
 tests/fm-forge-detect.test.sh 271
+tests/fm-formal-fleet-lock.test.sh 1000
 tests/fm-fork-free-helpers.test.sh 920
 tests/fm-gate-refuse.test.sh 15587
 tests/fm-gemini-harness.test.sh 1167
@@ -915,6 +963,9 @@ tests/fm-herdr-session-cleanup.test.sh 10131
 tests/fm-herdr-submit-confirm-live-e2e.test.sh 84
 tests/fm-herdr-version-floor-live-e2e.test.sh 74
 tests/fm-home-summary-refresh.test.sh 48737
+tests/fm-host-audit.test.sh 204035
+tests/fm-host-cleanup.test.sh 2500
+tests/fm-host-ledger.test.sh 2500
 tests/fm-host-mirror-live-e2e.test.sh 70
 tests/fm-host-mirror.test.sh 14895
 tests/fm-hung-ladder.test.sh 45000
@@ -933,11 +984,12 @@ tests/fm-load-relief.test.sh 12302
 tests/fm-mail-check.test.sh 8048
 tests/fm-mail.test.sh 11504
 tests/fm-memory-guard.test.sh 12464
+tests/fm-merge-gate.test.sh 45000
 tests/fm-merge-local.test.sh 8251
 tests/fm-merge-review-live.test.sh 60
 tests/fm-merge-review.test.sh 8500
 tests/fm-monitor-watchdog-manager.test.sh 336
-tests/fm-monitor-watchdog.test.sh 56986
+tests/fm-monitor-watchdog.test.sh 302047
 tests/fm-muse-harness.test.sh 58029
 tests/fm-muse-signals-live-e2e.test.sh 50
 tests/fm-nm-test-contract.test.sh 2593
@@ -948,13 +1000,17 @@ tests/fm-on.test.sh 18771
 tests/fm-opencode-abs-cwd-rail-live-e2e.test.sh 55
 tests/fm-opencode-primary-live-e2e.test.sh 69
 tests/fm-operational-input.test.sh 2856
+tests/fm-orca-buffer-cap.test.sh 26000
 tests/fm-orca-cli-cache.test.sh 32339
-tests/fm-order.test.sh 12265
+tests/fm-order.test.sh 11861
 tests/fm-parent-channel-scan-exclusion.test.sh 4265
 tests/fm-park.test.sh 2189
+tests/fm-parser-properties.test.sh 3000
 tests/fm-peek-remote.test.sh 1093
 tests/fm-pending-reply.test.sh 65326
 tests/fm-permission-prompt.test.sh 160717
+tests/fm-permission-route-live-e2e.test.sh 60
+tests/fm-permission-route.test.sh 23332
 tests/fm-pi-branch-extension.test.sh 117091
 tests/fm-pi-branch-live-e2e.test.sh 83
 tests/fm-pi-branch-responsiveness-live-e2e.test.sh 13146
@@ -973,6 +1029,9 @@ tests/fm-pr-resync.test.sh 24602
 tests/fm-pr-reviewers.test.sh 252
 tests/fm-pr-state-live-e2e.test.sh 82
 tests/fm-pr-state.test.sh 934
+tests/fm-rsi-conflicts.test.sh 4223
+tests/fm-rsi-instrument.test.sh 27571
+tests/fm-rsi-measure.test.sh 1693
 tests/fm-procevent-extension-errors.test.sh 102406
 tests/fm-procevent-no-mistakes.test.sh 11554
 tests/fm-procevent-quota.test.sh 20181
@@ -983,6 +1042,7 @@ tests/fm-project-mode.test.sh 651
 tests/fm-project-origin.test.sh 220
 tests/fm-pstack-verify-hook.test.sh 12000
 tests/fm-public-followup.test.sh 465889
+tests/fm-quota-alloc.test.sh 9597
 tests/fm-quota-array-dispatch-live-e2e.test.sh 52
 tests/fm-quota-choose.test.sh 4619
 tests/fm-read-repetition-live.test.sh 1185
@@ -1007,6 +1067,7 @@ tests/fm-remote-secondmate-relaunch.test.sh 1037
 tests/fm-remote-secondmate-trace-context.test.sh 157409
 tests/fm-remote-transport-lanes.test.sh 77333
 tests/fm-reset-audit.test.sh 45000
+tests/fm-resume-doorbell.test.sh 6000
 tests/fm-review-check.test.sh 1931
 tests/fm-rovo-harness.test.sh 20426
 tests/fm-rovo-signals-live-e2e.test.sh 73
@@ -1020,6 +1081,7 @@ tests/fm-secondmate-restart.test.sh 79643
 tests/fm-secondmate-safety.test.sh 93702
 tests/fm-secondmate-sync.test.sh 57570
 tests/fm-self-heal-issue.test.sh 2087
+tests/fm-self-land.test.sh 20000
 tests/fm-self-repo-role.test.sh 8373
 tests/fm-send-agy-confirm.test.sh 6831
 tests/fm-send-inbox-doorbell-live-e2e.test.sh 91
@@ -1044,11 +1106,12 @@ tests/fm-spawn-external-review.test.sh 7577
 tests/fm-spawn-manual-pr-text.test.sh 8535
 tests/fm-spawn-orca-worktree.test.sh 138694
 tests/fm-spawn-pool-base-freshen.test.sh 194296
-tests/fm-spawn-worktree-settle.test.sh 12770
+tests/fm-spawn-worktree-settle.test.sh 62447
 tests/fm-startup-growth-check.test.sh 6543
 tests/fm-startup-memory-budget.test.sh 10536
 tests/fm-startup-network.test.sh 79596
 tests/fm-stat-shadowing.test.sh 58
+tests/fm-state-verify.test.sh 3000
 tests/fm-stow-cascade.test.sh 3412
 tests/fm-subagent-pretool-check.test.sh 1761
 tests/fm-successor-endpoint.test.sh 19227
@@ -1067,8 +1130,10 @@ tests/fm-tangle-guard.test.sh 14296
 tests/fm-task-budget-live-e2e.test.sh 54
 tests/fm-task-budget.test.sh 43903
 tests/fm-task-delivery.test.sh 79979
+tests/fm-task-reap.test.sh 31500
 tests/fm-task-inbox-codex-busy-live-e2e.test.sh 54
 tests/fm-task-inbox.test.sh 142283
+tests/fm-task-records.test.sh 599
 tests/fm-tasks-axi.test.sh 3140
 tests/fm-teardown-endpoint-safety.test.sh 59363
 tests/fm-teardown.test.sh 374320
@@ -1097,7 +1162,7 @@ tests/fm-wake-drain-outcome-backstop.test.sh 50922
 tests/fm-wake-drain-unread-status.test.sh 29469
 tests/fm-wake-queue.test.sh 211009
 tests/fm-warm-compact-herdr-live-e2e.test.sh 56
-tests/fm-warm-compact.test.sh 448
+tests/fm-warm-compact.test.sh 6200
 tests/fm-watch-arm.test.sh 389394
 tests/fm-watch-checkpoint.test.sh 525605
 tests/fm-watch-inbox-meta.test.sh 468
@@ -1168,9 +1233,34 @@ tests/fm-stop-policy-live-e2e.test.sh 60
 tests/fm-stop-policy.test.sh 36274
 tests/fm-stall-ledger.test.sh 20000
 tests/fm-wake-ledger.test.sh 25000
-tests/fm-afk-preallow.test.sh 2487700
+tests/fm-afk-preallow.test.sh 20000
 tests/fm-tmux-relaunch-input.test.sh 8356
-tests/fm-unpushed-reconcile.test.sh 1043032
+tests/fm-unpushed-reconcile.test.sh 150000
+tests/fm-agent-pgrp.test.sh 5000
+tests/fm-board.test.sh 5000
+tests/fm-bug-bot-handoff.test.sh 15000
+tests/fm-delegated.test.sh 160000
+tests/fm-dispatch-record.test.sh 44781
+tests/fm-watch-dispatch-record.test.sh 41145
+tests/fm-orca-board.test.sh 5000
+tests/fm-enumeration-completeness.test.sh 5000
+tests/fm-failover-live-e2e.test.sh 5000
+tests/fm-failover-relaunch.test.sh 30000
+tests/fm-failover.test.sh 295000
+tests/fm-fmd.test.sh 5000
+tests/fm-goal-digest.test.sh 45000
+tests/fm-handoff-close.test.sh 30000
+tests/fm-handoff-prompt-cap.test.sh 5000
+tests/fm-lane-preflight.test.sh 121903
+tests/fm-load-throttle.test.sh 80000
+tests/fm-orca-watchdog.test.sh 130000
+tests/fm-procevent-board.test.sh 15000
+tests/fm-pr-behind.test.sh 15000
+tests/fm-refresh-singleflight.test.sh 40000
+tests/fm-stall-watch.test.sh 125000
+tests/fm-task-inbox-receipts.test.sh 15000
+tests/fm-unblock.test.sh 10000
+tests/fm-wake-drain-latency.test.sh 10000
 EOF
 }
 
@@ -1793,9 +1883,9 @@ families_for_changed_path() {
       printf '%s\n' backend-dispatch
       printf '%s\n' "__script__:fm-backend-hc-liveness-live-e2e.test.sh"
       ;;
-    bin/fm-install-hc.sh|bin/fm-hc-ci-cleanup.sh)
+    bin/fm-install-hc.sh)
       printf '%s\n' pure-contract-unit
-      # Pin or cleanup changes also select the hc family so the real lane's
+      # Pin changes also select the hc family so the real lane's
       # coverage re-runs, mirroring the real-herdr-gated arm above.
       printf '%s\n' hc
       ;;
@@ -1841,9 +1931,19 @@ families_for_changed_path() {
     bin/fm-captain-nudge.sh|bin/fm-captain-nudge-lib.sh)
       printf '%s\n' '__script__:fm-captain-nudge.test.sh'
       ;;
+    bin/fm-permission-route.sh)
+      # The route answers a prompt the vendor raises: the portable suite pins
+      # its verdicts, the wiring suite drives the hooks the spawn generates, and
+      # the live guard asks the installed Claude Code.
+      printf '%s\n' "__script__:fm-permission-route.test.sh"
+      printf '%s\n' "__script__:fm-permission-prompt.test.sh"
+      printf '%s\n' "__script__:fm-busy-adapter-wiring.test.sh"
+      printf '%s\n' "__script__:fm-permission-route-live-e2e.test.sh"
+      ;;
     bin/fm-watchdog.sh|bin/fm-watchdog-lib.sh|bin/fm-permission-prompt.sh)
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-permission-prompt.test.sh"
+      printf '%s\n' "__script__:fm-permission-route.test.sh"
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
       printf '%s\n' "__script__:fm-watchdog.test.sh"
       printf '%s\n' "__script__:fm-watchdog-herdr-path.test.sh"
@@ -1856,6 +1956,7 @@ families_for_changed_path() {
     bin/fm-watch*|bin/fm-classify-lib.sh)
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
+      printf '%s\n' "__script__:fm-parser-properties.test.sh"
       ;;
     bin/fm-wake*|bin/fm-inactive-reconcile.sh|\
     bin/fm-daemon*|bin/fm-turnend-guard*|bin/fm-guard.sh)
@@ -1889,6 +1990,7 @@ families_for_changed_path() {
       ;;
     bin/fm-blip-retry-lib.sh)
       printf '%s\n' "__script__:fm-blip-retry.test.sh"
+      printf '%s\n' "__script__:fm-orca-buffer-cap.test.sh"
       ;;
     bin/fm-on.sh)
       printf '%s\n' secondmate
@@ -1924,6 +2026,9 @@ families_for_changed_path() {
     bin/fm-procevent-factory.sh)
       printf '%s\n' "__script__:fm-procevent-factory.test.sh"
       ;;
+    bin/fm-quota-alloc.sh)
+      printf '%s\n' "__script__:fm-quota-alloc.test.sh"
+      ;;
     bin/fm-quota-choose.sh|bin/fm-claude-seed.manifest)
       printf '%s\n' "__script__:fm-quota-choose.test.sh"
       printf '%s\n' "__script__:fm-control-relaunch.test.sh"
@@ -1937,6 +2042,12 @@ families_for_changed_path() {
       ;;
     bin/fm-dispatch-resolve.sh)
       printf '%s\n' "__script__:fm-dispatch-resolve.test.sh"
+      ;;
+    bin/fm-lane-preflight-lib.sh)
+      printf '%s\n' "__script__:fm-lane-preflight.test.sh"
+      ;;
+    bin/fm-bug-bot-handoff.py)
+      printf '%s\n' "__script__:fm-bug-bot-handoff.test.sh"
       ;;
     bin/fm-capacity.sh)
       printf '%s\n' "__script__:fm-capacity.test.sh"
@@ -2006,12 +2117,12 @@ families_for_changed_path() {
       printf '%s\n' __script__:fm-pi-primary-types.test.sh
       printf '%s\n' live-harness-optin
       ;;
-    .cursor/agent-kit.md|.cursor/bin/ak|.cursor/bin/ak-gate.mjs|bin/fm-agent-kit-pin.sh)
+    .cursor/agent-kit.md|.cursor/catalog.yaml|.cursor/bin/ak|.cursor/bin/ak.js|.cursor/bin/ak-gate.mjs|bin/fm-agent-kit-pin.sh)
       printf '%s\n' "__script__:fm-agent-kit-pin.test.sh"
       ;;
     .cursor/skills/*|.cursor/agents/*|.cursor/rules/*|.cursor/roles/*|\
     .cursor/references/*|.cursor/schemas/*|.cursor/templates/*|\
-    .cursor/licenses/*|.cursor/catalog.yaml)
+    .cursor/licenses/*)
       # Vendored overlay content has no Firstmate behavior test of its own.
       # Any other .cursor path falls through to the reference-scan catch-all.
       ;;
@@ -2057,26 +2168,41 @@ families_for_changed_path() {
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-procevent-quota.test.sh"
       ;;
+    bin/fm-closeout.sh)
+      printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
+    bin/fm-task-reap.sh)
+      printf '%s\n' "__script__:fm-task-reap.test.sh"
+      printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
     bin/fm-teardown.sh)
       printf '%s\n' pr-forge
+      printf '%s\n' "__script__:fm-closeout.test.sh"
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
       ;;
     bin/fm-merge-review.sh)
       printf '%s\n' pr-forge
       printf '%s\n' "__script__:fm-merge-review-live.test.sh"
       ;;
-    bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|\
+    bin/fm-pr-behind.sh)
+      printf '%s\n' "__script__:fm-pr-behind.test.sh"
+      ;;
+    bin/fm-pr-*|bin/fm-merge-gate*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|bin/fm-self-land.sh|\
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)
       printf '%s\n' pr-forge
       ;;
-    bin/fm-nm-run-lib.sh)
-      # Shared no-mistakes run-attribution primitives, sourced by
-      # bin/fm-crew-state.sh (pure-contract-unit), bin/fm-teardown.sh's
-      # pre-teardown run abort (pr-forge), and bin/fm-rex-marks.sh's
-      # validation progress (rex).
+    bin/fm-nm-run-lib.sh|bin/fm-nm-snapshot.py)
+      # Shared no-mistakes run-attribution primitives and read-only SQLite
+      # snapshot helper, used by bin/fm-crew-state.sh (pure-contract-unit),
+      # bin/fm-fleet-snapshot.sh (snapshot-bearings), bin/fm-heartbeat.sh,
+      # bin/fm-ready-pr-discovery.sh, bin/fm-teardown.sh's pre-teardown run
+      # abort (pr-forge), and bin/fm-rex-marks.sh's validation progress (rex).
       printf '%s\n' pure-contract-unit
+      printf '%s\n' snapshot-bearings
       printf '%s\n' pr-forge
       printf '%s\n' rex
+      printf '%s\n' "__script__:fm-heartbeat.test.sh"
+      printf '%s\n' "__script__:fm-ready-pr-discovery.test.sh"
       ;;
     bin/fm-control-lib.sh)
       printf '%s\n' backend-dispatch
@@ -2112,9 +2238,23 @@ families_for_changed_path() {
       printf '%s\n' watcher-wake-lock
       printf '%s\n' live-harness-optin
       ;;
+    bin/fm-cpu-helper.py)
+      printf '%s\n' pure-contract-unit
+      printf '%s\n' snapshot-bearings
+      printf '%s\n' "__script__:fm-heartbeat.test.sh"
+      ;;
     bin/fm-bearings-snapshot.sh|bin/fm-fleet-snapshot.sh|bin/fm-fleet-view.sh|bin/fm-contributions.sh|bin/fm-contributions.jq|\
     bin/fm-home-summary-refresh.sh)
       printf '%s\n' snapshot-bearings
+      ;;
+    bin/fm-host-audit.sh)
+      printf '%s\n' "__script__:fm-host-audit.test.sh"
+      ;;
+    bin/fm-host-cleanup.sh)
+      printf '%s\n' "__script__:fm-host-cleanup.test.sh"
+      ;;
+    bin/fm-host-ledger.sh)
+      printf '%s\n' "__script__:fm-host-ledger.test.sh"
       ;;
     bin/fm-ci-select.sh)
       printf '%s\n' "__script__:fm-ci-select.test.sh"
@@ -2129,8 +2269,8 @@ families_for_changed_path() {
     bin/fm-lint.sh|bin/fm-lint-workflows.sh|bin/fm-install-shellcheck.sh|\
     bin/fm-install-actionlint.sh|\
     bin/fm-brief.sh|bin/fm-ensure-agents-md.sh|bin/fm-crew-state.sh|\
-    bin/fm-captain-hold.sh|bin/fm-hold-reason-lib.sh|bin/fm-decision-hold.sh|bin/fm-supervision*|bin/fm-transition-lib.sh|\
-    bin/fm-tmux-lib.sh|bin/fm-marker-lib.sh|bin/fm-operational-input.sh|bin/fm-tasks-axi-lib.sh|\
+    bin/fm-captain-hold.sh|bin/fm-hold-reason-lib.sh|bin/fm-supervision*|bin/fm-transition-lib.sh|\
+    bin/fm-tmux-lib.sh|bin/fm-operational-input.sh|bin/fm-tasks-axi-lib.sh|\
     bin/fm-vendor-auth-probe.sh|\
     bin/fm-primary-scope-lib.sh|bin/fm-project-mode.sh|bin/fm-forge-detect.sh|bin/fm-promote.sh|bin/fm-park.sh|\
     bin/fm-ff-lib.sh|bin/fm-gotmp*|bin/*pretool*)
@@ -2212,6 +2352,12 @@ families_for_changed_path() {
       ;;
     tests/*)
       printf '%s\n' "__unmapped__:$path"
+      ;;
+    tools/formal/*|docs/formal/*)
+      printf '%s\n' "__script__:fm-formal-fleet-lock.test.sh"
+      ;;
+    tools/replay/*|docs/rfc/captain-session-replay.md)
+      printf '%s\n' "__script__:fm-state-verify.test.sh"
       ;;
     README.md|LICENSE|assets/*|docs/*|.gitignore)
       ;;
@@ -2633,6 +2779,12 @@ case "$PER_SCRIPT_TIMEOUT_SECS" in
   ''|*[!0-9]*) die "--per-script-timeout-secs requires a whole number of seconds (0 disables)" ;;
 esac
 
+case "${FM_TEST_RUN_QUEUE:-auto}" in
+  auto) if [ "${GITHUB_ACTIONS:-}" = true ]; then QUEUE_ADMISSION=0; else QUEUE_ADMISSION=1; fi ;;
+  off) QUEUE_ADMISSION=0 ;;
+  *) die "FM_TEST_RUN_QUEUE must be auto or off (got '${FM_TEST_RUN_QUEUE}')" ;;
+esac
+
 # Refuse before any suite is selected or run. The inspection modes execute
 # nothing: --list-families, --list-concurrent-safe-families, --list-lanes,
 # --check-coverage, --concurrent-safe-family-jobs-max and --aggregate-json have
@@ -2798,6 +2950,36 @@ if [ "$JOBS" -gt 1 ] && [ "$AUTO_CONCURRENCY" -eq 0 ]; then
     fi
   done
 fi
+
+# Machine-wide admission and the per-slot inner-script cap (header "Machine-wide
+# admission"). Placed after every refusal and the empty-selection exit, so only
+# a run that will execute scripts ever takes a ticket.
+if [ "${FM_TEST_RUN_ADMITTED:-}" = 1 ]; then
+  unset FM_TEST_RUN_ADMITTED
+  [ -f "${FM_TEST_QUEUE_HELD:-}" ] \
+    || die "queue admission returned without a served ticket (FM_TEST_QUEUE_HELD is empty or missing)"
+elif [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ "$QUEUE_ADMISSION" -eq 1 ]; then
+  case "$MODE" in
+    all|family|lane|proven-isolated)
+      queue_bin="$ROOT/bin/fm-test-queue.sh"
+      [ -f "$queue_bin" ] && [ -r "$queue_bin" ] \
+        || die "broad selection $SELECTION_DESC needs the machine-wide test queue, but $queue_bin is missing; set FM_TEST_RUN_QUEUE=off only on a dedicated machine"
+      export FM_TEST_RUN_ADMITTED=1
+      [ -z "$JSON_PATH" ] || export FM_TEST_QUEUE_REMOTE_DISABLE=1
+      exec "$BASH" "$queue_bin" run --label "fm-test-run $SELECTION_DESC" -- \
+        bash "$SELF" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+      ;;
+  esac
+fi
+if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
+  && [ "$JOBS" -gt "$SLOT_JOBS_MAX" ]; then
+  log "inside a served test-queue ticket: lowering --jobs $JOBS to $SLOT_JOBS_MAX inner scripts per slot"
+  case "$SELECTION_DESC" in
+    *";jobs=$JOBS") SELECTION_DESC="${SELECTION_DESC%;jobs="$JOBS"};jobs=$SLOT_JOBS_MAX" ;;
+  esac
+  JOBS=$SLOT_JOBS_MAX
+fi
+export FM_TEST_RUN_INNER=1
 
 # Split the run into proven concurrent phases and an unproven remainder.
 # Individually proven scripts share one phase. Scripts admitted only by a family

@@ -231,12 +231,15 @@ test_check_wrong_scope_and_remote_presence_do_not_authorize() {
 # matches every clone. The code root is a fixture, independent of this
 # checkout's own remotes.
 test_check_equivalent_remote_spellings_are_one_repo() {
-  local root clone url user_home maint_home out rc n=0
+  local root clone local_clone url user_home maint_home out rc n=0
   root=$(make_lineage_root spelling-root https://github.com/kunchenguid/firstmate)
   user_home=$(make_role_home spelling-user)
   maint_home=$(make_role_home spelling-maint 'maintainer github.com/kunchenguid/firstmate')
   for url in https://github.com/kunchenguid/firstmate.git/ \
     https://github.com/kunchenguid/firstmate/ \
+    https://github.com:443/kunchenguid/firstmate.git \
+    https://github.com:8443/kunchenguid/firstmate.git \
+    ssh://git@github.com:22/kunchenguid/firstmate.git \
     git@github.com:kunchenguid/firstmate.git/; do
     n=$((n + 1))
     clone=$(clone_with_origin "$root" "spelling-clone-$n" "$url")
@@ -244,6 +247,11 @@ test_check_equivalent_remote_spellings_are_one_repo() {
     expect_code 1 "$rc" "a clone of $url must be gated as firstmate (got: $out)"
     out=$(check_as "$root" "$maint_home" "$clone"); rc=$?
     expect_code 0 "$rc" "the maintainer scope must cover a clone of $url (got: $out)"
+    out=$(check_as "$root" "$user_home" "$clone" upstream-consent github.com/kunchenguid/firstmate); rc=$?
+    expect_code 0 "$rc" "task consent must cover a clone of $url (got: $out)"
+    local_clone=$(clone_with_origin "$root" "spelling-local-$n" "$clone")
+    out=$(check_as "$root" "$maint_home" "$local_clone"); rc=$?
+    expect_code 0 "$rc" "the maintainer scope must cover a local origin resolving to $url (got: $out)"
   done
   pass "fm-role.sh check: equivalent remote spellings resolve to one publication target"
 }

@@ -42,6 +42,8 @@
 # with it the completion links, so a process killed between the two halves would
 # leave nothing to reconstruct the close from. It writes
 # `state/<id>.backlog-close` first, and removes it once the close lands.
+# Replay leaves the task record in place until the marker records successful
+# physical cleanup; a missing proof on an older marker also requires retry.
 # The writer and replay share one complete-record validator, so teardown never
 # publishes or acts on a close replay would reject. The validator pins the data
 # path to this home's configured root before any recovery mutation, then re-runs
@@ -76,6 +78,15 @@ FM_BACKLOG_ROW_PRIORITY=
 # retained_incomplete | answered | stale | noop.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_BACKLOG_CLOSE_REPLAY_RESULT=
+# Pass-scoped sweep cache populated only by callers inside a validated sweep.
+# Always initialized empty at source time so ambient env vars cannot bypass
+# fm_backlog_source_present.
+# shellcheck disable=SC2034 # Set by callers (fm-bootstrap.sh) and read in fm_backlog_row_probe.
+FM_BACKLOG_SWEEP_DATA=
+# shellcheck disable=SC2034
+FM_BACKLOG_SWEEP_ROOT=
+# shellcheck disable=SC2034
+FM_BACKLOG_SWEEP_FILE=
 
 # Bounded execution is fm-timeout-lib.sh's alone; source it rather than
 # re-deriving a deadline here. It is stateless, so the memoisation reason this
@@ -126,10 +137,29 @@ fm_backlog_directory_present() {
   fi
 }
 
+# Fast pure-Bash locale-independent control-byte check (bytes 0x00..0x1f and 0x7f).
+# Under LC_ALL=C, [[:cntrl:]] matches exactly 0x00..0x1f and 0x7f across macOS
+# Bash 3.2 and Linux Bash 5.x without spawning perl or awk.
+_fm_backlog_control_bytes_ok() {  # <allow-newline: 0|1> <string>
+  local allow_newline=$1 val=$2 saved_lc=${LC_ALL-} had_lc=0
+  [ "${LC_ALL+x}" = x ] && had_lc=1
+  LC_ALL=C
+  if [ "$allow_newline" = 1 ]; then
+    val=${val//$'\n'/}
+  fi
+  case "$val" in
+    *[[:cntrl:]]*)
+      if [ "$had_lc" = 1 ]; then LC_ALL=$saved_lc; else unset LC_ALL; fi
+      return 1
+      ;;
+  esac
+  if [ "$had_lc" = 1 ]; then LC_ALL=$saved_lc; else unset LC_ALL; fi
+  return 0
+}
+
 fm_backlog_data_absolute() {
-  local data=$1 raw_bytes check
-  raw_bytes=$(fm_backlog_bytes_of_string "$data") || return 1
-  if ! fm_backlog_control_bytes_valid 0 "$raw_bytes"; then
+  local data=$1 check
+  if ! _fm_backlog_control_bytes_ok 0 "$data"; then
     printf 'error: data directory contains an invalid control byte\n' >&2
     return 2
   fi
@@ -241,9 +271,22 @@ fm_backlog_config_present() {  # <root> <authorized-root>
 # backlog's regular-file requirement is adapter-specific: another adapter keeps
 # its rows in its own workspace and need not carry <data>/backlog.md at all.
 fm_backlog_source_present() {  # <data-dir> <authorized-data-dir> [root authorized-root]
-  local data=$1 authorized_data=$2 root=${3:-} authorized_root=${4:-} file backend
+  local data=$1 authorized_data=$2 root=${3:-} authorized_root=${4:-} file backend fast_abs=0
+  case "$data" in
+    ''|*/|*/..|*/../*|*/.|*/./*|*[[:cntrl:]]*) fast_abs=0 ;;
+    /*)
+      if [ ! -L "$data" ] && [ -d "$data" ]; then
+        fast_abs=1
+      fi
+      ;;
+  esac
   if [ -z "$root" ]; then
-    root=$(fm_backlog_root "$data") || return 1
+    if [ "$fast_abs" -eq 1 ]; then
+      root=${data%/*}
+      [ -n "$root" ] || root=/
+    else
+      root=$(fm_backlog_root "$data") || return 1
+    fi
     authorized_root=$(fm_backlog_authorized_root "$authorized_data")
   fi
   if [ -z "$authorized_root" ]; then
@@ -254,7 +297,14 @@ fm_backlog_source_present() {  # <data-dir> <authorized-data-dir> [root authoriz
     FM_BACKLOG_TRANSITION_ERROR=$backend
     return 2
   }
-  file=$(fm_backlog_file "$data") || return 1
+  if [ "$fast_abs" -eq 1 ]; then
+    file="${data}/backlog.md"
+  else
+    file=$(fm_backlog_file "$data") || return 1
+  fi
+  FM_BACKLOG_LAST_ROOT=$root
+  FM_BACKLOG_LAST_BACKEND=$backend
+  FM_BACKLOG_LAST_FILE=$file
   if [ "$backend" = markdown ]; then
     fm_backlog_record_present "$file" "backlog file" "$authorized_data"
     return $?
@@ -277,14 +327,24 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
   FM_BACKLOG_AXI_FILE=
   local data root backend
   data=$(fm_backlog_data_absolute "$1") || return $?
-  root=$(fm_backlog_root "$data") || return $?
+  case "$data" in
+    /*)
+      root=${data%/*}
+      [ -n "$root" ] || root=/
+      ;;
+    *) root=$(fm_backlog_root "$data") || return $? ;;
+  esac
   backend=$(fm_tasks_axi_backend "$root" 2>&1) || {
     FM_BACKLOG_TRANSITION_ERROR=$backend
     return 2
   }
   FM_BACKLOG_AXI_ROOT=$root
   if [ "$backend" = markdown ]; then
-    FM_BACKLOG_AXI_FILE=$(fm_backlog_file "$data") || return 1
+    if [ "$data" = / ]; then
+      FM_BACKLOG_AXI_FILE=/backlog.md
+    else
+      FM_BACKLOG_AXI_FILE="${data%/}/backlog.md"
+    fi
   fi
 }
 
@@ -373,41 +433,41 @@ fm_tasks_axi() {
 # callers that capture its status set it. The latch is deliberately
 # process-wide because these scripts are short-lived and a backend that wedged
 # once will wedge again within the same run.
-fm_backlog_row_show() {  # <resolved-data-dir> <id> [flag...]
-  local data=$1 id=$2 out status addressing_status secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
-  shift 2
-  # Enforce fm-timeout-lib.sh's bound contract arithmetically: the digits test
-  # alone accepts padded zero such as 00. Tolerate a value too large for the
-  # shell to compare at all.
+_fm_backlog_row_show_resolved() {  # <axi-root> <axi-file-or-empty> <id> [flag...]
+  local axi_root=$1 axi_file=$2 id=$3 out status secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
+  shift 3
   case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
   [ "$secs" -gt 0 ] 2>/dev/null || secs=10
-  fm_backlog_tasks_axi_addressing "$data"
-  addressing_status=$?
-  if [ "$addressing_status" -ne 0 ]; then
-    [ -z "${FM_BACKLOG_TRANSITION_ERROR:-}" ] || printf '%s\n' "$FM_BACKLOG_TRANSITION_ERROR" >&2
-    return "$addressing_status"
-  fi
   if [ "$FM_BACKLOG_ROW_SHOW_WEDGED" = 1 ]; then
     printf 'tasks-axi show %s skipped: the backlog backend already exceeded its %ss read bound\n' "$id" "$secs"
     return 124
   fi
-  if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
-    set -- "$@" --file "$FM_BACKLOG_AXI_FILE"
+  if [ -n "$axi_file" ]; then
+    set -- "$@" --file "$axi_file"
   fi
-  # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
-  out=$(fm_run_timed "$secs" bash -c 'cd "$1" 2>/dev/null || exit 1; shift; exec tasks-axi show "$@"' \
-    _ "$FM_BACKLOG_AXI_ROOT" "$id" "$@" 2>&1)
+  out=$(
+    cd "$axi_root" 2>/dev/null || exit 1
+    fm_run_timed "$secs" tasks-axi show "$id" "$@" 2>&1
+  )
   status=$?
-  # A backend that wrote a header or a progress line before wedging leaves that
-  # fragment as the first output line, and every caller reads the first line as
-  # the failure reason. Whatever a timed-out read managed to emit is incomplete
-  # by definition, so the bound speaks for it instead.
   if [ "$status" -eq 124 ]; then
     printf 'tasks-axi show %s exceeded its %ss backlog read bound\n' "$id" "$secs"
   else
     printf '%s\n' "$out"
   fi
   return "$status"
+}
+
+fm_backlog_row_show() {  # <resolved-data-dir> <id> [flag...]
+  local data=$1 id=$2 addressing_status
+  shift 2
+  fm_backlog_tasks_axi_addressing "$data"
+  addressing_status=$?
+  if [ "$addressing_status" -ne 0 ]; then
+    [ -z "${FM_BACKLOG_TRANSITION_ERROR:-}" ] || printf '%s\n' "$FM_BACKLOG_TRANSITION_ERROR" >&2
+    return "$addressing_status"
+  fi
+  _fm_backlog_row_show_resolved "$FM_BACKLOG_AXI_ROOT" "$FM_BACKLOG_AXI_FILE" "$id" "$@"
 }
 
 fm_backlog_row_list() {  # <resolved-data-dir> [flag...]
@@ -426,34 +486,100 @@ fm_backlog_row_list() {  # <resolved-data-dir> [flag...]
   fi
 }
 
-fm_backlog_row_probe() {  # <data-dir> <id>
-  local data authorized_data=$1 id=$2 out state held blocked hold_kind priority command_status source_status
-  if ! data=$(fm_backlog_data_absolute "$1"); then
-    FM_BACKLOG_ROW_RESULT=error
-    FM_BACKLOG_ROW_STATE=
-    FM_BACKLOG_ROW_PRIORITY=
-    FM_BACKLOG_ROW_ERROR="data directory cannot be resolved: $1"
-    return 1
+# Bounded sweep pre-filter: run one `tasks-axi list --state in_flight` to
+# collect task ids whose backlog row is already in_flight. Callers only heal
+# `queued no no` rows, so ids confirmed in_flight here need no per-item show.
+# Fails open to an empty set on timeout, non-zero exit, or unrecognized output
+# so wedged or partial backends fall back to bounded per-item probes.
+fm_backlog_list_in_flight_ids_var() {  # <axi-root> <axi-file-or-empty> -> sets FM_BACKLOG_IN_FLIGHT_IDS
+  local axi_root=$1 axi_file=$2 secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10} out='' rc=0
+  local line id rest st saw_header=0 sep=$'\x1f' ids=$'\x1f'
+  FM_BACKLOG_IN_FLIGHT_IDS=$sep
+  case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
+  [ "$secs" -gt 0 ] 2>/dev/null || secs=10
+  if [ -n "$axi_file" ]; then
+    out=$(cd "$axi_root" 2>/dev/null && fm_run_timed "$secs" tasks-axi list --state in_flight --file "$axi_file" 2>/dev/null) || rc=$?
+  else
+    out=$(cd "$axi_root" 2>/dev/null && fm_run_timed "$secs" tasks-axi list --state in_flight 2>/dev/null) || rc=$?
   fi
+  [ "$rc" -ne 124 ] || FM_BACKLOG_ROW_SHOW_WEDGED=1
+  [ "$rc" -eq 0 ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      items:*|tasks\[*\]*:) saw_header=1 ;;
+      'help['*) break ;;
+      '  '*)
+        [ "$saw_header" -eq 1 ] || continue
+        rest=${line#"${line%%[![:space:]]*}"}
+        id=${rest%%,*}
+        rest=${rest#*,}
+        st=${rest%%,*}
+        case "$id" in ''|.*|*[!A-Za-z0-9._-]*) continue ;; esac
+        if [ "$st" = in_flight ]; then
+          ids="${ids}${id}${sep}"
+        fi
+        ;;
+    esac
+  done <<EOF
+$out
+EOF
+  [ "$saw_header" -eq 1 ] && FM_BACKLOG_IN_FLIGHT_IDS=$ids
+  return 0
+}
+
+fm_backlog_row_probe() {  # <data-dir> <id>
+  local data authorized_data=$1 id=$2 out state='' held='' blocked='' hold_kind='' priority='' command_status source_status
+  local line first_line='' found_not_found=0 axi_file='' axi_root=''
   FM_BACKLOG_ROW_RESULT=error
   FM_BACKLOG_ROW_STATE=
   FM_BACKLOG_ROW_HOLD_KIND=
   FM_BACKLOG_ROW_PRIORITY=
   FM_BACKLOG_ROW_ERROR=
-  fm_backlog_source_present "$data" "$authorized_data"
-  source_status=$?
-  if [ "$source_status" -ne 0 ]; then
-    FM_BACKLOG_ROW_ERROR=$FM_BACKLOG_TRANSITION_ERROR
-    return "$source_status"
+  if [ -n "${FM_BACKLOG_SWEEP_DATA:-}" ] && [ "${FM_BACKLOG_SWEEP_DATA}" = "$authorized_data" ] \
+    && [ -n "${FM_BACKLOG_SWEEP_ROOT:-}" ]; then
+    axi_root=$FM_BACKLOG_SWEEP_ROOT
+    axi_file=${FM_BACKLOG_SWEEP_FILE:-}
+    if [ ! -d "$axi_root" ] || [ -L "$axi_root" ] \
+      || [ -L "$axi_root/.tasks.toml" ] \
+      || { [ -n "$axi_file" ] && { [ ! -f "$axi_file" ] || [ -L "$axi_file" ]; }; }; then
+      axi_root=''
+      axi_file=''
+      FM_BACKLOG_SWEEP_DATA=
+      FM_BACKLOG_SWEEP_ROOT=
+      FM_BACKLOG_SWEEP_FILE=
+    fi
   fi
-  out=$(fm_backlog_row_show "$data" "$id")
+  if [ -z "$axi_root" ]; then
+    if ! data=$(fm_backlog_data_absolute "$1"); then
+      FM_BACKLOG_ROW_ERROR="data directory cannot be resolved: $1"
+      return 1
+    fi
+    fm_backlog_source_present "$data" "$authorized_data"
+    source_status=$?
+    if [ "$source_status" -ne 0 ]; then
+      FM_BACKLOG_ROW_ERROR=$FM_BACKLOG_TRANSITION_ERROR
+      return "$source_status"
+    fi
+    axi_root=$FM_BACKLOG_LAST_ROOT
+    [ "${FM_BACKLOG_LAST_BACKEND:-}" = markdown ] && axi_file=${FM_BACKLOG_LAST_FILE:-}
+  fi
+  out=$(_fm_backlog_row_show_resolved "$axi_root" "$axi_file" "$id")
   command_status=$?
   [ "$command_status" -ne 124 ] || FM_BACKLOG_ROW_SHOW_WEDGED=1
   if [ "$command_status" -ne 0 ]; then
-    if printf '%s\n' "$out" | grep -q '^code: NOT_FOUND$'; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -n "$first_line" ] || first_line=$line
+      if [ "$line" = "code: NOT_FOUND" ]; then
+        found_not_found=1
+        break
+      fi
+    done <<EOF
+$out
+EOF
+    if [ "$found_not_found" -eq 1 ]; then
       FM_BACKLOG_ROW_RESULT=not_found
     else
-      FM_BACKLOG_ROW_ERROR=$(printf '%s\n' "$out" | sed -n '1p')
+      FM_BACKLOG_ROW_ERROR=$first_line
       if [ -z "$FM_BACKLOG_ROW_ERROR" ]; then
         if fm_tasks_axi_timeout_expired "$command_status" && [ -n "${FM_TASKS_AXI_TIMEOUT:-}" ]; then
           FM_BACKLOG_ROW_ERROR="tasks-axi show $id did not finish within ${FM_TASKS_AXI_TIMEOUT}s"
@@ -464,11 +590,42 @@ fm_backlog_row_probe() {  # <data-dir> <id>
     fi
     return "$command_status"
   fi
-  state=$(printf '%s\n' "$out" | sed -n 's/^  state: *//p' | head -1)
-  held=$(printf '%s\n' "$out" | sed -n 's/^  held: *//p' | head -1)
-  blocked=$(printf '%s\n' "$out" | sed -n 's/^  blocked: *//p' | head -1)
-  hold_kind=$(printf '%s\n' "$out" | sed -n 's/^  hold_kind: *//p' | head -1)
-  priority=$(printf '%s\n' "$out" | sed -n 's/^  priority: *//p' | head -1)
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '  state:'*)
+        if [ -z "$state" ]; then
+          state=${line#'  state:'}
+          state=${state#"${state%%[! ]*}"}
+        fi
+        ;;
+      '  held:'*)
+        if [ -z "$held" ]; then
+          held=${line#'  held:'}
+          held=${held#"${held%%[! ]*}"}
+        fi
+        ;;
+      '  blocked:'*)
+        if [ -z "$blocked" ]; then
+          blocked=${line#'  blocked:'}
+          blocked=${blocked#"${blocked%%[! ]*}"}
+        fi
+        ;;
+      '  hold_kind:'*)
+        if [ -z "$hold_kind" ]; then
+          hold_kind=${line#'  hold_kind:'}
+          hold_kind=${hold_kind#"${hold_kind%%[! ]*}"}
+        fi
+        ;;
+      '  priority:'*)
+        if [ -z "$priority" ]; then
+          priority=${line#'  priority:'}
+          priority=${priority#"${priority%%[! ]*}"}
+        fi
+        ;;
+    esac
+  done <<EOF
+$out
+EOF
   if [ -z "$state" ]; then
     FM_BACKLOG_ROW_ERROR="tasks-axi show $id returned no state"
     return 1
@@ -676,62 +833,117 @@ fm_backlog_canonical_existing() {
 }
 
 fm_backlog_record_parent_authorized() {  # <path> <label> <root> [parent-only]
-  local path=$1 label=$2 root=$3 parent_only=${4:-} parent base parent_resolved expected_path
-  local path_resolved root_resolved root_prefix home_resolved final_matches=1
+  local path=$1 label=$2 root=$3 parent_only=${4:-} parent base rc=0
   parent=${path%/*}
   [ "$parent" != "$path" ] || parent=.
   base=${path##*/}
-  root_resolved=$(fm_backlog_canonical_existing "$root") || {
-    FM_BACKLOG_TRANSITION_ERROR="$label authorized directory cannot be resolved at $root"
-    return 1
-  }
-  [ -d "$root_resolved" ] || {
-    FM_BACKLOG_TRANSITION_ERROR="$label authorized directory is not a directory at $root"
-    return 1
-  }
-  if [ -n "${FM_HOME:-}" ]; then
-    case "$root" in
-      "$FM_HOME"|"$FM_HOME"/*)
-        home_resolved=$(fm_backlog_canonical_existing "$FM_HOME") || {
-          FM_BACKLOG_TRANSITION_ERROR="$label home directory cannot be resolved at $FM_HOME"
-          return 1
-        }
-        case "$root_resolved" in
-          "$home_resolved"|"$home_resolved"/*) ;;
-          *)
-            FM_BACKLOG_TRANSITION_ERROR="$label authorized directory resolves outside this home at $root"
-            return 1
-            ;;
-        esac
-        ;;
-    esac
-  fi
-  parent_resolved=$(fm_backlog_canonical_existing "$parent") || {
-    FM_BACKLOG_TRANSITION_ERROR="$label parent directory cannot be resolved at $path"
-    return 1
-  }
-  expected_path=${parent_resolved%/}/$base
-  if [ -z "$parent_only" ] && { [ -e "$path" ] || [ -L "$path" ]; }; then
-    path_resolved=$(fm_backlog_canonical_existing "$path") || {
-      FM_BACKLOG_TRANSITION_ERROR="$label cannot be resolved at $path"
-      return 1
+  LC_ALL=C perl -MCwd=realpath -e '
+    my ($path, $root, $parent, $base, $parent_only, $fm_home) = @ARGV;
+    my $root_r = realpath($root);
+    exit 10 unless defined $root_r;
+    exit 11 unless -d $root_r;
+    if (length $fm_home) {
+      my $h = $fm_home;
+      if ($root eq $h || index($root, "$h/") == 0) {
+        my $home_r = realpath($h);
+        exit 12 unless defined $home_r;
+        exit 13 unless ($root_r eq $home_r || index($root_r, "$home_r/") == 0);
+      }
     }
-    [ "$path_resolved" = "$expected_path" ] || final_matches=0
-  else
-    path_resolved=$expected_path
-  fi
-  root_prefix=${root_resolved%/}/
-  case "$path_resolved" in
-    "$root_prefix"*) ;;
-    *)
-      FM_BACKLOG_TRANSITION_ERROR="$label resolves outside its authorized directory at $path"
-      return 1
-      ;;
+    my $parent_r = realpath($parent);
+    exit 14 unless defined $parent_r;
+    (my $parent_clean = $parent_r) =~ s{/+$}{};
+    my $expected = "$parent_clean/$base";
+    my $final_matches = 1;
+    my $path_r = $expected;
+    if (!length($parent_only) && (-e $path || -l $path)) {
+      $path_r = realpath($path);
+      exit 15 unless defined $path_r;
+      $final_matches = 0 if $path_r ne $expected;
+    }
+    (my $root_clean = $root_r) =~ s{/+$}{};
+    my $root_prefix = "$root_clean/";
+    exit 16 unless index($path_r, $root_prefix) == 0;
+    exit 17 unless $final_matches;
+    exit 0;
+  ' "$path" "$root" "$parent" "$base" "$parent_only" "${FM_HOME:-}" 2>/dev/null || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    10) FM_BACKLOG_TRANSITION_ERROR="$label authorized directory cannot be resolved at $root" ;;
+    11) FM_BACKLOG_TRANSITION_ERROR="$label authorized directory is not a directory at $root" ;;
+    12) FM_BACKLOG_TRANSITION_ERROR="$label home directory cannot be resolved at $FM_HOME" ;;
+    13) FM_BACKLOG_TRANSITION_ERROR="$label authorized directory resolves outside this home at $root" ;;
+    14) FM_BACKLOG_TRANSITION_ERROR="$label parent directory cannot be resolved at $path" ;;
+    15) FM_BACKLOG_TRANSITION_ERROR="$label cannot be resolved at $path" ;;
+    16) FM_BACKLOG_TRANSITION_ERROR="$label resolves outside its authorized directory at $path" ;;
+    17) FM_BACKLOG_TRANSITION_ERROR="$label resolves through a different final path at $path" ;;
+    *) FM_BACKLOG_TRANSITION_ERROR="$label cannot be resolved at $path" ;;
   esac
-  if [ "$final_matches" != 1 ]; then
-    FM_BACKLOG_TRANSITION_ERROR="$label resolves through a different final path at $path"
-    return 1
-  fi
+  return 1
+}
+
+# Batch-validate a set of regular files under <root> in a single perl process.
+# Preserves exact FM_BACKLOG_TRANSITION_ERROR wording on the first failing path.
+fm_backlog_records_present_batch() {  # <label> <root> <path>...
+  local label=$1 root=$2 out rc=0 fail_code fail_path
+  shift 2
+  [ "$#" -gt 0 ] || return 0
+  out=$(LC_ALL=C perl -MCwd=realpath -e '
+    my ($root, $fm_home, @paths) = @ARGV;
+    my $root_r = realpath($root);
+    if (!defined $root_r) { print "10\t$root\n"; exit 1; }
+    if (!-d $root_r) { print "11\t$root\n"; exit 1; }
+    if (length $fm_home) {
+      if ($root eq $fm_home || index($root, "$fm_home/") == 0) {
+        my $home_r = realpath($fm_home);
+        if (!defined $home_r) { print "12\t$fm_home\n"; exit 1; }
+        if (!($root_r eq $home_r || index($root_r, "$home_r/") == 0)) { print "13\t$root\n"; exit 1; }
+      }
+    }
+    (my $root_clean = $root_r) =~ s{/+$}{};
+    my $root_prefix = "$root_clean/";
+    my %parent_cache;
+    for my $path (@paths) {
+      my ($parent, $base);
+      my $slash = rindex($path, "/");
+      if ($slash >= 0) {
+        ($parent, $base) = ($slash > 0 ? substr($path, 0, $slash) : "/", substr($path, $slash + 1));
+      } else {
+        ($parent, $base) = (".", $path);
+      }
+      my $parent_r = exists $parent_cache{$parent} ? $parent_cache{$parent} : ($parent_cache{$parent} = realpath($parent));
+      if (!defined $parent_r) { print "14\t$path\n"; exit 1; }
+      (my $parent_clean = $parent_r) =~ s{/+$}{};
+      my $expected = "$parent_clean/$base";
+      my $final_matches = 1;
+      my $path_r = $expected;
+      if (-e $path || -l $path) {
+        $path_r = realpath($path);
+        if (!defined $path_r) { print "15\t$path\n"; exit 1; }
+        $final_matches = 0 if $path_r ne $expected;
+      }
+      if (index($path_r, $root_prefix) != 0) { print "16\t$path\n"; exit 1; }
+      if (!$final_matches) { print "17\t$path\n"; exit 1; }
+      if (!-f $path) { print "18\t$path\n"; exit 1; }
+    }
+    exit 0;
+  ' "$root" "${FM_HOME:-}" "$@" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  fail_code=${out%%$'\t'*}
+  fail_path=${out#*$'\t'}
+  case "$fail_code" in
+    10) FM_BACKLOG_TRANSITION_ERROR="$label authorized directory cannot be resolved at $root" ;;
+    11) FM_BACKLOG_TRANSITION_ERROR="$label authorized directory is not a directory at $root" ;;
+    12) FM_BACKLOG_TRANSITION_ERROR="$label home directory cannot be resolved at $FM_HOME" ;;
+    13) FM_BACKLOG_TRANSITION_ERROR="$label authorized directory resolves outside this home at $root" ;;
+    14) FM_BACKLOG_TRANSITION_ERROR="$label parent directory cannot be resolved at $fail_path" ;;
+    15) FM_BACKLOG_TRANSITION_ERROR="$label cannot be resolved at $fail_path" ;;
+    16) FM_BACKLOG_TRANSITION_ERROR="$label resolves outside its authorized directory at $fail_path" ;;
+    17) FM_BACKLOG_TRANSITION_ERROR="$label resolves through a different final path at $fail_path" ;;
+    18) FM_BACKLOG_TRANSITION_ERROR="$label is not a regular file at $fail_path" ;;
+    *) FM_BACKLOG_TRANSITION_ERROR="$label cannot be resolved at ${fail_path:-$root}" ;;
+  esac
+  return 1
 }
 
 fm_backlog_record_present() {
@@ -995,15 +1207,15 @@ fm_backlog_close_marker_path() {  # <state-dir> <id>
 
 fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <expected-id> <state-dir>
   local marker=$1 authorized_data data_resolved expected_id=$3 state=$4
-  local id='' data='' marker_spawn_gen='' cleanup_incomplete=0 mode=close line raw_bytes arg_value
+  local id='' data='' marker_spawn_gen='' cleanup_incomplete=0 cleanup_verified=0 mode=close line raw_bytes arg_value
   local url_tail url_authority url_path url_host url_port host_rest host_label host_valid
   local percent_tail percent_valid
-  local id_count=0 data_count=0 spawn_gen_count=0 cleanup_incomplete_count=0 mode_count=0
+  local id_count=0 data_count=0 spawn_gen_count=0 cleanup_incomplete_count=0 cleanup_verified_count=0 mode_count=0
   local args=()
   FM_BACKLOG_CLOSE_VALIDATED_ID=
   FM_BACKLOG_CLOSE_VALIDATED_DATA=
   FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN=
-  FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE=0
+  FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_VERIFIED=0
   FM_BACKLOG_CLOSE_VALIDATED_MODE=close
   FM_BACKLOG_CLOSE_VALIDATED_ARGS=()
   fm_backlog_record_present "$marker" "pending-close record" "$state" || return 1
@@ -1021,6 +1233,7 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
       data=*) data=${line#data=}; data_count=$((data_count + 1)) ;;
       spawn_gen=*) marker_spawn_gen=${line#spawn_gen=}; spawn_gen_count=$((spawn_gen_count + 1)) ;;
       cleanup_incomplete=*) cleanup_incomplete=${line#cleanup_incomplete=}; cleanup_incomplete_count=$((cleanup_incomplete_count + 1)) ;;
+      cleanup_verified=*) cleanup_verified=${line#cleanup_verified=}; cleanup_verified_count=$((cleanup_verified_count + 1)) ;;
       mode=*) mode=${line#mode=}; mode_count=$((mode_count + 1)) ;;
       arg=*) args+=("${line#arg=}") ;;
       *) FM_BACKLOG_TRANSITION_ERROR="unreadable pending-close record $marker"; return 1 ;;
@@ -1055,7 +1268,7 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
       return 1
       ;;
   esac
-  if [ "$cleanup_incomplete_count" -gt 1 ]; then
+  if [ "$cleanup_incomplete_count" -gt 1 ] || [ "$cleanup_verified_count" -gt 1 ]; then
     FM_BACKLOG_TRANSITION_ERROR="unreadable pending-close record $marker"
     return 1
   fi
@@ -1063,6 +1276,13 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
     0|1) ;;
     *)
       FM_BACKLOG_TRANSITION_ERROR="invalid cleanup state in pending-close record $marker"
+      return 1
+      ;;
+  esac
+  case "$cleanup_verified" in
+    0|1) ;;
+    *)
+      FM_BACKLOG_TRANSITION_ERROR="invalid cleanup verification in pending-close record $marker"
       return 1
       ;;
   esac
@@ -1163,7 +1383,7 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
   FM_BACKLOG_CLOSE_VALIDATED_ID=$id
   FM_BACKLOG_CLOSE_VALIDATED_DATA=$data_resolved
   FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN=$marker_spawn_gen
-  FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE=$cleanup_incomplete
+  FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_VERIFIED=$cleanup_verified
   FM_BACKLOG_CLOSE_VALIDATED_MODE=$mode
   FM_BACKLOG_CLOSE_VALIDATED_ARGS=("${args[@]+"${args[@]}"}")
 }
@@ -1171,8 +1391,8 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
 # A leading `--retain` flag records the captain-held transition (`mode=retain`)
 # instead of a close; the remaining flags are the same completion links either
 # transition records.
-fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen> <state-dir> <cleanup-incomplete: 0|1> [--retain] [flag...]
-  local tmp=$1 id=$2 data spawn_gen=$4 state=$5 cleanup_incomplete=$6 arg previous_arg=''
+fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen> <state-dir> <cleanup-incomplete: 0|1> <cleanup-verified: 0|1> [--retain] [flag...]
+  local tmp=$1 id=$2 data spawn_gen=$4 state=$5 cleanup_incomplete=$6 cleanup_verified=$7 arg previous_arg=''
   local mode=close serialized_args=()
   data=$(fm_backlog_data_absolute "$3") || {
     FM_BACKLOG_TRANSITION_ERROR="data directory cannot be resolved: $3"
@@ -1187,7 +1407,11 @@ fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen
     0|1) ;;
     *) FM_BACKLOG_TRANSITION_ERROR="invalid pending-close cleanup state"; return 1 ;;
   esac
-  shift 6
+  case "$cleanup_verified" in
+    0|1) ;;
+    *) FM_BACKLOG_TRANSITION_ERROR="invalid pending-close cleanup verification"; return 1 ;;
+  esac
+  shift 7
   if [ "${1:-}" = --retain ]; then
     mode=retain
     shift
@@ -1205,6 +1429,7 @@ fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen
     printf 'data=%s\n' "$data"
     printf 'spawn_gen=%s\n' "$spawn_gen"
     printf 'cleanup_incomplete=%s\n' "$cleanup_incomplete"
+    printf 'cleanup_verified=%s\n' "$cleanup_verified"
     [ "$mode" = close ] || printf 'mode=%s\n' "$mode"
     for arg in "${serialized_args[@]+"${serialized_args[@]}"}"; do
       printf 'arg=%s\n' "$arg"
@@ -1221,16 +1446,16 @@ fm_backlog_close_marker_write() {  # <state-dir> <id> <data-dir> <spawn-gen> [fl
   shift 4
   marker=$(fm_backlog_close_marker_path "$state" "$id") || return 1
   tmp="$state/.$id.backlog-close.${BASHPID:-$$}"
-  fm_backlog_close_marker_stage "$tmp" "$id" "$data" "$spawn_gen" "$state" 0 "$@" || return 1
+  fm_backlog_close_marker_stage "$tmp" "$id" "$data" "$spawn_gen" "$state" 0 0 "$@" || return 1
   fm_backlog_atomic_transition publish "$tmp" "$marker" "pending-close record" "$state" \
     || { rm -f "$tmp"; return 1; }
 }
 
-fm_backlog_close_marker_mark_cleanup_incomplete() {  # <state-dir> <marker-path> <id> <data-dir> <spawn-gen> [flag...]
+fm_backlog_close_marker_mark_cleanup_verified() {  # <state-dir> <marker-path> <id> <data-dir> <spawn-gen> [flag...]
   local state=$1 marker=$2 id=$3 data=$4 spawn_gen=$5 tmp
   shift 5
   tmp="$state/.$id.backlog-close.${BASHPID:-$$}"
-  fm_backlog_close_marker_stage "$tmp" "$id" "$data" "$spawn_gen" "$state" 1 "$@" || return 1
+  fm_backlog_close_marker_stage "$tmp" "$id" "$data" "$spawn_gen" "$state" 0 1 "$@" || return 1
   fm_backlog_atomic_transition publish "$tmp" "$marker" "pending-close record" "$state" \
     || { rm -f "$tmp"; return 1; }
 }
@@ -1251,8 +1476,8 @@ fm_backlog_close_marker_clear() {  # <state-dir> <id>
 # any meta or backlog mutation.
 fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data-dir>
   local state=$1 marker=$2 marker_name expected_id
-  local id data marker_spawn_gen meta meta_spawn_gen row_state cleanup_incomplete mode
-  local args=() mode_flags=()
+  local id data marker_spawn_gen meta meta_spawn_gen row_state cleanup_incomplete cleanup_verified mode
+  local args=()
   FM_BACKLOG_CLOSE_REPLAY_RESULT=noop
   fm_backlog_directory_present "$state" "state directory" || return 1
   [ -e "$marker" ] || [ -L "$marker" ] || return 0
@@ -1265,9 +1490,10 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   id=$FM_BACKLOG_CLOSE_VALIDATED_ID
   data=$FM_BACKLOG_CLOSE_VALIDATED_DATA
   marker_spawn_gen=$FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN
-  cleanup_incomplete=$FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE
+  cleanup_verified=$FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_VERIFIED
+  cleanup_incomplete=0
+  [ "$cleanup_verified" = 1 ] || cleanup_incomplete=1
   mode=$FM_BACKLOG_CLOSE_VALIDATED_MODE
-  [ "$mode" = close ] || mode_flags=(--retain)
   args=("${FM_BACKLOG_CLOSE_VALIDATED_ARGS[@]+"${FM_BACKLOG_CLOSE_VALIDATED_ARGS[@]}"}")
   if [ "${args[0]-}" = --note ] && [ "${args[1]-}" = "local%20main" ]; then
     args[1]="local main"
@@ -1285,10 +1511,10 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
       FM_BACKLOG_CLOSE_REPLAY_RESULT=stale
       return 0
     fi
-    fm_backlog_close_marker_mark_cleanup_incomplete "$state" "$marker" "$id" "$data" \
-      "$marker_spawn_gen" "${mode_flags[@]+"${mode_flags[@]}"}" "${args[@]+"${args[@]}"}" \
-      || return 1
-    cleanup_incomplete=1
+    if [ "$cleanup_verified" != 1 ]; then
+      FM_BACKLOG_TRANSITION_ERROR="physical cleanup for $id was not verified; task record and pending close remain for teardown retry"
+      return 1
+    fi
     fm_backlog_atomic_transition remove "$meta" "the interrupted task record" "$state" \
       || return 1
   fi

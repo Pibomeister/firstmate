@@ -40,6 +40,23 @@ exec /bin/df "$@"
 SH
 chmod +x "$FAKE/df"
 
+cat > "$FAKE/uname" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${FM_UNAME_FIXTURE:-}" ] && [ "$*" = -s ]; then
+  printf '%s\n' "$FM_UNAME_FIXTURE"
+  exit 0
+fi
+exec /usr/bin/env -u FM_UNAME_FIXTURE PATH=/usr/bin:/bin uname "$@"
+SH
+chmod +x "$FAKE/uname"
+
+# The volume a probe without the test seam reads on this host.
+if [ "$(uname -s)" = Darwin ]; then
+  HOST_VOLUME=/System/Volumes/Data
+else
+  HOST_VOLUME=${FM_HOME:-$HOME}
+fi
+
 read_alarm() {  # <volume> <mode> <avail> [alarm args...]
   local volume=$1 mode=$2 avail=$3
   shift 3
@@ -184,7 +201,7 @@ test_seam_off_keeps_the_real_volume() {
     PATH="$FAKE:$BASE_PATH" \
     "$ALARM" 2>&1) || RC=$?
   [ "$RC" = 0 ] || fail "seam bypass: expected exit 0, got $RC"$'\n'"$OUT"
-  assert_contains "$OUT" "volume=/System/Volumes/Data" "without the seam the real volume is read"
+  assert_contains "$OUT" "volume=$HOST_VOLUME" "without the seam the real volume is read"
   assert_not_contains "$OUT" "$volume" "without the seam the override is ignored"
   pass "the volume override is inert unless the test seam is armed"
 }
@@ -193,8 +210,8 @@ test_host_smoke() {
   RC=0
   OUT=$(env -u FM_DISK_ALARM_VOLUME PATH="$BASE_PATH" "$ALARM" 2>&1) || RC=$?
   [ "$RC" = 0 ] || fail "host report: expected exit 0, got $RC"$'\n'"$OUT"
-  assert_contains "$OUT" "volume=/System/Volumes/Data" "the host reading names the volume"
-  if [ -d /System/Volumes/Data ]; then
+  assert_contains "$OUT" "volume=$HOST_VOLUME" "the host reading names the volume"
+  if [ -d "$HOST_VOLUME" ]; then
     case "$OUT" in
       *"level=ok "*|*"level=warn "*|*"level=pause "*|*"level=stop "*|*"level=unreadable "*) ;;
       *) fail "host reading has no known level"$'\n'"$OUT" ;;
@@ -215,6 +232,68 @@ test_host_smoke() {
     assert_contains "$OUT" "free_kib=unknown " "an absent host volume has no figure"
   fi
   pass "the host reading is a real probe or an absent volume"
+}
+
+fallback_alarm() {  # <uname> <fm-home> <mode> <avail> [alarm args...]
+  local os=$1 home=$2 mode=$3 avail=$4
+  shift 4
+  RC=0
+  OUT=$(env -u FM_TEST_SEAM -u FM_DISK_ALARM_VOLUME \
+    FM_UNAME_FIXTURE="$os" FM_HOME="$home" FM_DF_MARKER="$TMP_ROOT/fallback-df-called" \
+    FM_DF_FIXTURE_VOLUME="$home" FM_DF_FIXTURE_MODE="$mode" FM_DF_FIXTURE_AVAIL="$avail" \
+    PATH="$FAKE:$BASE_PATH" "$ALARM" "$@" 2>&1) || RC=$?
+}
+
+test_off_darwin_fallback_reads_fm_home() {
+  local home="$TMP_ROOT/fallback-home"
+  if [ -d /System/Volumes/Data ]; then
+    pass "off-Darwin fallback not exercised: this host has /System/Volumes/Data"
+    return 0
+  fi
+  mkdir -p "$home"
+  fallback_alarm Linux "$home" number 20971520 --gate lane
+  [ "$RC" = 0 ] || fail "fallback ok lane gate: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "level=ok free_kib=20971520 volume=$home" "off Darwin the alarm reads FM_HOME"
+  fallback_alarm Linux "$home" number 4194304 --gate lane
+  [ "$RC" = 1 ] || fail "fallback stop lane gate: expected exit 1, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "level=stop " "a low FM_HOME reading is a stop"
+  assert_contains "$OUT" "under 5 GiB" "a low FM_HOME reading tells the reader"
+  fallback_alarm Linux "$home" number 4194304 --gate crew
+  [ "$RC" = 1 ] || fail "fallback stop crew gate: expected exit 1, got $RC"$'\n'"$OUT"
+  pass "off Darwin a missing data volume falls back to FM_HOME and its reading gates"
+}
+
+test_off_darwin_unmeasurable_fm_home_is_unreadable() {
+  local home="$TMP_ROOT/fallback-unmeasurable" missing="$TMP_ROOT/fallback-missing-home"
+  if [ -d /System/Volumes/Data ]; then
+    pass "off-Darwin fallback not exercised: this host has /System/Volumes/Data"
+    return 0
+  fi
+  mkdir -p "$home"
+  fallback_alarm Linux "$home" fail 0 --gate lane
+  [ "$RC" = 1 ] || fail "unmeasurable FM_HOME lane gate: expected exit 1, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "level=unreadable free_kib=unknown volume=$home" "a failed FM_HOME probe is unreadable"
+  fallback_alarm Linux "$missing" number 20971520 --gate lane
+  [ "$RC" = 1 ] || fail "missing FM_HOME lane gate: expected exit 1, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "level=unreadable free_kib=unknown volume=$missing" "a missing FM_HOME is unreadable, not absent"
+  fallback_alarm Linux "$missing" number 20971520 --gate crew
+  [ "$RC" = 1 ] || fail "missing FM_HOME crew gate: expected exit 1, got $RC"$'\n'"$OUT"
+  pass "off Darwin an FM_HOME that cannot be measured refuses both gates"
+}
+
+test_darwin_missing_volume_stays_absent() {
+  local home="$TMP_ROOT/darwin-home" marker="$TMP_ROOT/fallback-df-called"
+  if [ -d /System/Volumes/Data ]; then
+    pass "Darwin absent path not exercised: this host has /System/Volumes/Data"
+    return 0
+  fi
+  mkdir -p "$home"
+  rm -f "$marker"
+  fallback_alarm Darwin "$home" number 4194304 --gate lane
+  [ "$RC" = 0 ] || fail "Darwin absent lane gate: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "level=absent free_kib=unknown volume=/System/Volumes/Data" "macOS keeps the data volume"
+  assert_absent "$marker" "macOS without the data volume must not probe"
+  pass "on macOS a missing data volume still leaves the alarm not in force"
 }
 
 test_spawn_refuses_before_it_creates_anything() {
@@ -406,6 +485,46 @@ test_remote_provision_stop_gates_only_a_new_home() {
   [ "$rc" = 0 ] || fail "stop reprovision of an existing home: expected exit 0, got $rc"$'\n'"$out"
   assert_not_contains "$out" "disk-alarm:" "an existing remote home must not read the alarm"
   pass "a stop refuses a new remote home before staging and leaves an existing home alone"
+}
+
+provision_off_darwin() {  # <new-home> <parent> <avail> <manifest>
+  local target=$1 parent=$2 avail=$3 manifest=$4 root
+  root=$(seed_root)
+  env -u FM_TEST_SEAM -u FM_DISK_ALARM_VOLUME \
+    FM_ROOT_OVERRIDE="$root" \
+    FM_HOME="$target" \
+    FM_UNAME_FIXTURE=Linux \
+    FM_DF_FIXTURE_VOLUME="$parent" \
+    FM_DF_FIXTURE_MODE=number \
+    FM_DF_FIXTURE_AVAIL="$avail" \
+    PATH="$FAKE:$PATH" \
+    "$ROOT/bin/fm-remote-home-provision.sh" < "$manifest" 2>&1
+}
+
+test_remote_provision_off_darwin_measures_the_home_parent() {
+  local parent target manifest out rc
+  if [ -d /System/Volumes/Data ]; then
+    pass "off-Darwin remote provision not exercised: this host has /System/Volumes/Data"
+    return 0
+  fi
+  parent="$TMP_ROOT/remote-linux-parent"
+  target="$parent/home"
+  manifest="$TMP_ROOT/remote-linux.manifest"
+  mkdir -p "$parent"
+  printf 'schema=fm-remote-home-provision.v1\nid_b64=%s\ncharter_b64=%s\nparent_host_b64=%s\nproject_count=0\n' \
+    "$(printf disk-alarm | base64 | tr -d '\n')" \
+    "$(printf 'Disk alarm charter.\n' | base64 | tr -d '\n')" \
+    "$(printf parent-host | base64 | tr -d '\n')" > "$manifest"
+  rc=0
+  out=$(provision_off_darwin "$target" "$parent" 4194304 "$manifest") || rc=$?
+  [ "$rc" = 1 ] || fail "off-Darwin stop provision: expected exit 1, got $rc"$'\n'"$out"
+  assert_contains "$out" "disk-alarm: STOP " "a low home parent must refuse a new remote home"
+  assert_absent "$target" "a refused off-Darwin provision must not create a home"
+  rc=0
+  out=$(provision_off_darwin "$target" "$parent" 20971520 "$manifest") || rc=$?
+  [ "$rc" = 0 ] || fail "off-Darwin ok provision: expected exit 0, got $rc"$'\n'"$out"
+  [ -f "$target/.fm-secondmate-home" ] || fail "an ok home parent must provision a new home"
+  pass "off Darwin a new remote home is gated on its existing parent directory"
 }
 
 test_suite_default_does_not_read_the_host_volume() {
@@ -923,11 +1042,15 @@ fm_test_run \
   test_unreadable_volume_refuses_both_gates \
   test_seam_off_keeps_the_real_volume \
   test_host_smoke \
+  test_off_darwin_fallback_reads_fm_home \
+  test_off_darwin_unmeasurable_fm_home_is_unreadable \
+  test_darwin_missing_volume_stays_absent \
   test_spawn_refuses_before_it_creates_anything \
   test_home_seed_stop_does_not_lease \
   test_home_seed_stop_does_not_clone_a_new_home \
   test_home_seed_stop_leaves_an_existing_home_alone \
   test_remote_provision_stop_gates_only_a_new_home \
+  test_remote_provision_off_darwin_measures_the_home_parent \
   test_suite_default_does_not_read_the_host_volume \
   test_dispatch_resolve_prints_the_alarm_and_stays_off \
   test_nm_driving_block_names_the_lane_gate \

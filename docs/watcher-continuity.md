@@ -223,8 +223,8 @@ In its `--claude` mode it cooperates with the auto-arm.
 
 `bin/fm-monitor-watchdog.sh` can own a foreground arm from a native macOS
 LaunchAgent or Linux user service, independently of the captain's turn. The
-native manager restarts the owner if it exits; the owner follows each completed
-arm with another home-scoped arm. A healthy watcher keeps its singleton lock,
+native manager restarts the owner if it exits; re-arm behavior follows the [monitor restart-budget policy](watchdog.md#layer-check-chain).
+A healthy watcher keeps its singleton lock,
 so this owner can coexist with the ordinary Stop hook or supervision host.
 The watchdog's arm owns a non-detached holding watcher: after an actionable
 wake, that watcher keeps its live lock while the wake remains queued for the
@@ -245,6 +245,7 @@ No unit is installed by a repository checkout alone.
 
 A recovery episode is one generation of the `state/.watcher-down` marker.
 The drain prints generation-bound acknowledgement as `WAKE_ACK_REQUIRED`; [Announcement](#announcement) also describes silent retirement when no queued work remains.
+The [drain header](../bin/fm-wake-drain.sh) owns its open-decisions fold deadline, incomplete-presentation diagnostic and exit statuses.
 The away return brief treats a still-open handling episode as a wake in progress, not watcher downtime; an open downtime episode remains a gap.
 
 ### Announcement
@@ -307,12 +308,12 @@ Every presented row is claimed to exactly one actor under the durable queue lock
 
 ### Lock deadlines during presentation
 
-An ordinary presentation drain bounds both its initial queue-lock acquire and its later status-presentation-lock acquire at the deadline owned by the script header.
+An ordinary presentation drain bounds each presentation-path lock wait separately; only the open-decisions fold carries the presentation deadline owned by the [drain header](../bin/fm-wake-drain.sh).
 
 | Lock with a live holder | Drain result |
 | --- | --- |
 | Initial queue lock | One PID-naming advisory, and the whole drain is skipped before any claim or mutation. |
-| Status-presentation lock | One such advisory after raw wake presentation, and status annotations, sections, and cursors are left retriable on the next drain. |
+| Status-presentation lock | One such advisory after its lock wait; status annotations, sections, and cursors remain retriable on the next drain. |
 
 Acknowledgement invocations and every other mutation-critical queue-lock acquire wait up to the queue lock's own bound (`fm_wake_queue_lock_acquire` in `bin/fm-wake-lib.sh`) and then exit nonzero with the queue untouched, so acknowledgement stays atomic and a stuck holder is reported rather than waited on forever.
 
@@ -393,11 +394,23 @@ The same suite pins the counted-equals-presentable invariant against `bin/fm-gua
 
 Branch acknowledgement retiring the check-row receipts of exactly its granted sequences is pinned by `tests/fm-wake-queue.test.sh` for the secondmate stall receipt and by `tests/fm-inactive-reconcile.test.sh` for the inactive-outcome receipt.
 
+`tests/fm-wake-drain-unread-status.test.sh` covers decision-fold timeout recovery with record divergence still presented, a large unpresented span completing without a deadline, failed-output retry on fresh and primed homes, attempt-owned scratch cleanup on timeout and handled interruptions, removal of scratch left by a dead owner while keeping scratch a live worker or a fresh attempt still uses, a presentation runner start failure that is not reported as a fold timeout, branch outcomes and liveness when scratch cannot be created, the default bound when the configured one is invalid, independent routine-context ownership across tasks and warm history, and cold decision-fold progress across repeated deadlines.
+`tests/fm-afk-return.test.sh` covers retention of completed drain output after a later failure while catch-up remains gated.
+
 `tests/fm-pi-branch-extension.test.sh` pins extension-side classification, claim publication and release, and the pre-drain recheck.
 
 ## Arm-layer cycle contract
 
 `bin/fm-watch-arm.sh` never returns a clean empty success.
+
+### Startup identity and recovery
+
+The watcher retries transient process-identity read failures within a fixed bound before publishing its identity.
+It never publishes an empty identity; exhausted reads or failed publication while it still holds the lock cause a nonzero startup exit through the recovery cleanup described below.
+An arm can recover an existing live holder with an empty identity in ordinary arm, restart, stop, and detached-hold modes.
+It replaces that holder only after proving the recorded process generation and this home's watcher ownership; unverifiable live holders remain untouched and the arm reports failure.
+Startup publication and recovery are serialized, so recovery preserves a holder that finishes publishing its identity and does not remove a successor's lock.
+The recovery proof is owned by `clear_stale_recorded_watcher_lock` in [`bin/fm-watch-arm.sh`](../bin/fm-watch-arm.sh).
 
 ### How an arm resolves a close
 
@@ -408,6 +421,11 @@ Branch acknowledgement retiring the check-row receipts of exactly its granted se
 
 An attached arm follows verified identity-matched successors and resolves the same way when that chain ends without one.
 It does this because it holds no handle on the watcher's stdout and cannot read the reason line itself.
+
+The watchdog's managed-hold watcher (`fm-watch.sh --managed-hold`, run by `bin/fm-monitor-watchdog.sh`) never ends its cycle on a wake, so an arm attached to it would follow it forever while the beacon stays fresh.
+Such an arm reports main's queued work itself: while the holder is managed-hold, away mode is off, and main has pending wake rows, it prints `check: rearm-resurface` and exits zero, which is how a Claude Stop hook parked on it rewakes the primary.
+The watchdog's own arm (`FM_WATCH_MANAGED_HOLD=1`) never takes this branch.
+A handling successor (`FM_WATCH_PREDECESSOR_ARM_PID` set) reports only rows newer than the highest main row queued when it attached, because its predecessor already delivered those.
 
 ### Terminal-delivery ledger
 
@@ -500,6 +518,7 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 - The manual-restart generation churn that makes a confirmation for the churned generation report a mismatch, which an arm check without a reopen leaves in place.
 - A take-over that stays quiet after a confirmed TERM, including one that lands inside a herdr event wait, still surfaces queued work and self-exit downtime, and attaches without stopping a cycle the named arm does not own.
 - The disposable-checkout arm refusal.
+- Empty-identity recovery across arm modes, effective home/state defaults, refusal of unverifiable holders, concurrent identity publication, successor preservation, and bounded stop failure.
 - The home-gone and state-gone watcher exits.
 - The test reaper that stops a watcher armed for a temporary home.
 
@@ -518,6 +537,8 @@ It also exercises a single TERM with a live foreign downtime-marker lock holder,
 
 - Verified-successor attach.
 - Recovery publication before stale-lock removal.
+- Transient identity-read recovery and clean startup failure when every identity read fails.
+- Process-tree stopping that rejects a changed root generation before signalling any snapshotted descendant, while still stopping a verified tree.
 - The typed self-eviction failure.
 - Bounded and successor-linked lifecycle rows.
 - A SIGSTOP counterfactual that distinguishes a live PID from a stale beacon before classifying termination.

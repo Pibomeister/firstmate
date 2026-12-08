@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Behavioral coverage for per-home summary publication through the real
 # producer, writer, watcher-carried status trigger, and snapshot ledger consumer.
+# Optional arguments select the test functions below.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -18,11 +19,16 @@ LARGE_HOME="$TMP_ROOT/large-home"
 STATELESS_HOME="$TMP_ROOT/stateless-home"
 LARGE_CHILD_HOME="$TMP_ROOT/large-child-home"
 LARGE_PARENT_HOME="$TMP_ROOT/large-parent-home"
+# Parent consumers reject child homes beneath their declared code root. Keep
+# that root beside the fixture homes, including when TMPDIR is in the worktree.
+PARENT_CODE_ROOT="$TMP_ROOT/parent-code-root"
+mkdir -p "$PARENT_CODE_ROOT"
 FAKEBIN=$(fm_fakebin "$TMP_ROOT")
 WATCH_PID=
 SLOW_WRITER_PID=
 SLOW_WORKER_PGID=
 SLOW_NM_PID=
+SLOW_VALIDATOR_PID=
 LOCK_HOLDER_PID=
 
 cleanup() {
@@ -31,7 +37,7 @@ cleanup() {
     ''|*[!0-9]*) ;;
     *) kill -KILL -- "-$SLOW_WORKER_PGID" >/dev/null 2>&1 || true ;;
   esac
-  for pid in "$WATCH_PID" "$SLOW_WRITER_PID" "$SLOW_NM_PID" "$LOCK_HOLDER_PID"; do
+  for pid in "$WATCH_PID" "$SLOW_WRITER_PID" "$SLOW_NM_PID" "$SLOW_VALIDATOR_PID" "$LOCK_HOLDER_PID"; do
     [ -n "$pid" ] || continue
     kill -KILL "$pid" >/dev/null 2>&1 || true
   done
@@ -42,6 +48,12 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+
+# Resolve delegates before PATH interposition; command-cache warmth can mask self-delegation.
+REAL_JQ=$(command -v jq)
+REAL_TAIL=$(command -v tail)
+
+if [ "${1:-}" != --backoff ]; then
 
 cat > "$FAKEBIN/tmux" <<'SH'
 #!/usr/bin/env bash
@@ -60,6 +72,574 @@ fi
 exit 0
 SH
 chmod +x "$FAKEBIN/tmux" "$FAKEBIN/no-mistakes"
+
+set_summary_clock() {
+  printf '%s\n' "$2" > "$1/clock.next"
+  mv "$1/clock.next" "$1/clock"
+}
+
+assert_summary_idle_launches() {  # <jitter|failure|busy|loaded-idle|loaded-status>
+  local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch beat cycles
+  home=$TMP_ROOT/scheduler-$mode
+  runs=$home/refresh-starts
+  hook=$home/refresh-boundary.sh
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'scheduler\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" "$WRITER" \
+    || fail "could not seed the scheduler's valid summary"
+  mv "$home/state/home-summary.json" "$home/seed-summary.json"
+  : > "$runs"
+  # Interpose only the public refresh command boundary. Successful calls
+  # publish a valid seeded document quickly; failures return nonzero without
+  # publication, so producer runtime cannot hide a broken launch schedule.
+  cat > "$hook" <<'SH'
+fm_test_refresh_boundary() {
+  trap - DEBUG
+  case "$0" in
+    */fm-watch.sh)
+      case "$FM_TEST_SUMMARY_MODE" in
+        loaded-*)
+          export FM_WATCH_NOW
+          read -r FM_WATCH_NOW < "$FM_HOME/clock"
+          trap 'read -r FM_WATCH_NOW < "$FM_HOME/clock"' DEBUG
+          ;;
+      esac
+      ;;
+    */fm-home-summary-refresh.sh)
+      if [ "${1:-}" = --best-effort ]; then
+        epoch=${FM_WATCH_NOW:-$(date +%s)}
+        printf '%s\n' "$epoch" >> "$FM_TEST_SUMMARY_RUNS"
+        [ "$FM_TEST_SUMMARY_MODE" != failure ] || exit 1
+        [ "$FM_TEST_SUMMARY_MODE" != busy ] || [ ! -e "$FM_HOME/busy" ] || exit 75
+        jq --argjson epoch "$epoch" '.generated_epoch=$epoch' \
+          "$FM_HOME/seed-summary.json" > "$FM_HOME/state/home-summary.next" || exit 1
+        mv "$FM_HOME/state/home-summary.next" "$FM_HOME/state/home-summary.json"
+        python3 - "$FM_HOME/state/home-summary.json" "$epoch" <<'PY'
+import os
+import sys
+os.utime(sys.argv[1], (int(sys.argv[2]), int(sys.argv[2])))
+PY
+        exit 0
+      fi
+      ;;
+  esac
+}
+# BASH_ENV loads before script arguments are installed; the first command's
+# DEBUG boundary has the public script name and arguments, then disables itself.
+trap 'fm_test_refresh_boundary "$@"' DEBUG
+SH
+  interval=30 jitter=25 wanted=2
+  [ "$mode" != failure ] || { interval=6; jitter=0; wanted=3; }
+  [ "$mode" != busy ] || { interval=999; jitter=0; wanted=4; : > "$home/busy"; }
+  epoch=$(date +%s)
+  set_summary_clock "$home" "$epoch"
+  printf '10 0.00 0.00\n' > "$home/load"
+  case "$mode" in
+    loaded-*)
+      interval=3 jitter=0 wanted=2
+      printf '300 0.00 0.00\n' > "$home/load"
+      # The watcher compares this mtime with the controlled clock. A real-time
+      # startup touch can be in its future and make the open-work wake due.
+      fm_touch_epoch "$epoch" "$home/state/.last-heartbeat"
+      ;;
+  esac
+  cat > "$home/crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'state: working · source: run-step · validating (running)\n'
+SH
+  chmod +x "$home/crew-state.sh"
+  if [ "$mode" = loaded-status ]; then
+    printf 'window=fmtest:fm-summary\nkind=ship\nharness=claude\n' > "$home/state/summary.meta"
+  fi
+  fm_test_track_watcher_state "$home/state"
+  PATH="$FAKEBIN:$PATH" BASH_ENV="$hook" \
+    FM_TEST_SUMMARY_RUNS="$runs" FM_TEST_SUMMARY_MODE="$mode" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_HOME_SUMMARY_INTERVAL="$interval" FM_HOME_SUMMARY_JITTER="$jitter" \
+    FM_TEST_SEAM=1 FM_WATCH_RANDOM_SEED=42 FM_HEARTBEAT_BIN=/usr/bin/true \
+    FM_LOAD_FILE="$home/load" FM_CREW_STATE_BIN="$home/crew-state.sh" \
+    FM_CHECK_INTERVAL=9999999 FM_HEARTBEAT=9999999 \
+    "$WATCH" > "$home/watch.out" 2> "$home/watch.err" &
+  WATCH_PID=$!
+  while [ ! -e "$home/state/.last-watcher-beat" ] && [ "$i" -lt 300 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ -e "$home/state/.last-watcher-beat" ] || fail "the summary scheduler watcher never polled"
+  first_beat=$(python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$home/state/.last-watcher-beat")
+  case "$mode" in
+    loaded-*)
+      i=0
+      while [ "$(wc -l < "$runs" | tr -d ' ')" -lt 1 ] && [ "$i" -lt 600 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -s "$runs" ] || fail "the loaded summary never made its first launch"
+      set_summary_clock "$home" "$((epoch + 11))"
+      [ "$mode" != loaded-status ] || printf 'working: loaded summary refresh\n' >> "$home/state/summary.status"
+      beat=$first_beat cycles=0 i=0
+      while [ "$cycles" -lt 3 ] && [ "$i" -lt 600 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        last_beat=$(python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$home/state/.last-watcher-beat")
+        if [ "$last_beat" != "$beat" ]; then
+          cycles=$((cycles + 1))
+          beat=$last_beat
+        fi
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ "$cycles" -ge 3 ] || fail "the loaded summary watcher stopped polling (observed $cycles polls; stdout: $(cat "$home/watch.out"); stderr: $(cat "$home/watch.err"))"
+      assert_equals 1 "$(wc -l < "$runs" | tr -d ' ')" \
+        "$mode refreshed before the 12-second throttled gap"
+      set_summary_clock "$home" "$((epoch + 12))"
+      i=0
+      while [ "$(wc -l < "$runs" | tr -d ' ')" -lt 2 ] && [ "$i" -lt 600 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ "$(wc -l < "$runs" | tr -d ' ')" -ge 2 ] || fail "the loaded summary never refreshed at its due"
+      printf '10 0.00 0.00\n' > "$home/load"
+      if [ "$mode" = loaded-status ]; then
+        set_summary_clock "$home" "$((epoch + 13))"
+        printf 'working: calm summary refresh\n' >> "$home/state/summary.status"
+      else
+        set_summary_clock "$home" "$((epoch + 15))"
+      fi
+      i=0
+      while [ "$(wc -l < "$runs" | tr -d ' ')" -lt 3 ] && [ "$i" -lt 600 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ "$(wc -l < "$runs" | tr -d ' ')" -ge 3 ] || fail "calm summary refreshes never resumed"
+      ;;
+    busy)
+      i=0
+      while [ "$(wc -l < "$runs" | tr -d ' ')" -lt 3 ] && [ "$i" -lt 300 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ "$(wc -l < "$runs" | tr -d ' ')" -ge 3 ] \
+        || fail "a busy summary launch waited for the 999-second idle gap instead of retrying at the next poll"
+      rm -f "$home/busy"
+      i=0
+      while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 300 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -e "$home/state/home-summary.json" ] || fail "the summary never published once the other snapshot finished"
+      ;;
+    *)
+      i=0
+      while [ "$(wc -l < "$runs" | tr -d ' ')" -lt "$wanted" ] && [ "$i" -lt 700 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      ;;
+  esac
+  last_beat=$(python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$home/state/.last-watcher-beat")
+  kill "$WATCH_PID" >/dev/null 2>&1 || true
+  wait "$WATCH_PID" >/dev/null 2>&1 || true
+  WATCH_PID=
+  [ "$(wc -l < "$runs" | tr -d ' ')" -ge "$wanted" ] || fail "only $(cat "$runs") summary launches were observed"
+  [ "$last_beat" -gt "$first_beat" ] || fail "summary scheduling stopped the watcher liveness beat"
+  gaps=$(awk 'NR>1 { print $1-prev } { prev=$1 }' "$runs")
+  if [ "$mode" = failure ]; then
+    [ ! -e "$home/state/home-summary.json" ] || fail "a failed summary refresh published a ledger"
+    [ -z "$(awk 'NR>1 && $1-prev < 5 { print $1-prev } { prev=$1 }' "$runs")" ] \
+      || fail "failed refreshes retried before the six-second idle gap: $gaps"
+  elif [ "$mode" = jitter ]; then
+    # Seed 42 shortens the first 30-second interval. The minimum allows one
+    # clock-boundary second; a per-poll launch or absent jitter fails here.
+    [ -z "$(awk 'NR==2 && ($1-prev < 4 || $1-prev >= 30) { print $1-prev } { prev=$1 }' "$runs")" ] \
+      || fail "the seeded summary idle gap was not bounded and shortened: $gaps"
+  fi
+}
+
+test_summary_jitter_shortens_idle_launches() {
+  assert_summary_idle_launches jitter
+  pass "summary idle jitter shortens a bounded launch gap while watcher beats continue"
+}
+
+test_failed_summary_refresh_waits_for_idle() {
+  assert_summary_idle_launches failure
+  pass "persistent summary refresh failures retry once per idle gap while watcher beats continue"
+}
+
+test_locked_deadlines_record_backoff() {
+  local code home stalls operation attempts expected lib actual
+  code="$TMP_ROOT/locked-deadline-code"
+  stalls="$TMP_ROOT/locked-deadline-hooks.sh"
+  mkdir -p "$code/bin"
+  ln -s "$WRITER" "$code/bin/fm-home-summary-refresh.sh"
+  for lib in fm-timeout-lib.sh fm-clock-lib.sh fm-wake-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh; do
+    ln -s "$ROOT/bin/$lib" "$code/bin/$lib"
+  done
+  cat > "$code/bin/fm-fleet-snapshot.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'attempt\n' >> "$FM_TEST_ATTEMPTS"
+[ "$FM_TEST_STALL_AT" != log ] || exit 7
+cat "$FM_TEST_SUMMARY"
+SH
+  chmod +x "$code/bin/fm-fleet-snapshot.sh"
+  cat > "$stalls" <<'SH'
+fm_test_stall() {
+  [ "${HOME_SUMMARY_LOCK_HELD:-0}" -eq 1 ] || return 0
+  [ ! -e "$FM_TEST_STALLED" ] || return 0
+  case "$FM_TEST_STALL_AT:$1" in
+    mkdir:mkdir|rm:rm|chmod:chmod) ;;
+    ledger-temp:mktemp) case "$2" in */.home-summary.json.*) ;; *) return 0 ;; esac ;;
+    error-temp:mktemp) case "$2" in */.home-summary-error.*) ;; *) return 0 ;; esac ;;
+    replace:mv) case "${@: -1}" in */home-summary.json) ;; *) return 0 ;; esac ;;
+    stage:printf) [ "${3:-}" = producer ] || return 0 ;;
+    log:printf) [ -n "${HOME_SUMMARY_ERROR:-}" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  builtin printf 'operation=%s worker=%s seconds=%s\n' "$1" "$$" "$SECONDS" > "$FM_TEST_STALLED"
+  sleep 60
+}
+mkdir() { fm_test_stall mkdir "$@"; command mkdir "$@"; }
+mktemp() { fm_test_stall mktemp "$@"; command mktemp "$@"; }
+rm() { fm_test_stall rm "$@"; command rm "$@"; }
+chmod() { fm_test_stall chmod "$@"; command chmod "$@"; }
+mv() { fm_test_stall mv "$@"; command mv "$@"; }
+printf() { fm_test_stall printf "$@"; builtin printf "$@"; }
+SH
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  for operation in stage mkdir ledger-temp error-temp rm chmod replace log; do
+    home="$TMP_ROOT/locked-deadline-$operation"
+    attempts="$home/attempts"
+    mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+    : > "$attempts"
+    jq -n --arg home "$home" '{
+      schema:"fm-secondmate-home-summary.v1", hold_classifier_schema:"fm-captain-hold-buckets.v1",
+      home:$home, generated:"2026-08-28T10:00:00Z", generated_epoch:1787911200,
+      valid:true, state:"no_active_work", invalidity:{}, active_children:[], decisions_open:[],
+      holds:[], queued:[], landed:[], endpoints:[], counts:{}, omitted:[]
+    }' > "$home/summary.json"
+    BASH_ENV="$stalls" FM_TEST_STALL_AT="$operation" FM_TEST_STALLED="$home/stalled" \
+      FM_TEST_ATTEMPTS="$attempts" FM_TEST_SUMMARY="$home/summary.json" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_HOME_SUMMARY_TIMEOUT=8 \
+      FM_TEST_SEAM=1 FM_NOW=1000 \
+      fm_run_timed 30 "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+      2> "$home/refresh.err" || {
+        cat "$home/refresh.err" >&2
+        fail "$operation deadline escaped its bound or changed the caller result"
+      }
+    [ -e "$home/stalled" ] || fail "$operation fixture never reached its lock-held stall"
+    actual=$(cat "$home/state/.home-summary-refresh.backoff" 2>/dev/null)
+    if [ "$actual" != "$(printf 'failures=1\nnext=1030')" ]; then
+      printf 'backoff after %s deadline: <%s>\n' "$operation" "$actual" >&2
+      cat "$home/stalled" "$home/refresh.err" "$home/state/.home-summary-refresh.log" >&2
+      ls -la "$home/state" >&2
+      fail "$operation deadline did not record exactly one failure before unlock"
+    fi
+    expected=$(wc -l < "$attempts" | tr -d ' ')
+    FM_TEST_STALL_AT=none FM_TEST_ATTEMPTS="$attempts" FM_TEST_SUMMARY="$home/summary.json" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_TEST_SEAM=1 FM_NOW=1001 \
+      "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+      || fail "$operation retry changed the caller result"
+    [ "$(wc -l < "$attempts" | tr -d ' ')" -eq "$expected" ] \
+      || fail "$operation deadline allowed an immediate producer retry"
+    FM_TEST_STALL_AT=none FM_TEST_ATTEMPTS="$attempts" FM_TEST_SUMMARY="$home/summary.json" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+      "$code/bin/fm-home-summary-refresh.sh" \
+      || fail "$operation recovery did not publish"
+    cmp -s "$home/summary.json" "$home/state/home-summary.json" \
+      || fail "$operation recovery did not publish the complete document"
+    [ ! -e "$home/state/.home-summary-refresh.backoff" ] || fail "$operation recovery did not reset backoff"
+  done
+  FM_TEST_STALL_AT=log FM_TEST_ATTEMPTS="$attempts" FM_TEST_SUMMARY="$home/summary.json" \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_TEST_SEAM=1 FM_NOW=2000 \
+    "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+    || fail "an ordinary producer failure changed the best-effort result"
+  [ "$(cat "$home/state/.home-summary-refresh.backoff")" = "$(printf 'failures=1\nnext=2030')" ] \
+    || fail "an ordinary best-effort failure was not recorded exactly once"
+  if FM_TEST_STALL_AT=log FM_TEST_ATTEMPTS="$attempts" FM_TEST_SUMMARY="$home/summary.json" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_TEST_SEAM=1 FM_NOW=2030 \
+      "$code/bin/fm-home-summary-refresh.sh"; then
+    fail "a direct producer failure returned success"
+  fi
+  [ "$(cat "$home/state/.home-summary-refresh.backoff")" = "$(printf 'failures=2\nnext=2090')" ] \
+    || fail "a direct failure did not advance backoff exactly once"
+  pass "every lock-held deadline records bounded backoff before admission resumes"
+}
+
+test_refresh_without_external_timer() {
+  local home no_timer_env
+  home="$TMP_ROOT/no-external-timer-home"
+  no_timer_env="$TMP_ROOT/no-external-timer.sh"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'fallback\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  cat > "$no_timer_env" <<'SH'
+command() {
+  case "${1:-}:${2:-}" in -v:perl) return 1 ;; esac
+  builtin command "$@"
+}
+type() {
+  case "${1:-}:${2:-}" in -P:timeout|-P:gtimeout) return 1 ;; esac
+  builtin type "$@"
+}
+SH
+  BASH_ENV="$no_timer_env" PATH="$FAKEBIN:$PATH" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" "$WRITER" \
+    || fail "refresh failed without Perl or an external timeout"
+  jq -e --arg home "$home" '
+    .schema == "fm-secondmate-home-summary.v1" and .home == $home and .valid == true
+  ' "$home/state/home-summary.json" >/dev/null \
+    || fail "the bounded Bash fallback did not publish a complete summary"
+  [ ! -d "$home/state/.home-summary-refresh.lock" ] \
+    || fail "the bounded Bash fallback retained the publication lock"
+  pass "refresh publishes through the bounded Bash fallback without an external timer"
+}
+
+test_worker_termination_status() {
+  local mode home marker release prior worker expected rc i
+  for mode in direct best-effort; do
+    home="$TMP_ROOT/worker-termination-$mode"
+    marker="$home/validator.pid"
+    release="$home/release"
+    prior="$home/prior.json"
+    mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/bin"
+    home=$(cd "$home" && pwd -P)
+    printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" "$WRITER" \
+      || fail "could not seed the worker-termination ledger"
+    cp "$home/state/home-summary.json" "$prior"
+    cat > "$home/bin/jq" <<'SH'
+#!/usr/bin/env bash
+last=
+for arg in "$@"; do last=$arg; done
+case "$last" in
+  "$FM_HOME/state/.home-summary.json."*)
+    "$FM_TEST_REAL_JQ" "$@" || exit "$?"
+    printf '%s\n' "$$" > "$FM_TEST_CANCEL_MARKER"
+    while [ ! -f "$FM_TEST_CANCEL_RELEASE" ]; do sleep 0.05; done
+    exit 0 ;;
+esac
+exec "$FM_TEST_REAL_JQ" "$@"
+SH
+    chmod +x "$home/bin/jq"
+    set --
+    [ "$mode" != best-effort ] || set -- --best-effort
+    PATH="$home/bin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_TIMEOUT_MECHANISM_OVERRIDE=bash FM_TEST_REAL_JQ="$REAL_JQ" \
+      FM_TEST_CANCEL_MARKER="$marker" FM_TEST_CANCEL_RELEASE="$release" \
+      "$WRITER" "$@" > "$home/writer.out" 2> "$home/writer.err" &
+    SLOW_WRITER_PID=$!
+    i=0
+    while [ ! -s "$marker" ] && [ "$i" -lt 400 ]; do
+      kill -0 "$SLOW_WRITER_PID" 2>/dev/null || break
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -s "$marker" ] || fail "$mode worker never reached real validation"
+    SLOW_VALIDATOR_PID=$(cat "$marker")
+    worker=$(cat "$home/state/.home-summary-refresh.lock/pid")
+    kill -TERM "$worker" || fail "could not terminate the lock-owning worker"
+    : > "$release"
+    if wait "$SLOW_WRITER_PID"; then rc=0; else rc=$?; fi
+    SLOW_WRITER_PID=
+    expected=143
+    [ "$mode" != best-effort ] || expected=0
+    [ "$rc" -eq "$expected" ] || fail "$mode worker TERM returned $rc instead of $expected"
+    if [ "$mode" = best-effort ]; then
+      grep -F 'refresh worker failed with exit 143' "$home/state/.home-summary-refresh.log" >/dev/null \
+        || fail "real worker TERM was not logged at the public parent boundary"
+    fi
+    ! kill -0 "$SLOW_VALIDATOR_PID" 2>/dev/null || fail "terminated worker retained its validator"
+    SLOW_VALIDATOR_PID=
+    cmp -s "$prior" "$home/state/home-summary.json" || fail "terminated worker replaced the prior ledger"
+    [ ! -d "$home/state/.home-summary-refresh.lock" ] || fail "terminated worker retained its lock"
+    ls "$home/state"/.home-summary-stage.* >/dev/null 2>&1 \
+      && fail "terminated worker leaked its stage file"
+  done
+  pass "real Bash worker TERM preserves direct status and best-effort diagnostics"
+}
+
+test_parent_cancellation() {
+  local mechanism signal home cancel_bin marker release prior expected i validator real_ps
+  real_ps=$(command -v ps)
+  for mechanism in default bash; do
+    for signal in TERM HUP; do
+      home="$TMP_ROOT/cancel-$mechanism-$signal"
+      cancel_bin="$home/bin"
+      marker="$home/validator.pid"
+      release="$home/release"
+      prior="$home/prior.json"
+      mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$cancel_bin"
+      home=$(cd "$home" && pwd -P)
+      printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+      FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SNAPSHOT_NOW_EPOCH=1000 \
+        "$WRITER" || fail "could not seed the cancellation ledger"
+      cp "$home/state/home-summary.json" "$prior"
+      cat > "$cancel_bin/jq" <<'SH'
+#!/usr/bin/env bash
+last=
+for arg in "$@"; do last=$arg; done
+case "$last" in
+  "$FM_HOME/state/.home-summary.json."*)
+    "$FM_TEST_REAL_JQ" "$@" || exit "$?"
+    printf '%s\n' "$$" > "$FM_TEST_CANCEL_MARKER"
+    while [ ! -f "$FM_TEST_CANCEL_RELEASE" ]; do sleep 0.05; done
+    exit 0 ;;
+esac
+exec "$FM_TEST_REAL_JQ" "$@"
+SH
+      # A slow descendant snapshot must not leave independently timed work
+      # alive after the parent's bounded cleanup helper expires.
+      cat > "$cancel_bin/ps" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = -A ] && [ -s "$FM_TEST_CANCEL_MARKER" ]; then sleep 5; fi
+exec "$FM_TEST_REAL_PS" "$@"
+SH
+      chmod +x "$cancel_bin/jq" "$cancel_bin/ps"
+      PATH="$cancel_bin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+        FM_SNAPSHOT_NOW_EPOCH=2000 FM_TIMEOUT_MECHANISM_OVERRIDE="$mechanism" \
+        FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_PS="$real_ps" FM_TEST_CANCEL_MARKER="$marker" \
+        FM_TEST_CANCEL_RELEASE="$release" "$WRITER" --best-effort >/dev/null 2>&1 &
+      SLOW_WRITER_PID=$!
+      i=0
+      while [ ! -s "$marker" ] && [ "$i" -lt 400 ]; do
+        kill -0 "$SLOW_WRITER_PID" 2>/dev/null || break
+        sleep 0.05
+        i=$((i + 1))
+      done
+      [ -s "$marker" ] || fail "$mechanism cancellation did not reach real validation"
+      validator=$(cat "$marker")
+      SLOW_VALIDATOR_PID=$validator
+      kill -"$signal" "$SLOW_WRITER_PID" || fail "could not cancel the public refresh"
+      i=0
+      while kill -0 "$SLOW_WRITER_PID" 2>/dev/null && [ "$i" -lt 100 ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+      ! kill -0 "$SLOW_WRITER_PID" 2>/dev/null \
+        || fail "$mechanism $signal cancellation waited for the refresh deadline"
+      expected=143
+      [ "$signal" != HUP ] || expected=129
+      if wait "$SLOW_WRITER_PID"; then i=0; else i=$?; fi
+      SLOW_WRITER_PID=
+      [ "$i" -eq "$expected" ] || fail "$signal cancellation returned $i instead of $expected"
+      i=0
+      while { kill -0 "$validator" 2>/dev/null || [ -d "$home/state/.home-summary-refresh.lock" ]; } \
+          && [ "$i" -lt 400 ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+      ! kill -0 "$validator" 2>/dev/null || fail "$mechanism cancellation retained its validator"
+      SLOW_VALIDATOR_PID=
+      [ ! -d "$home/state/.home-summary-refresh.lock" ] || fail "$mechanism $signal cancellation retained the publication lock"
+      : > "$release"
+      sleep 0.2
+      cmp -s "$prior" "$home/state/home-summary.json" || fail "a cancelled refresh published late"
+      ls "$home/state"/.home-summary-stage.* >/dev/null 2>&1 \
+        && fail "cancellation leaked the attempt stage file"
+    done
+  done
+  pass "TERM and HUP promptly cancel owned refresh work without late publication on exec and Bash timers"
+}
+
+test_unreadable_stage_diagnostic() {
+  local home="$TMP_ROOT/unreadable-stage" dep_bin real_mkdir
+  dep_bin="$home/bin"
+  real_mkdir=$(command -v mkdir)
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$dep_bin"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" "$WRITER" \
+    || fail "could not seed the unreadable-stage ledger"
+  cp "$home/state/home-summary.json" "$home/prior.json"
+  cat > "$dep_bin/jq" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in */.home-summary.json.*) sleep 120 ;; esac
+done
+exec "$FM_TEST_REAL_JQ" "$@"
+SH
+  cat > "$dep_bin/tail" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in */.home-summary-stage.*) echo 'tail: read error' >&2; exit 1 ;; esac
+done
+exec "$FM_TEST_REAL_TAIL" "$@"
+SH
+  # The existing state directory can be written even when redundant directory
+  # initialization stalls. Logging must reach its append within its own bound.
+  cat > "$dep_bin/mkdir" <<'SH'
+#!/usr/bin/env bash
+[ -z "${FM_HOME_SUMMARY_PARENT_ERROR:-}" ] || sleep 5
+exec "$FM_TEST_REAL_MKDIR" "$@"
+SH
+  chmod +x "$dep_bin/jq" "$dep_bin/tail" "$dep_bin/mkdir"
+  PATH="$dep_bin:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_TAIL="$REAL_TAIL" \
+    FM_TEST_REAL_MKDIR="$real_mkdir" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_HOME_SUMMARY_TIMEOUT=3 "$WRITER" --best-effort \
+    || fail "an unreadable stage file changed the best-effort caller result"
+  grep -F 'refresh exceeded its 3-second deadline (stage unreadable)' "$home/state/.home-summary-refresh.log" >/dev/null \
+    || fail "an immediately failing stage read was not reported as unreadable"
+  if grep -F 'before its first stage' "$home/state/.home-summary-refresh.log" >/dev/null; then
+    fail "an immediately failing stage read was reported as a deadline before the first stage"
+  fi
+  cmp -s "$home/prior.json" "$home/state/home-summary.json" \
+    || fail "an unreadable-stage failure replaced the prior ledger"
+  pass "an unreadable stage file is reported as unreadable"
+}
+
+test_busy_summary_refresh_retries_next_poll() {
+  assert_summary_idle_launches busy
+  pass "a summary launch skipped behind another snapshot retries at the next poll"
+}
+
+test_summary_idle_pacing_follows_load() {
+  assert_summary_idle_launches loaded-idle
+  pass "summary idle refreshes slow above load 200 and resume ordinary pacing below it"
+}
+
+test_summary_status_pacing_follows_load() {
+  assert_summary_idle_launches loaded-status
+  pass "status signals respect the loaded summary gap and refresh promptly when calm"
+}
+
+test_snapshot_preserves_absent_state() {
+  local mode schema
+  mkdir -p "$STATELESS_HOME/data" "$STATELESS_HOME/config" \
+    "$STATELESS_HOME/projects"
+  printf '%s\n' '## In flight' '' '## Queued' '' '## Done' \
+    > "$STATELESS_HOME/data/backlog.md"
+  # Read-only output must preserve an absent state directory. Loading a
+  # mutating library merely to collect a snapshot must fail this contract.
+  for mode in json secondmate-home-summary; do
+    case "$mode" in
+      json) schema=fm-fleet-snapshot.v1 ;;
+      secondmate-home-summary) schema=fm-secondmate-home-summary.v1 ;;
+    esac
+    PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$STATELESS_HOME" \
+      "$SNAPSHOT" "--$mode" > "$TMP_ROOT/stateless-snapshot.json" \
+      || fail "fleet snapshot $mode mode failed without a state directory"
+    jq -e --arg schema "$schema" '.schema == $schema and
+      ((if $schema == "fm-fleet-snapshot.v1" then .tasks else .active_children end) == [])' \
+      "$TMP_ROOT/stateless-snapshot.json" >/dev/null \
+      || fail "stateless fleet snapshot $mode output was not valid"
+    [ ! -e "$STATELESS_HOME/state" ] \
+      || fail "fleet snapshot $mode created operational state"
+  done
+  pass "fleet snapshot transport does not require or mutate operational state"
+}
+
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
 
 mkdir -p "$HOME_DIR/state" "$HOME_DIR/data" "$HOME_DIR/config" \
   "$HOME_DIR/projects/task" "$HOME_DIR/bin"
@@ -210,20 +790,7 @@ jq -e '.schema == "fm-secondmate-home-summary.v1"' \
   || fail "large secondmate home-summary was not published"
 pass "large backlog snapshots and home-summary publication stay within exec limits"
 
-mkdir -p "$STATELESS_HOME/data" "$STATELESS_HOME/config" \
-  "$STATELESS_HOME/projects"
-printf '%s\n' '## In flight' '' '## Queued' '' '## Done' \
-  > "$STATELESS_HOME/data/backlog.md"
-PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$STATELESS_HOME" \
-  FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
-  "$SNAPSHOT" --json > "$TMP_ROOT/stateless-snapshot.json" \
-  || fail "fleet snapshot json mode failed without a state directory"
-jq -e '.schema == "fm-fleet-snapshot.v1" and (.tasks | length) == 0' \
-  "$TMP_ROOT/stateless-snapshot.json" >/dev/null \
-  || fail "stateless fleet snapshot output was not valid"
-[ ! -e "$STATELESS_HOME/state" ] \
-  || fail "fleet snapshot created operational state for transport files"
-pass "fleet snapshot transport does not require or mutate operational state"
+test_snapshot_preserves_absent_state
 
 mkdir -p "$LARGE_CHILD_HOME/state" "$LARGE_CHILD_HOME/data" \
   "$LARGE_CHILD_HOME/config" "$LARGE_CHILD_HOME/projects" "$LARGE_CHILD_HOME/bin"
@@ -252,7 +819,7 @@ printf '%s\n' '## In flight' '' '## Queued' '' '## Done' \
   > "$LARGE_PARENT_HOME/data/backlog.md"
 fm_write_secondmate_meta "$LARGE_PARENT_HOME/state/large-child.meta" \
   "$LARGE_CHILD_HOME" "fmtest:fm-large-child" firstmate claude
-PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_PARENT_HOME" \
+PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$PARENT_CODE_ROOT" FM_HOME="$LARGE_PARENT_HOME" \
   FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
   "$SNAPSHOT" --json > "$TMP_ROOT/large-parent-snapshot.json" \
   || fail "parent fleet snapshot failed for a large child ledger"
@@ -316,6 +883,16 @@ wait "$WATCH_PID" >/dev/null 2>&1 || true
 WATCH_PID=
 pass "live watcher cadence bounds publication staleness without signals"
 
+test_summary_jitter_shortens_idle_launches
+test_failed_summary_refresh_waits_for_idle
+test_locked_deadlines_record_backoff
+test_refresh_without_external_timer
+test_parent_cancellation
+test_worker_termination_status
+test_summary_idle_pacing_follows_load
+test_summary_status_pacing_follows_load
+test_busy_summary_refresh_retries_next_poll
+
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false
 # state. The default parent snapshot must consume that publication rather than
@@ -338,7 +915,7 @@ EOF
 fm_write_secondmate_meta "$PARENT_HOME/state/mate.meta" "$HOME_DIR" \
   "fmtest:fm-mate" firstmate claude
 PATH="$FAKEBIN:$PATH" \
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$PARENT_HOME" \
+  FM_ROOT_OVERRIDE="$PARENT_CODE_ROOT" FM_HOME="$PARENT_HOME" \
   FM_SNAPSHOT_NOW="$NOW_TWO" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_TWO" \
   "$SNAPSHOT" --json > "$TMP_ROOT/parent-snapshot.json" \
   || fail "parent fleet snapshot failed"
@@ -352,18 +929,38 @@ jq -e '
   || fail "fleet snapshot did not consume the published local ledger: $(jq -c '.secondmate_current.records[0]' "$TMP_ROOT/parent-snapshot.json")"
 pass "fleet snapshot consumes the published local ledger by default"
 
-# Restore the established ledger, then stop a real writer while its real producer
-# is blocked in a current-state read. The prior ledger must remain byte-identical
-# and valid because no partial producer output is ever published at its path.
+# Stop the writer after real validation accepts the old document.
+# The prior ledger must stay complete, and replacement publication must survive
+# the old attempt finishing after its lock owner is killed.
 run_writer "$NOW_TWO" "$EPOCH_TWO" || fail "could not restore the real ledger"
 printf 'working: replacement summary is being computed\n' \
   >> "$HOME_DIR/state/ledger-task.status"
 cp "$HOME_DIR/state/home-summary.json" "$TMP_ROOT/prior-ledger.json"
-SLOW_MARKER="$TMP_ROOT/slow-no-mistakes.pid"
-PATH="$FAKEBIN:$PATH" \
+SLOW_MARKER="$TMP_ROOT/slow-validator.pid"
+VALIDATION_RELEASE="$TMP_ROOT/validation-release"
+VALIDATION_BIN="$TMP_ROOT/validation-bin"
+mkdir -p "$VALIDATION_BIN"
+cat > "$VALIDATION_BIN/jq" <<'SH'
+#!/usr/bin/env bash
+jq_rc=0
+"$FM_TEST_REAL_JQ" "$@" || jq_rc=$?
+for arg in "$@"; do
+  case "$arg" in
+    */.home-summary.json.*)
+      [ "$jq_rc" -eq 0 ] || exit "$jq_rc"
+      printf '%s\n' "$$" > "$FM_TEST_VALIDATOR_MARKER"
+      while [ ! -e "$FM_TEST_VALIDATION_RELEASE" ]; do sleep 0.1; done
+      ;;
+  esac
+done
+exit "$jq_rc"
+SH
+chmod +x "$VALIDATION_BIN/jq"
+PATH="$VALIDATION_BIN:$FAKEBIN:$PATH" \
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
-  FM_SNAPSHOT_NOW="$NOW_THREE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_THREE" \
-  FM_TEST_NM_MARKER="$SLOW_MARKER" FM_TEST_NM_SLEEP=30 \
+  FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
+  FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_VALIDATOR_MARKER="$SLOW_MARKER" \
+  FM_TEST_VALIDATION_RELEASE="$VALIDATION_RELEASE" FM_HOME_SUMMARY_TIMEOUT=120 \
   "$WRITER" > "$TMP_ROOT/killed-writer.out" 2> "$TMP_ROOT/killed-writer.err" &
 SLOW_WRITER_PID=$!
 i=0
@@ -372,38 +969,41 @@ while [ ! -s "$SLOW_MARKER" ] && [ "$i" -lt 100 ]; do
   sleep 0.05
   i=$((i + 1))
 done
-[ -s "$SLOW_MARKER" ] || fail "the real producer did not reach the controlled slow current-state read"
-SLOW_NM_PID=$(cat "$SLOW_MARKER" 2>/dev/null || true)
+[ -s "$SLOW_MARKER" ] || fail "the writer did not reach controlled validation of a valid document"
+SLOW_VALIDATOR_PID=$(cat "$SLOW_MARKER")
 writer_pgid=$(ps -o pgid= -p "$SLOW_WRITER_PID" 2>/dev/null | tr -d '[:space:]')
-ancestor=$SLOW_NM_PID
-child_pgid=
+ancestor=$SLOW_VALIDATOR_PID
+slow_ancestors=
+# The lock owner is the process whose death this regression exercises. Async
+# runner subshells can share the caller's group, so do not infer the bounded
+# group from a fixed number of layers above the validator.
+lock_owner=$(cat "$HOME_DIR/state/.home-summary-refresh.lock/pid")
+lock_owner_seen=0
+worker_pgid=$(ps -o pgid= -p "$lock_owner" 2>/dev/null | tr -d '[:space:]')
 i=0
 while [ "$i" -lt 20 ]; do
-  ancestor_pgid=$(ps -o pgid= -p "$ancestor" 2>/dev/null | tr -d '[:space:]')
+  slow_ancestors="${slow_ancestors:+$slow_ancestors,}$ancestor"
+  [ "$ancestor" != "$lock_owner" ] || lock_owner_seen=1
   parent=$(ps -o ppid= -p "$ancestor" 2>/dev/null | tr -d '[:space:]')
   if [ "$parent" = "$SLOW_WRITER_PID" ]; then
-    if [ "$ancestor_pgid" != "$writer_pgid" ]; then
-      SLOW_WORKER_PGID=$ancestor_pgid
-    else
-      SLOW_WORKER_PGID=$child_pgid
-    fi
     break
   fi
-  child_pgid=$ancestor_pgid
   ancestor=$parent
   i=$((i + 1))
 done
-case "$SLOW_WORKER_PGID" in
+[ "$parent" = "$SLOW_WRITER_PID" ] && [ "$lock_owner_seen" -eq 1 ] \
+  || fail "the lock owner was not in the public writer's validator ancestry"
+case "$worker_pgid" in
   ''|*[!0-9]*) fail "the bounded writer did not expose its worker process group" ;;
 esac
-[ "$SLOW_WORKER_PGID" != "$writer_pgid" ] \
+[ "$worker_pgid" != "$writer_pgid" ] \
   || fail "the bounded worker did not have an isolated process group"
+SLOW_WORKER_PGID=$worker_pgid
 kill -KILL -- "-$SLOW_WORKER_PGID" >/dev/null 2>&1 \
   || fail "the bounded writer process group could not be terminated"
 wait "$SLOW_WRITER_PID" >/dev/null 2>&1 || true
 SLOW_WRITER_PID=
 SLOW_WORKER_PGID=
-SLOW_NM_PID=
 jq -e . "$HOME_DIR/state/home-summary.json" >/dev/null \
   || fail "killing the writer exposed invalid JSON at the ledger path"
 cmp -s "$TMP_ROOT/prior-ledger.json" "$HOME_DIR/state/home-summary.json" \
@@ -435,7 +1035,20 @@ jq -e --arg now "$NOW_THREE" --argjson epoch "$EPOCH_THREE" '
   .generated == $now and .generated_epoch == $epoch
 ' "$HOME_DIR/state/home-summary.json" >/dev/null \
   || fail "the successful replacement did not publish the new complete document"
-pass "writer kill and replacement preserve an atomic JSON ledger"
+: > "$VALIDATION_RELEASE"
+i=0
+while ps -p "$slow_ancestors" -o stat= 2>/dev/null \
+    | awk '$1 !~ /^Z/ { alive=1 } END { exit !alive }'; do
+  [ "$i" -lt 600 ] || fail "the interrupted attempt did not finish within its controlled delay"
+  sleep 0.1
+  i=$((i + 1))
+done
+SLOW_VALIDATOR_PID=
+jq -e --arg now "$NOW_THREE" --argjson epoch "$EPOCH_THREE" '
+  .generated == $now and .generated_epoch == $epoch
+' "$HOME_DIR/state/home-summary.json" >/dev/null \
+  || fail "an interrupted attempt overwrote the newer replacement ledger"
+pass "writer interruption cannot overwrite a later atomic replacement"
 
 # Best-effort mode is the contract used by every lifecycle trigger. A failed
 # producer records the failure and returns success without touching the ledger.
@@ -458,12 +1071,15 @@ grep -F 'summary producer failed' "$HOME_DIR/state/.home-summary-refresh.log" >/
 pass "best-effort publication logs and continues"
 
 LOCK_MARKER="$TMP_ROOT/lock-held"
-rm -f "$HOME_DIR/state/.home-summary-refresh.log"
+rm -f "$HOME_DIR/state/.home-summary-refresh.log" \
+  "$HOME_DIR/state/.home-summary-refresh.backoff"
 FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" bash -c '
   . "$1/bin/fm-wake-lib.sh"
   fm_lock_acquire_wait "$2/state/.home-summary-refresh.lock"
   : > "$3"
-  sleep 30
+  # Held until killed below: on a loaded host the timed steps that need the
+  # lock busy can together outlast any short fixed hold.
+  exec sleep 600
 ' _ "$ROOT" "$HOME_DIR" "$LOCK_MARKER" &
 LOCK_HOLDER_PID=$!
 i=0
@@ -479,6 +1095,7 @@ PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
   || fail "lock timeout changed the best-effort caller result"
 elapsed=$(( $(date +%s) - started ))
 [ "$elapsed" -lt 4 ] || fail "best-effort refresh waited $elapsed seconds on its lock"
+rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
   FM_HOME_SUMMARY_TIMEOUT=1 "$WRITER" --best-effort \
   || fail "repeated lock timeout changed the best-effort caller result"
@@ -486,12 +1103,21 @@ PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
   || fail "repeated publication lock timeouts vanished from failure reporting"
 # A deadline hit while queued behind another refresh must name the lock wait.
 : > "$HOME_DIR/state/.home-summary-refresh.log"
+rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
   FM_HOME_SUMMARY_TIMEOUT=3 "$WRITER" --best-effort \
   || fail "a lock-wait timeout changed the best-effort caller result"
 grep -F 'refresh exceeded its 3-second deadline in stage lock-wait' \
   "$HOME_DIR/state/.home-summary-refresh.log" >/dev/null \
   || fail "the lock wait was not named in the failure log: $(cat "$HOME_DIR/state/.home-summary-refresh.log")"
+[ ! -e "$HOME_DIR/state/.home-summary-refresh.backoff" ] \
+  || fail "a lock-wait timeout changed another owner's backoff"
+printf 'failures=2\nnext=0\n' > "$HOME_DIR/state/.home-summary-refresh.backoff"
+PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
+  FM_HOME_SUMMARY_IF_IDLE=1 FM_HOME_SUMMARY_TIMEOUT=30 "$WRITER" \
+  || fail "an if-idle refresh behind a held lock did not skip cleanly"
+[ -f "$HOME_DIR/state/.home-summary-refresh.backoff" ] \
+  || fail "an if-idle refresh that skipped a held lock cleared the backoff"
 kill "$LOCK_HOLDER_PID" >/dev/null 2>&1 || true
 wait "$LOCK_HOLDER_PID" >/dev/null 2>&1 || true
 LOCK_HOLDER_PID=
@@ -532,7 +1158,7 @@ pass "a deadline failure names the slow stage and keeps the last good summary"
 # Signalling the parent while its worker is still running must not leak the
 # per-attempt stage file in state/.
 SIGNAL_MARKER="$TMP_ROOT/signal-no-mistakes.pid"
-rm -f "$SIGNAL_MARKER"
+rm -f "$SIGNAL_MARKER" "$HOME_DIR/state/.home-summary-refresh.backoff"
 printf 'working: a status change forces a recompute\n' >> "$HOME_DIR/state/ledger-task.status"
 PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
   FM_SNAPSHOT_NOW="$NOW_THREE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_THREE" \
@@ -591,7 +1217,8 @@ pass "the producer never recreates a deleted stage log"
 # with no reader) stands in for a stalled filesystem, and only a refresh whose
 # parent never touches that path inside its own process returns in time.
 STALL_PATH="$HOME_DIR/state/.home-summary-stage.stalled"
-rm -f "$STALL_PATH"
+# Cancellation above records a failure; this case must attempt a refresh.
+rm -f "$STALL_PATH" "$HOME_DIR/state/.home-summary-refresh.backoff"
 mkfifo "$STALL_PATH"
 : > "$HOME_DIR/state/.home-summary-refresh.log"
 started=$(date +%s)
@@ -608,18 +1235,18 @@ grep -F 'refresh exceeded its 2-second deadline before its first stage' \
 pass "stage-file open is bounded by the refresh deadline"
 
 HANGBIN="$TMP_ROOT/hangbin"
-REAL_JQ=$(command -v jq)
 mkdir -p "$HANGBIN"
 cat > "$HANGBIN/jq" <<'SH'
 #!/usr/bin/env bash
 for arg in "$@"; do
   case "$arg" in
-    */.home-summary.json.*) sleep 30 ;;
+    */.home-summary.json.*) sleep 120 ;;
   esac
 done
 exec "$FM_TEST_REAL_JQ" "$@"
 SH
 chmod +x "$HANGBIN/jq"
+rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 started=$(date +%s)
 PATH="$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=1 \
@@ -634,15 +1261,18 @@ pass "best-effort refresh bounds validation and publication"
 
 # A worker killed at the deadline right after it created the stage file must not
 # leave that file behind: the parent removes the name it handed out.
+# Use the normal 60-second collection budget here. A short budget can expire
+# during task observation on a loaded host, before the blocked validation this
+# case needs to exercise. Keep validation blocked beyond that whole budget.
 ORPHAN_PATH="$HOME_DIR/state/.home-summary-stage.orphan"
-rm -f "$ORPHAN_PATH"
+rm -f "$ORPHAN_PATH" "$HOME_DIR/state/.home-summary-refresh.backoff"
 : > "$HOME_DIR/state/.home-summary-refresh.log"
 PATH="$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
   FM_HOME_SUMMARY_STAGE_PATH="$ORPHAN_PATH" \
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=3 \
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=60 \
   "$WRITER" --best-effort \
   || fail "a deadline hit after stage-file creation changed the best-effort caller result"
-grep -F 'refresh exceeded its 3-second deadline in stage validate' \
+grep -F 'refresh exceeded its 60-second deadline in stage validate' \
   "$HOME_DIR/state/.home-summary-refresh.log" >/dev/null \
   || fail "the worker did not write to the stage file the parent named: $(cat "$HOME_DIR/state/.home-summary-refresh.log")"
 [ ! -e "$ORPHAN_PATH" ] || fail "a worker killed after creating the stage file left it behind"
@@ -668,7 +1298,7 @@ exec "$real" "\$@"
 SH
   chmod +x "$STALLFS/$shim"
 done
-: > "$HOME_DIR/state/.home-summary-refresh.log"
+: > "$HOME_DIR/state/.home-summary-refresh.log"; rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 started=$(date +%s)
 PATH="$STALLFS:$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=3 \
@@ -686,37 +1316,12 @@ fi
 "$REAL_RM" -f "$HOME_DIR/state"/.home-summary-stage.*
 pass "parent-side stage-file reads and removals are bounded"
 
-# A stage file that cannot be read at all (not stalled, failing at once) is
-# reported as unreadable, never as a worker that recorded no stage.
-FAILTAIL="$TMP_ROOT/fail-tail-bin"
-mkdir -p "$FAILTAIL"
-cat > "$FAILTAIL/tail" <<'SH'
-#!/usr/bin/env bash
-for arg in "$@"; do
-  case "$arg" in
-    */.home-summary-stage.*) echo "tail: read error" >&2; exit 1 ;;
-  esac
-done
-exec "$FM_TEST_REAL_TAIL" "$@"
-SH
-chmod +x "$FAILTAIL/tail"
-: > "$HOME_DIR/state/.home-summary-refresh.log"
-PATH="$FAILTAIL:$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" FM_TEST_REAL_TAIL="$(command -v tail)" \
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=3 \
-  "$WRITER" --best-effort \
-  || fail "an unreadable stage file changed the best-effort caller result"
-grep -F 'refresh exceeded its 3-second deadline (stage unreadable)' "$HOME_DIR/state/.home-summary-refresh.log" >/dev/null \
-  || fail "an immediately failing stage read was not reported as unreadable: $(cat "$HOME_DIR/state/.home-summary-refresh.log")"
-if grep -F 'before its first stage' "$HOME_DIR/state/.home-summary-refresh.log" >/dev/null; then
-  fail "an immediately failing stage read was reported as a deadline before the first stage"
-fi
-pass "an unreadable stage file is reported as unreadable"
+# A failed read must still be diagnosed when unrelated setup would stall.
+test_unreadable_stage_diagnostic
 
-# A worker whose parent is killed right before the worker opens the stage file
-# creates it after the parent's cleanup ran. The worker removes its own file when
-# its parent is gone. mkdir stalls once inside the worker, before the open, so the
-# kill lands in that window, and a slow validation keeps the worker alive long
-# enough to see the file exist before it must vanish.
+# Kill the parent before the worker opens its stage file. The timeout runner may
+# cancel the worker before that open, or the worker may finish and clean up its
+# own stage file. Neither path may leave a running worker or a stage file behind.
 SLOWBIN="$TMP_ROOT/slow-orphan-bin"
 REAL_MKDIR=$(command -v mkdir)
 mkdir -p "$SLOWBIN"
@@ -724,23 +1329,14 @@ cat > "$SLOWBIN/mkdir" <<'SH'
 #!/usr/bin/env bash
 if [ -n "${FM_HOME_SUMMARY_STAGE_FILE:-}" ] && [ -n "${FM_TEST_MKDIR_MARK:-}" ] \
     && [ ! -e "$FM_TEST_MKDIR_MARK" ]; then
-  : > "$FM_TEST_MKDIR_MARK"
+  printf '%s\n' "$PPID" > "$FM_TEST_MKDIR_MARK"
   sleep 3
 fi
 exec "$FM_TEST_REAL_MKDIR" "$@"
 SH
-cat > "$SLOWBIN/jq" <<'SH'
-#!/usr/bin/env bash
-for arg in "$@"; do
-  case "$arg" in
-    */.home-summary.json.*) sleep 4 ;;
-  esac
-done
-exec "$FM_TEST_REAL_JQ" "$@"
-SH
-chmod +x "$SLOWBIN/mkdir" "$SLOWBIN/jq"
+chmod +x "$SLOWBIN/mkdir"
 ORPHAN_MARK="$TMP_ROOT/orphan-mkdir.mark"
-rm -f "$ORPHAN_MARK" "$HOME_DIR/state"/.home-summary-stage.*
+rm -f "$ORPHAN_MARK" "$HOME_DIR/state"/.home-summary-stage.* "$HOME_DIR/state/.home-summary-refresh.backoff"
 printf 'working: a status change forces a recompute\n' >> "$HOME_DIR/state/ledger-task.status"
 PATH="$SLOWBIN:$FAKEBIN:$PATH" FM_TEST_REAL_MKDIR="$REAL_MKDIR" FM_TEST_REAL_JQ="$REAL_JQ" \
   FM_TEST_MKDIR_MARK="$ORPHAN_MARK" \
@@ -750,21 +1346,28 @@ ORPHAN_PARENT=$!
 i=0
 while [ ! -e "$ORPHAN_MARK" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
 [ -e "$ORPHAN_MARK" ] || fail "the worker never reached its state-directory step"
+ORPHAN_WORKER_PID=$(cat "$ORPHAN_MARK")
+SLOW_WORKER_PGID=$(ps -o pgid= -p "$ORPHAN_WORKER_PID" 2>/dev/null | tr -d '[:space:]')
+test_pgid=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')
+case "$SLOW_WORKER_PGID" in
+  ''|*[!0-9]*) fail "the orphan fixture did not record its worker process group" ;;
+esac
+[ "$SLOW_WORKER_PGID" != "$test_pgid" ] \
+  || fail "the orphan fixture worker did not have an isolated process group"
 kill -KILL "$ORPHAN_PARENT" >/dev/null 2>&1 || true
 wait "$ORPHAN_PARENT" >/dev/null 2>&1 || true
 i=0
-until ls "$HOME_DIR/state"/.home-summary-stage.* >/dev/null 2>&1; do
-  [ "$i" -lt 150 ] || fail "the worker never created its stage file after its parent was killed"
+while ps -p "$ORPHAN_WORKER_PID" -o stat= 2>/dev/null \
+    | awk '$1 !~ /^Z/ { alive=1 } END { exit !alive }'; do
+  [ "$i" -lt 900 ] || fail "a refresh worker outlived its parent's death and refresh deadline"
   sleep 0.1
   i=$((i + 1))
 done
-i=0
-while ls "$HOME_DIR/state"/.home-summary-stage.* >/dev/null 2>&1; do
-  [ "$i" -lt 300 ] || fail "a worker outliving its parent left its stage file behind"
-  sleep 0.1
-  i=$((i + 1))
-done
-pass "a worker whose parent is gone removes its own stage file"
+SLOW_WORKER_PGID=
+if ls "$HOME_DIR/state"/.home-summary-stage.* >/dev/null 2>&1; then
+  fail "a worker whose parent is gone left its stage file behind"
+fi
+pass "parent loss leaves no running refresh worker or stage file"
 
 # A fresh home has no state directory when the refresh starts. The wake library
 # creates it in the worker before the stage file is opened, so a deadline hit on a
@@ -774,10 +1377,10 @@ rm -rf "${FRESH_HOME:?}"
 cp -R "$HOME_DIR" "$FRESH_HOME"
 rm -rf "${FRESH_HOME:?}/state"
 PATH="$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$FRESH_HOME" FM_HOME_SUMMARY_TIMEOUT=3 \
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$FRESH_HOME" FM_HOME_SUMMARY_TIMEOUT=60 \
   "$WRITER" --best-effort \
   || fail "a first refresh on a home without a state directory changed the best-effort caller result"
-grep -F 'refresh exceeded its 3-second deadline in stage validate' \
+grep -F 'refresh exceeded its 60-second deadline in stage validate' \
   "$FRESH_HOME/state/.home-summary-refresh.log" >/dev/null \
   || fail "a first refresh with no state directory did not name its stage: $(cat "$FRESH_HOME/state/.home-summary-refresh.log" 2>&1)"
 pass "a first refresh on a home without a state directory names its stage"
@@ -801,12 +1404,13 @@ pass "a stray stage path override never touches an unrelated file"
 # A deadline hit while validating, or while publishing, must name that stage
 # rather than blaming the producer's last stage, and the offsets must share one
 # timeline that includes the worker's own stages.
-: > "$HOME_DIR/state/.home-summary-refresh.log"
+# As above, allow the normal collection budget before requiring a late stage.
+: > "$HOME_DIR/state/.home-summary-refresh.log"; rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 PATH="$HANGBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=3 \
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=60 \
   "$WRITER" --best-effort \
   || fail "a validation stage timeout changed the best-effort caller result"
-grep -F 'refresh exceeded its 3-second deadline in stage validate' \
+grep -F 'refresh exceeded its 60-second deadline in stage validate' \
   "$HOME_DIR/state/.home-summary-refresh.log" >/dev/null \
   || fail "the validate stage was not named in the failure log: $(cat "$HOME_DIR/state/.home-summary-refresh.log")"
 grep -E 'stages: lock-wait@[0-9]+ producer@[0-9]+ backlog@[0-9]+ .*summary@[0-9]+ validate@[0-9]+' \
@@ -819,18 +1423,18 @@ cat > "$PUBBIN/mv" <<'SH'
 #!/usr/bin/env bash
 for arg in "$@"; do
   case "$arg" in
-    */home-summary.json) sleep 30 ;;
+    */home-summary.json) sleep 120 ;;
   esac
 done
 exec "$FM_TEST_REAL_MV" "$@"
 SH
 chmod +x "$PUBBIN/mv"
-: > "$HOME_DIR/state/.home-summary-refresh.log"
+: > "$HOME_DIR/state/.home-summary-refresh.log"; rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 PATH="$PUBBIN:$FAKEBIN:$PATH" FM_TEST_REAL_MV="$REAL_MV" \
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=3 \
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_HOME_SUMMARY_TIMEOUT=60 \
   "$WRITER" --best-effort \
   || fail "a publish stage timeout changed the best-effort caller result"
-grep -F 'refresh exceeded its 3-second deadline in stage publish' \
+grep -F 'refresh exceeded its 60-second deadline in stage publish' \
   "$HOME_DIR/state/.home-summary-refresh.log" >/dev/null \
   || fail "the publish stage was not named in the failure log: $(cat "$HOME_DIR/state/.home-summary-refresh.log")"
 pass "a deadline names the lock-wait, validate and publish stages"
@@ -849,7 +1453,7 @@ done
 exec "$FM_TEST_REAL_JQ" "$@"
 SH
 chmod +x "$JQFAILBIN/jq"
-: > "$HOME_DIR/state/.home-summary-refresh.log"
+: > "$HOME_DIR/state/.home-summary-refresh.log"; rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 PATH="$JQFAILBIN:$FAKEBIN:$PATH" FM_TEST_REAL_JQ="$REAL_JQ" \
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
   "$WRITER" --best-effort \
@@ -869,7 +1473,7 @@ done
 exec "$FM_TEST_REAL_MV" "$@"
 SH
 chmod +x "$MVFAILBIN/mv"
-: > "$HOME_DIR/state/.home-summary-refresh.log"
+: > "$HOME_DIR/state/.home-summary-refresh.log"; rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 PATH="$MVFAILBIN:$FAKEBIN:$PATH" FM_TEST_REAL_MV="$REAL_MV" \
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
   "$WRITER" --best-effort \
@@ -891,7 +1495,10 @@ pass "a failure the worker handles itself names its stage"
 # until the other four have, so it only finishes if the window refills a slot the
 # moment a fast task ends. A barrier, or serial reads, strand that read until the
 # fake gives up, and the event order below fails. The assertion counts reads and
-# their overlap, never elapsed time, so host load cannot change the verdict.
+# their overlap, never elapsed time. Give the intentionally blocked read enough
+# budget for all four peer reads, rather than the production per-read timeout.
+# Endpoint observations must also finish before comparing windows. Short liveness
+# deadlines can expire under host load and change otherwise identical task rows.
 SLIDE_HOME="$TMP_ROOT/slide-home"
 mkdir -p "$SLIDE_HOME/state" "$SLIDE_HOME/data" "$SLIDE_HOME/config" "$SLIDE_HOME/projects"
 SLIDE_HOME=$(cd "$SLIDE_HOME" && pwd -P)
@@ -937,6 +1544,8 @@ run_slide() {  # <concurrency> [log]
     FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$SLIDE_HOME" \
     FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
     FM_SNAPSHOT_LOCAL_READ_CONCURRENCY="$1" \
+    FM_SNAPSHOT_ENDPOINT_TIMEOUT=90 FM_CREW_STATE_PANE_TIMEOUT=90 \
+    FM_SNAPSHOT_CREW_STATE_TIMEOUT=120 FM_CREW_STATE_NM_TIMEOUT=90 \
     "$SNAPSHOT" --secondmate-home-summary
 }
 SLIDE_LOG="$TMP_ROOT/slide-events.log"
@@ -1006,6 +1615,8 @@ run_rows() {  # <concurrency> [log]
     FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$SLIDE_HOME" \
     FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
     FM_SNAPSHOT_LOCAL_READ_CONCURRENCY="$1" \
+    FM_SNAPSHOT_ENDPOINT_TIMEOUT=90 FM_CREW_STATE_PANE_TIMEOUT=90 \
+    FM_SNAPSHOT_CREW_STATE_TIMEOUT=120 FM_CREW_STATE_NM_TIMEOUT=90 \
     "$SNAPSHOT" --json
 }
 ROW_LOG="$TMP_ROOT/row-events.log"
@@ -1024,12 +1635,18 @@ run_rows 16 > "$TMP_ROOT/rows-wide.json" || fail "the wide row run failed"
 jq -S '.tasks' "$TMP_ROOT/rows-serial.json" > "$TMP_ROOT/rows-serial.norm"
 jq -S '.tasks' "$TMP_ROOT/rows-window.json" > "$TMP_ROOT/rows-window.norm"
 jq -S '.tasks' "$TMP_ROOT/rows-wide.json" > "$TMP_ROOT/rows-wide.norm"
-[ "$(jq 'length' "$TMP_ROOT/rows-serial.norm")" -eq 5 ] \
-  || fail "the serial run did not produce five task rows"
+# The fake tmux inventory has no windows. A timed-out probe is not an equivalent
+# observation, even if every run happened to time out in the same way.
+for row_run in serial window wide; do
+  jq -e '(.tasks | length) == 5 and all(.tasks[];
+    .endpoint.exists == false and .endpoint.status == "absent")' \
+    "$TMP_ROOT/rows-$row_run.json" >/dev/null \
+    || fail "the $row_run run did not observe all five absent fixture endpoints"
+done
 cmp -s "$TMP_ROOT/rows-serial.norm" "$TMP_ROOT/rows-window.norm" \
   || fail "overlapping row composition changed a task row: $(diff "$TMP_ROOT/rows-serial.norm" "$TMP_ROOT/rows-window.norm" | head -5)"
 cmp -s "$TMP_ROOT/rows-serial.norm" "$TMP_ROOT/rows-wide.norm" \
-  || fail "a wide window changed a task row"
+  || fail "a wide window changed a task row: $(diff -u "$TMP_ROOT/rows-serial.norm" "$TMP_ROOT/rows-wide.norm" | head -40)"
 pass "row composition overlaps behind the window and keeps every task row identical"
 
 # Task ids may contain dots, so a task named like another task's row file ("ship"
@@ -1077,6 +1694,7 @@ done
 exec "$FM_TEST_REAL_MKDIR" "$@"
 SH
 chmod +x "$MKBIN/mkdir"
+rm -f "$HOME_DIR/state/.home-summary-refresh.backoff"
 started=$(date +%s)
 PATH="$MKBIN:$FAKEBIN:$PATH" FM_TEST_REAL_MKDIR="$REAL_MKDIR" \
   FM_TEST_STALLED_STATE="$HOME_DIR/state" FM_ROOT_OVERRIDE="$ROOT" \
@@ -1101,7 +1719,8 @@ fi
 exec "$FM_TEST_REAL_ENV" "$@"
 SH
 chmod +x "$SIGNALBIN/env"
-rm -f "$HOME_DIR/state/.home-summary-refresh.log"
+rm -f "$HOME_DIR/state/.home-summary-refresh.log" \
+  "$HOME_DIR/state/.home-summary-refresh.backoff"
 PATH="$SIGNALBIN:$FAKEBIN:$PATH" FM_TEST_REAL_ENV="$REAL_ENV" \
   FM_TEST_SIGNAL_MARKER="$SIGNAL_MARKER" FM_TIMEOUT_MECHANISM_OVERRIDE=bash \
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" "$WRITER" --best-effort \
@@ -1111,7 +1730,8 @@ grep -F 'refresh worker failed with exit 143' \
   || fail "worker termination was not logged at the parent boundary"
 pass "best-effort refresh logs worker termination"
 
-rm -f "$SIGNAL_MARKER" "$HOME_DIR/state/.home-summary-refresh.log"
+rm -f "$SIGNAL_MARKER" "$HOME_DIR/state/.home-summary-refresh.log" \
+  "$HOME_DIR/state/.home-summary-refresh.backoff"
 mkdir "$HOME_DIR/state/.home-summary-refresh.log"
 if ! PATH="$SIGNALBIN:$FAKEBIN:$PATH" FM_TEST_REAL_ENV="$REAL_ENV" \
   FM_TEST_SIGNAL_MARKER="$SIGNAL_MARKER" FM_TIMEOUT_MECHANISM_OVERRIDE=bash \
@@ -1633,3 +2253,240 @@ case "$report_out" in
     ;;
 esac
 pass "repeated publication failure is reported at session start until it clears"
+
+fi
+
+# A failed refresh must wait longer before the next side-band attempt instead
+# of costing a full producer run on every watcher poll. The delay doubles
+# after each failure and is capped; a success resets it.
+BACKOFF_HOME="$TMP_ROOT/backoff-home"
+mkdir -p "$BACKOFF_HOME/state" "$BACKOFF_HOME/data" "$BACKOFF_HOME/config" \
+  "$BACKOFF_HOME/projects"
+printf '# Seeded Firstmate home\n' > "$BACKOFF_HOME/AGENTS.md"
+printf 'backoff\n' > "$BACKOFF_HOME/.fm-secondmate-home"
+cat > "$BACKOFF_HOME/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+
+## Done
+EOF
+FAILBIN="$TMP_ROOT/backoff-failbin"
+mkdir -p "$FAILBIN"
+cat > "$FAILBIN/jq" <<'SH'
+#!/usr/bin/env bash
+exit 7
+SH
+chmod +x "$FAILBIN/jq"
+backoff_failures() {
+  grep -c 'summary producer failed' "$BACKOFF_HOME/state/.home-summary-refresh.log" 2>/dev/null || true
+}
+backoff_attempt() {  # <now-epoch>
+  PATH="$FAILBIN:$FAKEBIN:$PATH" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+    FM_TEST_SEAM=1 FM_NOW="$1" \
+    "$WRITER" --best-effort \
+    || fail "backed-off refresh changed the best-effort caller result"
+}
+backoff_epoch=1000
+backoff_count=0
+for backoff_delay in 30 60 120 240 480 960 1800 1800; do
+  backoff_attempt "$backoff_epoch"
+  backoff_count=$((backoff_count + 1))
+  [ "$(backoff_failures)" -eq "$backoff_count" ] || fail "an eligible refresh did not retry"
+  backoff_epoch=$((backoff_epoch + backoff_delay))
+  backoff_attempt "$((backoff_epoch - 1))"
+  [ "$(backoff_failures)" -eq "$backoff_count" ] || fail "a refresh retried before its fixed backoff elapsed"
+done
+PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_TEST_SEAM=1 FM_NOW=1000 \
+  "$WRITER" || fail "a direct refresh did not run and clear the backoff"
+[ ! -e "$BACKOFF_HOME/state/.home-summary-refresh.backoff" ] || fail "publication did not clear backoff"
+backoff_attempt 1001
+[ "$(backoff_failures)" -eq 9 ] || fail "a successful refresh did not reset the backoff"
+pass "failed refresh backs off from 30 to 1800 seconds and resets on publication"
+
+. "$ROOT/bin/fm-timeout-lib.sh"
+QUEUEDBIN="$TMP_ROOT/queued-bin"
+mkdir -p "$QUEUEDBIN"
+cat > "$QUEUEDBIN/jq" <<'SH'
+#!/usr/bin/env bash
+printf 'attempt\n' >> "$FM_TEST_ATTEMPTS"
+if [ ! -e "$FM_TEST_READY" ]; then
+  : > "$FM_TEST_READY"
+  read -r _ < "$FM_TEST_RELEASE"
+fi
+exit 7
+SH
+chmod +x "$QUEUEDBIN/jq"
+rm -f "$BACKOFF_HOME/state/.home-summary-refresh.backoff"
+RELEASE="$TMP_ROOT/queued-release"
+READY="$TMP_ROOT/queued-ready"
+ATTEMPTS="$TMP_ROOT/queued-attempts"
+QUEUED_STAGE="$BACKOFF_HOME/state/.home-summary-stage.queued"
+mkfifo "$RELEASE"
+PATH="$QUEUEDBIN:$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_TEST_ATTEMPTS="$ATTEMPTS" FM_TEST_READY="$READY" FM_TEST_RELEASE="$RELEASE" \
+  FM_TEST_SEAM=1 FM_NOW=1000 "$WRITER" --best-effort &
+SLOW_WRITER_PID=$!
+i=0
+while [ ! -e "$READY" ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+[ -e "$READY" ] || fail "the first producer did not start"
+printf 'failures=2\nnext=900\n' > "$BACKOFF_HOME/state/.home-summary-refresh.backoff"
+PATH="$QUEUEDBIN:$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_TEST_SEAM=1 FM_NOW=1000 FM_HOME_SUMMARY_IF_IDLE=1 "$WRITER" --best-effort \
+  || fail "an if-idle refresh did not skip a busy publication lock"
+[ "$(cat "$BACKOFF_HOME/state/.home-summary-refresh.backoff")" = "$(printf 'failures=2\nnext=900')" ] \
+  || fail "an if-idle skip changed the existing backoff record"
+rm -f "$BACKOFF_HOME/state/.home-summary-refresh.backoff"
+PATH="$QUEUEDBIN:$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_TEST_ATTEMPTS="$ATTEMPTS" FM_TEST_READY="$READY" FM_TEST_RELEASE="$RELEASE" \
+  FM_HOME_SUMMARY_STAGE_PATH="$QUEUED_STAGE" \
+  FM_TEST_SEAM=1 FM_NOW=1000 "$WRITER" --best-effort &
+SLOW_NM_PID=$!
+i=0
+until grep -q '^lock-wait' "$QUEUED_STAGE" 2>/dev/null; do
+  [ "$i" -lt 600 ] || fail "the second refresh never queued for the publication lock"
+  sleep 0.05
+  i=$((i + 1))
+done
+printf 'release\n' > "$RELEASE"
+wait "$SLOW_WRITER_PID" || fail "the first best-effort refresh failed"
+SLOW_WRITER_PID=
+wait "$SLOW_NM_PID" || fail "the queued best-effort refresh failed"
+SLOW_NM_PID=
+[ "$(wc -l < "$ATTEMPTS" | tr -d ' ')" -eq 1 ] || fail "a queued refresh bypassed the preceding failure's backoff"
+PATH="$QUEUEDBIN:$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_TEST_ATTEMPTS="$ATTEMPTS" FM_TEST_READY="$READY" FM_TEST_RELEASE="$RELEASE" \
+  FM_TEST_SEAM=1 FM_NOW=1030 "$WRITER" --best-effort \
+  || fail "an eligible refresh failed after contention"
+[ "$(wc -l < "$ATTEMPTS" | tr -d ' ')" -eq 2 ] || fail "the queued skip changed the retry time"
+pass "a queued refresh checks backoff after taking the lock"
+
+TIMEOUTBIN="$TMP_ROOT/timeout-backoff-bin"
+TIMEOUT_FAILBIN="$TMP_ROOT/timeout-backoff-failbin"
+mkdir -p "$TIMEOUTBIN" "$TIMEOUT_FAILBIN"
+cat > "$TIMEOUTBIN/jq" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_TEST_TIMEOUT_READY"
+sleep 60
+exit 7
+SH
+cat > "$TIMEOUTBIN/tail" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    */.home-summary-stage.timeout-race)
+      # Worker failure reporting reads this path too. Pause only the parent's
+      # diagnostics; stopping it twice would strand the test after its resume.
+      if [ -z "${FM_HOME_SUMMARY_STAGE_FILE:-}" ]; then
+        kill -STOP "$(cat "$FM_TEST_TIMEOUT_PARENT_FILE")"
+        : > "$FM_TEST_TIMEOUT_PARENT_STOPPED"
+      fi
+      ;;
+  esac
+done
+exec "$FM_TEST_REAL_TAIL" "$@"
+SH
+cat > "$TIMEOUT_FAILBIN/jq" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_TEST_QUEUED_PRODUCER"
+exit 7
+SH
+chmod +x "$TIMEOUTBIN/jq" "$TIMEOUTBIN/tail" "$TIMEOUT_FAILBIN/jq"
+rm -f "$BACKOFF_HOME/state/.home-summary-refresh.backoff"
+TIMEOUT_PARENT_FILE="$TMP_ROOT/timeout-parent.pid"
+TIMEOUT_PARENT_STOPPED="$TMP_ROOT/timeout-parent-stopped"
+TIMEOUT_READY="$TMP_ROOT/timeout-ready"
+QUEUED_PRODUCER="$TMP_ROOT/timeout-queued-producer"
+TIMEOUT_QUEUED_STAGE="$BACKOFF_HOME/state/.home-summary-stage.timeout-queued"
+PATH="$TIMEOUTBIN:$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_TEST_TIMEOUT_READY="$TIMEOUT_READY" FM_TEST_TIMEOUT_PARENT_FILE="$TIMEOUT_PARENT_FILE" \
+  FM_TEST_TIMEOUT_PARENT_STOPPED="$TIMEOUT_PARENT_STOPPED" FM_TEST_REAL_TAIL="$REAL_TAIL" \
+  FM_HOME_SUMMARY_STAGE_PATH="$BACKOFF_HOME/state/.home-summary-stage.timeout-race" \
+  FM_HOME_SUMMARY_TIMEOUT=10 FM_TEST_SEAM=1 FM_NOW=1000 "$WRITER" --best-effort &
+SLOW_WRITER_PID=$!
+printf '%s\n' "$SLOW_WRITER_PID" > "$TIMEOUT_PARENT_FILE"
+i=0
+while [ ! -e "$TIMEOUT_READY" ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+[ -e "$TIMEOUT_READY" ] || fail "the timeout producer did not start"
+PATH="$TIMEOUT_FAILBIN:$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_TEST_QUEUED_PRODUCER="$QUEUED_PRODUCER" FM_HOME_SUMMARY_STAGE_PATH="$TIMEOUT_QUEUED_STAGE" \
+  FM_HOME_SUMMARY_TIMEOUT=60 FM_TEST_SEAM=1 FM_NOW=1000 "$WRITER" --best-effort &
+SLOW_NM_PID=$!
+i=0
+until grep -q '^lock-wait' "$TIMEOUT_QUEUED_STAGE" 2>/dev/null; do
+  [ "$i" -lt 600 ] || fail "the timeout sibling did not queue for the lock"
+  sleep 0.05
+  i=$((i + 1))
+done
+i=0
+while [ ! -e "$TIMEOUT_PARENT_STOPPED" ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+[ -e "$TIMEOUT_PARENT_STOPPED" ] || fail "the timed-out caller did not reach stage diagnostics"
+wait "$SLOW_NM_PID" || fail "the timeout sibling changed its best-effort result"
+SLOW_NM_PID=
+[ ! -e "$QUEUED_PRODUCER" ] || fail "a queued producer started before timeout backoff was recorded"
+[ "$(cat "$BACKOFF_HOME/state/.home-summary-refresh.backoff")" = "$(printf 'failures=1\nnext=1030')" ] \
+  || fail "the timeout was not recorded exactly once before the lock was released"
+PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" "$WRITER" \
+  || fail "direct publication failed while the older caller was finishing diagnostics"
+[ ! -e "$BACKOFF_HOME/state/.home-summary-refresh.backoff" ] || fail "direct publication did not reset timeout backoff"
+kill -CONT "$SLOW_WRITER_PID"
+wait "$SLOW_WRITER_PID" || fail "the timed-out caller changed its best-effort result"
+SLOW_WRITER_PID=
+[ ! -e "$BACKOFF_HOME/state/.home-summary-refresh.backoff" ] || fail "an older timeout restored backoff after publication"
+jq -e '.schema == "fm-secondmate-home-summary.v1"' "$BACKOFF_HOME/state/home-summary.json" >/dev/null \
+  || fail "finishing an older timeout changed the newly published ledger"
+pass "timeout backoff precedes admission and cannot undo a later publication"
+
+STALLBIN="$TMP_ROOT/backoff-stall-bin"
+mkdir -p "$STALLBIN"
+REAL_MV=$(command -v mv)
+cat > "$STALLBIN/mv" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    */.home-summary-refresh.backoff)
+      : > "$FM_TEST_BACKOFF_STALLED"
+      sleep 60
+      ;;
+  esac
+done
+exec "$FM_TEST_REAL_MV" "$@"
+SH
+cat > "$STALLBIN/jq" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_TEST_BACKOFF_PRODUCER_STARTED"
+sleep 60
+exit 7
+SH
+chmod +x "$STALLBIN/mv" "$STALLBIN/jq"
+rm -f "$BACKOFF_HOME/state/.home-summary-refresh.backoff"
+PATH="$STALLBIN:$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_TEST_REAL_MV="$REAL_MV" FM_TEST_BACKOFF_STALLED="$TMP_ROOT/backoff-write-stalled" \
+  FM_TEST_BACKOFF_PRODUCER_STARTED="$TMP_ROOT/backoff-producer-started" \
+  FM_HOME_SUMMARY_TIMEOUT=10 fm_run_timed 30 "$WRITER" --best-effort \
+  || fail "stalled backoff publication escaped its bound or changed best-effort status"
+[ -e "$TMP_ROOT/backoff-producer-started" ] || fail "the stalled-write fixture never started its producer"
+[ -e "$TMP_ROOT/backoff-write-stalled" ] || fail "the lock owner did not attempt to record its timeout"
+pass "a stalled timeout backoff write remains bounded while holding the lock"
+
+cat > "$TMP_ROOT/stall-backoff-read.sh" <<'SH'
+read() {
+  case "${HOME_SUMMARY_MODE:-}" in
+    parent|worker)
+      : > "$FM_TEST_BACKOFF_STALLED"
+      sleep 60
+      ;;
+  esac
+  builtin read "$@"
+}
+SH
+printf 'failures=1\nnext=0\n' > "$BACKOFF_HOME/state/.home-summary-refresh.backoff"
+BASH_ENV="$TMP_ROOT/stall-backoff-read.sh" \
+  FM_TEST_BACKOFF_STALLED="$TMP_ROOT/backoff-read-stalled" \
+  PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$BACKOFF_HOME" \
+  FM_HOME_SUMMARY_TIMEOUT=1 fm_run_timed 20 "$WRITER" --best-effort \
+  || fail "a stalled backoff read escaped its bound or changed best-effort status"
+[ -e "$TMP_ROOT/backoff-read-stalled" ] || fail "the stalled backoff read was not reached"
+pass "backoff eligibility and failure reads cannot hold a lifecycle caller"
