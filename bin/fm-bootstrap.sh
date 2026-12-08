@@ -992,7 +992,7 @@ if ! BACKEND_TOOLS=$(fm_backend_required_tools "$BACKEND"); then
   BACKEND_TOOLS=""
 fi
 WORKTREE_ALLOCATOR=$(fm_worktree_allocator "$CONFIG") || exit 1
-if [ "$WORKTREE_ALLOCATOR" = worktrunk ]; then
+if [ "$WORKTREE_ALLOCATOR" = worktrunk ] && [ "$BACKEND" != orca ]; then
   BACKEND_TOOLS=${BACKEND_TOOLS//treehouse/}
   BACKEND_TOOLS="$BACKEND_TOOLS worktrunk"
   fm_backend_list_contains "$BACKEND_TOOLS" jq || BACKEND_TOOLS="$BACKEND_TOOLS jq"

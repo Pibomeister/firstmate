@@ -2503,7 +2503,7 @@ SH
 }
 
 test_treehouse_secondmate_retirement_with_local_project_history() {
-  local mode case_dir home project external rc
+  local mode case_dir home project external orphan rc
   local -a options
   for mode in ordinary forced; do
     case_dir=$(make_case "treehouse-secondmate-local-history-$mode")
@@ -2512,6 +2512,8 @@ test_treehouse_secondmate_retirement_with_local_project_history() {
     mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
     printf 'task-x1\n' > "$home/.fm-secondmate-home"
     printf 'treehouse\n' > "$home/config/worktree-allocator"
+    orphan="$case_dir/.firstmate-worktrunk/interrupted-seed.fixture"
+    mkdir -p "$orphan"
     external="$case_dir/external-child"
     mkdir -p "$external"
     printf 'external-child\n' > "$external/.fm-secondmate-home"
@@ -2529,6 +2531,7 @@ test_treehouse_secondmate_retirement_with_local_project_history() {
       > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
     expect_code 0 "$rc" "Treehouse-only $mode retirement should succeed"$'\n'"$(cat "$case_dir/stderr")"
     assert_present "$external/.fm-secondmate-home" "external Treehouse child was changed"
+    assert_present "$orphan" "unattributed Worktrunk reservation was removed"
     assert_absent "$home" "retired Treehouse-only secondmate home survived"
     assert_absent "$case_dir/state/task-x1.meta" "retired Treehouse-only secondmate record survived"
   done
