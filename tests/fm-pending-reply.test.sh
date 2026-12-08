@@ -1782,6 +1782,25 @@ test_tick_services_every_record_over_successive_passes() {
     got=$(tr '\n' ' ' < "$log")
     [ "$got" = '0000000000000000 0000000000000002 0000000000000003 0000000000000004 ' ] \
       || fail "a complete pass must leave the next one at the start, got: $got"
+
+    # A symlinked cursor must never be read, overwritten, or removed.
+    printf '0000000000000002\n' > "$home/cursor-target"
+    ln -s "$home/cursor-target" "$state/.pending-reply-tick-cursor"
+    : > "$log"
+    FM_PENDING_REPLY_TICK_BUDGET=0 fm_pending_reply_tick "$state"
+    got=$(tr '\n' ' ' < "$log")
+    [ "$got" = '0000000000000000 ' ] \
+      || fail "a symlinked cursor must not steer rotation, got: $got"
+    [ "$(cat "$home/cursor-target")" = '0000000000000002' ] \
+      || fail "a symlinked cursor target must not be overwritten"
+    [ -L "$state/.pending-reply-tick-cursor" ] \
+      || fail "a symlinked cursor must not be replaced by a cut-short pass"
+    FM_PENDING_REPLY_TICK_BUDGET=600 fm_pending_reply_tick "$state"
+    [ -L "$state/.pending-reply-tick-cursor" ] \
+      || fail "a symlinked cursor must not be removed by a complete pass"
+    [ "$(cat "$home/cursor-target")" = '0000000000000002' ] \
+      || fail "a symlinked cursor target must stay untouched after a complete pass"
+    rm -f "$state/.pending-reply-tick-cursor"
   ) || fail "tick rotation regression failed"
   pass "successive bounded ticks service every record, across restarts and removals"
 }

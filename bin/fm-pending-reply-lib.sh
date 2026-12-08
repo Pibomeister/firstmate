@@ -1606,7 +1606,7 @@ fm_pending_reply_detect_wrong_home() {  # <state-dir> <corr_id> <secondmate-home
     remote_parent_channel=1
   fi
   for status_file in "$sm_home"/state/*.status; do
-    [ -e "$status_file" ] || continue
+    [ -f "$status_file" ] && [ ! -L "$status_file" ] || continue
     if [ "$remote_parent_channel" = 1 ] \
       && [ "$(basename "$status_file")" = parent-replies.status ]; then
       continue
@@ -1779,7 +1779,7 @@ _fm_pending_reply_select_needing_work() {  # <record-path>...
 # tick note above allows.
 fm_pending_reply_tick() {  # <state-dir>
   local state=$1 dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
-  local observation observation_task found i budget observe_budget started cursor_file cursor='' serviced=0 cut_short=0
+  local observation observation_task found i budget observe_budget started cursor_file cursor_tmp cursor='' serviced=0 cut_short=0
   local -a observation_tasks=() observation_values=() records=() selected=() later=() earlier=()
   budget=${FM_PENDING_REPLY_TICK_BUDGET:-30}
   case "$budget" in '' | *[!0-9]*) budget=30 ;; esac
@@ -1804,7 +1804,7 @@ fm_pending_reply_tick() {  # <state-dir>
     selected+=("$rec")
   done < <(_fm_pending_reply_select_needing_work ${records[@]+"${records[@]}"})
   cursor_file="$state/.pending-reply-tick-cursor"
-  if [ -f "$cursor_file" ]; then
+  if [ -f "$cursor_file" ] && [ ! -L "$cursor_file" ]; then
     IFS= read -r cursor < "$cursor_file" || true
   fi
   if [ -n "$cursor" ]; then
@@ -1825,7 +1825,16 @@ fm_pending_reply_tick() {  # <state-dir>
       break
     fi
     serviced=$((serviced + 1))
-    printf '%s\n' "${rec##*/}" > "$cursor_file" || true
+    if [ ! -L "$cursor_file" ]; then
+      cursor_tmp="$state/.pending-reply-tick-cursor.tmp.$$"
+      rm -f -- "$cursor_tmp" 2>/dev/null || true
+      if [ ! -L "$cursor_tmp" ] && printf '%s\n' "${rec##*/}" > "$cursor_tmp" 2>/dev/null; then
+        chmod 600 "$cursor_tmp" 2>/dev/null || true
+        mv -f -- "$cursor_tmp" "$cursor_file" 2>/dev/null || rm -f -- "$cursor_tmp" 2>/dev/null || true
+      else
+        rm -f -- "$cursor_tmp" 2>/dev/null || true
+      fi
+    fi
     corr=$(fm_pending_reply_get "$rec" corr_id)
     [ -n "$corr" ] || corr=$(basename "$rec")
     task_id=$(fm_pending_reply_get "$rec" task_id)
@@ -1933,8 +1942,8 @@ fm_pending_reply_tick() {  # <state-dir>
     fi
     fm_pending_reply_tick_one "$state" "$corr" "$busy" "$sm_home" || true
   done
-  if [ "$cut_short" = 0 ] && [ -f "$cursor_file" ]; then
-    rm -f "$cursor_file" || true
+  if [ "$cut_short" = 0 ] && [ -f "$cursor_file" ] && [ ! -L "$cursor_file" ]; then
+    rm -f -- "$cursor_file" || true
   fi
   return 0
 }
