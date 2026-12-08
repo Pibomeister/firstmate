@@ -199,24 +199,35 @@ if (code) console.log(code);
 
 # One Orca CLI invocation. A JSON body with ok:false is a failure even when
 # the CLI exits 0, so a transient error in that body can be retried.
+# The CLI output is buffered under fm_blip_capped, so it is capped and cleaned
+# like the retry helper's own buffer. bin/fm-blip-retry-lib.sh owns the cap.
 fm_backend_orca_invoke() {
-  local rc=0 out_file err_file errexit=0
-  out_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-out.XXXXXX") || return 1
-  err_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-err.XXXXXX") || { rm -f -- "$out_file"; return 1; }
+  local rc=0 dir pid errexit=0
+  fm_orca_cli_current_pid pid
+  fm_blip_retry_sweep "${TMPDIR:-/tmp}" fm-orca-out
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-orca-out.$pid.XXXXXX") || return 1
   case $- in *e*) errexit=1 ;; esac
   set +e
-  "$@" >"$out_file" 2>"$err_file"
+  fm_blip_capped "$dir" "$@"
   rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf -- "$dir"
+    [ "$errexit" -eq 1 ] && set -e
+    [ "$rc" -ne 3 ] || rc=1
+    return "$rc"
+  fi
+  rc=$(cat "$dir/rc" 2>/dev/null)
+  rc=${rc:-1}
   if [ "$rc" -eq 0 ]; then
-    fm_backend_orca_json_ok <"$out_file" 2>>"$err_file"
+    fm_backend_orca_json_ok <"$dir/out" 2>>"$dir/err"
     rc=$?
   else
-    fm_backend_orca_json_connect_note <"$out_file" >>"$err_file" || true
+    fm_backend_orca_json_connect_note <"$dir/out" >>"$dir/err" || true
   fi
   [ "$errexit" -eq 1 ] && set -e
-  cat "$out_file"
-  cat "$err_file" >&2
-  rm -f -- "$out_file" "$err_file"
+  cat "$dir/out"
+  cat "$dir/err" >&2
+  rm -rf -- "$dir"
   return "$rc"
 }
 
@@ -783,6 +794,41 @@ emit(["ok", connected, kind, str(t.executionHostId), str(t.ptyId), str(t.worktre
 ' "$terminal" "$rc"
 }
 
+fm_backend_orca_handoff_terminal() {
+  local out info pty root tree pid comm args anchor='' start
+  out=$(FM_ORCA_CLI_CACHE=0 fm_orca_cli terminal show --terminal "$1" --json 2>/dev/null) || return 1
+  info=$(printf '%s' "$out" | node -e '
+const fs = require("fs");
+let d;
+try { d = JSON.parse(fs.readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
+const t = d && d.result && d.result.terminal;
+if (!d || d.ok === false || !t || t.handle !== process.argv[1] || t.worktreePath !== process.argv[2] ||
+    t.executionHostId !== "local" || t.agentIdentity !== "codex" ||
+    t.connected !== true || t.writable !== true) process.exit(1);
+for (const key of ["handle", "ptyId", "incarnationId"]) {
+  if (typeof t[key] !== "string" || !t[key] || /[\x00-\x1f]/.test(t[key])) process.exit(1);
+}
+process.stdout.write(JSON.stringify({terminal:t.handle, pty:t.ptyId, incarnation:t.incarnationId}));
+' "$1" "${2%/}") || return 1
+  pty=$(printf '%s' "$info" | jq -er .pty) || return 1
+  root=$(fm_backend_orca_session_pid "$pty") || return 1
+  tree=$(fm_backend_orca_process_tree "$root") || return 1
+  while IFS=$'\t' read -r pid comm; do
+    args=$(fm_ps_args "$pid") || continue
+    if fm_harness_process_matches "$comm" "$args" "$pid" && [ "$FM_HARNESS_IS_CODEX" = 1 ]; then
+      case "${comm##*/}" in node|nodejs) continue ;; esac
+      [ -z "$anchor" ] || return 1
+      anchor=$pid
+    fi
+  done <<TREE
+$tree
+TREE
+  [ -n "$anchor" ] && fm_harness_pid_alive "$anchor" || return 1
+  start=$(fm_session_process_start "$anchor") || return 1
+  jq -cn --argjson endpoint "$info" --argjson pid "$anchor" --arg start "$start" \
+    '$endpoint + {pid:$pid,start:$start}'
+}
+
 # fm_backend_orca_session_pid: the local process that roots pty session
 # <pty-id>, from Orca's own process sweep. Exit 0 prints the pid; exit 1 means
 # the sweep was read and lists no such session; exit 2 means the sweep could
@@ -807,6 +853,76 @@ if (pids.length === 0) process.exit(1);
 if (pids.length !== 1 || !Number.isInteger(pids[0]) || pids[0] <= 1) process.exit(2);
 process.stdout.write(String(pids[0]));
 ' "$pty"
+}
+
+# fm_backend_orca_owning_terminal: the one local terminal whose pty session
+# root is a pid on stdin (one pid per line). Exit 0 prints that handle. Exit 1
+# means a complete sweep names no such terminal. Exit 2 means the sweep cannot
+# be trusted, names more than one handle, or disagrees with a leftover
+# ORCA_TERMINAL_HANDLE. Both reads bypass the Orca CLI cache.
+fm_backend_orca_owning_terminal() {
+  local list_file mem_file rc=0
+  command -v orca >/dev/null 2>&1 || return 2
+  command -v node >/dev/null 2>&1 || return 2
+  command -v fm_orca_cli >/dev/null 2>&1 || return 2
+  list_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-list.XXXXXX") || return 2
+  mem_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-mem.XXXXXX") || { rm -f "$list_file"; return 2; }
+  if ! FM_ORCA_CLI_CACHE=0 fm_orca_cli terminal list --json --limit 100000 >"$list_file" 2>/dev/null; then
+    rm -f "$list_file" "$mem_file"
+    return 2
+  fi
+  if ! FM_ORCA_CLI_CACHE=0 fm_orca_cli diagnostics memory --json >"$mem_file" 2>/dev/null; then
+    rm -f "$list_file" "$mem_file"
+    return 2
+  fi
+  # shellcheck disable=SC2016
+  node -e '
+const fs = require("fs");
+function readJson(p) {
+  try { return JSON.parse(fs.readFileSync(p, "utf8")); }
+  catch (err) { process.exit(2); }
+}
+const data = readJson(process.argv[1]);
+const mem = readJson(process.argv[2]);
+if (!data || data.ok === false || !data.result || !Array.isArray(data.result.terminals)) process.exit(2);
+if (!mem || mem.ok === false || !mem.result || !Array.isArray(mem.result.worktrees)) process.exit(2);
+const terms = data.result.terminals;
+if (data.result.truncated !== false) process.exit(2);
+const rawTotal = data.result.totalCount != null ? data.result.totalCount : data.result.total_count;
+if (rawTotal != null && Number(rawTotal) !== terms.length) process.exit(2);
+const pidOf = new Map();
+for (const wt of mem.result.worktrees) {
+  if (!wt || !Array.isArray(wt.sessions)) continue;
+  for (const s of wt.sessions) {
+    if (!s || typeof s.sessionId !== "string") continue;
+    if (pidOf.has(s.sessionId)) process.exit(2);
+    pidOf.set(s.sessionId, s.pid);
+  }
+}
+const ancestry = new Set();
+for (const line of fs.readFileSync(0, "utf8").split("\n")) {
+  if (!/^[1-9][0-9]*$/.test(line)) continue;
+  const n = Number(line);
+  if (Number.isInteger(n) && n > 1) ancestry.add(n);
+}
+const handles = [];
+for (const t of terms) {
+  if (!t || typeof t !== "object") continue;
+  if ((t.executionHostId || "local") !== "local") continue;
+  if (typeof t.handle !== "string" || !/^[A-Za-z0-9_.:%-]+$/.test(t.handle)) continue;
+  if (typeof t.ptyId !== "string" || t.ptyId === "") continue;
+  const sp = pidOf.get(t.ptyId);
+  if (!Number.isInteger(sp) || sp <= 1 || !ancestry.has(sp)) continue;
+  if (handles.indexOf(t.handle) === -1) handles.push(t.handle);
+}
+if (handles.length === 0) process.exit(1);
+if (handles.length !== 1) process.exit(2);
+const leftover = process.env.ORCA_TERMINAL_HANDLE || "";
+if (leftover && leftover !== handles[0]) process.exit(2);
+process.stdout.write(handles[0]);
+' "$list_file" "$mem_file" || rc=$?
+  rm -f "$list_file" "$mem_file" || true
+  return "$rc"
 }
 
 # fm_backend_orca_pid_absent: whether <pid> is absent from one complete read of

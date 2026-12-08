@@ -51,6 +51,12 @@ cat > "$DELEGATES/fm-control.sh" <<'SH'
 #!/usr/bin/env bash
 n=$(( $(cat "$FM_HOME/control.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FM_HOME/control.n"
+if [ -n "${FM_TEST_REPLACEMENT_REFUSAL:-}" ]; then
+  [ ! -e "$FM_HOME/state/$1.provider-error" ] || exit 91
+  gen=$(bash "$FM_TEST_SCRIPT_ROOT/bin/fm-busy-event.sh" arm "$FM_HOME/state" "$1") || exit 92
+  bash "$FM_TEST_SCRIPT_ROOT/bin/fm-busy-event.sh" apply "$FM_HOME/state" "$1" idle --gen "$gen" --source claude-hook --event stop-failure >/dev/null || exit 93
+  printf '{"error":"billing_error"}' | bash "$FM_TEST_SCRIPT_ROOT/bin/fm-failover.sh" hook "$1" --gen "$gen" --state "$FM_HOME/state" || exit 94
+fi
 printf '%s\n' "$@" > "$FM_HOME/control.argv.$n"
 printf '%s\n' "${FM_CONTROL_EXPECTED_SPAWN_GEN-unset}" > "$FM_HOME/control.gen.$n"
 if [ -n "${FM_TEST_CONTROL_PUBLISH_GEN:-}" ]; then
@@ -61,6 +67,7 @@ if [ -n "${FM_TEST_CONTROL_PUBLISH_GEN:-}" ]; then
 fi
 rc=$(printf '%s' "${FM_TEST_CONTROL_RCS:-0}" | cut -d, -f"$n")
 [ "${rc:-0}" = 0 ] || { echo "error: ${FM_TEST_CONTROL_MSG:-relaunch refused for the test}" >&2; exit "$rc"; }
+[ -z "${FM_TEST_CONTROL_DELAY:-}" ] || sleep "$FM_TEST_CONTROL_DELAY"
 echo "relaunched $1"
 SH
 cat > "$DELEGATES/fm-handoff-launch.sh" <<'SH'
@@ -73,6 +80,11 @@ fi
 n=$(( $(cat "$FM_HOME/handoff.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FM_HOME/handoff.n"
 printf '%s\n' "$@" > "$FM_HOME/handoff.argv.$n"
+if [ -n "${FM_TEST_REPLACEMENT_REFUSAL:-}" ]; then
+  [ ! -e "$FM_HOME/state/captain.provider-error" ] || exit 91
+  . "$FM_TEST_SCRIPT_ROOT/bin/fm-failover-lib.sh"
+  fm_failover_record_write "$FM_HOME/state" captain billing claude-hook - billing_error || exit 94
+fi
 exit "${FM_TEST_HANDOFF_RC:-0}"
 SH
 cat > "$DELEGATES/fm-ledger.sh" <<'SH'
@@ -91,6 +103,11 @@ export FM_FAILOVER_TEST_BIN="$DELEGATES" FM_TEST_QUOTA="$QUOTA" FM_TEST_SCRIPT_R
 export PATH="$FAKEBIN:$PATH"
 unset FM_BACKEND QUOTA_AXI_SNAPSHOT CLAUDE_CONFIG_DIR FM_CONTROL_BIN FM_TEST_CONTROL_RCS FM_TEST_CONTROL_MSG
 unset FM_TEST_HANDOFF_RC FM_FAILOVER_TEST_HARNESS FM_FAILOVER_TEST_LOCK_OWNER
+# The new session's screen comes from this directory; the launch check is off
+# unless a test turns it on.
+SCREENS="$TMP_ROOT/screens"
+mkdir -p "$SCREENS"
+export FM_FAILOVER_TEST_SCREENS="$SCREENS" FM_FAILOVER_SETTLE_SECS=0 FM_FAILOVER_SETTLE_POLL=1
 
 # quota_fixture <provider> <five-hour-left> <weekly-left> [runway]: one
 # snapshot both readers accept, the verdict reader and the preflight's
@@ -714,6 +731,16 @@ test_watcher_moves_an_idle_refused_ship_in_one_poll() {
   assert_contains "$(cat "$dir/watch.out")" 'check: fo moved to the next runtime after a usage_limit refusal' \
     'adjacent usage-limit and reset lines move the ship on its first idle poll'
 
+  dir=$(watch_case watch-usage-limit-waiting $'You\047ve hit your usage limit.\nResets at 3pm\n\n❯ \n  ⏵⏵ auto mode on')
+  printf '%s\n' 'Read the brief and started on the parser.' '' '❯ ' "You've hit your usage limit. Continuing automatically at 5pm" > "$SCREENS/fo.screen"
+  watch_once "$dir" FM_FAILOVER_SETTLE_SECS=3 FM_FAILOVER_SETTLE_POLL=1
+  assert_contains "$(cat "$dir/watch.out")" 'do not type into that usage-limit pane' \
+    'a replacement on a usage-limit screen wakes without telling a person to type into it'
+  assert_not_contains "$(cat "$dir/watch.out")" 'answer the prompt' \
+    'a usage-limit replacement is never reported with answer-the-prompt wording'
+  assert_contains "$(cat "$dir/watch.out")" 'waiting=usage-limit' 'the usage-limit replacement names its wait'
+  rm -f "$SCREENS/fo.screen"
+
   dir=$(watch_case watch-recovered $'API Error: Request rejected (429)\nRetrying in 1 second...\nRequest succeeded\n\n❯ \n  ⏵⏵ auto mode on')
   watch_once "$dir" FM_WATCH_ONCE=1
   [ ! -e "$dir/control.calls" ] || fail 'a successful retry relaunched the worker from an old refusal'
@@ -775,7 +802,9 @@ test_watcher_moves_an_idle_refused_captain_in_one_poll() {
     fi
     dir=$(watch_case "captain-$class" "$err"$'\n\n❯ \n  ⏵⏵ auto mode on')
     ln -s "$(command -v sleep)" "$dir/$owner_h"
-    "$dir/$owner_h" 120 &
+    # The rate-limit case runs several watcher cycles before the handoff.
+    # Keep its lock owner alive on loaded hosts; each case explicitly reaps it.
+    "$dir/$owner_h" 1800 &
     owner=$!
     FAKE_OWNER=$owner
     start=$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$owner") || fail 'the owner process has no identity'
@@ -912,7 +941,300 @@ test_worker_account_identity_is_its_config_root() {
   pass 'account identity: ordinary, the home config root, and a trailing slash are one account'
 }
 
+test_worker_relaunch_launch_screen_is_not_switched() {
+  # A changed screen alone is not a started session: boot to an auto-wait
+  # footer, boot to an empty screen, and a changing boot spinner all stay
+  # relaunched and waiting, never switched.
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
+  printf '%s\n' 'Read the brief and started on the parser.' '' '❯ ' "You've hit your usage limit. Continuing automatically at 5pm" > "$SCREENS/w9.later"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; cp "$SCREENS/w9.later" "$SCREENS/w9.screen" ) &
+  local swap=$!
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a relaunch onto an auto-wait footer is a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=usage-limit' 'an auto-wait footer waits as usage-limit'
+  assert_not_contains "$OUT" 'switched task=w9' 'an auto-wait footer is not reported as switched'
+  expect_code 1 "$(control_calls)" 'no second runtime is tried for an auto-wait session'
+
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; : > "$SCREENS/w9.screen" ) &
+  swap=$!
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a relaunch onto an empty screen is a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=launch_screen' 'an empty screen waits on its launch screen'
+  assert_not_contains "$OUT" 'switched task=w9' 'an empty screen is not reported as switched'
+
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.a"
+  printf '%s\n' '⠙ Loading the new session' > "$SCREENS/w9.b"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done
+    i=0; while [ "$i" -lt 30 ]; do cp "$SCREENS/w9.b" "$SCREENS/w9.screen"; sleep 0.4; cp "$SCREENS/w9.a" "$SCREENS/w9.screen"; sleep 0.4; i=$((i + 1)); done ) &
+  swap=$!
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a relaunch onto a changing spinner is a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=launch_screen' 'a changing spinner waits on its launch screen'
+  assert_not_contains "$OUT" 'switched task=w9' 'a changing spinner is not reported as switched'
+
+  # A usage-limit picker waits as usage-limit, so its relays never tell a
+  # person to answer that prompt.
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  cat > "$SCREENS/w9.screen" <<'SCREEN'
+You've hit your usage limit.
+
+❯ 1. Wait until reset
+  2. Switch accounts
+
+Enter to confirm · Esc to cancel
+SCREEN
+  FM_FAILOVER_SETTLE_SECS=8 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  expect_code 0 "$RC" "a relaunch onto a usage-limit picker is a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit waiting=usage-limit' 'a usage-limit picker waits as usage-limit'
+  assert_not_contains "$OUT" 'switched task=w9' 'a usage-limit picker is not reported as switched'
+
+  # A session that moves past its boot frame to its composer is switched.
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  printf '%s\n' '⠋ Loading the new session' > "$SCREENS/w9.screen"
+  printf '%s\n' 'Finished working on the parser.' 'The spinner glyph ⠋ is transcript content.' '' '❯ ' '  ? for shortcuts' > "$SCREENS/w9.later"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; cp "$SCREENS/w9.later" "$SCREENS/w9.screen" ) &
+  swap=$!
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a relaunch that reaches its composer: $OUT"
+  assert_equals 'switched task=w9 from=claude to=codex reason=rate_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" 'a session past its launch screen is switched'
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w9 claude
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker w9 --reason rate_limit
+  expect_code 0 "$RC" "an unreadable replacement is still a runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit launch=unverified' 'failed captures never prove startup'
+  assert_not_contains "$OUT" 'switched task=w9' 'an unreadable replacement is not switched'
+
+  reset_lab
+  make_worker w9 claude
+  FM_TEST_CONTROL_PUBLISH_GEN=s2.w9 FM_TEST_CONTROL_PUBLISH_HARNESS=codex FM_TEST_CONTROL_DELAY=15 FM_FAILOVER_DEADLINE=$(( $(date +%s) + 15 )) FM_FAILOVER_MIN_RELAUNCH_SECS=1 FM_FAILOVER_SETTLE_SECS=12 fo worker w9 --reason rate_limit
+  expect_code 0 "$RC" "a replacement published at the deadline: $OUT"
+  assert_contains "$OUT" 'relaunched task=w9 from=claude to=codex reason=rate_limit launch=unverified' 'an exhausted reading budget never proves startup'
+  assert_not_contains "$OUT" 'switched task=w9' 'a deadline-limited replacement is not switched'
+  rm -f "$SCREENS"/*
+  pass 'worker relaunch: an auto-wait footer, an empty screen, a changing spinner, and a usage-limit picker are relaunched not switched; a session that reaches its composer is switched'
+}
+
+
+test_watcher_preserves_complete_failover_result() {
+  local id label state result expected rc report
+  id=$(printf '%064d' 1)
+  label=$(printf '%060d' 2)
+  for state in waiting=usage-limit waiting=launch_screen launch=unverified waiting=trust; do
+    reset_lab
+    make_worker "$id" claude
+    result="relaunched task=$id from=$label to=$label reason=rate_limit $state"
+    case "$state" in
+      waiting=usage-limit) expected='do not type into that usage-limit pane' ;;
+      waiting=trust) expected='answer the prompt in its terminal' ;;
+      *) expected='check its terminal' ;;
+    esac
+    rc=0
+    bash -c '
+      . "$1/bin/fm-watch.sh"
+      result=$3
+      bash() {
+        if [ "${1:-}" = "$SCRIPT_DIR/fm-failover.sh" ]; then
+          printf "%s\n" "$result"
+        else
+          command bash "$@"
+        fi
+      }
+      wake() { :; }
+      provider_failover_check test:worker "$2" ship "API Error: 429 rate limit" frame
+    ' _ "$ROOT" "$id" "$result" || rc=$?
+    expect_code 0 "$rc" "watcher accepted the $state result"
+    report=$(cat "$LAB/state/.wake-queue")
+    assert_contains "$report" "$expected" "watcher classification uses the complete $state result"
+    if [ "$state" != waiting=trust ]; then
+      assert_not_contains "$report" 'answer the prompt' "watcher never invents a prompt for $state"
+    fi
+  done
+  pass 'watcher classifies complete failover protocol lines before shortening detail'
+}
+
+
+test_structured_launch_spinners() {
+  local row composer swap
+  for row in '• Working (6s • esc to interrupt)' '✶ Cogitating… (2m 14s · ↓ 3.1k tokens · esc to interrupt)' '⣾ 11s' '○ Contemplificating… esc to interrupt • 2s • ↓ 41' '✶ Cogitating…'; do
+    for composer in yes no; do
+      reset_lab
+      rm -f "$SCREENS"/*
+      make_worker spinner claude
+      printf '%s\n' '⠋ Loading the new session' > "$SCREENS/spinner.screen"
+      printf '%s\n' "$row" > "$SCREENS/spinner.later"
+      [ "$composer" = no ] || printf '\n❯ \n' >> "$SCREENS/spinner.later"
+      ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 1; cp "$SCREENS/spinner.later" "$SCREENS/spinner.screen" ) &
+      swap=$!
+      FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker spinner --reason rate_limit
+      kill "$swap" 2>/dev/null || true
+      wait "$swap" 2>/dev/null || true
+      expect_code 0 "$RC" "spinner $row with composer=$composer: $OUT"
+      assert_contains "$OUT" 'waiting=launch_screen' 'a structured spinner remains at launch'
+      assert_not_contains "$OUT" 'switched task=spinner' 'neither composer nor stable-screen acceptance bypasses a spinner'
+    done
+  done
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker prose claude
+  printf '%s\n' 'Finished working on the parser.' 'The status read • Working (6s • esc to interrupt).' 'The spinner glyph ⠋ is transcript content.' '' '❯ ' > "$SCREENS/prose.screen"
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker prose --reason rate_limit
+  expect_code 0 "$RC" "ordinary transcript above the composer: $OUT"
+  assert_contains "$OUT" 'switched task=prose' 'ordinary transcript is not a structured status row'
+  pass 'structured spinners block both acceptance paths while ordinary prose permits startup'
+}
+
+test_grok_launch_usage_picker() {
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker grok-limit claude
+  ln -sf "$FAKEBIN/codex" "$FAKEBIN/grok"
+  printf 'grok\n' > "$LAB/config/failover-order"
+  cat > "$SCREENS/grok-limit.screen" <<'SCREEN'
+  ┃
+  ┃  You hit your weekly limit.
+  ┃
+  ┃  1 (○) Buy more credits  Purchase credits to keep using Grok Build
+  ┃  2 (○) Try Again         Resubmit the last prompt once you have usage again
+  ┃
+  ┃  ↑/↓ navigate · y copy                                                  Enter:submit
+  ┃
+
+  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss
+SCREEN
+  FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker grok-limit --reason rate_limit
+  expect_code 0 "$RC" "a Grok weekly-limit replacement: $OUT"
+  assert_contains "$OUT" 'to=grok reason=rate_limit waiting=usage-limit' 'the recorded Grok picker uses the shared usage-limit protocol'
+  assert_not_contains "$OUT" 'switched task=grok-limit' 'a Grok picker does not prove startup'
+  pass 'Grok weekly-limit launch emits the usage-limit token understood by both watchers'
+}
+
+test_replacement_refusal_survives_failover() {
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker fresh codex
+  mkdir -p "$ACCTS/replacement"
+  touch "$ACCTS/replacement/signed-in"
+  quota_fixture claude 80 70 > "$ACCTS/replacement/quota.json"
+  printf '%s\n' "$ACCTS/replacement" > "$LAB/config/claude-accounts"
+  printf 'claude@%s\n' "$ACCTS/replacement" > "$LAB/config/failover-order"
+  printf '%s\n' 'The replacement read the brief.' '' '❯ ' > "$SCREENS/fresh.screen"
+  stop_failure_turn fresh "$(payload rate_limit)"
+  FM_TEST_REPLACEMENT_REFUSAL=1 FM_TEST_CONTROL_PUBLISH_GEN=s2.fresh FM_TEST_CONTROL_PUBLISH_HARNESS=claude FM_FAILOVER_SETTLE_SECS=12 FM_FAILOVER_SETTLE_POLL=1 fo worker fresh
+  expect_code 0 "$RC" "a replacement that publishes a record-only refusal: $OUT"
+  assert_contains "$OUT" 'switched task=fresh' 'the replacement reached its composer'
+  record_class fresh
+  expect_code 0 "$RC" 'the replacement refusal remains readable'
+  assert_equals billing "$OUT" 'the current replacement billing refusal survives settle cleanup'
+
+  captain_world
+  printf 'v1\t%s\trate_limit\tclaude-hook\t-\told\n' "$(date +%s)" > "$LAB/state/captain.provider-error"
+  FM_TEST_REPLACEMENT_REFUSAL=1 fo captain --reason rate_limit
+  expect_code 0 "$RC" "a primary replacement that publishes a fresh refusal: $OUT"
+  record_class captain
+  expect_code 0 "$RC" 'the primary replacement refusal remains readable'
+  assert_equals billing "$OUT" 'handoff cleanup preserves the primary replacement refusal'
+  unset FM_FAILOVER_TEST_LOCK_OWNER FM_FAILOVER_TEST_HARNESS
+  pass 'worker and primary failover retire old refusals before publication and preserve replacement refusals'
+}
+
+test_worker_unresponsive_backend_is_bounded() {
+  reset_lab
+  make_worker timeout claude
+  # The settle contract requires unverified when no observation completes.
+  # A real stopped tmux server must not retain a pipe that defeats the bound.
+  python3 - "$ROOT" "$LAB" "$TMP_ROOT" <<'PY' || fail 'unresponsive backend exceeded the settle bound'
+import os, pathlib, signal, subprocess, sys
+
+root, home, scratch = map(pathlib.Path, sys.argv[1:])
+lab = scratch / 'timeout-lab'
+server = None
+worker = None
+
+def lab_command(*args):
+    return subprocess.run(
+        ['bash', str(root / 'bin/fm-lab-home.sh'), *map(str, args)],
+        check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+
+def tmux(*args):
+    return lab_command('tmux', lab, *args)
+
+try:
+    lab_command('create', lab)
+    tmux('new-session', '-d', '-s', 'fm-lab-timeout', 'sleep 120')
+    server = int(tmux('display-message', '-p', '#{pid}'))
+    socket = tmux('display-message', '-p', '#{socket_path}')
+    meta = home / 'state/timeout.meta'
+    meta.write_text(meta.read_text().replace('window=fm:fm-timeout', 'window=fm-lab-timeout:0'))
+    control = scratch / 'pause-control'
+    control.write_text('#!/usr/bin/env bash\n'
+                       'bash "$FM_FAILOVER_TEST_BIN/fm-control.sh" "$@" || exit $?\n'
+                       'kill -STOP "$FM_TEST_TMUX_SERVER_PID"\n')
+    control.chmod(0o700)
+    env = os.environ.copy()
+    env.pop('FM_FAILOVER_TEST_SCREENS', None)
+    env.update(TMUX=f'{socket},{server},0', FM_CONTROL_BIN=str(control),
+               FM_TEST_TMUX_SERVER_PID=str(server), FM_FAILOVER_SETTLE_SECS='4',
+               FM_FAILOVER_SETTLE_POLL='1')
+    output = scratch / 'timeout-output'
+    with output.open('w') as log:
+        worker = subprocess.Popen(
+            ['bash', str(root / 'bin/fm-failover.sh'), 'worker', 'timeout', '--reason', 'rate_limit'],
+            env=env, stdout=log, stderr=subprocess.STDOUT)
+        worker.wait(timeout=15)
+    assert worker.returncode == 0, output.read_text()
+    result = output.read_text()
+    assert 'relaunched task=timeout from=claude to=codex reason=rate_limit launch=unverified' in result, result
+    assert 'switched task=' not in result, result
+finally:
+    if server is not None:
+        os.kill(server, signal.SIGCONT)
+    if worker is not None and worker.poll() is None:
+        try:
+            worker.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
+    if server is not None:
+        tmux('kill-server')
+    lab_command('teardown', lab)
+PY
+  pass 'an unresponsive tmux backend returns unverified within the settle bound'
+}
+
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
+
 fm_test_run \
+  test_worker_unresponsive_backend_is_bounded \
+  test_structured_launch_spinners \
+  test_grok_launch_usage_picker \
+  test_replacement_refusal_survives_failover \
   test_refusal_detector \
   test_stop_failure_record \
   test_worker_429_moves_to_the_next_runtime \
@@ -926,4 +1248,6 @@ fm_test_run \
   test_watcher_moves_an_idle_refused_ship_in_one_poll \
   test_watcher_moves_an_idle_refused_captain_in_one_poll \
   test_watch_bounds_stay_inside_the_stale_grace \
-  test_worker_account_identity_is_its_config_root
+  test_worker_account_identity_is_its_config_root \
+  test_worker_relaunch_launch_screen_is_not_switched \
+  test_watcher_preserves_complete_failover_result
