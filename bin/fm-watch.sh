@@ -4940,15 +4940,18 @@ watch_record_progress_beat() {
 # stage touch cannot end that wait. A poll that exits on a wake never reaches
 # this call. Never follows symlinks and never writes for a superseded watcher.
 watch_record_cycle() {
-  local n tmp cycle_file="$STATE/.watcher-cycle"
+  local n=0 tmp cycle_file="$STATE/.watcher-cycle"
   watch_owns_singleton_lock || return 0
-  [ ! -L "$cycle_file" ] && [ ! -d "$cycle_file" ] || return 0
-  n=$(cat "$cycle_file" 2>/dev/null || true)
-  case "$n" in
-    ''|*[!0-9]*) n=0 ;;
-  esac
+  [ ! -L "$cycle_file" ] && { [ ! -e "$cycle_file" ] || [ -f "$cycle_file" ]; } || return 0
+  if [ -f "$cycle_file" ]; then
+    n=$(cat -- "$cycle_file" 2>/dev/null || true)
+    case "$n" in
+      ''|*[!0-9]*) n=0 ;;
+    esac
+  fi
+  n=$((10#$n + 1))
   tmp=$(mktemp "$STATE/.watcher-cycle-XXXXXX" 2>/dev/null) || return 0
-  if ! { printf '%s\n' "$((n + 1))" > "$tmp" && mv -f -- "$tmp" "$cycle_file"; } 2>/dev/null; then
+  if ! { printf '%s\n' "$n" > "$tmp" && mv -f -- "$tmp" "$cycle_file"; } 2>/dev/null; then
     rm -f -- "$tmp" 2>/dev/null || true
   fi
 }
