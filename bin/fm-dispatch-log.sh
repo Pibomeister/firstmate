@@ -176,13 +176,14 @@ resolve() {  # <event> <goal-id> <detail>: append a resolution, marking lateness
   epoch=$(now_epoch)
   detail=$(strip_late "$3")
   acquire_lock
-  received=$(awk -F '\t' -v g="$2" '$4 == g && $3 == "received" { print $2; exit }' "$LOG" 2>/dev/null || true)
-  case "$received" in
-    ''|*[!0-9]*) fail "goal $2 has no received line" ;;
-  esac
-  received=$((10#$received))
+  [ -n "$(latest_event "$2")" ] || fail "goal $2 has no received line"
   judged=$(awk -F '\t' -v g="$2" '$4 == g && ($3 == "dispatched" || $3 == "blocked") { print "yes"; exit }' "$LOG")
   if [ "$1" != queued ] && [ -z "$judged" ]; then
+    received=$(awk -F '\t' -v g="$2" '$4 == g && $3 == "received" { print $2; exit }' "$LOG")
+    case "$received" in
+      ''|*[!0-9]*) fail "goal $2 has no received line" ;;
+    esac
+    received=$((10#$received))
     age=$((epoch - received))
     [ "$age" -le "$sla" ] || late=" late=$((age / 60))m"
   fi
