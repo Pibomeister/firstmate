@@ -58,3 +58,43 @@ Keep every entry general: no person, company, project, customer, host, account, 
 - Failure: a nightly order landed during a captain restart and was never delivered, so its goals started hours late.
 - Rule: queue inbound prompts durably; the new session drains and acks the queue on pickup; senders verify the ack and redeliver after any restart.
 - Issue: https://github.com/Pibomeister/firstmate/issues/83
+
+## 2026-11-11 (from a velocity audit)
+
+### 1. Setup and install changes passed only in a warm worktree
+- Failure: a setup or install change passed in the worker's existing warm worktree, where cached dependencies, generated files, and prior initialization hid a broken cold-start path on a fresh clone.
+- Rule: before reporting a setup, bootstrap, or install change done, verify the documented setup flow end-to-end in a fresh clone (or clean temporary directory with no pre-seeded caches or local state), not only in the warm task worktree, and record the fresh-clone verification output.
+
+## 2026-11-19 (from a nightly reflection)
+
+### 1. One restart launched three successors
+- Failure: one keep-alive restart started three sessions on the same prompt within 90 seconds.
+- Failure: each session ran more than 150 commands and spawned its own reviewers, which tripled the spend on one assessment.
+- Rule: a restart or keep-alive launcher is single-flight: before it launches, it checks whether a successor for the same prompt is already starting or live, and after it launches, it confirms exactly one successor session is running.
+- Rule: when more than one successor is found, stop the extras before they start work, keep the one that holds the session lock, and report the duplicate launch.
+
+### 2. Pickups were redirected to a session that could not take the lock
+- Failure: an away-mode run and a successor pickup were each sent to a session that session start then refused, because another live session held the fleet lock.
+- Failure: one pickup went ahead only after the holder's process was proven dead.
+- Rule: before redirecting an away-mode run or a successor pickup to a session, run `FM_HOME=<that home> bin/fm-lock.sh status`.
+- Rule: `lock: held by live harness pid <n>` means route the work to the holding session or wait for it to exit; never start a second supervisor there.
+- Rule: `lock: stale` or `lock: free` means the receiving session may start: its ordinary lock acquisition reclaims a stale lock or takes a free one, and the session proceeds only after that acquisition verifies ownership.
+- Rule: never delete lock files by hand to clear the way for a pickup.
+
+### 3. Host-suite failures blamed on a change came from the session's environment
+- Failure: host-suite cases failed with `this session does not own supervision` when run inside a live agent session, and passed in a clean environment on both the change and its base.
+- Rule: when a host-suite case fails only inside a live agent session, rerun it under `env -i` (passing only `HOME`, `PATH`, and `TERM`) on both the change and its base before attributing the failure to the change.
+- Rule: report a failure as caused by the change only when it fails in the clean environment on the change and passes there on the base.
+
+## 2026-11-30 (from the leash and compaction reconciliation)
+
+### 1. The leash and the compaction rule disagreed
+- Failure: after auto-compaction became the routine reset, a leash still enforced "hand off at 15% context left, never compact", so a supervisor handed off 8 times in one day, once after 40 minutes.
+- Failure: the 15% margin exists to write down open work before the reset, but no rule put that capture before new work, and a failed compaction had no stated fallback.
+- Rule: this entry supersedes the rule of the 2026-10-31 entry 3 and is the one rule for the leash, the watchdog, and the session.
+- Rule: measure context left externally (the trigger's reading, the footer, or the auto-compact percentage, read by the watcher or leash), never by self-estimate.
+- Rule: at about 15% context left, capture first: before any new work, file every piece of open work that lives only in the chat into its durable record, then file anything new at once.
+- Rule: on the same harness, auto-compaction is the routine reset; do not hand off or run `/compact` by hand in its place, and re-check volatile facts from live records after it.
+- Rule: do a full handoff only when a compaction fails, for quota exhaustion, for a harness switch, or for the planned fresh start at the drift cap (after about 4 compactions, or when the context is already heavy right after a compaction).
+- Rule: a handoff is the ledger plus a short in-flight note, never a continuation of an earlier handoff; it carries every open order, and the old session stops only after the new session acknowledges the handoff and takes the lock.
+- Rule: a leash or watchdog checks that the ledger was current before the reset and that the session did not stall; a compaction is not a fault.

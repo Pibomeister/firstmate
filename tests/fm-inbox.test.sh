@@ -569,3 +569,115 @@ run_inbox "$home" drain --ack "$did" >/dev/null || fail "drain --ack failed"
 assert_absent "$home/state/inbox/$did.note" "acked note leaves pending"
 assert_present "$home/state/inbox/handled/$did.note" "acked note is in handled"
 pass "drain --ack still moves the note to handled"
+
+# --- T3 lock-release traps, TMPDIR temp files, and drain id validation ------
+
+# announce_note must release the wake-queue lock even when mark_announced fails.
+home=$(make_home announce-lock-trap)
+set +e
+saved=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+  "$isolated/bin/fm-inbox.sh" note --request-id lock-trap-1 --json "release my lock" 2>/dev/null)
+set -e
+lock_nid=$(printf '%s' "$saved" | json_get id)
+# Block .announced with a regular file so mark_announced fails under set -e.
+printf 'blocker\n' > "$home/state/inbox/.announced"
+set +e
+run_inbox "$home" announce "$lock_nid" >/dev/null 2>&1
+ann_rc=$?
+set -e
+[ "$ann_rc" -ne 0 ] || fail "announce must fail when .announced is blocked by a file"
+assert_absent "$home/state/.wake-queue.lock" \
+  "announce_note must release the wake-queue lock on mark_announced failure"
+rm -f "$home/state/inbox/.announced"
+run_inbox "$home" note "after failed announce" >/dev/null \
+  || fail "a subsequent note must not hang after a failed announce"
+pass "announce_note releases its wake-queue lock via trap on failure"
+
+# cmd_reply must release REPLY_SEQ_LOCK and clean staging files on failure.
+home=$(make_home reply-lock-trap)
+queued=$(run_inbox "$home" note "reply target") || fail "note for reply trap failed"
+rid=${queued#queued }
+rid=${rid%%$'\n'*}
+mkdir -p "$home/state/inbox/.replies/$rid"
+set +e
+rep_out=$(run_inbox "$home" reply "$rid" "cannot overwrite dir" 2>&1)
+rep_rc=$?
+set -e
+expect_code 1 "$rep_rc" "reply must fail when target reply path is a directory"
+assert_contains "$rep_out" "not a regular file" "reply explains the non-regular target path"
+assert_absent "$home/state/inbox/.replies.lock" \
+  "cmd_reply must release its sequence lock when target path is invalid"
+staging_left=$(find "$home/state/inbox/.replies" -maxdepth 1 -name '.staging-*' 2>/dev/null | wc -l | tr -d ' ')
+assert_equals "0" "$staging_left" "cmd_reply must not leak staging files on error"
+rmdir "$home/state/inbox/.replies/$rid"
+if [ "$(id -u)" != 0 ]; then
+  chmod 500 "$home/state/inbox/.replies"
+  set +e
+  run_inbox "$home" reply "$rid" "unwritable replies dir" >/dev/null 2>&1
+  ro_rc=$?
+  set -e
+  chmod 755 "$home/state/inbox/.replies"
+  expect_code 1 "$ro_rc" "reply must fail when replies dir is read-only"
+  assert_absent "$home/state/inbox/.replies.lock" \
+    "cmd_reply must release its sequence lock when sequence/staging write fails"
+fi
+run_inbox "$home" reply "$rid" "now succeeds" >/dev/null \
+  || fail "reply must succeed once the directory blocker is removed"
+pass "cmd_reply releases its sequence lock and staging files via trap on error"
+
+# cmd_ask and cmd_say must honor TMPDIR (never hardcoding /tmp) and clean up temp dirs.
+home=$(make_home tmpdir-models)
+custom_tmp="$home/custom-tmp"
+stub_bin="$home/stub-bin"
+aws_log="$home/aws-args.log"
+mkdir -p "$custom_tmp" "$stub_bin"
+printf 'us-east-1\n' > "$home/config/inbox-region"
+printf 'test-ask-model\n' > "$home/config/inbox-ask-model"
+printf 'test-stt-model\n' > "$home/config/inbox-stt-model"
+cat > "$stub_bin/aws" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$aws_log"
+printf 'stub model response\n'
+SH
+chmod +x "$stub_bin/aws"
+
+ask_out=$(TMPDIR="$custom_tmp" PATH="$stub_bin:$PATH" FM_INBOX_PROFILE='' \
+  run_inbox "$home" ask "two plus two") || fail "ask with stub aws should succeed"
+assert_equals "stub model response" "$ask_out" "ask prints model output"
+assert_grep "file://$custom_tmp/fm-inbox-ask" "$aws_log" \
+  "ask places its request temp file under TMPDIR"
+ask_left=$(find "$custom_tmp" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+assert_equals "0" "$ask_left" "ask cleans up its temp directory on exit"
+
+: > "$aws_log"
+pcm_in="$home/input.pcm"
+python3 - "$pcm_in" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"\x00\x00" * 1600)
+PY
+say_out=$(TMPDIR="$custom_tmp" PATH="$stub_bin:$PATH" FM_INBOX_PROFILE='' \
+  run_inbox "$home" say "$pcm_in" 2>/dev/null) || fail "say with stub aws should succeed"
+assert_contains "$say_out" "queued " "say queues the transcribed note"
+assert_grep "file://$custom_tmp/fm-inbox-say" "$aws_log" \
+  "say places its audio temp files under TMPDIR"
+say_left=$(find "$custom_tmp" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
+assert_equals "0" "$say_left" "say cleans up its temp directory even after announce_note runs"
+pass "cmd_ask and cmd_say honor TMPDIR and clean up temp files without trap clobbering"
+
+# drain --ack must reject invalid / dotfile / path-traversal note ids atomically.
+good_note=$(run_inbox "$home" note "keep pending if batch has invalid id") || fail "seed note failed"
+good_id=${good_note#queued }
+good_id=${good_id%%$'\n'*}
+set +e
+bad_drain=$(run_inbox "$home" drain --ack "$good_id" '../escape' 2>&1)
+bad_drain_rc=$?
+dot_drain=$(run_inbox "$home" drain --ack '.seq' 2>&1)
+dot_drain_rc=$?
+set -e
+expect_code 1 "$bad_drain_rc" "drain --ack rejects path-traversal note ids"
+assert_contains "$bad_drain" "invalid note id" "drain --ack explains the invalid note id"
+expect_code 1 "$dot_drain_rc" "drain --ack rejects leading-dot note ids"
+assert_contains "$dot_drain" "invalid note id" "drain --ack explains the invalid dotfile id"
+assert_present "$home/state/inbox/$good_id.note" \
+  "drain --ack validates all ids before moving any note"
+pass "drain --ack refuses invalid note ids before mutating any note"

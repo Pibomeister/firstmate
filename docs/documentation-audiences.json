@@ -386,6 +386,10 @@
       "audience": "public-product"
     },
     {
+      "path": "fmd/README.md",
+      "audience": "maintainer-architecture"
+    },
+    {
       "path": "docs/agent-control.md",
       "audience": "maintainer-architecture"
     },
@@ -478,6 +482,14 @@
       "audience": "operator-example"
     },
     {
+      "path": "docs/examples/crew-dispatch.quota-alloc.json",
+      "audience": "operator-example"
+    },
+    {
+      "path": "docs/examples/quota-alloc.json",
+      "audience": "operator-example"
+    },
+    {
       "path": "docs/examples/process-event-extension/file-signal.mjs",
       "audience": "operator-example"
     },
@@ -534,6 +546,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/supervision-events.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/claim-ledger.md",
       "audience": "operator-current"
     },
@@ -548,6 +564,14 @@
     {
       "path": "docs/jev-guards.md",
       "audience": "maintainer-architecture"
+    },
+    {
+      "path": "docs/optimize/startup-bootstrap-reconcile-overhead-report.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/optimize/wake-drain-presentation-overhead-report.md",
+      "audience": "maintainer-verification"
     },
     {
       "path": "docs/orca-backend.md",
@@ -628,6 +652,22 @@
     {
       "path": "docs/remote-secondmates.md",
       "audience": "operator-current"
+    },
+    {
+      "path": "docs/rfc/captain-session-replay.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "docs/rsi/loop-1-readings-2026-11-27.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/rsi/loop-1.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/rsi/loop-2.md",
+      "audience": "maintainer-verification"
     },
     {
       "path": "docs/secondmate-parent-channel.md",
@@ -786,6 +826,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/verification/stall-watch.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/verification/stow-memory.md",
       "audience": "maintainer-verification"
     },
@@ -830,6 +874,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "tests/fixtures/claude-herdr-primary-empty-composer.screen.txt",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "tests/fixtures/grok-composer-footer.screen.txt",
       "audience": "maintainer-verification"
     },
@@ -846,7 +894,23 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "tests/fixtures/permission-prompt/codex-0.172.0-daemon-settings.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/permission-prompt/codex-0.172.0-sign-in.txt",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "tests/captures/kimi-code-2.3.0/README.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/captures/kimi-code-2.8/README.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/captures/kimi-code-2.9/README.md",
       "audience": "maintainer-verification"
     },
     {
@@ -906,6 +970,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/agents/code-review-generalist.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/agents/code-review-learnings.md",
       "audience": "agent-runtime"
     },
@@ -947,6 +1015,10 @@
     },
     {
       "path": ".cursor/agents/doc-review-coherence.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/agents/doc-review-comprehension.md",
       "audience": "agent-runtime"
     },
     {
@@ -1046,7 +1118,15 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/references/shared/adapters/firstmate/SUPERVISOR.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/references/shared/adapters/knowledgebase/CONTRACT.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/references/shared/adapters/knowledgebase/backends/in-repo.md",
       "audience": "agent-runtime"
     },
     {
@@ -1054,7 +1134,15 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/references/shared/adapters/runner-contract/CLI.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/references/shared/adapters/runner-contract/CONTRACT.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/references/shared/adapters/supervisor/CONTRACT.md",
       "audience": "agent-runtime"
     },
     {
@@ -1095,6 +1183,10 @@
     },
     {
       "path": ".cursor/references/shared/protocols/phase-operations/PROTOCOL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/references/shared/protocols/review-delta/PROTOCOL.md",
       "audience": "agent-runtime"
     },
     {
@@ -1226,6 +1318,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/references/shared/roles/doc-review/comprehension/ROLE.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/references/shared/roles/doc-review/design-lens/ROLE.md",
       "audience": "agent-runtime"
     },
@@ -1306,6 +1402,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".cursor/roles/code-review/generalist/ROLE.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".cursor/roles/code-review/learnings/ROLE.md",
       "audience": "agent-runtime"
     },
@@ -1347,6 +1447,10 @@
     },
     {
       "path": ".cursor/roles/doc-review/coherence/ROLE.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/roles/doc-review/comprehension/ROLE.md",
       "audience": "agent-runtime"
     },
     {
@@ -1539,6 +1643,10 @@
     },
     {
       "path": ".cursor/skills/super-review/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".cursor/skills/super-review/references/convergence.md",
       "audience": "agent-runtime"
     },
     {

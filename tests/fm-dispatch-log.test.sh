@@ -420,3 +420,126 @@ want="OPEN o1 event=received at=2027-01-15T08:00:00Z project=alpha summary=first
 OPEN o2 event=queued at=2027-01-15T08:01:00Z summary=second ask reason=behind o1"
 [ "$out" = "$want" ] || fail "open must list every undispatched, unblocked goal oldest first: $out"
 pass "open lists every goal not yet dispatched or blocked, whatever its age"
+dlo $((T0 + 120)) failover --task t-3 --from claude@ordinary --to codex --reason rate_limit >/dev/null \
+  || fail "failover refused a well-formed switch"
+[ "$(tail -n 1 "$OPEN_STATE/dispatch-log.tsv" | cut -f3-5)" = $'failover\to3\ttask=t-3 from=claude@ordinary to=codex reason=rate_limit' ] \
+  || fail "failover must log under the goal that dispatched the task: $(tail -n 1 "$OPEN_STATE/dispatch-log.tsv")"
+dlo $((T0 + 121)) failover --task captain --from claude --to codex --reason billing >/dev/null \
+  || fail "failover refused a captain switch"
+[ "$(tail -n 1 "$OPEN_STATE/dispatch-log.tsv" | cut -f4)" = captain ] || fail "an undispatched task's switch must log under its own id"
+[ "$(dlo 0 show o3 | tail -n 1 | cut -f3)" = failover ] || fail "show must list the switch among the goal's lines"
+[ "$(dlo 0 show o3 | head -n 1)" = 'STATE o3 event=dispatched at=2027-01-15T08:01:01Z task=t-3' ] \
+  || fail "a switch must not change the goal's state line: $(dlo 0 show o3 | head -n 1)"
+out=$(dlo $((T0 + 7200)) open); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "$want" ] || fail "a switch must not open or reopen a goal: $out"
+out=$(dlo $((T0 + 7200)) overdue); rc=$?
+case "$out" in *captain*|*o3*) fail "a switch must never be overdue: $out" ;; esac
+before=$(wc -l < "$OPEN_STATE/dispatch-log.tsv" | tr -d ' ')
+dlo "$T0" failover --task t-3 --to codex --reason rate_limit >/dev/null 2>&1 && fail "failover without --from was accepted"
+dlo "$T0" failover --task t-3 --from claude --to codex >/dev/null 2>&1 && fail "failover without --reason was accepted"
+dlo "$T0" failover --task t-3 --from 'two words' --to codex --reason r >/dev/null 2>&1 && fail "a multi-word --from was accepted"
+dlo "$T0" failover --task 'bad id' --from a --to b --reason r >/dev/null 2>&1 && fail "a malformed task id was accepted"
+[ "$(wc -l < "$OPEN_STATE/dispatch-log.tsv" | tr -d ' ')" = "$before" ] || fail "a refused failover wrote to the ledger"
+pass "failover logs a provider switch under its goal without changing state, open, or overdue, and refuses malformed switches"
+
+# --- T3 illegal states & concurrent serialization ---------------------------
+
+CONC_STATE="$TMP_ROOT/conc-state"
+mkdir -p "$CONC_STATE"
+dlc() { local now=$1; shift; FM_STATE_OVERRIDE="$CONC_STATE" FM_DISPATCH_NOW="$now" bash "$DL" "$@"; }
+
+ok_count=0 dup_count=0 other_count=0
+pids=()
+for i in 1 2 3 4 5 6 7 8; do
+  (
+    rc=0
+    dlc "$T0" received conc-g --summary "concurrent intake $i" >/dev/null 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$TMP_ROOT/conc-recv.$i.rc"
+  ) &
+  pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+for i in 1 2 3 4 5 6 7 8; do
+  rc=$(cat "$TMP_ROOT/conc-recv.$i.rc")
+  case "$rc" in
+    0) ok_count=$((ok_count + 1)) ;;
+    4) dup_count=$((dup_count + 1)) ;;
+    *) other_count=$((other_count + 1)) ;;
+  esac
+done
+[ "$ok_count" = 1 ] && [ "$dup_count" = 7 ] && [ "$other_count" = 0 ] \
+  || fail "concurrent received must yield 1 ok + 7 dup (got ok=$ok_count dup=$dup_count other=$other_count)"
+recv_lines=$(awk -F '\t' '$3 == "received" && $4 == "conc-g" { n++ } END { print n + 0 }' "$CONC_STATE/dispatch-log.tsv")
+[ "$recv_lines" = 1 ] || fail "concurrent received wrote $recv_lines rows, expected 1"
+open_lines=$(dlc $((T0 + 10)) open | grep -c '^OPEN conc-g ' || true)
+[ "$open_lines" = 1 ] || fail "open listed conc-g $open_lines times, expected 1"
+[ ! -e "$CONC_STATE/.dispatch-log.lock" ] || fail "dispatch-log lock remained after concurrent received"
+pass "concurrent received is serialized so exactly one intake succeeds and duplicates exit 4"
+
+late_prints=0
+pids=()
+for i in 1 2 3 4 5 6; do
+  (
+    dlc $((T0 + 20 * 60)) dispatched conc-g --task "t-$i" > "$TMP_ROOT/conc-late.$i.out" 2>&1
+  ) &
+  pids+=("$!")
+done
+for pid in "${pids[@]}"; do
+  wait "$pid" || fail "concurrent dispatched worker exited nonzero"
+done
+for i in 1 2 3 4 5 6; do
+  if grep -q '^LATE conc-g late=20m$' "$TMP_ROOT/conc-late.$i.out"; then
+    late_prints=$((late_prints + 1))
+  fi
+done
+[ "$late_prints" = 1 ] || fail "concurrent late dispatches printed LATE $late_prints times, expected 1"
+disp_rows=$(awk -F '\t' '$3 == "dispatched" && $4 == "conc-g" { n++ } END { print n + 0 }' "$CONC_STATE/dispatch-log.tsv")
+[ "$disp_rows" = 6 ] || fail "concurrent late dispatches wrote $disp_rows dispatched rows, expected 6"
+late_rows=$(awk -F '\t' '$4 == "conc-g" && $5 ~ / late=[0-9]+m$/ { n++ } END { print n + 0 }' "$CONC_STATE/dispatch-log.tsv")
+[ "$late_rows" = 1 ] || fail "concurrent late dispatches wrote $late_rows late marks, expected 1"
+[ ! -e "$CONC_STATE/.dispatch-log.lock" ] || fail "dispatch-log lock remained after concurrent dispatched"
+pass "concurrent first-final resolutions judge lateness exactly once under lock"
+
+mkdir -p "$CONC_STATE/.dispatch-log.lock"
+printf '999999\n' > "$CONC_STATE/.dispatch-log.lock/pid"
+dlc "$T0" received stale-recover --summary 'reclaims dead-owner lock' >/dev/null \
+  || fail "received failed to reclaim a stale dead-owner lock"
+[ ! -e "$CONC_STATE/.dispatch-log.lock" ] || fail "reclaimed dispatch-log lock was not released"
+mkdir -p "$CONC_STATE/.dispatch-log.lock"
+printf 'corrupt\n' > "$CONC_STATE/.dispatch-log.lock/pid"
+FM_LOCK_STALE_AFTER=0 dlc "$T0" received corrupt-pid-recover --summary 'reclaims corrupt pid lock' >/dev/null \
+  || fail "received failed to reclaim a corrupt-pid lock"
+[ ! -e "$CONC_STATE/.dispatch-log.lock" ] || fail "reclaimed corrupt-pid lock was not released"
+printf 'not-a-dir\n' > "$CONC_STATE/.dispatch-log.lock"
+dlc "$T0" received bad-lock-file --summary 'fails fast on file lock' >/dev/null 2>&1 \
+  && fail "received accepted a regular-file lock path"
+rm -f "$CONC_STATE/.dispatch-log.lock"
+if [ "$(id -u)" != 0 ]; then
+  RO_STATE="$TMP_ROOT/ro-state"
+  mkdir -p "$RO_STATE"
+  chmod 500 "$RO_STATE"
+  FM_STATE_OVERRIDE="$RO_STATE" FM_DISPATCH_NOW="$T0" bash "$DL" received ro-g --summary 'read-only state' >/dev/null 2>&1 \
+    && { chmod 755 "$RO_STATE"; fail "received succeeded on a read-only state directory"; }
+  chmod 755 "$RO_STATE"
+fi
+pass "dead-owner and corrupt-pid locks are reclaimed while file locks and read-only state fail fast"
+
+GUARD_STATE="$TMP_ROOT/guard-state"
+mkdir -p "$GUARD_STATE"
+dlg() { local now=$1; shift; FM_STATE_OVERRIDE="$GUARD_STATE" FM_DISPATCH_NOW="$now" bash "$DL" "$@"; }
+dlg "$T0" received g-ok --summary 'valid baseline' >/dev/null || fail "g-ok received refused"
+printf '2027-01-15T08:01:00Z\t%s\tqueued\torphan-q\treason=corrupt ledger\n' "$((T0 + 60))" >> "$GUARD_STATE/dispatch-log.tsv"
+before=$(wc -l < "$GUARD_STATE/dispatch-log.tsv" | tr -d ' ')
+dlg $((T0 + 120)) dispatched orphan-q --task t-orphan >/dev/null 2>&1 && fail "dispatched accepted a goal with no received row"
+dlg $((T0 + 120)) blocked orphan-q --reason r-orphan >/dev/null 2>&1 && fail "blocked accepted a goal with no received row"
+dlg notanumber received g-bad-now --summary 'bad epoch' >/dev/null 2>&1 && fail "non-numeric FM_DISPATCH_NOW was accepted"
+dlg "$T0" overdue --task bogus >/dev/null 2>&1 && fail "overdue accepted foreign --task flag"
+dlg "$T0" open --summary bogus >/dev/null 2>&1 && fail "open accepted foreign --summary flag"
+dlg "$T0" show g-ok --reason bogus >/dev/null 2>&1 && fail "show accepted foreign --reason flag"
+dlg "$T0" received g-extra --summary ok --task bogus >/dev/null 2>&1 && fail "received accepted foreign --task flag"
+dlg "$T0" dispatched g-ok --task t-ok --reason bogus >/dev/null 2>&1 && fail "dispatched accepted foreign --reason flag"
+dlg "$T0" queued g-ok --reason r-ok --task bogus >/dev/null 2>&1 && fail "queued accepted foreign --task flag"
+dlg "$T0" received g-blank-proj --summary ok --project '   ' >/dev/null 2>&1 && fail "received accepted blank --project"
+dlg "$T0" dispatched g-ok --task t-ok --note '   ' >/dev/null 2>&1 && fail "dispatched accepted blank --note"
+[ "$(wc -l < "$GUARD_STATE/dispatch-log.tsv" | tr -d ' ')" = "$before" ] || fail "refused illegal guard requests wrote to the ledger"
+pass "missing received baseline, invalid FM_DISPATCH_NOW, disallowed flags, and blank optional values fail closed"

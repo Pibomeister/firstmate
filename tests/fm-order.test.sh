@@ -622,6 +622,634 @@ test_invalid_use() {
   pass "invalid use and unknown ids are refused"
 }
 
+make_order_board_stub() {  # <stub> <log> <store>
+  cat > "$1" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [ -n "${BOARD_STUB_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$BOARD_STUB_LOG"
+fi
+[ "${1:-}" = board ] && shift
+cmd=${1:-}; [ $# -gt 0 ] && shift
+python3 - "$cmd" "$@" <<'PY'
+import json, os, sys
+store = os.environ.get("BOARD_STUB_STORE", "")
+cmd = sys.argv[1]
+args = sys.argv[2:]
+def load():
+    if not store or not os.path.exists(store):
+        return {"next_id": 1, "idem": {}, "messages": {}}
+    return json.load(open(store, encoding="utf-8"))
+def save(data):
+    json.dump(data, open(store, "w"))
+def take_flag(flag):
+    global args
+    i = 0
+    while i < len(args):
+        if args[i] == flag and i + 1 < len(args):
+            val = args[i + 1]
+            args = args[:i] + args[i + 2:]
+            return val
+        i += 1
+    return None
+def take_labels():
+    global args
+    labels = {}
+    i = 0
+    while i < len(args):
+        if args[i] == "--label" and i + 1 < len(args):
+            raw = args[i + 1]
+            if "=" in raw:
+                k, v = raw.split("=", 1)
+                labels[k] = v
+            args = args[:i] + args[i + 2:]
+            continue
+        i += 1
+    return labels
+labels = take_labels()
+i = 0
+while i < len(args):
+    if args[i] in ("--url", "--as", "--after", "--limit", "--before", "--if-revision", "--file", "--idempotency-key") and i + 1 < len(args):
+        args = args[:i] + args[i + 2:]
+        continue
+    if args[i] in ("--json",):
+        args = args[:i] + args[i + 1:]
+        continue
+    i += 1
+if cmd == "read":
+    data = load()
+    print(json.dumps({"threads": [{"message": {"id": m["id"], "text": m["text"], "revision": m.get("revision", 1), "labels": m.get("labels") or {}}, "replies": 0} for m in data.get("messages", {}).values()], "cursor": 0, "older": None}))
+    sys.exit(0)
+if cmd == "post":
+    data = load()
+    mid = str(data["next_id"]); data["next_id"] += 1
+    data["messages"][mid] = {"id": mid, "text": "", "revision": 1, "channel": "fm/dispatch", "replies": [], "labels": labels}
+    save(data)
+    print(json.dumps({"id": mid}))
+    sys.exit(0)
+if cmd in ("edit", "reply", "label"):
+    print(json.dumps({"id": "1"}))
+    sys.exit(0)
+sys.stderr.write("stub: unknown %s\n" % cmd)
+sys.exit(1)
+PY
+SH
+  chmod +x "$1"
+  : > "$2"
+}
+
+order_store_has_dispatch() {  # <store> <dispatch_id>
+  python3 -c '
+import json, sys
+store, want = sys.argv[1], sys.argv[2]
+d = json.load(open(store))
+for m in d.get("messages", {}).values():
+    if (m.get("labels") or {}).get("dispatch_id") == want:
+        sys.exit(0)
+sys.exit(1)
+' "$1" "$2"
+}
+
+test_order_send_without_dispatch_record_on_does_not_call_the_board() {
+  local home stub log store out
+  home=$(make_home order-board-off)
+  printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
+    > "$home/state/producer-identity.json"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  log="$home/board.log"
+  store="$home/board-store.json"
+  stub="$home/fake-board"
+  make_order_board_stub "$stub" "$log" "$store"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
+    run_order "$home" send --from bot "nightly: publish the report")
+  case "$out" in *'queued '*) ;; *) fail "send without dispatch-record=on must still queue: $out" ;; esac
+  [ ! -s "$log" ] || fail "absent dispatch-record=on still invoked the board: $(cat "$log")"
+  pass "an order send with config/board but no dispatch-record=on does not call the board"
+}
+
+test_order_send_with_dispatch_record_on_writes_a_board_record() {
+  local home stub log store out id
+  home=$(make_home order-board-on)
+  printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
+    > "$home/state/producer-identity.json"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  log="$home/board.log"
+  store="$home/board-store.json"
+  stub="$home/fake-board"
+  make_order_board_stub "$stub" "$log" "$store"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
+    run_order "$home" send --from bot "nightly: publish the report")
+  case "$out" in *'queued '*) ;; *) fail "send with dispatch-record=on must queue: $out" ;; esac
+  id=$(printf '%s\n' "$out" | sed -n 's/^queued //p')
+  [ -n "$id" ] || fail "send did not print a queued id: $out"
+  order_store_has_dispatch "$store" "$id" \
+    || fail "stub store has no record with dispatch_id=$id: $(cat "$store")"
+  pass "an order send with dispatch-record=on writes a board record"
+}
+
+test_order_send_writes_a_board_record_when_wake_append_fails() {
+  local home stub log store out rc=0 id
+  home=$(make_home order-board-wake-fail)
+  printf '{"v":1,"scope_id":"11111111-1111-4111-8111-111111111111","host_digest":null,"created_at":1}\n' \
+    > "$home/state/producer-identity.json"
+  printf 'url=http://127.0.0.1:9/api/board\nprofile=tester\ndispatch-record=on\n' > "$home/config/board"
+  chmod 600 "$home/config/board"
+  log="$home/board.log"
+  store="$home/board-store.json"
+  stub="$home/fake-board"
+  make_order_board_stub "$stub" "$log" "$store"
+  mkdir -p "$home/state/.wake-queue"
+  out=$(FM_BOARD_CLI="$stub" BOARD_STUB_STORE="$store" BOARD_STUB_LOG="$log" \
+    run_order "$home" send --from bot "nightly: publish the report" 2>&1) || rc=$?
+  assert_equals 3 "$rc" "a send whose wake cannot be appended still exits 3"
+  id=$(printf '%s\n' "$out" | sed -n 's/^queued //p')
+  [ -n "$id" ] || fail "exit 3 send did not print a queued id: $out"
+  order_store_has_dispatch "$store" "$id" \
+    || fail "exit 3 skipped the board record for $id: $(cat "$store")"
+  pass "an order send that exits 3 still writes a board record"
+}
+
+test_concurrent_finish_is_serialized_with_no_orphan_outcome() {
+  local home id i winner_count=0 already_count=0 winner_state="" loser_state="" rc
+  local pids=()
+  home=$(make_home concurrent-finish)
+  run_order "$home" send "race finish me" >/dev/null
+  id=$(only_id "$home" pending)
+  run_order "$home" ack "$id" >/dev/null
+  for i in 1 2 3; do
+    (
+      rc=0
+      run_order "$home" finish "$id" "done" "done-by-$i" >"$TMP_ROOT/fin-done.$i.out" 2>&1 || rc=$?
+      printf '%s\n' "$rc" >"$TMP_ROOT/fin-done.$i.rc"
+    ) &
+    pids+=("$!")
+    (
+      rc=0
+      run_order "$home" finish "$id" "parked" "parked-by-$i" >"$TMP_ROOT/fin-parked.$i.out" 2>&1 || rc=$?
+      printf '%s\n' "$rc" >"$TMP_ROOT/fin-parked.$i.rc"
+    ) &
+    pids+=("$!")
+  done
+  for i in "${pids[@]}"; do wait "$i"; done
+  for f in "$TMP_ROOT"/fin-*.rc; do
+    assert_equals 0 "$(cat "$f")" "every concurrent finish exits 0 ($f: $(cat "${f%.rc}.out"))"
+  done
+  for f in "$TMP_ROOT"/fin-*.out; do
+    out=$(cat "$f")
+    case "$out" in
+      "done $id") winner_count=$((winner_count + 1)); winner_state="done" ;;
+      "parked $id") winner_count=$((winner_count + 1)); winner_state="parked" ;;
+      "already done $id"|"already parked $id") already_count=$((already_count + 1)) ;;
+      *) fail "unexpected concurrent finish output in $f: $out" ;;
+    esac
+  done
+  assert_equals 1 "$winner_count" "exactly one concurrent finish wins"
+  assert_equals 5 "$already_count" "all losing concurrent finishes report already finished"
+  if [ "$winner_state" = "done" ]; then loser_state="parked"; else loser_state="done"; fi
+  assert_present "$home/data/orders/$winner_state/$id.order" "winner directory holds the finished order"
+  assert_present "$home/data/orders/$winner_state/$id.outcome" "winner directory holds the outcome"
+  assert_absent "$home/data/orders/$loser_state/$id.order" "loser directory has no order file"
+  assert_absent "$home/data/orders/$loser_state/$id.outcome" "loser directory has no orphan outcome file"
+  assert_equals 1 "$(( $(count_events "$home" "done") + $(count_events "$home" "parked") ))" \
+    "exactly one completion event is logged"
+  assert_absent "$home/data/orders/.finish-$id.lock" "finish lock is released"
+  pass "concurrent finish is serialized and leaves no orphan outcome"
+}
+
+test_corrupt_order_kind_fails_closed() {
+  local home id file rc out
+  home=$(make_home corrupt-kind)
+  run_order "$home" send --hold --from operator "do not silently downgrade me" >/dev/null
+  id=$(only_id "$home" pending)
+  file="$home/data/orders/pending/$id.order"
+  sed 's/^kind=hold$/kind=HOLD/' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  for sub in "holds --relay" "holds" "pickup" "status $id" "ack $id"; do
+    rc=0
+    # shellcheck disable=SC2086 # Each case is a word list.
+    out=$(run_order "$home" $sub 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$sub must fail closed on corrupt kind=HOLD (got rc=0 out=$out)"
+    assert_contains "$out" "invalid kind" "$sub names the invalid kind"
+  done
+  # Missing kind header must also fail closed, even on an acked order before finish.
+  sed '/^kind=/d' "$file" >"$file.tmp" && mv "$file.tmp" "$home/data/orders/acked/$id.order"
+  rm -f "$file"
+  rc=0
+  out=$(run_order "$home" finish "$id" "done" "attempt" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "finish must fail closed when kind header is missing (got rc=0 out=$out)"
+  assert_contains "$out" "invalid kind" "finish names the missing/invalid kind"
+  assert_present "$home/data/orders/acked/$id.order" "failed finish leaves acked order untouched"
+  assert_absent "$home/data/orders/done/$id.outcome" "failed finish writes no outcome"
+
+  # sweep and wake-repair send must also fail closed when deliver() sees corrupt kind=.
+  home=$(make_home corrupt-deliver)
+  mkdir -p "$home/state/.wake-queue"
+  rc=0
+  run_order "$home" send --from operator "deliver fail closed" >/dev/null 2>&1 || rc=$?
+  assert_equals 3 "$rc" "initial send exits 3 while wake queue is blocked"
+  rmdir "$home/state/.wake-queue"
+  id=$(only_id "$home" pending)
+  file="$home/data/orders/pending/$id.order"
+  sed 's/^kind=order$/kind=corrupt/' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  rc=0
+  out=$(run_order "$home" send --from operator "deliver fail closed" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "wake-repair send must fail closed on corrupt kind (got rc=0 out=$out)"
+  assert_contains "$out" "invalid kind" "wake-repair send names the invalid kind"
+  assert_equals 0 "$(order_wakes "$home")" "failed wake-repair send appends no wake"
+  assert_equals 0 "$(count_events "$home" resent)" "failed wake-repair send logs no resent event"
+  age_log "$home" 3600
+  rc=0
+  out=$(run_order "$home" sweep 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "sweep must fail closed on corrupt kind (got rc=0 out=$out)"
+  assert_contains "$out" "invalid kind" "sweep names the invalid kind"
+  assert_equals 0 "$(order_wakes "$home")" "failed sweep appends no wake"
+  assert_equals 0 "$(count_events "$home" redelivered)" "failed sweep logs no redelivered event"
+  assert_absent "$home/data/orders/.sweep.lock" "failed sweep releases its lock"
+  pass "corrupt or missing order kind fails closed everywhere"
+}
+
+test_duplicate_order_state_directories_fail_closed() {
+  local home id rc out
+  home=$(make_home dup-state)
+  run_order "$home" send --hold --from operator "must exist in only one state" >/dev/null
+  id=$(only_id "$home" pending)
+  cp "$home/data/orders/pending/$id.order" "$home/data/orders/acked/$id.order"
+  for sub in "status $id" "status" "show $id" "verify $id" "resend $id" "ack $id" "pickup" "holds" "holds --relay"; do
+    rc=0
+    # shellcheck disable=SC2086 # Each case is a word list.
+    out=$(run_order "$home" $sub 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$sub must fail closed on duplicate pending+acked dirs (got rc=0 out=$out)"
+    assert_contains "$out" "multiple states" "$sub reports the duplicate state dirs"
+  done
+  rc=0
+  out=$(run_order "$home" finish "$id" "done" "nope" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "finish must fail closed on duplicate state dirs (got rc=0 out=$out)"
+  assert_contains "$out" "multiple states" "finish reports the duplicate state dirs"
+  assert_absent "$home/data/orders/done/$id.outcome" "failed finish on duplicate state writes no outcome"
+  # Open + terminal duplicate (acked + done) must also fail closed on open scans and holds.
+  rm -f "$home/data/orders/pending/$id.order"
+  cp "$home/data/orders/acked/$id.order" "$home/data/orders/done/$id.order"
+  for sub in "status" "pickup" "holds" "holds --relay" "sweep"; do
+    rc=0
+    # shellcheck disable=SC2086 # Each case is a word list.
+    out=$(run_order "$home" $sub 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$sub must fail closed on duplicate acked+done dirs (got rc=0 out=$out)"
+    assert_contains "$out" "multiple states" "$sub reports duplicate acked+done dirs"
+  done
+  pass "duplicate state directories fail closed instead of silently masking state"
+}
+
+test_bug_c_acked_order_lease_expiry_and_sweep_recovery() {
+  local home id out rc=0 body_line='ack_owner=literal-body-line'
+  home=$(make_home bug-c-lease)
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_pred
+  printf '42424\n' >"$home/state/.lock"
+  printf 'pred-session-1\nanchor_pid=42424\nbackend=orca\nterminal=term_pred\n' >"$home/state/.lock-session"
+
+  # Step 1 (OrderSend): send order with a body line that mimics an ack header.
+  FM_ORDER_NOW_EPOCH=1700000000 ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" \
+    run_order "$home" send --from scheduler -- "$(printf 'run migration\n--\n%s' "$body_line")" >/dev/null
+  id=$(only_id "$home" pending)
+
+  # Step 2 (OrderAckByPred): predecessor acks with bounded lease.
+  out=$(FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" ack --lease-secs 600 "$id")
+  assert_contains "$out" "acked $id" "predecessor acks the order"
+  assert_contains "$out" "ack_owner=session:pred-session-1" "ack reports recorded session owner"
+  assert_contains "$out" "ack_lease_secs=600" "ack reports recorded lease duration"
+  assert_contains "$(run_order "$home" show "$id")" "ack_owner=session:pred-session-1" "show displays ack_owner"
+  assert_contains "$(run_order "$home" show "$id")" "ack_at=1700000000" "show displays ack_at"
+  assert_contains "$(run_order "$home" show "$id")" "ack_lease_secs=600" "show displays ack_lease_secs"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after leased ack"
+
+  # Step 3 (Active / non-expired window): verify exits 0 with exact ledger-compatible output and sweep must NOT escalate.
+  out=$(FM_ORDER_NOW_EPOCH=1700000300 run_order "$home" verify "$id")
+  assert_equals "acked $id state=acked" "$out" "verify exits 0 with exact state=acked line while ack lease is fresh"
+  out=$(FM_ORDER_NOW_EPOCH=1700000300 run_order "$home" status "$id")
+  assert_contains "$out" "ack_owner=session:pred-session-1" "status reports ack_owner"
+  assert_contains "$out" "ack_lease=fresh" "status reports fresh lease"
+  # Backward clock skew (now < ack_at) must remain fresh and never falsely expire.
+  out=$(FM_ORDER_NOW_EPOCH=1699999900 run_order "$home" status "$id")
+  assert_contains "$out" "ack_lease=fresh" "backward clock skew remains fresh"
+  out=$(FM_ORDER_NOW_EPOCH=1700000300 ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" run_order "$home" sweep)
+  assert_contains "$out" "nothing due" "sweep must not falsely escalate an active non-expired acked order"
+  assert_equals 1 "$(count_in "$home" acked)" "active order stays in acked/"
+  assert_equals 0 "$(count_in "$home" pending)" "active order is not moved to pending/"
+
+  # Step 4 (OrderStall): predecessor stays idle past lease expiry while still holding state/.lock.
+  rc=0
+  out=$(FM_ORDER_NOW_EPOCH=1700000600 run_order "$home" verify "$id") || rc=$?
+  assert_equals 4 "$rc" "verify exits 4 once ack lease expires"
+  assert_contains "$out" "stalled $id state=acked" "verify reports stalled acked order"
+  assert_contains "$out" "ack_lease=expired" "verify reports expired ack lease"
+  out=$(FM_ORDER_NOW_EPOCH=1700000600 run_order "$home" status "$id")
+  assert_contains "$out" "ack_lease=expired" "status flags expired ack lease"
+
+  # Step 5 (OrderSweepWhileStalled): sweep recovers stalled acked order back to pending/.
+  write_handle "$home" orca term_succ
+  out=$(FM_ORDER_NOW_EPOCH=1700000600 ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" run_order "$home" sweep)
+  assert_contains "$out" "requeued $id" "sweep recovers expired acked order instead of skipping it"
+  assert_contains "$out" "prev_owner=session:pred-session-1" "sweep reports previous owner on requeue"
+  assert_equals 1 "$(count_in "$home" pending)" "requeued order lives in pending/"
+  assert_equals 0 "$(count_in "$home" acked)" "requeued order is removed from acked/ with zero duplicate state"
+  assert_equals 1 "$(count_events "$home" redelivered)" "requeue logs redelivered event"
+  assert_equals 2 "$(order_wakes "$home")" "requeue appends a recovery wake"
+  assert_contains "$(cat "$NUDGE_LOG")" "orca term_succ" "requeue nudges the newest handle"
+  assert_contains "$(run_order "$home" show "$id")" "$body_line" "requeue preserves body lines verbatim"
+  assert_not_contains "$(sed -n '/^--$/q;p' "$home/data/orders/pending/$id.order")" "ack_owner=" \
+    "requeued pending order strips stale ack_owner header"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after sweep requeue"
+
+  # Step 6 (Recovery & completion): successor picks up, acks with new owner, and finishes.
+  printf '53535\n' >"$home/state/.lock"
+  printf 'succ-session-2\nanchor_pid=53535\nbackend=orca\nterminal=term_succ\n' >"$home/state/.lock-session"
+  assert_contains "$(FM_ORDER_NOW_EPOCH=1700000610 run_order "$home" pickup)" "$id pending" \
+    "pickup lists requeued order as pending"
+  out=$(FM_ORDER_NOW_EPOCH=1700000610 run_order "$home" ack --lease-secs 600 "$id")
+  assert_contains "$out" "acked $id" "successor acks the requeued order"
+  assert_contains "$out" "ack_owner=session:succ-session-2" "successor records its own owner on re-ack"
+  assert_contains "$(FM_ORDER_NOW_EPOCH=1700000620 run_order "$home" verify "$id")" "acked $id state=acked" \
+    "verify passes again under successor's fresh lease"
+  run_order "$home" finish "$id" "done" "recovered by successor" >/dev/null
+  assert_contains "$(FM_ORDER_NOW_EPOCH=1700000630 run_order "$home" verify "$id")" "acked $id state=done" \
+    "verify exits 0 after completion"
+  out=$(FM_ORDER_NOW_EPOCH=1700010000 run_order "$home" sweep)
+  assert_contains "$out" "nothing due" "completed order never regresses on later sweeps"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after recovery completion"
+  pass "bug_c: owner-leased ack expires cleanly, sweep requeues stalled orders, and successor finishes"
+}
+
+test_acked_order_lease_backward_compat_and_edge_cases() {
+  local home id hold file out rc=0 filed="$TMP_ROOT/bugc-filed.log" stub="$TMP_ROOT/bugc-self-heal.sh" i
+  home=$(make_home bug-c-compat)
+
+  # 1. Legacy acked/ file without ack_* headers remains backward-compatible and never falsely escalated.
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from legacy "legacy order before leases" >/dev/null
+  id=$(only_id "$home" pending)
+  mv "$home/data/orders/pending/$id.order" "$home/data/orders/acked/$id.order"
+  out=$(FM_ORDER_NOW_EPOCH=1700099999 run_order "$home" verify "$id")
+  assert_contains "$out" "acked $id state=acked" "legacy acked order without lease headers passes verify"
+  out=$(FM_ORDER_NOW_EPOCH=1700099999 run_order "$home" sweep)
+  assert_contains "$out" "nothing due" "sweep does not falsely escalate legacy acked order"
+  assert_equals 1 "$(count_in "$home" acked)" "legacy acked order stays in acked/"
+  run_order "$home" finish "$id" "done" "legacy done" >/dev/null
+
+  # 2. Explicit --owner flag, FM_ORDER_ACK_LEASE_SECS, and invalid CLI flags (including empty values).
+  FM_ORDER_NOW_EPOCH=1700001000 run_order "$home" send --from bot "explicit owner test" >/dev/null
+  id=$(only_id "$home" pending)
+  rc=0
+  run_order "$home" ack --lease-secs 0 "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --lease-secs 0 is invalid use"
+  rc=0
+  run_order "$home" ack --lease-secs "" "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --lease-secs '' is invalid use"
+  rc=0
+  run_order "$home" ack --lease-secs abc "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --lease-secs abc is invalid use"
+  rc=0
+  run_order "$home" ack --owner "" "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --owner '' is invalid use"
+  rc=0
+  run_order "$home" ack --owner "bad owner" "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --owner with whitespace is invalid use"
+  rc=0
+  FM_ORDER_ACK_LEASE_SECS=0 run_order "$home" ack "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "FM_ORDER_ACK_LEASE_SECS=0 is invalid use"
+  out=$(FM_ORDER_NOW_EPOCH=1700001000 FM_ORDER_ACK_LEASE_SECS=240 run_order "$home" ack --owner worker:alpha "$id")
+  assert_contains "$out" "ack_owner=worker:alpha" "explicit --owner overrides fallback"
+  assert_contains "$out" "ack_lease_secs=240" "FM_ORDER_ACK_LEASE_SECS sets default lease duration"
+
+  # 3. Corrupt ack lease headers (non-numeric, leading-zero octal, partial) fail closed across verify, status, and sweep.
+  file="$home/data/orders/acked/$id.order"
+  for bad_at in corrupt 08 01700000000; do
+    sed "s/^ack_at=.*/ack_at=$bad_at/" "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+    for sub in "verify $id" "status $id" "sweep"; do
+      rc=0
+      # shellcheck disable=SC2086 # Each case is a word list.
+      out=$(FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" $sub 2>&1) || rc=$?
+      [ "$rc" -ne 0 ] || fail "$sub must fail closed on ack_at=$bad_at (got rc=0 out=$out)"
+      assert_contains "$out" "invalid ack" "$sub reports corrupt ack_at=$bad_at"
+    done
+  done
+  # Partial lease header (ack_at present without ack_lease_secs) must fail closed.
+  sed 's/^ack_at=.*/ack_at=1700001000/; /^ack_lease_secs=/d' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  rc=0
+  out=$(FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" verify "$id" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "verify must fail closed on partial lease header (got rc=0 out=$out)"
+  assert_contains "$out" "invalid ack_lease_secs" "verify reports missing ack_lease_secs when ack_at is present"
+  rm -f "$file"
+
+  # 3b. Symlinked order files and symlinked destination paths fail closed before read or move.
+  local ext_dir="$TMP_ROOT/ext-target"
+  mkdir -p "$ext_dir"
+  FM_ORDER_NOW_EPOCH=1700001500 run_order "$home" send --from bot "symlink safety test" >/dev/null
+  id=$(only_id "$home" pending)
+  ln -s "$ext_dir" "$home/data/orders/acked/$id.order"
+  rc=0
+  out=$(FM_ORDER_NOW_EPOCH=1700001500 run_order "$home" ack --lease-secs 60 "$id" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "ack must refuse symlinked destination path (got rc=0 out=$out)"
+  assert_contains "$out" "symlink" "ack reports symlinked destination refusal"
+  assert_present "$home/data/orders/pending/$id.order" "failed ack leaves pending order in place"
+  assert_absent "$ext_dir/$id.order" "failed ack does not move order into external target"
+  rm -f "$home/data/orders/acked/$id.order"
+  FM_ORDER_NOW_EPOCH=1700001500 run_order "$home" ack --lease-secs 60 "$id" >/dev/null
+  ln -s "$ext_dir" "$home/data/orders/pending/$id.order"
+  rc=0
+  out=$(FM_ORDER_NOW_EPOCH=1700001600 run_order "$home" sweep 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "sweep must refuse symlinked pending destination path (got rc=0 out=$out)"
+  assert_contains "$out" "symlink" "sweep reports symlinked pending destination refusal"
+  assert_present "$home/data/orders/acked/$id.order" "failed requeue preserves acked order"
+  rm -f "$home/data/orders/pending/$id.order"
+  mv "$home/data/orders/acked/$id.order" "$ext_dir/$id.order"
+  ln -s "$ext_dir/$id.order" "$home/data/orders/acked/$id.order"
+  for sub in "verify $id" "status $id" "sweep"; do
+    rc=0
+    # shellcheck disable=SC2086 # Each case is a word list.
+    out=$(FM_ORDER_NOW_EPOCH=1700001600 run_order "$home" $sub 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$sub must refuse symlinked acked order file (got rc=0 out=$out)"
+    assert_contains "$out" "symlink" "$sub reports symlink refusal"
+  done
+  rm -f "$home/data/orders/acked/$id.order" "$ext_dir/$id.order"
+
+  # 3c. Owner fallback tiers: pid:<lock>, handle:<backend>:<target>, and unrecorded.
+  local tier_home
+  tier_home=$(make_home bug-c-owner-tiers)
+  printf '77777\n' >"$tier_home/state/.lock"
+  FM_ORDER_NOW_EPOCH=1700001700 run_order "$tier_home" send --from bot "pid tier" >/dev/null
+  id=$(only_id "$tier_home" pending)
+  out=$(FM_ORDER_NOW_EPOCH=1700001700 run_order "$tier_home" ack "$id")
+  assert_contains "$out" "ack_owner=pid:77777" "lock pid fallback populates ack_owner"
+  rm -f "$tier_home/state/.lock"
+  write_handle "$tier_home" orca term_fb
+  FM_ORDER_NOW_EPOCH=1700001701 run_order "$tier_home" send --from bot "handle tier" >/dev/null
+  id=$(only_id "$tier_home" pending)
+  out=$(FM_ORDER_NOW_EPOCH=1700001701 run_order "$tier_home" ack "$id")
+  assert_contains "$out" "ack_owner=handle:orca:term_fb" "handle fallback populates ack_owner"
+  local tier_unrec
+  tier_unrec=$(make_home bug-c-owner-unrecorded)
+  FM_ORDER_NOW_EPOCH=1700001702 run_order "$tier_unrec" send --from bot "unrecorded tier" >/dev/null
+  id=$(only_id "$tier_unrec" pending)
+  out=$(FM_ORDER_NOW_EPOCH=1700001702 run_order "$tier_unrec" ack "$id")
+  assert_contains "$out" "ack_owner=unrecorded" "unrecorded fallback populates deterministic ack_owner"
+
+  # 4. Standing hold in acked/ stays in force and never expires on sweep.
+  FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" send --hold --from operator "freeze deploys" >/dev/null
+  hold=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" ack --lease-secs 60 "$hold" >/dev/null
+  out=$(FM_ORDER_NOW_EPOCH=1700099999 run_order "$home" verify "$hold")
+  assert_contains "$out" "acked $hold state=acked" "acked standing hold stays valid past lease window"
+  out=$(FM_ORDER_NOW_EPOCH=1700099999 run_order "$home" sweep)
+  assert_contains "$out" "nothing due" "sweep does not requeue an acked standing hold"
+  assert_equals 1 "$(count_in "$home" acked)" "acked standing hold stays in acked/"
+  run_order "$home" finish "$hold" "done" "hold lifted" >/dev/null
+
+  # 5. Repeated ack-stall cycles past REDELIVER_MAX escalate once and never loop.
+  home=$(make_home bug-c-escalate)
+  cat >"$stub" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$filed"
+printf 'created 101 https://example.invalid/issues/101\n'
+SH
+  chmod +x "$stub"
+  : >"$filed"
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from scheduler "flaky owner loop" >/dev/null
+  id=$(only_id "$home" pending)
+  for i in 0 1 2 3; do
+    FM_ORDER_NOW_EPOCH=$((1700000000 + i * 1000)) run_order "$home" ack --owner "flaky:$i" --lease-secs 100 "$id" >/dev/null
+    FM_ORDER_NOW_EPOCH=$((1700000000 + i * 1000 + 200)) FM_ORDER_SELF_HEAL_BIN="$stub" \
+      run_order "$home" sweep >/dev/null
+  done
+  assert_equals 1 "$(count_events "$home" escalated)" "repeated ack-stall cycles escalate exactly once"
+  assert_equals 1 "$(wc -l <"$filed" | tr -d ' ')" "self-heal issue is filed once across repeated stalls"
+  assert_not_contains "$(cat "$filed")" "flaky owner loop" "escalation never leaks order body"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after repeated stall escalation"
+  pass "acked order leases preserve legacy compat, exempt standing holds, fail closed on corruption, and escalate once"
+}
+
+test_watcher_poll_sweeps_expired_acked_orders_without_spurious_work() {
+  local home id hold ext_dir i=0
+
+  # 1. Empty pending/ and acked/ stay on the zero-fork fast path (no sweep stamp).
+  home=$(make_home watch-acked-empty)
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_ORDER_NUDGE_CMD \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  assert_absent "$home/state/.order-sweep" "empty pending and acked dirs skip order sweep"
+
+  # 2. Standing hold in acked/ (with pending/ empty) skips sweep with no wake or alert.
+  home=$(make_home watch-acked-hold)
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_hold
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --hold --from operator "freeze deploys" >/dev/null
+  hold=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" ack --owner session:hold-owner --lease-secs 60 "$hold" >/dev/null
+  rm -f "$home/state/.wake-queue" "$home/state/.order-sweep"
+  : >"$NUDGE_LOG"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700099999 FM_ORDER_NUDGE_CMD="$NUDGE_STUB" \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  assert_absent "$home/state/.order-sweep" "standing hold in acked/ does not trigger sweep"
+  assert_equals 1 "$(count_in "$home" acked)" "standing hold remains in acked/"
+  assert_equals 0 "$(count_in "$home" pending)" "standing hold is never requeued to pending/"
+  assert_equals 0 "$(order_wakes "$home")" "standing hold triggers no wake"
+  assert_equals "" "$(cat "$NUDGE_LOG")" "standing hold triggers no nudge"
+
+  # 3. Legacy pre-lease acked order (even with lease-like body text) skips sweep.
+  home=$(make_home watch-acked-legacy)
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from legacy -- \
+    "$(printf 'legacy body\nack_at=1700000000\nack_lease_secs=60')" >/dev/null
+  id=$(only_id "$home" pending)
+  mv "$home/data/orders/pending/$id.order" "$home/data/orders/acked/$id.order"
+  rm -f "$home/state/.wake-queue" "$home/state/.order-sweep"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_ORDER_NUDGE_CMD \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700099999 \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  assert_absent "$home/state/.order-sweep" "legacy pre-lease acked order does not trigger sweep"
+  assert_equals 1 "$(count_in "$home" acked)" "legacy acked order stays in acked/"
+  assert_equals 0 "$(order_wakes "$home")" "legacy acked order triggers no wake"
+
+  # 4. Symlinked file in acked/ is ignored without triggering sweep.
+  home=$(make_home watch-acked-symlink)
+  ext_dir="$TMP_ROOT/watch-acked-ext"
+  mkdir -p "$ext_dir" "$home/data/orders/acked"
+  printf 'id=1700000000-deadbeef\nkind=order\nack_at=1700000000\nack_lease_secs=60\n--\nbody\n' \
+    >"$ext_dir/1700000000-deadbeef.order"
+  ln -s "$ext_dir/1700000000-deadbeef.order" "$home/data/orders/acked/1700000000-deadbeef.order"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_ORDER_NUDGE_CMD \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700099999 \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  assert_absent "$home/state/.order-sweep" "symlinked acked order file does not trigger sweep"
+
+  # 5. Fresh non-expired leased work order in acked/ runs sweep cleanly with no requeue or alert.
+  home=$(make_home watch-acked-fresh)
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_fresh
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from scheduler "active leased task" >/dev/null
+  id=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" ack --owner session:active-owner --lease-secs 600 "$id" >/dev/null
+  rm -f "$home/state/.wake-queue" "$home/state/.order-sweep"
+  : >"$NUDGE_LOG"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700000300 FM_ORDER_NUDGE_CMD="$NUDGE_STUB" \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  i=0
+  while [ -d "$home/data/orders/.sweep.lock" ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  assert_present "$home/state/.order-sweep" "leased work order in acked/ arms the sweep stamp"
+  assert_equals 1 "$(count_in "$home" acked)" "fresh leased work order stays in acked/"
+  assert_equals 0 "$(count_in "$home" pending)" "fresh leased work order is not requeued"
+  assert_equals 0 "$(count_events "$home" redelivered)" "fresh leased work order logs no redelivery"
+  assert_equals 0 "$(order_wakes "$home")" "fresh leased work order appends no wake"
+  assert_equals "" "$(cat "$NUDGE_LOG")" "fresh leased work order sends no nudge"
+
+  # 6. Expired leased work order in acked/ with pending/ empty is recovered by watcher sweep,
+  #    even when an older standing hold also sits in acked/.
+  home=$(make_home watch-acked-expired)
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_watch_succ
+  FM_ORDER_NOW_EPOCH=1699999900 run_order "$home" send --hold --from operator "standing hold before task" >/dev/null
+  hold=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1699999900 run_order "$home" ack --owner session:hold-owner --lease-secs 60 "$hold" >/dev/null
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from scheduler "recover stalled acked task" >/dev/null
+  id=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" ack --owner session:stalled-pred --lease-secs 600 "$id" >/dev/null
+  rm -f "$home/state/.wake-queue" "$home/state/.order-sweep"
+  : >"$NUDGE_LOG"
+  assert_equals 0 "$(count_in "$home" pending)" "precondition: pending/ is empty"
+  assert_equals 2 "$(count_in "$home" acked)" "precondition: standing hold and leased work order sit in acked/"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700000600 FM_ORDER_NUDGE_CMD="$NUDGE_STUB" \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  i=0
+  while [ "$(count_events "$home" redelivered)" -lt 1 ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  assert_present "$home/state/.order-sweep" "watcher records sweep stamp for expired acked order"
+  assert_equals 1 "$(count_events "$home" redelivered)" "watcher poll triggers sweep recovery of expired acked order"
+  assert_equals 1 "$(count_in "$home" pending)" "expired acked order is requeued to pending/"
+  assert_equals 1 "$(count_in "$home" acked)" "standing hold remains in acked/ while expired order moves to pending/"
+  assert_present "$home/data/orders/pending/$id.order" "expired work order lives in pending/"
+  assert_present "$home/data/orders/acked/$hold.order" "standing hold stays untouched in acked/"
+  assert_equals 1 "$(order_wakes "$home")" "watcher-triggered sweep appends recovery wake"
+  assert_contains "$(cat "$NUDGE_LOG")" "orca term_watch_succ" "watcher-triggered sweep nudges newest handle"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after watcher-triggered acked sweep recovery"
+  pass "watcher poll sweeps expired leased acked orders when pending/ is empty without spurious work"
+}
+
 test_send_retry_and_resend_never_run_twice
 test_two_stage_ack_separates_receipt_from_completion
 test_handle_is_resolved_at_send_time
@@ -639,3 +1267,12 @@ test_sender_retry_repairs_a_lost_wake_and_verify_reports_the_ack
 test_status_flags_resend_due_for_the_sender_recheck
 test_legacy_inbox_note_still_works
 test_invalid_use
+test_order_send_without_dispatch_record_on_does_not_call_the_board
+test_order_send_with_dispatch_record_on_writes_a_board_record
+test_order_send_writes_a_board_record_when_wake_append_fails
+test_concurrent_finish_is_serialized_with_no_orphan_outcome
+test_corrupt_order_kind_fails_closed
+test_duplicate_order_state_directories_fail_closed
+test_bug_c_acked_order_lease_expiry_and_sweep_recovery
+test_acked_order_lease_backward_compat_and_edge_cases
+test_watcher_poll_sweeps_expired_acked_orders_without_spurious_work

@@ -39,7 +39,7 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=/dev/null
-. "$ROOT/bin/fm-marker-lib.sh"
+. "$ROOT/bin/fm-operational-input.sh"
 
 SEND="$ROOT/bin/fm-send.sh"
 
@@ -48,7 +48,9 @@ TMP_ROOT=$(cd "$TMP_ROOT" && pwd)
 
 # Stub tmux: logs literal typed text to FM_SEND_LOG and lets the submit and
 # composer paths reach clean verdicts. FM_FAKE_TMUX_COMPOSER=pending renders a
-# composer visibly holding text; FM_FAKE_TMUX_SEND_FAIL=1 fails send-keys.
+# composer visibly holding text; FM_FAKE_TMUX_SEND_FAIL=1 fails send-keys,
+# FM_FAKE_TMUX_SEND_ERR fails it with that stderr line, and
+# FM_FAKE_TMUX_CAPTURE_DELAY slows every capture by that many seconds.
 make_stubs() { # <dir> -> echoes fakebin dir
   local dir=$1 fb="$1/fakebin"
   mkdir -p "$fb"
@@ -58,6 +60,10 @@ set -u
 case "${1:-}" in
   send-keys)
     [ "${FM_FAKE_TMUX_SEND_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${FM_FAKE_TMUX_SEND_ERR:-}" ]; then
+      printf '%s\n' "$FM_FAKE_TMUX_SEND_ERR" >&2
+      exit 1
+    fi
     shift
     literal=0
     while [ $# -gt 0 ]; do
@@ -75,6 +81,7 @@ case "${1:-}" in
     for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; esac; done
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
+    [ -z "${FM_FAKE_TMUX_CAPTURE_DELAY:-}" ] || /bin/sleep "$FM_FAKE_TMUX_CAPTURE_DELAY"
     if [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
       printf '╭──────────────╮\n│ leftover txt │\n╰──────────────╯\n'
     else
@@ -244,6 +251,31 @@ test_failed_ring_is_still_sent() {
   assert_contains "$(cat "$err")" "watcher will re-ring" \
     "the failed-ring notice should point at the re-ring"
   pass "fm-send inbox: a failed doorbell is still a durably sent steer"
+}
+
+# Contract: a ring that did not reach the pane names why, so the different
+# failures behind "did not reach" stay distinguishable, while each
+# send still exits 0 with the steer durably recorded.
+test_failed_ring_names_its_reason() {
+  local dir err rc
+  dir=$(setup_case ringreason)
+  err="$dir/send.err"
+
+  run_send "$dir" "$err" FM_FAKE_TMUX_SEND_ERR="command too long" -- t1 "steer one"
+  rc=$?
+  expect_code 0 "$rc" "a failed keystroke must not fail the send"
+  [ -f "$dir/home/state/t1.inbox/001.msg" ] || fail "the first steer was not recorded"
+  assert_contains "$(cat "$err")" "doorbell did not reach sess:fm-t1 (send failed: command too long)" \
+    "a failed keystroke should name the backend's own error"
+
+  run_send "$dir" "$err" FM_SEND_RING_BUDGET=1 FM_FAKE_TMUX_CAPTURE_DELAY=3 -- t1 "steer two"
+  rc=$?
+  expect_code 0 "$rc" "an exceeded ring budget must not fail the send"
+  [ -f "$dir/home/state/t1.inbox/002.msg" ] || fail "the second steer was not recorded"
+  assert_contains "$(cat "$err")" "doorbell did not reach sess:fm-t1 (ring budget of 1s exceeded)" \
+    "a ring stopped by its budget should say so"
+
+  pass "fm-send inbox: a doorbell that did not reach the pane names its reason, and every steer stays durably sent"
 }
 
 # Contract: a fire-and-forget record stays outside the re-ring ladder, so a
@@ -573,6 +605,7 @@ test_multiline_steer_is_legal
 test_resend_enqueues_new_sequence
 test_pending_composer_skips_ring_advisorily
 test_failed_ring_is_still_sent
+test_failed_ring_names_its_reason
 test_fire_and_forget_unlanded_ring_owes_one_retry
 test_fire_and_forget_retry_stays_off_without_the_flag
 test_harness_invocations_stay_typed

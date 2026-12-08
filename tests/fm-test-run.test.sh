@@ -12,6 +12,11 @@ set -u
 
 RUNNER="$ROOT/bin/fm-test-run.sh"
 
+# This file often runs inside a served machine-wide queue ticket. Fixture runs
+# model a direct run unless a case passes its own FM_TEST_QUEUE_HELD, so the
+# outer ticket must not apply the per-slot job cap to their concurrency checks.
+unset FM_TEST_QUEUE_HELD
+
 assert_present "$RUNNER" "bin/fm-test-run.sh is missing"
 [ -x "$RUNNER" ] || fail "bin/fm-test-run.sh must be executable"
 
@@ -1483,23 +1488,39 @@ test_jobs_requires_proven_isolated() {
 # proof is admitted and actually scheduled, so the admission rule is two-sided
 # rather than a blanket refusal that happens to pass its negative cases.
 test_jobs_admits_a_concurrent_safe_family() {
-  local tmp rc external
+  local tmp repo rc external script
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-jobs-admit.XXXXXX")
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  chmod +x "$repo/bin/fm-test-run.sh"
   # --list exits before the admission guard, so this has to be a real run for
-  # the assertion to mean anything. Two cheap watcher-wake-lock scripts exercise
-  # admission and the concurrent scheduler for real.
+  # the assertion to mean anything. Use executable workloads in an admitted
+  # family: admission must not depend on another behavior suite's result.
+  for script in fm-supervision-events.test.sh fm-session-lock-ancestry.test.sh; do
+    cat >"$repo/tests/$script" <<'SH'
+#!/usr/bin/env bash
+printf 'ran\n' > "$0.ran"
+echo 'ok - admitted workload ran'
+SH
+    chmod +x "$repo/tests/$script"
+  done
   set +e
-  "$RUNNER" --jobs 2 \
-    tests/fm-supervision-events.test.sh tests/fm-session-lock-ancestry.test.sh \
+  (cd "$repo" && bin/fm-test-run.sh --jobs 2 \
+    tests/fm-supervision-events.test.sh tests/fm-session-lock-ancestry.test.sh) \
     >"$tmp/out" 2>"$tmp/err"
   rc=$?
   set -e
   [ "$rc" -eq 0 ] || fail "--jobs on a proven family must be admitted, got $rc: $(cat "$tmp/err") $(cat "$tmp/out")"
   grep -Fq 'FM_TEST_SUMMARY total=2 failed=0' "$tmp/out" \
     || fail "the admitted concurrent run did not report both scripts green: $(cat "$tmp/out")"
+  for script in fm-supervision-events.test.sh fm-session-lock-ancestry.test.sh; do
+    assert_equals ran "$(cat "$repo/tests/$script.ran")" "the runner must execute $script"
+  done
 
   set +e
-  "$RUNNER" --jobs 5 tests/fm-session-lock-ancestry.test.sh \
+  (cd "$repo" && bin/fm-test-run.sh --jobs 5 tests/fm-session-lock-ancestry.test.sh) \
     >"$tmp/over-cap.out" 2>"$tmp/over-cap.err"
   rc=$?
   set -e
@@ -1509,7 +1530,7 @@ test_jobs_admits_a_concurrent_safe_family() {
   printf '#!/usr/bin/env bash\necho "ok - colliding external fixture"\n' >"$external"
   chmod +x "$external"
   set +e
-  "$RUNNER" --jobs 2 "$external" >"$tmp/external.out" 2>"$tmp/external.err"
+  (cd "$repo" && bin/fm-test-run.sh --jobs 2 "$external") >"$tmp/external.out" 2>"$tmp/external.err"
   rc=$?
   set -e
   [ "$rc" -eq 2 ] \
@@ -2545,7 +2566,309 @@ EOF
   pass "runner invoked under bash 3.2 re-execs into bash 5+ candidate unless suppressed"
 }
 
+# A fixture repository whose runner sits beside the real machine-wide queue,
+# with six pure-contract-unit scripts that record the served ticket they saw
+# and how many of them were running at once.
+init_queue_admission_fixture_repo() {
+  local repo=$1 probe=$2 script
+  mkdir -p "$repo/bin" "$repo/tests" "$probe/active"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-test-queue.sh" "$ROOT/bin/fm-test-queue-remote.sh" "$repo/bin/"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  chmod +x "$repo/bin/fm-test-run.sh" "$repo/bin/fm-test-queue.sh"
+  for script in fm-kimi-harness.test.sh fm-muse-harness.test.sh fm-brief.test.sh \
+    fm-captain-hold-lifecycle.test.sh fm-lint.test.sh fm-operational-input.test.sh; do
+    cat >"$repo/tests/$script" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\${FM_TEST_QUEUE_HELD:-}" >"$probe/held.$script"
+: >"$probe/active/\$\$"
+ls "$probe/active" | wc -l | tr -d ' ' >>"$probe/concurrency"
+sleep 0.4
+rm -f "$probe/active/\$\$"
+echo "ok - queue admission fixture"
+SH
+    chmod +x "$repo/tests/$script"
+  done
+  git -C "$repo" init -q
+  git -C "$repo" add .
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm baseline
+}
+
+# Run the fixture runner with only the admission inputs a case names; the outer
+# suite's own ticket, inner-runner marker, CI marker, and a queued --json run's
+# offload refusal never leak in.
+queue_fixture_run() {
+  env -u FM_TEST_QUEUE_HELD -u FM_TEST_RUN_INNER -u FM_TEST_RUN_ADMITTED -u GITHUB_ACTIONS \
+    -u FM_TEST_RUN_QUEUE -u FM_TEST_QUEUE_REMOTE_DISABLE FM_TEST_SEAM=1 FM_TEST_QUEUE_POLL=0.1 "$@"
+}
+
+queue_fixture_selection() {
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["selection"])' "$1"
+}
+
+# Wait up to 15 seconds for a background run; a run still going is killed and
+# reported, so a wrongly queued targeted run fails instead of hanging the suite.
+queue_fixture_wait() {
+  local pid=$1 what=$2 i=0
+  while kill -0 "$pid" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -ge 150 ]; then
+      kill -TERM "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      fail "$what did not finish within 15 seconds"
+    fi
+    sleep 0.1
+  done
+  wait "$pid"
+}
+
+test_broad_selections_wait_in_the_machine_wide_queue() {
+  local tmp repo probe spool qenv pid blocker_pid blocker_ready blocker_release rc held f max status_out i=0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-queue.XXXXXX")
+  repo="$tmp/repo"
+  probe="$tmp/probe"
+  spool="$tmp/spool"
+  blocker_ready="$tmp/blocker.ready"
+  blocker_release="$tmp/blocker.release"
+  init_queue_admission_fixture_repo "$repo" "$probe"
+  mkdir -p "$spool"
+  # Two slots so a blocker can occupy the reserved first slot while the second
+  # slot obeys load_ceiling.
+  printf 'slots=2\nload_ceiling=2\n' >"$spool/config"
+  echo 5 >"$tmp/load"
+  qenv=(FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load")
+
+  # Occupy the reserved slot so load_ceiling gates the next queued run.
+  # shellcheck disable=SC2016 # positional params expand in the blocker shell.
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-queue.sh" run --label "reserved-slot-blocker" -- \
+    bash -c 'touch "$1"; n=0; while [ ! -e "$2" ] && [ "$n" -lt 1200 ] && kill -0 "$3" 2>/dev/null; do n=$((n + 1)); sleep 0.05; done' \
+    _ "$blocker_ready" "$blocker_release" "$$" \
+    >"$tmp/blocker.out" 2>"$tmp/blocker.err" &
+  blocker_pid=$!
+  i=0
+  until [ -e "$blocker_ready" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 150 ] || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "blocker never took the reserved slot: $(cat "$tmp/blocker.err")"; }
+    sleep 0.1
+  done
+
+  # Broad selection under a load above the ceiling: it takes a ticket and waits.
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-run.sh" --family pure-contract-unit --jobs 4 \
+    --json "$tmp/broad.json" >"$tmp/broad.out" 2>"$tmp/broad.err" &
+  pid=$!
+  i=0
+  until status_out=$(queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-queue.sh" status 2>&1) \
+    && printf '%s\n' "$status_out" | grep -q '^waiting .*label=fm-test-run family=pure-contract-unit;jobs=4$'; do
+    i=$((i + 1))
+    [ "$i" -lt 150 ] || {
+      : >"$blocker_release"
+      kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true
+      fail "broad selection never joined the queue: $status_out"
+    }
+    sleep 0.1
+  done
+  for f in "$probe"/held.*; do
+    [ ! -e "$f" ] || {
+      : >"$blocker_release"
+      kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true
+      fail "a queued broad selection ran a script before it was served"
+    }
+  done
+
+  # A targeted selection under the same load runs at once, holding no ticket.
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-run.sh" tests/fm-brief.test.sh tests/fm-lint.test.sh \
+    >"$tmp/targeted.out" 2>"$tmp/targeted.err" &
+  queue_fixture_wait $! "a targeted selection behind a waiting broad suite" \
+    || { : >"$blocker_release"; kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true; fail "targeted fixture run failed: $(cat "$tmp/targeted.err")"; }
+  [ -z "$(cat "$probe/held.fm-brief.test.sh")" ] \
+    || { : >"$blocker_release"; kill -TERM "$pid" "$blocker_pid" 2>/dev/null || true; fail "a targeted selection must not hold a queue ticket"; }
+  rm -f "$probe"/held.* "$probe/concurrency"
+
+  # Lowering the load serves the ticket in the second slot; it runs at most two scripts.
+  echo 0.5 >"$tmp/load"
+  queue_fixture_wait "$pid" "the served broad selection" \
+    || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served broad selection failed: $(cat "$tmp/broad.err")"; }
+  for f in "$probe"/held.*; do
+    held=$(cat "$f")
+    case "$held" in
+      "$spool"/*) ;;
+      *) : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "a served broad script saw no ticket from the private queue: '$held'" ;;
+    esac
+  done
+  [ "$(find "$probe" -maxdepth 1 -name 'held.*' | wc -l | tr -d ' ')" -eq 6 ] \
+    || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served broad selection did not run all six scripts"; }
+  max=$(sort -n "$probe/concurrency" | tail -n 1)
+  [ "$max" -le 2 ] \
+    || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "a served slot ran $max inner scripts at once (cap is 2)"; }
+  [ "$(queue_fixture_selection "$tmp/broad.json")" = "family=pure-contract-unit;jobs=2" ] \
+    || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "served timing artifact must record the lowered worker count: $(queue_fixture_selection "$tmp/broad.json")"; }
+  assert_contains "$(cat "$tmp/broad.err")" "lowering --jobs 4 to 2" "the per-slot cap was not reported"
+
+  # off and a GitHub Actions runner under auto run at once with the full count,
+  # even while the reserved slot is held and load is above the ceiling.
+  echo 5 >"$tmp/load"
+  for mode in off actions; do
+    rm -f "$probe"/held.*
+    if [ "$mode" = off ]; then
+      queue_fixture_run "${qenv[@]}" FM_TEST_RUN_QUEUE=off "$repo/bin/fm-test-run.sh" \
+        --family pure-contract-unit --jobs 4 --json "$tmp/$mode.json" >"$tmp/$mode.out" 2>"$tmp/$mode.err" &
+    else
+      queue_fixture_run "${qenv[@]}" GITHUB_ACTIONS=true "$repo/bin/fm-test-run.sh" \
+        --family pure-contract-unit --jobs 4 --json "$tmp/$mode.json" >"$tmp/$mode.out" 2>"$tmp/$mode.err" &
+    fi
+    queue_fixture_wait $! "broad selection with admission $mode" \
+      || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "broad selection with admission $mode failed: $(cat "$tmp/$mode.err")"; }
+    [ -z "$(cat "$probe/held.fm-brief.test.sh")" ] \
+      || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "admission $mode must not take a ticket"; }
+    [ "$(queue_fixture_selection "$tmp/$mode.json")" = "family=pure-contract-unit;jobs=4" ] \
+      || { : >"$blocker_release"; kill -TERM "$blocker_pid" 2>/dev/null || true; fail "admission $mode must keep the requested worker count"; }
+  done
+
+  : >"$blocker_release"
+  queue_fixture_wait "$blocker_pid" "reserved-slot blocker" \
+    || fail "reserved-slot blocker failed: $(cat "$tmp/blocker.err")"
+
+  # Wrapping the runner in the queue itself takes one ticket and never waits on it.
+  echo 0.5 >"$tmp/load"
+  rm -f "$probe"/held.* "$probe/concurrency"
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-queue.sh" run -- \
+    "$repo/bin/fm-test-run.sh" --family pure-contract-unit >"$tmp/nested.out" 2>"$tmp/nested.err" &
+  queue_fixture_wait $! "a broad selection wrapped in the queue" \
+    || fail "wrapped broad selection failed: $(cat "$tmp/nested.err")"
+  [ "$(find "$probe" -maxdepth 1 -name 'held.*' | wc -l | tr -d ' ')" -eq 6 ] \
+    || fail "wrapped broad selection did not run all six scripts"
+  held=$(cat "$probe"/held.* | LC_ALL=C sort -u)
+  [ "$(printf '%s\n' "$held" | wc -l | tr -d ' ')" -eq 1 ] \
+    || fail "a wrapped broad selection must run under exactly one ticket"
+  case "$held" in
+    "$spool"/*) ;;
+    *) fail "a wrapped broad selection saw no ticket from the private queue: '$held'" ;;
+  esac
+
+  # A runner started by another runner's script leaves the slot cap to the outer run.
+  queue_fixture_run "${qenv[@]}" FM_TEST_QUEUE_HELD="$spool/tickets/outer" FM_TEST_RUN_INNER=1 \
+    "$repo/bin/fm-test-run.sh" tests/fm-brief.test.sh tests/fm-lint.test.sh tests/fm-kimi-harness.test.sh \
+    --jobs 4 --json "$tmp/inner.json" >/dev/null 2>"$tmp/inner.err" \
+    || fail "inner runner failed: $(cat "$tmp/inner.err")"
+  [ "$(queue_fixture_selection "$tmp/inner.json")" = "scripts;jobs=4" ] \
+    || fail "an inner runner must not apply the slot cap: $(queue_fixture_selection "$tmp/inner.json")"
+  queue_fixture_run "${qenv[@]}" FM_TEST_QUEUE_HELD="$spool/tickets/outer" \
+    "$repo/bin/fm-test-run.sh" tests/fm-brief.test.sh tests/fm-lint.test.sh tests/fm-kimi-harness.test.sh \
+    --jobs 4 --json "$tmp/held.json" >/dev/null 2>"$tmp/held.err" \
+    || fail "held targeted runner failed: $(cat "$tmp/held.err")"
+  [ "$(queue_fixture_selection "$tmp/held.json")" = "scripts;jobs=2" ] \
+    || fail "a targeted run inside a served slot must also use at most two scripts"
+
+  # An unknown admission value is a usage error; a missing queue refuses rather than bypassing.
+  rc=0
+  queue_fixture_run "${qenv[@]}" FM_TEST_RUN_QUEUE=bogus "$repo/bin/fm-test-run.sh" \
+    --family pure-contract-unit >/dev/null 2>"$tmp/bogus.err" || rc=$?
+  [ "$rc" -eq 2 ] || fail "FM_TEST_RUN_QUEUE=bogus must exit 2, got $rc"
+  rm "$repo/bin/fm-test-queue.sh"
+  rm -f "$probe"/held.*
+  rc=0
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-run.sh" --family pure-contract-unit \
+    >/dev/null 2>"$tmp/missing.err" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a broad selection must refuse when the queue is missing"
+  assert_contains "$(cat "$tmp/missing.err")" "fm-test-queue.sh is missing" "missing-queue refusal did not name the queue"
+  for f in "$probe"/held.*; do
+    [ ! -e "$f" ] || fail "a refused broad selection still ran a script"
+  done
+
+  rm -rf "$tmp"
+  pass "broad selections wait in the machine-wide queue with at most two inner scripts; targeted runs stay prompt"
+}
+
+# An offloaded broad selection must name its interpreter so the remote host
+# resolves its own Bash, rewrite its own path even when invoked through a
+# symlinked checkout, and keep runs given --json on this machine so the artifact
+# lands where the caller asked. The fake ssh and rsync answer the queue's
+# incremental mirror protocol against an isolated remote home, then record the
+# served command without running it remotely.
+test_offloaded_broad_selection_is_portable_and_json_runs_stay_local() {
+  local tmp repo repo_link probe spool qenv exec_line f real_rsync
+  tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-offload.XXXXXX")" && pwd -P)
+  repo="$tmp/repo"
+  repo_link="$tmp/repo-link"
+  probe="$tmp/probe"
+  spool="$tmp/spool"
+  real_rsync=$(command -v rsync) || fail "rsync is required for the offload admission test"
+  init_queue_admission_fixture_repo "$repo" "$probe"
+  ln -s "$repo" "$repo_link"
+  git -C "$repo" remote add origin https://example.invalid/owner/firstmate.git
+  mkdir -p "$spool" "$tmp/fakebin" "$tmp/remote-home"
+  printf 'slots=1\nload_ceiling=150\nremote_hosts=builder\n' >"$spool/config"
+  echo 9 >"$tmp/load"
+  cat >"$tmp/fakebin/ssh" <<SH
+#!/usr/bin/env bash
+while [ "\${1:-}" = -o ]; do shift 2; done
+shift
+case "\$*" in
+  *"exec env FM_HOME="*)
+    printf '%s\n' "\$*" >>"$tmp/ssh-exec.log"
+    exit 0 ;;
+esac
+export HOME="$tmp/remote-home"
+mkdir -p "\$HOME"
+unset FM_TEST_QUEUE_HELD
+exec bash -c "\$*"
+SH
+  cat >"$tmp/fakebin/rsync" <<SH
+#!/usr/bin/env bash
+[ "\${1:-}" != --server ] || exec "$real_rsync" "\$@"
+args=()
+while [ "\$#" -gt 1 ]; do
+  if [ "\$1" = -e ]; then shift 2; else args+=("\$1"); shift; fi
+done
+dest=\${1#*:}
+exec "$real_rsync" "\${args[@]}" "\$dest"
+SH
+  chmod +x "$tmp/fakebin/ssh" "$tmp/fakebin/rsync"
+  qenv=(PATH="$tmp/fakebin:$PATH" FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load")
+
+  # Invoke through a symlinked checkout path to prove ROOT/SELF canonicalizes to
+  # LOCAL_ROOT and is rewritten into the verified remote snapshot.
+  queue_fixture_run "${qenv[@]}" "$repo_link/bin/fm-test-run.sh" --family pure-contract-unit \
+    >"$tmp/offload.out" 2>"$tmp/offload.err" &
+  queue_fixture_wait $! "an offloaded broad selection" \
+    || fail "offloaded broad selection failed: $(cat "$tmp/offload.err")"
+  [ -s "$tmp/ssh-exec.log" ] || fail "broad selection above the offload threshold was not offloaded: $(cat "$tmp/offload.err")"
+  exec_line=$(cat "$tmp/ssh-exec.log")
+  case "$exec_line" in
+    *"fm-test-queue.sh' run -- 'bash' '/tmp/fm-test-offload."*"/repo/bin/fm-test-run.sh' '--family' 'pure-contract-unit'"*) ;;
+    *) fail "the offloaded command must name bash and the remote copy of the runner: $exec_line" ;;
+  esac
+  case "$exec_line" in
+    *"$repo"*|*"$repo_link"*) fail "the offloaded command still names a local path: $exec_line" ;;
+  esac
+  for f in "$probe"/held.*; do
+    [ ! -e "$f" ] || fail "an offloaded broad selection also ran a script locally"
+  done
+
+  rm -f "$tmp/ssh-exec.log"
+  queue_fixture_run "${qenv[@]}" "$repo_link/bin/fm-test-run.sh" --family pure-contract-unit \
+    --json "$tmp/local.json" >"$tmp/json.out" 2>"$tmp/json.err" &
+  queue_fixture_wait $! "a broad selection given --json" \
+    || fail "broad selection given --json failed: $(cat "$tmp/json.err")"
+  [ ! -e "$tmp/ssh-exec.log" ] || fail "a broad selection given --json was offloaded: $(cat "$tmp/ssh-exec.log")"
+  [ "$(queue_fixture_selection "$tmp/local.json")" = "family=pure-contract-unit" ] \
+    || fail "a broad selection given --json must write its artifact locally"
+  [ "$(find "$probe" -maxdepth 1 -name 'held.*' | wc -l | tr -d ' ')" -eq 6 ] \
+    || fail "a broad selection given --json must run its scripts on this machine"
+  for f in "$probe"/held.*; do
+    case "$(cat "$f")" in
+      "$spool"/*) ;;
+      *) fail "a broad selection given --json must still wait in the local line" ;;
+    esac
+  done
+
+  rm -rf "$tmp"
+  pass "offloaded broad selections name bash portably; runs given --json stay local"
+}
+
 test_list_all_exact_suite_coverage
+test_broad_selections_wait_in_the_machine_wide_queue
+test_offloaded_broad_selection_is_portable_and_json_runs_stay_local
 test_family_selection
 test_single_script_selection
 test_changed_file_selection_is_conservative

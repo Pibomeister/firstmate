@@ -758,6 +758,26 @@ assert_contains "$OUT" "advanced $B from $A to $PUB" "safe_fast_forward unsettle
 assert_contains "$LAST" "custody=refused" "safe_fast_forward unsettled after the move: result line"
 pass "a safe fast-forward whose fresh re-check is not settled refuses and reports the advance"
 
+fixture check-empty-advertised; publish_fix
+real_git=$(command -v git)
+mkdir -p "$D/fakegit"
+cat > "$D/fakegit/git" <<SH
+#!/usr/bin/env bash
+for a; do
+  if [ "\$a" = ls-remote ]; then
+    printf 'not-a-valid-oid\trefs/heads/%s\n' "$B"
+    exit 0
+  fi
+done
+exec "$real_git" "\$@"
+SH
+chmod +x "$D/fakegit/git"
+OUT=$(PATH="$D/fakegit:$STUB_BIN:$PATH" bash "$OWNER" "$TASK" "$WT" "$B" --check 2>&1)
+RC=$?
+expect_code 1 "$RC" "--check malformed ls-remote OID: must refuse, not vacuously match empty"
+assert_contains "$OUT" "refused: origin advertises $B at nothing" "--check malformed ls-remote OID: refusal message"
+pass "--check refuses when advertised() yields empty on a malformed OID while fetch succeeds"
+
 for bad_timeout in 0 00 invalid; do
   FM_PR_RESYNC_TIMEOUT=$bad_timeout run_owner
   expect_code 2 "$RC" "invalid network bound $bad_timeout: usage"

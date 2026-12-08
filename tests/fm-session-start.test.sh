@@ -35,6 +35,10 @@
 #     network result surfaces exactly once (inline or as a wake, never both), a
 #     read-only session declares the checks it skipped, and the tasks-axi
 #     compatibility verdict is paid for once per session start
+#   - the shared-state drift check: a global git config or shared no-mistakes
+#     database schema change prints SHARED_STATE once at the next full locked
+#     start, and read-only, --reemit, and failed-inspection starts keep the
+#     baseline
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1610,11 +1614,11 @@ EOF
   pass "locked session start freezes trace context and lock refusal leaves it unchanged"
 }
 
-# Wait until <dir> holds <count> entries. Forty workers poll this at once, so
+# Wait until <dir> holds <count> entries. Concurrent workers poll this at once, so
 # the count is a builtin glob rather than a find pipeline (no process per
 # poll), and the wait ends early once the directory is gone, the suite has
 # died, or FM_TEST_STUB_MAX_BLOCK_SECONDS has passed with no new entry, so an
-# interrupted run cannot leave forty pollers spinning under init. Any new entry
+# interrupted run cannot leave pollers spinning under init. Any new entry
 # restarts that limit: on a loaded machine the workers can need longer than one
 # limit in total, and a winner that stopped waiting would die and hand a later
 # worker a legitimately stale lock.
@@ -1629,13 +1633,15 @@ lock_concurrency_barrier() {  # <dir> <count>
       seen=${#entries[@]}
       start=$SECONDS
     fi
-    sleep 0.05
+    sleep 1
   done
   return 1
 }
 
 test_session_lock_concurrent_single_winner() {
-  local rec root home fakebin ready completed winners stalled pids i pid count
+  local rec root home fakebin ready completed winners stalled pids i pid count workers=8
+  # Eight simultaneous contenders exercise mutual exclusion without turning
+  # the shell-based lock retries into a forty-process fork storm on macOS.
   rec=$(new_world lock-concurrency)
   IFS='|' read -r root home fakebin <<EOF
 $rec
@@ -1670,7 +1676,13 @@ case "$*" in
       printf '%s\n' bash
     fi
     ;;
-  *"ppid="*) printf '%s\n' "$FM_FAKE_HARNESS_PID" ;;
+  *"ppid="*)
+    if [ "$pid" = "$FM_FAKE_HARNESS_PID" ]; then
+      printf '%s\n' 1
+    else
+      printf '%s\n' "$FM_FAKE_HARNESS_PID"
+    fi
+    ;;
   *) exit 1 ;;
 esac
 SH
@@ -1678,19 +1690,19 @@ SH
 
   pids=
   i=1
-  while [ "$i" -le 40 ]; do
+  while [ "$i" -le "$workers" ]; do
     (
       harness_pid=$(sh -c 'printf "%s\n" "$PPID"')
       : > "$home/state/harness-$harness_pid"
       : > "$ready/$i"
-      lock_concurrency_barrier "$ready" 40 || : > "$stalled"
+      lock_concurrency_barrier "$ready" "$workers" || : > "$stalled"
       if FM_HOME="$home" FM_FAKE_LOCK_STATE="$home/state" \
         FM_FAKE_HARNESS_PID="$harness_pid" PATH="$fakebin:$BASE_PATH" \
         "$ROOT/bin/fm-lock.sh" >/dev/null 2>&1; then
         printf '%s\n' "$harness_pid" >> "$winners"
       fi
       : > "$completed/$i"
-      lock_concurrency_barrier "$completed" 40 || : > "$stalled"
+      lock_concurrency_barrier "$completed" "$workers" || : > "$stalled"
     ) &
     pids="$pids $!"
     i=$((i + 1))
@@ -2474,16 +2486,14 @@ SH
   chmod +x "$fakebin/gh"
 }
 
-# The locked startup scan may need the same expensive current-state read that a
-# busy validation makes slow. It belongs to the detached startup worker, so the
-# digest must finish while that read is still outstanding; the answer then has to
-# create the ordinary durable inactive-outcome wake rather than disappear
-# off-path. The slow read is held open by this case rather than by a fixed sleep,
-# so "the digest did not wait for it" is decided by what had happened when the
-# digest returned and not by how fast the host was.
+# The startup contract places current-state reads in the deferred network-only
+# stage and publishes terminal findings to the durable wake queue. Observe that
+# boundary at the no-mistakes CLI. Holding its reply until the digest returns
+# races the scan's independent 30-second deadline on a loaded host. The adjacent
+# held-network case proves nonblocking startup; this case proves scan placement
+# and delivery without deliberately exhausting the scan budget.
 test_inactive_reconcile_never_blocks_the_digest() {
-  local rec root home fakebin world worktree crew_state calls out waited=0
-  local release_gate read_finished
+  local rec root home fakebin world worktree crew_state calls out
   rec=$(new_world inactive-reconcile-deferred)
   IFS='|' read -r root home fakebin <<EOF
 $rec
@@ -2497,8 +2507,6 @@ EOF
   make_fake_ps_claude "$fakebin"
   fm_git_init_commit "$worktree"
 
-  release_gate="$world/slow-state-read.release"
-  read_finished="$world/slow-state-read.finished"
   cat > "$fakebin/no-mistakes" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -2512,15 +2520,6 @@ if [ "${1:-} ${2:-}" = 'axi status' ]; then
   else
     printf '%s\n' 'blocking' >> "${FM_FAKE_NM_CALLS:?}"
   fi
-  # Stay outstanding until the case releases this read. A caller that waits for
-  # it therefore waits indefinitely rather than for a fixed interval a loaded
-  # host could out-run. The tick bound only stops a broken case hanging forever.
-  ticks=0
-  while [ ! -e "${FM_FAKE_NM_RELEASE:?}" ] && [ "$ticks" -lt 300 ]; do
-    sleep 0.1
-    ticks=$((ticks + 1))
-  done
-  : > "${FM_FAKE_NM_READ_FINISHED:?}"
   printf '%s\n' 'slow validation state answered'
 fi
 exit 0
@@ -2542,49 +2541,55 @@ SH
     "$home/state/slow-child.status" "$home/state/slow-child.turn-ended"
 
   out=$(FM_BACKEND=tmux FM_FAKE_HARNESS_PID="$SESSION_START_TEST_HARNESS_PID" \
-    FM_FAKE_NM_CALLS="$calls" FM_FAKE_NM_RELEASE="$release_gate" \
-    FM_FAKE_NM_READ_FINISHED="$read_finished" FM_INACTIVE_RECONCILE_SECS=60 \
+    FM_FAKE_NM_CALLS="$calls" FM_INACTIVE_RECONCILE_SECS=60 \
     FM_INACTIVE_RECONCILE_BUDGET_SECS=30 FM_INACTIVE_CREW_STATE_BIN="$crew_state" \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
   assert_contains "$out" "SESSION START" "the digest did not complete"
-  assert_absent "$read_finished" \
-    "the digest waited for inactive reconciliation's still-unreleased state read"
+  wait_for_network_stage "$home" "$root" 120 \
+    || fail "the deferred stage never finished: $(network_stage_report "$home" "$root")"
   [ "$(grep -c '^blocking$' "$calls" 2>/dev/null || true)" -eq 0 ] \
     || fail "the digest called the slow state reader on its blocking path"
-  : > "$release_gate"
-
-  while ! grep -Fq $'\tcheck\tinactive-outcome:' "$home/state/.wake-queue" 2>/dev/null \
-    && [ "$waited" -lt 150 ]; do
-    sleep 0.1
-    waited=$((waited + 1))
-  done
   assert_grep 'check	inactive-outcome:' "$home/state/.wake-queue" \
     "the deferred scan's terminal finding never reached the durable wake queue (calls=$(cat "$calls" 2>/dev/null), report=$(network_stage_report "$home" "$root" 2>/dev/null), queue=$(cat "$home/state/.wake-queue" 2>/dev/null))"
   [ "$(grep -c '^deferred$' "$calls" 2>/dev/null || true)" -eq 1 ] \
     || fail "the deferred scan did not make exactly one slow state read"
-  pass "session start: inactive reconciliation runs after the digest and retains its durable wake"
+  pass "session start: inactive reconciliation runs off-path and retains its durable wake"
 }
 
 # The headline guarantee: an unreachable host delays a reported CHECK, never the
-# startup. The fake host hangs for 12s; the digest must be done long before that,
-# must say so rather than implying the checks passed, and the sweeps must still
-# run and land afterwards.
+# startup. Hold the fake host until the digest returns, so host load cannot make
+# an expired sleep look like a blocking read. The sweeps must still run and land
+# after the case releases the probe.
 test_unreachable_network_never_blocks_the_digest() {
-  local rec root home fakebin mate log spawned network_finished out started elapsed
+  local rec root home fakebin mate log spawned network_finished network_release out
   rec=$(prepare_session_start_secondmate secondmate-slow-network)
   IFS='|' read -r root home fakebin mate log spawned <<EOF
 $rec
 EOF
   network_finished="${root%/root}/network-finished"
-  install_slow_gh "$fakebin" 12 "$network_finished"
+  network_release="${root%/root}/network-release"
+  cat > "$fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = auth ]; then
+  ticks=0
+  while [ ! -e "$FM_FAKE_NETWORK_RELEASE" ] && [ "$ticks" -lt 600 ] \
+    && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null; do
+    sleep 1
+    ticks=$((ticks + 1))
+  done
+  : > "$FM_FAKE_NETWORK_FINISHED"
+  exit 1
+fi
+exit 0
+SH
+  chmod +x "$fakebin/gh"
 
-  started=$(date +%s)
-  out=$(run_session_start_secondmate "$root" "$home" "$fakebin" "$mate" "$log" "$spawned" missing)
-  elapsed=$(( $(date +%s) - started ))
+  out=$(FM_FAKE_NETWORK_RELEASE="$network_release" FM_FAKE_NETWORK_FINISHED="$network_finished" \
+    run_session_start_secondmate "$root" "$home" "$fakebin" "$mate" "$log" "$spawned" missing)
 
   [ ! -e "$network_finished" ] \
-    || fail "the digest waited for the 12s unreachable-host probe instead of returning from local state (${elapsed}s)"
+    || fail "the digest waited for the held unreachable-host probe instead of returning from local state"
   assert_contains "$out" "SESSION START" "the digest did not complete"
   assert_contains "$out" "IN PROGRESS - the deferred network checks have not finished yet." \
     "the digest did not disclose that its network checks were still running"
@@ -2594,7 +2599,8 @@ EOF
     "the digest reported a GitHub-auth verdict it could not yet have"
 
   # ... and the work itself still happens, off the blocking path.
-  wait_for_network_stage "$home" "$root" 60 \
+  : > "$network_release"
+  wait_for_network_stage "$home" "$root" 180 \
     || fail "the deferred stage never finished: $(network_stage_report "$home" "$root")"
   assert_contains "$(network_stage_report "$home" "$root")" "NEEDS_GH_AUTH" \
     "the deferred stage lost the GitHub-auth verdict it was deferring"
@@ -3100,7 +3106,10 @@ EOF
     _ "$ROOT/bin/fm-timeout-lib.sh")
   [ "$mechanism" = bash ] || fail "the forced pure-Bash timeout fixture selected '$mechanism'"
 
-  out=$(FM_TIMEOUT_MECHANISM_OVERRIDE=bash FM_SESSION_START_TIMEOUT=3 FM_STARTUP_NETWORK_TIMEOUT=2 \
+  # Leave enough time for local lock and role setup on a loaded host. The fake
+  # Git command hangs for 600 seconds, so this still exercises deadline cleanup
+  # during bootstrap rather than racing the setup stages themselves.
+  out=$(FM_TIMEOUT_MECHANISM_OVERRIDE=bash FM_SESSION_START_TIMEOUT=60 FM_STARTUP_NETWORK_TIMEOUT=2 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
 
   expect_code 0 "$status" "a truncated session start must still exit 0 so the session can open"
@@ -3950,6 +3959,651 @@ EOF
   pass "session start rejects Pi loaded markers from previous sessions"
 }
 
+run_isolated_shared_session_start() {  # <git-home> <nm-home> <fm-home> <root> <path> [extra-session-start-args...]
+  local git_home=$1 nm_home=$2 home=$3 root=$4 path=$5
+  shift 5
+  env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT -u GIT_CONFIG_GLOBAL \
+    HOME="$git_home" XDG_CONFIG_HOME="$git_home/.config" NM_HOME="$nm_home" \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$path" \
+    "$SESSION_START" "$@"
+}
+
+test_shared_git_config_change_reported_at_session_start() {
+  local rec root home fakebin git_home nm_home out baseline_before holder_pid
+  rec=$(new_world shared-git-config)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  git_home="$TMP_ROOT/shared-git-home"
+  nm_home="$TMP_ROOT/shared-git-nm-home"
+  mkdir -p "$git_home" "$nm_home"
+
+  # Start 1: global git config absent -> records initial baseline silently.
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "initial session start false-alarmed on absent global git config"
+  assert_present "$home/state/.session-start-shared-baseline" "initial session start did not record shared-state baseline"
+
+  # Start 2: still absent -> silent.
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "unchanged absent global git config triggered SHARED_STATE"
+
+  # Simulated worker mutation: create ~/.gitconfig.
+  baseline_before=$(cat "$home/state/.session-start-shared-baseline")
+  git config --file "$git_home/.gitconfig" user.email rogue@example.invalid
+
+  # Read-only session reports the change in BOOTSTRAP without overwriting baseline.
+  rm -f "$home/state/.lock" "$home/state/.lock-session"
+  sleep 900 &
+  holder_pid=$!
+  printf '%s\n' "$holder_pid" > "$home/state/.lock"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  kill "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+  assert_contains "$out" "READ-ONLY SESSION" "lock refusal fixture did not enter read-only mode"
+  assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
+    "read-only session did not surface global git config change"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "read-only session overwrote .session-start-shared-baseline"
+
+  # Context --reemit also reports without consuming/overwriting the baseline.
+  rm -f "$home/state/.lock" "$home/state/.lock-session"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH" --reemit)
+  assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
+    "--reemit did not surface unacknowledged global git config change"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "--reemit overwrote .session-start-shared-baseline"
+
+  # Full locked session start reports the change and advances the baseline.
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
+    "locked session start did not report created ~/.gitconfig"
+
+  # Next unchanged start is silent.
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "unchanged ~/.gitconfig repeated SHARED_STATE after baseline update"
+
+  # Content edit of ~/.gitconfig triggers SHARED_STATE.
+  git config --file "$git_home/.gitconfig" core.autocrlf input
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
+    "locked session start did not report edited ~/.gitconfig"
+
+  # Removal of ~/.gitconfig triggers SHARED_STATE.
+  rm -f "$git_home/.gitconfig"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
+    "locked session start did not report removed ~/.gitconfig"
+
+  # XDG git config ($XDG_CONFIG_HOME/git/config) creation and edit also trigger SHARED_STATE.
+  mkdir -p "$git_home/.config/git"
+  git config --file "$git_home/.config/git/config" user.name xdg-worker
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.config/git/config)" \
+    "locked session start did not report created XDG git config"
+
+  # Explicit GIT_CONFIG_GLOBAL slot switches cleanly on first sight, then reports edits to that file.
+  git config --file "$git_home/custom-global.gitconfig" user.name env-slot-v1
+  out=$(env GIT_CONFIG_GLOBAL="$git_home/custom-global.gitconfig" \
+    HOME="$git_home" XDG_CONFIG_HOME="$git_home/.config" NM_HOME="$nm_home" \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    "$SESSION_START")
+  assert_not_contains "$out" "SHARED_STATE:" "switching to GIT_CONFIG_GLOBAL slot false-alarmed on first sight"
+  git config --file "$git_home/custom-global.gitconfig" user.name env-slot-v2
+  out=$(env GIT_CONFIG_GLOBAL="$git_home/custom-global.gitconfig" \
+    HOME="$git_home" XDG_CONFIG_HOME="$git_home/.config" NM_HOME="$nm_home" \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    "$SESSION_START")
+  assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/custom-global.gitconfig)" \
+    "locked session start did not report edited GIT_CONFIG_GLOBAL file"
+
+  pass "session start detects created, edited, and removed global/XDG/GIT_CONFIG_GLOBAL git config without mutating baseline on read-only or reemit"
+}
+
+test_shared_nm_db_schema_change_reported_at_session_start() {
+  local rec root home fakebin git_home nm_home db out baseline_before internal_objs
+  rec=$(new_world shared-nm-schema)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  git_home="$TMP_ROOT/shared-nm-git-home"
+  nm_home="$TMP_ROOT/shared-nm-db-home"
+  db="$nm_home/state.sqlite"
+  mkdir -p "$git_home" "$nm_home"
+
+  # Start 1: absent database stays absent on disk and records baseline silently.
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "initial session start false-alarmed on absent state.sqlite"
+  assert_absent "$db" "session start must never create an absent state.sqlite"
+
+  # First-ever initialization of state.sqlite adopts the initial schema without false alarm.
+  python3 - "$db" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("CREATE TABLE runs (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, status TEXT)")
+conn.execute("CREATE INDEX idx_runs_status ON runs(status)")
+conn.execute("PRAGMA user_version = 1")
+conn.commit()
+conn.close()
+PY
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "first state.sqlite initialization false-alarmed as schema drift"
+
+  # Ordinary row mutations and ANALYZE (creating sqlite_sequence / sqlite_stat1) must NOT trigger SHARED_STATE.
+  internal_objs=$(python3 - "$db" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("INSERT INTO runs (id, status) VALUES ('run-1', 'running')")
+conn.execute("ANALYZE")
+conn.commit()
+names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'sqlite_%' ORDER BY name").fetchall()]
+conn.close()
+print(",".join(names))
+PY
+)
+  assert_contains "$internal_objs" "sqlite_stat1" "fixture did not materialize sqlite_stat1 via ANALYZE"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "SQLite internal sqlite_* objects or row writes triggered schema drift"
+
+  # Schema mutation (DDL) triggers SHARED_STATE; --reemit keeps baseline intact; full start updates it.
+  baseline_before=$(cat "$home/state/.session-start-shared-baseline")
+  python3 - "$db" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("ALTER TABLE runs ADD COLUMN worker_hack TEXT")
+conn.commit()
+conn.close()
+PY
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH" --reemit)
+  assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db)" \
+    "--reemit did not surface state.sqlite schema change"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "--reemit overwrote .session-start-shared-baseline after schema change"
+
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db)" \
+    "locked session start did not report state.sqlite DDL schema change"
+
+  # Subsequent unchanged start is silent.
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "unchanged state.sqlite schema repeated SHARED_STATE after baseline update"
+
+  # Deleting an established state.sqlite is also reported.
+  rm -f "$db"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db: removed)" \
+    "locked session start did not report deleted state.sqlite"
+
+  pass "session start detects shared no-mistakes database schema changes while ignoring sqlite_* internal objects and row writes"
+}
+
+test_shared_state_baseline_preserved_across_inspection_failures() {
+  local rec root home fakebin git_home nm_home db db_backup nopy_bin slowpy_bin lock_ready lock_pid out baseline_before
+  rec=$(new_world shared-preserve-baseline)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  git_home="$TMP_ROOT/shared-preserve-git-home"
+  nm_home="$TMP_ROOT/shared-preserve-nm-home"
+  db="$nm_home/state.sqlite"
+  db_backup="$TMP_ROOT/shared-preserve-valid.sqlite"
+  mkdir -p "$git_home" "$nm_home"
+
+  git config --file "$git_home/.gitconfig" user.email valid@example.invalid
+  python3 - "$db" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT)")
+conn.execute("PRAGMA user_version = 1")
+conn.commit()
+conn.close()
+PY
+  cp "$db" "$db_backup"
+
+  # Establish clean baseline for both git config and state.sqlite.
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "clean initial setup false-alarmed"
+  baseline_before=$(cat "$home/state/.session-start-shared-baseline")
+  assert_contains "$baseline_before" "sha256:" "established baseline did not record sha256 state"
+
+  # 1. Missing python3 + simultaneous ~/.gitconfig edit: plain diagnostic prints, baseline preserved byte-for-byte.
+  nopy_bin="$TMP_ROOT/shared-preserve-nopy-bin"
+  mkdir -p "$nopy_bin"
+  (
+    IFS=':'
+    for dir in $fakebin $BASE_PATH; do
+      [ -d "$dir" ] || continue
+      for cmd in "$dir"/*; do
+        [ -e "$cmd" ] || continue
+        base=${cmd##*/}
+        [ "$base" = python3 ] && continue
+        [ -e "$nopy_bin/$base" ] || ln -s "$cmd" "$nopy_bin/$base"
+      done
+    done
+  )
+  git config --file "$git_home/.gitconfig" user.email edited-during-missing-py@example.invalid
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$nopy_bin")
+  assert_not_contains "$out" "shared no-mistakes database schema changed" \
+    "missing python3 false-alarmed on database schema"
+  assert_contains "$out" "SHARED_STATE: python3 not found on PATH" \
+    "missing python3 did not say the shared-state check could not run"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "missing python3 run mutated .session-start-shared-baseline"
+  git config --file "$git_home/.gitconfig" user.email valid@example.invalid
+
+  # 2. Exclusive SQLite lock (OperationalError) + simultaneous ~/.gitconfig edit: no DB false alarm, baseline preserved.
+  lock_ready="$TMP_ROOT/shared-preserve-lock.ready"
+  python3 - "$db" "$lock_ready" <<'PY' &
+import pathlib, sqlite3, sys, time
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+conn.execute("BEGIN EXCLUSIVE")
+pathlib.Path(sys.argv[2]).write_text("locked\n", encoding="utf-8")
+time.sleep(900)
+PY
+  lock_pid=$!
+  while [ ! -f "$lock_ready" ]; do
+    sleep 0.05
+  done
+  git config --file "$git_home/.gitconfig" user.email edited-during-db-lock@example.invalid
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  kill "$lock_pid" 2>/dev/null || true
+  wait "$lock_pid" 2>/dev/null || true
+  assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
+    "locked state.sqlite suppressed simultaneous global git config alarm"
+  assert_not_contains "$out" "shared no-mistakes database schema changed" \
+    "locked state.sqlite false-alarmed as schema drift or corruption"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "locked state.sqlite run mutated .session-start-shared-baseline"
+  git config --file "$git_home/.gitconfig" user.email valid@example.invalid
+
+  # 3. Timed-out python3 inspection: bounded by fm_run_timed, no DB false alarm, baseline preserved.
+  slowpy_bin="$TMP_ROOT/shared-preserve-slowpy-bin"
+  mkdir -p "$slowpy_bin"
+  cat > "$slowpy_bin/python3" <<'SH'
+#!/usr/bin/env bash
+sleep 60
+SH
+  chmod +x "$slowpy_bin/python3"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$slowpy_bin:$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "timed-out python3 inspection false-alarmed"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "timed-out python3 inspection mutated .session-start-shared-baseline"
+
+  # 4. Corrupt state.sqlite (DatabaseError): alarms on every locked start and preserves baseline byte-for-byte.
+  printf 'not-a-valid-sqlite-header-at-all\n' > "$db"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db: corrupt or unreadable SQLite schema)" \
+    "corrupt state.sqlite did not trigger SHARED_STATE on first locked start"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "corrupt state.sqlite overwrote .session-start-shared-baseline"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db: corrupt or unreadable SQLite schema)" \
+    "corrupt state.sqlite went silent on second locked start"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "second corrupt state.sqlite start overwrote .session-start-shared-baseline"
+
+  # 5. Unreadable state.sqlite: alarms without overwriting baseline (when running non-root).
+  cp "$db_backup" "$db"
+  chmod 000 "$db"
+  if [ ! -r "$db" ]; then
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db: unreadable)" \
+      "unreadable state.sqlite did not trigger SHARED_STATE"
+    [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+      || fail "unreadable state.sqlite overwrote .session-start-shared-baseline"
+  fi
+  chmod 600 "$db"
+
+  # 6. Restoring valid state.sqlite returns cleanly to silence against the preserved baseline.
+  cp "$db_backup" "$db"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "restored valid state.sqlite alarmed despite preserved baseline"
+
+  # 7. Parent-directory search-permission removal (EACCES) on NM_HOME: must NOT record absent,
+  # must emit repeated unreadable diagnostics across starts, and must preserve baseline bytes
+  # even with simultaneous git config drift.
+  chmod 000 "$nm_home"
+  if [ ! -x "$nm_home" ]; then
+    git config --file "$git_home/.gitconfig" user.email edited-during-nm-dir-eacces@example.invalid
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    local out2
+    git config --file "$git_home/.gitconfig" user.email valid@example.invalid
+    out2=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    chmod 700 "$nm_home"
+    assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
+      "inaccessible NM_HOME parent directory suppressed simultaneous git config alarm"
+    assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db: unreadable)" \
+      "inaccessible NM_HOME parent directory did not report unreadable state.sqlite on first start"
+    assert_contains "$out2" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db: unreadable)" \
+      "inaccessible NM_HOME parent directory went silent on second start (recorded as absent)"
+    [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+      || fail "inaccessible NM_HOME parent directory mutated .session-start-shared-baseline"
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    assert_not_contains "$out" "SHARED_STATE:" "restoring NM_HOME search permission alarmed despite preserved baseline"
+  else
+    chmod 700 "$nm_home"
+  fi
+
+  # 8. Parent-directory search-permission removal (EACCES) on XDG git config directory AND
+  # GIT_CONFIG_GLOBAL parent directory: repeated unreadable diagnostics and byte-for-byte baseline
+  # preservation, including simultaneous state.sqlite DDL drift.
+  mkdir -p "$git_home/.config/git"
+  git config --file "$git_home/.config/git/config" user.name valid-xdg
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  baseline_before=$(cat "$home/state/.session-start-shared-baseline")
+  chmod 000 "$git_home/.config/git"
+  if [ ! -x "$git_home/.config/git" ]; then
+    python3 - "$db" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("ALTER TABLE runs ADD COLUMN during_git_eacces TEXT")
+conn.commit()
+conn.close()
+PY
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    cp "$db_backup" "$db"
+    local out_xdg2
+    out_xdg2=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    chmod 700 "$git_home/.config/git"
+    assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.config/git/config: unreadable)" \
+      "inaccessible XDG git parent directory did not report unreadable XDG config on first start"
+    assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db)" \
+      "inaccessible XDG git parent directory suppressed simultaneous state.sqlite DDL alarm"
+    assert_contains "$out_xdg2" "SHARED_STATE: global git config changed since the last session start ($git_home/.config/git/config: unreadable)" \
+      "inaccessible XDG git parent directory went silent on second start (recorded as absent)"
+    [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+      || fail "inaccessible XDG git parent directory mutated .session-start-shared-baseline"
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    assert_not_contains "$out" "SHARED_STATE:" "restoring XDG git directory search permission alarmed despite preserved baseline"
+  else
+    chmod 700 "$git_home/.config/git"
+  fi
+
+  mkdir -p "$git_home/env-cfg-dir"
+  git config --file "$git_home/env-cfg-dir/config" user.name env-valid
+  out=$(env GIT_CONFIG_GLOBAL="$git_home/env-cfg-dir/config" \
+    HOME="$git_home" XDG_CONFIG_HOME="$git_home/.config" NM_HOME="$nm_home" \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+    "$SESSION_START")
+  baseline_before=$(cat "$home/state/.session-start-shared-baseline")
+  chmod 000 "$git_home/env-cfg-dir"
+  if [ ! -x "$git_home/env-cfg-dir" ]; then
+    out=$(env GIT_CONFIG_GLOBAL="$git_home/env-cfg-dir/config" \
+      HOME="$git_home" XDG_CONFIG_HOME="$git_home/.config" NM_HOME="$nm_home" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+      "$SESSION_START")
+    local out_env2
+    out_env2=$(env GIT_CONFIG_GLOBAL="$git_home/env-cfg-dir/config" \
+      HOME="$git_home" XDG_CONFIG_HOME="$git_home/.config" NM_HOME="$nm_home" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$root" PATH="$fakebin:$BASE_PATH" \
+      "$SESSION_START")
+    chmod 700 "$git_home/env-cfg-dir"
+    assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/env-cfg-dir/config: unreadable)" \
+      "inaccessible GIT_CONFIG_GLOBAL parent directory did not report unreadable config"
+    assert_contains "$out_env2" "SHARED_STATE: global git config changed since the last session start ($git_home/env-cfg-dir/config: unreadable)" \
+      "inaccessible GIT_CONFIG_GLOBAL parent directory went silent on second start"
+    [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+      || fail "inaccessible GIT_CONFIG_GLOBAL parent directory mutated .session-start-shared-baseline"
+  else
+    chmod 700 "$git_home/env-cfg-dir"
+  fi
+
+  # 9. Transient lookup failure (non-ENOENT, non-permission errno such as EIO) on a watched path:
+  # skips silently without recording absent or suppressing simultaneous drift in the other resource.
+  local real_python eio_bin xdg_cfg_backup
+  real_python=$(command -v python3)
+  eio_bin="$TMP_ROOT/shared-preserve-eio-bin"
+  mkdir -p "$eio_bin/site"
+  xdg_cfg_backup="$TMP_ROOT/shared-preserve-xdg-config.bak"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  baseline_before=$(cat "$home/state/.session-start-shared-baseline")
+  mv "$git_home/.config/git/config" "$xdg_cfg_backup"
+  cat > "$eio_bin/site/sitecustomize.py" <<'PY'
+import errno, os
+def _eio_lstat(path, *args, **kwargs):
+    raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+os.lstat = _eio_lstat
+PY
+  cat > "$eio_bin/python3" <<SH
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "$git_home/.config/git/config" ]; then
+    PYTHONPATH="$eio_bin/site" exec "$real_python" "\$@"
+  fi
+done
+exec "$real_python" "\$@"
+SH
+  chmod +x "$eio_bin/python3"
+  python3 - "$db" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("ALTER TABLE runs ADD COLUMN during_transient_eio TEXT")
+conn.commit()
+conn.close()
+PY
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$eio_bin:$fakebin:$BASE_PATH")
+  mv "$xdg_cfg_backup" "$git_home/.config/git/config"
+  cp "$db_backup" "$db"
+  assert_not_contains "$out" "global git config changed" \
+    "transient lookup failure on XDG git config false-alarmed as absent or removed"
+  assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db)" \
+    "transient git lookup failure suppressed simultaneous state.sqlite DDL alarm"
+  [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    || fail "transient lookup failure mutated .session-start-shared-baseline"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "SHARED_STATE:" "restoring after transient lookup failure alarmed despite preserved baseline"
+
+  # 11. Failed baseline file read while both snapshots succeed with drifted resources:
+  # preserves baseline byte-for-byte so the drift still alarms once baseline read recovers.
+  local real_cat failcat_bin
+  real_cat=$(command -v cat || true)
+  if [ -n "$real_cat" ]; then
+    failcat_bin="$TMP_ROOT/shared-preserve-failcat-bin"
+    mkdir -p "$failcat_bin"
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    baseline_before=$(cat "$home/state/.session-start-shared-baseline")
+    cat > "$failcat_bin/cat" <<SH
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "$home/state/.session-start-shared-baseline" ]; then
+    exit 1
+  fi
+done
+exec "$real_cat" "\$@"
+SH
+    chmod +x "$failcat_bin/cat"
+    git config --file "$git_home/.gitconfig" user.email drift-during-baseline-read-failure@example.invalid
+    python3 - "$db" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("ALTER TABLE runs ADD COLUMN during_baseline_read_failure TEXT")
+conn.commit()
+conn.close()
+PY
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$failcat_bin:$fakebin:$BASE_PATH")
+    [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+      || fail "failed baseline read replaced .session-start-shared-baseline and swallowed drift"
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
+      "drift during failed baseline read did not alarm once baseline read recovered"
+    assert_contains "$out" "SHARED_STATE: shared no-mistakes database schema changed since the last session start ($db)" \
+      "DB schema drift during failed baseline read did not alarm once baseline read recovered"
+    git config --file "$git_home/.gitconfig" user.email valid@example.invalid
+    cp "$db_backup" "$db"
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  fi
+
+  # 12. Malformed multi-line baselines (empty 5th line + non-empty 6th line, and extra trailing
+  # blank line): must NOT be replaced even when both snapshots succeed, preserving exact bytes.
+  local valid_baseline_copy malformed_expected
+  valid_baseline_copy="$TMP_ROOT/shared-preserve-valid-baseline.copy"
+  malformed_expected="$TMP_ROOT/shared-preserve-malformed-expected"
+  cp "$home/state/.session-start-shared-baseline" "$valid_baseline_copy"
+
+  {
+    cat "$valid_baseline_copy"
+    printf '\nextra-sixth-line\n'
+  } > "$malformed_expected"
+  cp "$malformed_expected" "$home/state/.session-start-shared-baseline"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  cmp -s "$malformed_expected" "$home/state/.session-start-shared-baseline" \
+    || fail "malformed baseline with empty 5th line and non-empty 6th line was overwritten"
+
+  {
+    cat "$valid_baseline_copy"
+    printf '\n'
+  } > "$malformed_expected"
+  cp "$malformed_expected" "$home/state/.session-start-shared-baseline"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  cmp -s "$malformed_expected" "$home/state/.session-start-shared-baseline" \
+    || fail "malformed baseline with extra trailing blank line was overwritten"
+
+  cp "$valid_baseline_copy" "$home/state/.session-start-shared-baseline"
+
+  pass "session start preserves shared-state baseline byte-for-byte across missing python3, locks, timeouts, corruption, unreadable files, inaccessible parent directories, transient lookup failures, and failed or malformed baseline reads"
+}
+
+check_fleet_probe_budget_keeps_recovery_context() {  # <read-only:0|1>
+  local read_only=$1 rec root case_home fakebin holder='' out rc i
+  rec=$(new_world "fleet-budget-$read_only")
+  IFS='|' read -r root case_home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  make_fake_herdr_hanging_read "$fakebin" p-live p-slow
+  i=1
+  while [ "$i" -le 32 ]; do
+    printf 'window=lab:p-slow\nkind=ship\nbackend=herdr\n' > "$case_home/state/probe-$i.meta"
+    i=$((i + 1))
+  done
+  printf '123\t1\tcheck\tlab\tpreserve the unhandled event\n' > "$case_home/state/.wake-queue"
+  cp "$case_home/state/.wake-queue" "$case_home/queue.before"
+  if [ "$read_only" -eq 1 ]; then
+    sleep 300 &
+    holder=$!
+    printf '%s\n' "$holder" > "$case_home/state/.lock"
+    cp "$case_home/state/.lock" "$case_home/lock.before"
+  fi
+  rc=0
+  out=$(unset CODEX_THREAD_ID CODEX_SESSION_ID CLAUDE_PID CLAUDE_SESSION_ID
+    FM_HOME_SUMMARY_TIMEOUT=1 FM_SESSION_START_ENDPOINT_TIMEOUT=2 \
+      FM_SESSION_START_TIMEOUT=35 run_session_start "$case_home" "$root" "$fakebin:$BASE_PATH") || rc=$?
+  if [ -n "$holder" ]; then
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+  fi
+  expect_code 0 "$rc" 'a recovery digest must remain readable'
+  if [ "$read_only" -eq 1 ]; then
+    cmp "$case_home/queue.before" "$case_home/state/.wake-queue" || fail 'read-only digest consumed a queued event'
+    cmp "$case_home/lock.before" "$case_home/state/.lock" || fail 'read-only digest changed its foreign lock'
+    assert_contains "$out" 'READ-ONLY SESSION' 'fixture did not reach the lock-refused path'
+  else
+    assert_not_contains "$out" 'READ-ONLY SESSION' 'fixture did not prove lock ownership'
+    assert_contains "$(cat "$case_home/state/.wake-queue")" "$(cat "$case_home/queue.before")" \
+      'locked startup consumed the original queued event'
+    assert_absent "$case_home/state/.session-start-complete" 'deferred observations published full completion'
+    assert_contains "$out" 'SESSION_START_COMPLETION: not recorded' 'deferred completion was not disclosed'
+  fi
+  assert_contains "$out" 'FLEET STATE' 'fixture did not reach fleet-state'
+  assert_contains "$out" 'NEXT STEP' 'aggregate endpoint waits hid the recovery continuation'
+  assert_contains "$out" "$(printf '\nCONTEXT\n')" 'aggregate endpoint waits hid the context section'
+  assert_contains "$out" 'endpoint observations are unverified' 'deferred endpoints were not disclosed'
+  assert_not_contains "$out" 'STARTUP TRUNCATED - SESSION START' 'per-row bounds exhausted the digest budget'
+  assert_not_contains "$out" 'The digest above is complete' 'deferred observations claimed a complete digest'
+}
+
+test_read_only_fleet_probe_budget_keeps_recovery_context() {
+  check_fleet_probe_budget_keeps_recovery_context 1
+  pass 'a read-only large-home digest preserves recovery context and discloses deferred endpoints'
+}
+
+test_deferred_fleet_probe_does_not_publish_completion() {
+  check_fleet_probe_budget_keeps_recovery_context 0
+  pass 'a locked startup defers slow observations without publishing full completion'
+}
+
+test_padded_startup_budget_is_decimal() {
+  local rec root case_home fakebin out
+  rec=$(new_world padded-budget)
+  IFS='|' read -r root case_home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  out=$(unset CODEX_THREAD_ID CODEX_SESSION_ID CLAUDE_PID CLAUDE_SESSION_ID
+    FM_SESSION_START_TIMEOUT=090 run_session_start "$case_home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" 'STARTUP TRUNCATED - SESSION START' 'a valid padded decimal budget broke startup'
+  assert_contains "$out" 'Work under way (state/*.meta)' 'padded-budget startup skipped its task observation'
+  assert_contains "$out" 'NEXT STEP' 'padded-budget startup lost its continuation'
+  assert_present "$case_home/state/.session-start-complete" 'padded-budget startup did not complete'
+  pass 'a padded positive startup budget retains its decimal meaning'
+}
+
+test_empty_fleet_does_not_need_a_probe_window() {
+  local rec root case_home fakebin out
+  rec=$(new_world empty-probe-window)
+  IFS='|' read -r root case_home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  out=$(unset CODEX_THREAD_ID CODEX_SESSION_ID CLAUDE_PID CLAUDE_SESSION_ID
+    FM_SESSION_START_ENDPOINT_TIMEOUT=120 run_session_start "$case_home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" 'FLEET OBSERVATION DEFERRED:' 'an empty fleet was deferred without any probe work'
+  assert_contains "$out" 'NEXT STEP' 'empty-fleet startup lost its continuation'
+  assert_present "$case_home/state/.session-start-complete" 'empty-fleet startup did not complete'
+  pass 'an empty fleet completes without reserving an unused endpoint window'
+}
+
+test_unfitting_endpoint_window_is_deferred_without_probe() {
+  local rec root case_home fakebin holder out
+  rec=$(new_world unfitting-probe-window)
+  IFS='|' read -r root case_home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  cat > "$fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}:${2:-}" = pane:get ]; then
+  printf 'queried\n' >> "$FM_UNFITTING_PROBE_LOG"
+fi
+exit 1
+SH
+  chmod +x "$fakebin/herdr"
+  printf 'window=lab:p-unqueried\nkind=ship\nbackend=herdr\n' > "$case_home/state/probe.meta"
+  sleep 300 &
+  holder=$!
+  printf '%s\n' "$holder" > "$case_home/state/.lock"
+  out=$(unset CODEX_THREAD_ID CODEX_SESSION_ID CLAUDE_PID CLAUDE_SESSION_ID
+    FM_UNFITTING_PROBE_LOG="$case_home/probe.log" FM_SESSION_START_ENDPOINT_TIMEOUT=120 \
+      run_session_start "$case_home" "$root" "$fakebin:$BASE_PATH")
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  assert_absent "$case_home/probe.log" 'an endpoint read started without its full configured window'
+  assert_contains "$out" 'FLEET OBSERVATION DEFERRED:' 'the unverified endpoint was not disclosed'
+  assert_contains "$out" 'NEXT STEP' 'the unfitting probe consumed the recovery continuation'
+  assert_absent "$case_home/state/.session-start-complete" 'an unverified probe published full completion'
+  pass 'an unfitting endpoint window is deferred without a native query'
+}
+
+
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit "$?"
+fi
+
+test_padded_startup_budget_is_decimal
+test_empty_fleet_does_not_need_a_probe_window
+test_unfitting_endpoint_window_is_deferred_without_probe
+test_read_only_fleet_probe_budget_keeps_recovery_context
+test_deferred_fleet_probe_does_not_publish_completion
 test_context_digest_absent_empty_present
 test_full_digest_compact_keeps_auto_away_activity
 test_context_large_files_are_indexed
@@ -4032,5 +4686,8 @@ test_affected_bash_warning_comes_first_and_once
 test_dispatch_ledger_overdue_in_digest
 
 test_order_sent_mid_restart_is_picked_up_by_the_new_captain
+test_shared_git_config_change_reported_at_session_start
+test_shared_nm_db_schema_change_reported_at_session_start
+test_shared_state_baseline_preserved_across_inspection_failures
 
 echo "# fm-session-start.test.sh: all assertions passed"

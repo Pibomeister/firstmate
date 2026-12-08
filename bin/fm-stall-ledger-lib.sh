@@ -18,6 +18,9 @@
 # duration is informational. Scoring recomputes stall duration as end minus
 # start and handoff duration as detect minus start, and recomputes a heartbeat
 # age as epoch minus start. start on an hb row is the heartbeat published_epoch.
+# detect on an hb row is the first epoch at which that heartbeat is stale:
+# published_epoch plus its stale_after_secs plus 1, with a floor of 600 for the
+# bound. An hb row whose detect is - uses the 600 second bound.
 # ref is class:subject:start for a stall, the handoff nonce, order:<id>,
 # note:<id>, or - for an hb row.
 #
@@ -41,7 +44,9 @@
 # then a watchdog row, and the earliest start wins a tie. The recorded start
 # and detect are the earliest values in that set, so a later source cannot
 # move them forward.
-# A watchdog row that is not a finished restart, nudge, or key is not recovery.
+# Only a finished restart, confirmed nudge, or key is watchdog recovery.
+# A nudge finished without confirming progress supplies neither recovery nor
+# new stall evidence and leaves any existing watchdog episode intact.
 # The episode stays open while that condition is still evidenced. A later task
 # status line that shows the task working, or a captain record whose
 # usage-limit auto-wait has ended, ends it with recoverer -. A missing epoch
@@ -99,19 +104,21 @@ _fm_stall_subject() {
   printf '%s' "$s"
 }
 
-_fm_stall_json_epoch() { # <file> <key>
-  local file=$1 key=$2
-  [ -f "$file" ] && [ ! -L "$file" ] || return 0
+_fm_stall_json_epoch() { # <json> <key>
+  local json=$1 key=$2
   awk -v k="$key" '
     {
       needle = "\"" k "\""
       p = index($0, needle)
       if (p == 0) next
       s = substr($0, p + length(needle))
+      if (!match(s, /^[ \t]*:[ \t]*[0-9]+/)) next
+      s = substr(s, 1, RLENGTH)
       sub(/^[^0-9]*/, "", s)
-      if (match(s, /^[0-9]+/)) { print substr(s, RSTART, RLENGTH); exit }
+      print s
+      exit
     }
-  ' "$file"
+  ' <<< "$json"
 }
 
 _fm_stall_meta_value() { # <meta> <key>
@@ -166,7 +173,7 @@ _fm_stall_missing_hb() { # <class> <subject>
 _fm_stall_hb_recovery_epoch() { # <class> <subject> <detect> <completion>
   awk -F '\t' -v c="$1" -v s="$2" -v d="$3" -v ended="$4" -v now="$FM_STALL_NOW" '
     NF == 10 && $2 == "hb" && $3 == c && $4 == s {
-      if ($1 >= d && $1 - $5 > 600) stale = 1
+      if ($1 >= d && ($6 ~ /^[0-9]+$/ ? $1 >= $6 + 0 : $1 - $5 > 600)) stale = 1
       if ($1 == now) { published = $5; current = 1 }
     }
     END {
@@ -264,22 +271,23 @@ _fm_stall_prepare() {
 }
 
 _fm_stall_record_hb() { # <file> <class> <subject>
-  local file=$1 cls=$2 sub=$3 published age detect
-  published=$(_fm_stall_json_epoch "$file" published_epoch)
+  local file=$1 cls=$2 sub=$3 snapshot published bound detect
+  [ -f "$file" ] && [ ! -L "$file" ] || return 0
+  snapshot=$(cat "$file" 2>/dev/null) || return 0
+  published=$(_fm_stall_json_epoch "$snapshot" published_epoch)
   if ! _fm_stall_is_num "$published"; then
-    published=$(_fm_stall_json_epoch "$file" generated_epoch)
+    published=$(_fm_stall_json_epoch "$snapshot" generated_epoch)
   fi
   _fm_stall_is_num "$published" || return 0
+  bound=$(_fm_stall_json_epoch "$snapshot" stale_after_secs)
+  if ! _fm_stall_is_num "$bound" || [ "$bound" -lt 600 ]; then
+    bound=600
+  fi
+  detect=$((published + bound + 1))
   if ! _fm_stall_have_hb "$cls" "$sub" "$FM_STALL_NOW"; then
-    _fm_stall_append "$FM_STALL_NOW" hb "$cls" "$sub" "$published" - - - - - || return 1
+    _fm_stall_append "$FM_STALL_NOW" hb "$cls" "$sub" "$published" "$detect" - - - - || return 1
   fi
-  if [ "$FM_STALL_NOW" -ge "$published" ]; then
-    age=$((FM_STALL_NOW - published))
-  else
-    age=0
-  fi
-  if [ "$age" -gt 600 ]; then
-    detect=$((published + 601))
+  if [ "$FM_STALL_NOW" -ge "$detect" ]; then
     printf '1\t%s\t%s\t%s\t%s\n' "$cls" "$sub" "$published" "$detect" >> "$FM_STALL_WORK/signals.tsv" || return 1
   fi
 }
@@ -533,12 +541,15 @@ _fm_stall_wd_symptom() {
   return 1
 }
 
-_fm_stall_wd_terminates() {
+_fm_stall_wd_terminates() { # <phase> <action> <detail>
   [ "$1" = "done" ] || return 1
   case "$2" in
-    restart|nudge|key) return 0 ;;
+    # The watchdog finishes a nudge it could not confirm with this detail, so
+    # that row shows delivery only, not recovery.
+    nudge) [ "${3-}" != "delivered; no transcript to confirm" ] ;;
+    restart|key) return 0 ;;
+    *) return 1 ;;
   esac
-  return 1
 }
 
 # actions.tsv has an empty home on a primary row. A tab is IFS whitespace, so a
@@ -663,7 +674,7 @@ _fm_stall_watchdog() {
     task=$sub
     case "$subject" in worker:*) task=$(_fm_stall_subject "${subject#worker:}") ;; esac
     key=$FM_STALL_WORK/ep/${cls}__${sub}
-    if _fm_stall_wd_terminates "$phase" "$action"; then
+    if _fm_stall_wd_terminates "$phase" "$action" "$detail"; then
       if [ -f "$key" ]; then
         IFS=$(printf '\t') read -r estart edetect esymptom elast ehome etask < "$key" || true
         rm -f -- "$key"
@@ -675,6 +686,7 @@ _fm_stall_watchdog() {
       fi
       continue
     fi
+    [ "$phase:$action" != done:nudge ] || continue
     extra=$(_fm_stall_wd_extra "$detail")
     if [ "$extra" -gt "$epoch" ]; then
       start=0
@@ -749,10 +761,10 @@ _fm_stall_wd_done_for() { # <class> <subject> <detect> <now>
   file=$STATE/watchdog/actions.tsv
   [ -f "$file" ] && [ ! -L "$file" ] || return 1
   while IFS=$'\036' read -r epoch _id home subject symptom action phase detail || [ -n "${epoch:-}" ]; do
-    : "$_id" "$detail"
+    : "$_id"
     _fm_stall_is_num "$epoch" || continue
     [ "$epoch" -ge "$detect" ] && [ "$epoch" -le "$now" ] || continue
-    _fm_stall_wd_terminates "$phase" "$action" || continue
+    _fm_stall_wd_terminates "$phase" "$action" "$detail" || continue
     _fm_stall_wd_symptom "$symptom" || continue
     norm=$(_fm_stall_wd_norm "$home" "$subject" "$symptom")
     ncls=${norm%% *}
@@ -1056,6 +1068,7 @@ fm_stall_ledger_score() {
       subj[n] = $4
       st[n] = $5 + 0
       det[n] = $6 + 0
+      hbdet[n] = ($2 == "hb" && $6 ~ /^[0-9]+$/) ? $6 : ""
       who[n] = $7
       rend[n] = $8
       ref[n] = $10
@@ -1089,8 +1102,7 @@ fm_stall_ledger_score() {
           add("intervention", line[i])
         }
         if (ev[i] == "hb" && ep[i] >= since + 0 && ep[i] < until + 0) {
-          age = ep[i] - st[i]
-          if (age > 600 && !exempt(cls[i], subj[i], ep[i])) add("heartbeat-age", line[i])
+          if ((hbdet[i] != "" ? ep[i] >= hbdet[i] + 0 : ep[i] - st[i] > 600) && !exempt(cls[i], subj[i], ep[i])) add("heartbeat-age", line[i])
         }
         if (ev[i] != "stall-open") continue
         if (seen[ref[i]]) continue

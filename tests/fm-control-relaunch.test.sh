@@ -480,6 +480,7 @@ for arg in "$@"; do
         : > "$FM_FAKE_MKTEMP_SPAWN_PAUSE_READY"
         while [ ! -e "$FM_FAKE_MKTEMP_SPAWN_PAUSE_RELEASE" ]; do /bin/sleep 0.01; done
       fi
+      [ -z "${FM_FAKE_MKTEMP_SPAWN_RECORD_LOSS:-}" ] || /bin/rm -f "$FM_FAKE_MKTEMP_SPAWN_RECORD_LOSS"
       [ -n "${FM_FAKE_MKTEMP_SPAWN_CONTINUE:-}" ] || exit 1
       ;;
   esac
@@ -510,6 +511,13 @@ make_rm_failure_stub() {  # <case-dir>
   cat > "$1/fakebin/rm" <<'SH'
 #!/usr/bin/env bash
 for arg in "$@"; do
+  # Removing the captured spawn output is the last step before the transaction
+  # reads the record back, so a record lost here is lost after publication.
+  case "$arg" in
+    *fm-control-spawn*)
+      [ -z "${FM_FAKE_RM_SPAWN_OUTPUT_RECORD_LOSS:-}" ] || "$FM_REAL_RM" -f "$FM_FAKE_RM_SPAWN_OUTPUT_RECORD_LOSS"
+      ;;
+  esac
   if [ -n "${FM_FAKE_RM_FAIL_PATH:-}" ] && [ "$arg" = "$FM_FAKE_RM_FAIL_PATH" ]; then
     exit 1
   fi
@@ -610,6 +618,8 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
     || fail "the transaction journal should end complete"
   assert_grep "/exit" "$dir/fake/literal" "the previous agent should have been exited"
   assert_grep "cd -- '$dir/wt'" "$dir/fake/keys" "the replacement launch must enter the recorded worktree"
+  awk -v cd="cd -- '$dir/wt'" '$0 == "C-u" { cleared = 1 } $0 == cd { exit !cleared } END { exit !cleared }' "$dir/fake/keys" \
+    || fail "the relaunch must clear the pane's input before it types the cd: $(cat "$dir/fake/keys")"
   assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
   cat > "$dir/fakebin/claude" <<'SH'
 #!/bin/sh
@@ -744,6 +754,22 @@ test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
   pass "fm-control relaunch: pending composer text refuses before the exit command is typed"
 }
 
+test_relaunch_refuses_a_task_pending_teardown() {
+  local dir out rc
+  dir=$(new_case pending-teardown rl-pending)
+  add_ship_task "$dir" rl-pending claude
+  : > "$dir/home/state/rl-pending.backlog-close"
+
+  out=$(run_control "$dir" rl-pending relaunch --note "resume after a failed cleanup"); rc=$?
+  expect_code 1 "$rc" "relaunch must refuse a task with pending cleanup"
+  assert_contains "$out" "pending cleanup" "the refusal should name pending cleanup"
+  [ "$(cat "$dir/fake/command")" = claude ] \
+    || fail "a pending cleanup marker must leave the old agent untouched"
+  assert_no_grep "/exit" "$dir/fake/literal" \
+    "pending cleanup must refuse before sending exit"
+  pass "fm-control relaunch: pending teardown refuses before stopping the agent"
+}
+
 test_relaunch_does_not_kill_an_untrusted_usage_limit_endpoint() {
   local dir out rc
   dir=$(new_case untrusted-limit rl85)
@@ -804,7 +830,7 @@ test_relaunch_refuses_an_unverified_pane_text_usage_limit() {
 }
 
 test_relaunch_closes_a_grok_weekly_limit_composer_without_typing_enter() {
-  local dir out rc sock ident
+  local dir out rc sock ident suffix=${1-} failover=${2-}
   dir=$(new_case grok-limit-relaunch rl96)
   add_ship_task "$dir" rl96 grok
   printf 'grok' > "$dir/fake/command"
@@ -825,10 +851,10 @@ test_relaunch_closes_a_grok_weekly_limit_composer_without_typing_enter() {
     '  ┃  ↑/↓ navigate · y copy                                                  Enter:submit' \
     '  ┃' \
     '' \
-    '  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss' > "$dir/fake/capture"
+    "  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss$suffix" > "$dir/fake/capture"
   printf 'codex' > "$dir/fake/becomes"
   out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
-    run_control "$dir" rl96 relaunch --harness codex --note "move off the limited grok account"); rc=$?
+    run_control "$dir" rl96 relaunch --harness codex ${failover:+"$failover"} --note "move off the limited grok account"); rc=$?
   expect_code 0 "$rc" "a Grok weekly-limit relaunch should close the endpoint and start the replacement"$'\n'"$out"
   assert_not_contains "$out" "composer visibly holds pending text" \
     "a Grok weekly-limit composer must not be treated as pending composer text"
@@ -867,7 +893,7 @@ test_busy_relaunch_closes_a_grok_weekly_limit_after_interrupt() {
     '  ┃  ↑/↓ navigate · y copy                                                  Enter:submit' \
     '  ┃' \
     '' \
-    '  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss' > "$dir/fake/capture-after-interrupt"
+    '  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking' > "$dir/fake/capture-after-interrupt"
   printf 'codex' > "$dir/fake/becomes"
   out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
     run_control "$dir" rl97 relaunch --harness codex --note "move off the limited grok account"); rc=$?
@@ -876,14 +902,75 @@ test_busy_relaunch_closes_a_grok_weekly_limit_after_interrupt() {
     || fail "a busy grok pane must receive its interrupt before close: $(cat "$dir/fake/keys")"
   assert_no_grep "/exit" "$dir/fake/literal" \
     "the exit command must not be typed into a Grok weekly-limit composer that appeared after interrupt"
-  grep -qx Enter "$dir/fake/picker-keys" 2>/dev/null \
-    && fail "the live Grok weekly-limit composer received Enter: $(cat "$dir/fake/picker-keys")"
+  [ "$(cat "$dir/fake/picker-keys")" = C-c ] \
+    || fail "only the interrupt before the Grok picker appeared is allowed: $(cat "$dir/fake/picker-keys")"
   assert_contains "$out" "harness=codex from=grok" "the replacement should land on the named harness"
   [ "$(meta_field "$dir" rl97 harness)" = codex ] \
     || fail "the published record should follow the replacement harness"
   pass "fm-control relaunch: a Grok weekly-limit after busy interrupt is closed without typing Enter"
 }
 
+# trust_endpoint <dir> <id>: record the tmux addressing a close needs.
+trust_endpoint() {
+  local sock ident
+  sock=$(bash -c '. "$1/bin/fm-backend.sh"; fm_backend_source tmux; fm_backend_tmux_addressed_socket' _ "$ROOT")
+  ident=$(bash -c '. "$1/bin/fm-wake-lib.sh"; printf "%s" "$(fm_pid_identity "$2")" | tr "\t\n" "  "' _ "$ROOT" "$$")
+  printf 'tmux_socket=%s\ntmux_server_pid=%s\ntmux_server_identity=%s\ntmux_window_id=%s\n' \
+    "$sock" "$$" "$ident" @9 >> "$1/home/state/$2.meta"
+  printf '%s\n' "$sock"
+}
+
+claude_limit_picker() {  # <file>
+  printf '%s\n' \
+    'You have hit your weekly limit for Opus.' \
+    '' \
+    ' ❯ 1. Switch to Sonnet' \
+    '   2. Wait for the limit to reset' \
+    '   3. Buy more credits' \
+    '' \
+    'Enter to confirm · Esc to cancel' > "$1"
+}
+
+test_provider_failover_closes_a_usage_limit_picker() {
+  local dir out rc sock id capture gen expected_keys
+  for id in rl86 rl87; do
+    dir=$(new_case "provider-failover-$id" "$id")
+    add_ship_task "$dir" "$id" claude
+    sock=$(trust_endpoint "$dir" "$id")
+    capture=capture
+    if [ "$id" = rl87 ]; then
+      printf '%s\n' 'thinking hard' 'esc to interrupt' > "$dir/fake/capture"
+      gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" "$id")
+      printf 'busy_gen=%s\n' "$gen" >> "$dir/home/state/$id.meta"
+      capture='capture-after-interrupt'
+    fi
+    claude_limit_picker "$dir/fake/$capture"
+    printf 'codex' > "$dir/fake/becomes"
+    out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
+      run_control "$dir" "$id" relaunch --harness codex --provider-failover --note "the provider refused this task"); rc=$?
+    expect_code 0 "$rc" "a provider failover must close a usage-limit picker ($capture)"$'\n'"$out"
+    assert_no_grep "/exit" "$dir/fake/literal" \
+      "the exit command must not be typed into a usage-limit picker ($capture)"
+    # The fake records every key sent while a screen is showing; on the busy
+    # case that is only the interrupt sent before the picker appeared.
+    expected_keys=''
+    if [ "$id" = rl87 ]; then
+      grep -qx Escape "$dir/fake/keys" || fail "a busy claude pane must receive its interrupt first: $(cat "$dir/fake/keys")"
+      expected_keys=Escape
+    fi
+    [ "$(cat "$dir/fake/picker-keys")" = "$expected_keys" ] \
+      || fail "the usage-limit picker received keys ($capture): $(cat "$dir/fake/picker-keys")"
+    assert_contains "$out" "harness=codex from=claude" "the replacement lands on codex ($capture)"
+    [ "$(meta_field "$dir" "$id" harness)" = codex ] \
+      || fail "the published record should follow the replacement harness ($capture)"
+  done
+  dir=$(new_case provider-failover-usage rl88)
+  add_ship_task "$dir" rl88 claude
+  out=$(run_control "$dir" rl88 relaunch --provider-failover --note "no target"); rc=$?
+  expect_code 1 "$rc" "--provider-failover without a target runtime"$'\n'"$out"
+  assert_contains "$out" "needs --harness or --account" "the usage error names the missing target"
+  pass "fm-control relaunch --provider-failover: a usage-limit picker, idle or after interrupt, is closed without typing into it"
+}
 test_busy_relaunch_refuses_pane_text_usage_limit_after_interrupt() {
   local dir out rc gen
   dir=$(new_case usage-limit-busy-relaunch rl98)
@@ -958,7 +1045,7 @@ test_interrupt_refuses_a_grok_weekly_limit_and_names_relaunch() {
     '  ┃  ↑/↓ navigate · y copy                                                  Enter:submit' \
     '  ┃' \
     '' \
-    '  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss' > "$dir/fake/capture"
+    '  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking' > "$dir/fake/capture"
   out=$(run_control "$dir" rl97 interrupt); rc=$?
   expect_code 1 "$rc" "interrupt must refuse a Grok weekly-limit composer"$'\n'"$out"
   assert_contains "$out" "usage-limit screen" "the refusal should name the usage-limit screen"
@@ -2168,6 +2255,59 @@ test_secondmate_relaunch_picks_up_the_configured_harness_pin() {
   pass "fm-control relaunch: a secondmate relaunch re-resolves its durable configured harness pin"
 }
 
+# A second mate's handoff relaunch request (bin/fm-handoff-relaunch.sh) stays
+# open with its parent until a relaunch is confirmed, and a relaunch that fails
+# leaves it open for the parent to act on again.
+test_secondmate_relaunch_closes_its_open_handoff_relaunch_request() {
+  local dir home id out rc status open
+  for id in smrq1 smrq2; do
+    dir=$(new_case "handoff-request-$id" "$id")
+    home="$dir/home"
+    status="$home/state/$id.status"
+    mkdir -p "$home/config" "$home/data/$id"
+    printf 'codex some-model high\n' > "$home/config/secondmate-harness"
+    printf '# secondmate brief\n' > "$home/data/$id/brief.md"
+    fm_git_worktree "$dir/proj" "$dir/smhome" "sm-branch-$id"
+    mkdir -p "$dir/smhome/state" "$dir/smhome/data" "$dir/smhome/bin"
+    printf '%s\n' "$id" > "$dir/smhome/.fm-secondmate-home"
+    printf '# agents\n' > "$dir/smhome/AGENTS.md"
+    {
+      echo "window=fmses:fm-$id"
+      echo "endpoint_task_id=$id"
+      echo "worktree=$dir/smhome"
+      echo "project=$dir/smhome"
+      echo "harness=claude"
+      echo "kind=secondmate"
+      echo "mode=secondmate"
+      echo "yolo=off"
+      echo "model=default"
+      echo "effort=default"
+      echo "home=$dir/smhome"
+    } > "$home/state/$id.meta"
+    printf '%s\n' "fm-$id" > "$dir/fake/windows"
+    printf '%s' "$dir/smhome" > "$dir/fake/cwd"
+    printf 'codex' > "$dir/fake/becomes"
+    printf 'blocked [key=handoff-relaunch] [at=1]: second mate %s wrote its handoff for a planned fresh start and waits to be relaunched once; handoff=/h.md sha256=0\n' "$id" > "$status"
+    printf 'done [at=2]: corr=abc reply delivered\n' >> "$status"
+    if [ "$id" = smrq1 ]; then
+      out=$(run_control "$dir" "$id" relaunch); rc=$?
+      expect_code 0 "$rc" "the second mate should relaunch"$'\n'"$out"
+    else
+      out=$(FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START=1 run_control "$dir" "$id" relaunch); rc=$?
+      [ "$rc" -ne 0 ] || fail "the fixture relaunch should fail"$'\n'"$out"
+    fi
+    open=$(bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2" secondmate' _ "$ROOT" "$status")
+    if [ "$id" = smrq1 ]; then
+      assert_not_contains "$open" handoff-relaunch "a confirmed relaunch closes the open relaunch request"
+      assert_equals 1 "$(grep -c '^resolved \[key=handoff-relaunch\]' "$status")" "one resolved line records the close"
+    else
+      assert_contains "$open" handoff-relaunch "a failed relaunch leaves the relaunch request open"
+      assert_equals 0 "$(grep -c '^resolved \[key=handoff-relaunch\]' "$status")" "a failed relaunch records no close"
+    fi
+  done
+  pass "fm-control relaunch: a confirmed second-mate relaunch closes its open handoff relaunch request, and a failed one leaves it open"
+}
+
 # The relaunch half of the opt-in scope: a pin file that declares no
 # "mate <id>:" line is read exactly as it was before that grammar existed, so a
 # second default line and a fourth token must not stop the relaunch. The mate
@@ -3318,6 +3458,51 @@ test_stamp_die_before_spawn_restores_the_prior_record() {
   pass "fm-control relaunch: a die after the stamp and before spawn restores the prior record"
 }
 
+test_rollback_restores_a_record_that_went_missing_before_publication() {
+  local dir out rc real_mktemp prior
+  dir=$(new_case missing-record rl92)
+  add_ship_task "$dir" rl92 claude
+  real_mktemp=$(command -v mktemp)
+  make_mktemp_spawn_err_failure_stub "$dir"
+  out=$(FM_REAL_MKTEMP="$real_mktemp" \
+    FM_FAKE_MKTEMP_SPAWN_RECORD_LOSS="$dir/home/state/rl92.meta" \
+    run_control "$dir" rl92 relaunch --note "the record disappears"); rc=$?
+  expect_code 1 "$rc" "a relaunch whose record disappeared should fail closed"$'\n'"$out"
+  prior="$dir/home/state/rl92.control-relaunch.meta-prior"
+  [ -f "$dir/home/state/rl92.meta" ] \
+    || fail "a missing record is not a concurrent edit: rollback must put the prior record back"
+  cmp -s "$prior" "$dir/home/state/rl92.meta" \
+    || fail "the restored record should be the checkpoint copy of the prior record"
+  [ "$(journal_field "$dir" rl92 rollback)" = prior-record-kept ] \
+    || fail "the journal should record that the prior record is in place"
+  pass "fm-control relaunch: rollback restores a record that went missing before publication"
+}
+
+test_rollback_never_claims_a_published_record_that_is_gone() {
+  local dir out rc real_rm prior
+  dir=$(new_case published-gone rl93)
+  add_ship_task "$dir" rl93 claude
+  printf 'codex' > "$dir/fake/becomes"
+  real_rm=$(command -v rm)
+  make_rm_failure_stub "$dir"
+  out=$(FM_REAL_RM="$real_rm" FM_FAKE_LAUNCH_TRANSPORT_FAIL_AFTER_START=1 \
+    FM_FAKE_RM_SPAWN_OUTPUT_RECORD_LOSS="$dir/home/state/rl93.meta" \
+    run_control "$dir" rl93 relaunch --harness codex --note "the published record disappears"); rc=$?
+  expect_code 1 "$rc" "a relaunch whose published record disappeared should fail closed"$'\n'"$out"
+  [ "$(journal_field "$dir" rl93 rollback)" != none-new-record-kept ] \
+    || fail "the journal must not claim a kept record that is not on disk"
+  prior="$dir/home/state/rl93.control-relaunch.meta-prior"
+  [ -f "$dir/home/state/rl93.meta" ] \
+    || fail "rollback must leave the task a durable record to recover from"
+  cmp -s "$prior" "$dir/home/state/rl93.meta" \
+    || fail "the recovered record should be the checkpoint copy of the prior record"
+  [ "$(journal_field "$dir" rl93 rollback)" = prior-record-restored-new-record-missing ] \
+    || fail "the journal should record that the prior record replaced the missing one"
+  assert_contains "$out" "prior record was restored" \
+    "the failure should say which record the task now has"
+  pass "fm-control relaunch: rollback reads the published record back before claiming it"
+}
+
 test_stamp_mv_failure_removes_the_staging_file() {
   local dir out rc real_mv
   dir=$(new_case stamp-mv rl90)
@@ -3722,7 +3907,7 @@ test_concurrent_relaunch_is_refused() {
   out=$(run_control "$dir" rl19 relaunch --note "concurrent"); rc=$?
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
-  expect_code 1 "$rc" "a second concurrent control action should refuse"
+  expect_code 5 "$rc" "a second concurrent control action should refuse"
   assert_contains "$out" "another lifecycle action is already running" \
     "the refusal should name the concurrent action"
   [ "$(cat "$dir/fake/command")" = claude ] \
@@ -5041,11 +5226,15 @@ test_tmux_late_guard_signal_keeps_stop_marker
 test_pooled_relaunch_custody_is_agy_only
 test_agy_relaunch_requires_treehouse_capabilities_before_stopping
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
+test_relaunch_refuses_a_task_pending_teardown
 test_relaunch_does_not_kill_an_untrusted_usage_limit_endpoint
 test_relaunch_refuses_an_unverified_pane_text_usage_limit
 test_relaunch_closes_a_grok_weekly_limit_composer_without_typing_enter
+test_relaunch_closes_a_grok_weekly_limit_composer_without_typing_enter '  │  Ctrl+e:expand thinking'
+test_relaunch_closes_a_grok_weekly_limit_composer_without_typing_enter '  │  Ctrl+e:expand thinking' --provider-failover
 test_busy_relaunch_closes_a_grok_weekly_limit_after_interrupt
 test_busy_relaunch_refuses_pane_text_usage_limit_after_interrupt
+test_provider_failover_closes_a_usage_limit_picker
 test_interrupt_refuses_a_usage_limit_screen
 test_interrupt_refuses_a_grok_weekly_limit_and_names_relaunch
 test_control_relaunch_of_a_gone_tmux_endpoint
@@ -5091,6 +5280,7 @@ test_prior_harness_turnend_registry_entry_is_cleared
 test_wiring_removal_failure_refuses_before_replacement_arm
 test_turnend_auth_paths_are_owned_by_the_control_adapter
 test_secondmate_relaunch_picks_up_the_configured_harness_pin
+test_secondmate_relaunch_closes_its_open_handoff_relaunch_request
 test_secondmate_claude_relaunch_keeps_local_settings
 test_secondmate_relaunch_lands_on_the_per_mate_pin
 test_secondmate_relaunch_uses_the_default_for_an_unpinned_mate
@@ -5131,6 +5321,8 @@ test_unpublished_spawn_lock_failure_is_not_published
 test_stamp_die_before_spawn_restores_the_prior_record
 test_stamp_mv_failure_removes_the_staging_file
 test_restore_failure_is_journaled_as_restore_failed
+test_rollback_restores_a_record_that_went_missing_before_publication
+test_rollback_never_claims_a_published_record_that_is_gone
 test_stamp_serializes_a_cooperating_metadata_writer
 test_restore_preserves_a_cooperating_metadata_update
 test_journal_records_the_checkpoint_it_proved

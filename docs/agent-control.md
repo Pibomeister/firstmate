@@ -98,6 +98,7 @@ A relaunch does take one session reference when the endpoint's own runtime recor
    A ship or scout relaunch requires `--note`, because the replacement inherits the local copy but none of the conversation; the note is appended to the instructions it reads.
    A secondmate relaunch does not require one and never rewrites its standing charter.
 4. **Stop the old agent** through the `exit` verb, with its postcondition.
+   Usage-limit screens follow the close policy in the [`bin/fm-control.sh` verb header](../bin/fm-control.sh) instead.
    A live non-Droid agent on Orca is stopped by closing its terminal instead, under the [Orca agent stop proof](orca-backend.md#agent-stop-proof).
 5. **Launch the replacement** through its single owner, `bin/fm-spawn.sh --relaunch`, which reuses the recorded worktree instead of creating one, adopts the recorded endpoint when it still exists, clears the previous harness's per-task wiring, and arms a fresh busy generation.
    A `no-mistakes` ship relaunch (or one with no recorded mode in a repository with a `no-mistakes` remote) whose recorded branch exists on origin first resyncs that worktree through `bin/fm-pr-resync.sh`, whose header owns when a clean strict-ahead commit stays; a branch that diverged from the published head is refused and left as-is, a copy holding the previous worker's uncommitted changes on the recorded branch, or still detached, skips only that resync and launches with every change kept and the replacement told, and an explicit `direct-PR` or `local-only` relaunch never resyncs, as the [`fm-spawn.sh` header](../bin/fm-spawn.sh) owns.
@@ -182,6 +183,7 @@ The worktree and the task's records are unaffected either way.
 - A launch failure **after** the agent is stopped restores the prior durable record, keeps the progress note so a later recovery still has it, marks the journal `failed:launching`, and reports plainly that no agent is running and where the work is preserved.
 - If the launch owner already published the new record but no running agent can be confirmed, the new record is kept: the task is recorded on the new harness with no agent confirmed, which is exactly what recovery reconciles.
   Rewriting it back to the old harness would be a second, worse inaccuracy.
+- The journal's `rollback=` value names the record that is on disk, read back after the rollback, so a record that went missing is restored from the prior record rather than reported as kept, and a restore that cannot complete is journaled `prior-record-restore-failed`.
 
 ## Fail-closed boundaries
 
@@ -208,7 +210,8 @@ The worktree and the task's records are unaffected either way.
   On the classifier backends `interrupt` also requires a positively `alive` agent before it sends a key, and confirms the agent is still alive afterwards.
 - An ambiguous endpoint state refuses.
   An unreadable endpoint state refuses unless the [endpoint-absence proof](#reclaiming-a-task-whose-endpoint-is-gone) (Orca or Rex) establishes that the endpoint is gone.
-- `exit`'s composer-empty check, above, is itself a fail-closed boundary that `relaunch` inherits by stopping the old agent through `exit`.
+- `exit`'s composer-empty check, above, is itself a fail-closed boundary that an ordinary `relaunch` inherits by stopping the old agent through `exit`.
+  The provider-refusal path has a separate no-input endpoint close for a usage-limit picker ([provider failover](configuration.md#provider-failover-configfailover-order)).
 - `fm-spawn --relaunch` independently refuses unless the endpoint is positively agent-free - either a `dead` endpoint that survives, or a Herdr, Rex, tmux, or Orca endpoint proven gone by the absence proof above - so a replacement can never join a live agent.
   Every other verdict refuses; absence is claimed only from positive evidence of it.
   It also requires the shell to be in the recorded worktree: every backend but Orca (which owns its own task worktree with no current-path probe) gets one explicit `cd` to the recorded path, then a pre-launch path read that refuses before any harness starts unless it confirms the endpoint is sitting in the recorded copy.
