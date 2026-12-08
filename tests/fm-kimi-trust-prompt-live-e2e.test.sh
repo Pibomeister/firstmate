@@ -186,26 +186,28 @@ if kimi_trust_dialog_is_visible "$PANE"; then
 $PANE"
 fi
 note "$WHO: 100x7 pane shows: $(printf '%s\n' "$PANE" | grep -v '^[[:space:]]*$' | sed 's/^[[:space:]]*//' | tr '\n' ';')"
-"$REAL_TMUX" -L "$SOCKET" resize-window -t short -x 100 -y 12 \
-  || fail "$WHO: could not resize the short pane"
 paged=0
-for _ in $(seq 1 100); do
-  PANE=$(fm_backend_visible_capture tmux short 2>/dev/null || true)
-  if kimi_trust_prompt_is_paged "$PANE"; then
-    paged=1
-    break
-  fi
-  sleep 0.2
+for rows in 12 13 14 15; do
+  "$REAL_TMUX" -L "$SOCKET" resize-window -t short -x 100 -y "$rows" \
+    || fail "$WHO: could not resize the short pane to 100x${rows}"
+  for _ in $(seq 1 25); do
+    PANE=$(fm_backend_visible_capture tmux short 2>/dev/null || true)
+    if kimi_trust_prompt_is_paged "$PANE"; then
+      paged=1
+      break 2
+    fi
+    sleep 0.2
+  done
 done
-[ "$paged" -eq 1 ] || fail "$WHO: 100x12 pane: the prompt did not page its disclosure within 20s; visible pane:
+[ "$paged" -eq 1 ] || fail "$WHO: no 100-column pane with 12 through 15 rows paged its disclosure; visible pane:
 $PANE"
 kimi_trust_dialog_is_visible "$PANE" \
-  || fail "$WHO: 100x12 pane: the paged prompt is not the complete dialog, so this guard cannot show the page marker is what keeps Enter off it; visible pane:
+  || fail "$WHO: 100x${rows} pane: the paged prompt is not the complete dialog, so this guard cannot show the page marker is what keeps Enter off it; visible pane:
 $PANE"
 if kimi_pane_announces_project_mcp_servers "$PANE"; then
-  note "$WHO: 100x12 pane: the announcement is on the shown page"
+  note "$WHO: 100x${rows} pane: the announcement is on the shown page"
 else
-  note "$WHO: 100x12 pane: the announcement is on a hidden page, so only the page marker refuses this prompt"
+  note "$WHO: 100x${rows} pane: the announcement is on a hidden page, so only the page marker refuses this prompt"
 fi
 fm_backend_send_key tmux short Escape || fail "$WHO: short pane: Escape could not be sent"
 sleep 2

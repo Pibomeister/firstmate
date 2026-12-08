@@ -10,27 +10,18 @@
 # "{<harness>,...} " render only for the listed harnesses), and Grok's arm
 # command becomes the host; on a home that does not run it the output is
 # unchanged.
-set -eu
+if [ "${FM_SUPERVISION_INSTRUCTIONS_LIB_ONLY:-0}" != 1 ]; then
+  set -eu
+fi
 
 # Template replacements must stay literal on Bash 5.2+ and stock macOS Bash.
 shopt -u patsub_replacement 2>/dev/null || true
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=bin/fm-bash-compat-lib.sh
-. "$SCRIPT_DIR/fm-bash-compat-lib.sh"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$REPO_ROOT}"
-FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
-CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
-DOC_DIR="$REPO_ROOT/docs/supervision-protocols"
-
-HARNESS=
-READ_ONLY=0
-AFK=0
-AFK_MODE=away
-X_MODE=0
-REPAIR_LINE=0
-QUEUE_PENDING=0
+if [ "${FM_SUPERVISION_INSTRUCTIONS_LIB_ONLY:-0}" != 1 ]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # shellcheck source=bin/fm-bash-compat-lib.sh
+  . "$SCRIPT_DIR/fm-bash-compat-lib.sh"
+fi
 
 usage() {
   cat <<'EOF'
@@ -50,122 +41,11 @@ bool_value() {
   esac
 }
 
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --harness)
-      [ "$#" -gt 1 ] || { echo "error: --harness requires a value" >&2; exit 2; }
-      HARNESS=$2
-      shift 2
-      ;;
-    --read-only)
-      [ "$#" -gt 1 ] || { echo "error: --read-only requires 0 or 1" >&2; exit 2; }
-      READ_ONLY=$(bool_value "$2")
-      shift 2
-      ;;
-    --afk)
-      [ "$#" -gt 1 ] || { echo "error: --afk requires 0 or 1" >&2; exit 2; }
-      AFK=$(bool_value "$2")
-      shift 2
-      ;;
-    --afk-mode)
-      [ "$#" -gt 1 ] || { echo "error: --afk-mode requires away or quiet" >&2; exit 2; }
-      case "$2" in
-        away|quiet) AFK_MODE=$2 ;;
-        *) AFK_MODE=away ;;
-      esac
-      shift 2
-      ;;
-    --x-mode)
-      [ "$#" -gt 1 ] || { echo "error: --x-mode requires 0 or 1" >&2; exit 2; }
-      X_MODE=$(bool_value "$2")
-      shift 2
-      ;;
-    --queue-pending)
-      [ "$#" -gt 1 ] || { echo "error: --queue-pending requires 0 or 1" >&2; exit 2; }
-      QUEUE_PENDING=$(bool_value "$2")
-      shift 2
-      ;;
-    --repair-line)
-      REPAIR_LINE=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "error: unknown argument: $1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-done
-
-if [ -z "$HARNESS" ]; then
-  HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
-fi
-
-case "$HARNESS" in
-  hermes)
-    echo 'error: hermes is a crewmate/scout adapter only; primary supervision is unsupported' >&2
-    exit 1 ;;
-  claude|codex|opencode|pi|grok|cursor|omp|muse|agy) SNIPPET="$DOC_DIR/$HARNESS.md" ;;
-  pi-signed) SNIPPET="$DOC_DIR/pi.md" ;;
-  *) HARNESS=unknown; SNIPPET="$DOC_DIR/unknown.md" ;;
-esac
-[ -f "$SNIPPET" ] || SNIPPET="$DOC_DIR/unknown.md"
-HOST_SNIPPET=
-grok_arm='bin/fm-watch-arm.sh'
-grok_arm_command='export FM_WATCH_GROK_CONTINUITY=1; exec bin/fm-watch-arm.sh'
-case "$HARNESS" in
-  claude|cursor|opencode|omp|grok|codex|agy)
-    # shellcheck source=bin/fm-supervision-engine-lib.sh
-    . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
-    if fm_supervision_host_enabled "$CONFIG" "$HARNESS"; then
-      HOST_SNIPPET="$DOC_DIR/supervision-host.md"
-      grok_arm='bin/fm-supervision-host.sh park'
-      grok_arm_command='exec bin/fm-supervision-host.sh park'
-    fi
-    ;;
-esac
-
-SECONDMATE_MODE=0
-if [ "$HARNESS" = codex ] && [ "$AFK" -eq 0 ] && [ -x "$SCRIPT_DIR/fm-watch.sh" ] \
-  && "$SCRIPT_DIR/fm-watch.sh" --secondmate-selected >/dev/null 2>&1; then
-  SECONDMATE_MODE=1
-fi
-pi_ext="$FM_ROOT/.pi/extensions/fm-primary-pi-watch.ts"
-pi_turnend_ext="$FM_ROOT/.pi/extensions/fm-primary-turnend-guard.ts"
-omp_ext="$FM_ROOT/.omp/extensions/fm-primary-omp-watch.ts"
-omp_turnend_ext="$FM_ROOT/.omp/extensions/fm-primary-turnend-guard.ts"
-x_mode_env="$CONFIG/x-mode.env"
-
-# True when the active home is not the firstmate checkout: omp's extensions load
-# from the checkout, and only the `fm <project>` launcher points them at another home.
-omp_home_elsewhere=0
-if [ "$(cd -P "$FM_HOME" 2>/dev/null && pwd -P || printf '%s' "$FM_HOME")" != "$(cd -P "$FM_ROOT" 2>/dev/null && pwd -P || printf '%s' "$FM_ROOT")" ]; then
-  omp_home_elsewhere=1
-fi
-# shellcheck disable=SC2016  # backticks are literal markdown in the rendered text
-if [ "$omp_home_elsewhere" -eq 1 ]; then
-  omp_restart_long='exit omp and relaunch through `fm <project>`, which sets FM_HOME and --cwd; a bare omp or /resume from the firstmate checkout does not register the extensions for this home'
-  omp_restart_short='exit omp and relaunch through `fm <project>`'
-else
-  omp_restart_long="restart omp inside this home; pass \`-e $omp_turnend_ext -e $omp_ext\` only when omp must start from another directory, because omp loads a file named both ways twice"
-  omp_restart_short='restart omp inside this home'
-fi
-
 shell_quote() {
-  printf "'"
-  printf '%s' "$1" | sed "s/'/'\\\\''/g"
-  printf "'"
+  local s=$1
+  s=${s//\'/\'\\\'\'}
+  printf "'%s'" "$s"
 }
-
-x_mode_env_sh=$(shell_quote "$x_mode_env")
-
-if [ "$X_MODE" -eq 0 ] && [ -f "$x_mode_env" ]; then
-  X_MODE=1
-fi
 
 render_snippet() {  # [snippet]
   local line tags snippet=${1:-$SNIPPET}
@@ -309,50 +189,180 @@ ordinary_wake_line() {
   esac
 }
 
-if [ "$REPAIR_LINE" -eq 1 ]; then
-  repair_line
-  exit 0
-fi
+fm_supervision_instructions_main() {
+  local REPO_ROOT fmsi_root fmsi_home fmsi_config DOC_DIR HARNESS READ_ONLY AFK AFK_MODE X_MODE REPAIR_LINE QUEUE_PENDING
+  local SNIPPET HOST_SNIPPET grok_arm grok_arm_command SECONDMATE_MODE
+  local pi_ext pi_turnend_ext omp_ext omp_turnend_ext x_mode_env
+  local omp_home_elsewhere omp_restart_long omp_restart_short x_mode_env_sh prefix RULE
+  REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+  fmsi_root="${FM_ROOT_OVERRIDE:-$REPO_ROOT}"
+  fmsi_home="${FM_HOME:-${FM_ROOT_OVERRIDE:-$fmsi_root}}"
+  fmsi_config="${FM_CONFIG_OVERRIDE:-$fmsi_home/config}"
+  DOC_DIR="$REPO_ROOT/docs/supervision-protocols"
 
-RULE='================================================================================'
-printf '%s\n' "$RULE"
-printf 'SUPERVISION OPERATING INSTRUCTIONS - primary harness: %s\n' "$HARNESS"
-printf '%s\n' "$RULE"
-printf 'Current state:\n'
-if [ "$READ_ONLY" -eq 1 ]; then
-  printf '%s\n' '- Lock: read-only; do not drain, arm, spawn, steer, merge, or repair fleet state here.'
-else
-  printf '%s\n' '- Lock: held by this session; this session owns normal supervision unless away mode says otherwise.'
-fi
-if [ "$AFK" -eq 1 ]; then
-  if [ "$AFK_MODE" = quiet ]; then
-    printf '%s\n' '- Quiet mode: active; load /quiet and keep normal harness supervision paused while the daemon owns the watcher. Ordinary captain chat does NOT exit it - only an explicit /quiet off does.'
-  else
-    printf '%s\n' '- Away mode: active; load /afk and keep normal harness supervision paused while the daemon owns the watcher.'
+  HARNESS=
+  READ_ONLY=0
+  AFK=0
+  AFK_MODE=away
+  X_MODE=0
+  REPAIR_LINE=0
+  QUEUE_PENDING=0
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --harness)
+        [ "$#" -gt 1 ] || { echo "error: --harness requires a value" >&2; return 2; }
+        HARNESS=$2
+        shift 2
+        ;;
+      --read-only)
+        [ "$#" -gt 1 ] || { echo "error: --read-only requires 0 or 1" >&2; return 2; }
+        READ_ONLY=$(bool_value "$2")
+        shift 2
+        ;;
+      --afk)
+        [ "$#" -gt 1 ] || { echo "error: --afk requires 0 or 1" >&2; return 2; }
+        AFK=$(bool_value "$2")
+        shift 2
+        ;;
+      --afk-mode)
+        [ "$#" -gt 1 ] || { echo "error: --afk-mode requires away or quiet" >&2; return 2; }
+        case "$2" in
+          away|quiet) AFK_MODE=$2 ;;
+          *) AFK_MODE=away ;;
+        esac
+        shift 2
+        ;;
+      --x-mode)
+        [ "$#" -gt 1 ] || { echo "error: --x-mode requires 0 or 1" >&2; return 2; }
+        X_MODE=$(bool_value "$2")
+        shift 2
+        ;;
+      --queue-pending)
+        [ "$#" -gt 1 ] || { echo "error: --queue-pending requires 0 or 1" >&2; return 2; }
+        QUEUE_PENDING=$(bool_value "$2")
+        shift 2
+        ;;
+      --repair-line)
+        REPAIR_LINE=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      *)
+        echo "error: unknown argument: $1" >&2
+        usage >&2
+        return 2
+        ;;
+    esac
+  done
+
+  if [ -z "$HARNESS" ]; then
+    HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
   fi
-else
-  printf '%s\n' '- Away/quiet mode: inactive.'
-fi
-if [ "$X_MODE" -eq 1 ]; then
-  printf '%s%s%s\n' '- X mode: active; source ' "$x_mode_env" ' before launching any watcher process so the 30s cadence is inherited.'
-else
-  printf '%s\n' '- X mode: inactive; use the default watcher cadence.'
-fi
-if [ -n "$HOST_SNIPPET" ]; then
-  printf '%s\n' '- Supervision host: on; it takes away-posture wakes and, where the dialog mirror is verified, eligible attended wakes itself, and hands the rest to you (protocol at the end of this block).'
-fi
-ordinary_wake_line
-if [ "$READ_ONLY" -eq 0 ] && [ ! -e "$FM_HOME/.fm-secondmate-home" ]; then
-  printf '%s\n' '- Before handling each genuine captain message (never a wake, hook, or startup), run bin/fm-auto-away.sh captain-message; a check: auto-away wake loads /afk.'
-fi
-printf '%s\n' '- Captain-facing turn replies stay short and do not use tables.'
-printf '%s\n' '- A long report goes in a file under data/, and the reply is one line from bin/fm-context-burn.sh report with that path and its sha256.'
-printf '%s\n' '- A large read, including a triage table or a handoff, goes through a worker or a bounded head or search, not a full read into this session.'
-printf '%s\n' '- The auto-compact percentage is the external footer, never a self-estimate.'
-printf '%s\n' '- bin/fm-context-burn.sh records that percentage each turn, from the footer when shown and otherwise from the transcript with the handoff trigger formula, and alerts when a fresh session drops more than about 30 points in 15 minutes.'
-printf '\n'
-if [ "$SECONDMATE_MODE" -eq 1 ]; then
-  cat <<'EOF'
+
+  case "$HARNESS" in
+    hermes)
+      echo 'error: hermes is a crewmate/scout adapter only; primary supervision is unsupported' >&2
+      return 1 ;;
+    claude|codex|opencode|pi|grok|cursor|omp|muse|agy) SNIPPET="$DOC_DIR/$HARNESS.md" ;;
+    pi-signed) SNIPPET="$DOC_DIR/pi.md" ;;
+    *) HARNESS=unknown; SNIPPET="$DOC_DIR/unknown.md" ;;
+  esac
+  [ -f "$SNIPPET" ] || SNIPPET="$DOC_DIR/unknown.md"
+  HOST_SNIPPET=
+  grok_arm='bin/fm-watch-arm.sh'
+  grok_arm_command='export FM_WATCH_GROK_CONTINUITY=1; exec bin/fm-watch-arm.sh'
+  case "$HARNESS" in
+    claude|cursor|opencode|omp|grok|codex|agy)
+      # shellcheck source=bin/fm-supervision-engine-lib.sh
+      declare -F fm_supervision_host_enabled >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+      if fm_supervision_host_enabled "$fmsi_config" "$HARNESS"; then
+        HOST_SNIPPET="$DOC_DIR/supervision-host.md"
+        grok_arm='bin/fm-supervision-host.sh park'
+        grok_arm_command='exec bin/fm-supervision-host.sh park'
+      fi
+      ;;
+  esac
+
+  SECONDMATE_MODE=0
+  if [ "$HARNESS" = codex ] && [ "$AFK" -eq 0 ] && [ -x "$SCRIPT_DIR/fm-watch.sh" ] \
+    && "$SCRIPT_DIR/fm-watch.sh" --secondmate-selected >/dev/null 2>&1; then
+    SECONDMATE_MODE=1
+  fi
+  pi_ext="$fmsi_root/.pi/extensions/fm-primary-pi-watch.ts"
+  pi_turnend_ext="$fmsi_root/.pi/extensions/fm-primary-turnend-guard.ts"
+  omp_ext="$fmsi_root/.omp/extensions/fm-primary-omp-watch.ts"
+  omp_turnend_ext="$fmsi_root/.omp/extensions/fm-primary-turnend-guard.ts"
+  x_mode_env="$fmsi_config/x-mode.env"
+
+  omp_home_elsewhere=0
+  if [ "$HARNESS" = omp ]; then
+    if [ "$(cd -P "$fmsi_home" 2>/dev/null && pwd -P || printf '%s' "$fmsi_home")" != "$(cd -P "$fmsi_root" 2>/dev/null && pwd -P || printf '%s' "$fmsi_root")" ]; then
+      omp_home_elsewhere=1
+    fi
+  fi
+  # shellcheck disable=SC2016  # backticks are literal markdown in the rendered text
+  if [ "$omp_home_elsewhere" -eq 1 ]; then
+    omp_restart_long='exit omp and relaunch through `fm <project>`, which sets FM_HOME and --cwd; a bare omp or /resume from the firstmate checkout does not register the extensions for this home'
+    omp_restart_short='exit omp and relaunch through `fm <project>`'
+  else
+    omp_restart_long="restart omp inside this home; pass \`-e $omp_turnend_ext -e $omp_ext\` only when omp must start from another directory, because omp loads a file named both ways twice"
+    omp_restart_short='restart omp inside this home'
+  fi
+
+  x_mode_env_sh=$(shell_quote "$x_mode_env")
+
+  if [ "$X_MODE" -eq 0 ] && [ -f "$x_mode_env" ]; then
+    X_MODE=1
+  fi
+
+  if [ "$REPAIR_LINE" -eq 1 ]; then
+    repair_line
+    return 0
+  fi
+
+  RULE='================================================================================'
+  printf '%s\n' "$RULE"
+  printf 'SUPERVISION OPERATING INSTRUCTIONS - primary harness: %s\n' "$HARNESS"
+  printf '%s\n' "$RULE"
+  printf 'Current state:\n'
+  if [ "$READ_ONLY" -eq 1 ]; then
+    printf '%s\n' '- Lock: read-only; do not drain, arm, spawn, steer, merge, or repair fleet state here.'
+  else
+    printf '%s\n' '- Lock: held by this session; this session owns normal supervision unless away mode says otherwise.'
+  fi
+  if [ "$AFK" -eq 1 ]; then
+    if [ "$AFK_MODE" = quiet ]; then
+      printf '%s\n' '- Quiet mode: active; load /quiet and keep normal harness supervision paused while the daemon owns the watcher. Ordinary captain chat does NOT exit it - only an explicit /quiet off does.'
+    else
+      printf '%s\n' '- Away mode: active; load /afk and keep normal harness supervision paused while the daemon owns the watcher.'
+    fi
+  else
+    printf '%s\n' '- Away/quiet mode: inactive.'
+  fi
+  if [ "$X_MODE" -eq 1 ]; then
+    printf '%s%s%s\n' '- X mode: active; source ' "$x_mode_env" ' before launching any watcher process so the 30s cadence is inherited.'
+  else
+    printf '%s\n' '- X mode: inactive; use the default watcher cadence.'
+  fi
+  if [ -n "$HOST_SNIPPET" ]; then
+    printf '%s\n' '- Supervision host: on; it takes away-posture wakes and, where the dialog mirror is verified, eligible attended wakes itself, and hands the rest to you (protocol at the end of this block).'
+  fi
+  ordinary_wake_line
+  if [ "$READ_ONLY" -eq 0 ] && [ ! -e "$fmsi_home/.fm-secondmate-home" ]; then
+    printf '%s\n' '- Before handling each genuine captain message (never a wake, hook, or startup), run bin/fm-auto-away.sh captain-message; a check: auto-away wake loads /afk.'
+  fi
+  printf '%s\n' '- Captain-facing turn replies stay short and do not use tables.'
+  printf '%s\n' '- A long report goes in a file under data/, and the reply is one line from bin/fm-context-burn.sh report with that path and its sha256.'
+  printf '%s\n' '- A large read, including a triage table or a handoff, goes through a worker or a bounded head or search, not a full read into this session.'
+  printf '%s\n' '- The auto-compact percentage is the external footer, never a self-estimate.'
+  printf '%s\n' '- bin/fm-context-burn.sh records that percentage each turn, from the footer when shown and otherwise from the transcript with the handoff trigger formula, and alerts when a fresh session drops more than about 30 points in 15 minutes.'
+  printf '\n'
+  if [ "$SECONDMATE_MODE" -eq 1 ]; then
+    cat <<'EOF'
 Mode: Secondmate event-driven turns.
 Read and acknowledge the steering inbox, drain and handle durable watcher events, and run the exact WAKE_ACK_REQUIRED acknowledgement after handling them.
 Send resulting actions and parent-channel replies in this handling turn.
@@ -360,10 +370,15 @@ Run bin/fm-watch.sh --secondmate once to verify the outside-turn watcher and not
 Do not wait for crews or poll a tool session; an existing inbox doorbell starts the next handling turn when an actionable event arrives.
 If bin/fm-watch.sh --secondmate reports a failure, tell the parent that the outside-turn watcher failed, then stop. Do not start a foreground checkpoint.
 EOF
-fi
-render_snippet
-printf '\n'
-if [ -n "$HOST_SNIPPET" ]; then
-  render_snippet "$HOST_SNIPPET"
+  fi
+  render_snippet
   printf '\n'
+  if [ -n "$HOST_SNIPPET" ]; then
+    render_snippet "$HOST_SNIPPET"
+    printf '\n'
+  fi
+}
+
+if [ "${FM_SUPERVISION_INSTRUCTIONS_LIB_ONLY:-0}" != 1 ]; then
+  fm_supervision_instructions_main "$@"
 fi

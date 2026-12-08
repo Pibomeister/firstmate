@@ -258,6 +258,7 @@ test_a_signal_to_the_bounding_process_reaches_the_command() {
   # shellcheck disable=SC2016
   (
     . "$ROOT/bin/fm-timeout-lib.sh"
+    # shellcheck disable=SC2030  # This subshell's PATH is deliberately its own.
     PATH=$PERL_ONLY
     fm_exec_timed 60 30 bash -c '
       trap "echo forwarded > \"\$2\"; exit 3" TERM
@@ -759,6 +760,118 @@ OWNER
   pass 'a command cancelled before its watchdog stops when its caller is killed during the cancel'
 }
 
+# Succeeds once <pid> is gone or a zombie; KILLs it and fails after 5s.
+ended_soon() {  # <pid>
+  local i=0 state
+  while :; do
+    state=$(ps -o stat= -p "$1" 2>/dev/null) || return 0
+    case "$state" in ''|*Z*) return 0 ;; esac
+    i=$((i + 1))
+    [ "$i" -lt 250 ] || { kill -KILL "$1" 2>/dev/null || true; return 1; }
+    sleep 0.02
+  done
+}
+
+# A TERM that reaches the caller after the external runner has returned, while
+# the runner's status file is being read, must not strand what the bound left.
+test_run_timed_external_ends_leftovers_before_a_late_term() {
+  local dir caller pid stub_path
+  if ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+    pass "fm_run_timed ends the bound's leftovers before a late TERM (skipped: no timeout binary on this host)"
+    return 0
+  fi
+  dir="$TMP_ROOT/external-late-term"
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\ncase "$1" in *fm-timeout-status.*) echo read > "%s/reading"; sleep 1 ;; esac\nexec "%s" "$@"\n' \
+    "$dir" "$(command -v cat)" > "$dir/bin/cat"
+  chmod +x "$dir/bin/cat"
+  # shellcheck disable=SC2031  # The test's own PATH, untouched by other subshells.
+  stub_path="$dir/bin:$PATH"
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    PATH=$stub_path fm_run_timed 1 bash -c '( trap "" TERM; echo "$BASHPID" > "$1"; exec sleep 300 ) & wait' _ "$dir/pid"
+  ) &
+  caller=$!
+  wait_for_file "$dir/pid"
+  wait_for_file "$dir/reading"
+  pid=$(cat "$dir/pid")
+  kill -TERM "$caller"
+  wait "$caller" 2>/dev/null || true
+  ended_soon "$pid" || fail "a TERM-ignoring descendant outlived a TERM that arrived after the bound fired"
+  pass "fm_run_timed ends the bound's leftovers before a late TERM"
+}
+
+# An outer bound that stops a nested fm_run_timed must leave the inner one time
+# to end its own group, even when its runner is slow to exit. The inner runner
+# is a stand-in that takes 0.1s to exit after TERM.
+test_run_timed_external_gives_a_nested_bound_time_to_stop() {
+  local dir pid
+  if ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+    pass "fm_run_timed gives a nested bound time to stop (skipped: no timeout binary on this host)"
+    return 0
+  fi
+  dir="$TMP_ROOT/external-nested-stop"
+  mkdir -p "$dir/bin"
+  cat > "$dir/bin/timeout" <<'STUB'
+#!/usr/bin/env perl
+use POSIX qw(setpgid);
+shift for 1 .. 3;   # -k 1 <seconds>
+setpgid(0, 0);
+my $stop = 0;
+$SIG{TERM} = sub { $stop = 1 };
+my $child = fork;
+if (!$child) { $SIG{TERM} = "DEFAULT"; exec @ARGV }
+select undef, undef, undef, 0.02 until $stop;
+kill "TERM", $child;
+waitpid $child, 0;
+select undef, undef, undef, 0.1;
+exit 124;
+STUB
+  chmod +x "$dir/bin/timeout"
+  cat > "$dir/inner.sh" <<'INNER'
+. "$1/bin/fm-timeout-lib.sh"
+PATH="$2/bin:$PATH" fm_run_timed 30 bash -c '( trap "" TERM; echo "$BASHPID" > "$1"; exec sleep 300 ) & wait' _ "$2/pid"
+INNER
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    fm_run_timed 2 bash -c 'bash "$1/inner.sh" "$2" "$1"; :' _ "$dir" "$ROOT"
+  ) || true
+  [ -s "$dir/pid" ] || fail "the nested command never started"
+  pid=$(cat "$dir/pid")
+  ended_soon "$pid" || fail "an outer bound killed the nested bound before it ended its own command"
+  pass "fm_run_timed gives a nested bound time to stop"
+}
+
+# A caller whose own TERM trap exits gets no forwarding trap. A TERM during the
+# grace must still not skip the group kill.
+test_run_timed_external_grace_survives_an_exiting_caller_trap() {
+  local dir caller pid runner i=0
+  if ! command -v timeout >/dev/null 2>&1 && ! command -v gtimeout >/dev/null 2>&1; then
+    pass "fm_run_timed's grace survives an exiting caller trap (skipped: no timeout binary on this host)"
+    return 0
+  fi
+  dir="$TMP_ROOT/external-grace-caller-trap"
+  mkdir -p "$dir"
+  (
+    trap 'exit 143' TERM
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    fm_run_timed 1 bash -c '( trap "" TERM; echo "$BASHPID" > "$1"; exec sleep 300 ) & wait' _ "$dir/pid"
+  ) &
+  caller=$!
+  wait_for_file "$dir/pid"
+  pid=$(cat "$dir/pid")
+  runner=$(ps -o pgid= -p "$pid" | tr -d ' ')
+  while kill -0 "$runner" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -lt 500 ] || fail "the external runner never returned"
+    sleep 0.01
+  done
+  kill -TERM "$caller" 2>/dev/null || true
+  wait "$caller" 2>/dev/null || true
+  ended_soon "$pid" || fail "a caller's exiting TERM trap skipped the group kill"
+  pass "fm_run_timed's grace survives an exiting caller trap"
+}
+
 # A trap the caller installs during the wait, here from its own USR1 handler, is
 # the caller's: the external runner must not remove it when it restores the
 # forwarding traps it set, even when the caller's trap calls the forwarding
@@ -836,6 +949,70 @@ test_cancellable_runner_start_failure_is_not_a_bound() {
   ) || rc_bound=$?
   [ "$rc_bound" -eq 124 ] || fail "a bounded runner that could not start returned $rc_bound, not its 124 refusal"
   pass "a cancellable runner start failure reports 125, never the bound status"
+}
+
+# A missing TMPDIR stops the watchdog runner before it runs anything (its 124
+# refusal), so a call that still runs here took fm_run_timed_cmd's lean path.
+test_run_timed_cmd_bounds_a_command_without_the_watchdog() {
+  local dir rc out started elapsed
+  dir="$TMP_ROOT/run-timed-cmd"
+  mkdir -p "$dir"
+  if type -P timeout >/dev/null 2>&1 || type -P gtimeout >/dev/null 2>&1; then
+    rc=0
+    out=$(
+      . "$ROOT/bin/fm-timeout-lib.sh"
+      TMPDIR="$dir/missing" fm_run_timed_cmd 5 bash -c 'echo out; exit 3'
+    ) || rc=$?
+    [ "$rc" -eq 3 ] && [ "$out" = out ] || fail "a lean bounded command returned '$out' status $rc, not its own 'out' and 3"
+    out=$(printf 'piped\n' | (
+      . "$ROOT/bin/fm-timeout-lib.sh"
+      TMPDIR="$dir/missing" fm_run_timed_cmd 5 cat
+    ))
+    [ "$out" = piped ] || fail "a lean bounded command lost its standard input: '$out'"
+  fi
+  rc=0
+  started=$(date +%s)
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    fm_run_timed_cmd 1 sleep 30
+  ) || rc=$?
+  elapsed=$(( $(date +%s) - started ))
+  case "$rc" in 124 | 137) ;; *) fail "a hung lean bounded command returned $rc, not the bound status" ;; esac
+  [ "$elapsed" -le 4 ] || fail "a hung lean bounded command ran ${elapsed}s past its 1s bound"
+  pass "fm_run_timed_cmd runs a command under its bound without the watchdog runner"
+}
+
+test_run_timed_cmd_keeps_the_watchdog_where_it_cannot_exec() {
+  local dir rc
+  dir="$TMP_ROOT/run-timed-cmd-fallback"
+  mkdir -p "$dir"
+  rc=0
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    local_fn() { echo fn; }
+    TMPDIR="$dir/missing" fm_run_timed_cmd 5 local_fn
+  ) >/dev/null || rc=$?
+  [ "$rc" -eq 124 ] || fail "a shell function under fm_run_timed_cmd skipped the watchdog runner (status $rc)"
+  rc=0
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    slow_fn() { sleep 30; }
+    fm_run_timed_cmd 1 slow_fn
+  ) || rc=$?
+  [ "$rc" -eq 124 ] || fail "a hung shell function under fm_run_timed_cmd returned $rc, not its bound"
+  rc=0
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    TMPDIR="$dir/missing" FM_TIMEOUT_MECHANISM_OVERRIDE=bash fm_run_timed_cmd 5 true
+  ) || rc=$?
+  [ "$rc" -eq 124 ] || fail "FM_TIMEOUT_MECHANISM_OVERRIDE=bash did not select the watchdog runner (status $rc)"
+  rc=0
+  (
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    TMPDIR="$dir/missing" PATH=$PERL_ONLY fm_run_timed_cmd 5 bash -c true
+  ) || rc=$?
+  [ "$rc" -eq 124 ] || fail "a host with no external timeout did not fall back to the watchdog runner (status $rc)"
+  pass "fm_run_timed_cmd falls back to the watchdog for a function, the bash override, or no external timeout"
 }
 
 test_timed_out_names_exactly_the_bound_statuses() {
@@ -1464,5 +1641,10 @@ test_watchdog_does_not_probe_for_a_zombie_before_its_first_sleep
 test_cancelled_command_stops_when_its_caller_is_killed_during_the_grace
 test_command_cancelled_before_its_watchdog_stops_when_its_caller_is_killed
 test_run_timed_external_keeps_a_trap_the_caller_set_during_the_wait
+test_run_timed_external_ends_leftovers_before_a_late_term
+test_run_timed_external_gives_a_nested_bound_time_to_stop
+test_run_timed_external_grace_survives_an_exiting_caller_trap
 test_cancellable_runner_start_failure_is_not_a_bound
+test_run_timed_cmd_bounds_a_command_without_the_watchdog
+test_run_timed_cmd_keeps_the_watchdog_where_it_cannot_exec
 test_timed_out_names_exactly_the_bound_statuses

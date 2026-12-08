@@ -77,29 +77,6 @@ wait_live() {
   return 0
 }
 
-# Wait until <pid>'s watcher finishes one more poll, or exits first.
-# bin/fm-watch.sh watch_record_cycle owns that boundary. This does not touch
-# the liveness beacon. 0 if the watcher is still alive after that poll, 1 if
-# it exited or the budget ran out.
-wait_poll_cycle() {  # <state> <pid> [limit-ticks]
-  local state=$1 pid=$2 limit=${3:-300} start now i=0
-  start=$(cat "$state/.watcher-cycle" 2>/dev/null || true)
-  case "$start" in
-    ''|*[!0-9]*) start=0 ;;
-  esac
-  while [ "$i" -lt "$limit" ]; do
-    kill -0 "$pid" 2>/dev/null || return 1
-    now=$(cat "$state/.watcher-cycle" 2>/dev/null || true)
-    case "$now" in
-      ''|*[!0-9]*) now=0 ;;
-    esac
-    [ "$now" -gt "$start" ] && return 0
-    sleep 0.1
-    i=$((i + 1))
-  done
-  return 1
-}
-
 # Every wait_for_exit budget in this file is 100 ticks (10s), not because any
 # watcher takes that long to decide, but because fm-watch.sh does bounded
 # startup work before its first poll: a tighter budget reaps the process while

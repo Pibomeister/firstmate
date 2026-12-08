@@ -134,9 +134,9 @@ make_seeded_secondmate_home() {
 # carries right after it: the fixed policy and supervisor literals, then the
 # supervisor declaration under the spawn's HOME (fm_test_run_spawn gives every spawn HOME=<home>/user-home).
 # claude_worker_settings <home>: the quoted per-launch --settings value a Claude
-# worker receives, pinning the supervisor declaration under the spawn's HOME.
+# worker receives, pinning policy and the supervisor declaration under the spawn's HOME.
 claude_worker_settings() {
-  printf "'%s'" "{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"env\":{\"AK_LIFECYCLE_SUPERVISOR_DECLARATION\":\"$1/user-home/.local/state/firstmate/agent-kit/supervisor-declaration.json\"}}"
+  printf "'%s'" "{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"env\":{\"AK_LIFECYCLE_POLICY\":\"unattended\",\"AK_LIFECYCLE_SUPERVISOR_DECLARATION\":\"$1/user-home/.local/state/firstmate/agent-kit/supervisor-declaration.json\"}}"
 }
 
 task_inbox_export() {  # <home> <id>

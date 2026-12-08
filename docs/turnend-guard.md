@@ -164,6 +164,8 @@ A cycle the extension never restores is loud once the beacon passes grace.
 
 Under every persistent-watcher harness a live identity-matched watcher with a fresh beacon is still required, so the pull guard keeps the same strict semantics there.
 Its banner names the true failing condition, either a missing live watcher process or a genuinely stale beacon with its real age.
+When the stage record matches the watcher holding the lock, the banner also names its last recorded stage and that stage's age.
+The away scans use `away-decision-age` and `away-gate-council` rather than retaining the preceding `stall-watch` label.
 It keys the per-episode dedup on that condition rather than the beacon mtime, and re-prints the full banner every `FM_GUARD_BANNER_RESURFACE_SECS` while the episode lasts.
 A watcher that still beats but has skipped part of its work behind a held lock past that lock's bound is reported as WATCHER BLOCKED, naming the work and the holder (the `bin/fm-guard.sh` header owns the detail).
 
@@ -209,11 +211,11 @@ The Stop-parked primaries therefore keep parking the host beside that record, wh
 
 ### Guard grace and the poll cadence
 
-`bin/fm-watch.sh` touches `state/.last-watcher-beat` at the start of each cycle, again when the next stage begins after the previous stage has returned, again when a pane-staleness record begins after the previous record has returned, and again when that scan returns.
+`bin/fm-watch.sh` touches `state/.last-watcher-beat` at the start of each cycle, again when the next stage begins after the previous stage has returned, at completed-record and scan-completion boundaries in the away decision, page-retry, council-result, and council-candidate scans, again when a pane-staleness record begins after the previous record has returned, and again when that scan returns.
 A stage or subordinate call that has not returned does not refresh the beacon, so a helper that stays blocked still ages past grace.
-Those extra touches are completed boundaries, not a timer and not a larger grace.
+Those extra touches are completed-boundary beats, not a timer and not a larger grace.
 After the scan returns, the beacon can still age through the rest of the cycle and the terminal wait (`event_wait_or_sleep`).
-A healthy watcher can therefore age for one in-flight record plus up to `FM_POLL` seconds.
+A healthy watcher can therefore age for one in-flight stage or record plus up to `FM_POLL` seconds.
 
 A fixed 300-second grace default stops correctly bounding staleness once a home's `FM_POLL` reaches or exceeds it.
 A perfectly healthy watcher mid-wait would then read stale at the edge of every full poll cycle by definition.
@@ -303,6 +305,7 @@ The registrations in detail:
   Do NOT widen this guard to `GROK_SESSION_ID`: Grok injects that into every child process, so it can survive into a Claude session that Grok launched and would silently disable Claude's own continuity.
   The same marker guard carries every tracked `.claude/settings.json` entry whose event Grok already covers through its own `.grok/hooks/` registration, which is both `Stop` entries, the `SessionStart` entry, and the two `PreToolUse` Bash entries.
   The `bin/fm-handoff-trigger.sh` entries carry the same guard because that trigger is Claude-only.
+  The `bin/fm-failover.sh` `StopFailure` entry carries it too, because that hook maps Claude's own failure payload.
   The `bin/fm-pstack-verify-hook.sh` entries carry it too, because Cursor has its own registration in `.cursor/hooks.json`.
   `bin/fm-subagent-pretool-check.sh` is the one deliberate unguarded exception because no Grok registration covers the subagent-spawn event, recorded in [`subagent-guard.md`](subagent-guard.md) "Known residual gap".
   `tests/fm-turnend-guard.test.sh` pins that inventory so neither the guarded set nor the exception can change silently.
@@ -401,8 +404,15 @@ A claim is open while all of these hold:
 - Its recorded identity successfully recomputes and matches that pid.
 - Its owner is still reachable by its session: it descends from the numeric pid in `state/.lock`, or, for a tagged Windows holder outside the local process table, its recorded `owner_session_id` matches the trusted session id in `state/.lock-session` while the session-lock identity recorded on entry line 3 still recomputes from that lock's holder.
 - It is not stuck.
+- It is younger than the Stop hook's registered timeout (`FM_AUTOARM_HOOK_TIMEOUT`, default 28800 seconds), past which the harness no longer delivers its exit 2.
 
 Stuck means the entry and the watcher beacon are both older than the guard grace, which proves the owner hung mid-arm.
+A claim is closed when `state/.context-epoch` exists and is younger than the claim file.
+That is `fm_path_age` of `.context-epoch` less than `fm_path_age` of `.claude-autoarm-epoch`.
+A missing `.context-epoch` does not close the claim.
+`bin/fm-sessionstart-run.sh` writes `.context-epoch` when the completed lock owner opens a `clear` or `compact` context.
+The hook-timeout bound and this close rule hold whatever the beacon says, because the watchdog's managed-hold watcher keeps the beacon fresh indefinitely; without them a hook parked on an arm that never returned kept every later Stop deferring to it.
+A claim parked on an arm that never returns is retired by the next `clear` or `compact`, or by the next Stop once it is past the hook timeout; ending that orphaned hook process sooner is an optional operator step, and nothing in Firstmate signals it.
 A healthy hours-long foregrounded cycle keeps the beacon beating, and every arming phase with no watcher is bounded in seconds.
 A missing or unusable lock means no session can receive a rewake, so such a claim is never open.
 The reachability test is what makes an open claim deliverable: a hook whose session exited mid-cycle stays alive with no parent to receive its exit 2, so deferring to it would leave the replacement session deaf until a captain turn.
