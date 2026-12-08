@@ -485,11 +485,14 @@ SH
     fail "kept, dangling-claimed, or lease_holder slot was acted upon: $OUT"
   fi
 
-  # Separate pool with a hostile remote name starting with --upload-pack=.
+  # Separate pool with a hostile remote entry written to .git/config starting with --upload-pack=.
   local rpool pwn_marker="$dir/pwned" rjson="$dir/rstatus.json"
   rpool=$(make_fake_pool "$dir/remote" 3) || fail "make_fake_pool remote failed"
   "$GIT_BIN" -C "$rpool/3/repo" remote remove origin
-  "$GIT_BIN" -C "$rpool/3/repo" remote add -- "--upload-pack=touch $pwn_marker" "file:///nonexistent"
+  printf '\n[remote "--upload-pack=touch %s"]\n\turl = file:///nonexistent\n' "$pwn_marker" \
+    >> "$dir/remote/repo/.git/config"
+  "$GIT_BIN" -C "$rpool/3/repo" remote | grep -q '^--upload-pack=' \
+    || fail "test setup did not register hostile remote in .git/config"
   jq -n \
     --arg p1 "$rpool/1/repo" \
     --arg p2 "$rpool/2/repo" \
