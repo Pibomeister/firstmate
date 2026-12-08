@@ -85,7 +85,8 @@
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
 # FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane,
 # FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch,
-# and FM_WD_HEALTH_ESCALATE_SECS replaces the 30s health-verdict report bound.
+# FM_WD_HEALTH_ESCALATE_SECS replaces the 30s health-verdict report bound, and
+# FM_WD_CLOSE_WAIT_SECS replaces the 30s daemon Orca endpoint close wait bound.
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
@@ -556,16 +557,18 @@ wd_publish_captain() {
 wd_lock_endpoint() {
   local side=$1/.lock-session backend terminal worktree home_phys side_phys
   [ -f "$side" ] && [ ! -L "$side" ] || return 1
+  [ -n "${2:-}" ] || return 1
   backend=$(sed -n 's/^backend=//p' "$side")
   terminal=$(sed -n 's/^terminal=//p' "$side")
   worktree=$(sed -n 's/^worktree=//p' "$side")
+  case "$worktree" in ''|*$'\n'*|*$'\r'*) return 1 ;; esac
   # The subject home is the physical path. The lock records the FM_HOME it was
   # given, which may be a symlink or a doubled slash for that same directory.
   home_phys=$(cd -P -- "$2" 2>/dev/null && pwd -P) || return 1
   side_phys=$(cd -P -- "$worktree" 2>/dev/null && pwd -P) || return 1
   [ "$side_phys" = "$home_phys" ] || return 1
   case "$backend" in ''|unknown|*[!A-Za-z0-9_-]*) return 1 ;; esac
-  case "$terminal" in ''|unknown|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
+  case "$terminal" in ''|unknown|-*|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
   printf '%s\n%s\n' "$backend" "$terminal"
 }
 
@@ -706,9 +709,10 @@ EOF
       dt=$((now - p_at))
       O_CPU_BUSY=$(awk -v c="$cpu" -v p="$p_cpu" -v dt="$dt" -v pct="$(cfgi cpu-busy-pct 15)" 'BEGIN { print ((c - p) * 100 >= pct * dt) ? 1 : 0 }')
     fi
+  elif [ "$O_ALIVE" = 1 ] && [ "$O_OWNER_PROOF" = codex_daemon ] && [ "$O_CODEX_THREAD_STATUS" = active ]; then
+    O_CPU_BUSY=1
   elif [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" = daemon-endpoint ]; then
     case "$O_CODEX_THREAD_STATUS" in
-      active) O_CPU_BUSY=1 ;;
       idle|systemError) O_CPU_BUSY=0 ;;
     esac
   fi
@@ -734,7 +738,7 @@ EOF
     [ -n "$footer_text" ] || { footer_text=$(_fm_wd_tail_rows "$O_PANE" 10); footer_src=pane; }
   fi
   # An active daemon-served Codex turn overrides any idle/unknown pane probe.
-  if [ "$O_INSTANCE" = daemon-endpoint ] && [ "$O_CODEX_THREAD_STATUS" = active ]; then
+  if [ "$O_OWNER_PROOF" = codex_daemon ] && [ "$O_CODEX_THREAD_STATUS" = active ]; then
     O_TURN=1
   fi
   if O_TRANSCRIPT=$(wd_transcript "$home" "$O_SESSION"); then
@@ -1596,6 +1600,31 @@ wd_verify_daemon_endpoint_closable() {
     printf '%s\n' "daemon owner endpoint changed before close"
     return 1
   fi
+  if ! fm_backend_source orca >/dev/null 2>&1; then
+    printf '%s\n' "orca backend unavailable for daemon endpoint verification"
+    return 1
+  fi
+  if ! facts=$(fm_backend_orca_terminal_facts "$terminal" 2>/dev/null); then
+    printf '%s\n' "orca could not verify predecessor terminal $terminal"
+    return 1
+  fi
+  IFS=$'\x1f' read -r read _ _ host _ wtpath _ <<FACTS
+$facts
+FACTS
+  # Reject empty home or worktreePath before cd -P: Bash <= 5.2 treats
+  # `cd -P -- ""` as a no-op returning $PWD instead of failing.
+  if [ "$read" != ok ] || [ "$host" != local ] || [ -z "$home" ] || [ -z "$wtpath" ]; then
+    printf '%s\n' "predecessor terminal $terminal does not belong to local home $home"
+    return 1
+  fi
+  home_phys=$(fm_backend_orca_physical_dir "$home" 2>/dev/null) || home_phys=''
+  wt_phys=$(fm_backend_orca_physical_dir "$wtpath" 2>/dev/null) || wt_phys=''
+  if [ -z "$home_phys" ] || [ "$wt_phys" != "$home_phys" ]; then
+    printf '%s\n' "predecessor terminal $terminal does not belong to local home $home"
+    return 1
+  fi
+  # Re-query thread status last (after Orca terminal show) to minimize the
+  # TOCTOU window before closing the endpoint.
   status=$(fm_session_lock_codex_thread_status "$st" "$O_SESSION" 2>/dev/null) || status=''
   case "$status" in
     idle|systemError) ;;
@@ -1608,31 +1637,47 @@ wd_verify_daemon_endpoint_closable() {
       return 1
       ;;
   esac
-  if ! fm_backend_source orca >/dev/null 2>&1; then
-    printf '%s\n' "orca backend unavailable for daemon endpoint verification"
-    return 1
-  fi
-  if ! facts=$(fm_backend_orca_terminal_facts "$terminal" 2>/dev/null); then
-    printf '%s\n' "orca could not verify predecessor terminal $terminal"
-    return 1
-  fi
-  IFS=$'\x1f' read -r read _ _ host _ wtpath _ <<FACTS
-$facts
-FACTS
-  home_phys=$(fm_backend_orca_physical_dir "$home" 2>/dev/null) || home_phys=''
-  wt_phys=$(fm_backend_orca_physical_dir "$wtpath" 2>/dev/null) || wt_phys=''
-  if [ "$read" != ok ] || [ "$host" != local ] || [ -z "$home_phys" ] || [ "$wt_phys" != "$home_phys" ]; then
-    printf '%s\n' "predecessor terminal $terminal does not belong to local home $home"
-    return 1
-  fi
   return 0
 }
 
+# wd_retire_closed_daemon_lock <state-dir>:
+# Under the shared session-lock claim lock (state/.lock.acquire), re-verify
+# that state/.lock and state/.lock-session still name the exact closed daemon
+# predecessor and that its endpoint is still proven gone and owner not live,
+# then remove both files so a freshly spawned successor in this worktree does
+# not trip fm_backend_orca_worktree_agent_pids (lsof -d cwd) against the old
+# predecessor record. Fail-closed: returns 1 if retirement cannot be proven.
+wd_retire_closed_daemon_lock() {
+  local st=$1 claim_lock="$1/.lock.acquire" rc=1 pid sess dpid dstart term
+  fm_lock_acquire_wait_max "$claim_lock" 5 || return 1
+  if [ -f "$st/.lock" ] && [ ! -L "$st/.lock" ] \
+    && [ -f "$st/.lock-session" ] && [ ! -L "$st/.lock-session" ]; then
+    pid=$(head -n 1 "$st/.lock" 2>/dev/null | tr -cd '0-9')
+    sess=$(fm_session_lock_recorded_session_id "$st" 2>/dev/null) || sess=''
+    dpid=$(sed -n 's/^codex_daemon_pid=//p' "$st/.lock-session" 2>/dev/null)
+    dstart=$(sed -n 's/^codex_daemon_start=//p' "$st/.lock-session" 2>/dev/null)
+    term=$(sed -n 's/^terminal=//p' "$st/.lock-session" 2>/dev/null)
+    if [ "$pid" = "$O_LOCK_PID" ] && [ "$sess" = "$O_SESSION" ] \
+      && [ "$dpid" = "$O_DAEMON_PID" ] && [ "$dstart" = "$O_DAEMON_START" ] \
+      && [ "$term" = "$O_LOCK_TERMINAL" ] \
+      && fm_session_lock_endpoint_gone "$st" \
+      && ! fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; then
+      if rm -f -- "$st/.lock" && rm -f -- "$st/.lock-session" \
+        && [ ! -e "$st/.lock" ] && [ ! -e "$st/.lock-session" ]; then
+        rc=0
+      fi
+    fi
+  fi
+  fm_lock_release "$claim_lock"
+  return "$rc"
+}
+
 # wd_close_daemon_endpoint <state-dir> <terminal>:
-# Close the verified idle daemon-served Codex predecessor's Orca terminal and
-# confirm both endpoint absence and lock-owner release before launching a
-# successor. Fail-closed: returns 1 if the endpoint cannot be proven gone or
-# the recorded owner remains live.
+# Close the verified idle daemon-served Codex predecessor's Orca terminal,
+# confirm both endpoint absence and lock-owner release, and retire the proven-
+# dead predecessor lock under state/.lock.acquire before launching a successor.
+# Fail-closed: returns 1 if the endpoint cannot be proven gone, the recorded
+# owner remains live, or the predecessor lock cannot be retired.
 wd_close_daemon_endpoint() {
   local st=$1 terminal=$2 wait_secs=30 i=0
   if [ "${FM_TEST_SEAM:-}" = 1 ]; then
@@ -1641,7 +1686,8 @@ wd_close_daemon_endpoint() {
   fm_orca_cli_mutation fm_run_timed 20 orca terminal close --terminal "$terminal" --json >/dev/null 2>&1 || true
   while [ "$i" -le "$wait_secs" ]; do
     if fm_session_lock_endpoint_gone "$st" && ! fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; then
-      return 0
+      wd_retire_closed_daemon_lock "$st"
+      return
     fi
     [ "$i" -lt "$wait_secs" ] || break
     sleep 1

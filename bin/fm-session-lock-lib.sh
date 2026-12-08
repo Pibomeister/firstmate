@@ -700,7 +700,7 @@ fm_session_lock_endpoint_gone() {
   [ "$backend" = orca ] || return 1
   terminal=$(sed -n 's/^terminal=//p' "$state/.lock-session" 2>/dev/null)
   worktree=$(sed -n 's/^worktree=//p' "$state/.lock-session" 2>/dev/null)
-  case "$terminal" in ''|unknown|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
+  case "$terminal" in ''|unknown|-*|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
   case "$worktree" in ''|*$'\n'*|*$'\r'*) return 1 ;; esac
   proof=$(
     if ! command -v fm_backend_orca_endpoint_absence_proof >/dev/null 2>&1; then
