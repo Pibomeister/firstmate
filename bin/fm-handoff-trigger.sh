@@ -241,9 +241,14 @@ marker_launch_failed() {
 # closed (connected=false, writable=false). Any read error stays conservative.
 orca_handle_confirmed_gone() { # <handle>
   local handle=$1 out='' rc=0
+  case "$handle" in
+    ''|-*|none|unknown|*[!A-Za-z0-9_.:%-]*) return 1 ;;
+  esac
   command -v orca >/dev/null 2>&1 || return 1
-  # shellcheck source=bin/fm-timeout-lib.sh
-  . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  if ! declare -F fm_run_timed >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-timeout-lib.sh
+    . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  fi
   out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 2 orca terminal show --terminal "$handle" --json 2>/dev/null) || rc=$?
   [ -n "$out" ] || return 1
   if printf '%s' "$out" | jq -e '.ok == false and ((.error.code // "") == "terminal_handle_stale" or (.error.code // "") == "selector_not_found")' >/dev/null 2>&1; then
@@ -259,8 +264,8 @@ orca_handle_confirmed_gone() { # <handle>
 # session still holds state/.lock. Clears the sidecar once all handles are gone.
 CLEANUP_FAILED_HANDLES=
 marker_cleanup_failed() {
-  local record="$STATE/.handoff-cleanup-failed" at line pid backend handles rest h remaining=''
-  local shape='^at=([0-9]+) pid=([0-9]+) nonce=(none|[a-f0-9]+) backend=(orca|tmux) handles=([A-Za-z0-9_.:%,-]+) reason=[A-Za-z0-9_.:-]+$'
+  local record="$STATE/.handoff-cleanup-failed" at line current_line='' pid backend handles rest h remaining=''
+  local shape='^at=([0-9]+) pid=([0-9]+) nonce=(none|[a-f0-9]+) backend=(orca|tmux) handles=([A-Za-z0-9_.:%][A-Za-z0-9_.:%-]*(,[A-Za-z0-9_.:%][A-Za-z0-9_.:%-]*)*) reason=[A-Za-z0-9_.:-]+$'
   CLEANUP_FAILED_HANDLES=
   [ -f "$record" ] && [ ! -L "$record" ] || return 1
   at=$(marker_epoch) || return 1
@@ -285,7 +290,10 @@ marker_cleanup_failed() {
     remaining="${remaining:+$remaining,}$h"
   done
   if [ -z "$remaining" ]; then
-    rm -f "$record" 2>/dev/null || true
+    if [ -f "$record" ] && [ ! -L "$record" ]; then
+      IFS= read -r current_line < "$record" || current_line=
+      [ "$current_line" != "$line" ] || rm -f "$record" 2>/dev/null || true
+    fi
     return 1
   fi
   CLEANUP_FAILED_HANDLES=$remaining

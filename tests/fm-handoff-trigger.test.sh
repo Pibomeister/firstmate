@@ -1059,6 +1059,12 @@ EOF
   printf 'malformed line\n' > "$clean_rec"
   assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
     "a malformed cleanup-failed record is ignored"
+  printf 'at=%s pid=%s nonce=none backend=orca handles=--force reason=close_failed\n' "$at" "$holder" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a leading-hyphen handle in cleanup-failed is ignored"
+  printf 'at=%s pid=%s nonce=none backend=orca handles=,,, reason=close_failed\n' "$at" "$holder" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "empty comma-separated handles in cleanup-failed are ignored"
   ln -sf "$TMP_ROOT/absent" "$clean_rec.link"
   rm -f "$clean_rec"
   mv "$clean_rec.link" "$clean_rec"

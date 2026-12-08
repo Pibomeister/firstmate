@@ -128,8 +128,16 @@ case "$bug_a_mode" in
         exit 0 ;;
       'terminal show term_lab_'*)
         h=$4
-        if [ -e "$FM_HOME/state/closed-$h" ]; then
+        if [ "$bug_a_mode" = bug-a-stale-show ] || [ -e "$FM_HOME/state/closed-$h" ]; then
           printf '{"ok":false,"error":{"code":"terminal_handle_stale"}}\n'; exit 1
+        fi
+        if [ "$bug_a_mode" = bug-a-verify-fail ]; then
+          printf '{"ok":false,"error":{"code":"daemon_busy"}}\n'; exit 1
+        fi
+        if [ "$bug_a_mode" = bug-a-mismatch ]; then
+          jq -n --arg wt "$FM_HOME" \
+            '{ok:true,result:{terminal:{handle:"term_other",connected:true,writable:true,executionHostId:"local",ptyId:"pty-other",worktreePath:$wt}}}'
+          exit 0
         fi
         idx=${h#term_lab_}
         jq -n --arg h "$h" --arg pty "pty-succ-$idx" --arg wt "$FM_HOME" \
@@ -165,6 +173,10 @@ case "$bug_a_mode" in
         if [ -f "$FM_HOME/state/succ-$idx.pid" ]; then
           kill -TERM "$(cat "$FM_HOME/state/succ-$idx.pid")" 2>/dev/null || true
         fi
+        printf '{"ok":true}\n'
+        exit 0 ;;
+      'terminal close '*)
+        printf '%s\n' "${4:-}" >> "$FM_HOME/state/closed-handles"
         printf '{"ok":true}\n'
         exit 0 ;;
     esac
@@ -225,6 +237,12 @@ case "$FM_HANDOFF_LAB_MODE" in
     exit 0 ;;
   bug-a-host-pred)
     printf '{"outcome":{"kind":"terminal","terminal":{"handle":"term_alias_pred"}}}\n'
+    exit 0 ;;
+  bug-a-leading-hyphen)
+    printf '{"outcome":{"kind":"terminal","terminal":{"handle":"--force"}}}\n'
+    exit 0 ;;
+  bug-a-stale-show|bug-a-mismatch|bug-a-verify-fail)
+    printf '{"outcome":{"kind":"terminal","terminal":{"handle":"term_lab_%s"}}}\n' "$n"
     exit 0 ;;
 esac
 ORCA_TERMINAL_HANDLE="term_lab_$n" claude "$FM_HOME/successor.sh" > "$FM_HOME/state/successor-$n.out" 2>&1 &
@@ -528,8 +546,8 @@ run_bug_a_drills() {
   kill -0 "$(cat "$LAB/pred.pid")" || fail 'bug_a timeout drill must leave the predecessor alive'
   [ ! -e "$LAB/state/pred-terminal-closed" ] || fail 'bug_a timeout drill must never close the predecessor terminal'
   closed=$(cat "$LAB/state/closed-handles" 2>/dev/null || true)
-  printf '%s\n' "$closed" | grep -Fxq 'term_lab_1' || fail "bug_a timeout drill must close failed attempt 1 pane term_lab_1; closed=[$closed]"
-  printf '%s\n' "$closed" | grep -Fxq 'term_lab_2' || fail "bug_a timeout drill must close failed attempt 2 pane term_lab_2; closed=[$closed]"
+  [ "$(printf '%s\n' "$closed" | grep -Fxc 'term_lab_1')" = 1 ] || fail "bug_a timeout drill must close term_lab_1 exactly once; closed=[$closed]"
+  [ "$(printf '%s\n' "$closed" | grep -Fxc 'term_lab_2')" = 1 ] || fail "bug_a timeout drill must close term_lab_2 exactly once; closed=[$closed]"
   printf '%s\n' "$closed" | grep -Fxq 'term_predecessor' && fail "bug_a timeout drill must never close term_predecessor; closed=[$closed]"
   run_hook_fixture Stop >/dev/null 2>&1 || fail 'bug_a timeout drill must release Stop gate after clean failed-pane cleanup'
   sleep 1
@@ -588,6 +606,37 @@ run_bug_a_drills() {
   [ "$stop_rc" -eq 0 ] || fail "Stop gate must release automatically once Orca confirms handles gone (rc=$stop_rc): $(cat "$stop_err")"
   [ ! -e "$LAB/state/.handoff-cleanup-failed" ] || fail 'Stop gate must clear .handoff-cleanup-failed once handles are confirmed gone'
   pass 'DRILL bug_a close-fail: degrades gracefully, surfaces uncleaned handles on Stop, and clears once closed'
+
+  # Non-zero terminal_handle_stale from Orca terminal show means already gone:
+  # no mutating close is issued and no .handoff-cleanup-failed is written.
+  run_case bug-a-stale-show orca arm
+  [ "$(cat "$LAB/rc")" != 0 ] || fail 'stale-show drill must fail the handoff'
+  [ ! -e "$LAB/state/closed-handles" ] || fail "stale-show drill must not call terminal close on an already-gone handle: $(cat "$LAB/state/closed-handles")"
+  [ ! -e "$LAB/state/.handoff-cleanup-failed" ] || fail "stale-show drill must not write .handoff-cleanup-failed: $(cat "$LAB/state/.handoff-cleanup-failed")"
+  pass 'DRILL bug_a stale-show: non-zero terminal_handle_stale skips close cleanly'
+
+  # Handle mismatch from Orca terminal show refuses to close.
+  run_case bug-a-mismatch orca arm
+  [ "$(cat "$LAB/rc")" != 0 ] || fail 'mismatch drill must fail the handoff'
+  [ ! -e "$LAB/state/closed-handles" ] || fail "mismatch drill must refuse to close: $(cat "$LAB/state/closed-handles")"
+  assert_contains "$(cat "$LAB/launch.out")" 'returned a different handle' 'mismatch refusal is logged'
+  pass 'DRILL bug_a mismatch: cleanup refuses when terminal show returns a different handle'
+
+  # Fail-closed verification: when terminal show errors (non-stale), cleanup
+  # refuses to blindly close and records verify_failed for Stop-gate surfacing.
+  run_case bug-a-verify-fail orca arm
+  [ "$(cat "$LAB/rc")" != 0 ] || fail 'verify-fail drill must fail the handoff'
+  [ ! -e "$LAB/state/closed-handles" ] || fail "verify-fail drill must not blindly close unverified handles: $(cat "$LAB/state/closed-handles")"
+  cleanup_rec=$(cat "$LAB/state/.handoff-cleanup-failed" 2>/dev/null) || fail 'verify-fail drill must record .handoff-cleanup-failed'
+  assert_contains "$cleanup_rec" 'reason=verify_failed' 'verify-fail drill records reason=verify_failed'
+  pass 'DRILL bug_a verify-fail: fails closed without calling terminal close and records verify_failed'
+
+  # Leading-hyphen option injection in handle is rejected before any Orca call.
+  run_case bug-a-leading-hyphen orca arm
+  [ "$(cat "$LAB/rc")" != 0 ] || fail 'leading-hyphen drill must fail the handoff'
+  [ ! -e "$LAB/state/closed-handles" ] || fail "leading-hyphen drill must never pass --force to terminal close: $(cat "$LAB/state/closed-handles")"
+  [ ! -e "$LAB/state/.handoff-cleanup-failed" ] || fail 'leading-hyphen drill must reject invalid handle'
+  pass 'DRILL bug_a leading-hyphen: rejects flag-shaped handle tokens before any Orca call'
 }
 
 if [ "${1:-}" = --bug-a-only ]; then

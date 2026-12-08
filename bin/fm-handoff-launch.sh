@@ -434,19 +434,22 @@ record_failed_cleanup_handle() { # <handle> <reason>
 
 # Close only the specific unacknowledged Orca terminal handle created by THIS
 # attempt, only while holding .lock.acquire with state/.lock still on PRED_PID.
-# Never closes the lock owner's terminal, another worktree's terminal, or any
-# terminal hosting PRED_PID. Degrades gracefully on close failure.
+# Fails closed: requires Orca terminal show + diagnostics memory to confirm the
+# handle belongs to this local worktree and does not host PRED_PID or this
+# launcher before closing. Degrades gracefully on verify or close failure.
 cleanup_failed_successor() { # <handle>
-  local handle=$1 lock_terminal self_handle show_out show_state wtpath host pty wt_phys home_phys mem_out root_pid close_rc close_out
+  local handle=$1 lock_terminal='' self_handle show_rc show_out show_state wtpath host pty wt_phys home_phys mem_rc mem_out mem_pids root_pid close_rc close_out
   [ "$BACKEND" = orca ] || return 0
   case "$handle" in
-    ''|none|unknown|*[!A-Za-z0-9_.:%-]*) return 0 ;;
+    ''|-*|none|unknown|*[!A-Za-z0-9_.:%-]*) return 0 ;;
   esac
   if [ "$HANDOFF_COMPLETE" -ne 0 ] || [ "$CLAIM_HELD" != 1 ] \
     || [ "$(cat "$STATE/.lock" 2>/dev/null)" != "$PRED_PID" ]; then
     return 0
   fi
-  lock_terminal=$(sed -n 's/^terminal=//p' "$STATE/.lock-session" 2>/dev/null)
+  if [ -f "$STATE/.lock-session" ] && [ ! -L "$STATE/.lock-session" ]; then
+    lock_terminal=$(sed -n 's/^terminal=//p' "$STATE/.lock-session" 2>/dev/null)
+  fi
   self_handle=$(fm_handoff_endpoint_handle 2>/dev/null) || self_handle=
   if { [ -n "${PRED_TERMINAL:-}" ] && [ "$handle" = "$PRED_TERMINAL" ]; } \
     || { [ -n "$lock_terminal" ] && [ "$handle" = "$lock_terminal" ]; } \
@@ -455,49 +458,80 @@ cleanup_failed_successor() { # <handle>
     printf 'warning: refusing to close failed successor handle %s because it matches the lock owner terminal\n' "$handle" >&2
     return 0
   fi
-  show_out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 3 "${BACKEND_EXEC[@]}" orca terminal show --terminal "$handle" --json 2>/dev/null) || show_out=
-  if [ -n "$show_out" ]; then
-    if printf '%s' "$show_out" | jq -e '.ok == false and ((.error.code // "") == "terminal_handle_stale" or (.error.code // "") == "selector_not_found")' >/dev/null 2>&1; then
-      return 0
-    fi
-    show_state=$(printf '%s' "$show_out" | jq -er --arg h "$handle" '
-      select(.ok != false) | (.result.terminal // .terminal // .) |
-      select(type == "object" and .handle == $h) |
-      if .connected == false and .writable == false then "closed" else "open" end' 2>/dev/null) || show_state=
-    if [ "$show_state" = closed ]; then
-      return 0
-    fi
-    if [ "$show_state" = open ]; then
-      wtpath=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .worktreePath // ""' 2>/dev/null) || wtpath=
-      host=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .executionHostId // ""' 2>/dev/null) || host=
-      pty=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .ptyId // ""' 2>/dev/null) || pty=
-      if [ -n "$wtpath" ]; then
-        wt_phys=$(CDPATH='' cd -P -- "$wtpath" 2>/dev/null && pwd -P) || wt_phys=
-        home_phys=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || home_phys=
-        if [ -n "$wt_phys" ] && [ -n "$home_phys" ] && [ "$wt_phys" != "$home_phys" ]; then
-          printf 'warning: refusing to close failed successor handle %s because it belongs to another worktree\n' "$handle" >&2
-          return 0
-        fi
-      fi
-      if [ -n "$pty" ] && { [ -z "$host" ] || [ "$host" = local ]; }; then
-        mem_out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 3 "${BACKEND_EXEC[@]}" orca diagnostics memory --json 2>/dev/null) || mem_out=
-        if [ -n "$mem_out" ]; then
-          root_pid=$(printf '%s' "$mem_out" | jq -er --arg pty "$pty" '
-            select(.ok != false) | [(.result.worktrees // [])[]?.sessions[]? | select(.sessionId == $pty) | .pid] |
-            if length == 1 then .[0] else empty end' 2>/dev/null) || root_pid=
-          case "$root_pid" in
-            ''|0|1|*[!0-9]*) ;;
-            *)
-              if pred_descends_from "$PRED_PID" "$root_pid"; then
-                printf 'warning: refusing to close failed successor handle %s because it hosts the lock owner process\n' "$handle" >&2
-                return 0
-              fi
-              ;;
-          esac
-        fi
-      fi
-    fi
+  show_rc=0
+  show_out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 3 "${BACKEND_EXEC[@]}" orca terminal show --terminal "$handle" --json 2>/dev/null) || show_rc=$?
+  if [ -n "$show_out" ] \
+    && printf '%s' "$show_out" | jq -e '.ok == false and ((.error.code // "") == "terminal_handle_stale" or (.error.code // "") == "selector_not_found")' >/dev/null 2>&1; then
+    return 0
   fi
+  if [ "$show_rc" -ne 0 ] || [ -z "$show_out" ]; then
+    record_failed_cleanup_handle "$handle" verify_failed
+    printf 'warning: cannot verify unacknowledged successor terminal %s before close (show_rc=%s); leaving it open for manual close\n' "$handle" "$show_rc" >&2
+    return 1
+  fi
+  show_state=$(printf '%s' "$show_out" | jq -er --arg h "$handle" '
+    select(.ok != false) | (.result.terminal // .terminal // .) |
+    select(type == "object") |
+    if .handle != $h then "mismatch"
+    elif .connected == false and .writable == false then "closed"
+    else "open" end' 2>/dev/null) || show_state=
+  case "$show_state" in
+    closed) return 0 ;;
+    mismatch)
+      printf 'warning: refusing to close failed successor handle %s because Orca terminal show returned a different handle\n' "$handle" >&2
+      return 0
+      ;;
+    open) ;;
+    *)
+      record_failed_cleanup_handle "$handle" verify_failed
+      printf 'warning: cannot verify unacknowledged successor terminal %s state before close; leaving it open for manual close\n' "$handle" >&2
+      return 1
+      ;;
+  esac
+  wtpath=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .worktreePath // ""' 2>/dev/null) || wtpath=
+  host=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .executionHostId // ""' 2>/dev/null) || host=
+  pty=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .ptyId // ""' 2>/dev/null) || pty=
+  if [ -n "$host" ] && [ "$host" != local ]; then
+    printf 'warning: refusing to close failed successor handle %s because it is on a non-local execution host (%s)\n' "$handle" "$host" >&2
+    return 0
+  fi
+  wt_phys=''
+  home_phys=''
+  if [ -n "$wtpath" ]; then
+    wt_phys=$(CDPATH='' cd -P -- "$wtpath" 2>/dev/null && pwd -P) || wt_phys=
+  fi
+  home_phys=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || home_phys=
+  if [ -z "$wt_phys" ] || [ -z "$home_phys" ]; then
+    record_failed_cleanup_handle "$handle" verify_failed
+    printf 'warning: cannot verify worktree for unacknowledged successor terminal %s before close; leaving it open for manual close\n' "$handle" >&2
+    return 1
+  fi
+  if [ "$wt_phys" != "$home_phys" ]; then
+    printf 'warning: refusing to close failed successor handle %s because it belongs to another worktree\n' "$handle" >&2
+    return 0
+  fi
+  if [ -z "$pty" ]; then
+    record_failed_cleanup_handle "$handle" verify_failed
+    printf 'warning: cannot verify pty session for unacknowledged successor terminal %s before close; leaving it open for manual close\n' "$handle" >&2
+    return 1
+  fi
+  mem_rc=0
+  mem_out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 3 "${BACKEND_EXEC[@]}" orca diagnostics memory --json 2>/dev/null) || mem_rc=$?
+  if [ "$mem_rc" -ne 0 ] || [ -z "$mem_out" ] \
+    || ! printf '%s' "$mem_out" | jq -e 'type == "object" and .ok != false' >/dev/null 2>&1; then
+    record_failed_cleanup_handle "$handle" verify_failed
+    printf 'warning: cannot verify process ownership for unacknowledged successor terminal %s before close (mem_rc=%s); leaving it open for manual close\n' "$handle" "$mem_rc" >&2
+    return 1
+  fi
+  mem_pids=$(printf '%s' "$mem_out" | jq -r --arg pty "$pty" '
+    [(.result.worktrees // [])[]?.sessions[]? | select(.sessionId == $pty) | .pid | select(type == "number")] | .[]' 2>/dev/null) || mem_pids=
+  for root_pid in $mem_pids; do
+    case "$root_pid" in ''|0|1|*[!0-9]*) continue ;; esac
+    if pred_descends_from "$PRED_PID" "$root_pid" || pred_descends_from "$$" "$root_pid"; then
+      printf 'warning: refusing to close failed successor handle %s because it hosts the lock owner process\n' "$handle" >&2
+      return 0
+    fi
+  done
   close_rc=0
   close_out=$(fm_orca_cli_mutation fm_run_timed 5 "${BACKEND_EXEC[@]}" orca terminal close --terminal "$handle" --json 2>/dev/null) || close_rc=$?
   if [ -n "$close_out" ] && printf '%s' "$close_out" | jq -e '.ok == false and ((.error.code // "") == "terminal_handle_stale" or (.error.code // "") == "selector_not_found")' >/dev/null 2>&1; then
@@ -570,7 +604,7 @@ for attempt in 1 2; do
           --surface terminal ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} --prompt "$PROMPT" --json > "$STATE/.handoff-launch-result" 2>&1 || launch_rc=$?
         ATTEMPT_SPAWNED_HANDLE=$(jq -er 'select(.ok != false) | (.result.launch // .result // .).outcome |
           select(.kind == "terminal") | (.handle // .terminal.handle) |
-          select(type == "string" and test("^[A-Za-z0-9_.:%-]+$"))' "$STATE/.handoff-launch-result" 2>/dev/null) || ATTEMPT_SPAWNED_HANDLE=
+          select(type == "string" and test("^[A-Za-z0-9_.:%][A-Za-z0-9_.:%-]*$"))' "$STATE/.handoff-launch-result" 2>/dev/null) || ATTEMPT_SPAWNED_HANDLE=
         if [ "$SUCC_HARNESS" = codex ]; then
           [ "$launch_rc" -eq 0 ] || fail_handoff launch_failed
           terminal=$ATTEMPT_SPAWNED_HANDLE
