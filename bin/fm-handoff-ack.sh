@@ -30,6 +30,7 @@ nonce=${1:-}
 # same process.
 reject() {
   local rpid rident
+  # shellcheck disable=SC2119 # Intentional 0-arg call: compute ancestry pids, do not pass reject's reason.
   rpid=$(fm_session_lock_anchor_pid 2>/dev/null | head -n 1) || rpid=0
   rident=$(fm_handoff_pid_ident "$rpid") || rident=''
   fm_handoff_event handoff_reject "$nonce" 0 "$rpid" "$(fm_handoff_endpoint_handle || true)" "$1" "$rident"
