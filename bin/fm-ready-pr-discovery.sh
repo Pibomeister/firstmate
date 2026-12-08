@@ -232,7 +232,7 @@ ci_log_state() {  # <clone> <run-id>
   if [ -n "${RPR_PRELOAD_DIR:-}" ] \
     && [ -f "$RPR_PRELOAD_DIR/run.$2.ci_log.ok" ] \
     && [ -f "$RPR_PRELOAD_DIR/run.$2.meta" ] \
-    && [ "$(< "$RPR_PRELOAD_DIR/run.$2.meta")" = "${1}\t$(fm_nm_state_db "$1")" ]; then
+    && [ "$(< "$RPR_PRELOAD_DIR/run.$2.meta")" = "${1}	$(fm_nm_state_db "$1")" ]; then
     log=$(< "$RPR_PRELOAD_DIR/run.$2.ci_log")
   else
     log=$(fm_nm_run_checked "$1" "$NM_TIMEOUT" axi logs --step ci --run "$2" --full 2>/dev/null) || log=''
