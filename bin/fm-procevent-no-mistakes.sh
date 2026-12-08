@@ -95,11 +95,22 @@ arm() {
   printf 'armed: %s\n' "$id"
 }
 
-# Only the status fields the refusal capture may carry: no free text, so a
-# status payload (or anything on its stderr, which the checked read drops)
-# cannot leak an intent, secret, or unrelated branch payload into the wake.
+# Only the status fields the refusal capture may carry, each cut to its
+# first value token (step rows to their first four columns): no free text,
+# so a status payload (or anything on its stderr, which the checked read
+# drops) cannot leak an intent, secret, or unrelated branch payload.
 refusal_status_summary() {  # <axi-status>
-  printf '%s\n' "$1" | grep -E '^(run:|gate:|outcome:|current_branch:|runs_on_current_branch:|  (id|branch|status|head|step):|    [^ ,]+,(completed|running|pending|failed|skipped),)' || true
+  printf '%s\n' "$1" | awk '
+    /^(run:|gate:)$/ { print; next }
+    /^(outcome:|current_branch:|runs_on_current_branch:)/ {
+      label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^[^:]*:[ \t]*/, "", rest)
+      split(rest, tok, /[ \t]+/); print label " " tok[1]; next }
+    /^  (id|branch|status|head|step):/ {
+      label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^  [^:]*:[ \t]*/, "", rest)
+      split(rest, tok, /[ \t]+/); print label " " tok[1]; next }
+    /^    [^ ,]+,(completed|running|pending|failed|skipped),/ {
+      n = split($0, col, ","); printf "%s,%s,%s,%s\n", col[1], col[2], col[3], col[4]; next }
+  '
 }
 
 # The ci monitor's green or no-checks verdict for the run in `axi status`
@@ -161,7 +172,10 @@ listen() {
       else
         status="status-read: failed (exit $status_rc)"
       fi
-      out=$(printf '%s\nlocal-checkout: branch=%s head=%s\n%s%s' "$out" \
+      # Only the refusal line itself is captured from the attach output;
+      # its other stdout/stderr diagnostics never reach the wake.
+      out=$(printf '%s\nlocal-checkout: branch=%s head=%s\n%s%s' \
+        'error: "--intent or --intent-file is required to start a run"' \
         "${branch:-none}" "${head:-unknown}" "$ci" "$status")
     fi
     printf 'attachment-exit: %s\n%s\n' "$rc" "$out"
