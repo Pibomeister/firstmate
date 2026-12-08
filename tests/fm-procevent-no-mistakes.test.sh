@@ -381,7 +381,7 @@ read_only_calls
 pass 'refused attach stops waiting when the ambient daemon is down, even though the resolved daemon is up'
 
 prepare_refused refused-filtered-capture
-{ status_running pending | sed 's|fm/task|fm/other|'; printf '  intent: "SECRET_GOAL_TEXT"\nnote: hunter2-secret\n  head: "deadbeef" SECRET_TAIL_TEXT\n    ci,completed,0,0,SECRET_ROW_TEXT\n    ci,completed,SECRET_COL_TEXT,0\n    review,completed,0,0 SECRET_DUR_TEXT\n'; } > "$HOME_FIXTURE/status"
+{ status_running pending | sed 's|fm/task|fm/other|'; printf '  intent: "SECRET_GOAL_TEXT"\nnote: hunter2-secret\n  head: "deadbeef" SECRET_TAIL_TEXT\n    ci,completed,0,0,SECRET_ROW_TEXT\n    ci,completed,SECRET_COL_TEXT,0\n    review,completed,0,0 SECRET_DUR_TEXT\n    secret-step,completed,123,0\noutcome: SECRET_OUTCOME trailing\n  head: SECRET_HEAD trailing\n'; } > "$HOME_FIXTURE/status"
 : > "$HOME_FIXTURE/status-stderr"
 : > "$HOME_FIXTURE/attach-extra"
 arm_refused
@@ -395,6 +395,9 @@ if grep -F 'SECRET_TAIL_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture l
 if grep -F 'SECRET_ROW_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked a trailing step-row column'; fi
 if grep -F 'SECRET_COL_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked a non-numeric step-row column'; fi
 if grep -F 'SECRET_DUR_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked text in a step-row duration'; fi
+if grep -F 'secret-step' "$RESULT" >/dev/null; then fail 'refusal capture kept an unknown step name'; fi
+if grep -F 'SECRET_OUTCOME' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-enum outcome value'; fi
+if grep -F 'SECRET_HEAD' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-hex head value'; fi
 if grep -F 'SECRET_ATTACH_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked attach diagnostics beyond the refusal line'; fi
 read_only_calls
 pass 'refusal capture carries only allowlisted status fields, never intent, free text, or stderr'

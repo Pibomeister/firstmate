@@ -101,16 +101,30 @@ arm() {
 # drops) cannot leak an intent, secret, or unrelated branch payload.
 refusal_status_summary() {  # <axi-status>
   printf '%s\n' "$1" | awk '
+    function value_ok(key, tok) {
+      if (key == "head") { gsub(/"/, "", tok); return tok ~ /^[0-9a-f]{7,64}$/ }
+      if (key == "status" || key == "step-status") return tok ~ /^(running|completed|pending|failed|cancelled|fixing|skipped)$/
+      if (key == "step") return tok ~ /^(intent|rebase|review|test|document|lint|push|pr|ci|fix)$/
+      if (key == "outcome") return tok ~ /^(passed|failed|checks-passed|passed-with-override|passed-with-skips|cancelled)$/
+      if (key == "runs_on_current_branch") return tok ~ /^[0-9]+$/
+      if (key == "branch" || key == "current_branch") return tok ~ /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/
+      if (key == "id") return tok ~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+      return 0
+    }
     /^(run:|gate:)$/ { print; next }
     /^(outcome:|current_branch:|runs_on_current_branch:)/ {
       label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^[^:]*:[ \t]*/, "", rest)
-      split(rest, tok, /[ \t]+/); print label " " tok[1]; next }
+      split(rest, tok, /[ \t]+/); key = label; sub(/:/, "", key)
+      if (value_ok(key, tok[1])) print label " " tok[1]
+      next }
     /^  (id|branch|status|head|step):/ {
       label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^  [^:]*:[ \t]*/, "", rest)
-      split(rest, tok, /[ \t]+/); print label " " tok[1]; next }
+      split(rest, tok, /[ \t]+/); key = label; gsub(/[ :]/, "", key)
+      if (value_ok(key, tok[1])) print label " " tok[1]
+      next }
     /^    [^ ,]+,(completed|running|pending|failed|skipped),/ {
-      n = split($0, col, ",")
-      if (col[1] ~ /^    [a-z0-9-]+$/ && col[3] ~ /^[0-9]+$/ && col[4] ~ /^[0-9]+$/)
+      n = split($0, col, ","); name = col[1]; gsub(/[ \t]/, "", name)
+      if (value_ok("step", name) && col[3] ~ /^[0-9]+$/ && col[4] ~ /^[0-9]+$/)
         printf "%s,%s,%s,%s\n", col[1], col[2], col[3], col[4]
       next }
   '
