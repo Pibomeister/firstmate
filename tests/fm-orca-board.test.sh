@@ -409,6 +409,8 @@ ALLOW_ORCA=1 refused "item show returns a different uid for the number" "uid, nu
 FOREIGN=$(variant foreignowner)
 show_page "$(jq -c '.owner.botId = "someone-else"' <<<"$ITEM21")" "$EV_SHORT" null > "$FOREIGN/show.21.first.json"
 ALLOW_ORCA=1 refused "item show returns another bot's item" "uid, number or owner mismatch" "$FOREIGN" plan --bot "Test Bot" --policy "$P_TWO"
+show_page "$(jq -c '.owner.name = "Another Bot"' <<<"$ITEM21")" "$EV_SHORT" null > "$FOREIGN/show.21.first.json"
+ALLOW_ORCA=1 refused "item show returns another bot name" "uid, number or owner mismatch" "$FOREIGN" plan --bot "Test Bot" --policy "$P_TWO"
 ODD=$(variant odduid)
 list_page "[$ITEM13,$(jq -c '.uid = "u 21 status=done"' <<<"$ITEM21")]" null > "$ODD/list.first.json"
 ALLOW_ORCA=1 refused "a uid that could forge a label" "malformed item list" "$ODD" plan --bot "Test Bot" --policy "$P_FULL"
@@ -428,6 +430,11 @@ for version in -1 61.5; do
   ALLOW_ORCA=1 refused "version $version" "malformed item or event page" "$BADVER" plan --bot "Test Bot" --policy "$P_TWO"
 done
 pass "a shared item number selects exactly one uid, and a uid or owner mismatch fails the run"
+
+show_page "$(jq -c 'del(.lastEventId)' <<<"$ITEM21")" "$EV_SHORT" null > "$BADVER/show.21.first.json"
+ALLOW_ORCA=1 refused "missing last event marker" "malformed item or event page" "$BADVER" plan --bot "Test Bot" --policy "$P_TWO"
+show_page "$(jq -c 'del(.status)' <<<"$ITEM21")" "$EV_SHORT" null > "$BADVER/show.21.first.json"
+ALLOW_ORCA=1 refused "missing item status" "malformed item or event page" "$BADVER" plan --bot "Test Bot" --policy "$P_TWO"
 
 # --- AC-10: repeatable output ------------------------------------------------------------
 preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW" > "$TMP_ROOT/run-a.out" || fail "first repeat run failed"

@@ -255,7 +255,9 @@ while read -r number uid; do
       orca_page "$TMP/page.json" bot item show "$number" --json --after "$cursor"
     fi
     jq -e --arg uid "$uid" --argjson n "$number" --argjson p "$policy_json" '
-      .result.item.uid == $uid and .result.item.number == $n and .result.item.owner.botId == $p.bot_id
+      .result.item.uid == $uid and .result.item.number == $n and .result.item.owner.botId == $p.bot_id and .result.item.owner.name == $p.bot
+      and (.result.item.status as $status | ["needs_you", "in_progress", "waiting", "planned", "done", "canceled"] | index($status) != null)
+      and (.result.item.lastEventId | type) == "string" and (.result.item.lastEventId | length) > 0
       and (.result.item.version | type) == "number" and .result.item.version >= 0
       and .result.item.version == (.result.item.version | floor)
       and (.result.events | type) == "array"
@@ -270,7 +272,7 @@ while read -r number uid; do
   # A history that does not reach the item's own last event is a partial read.
   jq -cs --slurpfile first "$TMP/first.json" '
     $first[0].result.item as $item
-    | if $item.lastEventId == null or (map(.id) | index($item.lastEventId) != null)
+    | if (map(.id) | index($item.lastEventId) != null)
       then {item: $item, events: .} else error("incomplete") end' \
     "$TMP/events.ndjson" >> "$TMP/docs.ndjson" 2>/dev/null \
     || die "an item's event history is incomplete; nothing is printed"
