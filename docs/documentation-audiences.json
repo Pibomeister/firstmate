@@ -654,6 +654,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/rfc/captain-session-replay.md",
+      "audience": "maintainer-architecture"
+    },
+    {
       "path": "docs/rsi/loop-1-readings-2026-11-27.md",
       "audience": "maintainer-verification"
     },

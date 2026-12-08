@@ -5966,16 +5966,62 @@ fleet_heartbeat_publish_detached() {
   FLEET_HEARTBEAT_TICKER_PID=$!
 }
 
-# Durable captain orders (bin/fm-order.sh owns the contract): re-deliver or
-# escalate an order still pending past its leash clock. Detached, because a
-# re-delivery may ring a terminal and an escalation may file an issue, and
-# throttled to once a minute while any order is pending.
+# Durable orders (bin/fm-order.sh owns the contract): re-deliver or escalate an
+# order still pending past its leash clock, and recover leased acked orders
+# whose lease has expired. Detached, because re-delivery may ring a terminal
+# and escalation may file an issue, and throttled to once a minute while any
+# pending order or leased acked work order exists.
 ORDER_SWEEP_PID=
 ORDER_SWEEP_STAMP="$STATE/.order-sweep"
 orders_pending() {
-  local f
-  for f in "${FM_DATA_OVERRIDE:-$FM_HOME/data}/orders/pending"/*.order; do
-    [ -f "$f" ] && return 0
+  local orders_dir="${FM_DATA_OVERRIDE:-$FM_HOME/data}/orders" f
+  [ -d "$orders_dir" ] && [ ! -L "$orders_dir" ] || return 1
+  [ -d "$orders_dir/pending" ] && [ ! -L "$orders_dir/pending" ] || return 1
+  for f in "$orders_dir/pending"/*.order; do
+    [ -f "$f" ] && [ ! -L "$f" ] && return 0
+  done
+  return 1
+}
+order_acked_lease_present() {  # <file>: true for non-hold leased work orders
+  local file=$1 line kind='' ack_at='' lease_secs=''
+  local seen_kind=0 seen_ack_at=0 seen_lease=0 lines=0
+  [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      lines=$((lines + 1))
+      [ "$lines" -le 32 ] || break
+      case "$line" in
+        --) break ;;
+        kind=*)
+          if [ "$seen_kind" -eq 0 ]; then
+            kind=${line#kind=}
+            seen_kind=1
+          fi
+          ;;
+        ack_at=*)
+          if [ "$seen_ack_at" -eq 0 ]; then
+            ack_at=${line#ack_at=}
+            seen_ack_at=1
+          fi
+          ;;
+        ack_lease_secs=*)
+          if [ "$seen_lease" -eq 0 ]; then
+            lease_secs=${line#ack_lease_secs=}
+            seen_lease=1
+          fi
+          ;;
+      esac
+    done < "$file"
+  } 2>/dev/null || return 1
+  [ "$kind" = order ] && [ -n "$ack_at" ] && [ -n "$lease_secs" ]
+}
+orders_sweep_needed() {
+  local orders_dir="${FM_DATA_OVERRIDE:-$FM_HOME/data}/orders" f
+  orders_pending && return 0
+  [ -d "$orders_dir" ] && [ ! -L "$orders_dir" ] || return 1
+  [ -d "$orders_dir/acked" ] && [ ! -L "$orders_dir/acked" ] || return 1
+  for f in "$orders_dir/acked"/*.order; do
+    order_acked_lease_present "$f" && return 0
   done
   return 1
 }
@@ -5988,7 +6034,7 @@ order_sweep_detached() {
     ORDER_SWEEP_PID=
   fi
   touch "$ORDER_SWEEP_STAMP" 2>/dev/null || true
-  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     "$SCRIPT_DIR/fm-order.sh" sweep </dev/null >/dev/null 2>&1 &
   ORDER_SWEEP_PID=$!
 }
@@ -6269,8 +6315,8 @@ while :; do
     load_relief_check_detached
   fi
 
-  # Durable captain orders: off (no pending order) costs one glob.
-  if orders_pending && [ "$(age_of "$ORDER_SWEEP_STAMP")" -ge 60 ]; then
+  # Durable orders: off (no pending or leased acked order) costs at most two globs.
+  if orders_sweep_needed && [ "$(age_of "$ORDER_SWEEP_STAMP")" -ge 60 ]; then
     order_sweep_detached
   fi
 

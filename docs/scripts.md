@@ -51,7 +51,6 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | [`fm-bug-bot-handoff.py`](../bin/fm-bug-bot-handoff.py) | Validate disabled bug-bot outbox records against a private config, prepare a sanitized brief, acknowledge dispatch or refusal, and steer claimed follow-ups; its header owns the operator contract |
 | `fm-captain-hold.sh`     | Hold tasks for the captain, record the captain's answers, gate investigation completion, and report record divergence between the status log and the backlog |
 | [`fm-park.sh`](../bin/fm-park.sh) | Record a firstmate-written declared wait for a worker that cannot declare its own; its header and help own usage and limits |
-| `fm-decision-hold.sh`    | One-release compatibility shim mapping the retired decision commands onto fm-captain-hold.sh |
 | `fm-brief.sh`            | Scaffold ship (explicit `--mode`, plus the project's registered `--forge` and `--pr`), scout, secondmate-charter, and Herdr-lab briefs, with Captain's intent and Firstmate spec subsections on ship/scout |
 | [`fm-dod-lib.sh`](../bin/fm-dod-lib.sh) | Own ship/scout worker role scope, ship definitions of done, the named-head reachability gate on ship `done:` acceptance, and the no-mistakes `--intent` contract |
 | `fm-brief-heading-lib.sh` | Single owner of reading a brief's sections, shared by the `--intent` contract, spawn and promotion validation, and `fm-dispatch-resolve.sh` |
@@ -114,7 +113,6 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-forge-detect.sh`     | Propose a clone's forge binding from its origin remote for project-add intake, never recording it |
 | [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` project's local default branch to the approved recorded commit |
 | `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base, or with `--since` only the change after an already reviewed head |
-| `fm-marker-lib.sh`       | Compatibility entry point for the from-firstmate carrier owned by `fm-operational-input.sh` |
 | `fm-task-inbox-lib.sh`   | Single owner of durable steering-inbox records, acknowledgement, doorbells, and the delivery-attempt ladder |
 | `fm-pending-reply-lib.sh` | Parent-owned secondmate pending-reply expectations, recovery, and keyed escalation lifecycle |
 | `fm-secondmate-report.sh` | Optional helper that resolves the parent channel itself and appends a correlated status or document-pointer report |
@@ -281,6 +279,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-dispatch-log.sh`     | Append-only captain-goal intake and provider-switch ledger; mark late resolutions and list open goals and goals past the 15-minute dispatch SLA |
 | `fm-ledger.sh`           | The mission ledger over the backlog: file approved work, print the plan and next ready item, claim items for opt-in self-service dispatch, safely release abandoned claims, write handoffs, and check ready depth at 17:00 and 23:00 |
 | [`fm-reset-audit.sh`](../bin/fm-reset-audit.sh) | Snapshot local durable open work and compare continuity across compaction or handoff, accounting for recorded completions and logging bounded PASS or FAIL results; its lifecycle commands run that audit once for each written handoff and each compaction on a harness with a tracked session-open source, from the handoff writer, the handoff launcher, session start, and an armed watcher check |
+| `fm-state-verify.sh`     | Read-only boundary invariant verifier across session locks, orders, dispatch log, task metadata, wake queue/ledger disjointness, and merge-gate config |
 | [`fm-claims.sh`](../bin/fm-claims.sh) | Check the claims in a task's status log against git, the forge, no-mistakes, AgentKit, and the terminal, record each verdict in its claim ledger, and reopen a task whose claim is refuted ([contract](claim-ledger.md)) |
 | `fm-claims-lib.sh`       | Shared words of the refuted-claim blocker, used by the claim verifier and `fm-send --resolve-key` |
 | `fm-mail.sh`             | General-purpose mail plane: read unseen IMAP mail, send one SMTP message, or surface new mail as a `check` wake via `poll` (configuration in the home's gitignored `.env`) |
