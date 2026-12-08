@@ -42,6 +42,8 @@
 #
 # Only an Orca terminal (term_*) is ended, and only when all of these hold:
 #   - the lock owner's own terminal is known, so the first rule can be checked,
+#   - the live session lock pid in state/.lock is readable, non-symlink, numeric
+#     (> 1), and distinct from the refused successor pid,
 #   - Orca describes the terminal as connected (orca terminal show),
 #   - a bounded read of the terminal's last lines contains the attempt's nonce
 #     (the launch prompt and the refused acknowledgement both print it),
@@ -52,7 +54,11 @@
 #     reject recorded (ident=: start time plus full command line), so a pid
 #     reused by another process proves nothing; a nonce on screen alone never
 #     proves it, since a reused terminal can still show it,
-#   - the claim and lock guards above still hold just before the close.
+#   - under the claim lock (state/.lock.acquire), immediately before saving the
+#     screen and closing, all guards still hold and a fresh process-tree and
+#     identity check proves neither the live state/.lock owner pid nor this
+#     reconciler pid is in the terminal's tree, and the refused successor pid
+#     is still in that tree with its recorded identity.
 # The read is saved first under data/handoff-late/<nonce>.txt (owner-only, the
 # newest LATE_KEEP files are kept). After the close Orca is asked again: the
 # terminal is retired only when Orca then describes it as closed, or no
@@ -160,6 +166,19 @@ owner_terminal() {
   [ -f "$STATE/.lock-session" ] && [ ! -L "$STATE/.lock-session" ] || return 1
   value=$(sed -n 's/^terminal=//p' "$STATE/.lock-session" | head -n 1)
   handle_valid "$value" || return 1
+  printf '%s' "$value"
+}
+
+owner_lock_pid() {
+  local value='' extra=''
+  [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] && [ -r "$STATE/.lock" ] || return 1
+  {
+    IFS= read -r value || [ -n "$value" ]
+    if IFS= read -r extra || [ -n "$extra" ]; then
+      return 1
+    fi
+  } < "$STATE/.lock" 2>/dev/null || return 1
+  case "$value" in '' | *[!0-9]* | 0* | 1) return 1 ;; esac
   printf '%s' "$value"
 }
 
@@ -289,18 +308,12 @@ read_names_nonce() {  # <file> <nonce>
   tr -cd 'a-f0-9' < "$1" | grep -Fq -- "$2"
 }
 
-# successor_proven <handle> <pid> <ident>: 0 when <pid>, the harness pid the
-# refused successor recorded with its reject, is live inside the process tree
-# Orca's process sweep roots at <handle>'s pty session and still has <ident>,
-# the identity digest recorded with it. 1 when that is read and disproven: no
-# pid or identity was recorded, the sweep lists no such session, the pid lies
-# outside its tree, or the pid now belongs to another process. 2 when Orca or
-# the process table cannot be read, or the sweep names the session
-# ambiguously, so a later run tries again.
-successor_proven() {
-  local handle=$1 pid=$2 ident=${3:-} out pty root now_ident
-  case "$pid" in '' | *[!0-9]* | 0 | 1) return 1 ;; esac
-  case "$ident" in '' | *[!0-9a-f]*) return 1 ;; esac
+# terminal_process_tree_pids <handle>: prints one live pid per line for the
+# process tree rooted at <handle>'s Orca pty session. Returns 1 when Orca's
+# sweep is readable and lists no such session; returns 2 when Orca or the
+# process table cannot be read or names the session ambiguously.
+terminal_process_tree_pids() {
+  local handle=$1 out pty root
   out=$(fm_run_timed "$CALL_SECS" orca terminal show --terminal "$handle" --json 2>/dev/null) || true
   pty=$(printf '%s' "$out" | jq -er --arg h "$handle" \
     'select(.result.terminal.handle == $h) | .result.terminal.ptyId | strings | select(. != "")' 2>/dev/null) || return 2
@@ -314,7 +327,24 @@ successor_proven() {
   [ "$root" != none ] || return 1
   fm_backend_source orca || return 2
   out=$(fm_backend_orca_process_tree "$root") || return 2
-  printf '%s\n' "$out" | cut -f 1 | grep -Fxq -- "$pid" || return 1
+  printf '%s\n' "$out" | cut -f 1
+}
+
+# successor_proven <handle> <pid> <ident>: 0 when <pid>, the harness pid the
+# refused successor recorded with its reject, is live inside the process tree
+# Orca's process sweep roots at <handle>'s pty session and still has <ident>,
+# the identity digest recorded with it. 1 when that is read and disproven: no
+# pid or identity was recorded, the sweep lists no such session, the pid lies
+# outside its tree, or the pid now belongs to another process. 2 when Orca or
+# the process table cannot be read, or the sweep names the session
+# ambiguously, so a later run tries again.
+successor_proven() {
+  local handle=$1 pid=$2 ident=${3:-} tree_pids now_ident rc=0
+  case "$pid" in '' | *[!0-9]* | 0 | 1) return 1 ;; esac
+  case "$ident" in '' | *[!0-9a-f]*) return 1 ;; esac
+  tree_pids=$(terminal_process_tree_pids "$handle") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  printf '%s\n' "$tree_pids" | grep -Fxq -- "$pid" || return 1
   now_ident=$(fm_handoff_pid_ident "$pid") || return 2
   [ "$now_ident" = "$ident" ] || return 1
   return 0
@@ -329,13 +359,41 @@ prune_saved() {
   done
 }
 
-# close_if_still_late <handle> <read> <saved>: the last look, the saved screen
-# and the close. The caller holds the claim lock, so the owner cannot change
-# while this runs. Returns 75 without closing when a guard no longer allows it.
+# close_if_still_late <handle> <read> <saved> <pid> <ident>: the last look,
+# the saved screen and the close. The caller holds the claim lock, so the
+# owner cannot change while this runs. Re-verifies state/.lock, state/.lock-session,
+# and the live Orca process tree + successor identity under the claim lock
+# before saving the screen or closing. Returns 75 without closing when any
+# guard refuses or cannot be verified.
 close_if_still_late() {
-  local handle=$1 read=$2 saved=$3
-  if handoff_pending || protected_reason "$handle" >/dev/null || ! owner_terminal >/dev/null \
-    || ! mkdir -p "$LATE_DIR" || ! mv -f -- "$read" "$saved"; then
+  local handle=$1 read=$2 saved=$3 pid=$4 ident=$5 lock_pid tree_pids now_ident
+  if handoff_pending || protected_reason "$handle" >/dev/null || ! owner_terminal >/dev/null; then
+    rm -f "$read"
+    return 75
+  fi
+  if ! lock_pid=$(owner_lock_pid) || [ "$pid" = "$lock_pid" ] || [ "$pid" = "$$" ]; then
+    rm -f "$read"
+    return 75
+  fi
+  if ! tree_pids=$(terminal_process_tree_pids "$handle"); then
+    rm -f "$read"
+    return 75
+  fi
+  # Refuse if the live lock owner pid or this reconciler pid is in the tree.
+  if printf '%s\n' "$tree_pids" | grep -Fxq -e "$lock_pid" -e "$$"; then
+    rm -f "$read"
+    return 75
+  fi
+  # Refuse if the refused successor pid left the tree or its identity changed.
+  if ! printf '%s\n' "$tree_pids" | grep -Fxq -- "$pid"; then
+    rm -f "$read"
+    return 75
+  fi
+  if ! now_ident=$(fm_handoff_pid_ident "$pid") || [ "$now_ident" != "$ident" ]; then
+    rm -f "$read"
+    return 75
+  fi
+  if ! mkdir -p "$LATE_DIR" || ! mv -f -- "$read" "$saved"; then
     rm -f "$read"
     return 75
   fi
@@ -408,7 +466,7 @@ reconcile_one() {
     rm -f "$read"
     return 75
   fi
-  close_if_still_late "$handle" "$read" "$saved"
+  close_if_still_late "$handle" "$read" "$saved" "$pid" "$ident"
   rc=$?
   fm_lock_release "$CLAIM_LOCK"
   [ "$rc" = 0 ] || return "$rc"

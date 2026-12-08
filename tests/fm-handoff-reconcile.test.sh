@@ -45,6 +45,10 @@ if [ "${1:-} ${2:-}" = "diagnostics memory" ]; then
     h=${f##*/}; h=${h%.session}
     jq -n --arg s "pty-$h" --argjson pid "$(cat "$f")" '{sessionId: $s, pid: $pid}'
   done | jq -s '{ok: true, result: {worktrees: [{sessions: .}]}}'
+  if [ -x "$FAKE_ORCA/after-first-sweep" ]; then
+    mv "$FAKE_ORCA/after-first-sweep" "$FAKE_ORCA/after-first-sweep.ran"
+    "$FAKE_ORCA/after-first-sweep.ran" >/dev/null 2>&1 || true
+  fi
   exit 0
 fi
 [ "${1:-}" = terminal ] || exit 91
@@ -591,6 +595,112 @@ test_bad_arguments_are_refused() {
   pass "bad arguments are refused and a home with nothing to reconcile is a quiet success"
 }
 
+test_refuses_close_when_lock_pid_is_in_terminal_tree_or_lock_unreadable() {
+  local pid child_pid
+  # (a) state/.lock holds the rejected successor's own pid while .lock-session is stale.
+  new_home lockpid-eq
+  pid=$(live term_late)
+  printf '%s\n' "$pid" > "$HOME_DIR/state/.lock"
+  event 300 handoff_started "$N1" term_owner awaiting_ack
+  event 50 handoff_reject "$N1" term_late missing_claim "$pid"
+  screen term_late "$N1"
+  apply >/dev/null || fail "apply failed for lock_pid == rejected pid"
+  assert_equals "" "$(closed)" "a terminal whose rejected pid owns state/.lock must never be closed"
+  assert_present "$FAKE_ORCA/term_late.screen" "the lock owner's terminal stays open when pid == lock_pid"
+  assert_absent "$HOME_DIR/data/handoff-late/$N1.txt" "no screen is saved when close is refused for lock_pid == pid"
+
+  # (b) state/.lock holds a distinct live owner pid inside term_late's process tree,
+  # while .lock-session still names term_owner.
+  new_home lockpid-tree
+  # shellcheck disable=SC2016 # expanded by the inner shell, not here
+  bash -c 'sleep 600 >/dev/null 2>&1 & echo "$!" > "$1"; wait' _ "$HOME_DIR/child.pid" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" >> "$LIVE_PIDS"
+  for _ in $(seq 1 50); do [ -s "$HOME_DIR/child.pid" ] && break; sleep 0.1; done
+  child_pid=$(cat "$HOME_DIR/child.pid")
+  printf '%s\n' "$child_pid" >> "$LIVE_PIDS"
+  printf '%s\n' "$pid" > "$FAKE_ORCA/term_late.session"
+  printf '%s\n' "$child_pid" > "$HOME_DIR/state/.lock"
+  event 300 handoff_started "$N1" term_owner awaiting_ack
+  event 50 handoff_reject "$N1" term_late missing_claim "$pid"
+  screen term_late "$N1"
+  apply >/dev/null || fail "apply failed for lock_pid in terminal process tree"
+  assert_equals "" "$(closed)" "a terminal whose process tree hosts state/.lock pid must never be closed"
+  assert_present "$FAKE_ORCA/term_late.screen" "the terminal hosting the lock owner child stays open"
+  assert_absent "$HOME_DIR/data/handoff-late/$N1.txt" "no screen is saved when close is refused for lock_pid in tree"
+
+  # (c) Missing, symlink, non-numeric, or <=1 state/.lock fails closed.
+  new_home lockpid-bad
+  pid=$(live term_late)
+  event 300 handoff_started "$N1" term_owner awaiting_ack
+  event 50 handoff_reject "$N1" term_late missing_claim "$pid"
+  screen term_late "$N1"
+  rm -f "$HOME_DIR/state/.lock"
+  apply >/dev/null || fail "apply failed for missing state/.lock"
+  assert_equals "" "$(closed)" "missing state/.lock must fail closed"
+  printf '1001\n' > "$HOME_DIR/state/.lock-target"
+  ln -s "$HOME_DIR/state/.lock-target" "$HOME_DIR/state/.lock"
+  apply >/dev/null || fail "apply failed for symlink state/.lock"
+  assert_equals "" "$(closed)" "symlink state/.lock must fail closed"
+  rm -f "$HOME_DIR/state/.lock"
+  printf '1\n' > "$HOME_DIR/state/.lock"
+  apply >/dev/null || fail "apply failed for pid=1 state/.lock"
+  assert_equals "" "$(closed)" "pid <= 1 in state/.lock must fail closed"
+  printf 'notapid\n' > "$HOME_DIR/state/.lock"
+  apply >/dev/null || fail "apply failed for non-numeric state/.lock"
+  assert_equals "" "$(closed)" "non-numeric state/.lock must fail closed"
+  pass "a terminal hosting the state/.lock pid or with an invalid state/.lock is never closed"
+}
+
+test_rechecks_process_tree_and_identity_under_claim_lock() {
+  local pid child_pid other_pid
+  # (a) Between pre-lock successor_proven and acquiring state/.lock.acquire,
+  # term_late's pty session moves to another process (rejected pid no longer in its tree).
+  new_home race-gone
+  pid=$(live term_late)
+  other_pid=$(spawn_live)
+  event 300 handoff_started "$N1" term_owner awaiting_ack
+  event 50 handoff_reject "$N1" term_late missing_claim "$pid"
+  screen term_late "$N1"
+  cat > "$FAKE_ORCA/after-first-sweep" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' '$other_pid' > "$FAKE_ORCA/term_late.session"
+EOF
+  chmod +x "$FAKE_ORCA/after-first-sweep"
+  apply >/dev/null || fail "apply failed for under-lock gone-pid race"
+  assert_present "$FAKE_ORCA/after-first-sweep.ran" "the race hook must have fired after the first sweep"
+  assert_equals "" "$(closed)" "a terminal whose refused successor vanished from its tree before claim-lock recheck must not be closed"
+  assert_present "$FAKE_ORCA/term_late.screen" "the terminal stays open when the successor left its tree before claim lock"
+  assert_absent "$HOME_DIR/data/handoff-late/$N1.txt" "no screen is saved when under-lock tree recheck refuses"
+
+  # (b) Between pre-lock successor_proven and acquiring state/.lock.acquire,
+  # a process inside term_late's tree becomes the live state/.lock owner while
+  # .lock-session still names term_owner.
+  new_home race-owner
+  # shellcheck disable=SC2016 # expanded by the inner shell, not here
+  bash -c 'sleep 600 >/dev/null 2>&1 & echo "$!" > "$1"; wait' _ "$HOME_DIR/child.pid" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" >> "$LIVE_PIDS"
+  for _ in $(seq 1 50); do [ -s "$HOME_DIR/child.pid" ] && break; sleep 0.1; done
+  child_pid=$(cat "$HOME_DIR/child.pid")
+  printf '%s\n' "$child_pid" >> "$LIVE_PIDS"
+  printf '%s\n' "$pid" > "$FAKE_ORCA/term_late.session"
+  event 300 handoff_started "$N1" term_owner awaiting_ack
+  event 50 handoff_reject "$N1" term_late missing_claim "$pid"
+  screen term_late "$N1"
+  cat > "$FAKE_ORCA/after-first-sweep" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' '$child_pid' > "$HOME_DIR/state/.lock"
+EOF
+  chmod +x "$FAKE_ORCA/after-first-sweep"
+  apply >/dev/null || fail "apply failed for under-lock owner-pid race"
+  assert_present "$FAKE_ORCA/after-first-sweep.ran" "the owner-race hook must have fired after the first sweep"
+  assert_equals "" "$(closed)" "a terminal whose tree acquired state/.lock before claim-lock recheck must not be closed"
+  assert_present "$FAKE_ORCA/term_late.screen" "the terminal stays open when its tree holds state/.lock under claim lock"
+  assert_absent "$HOME_DIR/data/handoff-late/$N1.txt" "no screen is saved when under-lock owner check refuses"
+  pass "under the claim lock, the reconciler re-verifies the process tree, identity, and lock owner before closing"
+}
+
 ARGS=()
 fm_test_run \
   test_retires_a_proven_late_successor_once \
@@ -599,6 +709,8 @@ fm_test_run \
   test_a_takeover_cannot_slip_in_before_the_close \
   test_a_claim_taken_during_the_read_stops_the_close \
   test_a_claim_lock_left_by_a_dead_sweep_does_not_stop_later_sweeps \
+  test_refuses_close_when_lock_pid_is_in_terminal_tree_or_lock_unreadable \
+  test_rechecks_process_tree_and_identity_under_claim_lock \
   test_unproven_and_foreign_terminals_are_left_and_reported_once \
   test_gone_and_unreachable_are_told_apart \
   test_a_close_cut_off_before_its_record_is_still_reported \
