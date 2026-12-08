@@ -8,10 +8,10 @@
 # data/projects.md, data/secondmates.md, data/captain.md,
 # data/captain-shared.md, data/learnings.md, then run
 # fm-lock.sh, fm-wake-drain.sh, then read data/backlog.md, every state/*.meta,
-# and every state/*.status. The digest now prints one line per live task and
+# and every state/*.status. The digest now prints one line per observed task and
 # points at bin/fm-crew-state.sh for full detail.
-# Every one of those reads is UNCONDITIONAL at every session start, so they
-# belong in a script, not in N agent turns.
+# These startup reads belong in a script, not in N agent turns; optional task
+# observations follow the RUNTIME BOUND contract below.
 #
 # COMPOSITION, NOT DUPLICATION: this script calls fm-lock.sh, fm-bootstrap.sh,
 # fm-wake-drain.sh, and fm-startup-network.sh as real subprocesses and prints
@@ -78,7 +78,7 @@
 #   5. read-once contract - the do-not-re-read contract covering every source
 #                       represented by the two digests below.
 #   6. fleet digest   - a compact data/backlog.md identity/metadata listing,
-#                       one line per live task (id, project, last recorded
+#                       one line per observed task (id, project, last recorded
 #                       state, recorded PR URL, age, and a bounded per-task
 #                       endpoint-liveness read folded into that same line),
 #                       one line per orphan status log, the away posture
@@ -87,11 +87,13 @@
 #                       stays on demand (bin/fm-crew-state.sh <id> for the
 #                       reconciled state; the raw state/<id>.meta and
 #                       state/<id>.status files for the records). The
-#                       per-task endpoint reads run serially, so with a
-#                       wedged backend the stage's ceiling is tasks x the
-#                       per-read bound (FM_SESSION_START_ENDPOINT_TIMEOUT,
-#                       default 10s) and can itself reach the digest's
-#                       runtime bound. It ends with the dispatch ledger's
+#                       optional task and orphan-status observation runs under
+#                       half the remaining startup budget, reserving the tail
+#                       for recovery/context. The per-read endpoint bound
+#                       (FM_SESSION_START_ENDPOINT_TIMEOUT, default 10s) stays
+#                       unchanged. Unfinished observations are disclosed as
+#                       deferred/unverified, never alive or dead by inference.
+#                       It ends with the dispatch ledger's
 #                       `overdue` lines, when any (bin/fm-dispatch-log.sh).
 #   7. network checks - the result of the deferred network stage started back at
 #                       step 1, harvested WITHOUT waiting for it.
@@ -192,7 +194,8 @@
 #   - An in-flight row is listed once: one the held group already lists, or a
 #     plain one (no hold, no blocked_by) whose state/<id>.meta exists, is left
 #     out of the in-flight group, and its id is named in a disclosure line,
-#     because the held group or Work under way prints it.
+#     because the held group prints it or Work under way observes it subject
+#     to the RUNTIME BOUND contract below.
 #   - Only the plain queued (dispatchable-now) listing is bounded, by
 #     FM_SESSION_START_QUEUED_LIMIT, default 5. Anything it omits is disclosed
 #     with an exact remainder count and the command that shows the rest, so a
@@ -216,8 +219,8 @@
 # compatible tasks-axi is available, or `data/backlog.md` when the file body is
 # truly needed.
 #
-# WORK-UNDER-WAY LINES: the fleet digest prints exactly one line per live
-# task - id, project, last recorded state word, recorded PR URL, age, and the
+# WORK-UNDER-WAY LINES: within the RUNTIME BOUND below, the fleet digest prints
+# one line per observed task - id, project, last recorded state word, recorded PR URL, age, and the
 # endpoint verdict - instead of the full meta body plus a status tail it used
 # to re-print. A status line is a wake EVENT rather than current state
 # (AGENTS.md section 8), so the state word is only the last recorded event;
@@ -233,8 +236,9 @@
 # stays under 30 KB (tests/fm-session-start.test.sh pins that on a fixture
 # home). Nothing safety-relevant is cut to get there: the lock verdict, CAPTAIN
 # ORDERS, every wake record, OPEN DECISIONS, UNREAD STATUS, the
-# WAKE_ACK_REQUIRED line, actionable diagnostics, and every live task id print
-# in every case. Long, stable material is summarized or pointed at instead:
+# WAKE_ACK_REQUIRED line, and actionable diagnostics stay visible. Optional task
+# observations follow the RUNTIME BOUND below. Long, stable material is
+# summarized or pointed at instead:
 #   - A CONTEXT file over FM_SESSION_START_CONTEXT_INLINE_MAX bytes (default
 #     2048) is INDEXED: its absolute path, size, and a line-numbered outline of
 #     its headings, or of its list items when it has at most a title heading,
@@ -259,7 +263,16 @@
 # listing are unbounded subprocesses, while each per-task endpoint read runs
 # in its own crash-isolated child under FM_SESSION_START_ENDPOINT_TIMEOUT
 # (default 10s). So the whole digest still runs as ONE bounded child of this
-# script (FM_SESSION_START_TIMEOUT, default 120s). The deferred network stage
+# script (FM_SESSION_START_TIMEOUT, default 120s).
+# Optional task observation uses the existing function timeout owner and half
+# the remaining body budget. An endpoint read is deferred without starting
+# when its configured window exceeds that initial observation budget; the
+# aggregate deadline can still interrupt a later read. Observations needing no
+# endpoint read can still complete. A deferred observation leaves
+# its input records intact, prints a targeted reconciliation cue, and does not
+# publish a fresh full-startup completion or AGENTS baseline receipt.
+#
+# The deferred network stage
 # deliberately sits OUTSIDE that bound,
 # in its own process group under its own aggregate deadline, so a truncated
 # digest neither waits for it nor orphans it unbounded. The
@@ -318,6 +331,8 @@
 #             full re-emit.
 set -u
 
+SESSION_START_BODY_SECONDS=${SECONDS:-0}
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
@@ -369,16 +384,16 @@ stage() {  # <stage-name>: breadcrumb for the parent's truncation banner
 
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-session-lock-lib.sh
-. "$SCRIPT_DIR/fm-session-lock-lib.sh"
+
+SESSION_START_BUDGET=${FM_SESSION_START_TIMEOUT:-120}
+# A non-positive or non-numeric budget is not a budget (`timeout 0` disables
+# the deadline outright), so an unusable value falls back to the default
+# rather than silently removing the bound.
+case "$SESSION_START_BUDGET" in ''|*[!0-9]*) SESSION_START_BUDGET=120 ;; esac
+[ "$SESSION_START_BUDGET" -gt 0 ] 2>/dev/null || SESSION_START_BUDGET=120
+SESSION_START_FLEET_DEFERRED=0
 
 if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
-  SESSION_START_BUDGET=${FM_SESSION_START_TIMEOUT:-120}
-  # A non-positive or non-numeric budget is not a budget (`timeout 0` disables
-  # the deadline outright), so an unusable value falls back to the default
-  # rather than silently removing the bound.
-  case "$SESSION_START_BUDGET" in ''|*[!0-9]*) SESSION_START_BUDGET=120 ;; esac
-  [ "$SESSION_START_BUDGET" -gt 0 ] 2>/dev/null || SESSION_START_BUDGET=120
   SESSION_START_STAGE_FILE=$(mktemp "${TMPDIR:-/tmp}/fm-session-start-stage.XXXXXX" 2>/dev/null) || SESSION_START_STAGE_FILE=
   if [ -z "$SESSION_START_STAGE_FILE" ]; then
     # Without a breadcrumb the bound still holds; only the banner's precision
@@ -442,7 +457,16 @@ if [ -z "${FM_SESSION_START_STAGE_FILE:-}" ]; then
   exit 0
 fi
 
-PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$SCRIPT_DIR/fm-session-lock-lib.sh"
+
+# Resolve primary harness in-process to avoid an extra bash + library-sourcing fork.
+FM_HARNESS_LIB_ONLY=1
+# shellcheck source=bin/fm-harness.sh
+. "$SCRIPT_DIR/fm-harness.sh" 2>/dev/null
+FM_HARNESS_LIB_ONLY=0
+PRIMARY_HARNESS=$(detect_own 2>/dev/null || printf unknown)
+[ -n "$PRIMARY_HARNESS" ] || PRIMARY_HARNESS=unknown
 
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
@@ -568,13 +592,15 @@ print_context_file() {
     printf '(present, empty)\n'
     return 0
   fi
-  bytes=$(wc -c < "$path" 2>/dev/null | tr -d ' ') || bytes=
+  bytes=$(wc -c < "$path" 2>/dev/null) || bytes=
+  bytes=${bytes//[[:space:]]/}
   case "$bytes" in ''|*[!0-9]*) bytes=0 ;; esac
   if [ "$bytes" -le "$CONTEXT_INLINE_MAX" ]; then
     cat "$path"
     return 0
   fi
-  lines=$(wc -l < "$path" 2>/dev/null | tr -d ' ') || lines='?'
+  lines=$(wc -l < "$path" 2>/dev/null) || lines='?'
+  lines=${lines//[[:space:]]/}
   if [ "$mode" = pointer ]; then
     printf 'INDEXED, not printed (%s bytes, %s lines): read %s when this turn needs a lesson from it.\n' \
       "$bytes" "$lines" "$path"
@@ -793,16 +819,32 @@ print_ready_queued_bounded() {
 # BACKLOG_HELD_IDS) is left out here too, because the held group prints that
 # same row under its own cap; its id is named in a second disclosure. A blocked in-flight
 # row, or a plain one with no live record, always prints.
-compact_backlog_rows() {
-  local mode=${1:-} line id omitted='' count=0 held_dup='' held_count=0 cap=$BACKLOG_ROW_MAX
+# _ss_format_backlog_group: render one tasks-axi listing group (in_flight or
+# decision) in-process, applying hold-reason decoding, cut-note shortening,
+# BACKLOG_ROW_MAX / BACKLOG_DECISION_ROW_MAX capping, and omission disclosures
+# for held or live-record in-flight rows.
+_ss_format_backlog_group() {  # <mode: in_flight|decision> <text> <held_ids>
+  local mode=$1 text=$2 held_ids=${3:-} line id omitted='' count=0 held_dup='' held_count=0 cap=$BACKLOG_ROW_MAX
+  local decoded=$text
   [ "$mode" = decision ] && cap=$BACKLOG_DECISION_ROW_MAX
+  case "$decoded" in
+    *'fm-hold-v1:'*)
+      decoded=$(printf '%s\n' "$decoded" | fm_hold_reason_decode_stream)
+      ;;
+  esac
+  case "$decoded" in
+    *'... (truncated, '*)
+      decoded=$(printf '%s\n' "$decoded" | shorten_axi_cut_notes)
+      ;;
+  esac
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
+      'help['*) break ;;
       '  '*)
         if [ "$mode" = in_flight ]; then
           id=${line#"${line%%[![:space:]]*}"}
           id=${id%%,*}
-          case " ${BACKLOG_HELD_IDS:-} " in
+          case " $held_ids " in
             *" $id "*)
               if [ -n "$id" ]; then
                 held_dup="$held_dup $id"
@@ -826,7 +868,9 @@ compact_backlog_rows() {
         ;;
       *) printf '%s\n' "$line" ;;
     esac
-  done
+  done <<EOF
+$decoded
+EOF
   if [ "$held_count" -gt 0 ]; then
     printf '(%d held in-flight row(s) are left out here; the held group below prints each one:%s)\n' \
       "$held_count" "$held_dup"
@@ -837,14 +881,25 @@ compact_backlog_rows() {
   fi
 }
 
-# backlog_row_ids: the leading id of every indented tasks-axi row on stdin, one
-# space-separated line.
-backlog_row_ids() {
-  awk '/^  [^ ]/ { id = $0; sub(/^ +/, "", id); sub(/,.*/, "", id); if (id != "") printf "%s ", id }'
+_ss_backlog_row_ids_var() {  # <text> -> sets _SS_ROW_IDS
+  local line id ids=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      'help['*) break ;;
+      '  '*)
+        id=${line#"${line%%[![:space:]]*}"}
+        id=${id%%,*}
+        [ -z "$id" ] || ids="${ids}${id} "
+        ;;
+    esac
+  done <<EOF
+$1
+EOF
+  _SS_ROW_IDS=$ids
 }
 
 print_backlog_tasks_axi_compact() {
-  local path=$1 in_flight held blocked ready err
+  local path=$1 in_flight held blocked ready err _SS_ROW_IDS=''
   if ! in_flight=$(tasks-axi list --file "$path" --state in_flight --fields "$BACKLOG_FIELDS" 2>&1); then
     err=$in_flight
   elif ! held=$(tasks-axi list --file "$path" --state held --fields "$BACKLOG_FIELDS" 2>&1); then
@@ -856,15 +911,18 @@ print_backlog_tasks_axi_compact() {
   else
     printf 'compact backlog listing (tasks-axi; done rows omitted; every held and blocked row shown, and every in-flight row not already listed under held or Work under way; held and blocked rows capped at %s characters, other rows at %s; ready queued bounded to %s; task bodies omitted)\n' \
       "$BACKLOG_DECISION_ROW_MAX" "$BACKLOG_ROW_MAX" "$QUEUED_LIMIT"
+    _ss_backlog_row_ids_var "$held"
     printf '\nin flight:\n'
-    printf '%s\n' "$in_flight" | fm_hold_reason_decode_stream | strip_axi_help | shorten_axi_cut_notes \
-      | BACKLOG_HELD_IDS=$(printf '%s\n' "$held" | strip_axi_help | backlog_row_ids) compact_backlog_rows in_flight
+    _ss_format_backlog_group in_flight "$in_flight" "$_SS_ROW_IDS"
     printf '\nheld (captain- or time-gated; an in-flight item that is also held is listed here only):\n'
-    printf '%s\n' "$held" | fm_hold_reason_decode_stream | strip_axi_help | shorten_axi_cut_notes | compact_backlog_rows decision
+    _ss_format_backlog_group decision "$held" ""
     printf '\nblocked queued:\n'
-    printf '%s\n' "$blocked" | fm_hold_reason_decode_stream | strip_axi_help | shorten_axi_cut_notes | compact_backlog_rows decision
+    _ss_format_backlog_group decision "$blocked" ""
     printf '\nready queued (dispatchable now):\n'
-    print_ready_queued_bounded "$(printf '%s\n' "$ready" | shorten_axi_cut_notes)"
+    case "$ready" in
+      *'... (truncated, '*) ready=$(printf '%s\n' "$ready" | shorten_axi_cut_notes) ;;
+    esac
+    print_ready_queued_bounded "$ready"
     return 0
   fi
   printf 'tasks-axi compact listing failed; falling back to title-line rendering.\n'
@@ -950,6 +1008,7 @@ fm_task_age() {  # <meta>
 # instead of a full line; every live, errored, young, or PR-bearing task keeps its
 # full line.
 STALE_TASK_DAYS=3
+# shellcheck disable=SC2329  # Invoked by print_startup_task_observations via fm_run_timed_fn.
 is_stale_task() {  # <endpoint> <pr> <age>
   local endpoint=$1 pr=$2 age=$3 days
   case "$endpoint" in dead|unknown) ;; *) return 1 ;; esac
@@ -975,6 +1034,7 @@ fm_task_project_label() {  # <meta>
 # surprise in one task's read into that task's own endpoint line - never a
 # silently missing rest of digest. The inner bash re-sources fm-backend.sh
 # per read; that cost is a few milliseconds per task and buys the isolation.
+# shellcheck disable=SC2329  # Invoked by print_startup_task_observations via fm_run_timed_fn.
 fm_session_start_endpoint_read() {  # <backend> <target> [expected-label]
   local backend=$1 target=$2 label=${3:-}
   # shellcheck disable=SC2016  # Positional parameters expand inside the child bash, not here.
@@ -1170,56 +1230,228 @@ check_shared_state_since_last_start() {
   local nm_snap='' nm_rc=0 nm_ok=0 curr_nm_path='' curr_nm_schema=''
   local git_alarm=0 nm_alarm=0
   local report_label xdg_path home_path xdg_label home_label prev_xdg prev_home curr_xdg curr_home xdg_bad home_bad nm_detail tmp
-  if ! command -v python3 >/dev/null 2>&1; then
+  local has_py3=0 db_path_fast home_dir_fast xdg_file_fast home_file_fast batch_out='' batch_rc=0 b_base='' b_g_rc='' b_g_slots='' b_g_state='' b_n_rc='' b_n_path='' b_n_schema=''
+  if command -v python3 >/dev/null 2>&1; then
+    has_py3=1
+  else
     printf 'SHARED_STATE: python3 not found on PATH - the shared-state check cannot inspect the shared no-mistakes database schema or classify missing git config files, so the baseline was left unchanged; install python3 or fix PATH\n'
   fi
-  if [ ! -e "$SHARED_BASELINE_FILE" ] && [ ! -L "$SHARED_BASELINE_FILE" ]; then
-    classify_missing_path "$SHARED_BASELINE_FILE" || baseline_miss_rc=$?
-    [ "$baseline_miss_rc" -eq 0 ] && baseline_ok=1
-  elif [ -f "$SHARED_BASELINE_FILE" ] && [ ! -L "$SHARED_BASELINE_FILE" ] && [ -r "$SHARED_BASELINE_FILE" ]; then
-    if baseline_raw=$(cat "$SHARED_BASELINE_FILE" 2>/dev/null && printf '.') \
-      && printf '%s\n' "$baseline_raw" | awk '
-        NR <= 4 && length($0) == 0 { bad = 1 }
-        NR == 5 && $0 != "." { bad = 1 }
-        NR > 5 { bad = 1 }
-        END { if (bad || NR != 5) exit 1 }
-      ' \
-      && prev_git_slots=$(printf '%s\n' "$baseline_raw" | sed -n '1p') \
-      && prev_git_state=$(printf '%s\n' "$baseline_raw" | sed -n '2p') \
-      && prev_nm_path=$(printf '%s\n' "$baseline_raw" | sed -n '3p') \
-      && prev_nm_schema=$(printf '%s\n' "$baseline_raw" | sed -n '4p') \
-      && [ -n "$prev_git_slots" ] && [ -n "$prev_git_state" ] \
-      && [ -n "$prev_nm_path" ] && [ -n "$prev_nm_schema" ]; then
-      baseline_ok=1
-    else
-      prev_git_slots=''
-      prev_git_state=''
-      prev_nm_path=''
-      prev_nm_schema=''
-    fi
+  if [ "$has_py3" -eq 1 ]; then
+    db_path_fast=$(fm_nm_state_db "$FM_HOME")
+    home_dir_fast=${HOME:-}
+    [ -n "$home_dir_fast" ] || home_dir_fast=~
+    xdg_file_fast="${XDG_CONFIG_HOME:-$home_dir_fast/.config}/git/config"
+    home_file_fast="$home_dir_fast/.gitconfig"
+    case "${SHARED_BASELINE_FILE}${GIT_CONFIG_GLOBAL:-}${xdg_file_fast}${home_file_fast}${db_path_fast}" in
+      *$'\n'*) has_py3=0 ;;
+    esac
   fi
-  git_snap=$(global_git_config_snapshot) || git_rc=$?
-  if [ "$git_rc" -eq 0 ] || [ "$git_rc" -eq 2 ]; then
-    if curr_git_slots=$(printf '%s\n' "$git_snap" | sed -n '1p') \
-      && curr_git_state=$(printf '%s\n' "$git_snap" | sed -n '2p') \
-      && [ -n "$curr_git_slots" ] && [ -n "$curr_git_state" ]; then
-      [ "$git_rc" -eq 0 ] && git_ok=1
-    else
-      curr_git_slots=''
-      curr_git_state=''
-      git_rc=1
+  if [ "$has_py3" -eq 1 ]; then
+    # Single bounded python3 invocation inspects baseline absence/content, git config slots, and nm sqlite schema.
+    # shellcheck disable=SC2016
+    batch_out=$(fm_run_timed 10 python3 -c '
+import errno, hashlib, os, sqlite3, sys
+from contextlib import closing
+from pathlib import Path
+
+base_p, has_gcg, gcg_val, xdg_p, home_p, db_p = sys.argv[1:7]
+
+def classify_missing(p):
+    try:
+        os.lstat(p)
+        return "transient"
+    except FileNotFoundError:
+        return "absent"
+    except PermissionError:
+        return "unreadable"
+    except OSError as exc:
+        return "unreadable" if exc.errno in (errno.ENOTDIR, errno.ELOOP) else "transient"
+
+def slot_state(p):
+    if not os.path.exists(p) and not os.path.islink(p):
+        c = classify_missing(p)
+        if c == "absent":
+            return (0, "absent")
+        if c == "unreadable":
+            return (2, "unreadable")
+        return (1, "")
+    if os.path.isfile(p) and os.access(p, os.R_OK):
+        try:
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            return (0, "sha256:" + h.hexdigest())
+        except OSError:
+            return (1, "")
+    return (2, "unreadable")
+
+# 1. Baseline file status
+if not os.path.exists(base_p) and not os.path.islink(base_p):
+    b_stat = "absent" if classify_missing(base_p) == "absent" else "bad"
+elif os.path.isfile(base_p) and not os.path.islink(base_p) and os.access(base_p, os.R_OK):
+    b_stat = "read"
+else:
+    b_stat = "bad"
+
+# 2. Git config snapshot
+if has_gcg == "1":
+    if gcg_val == "" or gcg_val == "/dev/null":
+        g_rc, g_slots, g_state = 0, "env:" + gcg_val, "devnull"
+    else:
+        g_rc, g_state = slot_state(gcg_val)
+        g_slots = "env:" + gcg_val
+else:
+    x_rc, x_st = slot_state(xdg_p)
+    h_rc, h_st = slot_state(home_p)
+    if x_rc not in (0, 2) or h_rc not in (0, 2):
+        g_rc, g_slots, g_state = 1, "", ""
+    else:
+        g_rc = 2 if (x_rc == 2 or h_rc == 2) else 0
+        g_slots = f"xdg:{xdg_p}|home:{home_p}"
+        g_state = f"{x_st}|{h_st}"
+
+# 3. nm db schema snapshot
+if not db_p:
+    n_rc, n_path, n_schema = 1, "", ""
+elif not os.path.exists(db_p) and not os.path.islink(db_p):
+    c = classify_missing(db_p)
+    if c == "absent":
+        n_rc, n_path, n_schema = 0, db_p, "absent"
+    elif c == "unreadable":
+        n_rc, n_path, n_schema = 2, db_p, "unreadable"
+    else:
+        n_rc, n_path, n_schema = 1, "", ""
+elif not os.path.isfile(db_p) or not os.access(db_p, os.R_OK):
+    n_rc, n_path, n_schema = 2, db_p, "unreadable"
+else:
+    try:
+        with closing(sqlite3.connect(Path(db_p).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+            uv = db.execute("PRAGMA user_version").fetchone()
+            rows = db.execute(
+                "SELECT type, name, tbl_name, COALESCE(sql, ?) "
+                "FROM sqlite_master WHERE substr(name, 1, 7) != ? "
+                "ORDER BY type, name, tbl_name",
+                ("", "sqlite_"),
+            ).fetchall()
+        h = hashlib.sha256()
+        h.update(("user_version=%s\n" % (uv[0] if uv else 0)).encode("utf-8"))
+        for row in rows:
+            h.update(("%s\x1f%s\x1f%s\x1f%s\x1e" % row).encode("utf-8"))
+        n_rc, n_path, n_schema = 0, db_p, "sha256:" + h.hexdigest()
+    except sqlite3.OperationalError:
+        n_rc, n_path, n_schema = 1, "", ""
+    except sqlite3.DatabaseError:
+        n_rc, n_path, n_schema = 2, db_p, "corrupt"
+    except (OSError, ValueError):
+        n_rc, n_path, n_schema = 1, "", ""
+
+print(b_stat)
+print(g_rc)
+print(g_slots)
+print(g_state)
+print(n_rc)
+print(n_path)
+print(n_schema)
+' "$SHARED_BASELINE_FILE" "$([ "${GIT_CONFIG_GLOBAL+x}" = x ] && printf 1 || printf 0)" "${GIT_CONFIG_GLOBAL:-}" "$xdg_file_fast" "$home_file_fast" "$db_path_fast" 2>/dev/null) || batch_rc=$?
+    if [ "$batch_rc" -eq 0 ] && [ -n "$batch_out" ]; then
+      {
+        IFS= read -r b_base
+        IFS= read -r b_g_rc
+        IFS= read -r b_g_slots
+        IFS= read -r b_g_state
+        IFS= read -r b_n_rc
+        IFS= read -r b_n_path
+        IFS= read -r b_n_schema
+      } <<EOF
+$batch_out
+EOF
+      if [ "$b_base" = absent ]; then
+        baseline_ok=1
+      elif [ "$b_base" = read ]; then
+        local _bl1='' _bl2='' _bl3='' _bl4='' _bl5=''
+        if [ -f "$SHARED_BASELINE_FILE" ] && [ ! -L "$SHARED_BASELINE_FILE" ] \
+          && {
+            IFS= read -r _bl1 && IFS= read -r _bl2 && IFS= read -r _bl3 && IFS= read -r _bl4 && ! IFS= read -r _bl5 && [ -z "$_bl5" ]
+          } < "$SHARED_BASELINE_FILE" 2>/dev/null \
+          && [ -n "$_bl1" ] && [ -n "$_bl2" ] && [ -n "$_bl3" ] && [ -n "$_bl4" ]; then
+          prev_git_slots=$_bl1
+          prev_git_state=$_bl2
+          prev_nm_path=$_bl3
+          prev_nm_schema=$_bl4
+          baseline_ok=1
+        fi
+      fi
+      git_rc=${b_g_rc:-1}
+      if [ "$git_rc" -eq 0 ] || [ "$git_rc" -eq 2 ]; then
+        if [ -n "$b_g_slots" ] && [ -n "$b_g_state" ]; then
+          curr_git_slots=$b_g_slots
+          curr_git_state=$b_g_state
+          [ "$git_rc" -eq 0 ] && git_ok=1
+        else
+          git_rc=1
+        fi
+      fi
+      nm_rc=${b_n_rc:-1}
+      if [ "$nm_rc" -eq 0 ] || [ "$nm_rc" -eq 2 ]; then
+        if [ -n "$b_n_path" ] && [ -n "$b_n_schema" ]; then
+          curr_nm_path=$b_n_path
+          curr_nm_schema=$b_n_schema
+          [ "$nm_rc" -eq 0 ] && nm_ok=1
+        else
+          nm_rc=1
+        fi
+      fi
     fi
-  fi
-  nm_snap=$(nm_db_schema_snapshot) || nm_rc=$?
-  if [ "$nm_rc" -eq 0 ] || [ "$nm_rc" -eq 2 ]; then
-    if curr_nm_path=$(printf '%s\n' "$nm_snap" | sed -n '1p') \
-      && curr_nm_schema=$(printf '%s\n' "$nm_snap" | sed -n '2p') \
-      && [ -n "$curr_nm_path" ] && [ -n "$curr_nm_schema" ]; then
-      [ "$nm_rc" -eq 0 ] && nm_ok=1
-    else
-      curr_nm_path=''
-      curr_nm_schema=''
-      nm_rc=1
+  else
+    if [ ! -e "$SHARED_BASELINE_FILE" ] && [ ! -L "$SHARED_BASELINE_FILE" ]; then
+      classify_missing_path "$SHARED_BASELINE_FILE" || baseline_miss_rc=$?
+      [ "$baseline_miss_rc" -eq 0 ] && baseline_ok=1
+    elif [ -f "$SHARED_BASELINE_FILE" ] && [ ! -L "$SHARED_BASELINE_FILE" ] && [ -r "$SHARED_BASELINE_FILE" ]; then
+      if baseline_raw=$(cat "$SHARED_BASELINE_FILE" 2>/dev/null && printf '.') \
+        && printf '%s\n' "$baseline_raw" | awk '
+          NR <= 4 && length($0) == 0 { bad = 1 }
+          NR == 5 && $0 != "." { bad = 1 }
+          NR > 5 { bad = 1 }
+          END { if (bad || NR != 5) exit 1 }
+        ' \
+        && prev_git_slots=$(printf '%s\n' "$baseline_raw" | sed -n '1p') \
+        && prev_git_state=$(printf '%s\n' "$baseline_raw" | sed -n '2p') \
+        && prev_nm_path=$(printf '%s\n' "$baseline_raw" | sed -n '3p') \
+        && prev_nm_schema=$(printf '%s\n' "$baseline_raw" | sed -n '4p') \
+        && [ -n "$prev_git_slots" ] && [ -n "$prev_git_state" ] \
+        && [ -n "$prev_nm_path" ] && [ -n "$prev_nm_schema" ]; then
+        baseline_ok=1
+      else
+        prev_git_slots=''
+        prev_git_state=''
+        prev_nm_path=''
+        prev_nm_schema=''
+      fi
+    fi
+    git_snap=$(global_git_config_snapshot) || git_rc=$?
+    if [ "$git_rc" -eq 0 ] || [ "$git_rc" -eq 2 ]; then
+      if curr_git_slots=$(printf '%s\n' "$git_snap" | sed -n '1p') \
+        && curr_git_state=$(printf '%s\n' "$git_snap" | sed -n '2p') \
+        && [ -n "$curr_git_slots" ] && [ -n "$curr_git_state" ]; then
+        [ "$git_rc" -eq 0 ] && git_ok=1
+      else
+        curr_git_slots=''
+        curr_git_state=''
+        git_rc=1
+      fi
+    fi
+    nm_snap=$(nm_db_schema_snapshot) || nm_rc=$?
+    if [ "$nm_rc" -eq 0 ] || [ "$nm_rc" -eq 2 ]; then
+      if curr_nm_path=$(printf '%s\n' "$nm_snap" | sed -n '1p') \
+        && curr_nm_schema=$(printf '%s\n' "$nm_snap" | sed -n '2p') \
+        && [ -n "$curr_nm_path" ] && [ -n "$curr_nm_schema" ]; then
+        [ "$nm_rc" -eq 0 ] && nm_ok=1
+      else
+        curr_nm_path=''
+        curr_nm_schema=''
+        nm_rc=1
+      fi
     fi
   fi
   if [ -n "$prev_git_slots" ] && [ -n "$prev_git_state" ] \
@@ -1587,6 +1819,10 @@ if [ "$READ_ONLY" -eq 0 ]; then
   if [ "$REEMIT" -eq 0 ]; then
     rm -f "$COMPLETION_FILE" 2>/dev/null || true
   fi
+  if [ -d "$STATE/delegated" ] && [ ! -L "$STATE/delegated" ]; then
+    subsection "DELEGATED PROGRESS"
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" fm_run_timed 10 bash "$SCRIPT_DIR/fm-delegated.sh" view || true
+  fi
   fm_trace_context_session_start "$CONFIG" "$STATE/.trace-context-effective"
   # A full locked start publishes this home's current structured summary.
   # Publication is side-band and best-effort, so it can never change the
@@ -1777,7 +2013,11 @@ if [ "$PRIMARY_HARNESS" = omp ]; then
     fi
   fi
 fi
-"$SCRIPT_DIR/fm-supervision-instructions.sh" \
+FM_SUPERVISION_INSTRUCTIONS_LIB_ONLY=1
+# shellcheck source=bin/fm-supervision-instructions.sh
+. "$SCRIPT_DIR/fm-supervision-instructions.sh"
+FM_SUPERVISION_INSTRUCTIONS_LIB_ONLY=0
+fm_supervision_instructions_main \
   --harness "$PRIMARY_HARNESS" \
   --read-only "$READ_ONLY" \
   --afk "$AFK_PRESENT" \
@@ -1794,7 +2034,7 @@ stage read-once
 section "READ-ONCE CONTRACT"
 cat <<'EOF'
 Everything below prints once for this session start: a compact
-data/backlog.md listing, one line per live task and per orphan status log,
+data/backlog.md listing, optional task and orphan-status observations,
 and the CONTEXT files (data/projects.md, data/secondmates.md, data/captain.md,
 data/captain-shared.md, data/learnings.md, and the tracked
 docs/learnings/overnight-learnings.md under the code root), each in full when
@@ -1816,6 +2056,8 @@ Go to a source directly only when:
     data/backlog.md),
   - NETWORK CHECKS reported checks still IN PROGRESS and this turn needs their
     verdict (bin/fm-startup-network.sh report),
+  - a FLEET OBSERVATION DEFERRED notice left that task's observation unverified
+    (use the targeted per-task reader before acting),
   - or a STARTUP TRUNCATED banner named the stage that would have printed it,
     or a context re-emit opened with a read cue because the harness cut the
     digest short: that stage's sources were never emitted and must be
@@ -1829,64 +2071,286 @@ stage fleet-state
 section "FLEET STATE"
 print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
 
-subsection "Work under way (state/*.meta)"
-printf 'One line per live task: id, project, last recorded state, PR URL, age, endpoint.\n'
-printf 'Full detail: bin/fm-crew-state.sh <id> (reconciled state); raw records: state/<id>.meta and state/<id>.status.\n'
-META_FOUND=0
-STALE_COUNT=0
-STALE_ENTRIES=
-for meta in "$STATE"/*.meta; do
-  [ -f "$meta" ] || continue
-  META_FOUND=1
-  id=$(basename "$meta" .meta)
-  status="$STATE/$id.status"
-  window=$(fm_meta_get "$meta" window)
-  target=$(fm_backend_target_of_meta "$meta")
-  if [ -n "$window" ]; then
-    backend=$(fm_backend_of_meta "$meta")
-    endpoint_rc=0
-    fm_session_start_endpoint_read "$backend" "${target:-$window}" "fm-$id" || endpoint_rc=$?
-    # Only the timeout owner's own statuses mean the read itself failed: 124 is
-    # the bound firing and >=128 is a signal death. Every other nonzero status
-    # is the probe's own verdict that the endpoint is gone.
-    if [ "$endpoint_rc" -eq 0 ]; then
-      endpoint='alive'
-    elif [ "$endpoint_rc" -eq 124 ] || [ "$endpoint_rc" -ge 128 ]; then
-      endpoint='error'
-    else
-      endpoint='dead'
-    fi
-  else
-    endpoint='unknown'
-  fi
-  task_state=$(fm_task_state_word "$status")
-  task_pr=$(fm_task_pr_url "$meta" "$status")
-  task_age=$(fm_task_age "$meta")
-  if is_stale_task "$endpoint" "$task_pr" "$task_age"; then
-    STALE_COUNT=$((STALE_COUNT + 1))
-    STALE_ENTRIES="$STALE_ENTRIES $id:$task_state:$task_age:$endpoint"
-    continue
-  fi
-  printf '%s project=%s state=%s pr=%s age=%s endpoint=%s\n' \
-    "$id" "$(fm_task_project_label "$meta")" "$task_state" "$task_pr" "$task_age" "$endpoint"
-done
-[ "$META_FOUND" -eq 1 ] || printf '(none)\n'
-if [ "$STALE_COUNT" -gt 0 ]; then
-  printf '%d stale task(s) (endpoint dead or unknown, at least %d days old, no recorded PR), condensed to id:state:age:endpoint:%s\n' \
-    "$STALE_COUNT" "$STALE_TASK_DAYS" "$STALE_ENTRIES"
-fi
+# Task/endpoint observation is optional; it must not consume the recovery tail.
+# shellcheck disable=SC2329  # Invoked indirectly via fm_run_timed_fn.
+print_startup_task_observations() {
+  local observation_budget=$1
+  local id window target backend endpoint_rc endpoint
+  local task_state task_pr task_age task_project
+  local META_FOUND STALE_COUNT STALE_ENTRIES ORPHAN_STATUS_FOUND
+  local snap_out='' ep_batch_in='' ep_batch_out='' ep_batch_rc=0 ep_batch_ok=0
+  local rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target
+  local ep_line ep_k ep_v found_ep
+  local -a meta_rows=()
+  local -a orphan_rows=()
+  subsection "Work under way (state/*.meta)"
+  printf 'One line per live task: id, project, last recorded state, PR URL, age, endpoint.\n'
+  printf 'Full detail: bin/fm-crew-state.sh <id> (reconciled state); raw records: state/<id>.meta and state/<id>.status.\n'
+  META_FOUND=0
+  STALE_COUNT=0
+  STALE_ENTRIES=
 
-subsection "Orphan status logs (state/*.status without matching .meta)"
-printf 'One line per orphan log: id and last recorded state. Full log: state/<id>.status.\n'
-ORPHAN_STATUS_FOUND=0
-for status in "$STATE"/*.status; do
-  [ -f "$status" ] || continue
-  id=$(basename "$status" .status)
-  [ -f "$STATE/$id.meta" ] && continue
-  ORPHAN_STATUS_FOUND=1
-  printf '%s state=%s\n' "$id" "$(fm_task_state_word "$status")"
-done
-[ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
+  # Single perl pass extracts all task meta + status fields and orphan status logs in ~5ms.
+  # Uses ASCII unit separator (\x1f) so Bash IFS read never collapses empty fields (e.g. missing window=).
+  snap_out=$(LC_ALL=C perl -e '
+    use strict;
+    use warnings;
+    my ($state_dir) = @ARGV;
+    my $sep = "\x1f";
+    my $now = time();
+    opendir(my $dh, $state_dir) or exit 0;
+    my @entries = sort readdir($dh);
+    closedir($dh);
+    my %has_meta;
+    my @metas = grep { !/\A\./ && /\.meta\z/ && -f "$state_dir/$_" } @entries;
+    for my $f (@metas) {
+      (my $id = $f) =~ s/\.meta\z//;
+      $has_meta{$id} = 1;
+      my $mp = "$state_dir/$f";
+      my $sp = "$state_dir/$id.status";
+      my %m;
+      if (open(my $mf, "<", $mp)) {
+        while (my $ln = <$mf>) {
+          chomp $ln;
+          $ln =~ s/\r\z//;
+          if ($ln =~ /^([A-Za-z0-9_]+)=(.*)\z/) {
+            $m{$1} = $2;
+          }
+        }
+        close($mf);
+      }
+      my $proj = defined($m{project}) ? $m{project} : "";
+      $proj =~ s{/+\z}{};
+      $proj =~ s{.*/}{};
+      $proj = "-" if $proj eq "";
+      my $win = defined($m{window}) ? $m{window} : "";
+      my $be = (defined($m{backend}) && $m{backend} ne "") ? $m{backend} : "tmux";
+      my $tgt = "";
+      if ($be eq "orca" && defined($m{terminal}) && $m{terminal} ne "") {
+        $tgt = $m{terminal};
+      } elsif ($be eq "t3code" && defined($m{t3_thread_id}) && $m{t3_thread_id} ne "") {
+        $tgt = $m{t3_thread_id};
+      } elsif ($win ne "") {
+        $tgt = $win;
+      }
+      my $st_word = "unknown";
+      my $pr = defined($m{pr}) ? $m{pr} : "";
+      my $last_done = "";
+      if (-f $sp && open(my $sf, "<", $sp)) {
+        my $last_line = "";
+        while (my $ln = <$sf>) {
+          chomp $ln;
+          $ln =~ s/\r\z//;
+          $last_line = $ln;
+          (my $v = $ln) =~ s/:.*\z//;
+          $v =~ s/\[.*\z//;
+          $v =~ s/\A[ \t]+//;
+          $v =~ s/[ \t]+\z//;
+          if (index($v, "corr=") >= 0) {
+            my @toks = split(/[ \t]+/, $v);
+            my $first = shift @toks;
+            my @kept = grep { !/\Acorr=[0-9A-Fa-f]{16}\z/ } @toks;
+            $v = join(" ", $first, @kept);
+          }
+          if ($v eq "done") {
+            $last_done = $ln;
+          }
+        }
+        close($sf);
+        if ($last_line =~ /^\s*(\S+)/) {
+          my $w = $1;
+          $w =~ s/:\z//;
+          $w =~ s/\A\[//;
+          $st_word = $w if $w =~ /\A[a-z-]+\z/;
+        }
+      }
+      if ($pr eq "" && $last_done ne "") {
+        my @urls = ($last_done =~ m{(https://\S+/pull/[0-9]+)}g);
+        $pr = $urls[-1] if @urls;
+      }
+      $pr = "-" if $pr eq "";
+      my $epoch = "";
+      if (defined($m{spawn_gen}) && $m{spawn_gen} =~ /\As?([0-9]+)(?:\.|\z)/) {
+        $epoch = $1;
+      } else {
+        my @st = stat($mp);
+        $epoch = $st[9] if @st;
+      }
+      my $age = "-";
+      if ($epoch ne "" && $epoch =~ /\A[0-9]+\z/) {
+        my $secs = $now - $epoch;
+        $secs = 0 if $secs < 0;
+        if ($secs >= 86400) { $age = int($secs / 86400) . "d"; }
+        elsif ($secs >= 3600) { $age = int($secs / 3600) . "h"; }
+        elsif ($secs >= 60) { $age = int($secs / 60) . "m"; }
+        else { $age = $secs . "s"; }
+      }
+      for ($id, $proj, $st_word, $pr, $age, $win, $be, $tgt) { tr/\x1f\t\r\n/    /; }
+      print join($sep, "M", $id, $proj, $st_word, $pr, $age, $win, $be, $tgt), "\n";
+    }
+    my @statuses = grep { !/\A\./ && /\.status\z/ && -f "$state_dir/$_" } @entries;
+    for my $f (@statuses) {
+      (my $id = $f) =~ s/\.status\z//;
+      next if $has_meta{$id};
+      my $sp = "$state_dir/$f";
+      my $st_word = "unknown";
+      if (open(my $sf, "<", $sp)) {
+        my $last_line = "";
+        while (my $ln = <$sf>) { chomp $ln; $ln =~ s/\r\z//; $last_line = $ln; }
+        close($sf);
+        if ($last_line =~ /^\s*(\S+)/) {
+          my $w = $1;
+          $w =~ s/:\z//;
+          $w =~ s/\A\[//;
+          $st_word = $w if $w =~ /\A[a-z-]+\z/;
+        }
+      }
+      $id =~ tr/\x1f\t\r\n/    /;
+      print join($sep, "O", $id, $st_word), "\n";
+    }
+  ' "$STATE" 2>/dev/null) || snap_out=''
+
+  while IFS= read -r ep_line || [ -n "$ep_line" ]; do
+    [ -n "$ep_line" ] || continue
+    case "$ep_line" in
+      M$'\x1f'*) meta_rows+=("$ep_line") ;;
+      O$'\x1f'*) orphan_rows+=("$ep_line") ;;
+    esac
+  done <<EOF
+$snap_out
+EOF
+
+  # Build batch endpoint query list for tasks with recorded windows.
+  if [ "${#meta_rows[@]}" -gt 0 ]; then
+    META_FOUND=1
+    for ep_line in "${meta_rows[@]}"; do
+      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
+$ep_line
+EOF
+      if [ -n "$rec_win" ]; then
+        [ "$observation_budget" -ge "$ENDPOINT_TIMEOUT" ] || return 75
+        ep_batch_in="${ep_batch_in}${rec_id}"$'\x1f'"${rec_backend}"$'\x1f'"${rec_target:-$rec_win}"$'\x1f'"fm-${rec_id}"$'\n'
+      fi
+    done
+    # One crash-isolated bounded child sources fm-backend.sh once and checks all tasks.
+    # On timeout (124) or signal death (>=128), fall back to per-task isolated probes.
+    if [ -n "$ep_batch_in" ]; then
+      # shellcheck disable=SC2016
+      ep_batch_out=$(fm_run_timed "$ENDPOINT_TIMEOUT" bash -c '
+        . "$1"
+        _sep=$(printf "\037")
+        while IFS="$_sep" read -r _id _be _tgt _lbl || [ -n "$_id" ]; do
+          [ -n "$_id" ] || continue
+          _rc=0
+          fm_backend_target_exists "$_be" "$_tgt" "$_lbl" >/dev/null 2>&1 </dev/null || _rc=$?
+          printf "%s%s%s\n" "$_id" "$_sep" "$_rc"
+        done
+      ' _ "$SCRIPT_DIR/fm-backend.sh" <<EOF
+$ep_batch_in
+EOF
+      ) || ep_batch_rc=$?
+      if [ "$ep_batch_rc" -eq 0 ] && [ -n "$ep_batch_out" ]; then
+        ep_batch_ok=1
+      fi
+    fi
+
+    for ep_line in "${meta_rows[@]}"; do
+      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
+$ep_line
+EOF
+      id=$rec_id
+      task_project=$rec_proj
+      task_state=$rec_state
+      task_pr=$rec_pr
+      task_age=$rec_age
+      window=$rec_win
+      backend=$rec_backend
+      target=$rec_target
+      if [ -n "$window" ]; then
+        endpoint_rc=1
+        found_ep=0
+        if [ "$ep_batch_ok" -eq 1 ]; then
+          while IFS=$'\x1f' read -r ep_k ep_v || [ -n "$ep_k" ]; do
+            if [ "$ep_k" = "$id" ]; then
+              endpoint_rc=${ep_v:-1}
+              found_ep=1
+              break
+            fi
+          done <<EOF
+$ep_batch_out
+EOF
+        fi
+        if [ "$found_ep" -eq 0 ]; then
+          endpoint_rc=0
+          fm_session_start_endpoint_read "$backend" "${target:-$window}" "fm-$id" || endpoint_rc=$?
+        fi
+        if [ "$endpoint_rc" -eq 0 ]; then
+          endpoint='alive'
+        elif [ "$endpoint_rc" -eq 124 ] || [ "$endpoint_rc" -ge 128 ]; then
+          endpoint='error'
+        else
+          endpoint='dead'
+        fi
+      else
+        endpoint='unknown'
+      fi
+      if is_stale_task "$endpoint" "$task_pr" "$task_age"; then
+        STALE_COUNT=$((STALE_COUNT + 1))
+        STALE_ENTRIES="$STALE_ENTRIES $id:$task_state:$task_age:$endpoint"
+        continue
+      fi
+      printf '%s project=%s state=%s pr=%s age=%s endpoint=%s\n' \
+        "$id" "$task_project" "$task_state" "$task_pr" "$task_age" "$endpoint"
+    done
+  fi
+  [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
+  if [ "$STALE_COUNT" -gt 0 ]; then
+    printf '%d stale task(s) (endpoint dead or unknown, at least %d days old, no recorded PR), condensed to id:state:age:endpoint:%s\n' \
+      "$STALE_COUNT" "$STALE_TASK_DAYS" "$STALE_ENTRIES"
+  fi
+
+  subsection "Orphan status logs (state/*.status without matching .meta)"
+  printf 'One line per orphan log: id and last recorded state. Full log: state/<id>.status.\n'
+  ORPHAN_STATUS_FOUND=0
+  if [ "${#orphan_rows[@]}" -gt 0 ]; then
+    ORPHAN_STATUS_FOUND=1
+    for ep_line in "${orphan_rows[@]}"; do
+      IFS=$'\x1f' read -r _ rec_id rec_state <<EOF
+$ep_line
+EOF
+      printf '%s state=%s\n' "$rec_id" "$rec_state"
+    done
+  fi
+  [ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
+}
+
+print_startup_task_observations_bounded() {
+  local elapsed remaining observation_budget observer_rc reason
+  elapsed=$(( ${SECONDS:-0} - SESSION_START_BODY_SECONDS ))
+  [ "$elapsed" -ge 0 ] || elapsed=0
+  remaining=$((10#$SESSION_START_BUDGET - elapsed))
+  observation_budget=$((remaining / 2))
+  if [ "$observation_budget" -lt 1 ]; then
+    reason='the remaining startup budget is reserved for recovery context'
+  elif fm_run_timed_fn "$observation_budget" print_startup_task_observations "$observation_budget"; then
+    return 0
+  else
+    observer_rc=$?
+    if [ "$observer_rc" -eq 75 ]; then
+      reason='the remaining budget cannot safely verify the task sources'
+    elif [ "$observer_rc" -eq 124 ]; then
+      reason='the optional task observation reached its aggregate deadline'
+    else
+      reason="the optional task observation failed (exit $observer_rc)"
+    fi
+  fi
+  SESSION_START_FLEET_DEFERRED=1
+  printf '\nFLEET OBSERVATION DEFERRED: %s.\n' "$reason"
+  printf 'Deferred endpoint observations are unverified; no verdict is available for records not printed above.\n'
+  printf 'Task and orphan-status sources remain intact. Read one task with bin/fm-crew-state.sh <id> before acting on it.\n'
+}
+
+print_startup_task_observations_bounded
 
 subsection "AFK"
 # The away posture is the record (bin/fm-afk-contract.sh); the legacy flag
@@ -2030,12 +2494,17 @@ This script never starts supervision itself.
 
 EOF
 fi
-cat <<'EOF'
+if [ "$SESSION_START_FLEET_DEFERRED" -eq 1 ]; then
+  printf 'Startup context was emitted, but task observations remain deferred and unverified.\n'
+  printf 'The READ-ONCE CONTRACT applies to emitted sources; unprinted task observations still need targeted reconciliation.\n'
+else
+  cat <<'EOF'
 The digest above is complete for this session start. The READ-ONCE CONTRACT
 section near the top of it governs what may still be read from disk.
 EOF
+fi
 
-if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
+if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ] && [ "$SESSION_START_FLEET_DEFERRED" -eq 0 ]; then
   COMPLETION_RECORDED=0
   COMPLETION_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$COMPLETION_PID" || COMPLETION_PID=
@@ -2053,6 +2522,8 @@ if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
       printf '\nSESSION_START_AGENTS_BASELINE: not recorded - a later supported rebuild will re-emit AGENTS.md.\n'
     fi
   fi
+elif [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ] && [ "$SESSION_START_FLEET_DEFERRED" -eq 1 ]; then
+  printf '\nSESSION_START_COMPLETION: not recorded - optional task observations were deferred.\n'
 fi
 
 exit 0
