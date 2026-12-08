@@ -2,6 +2,12 @@
 # Public adapter/runner regression: one detached attachment delivers an advisory
 # gate or CI-ready return to its task inbox, without worker-side polling.
 set -u
+# An inherited NM_HOME pins every read to that home and bypasses the home
+# resolver, which would make the ambient-daemon case below vacuous.
+unset NM_HOME
+# Arm confirms the detached listener within this window and returns as soon as
+# it claims the source; the 3s default flakes on a heavily loaded host.
+export FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=60
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 
