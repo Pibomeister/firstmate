@@ -100,6 +100,43 @@ unset REX_SESSION REX_BLOCK
 # that discovery sets it itself.
 unset ORCA_TERMINAL_HANDLE
 
+# Scrub ambient harness and terminal-session variables inherited from an
+# operator's live agent or multiplexer session (matching the hermetic boundary
+# in tools/eval/measure_wake_drain.py and bin/fm-env-scrub.sh). Without this,
+# running a test directly from a live agent or multiplexer session leaks the
+# operator's harness identity, session IDs, and terminal handles into fixtures
+# (docs/learnings/overnight-learnings.md).
+#
+# Intentionally preserved:
+#   - TMUX_TMPDIR: fm_tmux_isolation_gate inspects it to protect live servers.
+#   - REX_BIN_DIR: real-server Rex smoke tests locate the CLI through it.
+#   - HERDR_LAB_HELPER and HERDR_TEST_*: test-harness controls for Herdr suites.
+#   - PI_CODEX_NATIVE_PACKAGE: operator package-path override for native Pi tests.
+#   - FM_TEST_*, FM_LIVE, FM_*_LIVE*, FM_*_E2E, FM_*_OVERRIDE, FM_ORCA_*,
+#     FM_BASH_COMPAT_*, and other test/runtime control variables.
+# Set FM_TEST_KEEP_AMBIENT_ENV=1 to opt out when explicitly testing ambient
+# inheritance.
+fm_test_scrub_ambient_env() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      TMUX_TMPDIR | REX_BIN_DIR | HERDR_LAB_HELPER | HERDR_TEST_* | PI_CODEX_NATIVE_PACKAGE) continue ;;
+      CLAUDE* | CODEX* | PI_* | HERDR_* | TMUX* | CMUX* | ZELLIJ* | PASEO_* | T3CODE_* | ORCA_* | REX_* | \
+        TERM_PROGRAM | \
+        CURSOR_AGENT | CURSOR_INVOKED_AS | GEMINI_CLI | GROK_AGENT | ATLASSIAN_AGENT_TYPE | ROVODEV_CLI | \
+        FM_TASK_INBOX | FM_PUBLIC_FOLLOWUP_PRIMARY_HOME | \
+        FM_SESSION_* | FM_LEASE_HOLDER_SESSION | \
+        FM_SUPERVISOR_TARGET | FM_SUPERVISOR_BACKEND | FM_PI_HARNESS | \
+        AK_LIFECYCLE_POLICY | AK_LIFECYCLE_SUPERVISOR | AK_LIFECYCLE_SUPERVISOR_DECLARATION)
+        unset -v -- "$name" 2>/dev/null || true
+        ;;
+    esac
+  done < <(compgen -e)
+}
+if [ "${FM_TEST_KEEP_AMBIENT_ENV:-0}" != 1 ]; then
+  fm_test_scrub_ambient_env
+fi
+
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
 # there (for example a beads backend at its live backlog), so a copy points the
