@@ -9266,6 +9266,7 @@ EOF
   ln -sf "$(command -v bash)" "$case_bin/codex"
   (
     cd "$H" || exit 1
+    # shellcheck disable=SC2016  # Positional parameters belong to the child codex shell.
     exec env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
       CODEX_THREAD_ID=TB CODEX_SESSION_ID=TB \
       FM_HOME="$H" PATH="$case_bin:$PATH" \
