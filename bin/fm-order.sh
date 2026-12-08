@@ -206,7 +206,7 @@ usage() {
 
 now_epoch() {
   case "${FM_ORDER_NOW_EPOCH:-}" in
-    ''|*[!0-9]*) date +%s ;;
+    ''|0?*|*[!0-9]*) date +%s ;;
     *) printf '%s\n' "$FM_ORDER_NOW_EPOCH" ;;
   esac
 }
@@ -278,6 +278,12 @@ order_state() {  # <id>
     fi
   done
   if [ "$count" -eq 0 ]; then
+    # A concurrent acked -> pending requeue moves backward past the initial
+    # pending check; re-check pending/ once to avoid a false absent verdict.
+    if [ -f "$ORDERS/pending/$1.order" ]; then
+      printf 'pending\n'
+      return 0
+    fi
     return 1
   fi
   if [ "$count" -eq 1 ]; then
@@ -359,6 +365,7 @@ header_get() {  # <file> <key>
 
 order_kind() {  # <file>
   local kind
+  [ ! -L "$1" ] || die "refusing symlinked order file: $1"
   kind=$(header_get "$1" kind) || die "cannot read $1"
   case "$kind" in
     order|hold) printf '%s\n' "$kind" ;;
@@ -524,14 +531,21 @@ nudge() {  # <id>
   esac
 }
 
+# Source fm-wake-lib.sh at most once so ShellCheck and runtime avoid repeated
+# re-sourcing of the wake/lock helpers across send, ack, finish, and sweep.
+load_wake_lib() {
+  command -v fm_lock_acquire_wait >/dev/null 2>&1 && return 0
+  FM_ROOT_OVERRIDE=$FM_ROOT
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SELF_DIR/fm-wake-lib.sh"
+}
+
 # Append the durable wake for <id>. Returns nonzero when it could not.
 wake() {  # <id> <payload>
   local lib="$SELF_DIR/fm-wake-lib.sh"
   [ -r "$lib" ] || return 1
   (
-    FM_ROOT_OVERRIDE=$FM_ROOT
-    # shellcheck source=bin/fm-wake-lib.sh
-    . "$lib"
+    load_wake_lib
     mkdir -p "$STATE"
     fm_wake_append check "order:$1" "$2"
   ) >/dev/null 2>&1
@@ -556,6 +570,31 @@ deliver() {  # <id> <event> <outcome> [extra-detail]
 }
 
 # ---------------------------------------------------------------- send
+
+# Serialize unpublished-reservation recovery under the per-order lock so a
+# concurrent sweep requeue or ack cannot produce duplicate state files.
+# Returns 0 if it wrote pending/<id>.order, 10 if the order already exists in
+# a state directory (caller should retry the lookup loop), or 1 on failure.
+_recover_reserved_order_locked() {  # <id> <sha> <from> <kind> <bodyf>
+  local id=$1 sha=$2 from=$3 kind=$4 bodyf=$5
+  (
+    local state state_rc=0
+    load_wake_lib
+    _FM_ORDER_LOCK="$ORDERS/.finish-$id.lock"
+    trap 'fm_lock_release "$_FM_ORDER_LOCK"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    fm_lock_acquire_wait "$_FM_ORDER_LOCK" || die "could not lock recovery for order $id"
+    state=$(order_state "$id") || state_rc=$?
+    [ "$state_rc" -ne 2 ] || exit 1
+    if [ "$state_rc" -eq 0 ]; then
+      exit 10
+    fi
+    [ ! -L "$ORDERS/pending/$id.order" ] && [ ! -e "$ORDERS/pending/$id.order" ] \
+      || die "refusing existing or symlinked order path: $ORDERS/pending/$id.order"
+    write_order "$ORDERS/pending" "$id" "$sha" "$from" "$kind" "$bodyf" || exit 1
+  )
+}
 
 cmd_send() {
   local from=unknown kind=order bodyf sha sha8 id reserved existing state send_rc
@@ -629,7 +668,14 @@ cmd_send() {
     elif valid_id "$existing" && [ "${existing##*-}" = "$sha8" ]; then
       # Reserved but never published (a crash between the two steps): publish
       # it now under the reserved id, which names these same body bytes.
-      write_order "$ORDERS/pending" "$existing" "$sha" "$from" "$kind" "$bodyf"
+      local rec_rc=0
+      _recover_reserved_order_locked "$existing" "$sha" "$from" "$kind" "$bodyf" || rec_rc=$?
+      if [ "$rec_rc" -eq 10 ]; then
+        continue
+      elif [ "$rec_rc" -ne 0 ]; then
+        rm -f "$bodyf"
+        exit "$rec_rc"
+      fi
       rm -f "$bodyf"
       log_event "$existing" sent "$sha8" "from=$from kind=$kind recovered-reservation"
       send_rc=0
@@ -739,6 +785,7 @@ EOF
 # ---------------------------------------------------------------- captain side
 
 valid_owner_token() {
+  local LC_ALL=C
   case "$1" in
     ''|*[!A-Za-z0-9._:@/-]*) return 1 ;;
     *) return 0 ;;
@@ -830,7 +877,7 @@ rewrite_order_ack_headers() {  # <src> <dst> <0|1> [owner] [ack_at] [lease_secs]
       END {
         if (in_hdr) exit 1
       }
-    ' "$src" >"$dst" || die "corrupt order $src: missing header separator"
+    ' <"$src" >"$dst" || die "corrupt order $src: missing header separator"
 }
 
 # Inspect ack lease headers on an acked/ order file.
@@ -850,14 +897,14 @@ ack_lease_info() {  # <file> <now-epoch>
     printf 'legacy %s 0 0\n' "${owner:-none}"
     return 0
   fi
-  case "$ack_at" in ''|*[!0-9]*) die "corrupt order $file: invalid ack_at '${ack_at}'" ;; esac
+  case "$ack_at" in ''|0?*|*[!0-9]*) die "corrupt order $file: invalid ack_at '${ack_at}'" ;; esac
   valid_positive_int "$lease_secs" || die "corrupt order $file: invalid ack_lease_secs '${lease_secs}'"
   if [ -z "$owner" ]; then
     owner=unrecorded
   elif ! valid_owner_token "$owner"; then
     die "corrupt order $file: invalid ack_owner '${owner}'"
   fi
-  elapsed=$((now - ack_at))
+  elapsed=$((10#$now - 10#$ack_at))
   [ "$elapsed" -ge 0 ] || elapsed=0
   if [ "$elapsed" -ge "$lease_secs" ]; then
     printf 'stale %s %s %s\n' "$owner" "$elapsed" "$lease_secs"
@@ -884,27 +931,29 @@ _ack_order_locked() {  # <id> <owner> <ack_at> <lease_secs> -> prints "acked" or
   src="$ORDERS/pending/$id.order"
   dst="$ORDERS/acked/$id.order"
   [ ! -L "$src" ] || die "refusing symlinked order file: $src"
+  [ ! -L "$dst" ] && [ ! -e "$dst" ] || die "refusing existing or symlinked order path: $dst"
   order_kind "$src" >/dev/null || exit 1
   _FM_ACK_TMP=$(mktemp "$ORDERS/.ack-XXXXXX") || exit 1
   rewrite_order_ack_headers "$src" "$_FM_ACK_TMP" 1 "$owner" "$ack_at" "$lease_secs" || exit 1
+  # Stamp lease headers onto pending/<id>.order first so acked/<id>.order never
+  # exists without complete lease metadata even across a mid-transition crash.
+  if ! mv "$_FM_ACK_TMP" "$src"; then
+    die "failed to stage ack lease for order $id"
+  fi
+  _FM_ACK_TMP=""
   if ! mv "$src" "$dst"; then
     die "failed to move order $id to acked"
   fi
-  if ! mv "$_FM_ACK_TMP" "$dst"; then
-    mv "$dst" "$src" 2>/dev/null || true
-    die "failed to record ack lease for order $id"
-  fi
-  _FM_ACK_TMP=""
   log_event "$id" acked "${id##*-}" "started=$(now_iso) owner=$owner lease_secs=$lease_secs" || exit 1
   printf 'acked\n'
 }
 
 cmd_ack() {
-  local id='' owner='' lease_secs='' ack_at='' result='' state='' file kind
+  local id='' owner='' lease_secs='' owner_set=0 lease_set=0 ack_at='' result='' state='' file kind
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --owner) [ "$#" -ge 2 ] || usage_die "ack: --owner needs a value"; owner=$2; shift 2 ;;
-      --lease-secs) [ "$#" -ge 2 ] || usage_die "ack: --lease-secs needs a value"; lease_secs=$2; shift 2 ;;
+      --owner) [ "$#" -ge 2 ] || usage_die "ack: --owner needs a value"; owner=$2; owner_set=1; shift 2 ;;
+      --lease-secs) [ "$#" -ge 2 ] || usage_die "ack: --lease-secs needs a value"; lease_secs=$2; lease_set=1; shift 2 ;;
       --) shift; break ;;
       -*) usage_die "usage: fm-order.sh ack [--owner <owner>] [--lease-secs <secs>] <id>" ;;
       *) break ;;
@@ -913,21 +962,18 @@ cmd_ack() {
   [ "$#" -eq 1 ] || usage_die "usage: fm-order.sh ack [--owner <owner>] [--lease-secs <secs>] <id>"
   id=$1
   valid_id "$id" || usage_die "usage: fm-order.sh ack [--owner <owner>] [--lease-secs <secs>] <id>"
-  if [ -n "$owner" ]; then
+  if [ "$owner_set" -eq 1 ]; then
     valid_owner_token "$owner" || usage_die "ack: --owner takes A-Za-z0-9._:@/- only"
   else
     owner=$(resolve_ack_owner)
   fi
-  if [ -n "$lease_secs" ]; then
+  if [ "$lease_set" -eq 1 ]; then
     valid_positive_int "$lease_secs" || usage_die "ack: --lease-secs must be a positive integer"
   else
     lease_secs=$(default_ack_lease_secs)
   fi
   ensure_dirs
-  # shellcheck disable=SC2031  # only wake()'s subshell sources the lib that sets this
-  FM_ROOT_OVERRIDE=$FM_ROOT
-  # shellcheck source=bin/fm-wake-lib.sh
-  . "$SELF_DIR/fm-wake-lib.sh"
+  load_wake_lib
   ack_at=$(now_epoch)
   result=$(_ack_order_locked "$id" "$owner" "$ack_at" "$lease_secs")
   if [ "$result" = acked ]; then
@@ -1021,10 +1067,7 @@ cmd_finish() {
   outcome=$(read_body_args "$@")
   [ -n "${outcome//[[:space:]]/}" ] || usage_die "finish: an outcome is required"
   [ -d "$ORDERS" ] || die "no such order: $id"
-  # shellcheck disable=SC2031  # only wake()'s subshell sources the lib that sets this
-  FM_ROOT_OVERRIDE=$FM_ROOT
-  # shellcheck source=bin/fm-wake-lib.sh
-  . "$SELF_DIR/fm-wake-lib.sh"
+  load_wake_lib
   already_state=$(_finish_order_locked "$id" "$result" "$outcome")
   if [ -n "$already_state" ]; then
     printf 'already %s %s\n' "$already_state" "$id"
@@ -1162,11 +1205,6 @@ EOF
       printf 'stalled %s state=acked ack_owner=%s ack_lease=expired elapsed=%ss lease=%ss (ack lease expired; run bin/fm-order.sh sweep to recover)\n' \
         "$id" "$lease_owner" "$lease_elapsed" "$lease_secs"
       return 4
-    fi
-    if [ "$lease_state" != legacy ]; then
-      printf 'acked %s state=acked ack_owner=%s ack_lease=%s\n' "$id" "$lease_owner" \
-        "$([ "$kind" = hold ] && printf hold || printf fresh)"
-      return 0
     fi
   fi
   printf 'acked %s state=%s\n' "$id" "$state"
@@ -1321,7 +1359,7 @@ escalate() {  # <id> <age> <deliveries> <redeliveries>
 # per-order lock so concurrent finish or ack never creates duplicate states
 # or regresses a terminal order.
 _requeue_acked_order_locked() {  # <id> <now-epoch>
-  local id=$1 now=$2 state state_rc=0 file kind lease_info lease_state lease_owner lease_elapsed lease_secs
+  local id=$1 now=$2 state state_rc=0 file dst kind lease_info lease_state lease_owner lease_elapsed lease_secs
   _FM_ORDER_LOCK="$ORDERS/.finish-$id.lock"
   _FM_REQUEUE_TMP=""
   trap '[ -z "${_FM_REQUEUE_TMP:-}" ] || rm -f "$_FM_REQUEUE_TMP"; fm_lock_release "$_FM_ORDER_LOCK"' EXIT
@@ -1333,7 +1371,9 @@ _requeue_acked_order_locked() {  # <id> <now-epoch>
   [ "$state_rc" -eq 0 ] || return 0
   [ "$state" = acked ] || return 0
   file="$ORDERS/acked/$id.order"
+  dst="$ORDERS/pending/$id.order"
   [ ! -L "$file" ] || die "refusing symlinked order file: $file"
+  [ ! -L "$dst" ] && [ ! -e "$dst" ] || die "refusing existing or symlinked order path: $dst"
   kind=$(order_kind "$file") || exit 1
   [ "$kind" = order ] || return 0
   lease_info=$(ack_lease_info "$file" "$now") || exit 1
@@ -1344,13 +1384,16 @@ EOF
   mkdir -p "$ORDERS/pending" || exit 1
   _FM_REQUEUE_TMP=$(mktemp "$ORDERS/.requeue-XXXXXX") || exit 1
   rewrite_order_ack_headers "$file" "$_FM_REQUEUE_TMP" 0 || exit 1
-  if ! mv "$_FM_REQUEUE_TMP" "$file"; then
+  # Move acked/<id>.order -> pending/<id>.order first so a mid-transition crash
+  # never leaves acked/<id>.order stripped into an unexpirable legacy file.
+  if ! mv "$file" "$dst"; then
+    die "failed to requeue order $id to pending"
+  fi
+  if ! mv "$_FM_REQUEUE_TMP" "$dst"; then
+    mv "$dst" "$file" 2>/dev/null || true
     die "failed to clear ack lease on order $id"
   fi
   _FM_REQUEUE_TMP=""
-  if ! mv "$file" "$ORDERS/pending/$id.order"; then
-    die "failed to requeue order $id to pending"
-  fi
   printf 'requeued %s %s %s\n' "$lease_owner" "$lease_elapsed" "$lease_secs"
 }
 
@@ -1360,10 +1403,7 @@ cmd_sweep() {
   local req_out req_tag req_owner req_elapsed req_lease
   # One sweep at a time per home, so two runners never both read the same
   # re-delivery count and exceed the cap or escalate twice.
-  # shellcheck disable=SC2031  # only wake()'s subshell sources the lib that sets this
-  FM_ROOT_OVERRIDE=$FM_ROOT
-  # shellcheck source=bin/fm-wake-lib.sh
-  . "$SELF_DIR/fm-wake-lib.sh"
+  load_wake_lib
   mkdir -p "$ORDERS"
   SWEEP_LOCK="$ORDERS/.sweep.lock"
   if ! fm_lock_try_acquire "$SWEEP_LOCK"; then
@@ -1374,7 +1414,9 @@ cmd_sweep() {
   lines=$(open_orders)
   now=$(now_epoch)
   while read -r id state; do
-    [ -n "$id" ] || continue
+    if [ -z "$id" ] || ! valid_id "$id"; then
+      continue
+    fi
     if [ "$state" = acked ]; then
       file="$ORDERS/acked/$id.order"
       [ -e "$file" ] || [ -L "$file" ] || continue

@@ -924,13 +924,15 @@ test_bug_c_acked_order_lease_expiry_and_sweep_recovery() {
   bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
     || fail "state-verify must pass after leased ack"
 
-  # Step 3 (Active / non-expired window): verify exits 0 and sweep must NOT escalate.
+  # Step 3 (Active / non-expired window): verify exits 0 with exact ledger-compatible output and sweep must NOT escalate.
   out=$(FM_ORDER_NOW_EPOCH=1700000300 run_order "$home" verify "$id")
-  assert_contains "$out" "acked $id state=acked" "verify exits 0 while ack lease is fresh"
-  assert_contains "$out" "ack_lease=fresh" "verify reports fresh ack lease"
+  assert_equals "acked $id state=acked" "$out" "verify exits 0 with exact state=acked line while ack lease is fresh"
   out=$(FM_ORDER_NOW_EPOCH=1700000300 run_order "$home" status "$id")
   assert_contains "$out" "ack_owner=session:pred-session-1" "status reports ack_owner"
   assert_contains "$out" "ack_lease=fresh" "status reports fresh lease"
+  # Backward clock skew (now < ack_at) must remain fresh and never falsely expire.
+  out=$(FM_ORDER_NOW_EPOCH=1699999900 run_order "$home" status "$id")
+  assert_contains "$out" "ack_lease=fresh" "backward clock skew remains fresh"
   out=$(FM_ORDER_NOW_EPOCH=1700000300 ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" run_order "$home" sweep)
   assert_contains "$out" "nothing due" "sweep must not falsely escalate an active non-expired acked order"
   assert_equals 1 "$(count_in "$home" acked)" "active order stays in acked/"
@@ -996,33 +998,103 @@ test_acked_order_lease_backward_compat_and_edge_cases() {
   assert_equals 1 "$(count_in "$home" acked)" "legacy acked order stays in acked/"
   run_order "$home" finish "$id" "done" "legacy done" >/dev/null
 
-  # 2. Explicit --owner flag and invalid CLI flags.
+  # 2. Explicit --owner flag, FM_ORDER_ACK_LEASE_SECS, and invalid CLI flags (including empty values).
   FM_ORDER_NOW_EPOCH=1700001000 run_order "$home" send --from bot "explicit owner test" >/dev/null
   id=$(only_id "$home" pending)
   rc=0
   run_order "$home" ack --lease-secs 0 "$id" >/dev/null 2>&1 || rc=$?
   assert_equals 2 "$rc" "ack --lease-secs 0 is invalid use"
   rc=0
+  run_order "$home" ack --lease-secs "" "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --lease-secs '' is invalid use"
+  rc=0
   run_order "$home" ack --lease-secs abc "$id" >/dev/null 2>&1 || rc=$?
   assert_equals 2 "$rc" "ack --lease-secs abc is invalid use"
   rc=0
+  run_order "$home" ack --owner "" "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --owner '' is invalid use"
+  rc=0
   run_order "$home" ack --owner "bad owner" "$id" >/dev/null 2>&1 || rc=$?
   assert_equals 2 "$rc" "ack --owner with whitespace is invalid use"
-  out=$(FM_ORDER_NOW_EPOCH=1700001000 run_order "$home" ack --owner worker:alpha --lease-secs 120 "$id")
+  rc=0
+  FM_ORDER_ACK_LEASE_SECS=0 run_order "$home" ack "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "FM_ORDER_ACK_LEASE_SECS=0 is invalid use"
+  out=$(FM_ORDER_NOW_EPOCH=1700001000 FM_ORDER_ACK_LEASE_SECS=240 run_order "$home" ack --owner worker:alpha "$id")
   assert_contains "$out" "ack_owner=worker:alpha" "explicit --owner overrides fallback"
-  assert_contains "$out" "ack_lease_secs=120" "explicit --lease-secs is recorded"
+  assert_contains "$out" "ack_lease_secs=240" "FM_ORDER_ACK_LEASE_SECS sets default lease duration"
 
-  # 3. Corrupt ack lease header fails closed across verify, status, and sweep.
+  # 3. Corrupt ack lease headers (non-numeric, leading-zero octal, partial) fail closed across verify, status, and sweep.
   file="$home/data/orders/acked/$id.order"
-  sed 's/^ack_at=1700001000$/ack_at=corrupt/' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  for bad_at in corrupt 08 01700000000; do
+    sed "s/^ack_at=.*/ack_at=$bad_at/" "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+    for sub in "verify $id" "status $id" "sweep"; do
+      rc=0
+      # shellcheck disable=SC2086 # Each case is a word list.
+      out=$(FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" $sub 2>&1) || rc=$?
+      [ "$rc" -ne 0 ] || fail "$sub must fail closed on ack_at=$bad_at (got rc=0 out=$out)"
+      assert_contains "$out" "invalid ack" "$sub reports corrupt ack_at=$bad_at"
+    done
+  done
+  # Partial lease header (ack_at present without ack_lease_secs) must fail closed.
+  sed 's/^ack_at=.*/ack_at=1700001000/; /^ack_lease_secs=/d' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  rc=0
+  out=$(FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" verify "$id" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "verify must fail closed on partial lease header (got rc=0 out=$out)"
+  assert_contains "$out" "invalid ack_lease_secs" "verify reports missing ack_lease_secs when ack_at is present"
+  rm -f "$file"
+
+  # 3b. Symlinked order files and symlinked destination paths fail closed before read or move.
+  local ext_dir="$TMP_ROOT/ext-target"
+  mkdir -p "$ext_dir"
+  FM_ORDER_NOW_EPOCH=1700001500 run_order "$home" send --from bot "symlink safety test" >/dev/null
+  id=$(only_id "$home" pending)
+  ln -s "$ext_dir" "$home/data/orders/acked/$id.order"
+  rc=0
+  out=$(FM_ORDER_NOW_EPOCH=1700001500 run_order "$home" ack --lease-secs 60 "$id" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "ack must refuse symlinked destination path (got rc=0 out=$out)"
+  assert_contains "$out" "symlink" "ack reports symlinked destination refusal"
+  assert_present "$home/data/orders/pending/$id.order" "failed ack leaves pending order in place"
+  assert_absent "$ext_dir/$id.order" "failed ack does not move order into external target"
+  rm -f "$home/data/orders/acked/$id.order"
+  FM_ORDER_NOW_EPOCH=1700001500 run_order "$home" ack --lease-secs 60 "$id" >/dev/null
+  ln -s "$ext_dir" "$home/data/orders/pending/$id.order"
+  rc=0
+  out=$(FM_ORDER_NOW_EPOCH=1700001600 run_order "$home" sweep 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "sweep must refuse symlinked pending destination path (got rc=0 out=$out)"
+  assert_contains "$out" "symlink" "sweep reports symlinked pending destination refusal"
+  assert_present "$home/data/orders/acked/$id.order" "failed requeue preserves acked order"
+  rm -f "$home/data/orders/pending/$id.order"
+  mv "$home/data/orders/acked/$id.order" "$ext_dir/$id.order"
+  ln -s "$ext_dir/$id.order" "$home/data/orders/acked/$id.order"
   for sub in "verify $id" "status $id" "sweep"; do
     rc=0
     # shellcheck disable=SC2086 # Each case is a word list.
-    out=$(FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" $sub 2>&1) || rc=$?
-    [ "$rc" -ne 0 ] || fail "$sub must fail closed on corrupt ack_at (got rc=0 out=$out)"
-    assert_contains "$out" "invalid ack" "$sub reports corrupt ack lease metadata"
+    out=$(FM_ORDER_NOW_EPOCH=1700001600 run_order "$home" $sub 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$sub must refuse symlinked acked order file (got rc=0 out=$out)"
+    assert_contains "$out" "symlink" "$sub reports symlink refusal"
   done
-  rm -f "$file"
+  rm -f "$home/data/orders/acked/$id.order" "$ext_dir/$id.order"
+
+  # 3c. Owner fallback tiers: pid:<lock>, handle:<backend>:<target>, and unrecorded.
+  local tier_home
+  tier_home=$(make_home bug-c-owner-tiers)
+  printf '77777\n' >"$tier_home/state/.lock"
+  FM_ORDER_NOW_EPOCH=1700001700 run_order "$tier_home" send --from bot "pid tier" >/dev/null
+  id=$(only_id "$tier_home" pending)
+  out=$(FM_ORDER_NOW_EPOCH=1700001700 run_order "$tier_home" ack "$id")
+  assert_contains "$out" "ack_owner=pid:77777" "lock pid fallback populates ack_owner"
+  rm -f "$tier_home/state/.lock"
+  write_handle "$tier_home" orca term_fb
+  FM_ORDER_NOW_EPOCH=1700001701 run_order "$tier_home" send --from bot "handle tier" >/dev/null
+  id=$(only_id "$tier_home" pending)
+  out=$(FM_ORDER_NOW_EPOCH=1700001701 run_order "$tier_home" ack "$id")
+  assert_contains "$out" "ack_owner=handle:orca:term_fb" "handle fallback populates ack_owner"
+  local tier_unrec
+  tier_unrec=$(make_home bug-c-owner-unrecorded)
+  FM_ORDER_NOW_EPOCH=1700001702 run_order "$tier_unrec" send --from bot "unrecorded tier" >/dev/null
+  id=$(only_id "$tier_unrec" pending)
+  out=$(FM_ORDER_NOW_EPOCH=1700001702 run_order "$tier_unrec" ack "$id")
+  assert_contains "$out" "ack_owner=unrecorded" "unrecorded fallback populates deterministic ack_owner"
 
   # 4. Standing hold in acked/ stays in force and never expires on sweep.
   FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" send --hold --from operator "freeze deploys" >/dev/null
