@@ -33,12 +33,14 @@
 #
 # Collection uses the process-local timezone; 07:45 is a due time, not a
 # scheduled invocation. `collect` opens today's checklist once due, even
-# when --since is later than 07:45. It also backfills due mornings from
-# --since through now (today by default) and rechecks every ledger night
-# through today. Historical rows can reopen if their artifacts change.
+# when --since is later than 07:45 (or in the future due to clock skew).
+# It also backfills due mornings from --since through now (bounded to at
+# most 31 days of backfill) and rechecks every ledger night through today.
+# Historical rows can reopen if their artifacts change.
 # Output contains only open rows, with the night prefixed to each detail.
 # Collection exits 0 even with open rows, and nonzero on collection failure.
-# Unreadable receipt inputs or failed hash verification keep rows open.
+# Unreadable receipt inputs, symlinks, non-regular/oversized files, or failed
+# hash verification keep rows open.
 #
 # State: an append-only tab-separated ledger at
 # ${FM_STATE_OVERRIDE:-$FM_HOME/state}/postmortem-checklist.tsv. Rows are
@@ -65,12 +67,17 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-bash-compat-lib.sh
+[ ! -f "$SCRIPT_DIR/fm-bash-compat-lib.sh" ] || . "$SCRIPT_DIR/fm-bash-compat-lib.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LEDGER="$STATE/postmortem-checklist.tsv"
 RECEIPT_ROWS=""
 RECEIPTS_READABLE=0
+MAX_ARTIFACT_BYTES=16777216
+MAX_STATE_BYTES=16777216
+MAX_BACKFILL_DAYS=31
 
 # The fixed machine roster, in checklist order. The local home's row is
 # named `local`.
@@ -118,14 +125,93 @@ valid_hash() {  # <sha256 hex>
   [ "${#1}" -eq 64 ]
 }
 
-file_sha256() {  # <file>
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
-  elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" 2>/dev/null | awk '{print $1}'
-  else
-    return 1
-  fi
+# Hash a verified regular artifact file without following symlinks or TOCTOU.
+# Prints the sha256 hex digest on stdout and exits:
+#   0: verified regular file hashed successfully
+#   2: file does not exist (ENOENT / ENOTDIR)
+#   3: unsafe / invalid target (symlink, non-regular, /dev|/proc|/sys, .., oversized, unreadable)
+#   4: hash tool unavailable or returned failure
+hash_verified_artifact() {  # <path>
+  python3 - "$1" "$MAX_ARTIFACT_BYTES" <<'PYHASH'
+import errno
+import os
+import shutil
+import stat
+import subprocess
+import sys
+
+path = sys.argv[1]
+max_bytes = int(sys.argv[2])
+
+if not path.startswith("/") or "\x00" in path:
+    sys.exit(3)
+if ".." in path.split("/"):
+    sys.exit(3)
+for blocked in ("/dev/", "/proc/", "/sys/"):
+    if path.startswith(blocked) or path == blocked[:-1]:
+        sys.exit(3)
+
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+try:
+    fd = os.open(path, flags)
+except OSError as exc:
+    if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+        sys.exit(2)
+    sys.exit(3)
+
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+        sys.exit(3)
+    shasum_bin = shutil.which("shasum")
+    sha256sum_bin = shutil.which("sha256sum")
+    if shasum_bin:
+        cmd = [shasum_bin, "-a", "256"]
+    elif sha256sum_bin:
+        cmd = [sha256sum_bin]
+    else:
+        sys.exit(4)
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    total = 0
+    try:
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                proc.kill()
+                proc.wait()
+                sys.exit(3)
+            try:
+                proc.stdin.write(chunk)
+            except BrokenPipeError:
+                break
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        out = proc.stdout.read()
+        proc.stdout.close()
+        rc = proc.wait()
+    except OSError:
+        proc.kill()
+        proc.wait()
+        sys.exit(4)
+    if rc != 0:
+        sys.exit(4)
+    tokens = out.decode("ascii", errors="replace").split()
+    if not tokens:
+        sys.exit(4)
+    print(tokens[0])
+finally:
+    os.close(fd)
+PYHASH
 }
 
 night_exists() {  # <night>
@@ -133,32 +219,82 @@ night_exists() {  # <night>
     awk -F '\t' -v night="$1" '$1 == night && $3 != "inbox-receipt" { found = 1 } END { exit !found }' <<< "$RECEIPT_ROWS"
     return
   fi
-  [ -f "$LEDGER" ] || return 1
+  [ ! -L "$LEDGER" ] && [ -f "$LEDGER" ] || return 1
   awk -F '\t' -v night="$1" '$1 == night { found = 1 } END { exit !found }' "$LEDGER"
 }
 
 load_receipts() {
-  RECEIPT_ROWS=$(python3 - "$LEDGER" "$STATE/inbox" <<'PYRECEIPTS'
+  RECEIPT_ROWS=$(python3 - "$LEDGER" "$STATE/inbox" "$MAX_STATE_BYTES" <<'PYRECEIPTS'
+import os
+import stat
 import sys
 from pathlib import Path
 
-ledger, inbox = map(Path, sys.argv[1:])
-if ledger.exists():
-    for line in ledger.read_text(errors="surrogateescape").splitlines():
+ledger = Path(sys.argv[1])
+inbox = Path(sys.argv[2])
+max_bytes = int(sys.argv[3])
+
+
+def read_bounded_regular(path, ignore_missing):
+    try:
+        st = os.lstat(str(path))
+    except FileNotFoundError:
+        if ignore_missing:
+            return None
+        sys.exit(1)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+        sys.exit(1)
+    try:
+        with open(str(path), "r", encoding="utf-8", errors="replace") as fh:
+            fst = os.fstat(fh.fileno())
+            if not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes:
+                sys.exit(1)
+            data = fh.read(max_bytes + 1)
+    except FileNotFoundError:
+        if ignore_missing:
+            return None
+        sys.exit(1)
+    if len(data) > max_bytes:
+        sys.exit(1)
+    return data
+
+
+def split_lf(text):
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
+ledger_text = read_bounded_regular(ledger, ignore_missing=True)
+if ledger_text is not None:
+    for line in split_lf(ledger_text):
         print(line)
+
 for directory in (inbox, inbox / "handled"):
-    for note in directory.glob("*.note"):
-        if not note.is_file():
+    try:
+        dst = os.lstat(str(directory))
+    except FileNotFoundError:
+        continue
+    if stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode):
+        sys.exit(1)
+    try:
+        entries = sorted(directory.iterdir(), key=lambda p: p.name)
+    except FileNotFoundError:
+        continue
+    for note in entries:
+        if not note.name.endswith(".note"):
             continue
         epoch = note.name.split("-", 1)[0]
-        if not epoch.isascii() or not epoch.isdecimal():
+        if not epoch.isascii() or not epoch.isdecimal() or not (1 <= len(epoch) <= 15):
             continue
-        try:
-            text = note.read_text(errors="surrogateescape")
-        except FileNotFoundError:
+        text = read_bounded_regular(note, ignore_missing=True)
+        if text is None:
             continue
         body = False
-        for line in text.splitlines():
+        for line in split_lf(text):
             if line == "--":
                 body = True
                 continue
@@ -176,7 +312,7 @@ latest_receipt() {  # <night> <machine>
   [ "$RECEIPTS_READABLE" -eq 1 ] || return 1
   awk -F '\t' -v night="$1" -v machine="$2" '
     function consider(epoch, candidate_path, candidate_hash) {
-      if (epoch !~ /^[0-9]+$/) return
+      if (epoch !~ /^[0-9]{1,15}$/) return
       if (!seen || epoch + 0 > latest) {
         seen = 1; latest = epoch + 0; path = candidate_path; hash = tolower(candidate_hash); conflict = 0
       } else if (epoch + 0 == latest && (candidate_path != path || tolower(candidate_hash) != hash)) {
@@ -184,19 +320,19 @@ latest_receipt() {  # <night> <machine>
       }
     }
     $1 == night && $2 == machine && $3 == "receipt" {
-      ledger_epoch = $6; ledger_path = $4; ledger_hash = $5
+      ledger_seen = 1; ledger_epoch = $6; ledger_path = $4; ledger_hash = $5
     }
     $1 == night && $2 == machine && $3 == "inbox-receipt" { consider($6, $4, $5) }
     END {
-      if (ledger_path != "") consider(ledger_epoch, ledger_path, ledger_hash)
+      if (ledger_seen) consider(ledger_epoch, ledger_path, ledger_hash)
       if (conflict) exit 1
-      if (path != "") printf "%s\t%s\n", path, hash
+      if (seen) printf "%s\t%s\n", path, hash
     }' <<< "$RECEIPT_ROWS"
 }
 
 # One machine's verified row: <machine><TAB>closed|open<TAB><detail>.
 machine_row() {  # <night> <machine>
-  local night=$1 machine=$2 receipt path hash actual
+  local night=$1 machine=$2 receipt path hash actual hash_rc
   if ! receipt=$(latest_receipt "$night" "$machine"); then
     printf '%s\topen\tartifact receipt could not be verified\n' "$machine"
     return 0
@@ -212,11 +348,15 @@ machine_row() {  # <night> <machine>
     printf '%s\topen\tinvalid artifact receipt\n' "$machine"
     return 0
   fi
-  if [ ! -f "$path" ] || [ ! -r "$path" ]; then
+  actual=$(hash_verified_artifact "$path")
+  hash_rc=$?
+  if [ "$hash_rc" -eq 2 ]; then
     printf '%s\topen\tartifact missing at recorded path: %s\n' "$machine" "$path"
     return 0
-  fi
-  if ! actual=$(file_sha256 "$path") || ! valid_hash "$actual"; then
+  elif [ "$hash_rc" -eq 3 ]; then
+    printf '%s\topen\tinvalid artifact target (symlink, unsafe path, or oversized file): %s\n' "$machine" "$path"
+    return 0
+  elif [ "$hash_rc" -ne 0 ] || ! valid_hash "$actual"; then
     printf '%s\topen\tartifact hash verification failed for %s\n' "$machine" "$path"
     return 0
   fi
@@ -247,6 +387,8 @@ print_rows() {  # <night> <all|open>
 
 append_row() {  # <night> <machine> <event> <path> <hash>
   mkdir -p "$STATE" || die "cannot create state directory $STATE"
+  [ ! -L "$LEDGER" ] || die "refusing symlink ledger $LEDGER"
+  [ ! -e "$LEDGER" ] || [ -f "$LEDGER" ] || die "ledger is not a regular file: $LEDGER"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$(date +%s)" >> "$LEDGER" \
     || die "cannot append to $LEDGER"
 }
@@ -290,9 +432,12 @@ cmd_receipt() {
   valid_machine "$machine" || die "unknown machine: $machine (expected one of: $MACHINES)" 2
   [ -n "$path" ] || die "receipt needs --path <path>" 2
   case "$path" in
-    *$'\t'*|*$'\r'*|*$'\n'*) die "artifact path contains a ledger delimiter" 2 ;;
     /*) ;;
     *) path="$PWD/$path" ;;
+  esac
+  case "$path" in
+    *$'\t'*|*$'\r'*|*$'\n'*|*$'\v'*|*$'\f'*) die "artifact path contains a ledger delimiter" 2 ;;
+    */../*|*/..) die "artifact path must not contain .. segments" 2 ;;
   esac
   [ -n "$hash" ] || die "receipt needs --hash <sha256>" 2
   valid_hash "$hash" || die "hash must be 64 hex sha256 characters" 2
@@ -317,7 +462,7 @@ cmd_check() {  # <all|open> [args...]
 }
 
 cmd_collect() {
-  local since="" now nights night machine state detail rc=0
+  local since="" now nights night machine state detail rc=0 dates_rc=0
   now=$(date +%s) || return 1
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -325,20 +470,32 @@ cmd_collect() {
       *) die "unknown argument: $1" 2 ;;
     esac
   done
+  if [ -n "$since" ]; then
+    case "$since" in
+      *[!0-9]*) die "--since must be a non-negative integer epoch, got: $since" 2 ;;
+    esac
+  fi
   if ! load_receipts; then
     print_rows "" open
     return 1
   fi
-  nights=$(python3 - "$since" "$now" 3<<< "$RECEIPT_ROWS" <<'PYDATES'
+  nights=$(python3 - "$since" "$now" "$MAX_BACKFILL_DAYS" 3<<< "$RECEIPT_ROWS" <<'PYDATES'
 import datetime as dt
 import os
 import sys
 
 end = dt.datetime.fromtimestamp(int(sys.argv[2]))
-start = dt.datetime.fromtimestamp(int(sys.argv[1])) if sys.argv[1] else end.replace(hour=0, minute=0, second=0, microsecond=0)
+max_days = int(sys.argv[3])
+if sys.argv[1]:
+    try:
+        start = dt.datetime.fromtimestamp(int(sys.argv[1]))
+    except (ValueError, OverflowError, OSError):
+        sys.exit(2)
+else:
+    start = end.replace(hour=0, minute=0, second=0, microsecond=0)
 nights = set()
-for row in os.fdopen(3, errors="surrogateescape"):
-    fields = row.rstrip("\n").split("\t")
+for row in os.fdopen(3, encoding="utf-8", errors="replace"):
+    fields = row.rstrip("\r\n").split("\t")
     if len(fields) >= 3 and fields[2] != "inbox-receipt":
         try:
             night = dt.date.fromisoformat(fields[0])
@@ -346,21 +503,29 @@ for row in os.fdopen(3, errors="surrogateescape"):
             continue
         if night <= end.date():
             nights.add(night)
-day = start.date()
-while day <= end.date():
-    due = dt.datetime.combine(day, dt.time(7, 45))
-    if due <= end and (due >= start or day == end.date()):
-        nights.add(day)
-    day += dt.timedelta(days=1)
+today_due = dt.datetime.combine(end.date(), dt.time(7, 45))
+if today_due <= end:
+    nights.add(end.date())
+if start <= end:
+    earliest_day = end.date() - dt.timedelta(days=max_days)
+    day = max(start.date(), earliest_day)
+    while day <= end.date():
+        due = dt.datetime.combine(day, dt.time(7, 45))
+        if due <= end and due >= start:
+            nights.add(day)
+        day += dt.timedelta(days=1)
 for night in sorted(nights):
     print(night.isoformat())
 PYDATES
-  ) || {
+  ) || dates_rc=$?
+  if [ "$dates_rc" -eq 2 ]; then
+    die "--since epoch out of range: $since" 2
+  elif [ "$dates_rc" -ne 0 ]; then
     for machine in $MACHINES; do
       printf '%s\topen\tpostmortem collection failed; receipts unverified\n' "$machine"
     done
     return 1
-  }
+  fi
   while IFS= read -r night; do
     [ -n "$night" ] || continue
     (cmd_start --night "$night") >/dev/null || rc=1

@@ -926,7 +926,11 @@ SH
   for machine in M3 local; do
     artifact="$dir/home/$machine-postmortem.md"
     printf '%s postmortem\n' "$machine" > "$artifact"
-    hash=$(shasum -a 256 "$artifact" | awk '{print $1}')
+    if command -v shasum >/dev/null 2>&1; then
+      hash=$(shasum -a 256 "$artifact" | awk '{print $1}')
+    else
+      hash=$(sha256sum "$artifact" | awk '{print $1}')
+    fi
     if [ "$machine" = M3 ]; then
       FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$dir/bin/fm-postmortem-checklist.sh" receipt \
         --machine "$machine" --path "$artifact" --hash "$hash" >/dev/null || fail "could not record default-date receipt"
@@ -1258,7 +1262,23 @@ test_malformed_posture_record_keeps_catchup_gated() {
     assert_contains "$out" '    - Hetzner: 2000-01-01: no artifact receipt recorded' "recovery hid an existing unresolved checklist"
     awk -F '\t' -v today="$today" '$1 != "2000-01-01" && $1 != today { exit 1 }' \
       "$dir/home/state/postmortem-checklist.tsv" || fail "recovery manufactured historical checklists from an invalid posture"
+    ! grep -q $'^evidence\tretained-health\t' "$gate" \
+      || fail "$mode demoted health snapshot to retained-health from an unvalidated malformed contract"
+    ! grep -q $'^retained-record\t' "$gate" \
+      || fail "$mode created a spurious retained-record from an unvalidated malformed contract"
   done
+  # A malformed live contract over an existing valid gate must also preserve
+  # the gate's active contract and health snapshot without demoting them.
+  printf 'contract\t1700000000\nwindow\t1700000000\nevidence\thealth\toriginal-health-snapshot\n' > "$gate"
+  set +e
+  out=$(run_return "$dir" check)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "malformed live contract over existing gate should stay gated (rc=$rc): $out"
+  grep -Fq $'contract\t1700000000' "$gate" || fail "malformed live contract evicted existing gate contract row"
+  grep -Fq $'evidence\thealth\toriginal-health-snapshot' "$gate" || fail "malformed live contract demoted existing gate health snapshot"
+  ! grep -q $'^evidence\tretained-health\t' "$gate" || fail "malformed live contract turned existing gate health into retained-health"
+  ! grep -q $'^retained-record\t' "$gate" || fail "malformed live contract converted active gate contract into retained-record"
   pass "a malformed posture record stays live and gates return catch-up"
 }
 

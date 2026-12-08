@@ -172,11 +172,19 @@ retained_sidecar_ok() {  # <file>
   ' "$file"
 }
 
+valid_live_contract_epoch() {
+  local epoch=""
+  if fm_afk_contract_present "$STATE" \
+     && fm_afk_contract_validate "$(fm_afk_contract_path "$STATE")" 2>/dev/null; then
+    epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
+  fi
+  case "$epoch" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$epoch" ;; esac
+}
+
 preserve_evidence() {  # <destination>
   local destination=$1 source historical live_epoch gate_epoch sidecar
   sidecar="$STATE/.afk-carried-retained"
-  live_epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
-  case "$live_epoch" in ''|*[!0-9]*) live_epoch= ;; esac
+  live_epoch=$(valid_live_contract_epoch)
   gate_epoch=$(gate_contract_epoch)
   for source in "$GATE" "$sidecar"; do
     if [ "$source" = "$sidecar" ]; then
@@ -227,12 +235,8 @@ gate_window_epoch() {
 }
 
 window_start_epoch() {
-  local epoch="" flag
-  if fm_afk_contract_present "$STATE" \
-     && fm_afk_contract_validate "$(fm_afk_contract_path "$STATE")"; then
-    epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
-  fi
-  case "$epoch" in ''|*[!0-9]*) epoch= ;; esac
+  local epoch flag
+  epoch=$(valid_live_contract_epoch)
   [ -n "$epoch" ] || epoch=$(gate_window_epoch)
   if [ -z "$epoch" ] && [ -f "$STATE/.afk" ]; then
     flag=$(head -1 "$STATE/.afk" 2>/dev/null || true)
@@ -872,13 +876,19 @@ EOF
   done < "$blockers"
   # Unclosed overnight postmortems: each machine is named, never silently absent.
   if ! rows=$(postmortem_open_rows "$since"); then
-    rows="${rows}${rows:+$'\n'}collector"$'\topen\tpostmortem collection failed; machine receipts remain unverified'
+    if [ -n "$rows" ]; then
+      rows=$(printf '%s\ncollector\topen\tpostmortem collection failed; machine receipts remain unverified' "$rows")
+    else
+      rows=$(printf 'collector\topen\tpostmortem collection failed; machine receipts remain unverified')
+    fi
   fi
   if [ -n "$rows" ]; then
     count=$((count + 1))
     printf '  overnight postmortems not received:\n'
     printf '%s\n' "$rows" | while IFS= read -r row; do
-      printf '    - %s: %s\n' "$(printf '%s' "$row" | cut -f1)" "$(printf '%s' "$row" | cut -f3-)"
+      printf '    - %s: %s\n' \
+        "$(printf '%s' "$row" | cut -f1 | LC_ALL=C tr -d '\000-\037\177')" \
+        "$(printf '%s' "$row" | cut -f3- | LC_ALL=C tr -d '\000-\037\177')"
     done
   fi
   [ "$count" -gt 0 ] || printf '  (nothing)\n'
@@ -1205,12 +1215,8 @@ main() {
     return "$rc"
   fi
   window_epoch=$(window_start_epoch)
-  contract_epoch=""
-  if fm_afk_contract_present "$STATE" \
-     && fm_afk_contract_validate "$(fm_afk_contract_path "$STATE")"; then
-    contract_epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
-  fi
-  case "$contract_epoch" in ''|*[!0-9]*) contract_epoch=$(gate_contract_epoch) ;; esac
+  contract_epoch=$(valid_live_contract_epoch)
+  [ -n "$contract_epoch" ] || contract_epoch=$(gate_contract_epoch)
   write_pending_seed "$window_epoch" "$contract_epoch" || { fm_lock_release "$LOCK"; trap - EXIT; return 1; }
   return_reconcile
   rc=$?

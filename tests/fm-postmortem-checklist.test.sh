@@ -26,7 +26,11 @@ checklist() {  # <home> <args...>
 }
 
 sha_of() {  # <file>
-  shasum -a 256 "$1" | awk '{print $1}'
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
 }
 
 seed_artifact() {  # <home> <machine> -> prints the artifact path
@@ -580,6 +584,80 @@ SH
   pass "acknowledgement between listing and reading preserves receipt verification for every command"
 }
 
+test_security_and_since_bounds_are_enforced() {
+  local h out rc artifact hash link fifo big old_path ledger_count bad_since h2 h3
+  old_path=$PATH
+  h=$(make_home security-bounds)
+  install_clock "$h"
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8).timestamp()))')
+
+  # Invalid --since values exit 2 cleanly without tracebacks or ledger writes.
+  for bad_since in abc -1 99999999999999999; do
+    if out=$(checklist "$h" collect --since "$bad_since" 2>&1); then rc=0; else rc=$?; fi
+    assert_equals 2 "$rc" "collect accepted bad --since $bad_since: $out"
+    assert_not_contains "$out" Traceback "bad --since $bad_since leaked a Python traceback: $out"
+  done
+  [ ! -e "$h/state/postmortem-checklist.tsv" ] || fail "rejected --since arguments created a ledger"
+
+  # Future --since (clock skew) still opens today's due 07:45 checklist.
+  out=$(checklist "$h" collect --since "$((POSTMORTEM_TEST_EPOCH + 172800))") || fail "future --since failed: $out"
+  assert_contains "$out" $'M3\topen\t2026-11-24: no artifact receipt recorded' "future --since skipped today's due checklist: $out"
+
+  # --since 0 is bounded to at most 31 days of backfill (never decades).
+  out=$(checklist "$h" collect --since 0) || fail "bounded --since 0 failed: $out"
+  ledger_count=$(wc -l < "$h/state/postmortem-checklist.tsv" | tr -d ' ')
+  [ "$ledger_count" -le 32 ] || fail "--since 0 backfilled $ledger_count nights instead of bounding lookback"
+
+  # Symlink, FIFO, oversized file, and .. paths never close a row or hang.
+  artifact=$(seed_artifact "$h" M3)
+  hash=$(sha_of "$artifact")
+  link="$h/artifacts/symlink.md"
+  ln -s "$artifact" "$link"
+  out=$(checklist "$h" receipt --machine M3 --path "$link" --hash "$hash" --night "$NIGHT") || fail "symlink receipt crashed: $out"
+  assert_contains "$out" $'M3\topen\t' "symlink artifact closed its row: $out"
+
+  fifo="$h/artifacts/pipe.md"
+  mkfifo "$fifo"
+  out=$(checklist "$h" receipt --machine Studio --path "$fifo" --hash "$(printf '%064d' 0)" --night "$NIGHT") || fail "fifo receipt crashed: $out"
+  assert_contains "$out" $'Studio\topen\t' "FIFO artifact closed its row: $out"
+
+  big="$h/artifacts/big.md"
+  python3 - "$big" <<'PYBIG'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.truncate(17 * 1024 * 1024)
+PYBIG
+  out=$(checklist "$h" receipt --machine Hetzner --path "$big" --hash "$(printf '%064d' 0)" --night "$NIGHT") || fail "oversized receipt crashed: $out"
+  assert_contains "$out" $'Hetzner\topen\t' "oversized artifact closed its row: $out"
+
+  if out=$(checklist "$h" receipt --machine local --path "$h/artifacts/../artifacts/M3.md" --hash "$hash" --night "$NIGHT" 2>&1); then rc=0; else rc=$?; fi
+  assert_equals 2 "$rc" "receipt accepted a .. path segment: $out"
+
+  # Symlink ledger fails closed on read and write.
+  h2=$(make_home symlink-ledger)
+  printf '2026-11-24\t-\topened\t\t\t%s\n' "$POSTMORTEM_TEST_EPOCH" > "$h2/real-ledger.tsv"
+  ln -s "$h2/real-ledger.tsv" "$h2/state/postmortem-checklist.tsv"
+  if out=$(checklist "$h2" collect 2>&1); then rc=0; else rc=$?; fi
+  [ "$rc" -ne 0 ] || fail "collect accepted a symlink ledger: $out"
+  if out=$(checklist "$h2" start --night 2026-11-25 2>&1); then rc=0; else rc=$?; fi
+  [ "$rc" -ne 0 ] || fail "start appended to a symlink ledger: $out"
+
+  # Unreadable inbox directory fails closed (only when not running as root).
+  if [ "$(id -u)" -ne 0 ]; then
+    h3=$(make_home unreadable-inbox)
+    mkdir -p "$h3/state/inbox"
+    chmod 000 "$h3/state/inbox"
+    if out=$(checklist "$h3" collect 2>&1); then rc=0; else rc=$?; fi
+    chmod 700 "$h3/state/inbox"
+    [ "$rc" -ne 0 ] || fail "collect silently ignored an unreadable inbox directory: $out"
+  fi
+
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
+  pass "security guards enforce --since bounds, non-symlink/regular/sized artifacts, and fail-closed state reads"
+}
+
+test_security_and_since_bounds_are_enforced
 test_acknowledgement_during_receipt_read_preserves_other_rows
 test_calendar_dates_are_validated_and_invalid_history_is_isolated
 test_receipt_inputs_are_read_once_per_command
