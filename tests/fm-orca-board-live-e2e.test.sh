@@ -60,7 +60,8 @@ while :; do
   fi
   jq -c '.result.items[]' "$TMP_ROOT/list-page.json" >> "$TMP_ROOT/items.ndjson" \
     || fail "an Orca list page could not be read"
-  cursor=$(jq -r '.result.nextCursor // empty' "$TMP_ROOT/list-page.json")
+  cursor=$(jq -r '.result.nextCursor // empty' "$TMP_ROOT/list-page.json") \
+    || fail "an Orca list page could not be read"
   [ -n "$cursor" ] || break
   case "$seen_cursors" in *$'\n'"$cursor"$'\n'*) fail "the Orca item list cursor did not advance" ;; esac
   seen_cursors="$seen_cursors$cursor"$'\n'
