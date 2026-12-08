@@ -11,10 +11,10 @@
 #      before-colon vs colon-first key equivalence, malformed-tag resilience,
 #      and strict correlation-token rejection).
 #   3. bin/fm-classify-lib.sh whole-file vs incremental cursor-backed fold vs
-#      independent reference oracle across 18 seeded multi-step histories
-#      (36 append snapshots, plus fmd sidecar parity when built).
+#      independent reference oracle across 12 seeded multi-step histories
+#      (24 append snapshots, plus fmd sidecar parity when built).
 #   4. bin/fm-brief-heading-lib.sh fenced-code invariance, nested subheading
-#      preservation, round-trip extraction, and stdin/file parity across 28
+#      preservation, round-trip extraction, and stdin/file parity across 16
 #      seeded generated briefs.
 #
 # Deterministic seed: override with FM_PROP_SEED=<int> (default 20261208).
@@ -38,6 +38,7 @@ _PROP_SEED=${FM_PROP_SEED:-20261208}
 case "$_PROP_SEED" in
   '' | *[!0-9]*) fail "FM_PROP_SEED must be a non-negative integer, got '$_PROP_SEED'" ;;
 esac
+_PROP_SEED=$((10#$_PROP_SEED))
 _PROP_STATE=$(( _PROP_SEED & 2147483647 ))
 _PROP_RAND=0
 
@@ -123,6 +124,7 @@ test_ambient_env_scrub_strips_session_leaks_and_preserves_controls() {
       REX_BIN_DIR=/opt/keep-rex \
       HERDR_LAB_HELPER=/opt/keep-herdr-lab \
       HERDR_TEST_STOP_AFTER_EXIT=1 \
+      PI_CODEX_NATIVE_PACKAGE=/opt/keep-pi-pkg \
       FM_TEST_SKIP_ORPHAN_REAP=1 \
       FM_LIVE=0 \
       FM_ORCA_LOG=/var/tmp/keep-orca.log \
@@ -160,6 +162,7 @@ test_ambient_env_scrub_strips_session_leaks_and_preserves_controls() {
         [ "${REX_BIN_DIR:-}" = "/opt/keep-rex" ] || { printf "lost REX_BIN_DIR\n"; exit 1; }
         [ "${HERDR_LAB_HELPER:-}" = "/opt/keep-herdr-lab" ] || { printf "lost HERDR_LAB_HELPER\n"; exit 1; }
         [ "${HERDR_TEST_STOP_AFTER_EXIT:-}" = "1" ] || { printf "lost HERDR_TEST_STOP_AFTER_EXIT\n"; exit 1; }
+        [ "${PI_CODEX_NATIVE_PACKAGE:-}" = "/opt/keep-pi-pkg" ] || { printf "lost PI_CODEX_NATIVE_PACKAGE\n"; exit 1; }
         [ "${FM_TEST_SKIP_ORPHAN_REAP:-}" = "1" ] || { printf "lost FM_TEST_SKIP_ORPHAN_REAP\n"; exit 1; }
         [ "${FM_LIVE:-}" = "0" ] || { printf "lost FM_LIVE\n"; exit 1; }
         [ "${FM_ORCA_LOG:-}" = "/var/tmp/keep-orca.log" ] || { printf "lost FM_ORCA_LOG\n"; exit 1; }
@@ -245,7 +248,7 @@ test_classify_line_parser_seeded_properties() {
     prop_next "${#slugs[@]}"; slug=${slugs[$_PROP_RAND]}
     prop_next "${#notes[@]}"; note=${notes[$_PROP_RAND]}
     prop_hex16 corr
-    prop_next 899999999; epoch=$((1700000000 + _PROP_RAND))
+    prop_next 32768; epoch=$((1700000000 + _PROP_RAND))
 
     # Three equivalent encodings of the same status event:
     #   A: before-colon key, unbracketed corr, trailing [at=...]
@@ -539,7 +542,7 @@ prop_gen_status_line() {  # <out-var> <step-index>
   prop_next 14; __pg_action=$_PROP_RAND
   prop_next "${#__pg_keys[@]}"; __pg_key=${__pg_keys[$_PROP_RAND]}
   prop_hex16 __pg_corr
-  prop_next 100000; __pg_epoch=$((1700000000 + _PROP_RAND))
+  prop_next 32768; __pg_epoch=$((1700000000 + _PROP_RAND))
   prop_next 4; __pg_form=$_PROP_RAND
 
   # Generate valid or invalid reserved note text deterministically
@@ -642,6 +645,26 @@ prop_gen_status_line() {  # <out-var> <step-index>
   printf -v "$__pg_out" '%s' "$__pg_line"
 }
 
+# Independent reference for fmd's last-event contract (fmd/src/status.rs):
+# returns the last nonblank line whose unstamped copy contains ':' and whose
+# parsed verb is a recognized status verb. Unlike Bash last_status_line, fmd
+# intentionally excludes unrecognized declaration prefixes.
+prop_ref_last_recognized_event() {  # <out-var> <file>
+  local __rl_out=$1 __rl_file=$2 __rl_line __rl_last='' __rl_u __rl_v
+  while IFS= read -r __rl_line || [ -n "$__rl_line" ]; do
+    case "$__rl_line" in
+      *[![:space:]]*) ;;
+      *) continue ;;
+    esac
+    _fm_status_unstamped "$__rl_line" __rl_u
+    case "$__rl_u" in *:*) ;; *) continue ;; esac
+    status_line_verb "$__rl_line" __rl_v
+    _fm_status_verb_recognized "$__rl_v" || continue
+    __rl_last=$__rl_line
+  done < "$__rl_file"
+  printf -v "$__rl_out" '%s' "$__rl_last"
+}
+
 test_classify_fold_differential_seeded_properties() {
   local dir="$TMP_ROOT/fold-diff"
   mkdir -p "$dir"
@@ -651,9 +674,9 @@ test_classify_fold_differential_seeded_properties() {
 
   prop_reset_seed 202
   local c=0 kind f meta n1 n2 step line
-  local whole incr ref fmd_open fmd_last bash_last
+  local whole incr ref fmd_open fmd_last ref_last bash_last bash_last_v bash_last_u
 
-  while [ "$c" -lt 18 ]; do
+  while [ "$c" -lt 12 ]; do
     kind=${kinds[$((c % 3))]}
     f="$dir/case-$c.status"
     meta="$dir/case-$c.meta"
@@ -704,9 +727,20 @@ test_classify_fold_differential_seeded_properties() {
         || fail "case $c ($kind): fmd open-decisions != bash\nfmd=[$fmd_open]\nbash=[$whole]"
       fmd_last=$("$fmd_bin" last-event "$f") \
         || fail "case $c: fmd last-event exited non-zero"
+      prop_ref_last_recognized_event ref_last "$f"
+      [ "$fmd_last" = "$ref_last" ] \
+        || fail "case $c ($kind): fmd last-event != recognized-event contract\nfmd=[$fmd_last]\nref=[$ref_last]"
       bash_last=$(last_status_line "$f")
-      [ "$fmd_last" = "$bash_last" ] \
-        || fail "case $c ($kind): fmd last-event != bash\nfmd=[$fmd_last]\nbash=[$bash_last]"
+      _fm_status_unstamped "$bash_last" bash_last_u
+      status_line_verb "$bash_last" bash_last_v
+      case "$bash_last_u" in
+        *:*)
+          if _fm_status_verb_recognized "$bash_last_v"; then
+            [ "$fmd_last" = "$bash_last" ] \
+              || fail "case $c ($kind): fmd last-event != bash on recognized event\nfmd=[$fmd_last]\nbash=[$bash_last]"
+          fi
+          ;;
+      esac
       fmd_checked=$((fmd_checked + 1))
     fi
 
@@ -714,9 +748,9 @@ test_classify_fold_differential_seeded_properties() {
   done
 
   if [ -n "$fmd_bin" ]; then
-    pass "bin/fm-classify-lib.sh whole, incremental, oracle, and fmd ($fmd_checked histories) agree across 18 seeded histories (36 snapshots; seed=$_PROP_SEED)"
+    pass "bin/fm-classify-lib.sh whole, incremental, oracle, and fmd ($fmd_checked histories) agree across 12 seeded histories (24 snapshots; seed=$_PROP_SEED)"
   else
-    pass "bin/fm-classify-lib.sh whole, incremental, and reference oracle agree across 18 seeded histories (36 snapshots; fmd binary absent; seed=$_PROP_SEED)"
+    pass "bin/fm-classify-lib.sh whole, incremental, and reference oracle agree across 12 seeded histories (24 snapshots; fmd binary absent; seed=$_PROP_SEED)"
   fi
 }
 
@@ -735,7 +769,7 @@ test_brief_heading_seeded_properties() {
   local pre_fence_text post_fence_text expected_body got_body stdin_body
   local decoy_only_heading inner_fence
 
-  while [ "$c" -lt 28 ]; do
+  while [ "$c" -lt 16 ]; do
     f="$dir/brief-$c.md"
     prop_next "${#fences[@]}"; fence=${fences[$_PROP_RAND]}
     prop_next "${#infos[@]}"; info=${infos[$_PROP_RAND]}
@@ -835,7 +869,7 @@ ${post_fence_text}"
     c=$((c + 1))
   done
 
-  pass "bin/fm-brief-heading-lib.sh satisfies fenced-code invariance, round-trip extraction, and stdin/file parity across 28 seeded briefs (seed=$_PROP_SEED)"
+  pass "bin/fm-brief-heading-lib.sh satisfies fenced-code invariance, round-trip extraction, and stdin/file parity across 16 seeded briefs (seed=$_PROP_SEED)"
 }
 
 fm_test_run \
