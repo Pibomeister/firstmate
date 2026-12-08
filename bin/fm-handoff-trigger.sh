@@ -114,9 +114,14 @@
 # session is still alive, so no external exit is required. When the launcher
 # records a failed launch for this session at or after this cycle's firing
 # (state/.handoff-launch-failed, owned by bin/fm-handoff-lib.sh), the whole
-# restart gate is released for the cycle: the session survived, keeps the lock,
-# and keeps supervising, so it is no longer handing off. A later launch in the
-# same cycle removes that record and the gate applies again. A second mate never launches its own
+# restart gate is released for the cycle once unacknowledged successor terminals
+# are cleaned up: the session survived, keeps the lock, and keeps supervising,
+# so it is no longer handing off. If failed-attempt cleanup recorded unclosed
+# successor handles in state/.handoff-cleanup-failed for this cycle and live
+# lock owner, Stop blocks once (respecting stop_hook_active and stop policy)
+# naming those handles, and clears automatically once Orca confirms them gone.
+# A later launch in the same cycle removes those records and the gate applies
+# again. A second mate never launches its own
 # successor: its trigger instruction has it run `bin/fm-handoff-relaunch.sh
 # request <handoff file>`, which owns the durable request to its parent, and
 # its stop is blocked until that script reports a request recorded at or after
@@ -232,6 +237,60 @@ marker_launch_failed() {
   . "$SCRIPT_DIR/fm-handoff-lib.sh"
   fm_handoff_launch_failed_since "$STATE" "$at"
 }
+# orca_handle_confirmed_gone: 0 only when Orca proves <handle> is absent or
+# closed (connected=false, writable=false). Any read error stays conservative.
+orca_handle_confirmed_gone() { # <handle>
+  local handle=$1 out='' rc=0
+  command -v orca >/dev/null 2>&1 || return 1
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 2 orca terminal show --terminal "$handle" --json 2>/dev/null) || rc=$?
+  [ -n "$out" ] || return 1
+  if printf '%s' "$out" | jq -e '.ok == false and ((.error.code // "") == "terminal_handle_stale" or (.error.code // "") == "selector_not_found")' >/dev/null 2>&1; then
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$out" | jq -e --arg h "$handle" '
+    .ok != false and ((.result.terminal // .terminal // .) |
+      type == "object" and .handle == $h and .connected == false and .writable == false)' >/dev/null 2>&1
+}
+# marker_cleanup_failed: true when a failed launch in this cycle left one or
+# more unacknowledged successor handles that could not be closed while this
+# session still holds state/.lock. Clears the sidecar once all handles are gone.
+CLEANUP_FAILED_HANDLES=
+marker_cleanup_failed() {
+  local record="$STATE/.handoff-cleanup-failed" at line pid backend handles rest h remaining=''
+  local shape='^at=([0-9]+) pid=([0-9]+) nonce=(none|[a-f0-9]+) backend=(orca|tmux) handles=([A-Za-z0-9_.:%,-]+) reason=[A-Za-z0-9_.:-]+$'
+  CLEANUP_FAILED_HANDLES=
+  [ -f "$record" ] && [ ! -L "$record" ] || return 1
+  at=$(marker_epoch) || return 1
+  IFS= read -r line < "$record" || [ -n "$line" ] || return 1
+  [[ $line =~ $shape ]] || return 1
+  pid=${BASH_REMATCH[2]}
+  backend=${BASH_REMATCH[4]}
+  handles=${BASH_REMATCH[5]}
+  [ "$pid" != 0 ] && [ "$pid" = "$(cat "$STATE/.lock" 2>/dev/null)" ] || return 1
+  [ "${BASH_REMATCH[1]}" -ge "$at" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  rest=$handles
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      *,*) h=${rest%%,*}; rest=${rest#*,} ;;
+      *) h=$rest; rest= ;;
+    esac
+    [ -n "$h" ] || continue
+    if [ "$backend" = orca ] && orca_handle_confirmed_gone "$h"; then
+      continue
+    fi
+    remaining="${remaining:+$remaining,}$h"
+  done
+  if [ -z "$remaining" ]; then
+    rm -f "$record" 2>/dev/null || true
+    return 1
+  fi
+  CLEANUP_FAILED_HANDLES=$remaining
+  return 0
+}
 if [ "$EVENT" = Stop ]; then
   # Shared quota/park policy also covers this parallel Stop writer.
   # shellcheck source=bin/fm-stop-policy-lib.sh
@@ -248,9 +307,20 @@ if [ "$EVENT" = Stop ]; then
       *) HANDOFF_MARKER=1 ;;
     esac
   fi
-  # A failed successor launch releases this cycle's whole restart gate: the
-  # surviving session keeps supervising, so it is not handing off any more.
-  [ -z "$HANDOFF_MARKER" ] || ! marker_launch_failed || exit 0
+  # A failed successor launch releases this cycle's whole restart gate once
+  # unacknowledged successor terminals are cleaned up: the surviving session
+  # keeps supervising, so it is not handing off any more. If cleanup failed to
+  # close a spawned successor terminal, block once naming the remaining handles.
+  if [ -n "$HANDOFF_MARKER" ] && marker_launch_failed; then
+    if ! marker_cleanup_failed; then
+      exit 0
+    fi
+    [ "$(printf '%s' "$PAYLOAD" | jq -r '.stop_hook_active // false' 2>/dev/null)" != true ] || exit 0
+    fm_stop_policy_allows_stop "$PAYLOAD" charge && exit 0
+    printf 'Firstmate restart gate: the failed successor launch could not close unacknowledged terminal handle(s): %s. Close them (for example: orca terminal close --terminal <handle>) before going idle so no orphaned successor stalls read-only against state/.lock, or retry bin/fm-handoff-launch.sh.\n' \
+      "$CLEANUP_FAILED_HANDLES" >&2
+    exit 2
+  fi
   [ -n "$HANDOFF_MARKER" ] ||
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-order.sh" handing-off 2>/dev/null || exit 0
   [ "$(printf '%s' "$PAYLOAD" | jq -r '.stop_hook_active // false' 2>/dev/null)" != true ] || exit 0
