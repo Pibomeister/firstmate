@@ -13,7 +13,7 @@
 #
 # Report lines (key=value, one physical line each):
 #   reclaim area=treehouse state=<ok|unknown|absent> pools=<n> slots=<n>
-#     idle=<n> over_keep=<n> bytes=<n|unknown>
+#     idle=<n> over_keep=<n> bytes=<n|unknown> [reason=<token>]
 #   reclaim area=treehouse_pool pool=<dir> state=<ok|unknown> slots=<n>
 #     idle=<n> over_keep=<n> [reason=<token>]
 #   reclaim area=no_mistakes state=<ok|unknown|absent> bytes=<n|unknown>
@@ -24,10 +24,12 @@
 # out of time and is never reported as ok; absent means the tool or folder is
 # not on this host.
 #
-# Idle Treehouse copy: Treehouse's own status reads it as available, with no
-# process inside, and its slot carries no Firstmate claim (.fm-slot-owner, see
-# fm_treehouse_slot_owner_marker in bin/fm-wake-lib.sh). over_keep counts the
-# idle copies beyond the two kept per pool.
+# Idle Treehouse copy: Treehouse's own status reads it as available, unleased
+# (empty lease_id and lease_holder), with no process inside, inside its real
+# two-level <pool>/<slot>/<repo> folder, and its slot carries no Firstmate
+# claim (.fm-slot-owner, see fm_treehouse_slot_owner_marker in
+# bin/fm-wake-lib.sh). over_keep counts the idle copies beyond the two kept
+# per pool.
 #
 # apply does only this, and nothing else:
 #   - Treehouse: in each pool, keeps the two lowest-numbered idle copies and
@@ -37,20 +39,26 @@
 #     --include-leased. Treehouse forces the git worktree removal internally, so
 #     immediately before each destroy apply proves, in this order, and keeps the
 #     copy on any doubt:
-#       1. unclaimed: the slot has no .fm-slot-owner (reason=claimed);
-#       2. clean: "git status --porcelain --untracked-files=all" prints nothing,
+#       1. safe in-pool worktree: canonical non-symlink <pool>/<slot>/<repo>
+#          with a regular .git file sharing the pool repo's common git dir
+#          (reason=unsafe_path);
+#       2. unclaimed: the slot has no .fm-slot-owner file or symlink
+#          (reason=claimed);
+#       3. clean: "git status --porcelain --untracked-files=all" prints nothing,
 #          so only Git-ignored files may remain (reason=dirty, or
 #          reason=status_unreadable when the status cannot be read);
-#       3. landed: for each remote except one named no-mistakes,
-#          "git ls-remote --heads <remote>" lists a branch whose sha is HEAD or
-#          is a local commit HEAD is an ancestor of. Nothing is fetched. A
-#          remote that cannot be read is reason=remote_unreadable unless another
-#          remote proves HEAD landed; no remote, or no branch reaching HEAD, is
-#          reason=not_landed;
-#       4. idle: a fresh "treehouse status --json" read still shows the copy
-#          available, not leased, with no process (reason=not_idle, or
-#          reason=claimed when leased, or reason=status_failed when the read
-#          fails).
+#       4. landed: for each remote except one named no-mistakes,
+#          "git ls-remote --heads -- <remote>" lists a branch whose hex sha is
+#          HEAD or is a local commit HEAD is an ancestor of. Nothing is fetched.
+#          A remote that cannot be read is reason=remote_unreadable unless
+#          another remote proves HEAD landed; no remote, or no branch reaching
+#          HEAD, is reason=not_landed;
+#       5. idle: a fresh "treehouse status --json" read still shows the copy
+#          available, not leased (no lease_id or lease_holder), with no process
+#          (reason=not_idle, or reason=claimed when leased, or
+#          reason=status_failed when the read fails);
+#       6. post-network re-check: re-verifies path safety, absence of
+#          .fm-slot-owner, and clean git status right before destroy.
 #     Each copy prints "removed area=treehouse path=<path> forced_by=treehouse"
 #     or "kept area=treehouse path=<path> reason=<token>", reason=treehouse_refused
 #     when the copy is still on disk after destroy.
@@ -58,11 +66,11 @@
 #     "docker builder prune -f" (build cache), each printing
 #     "removed area=docker what=<containers|build_cache> reclaimed=<size>".
 #     Volumes and images are never removed.
-#   - ~/.no-mistakes is report only; bin/fm-disk-reap.sh owns its copies.
+#   - ~/.no-mistakes is report only; its copies are owned separately.
 #
 # Locations: Treehouse pools are read from ${TREEHOUSE_ROOT:-$HOME}/.treehouse
-# and no-mistakes from $HOME/.no-mistakes/worktrees, which
-# FM_RECLAIM_NO_MISTAKES_DIR overrides.
+# (normalized and canonicalized when present) and no-mistakes from
+# $HOME/.no-mistakes/worktrees, which FM_RECLAIM_NO_MISTAKES_DIR overrides.
 #
 # Exit status: 0 the report printed and every apply step that ran finished,
 # whatever it found; 1 a Docker prune failed, or an apply-path tool call
@@ -72,7 +80,7 @@
 # exit 0.
 set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 
@@ -80,25 +88,35 @@ usage() {
   sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'
 }
 
+[ "$#" -le 1 ] || { echo "usage: fm-host-reclaim.sh [report|apply] | --help" >&2; exit 2; }
 MODE=report
-case "${1:-report}" in
+case "${1-report}" in
   --help|-h) usage; exit 0 ;;
   report) ;;
   apply) MODE=apply ;;
   *) echo "usage: fm-host-reclaim.sh [report|apply] | --help" >&2; exit 2 ;;
 esac
-[ "$#" -le 1 ] || { echo "usage: fm-host-reclaim.sh [report|apply] | --help" >&2; exit 2; }
 
 KEEP=2
 TH_ROOT=${TREEHOUSE_ROOT:-$HOME}
-TH_POOLS="$TH_ROOT/.treehouse"
+while [ "$TH_ROOT" != "/" ] && [ "${TH_ROOT%/}" != "$TH_ROOT" ]; do
+  TH_ROOT=${TH_ROOT%/}
+done
+if [ -n "$TH_ROOT" ] && [ -d "$TH_ROOT" ]; then
+  _th_real=$(CDPATH='' cd -- "$TH_ROOT" 2>/dev/null && pwd -P) && TH_ROOT=$_th_real
+fi
+if [ "$TH_ROOT" = "/" ]; then
+  TH_POOLS="/.treehouse"
+else
+  TH_POOLS="$TH_ROOT/.treehouse"
+fi
 NM_DIR=${FM_RECLAIM_NO_MISTAKES_DIR:-$HOME/.no-mistakes/worktrees}
 RC=0
 
 # bytes_of <dir>: the folder's size in bytes, or unknown.
 bytes_of() {
   local kb
-  kb=$(fm_run_timed 120 du -sk "$1" 2>/dev/null | awk 'NR == 1 { print $1 }') || kb=
+  kb=$(fm_run_timed 120 du -sk -- "$1" 2>/dev/null | awk 'NR == 1 { print $1 }') || kb=
   case "$kb" in ''|*[!0-9]*) echo unknown ;; *) echo $((kb * 1024)) ;; esac
 }
 
@@ -108,44 +126,114 @@ timed_rc() {
   return 0
 }
 
+# slot_claimed <copy-path>: 0 when the slot has a .fm-slot-owner file or symlink.
+slot_claimed() {
+  local marker
+  marker="$(dirname -- "$1")/.fm-slot-owner"
+  [ -e "$marker" ] || [ -L "$marker" ]
+}
+
+# valid_pool_copy_path <pool-real> <path>: 0 when <path> is a real, non-symlink
+# linked-worktree directory at exact two-level <pool-real>/<slot>/<repo> depth
+# with no traversal segments or control newlines. Sets VALID_COPY_REAL.
+valid_pool_copy_path() {
+  local pool_real=$1 p=$2 slot p_real
+  VALID_COPY_REAL=''
+  [ -n "$pool_real" ] && [ -n "$p" ] || return 1
+  case "$p" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$p" in
+    *$'\n'*|*$'\r'*) return 1 ;;
+  esac
+  case "/$p/" in
+    */../*|*/./*) return 1 ;;
+  esac
+  [ -d "$p" ] && [ ! -L "$p" ] || return 1
+  slot=$(dirname -- "$p")
+  [ -d "$slot" ] && [ ! -L "$slot" ] || return 1
+  # A Treehouse copy is a linked git worktree (.git is a regular file, never a
+  # directory or symlink), which also prevents targeting a main repo checkout.
+  [ -f "$p/.git" ] && [ ! -L "$p/.git" ] || return 1
+  p_real=$(CDPATH='' cd -- "$p" 2>/dev/null && pwd -P) || return 1
+  [ "$(dirname -- "$(dirname -- "$p_real")")" = "$pool_real" ] || return 1
+  case "$p_real" in
+    "$pool_real"/*/*) ;;
+    *) return 1 ;;
+  esac
+  VALID_COPY_REAL=$p_real
+  return 0
+}
+
 # th_status <repo>: sets TH_JSON from "treehouse status --json", run from the
 # project's own checkout, never from a slot, so no copy reads as the caller's
 # own. Returns the call's status.
 th_status() {
-  TH_JSON=$(cd "$1" && fm_run_timed 60 treehouse status --json --root "$TH_ROOT" 2>/dev/null)
+  TH_JSON=$(CDPATH='' cd -- "$1" && fm_run_timed 60 treehouse status --json --root "$TH_ROOT" 2>/dev/null)
 }
 
 # copy_landed <path>: 0 when a remote other than no-mistakes has a branch that
 # is HEAD or contains it; otherwise sets GUARD_REASON and returns 1.
 copy_landed() {
-  local p=$1 head remote out rc sha _rest unreadable=0
-  head=$(git -C "$p" rev-parse --verify -q HEAD 2>/dev/null) || { GUARD_REASON=not_landed; return 1; }
-  for remote in $(git -C "$p" remote 2>/dev/null); do
-    [ "$remote" != no-mistakes ] || continue
-    out=$(GIT_TERMINAL_PROMPT=0 fm_run_timed 60 git -C "$p" ls-remote --heads "$remote" 2>/dev/null)
+  local p=$1 head remotes remote out rc sha _rest unreadable=0
+  head=$(fm_run_timed 60 git -C "$p" rev-parse --verify -q HEAD 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    timed_rc apply "$rc"
+    GUARD_REASON=not_landed
+    return 1
+  fi
+  case "$head" in ''|*[!0-9a-fA-F]*) GUARD_REASON=not_landed; return 1 ;; esac
+  [ "${#head}" -eq 40 ] || [ "${#head}" -eq 64 ] || { GUARD_REASON=not_landed; return 1; }
+  remotes=$(fm_run_timed 60 git -C "$p" remote 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    timed_rc apply "$rc"
+    GUARD_REASON=remote_unreadable
+    return 1
+  fi
+  while IFS= read -r remote; do
+    [ -n "$remote" ] && [ "$remote" != no-mistakes ] || continue
+    out=$(env GIT_TERMINAL_PROMPT=0 fm_run_timed 60 git -C "$p" ls-remote --heads -- "$remote" 2>/dev/null)
     rc=$?
     if [ "$rc" -ne 0 ]; then
       timed_rc apply "$rc"
       unreadable=1
       continue
     fi
-    while read -r sha _rest; do
-      [ -n "$sha" ] || continue
+    while IFS=' '$'\t' read -r sha _rest; do
+      case "$sha" in ''|*[!0-9a-fA-F]*) continue ;; esac
+      [ "${#sha}" -eq 40 ] || [ "${#sha}" -eq 64 ] || continue
       [ "$sha" = "$head" ] && return 0
-      git -C "$p" cat-file -e "$sha^{commit}" 2>/dev/null \
-        && git -C "$p" merge-base --is-ancestor "$head" "$sha" 2>/dev/null && return 0
+      fm_run_timed 60 git -C "$p" cat-file -e "${sha}^{commit}" 2>/dev/null
+      rc=$?
+      if [ "$rc" -eq 124 ]; then timed_rc apply "$rc"; unreadable=1; continue; fi
+      [ "$rc" -eq 0 ] || continue
+      fm_run_timed 60 git -C "$p" merge-base --is-ancestor "$head" "$sha" 2>/dev/null
+      rc=$?
+      [ "$rc" -eq 0 ] && return 0
+      if [ "$rc" -eq 124 ]; then timed_rc apply "$rc"; unreadable=1; fi
     done <<< "$out"
-  done
+  done <<< "$remotes"
   if [ "$unreadable" -eq 1 ]; then GUARD_REASON=remote_unreadable; else GUARD_REASON=not_landed; fi
   return 1
 }
 
-# removal_guard <path> <repo>: 0 when the copy is proved unclaimed, clean,
-# landed and still idle; otherwise sets GUARD_REASON and returns 1.
+# removal_guard <pool-real> <path> <repo> <repo-common>: 0 when the copy is
+# proved in-pool, unclaimed, clean, landed, still idle, and still safe,
+# unclaimed and clean after network calls; otherwise sets GUARD_REASON and
+# returns 1.
 removal_guard() {
-  local p=$1 repo=$2 out rc
+  local pool_real=$1 p=$2 repo=$3 repo_common=$4 copy_common out rc
   GUARD_REASON=''
-  if [ -e "$(dirname "$p")/.fm-slot-owner" ]; then GUARD_REASON=claimed; return 1; fi
+  if ! valid_pool_copy_path "$pool_real" "$p"; then GUARD_REASON=unsafe_path; return 1; fi
+  copy_common=$(fm_run_timed 60 git -C "$p" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$copy_common" ]; then timed_rc apply "$rc"; GUARD_REASON=unsafe_path; return 1; fi
+  copy_common=$(CDPATH='' cd -- "$copy_common" 2>/dev/null && pwd -P) || { GUARD_REASON=unsafe_path; return 1; }
+  if [ "$copy_common" != "$repo_common" ]; then GUARD_REASON=unsafe_path; return 1; fi
+  if slot_claimed "$p"; then GUARD_REASON=claimed; return 1; fi
   out=$(fm_run_timed 60 git -C "$p" status --porcelain --untracked-files=all 2>/dev/null)
   rc=$?
   if [ "$rc" -ne 0 ]; then timed_rc apply "$rc"; GUARD_REASON=status_unreadable; return 1; fi
@@ -154,39 +242,78 @@ removal_guard() {
   th_status "$repo"
   rc=$?
   if [ "$rc" -ne 0 ]; then timed_rc apply "$rc"; GUARD_REASON=status_failed; return 1; fi
-  out=$(printf '%s' "$TH_JSON" | jq -r --arg p "$p" '
-    [.[] | select(.path == $p)] | if length != 1 then "not_idle"
-    else .[0] | if .status == "leased" or ((.lease_id // "") != "") then "claimed"
-      elif .status == "available" and ((.processes // []) | length) == 0 then "ok"
-      else "not_idle" end end' 2>/dev/null) || out=status_failed
-  [ "$out" = ok ] && return 0
-  GUARD_REASON=${out:-status_failed}
-  return 1
+  if [ -z "$TH_JSON" ]; then GUARD_REASON=status_failed; return 1; fi
+  out=$(printf '%s' "$TH_JSON" | jq -r --arg p "$p" --arg pr "$VALID_COPY_REAL" '
+    if type != "array" then "status_failed"
+    else
+      [.[] | select((.path | type == "string") and (.path == $p or .path == $pr))]
+      | if length != 1 then "not_idle"
+        else .[0]
+          | if .status == "leased" or ((.lease_id // "") != "") or ((.lease_holder // "") != "") then "claimed"
+            elif .status == "available" and ((.processes // []) | (type == "array" and length == 0)) then "ok"
+            else "not_idle" end
+        end
+    end' 2>/dev/null) || out=status_failed
+  if [ "$out" != ok ]; then
+    GUARD_REASON=${out:-status_failed}
+    return 1
+  fi
+  if ! valid_pool_copy_path "$pool_real" "$p"; then GUARD_REASON=unsafe_path; return 1; fi
+  if slot_claimed "$p"; then GUARD_REASON=claimed; return 1; fi
+  out=$(fm_run_timed 60 git -C "$p" status --porcelain --untracked-files=all 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then timed_rc apply "$rc"; GUARD_REASON=status_unreadable; return 1; fi
+  if [ -n "$out" ]; then GUARD_REASON=dirty; return 1; fi
+  return 0
 }
 
 # pool_idle <pool-dir> <pass>: sets POOL_STATE, POOL_REASON, POOL_REPO,
-# POOL_SLOTS and POOL_IDLE (newline list of idle copy paths, lowest slot number
-# first).
+# POOL_REPO_COMMON, POOL_REAL, POOL_SLOTS and POOL_IDLE (newline list of idle
+# copy paths, lowest slot number first).
 pool_idle() {
-  local pool=$1 pass=$2 first repo common json rc
-  POOL_STATE=unknown POOL_REASON='' POOL_REPO='' POOL_SLOTS=0 POOL_IDLE=''
-  first=$(jq -r '.worktrees[]?.path // empty' "$pool/treehouse-state.json" 2>/dev/null \
-    | while IFS= read -r p; do [ -d "$p" ] && { printf '%s\n' "$p"; break; }; done)
+  local pool=$1 pass=$2 pool_real state_paths first repo common json rc candidates raw_idle slot_count=0 kept='' p
+  POOL_STATE=unknown POOL_REASON='' POOL_REPO='' POOL_REPO_COMMON='' POOL_REAL='' POOL_SLOTS=0 POOL_IDLE=''
+  pool_real=$(CDPATH='' cd -- "$pool" 2>/dev/null && pwd -P) || {
+    POOL_REASON=no_readable_slot
+    return 0
+  }
+  POOL_REAL=$pool_real
+  if ! jq -e 'type == "object" and (.worktrees | type == "array")' "$pool/treehouse-state.json" >/dev/null 2>&1; then
+    POOL_REASON=state_unreadable
+    return 0
+  fi
+  state_paths=$(jq -r '.worktrees[]? | select(.path | (type == "string") and (test("[\r\n]") | not)) | .path' "$pool/treehouse-state.json" 2>/dev/null) || state_paths=''
+  first=''
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if valid_pool_copy_path "$pool_real" "$p"; then
+      first=$p
+      break
+    fi
+  done <<< "$state_paths"
   if [ -z "$first" ]; then
-    if jq -e '(.worktrees // []) | length == 0' "$pool/treehouse-state.json" >/dev/null 2>&1; then
+    if jq -e '(.worktrees | length) == 0' "$pool/treehouse-state.json" >/dev/null 2>&1; then
       POOL_STATE=ok
     else
       POOL_REASON=no_readable_slot
     fi
     return 0
   fi
-  common=$(git -C "$first" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=
-  repo=$(dirname "$common")
+  common=$(fm_run_timed 60 git -C "$first" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$common" ]; then
+    timed_rc "$pass" "$rc"
+    POOL_REASON=repo_missing
+    return 0
+  fi
+  common=$(CDPATH='' cd -- "$common" 2>/dev/null && pwd -P) || common=
+  repo=$(dirname -- "$common")
   if [ -z "$common" ] || [ ! -d "$repo" ]; then
     POOL_REASON=repo_missing
     return 0
   fi
   POOL_REPO=$repo
+  POOL_REPO_COMMON=$common
   th_status "$repo"
   rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -195,22 +322,44 @@ pool_idle() {
     return 0
   fi
   json=$TH_JSON
-  POOL_SLOTS=$(printf '%s' "$json" | jq --arg pool "$pool/" '[.[] | select(.path | startswith($pool))] | length' 2>/dev/null) || {
+  if [ -z "$json" ] || ! printf '%s' "$json" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    POOL_SLOTS=0 POOL_REASON=status_unreadable
+    return 0
+  fi
+  candidates=$(printf '%s' "$json" | jq -r '
+    .[] | select((.path | type == "string") and (.path | test("[\r\n]") | not)) | .path' 2>/dev/null) || {
     POOL_SLOTS=0 POOL_REASON=status_unreadable
     return 0
   }
-  POOL_IDLE=$(printf '%s' "$json" | jq -r --arg pool "$pool/" '
-    [.[] | select((.path | startswith($pool)) and .status == "available" and ((.processes // []) | length) == 0)]
-    | sort_by(.name | tonumber? // 1e9) | .[].path' 2>/dev/null) || {
-    POOL_IDLE='' POOL_REASON=status_unreadable
-    return 0
-  }
-  local kept='' p
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    [ -e "$(dirname "$p")/.fm-slot-owner" ] && continue
+    if valid_pool_copy_path "$pool_real" "$p"; then
+      slot_count=$((slot_count + 1))
+    fi
+  done <<< "$candidates"
+  if [ "$slot_count" -eq 0 ]; then
+    POOL_SLOTS=0 POOL_REASON=status_unreadable
+    return 0
+  fi
+  POOL_SLOTS=$slot_count
+  raw_idle=$(printf '%s' "$json" | jq -r '
+    [.[] | select(
+      (.path | type == "string") and (.path | test("[\r\n]") | not)
+      and .status == "available"
+      and ((.lease_id // "") == "")
+      and ((.lease_holder // "") == "")
+      and ((.processes // []) | (type == "array" and length == 0))
+    )]
+    | sort_by(.name | tonumber? // 1e9) | .[].path' 2>/dev/null) || {
+    POOL_SLOTS=0 POOL_IDLE='' POOL_REASON=status_unreadable
+    return 0
+  }
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    valid_pool_copy_path "$pool_real" "$p" || continue
+    slot_claimed "$p" && continue
     kept+="$p"$'\n'
-  done <<< "$POOL_IDLE"
+  done <<< "$raw_idle"
   POOL_IDLE=${kept%$'\n'}
   POOL_STATE=ok
 }
@@ -219,6 +368,10 @@ count_lines() { [ -n "$1" ] && printf '%s\n' "$1" | grep -c . || echo 0; }
 
 treehouse_pass() {  # <report|apply>
   local pass=$1 pool pools=0 slots=0 idle=0 over=0 state=ok lines='' n o p i
+  if [ -L "$TH_POOLS" ]; then
+    [ "$pass" = apply ] || echo "reclaim area=treehouse state=unknown pools=0 slots=0 idle=0 over_keep=0 bytes=unknown reason=unsafe_root"
+    return 0
+  fi
   if [ ! -d "$TH_POOLS" ]; then
     [ "$pass" = apply ] || echo "reclaim area=treehouse state=absent pools=0 slots=0 idle=0 over_keep=0 bytes=0"
     return 0
@@ -229,6 +382,20 @@ treehouse_pass() {  # <report|apply>
   fi
   for pool in "$TH_POOLS"/*/; do
     pool=${pool%/}
+    [ -e "$pool" ] || [ -L "$pool" ] || continue
+    if [ -L "$pool" ]; then
+      pools=$((pools + 1))
+      state=unknown
+      [ "$pass" = apply ] || lines+="reclaim area=treehouse_pool pool=$pool state=unknown slots=0 idle=0 over_keep=0 reason=unsafe_path"$'\n'
+      continue
+    fi
+    [ -d "$pool" ] || continue
+    if [ -L "$pool/treehouse-state.json" ]; then
+      pools=$((pools + 1))
+      state=unknown
+      [ "$pass" = apply ] || lines+="reclaim area=treehouse_pool pool=$pool state=unknown slots=0 idle=0 over_keep=0 reason=unsafe_path"$'\n'
+      continue
+    fi
     [ -f "$pool/treehouse-state.json" ] || continue
     pools=$((pools + 1))
     pool_idle "$pool" "$pass"
@@ -239,18 +406,27 @@ treehouse_pass() {  # <report|apply>
       while IFS= read -r p; do
         i=$((i + 1))
         [ "$i" -gt "$KEEP" ] || continue
-        if ! removal_guard "$p" "$POOL_REPO" < /dev/null; then
+        if ! removal_guard "$POOL_REAL" "$p" "$POOL_REPO" "$POOL_REPO_COMMON" < /dev/null; then
           echo "kept area=treehouse path=$p reason=$GUARD_REASON"
           continue
         fi
         fm_run_timed 300 treehouse destroy "$p" --yes --root "$TH_ROOT" >/dev/null 2>&1 < /dev/null
         case $? in
-          124) RC=1; echo "kept area=treehouse path=$p reason=timed_out" ;;
-          *) if [ -e "$p" ]; then
-               echo "kept area=treehouse path=$p reason=treehouse_refused"
-             else
-               echo "removed area=treehouse path=$p forced_by=treehouse"
-             fi ;;
+          124)
+            RC=1
+            if [ -e "$p" ]; then
+              echo "kept area=treehouse path=$p reason=timed_out"
+            else
+              echo "removed area=treehouse path=$p forced_by=treehouse"
+            fi
+            ;;
+          *)
+            if [ -e "$p" ]; then
+              echo "kept area=treehouse path=$p reason=treehouse_refused"
+            else
+              echo "removed area=treehouse path=$p forced_by=treehouse"
+            fi
+            ;;
         esac
       done <<< "$POOL_IDLE"
       continue
@@ -279,27 +455,36 @@ no_mistakes_report() {
 }
 
 docker_report() {
-  local df
+  local df img con bc vol
   if ! command -v docker >/dev/null 2>&1; then
     echo "reclaim area=docker state=absent images=0B containers=0B build_cache=0B volumes=0B"
     return 0
   fi
   if ! command -v jq >/dev/null 2>&1 \
-    || ! df=$(fm_run_timed 60 docker system df --format '{{json .}}' 2>/dev/null) || [ -z "$df" ]; then
+    || ! df=$(fm_run_timed 60 docker system df --format '{{json .}}' 2>/dev/null) || [ -z "$df" ] \
+    || ! printf '%s\n' "$df" | jq -e 'type == "object"' >/dev/null 2>&1; then
     echo "reclaim area=docker state=unknown images=unknown containers=unknown build_cache=unknown volumes=unknown"
     return 0
   fi
   get() {
     local v
-    v=$(printf '%s\n' "$df" | jq -r --arg t "$1" 'select(.Type == $t) | .Reclaimable' 2>/dev/null | awk 'NR == 1 { print $1 }')
+    v=$(printf '%s\n' "$df" | jq -r --arg t "$1" 'select(.Type == $t) | .Reclaimable // empty' 2>/dev/null | awk 'NR == 1 { print $1 }')
     echo "${v:-unknown}"
   }
-  echo "reclaim area=docker state=ok images=$(get Images) containers=$(get Containers) build_cache=$(get 'Build Cache') volumes=$(get 'Local Volumes')"
+  img=$(get Images)
+  con=$(get Containers)
+  bc=$(get 'Build Cache')
+  vol=$(get 'Local Volumes')
+  if [ "$img" = unknown ] && [ "$con" = unknown ] && [ "$bc" = unknown ] && [ "$vol" = unknown ]; then
+    echo "reclaim area=docker state=unknown images=unknown containers=unknown build_cache=unknown volumes=unknown"
+    return 0
+  fi
+  echo "reclaim area=docker state=ok images=$img containers=$con build_cache=$bc volumes=$vol"
 }
 
 docker_apply() {
   command -v docker >/dev/null 2>&1 || return 0
-  local what out rc
+  local what out rc reclaimed
   fm_run_timed 30 docker info >/dev/null 2>&1
   rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -313,10 +498,19 @@ docker_apply() {
       build_cache) out=$(fm_run_timed 600 docker builder prune -f 2>&1); rc=$? ;;
     esac
     if [ "$rc" -eq 0 ]; then
-      echo "removed area=docker what=$what reclaimed=$(printf '%s\n' "$out" | sed -n 's/^Total reclaimed space: *//p' | tail -n 1)"
+      reclaimed=$(printf '%s\n' "$out" | awk '
+        /^Total reclaimed space:[[:space:]]*/ { sub(/^Total reclaimed space:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); val = $0 }
+        /^Total:[[:space:]]*/ { if (val == "") { sub(/^Total:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); fallback = $0 } }
+        END { if (val != "") print val; else if (fallback != "") print fallback; else print "unknown" }
+      ')
+      echo "removed area=docker what=$what reclaimed=${reclaimed:-unknown}"
     else
       RC=1
-      echo "kept area=docker what=$what reason=prune_failed"
+      if [ "$rc" -eq 124 ]; then
+        echo "kept area=docker what=$what reason=timed_out"
+      else
+        echo "kept area=docker what=$what reason=prune_failed"
+      fi
     fi
   done
 }
