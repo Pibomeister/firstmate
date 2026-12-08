@@ -234,18 +234,6 @@ absolute_git_path() {
   esac
 }
 
-# 0 when the path is the repository's main checkout, 1 when it is a linked
-# worktree, and 2 when the distinction cannot be read.
-is_main_worktree() {
-  local wt=$1 git_dir common_dir
-  git_dir=$(absolute_git_path "$wt" git) || return 2
-  common_dir=$(absolute_git_path "$wt" common) || return 2
-  if [ "$git_dir" = "$common_dir" ]; then
-    return 0
-  fi
-  return 1
-}
-
 dirt_kind() {
   local wt=$1 line kind=clean status_file
   status_file=$SCRATCH/status
@@ -530,7 +518,7 @@ remove_worktree() {
 
 consider_worktree() {
   local repo=$1 path=$2 branch=$3 detached=$4 locked=$5 lane=${6:-}
-  local phys pids kind rows row number state head url head_owner main_rc=0 owner_rc orca_listed=0
+  local phys pids kind rows row number state head url head_owner git_dir common_dir marker owner_rc orca_listed=0
   local open_count=0 terminal_count=0 chosen_number=0 chosen_state='' chosen_head='' chosen_url=''
   local current lane_handle
   if [ ! -d "$path" ]; then
@@ -541,19 +529,17 @@ consider_worktree() {
     emit "worktree-cleanup: report $path worktree directory is missing"
     return 0
   }
-  is_main_worktree "$phys" || main_rc=$?
-  case "$main_rc" in
-    0)
-      emit "worktree-cleanup: skip $phys main checkout"
-      return 0
-      ;;
-    1) ;;
-    *)
-      emit "worktree-cleanup: report $phys cannot read worktree status"
-      return 0
-      ;;
-  esac
-  if fm_worktrunk_managed_path "$phys"; then
+  if ! git_dir=$(absolute_git_path "$phys" git) ||
+    ! common_dir=$(absolute_git_path "$phys" common); then
+    emit "worktree-cleanup: report $phys cannot read worktree status"
+    return 0
+  fi
+  if [ "$git_dir" = "$common_dir" ]; then
+    emit "worktree-cleanup: skip $phys main checkout"
+    return 0
+  fi
+  marker="$git_dir/firstmate-worktrunk-owner"
+  if fm_worktrunk_managed_path "$phys" || [ -e "$marker" ] || [ -L "$marker" ]; then
     emit "worktree-cleanup: report $phys Firstmate Worktrunk allocation owns it"
     return 0
   fi

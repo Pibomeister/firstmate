@@ -242,6 +242,23 @@ test_merged_pr_removes_worktree_keeps_branch_and_prunes() {
   pass "merged pull request removes the worktree, keeps the branch, and prunes"
 }
 
+test_moved_worktrunk_checkout_is_kept() {
+  local git_dir moved
+  begin_case moved-worktrunk
+  publish_pr MERGED
+  git_dir=$(git -C "$CASE_WT" rev-parse --absolute-git-dir) || fail "could not locate the worktree record"
+  printf 'fixture-ownership-token\n' > "$git_dir/firstmate-worktrunk-owner"
+  moved="$CASE_DIR/moved"
+  git -C "$CASE_REPO" worktree move "$CASE_WT" "$moved" || fail "could not move the checkout"
+  mkdir -p "$moved/.cache"
+  touch "$moved/.cache/fixture"
+  capture_clean "$CASE_DIR"
+  assert_out "Firstmate Worktrunk allocation owns it"
+  [ -f "$moved/.cache/fixture" ] || fail "cleanup removed a cache in the moved checkout"
+  [ -f "$git_dir/firstmate-worktrunk-owner" ] || fail "cleanup removed the worktree ownership record"
+  pass "cleanup preserves a moved Worktrunk checkout and its caches"
+}
+
 test_closed_pr_removes_worktree_keeps_branch() {
   begin_case closed
   publish_pr CLOSED
@@ -1239,6 +1256,7 @@ test_lane_inside_a_registered_project_keeps_the_lane_checks() {
 
 fm_test_run \
   test_merged_pr_removes_worktree_keeps_branch_and_prunes \
+  test_moved_worktrunk_checkout_is_kept \
   test_closed_pr_removes_worktree_keeps_branch \
   test_tracked_changes_are_reported \
   test_untracked_files_are_reported \

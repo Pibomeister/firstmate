@@ -342,7 +342,9 @@ test_valid_grant_launches_in_reserved_copy() {
   # A launch that adopts the copy and then fails before its record exists (the
   # pane never reaches the copy) must keep the lease, claim and reservation the
   # grant depends on.
-  out=$(FM_WORKTREE_ALLOCATOR=worktrunk FM_WORKTRUNK_BIN="$CASE_DIR/missing-wt" spawn_ship "$CASE_DIR/unused" lane-v --ak-grant "$grant") || rc=$?
+  printf '#!/bin/sh\nexit 127\n' > "$FAKEBIN_DIR/wt"
+  chmod +x "$FAKEBIN_DIR/wt"
+  out=$(FM_WORKTREE_ALLOCATOR=worktrunk spawn_ship "$CASE_DIR/unused" lane-v --ak-grant "$grant") || rc=$?
   [ "$rc" -ne 0 ] || fail "a launch whose pane never reaches the copy must fail: $out"
   assert_not_contains "$out" "Worktrunk" "the granted checkout is authoritative even during early failure"
   assert_absent "$HOME_DIR/state/lane-v.meta" "the failed launch published no record"
@@ -359,7 +361,7 @@ test_valid_grant_launches_in_reserved_copy() {
   # NODE_OPTIONS flag so Node-based tasks-axi runs normally while write_stub_gate
   # verifies NODE_OPTIONS is unset before executing the pinned gate bundle.
   out=$(AK_LIFECYCLE_POLICY=unattended AK_LIFECYCLE_SUPERVISOR='' AK_LIFECYCLE_SUPERVISOR_DECLARATION='/stale' \
-    FM_WORKTREE_ALLOCATOR=worktrunk FM_WORKTRUNK_BIN="$CASE_DIR/missing-wt" NODE_OPTIONS='--no-deprecation' \
+    FM_WORKTREE_ALLOCATOR=worktrunk NODE_OPTIONS='--no-deprecation' \
     spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
   expect_code 0 "$rc" "a lane with a valid grant must launch from a supervisor under the unattended policy: $out"
   assert_not_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'lane-preflight\t' "successful dispatch closes its preflight blocker"
