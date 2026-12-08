@@ -51,7 +51,8 @@ while :; do
   fi
   jq -se 'length == 1 and (.[0] | .ok == true and (.result.botId | type) == "string" and (.result.botId | test("\\A[^\\p{Cc}\\p{Z}]+\\z")) and (.result.items | type) == "array" and (.result.nextCursor == null or ((.result.nextCursor | type) == "string" and (.result.nextCursor | test("\\A[^\\p{Cc}\\p{Z}]+\\z")))))' \
     "$TMP_ROOT/list-page.json" >/dev/null 2>&1 || fail "an Orca list page was not usable"
-  page_bot=$(jq -r '.result.botId' "$TMP_ROOT/list-page.json")
+  page_bot=$(jq -r '.result.botId' "$TMP_ROOT/list-page.json") \
+    || fail "an Orca list page could not be read"
   if [ -z "$bot_id" ]; then
     bot_id=$page_bot
     cp "$TMP_ROOT/list-page.json" "$TMP_ROOT/list.json"
