@@ -109,7 +109,10 @@ refusal_status_summary() {  # <axi-status>
       label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^  [^:]*:[ \t]*/, "", rest)
       split(rest, tok, /[ \t]+/); print label " " tok[1]; next }
     /^    [^ ,]+,(completed|running|pending|failed|skipped),/ {
-      n = split($0, col, ","); printf "%s,%s,%s,%s\n", col[1], col[2], col[3], col[4]; next }
+      n = split($0, col, ",")
+      if (col[1] ~ /^    [a-z0-9-]+$/ && col[3] ~ /^[0-9]+$/ && col[4] ~ /^[0-9]+$/)
+        printf "%s,%s,%s,%s\n", col[1], col[2], col[3], col[4]
+      next }
   '
 }
 
