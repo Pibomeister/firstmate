@@ -24,7 +24,7 @@ set -u
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-control-lib.sh"
 # shellcheck source=/dev/null
-. "$ROOT/bin/fm-marker-lib.sh"
+. "$ROOT/bin/fm-operational-input.sh"
 
 CONTROL="$ROOT/bin/fm-control.sh"
 SEND="$ROOT/bin/fm-send.sh"
@@ -609,6 +609,14 @@ test_backend_key_capability_matrix() {
     && fail "Orca must not claim composer clear without a verified harness identity"
   fm_control_backend_supports_key orca Escape droid || fail "Orca Droid must deliver Escape"
   fm_control_backend_supports_key orca C-u droid || fail "Orca Droid must clear its composer"
+  fm_control_backend_supports_key orca Escape droid term-1 "" \
+    && fail "Orca Droid with an empty label must not claim Escape"
+  fm_control_backend_supports_key orca C-u droid term-1 "" \
+    && fail "Orca Droid with an empty label must not claim composer clear"
+  fm_control_backend_supports_key orca Escape droid term-1 \
+    && fail "Orca Droid with an omitted label must not claim Escape"
+  fm_control_backend_supports_key orca Escape droid term-1 fm-x \
+    && fail "Orca Droid without a sourced recorded-identity check must not claim Escape"
   fm_control_backend_supports_key orca C-c || fail "orca should deliver C-c"
   fm_control_backend_supports_key orca Enter || fail "orca should deliver Enter"
   pass "fm-control-lib: the backend key matrix matches each adapter's real send-key surface"

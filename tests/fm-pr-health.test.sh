@@ -47,12 +47,21 @@ case "$1 $2" in
     for arg in "$@"; do case "$arg" in number=*) n=${arg#number=} ;; esac; done
     model "$n" | jq '[{data:{repository:{pullRequest:{
       headRefOid:(.graphql_head // .head),isDraft:.draft,baseRef:{target:{oid:.base}},
+      reviewDecision:(.review_decision // null),
+      approvals:{nodes:[(.approved_at // empty) | {submittedAt:.}]},
+      readyEvents:{nodes:[(.ready_at // empty) | {createdAt:.}]},
       reviewRequests:{nodes:[range(.requests) | {requestedReviewer:{__typename:"User"}}]},
       latestReviews:{nodes:[range(.reviews) | {author:{__typename:"User",login:"reviewer"}}]},
       statusCheckRollup:(if (.checks | length) == 0 then null else {
-        contexts:{pageInfo:{hasNextPage:false},nodes:[.checks[] | {__typename:"CheckRun",name,
-          status:(if .conclusion == null then "IN_PROGRESS" else "COMPLETED" end),
-          conclusion,startedAt:(.at // "2026-10-21T00:00:00Z"),isRequired:.required}]}} end)}}}}]
+        contexts:{pageInfo:{hasNextPage:false},nodes:[.checks[] | if .status_context then
+          {__typename:"StatusContext",context:.name,
+           state:(if .conclusion == null then "PENDING" else .conclusion end),
+           createdAt:(.completed // (now | floor | todate)),isRequired:.required}
+        else {__typename:"CheckRun",name,
+          status:(if .conclusion == null then (if has("at") and .at == null then "QUEUED" else "IN_PROGRESS" end) else "COMPLETED" end),
+          conclusion,startedAt:(if has("at") then .at else "2026-10-21T00:00:00Z" end),
+          completedAt:(if .conclusion == null then null else (.completed // (now | floor | todate)) end),
+          isRequired:.required} end]}} end)}}}}]
       | if (.[0].data.repository.pullRequest.statusCheckRollup.contexts.nodes | length) > 100 then
           .[0] as $page | $page.data.repository.pullRequest.statusCheckRollup.contexts.nodes as $nodes
           | [$page | .data.repository.pullRequest.statusCheckRollup.contexts.nodes = $nodes[:100]
@@ -150,6 +159,288 @@ expect_one() { # home pattern why
   if [ "$(printf '%s\n' "$out" | grep -c .)" != 1 ] || ! printf '%s\n' "$out" | grep -E "$2" >/dev/null; then
     fail "$3: $out"
   fi
+}
+
+ago() { # seconds -> ISO time that many seconds before now
+  jq -nr --argjson s "$1" 'now - $s | floor | todate'
+}
+
+merge_ready_lines() { # output -> only its merge-ready lines
+  printf '%s\n' "$1" | grep -E '^pr-health: [^ ]+ merge-ready ' || true
+}
+
+expect_no_merge_ready() { # home why
+  local out
+  out=$(pass_once "$1")
+  [ -z "$(merge_ready_lines "$out")" ] || fail "$2: $out"
+}
+
+green_pr() { # home number head : open, mergeable, green two hours ago, no reviewer
+  pr "$1" "$2" "$3" "$BASE_1" true false
+  set_pr "$1" "$2" ".requests = 0 | .checks = [{name:\"CI Status\",conclusion:\"SUCCESS\",required:true,completed:\"$(ago 7200)\"}]"
+}
+
+test_merge_ready_past_window_wakes_once_per_latest_commit() {
+  local home
+  home=$(new_home merge-ready)
+  task "$home" ship1 pr=https://github.com/o/r/pull/50
+  green_pr "$home" 50 "$HEAD_A"
+  arm "$home"
+  expect_one "$home" "^pr-health: https://github.com/o/r/pull/50 merge-ready \\(checks green, mergeable, no blocking GitHub review\\) at latest commit aaaaaaa for 2h0[0-9]m, past the 60m window: confirm evidence, verification and review, then merge pinned to that head with bin/fm-pr-merge.sh ship1 https://github.com/o/r/pull/50 --expected-head $HEAD_A, or record the hold \\(task ship1\\)$" \
+    'a PR merge-ready past the window must wake once'
+  expect_silent "$home" 'the same merge-ready PR must not wake twice at one latest commit'
+  expect_silent "$home" 'a held merge-ready PR must stay silent on every later pass at one latest commit'
+  set_pr "$home" 50 ".head = \"$HEAD_B\""
+  expect_one "$home" "pull/50 merge-ready .* at latest commit bbbbbbb .*--expected-head $HEAD_B, " \
+    'a new latest commit merge-ready past the window must wake once more'
+  expect_silent "$home" 'the new latest commit must not wake twice'
+  pass 'a merge-ready PR past the window wakes once per latest commit'
+}
+
+test_merge_ready_inside_window_or_blocked_is_silent() {
+  local home
+  home=$(new_home merge-ready-blocked)
+  task "$home" ship1 pr=https://github.com/o/r/pull/51
+  green_pr "$home" 51 "$HEAD_A"
+  set_pr "$home" 51 ".checks[0].completed = \"$(ago 1800)\""
+  arm "$home"
+  expect_silent "$home" 'checks green for 30 minutes are inside the window'
+  set_pr "$home" 51 ".checks[0].completed = \"$(ago 7200)\" | .draft = true"
+  expect_silent "$home" 'a draft is not merge-ready'
+  set_pr "$home" 51 '.draft = false | .checks += [{name:"Optional",conclusion:null,required:false}]'
+  expect_silent "$home" 'a still-pending check, even an optional one, blocks merge-ready'
+  set_pr "$home" 51 ".checks[1] = {name:\"Backend\",conclusion:\"FAILURE\",required:true,completed:\"$(ago 7200)\"}"
+  expect_no_merge_ready "$home" 'a failing required check blocks merge-ready'
+  set_pr "$home" 51 '.checks[1] = {name:"CI Status",conclusion:null,required:true,at:null}'
+  expect_silent "$home" 'a queued rerun without a start time beside the completed run blocks merge-ready'
+  set_pr "$home" 51 'del(.checks[1]) | .mergeable = false'
+  expect_no_merge_ready "$home" 'a conflict blocks merge-ready'
+  set_pr "$home" 51 '.mergeable = true | .review_decision = "CHANGES_REQUESTED"'
+  expect_silent "$home" 'requested changes block merge-ready'
+  set_pr "$home" 51 '.review_decision = "REVIEW_REQUIRED"'
+  expect_silent "$home" 'a required review still outstanding blocks merge-ready'
+  set_pr "$home" 51 ".review_decision = \"APPROVED\" | .approved_at = \"$(ago 600)\""
+  expect_silent "$home" 'an approval ten minutes ago restarts the window on old green checks'
+  set_pr "$home" 51 ".approved_at = \"$(ago 7000)\" | .ready_at = \"$(ago 600)\""
+  expect_silent "$home" 'a ready-for-review event ten minutes ago restarts the window on old green checks'
+  set_pr "$home" 51 '.ready_at = null | .checks = []'
+  expect_silent "$home" 'a PR with no reported check is not merge-ready'
+  set_pr "$home" 51 ".checks = [{name:\"CI Status\",conclusion:\"SUCCESS\",required:true,completed:\"$(ago 7200)\"}]"
+  expect_one "$home" 'pull/51 merge-ready .* for 1h5[0-9]m, past the 60m window' \
+    'with every blocker cleared the approved PR merge-ready past the window must wake'
+  pass 'merge-ready waits for the window and for every blocking condition to clear'
+}
+
+test_merge_ready_names_one_task_in_the_command() {
+  local home
+  home=$(new_home merge-ready-owners)
+  task "$home" ship2 pr=https://github.com/o/r/pull/52
+  task "$home" ship1 pr=https://github.com/o/r/pull/52
+  green_pr "$home" 52 "$HEAD_A"
+  arm "$home"
+  expect_one "$home" "bin/fm-pr-merge.sh ship1 https://github.com/o/r/pull/52 --expected-head $HEAD_A, or record the hold \\(task ship1, ship2\\)$" \
+    'a PR with two owning tasks must name one task in the merge command and both in the suffix'
+  pass 'a merge-ready PR with several owners names one task in its merge command'
+}
+
+test_merge_ready_uses_remaining_live_owner() {
+  local home
+  home=$(new_home merge-ready-live-owner)
+  task "$home" ship0
+  task "$home" ship2 pr=https://github.com/o/r/pull/62
+  task "$home" ship1 pr=https://github.com/o/r/pull/62
+  green_pr "$home" 62 "$HEAD_A"
+  set_pr "$home" 62 ".checks[0].completed = \"$(ago 1800)\""
+  arm "$home"
+  expect_silent "$home" 'both owners must be enrolled before the readiness window expires'
+  rm "$home/state/ship1.meta"
+  set_pr "$home" 62 ".checks[0].completed = \"$(ago 7200)\""
+  expect_one "$home" "bin/fm-pr-merge.sh ship2 https://github.com/o/r/pull/62 --expected-head $HEAD_A, or record the hold \\(task ship1, ship2\\)$" \
+    'the command must skip a removed first owner and unrelated live tasks while listing every owner'
+  expect_silent "$home" 'selecting the remaining live owner must still alert only once'
+  pass 'a merge-ready command uses the first remaining live owner'
+}
+
+test_merge_ready_without_live_owner_still_alerts() {
+  local home other
+  for other in false true; do
+    home=$(new_home "merge-ready-no-live-owner-$other")
+    [ "$other" = false ] || task "$home" ship0
+    task "$home" ship1 pr=https://github.com/o/r/pull/63
+    green_pr "$home" 63 "$HEAD_A"
+    set_pr "$home" 63 ".checks[0].completed = \"$(ago 1800)\""
+    arm "$home"
+    expect_silent "$home" 'durable ownership must be enrolled before its task record is removed'
+    rm "$home/state/ship1.meta"
+    set_pr "$home" 63 ".checks[0].completed = \"$(ago 7200)\""
+    expect_one "$home" '^pr-health: https://github.com/o/r/pull/63 merge-ready .*; no live owning task exists; a task record with pr=https://github.com/o/r/pull/63 must exist before bin/fm-pr-merge.sh can merge it, or record the hold \(task ship1\)$' \
+      'a durable PR without a live owning task must alert with the task-record prerequisite'
+    expect_silent "$home" 'a missing owning task must not repeat the readiness alert at the same head'
+  done
+  pass 'a merge-ready PR without live owners alerts with the missing task-record prerequisite'
+}
+
+test_merge_ready_fingerprint_compatibility() {
+  local home out
+  home=$(new_home merge-ready-record)
+  task "$home" ship1 pr=https://github.com/o/r/pull/53
+  green_pr "$home" 53 "$HEAD_A"
+  arm "$home"
+  printf '%s\n' '{"schema":"fm-pr-health.v1","prs":{"https://github.com/o/r/pull/53":{"conflicts":[],"checks":[]}},"branches":{},"ownership_error":false}' \
+    > "$home/state/pr-health.json"
+  expect_one "$home" 'pull/53 merge-ready ' 'a record written before merge-ready existed must stay readable'
+  jq '.prs["https://github.com/o/r/pull/53"].ready = false' "$home/state/pr-health.json" > "$home/state/next.json"
+  mv "$home/state/next.json" "$home/state/pr-health.json"
+  out=$(pass_once "$home")
+  printf '%s\n' "$out" | grep -F 'unreadable fingerprint record replaced' >/dev/null \
+    || fail "a malformed merge-ready record must be reported: $out"
+  [ -n "$(merge_ready_lines "$out")" ] || fail "a malformed merge-ready record must not silence the PR: $out"
+  pass 'merge-ready fingerprints stay compatible and a malformed one is replaced'
+}
+
+test_merge_ready_counts_commit_statuses() {
+  local home
+  home=$(new_home merge-ready-statuses)
+  task "$home" ship1 pr=https://github.com/o/r/pull/55
+  green_pr "$home" 55 "$HEAD_A"
+  set_pr "$home" 55 ".checks += [{name:\"ci/legacy\",status_context:true,conclusion:null,required:false,completed:\"$(ago 7200)\"}]"
+  arm "$home"
+  expect_silent "$home" 'a pending commit status blocks merge-ready'
+  set_pr "$home" 55 ".checks[1].conclusion = \"SUCCESS\" | .checks[1].completed = \"$(ago 1200)\""
+  expect_silent "$home" 'a commit status that passed 20 minutes ago restarts the window'
+  set_pr "$home" 55 ".checks[1].completed = \"$(ago 5400)\""
+  expect_one "$home" 'pull/55 merge-ready .* for 1h(29|3[0-5])m, past the 60m window' \
+    'a passed commit status measures the wait from its own time'
+  pass 'commit statuses block merge-ready while pending and measure the wait once passed'
+}
+
+test_merge_ready_optional_failure_then_pass() {
+  local home kind status_context
+  for kind in run status; do
+    home=$(new_home "merge-ready-optional-$kind")
+    status_context=false
+    [ "$kind" != status ] || status_context=true
+    task "$home" ship1 pr=https://github.com/o/r/pull/56
+    green_pr "$home" 56 "$HEAD_A"
+    set_pr "$home" 56 ".checks += [{name:\"Optional\",status_context:$status_context,conclusion:\"FAILURE\",required:false,completed:\"$(ago 7200)\"}]"
+    arm "$home"
+    expect_silent "$home" "an optional failing $kind blocks readiness without a failure notification"
+    set_pr "$home" 56 '.checks[1].conclusion = "SUCCESS"'
+    expect_one "$home" 'pull/56 merge-ready .* at latest commit aaaaaaa ' \
+      "the same head must alert after the optional $kind passes"
+    expect_silent "$home" "the same head must alert only once after the optional $kind passes"
+  done
+  pass 'optional failures block readiness until passing without consuming the alert'
+}
+
+test_merge_ready_unknown_mergeability_then_true() {
+  local home
+  home=$(new_home merge-ready-unknown)
+  task "$home" ship1 pr=https://github.com/o/r/pull/57
+  green_pr "$home" 57 "$HEAD_A"
+  set_pr "$home" 57 '.mergeable = null'
+  arm "$home"
+  expect_silent "$home" 'unknown mergeability must not alert'
+  expect_silent "$home" 'unknown mergeability must remain silent on a later pass'
+  set_pr "$home" 57 '.mergeable = true'
+  expect_one "$home" 'pull/57 merge-ready .* at latest commit aaaaaaa ' \
+    'confirmed mergeability must alert at the same head'
+  expect_silent "$home" 'confirmed mergeability must alert only once at the same head'
+  pass 'unknown mergeability does not consume readiness before it becomes true'
+}
+
+test_merge_ready_older_running_duplicate() {
+  local home
+  home=$(new_home merge-ready-running-duplicate)
+  task "$home" ship1 pr=https://github.com/o/r/pull/58
+  green_pr "$home" 58 "$HEAD_A"
+  set_pr "$home" 58 ".checks[0].at = \"$(ago 9000)\" | .checks += [{name:\"CI Status\",conclusion:null,required:true,at:\"$(ago 10000)\"}]"
+  arm "$home"
+  expect_silent "$home" 'a newer green duplicate must not hide an older running run'
+  set_pr "$home" 58 ".checks[1].conclusion = \"CANCELLED\" | .checks[1].completed = \"$(ago 8500)\""
+  expect_one "$home" 'pull/58 merge-ready .* at latest commit aaaaaaa ' \
+    'an older completed cancelled run must yield to its newer green replacement'
+  expect_silent "$home" 'the superseding green run must alert only once'
+  pass 'every running duplicate blocks readiness until it completes'
+}
+
+test_merge_ready_same_named_status_is_independent() {
+  local home
+  home=$(new_home merge-ready-same-named-status)
+  task "$home" ship1 pr=https://github.com/o/r/pull/59
+  green_pr "$home" 59 "$HEAD_A"
+  set_pr "$home" 59 ".checks[0].at = \"$(ago 9000)\" | .checks += [{name:\"CI Status\",status_context:true,conclusion:\"FAILURE\",required:false,completed:\"$(ago 10800)\"}]"
+  arm "$home"
+  expect_silent "$home" 'a passing run must not supersede a same-named failing status'
+  set_pr "$home" 59 ".checks += [{name:\"CI Status\",status_context:true,conclusion:\"SUCCESS\",required:false,completed:\"$(ago 8100)\"}]"
+  expect_silent "$home" 'a newer passing status must not supersede another reported status'
+  set_pr "$home" 59 '.checks[1].conclusion = "SUCCESS"'
+  expect_one "$home" 'pull/59 merge-ready .* at latest commit aaaaaaa ' \
+    'the same head must alert once all same-named statuses pass'
+  expect_silent "$home" 'passing same-named statuses must consume readiness only once'
+  pass 'statuses remain independent of same-named runs and other statuses'
+}
+
+test_merge_ready_requires_proven_run_supersession() {
+  local home green_at red_at
+  home=$(new_home merge-ready-proven-supersession)
+  green_at=$(ago 9000)
+  red_at=$(ago 10000)
+  task "$home" ship1 pr=https://github.com/o/r/pull/60
+  green_pr "$home" 60 "$HEAD_A"
+  set_pr "$home" 60 ".checks[0].at = \"$green_at\" | .checks = [{name:\"CI Status\",conclusion:\"FAILURE\",required:false,at:\"$green_at\",completed:\"$(ago 8500)\"}, .checks[0]]"
+  arm "$home"
+  expect_no_merge_ready "$home" 'a tied passing run must not supersede a failed run'
+  set_pr "$home" 60 '.checks[0].at = null'
+  expect_no_merge_ready "$home" 'a failed run with no start must not be superseded'
+  set_pr "$home" 60 '.checks[0].at = "not-a-time"'
+  expect_no_merge_ready "$home" 'a failed run with an invalid start must not be superseded'
+  set_pr "$home" 60 ".checks[0].at = \"${red_at%Z}.250Z\""
+  expect_no_merge_ready "$home" 'a fractional start must not establish supersession'
+  set_pr "$home" 60 ".checks[0].at = \"$red_at\" | .checks[1].at = null"
+  expect_no_merge_ready "$home" 'a passing run with no start must not supersede a failed run'
+  set_pr "$home" 60 ".checks[1].at = \"$green_at\" | .checks[1].status_context = true"
+  expect_no_merge_ready "$home" 'a passing status must not supersede a same-named failed run'
+  set_pr "$home" 60 '.checks[1].status_context = false | .checks[].name = ""'
+  expect_no_merge_ready "$home" 'an unnamed passing run must not supersede an unnamed failed run'
+  set_pr "$home" 60 '.checks[].name = "CI Status"'
+  expect_one "$home" 'pull/60 merge-ready .* at latest commit aaaaaaa ' \
+    'a provably later named green run must supersede the completed failure'
+  expect_silent "$home" 'valid supersession must consume the readiness alert only once'
+  pass 'only a provably later same-named green run supersedes a completed failure'
+}
+
+test_merge_ready_waits_for_last_duplicate_completion() {
+  local home
+  home=$(new_home merge-ready-last-completion)
+  task "$home" ship1 pr=https://github.com/o/r/pull/61
+  green_pr "$home" 61 "$HEAD_A"
+  set_pr "$home" 61 ".checks[0].at = \"$(ago 9000)\" | .checks += [{name:\"CI Status\",conclusion:null,required:true,at:\"$(ago 10000)\"}]"
+  arm "$home"
+  expect_silent "$home" 'an older running duplicate blocks readiness'
+  set_pr "$home" 61 ".checks[1].conclusion = \"CANCELLED\" | .checks[1].completed = \"$(ago 600)\""
+  expect_silent "$home" 'a superseded run that just completed restarts the readiness window'
+  set_pr "$home" 61 ".checks[1].completed = \"$(ago 5400)\""
+  expect_one "$home" 'pull/61 merge-ready .* for 1h(29|3[0-5])m, past the 60m window' \
+    'readiness must measure the wait from the last reported completion'
+  expect_silent "$home" 'the duplicate completion must result in only one readiness alert'
+  pass 'the readiness clock includes the completion of every reported duplicate'
+}
+
+test_unreadable_forge_time_does_not_silence_other_conditions() {
+  local home
+  home=$(new_home merge-ready-bad-time)
+  task "$home" ship1 pr=https://github.com/o/r/pull/54
+  green_pr "$home" 54 "$HEAD_A"
+  set_pr "$home" 54 '.mergeable = false | .checks[0].completed = "not-a-time"'
+  arm "$home"
+  expect_one "$home" 'pull/54 conflicts with its base' 'an unreadable completion time must not silence a conflict'
+  set_pr "$home" 54 ".mergeable = true | .head = \"$HEAD_B\" | .checks += [{name:\"Lint\",conclusion:\"SUCCESS\",required:true,completed:\"$(ago 7200 | sed 's/Z$/.250Z/')\"}]"
+  expect_silent "$home" 'an unreadable completion time must keep the PR from counting as merge-ready'
+  set_pr "$home" 54 ".checks[0].completed = \"$(ago 7500)\""
+  expect_one "$home" 'pull/54 merge-ready .* at latest commit bbbbbbb for 2h0[0-9]m' \
+    'a fractional-second forge time must still measure the wait'
+  pass 'an unreadable forge time silences no other condition and blocks merge-ready, and fractional seconds still count'
 }
 
 test_unknown_then_dirty_wakes_once() {
@@ -364,7 +655,7 @@ test_green_without_reviewer_is_silent() {
   arm "$home"
   expect_silent "$home" 'a PR whose required check is still running is not green yet'
   set_pr "$home" 40 '.checks[0].conclusion = "SUCCESS"'
-  expect_silent "$home" 'a green PR without a reviewer is outside the notification scope'
+  expect_silent "$home" 'a green PR without a reviewer is inside the merge-ready window'
   expect_silent "$home" 'the same green PR must not wake twice at one latest commit'
   set_pr "$home" 40 ".base = \"$BASE_2\""
   expect_silent "$home" 'a base move alone must not repeat the missing-reviewer wake'
@@ -617,7 +908,15 @@ for test_name in test_unknown_then_dirty_wakes_once test_dirty_again_at_same_com
   test_nothing_prints_while_nothing_changed test_merged_pr_is_not_read_again test_absent_flag_changes_nothing \
   test_watcher_surfaces_one_wake test_failure_once_per_latest_commit_after_cleanup \
   test_all_owned_pr_reads_start_in_one_wave test_checks_on_later_pages \
-  test_unsupported_provider_has_no_github_reads; do
+  test_unsupported_provider_has_no_github_reads \
+  test_merge_ready_past_window_wakes_once_per_latest_commit test_merge_ready_inside_window_or_blocked_is_silent \
+  test_merge_ready_names_one_task_in_the_command test_merge_ready_fingerprint_compatibility \
+  test_merge_ready_uses_remaining_live_owner test_merge_ready_without_live_owner_still_alerts \
+  test_merge_ready_optional_failure_then_pass test_merge_ready_unknown_mergeability_then_true \
+  test_merge_ready_older_running_duplicate \
+  test_merge_ready_same_named_status_is_independent test_merge_ready_requires_proven_run_supersession \
+  test_merge_ready_waits_for_last_duplicate_completion \
+  test_unreadable_forge_time_does_not_silence_other_conditions test_merge_ready_counts_commit_statuses; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures PR health regressions"

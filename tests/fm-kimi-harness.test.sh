@@ -60,6 +60,9 @@ state=$(cat "$FM_FAKE_KIMI_STATE" 2>/dev/null || true)
 fake_screen() {
   case "$state" in
     ready)
+      if [ "${FM_FAKE_KIMI_TRUST:-}" = 29 ]; then
+        printf 'Starting Kimi in /projects/Trust this project?/worktree\n'
+      fi
       printf 'Welcome to Kimi Code!\ncontext: 0%% (0/256k)\n╭────────────────────────────────╮\n│ >                              │\n╰────────────────────────────────╯\n'
       ;;
     trust)
@@ -85,8 +88,10 @@ fake_screen() {
     trust-wrapped)
       printf 'Trust this folder?\n↑↓ navigate ·        \nEnter select · Esc   \nexit                 \n%s\n ❯ Trust and continue  \n   Exit         \n' "$FM_FAKE_PANE_PATH"
       ;;
-    trust-legacy)
-      printf 'Trust this folder?\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nDon'"'"'t trust\n' "$FM_FAKE_PANE_PATH"
+    trust-legacy|trust-29-mixed)
+      title='Trust this folder?'
+      [ "$state" = trust-legacy ] || title='Trust this project?'
+      printf '%s\n↑↓ navigate · Enter select · Esc exit\n%s\n❯ Trust this folder\nEnable project MCP servers.\nRemembered for this folder.\n\nDon'"'"'t trust\n' "$title" "$FM_FAKE_PANE_PATH"
       ;;
     trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged)
       # Recorded from Kimi Code CLI 2.3.0; tests/captures/kimi-code-2.3.0/README.md
@@ -100,15 +105,21 @@ fake_screen() {
       esac
       sed "s|{WORKDIR}|$FM_FAKE_PANE_PATH|g" "$FM_FAKE_KIMI_CAPTURES/$capture"
       ;;
+    trust-29*)
+      case "$state" in
+        trust-29) sed "s|{WORKDIR}|$FM_FAKE_PANE_PATH|g" "$FM_FAKE_KIMI_29_CAPTURES/fixture.pane" ;;
+        trust-29-partial) printf 'Welcome to Kimi Code!\n  Trust this project?  \n' ;;
+        trust-29-negative) printf 'Trust this project?\n↑↓ navigate · Enter select · Esc exit\n  Trust and continue\n❯ Exit\n' ;;
+      esac
+      ;;
     trust-preamble|trust-renamed)
-      # Verbatim 80x24 viewport of a real Kimi 2.4.0 tmux spawn live-captured
-      # 2026-10-29: the wrapped treehouse shell preamble and launch line sit
-      # above the dialog's box (user, host, and paths vary). trust-renamed
-      # swaps the negative option for one no verified Kimi version shows.
+      # Based on an 80x24 Kimi 2.4.0 tmux capture from 2026-10-29.
+      # A wrapped path ending in /Exit leaves an option-like row above the
+      # dialog. trust-renamed also swaps the dialog's actual negative option.
       negative=Exit
       [ "$state" = trust-preamble ] || negative=Quit
       rule=' ──────────────────────────────────────────────────────────────────────────────'
-      printf 'export FM_TASK_ID=fake-task\nuser@host wt %% export COMPACT_ADVISER_DIS\nABLE=1\nexport FM_TASK_ID=fake-task\nuser@host wt %% export FM_TASK_ID=fake-tas\nk\nuser@host wt %% . '"'"'/tmp/fm-fake-task+0123456789abcdef0123456789abcdef0123456789ab\ncdef/launch.s1793266373.29604.14955.sh'"'"'\n%s\n  Trust this folder?\n  ↑↓ navigate · Enter select · Esc exit\n\n  %s\n\n  Load project instructions\n    Check: AGENTS.md · .agents/skills/\n\n  Trust is remembered for this folder, including future project config changes.\n  Tool approvals follow your permission settings.\n\n   ❯ Trust and continue\n     %s\n%s\n' "$rule" "$FM_FAKE_PANE_PATH" "$negative" "$rule"
+      printf 'export FM_TASK_ID=fake-task\nuser@host wt %% export COMPACT_ADVISER_DIS\nABLE=1\nexport FM_TASK_ID=fake-task\nuser@host wt %% export FM_TASK_ID=fake-tas\nk\nuser@host wt %% . '"'"'/tmp/fm-fake-task+0123456789abcdef0123456789abcdef0123456789ab\ncdef/launch.s1793266373.29604.14955.sh'"'"'\nExit\n%s\n  Trust this folder?\n  ↑↓ navigate · Enter select · Esc exit\n\n  %s\n\n  Load project instructions\n    Check: AGENTS.md · .agents/skills/\n\n  Trust is remembered for this folder, including future project config changes.\n  Tool approvals follow your permission settings.\n\n   ❯ Trust and continue\n     %s\n%s\n' "$rule" "$FM_FAKE_PANE_PATH" "$negative" "$rule"
       ;;
     trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged)
       # Recorded from Kimi Code CLI 2.3.0; tests/captures/kimi-code-2.3.0/README.md
@@ -126,7 +137,13 @@ fake_screen() {
       printf 'context: 0%% (0/256k)\n╭────────────────────────────────╮\n│ > Read the brief and follow it │\n│                                │\n╰────────────────────────────────╯\n'
       ;;
     delivered)
-      printf '✨ Read the brief at %s and follow it exactly.\ncontext: 1%% (2k/256k)\n╭────────────────────────────────╮\n│ >                              │\n╰────────────────────────────────╯\n' "$FM_FAKE_BRIEF_REAL"
+      # A recorded pane replaces the synthetic screen when one is named: the
+      # real frame Kimi drew after the pointer was submitted (or failed to be).
+      if [ -n "${FM_FAKE_KIMI_DELIVERED_PANE:-}" ]; then
+        cat "$FM_FAKE_KIMI_DELIVERED_PANE"
+      else
+        printf '✨ Read the brief at %s and follow it exactly.\ncontext: 1%% (2k/256k)\n╭────────────────────────────────╮\n│ >                              │\n╰────────────────────────────────╯\n' "$FM_FAKE_BRIEF_REAL"
+      fi
       ;;
     *)
       printf 'shell starting\n$ \n'
@@ -142,7 +159,17 @@ fake_history() {
 fake_cursor_y() {
   case "$state" in
     pointer-typed) printf '3\n' ;;
-    ready|delivered) printf '3\n' ;;
+    delivered)
+      # Kimi parks the cursor on the composer's last content row.
+      if [ -n "${FM_FAKE_KIMI_DELIVERED_CURSOR:-}" ]; then
+        printf '%s\n' "$FM_FAKE_KIMI_DELIVERED_CURSOR"
+      elif [ -n "${FM_FAKE_KIMI_DELIVERED_PANE:-}" ]; then
+        awk '/^ *│/ { row = NR - 1 } END { print row + 0 }' "$FM_FAKE_KIMI_DELIVERED_PANE"
+      else
+        printf '3\n'
+      fi
+      ;;
+    ready) printf '3\n' ;;
     *) printf '1\n' ;;
   esac
 }
@@ -195,7 +222,7 @@ case "${1:-}" in
         *)
           printf '%s\n' "$literal" >> "$FM_FAKE_POINTER_LOG"
           case "$state" in
-            trust|trust-wrapped|trust-partial|trust-decoy|trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged|trust-preamble|trust-renamed|booting|banner-only|banner-first|blank-frame) ;;
+            trust|trust-wrapped|trust-partial|trust-decoy|trust-230|trust-230-rootmcp|trust-230-kimimcp|trust-230-small|trust-230-paged|trust-preamble|trust-renamed|trust-29*|booting|banner-only|banner-first|blank-frame) ;;
             *) printf 'pointer-typed\n' > "$FM_FAKE_KIMI_STATE" ;;
           esac
           ;;
@@ -215,6 +242,7 @@ case "${1:-}" in
                 blink) printf 'banner-first\n' > "$FM_FAKE_KIMI_STATE" ;;
                 wrapped) printf 'trust-wrapped\n' > "$FM_FAKE_KIMI_STATE" ;;
                 legacy) printf 'trust-legacy\n' > "$FM_FAKE_KIMI_STATE" ;;
+                29|29-partial|29-mixed|29-negative) printf 'trust-%s\n' "$FM_FAKE_KIMI_TRUST" > "$FM_FAKE_KIMI_STATE" ;;
                 230) printf 'trust-230\n' > "$FM_FAKE_KIMI_STATE" ;;
                 230-rootmcp) printf 'trust-230-rootmcp\n' > "$FM_FAKE_KIMI_STATE" ;;
                 230-kimimcp) printf 'trust-230-kimimcp\n' > "$FM_FAKE_KIMI_STATE" ;;
@@ -226,7 +254,7 @@ case "${1:-}" in
               esac
             fi
             ;;
-          trust|trust-wrapped|trust-legacy|trust-230|trust-preamble|trust-renamed)
+          trust|trust-wrapped|trust-legacy|trust-230|trust-preamble|trust-renamed|trust-29*)
             printf 'enter\n' >> "$FM_FAKE_KIMI_TRUST_ENTER_LOG"
             trust_enters=$(wc -l < "$FM_FAKE_KIMI_TRUST_ENTER_LOG" | tr -d ' ')
             case "${FM_FAKE_KIMI_TRUST_CLEARS:-yes}" in
@@ -363,11 +391,14 @@ run_spawn() {
     FM_FAKE_TMUX_VISIBLE_FAILS="${FM_FAKE_TMUX_VISIBLE_FAILS:-no}" \
     FM_FAKE_KIMI_SWALLOWED="$case_dir/kimi.swallowed" \
     FM_FAKE_KIMI_SWALLOW_FIRST="${FM_FAKE_KIMI_SWALLOW_FIRST:-no}" \
+    FM_FAKE_KIMI_DELIVERED_PANE="${FM_FAKE_KIMI_DELIVERED_PANE:-}" \
+    FM_FAKE_KIMI_DELIVERED_CURSOR="${FM_FAKE_KIMI_DELIVERED_CURSOR:-}" \
     FM_FAKE_KILL_SURVIVES="${FM_FAKE_KILL_SURVIVES:-no}" \
     FM_FAKE_KILL_ATTEMPTED="$case_dir/kill.attempted" \
     FM_FAKE_WINDOW_NAME="fm-$id" \
     FM_FAKE_TMUX_CALL_LOG="$case_dir/tmux-calls.log" \
     FM_FAKE_KIMI_CAPTURES="$ROOT/tests/captures/kimi-code-2.3.0" \
+    FM_FAKE_KIMI_29_CAPTURES="$ROOT/tests/captures/kimi-code-2.9" \
     FM_FAKE_MCP_MARKER_LOG="$case_dir/marker.log" \
     FM_FAKE_BRIEF_REAL="$(cd "$home/data/$id" && pwd -P)/launch-brief.md" \
     FM_KIMI_READY_POLLS="${FM_KIMI_READY_POLLS:-2}" FM_KIMI_DELIVERY_POLLS=2 FM_KIMI_POLL_INTERVAL=0 \
@@ -396,7 +427,7 @@ test_kimi_launch_then_send_is_verified() {
     "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
     --model kimi-code/k3 --effort high)
   rc=$?
-  expect_code 0 "$rc" "verified kimi launch-then-send should succeed"
+  expect_code 0 "$rc" "verified kimi launch-then-send should succeed: $out"
   assert_contains "$out" "spawned $id harness=kimi" "kimi spawn did not report success"
 
   launch=$(cat "$CASE_DIR/launch.log")
@@ -975,6 +1006,102 @@ test_kimi_unconfirmed_delivery_fails_loudly() {
   pass "fm-spawn: kimi treats a silent pointer drop as a failed spawn"
 }
 
+KIMI_280_CAPTURES="$ROOT/tests/captures/kimi-code-2.8"
+
+# Spawn a Kimi worker whose pane, after the pointer's Enter, shows <pane>.
+kimi_280_spawn() {  # <case-name> <id> <pane> [cursor-row]
+  local rec
+  rec=$(make_spawn_case "$1" "$2")
+  read_spawn_record "$rec"
+  KIMI_280_RC=0
+  KIMI_280_OUT=$(FM_FAKE_KIMI_DELIVERED_PANE=$3 FM_FAKE_KIMI_DELIVERED_CURSOR=${4:-} run_spawn \
+    "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$2") || KIMI_280_RC=$?
+}
+
+kimi_280_expect_confirmed() {  # <label> <case-name> <id> <pane>
+  kimi_280_spawn "$2" "$3" "$4"
+  expect_code 0 "$KIMI_280_RC" "$1: delivery should be confirmed: $KIMI_280_OUT"
+  assert_contains "$KIMI_280_OUT" "spawned $3 harness=kimi" "$1: kimi spawn did not report success"
+  assert_no_grep 'kill-window' "$CASE_DIR/tmux-calls.log" "$1: a confirmed kimi spawn closed its worker"
+}
+
+kimi_280_expect_refused() {  # <label> <case-name> <id> <pane> [cursor-row]
+  kimi_280_spawn "$2" "$3" "$4" "${5:-}"
+  [ "$KIMI_280_RC" -ne 0 ] || fail "$1: kimi delivery was confirmed: $KIMI_280_OUT"
+  assert_contains "$KIMI_280_OUT" "kimi brief pointer delivery was not confirmed" \
+    "$1: the refusal lacked the delivery gate's diagnostic"
+  assert_grep 'failed: kimi brief pointer delivery was not confirmed' <(sed -E 's/ \[at=[0-9]+\]//' "$HOME_DIR/state/$3.status") \
+    "$1: the refusal left no supervisor-visible failure"
+}
+
+test_kimi_280_echoed_pointer_confirms_delivery() {
+  local sparkle
+  # Real 2.8.1 frame one second after Enter: the pointer echoed as `❯ Read the
+  # brief at`, the spinner, an empty box, and the wrapped `context: 0%` cell.
+  kimi_280_expect_confirmed "kimi 2.8 ❯ echo" echo280 kimi-echo-z1 "$KIMI_280_CAPTURES/tmux-submitted.pane"
+  # The same frame with the `✦` glyph that Kimi 2.8 draws on its notices.
+  sparkle="$TMP_ROOT/kimi-280-four-point-star.pane"
+  sed 's/❯ Read the brief at/✦ Read the brief at/' "$KIMI_280_CAPTURES/tmux-submitted.pane" > "$sparkle"
+  assert_grep '✦ Read the brief at' "$sparkle" "the ✦ variant did not replace the echo glyph"
+  kimi_280_expect_confirmed "kimi 2.8 ✦ echo" star280 kimi-star-z1 "$sparkle"
+  pass "fm-spawn: kimi 2.8 confirms delivery from the echoed pointer while the context cell still reads 0%"
+}
+
+test_kimi_280_wrapped_nonzero_context_confirms_delivery() {
+  kimi_280_expect_confirmed "kimi 2.8 wrapped context 4%" ctx280 kimi-ctx-z1 "$KIMI_280_CAPTURES/tmux-turn-done.pane"
+  pass "fm-spawn: kimi 2.8 confirms delivery from a nonzero context cell wrapped below the status row"
+}
+
+test_kimi_280_delivery_gate_stays_fail_closed() {
+  local blank shell pending
+  # The pointer silently dropped: the real Herdr 2.8.0 ready pane, whose `✦`
+  # model notice is not an echoed submission and whose context reads 0%.
+  kimi_280_expect_refused "dropped pointer under the ✦ notice" drop280 kimi-drop-z3 "$KIMI_280_CAPTURES/herdr-ready.pane"
+  # The pointer still sits in the composer.
+  kimi_280_expect_refused "pointer still typed" typed280 kimi-typed-z3 "$KIMI_280_CAPTURES/tmux-pointer-typed.pane"
+  # An earlier echo in the transcript does not excuse a composer that holds text.
+  pending="$TMP_ROOT/kimi-280-echo-over-pending.pane"
+  { sed -n '1,18p' "$KIMI_280_CAPTURES/tmux-submitted.pane"; sed -n '17,$p' "$KIMI_280_CAPTURES/tmux-pointer-typed.pane"; } > "$pending"
+  kimi_280_expect_refused "echo above a pending composer" pend280 kimi-pend-z3 "$pending"
+  # A blank or unrecognized pane.
+  blank="$TMP_ROOT/kimi-280-blank.pane"
+  : > "$blank"
+  kimi_280_expect_refused "blank pane" blank280 kimi-blank-z3 "$blank"
+  # Kimi exited to a shell whose prompt is `❯`: the pointer echoes as a shell
+  # command below Kimi's last footer. The shared classifier reads that prompt
+  # as an empty composer, so only the echo's place above Kimi's own context
+  # cell keeps the gate closed; assert the divergence so the case stays live.
+  shell="$TMP_ROOT/kimi-280-dead-shell.pane"
+  { cat "$KIMI_280_CAPTURES/herdr-ready.pane"
+    printf '❯ Read the brief at /tmp/brief.md and follow it exactly.\nzsh: command not found: Read\n❯ \n'; } > "$shell"
+  [ "$(bash -c '. "$1/bin/fm-composer-lib.sh"; fm_composer_classify_screen "$2" "$(cat "$3")" 25' _ \
+    "$ROOT" $'styled=1\ncursor=1\nidentity=1\nrows=0' "$shell")" = empty ] \
+    || fail "the dead-shell frame no longer reads empty, so it cannot exercise the echo placement"
+  kimi_280_expect_refused "pointer echoed by a dead shell" shell280 kimi-shell-z3 "$shell" 25
+  pass "fm-spawn: kimi 2.8 delivery stays refused for a dropped, pending, blank, or dead-shell pane"
+}
+
+test_kimi_delivery_deadline_includes_backend_reads() {
+  local gate rc
+  gate="$TMP_ROOT/kimi-delivery-gate.sh"
+  sed -n '/^kimi_wait_for_delivery() {/,/^}/p' "$SPAWN" > "$gate"
+  # Execute the production gate at its backend boundaries. The required
+  # 20-second acceptance window is the oracle: two 11-second reads must not
+  # confirm delivery, even when they return otherwise valid evidence.
+  rc=0
+  (
+    # shellcheck source=/dev/null
+    . "$gate"
+    # shellcheck disable=SC2329 # Called by the extracted delivery gate.
+    kimi_capture() { sleep 11; printf 'submitted pointer\n'; }
+    # shellcheck disable=SC2329 # Called by the extracted delivery gate.
+    kimi_delivery_is_confirmed() { sleep 11; return 0; }
+    FM_KIMI_DELIVERY_POLLS=2 FM_KIMI_POLL_INTERVAL=0 kimi_wait_for_delivery
+  ) || rc=$?
+  expect_code 1 "$rc" "kimi must refuse confirmation after 22 seconds of backend reads"
+  pass "fm-spawn: kimi delivery refuses evidence after the 20-second deadline, including backend reads"
+}
+
 test_kimi_gate_failure_keeps_the_record_when_the_close_is_unproven() {
   local id rec out rc
   id=kimi-kill-survives-z9
@@ -1411,8 +1538,10 @@ test_kimi_partial_trust_dialog_blocks_the_ready_verdict() {
 }
 
 test_kimi_trust_failures_report_only_observed_signals() {
-  local variant clears id rec out rc detail enters status
-  for variant in fresh legacy; do
+  local variant clears id rec out rc detail enters status title
+  for variant in fresh legacy 29; do
+    title='Trust this folder?'
+    [ "$variant" != 29 ] || title='Trust this project?'
     for clears in no yes; do
       id="kimi-trust-$variant-$clears-y1"
       rec=$(make_spawn_case "trust-$variant-$clears" "$id")
@@ -1430,7 +1559,7 @@ test_kimi_trust_failures_report_only_observed_signals() {
         [ "$enters" -eq 1 ] || fail "cleared Kimi trust dialog was answered again"
       fi
       assert_contains "$out" "$detail" "Kimi trust timeout lacked its concrete failure reason"
-      assert_contains "$out" "saw 'Trust this folder?', the navigation hint, a selected affirmative option, and a negative option" \
+      assert_contains "$out" "saw '$title', the navigation hint, a selected affirmative option, and a negative option" \
         "Kimi trust diagnostic did not name the observed dialog signals"
       assert_not_contains "$out" 'Trust and continue' "Kimi trust diagnostic assumed the new option pair"
       assert_not_contains "$out" 'Exit option' "Kimi trust diagnostic assumed the new negative option"
@@ -1440,7 +1569,7 @@ test_kimi_trust_failures_report_only_observed_signals() {
       assert_contains "$status" "failed: $detail" "Kimi trust timeout did not leave a supervisor-visible failure"
     done
   done
-  pass "fm-spawn: both Kimi trust variants report observed signals for stuck and answered timeouts"
+  pass "fm-spawn: each Kimi trust layout reports observed signals for stuck and answered timeouts"
 }
 
 test_kimi_trust_detection_requires_the_complete_dialog() {
@@ -1509,10 +1638,10 @@ test_kimi_answers_a_legacy_trust_dialog() {
   rc=0
   out=$(FM_KIMI_READY_POLLS=6 FM_FAKE_KIMI_TRUST=legacy run_spawn \
     "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
-  expect_code 0 "$rc" "the pre-2.3.1 complete trust dialog should still be answered"
+  expect_code 0 "$rc" "the legacy trust dialog with a wrapped option description should be answered"
   assert_contains "$out" "spawned $id harness=kimi" \
     "Kimi spawn did not survive the legacy trust dialog"
-  pass "fm-spawn: the legacy complete Kimi trust dialog is still answered"
+  pass "fm-spawn: the legacy Kimi trust dialog with a wrapped option description is answered"
 }
 
 test_kimi_detection_uses_ancestry_after_markers() {
@@ -1700,6 +1829,31 @@ test_kimi_230_prompt_with_no_project_servers_is_answered_and_verified() {
   pass "fm-spawn: the recorded Kimi 2.3.0 prompt with no project servers is answered once and the brief is delivered"
 }
 
+test_kimi_29_project_prompt_requires_a_complete_selected_layout() {
+  local variant id rec out rc
+  for variant in 29 29-partial 29-mixed 29-negative; do
+    id="kimi-$variant-project"
+    rec=$(make_spawn_case "trust-$variant" "$id")
+    read_spawn_record "$rec"
+    rc=0
+    out=$(FM_KIMI_READY_POLLS=3 FM_FAKE_KIMI_TRUST="$variant" run_spawn \
+      "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+    if [ "$variant" = 29 ]; then
+      expect_code 0 "$rc" "the complete Kimi 2.9 project prompt should reach readiness"
+      [ "$(wc -l < "$CASE_DIR/trust-enter.log" | tr -d ' ')" = 1 ] \
+        || fail "the Kimi 2.9 prompt was not answered exactly once"
+      assert_grep 'Read the brief at' "$CASE_DIR/pointer.log" "Kimi 2.9 did not receive the brief"
+    else
+      [ "$rc" -ne 0 ] || fail "Kimi accepted an invalid $variant project prompt"
+      [ ! -s "$CASE_DIR/trust-enter.log" ] || fail "Kimi sent Enter to an invalid $variant project prompt"
+      [ ! -s "$CASE_DIR/pointer.log" ] || fail "Kimi sent the brief pointer to an invalid $variant project prompt"
+      assert_contains "$out" "trust dialog text stayed on screen without the complete dialog" \
+        "Kimi did not diagnose the invalid $variant project prompt"
+    fi
+  done
+  pass "fm-spawn: only the complete selected Kimi 2.9 project prompt receives Enter"
+}
+
 test_kimi_230_prompt_announcing_a_root_mcp_json_server_receives_no_key() {
   local id rec out rc
   id=kimi-230-rootmcp-a2
@@ -1783,6 +1937,10 @@ test_kimi_teardown_removes_pointer_and_registry_token
 test_kimi_falls_back_to_expanded_home_binary
 test_kimi_missing_binary_refuses_before_pane_creation
 test_kimi_unconfirmed_delivery_fails_loudly
+test_kimi_280_echoed_pointer_confirms_delivery
+test_kimi_280_wrapped_nonzero_context_confirms_delivery
+test_kimi_280_delivery_gate_stays_fail_closed
+test_kimi_delivery_deadline_includes_backend_reads
 test_kimi_gate_failure_keeps_the_record_when_the_close_is_unproven
 test_gate_cleanup_unprovable_close_status_keeps_the_record
 test_gate_cleanup_proven_close_reports_still_trusted
@@ -1811,6 +1969,7 @@ test_kimi_busy_signature_is_scoped_to_spinner_lines
 test_watcher_never_classifies_kimi_from_its_spinner
 test_kimi_bordered_prompt_needs_no_override
 test_kimi_230_prompt_with_no_project_servers_is_answered_and_verified
+test_kimi_29_project_prompt_requires_a_complete_selected_layout
 test_kimi_230_prompt_announcing_a_root_mcp_json_server_receives_no_key
 test_kimi_230_prompt_announcing_a_kimi_code_mcp_json_server_receives_no_key
 test_kimi_230_prompt_in_a_terminal_too_small_to_confirm_receives_no_key

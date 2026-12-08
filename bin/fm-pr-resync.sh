@@ -123,9 +123,12 @@ note_change() { changed="${changed:+$changed; }$1"; }
 clean() { [ -z "$(g status --porcelain --untracked-files=all 2>&1)" ]; }
 network_git() { fm_nm_bounded "$wt" "$NM_TIMEOUT" git "$@"; }
 advertised() {
-  local out
+  local out pub
   out=$(network_git ls-remote --heads origin "refs/heads/$branch" 2>/dev/null) || return 1
-  printf '%s\n' "$out" | awk 'NR == 1 { print $1 }'
+  pub=$(REF="refs/heads/$branch" awk -F '\t' '$2 == ENVIRON["REF"] { print $1; exit }' <<< "$out")
+  case "$pub" in ''|*[!0123456789abcdef]*) return 0 ;; esac
+  [ "${#pub}" -eq 40 ] || [ "${#pub}" -eq 64 ] || return 0
+  printf '%s\n' "$pub"
 }
 
 monitoring_only() {  # <rc-3 result>
@@ -267,7 +270,7 @@ else
   fetched=$(g rev-parse -q --verify "refs/remotes/origin/$branch^{commit}")
   pub=$(advertised) || refuse "could not read origin $branch (network failure or ${NM_TIMEOUT}s timeout)"
 fi
-[ "$pub" = "$fetched" ] || refuse "origin advertises $branch at $pub but the fetch produced ${fetched:-nothing}"
+[ -n "$pub" ] && [ "$pub" = "$fetched" ] || refuse "origin advertises $branch at ${pub:-nothing} but the fetch produced ${fetched:-nothing}"
 
 local_head=$(g rev-parse -q --verify "refs/heads/$branch^{commit}")
 if [ -z "$cur" ]; then

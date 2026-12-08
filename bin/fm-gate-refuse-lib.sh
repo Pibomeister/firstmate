@@ -55,7 +55,7 @@
 # stand-downs that read it directly are unaffected by the marker.
 #
 # The gate-context backstop mirrors the unspoofable-marker precedent in
-# bin/fm-marker-lib.sh; the lab-home marker is deliberately not unspoofable.
+# bin/fm-operational-input.sh; the lab-home marker is deliberately not unspoofable.
 # This library's refusal is limited to those five fleet-lifecycle entrypoints.
 # no-mistakes' separately-shipping HEAD-continuity guard only catches
 # HEAD/branch drift and remains the adversarial/residual backstop for that
@@ -106,10 +106,10 @@ fm_gate_lab_home() {
 # any dir that is not empty, so this can never mark a populated real home.
 fm_gate_lab_mark() {
   local home=${1:-} listing
-  [ -n "$home" ] && [ -d "$home" ] || return 1
-  listing=$(find "$home" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 1
+  [ -n "$home" ] && [ -d "$home" ] && [ ! -L "$home" ] || return 1
+  listing=$(find -H "$home" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 1
   [ -z "$listing" ] || return 1
-  printf '%s\n' "$FM_GATE_LAB_TOKEN" > "$home/$FM_GATE_LAB_MARKER"
+  (set -C; printf '%s\n' "$FM_GATE_LAB_TOKEN" > "$home/$FM_GATE_LAB_MARKER") 2>/dev/null
 }
 
 # fm_gate_lab_permitted: allow only the marked stock home and the redundant
@@ -118,12 +118,12 @@ fm_gate_lab_permitted() {
   local v home code_root dir expected
   fm_gate_lab_home "${FM_HOME:-}" || return 1
   [ ! -L "$FM_HOME/$FM_GATE_LAB_MARKER" ] || return 1
-  home=$(cd "$FM_HOME" 2>/dev/null && pwd -P) || return 1
+  home=$(CDPATH='' cd -P -- "$FM_HOME" >/dev/null 2>&1 && pwd -P) || return 1
   [ "$FM_HOME" = "$home" ] || return 1
-  code_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) || return 1
+  code_root=$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." >/dev/null 2>&1 && pwd -P) || return 1
   for dir in state config data projects; do
     expected="$home/$dir"
-    [ "$(cd "$expected" 2>/dev/null && pwd -P)" = "$expected" ] || return 1
+    [ "$(CDPATH='' cd -P -- "$expected" >/dev/null 2>&1 && pwd -P)" = "$expected" ] || return 1
   done
   for v in "${!FM_@}"; do
     case "$v" in
@@ -154,8 +154,8 @@ fm_is_gate_agent() {
     FM_GATE_REFUSE_REASON='env'
     return 0
   fi
-  common=$(cd "$anchor" 2>/dev/null \
-    && cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null \
+  common=$(CDPATH='' cd -P -- "$anchor" >/dev/null 2>&1 \
+    && CDPATH='' cd -P -- "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" >/dev/null 2>&1 \
     && pwd -P || true)
   case "$common" in
     */.no-mistakes/repos/*.git)
