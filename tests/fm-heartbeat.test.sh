@@ -998,7 +998,7 @@ SH
 }
 
 test_watcher_runs_one_heartbeat_at_a_time() {
-  local home slow runs count
+  local home slow runs count start now ticks i
   home=$(make_home watch-single)
   rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
   runs="$TMP_ROOT/watch-single.runs"
@@ -1017,10 +1017,25 @@ SH
     "$WATCH" > "$TMP_ROOT/watch-single.out" 2> "$TMP_ROOT/watch-single.err" &
   WATCH_PID=$!
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
-  rm -f "$home/state/.last-watcher-beat"
-  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "polls stopped while a heartbeat ran"
-  rm -f "$home/state/.last-watcher-beat"
-  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "polls stopped while a heartbeat ran"
+  # Wait for two completed polls via state/.watcher-cycle rather than beacon
+  # recreations, which land at stage entries inside a single poll.
+  i=0
+  while [ "$i" -lt 2 ]; do
+    start=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+    case "$start" in ''|*[!0-9]*) start=0 ;; esac
+    ticks=0
+    now=$start
+    while [ "$ticks" -lt 300 ]; do
+      now=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+      case "$now" in ''|*[!0-9]*) now=0 ;; esac
+      [ "$now" -gt "$start" ] && break
+      sleep 0.1
+      ticks=$((ticks + 1))
+    done
+    [ "$now" -gt "$start" ] || fail "polls stopped while a heartbeat ran"
+    i=$((i + 1))
+  done
+  [ -e "$home/state/.last-watcher-beat" ] || fail "watcher never advanced its liveness beacon"
   [ ! -e "$(ledger "$home")" ] || fail "the heartbeat finished before poll independence was observed"
   count=$(wc -l < "$runs" | tr -d ' ')
   [ "$count" = 1 ] || fail "expected one heartbeat in flight, saw $count"
@@ -1188,9 +1203,12 @@ launch_count() {  # <name>
 }
 
 # Expensive idle collection: an unchanged home collects once per idle interval,
-# not once per poll, while the cheap watcher beat keeps the poll period.
+# not once per poll, while the liveness beacon stays fresh.
+# state/.watcher-cycle is the completed-poll clock. A stage entry recreates
+# the beacon inside one poll, so recreations are not polls.
 test_unchanged_home_collects_once_per_idle_interval() {
-  local home stub count i gaps started elapsed max_count
+  local home stub count polls=0 i gaps started elapsed max_count
+  local start now ticks beat_m beat_age=999
   home=$(make_home watch-idle)
   rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
   stub=$(launch_log_stub watch-idle)
@@ -1204,17 +1222,36 @@ test_unchanged_home_collects_once_per_idle_interval() {
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
   i=0
   while [ "$i" -lt 10 ]; do
-    rm -f "$home/state/.last-watcher-beat"
-    # The next beat starts a new poll, so the previous poll has completed.
-    # Wait for that boundary instead of treating a three-second sample as a
-    # poll: host scheduling can delay a healthy loop beyond that sample.
-    wait_for_file "$home/state/.last-watcher-beat" 30 \
+    start=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+    case "$start" in
+      ''|*[!0-9]*) start=0 ;;
+    esac
+    # Wait up to 30s per finished poll instead of a tight three-second sample:
+    # host scheduling can delay a healthy loop beyond three seconds.
+    ticks=0
+    while [ "$ticks" -lt 300 ]; do
+      now=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+      case "$now" in
+        ''|*[!0-9]*) now=0 ;;
+      esac
+      if [ "$now" -gt "$start" ]; then
+        polls=$((polls + 1))
+        break
+      fi
+      sleep 0.1
+      ticks=$((ticks + 1))
+    done
+    [ "$now" -gt "$start" ] \
       || fail "the idle watcher did not complete poll $((i + 1)): $(cat "$TMP_ROOT/watch-idle.err")"
     i=$((i + 1))
   done
+  if [ -e "$home/state/.last-watcher-beat" ]; then
+    beat_m=$(stat -c %Y "$home/state/.last-watcher-beat" 2>/dev/null || stat -f %m "$home/state/.last-watcher-beat")
+    beat_age=$(( $(date +%s) - beat_m ))
+  fi
   count=$(launch_count watch-idle)
   elapsed=$(( $(date +%s) - started ))
-  # Ten observed beats can take longer than ten seconds on a loaded host.
+  # Ten completed polls can take longer than ten seconds on a loaded host.
   # Bound collection by the actual observation window, allowing the initial
   # launch and one second-boundary sample, and check the launch gaps below.
   max_count=$((elapsed / 4 + 2))
@@ -1222,6 +1259,8 @@ test_unchanged_home_collects_once_per_idle_interval() {
   kill -TERM "$WATCH_PID" 2>/dev/null
   wait "$WATCH_PID" 2>/dev/null
   WATCH_PID=
+  [ "$polls" -ge 8 ] || fail "the watcher completed only $polls poll(s) across ten waits"
+  [ "$beat_age" -le 3 ] || fail "the liveness beacon was ${beat_age}s old after completed polls"
   [ "$count" -ge 2 ] && [ "$count" -le "$max_count" ] \
     || fail "an unchanged home collected $count time(s) in ${elapsed}s at a four-second idle interval (maximum $max_count)"
   gaps=$(awk 'NR>1 && $1-p < 3 {print $1-p} {p=$1}' "$TMP_ROOT/watch-idle.runs")
