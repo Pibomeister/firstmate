@@ -130,6 +130,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-board.sh`            | Direct Vercel Board adapter: preflight, channels, read, wait, and attributed post/reply/edit/label over a stub-able board CLI |
 | `fm-dispatch-record.sh`  | One shared-board thread per worker spawn or captain-order send, with idempotent resend, worker-relaunch supersede, stale completion, and an hourly stuck check |
 | `fm-board-lib.sh`        | Shared config/board validation, board CLI resolution, and safe invocation helpers for the board adapters |
+| `fm-orca-board.sh`       | Read-only preview of Orca items as proposed Board threads under a required disclosure policy; writes nothing |
 | `fm-procevent-board.sh`  | Optional Vercel Board process-event adapter: capture matching events on a watched channel or thread ([setup](configuration.md#process-to-event-sources-stateprocevent)) |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
