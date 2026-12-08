@@ -486,4 +486,18 @@ pass "a supplied baseline yields no operation when unchanged and one edit when t
 assert_equals "$before" "$(find "$TEST_HOME" | sort)" "no scenario creates anything in the home"
 pass "across every scenario the board CLI and gh stubs recorded zero calls"
 
+# --- Live guard: an open card that only appears on the second list page -------
+GUARD="$TMP_ROOT/fix-guard"; mkdir -p "$GUARD"
+jq -cn --argjson items "[$ITEM21]" '{ok: true, result: {botId: "'"$BOT_ID"'", botName: "Test Bot", counts: {waiting: 1, needs_you: 1}, items: $items, nextCursor: "c2"}}' > "$GUARD/list.first.json"
+jq -cn --argjson items "[$ITEM13]" '{ok: true, result: {botId: "'"$BOT_ID"'", botName: "Test Bot", counts: {waiting: 1, needs_you: 1}, items: $items, nextCursor: null}}' > "$GUARD/list.c2.json"
+show_page "$ITEM21" "$EV_SHORT" null > "$GUARD/show.21.first.json"
+show_page "$ITEM13" "$EVENTS13_P1" '"e50"' > "$GUARD/show.13.first.json"
+show_page "$ITEM13" "$EVENTS13_P2" null > "$GUARD/show.13.e50.json"
+guard_out=$(PATH="$STUB_DIR:$PATH" ORCA_STUB_FIX="$GUARD" ORCA_STUB_LOG="$TMP_ROOT/guard-orca.log" \
+  FM_TEST_KEEP_AMBIENT_ENV=1 FM_ORCA_BOARD_LIVE=1 FM_ORCA_BOARD_LIVE_BOT="Test Bot" \
+  bash "$ROOT/tests/fm-orca-board-live-e2e.test.sh" 2>&1) \
+  || fail "the live guard missed an open card that is only on the second list page: $guard_out"
+assert_contains "$guard_out" "open cards checked=1" "the live guard checked the second-page card"
+pass "the live guard reads every list page before choosing its open card"
+
 printf 'fm-orca-board: all scenarios passed\n'
