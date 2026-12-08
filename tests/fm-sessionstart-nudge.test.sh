@@ -347,12 +347,22 @@ test_run_compact_records_context_epoch_and_starts_one_doorbell() {
   run_hook_claude_payload "$root" \
     "{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}" >/dev/null
   [ "$(doorbell_runs "$root")" = 1 ] || fail "an in-flight task beside the automatic away check must start one doorbell"
+  # A foreign check that happens to share the reset-audit name is still open work.
+  root="$TMP_ROOT/run-doorbell-foreign-reset-check"
+  make_doorbell_primary "$root" auto
+  : > "$root/state/.wake-queue"
+  printf '#!/usr/bin/env bash\n# foreign task check\nexit 0\n' > "$root/state/reset-audit.check.sh"
+  chmod 700 "$root/state/reset-audit.check.sh"
+  FM_HOME="$root" "$ROOT/bin/fm-check-register.sh" reset-audit "$root/state/reset-audit.check.sh" >/dev/null
+  run_hook_claude_payload "$root" \
+    "{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}" >/dev/null
+  [ "$(doorbell_runs "$root")" = 1 ] || fail "a foreign check named reset-audit must still start one doorbell"
   pass "run wrapper: an idle Claude auto compaction records the context epoch and starts one resume doorbell"
 }
 
 test_run_doorbell_skips_manual_clear_idle_and_disabled() {
   local root case_name payload other_pid
-  for case_name in manual auto-then-manual clear no-work disabled codex non-owner away; do
+  for case_name in manual auto-then-manual clear no-work no-work-reset-audit disabled codex non-owner away; do
     root="$TMP_ROOT/run-doorbell-$case_name"
     if [ "$case_name" = manual ]; then
       make_doorbell_primary "$root" manual
@@ -366,6 +376,12 @@ test_run_doorbell_skips_manual_clear_idle_and_disabled() {
     payload="{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}"
     [ "$case_name" != clear ] || payload="{\"source\":\"clear\",\"transcript_path\":\"$root/transcript.jsonl\"}"
     [ "$case_name" != no-work ] || : > "$root/state/.wake-queue"
+    if [ "$case_name" = no-work-reset-audit ]; then
+      : > "$root/state/.wake-queue"
+      FM_HOME="$root" "$ROOT/bin/fm-reset-audit.sh" arm >/dev/null
+      assert_present "$root/state/reset-audit.check.sh" "reset-audit arm did not install its check"
+      assert_present "$root/state/reset-audit.check-trust" "reset-audit arm did not register its check"
+    fi
     [ "$case_name" != away ] || : > "$root/state/.afk"
     if [ "$case_name" = non-owner ]; then
       # Another live session holds the lock: this open is not the completed owner.
