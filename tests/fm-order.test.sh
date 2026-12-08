@@ -900,6 +900,165 @@ test_duplicate_order_state_directories_fail_closed() {
   pass "duplicate state directories fail closed instead of silently masking state"
 }
 
+test_bug_c_acked_order_lease_expiry_and_sweep_recovery() {
+  local home id out rc=0 body_line='ack_owner=literal-body-line'
+  home=$(make_home bug-c-lease)
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_pred
+  printf '42424\n' >"$home/state/.lock"
+  printf 'pred-session-1\nanchor_pid=42424\nbackend=orca\nterminal=term_pred\n' >"$home/state/.lock-session"
+
+  # Step 1 (OrderSend): send order with a body line that mimics an ack header.
+  FM_ORDER_NOW_EPOCH=1700000000 ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" \
+    run_order "$home" send --from scheduler -- "$(printf 'run migration\n--\n%s' "$body_line")" >/dev/null
+  id=$(only_id "$home" pending)
+
+  # Step 2 (OrderAckByPred): predecessor acks with bounded lease.
+  out=$(FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" ack --lease-secs 600 "$id")
+  assert_contains "$out" "acked $id" "predecessor acks the order"
+  assert_contains "$out" "ack_owner=session:pred-session-1" "ack reports recorded session owner"
+  assert_contains "$out" "ack_lease_secs=600" "ack reports recorded lease duration"
+  assert_contains "$(run_order "$home" show "$id")" "ack_owner=session:pred-session-1" "show displays ack_owner"
+  assert_contains "$(run_order "$home" show "$id")" "ack_at=1700000000" "show displays ack_at"
+  assert_contains "$(run_order "$home" show "$id")" "ack_lease_secs=600" "show displays ack_lease_secs"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after leased ack"
+
+  # Step 3 (Active / non-expired window): verify exits 0 and sweep must NOT escalate.
+  out=$(FM_ORDER_NOW_EPOCH=1700000300 run_order "$home" verify "$id")
+  assert_contains "$out" "acked $id state=acked" "verify exits 0 while ack lease is fresh"
+  assert_contains "$out" "ack_lease=fresh" "verify reports fresh ack lease"
+  out=$(FM_ORDER_NOW_EPOCH=1700000300 run_order "$home" status "$id")
+  assert_contains "$out" "ack_owner=session:pred-session-1" "status reports ack_owner"
+  assert_contains "$out" "ack_lease=fresh" "status reports fresh lease"
+  out=$(FM_ORDER_NOW_EPOCH=1700000300 ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" run_order "$home" sweep)
+  assert_contains "$out" "nothing due" "sweep must not falsely escalate an active non-expired acked order"
+  assert_equals 1 "$(count_in "$home" acked)" "active order stays in acked/"
+  assert_equals 0 "$(count_in "$home" pending)" "active order is not moved to pending/"
+
+  # Step 4 (OrderStall): predecessor stays idle past lease expiry while still holding state/.lock.
+  rc=0
+  out=$(FM_ORDER_NOW_EPOCH=1700000600 run_order "$home" verify "$id") || rc=$?
+  assert_equals 4 "$rc" "verify exits 4 once ack lease expires"
+  assert_contains "$out" "stalled $id state=acked" "verify reports stalled acked order"
+  assert_contains "$out" "ack_lease=expired" "verify reports expired ack lease"
+  out=$(FM_ORDER_NOW_EPOCH=1700000600 run_order "$home" status "$id")
+  assert_contains "$out" "ack_lease=expired" "status flags expired ack lease"
+
+  # Step 5 (OrderSweepWhileStalled): sweep recovers stalled acked order back to pending/.
+  write_handle "$home" orca term_succ
+  out=$(FM_ORDER_NOW_EPOCH=1700000600 ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" run_order "$home" sweep)
+  assert_contains "$out" "requeued $id" "sweep recovers expired acked order instead of skipping it"
+  assert_contains "$out" "prev_owner=session:pred-session-1" "sweep reports previous owner on requeue"
+  assert_equals 1 "$(count_in "$home" pending)" "requeued order lives in pending/"
+  assert_equals 0 "$(count_in "$home" acked)" "requeued order is removed from acked/ with zero duplicate state"
+  assert_equals 1 "$(count_events "$home" redelivered)" "requeue logs redelivered event"
+  assert_equals 2 "$(order_wakes "$home")" "requeue appends a recovery wake"
+  assert_contains "$(cat "$NUDGE_LOG")" "orca term_succ" "requeue nudges the newest handle"
+  assert_contains "$(run_order "$home" show "$id")" "$body_line" "requeue preserves body lines verbatim"
+  assert_not_contains "$(sed -n '/^--$/q;p' "$home/data/orders/pending/$id.order")" "ack_owner=" \
+    "requeued pending order strips stale ack_owner header"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after sweep requeue"
+
+  # Step 6 (Recovery & completion): successor picks up, acks with new owner, and finishes.
+  printf '53535\n' >"$home/state/.lock"
+  printf 'succ-session-2\nanchor_pid=53535\nbackend=orca\nterminal=term_succ\n' >"$home/state/.lock-session"
+  assert_contains "$(FM_ORDER_NOW_EPOCH=1700000610 run_order "$home" pickup)" "$id pending" \
+    "pickup lists requeued order as pending"
+  out=$(FM_ORDER_NOW_EPOCH=1700000610 run_order "$home" ack --lease-secs 600 "$id")
+  assert_contains "$out" "acked $id" "successor acks the requeued order"
+  assert_contains "$out" "ack_owner=session:succ-session-2" "successor records its own owner on re-ack"
+  assert_contains "$(FM_ORDER_NOW_EPOCH=1700000620 run_order "$home" verify "$id")" "acked $id state=acked" \
+    "verify passes again under successor's fresh lease"
+  run_order "$home" finish "$id" "done" "recovered by successor" >/dev/null
+  assert_contains "$(FM_ORDER_NOW_EPOCH=1700000630 run_order "$home" verify "$id")" "acked $id state=done" \
+    "verify exits 0 after completion"
+  out=$(FM_ORDER_NOW_EPOCH=1700010000 run_order "$home" sweep)
+  assert_contains "$out" "nothing due" "completed order never regresses on later sweeps"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after recovery completion"
+  pass "bug_c: owner-leased ack expires cleanly, sweep requeues stalled orders, and successor finishes"
+}
+
+test_acked_order_lease_backward_compat_and_edge_cases() {
+  local home id hold file out rc=0 filed="$TMP_ROOT/bugc-filed.log" stub="$TMP_ROOT/bugc-self-heal.sh" i
+  home=$(make_home bug-c-compat)
+
+  # 1. Legacy acked/ file without ack_* headers remains backward-compatible and never falsely escalated.
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from legacy "legacy order before leases" >/dev/null
+  id=$(only_id "$home" pending)
+  mv "$home/data/orders/pending/$id.order" "$home/data/orders/acked/$id.order"
+  out=$(FM_ORDER_NOW_EPOCH=1700099999 run_order "$home" verify "$id")
+  assert_contains "$out" "acked $id state=acked" "legacy acked order without lease headers passes verify"
+  out=$(FM_ORDER_NOW_EPOCH=1700099999 run_order "$home" sweep)
+  assert_contains "$out" "nothing due" "sweep does not falsely escalate legacy acked order"
+  assert_equals 1 "$(count_in "$home" acked)" "legacy acked order stays in acked/"
+  run_order "$home" finish "$id" "done" "legacy done" >/dev/null
+
+  # 2. Explicit --owner flag and invalid CLI flags.
+  FM_ORDER_NOW_EPOCH=1700001000 run_order "$home" send --from bot "explicit owner test" >/dev/null
+  id=$(only_id "$home" pending)
+  rc=0
+  run_order "$home" ack --lease-secs 0 "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --lease-secs 0 is invalid use"
+  rc=0
+  run_order "$home" ack --lease-secs abc "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --lease-secs abc is invalid use"
+  rc=0
+  run_order "$home" ack --owner "bad owner" "$id" >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "ack --owner with whitespace is invalid use"
+  out=$(FM_ORDER_NOW_EPOCH=1700001000 run_order "$home" ack --owner worker:alpha --lease-secs 120 "$id")
+  assert_contains "$out" "ack_owner=worker:alpha" "explicit --owner overrides fallback"
+  assert_contains "$out" "ack_lease_secs=120" "explicit --lease-secs is recorded"
+
+  # 3. Corrupt ack lease header fails closed across verify, status, and sweep.
+  file="$home/data/orders/acked/$id.order"
+  sed 's/^ack_at=1700001000$/ack_at=corrupt/' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  for sub in "verify $id" "status $id" "sweep"; do
+    rc=0
+    # shellcheck disable=SC2086 # Each case is a word list.
+    out=$(FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" $sub 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$sub must fail closed on corrupt ack_at (got rc=0 out=$out)"
+    assert_contains "$out" "invalid ack" "$sub reports corrupt ack lease metadata"
+  done
+  rm -f "$file"
+
+  # 4. Standing hold in acked/ stays in force and never expires on sweep.
+  FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" send --hold --from operator "freeze deploys" >/dev/null
+  hold=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1700002000 run_order "$home" ack --lease-secs 60 "$hold" >/dev/null
+  out=$(FM_ORDER_NOW_EPOCH=1700099999 run_order "$home" verify "$hold")
+  assert_contains "$out" "acked $hold state=acked" "acked standing hold stays valid past lease window"
+  out=$(FM_ORDER_NOW_EPOCH=1700099999 run_order "$home" sweep)
+  assert_contains "$out" "nothing due" "sweep does not requeue an acked standing hold"
+  assert_equals 1 "$(count_in "$home" acked)" "acked standing hold stays in acked/"
+  run_order "$home" finish "$hold" "done" "hold lifted" >/dev/null
+
+  # 5. Repeated ack-stall cycles past REDELIVER_MAX escalate once and never loop.
+  home=$(make_home bug-c-escalate)
+  cat >"$stub" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$filed"
+printf 'created 101 https://example.invalid/issues/101\n'
+SH
+  chmod +x "$stub"
+  : >"$filed"
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from scheduler "flaky owner loop" >/dev/null
+  id=$(only_id "$home" pending)
+  for i in 0 1 2 3; do
+    FM_ORDER_NOW_EPOCH=$((1700000000 + i * 1000)) run_order "$home" ack --owner "flaky:$i" --lease-secs 100 "$id" >/dev/null
+    FM_ORDER_NOW_EPOCH=$((1700000000 + i * 1000 + 200)) FM_ORDER_SELF_HEAL_BIN="$stub" \
+      run_order "$home" sweep >/dev/null
+  done
+  assert_equals 1 "$(count_events "$home" escalated)" "repeated ack-stall cycles escalate exactly once"
+  assert_equals 1 "$(wc -l <"$filed" | tr -d ' ')" "self-heal issue is filed once across repeated stalls"
+  assert_not_contains "$(cat "$filed")" "flaky owner loop" "escalation never leaks order body"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after repeated stall escalation"
+  pass "acked order leases preserve legacy compat, exempt standing holds, fail closed on corruption, and escalate once"
+}
+
 test_send_retry_and_resend_never_run_twice
 test_two_stage_ack_separates_receipt_from_completion
 test_handle_is_resolved_at_send_time
@@ -923,3 +1082,5 @@ test_order_send_writes_a_board_record_when_wake_append_fails
 test_concurrent_finish_is_serialized_with_no_orphan_outcome
 test_corrupt_order_kind_fails_closed
 test_duplicate_order_state_directories_fail_closed
+test_bug_c_acked_order_lease_expiry_and_sweep_recovery
+test_acked_order_lease_backward_compat_and_edge_cases
