@@ -102,7 +102,7 @@ arm() {
 refusal_status_summary() {  # <axi-status>
   printf '%s\n' "$1" | awk '
     function value_ok(key, tok) {
-      if (key == "head") { gsub(/"/, "", tok); return tok ~ /^[0-9a-f]{7,64}$/ }
+      if (key == "head") return tok ~ /^[0-9a-f]{7,64}$/
       if (key == "status" || key == "step-status") return tok ~ /^(running|completed|pending|failed|cancelled|fixing|skipped)$/
       if (key == "step") return tok ~ /^(intent|rebase|review|test|document|lint|push|pr|ci|fix)$/
       if (key == "outcome") return tok ~ /^(passed|failed|checks-passed|passed-with-override|passed-with-skips|cancelled)$/
@@ -119,13 +119,14 @@ refusal_status_summary() {  # <axi-status>
       next }
     /^  (id|branch|status|head|step):/ {
       label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^  [^:]*:[ \t]*/, "", rest)
-      split(rest, tok, /[ \t]+/); key = label; gsub(/[ :]/, "", key)
-      if (value_ok(key, tok[1])) print label " " tok[1]
+      split(rest, tok, /[ \t]+/); key = label; gsub(/[ :]/, "", key); val = tok[1]
+      if (key == "head" && val ~ /^"[^"]*"$/) { sub(/^"/, "", val); sub(/"$/, "", val) }
+      if (value_ok(key, val)) print label " " val
       next }
     /^    [^ ,]+,(completed|running|pending|failed|skipped),/ {
       n = split($0, col, ","); name = col[1]; gsub(/[ \t]/, "", name)
       if (value_ok("step", name) && col[3] ~ /^[0-9]+$/ && col[4] ~ /^[0-9]+$/)
-        printf "%s,%s,%s,%s\n", col[1], col[2], col[3], col[4]
+        printf "    %s,%s,%s,%s\n", name, col[2], col[3], col[4]
       next }
   '
 }
