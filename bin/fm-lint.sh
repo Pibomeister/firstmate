@@ -1253,7 +1253,7 @@ fm_lint_run_lib_layering() {
       # rely on fm-wake-lib.sh creating $STATE when FM_WAKE_LIB_LAZY_STATE!=1.
       # Cap fm-wake-lib.sh at its 1 legacy top-level mkdir; all other libs get 0.
       legacy_top_mkdir["fm-wake-lib.sh"] = 1
-      allow_edge["fm-marker-lib.sh:fm-operational-input.sh"] = 1
+      allow_edge["fm-pending-reply-lib.sh:fm-operational-input.sh"] = 1
       allow_edge["fm-merge-authority-lib.sh:fm-afk-contract.sh"] = 1
       allow_edge["fm-pending-reply-lib.sh:fm-backend.sh"] = 1
       allow_edge["fm-push-transition-lib.sh:fm-backend.sh"] = 1
@@ -1604,7 +1604,6 @@ fm_lint_run_heredoc_compat() {
       legacy["fm-board.sh"] = 1
       legacy["fm-ci-select.sh"] = 1
       legacy["fm-goal-digest.sh"] = 1
-      legacy["fm-hc-ci-cleanup.sh"] = 1
       legacy["fm-herdr-ci-cleanup.sh"] = 1
       legacy["fm-host-cleanup.sh"] = 1
       legacy["fm-live-lab.sh"] = 1
