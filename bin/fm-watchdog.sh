@@ -30,7 +30,8 @@
 # bin/fm-monitor-watchdog.sh; it changes none of them. It runs outside every
 # agent session, never in a terminal pane. docs/watchdog.md owns the behavior
 # contract (subjects, symptoms, the action ladder, hard boundaries, the status
-# file) and the config/watchdog keys. This header owns the commands and files.
+# file) and the config/watchdog keys, including health-verdict (default off).
+# This header owns the commands and files.
 #
 # Files, all under the owner home FM_HOME:
 #   config/watchdog              key=value configuration; absent means dry-run defaults.
@@ -69,10 +70,23 @@
 #                                row for each one it showed.
 #   <watched home>/state/monitor-status  one-line record of that home's monitor
 #                                unit status, rewritten atomically each pass and by monitor-read.
+#   <watched home>/state/health-verdict  one-line health verdict, rewritten each
+#                                once pass when config/watchdog health-verdict=on.
+#                                A verdict transition is reported to
+#                                bin/fm-escalate.sh without --wake when mode is
+#                                act, using the owner home's config/wedge-alarm.
+#                                Dry-run writes the file and records that a
+#                                page was held for an exception state, every
+#                                pass while that state persists; it does not
+#                                send a page.
+#   <watched home>/state/watchdog/health-verdict-undelivered  mapped state and
+#                                send= word when a report did not deliver.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_WD_NOW fixes the clock,
-# FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane, and
-# FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch.
+# FM_WD_TEST_COMPOSER replaces the composer verdict for a plain test pane,
+# FM_WD_TEST_CONTROL replaces bin/fm-control.sh for the trust-dialog relaunch,
+# FM_WD_HEALTH_ESCALATE_SECS replaces the 30s health-verdict report bound, and
+# FM_WD_CLOSE_WAIT_SECS replaces the 30s daemon Orca endpoint close wait bound.
 #
 # Exit status: 0 on success, 2 on a usage error, 1 on any other failure.
 set -u
@@ -132,6 +146,10 @@ export PATH
 . "$SCRIPT_DIR/fm-supervisor-target-lib.sh"
 # shellcheck source=bin/fm-quiet-hours-lib.sh
 . "$SCRIPT_DIR/fm-quiet-hours-lib.sh"
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-dod-lib.sh
+. "$SCRIPT_DIR/fm-dod-lib.sh"
 
 die() { printf 'fm-watchdog: %s\n' "$1" >&2; exit "${2:-1}"; }
 
@@ -396,17 +414,25 @@ wd_read_composer() {
   fi
 }
 
-# wd_read_owner <state-dir>: fills O_LOCK_PID, O_ALIVE, O_INSTANCE, O_SESSION,
-# and O_OWNER (live, dead, unconfirmed, or none) for the recorded lock owner.
-# A running pid whose recorded instance matches is live. Otherwise the shared
-# lock contract (fm_session_lock_recorded_owner_live) decides, which also
-# proves a Codex owner whose line-1 pid has exited; that proof sets O_ALIVE=1
-# and leaves O_INSTANCE unmatched, so a restart refuses and no signal reaches
-# a pid that is not the owner. A running pid the contract cannot prove is
-# unconfirmed: the pid may now belong to another process.
+# wd_read_owner <state-dir> [<home>]: fills O_LOCK_PID, O_ALIVE, O_INSTANCE,
+# O_SESSION, O_OWNER (live, dead, unconfirmed, or none), and daemon-endpoint
+# binding globals (O_OWNER_PROOF, O_CODEX_THREAD_STATUS, O_DAEMON_PID,
+# O_DAEMON_START, O_LOCK_TERMINAL) for the recorded lock owner.
+# A running pid whose recorded instance matches is live (O_INSTANCE=match).
+# Otherwise the shared lock contract (fm_session_lock_recorded_owner_live)
+# decides, which also proves a daemon-served Codex owner whose line-1 acquiring
+# pid has exited (or been recycled). When that proof is codex_daemon and the
+# lock sidecar records a concrete Orca endpoint bound to this home's physical
+# path, O_INSTANCE is set to daemon-endpoint so restart closes that verified
+# Orca endpoint instead of signaling a dead or recycled line-1 pid. Any other
+# non-anchor proof (process scan, non-orca backend, or cross-home worktree)
+# keeps O_INSTANCE=mismatch so restart still refuses. A running pid the
+# contract cannot prove is unconfirmed: the pid may now belong to another
+# process.
 wd_read_owner() {
-  local st=$1
+  local st=$1 home=${2:-${1%/state}} lock_ep lock_backend lock_target dpid dstart
   O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none
+  O_OWNER_PROOF='' O_CODEX_THREAD_STATUS='' O_DAEMON_PID='' O_DAEMON_START='' O_LOCK_TERMINAL=''
   if [ -f "$st/.lock" ]; then
     O_LOCK_PID=$(head -n 1 "$st/.lock" 2>/dev/null | tr -cd '0-9')
     if wd_pid_alive "$O_LOCK_PID"; then O_ALIVE=1; fi
@@ -416,9 +442,29 @@ wd_read_owner() {
   [ -n "$O_LOCK_PID" ] || return 0
   if [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" = match ]; then
     O_OWNER=live
+    O_OWNER_PROOF=anchor
   elif fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; then
     O_OWNER=live
-    [ "$O_ALIVE" = 1 ] || O_ALIVE=1 O_INSTANCE=mismatch
+    O_ALIVE=1
+    O_OWNER_PROOF=${FM_SESSION_LOCK_OWNER_PROOF:-}
+    O_CODEX_THREAD_STATUS=${FM_SESSION_LOCK_CODEX_THREAD_STATUS:-}
+    O_INSTANCE=mismatch
+    if [ "$O_OWNER_PROOF" = codex_daemon ] && [ -n "$O_SESSION" ] && [ -n "$home" ] \
+      && lock_ep=$(wd_lock_endpoint "$st" "$home" 2>/dev/null); then
+      lock_backend=${lock_ep%%$'\n'*}
+      lock_target=${lock_ep#*$'\n'}
+      lock_target=${lock_target%%$'\n'*}
+      dpid=$(sed -n 's/^codex_daemon_pid=//p' "$st/.lock-session" 2>/dev/null)
+      dstart=$(sed -n 's/^codex_daemon_start=//p' "$st/.lock-session" 2>/dev/null)
+      if [ "$lock_backend" = orca ] && [ -n "$lock_target" ] \
+        && case "$dpid" in ''|0|1|*[!0-9]*) false ;; *) true ;; esac \
+        && case "$dstart" in ''|*$'\n'*|*$'\r'*) false ;; *) true ;; esac; then
+        O_INSTANCE=daemon-endpoint
+        O_DAEMON_PID=$dpid
+        O_DAEMON_START=$dstart
+        O_LOCK_TERMINAL=$lock_target
+      fi
+    fi
   elif [ "$O_ALIVE" = 1 ]; then
     O_OWNER=unconfirmed
   else
@@ -427,14 +473,23 @@ wd_read_owner() {
 }
 
 # wd_same_live_owner <state-dir>: the lock still names the owner wd_read_owner
-# observed (same pid and recorded session, and the same anchor instance when it
-# matched), and that owner is still live.
+# observed (same pid and recorded session, and the same anchor instance or
+# daemon-endpoint binding when proven), and that owner is still live.
 wd_same_live_owner() {
   local st=$1 pid sess
   pid=$(head -n 1 "$st/.lock" 2>/dev/null | tr -cd '0-9')
   [ -n "$pid" ] && [ "$pid" = "$O_LOCK_PID" ] || return 1
   sess=$(fm_session_lock_recorded_session_id "$st" 2>/dev/null) || sess=''
   [ "$sess" = "$O_SESSION" ] || return 1
+  if [ "$O_INSTANCE" = daemon-endpoint ]; then
+    [ -n "$O_SESSION" ] && [ -n "${O_DAEMON_PID:-}" ] && [ -n "${O_DAEMON_START:-}" ] && [ -n "${O_LOCK_TERMINAL:-}" ] || return 1
+    [ -f "$st/.lock-session" ] && [ ! -L "$st/.lock-session" ] || return 1
+    [ "$(sed -n 's/^codex_daemon_pid=//p' "$st/.lock-session" 2>/dev/null)" = "$O_DAEMON_PID" ] || return 1
+    [ "$(sed -n 's/^codex_daemon_start=//p' "$st/.lock-session" 2>/dev/null)" = "$O_DAEMON_START" ] || return 1
+    [ "$(sed -n 's/^terminal=//p' "$st/.lock-session" 2>/dev/null)" = "$O_LOCK_TERMINAL" ] || return 1
+    fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1 && [ "${FM_SESSION_LOCK_OWNER_PROOF:-}" = codex_daemon ]
+    return
+  fi
   if [ "$O_INSTANCE" = match ]; then fm_session_lock_anchor_instance_matches "$st" 2>/dev/null || return 1; fi
   wd_pid_alive "$pid" || fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1
 }
@@ -502,16 +557,18 @@ wd_publish_captain() {
 wd_lock_endpoint() {
   local side=$1/.lock-session backend terminal worktree home_phys side_phys
   [ -f "$side" ] && [ ! -L "$side" ] || return 1
+  [ -n "${2:-}" ] || return 1
   backend=$(sed -n 's/^backend=//p' "$side")
   terminal=$(sed -n 's/^terminal=//p' "$side")
   worktree=$(sed -n 's/^worktree=//p' "$side")
+  case "$worktree" in ''|*$'\n'*|*$'\r'*) return 1 ;; esac
   # The subject home is the physical path. The lock records the FM_HOME it was
   # given, which may be a symlink or a doubled slash for that same directory.
   home_phys=$(cd -P -- "$2" 2>/dev/null && pwd -P) || return 1
   side_phys=$(cd -P -- "$worktree" 2>/dev/null && pwd -P) || return 1
   [ "$side_phys" = "$home_phys" ] || return 1
   case "$backend" in ''|unknown|*[!A-Za-z0-9_-]*) return 1 ;; esac
-  case "$terminal" in ''|unknown|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
+  case "$terminal" in ''|unknown|-*|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
   printf '%s\n%s\n' "$backend" "$terminal"
 }
 
@@ -549,7 +606,7 @@ wd_observe() {
   O_HOME=$home O_PARENT=$parent O_ID=$id O_TAG=$(wd_tag "$home") O_KEY=$(wd_state_key "$home")
   O_BACKEND='' O_TARGET='' O_HARNESS='' O_SESSION='' O_HB_AGE=unknown O_HB_DEFAULT=900 O_CTX='' O_CTX_SRC='' O_CTX_READING='' O_CTX_RESET=''
   O_PANE='' O_HERDR_MISMATCH='' O_DIALOG_PANE='' O_SIG='' O_PANE_STATIC=0 O_DIALOG='' O_HUMAN_STEP='' O_AUTOWAIT=0 O_LIMIT_FOOTER=0 O_COMPOSER=unknown O_TURN=unknown
-  O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none O_CPU_BUSY=unknown O_TRANSCRIPT='' O_TR_AGE=unknown O_ACT_AGE=unknown O_ACT_SRC=''
+  O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none O_OWNER_PROOF='' O_CODEX_THREAD_STATUS='' O_DAEMON_PID='' O_DAEMON_START='' O_LOCK_TERMINAL='' O_CPU_BUSY=unknown O_TRANSCRIPT='' O_TR_AGE=unknown O_ACT_AGE=unknown O_ACT_SRC=''
   C_BACKEND='' C_TARGET='' C_MOVED=''
   O_LOOP=none O_LOOP_N=0 O_EVENTS='' O_RESTART_REQ=0 O_OWED_N=0 O_OWED_AGE=0
   O_AFK=0 O_DAEMON=unknown O_PREV_COMPOSER='' O_PREV_SIG='' O_COMPOSER_TEXT='' O_COMPOSER_ABOVE='' O_DRAFT=''
@@ -586,7 +643,7 @@ EOF
     [ "$row" -gt 0 ] 2>/dev/null || row=$(wd_mtime "$hb")
     O_HB_AGE=$((now - row)) hb_at=$row
   fi
-  wd_read_owner "$st"
+  wd_read_owner "$st" "$home"
   if [ -n "$O_SESSION" ] && [ "$ctx" != - ] && [ -n "$ctx" ] && [ "$hb_sid" = "$O_SESSION" ] && [ "$O_HB_AGE" != unknown ] && [ "$O_HB_AGE" -lt "$(cfgi watcher-stale-secs "$O_HB_DEFAULT")" ]; then
     # The heartbeat's percent is the same footer, read by the same parser.
     footer_text="${ctx%%.*}% until auto-compact" footer_src=heartbeat
@@ -646,12 +703,18 @@ EOF
   fi
   O_PREV_COMPOSER=$p_comp O_PREV_SIG=$p_sig
   local cpu=''
-  if [ "$O_ALIVE" = 1 ]; then
+  if [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" = match ]; then
     cpu=$(wd_cpu_seconds "$O_LOCK_PID")
     if [ -n "$cpu" ] && [ -n "$p_cpu" ] && [ -n "$p_at" ] && [ "$now" -gt "$p_at" ]; then
       dt=$((now - p_at))
       O_CPU_BUSY=$(awk -v c="$cpu" -v p="$p_cpu" -v dt="$dt" -v pct="$(cfgi cpu-busy-pct 15)" 'BEGIN { print ((c - p) * 100 >= pct * dt) ? 1 : 0 }')
     fi
+  elif [ "$O_ALIVE" = 1 ] && [ "$O_OWNER_PROOF" = codex_daemon ] && [ "$O_CODEX_THREAD_STATUS" = active ]; then
+    O_CPU_BUSY=1
+  elif [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" = daemon-endpoint ]; then
+    case "$O_CODEX_THREAD_STATUS" in
+      idle|systemError) O_CPU_BUSY=0 ;;
+    esac
   fi
   if [ -n "$O_BACKEND" ] && [ -n "$O_TARGET" ]; then
     O_PANE=$(wd_capture "$O_BACKEND" "$O_TARGET" 60) || O_PANE=''
@@ -673,6 +736,10 @@ EOF
     wd_read_composer
     O_TURN=$(wd_turn_running "$O_BACKEND" "$O_TARGET" "$O_PANE")
     [ -n "$footer_text" ] || { footer_text=$(_fm_wd_tail_rows "$O_PANE" 10); footer_src=pane; }
+  fi
+  # An active daemon-served Codex turn overrides any idle/unknown pane probe.
+  if [ "$O_OWNER_PROOF" = codex_daemon ] && [ "$O_CODEX_THREAD_STATUS" = active ]; then
+    O_TURN=1
   fi
   if O_TRANSCRIPT=$(wd_transcript "$home" "$O_SESSION"); then
     O_TR_AGE=$((now - $(wd_mtime "$O_TRANSCRIPT")))
@@ -1058,7 +1125,8 @@ wd_council_record() {
             prefix=(i == 1 ? "seat" i "=" : i "=")
             if (index(votes[i], prefix) != 1) exit 1
             vote=substr(votes[i],length(prefix)+1)
-            if (vote !~ /^(PROCEED [A-Za-z0-9]{1,3}( (APPROVE_PARK|DEFER_PARK))?|HOLD|FAILED)$/) exit 1
+            # mawk 1.3 panics on a nested optional group in one ERE.
+            if (vote != "HOLD" && vote != "FAILED" && vote !~ /^PROCEED [A-Za-z0-9]{1,3}$/ && vote !~ /^PROCEED [A-Za-z0-9]{1,3} (APPROVE_PARK|DEFER_PARK)$/) exit 1
             if (vote != "FAILED") answered++
             if (i == 1) first=vote; else if (vote != first) agreed=0
             choice=vote; sub(/ (APPROVE_PARK|DEFER_PARK)$/, "", choice)
@@ -1408,7 +1476,21 @@ wd_restart_available() {
     if [ -z "$(cfg restart-command "")" ]; then wd_gap "restart requested or context low, but no restart-command is set; no handoff is asked for"; return 1; fi
     case "$O_BACKEND" in orca|tmux) ;; *) wd_gap "restart requested or context low, but backend ${O_BACKEND:-none} has no restart launcher; no handoff is asked for"; return 1 ;; esac
     if [ -z "$O_LOCK_PID" ]; then wd_gap "restart requested or context low, but no lock holder is recorded; no handoff is asked for"; return 1; fi
-    if [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" != match ]; then wd_gap "restart requested or context low, but the lock anchor does not match; no handoff is asked for"; return 1; fi
+    if [ "$O_ALIVE" = 1 ]; then
+      case "$O_INSTANCE" in
+        match) ;;
+        daemon-endpoint)
+          if [ "$O_BACKEND" != orca ] || [ -z "${O_LOCK_TERMINAL:-}" ] || [ "$O_TARGET" != "$O_LOCK_TERMINAL" ]; then
+            wd_gap "restart requested or context low, but the daemon owner endpoint is not verified on orca; no handoff is asked for"
+            return 1
+          fi
+          ;;
+        *)
+          wd_gap "restart requested or context low, but the lock anchor does not match; no handoff is asked for"
+          return 1
+          ;;
+      esac
+    fi
   fi
   last=$(fm_wd_last_epoch "$LEDGER" "$O_HOME" '*' restart '^pending$')
   if [ -n "$last" ] && [ $(($(wd_now) - last)) -lt "$(cfgi restart-secs 7200)" ]; then
@@ -1498,8 +1580,124 @@ wd_restart() {  # <symptom> <kind>...
   return "$rc"
 }
 
+# wd_verify_daemon_endpoint_closable <state-dir> <home> <terminal>:
+# Fresh pre-close proof before closing an idle daemon-served Codex owner's Orca
+# terminal. Prints a refusal reason on failure and returns 1.
+wd_verify_daemon_endpoint_closable() {
+  local st=$1 home=$2 terminal=$3 lock_ep lock_backend lock_target status facts read host wtpath home_phys wt_phys
+  if ! wd_same_live_owner "$st"; then
+    printf '%s\n' "daemon owner changed before endpoint close"
+    return 1
+  fi
+  if ! lock_ep=$(wd_lock_endpoint "$st" "$home" 2>/dev/null); then
+    printf '%s\n' "daemon owner endpoint does not match this home"
+    return 1
+  fi
+  lock_backend=${lock_ep%%$'\n'*}
+  lock_target=${lock_ep#*$'\n'}
+  lock_target=${lock_target%%$'\n'*}
+  if [ "$lock_backend" != orca ] || [ "$lock_target" != "$terminal" ]; then
+    printf '%s\n' "daemon owner endpoint changed before close"
+    return 1
+  fi
+  if ! fm_backend_source orca >/dev/null 2>&1; then
+    printf '%s\n' "orca backend unavailable for daemon endpoint verification"
+    return 1
+  fi
+  if ! facts=$(fm_backend_orca_terminal_facts "$terminal" 2>/dev/null); then
+    printf '%s\n' "orca could not verify predecessor terminal $terminal"
+    return 1
+  fi
+  IFS=$'\x1f' read -r read _ _ host _ wtpath _ <<FACTS
+$facts
+FACTS
+  # Reject empty home or worktreePath before cd -P: Bash <= 5.2 treats
+  # `cd -P -- ""` as a no-op returning $PWD instead of failing.
+  if [ "$read" != ok ] || [ "$host" != local ] || [ -z "$home" ] || [ -z "$wtpath" ]; then
+    printf '%s\n' "predecessor terminal $terminal does not belong to local home $home"
+    return 1
+  fi
+  home_phys=$(fm_backend_orca_physical_dir "$home" 2>/dev/null) || home_phys=''
+  wt_phys=$(fm_backend_orca_physical_dir "$wtpath" 2>/dev/null) || wt_phys=''
+  if [ -z "$home_phys" ] || [ "$wt_phys" != "$home_phys" ]; then
+    printf '%s\n' "predecessor terminal $terminal does not belong to local home $home"
+    return 1
+  fi
+  # Re-query thread status last (after Orca terminal show) to minimize the
+  # TOCTOU window before closing the endpoint.
+  status=$(fm_session_lock_codex_thread_status "$st" "$O_SESSION" 2>/dev/null) || status=''
+  case "$status" in
+    idle|systemError) ;;
+    active)
+      printf '%s\n' "daemon owner thread is active; refusing to close live turn"
+      return 1
+      ;;
+    *)
+      printf '%s\n' "daemon owner thread status could not be confirmed idle"
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# wd_retire_closed_daemon_lock <state-dir>:
+# Under the shared session-lock claim lock (state/.lock.acquire), re-verify
+# that state/.lock and state/.lock-session still name the exact closed daemon
+# predecessor and that its endpoint is still proven gone and owner not live,
+# then remove both files so a freshly spawned successor in this worktree does
+# not trip fm_backend_orca_worktree_agent_pids (lsof -d cwd) against the old
+# predecessor record. Fail-closed: returns 1 if retirement cannot be proven.
+wd_retire_closed_daemon_lock() {
+  local st=$1 claim_lock="$1/.lock.acquire" rc=1 pid sess dpid dstart term
+  fm_lock_acquire_wait_max "$claim_lock" 5 || return 1
+  if [ -f "$st/.lock" ] && [ ! -L "$st/.lock" ] \
+    && [ -f "$st/.lock-session" ] && [ ! -L "$st/.lock-session" ]; then
+    pid=$(head -n 1 "$st/.lock" 2>/dev/null | tr -cd '0-9')
+    sess=$(fm_session_lock_recorded_session_id "$st" 2>/dev/null) || sess=''
+    dpid=$(sed -n 's/^codex_daemon_pid=//p' "$st/.lock-session" 2>/dev/null)
+    dstart=$(sed -n 's/^codex_daemon_start=//p' "$st/.lock-session" 2>/dev/null)
+    term=$(sed -n 's/^terminal=//p' "$st/.lock-session" 2>/dev/null)
+    if [ "$pid" = "$O_LOCK_PID" ] && [ "$sess" = "$O_SESSION" ] \
+      && [ "$dpid" = "$O_DAEMON_PID" ] && [ "$dstart" = "$O_DAEMON_START" ] \
+      && [ "$term" = "$O_LOCK_TERMINAL" ] \
+      && fm_session_lock_endpoint_gone "$st" \
+      && ! fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; then
+      if rm -f -- "$st/.lock" && rm -f -- "$st/.lock-session" \
+        && [ ! -e "$st/.lock" ] && [ ! -e "$st/.lock-session" ]; then
+        rc=0
+      fi
+    fi
+  fi
+  fm_lock_release "$claim_lock"
+  return "$rc"
+}
+
+# wd_close_daemon_endpoint <state-dir> <terminal>:
+# Close the verified idle daemon-served Codex predecessor's Orca terminal,
+# confirm both endpoint absence and lock-owner release, and retire the proven-
+# dead predecessor lock under state/.lock.acquire before launching a successor.
+# Fail-closed: returns 1 if the endpoint cannot be proven gone, the recorded
+# owner remains live, or the predecessor lock cannot be retired.
+wd_close_daemon_endpoint() {
+  local st=$1 terminal=$2 wait_secs=30 i=0
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    case "${FM_WD_CLOSE_WAIT_SECS:-}" in ''|*[!0-9]*) ;; *) wait_secs=$FM_WD_CLOSE_WAIT_SECS ;; esac
+  fi
+  fm_orca_cli_mutation fm_run_timed 20 orca terminal close --terminal "$terminal" --json >/dev/null 2>&1 || true
+  while [ "$i" -le "$wait_secs" ]; do
+    if fm_session_lock_endpoint_gone "$st" && ! fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; then
+      wd_retire_closed_daemon_lock "$st"
+      return
+    fi
+    [ "$i" -lt "$wait_secs" ] || break
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 wd_restart_run() {  # <symptom>
-  local symptom=$1 id handoff token cmd yolo_cmd yolo_note prompt pid i sess
+  local symptom=$1 id handoff token cmd yolo_cmd yolo_note prompt pid i sess refuse_why
   id=$(wd_id)
   handoff=$(wd_write_handoff "$symptom")
   if [ "$O_PARENT" != - ]; then
@@ -1520,7 +1718,25 @@ wd_restart_run() {  # <symptom>
   if [ "$yolo_cmd" != "$cmd" ]; then cmd=$yolo_cmd; yolo_note=' restart-command: --yolo added by default'; fi
   case "$O_BACKEND" in orca|tmux) ;; *) wd_rec "$id" "$symptom" restart refused "no restart launcher for backend $O_BACKEND"; return 0 ;; esac
   if [ -z "$O_LOCK_PID" ]; then wd_rec "$id" "$symptom" restart refused "no lock holder recorded"; return 0; fi
-  if [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" != match ]; then wd_rec "$id" "$symptom" restart refused "lock anchor does not match its recorded instance"; return 0; fi
+  if [ "$O_ALIVE" = 1 ]; then
+    case "$O_INSTANCE" in
+      match) ;;
+      daemon-endpoint)
+        if [ "$O_BACKEND" != orca ] || [ -z "${O_LOCK_TERMINAL:-}" ] || [ "$O_TARGET" != "$O_LOCK_TERMINAL" ]; then
+          wd_rec "$id" "$symptom" restart refused "daemon owner endpoint is not verified on orca"
+          return 0
+        fi
+        if ! refuse_why=$(wd_verify_daemon_endpoint_closable "$O_HOME/state" "$O_HOME" "$O_LOCK_TERMINAL"); then
+          wd_rec "$id" "$symptom" restart refused "${refuse_why:-daemon owner endpoint could not be verified}"
+          return 0
+        fi
+        ;;
+      *)
+        wd_rec "$id" "$symptom" restart refused "lock anchor does not match its recorded instance"
+        return 0
+        ;;
+    esac
+  fi
   if [ "$O_BACKEND" = tmux ]; then
     sess=$(fm_run_timed 10 tmux display-message -p -t "$O_TARGET" '#{session_name}' 2>/dev/null) || sess=''
     sess=${sess:-firstmate-$O_TAG}
@@ -1530,12 +1746,19 @@ wd_restart_run() {  # <symptom>
   wd_rec "$id" "$symptom" restart pending "token=$token old_pid=$pid handoff=$handoff$yolo_note"
   WD_RESTARTED=1
   if [ "$O_ALIVE" = 1 ]; then
-    kill -TERM "$pid" 2>/dev/null || true
-    i=0
-    while wd_pid_alive "$pid" && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
-    if wd_pid_alive "$pid"; then
-      wd_rec "$id" "$symptom" restart failed "old session pid $pid did not stop on TERM; left running"
-      return 0
+    if [ "$O_INSTANCE" = daemon-endpoint ]; then
+      if ! wd_close_daemon_endpoint "$O_HOME/state" "$O_LOCK_TERMINAL"; then
+        wd_rec "$id" "$symptom" restart failed "old daemon endpoint $O_LOCK_TERMINAL could not be proven gone; replacement not launched"
+        return 0
+      fi
+    else
+      kill -TERM "$pid" 2>/dev/null || true
+      i=0
+      while wd_pid_alive "$pid" && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
+      if wd_pid_alive "$pid"; then
+        wd_rec "$id" "$symptom" restart failed "old session pid $pid did not stop on TERM; left running"
+        return 0
+      fi
     fi
   fi
   prompt=$(fm_wd_restart_prompt "$handoff" "$O_HOME" "$SCRIPT_DIR" "$token")
@@ -1596,7 +1819,8 @@ wd_reconcile_pending() {
           done_note="session start verified; new lock pid $lockpid"
           miss_note="second mate relaunch had no verified session start under a new lock"
         fi
-        if [ "$picked" = 1 ] && [ -n "$lockpid" ] && [ "$lockpid" != "$old" ] && wd_pid_alive "$lockpid"; then
+        if [ "$picked" = 1 ] && [ -n "$lockpid" ] && [ "$lockpid" != "$old" ] \
+          && { wd_pid_alive "$lockpid" || fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; }; then
           if [ -f "$st/.afk" ] && ! kill -0 "$(head -n 1 "$st/.supervise-daemon.pid" 2>/dev/null | tr -cd '0-9')" 2>/dev/null; then
             [ $((now - at)) -lt "$(cfgi pickup-secs 600)" ] && continue
             FM_WD_NOW=$now fm_wd_record "$LEDGER" "$id" "$home" "$tag" "$symptom" restart failed "picked up but the away daemon is not running"
@@ -1636,6 +1860,10 @@ wd_self_heal() {  # <class> <title> <evidence>
 wd_heartbeat_owner() {
   local start
   wd_same_live_owner "$O_HOME/state" || return 1
+  if [ "$O_INSTANCE" = daemon-endpoint ]; then
+    printf 'heartbeat-owner=daemon:%s:%s:%s:%s\n' "$O_DAEMON_PID" "$O_DAEMON_START" "$O_SESSION" "$O_LOCK_TERMINAL"
+    return 0
+  fi
   start=$(fm_session_process_start "$O_LOCK_PID") || return 1
   printf 'heartbeat-owner=%s:%s:%s\n' "$O_LOCK_PID" "${O_SESSION:-none}" "$start"
 }
@@ -1744,8 +1972,12 @@ wd_handle_dialog() {
       wd_rate_open dialog key "$(cfgi key-secs 120)" "${O_REC_SUBJECT:-$O_TAG}" || return 0
       id=$(wd_id)
       if wd_do_not_touch "$O_HOME" "$O_TARGET"; then wd_rec "$id" dialog key refused "endpoint is on do-not-touch"; return 0; fi
-      if [ "$(wd_mode)" != act ]; then wd_rec "$id" dialog key dry-run "would press $key: dismiss the feedback survey"; return 0; fi
       case "${O_ID:-}" in ''|-) ;; *) label=fm-$O_ID ;; esac
+      if [ "$key" = Escape ] && ! fm_control_backend_supports_key "$O_BACKEND" Escape "${O_HARNESS:-}" "$O_TARGET" "$label"; then
+        wd_gap "feedback dialog needs $key, which the $O_BACKEND backend cannot deliver to ${O_HARNESS:-this harness}; no key pressed"
+        return 0
+      fi
+      if [ "$(wd_mode)" != act ]; then wd_rec "$id" dialog key dry-run "would press $key: dismiss the feedback survey"; return 0; fi
       fm_control_dismiss_feedback_dialog "$O_HOME/state" "$O_BACKEND" "$O_TARGET" "${O_HARNESS:-}" "$dialog_pane" "$label" "$(cfgi key-settle-secs 2)" "$(cfgi call-timeout-secs 20)" || rc=$?
       case "$rc" in
         0)
@@ -1767,6 +1999,10 @@ wd_handle_dialog() {
           wd_rec "$id" dialog key pending "press $FM_CONTROL_FEEDBACK_DISMISS_KEY: dismiss the feedback survey"
           wd_rec "$id" dialog key failed "key delivery failed"
           return 1
+          ;;
+        5)
+          wd_gap "feedback dialog needs $FM_CONTROL_FEEDBACK_DISMISS_KEY, which the $O_BACKEND backend cannot deliver to ${O_HARNESS:-this harness}; no key pressed"
+          return 0
           ;;
         *)
           wd_rec "$id" dialog key pending "press $FM_CONTROL_FEEDBACK_DISMISS_KEY: dismiss the feedback survey"
@@ -1820,9 +2056,9 @@ wd_page_permission() {
   subject=${O_REC_SUBJECT:-$O_TAG}
   fm_wd_rate_ok "$LEDGER" "$O_HOME" dialog page "$(cfgi nudge-secs 900)" "$(wd_now)" "$subject" || return 0
   text=$(fm_wd_dialog_text "$O_PANE")
-  # A credential or sign-in stop may already hold a typed value the secret
-  # detector cannot recognize, so its text is never recorded.
-  if case "${WD_PP_REASON:-}" in credential|sign-in) true ;; *) false ;; esac; then
+  # A credential, sign-in, or hook-reserved stop may already hold a typed value
+  # the secret detector cannot recognize, so its text is never recorded.
+  if case "${WD_PP_REASON:-}" in credential|sign-in|hook-hardstop) true ;; *) false ;; esac; then
     text='[withheld: a credential or sign-in prompt]'
   elif fm_secret_like "$text"; then text='[withheld: the dialog text looks like a secret]'; fi
   text=$(printf '%s' "$text" | sed -E 's/(╌)+/╌╌╌/g')
@@ -1870,7 +2106,7 @@ wd_pp_status() {
 # answer as blocked, once per key while that line stays open, so a prompt whose
 # rows keep changing (a spinner or a clock) does not append a line every pass.
 wd_pp_stop() {
-  local id=$1 key=$2 hash=$3 text=$4 mark prev
+  local id=$1 key=$2 hash=$3 text=$4 mark prev open
   WD_PP_STOPPED=1
   mark=$(wd_pp_mark "$id")
   prev=$(cat "$mark.open" 2>/dev/null) || prev=
@@ -1887,10 +2123,28 @@ wd_pp_stop() {
       && wd_rec "$(wd_id)" permission-prompt report dry-run "would write blocked [key=$key]: $text"
     return 0
   fi
-  if [ -n "$prev" ] && [ "${prev%% *}" != "$key" ]; then
+  # The hook's owner-reserved key is the hook's to close, as in wd_pp_clear.
+  if [ -n "$prev" ] && [ "${prev%% *}" != "$key" ] \
+    && ! { [ "${prev%% *}" = permission-prompt-hardstop ] \
+      && wd_pp_hook_keys "$id" | grep -qx permission-prompt-hardstop; }; then
     wd_pp_status "$id" resolved "${prev%% *}" "worker $id shows a different prompt now" || true
   fi
   mkdir -p "$WD/permission"
+  # The worker's permission hook reports the same prompt under the same two
+  # keys before it is drawn, so one prompt stays one open decision: a hard
+  # stop closes a held line the hook opened for it, and a key the hook
+  # already holds open gets this pass's marker and no second blocked line.
+  open=$(status_open_decisions "$O_HOME/state/$id.status" 2>/dev/null | cut -f1)
+  if [ "$key" = permission-prompt-hardstop ] && [ "${prev%% *}" != permission-prompt-held ] \
+    && printf '%s\n' "$open" | grep -qx permission-prompt-held; then
+    wd_pp_status "$id" resolved permission-prompt-held "worker $id shows an owner-reserved prompt now" || true
+  fi
+  if printf '%s\n' "$open" | grep -qx "$key"; then
+    if printf '%s %s\n' "$key" "$hash" 2>/dev/null > "$mark.open"; then
+      wd_rec "$(wd_id)" permission-prompt report "done" "blocked [key=$key] is already open from the worker's permission hook; no second line was written"
+    fi
+    return 0
+  fi
   if ! wd_pp_status "$id" blocked "$key" "$text"; then
     wd_rec "$(wd_id)" permission-prompt report failed "the blocked line could not be appended"
     return 0
@@ -1903,14 +2157,57 @@ wd_pp_stop() {
 }
 
 # wd_pp_clear <id>: the worker's pane shows no reported prompt any more.
+# A key the worker's permission hook still holds is the hook's to close: one
+# pane read without the prompt does not prove that the request was answered.
+# A key another writer already closed gets no second resolved line.
 wd_pp_clear() {
-  local id=$1 mark prev
+  local id=$1 mark prev key
   mark=$(wd_pp_mark "$id")
   prev=$(cat "$mark.open" 2>/dev/null) || return 0
   [ "$(wd_permission_mode)" = act ] || return 0
-  wd_pp_status "$id" resolved "${prev%% *}" "worker $id no longer shows the prompt" || return 0
+  key=${prev%% *}
+  ! wd_pp_hook_keys "$id" | grep -qx "$key" || return 0
+  if status_open_decisions "$O_HOME/state/$id.status" 2>/dev/null | cut -f1 | grep -qx "$key"; then
+    wd_pp_status "$id" resolved "$key" "worker $id no longer shows the prompt" || return 0
+    wd_rec "$(wd_id)" permission-prompt report "done" "resolved [key=$key]"
+  fi
   rm -f "$mark.open"
-  wd_rec "$(wd_id)" permission-prompt report "done" "resolved [key=${prev%% *}]"
+}
+
+# The worker's permission hook (bin/fm-permission-route.sh, the owner of its
+# records) holds a request before the prompt is drawn. These two functions are
+# the watchdog's only reads and writes of that hold.
+
+# wd_pp_hook_keys <id>: the status keys the hook holds open, one per row.
+# The hook's held set outlives its last request, so its presence alone is no
+# hold. A hold that exists but cannot be read counts as both keys, so an
+# unreadable hold is never read as no hold.
+wd_pp_hook_keys() {
+  [ -e "$O_HOME/state/$1.permission-held" ] || [ -L "$O_HOME/state/$1.permission-held" ] || return 0
+  fm_run_timed 20 bash "$SCRIPT_DIR/fm-permission-route.sh" held-keys "$O_HOME/state" "$1" 2>/dev/null </dev/null \
+    || printf 'permission-prompt-hardstop\npermission-prompt-held\n'
+}
+
+# wd_pp_hook_clear <id> <harness> <screen> <dialog>: close the hook's held key
+# once this pass proves the pane clear: no human step, no prompt verdict, no
+# dialog of any kind, and an empty composer. A screen that merely fails to
+# match a prompt proves nothing, so it closes nothing. The hook's
+# owner-reserved key is never closed from here.
+wd_pp_hook_clear() {
+  local id=$1 harness=$2 screen=$3 dialog=$4 composer hook_keys
+  [ "$(wd_permission_mode)" = act ] || return 0
+  [ -n "$screen" ] || return 0
+  case "$dialog" in ''|none) ;; *) return 0 ;; esac
+  [ -e "$O_HOME/state/$id.permission-held" ] || [ -L "$O_HOME/state/$id.permission-held" ] || return 0
+  hook_keys=$(fm_run_timed 20 bash "$SCRIPT_DIR/fm-permission-route.sh" held-keys "$O_HOME/state" "$id" 2>/dev/null </dev/null) || return 0
+  printf '%s\n' "$hook_keys" | grep -qx permission-prompt-held || return 0
+  ! fm_wd_human_step "$screen" >/dev/null || return 0
+  ! fm_pp_classify "$screen" "$harness" none >/dev/null || return 0
+  [ -z "$(fm_wd_pane_dialog "$screen" "$harness")" ] || return 0
+  # The read runs in a subshell so the pass's own composer reading stays.
+  composer=$(wd_read_composer; printf '%s' "$O_COMPOSER")
+  [ "$composer" = empty ] || return 0
+  fm_run_timed 20 bash "$SCRIPT_DIR/fm-permission-route.sh" claude-settled "$O_HOME/state" "$id" pane-clear >/dev/null 2>&1 </dev/null || true
 }
 
 # wd_pp_steer <id> <prompt-hash>: the declined worker reads why, durably.
@@ -1951,6 +2248,10 @@ wd_pp_decline() {
     wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and its endpoint is on do-not-touch; nothing was answered"
     return 1
   fi
+  if ! fm_control_backend_supports_key "$O_BACKEND" Escape "$harness" "$O_TARGET" "fm-$id"; then
+    wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and its $O_BACKEND terminal cannot take Escape for $harness; nothing was answered"
+    return 1
+  fi
   wd_rate_open permission-prompt decline "$(cfgi key-secs 120)" "$O_REC_SUBJECT" || return 1
   rid=$(wd_id)
   if [ "$(wd_permission_mode)" != act ]; then
@@ -1977,7 +2278,7 @@ wd_pp_decline() {
     wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and its checksum could not be saved; nothing was answered"
     return 1
   fi
-  if ! fm_run_timed_fn 10 fm_control_send_feedback_dismiss "$O_BACKEND" "$O_TARGET" Escape "fm-$id" >/dev/null 2>&1; then
+  if ! fm_run_timed_fn 10 fm_control_send_feedback_dismiss "$O_BACKEND" "$O_TARGET" Escape "fm-$id" "$harness" >/dev/null 2>&1; then
     wd_rec "$rid" permission-prompt decline failed "key delivery failed"
     wd_pp_stop "$id" permission-prompt-held "$hash" "worker $id shows a tool-approval prompt, and the Escape key could not be delivered; nothing was answered"
     return 1
@@ -2027,6 +2328,7 @@ wd_pp_decline() {
   # The prompt is handled once the instruction is recorded, so a ledger write
   # that fails after it never turns the decline into a waiting prompt.
   wd_pp_clear "$id" || true
+  wd_pp_hook_clear "$id" "$harness" "$after" "${after_dialog:-none}" || true
   return 0
 }
 
@@ -2111,8 +2413,9 @@ wd_permission_prompt() {
   WD_PP_REASON=
   [ "$(wd_permission_mode)" != off ] || return 2
   if fm_wd_human_step "$screen" >/dev/null || ! verdict=$(fm_pp_classify "$screen" "$harness" "$dialog"); then
-    # No verdict and no reported prompt leaves nothing to write.
-    [ -e "$(wd_pp_mark "$id").open" ] || return 2
+    # No verdict and no reported prompt leaves nothing to write. A hold the
+    # worker's permission hook still records is a reported prompt.
+    [ -e "$(wd_pp_mark "$id").open" ] || [ -n "$(wd_pp_hook_keys "$id")" ] || return 2
     kind=none
   else
     kind=${verdict%%$'\t'*}
@@ -2147,12 +2450,25 @@ wd_permission_prompt() {
   fi
   if fm_wd_human_step "$live" >/dev/null || ! verdict=$(fm_pp_classify "$live" "$harness" "${live_dialog:-none}"); then
     wd_pp_clear "$id"
+    wd_pp_hook_clear "$id" "$harness" "$live" "${live_dialog:-none}"
     wd_pp_unlock "$id"
     return 2
   fi
   kind=${verdict%%$'\t'*}
   reason=${verdict#*$'\t'}
   case "$kind" in hardstop|hold|trust|route) ;; *) wd_pp_unlock "$id"; return 2 ;; esac
+  # A request the worker's permission hook reserved for the owner is never
+  # declined and never reported under the held key, whatever the pane rows
+  # say: the hook read the whole request, the pane shows a part of it. A
+  # workspace-trust dialog over such a hold is not relaunched and opens no
+  # second decision either.
+  case "$kind" in
+    hold|route|trust)
+      if wd_pp_hook_keys "$id" | grep -qx permission-prompt-hardstop; then
+        kind=hardstop
+        reason=hook-hardstop
+      fi ;;
+  esac
   # A credential or sign-in reason from either read is kept, so neither
   # read's pane text is recorded on the page.
   [ "$kind" != hardstop ] || wd_pp_reason "$reason"
@@ -2338,6 +2654,186 @@ wd_handle_human_step() {  # <kind>
         wd_gap "human-only $kind step on $who not paged (exit $rc); the morning-handoff record could not be written, retried after nudge-secs"
       fi ;;
   esac
+}
+
+# --- stall page ------------------------------------------------------------------
+# docs/watchdog.md owns the two triggers, the quiet cases, and the keys.
+# The page reads records only: no lock holder, heartbeat, running turn, or
+# pane verdict enters it, so a live process or a fresh beacon cannot hide a
+# stall. It types nothing, restarts nothing, and never touches the session lock.
+
+# wd_stall_task_line <status-file>: the task's latest event, read past resolved
+# and captain-held lines. Those close a decision; they say nothing about whether
+# the work finished, so a done line stays the task's report after one.
+wd_stall_task_line() {
+  local f=$1 scan=''
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || return 0
+  if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | wd_stall_drop_closers | _fm_status_event_scan); then
+    scan=$(wd_stall_drop_closers < "$f" | _fm_status_event_scan) || :
+  fi
+  printf '%s\n' "${scan##*$'\n'}"
+}
+
+wd_stall_drop_closers() {
+  local line closer_verb
+  while IFS= read -r line || [ -n "$line" ]; do
+    closer_verb=''
+    status_line_verb "$line" closer_verb 2>/dev/null || closer_verb=''
+    case "$closer_verb" in
+      "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}"|"${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}") continue ;;
+    esac
+    printf '%s\n' "$line"
+  done
+}
+
+# wd_stall_delivered_pr <home> <done-line>: parses the PR the done line reports
+# after its leading "PR" (bin/fm-dod-lib.sh owns that read) into the FM_PR_*
+# fields, so another URL the note mentions is never taken for the delivered PR.
+wd_stall_delivered_pr() {
+  local FM_HOME=$1 FM_CONFIG_OVERRIDE=$1/config url
+  url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$2")") || return 1
+  while :; do
+    case "$url" in
+      *[\).\],\;:\'\"\>]) url=${url%?} ;;
+      *) break ;;
+    esac
+  done
+  fm_pr_url_parse "$url"
+}
+
+# wd_stall_captain_held <id>: 0 when the captain holds the task's backlog item
+# (bin/fm-captain-hold.sh owns the hold). An absent item, no hold, or a read that
+# cannot complete returns 1, so a stall is never hidden by an unreadable record.
+wd_stall_captain_held() {
+  case "${1:-}" in ''|-*) return 1 ;; esac
+  FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_DATA_OVERRIDE=$O_HOME/data FM_CONFIG_OVERRIDE=$O_HOME/config \
+    fm_run_timed "$(cfgi call-timeout-secs 20)" "$SCRIPT_DIR/fm-captain-hold.sh" open "$1" --distinguish-absent \
+    </dev/null >/dev/null 2>&1
+}
+
+# wd_stall_scan: sets S_FLIGHT, S_WAITS, S_IN_N, S_IN_AGE, S_PR_N, S_PR_AGE, and
+# S_PRS for the subject wd_observe just read, from its own home's records.
+wd_stall_scan() {
+  local st=$O_HOME/state now id meta sf last verb kind mode url at age key tid f m in_old='' wline rest
+  now=$(wd_now)
+  S_FLIGHT=0 S_WAITS=$'\n' S_IN_N=0 S_IN_AGE=0 S_PR_N=0 S_PR_AGE=0 S_PRS=''
+  while IFS=$'\t' read -r id meta; do
+    [ -n "$id" ] || continue
+    sf=$st/$id.status
+    if [ -f "$sf" ] && [ ! -L "$sf" ] && [ -n "$(status_declared_wait_line "$sf" 2>/dev/null)" ]; then
+      S_WAITS="$S_WAITS$id"$'\n'
+      for key in terminal t3_thread_id window; do
+        m=$(fm_meta_get "$meta" "$key" 2>/dev/null) || m=''
+        [ -z "$m" ] || S_WAITS="$S_WAITS$m"$'\n'
+      done
+      continue
+    fi
+    last='' verb=''
+    if [ -f "$sf" ] && [ ! -L "$sf" ] && last=$(wd_stall_task_line "$sf" 2>/dev/null); then
+      status_line_verb "$last" verb 2>/dev/null || verb=''
+    fi
+    kind=$(fm_meta_get "$meta" kind 2>/dev/null) || kind=''
+    # In no-mistakes mode a ship's pre-validation done: is the pipeline handoff,
+    # so the work stays in flight until the CI-ready done (bin/fm-dod-lib.sh).
+    if [ "$verb" = "done" ] && [ "$kind" = ship ]; then
+      mode=$(fm_meta_get "$meta" mode 2>/dev/null) || mode=''
+      case "$mode" in
+        no-mistakes|'') fm_dod_should_gate_ship_done ship "$mode" "$last" || verb=handoff ;;
+      esac
+    fi
+    case "$verb" in done|failed) ;; *) S_FLIGHT=$((S_FLIGHT + 1)) ;; esac
+    # Only a ship PR firstmate may land on its own standing authority can stall here;
+    # one that waits on the owner's merge word, or a hold the captain placed, is the
+    # owner's wait, and firstmate never lands a Gerrit change.
+    [ "$verb" = "done" ] && [ "$kind" = ship ] \
+      && [ "$(fm_meta_get "$meta" yolo 2>/dev/null)" = on ] || continue
+    wd_stall_delivered_pr "$O_HOME" "$last" || continue
+    [ "$FM_PR_PROVIDER" != gerrit ] || continue
+    url=$FM_PR_URL
+    at=$(status_line_at_epoch "$last" 2>/dev/null) || at=$(wd_mtime "$sf")
+    fm_wd_epoch_ok "$at" && [ "$at" -le "$now" ] || continue
+    age=$((now - at))
+    [ "$age" -ge "$(cfgi stall-secs 900)" ] || continue
+    fm_pr_poll_merge_already_notified "$st" "$id" \
+      "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" && continue
+    ! wd_stall_captain_held "$id" || continue
+    S_PR_N=$((S_PR_N + 1))
+    [ "$age" -le "$S_PR_AGE" ] || S_PR_AGE=$age
+    S_PRS="$S_PRS${S_PRS:+ }$url"
+  done <<EOF
+$(wd_worker_metas "$O_HOME")
+EOF
+  # Unhandled input: wake rows not yet drained, except rows about a task in a
+  # declared wait, and captain inbox notes not yet handled.
+  if [ -f "$st/.wake-queue" ] && [ ! -L "$st/.wake-queue" ] && [ -s "$st/.wake-queue" ]; then
+    while IFS= read -r wline || [ -n "$wline" ]; do
+      at=${wline%%$'\t'*}
+      [ "$at" != "$wline" ] || continue
+      fm_wd_epoch_ok "$at" || continue
+      rest=${wline#*$'\t'}
+      case "$rest" in *$'\t'*$'\t'*) ;; *) continue ;; esac
+      rest=${rest#*$'\t'}
+      rest=${rest#*$'\t'}
+      key=${rest%%$'\t'*}
+      tid=${key%.*}
+      if [ -n "$key" ]; then
+        case "$S_WAITS" in *$'\n'"$key"$'\n'*|*$'\n'"$tid"$'\n'*) continue ;; esac
+      fi
+      S_IN_N=$((S_IN_N + 1))
+      if [ -z "$in_old" ] || [ "$at" -lt "$in_old" ]; then in_old=$at; fi
+    done < "$st/.wake-queue"
+  fi
+  if [ -d "$st/inbox" ] && [ ! -L "$st/inbox" ]; then
+    for f in "$st"/inbox/*.note; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      m=$(wd_mtime "$f")
+      fm_wd_epoch_ok "$m" || continue
+      S_IN_N=$((S_IN_N + 1))
+      if [ -z "$in_old" ] || [ "$m" -lt "$in_old" ]; then in_old=$m; fi
+    done
+  fi
+  if [ -n "$in_old" ] && [ "$in_old" -le "$now" ]; then S_IN_AGE=$((now - in_old)); fi
+}
+
+# wd_stall_send <symptom> <detail> <summary>: reports the stall as a gap on every
+# pass, and pages the owner at most once per stall-page-secs per home and trigger.
+wd_stall_send() {
+  local symptom=$1 detail=$2 summary=$3 id out rc
+  wd_gap "$detail"
+  fm_wd_rate_ok "$LEDGER" "$O_HOME" "$symptom" page "$(cfgi stall-page-secs 3600)" "$(wd_now)" "$O_TAG" || return 0
+  id=$(wd_id)
+  if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" page dry-run "would page the owner; $detail"; return 0; fi
+  wd_rec "$id" "$symptom" page pending "$detail"
+  out=$(FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_CONFIG_OVERRIDE=$O_HOME/config \
+    fm_run_timed 60 bash "$SCRIPT_DIR/fm-supervise-daemon.sh" page "$summary" "$LEDGER" 2>/dev/null)
+  rc=$?
+  case "$rc:$out" in
+    '0:page: sent') wd_rec "$id" "$symptom" page "done" "owner paged" ;;
+    2:*)
+      wd_rec "$id" "$symptom" page refused "alerts are off or no alert channel is configured"
+      wd_gap "$symptom not paged: alerts are off or no alert channel is configured" ;;
+    *)
+      wd_rec "$id" "$symptom" page failed "no alert channel delivered the page (exit $rc)"
+      wd_gap "$symptom page failed on every alert channel" ;;
+  esac
+}
+
+wd_handle_stall() {
+  local secs mins
+  secs=$(cfgi stall-secs 900)
+  wd_stall_scan
+  if [ "$S_FLIGHT" -gt 0 ] && [ "$S_IN_N" -gt 0 ] && [ "$S_IN_AGE" -ge "$secs" ]; then
+    mins=$((S_IN_AGE / 60))
+    wd_stall_send stall-input \
+      "stalled: $S_IN_N inputs unhandled for ${mins}m while $S_FLIGHT tasks are in flight" \
+      "Firstmate watchdog: $O_TAG has $S_IN_N unhandled inputs, the oldest ${mins} minutes old, while $S_FLIGHT tasks are in flight. Its supervisor is not handling them, whatever its process or heartbeat shows. The watchdog restarted nothing. Check the supervisor terminal; the captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
+  fi
+  if [ "$S_PR_N" -gt 0 ]; then
+    mins=$((S_PR_AGE / 60))
+    wd_stall_send stall-pr \
+      "stalled: $S_PR_N ready PRs unlanded for up to ${mins}m: $S_PRS" \
+      "Firstmate watchdog: $S_PR_N ready PRs on $O_TAG have waited up to ${mins} minutes without landing under standing authority: $S_PRS. The watchdog landed and restarted nothing. Check the supervisor terminal; the ledger is $LEDGER."
+  fi
 }
 
 # Aged open decisions get one rolled-up nudge per window; once that nudge has
@@ -2565,8 +3061,8 @@ wd_quota_name_pick_rated() {  # <id> <subject-label> [task-id]
 }
 
 wd_handle_quota() {
-  local task age line pick
-  wd_quota_floors "$O_HOME/state" "$(wd_now)" | while IFS=$'\t' read -r task age line; do
+  local task age pick
+  wd_quota_floors "$O_HOME/state" "$(wd_now)" | while IFS=$'\t' read -r task age _; do
     [ "$age" -ge "$(cfgi quota-secs 600)" ] || continue
     pick=$(wd_quota_pick "$task") || pick=none
     if [ -n "$pick" ] && [ "$pick" != none ]; then
@@ -2849,7 +3345,7 @@ wd_worker_metas() {  # <home>
     [ -f "$f" ] && [ ! -L "$f" ] || continue
     id=$(basename "$f" .meta)
     case "$id" in
-      ''|.*|*[!A-Za-z0-9._-]*) continue ;;
+      ''|.*|-*|*[!A-Za-z0-9._-]*) continue ;;
     esac
     kind=$(fm_meta_get "$f" kind)
     case "$kind" in
@@ -3038,9 +3534,10 @@ wd_home_awaits_restart() {
   fm_wd_open_pending "$LEDGER" | awk -F'\t' -v h="$1" '$2 == h && $4 == "restart" { f = 1 } END { exit !f }'
 }
 
-# wd_handle_subject: one symptom per pass, by precedence, then the side checks.
+# Stall paging precedes restart exits; docs/watchdog.md owns the action ladder.
 wd_handle_subject() {
   local symptom='' quiet frozen owed dead=0 reachable=1
+  wd_handle_stall
   wd_rearm_feedback_dialog "$O_BACKEND" "$O_TARGET" "${O_HARNESS:-}" "$O_PANE"
   if wd_home_awaits_restart "$O_HOME"; then
     WD_SYMPTOM='restart-awaiting-pickup'
@@ -3199,6 +3696,136 @@ wd_monitor_read() {  # <home>
   return 1
 }
 
+# --- health verdict (bin/fm-health-verdict.sh) ----------------------------------
+
+# wd_health_ledger_state <home>: last health-verdict state this home reported.
+# Empty when the ledger is absent or holds no such row. Selection matches
+# the gate: eleven columns, a t<N> id, a numeric epoch, and this home.
+# Truncated or unterminated last lines are ignored. The file just written is
+# not the compare source: a failed or interrupted report must retry.
+wd_health_ledger_state() {  # <home>
+  local ledger=$1/state/incident-ledger.tsv
+  [ -f "$ledger" ] || { printf '\n'; return 0; }
+  # Same sanitization as _fm_incident_field: tabs/newlines to spaces, 600 chars.
+  # ENVIRON avoids awk -v backslash-escape processing of the path.
+  _FM_HV_HOME=$(printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-600) \
+  LC_ALL=C awk -F '\t' '
+    BEGIN { home = ENVIRON["_FM_HV_HOME"] "" }
+    NF != 11 || $1 !~ /^t[0-9]+$/ || $2 !~ /^[0-9]+$/ { next }
+    $3 != home || $4 != "health" || $5 != "health-verdict" { next }
+    { last = $6 }
+    END { print last }
+  ' "$ledger"
+}
+
+# wd_health_verdict_pass <home>: when the owner config/watchdog key
+# health-verdict is on, write that home's verdict and report a transition to
+# the escalation gate without --wake. Off (the default) forks neither command.
+# Compare against the last reported ledger state so a failed report retries.
+# A missing verdict file seeds the consecutive-unconfirmed count from that
+# last reported state, so a lost file does not close an open past-one-pass
+# episode. Dry-run writes the file and records that a page was held for an
+# exception state every pass while that state persists; routine states emit
+# nothing. Act reports a transition through the owner home's config, the
+# same way the memory and quota guards use the owner config. The report call
+# is bounded at 30s, three times the default 10s per-channel notifier
+# timeout. A send of failed or pending, or a timed-out call, is a gap naming
+# the state. The gate does not re-send an already-appended row, so that gap
+# repeats until the mapped state changes. A failed write or report never
+# stops the pass.
+wd_health_verdict_pass() {  # <home>
+  local home=$1 prev='' prevline line new mapped rc=0 last out send trans undel_state='' undel_send='' esc_bound=30
+  local undelf="$1/state/watchdog/health-verdict-undelivered"
+  [ "$(cfg health-verdict off)" = on ] || return 0
+  last=$(wd_health_ledger_state "$home")
+  if [ -f "$home/state/health-verdict" ]; then
+    IFS= read -r prevline < "$home/state/health-verdict" || true
+    case "$prevline" in
+      verdict=*) prev=${prevline#verdict=}; prev=${prev%% *} ;;
+    esac
+  fi
+  if [ -z "$prev" ]; then
+    case "$last" in
+      unconfirmed|unconfirmed-past-one-pass) prev=unconfirmed ;;
+    esac
+  fi
+  line=$(fm_run_timed 10 env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" \
+    bash "$SCRIPT_DIR/fm-health-verdict.sh" --home "$home" --write </dev/null 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    wd_gap "health verdict write failed (exit $rc)"
+    return 0
+  fi
+  case "$line" in
+    verdict=*) new=${line#verdict=}; new=${new%% *} ;;
+    *) return 0 ;;
+  esac
+  [ -n "$new" ] || return 0
+  mapped=$new
+  if [ "$new" = unconfirmed ] && [ "$prev" = unconfirmed ]; then
+    mapped=unconfirmed-past-one-pass
+  fi
+  if [ "$(wd_mode)" != act ]; then
+    rm -f "$undelf"
+    case "$mapped" in
+      dead|unconfirmed-past-one-pass)
+        wd_gap "health verdict page held by dry-run"
+        ;;
+    esac
+    return 0
+  fi
+  if [ -f "$undelf" ]; then
+    read -r undel_state undel_send < "$undelf" || true
+  fi
+  if [ "$mapped" = "$last" ]; then
+    if [ "$undel_state" = "$mapped" ] && [ -n "$undel_send" ]; then
+      wd_gap "health verdict $mapped send=$undel_send"
+    fi
+    return 0
+  fi
+  rc=0
+  # 30s is three times the default 10s per-channel notifier timeout.
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    case "${FM_WD_HEALTH_ESCALATE_SECS:-}" in
+      ''|*[!0-9]*|0) ;;
+      *) esc_bound=$FM_WD_HEALTH_ESCALATE_SECS ;;
+    esac
+  fi
+  out=$(fm_run_timed "$esc_bound" env -u FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE="$OWNER_HOME/config" \
+    FM_HOME="$home" FM_NOW="$(wd_now)" \
+    bash "$SCRIPT_DIR/fm-escalate.sh" report --subject health --signal health-verdict \
+    --state "$mapped" --text "$line" --detail "home=$home" </dev/null 2>/dev/null) || rc=$?
+  send=none
+  trans=none
+  case "$out" in
+    *"transition="*) trans=${out#*transition=}; trans=${trans%% *} ;;
+  esac
+  case "$out" in
+    *" send="*) send=${out##* send=}; send=${send%% *} ;;
+  esac
+  if [ "$rc" -eq 124 ]; then
+    send=timeout
+  elif [ "$rc" -ne 0 ]; then
+    case "$send" in failed|pending|timeout) ;; *) send=failed ;; esac
+  fi
+  case "$send" in
+    failed|pending|timeout)
+      if [ "$trans" != none ] || [ "$send" = timeout ]; then
+        mkdir -p "$home/state/watchdog" 2>/dev/null || true
+        printf '%s %s\n' "$mapped" "$send" > "$undelf"
+      fi
+      wd_gap "health verdict $mapped send=$send"
+      ;;
+    sent)
+      rm -f "$undelf"
+      ;;
+    *)
+      rm -f "$undelf"
+      [ "$rc" -eq 0 ] || wd_gap "health verdict escalate failed"
+      ;;
+  esac
+  return 0
+}
+
 # --- memory guard (bin/fm-memory-guard.sh) --------------------------------------
 
 # wd_memory_guard_pass: one host memory and swap sample per pass, never per
@@ -3242,6 +3869,7 @@ wd_once() {  # [home-filter]
     wd_score_activity
     WD_SYMPTOM=ok WD_RESTARTED=0
     wd_handle_subject
+    wd_health_verdict_pass "$home"
     # A home whose restart awaits pickup gets no action, quota checks included,
     # and the ledger is read again so that holds from the pass that starts it.
     if [ "$parent" = - ] && ! wd_home_awaits_restart "$home"; then
@@ -3288,7 +3916,7 @@ cmd_pickup() {
   mkdir -p "$st/watchdog/pickups"
   printf 'at=%s\nlock_pid=%s\n' "$(wd_now)" "$(head -n 1 "$st/.lock" 2>/dev/null)" > "$st/watchdog/pickups/$token"
   local backend target
-  wd_read_owner "$st"
+  wd_read_owner "$st" "$FM_HOME"
   backend=$(discover_supervisor_backend 2>/dev/null) || backend=''
   target=$(discover_supervisor_target 2>/dev/null) || target=''
   wd_publish_captain "$st" pickup "$backend" "$target" '' '' move

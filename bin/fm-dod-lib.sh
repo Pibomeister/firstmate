@@ -95,6 +95,8 @@
 # report, read back from the forge; a lane that deliberately holds a draft
 # declares a paused wait instead. bin/fm-pr-check.sh refuses to arm merge
 # monitoring on a draft through the same reading bin/fm-pr-merge.sh uses.
+# The rendered split-diagnosis contract lives in fm_dod_split_original_block
+# below; tests/fm-dod-lib.test.sh covers its delivery-shape scope.
 # This file is the one owner of the no-mistakes `--intent` contract: only the
 # brief's `## Captain's intent` subsection plus later captain words, never
 # `## Firstmate spec` and never the worker's own tradeoffs.
@@ -543,6 +545,25 @@ There is no pull request, no \`gh-axi\` call, and no forge CI result to report: 
 EOF
 }
 
+# Single owner of the PR-based split-diagnosis instructions.
+fm_dod_split_original_block() {  # [manual]
+  cat <<'EOF'
+If your diagnosis split the reported bug, and you know of an earlier open PR for the same report - one named in your instructions or one you met while diagnosing; no forge search is required - settle that original PR in this lane before you report ready or declare a draft hold, and never leave it open and unmentioned.
+EOF
+  if [ "${1:-}" = manual ]; then
+    cat <<'EOF'
+Do not close it or comment on it: link it through your own PR body instead, naming the original's full URL and which defect each PR fixes.
+Then append `note [at=<epoch>]: split from <original url> linked` to the status file, with the original's full URL, immediately before your ready `done:` line or your draft-hold `paused:` line.
+EOF
+  else
+    cat <<'EOF'
+Close it, with a comment naming your PR, only when your PR fully replaces it and it is this task's own PR or the PR this task was dispatched to carry.
+Otherwise link the two: comment on the original naming your PR and which defect each PR fixes, and comment on your PR naming the original.
+Then append `note [at=<epoch>]: split from <original url> closed|linked` to the status file, with the original's full URL, immediately before your ready `done:` line or your draft-hold `paused:` line.
+EOF
+  fi
+}
+
 # The no-mistakes block for a pr=manual project, where the worker owns the PR
 # title and body. The pipeline's pr step would rewrite them on every validated
 # push, so the run skips `pr` and, with no PR for it to watch, `ci`; push stays,
@@ -572,6 +593,9 @@ When the run's outcome is passed, passed-with-skips, or passed-with-override, wr
 4. Wait for the PR's checks with \`$forge_cli pr checks <number> --watch\`, under the ten-minute command limit as the driving block bounds its waits, and run the same command again whenever it returns with checks still pending. \`$forge_cli pr checks\` exits 1 when the project reports no checks at all: that is not a failed check and needs no fix. If a check fails, commit the fix, drive a new run with the same \`--skip pr,ci\`, and update the PR text if the change affects it.
 Then read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
+EOF
+  fm_dod_split_original_block manual
+  cat <<EOF
 Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the last run; the check tests that commit, not merely that a branch moved.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
@@ -689,6 +713,9 @@ The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
+EOF
+      fm_dod_split_original_block
+      cat <<EOF
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
@@ -728,6 +755,9 @@ EOF
 
 After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
+EOF
+      fm_dod_split_original_block
+      cat <<EOF
 Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the run; the check tests that commit, not merely that a branch moved.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
