@@ -1131,6 +1131,125 @@ SH
   pass "acked order leases preserve legacy compat, exempt standing holds, fail closed on corruption, and escalate once"
 }
 
+test_watcher_poll_sweeps_expired_acked_orders_without_spurious_work() {
+  local home id hold ext_dir i=0
+
+  # 1. Empty pending/ and acked/ stay on the zero-fork fast path (no sweep stamp).
+  home=$(make_home watch-acked-empty)
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_ORDER_NUDGE_CMD \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  assert_absent "$home/state/.order-sweep" "empty pending and acked dirs skip order sweep"
+
+  # 2. Standing hold in acked/ (with pending/ empty) skips sweep with no wake or alert.
+  home=$(make_home watch-acked-hold)
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_hold
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --hold --from operator "freeze deploys" >/dev/null
+  hold=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" ack --owner session:hold-owner --lease-secs 60 "$hold" >/dev/null
+  rm -f "$home/state/.wake-queue" "$home/state/.order-sweep"
+  : >"$NUDGE_LOG"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700099999 FM_ORDER_NUDGE_CMD="$NUDGE_STUB" \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  assert_absent "$home/state/.order-sweep" "standing hold in acked/ does not trigger sweep"
+  assert_equals 1 "$(count_in "$home" acked)" "standing hold remains in acked/"
+  assert_equals 0 "$(count_in "$home" pending)" "standing hold is never requeued to pending/"
+  assert_equals 0 "$(order_wakes "$home")" "standing hold triggers no wake"
+  assert_equals "" "$(cat "$NUDGE_LOG")" "standing hold triggers no nudge"
+
+  # 3. Legacy pre-lease acked order (even with lease-like body text) skips sweep.
+  home=$(make_home watch-acked-legacy)
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from legacy -- \
+    "$(printf 'legacy body\nack_at=1700000000\nack_lease_secs=60')" >/dev/null
+  id=$(only_id "$home" pending)
+  mv "$home/data/orders/pending/$id.order" "$home/data/orders/acked/$id.order"
+  rm -f "$home/state/.wake-queue" "$home/state/.order-sweep"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_ORDER_NUDGE_CMD \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700099999 \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  assert_absent "$home/state/.order-sweep" "legacy pre-lease acked order does not trigger sweep"
+  assert_equals 1 "$(count_in "$home" acked)" "legacy acked order stays in acked/"
+  assert_equals 0 "$(order_wakes "$home")" "legacy acked order triggers no wake"
+
+  # 4. Symlinked file in acked/ is ignored without triggering sweep.
+  home=$(make_home watch-acked-symlink)
+  ext_dir="$TMP_ROOT/watch-acked-ext"
+  mkdir -p "$ext_dir" "$home/data/orders/acked"
+  printf 'id=1700000000-deadbeef\nkind=order\nack_at=1700000000\nack_lease_secs=60\n--\nbody\n' \
+    >"$ext_dir/1700000000-deadbeef.order"
+  ln -s "$ext_dir/1700000000-deadbeef.order" "$home/data/orders/acked/1700000000-deadbeef.order"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_ORDER_NUDGE_CMD \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700099999 \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  assert_absent "$home/state/.order-sweep" "symlinked acked order file does not trigger sweep"
+
+  # 5. Fresh non-expired leased work order in acked/ runs sweep cleanly with no requeue or alert.
+  home=$(make_home watch-acked-fresh)
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_fresh
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from scheduler "active leased task" >/dev/null
+  id=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" ack --owner session:active-owner --lease-secs 600 "$id" >/dev/null
+  rm -f "$home/state/.wake-queue" "$home/state/.order-sweep"
+  : >"$NUDGE_LOG"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700000300 FM_ORDER_NUDGE_CMD="$NUDGE_STUB" \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  i=0
+  while [ -d "$home/data/orders/.sweep.lock" ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  assert_present "$home/state/.order-sweep" "leased work order in acked/ arms the sweep stamp"
+  assert_equals 1 "$(count_in "$home" acked)" "fresh leased work order stays in acked/"
+  assert_equals 0 "$(count_in "$home" pending)" "fresh leased work order is not requeued"
+  assert_equals 0 "$(count_events "$home" redelivered)" "fresh leased work order logs no redelivery"
+  assert_equals 0 "$(order_wakes "$home")" "fresh leased work order appends no wake"
+  assert_equals "" "$(cat "$NUDGE_LOG")" "fresh leased work order sends no nudge"
+
+  # 6. Expired leased work order in acked/ with pending/ empty is recovered by watcher sweep,
+  #    even when an older standing hold also sits in acked/.
+  home=$(make_home watch-acked-expired)
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_watch_succ
+  FM_ORDER_NOW_EPOCH=1699999900 run_order "$home" send --hold --from operator "standing hold before task" >/dev/null
+  hold=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1699999900 run_order "$home" ack --owner session:hold-owner --lease-secs 60 "$hold" >/dev/null
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" send --from scheduler "recover stalled acked task" >/dev/null
+  id=$(only_id "$home" pending)
+  FM_ORDER_NOW_EPOCH=1700000000 run_order "$home" ack --owner session:stalled-pred --lease-secs 600 "$id" >/dev/null
+  rm -f "$home/state/.wake-queue" "$home/state/.order-sweep"
+  : >"$NUDGE_LOG"
+  assert_equals 0 "$(count_in "$home" pending)" "precondition: pending/ is empty"
+  assert_equals 2 "$(count_in "$home" acked)" "precondition: standing hold and leased work order sit in acked/"
+  env -u FM_DATA_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    FM_HOME="$home" FM_WATCH_ONCE=1 FM_HEARTBEAT=999999 FM_CHECK_INTERVAL=999999 FM_POLL=1 \
+    FM_ORDER_NOW_EPOCH=1700000600 FM_ORDER_NUDGE_CMD="$NUDGE_STUB" \
+    FM_ORDER_SELF_HEAL_BIN=/bin/false bash "$ROOT/bin/fm-watch.sh" >"$home/watch.out" 2>&1 || true
+  i=0
+  while [ "$(count_events "$home" redelivered)" -lt 1 ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  assert_present "$home/state/.order-sweep" "watcher records sweep stamp for expired acked order"
+  assert_equals 1 "$(count_events "$home" redelivered)" "watcher poll triggers sweep recovery of expired acked order"
+  assert_equals 1 "$(count_in "$home" pending)" "expired acked order is requeued to pending/"
+  assert_equals 1 "$(count_in "$home" acked)" "standing hold remains in acked/ while expired order moves to pending/"
+  assert_present "$home/data/orders/pending/$id.order" "expired work order lives in pending/"
+  assert_present "$home/data/orders/acked/$hold.order" "standing hold stays untouched in acked/"
+  assert_equals 1 "$(order_wakes "$home")" "watcher-triggered sweep appends recovery wake"
+  assert_contains "$(cat "$NUDGE_LOG")" "orca term_watch_succ" "watcher-triggered sweep nudges newest handle"
+  bash "$ROOT/bin/fm-state-verify.sh" --home "$home" >/dev/null \
+    || fail "state-verify must pass after watcher-triggered acked sweep recovery"
+  pass "watcher poll sweeps expired leased acked orders when pending/ is empty without spurious work"
+}
+
 test_send_retry_and_resend_never_run_twice
 test_two_stage_ack_separates_receipt_from_completion
 test_handle_is_resolved_at_send_time
@@ -1156,3 +1275,4 @@ test_corrupt_order_kind_fails_closed
 test_duplicate_order_state_directories_fail_closed
 test_bug_c_acked_order_lease_expiry_and_sweep_recovery
 test_acked_order_lease_backward_compat_and_edge_cases
+test_watcher_poll_sweeps_expired_acked_orders_without_spurious_work
