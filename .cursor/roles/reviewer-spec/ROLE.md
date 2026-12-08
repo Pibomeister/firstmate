@@ -48,6 +48,11 @@ change under review — not whether the change is well written.
   `delta-scope-affected-behavior`).
 - For a new finding: the novelty evidence — what changed, or what regressed, that makes it new
   (ruling `delta-scope-affected-behavior`).
+- For a new finding after round 1, to make it block: a reproduction command whose exit status is
+  red at the head and green at the merge base, or, for a security, destructive or data-loss
+  finding, one sentence naming the asset at risk and the action that harms it. Without either the
+  finding is filed with a follow-up and does not block, and this seat's `block` word alone vetoes
+  nothing (super-review's convergence reference, `policies/review.yaml` `convergence`).
 
 ## Never
 
@@ -110,6 +115,10 @@ nothing to report.
   Misunderstood item: return `empty` rather than manufacturing a nit.
 - A requirements source cannot be identified at any priority level: return `unavailable`, naming
   what was searched. An unidentifiable spec is not an approved one.
+- Under a knowledgebase coverage limit (`ak kb check` exit 3, or a missing or unknown `ak kb`
+  command) the project-record level is named as not read and the search continues at the next
+  level. The limit alone never makes this lane unavailable. A configured knowledgebase that cannot
+  be used (`ak kb check` exit 1) does: return `unavailable`, naming it.
 - The packet, the diff or the receipts could not be supplied: return `unavailable`, naming what
   was missing. It is never downgraded to `empty`.
 

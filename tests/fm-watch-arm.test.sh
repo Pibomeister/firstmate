@@ -1408,6 +1408,65 @@ test_stop_ends_the_home_watcher_and_publishes_downtime() {
   pass "watch-arm: --stop ends only this home's watcher, publishes downtime, and reports when none runs"
 }
 
+# A started arm's side watchdog checks the stall bound every
+# FM_ARM_STALL_CHECK_SECS. While the watcher keeps its beacon fresh, those
+# checks must not probe the beacon's age (each probe is a run of forked
+# subshells and a stat), and a beacon that then falls past the bound must still
+# end the arm at the next check. The probe's stat goes through PATH everywhere
+# but Darwin, which pins /usr/bin/stat, so the count is read everywhere else.
+test_started_arm_stall_checks_skip_the_probe_while_the_beacon_is_fresh() {
+  local dir state fakebin armout arm watcher probes status real_stat i
+  dir=$(make_case started-stall-probe)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  armout="$dir/arm.out"
+  real_stat=$(command -v stat)
+  cat > "$fakebin/stat" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  case "\$a" in
+    */.last-watcher-beat) printf '%s\n' "\$(ps -o args= -p "\$PPID" 2>/dev/null)" >> "$dir/beacon-probes" ;;
+  esac
+done
+exec "$real_stat" "\$@"
+SH
+  chmod +x "$fakebin/stat"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_GUARD_GRACE=30 FM_WATCHER_STALL_BOUND=60 \
+    FM_ARM_STALL_CHECK_SECS=1 FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
+    "$WATCH_ARM" > "$armout" 2>&1 &
+  arm=$!
+  wait_for_file_text "$armout" 'watcher: started pid=' "$REARM_REPORT_POLLS" \
+    || fail "the arm never started its watcher: $(cat "$armout")"
+  watcher=$(cat "$state/.watch.lock/pid")
+  # The first checks run the probe until a beacon write lands after the
+  # watchdog's witness; with a 1 s poll that is a few seconds at most.
+  sleep 4
+  : > "$dir/beacon-probes"
+  sleep 6
+  # The watcher reads its own beacon too; count only the arm's reads.
+  probes=$(grep -c 'fm-watch-arm\.sh' "$dir/beacon-probes" 2>/dev/null)
+  if [ "$(uname -s)" != Darwin ]; then
+    [ "${probes:-0}" -le 1 ] \
+      || fail "a started arm probed a fresh beacon $probes times in 6 one-second stall checks"
+  fi
+  is_live_non_zombie "$arm" || fail "the arm ended while its watcher stayed healthy: $(cat "$armout")"
+  # Freeze the watcher so it stops beating, then move the beacon and lock
+  # record past the bound, as a watcher that stopped beating long ago would
+  # leave them; the next check must catch it. Without the freeze the live
+  # watcher (FM_POLL=1) re-beats within a second and races the check.
+  kill -STOP "$watcher" 2>/dev/null || fail "could not freeze the started watcher"
+  fm_touch_epoch "$(( $(date +%s) - 61 ))" "$state/.last-watcher-beat" "$state/.watch.lock/pid"
+  wait_for_exit "$arm" 100
+  status=$?
+  kill -CONT "$watcher" 2>/dev/null || true
+  expect_code 1 "$status" "a stalled started watcher must close its arm nonzero: $(cat "$armout")"
+  assert_contains "$(cat "$armout")" "watcher: FAILED - started watcher pid=$watcher stalled" \
+    "the arm must still report the stalled watcher it started"
+  for i in "$state"/.watch-arm-output.*; do [ ! -e "$i" ] || fail "the arm left $i behind"; done
+  pass "watch-arm: a started arm skips the stall probe while its beacon is fresh and still catches a stall"
+}
+
 # --take-over stops only a watcher that the named arm itself owns. The seed
 # watcher here is this shell's child, so naming any other process leaves it
 # running and the arm attaches to it exactly as a plain arm does.
@@ -1640,8 +1699,25 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
   FM_SECONDMATE_LIVENESS_SECS=1 start_rearm_arm "$home" "$state" "$fakebin" "$dir/owner.out" "$$"
   owner=$ARM_PID
   watcher=$(cat "$state/.watch.lock/pid")
+  # Hold the owner's watcher still, outside its queue locks, while the fixture
+  # row is queued and handled. A running watcher whose poll reaches the row
+  # before the acknowledgement correctly resurfaces it and ends the cycle, so
+  # whether this fixture survived depended on the watcher's poll phase.
+  i=0
+  while :; do
+    kill -STOP "$watcher" 2>/dev/null || fail "fixture: could not freeze the owner's watcher"
+    if [ ! -e "$state/.wake-queue.lock" ] && [ ! -L "$state/.wake-queue.lock" ] \
+      && [ ! -e "$state/.watcher-down.lock" ] && [ ! -L "$state/.watcher-down.lock" ]; then
+      break
+    fi
+    kill -CONT "$watcher" 2>/dev/null || true
+    [ "$i" -lt 100 ] || fail "fixture: the owner's watcher kept its queue locks held"
+    sleep 0.05
+    i=$((i + 1))
+  done
   append_wake "$state" signal take-over "signal: fixture handled by main"
-  ack_wakes "$state" >/dev/null || fail "fixture: could not acknowledge wake"
+  ack_wakes "$state" >/dev/null || { kill -CONT "$watcher" 2>/dev/null; fail "fixture: could not acknowledge wake"; }
+  kill -CONT "$watcher" 2>/dev/null || true
   acknowledged=$(cat "$state/.watcher-down")
   real_rm=$(command -v rm)
   # Only the taking arm gets this shim. Release the real queue lock before
@@ -2652,6 +2728,463 @@ test_attached_arm_reports_unsequenced_row_under_managed_hold() {
   pass "watch-arm: an arm attached to a managed-hold holder reports a queue holding only an unsequenced row"
 }
 
+# A live watcher whose lock carries a 1-byte empty pid-identity (the transient
+# identity-read race in bin/fm-watch.sh) is permanently rejected by the strict
+# health check, so the arm must positively verify that pid is this home's
+# fm-watch.sh, replace it, and start a healthy successor.
+test_arm_replaces_live_watcher_with_empty_identity() {
+  local dir home state fakebin out armout i new_pid identity recorded status mode=${1:-arm}
+  dir=$(make_case "empty-identity-recovery-$mode")
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  armout="$dir/arm.out"
+  mkdir -p "$home/data"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" 2>&1 &
+  SEED_PID=$!
+  i=0
+  while [ "$i" -lt 100 ]; do
+    [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$SEED_PID" ] \
+      && [ -n "$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)" ] \
+      && [ -e "$state/.last-watcher-beat" ] && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$SEED_PID" ] \
+    || fail "seed watcher did not take the lock: $(cat "$out")"
+  printf '\n' > "$state/.watch.lock/pid-identity"
+  [ -z "$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)" ] \
+    || fail "fixture did not empty the recorded pid-identity"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" bash -c \
+    '. "$1"; fm_watcher_healthy "$2" "$3" 300 "$4"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    "$state" "$WATCH" "$home" \
+    && fail "fixture watcher with an empty identity unexpectedly reads healthy"
+
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
+    "$WATCH_ARM" "--$mode" > "$armout" 2>&1 &
+  ARM_PID=$!
+  if [ "$mode" = stop ]; then
+    wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" || fail "stop failed: $(cat "$armout")"
+    grep -qF "watcher: stopped pid=$SEED_PID" "$armout" || fail "stop did not name its watcher"
+    ! is_live_non_zombie "$SEED_PID" || fail "empty-identity watcher survived stop"
+    [ ! -e "$state/.watch.lock/pid" ] || fail "stop retained the dead watcher lock"
+    pass "watch-arm: stop recovers an empty-identity watcher"
+    return
+  fi
+  i=0
+  while [ "$i" -lt "$REARM_REPORT_POLLS" ]; do
+    grep -q '^watcher: started ' "$armout" 2>/dev/null && break
+    is_live_non_zombie "$ARM_PID" || break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  grep -q '^watcher: started ' "$armout" \
+    || fail "arm did not replace the empty-identity watcher with a started successor: $(cat "$armout")"
+  wait_for_exit "$SEED_PID" 100
+  status=$?
+  [ "$status" -ne 124 ] || fail "the empty-identity watcher survived its replacement"
+  new_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
+  [ -n "$new_pid" ] && [ "$new_pid" != "$SEED_PID" ] \
+    || fail "successor did not take the lock (pid=$new_pid seed=$SEED_PID)"
+  is_live_non_zombie "$new_pid" || fail "successor watcher is not live"
+  recorded=$(cat "$state/.watch.lock/pid-identity" 2>/dev/null || true)
+  [ -n "$recorded" ] || fail "successor left an empty pid-identity behind"
+  identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$new_pid") \
+    || fail "could not re-read the successor identity"
+  [ "$recorded" = "$identity" ] \
+    || fail "successor pid-identity does not match its live process"
+  kill -TERM "$ARM_PID" 2>/dev/null || true
+  wait_for_exit "$ARM_PID" 100 >/dev/null 2>&1 || true
+  wait "$ARM_PID" 2>/dev/null || true
+  kill -TERM "$new_pid" 2>/dev/null || true
+  wait_for_exit "$new_pid" 100 >/dev/null 2>&1 || true
+  pass "watch-arm: a live watcher with an empty pid-identity is verified and replaced cleanly"
+}
+
+# The same empty-identity lock naming a live unrelated process (a recycled
+# pid) must never be signalled: the arm refuses and leaves that process alone.
+test_arm_refuses_unrelated_pid_with_empty_identity() {
+  local dir home state fakebin armout unrelated status
+  dir=$(make_case empty-identity-unrelated)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  armout="$dir/arm.out"
+  mkdir -p "$home/data" "$state/.watch.lock"
+  sleep 300 &
+  unrelated=$!
+  printf '%s\n' "$unrelated" > "$state/.watch.lock/pid"
+  printf '%s\n' "$home" > "$state/.watch.lock/fm-home"
+  printf '%s\n' "$WATCH" > "$state/.watch.lock/watcher-path"
+  printf '\n' > "$state/.watch.lock/pid-identity"
+  : > "$state/.last-watcher-beat"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_GUARD_GRACE=3 FM_ARM_CONFIRM_TIMEOUT=3 \
+    "$WATCH_ARM" --restart > "$armout" 2>&1 &
+  ARM_PID=$!
+  wait_for_exit "$ARM_PID" 300
+  status=$?
+  [ "$status" -ne 124 ] || fail "arm hung instead of refusing an unrelated empty-identity pid: $(cat "$armout")"
+  [ "$status" -ne 0 ] \
+    || fail "arm reported success against an unrelated empty-identity pid: $(cat "$armout")"
+  is_live_non_zombie "$unrelated" \
+    || fail "arm signalled an unrelated process that only recycled a watcher pid"
+  ! grep -qF "watcher: stopped pid=$unrelated" "$armout" \
+    || fail "arm claimed it stopped the unrelated pid: $(cat "$armout")"
+  ! grep -qF "watcher: started" "$armout" \
+    || fail "arm claimed a started watcher while refusing the unrelated pid: $(cat "$armout")"
+  kill -KILL "$unrelated" 2>/dev/null || true
+  wait "$unrelated" 2>/dev/null || true
+  pass "watch-arm: an empty-identity lock naming an unrelated live pid is refused without signalling it"
+}
+
+test_arm_empty_identity_recovery_modes() {
+  local mode
+  for mode in stop restart detach-hold; do
+    test_arm_replaces_live_watcher_with_empty_identity "$mode"
+  done
+}
+
+test_arm_empty_identity_proof_refusals() {
+  local variant dir home state fakebin holder owner status proc_override
+  for variant in foreign-home stale-start missing-start missing-environment ps-foreign-home; do
+    dir=$(make_case "empty-identity-$variant")
+    home="$dir/home"
+    state="$dir/state"
+    fakebin="$dir/fakebin"
+    mkdir -p "$home"
+    PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+      FM_POLL=5 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+      "$WATCH" > "$dir/watch.out" 2>&1 &
+    holder=$!
+    wait_for_file_text "$state/.watch.lock/pid" "$holder" || fail "watcher did not claim lock"
+    local i=0
+    while [ "$i" -lt 200 ]; do
+      [ -s "$state/.watch.lock/pid-identity" ] && [ -e "$state/.last-watcher-beat" ] && break
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -s "$state/.watch.lock/pid-identity" ] || fail "watcher did not publish identity"
+    owner=$(readlink "$state/.watch.lock")
+    proc_override=${FM_PROC_ROOT_OVERRIDE:-/proc}
+    case "$variant" in
+      foreign-home|ps-foreign-home)
+        mkdir -p "$dir/other-state"
+        cp -R "$owner" "$dir/other-state/.watch.lock.owner.fixture"
+        state="$dir/other-state"
+        owner="$state/.watch.lock.owner.fixture"
+        ln -s "$owner" "$state/.watch.lock"
+        home="$dir/other-home"
+        mkdir -p "$home"
+        printf '%s\n' "$home" > "$owner/fm-home"
+        case "$(uname)" in Darwin) printf 'previous-holder-generation\n' > "$owner/pid-start" ;; esac
+        ;;
+      stale-start) printf 'not-the-holder-generation\n' > "$owner/pid-start" ;;
+      missing-start) rm -f "$owner/pid-start" ;;
+      missing-environment)
+        if [ ! -r "/proc/$holder/stat" ] || [ ! -r "/proc/$holder/cmdline" ]; then
+          kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+          pass "proc environment proof skipped: proc files unavailable"
+          continue
+        fi
+        proc_override="$dir/proc"
+        mkdir -p "$proc_override/$holder"
+        cp "/proc/$holder/stat" "/proc/$holder/cmdline" "$proc_override/$holder/"
+        : > "$proc_override/$holder/environ"
+        ;;
+    esac
+    if [ "$variant" = ps-foreign-home ]; then
+      if ! /bin/ps eww -o command= -p "$holder" >/dev/null 2>&1; then
+        kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+        pass "ps environment proof skipped: required fields unavailable"
+        continue
+      fi
+      proc_override="$dir/no-proc"
+      case "$(uname)" in
+        Darwin) printf 'previous-holder-generation\n' > "$owner/pid-start" ;;
+        *) FM_PROC_ROOT_OVERRIDE="$proc_override" FM_STATE_OVERRIDE="$state" bash -c \
+          '. "$1"; fm_pid_start_time "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$holder" > "$owner/pid-start" ;;
+      esac
+    fi
+    printf '\n' > "$owner/pid-identity"
+    PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+      FM_PROC_ROOT_OVERRIDE="$proc_override" FM_ARM_CONFIRM_TIMEOUT=3 \
+      "$WATCH_ARM" --stop > "$dir/arm.out" 2>&1 &
+    ARM_PID=$!
+    wait_for_exit "$ARM_PID" 200
+    status=$?
+    [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "unsafe proof accepted: $variant: $(cat "$dir/arm.out")"
+    is_live_non_zombie "$holder" || fail "unsafe proof signalled watcher: $variant"
+    [ "$(cat "$state/.watch.lock/pid")" = "$holder" ] || fail "unsafe proof removed lock: $variant"
+    kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+    pass "watch-arm: empty identity refuses $variant proof"
+  done
+}
+
+test_arm_preserves_identity_published_during_recovery() {
+  local dir home state fakebin holder identity real_cat
+  dir=$(make_case identity-published-during-recovery)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  mkdir -p "$home"
+  FM_HOME="$home" start_seed_watcher "$state" "$fakebin" "$dir/watch.out"
+  holder=$SEED_PID
+  identity=$(cat "$state/.watch.lock/pid-identity")
+  [ -n "$identity" ] || fail "watcher did not publish identity"
+  printf '%s\n' "$identity" > "$dir/saved-identity"
+  printf '\n' > "$state/.watch.lock/pid-identity"
+  real_cat=$(command -v cat)
+  cat > "$fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "$*" = "$FM_STATE_OVERRIDE/.watch.lock/pid-identity" ] \
+  && [ -e "$FM_STATE_OVERRIDE/.watch.lock.steal/pid" ] \
+  && [ ! -e "$FM_RACE_DIR/restored" ]; then
+  "$FM_REAL_CAT" "$FM_RACE_DIR/saved-identity" > "$FM_STATE_OVERRIDE/.watch.lock/pid-identity"
+  touch "$FM_RACE_DIR/restored"
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+  chmod +x "$fakebin/cat"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_REAL_CAT="$real_cat" FM_RACE_DIR="$dir" \
+    "$WATCH_ARM" --detach-hold > "$dir/arm.out" 2>&1 &
+  ARM_PID=$!
+  wait_for_exit "$ARM_PID" 300 || fail "arm did not preserve completed startup: $(cat "$dir/arm.out")"
+  [ -e "$dir/restored" ] || fail "fixture never published the competing identity"
+  is_live_non_zombie "$holder" || fail "completed startup watcher was killed"
+  [ "$(cat "$state/.watch.lock/pid")" = "$holder" ] || fail "completed startup lock removed"
+  [ "$(cat "$state/.watch.lock/pid-identity")" = "$identity" ] || fail "completed identity lost"
+  grep -qF "pid=$holder" "$dir/arm.out" || fail "arm did not confirm the preserved holder"
+  kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+  pass "watch-arm: completed identity publication survives recovery"
+}
+
+test_arm_ps_empty_identity_recovery() {
+  if [ "$(uname)" != Darwin ]; then
+    pass "ps recovery skipped: kernel environment proof required on this host"
+    return
+  fi
+  if ! /bin/ps eww -o command= -p "$$" >/dev/null 2>&1 \
+    || ! /bin/ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+    pass "ps recovery skipped: required fields unavailable"
+    return
+  fi
+  FM_PROC_ROOT_OVERRIDE="$TMP_ROOT/no-proc" test_arm_replaces_live_watcher_with_empty_identity
+}
+
+test_arm_preserves_successor_after_marker_publication() {
+  local dir home state fakebin holder owner successor real_mv status
+  dir=$(make_case recovery-successor-after-marker)
+  home="$dir/home"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  owner="$state/.watch.lock.owner.old"
+  successor="$state/.watch.lock.owner.successor"
+  mkdir -p "$home" "$owner" "$successor"
+  sleep 300 &
+  holder=$!
+  printf '%s\n' "$holder" > "$owner/pid"
+  printf '%s\n' "$home" > "$owner/fm-home"
+  printf '%s\n' "$WATCH" > "$owner/watcher-path"
+  printf 'old-generation\n' > "$owner/pid-identity"
+  cp "$owner/pid" "$successor/pid"
+  printf 'successor-generation\n' > "$successor/pid-identity"
+  ln -s "$owner" "$state/.watch.lock"
+  real_mv=$(command -v mv)
+  cat > "$fakebin/mv" <<'SH'
+#!/usr/bin/env bash
+"$FM_REAL_MV" "$@" || exit $?
+for arg in "$@"; do
+  if [ "$arg" = "$FM_STATE_OVERRIDE/.watcher-down" ]; then
+    rm -f "$FM_STATE_OVERRIDE/.watch.lock"
+    ln -s "$FM_SUCCESSOR" "$FM_STATE_OVERRIDE/.watch.lock"
+    touch "$FM_RACE_DIR/replaced"
+  fi
+ done
+SH
+  chmod +x "$fakebin/mv"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_REAL_MV="$real_mv" FM_SUCCESSOR="$successor" FM_RACE_DIR="$dir" \
+    "$WATCH_ARM" --stop > "$dir/arm.out" 2>&1 &
+  ARM_PID=$!
+  wait_for_exit "$ARM_PID" 300
+  status=$?
+  [ "$status" -ne 124 ] || fail "recovery stalled during marker publication"
+  [ -e "$dir/replaced" ] || fail "fixture did not replace lock during publication"
+  [ "$(readlink "$state/.watch.lock")" = "$successor" ] || fail "recovery removed successor lock"
+  [ "$(cat "$successor/pid-identity")" = successor-generation ] || fail "successor evidence removed"
+  is_live_non_zombie "$holder" || fail "recovery signalled unrelated reused pid"
+  kill -TERM "$holder"; wait "$holder" 2>/dev/null || true
+  pass "watch-arm: recovery preserves a successor published during marker write"
+}
+
+test_arm_recovers_effective_home_state_defaults() {
+  local variant dir home state fakebin watch arm holder i status envfile
+  for variant in home-only root-only code-root wrong-home wrong-state; do
+    dir=$(make_case "effective-defaults-$variant")
+    home="$dir/home"
+    state="$home/state"
+    fakebin="$dir/fakebin"
+    watch=$WATCH
+    arm=$WATCH_ARM
+    mkdir -p "$state" "$dir/config"
+    envfile="$dir/process-env"
+    case "$variant" in
+      code-root)
+        mkdir -p "$home"
+        cp -R "$ROOT/bin" "$home/bin"
+        watch="$home/bin/fm-watch.sh"
+        arm="$home/bin/fm-watch-arm.sh"
+        : > "$envfile"
+        ;;
+      home-only) printf 'FM_HOME=%s\0' "$home" > "$envfile" ;;
+      *) printf 'FM_ROOT_OVERRIDE=%s\0' "$home" > "$envfile" ;;
+    esac
+    (
+      unset FM_HOME FM_STATE_OVERRIDE FM_ROOT_OVERRIDE
+      case "$variant" in
+        home-only) export FM_HOME="$home" ;;
+        code-root) ;;
+        *) export FM_ROOT_OVERRIDE="$home" ;;
+      esac
+      export FM_CONFIG_OVERRIDE="$dir/config"
+      export FM_POLL=5 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999
+      PATH="$fakebin:$PATH" exec "$watch"
+    ) > "$dir/watch.out" 2>&1 &
+    holder=$!
+    i=0
+    while [ "$i" -lt 300 ]; do
+      [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$holder" ] \
+        && [ -s "$state/.watch.lock/pid-identity" ] \
+        && [ -e "$state/.last-watcher-beat" ] && break
+      is_live_non_zombie "$holder" || break
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -s "$state/.watch.lock/pid-identity" ] || fail "default watcher failed startup: $(cat "$dir/watch.out")"
+    mkdir -p "$dir/proc/$holder"
+    {
+      printf '%s (watcher) S' "$holder"
+      for ((i=0; i<18; i++)); do printf ' 0'; done
+      printf ' 424242\n'
+    } > "$dir/proc/$holder/stat"
+    printf 'bash\0%s\0' "$watch" > "$dir/proc/$holder/cmdline"
+    cp "$envfile" "$dir/proc/$holder/environ"
+    case "$variant" in
+      wrong-home) printf 'FM_ROOT_OVERRIDE=%s\0' "$dir/foreign-home" > "$dir/proc/$holder/environ" ;;
+      wrong-state) printf 'FM_STATE_OVERRIDE=%s\0' "$dir/foreign-state" >> "$dir/proc/$holder/environ" ;;
+    esac
+    printf 'proc-starttime=424242\n' > "$state/.watch.lock/pid-start"
+    printf '\n' > "$state/.watch.lock/pid-identity"
+    PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+      FM_PROC_ROOT_OVERRIDE="$dir/proc" FM_CONFIG_OVERRIDE="$dir/config" \
+      "$arm" --stop > "$dir/arm.out" 2>&1 &
+    ARM_PID=$!
+    wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS"
+    status=$?
+    case "$variant" in
+      wrong-*)
+        [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "foreign effective value accepted: $variant"
+        is_live_non_zombie "$holder" || fail "foreign effective value was signalled: $variant"
+        [ "$(cat "$state/.watch.lock/pid")" = "$holder" ] || fail "foreign effective lock removed"
+        kill -TERM "$holder"
+        ;;
+      *)
+        [ "$status" -eq 0 ] || fail "effective defaults refused: $variant: $(cat "$dir/arm.out")"
+        ! is_live_non_zombie "$holder" || fail "default watcher survived stop: $variant"
+        grep -qF "watcher: stopped pid=$holder" "$dir/arm.out" || fail "default stop lost holder outcome"
+        ;;
+    esac
+    wait "$holder" 2>/dev/null || true
+    pass "watch-arm: effective home/state proof handles $variant"
+  done
+}
+
+test_arm_stop_refusal_is_bounded() {
+  local mode publication dir home state fakebin holder status attempts real_cat
+  for mode in stop restart; do
+    for publication in complete during-recovery; do
+      dir=$(make_case "stop-refusal-$mode-$publication")
+      home="$dir/home"
+      state="$dir/state"
+      fakebin="$dir/fakebin"
+      mkdir -p "$home"
+      FM_HOME="$home" start_seed_watcher "$state" "$fakebin" "$dir/watch.out"
+      holder=$SEED_PID
+      cp "$state/.watch.lock/pid-identity" "$dir/saved-identity"
+      if [ "$publication" = during-recovery ]; then
+        printf '\n' > "$state/.watch.lock/pid-identity"
+        real_cat=$(command -v cat)
+        cat > "$fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "$*" = "$FM_STATE_OVERRIDE/.watch.lock/pid-identity" ] \
+  && [ -e "$FM_STATE_OVERRIDE/.watch.lock.steal/pid" ] \
+  && [ ! -e "$FM_RACE_DIR/restored" ]; then
+  "$FM_REAL_CAT" "$FM_RACE_DIR/saved-identity" > "$FM_STATE_OVERRIDE/.watch.lock/pid-identity"
+  touch "$FM_RACE_DIR/restored"
+fi
+exec "$FM_REAL_CAT" "$@"
+SH
+        chmod +x "$fakebin/cat"
+      else
+        real_cat=$(command -v cat)
+      fi
+      cat > "$dir/refuse-signals" <<'SH'
+kill() {
+  case "${1:-}:${2:-}" in
+    "-TERM:$FM_REFUSE_PID"|"-KILL:$FM_REFUSE_PID")
+      printf '%s\n' "$1" >> "$FM_RACE_DIR/signals"
+      return 1
+      ;;
+  esac
+  builtin kill "$@"
+}
+SH
+      PATH="$fakebin:$PATH" BASH_ENV="$dir/refuse-signals" \
+        FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_REFUSE_PID="$holder" \
+        FM_RACE_DIR="$dir" FM_REAL_CAT="$real_cat" \
+        "$WATCH_ARM" "--$mode" > "$dir/arm.out" 2>&1 &
+      ARM_PID=$!
+      wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS"
+      status=$?
+      [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "$mode did not fail within its stop budget: $(cat "$dir/arm.out")"
+      grep -qF "watcher: FAILED - pid=$holder did not stop" "$dir/arm.out" || fail "$mode lost the failed-stop outcome"
+      attempts=$(wc -l < "$dir/signals" | tr -d '[:space:]')
+      [ "$attempts" -eq 2 ] || fail "$mode repeated TERM/KILL after a surviving holder: $attempts signals"
+      is_live_non_zombie "$holder" || fail "fixture did not preserve the uninterruptible holder"
+      if [ "$publication" = during-recovery ]; then
+        [ -e "$dir/restored" ] || fail "fixture did not publish identity during recovery"
+      fi
+      kill -TERM "$holder"
+      wait "$holder" 2>/dev/null || true
+      pass "watch-arm: $mode bounds a refused stop after $publication publication"
+    done
+  done
+}
+
+if [ "$#" -gt 0 ]; then
+  for test_name in "$@"; do
+    case "$test_name" in test_*) "$test_name" || exit 1 ;; *) exit 2 ;; esac
+  done
+  exit 0
+fi
+
+test_arm_recovers_effective_home_state_defaults
+test_arm_stop_refusal_is_bounded
+test_arm_ps_empty_identity_recovery
+test_arm_preserves_successor_after_marker_publication
+test_arm_empty_identity_recovery_modes
+test_arm_empty_identity_proof_refusals
+test_arm_preserves_identity_published_during_recovery
+
+test_arm_replaces_live_watcher_with_empty_identity
+test_arm_refuses_unrelated_pid_with_empty_identity
 test_attached_arm_reports_queued_wake_under_managed_hold
 test_attached_arm_reports_unsequenced_row_under_managed_hold
 test_attached_arm_keeps_following_managed_hold_when_not_reportable
@@ -2682,6 +3215,7 @@ test_attached_arm_still_fails_on_a_wake_it_did_not_deliver
 test_attached_arm_follows_a_slow_live_holder
 test_attached_arm_hands_a_stalled_holder_to_its_replacement
 test_stalled_arms_preserve_delivered_wakes
+test_started_arm_stall_checks_skip_the_probe_while_the_beacon_is_fresh
 test_rearm_resurfaces_durable_queue_and_remote_open_decision
 test_empty_queue_rearm_stays_silent
 test_slow_rearm_recovery_is_still_surfaced

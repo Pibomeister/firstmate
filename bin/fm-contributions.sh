@@ -163,8 +163,18 @@
 # jq_lib receives literal jq programs, not shell expressions.
 # shellcheck disable=SC2016
 set -eu
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+_FC_DIR=${BASH_SOURCE[0]%/*}
+[ "$_FC_DIR" != "${BASH_SOURCE[0]}" ] || _FC_DIR=.
+case "$_FC_DIR" in
+  /*)
+    case "$_FC_DIR" in
+      */.|*/..|*/./*|*/../*) SCRIPT_DIR="$(cd -- "$_FC_DIR" && pwd)" ;;
+      *) SCRIPT_DIR=${_FC_DIR%/} ;;
+    esac ;;
+  *) SCRIPT_DIR="$(cd -- "$_FC_DIR" && pwd)" ;;
+esac
+unset _FC_DIR
+FM_ROOT="${FM_ROOT_OVERRIDE:-${SCRIPT_DIR%/*}}"
 FM_HOME="${FM_HOME:-$FM_ROOT}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
@@ -183,7 +193,10 @@ usage() { sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0"; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 command -v jq >/dev/null 2>&1 || fail 'jq is required to measure contribution coverage'
 NOW=${FM_CONTRIBUTIONS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
-EPOCH=$(jq -nr --arg now "$NOW" '$now | fromdateiso8601') || fail 'invalid observation clock'
+case "${FM_CONTRIBUTIONS_NOW_EPOCH:-}" in
+  ''|*[!0-9]*) EPOCH=$(jq -nr --arg now "$NOW" '$now | fromdateiso8601') || fail 'invalid observation clock' ;;
+  *) EPOCH=$FM_CONTRIBUTIONS_NOW_EPOCH ;;
+esac
 MAX_AGE=${FM_CONTRIBUTIONS_MAX_AGE:-900}
 REPLY_AGE=${FM_CONTRIBUTIONS_REPLY_AGE:-}
 BUDGET=${FM_CONTRIBUTIONS_BUDGET:-20}
@@ -223,8 +236,8 @@ jq_lib() { # jq options/program via final argument
 }
 
 read_saved() {
-  local file dir task
-  local -a files=() tasks=()
+  local file dir task sz idx
+  local -a cand_files=() cand_tasks=() files=() tasks=() sizes=()
   ERRORS=0
   if [ -L "$DATA" ]; then
     ERRORS=1; printf '[]\n' > "$TMP/saved.json"; return 0
@@ -233,12 +246,40 @@ read_saved() {
     [ -e "$file" ] || [ -L "$file" ] || continue
     fm_dirname_to dir "$file"
     fm_basename_to task "$dir"
-    if [ -L "$file" ] || [ -L "$dir" ] || [ ! -f "$file" ] || [ "$(wc -c < "$file")" -gt 1048576 ]; then
+    if [ -L "$file" ] || [ -L "$dir" ] || [ ! -f "$file" ]; then
       ERRORS=$((ERRORS + 1))
       continue
     fi
-    files+=("$file"); tasks+=("$task")
+    cand_files+=("$file"); cand_tasks+=("$task")
   done
+  if [ "${#cand_files[@]}" -gt 0 ]; then
+    local stat_ok=0
+    if [ "$(uname 2>/dev/null || true)" = Darwin ]; then
+      if while IFS= read -r sz; do sizes+=("$sz"); done < <(/usr/bin/stat -f '%z' -- "${cand_files[@]}" 2>/dev/null) \
+        && [ "${#sizes[@]}" -eq "${#cand_files[@]}" ]; then
+        stat_ok=1
+      fi
+    else
+      if while IFS= read -r sz; do sizes+=("$sz"); done < <(stat -c '%s' -- "${cand_files[@]}" 2>/dev/null) \
+        && [ "${#sizes[@]}" -eq "${#cand_files[@]}" ]; then
+        stat_ok=1
+      fi
+    fi
+    for ((idx = 0; idx < ${#cand_files[@]}; idx++)); do
+      if [ "$stat_ok" -eq 1 ]; then
+        sz=${sizes[idx]}
+      else
+        sz=$(wc -c < "${cand_files[idx]}" 2>/dev/null) || sz=1048577
+        sz=${sz//[[:space:]]/}
+      fi
+      case "$sz" in ''|*[!0-9]*) sz=1048577 ;; esac
+      if [ "$sz" -gt 1048576 ]; then
+        ERRORS=$((ERRORS + 1))
+        continue
+      fi
+      files+=("${cand_files[idx]}"); tasks+=("${cand_tasks[idx]}")
+    done
+  fi
   # Validate records in bounded jq batches: one process per file outgrows the
   # watcher's check timeout, and one process for all files outgrows ARG_MAX.
   [ "${#files[@]}" -gt 0 ] || { printf '[]\n' > "$TMP/saved.json"; return 0; }
@@ -246,10 +287,20 @@ read_saved() {
   local -a args=() part=()
   for ((start = 0; start < ${#files[@]}; start += batch)); do
     part=("${tasks[@]:start:batch}")
-    printf '%s\0' "${part[@]}" | jq -Rs 'split("\u0000")[:-1]' > "$TMP/tasks.json"
+    local _tjson='[' _tsep='' _tplain=1 _tname
+    for _tname in "${part[@]}"; do
+      case "$_tname" in *[!A-Za-z0-9._-]*) _tplain=0; break ;; esac
+      _tjson="${_tjson}${_tsep}\"${_tname}\""
+      _tsep=','
+    done
+    if [ "$_tplain" -eq 1 ]; then
+      printf '%s]\n' "$_tjson" > "$TMP/tasks.json"
+    else
+      printf '%s\0' "${part[@]}" | jq -Rs 'split("\u0000")[:-1]' > "$TMP/tasks.json"
+    fi
     args=()
     for i in "${!part[@]}"; do args+=(--rawfile "rec$i" "${files[start + i]}"); done
-    jq -L "$SCRIPT_DIR" -n --slurpfile tasks "$TMP/tasks.json" "${args[@]}" 'include "fm-contributions";
+    jq -L "$SCRIPT_DIR" -nc --slurpfile tasks "$TMP/tasks.json" "${args[@]}" 'include "fm-contributions";
       [range(0; $tasks[0] | length) as $i
         | [try ($ARGS.named["rec\($i)"] | fromjson) catch empty] as $parsed
         | if ($parsed | length) == 1
@@ -260,10 +311,29 @@ read_saved() {
       > "$TMP/checked.$n.json"
     n=$((n + 1))
   done
-  jq -s '{records: (map(.records) | add), errors: (map(.errors) | add)}' "$TMP"/checked.*.json > "$TMP/checked.json"
-  rm -f "$TMP"/checked.[0-9]*.json
-  ERRORS=$((ERRORS + $(jq '.errors' "$TMP/checked.json")))
-  jq '.records' "$TMP/checked.json" > "$TMP/saved.json"
+  if [ "$n" -eq 1 ]; then
+    local _chk_line _chk_err
+    IFS= read -r _chk_line < "$TMP/checked.0.json"
+    _chk_err=${_chk_line##*'"errors":'}
+    _chk_err=${_chk_err%\}}
+    case "$_chk_err" in
+      ''|*[!0-9]*)
+        ERRORS=$((ERRORS + $(jq '.errors' "$TMP/checked.0.json")))
+        jq '.records' "$TMP/checked.0.json" > "$TMP/saved.json"
+        ;;
+      *)
+        ERRORS=$((ERRORS + _chk_err))
+        _chk_line=${_chk_line#'{"records":'}
+        printf '%s\n' "${_chk_line%',"errors":'*}" > "$TMP/saved.json"
+        ;;
+    esac
+    rm -f "$TMP/checked.0.json"
+  else
+    jq -s '{records: (map(.records) | add), errors: (map(.errors) | add)}' "$TMP"/checked.*.json > "$TMP/checked.json"
+    rm -f "$TMP"/checked.[0-9]*.json
+    ERRORS=$((ERRORS + $(jq '.errors' "$TMP/checked.json")))
+    jq '.records' "$TMP/checked.json" > "$TMP/saved.json"
+  fi
 }
 
 get_input() {

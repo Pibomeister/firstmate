@@ -53,7 +53,41 @@ fm_primary_expected_branch() {
 # homes legitimately sit, so they never trip this; only a feature branch checked
 # out in a primary checkout does.
 fm_primary_tangle_branch() {
-  local root=$1 cur default
+  local root=$1 cur default head_line orig_head expected=''
+  # Zero-fork fast path for an ordinary git primary checkout with no linked-primary
+  # marker: read .git/HEAD and .git/refs/remotes/origin/HEAD (or loose main/master)
+  # directly; fall back to git for linked worktrees, detached HEAD edge cases,
+  # packed-refs, or any non-standard layout.
+  if [ -d "$root/.git" ] && [ -f "$root/.git/HEAD" ] && [ ! -e "$root/.fm-primary-home" ] && [ ! -L "$root/.fm-primary-home" ]; then
+    if IFS= read -r head_line < "$root/.git/HEAD" 2>/dev/null; then
+      case "$head_line" in
+        'ref: refs/heads/'?*)
+          cur=${head_line#'ref: refs/heads/'}
+          if [ -f "$root/.git/refs/remotes/origin/HEAD" ] \
+            && IFS= read -r orig_head < "$root/.git/refs/remotes/origin/HEAD" 2>/dev/null; then
+            case "$orig_head" in
+              'ref: refs/remotes/origin/'?*) expected=${orig_head#'ref: refs/remotes/origin/'} ;;
+            esac
+          elif [ -f "$root/.git/refs/heads/main" ]; then
+            expected=main
+          elif [ -f "$root/.git/refs/heads/master" ] && [ ! -f "$root/.git/packed-refs" ]; then
+            expected=master
+          fi
+          if [ -n "$expected" ]; then
+            [ "$cur" = "$expected" ] && return 1
+            printf '%s\n' "$cur"
+            return 0
+          fi
+          ;;
+        *)
+          # Detached HEAD (raw SHA) is never tangled.
+          case "$head_line" in
+            [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]*) return 1 ;;
+          esac
+          ;;
+      esac
+    fi
+  fi
   git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
   cur=$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
   [ -n "$cur" ] || return 1

@@ -472,7 +472,9 @@ _fm_task_inbox_strip_holds() {  # <file>
 # distinct logical requests never collapse in practice because a marked
 # secondmate request embeds a per-request correlation token in its body. The
 # local plane keeps plain fm_task_inbox_write: its outcome is synchronous, so
-# a repeated identical local steer is a deliberate new instruction.
+# a repeated identical local steer is a deliberate new instruction, unless the
+# caller opts into this dedup with bin/fm-send.sh's FM_SEND_IDEMPOTENT=1 for a
+# delivery it may repeat (scout promotion's ship instructions).
 fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
   local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock want have f rec='' status=0
   local first_line=${3%%$'\n'*} scan_dir
@@ -636,16 +638,50 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # stopped and returns 2, so a hung backend read can never hold its caller - or
 # the lease-command lock that caller may hold - and the steer stays durably
 # recorded for the watcher's re-ring ladder.
+# On return 2 the caller's FM_TASK_INBOX_RING_REASON names why, in one line:
+# `ring budget of <n>s exceeded`, `submit failed: <backend stderr>`, `send
+# failed[: <backend stderr>]` (the backend's own send-failed verdict), `Enter
+# failed[: <stderr>]`, or `doorbell line refused for an unprintable inbox
+# name`; it is empty on every other return. The ring itself runs in a child
+# process, so the reason travels back through a temporary file.
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
-  local budget=${FM_SEND_RING_BUDGET:-20} rc=0
+  local budget=${FM_SEND_RING_BUDGET:-20} rc=0 _FM_TASK_INBOX_RING_REASON_FILE=''
+  FM_TASK_INBOX_RING_REASON=''
   case "$budget" in '' | *[!0-9]* | 0) budget=20 ;; esac
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed_fn >/dev/null 2>&1 \
     || . "$_FM_TASK_INBOX_LIB_DIR/fm-timeout-lib.sh"
+  _FM_TASK_INBOX_RING_REASON_FILE=$(command -p mktemp "${TMPDIR:-/tmp}/fm-ring-reason.XXXXXX" 2>/dev/null) \
+    || _FM_TASK_INBOX_RING_REASON_FILE=''
   fm_run_timed_fn "$budget" _fm_task_inbox_ring_once "$@" || rc=$?
-  [ "$rc" -ne 124 ] || rc=2
+  if [ "$rc" -eq 124 ]; then
+    rc=2
+    FM_TASK_INBOX_RING_REASON="ring budget of ${budget}s exceeded"
+  elif [ "$rc" -eq 2 ] && [ -n "$_FM_TASK_INBOX_RING_REASON_FILE" ]; then
+    { IFS= read -r FM_TASK_INBOX_RING_REASON < "$_FM_TASK_INBOX_RING_REASON_FILE"; } 2>/dev/null \
+      || FM_TASK_INBOX_RING_REASON=''
+  fi
+  [ "$rc" -ne 2 ] || [ -n "$FM_TASK_INBOX_RING_REASON" ] \
+    || FM_TASK_INBOX_RING_REASON='reason not recorded'
+  [ -z "$_FM_TASK_INBOX_RING_REASON_FILE" ] \
+    || rm -f "$_FM_TASK_INBOX_RING_REASON_FILE" "$_FM_TASK_INBOX_RING_REASON_FILE.submit"
   _fm_task_inbox_note_ring "$3" "$rc"
   return "$rc"
+}
+
+# Record why a ring is about to return 2, as one line, for fm_task_inbox_ring
+# to hand its caller. <detail> is backend stderr; only its non-blank lines are
+# kept, joined by `; `. Best effort.
+_fm_task_inbox_ring_fail() {  # <reason> [detail]
+  local reason=$1 detail=${2:-} line joined=''
+  [ -n "${_FM_TASK_INBOX_RING_REASON_FILE:-}" ] || return 0
+  while IFS= read -r line; do
+    line=${line//$'\r'/}
+    [ -n "${line//[[:space:]]/}" ] || continue
+    joined=${joined:+$joined; }$line
+  done <<< "$detail"
+  [ -z "$joined" ] || reason="$reason: $joined"
+  { printf '%s\n' "$reason" > "$_FM_TASK_INBOX_RING_REASON_FILE"; } 2>/dev/null || true
 }
 
 # The draft guard for the home that owns <record-path>: strict or advisory.
@@ -708,20 +744,28 @@ _fm_task_inbox_note_composer() {  # <record-path> <verdict>
 # exactly the owned copies (a human typing meanwhile breaks the proof and
 # gets no second Enter).
 _fm_task_inbox_submit_held_doorbell() {  # <backend> <target> <line> <label> <record-path>
+  local err
   _fm_task_inbox_note_codex_turn_start "$5"
-  fm_backend_send_key "$1" "$2" Enter "$4" >/dev/null 2>&1 || return 2
+  if ! err=$(fm_backend_send_key "$1" "$2" Enter "$4" 2>&1 >/dev/null); then
+    _fm_task_inbox_ring_fail "Enter failed" "$err"
+    return 2
+  fi
   sleep 0.3
   fm_task_inbox_composer_holds "$1" "$2" "$3" "$4" || return 0
-  fm_backend_send_key "$1" "$2" Enter "$4" >/dev/null 2>&1 || return 2
+  if ! err=$(fm_backend_send_key "$1" "$2" Enter "$4" 2>&1 >/dev/null); then
+    _fm_task_inbox_ring_fail "Enter failed" "$err"
+    return 2
+  fi
   return 0
 }
 
 _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label]
-  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict
+  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict err_file err=''
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
   if ! line=$(fm_task_inbox_doorbell_line "$rec"); then
+    _fm_task_inbox_ring_fail "doorbell line refused for an unprintable inbox name"
     return 2
   fi
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
@@ -761,12 +805,23 @@ _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label
   # shell only a suffix; the `: ` prefix protects complete lines only. Do not
   # add process-bound atomic delivery here unless an incident reopens this.
   _fm_task_inbox_note_codex_turn_start "$rec"
-  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>/dev/null); then
+  # The submit's stderr is kept only to name a failure. It goes to a sibling
+  # of the reason file, which fm_task_inbox_ring removes even when its budget
+  # stops this child mid-submit.
+  err_file=/dev/null
+  [ -z "${_FM_TASK_INBOX_RING_REASON_FILE:-}" ] || err_file="$_FM_TASK_INBOX_RING_REASON_FILE.submit"
+  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>"$err_file"); then
+    [ "$err_file" = /dev/null ] || err=$(cat "$err_file" 2>/dev/null)
+    _fm_task_inbox_ring_fail "submit failed" "$err"
     return 2
   fi
   # The verdict is read only to report a failed keystroke; every other value
   # (empty, pending, unknown, ...) is deliberately ignored, never proof.
-  [ "$verdict" != send-failed ] || return 2
+  if [ "$verdict" = send-failed ]; then
+    [ "$err_file" = /dev/null ] || err=$(cat "$err_file" 2>/dev/null)
+    _fm_task_inbox_ring_fail "send failed" "$err"
+    return 2
+  fi
   return 0
 }
 
@@ -898,7 +953,10 @@ fm_task_inbox_records_in() {  # <inbox-dir>
   local f n
   for f in "$1"/*.msg; do
     [ -e "$f" ] || continue
-    n=$(fm_task_inbox_seq_of "${f##*/}") || continue
+    n=${f##*/}
+    n=${n%.msg}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    n=$((10#$n))
     printf '%s\t%s\n' "$n" "${f##*/}"
   done | sort -n | cut -f2
 }

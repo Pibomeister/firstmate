@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>] [--ak-grant <file>]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>] [--ak-grant <file>]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -318,6 +318,11 @@
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A relaunch and a --secondmate spawn are never counted against
 #   capacity.
+#   Lane preflight: a fresh ship or scout of a project declared in
+#   config/lane-preflight runs bin/fm-lane-preflight-lib.sh before any launch
+#   brief, endpoint, task record, or backlog move; --ak-grant <file> names the
+#   supervisor-issued agent-kit grant for the copy it reserved. That library
+#   owns the checks, the reservation, its adoption, the hold, and exit codes.
 #   Disk alarm: before any lock, brief, endpoint, worktree, record, or backlog
 #   move, a fresh ship or scout runs bin/fm-disk-alarm.sh --gate crew. The human
 #   line stays on stderr and the machine line is discarded. A refusal exits 1
@@ -483,11 +488,9 @@
 #   Spawn refuses an unsafe pre-existing task temp root or launch namespace, and
 #   task teardown removes only the current home's launch namespace.
 # Agent-kit lifecycle policy:
-#   Every launch (ship, scout, secondmate, raw command, and relaunch, on every
-#   backend) exports AK_LIFECYCLE_POLICY=unattended,
-#   AK_LIFECYCLE_SUPERVISOR=firstmate and AK_LIFECYCLE_SUPERVISOR_DECLARATION,
-#   so agent-kit lifecycle skills run under agent-kit's unattended policy with
-#   Firstmate named and declared as the run supervisor.
+#   docs/configuration.md "Agent-kit lifecycle policy" owns worker policy
+#   selection, including grant-backed lanes; bin/fm-lane-preflight-lib.sh owns
+#   lane admission.
 #   The declaration is the absolute real path of the byte-stable JSON file
 #   bin/fm-ak-supervisor-lib.sh provisions outside every git repository on this
 #   host before each launch (that library owns its shape, location and
@@ -500,8 +503,8 @@
 #   companion unattended opt-in change; an older agent-kit, for example 0.1.96,
 #   ignores AK_LIFECYCLE_SUPERVISOR and its declaration, so only
 #   AK_LIFECYCLE_POLICY takes effect.
-#   The values are fixed: an inherited value in this spawn's environment or in
-#   the destination pane, empty or different, never replaces them. T3 Code
+#   Firstmate selects the values: an inherited value in this spawn's environment
+#   or in the destination pane, empty or different, never replaces them. T3 Code
 #   carries the same values in its per-directory harness config, and
 #   bin/fm-codex-launch.sh forces all three into Codex tool shells. A raw command
 #   is routed through that launcher, arguments kept, only when the whole
@@ -864,6 +867,14 @@
 # success line and state/<id>.meta omit them.
 # Every fresh spawn or relaunch records a new spawn_gen= incarnation token so durable
 # consumers can distinguish a replacement worker that reuses the same task id.
+# When config/board has the exact line dispatch-record=on, a successful spawn
+# writes one dispatch record on the shared board (`bin/fm-dispatch-record.sh`)
+# whose id is that spawn_gen; a relaunch supersedes the previous live attempt.
+# Each board call is bounded inside that CLI; a post that lands and a later
+# edit that times out is a partial write, not a missing one. Absent that key,
+# or any other value, spawn is unchanged and does not read the board profile.
+# A configured board that cannot be written is reported and never guessed;
+# launch still succeeds.
 # When the home session's frozen trace-context decision is enabled (see
 # docs/configuration.md and bin/fm-trace-context-lib.sh), the meta also records
 # one W3C traceparent= carrier, the same value injected into the pane as
@@ -1117,6 +1128,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
 # shellcheck source=bin/fm-ak-supervisor-lib.sh
 . "$SCRIPT_DIR/fm-ak-supervisor-lib.sh"
+# shellcheck source=bin/fm-lane-preflight-lib.sh
+. "$SCRIPT_DIR/fm-lane-preflight-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -1147,6 +1160,8 @@ BASE_BRANCH=
 BASE_BRANCH_SET=0
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
+AK_GRANT_ARG=
+AK_GRANT_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
@@ -1240,6 +1255,10 @@ for a in "$@"; do
       UPSTREAM_CONSENT=$a
       UPSTREAM_CONSENT_SET=1
       ;;
+    ak-grant)
+      AK_GRANT_ARG=$a
+      AK_GRANT_SET=1
+      ;;
     traceparent)
       TRACEPARENT_ARG=$a
       TRACEPARENT_SET=1
@@ -1326,6 +1345,11 @@ for a in "$@"; do
     FROM_BRANCH_SET=1
     ;;
   --upstream-consent) want_value="upstream-consent" ;;
+  --ak-grant) want_value="ak-grant" ;;
+  --ak-grant=*)
+    AK_GRANT_ARG=${a#--ak-grant=}
+    AK_GRANT_SET=1
+    ;;
   --upstream-consent=*)
     UPSTREAM_CONSENT=${a#--upstream-consent=}
     UPSTREAM_CONSENT_SET=1
@@ -1395,6 +1419,10 @@ fi
 }
 [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || [ -n "$UPSTREAM_CONSENT" ] || {
   echo "error: --upstream-consent requires a non-empty <host>/<owner>/<repo> value" >&2
+  exit 1
+}
+[ "$AK_GRANT_SET" -eq 0 ] || [ -n "$AK_GRANT_ARG" ] || {
+  echo "error: --ak-grant requires a grant file path" >&2
   exit 1
 }
 [ "$TRACEPARENT_SET" -eq 0 ] || [ -n "$TRACEPARENT_ARG" ] || {
@@ -1944,6 +1972,16 @@ SPAWN_LANE_ADMISSION_LOCK=
 SPAWN_LANE_ADMISSION_LOCK_HELD=0
 SPAWN_SLOT_CLAIMED=0
 SPAWN_SLOT_RESERVED=0
+# Set when the launch adopts the copy the lane preflight reserved
+# (bin/fm-lane-preflight-lib.sh): an abort before the task record exists then
+# keeps that copy's lease, claim and reservation, because the supervisor's grant
+# names that exact copy.
+SPAWN_LANE_ADOPTED=0
+LANE_RESERVED_WT=
+LANE_GRANT=
+LANE_GATE=
+LANE_GATE_SHA256=
+LANE_ADAPTER=
 SPAWN_FRESH_ENDPOINT_OPENED=0
 SPAWN_FRESH_WIRING_PENDING=0
 SPAWN_TASK_TMP_CREATED=0
@@ -2287,7 +2325,8 @@ spawn_abort_cleanup() {
   # atomic replacement rather than racing it. A polytoken spawn instead retakes
   # that lock once for a later failure whose record was rolled back. The
   # release itself never removes another task's claim.
-  if { [ "$SPAWN_SLOT_CLAIMED" = 1 ] || [ "$SPAWN_SLOT_RESERVED" = 1 ]; } && [ -n "${WT:-}" ] &&
+  if [ "$SPAWN_LANE_ADOPTED" != 1 ] &&
+    { [ "$SPAWN_SLOT_CLAIMED" = 1 ] || [ "$SPAWN_SLOT_RESERVED" = 1 ]; } && [ -n "${WT:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ] &&
     fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
     SPAWN_SLOT_CLAIMED=0
@@ -2456,6 +2495,7 @@ if [ "$RELAUNCH" -eq 1 ] && [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart"
 fi
 if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in */*) false ;; *) true ;; esac then
   [ -z "$LEDGER_CLAIM" ] || { echo 'error: --claim requires a single task' >&2; exit 1; }
+  [ "$AK_GRANT_SET" -eq 0 ] || { echo 'error: --ak-grant names one lane'"'"'s grant and requires a single task' >&2; exit 1; }
   if [ "$KIND" != secondmate ] && [ -z "$HARNESS_ARG" ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
@@ -4922,11 +4962,9 @@ if [ "$KIND" = secondmate ]; then
   # Local-HEAD sync: before launch, fast-forward this secondmate's worktree to the
   # PRIMARY checkout's current default-branch commit, so a freshly spawned or
   # recovery-respawned secondmate always runs the primary's version (AGENTS.md
-  # spawn section). Purely local - no fetch: the home is a worktree of this same
-# repo and already holds the commit. The same guarded path can reconcile a clean
-# divergence already present at the target; a dirty, uniquely diverged, or
-# wrong-branch home is left untouched and launches as-is. The agent re-reads
-  # AGENTS.md fresh on launch, so no nudge is needed here.
+  # spawn section). bin/fm-ff-lib.sh owns the local sync and object-import guards
+  # for linked worktrees and standalone clones. A skipped home launches as-is.
+  # The agent re-reads AGENTS.md fresh on launch, so no nudge is needed here.
   # On a remote host this spawn is the host-local leg of a launch whose parent has
   # already synced the home to ITS primary commit, and $FM_ROOT here is only that
   # host's own Firstmate copy; syncing again would target the wrong checkout, so
@@ -5073,6 +5111,50 @@ fi
 # secondmates included. Refuse a new child before any endpoint exists when that
 # total is already at a stop.
 "$SCRIPT_DIR/fm-task-budget.sh" prelaunch "$FM_HOME" || exit 1
+# Lane preflight: bin/fm-lane-preflight-lib.sh owns the contract and exit codes.
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
+  lane_rc=0
+  printf -v lane_spawn_command 'FM_HOME=%q FM_STATE_OVERRIDE=%q FM_DATA_OVERRIDE=%q FM_CONFIG_OVERRIDE=%q bash %q' \
+    "$FM_HOME" "$STATE" "$DATA" "$CONFIG" "$SCRIPT_DIR/fm-spawn.sh"
+  lane_skip_grant_arg=0
+  for lane_spawn_arg in "$@"; do
+    if [ "$lane_skip_grant_arg" = 1 ]; then
+      lane_skip_grant_arg=0
+      continue
+    fi
+    case "$lane_spawn_arg" in
+      --ak-grant) lane_skip_grant_arg=1; continue ;;
+      --ak-grant=*) continue ;;
+    esac
+    printf -v lane_spawn_arg ' %q' "$lane_spawn_arg"
+    lane_spawn_command="$lane_spawn_command$lane_spawn_arg"
+  done
+  fm_lane_preflight "$ID" "$PROJ_ABS" "$KIND" "$BACKEND" "$AK_GRANT_ARG" \
+    "$FM_HOME" "$CONFIG" "$STATE" "$DATA" "$MODE" "$lane_spawn_command" || lane_rc=$?
+  case "$lane_rc" in
+    0)
+      LANE_RESERVED_WT=$FM_LANE_RESERVED_WT
+      LANE_GRANT=$FM_LANE_GRANT
+      if [ -n "$LANE_GRANT" ]; then
+        LANE_GATE=$FM_LANE_GATE
+        LANE_GATE_SHA256=$FM_LANE_GATE_SHA256
+        LANE_ADAPTER=$FM_LANE_ADAPTER
+      fi
+      ;;
+    4) exit 4 ;;
+    5)
+      echo "error: this home's backlog item $ID is not dispatchable in state $FM_BACKLOG_ROW_STATE; refusing before creating its endpoint or local copy" >&2
+      exit 1
+      ;;
+    *)
+      echo "error: spawn refused: the lane preflight could not run (reason above); fix it so the captain's lane requirements are known and checkable (docs/configuration.md \"Lane preflight\")" >&2
+      exit 1
+      ;;
+  esac
+elif [ "$AK_GRANT_SET" -eq 1 ]; then
+  echo "error: --ak-grant applies only to a fresh ship or scout spawn" >&2
+  exit 1
+fi
 spawn_claim_transition() {
   [ "$KIND" != secondmate ] || return 0
   if [ "$RELAUNCH" -eq 1 ]; then
@@ -5269,6 +5351,11 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   fi
   if [ "$RELAUNCH" -eq 1 ]; then
     BASE_BRANCH=$(fm_meta_get "$RELAUNCH_META" base_branch)
+    # A lane admitted on a supervisor-issued grant keeps running under it.
+    LANE_GRANT=$(fm_meta_get "$RELAUNCH_META" ak_grant)
+    LANE_GATE=$(fm_meta_get "$RELAUNCH_META" ak_gate)
+    LANE_GATE_SHA256=$(fm_meta_get "$RELAUNCH_META" ak_gate_sha256)
+    LANE_ADAPTER=$(fm_meta_get "$RELAUNCH_META" ak_adapter)
   elif [ "$BASE_BRANCH_SET" -eq 1 ]; then
     [ -n "$BASE_BRANCH" ] || {
       echo "error: --base-branch requires a branch name" >&2
@@ -5324,6 +5411,9 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       fi &&
       if [ -n "$RELAUNCH_DIRTY" ]; then
         relaunch_dirty_section
+      fi &&
+      if [ -n "$LANE_GRANT" ]; then
+        printf '\n# Agent-kit grant\nThis lane runs under the supervisor-issued agent-kit bypass grant %s for task %s; pass both to every lifecycle gate check and record as its grant file and task id. The lane starts with AK_LIFECYCLE_POLICY empty, so the grant, not the unattended policy, is its authority. The grant was checked by the pinned agent-kit gate %s (sha256 %s, adapter %s).\n' "$LANE_GRANT" "$ID" "$LANE_GATE" "$LANE_GATE_SHA256" "$LANE_ADAPTER"
       fi
   } >"$BRIEF_TMP" || {
     rm -f -- "$BRIEF_TMP"
@@ -6746,7 +6836,7 @@ kimi_ready_refusal() { # <missing-lines> <last-pane> <last-poll> <polls> <max> <
 kimi_wait_for_ready() {
   local pane capture_rc i=0 max=${FM_KIMI_READY_POLLS:-60} interval=${FM_KIMI_POLL_INTERVAL:-0.5}
   local trust_enters=0 trust_seen=0 trust_still_visible=0 trust_markers_pending=0
-  local ready_captures=0 last_pane='' last_poll=0 missing
+  local ready_captures=0 last_pane='' last_poll=0 missing trust_title=''
   local ready_signal="verified ready signal: the 'Welcome to Kimi Code!' banner or an empty composer on two consecutive captures free of trust dialog text"
   KIMI_READY_FAILURE_DETAIL='kimi did not show a verified ready signal before brief delivery'
   while [ "$i" -lt "$max" ]; do
@@ -6783,8 +6873,7 @@ kimi_wait_for_ready() {
       trust_still_visible=1
       trust_markers_pending=0
       ready_captures=0
-      trust_affirmative=$KIMI_TRUST_AFFIRMATIVE
-      trust_negative=$KIMI_TRUST_NEGATIVE
+      trust_title=$KIMI_TRUST_TITLE
       # Kimi swallows keypresses during its startup window - the same hazard
       # FM_KIMI_SUBMIT_RETRIES covers for the brief pointer - so the
       # affirmative selection is re-sent on every poll the complete dialog is
@@ -6820,23 +6909,49 @@ kimi_wait_for_ready() {
   done
   missing=$ready_signal
   if [ "$trust_still_visible" -eq 1 ]; then
-    KIMI_READY_FAILURE_DETAIL="kimi trust dialog did not clear after submitting the affirmative selection on $trust_enters poll(s); saw 'Trust this folder?', the navigation hint, a selected affirmative option, and a negative option"
+    KIMI_READY_FAILURE_DETAIL="kimi trust dialog did not clear after submitting the affirmative selection on $trust_enters poll(s); saw '$trust_title', the navigation hint, a selected affirmative option, and a negative option"
     missing="trust dialog dismissal after $trust_enters Enter key(s)"
   elif [ "$trust_seen" -eq 1 ]; then
-    KIMI_READY_FAILURE_DETAIL="kimi trust dialog was answered but the pane never advanced to a verified ready signal; saw 'Trust this folder?', the navigation hint, a selected affirmative option, and a negative option"
+    KIMI_READY_FAILURE_DETAIL="kimi trust dialog was answered but the pane never advanced to a verified ready signal; saw '$trust_title', the navigation hint, a selected affirmative option, and a negative option"
   elif [ "$trust_markers_pending" -eq 1 ]; then
     missing=$(kimi_trust_dialog_missing "$last_pane")
+    missing=${missing:-matching title, navigation hint, and options in a single dialog}
     KIMI_READY_FAILURE_DETAIL="kimi did not show a verified ready signal before brief delivery; trust dialog text stayed on screen without the complete dialog (missing: ${missing//$'\n'/; }), so the pane was never safe to answer or to treat as ready"
   fi
   kimi_ready_refusal "$missing" "$last_pane" "$last_poll" "$i" "$max" "$trust_enters"
   return 1
 }
 
+# Kimi echoes a submitted message as a transcript row opening with its user
+# glyph: `✨` (U+2728) before 2.8 and `❯` (U+276F) on 2.8.1. `✦` (U+2726),
+# which 2.8 draws on its notices, is accepted as well; it is safe because a
+# notice row never continues with the pointer text. The context cell
+# stays at 0% until the whole turn ends, so on 2.8 the echo is the only
+# signal inside the delivery window. A pane whose agent exited to a shell
+# with a `❯` prompt shows the pointer the same way, and the shared classifier
+# reads that prompt as an empty composer, so the echo counts only above a row
+# that is Kimi's own anchored context cell (FM_COMPOSER_KIMI_CONTEXT_RE_DEFAULT
+# in bin/fm-composer-lib.sh), which a dead shell never draws below it.
+kimi_pane_echoes_pointer() { # <plain-pane-capture>
+  local line echoed=0 echo_re ctx_re=${FM_COMPOSER_KIMI_CONTEXT_RE:-${FM_COMPOSER_KIMI_CONTEXT_RE_DEFAULT:-}}
+  echo_re='^[[:space:]]*(✨|✦|❯)[[:space:]]+Read the brief at'
+  [ -n "$ctx_re" ] || return 1
+  while IFS= read -r line; do
+    if [[ $line =~ $echo_re ]]; then
+      echoed=1
+    elif [ "$echoed" -eq 1 ] && [[ $line =~ $ctx_re ]]; then
+      return 0
+    fi
+  done <<EOF
+$1
+EOF
+  return 1
+}
+
 kimi_delivery_is_confirmed() { # <plain-pane-capture>
   local pane=$1
   kimi_composer_is_empty || return 1
-  if { printf '%s\n' "$pane" | grep -Fq '✨' &&
-    printf '%s\n' "$pane" | grep -Fq 'Read the brief at'; } ||
+  if kimi_pane_echoes_pointer "$pane" ||
     printf '%s\n' "$pane" |
     grep -qiE 'context:[[:space:]]*(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*([.][0-9]+)?)[[:space:]]*%'; then
     return 0
@@ -6846,11 +6961,17 @@ kimi_delivery_is_confirmed() { # <plain-pane-capture>
 
 kimi_wait_for_delivery() {
   local pane i=0 max=${FM_KIMI_DELIVERY_POLLS:-40} interval=${FM_KIMI_POLL_INTERVAL:-0.5}
-  while [ "$i" -lt "$max" ]; do
+  # Capture and composer classification spend the same 20-second acceptance
+  # window as polling sleeps. A slow backend must never confirm late evidence.
+  local deadline=$((SECONDS + 20))
+  while [ "$i" -lt "$max" ] && [ "$SECONDS" -lt "$deadline" ]; do
     pane=$(kimi_capture)
-    kimi_delivery_is_confirmed "$pane" && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    if kimi_delivery_is_confirmed "$pane" && [ "$SECONDS" -lt "$deadline" ]; then
+      return 0
+    fi
     i=$((i + 1))
-    [ "$i" -ge "$max" ] || sleep "$interval"
+    [ "$i" -ge "$max" ] || [ "$SECONDS" -ge "$deadline" ] || sleep "$interval"
   done
   return 1
 }
@@ -7187,9 +7308,16 @@ droid_trust_dialog_is_affirmative() { # <plain-pane-capture>
   printf '%s\n' "$1" | grep -Eq '^[[:space:]]*>[[:space:]]*1[.] Trust this folder[[:space:]]*$'
 }
 
+# Each viewport read defaults to 12s on Orca and 5s otherwise.
+# FM_DROID_CAPTURE_TIMEOUT overrides this with a decimal integer starting at 1-9;
+# unset, empty, zero-prefixed, or non-digit values use the backend default.
 droid_capture_visible() {
-  local bound=${FM_DROID_CAPTURE_TIMEOUT:-5}
-  case "$bound" in ''|*[!0-9]*|0*) bound=5 ;; esac
+  local default_bound=5 bound
+  # Orca's --screen read can fall back to an up-to-8s provider visible snapshot
+  # wait before it renders a fresh frame, so its default bound covers that.
+  [ "$BACKEND" != orca ] || default_bound=12
+  bound=${FM_DROID_CAPTURE_TIMEOUT:-$default_bound}
+  case "$bound" in ''|*[!0-9]*|0*) bound=$default_bound ;; esac
   (
     export FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME FM_STATE_OVERRIDE="$STATE_REAL" FM_CONFIG_OVERRIDE="$CONFIG"
     export FM_DROID_TRUST_PROBE_DIR
@@ -7494,7 +7622,12 @@ elif [ "$RELAUNCH" -eq 1 ]; then
   [ "$KIND" = secondmate ] || validate_spawn_worktree "relaunch" "$T"
 elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   # A t3code slot was leased and validated in its target branch above.
-  if [ "$HARNESS" = agy ]; then
+  if [ -n "$LANE_RESERVED_WT" ]; then
+    # The lane preflight already leased, claimed and verified this copy, and
+    # the supervisor's grant names it; adopt it instead of acquiring another.
+    WT=$LANE_RESERVED_WT
+    SPAWN_LANE_ADOPTED=1
+  elif [ "$HARNESS" = agy ]; then
     WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
       echo "error: could not acquire a durable Treehouse worktree for task $ID; refusing to launch" >&2
       exit 1
@@ -7873,13 +8006,16 @@ esac
 # names it, so the Claude --settings env, the launch exports and the T3 Code env
 # block all carry the same value (docs/configuration.md "Agent-kit lifecycle
 # policy"). Claude applies a settings env value over the process environment,
-# so its per-launch settings pin the declaration too, empty when it could not
-# be provisioned, and no saved Claude env value can restore a stale path.
+# so its per-launch settings pin both AK_LIFECYCLE_POLICY (empty on grant-backed
+# lanes, unattended otherwise) and the declaration (empty when it could not be
+# provisioned), so no saved Claude env value can restore a stale policy or path.
 if ! AK_SUPERVISOR_DECLARATION=$(fm_ak_supervisor_declaration_ensure); then
   AK_SUPERVISOR_DECLARATION=
   echo "warning: launching $ID without AK_LIFECYCLE_SUPERVISOR_DECLARATION (reason above), so agent-kit will refuse its unattended lifecycle runs" >&2
 fi
-CLAUDE_AK_ENV_JSON="\"env\":{\"AK_LIFECYCLE_SUPERVISOR_DECLARATION\":\"$(json_escape "$AK_SUPERVISOR_DECLARATION")\"}"
+CLAUDE_AK_POLICY=unattended
+[ -z "$LANE_GRANT" ] || CLAUDE_AK_POLICY=
+CLAUDE_AK_ENV_JSON="\"env\":{\"AK_LIFECYCLE_POLICY\":\"$(json_escape "$CLAUDE_AK_POLICY")\",\"AK_LIFECYCLE_SUPERVISOR_DECLARATION\":\"$(json_escape "$AK_SUPERVISOR_DECLARATION")\"}"
 # Arm the semantic busy-state contract (bin/fm-busy-lib.sh) for every
 # adapter with a verified semantic source, including a --secondmate launch.
 # The parent watcher reads this home's record; skipping the arm left a
@@ -8014,7 +8150,25 @@ BUSY_GEN=
       j_stop=$(json_escape "${stop_turnend}$busy_cmd_prefix idle $busy_suffix --event stop 2>/dev/null || true")
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
-    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}$stopfail_extra]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    # Permission prompt route (bin/fm-permission-route.sh owns the contract):
+    # a ship or scout worker also gets the PermissionRequest hook that
+    # refuses or holds a prompt, and the hooks that close an open hold: every
+    # finished tool call, checked only while a hold is open, and session end.
+    # A secondmate gets none, because its home holds the captain's own rules.
+    # The route runs from this home's code root, never from the worktree, so
+    # a worker cannot edit the route that judges it.
+    route_entries=
+    route_sessionend=
+    if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+      route_cmd="$(shell_quote "$FM_ROOT/bin/fm-permission-route.sh")"
+      route_args="$(shell_quote "$STATE_REAL") $(shell_quote "$ID")"
+      j_route_request=$(json_escape "$route_cmd claude-request $route_args 2>/dev/null || true")
+      j_route_post=$(json_escape "[ ! -e $(shell_quote "$STATE_REAL/$ID.permission-held") ] || $route_cmd claude-settled $route_args tool-finished 2>/dev/null || true")
+      j_route_end=$(json_escape "$route_cmd claude-settled $route_args session-end 2>/dev/null || true")
+      route_entries="\"PermissionRequest\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_route_request\"}]}],\"PostToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_route_post\"}]}],\"PostToolUseFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_route_post\"}]}],"
+      route_sessionend=",{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_route_end\"}]}"
+    fi
+    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}${route_entries}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}$stopfail_extra]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}${route_sessionend}]}"
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off",'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then
@@ -8894,7 +9048,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= -v budget_owned="${SPAWN_BUDGET_RECORD:+1}" '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant ak_gate ak_gate_sha256 ak_adapter upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
       if (budget_owned) {
         split("budget_inclusive_hard budget_inclusive_stop budget_fresh_hard budget_fresh_stop budget_launch_at budget_worktree budget_log_root budget_launch_marker budget_launch_fingerprint budget_prior_inclusive budget_prior_fresh budget_started_at", budgets, " ")
@@ -8923,6 +9077,10 @@ preserve_relaunch_meta() {
   [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
+  [ -z "$LANE_GRANT" ] || echo "ak_grant=$LANE_GRANT"
+  [ -z "$LANE_GATE" ] || echo "ak_gate=$LANE_GATE"
+  [ -z "$LANE_GATE_SHA256" ] || echo "ak_gate_sha256=$LANE_GATE_SHA256"
+  [ -z "$LANE_ADAPTER" ] || echo "ak_adapter=$LANE_ADAPTER"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
@@ -9127,6 +9285,17 @@ if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
   # publication.
   SPAWN_TASK_SET_LOCK_HELD=0
   fm_lock_release "$SPAWN_TASK_SET_LOCK"
+fi
+if [ "$KIND" != secondmate ]; then
+  if [ "$RELAUNCH" -eq 0 ] && [ -f "$STATE/delegated/$ID.record" ] && [ ! -L "$STATE/delegated/$ID.record" ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" retire --task "$ID" >/dev/null || exit 1
+  fi
+  if [ ! -f "$STATE/delegated/$ID.record" ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" register \
+      --task "$ID" --deliverable report --artifact "$DATA/$ID/report.md" \
+      --heartbeat-secs 300 --silence-secs 7200 --supervisor firstmate >/dev/null || exit 1
+  fi
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" dispatch --task "$ID" >/dev/null || exit 1
 fi
 "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
 [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0 && ORCA_REBIND_ABORT_CLOSE=0
@@ -9503,18 +9672,22 @@ $LAUNCH
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   LAUNCH="export LAVISH_AXI_HOST=$(shell_quote "$LAVISH_AXI_HOST"); $LAUNCH"
 fi
-# Every launch carries the agent-kit unattended lifecycle opt-in, naming and
-# declaring Firstmate as the supervisor in place of a human
-# (docs/configuration.md "Agent-kit lifecycle policy"). The values are fixed:
-# an inherited value in this spawn's environment or the destination pane never
-# replaces them, so a secondmate's own spawns carry the same values. Export
-# statements survive a compound raw launch and the launch-env-allowlist
+# docs/configuration.md "Agent-kit lifecycle policy" owns policy selection.
+# Export statements survive a compound raw launch and the launch-env-allowlist
 # `env -i` wrapper. A declaration that cannot be provisioned is exported empty
 # rather than inherited or unset, so agent-kit refuses unattended runs instead
 # of reading a stale file, and a harness dotenv loader that fills only missing
 # names sees it as present and leaves it empty.
 LAUNCH="export AK_LIFECYCLE_SUPERVISOR_DECLARATION=$(shell_quote "$AK_SUPERVISOR_DECLARATION"); $LAUNCH"
-LAUNCH="export AK_LIFECYCLE_POLICY=unattended; export AK_LIFECYCLE_SUPERVISOR=firstmate; $LAUNCH"
+# A lane the preflight admitted on a supervisor-issued grant starts with the
+# policy exported empty instead (agent-kit reads empty as unset, and a dotenv
+# loader sees it present), because agent-kit refuses a bypass grant while any
+# policy is set (bin/fm-lane-preflight-lib.sh).
+if [ -n "$LANE_GRANT" ]; then
+  LAUNCH="export AK_LIFECYCLE_POLICY=; export AK_LIFECYCLE_SUPERVISOR=firstmate; $LAUNCH"
+else
+  LAUNCH="export AK_LIFECYCLE_POLICY=unattended; export AK_LIFECYCLE_SUPERVISOR=firstmate; $LAUNCH"
+fi
 # Every launch also exports the absolute path of this task's steering inbox, so
 # the constant doorbell line (bin/fm-task-inbox-lib.sh) can name
 # "$FM_TASK_INBOX" instead of a path that grows with the home's depth. Like the
@@ -9568,8 +9741,10 @@ if [ "$BACKEND" = t3code ]; then
   # (spawn_t3code_env_install). TRACEPARENT is delivered only once its meta
   # record exists, the same delivered-implies-recorded invariant the pane path
   # keeps by unsetting it when the record fails.
+  T3CODE_AK_POLICY=unattended
+  [ -z "$LANE_GRANT" ] || T3CODE_AK_POLICY=
   T3CODE_ENV=("GOTMPDIR=$TASK_TMP/gotmp" COMPACT_ADVISER_DISABLE=1 "FM_TASK_INBOX=$STATE_REAL/$ID.inbox"
-    AK_LIFECYCLE_POLICY=unattended AK_LIFECYCLE_SUPERVISOR=firstmate)
+    "AK_LIFECYCLE_POLICY=$T3CODE_AK_POLICY" AK_LIFECYCLE_SUPERVISOR=firstmate)
   # Always set, empty when provisioning failed: T3 never runs the LAUNCH
   # prefix that unsets it, so an omitted key would let a stale value from the
   # provider environment or preserved settings reach the worker.
@@ -9990,6 +10165,10 @@ trap - HUP INT TERM
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   exit "$SPAWN_BACKLOG_COMMIT_STATUS"
 fi
+# The committed record now owns the adopted copy, so the lane preflight's
+# reservation is spent; a rolled-back dispatch above kept it for the retry.
+[ "$SPAWN_LANE_ADOPTED" != 1 ] || rm -f -- "$STATE/$ID.lane-reserve" ||
+  echo "warning: could not remove the spent lane reservation state/$ID.lane-reserve" >&2
 if [ -n "$SPAWN_DEFERRED_SIGNAL" ]; then
   case "$SPAWN_DEFERRED_SIGNAL" in
   HUP) SPAWN_DEFERRED_SIGNAL_STATUS=129 ;;
@@ -10015,12 +10194,37 @@ if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
 fi
 
 spawn_claim_transition finish || exit 1
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
+  status_own_open_decisions "$STATE/$ID.status" | awk -F '\t' '$1 == "lane-preflight" { found = 1 } END { exit !found }'; then
+  printf 'resolved [key=lane-preflight] [at=%s]: task %s dispatched successfully\n' "$(date +%s)" "$ID" >> "$STATE/$ID.status"
+fi
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+# Shared board dispatch record (bin/fm-dispatch-record.sh). Opt-in with the
+# exact line dispatch-record=on in config/board; any other value or a missing
+# key changes nothing. A configured board that cannot be written is reported
+# and never guessed; launch still succeeds. Each board call is bounded inside
+# the CLI so a post-then-edit cannot be killed as "not written".
+# shellcheck source=bin/fm-board-lib.sh
+. "$SCRIPT_DIR/fm-board-lib.sh"
+if fm_board_dispatch_record_on; then
+  board_account=-
+  if [ -n "${WORKER_ACCOUNT_DECLARED:-}" ]; then
+    board_account=${WORKER_ACCOUNT_DECLARED##*/}
+    [ -n "$board_account" ] || board_account=-
+  fi
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE \
+    bash "$SCRIPT_DIR/fm-dispatch-record.sh" send \
+      --dispatch-id "$SPAWN_GEN" --task "$ID" --target worker \
+      --worker "$HARNESS" --model "${MODEL:-default}" \
+      --account "$board_account" \
+      --artifact "data/$ID/brief.md" >/dev/null \
+    || echo "error: dispatch record for $ID was not written on the board" >&2
+fi
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the

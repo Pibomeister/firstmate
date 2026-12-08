@@ -171,7 +171,99 @@ test_refusals() {
   pass "missing home, malformed input, and help"
 }
 
+write_body_msg() {  # <path> <utc-iso> <body>
+  mkdir -p "$(dirname "$1")"
+  printf 'schema=fm-task-inbox.v1\nat=%s\n--\n%s\n' "$2" "$3" >"$1"
+}
+
+merged_input() {  # <file> <number>...
+  local file=$1 n rows=''
+  shift
+  for n in "$@"; do
+    rows="$rows${rows:+,}{\"repo\": \"acme/widget\", \"number\": $n, \"created_at\": \"2026-11-24T05:00:00Z\", \"merged_at\": \"2026-11-24T08:00:00Z\", \"review_rounds\": null, \"interventions_before_green\": null, \"reached_green\": null}"
+  done
+  printf '{"merged": [%s], "open": []}\n' "$rows" >"$file"
+}
+
+test_kept_records_after_cleanup_are_read() {
+  local home=$TMP_ROOT/kept st entry task out=$TMP_ROOT/kept.json rc
+  st=$home/state
+  mkdir -p "$st"
+  # A cleaned-up task, kept by bin/fm-task-records.sh, then removed live.
+  printf 'kind=ship\npr=%s\n' "$URL1" >"$st/task-k.meta"
+  printf 'needs-decision [at=1795500900] [key=x]: ask\ndone [at=1795502000]: PR %s checks green at abc\n' "$URL1" >"$st/task-k.status"
+  write_msg "$st/task-k.inbox/handled/001.msg" 2026-11-24T06:25:00Z
+  FM_STATE_OVERRIDE="$st" "$ROOT/bin/fm-task-records.sh" keep task-k || fail "keep failed"
+  rm -rf "$st/task-k.meta" "$st/task-k.status" "$st/task-k.inbox"
+  # An older kept entry of a reused id for the same pull request loses to the newest.
+  entry=$st/task-records/task-k.1000000000
+  mkdir -p "$entry"
+  printf 'kind=ship\npr=%s\n' "$URL1" >"$entry/task-k.meta"
+  printf 'done [at=1795502000]: PR %s checks green at old\n' "$URL1" >"$entry/task-k.status"
+  # Two different kept tasks naming one pull request are ambiguous.
+  for task in task-m task-n; do
+    entry=$st/task-records/$task.1795600000
+    mkdir -p "$entry"
+    printf 'done [at=1795502000]: PR %s checks green at x\n' "$URL2" >"$entry/$task.status"
+  done
+  merged_input "$TMP_ROOT/kept-input.json" 1 2
+  set +e
+  "$SCRIPT" --input "$TMP_ROOT/kept-input.json" --home "$home" >"$out" 2>"$TMP_ROOT/kept.err"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "a producer run over kept records: $(cat "$TMP_ROOT/kept.err")"
+  assert_equals "true" "$(row "$out" 1 reached_green)" "a kept record still shows the green line"
+  assert_equals "2" "$(row "$out" 1 interventions_before_green)" "the newest kept entry counts its decision and its steer"
+  assert_equals "null" "$(row "$out" 2 reached_green)" "kept records of two different tasks for one pull request stay unknown"
+  pass "records kept after cleanup are read, newest entry first, and ambiguity stays unknown"
+}
+
+test_green_done_line_resolves_a_task_without_pr_meta() {
+  local home=$TMP_ROOT/nopr st out=$TMP_ROOT/nopr.json rc
+  st=$home/state
+  mkdir -p "$st"
+  printf 'kind=ship\n' >"$st/task-p.meta"
+  printf 'blocked [at=1795500900]: stuck\ndone [at=1795502000]: PR %s checks green at abc\n' "$URL1" >"$st/task-p.status"
+  printf 'done [at=1795502000]: PR %s checks green at def\n' "$URL2" >"$st/task-q.status"
+  printf 'kind=ship\npr=%s\n' "$URL4" >"$st/task-r.meta"
+  printf 'done [at=1795502000]: PR %s checks green at ghi\n' "$URL3" >"$st/task-r.status"
+  merged_input "$TMP_ROOT/nopr-input.json" 1 2 3
+  set +e
+  "$SCRIPT" --input "$TMP_ROOT/nopr-input.json" --home "$home" >"$out" 2>"$TMP_ROOT/nopr.err"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "a producer run over tasks without pr="
+  assert_equals "1" "$(row "$out" 1 interventions_before_green)" "a meta without pr= resolves by the green done line"
+  assert_equals "0" "$(row "$out" 2 interventions_before_green)" "a status without any meta resolves by the green done line"
+  assert_equals "null" "$(row "$out" 3 reached_green)" "a meta whose pr= names another pull request does not match"
+  pass "a green done line resolves the task when its meta records no pull request"
+}
+
+test_completion_listener_deliveries_are_not_interventions() {
+  local home=$TMP_ROOT/listener st out=$TMP_ROOT/listener.json rc
+  st=$home/state
+  mkdir -p "$st"
+  printf 'kind=ship\npr=%s\n' "$URL1" >"$st/task-l.meta"
+  printf 'done [at=1795502000]: PR %s checks green at abc\n' "$URL1" >"$st/task-l.status"
+  write_body_msg "$st/task-l.inbox/handled/001.msg" 2026-11-24T06:25:00Z \
+    "No-mistakes advisory completion for task task-l is captured at /x (source s sequence 1)."
+  write_body_msg "$st/task-l.inbox/handled/002.msg" 2026-11-24T06:26:00Z \
+    "Please rebase; No-mistakes advisory completion is not how this starts."
+  write_body_msg "$st/task-l.inbox/handled/003.msg" 2026-11-24T06:27:00Z ""
+  merged_input "$TMP_ROOT/listener-input.json" 1
+  set +e
+  "$SCRIPT" --input "$TMP_ROOT/listener-input.json" --home "$home" >"$out" 2>"$TMP_ROOT/listener.err"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "a producer run over listener deliveries"
+  assert_equals "2" "$(row "$out" 1 interventions_before_green)" "only the listener delivery is excluded"
+  pass "the worker's own completion-listener deliveries are not interventions"
+}
+
 fm_test_run \
   test_fills_instrument_fields_from_home_and_run_records \
   test_without_run_records_the_forge_count_stays \
-  test_refusals
+  test_refusals \
+  test_kept_records_after_cleanup_are_read \
+  test_green_done_line_resolves_a_task_without_pr_meta \
+  test_completion_listener_deliveries_are_not_interventions
