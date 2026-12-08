@@ -374,7 +374,7 @@ family_for_basename_var() {
     fm-classify-decision-key.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|fm-context-reading.test.sh|\
     fm-cpu-helper.test.sh|fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
-    fm-agent-kit-pin.test.sh|fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-forge-detect.test.sh|fm-grok-harness.test.sh|\
+    fm-agent-kit-pin.test.sh|fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-forge-detect.test.sh|fm-formal-fleet-lock.test.sh|fm-grok-harness.test.sh|\
     fm-fork-free-helpers.test.sh|\
     fm-harness-precedence.test.sh|fm-install-herdr.test.sh|\
     fm-kimi-harness.test.sh|fm-devin-harness.test.sh|fm-commandcode-harness.test.sh|fm-cortex-harness.test.sh|fm-muse-harness.test.sh|fm-rovo-harness.test.sh|fm-agy-harness.test.sh|fm-droid-harness.test.sh|fm-omp-harness.test.sh|fm-polytoken-harness.test.sh|fm-herdr-lab.test.sh|fm-herdr-owned-xdg.test.sh|fm-lint.test.sh|\
@@ -933,6 +933,7 @@ tests/fm-fleet-snapshot-contribution-input.test.sh 508
 tests/fm-fleet-snapshot-view.test.sh 30073
 tests/fm-fleet-sync.test.sh 40304
 tests/fm-forge-detect.test.sh 271
+tests/fm-formal-fleet-lock.test.sh 1000
 tests/fm-fork-free-helpers.test.sh 920
 tests/fm-gate-refuse.test.sh 15587
 tests/fm-gemini-harness.test.sh 1167
@@ -2345,6 +2346,9 @@ families_for_changed_path() {
       ;;
     tests/*)
       printf '%s\n' "__unmapped__:$path"
+      ;;
+    tools/formal/*|docs/formal/*)
+      printf '%s\n' "__script__:fm-formal-fleet-lock.test.sh"
       ;;
     README.md|LICENSE|assets/*|docs/*|.gitignore)
       ;;
