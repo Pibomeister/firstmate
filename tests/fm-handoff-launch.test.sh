@@ -27,6 +27,16 @@ printf '#!/bin/sh
 exit 1
 ' > "$FAKEBIN/quota-axi"
 chmod +x "$FAKEBIN/quota-axi"
+# Hermetic tasks-axi stub for the empty lab backlog so bin/fm-reset-audit.sh
+# stages and records the handoff snapshot without requiring a host tasks-axi.
+cat > "$FAKEBIN/tasks-axi" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+  list) printf 'count: 0\ntasks: 0 tasks in this backlog\n' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$FAKEBIN/tasks-axi"
 # shellcheck disable=SC2090 # These are data values, never shell commands.
 export LAB ROOT
 export FM_HOME="$LAB" FM_STATE_OVERRIDE="$LAB/state" FM_CONFIG_OVERRIDE="$LAB/config"
