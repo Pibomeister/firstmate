@@ -182,6 +182,25 @@ printf 'bot = Test Bot\nbot_id = %s\nmode = all\nfields = title\n' "$BOT_ID" > "
 refused "missing host" "policy: host must be" "$MAIN" plan --bot "Test Bot" --policy "$TMP_ROOT/policy-nohost"
 refused "unknown subcommand" "Usage:" "$MAIN" publish --bot "Test Bot" --policy "$P_TWO"
 refused "bad --now" "--now must look like" "$MAIN" plan --bot "Test Bot" --policy "$P_TWO" --now yesterday
+GLOB_CWD="$TMP_ROOT/globcwd"; mkdir -p "$GLOB_CWD"
+: > "$GLOB_CWD/title"; : > "$GLOB_CWD/th.u-13"
+P_GLOB_F1=$(policy glob-f1 'mode = all
+fields = titl*')
+P_GLOB_F2=$(policy glob-f2 'mode = all
+fields = *')
+P_GLOB_I1=$(policy glob-i1 'mode = allowlist
+items = th.u-*
+fields = status')
+P_GLOB_I2=$(policy glob-i2 'mode = allowlist
+items = *
+fields = status')
+(
+  cd "$GLOB_CWD" || exit 1
+  refused "glob in fields (prefix)" "policy: unknown field name" "$MAIN" plan --bot "Test Bot" --policy "$P_GLOB_F1"
+  refused "glob in fields (star)" "policy: unknown field name" "$MAIN" plan --bot "Test Bot" --policy "$P_GLOB_F2"
+  refused "glob in items (uid)" "policy: an items entry has a malformed uid" "$MAIN" plan --bot "Test Bot" --policy "$P_GLOB_I1"
+  refused "glob in items (star)" "never a bare number or another host" "$MAIN" plan --bot "Test Bot" --policy "$P_GLOB_I2"
+) || exit 1
 pass "a missing, unreadable or malformed policy refuses before any Orca read"
 
 # --- AC-2: host and bot binding ---------------------------------------------------
@@ -393,6 +412,14 @@ ALLOW_ORCA=1 refused "item show returns another bot's item" "uid, number or owne
 ODD=$(variant odduid)
 list_page "[$ITEM13,$(jq -c '.uid = "u 21 status=done"' <<<"$ITEM21")]" null > "$ODD/list.first.json"
 ALLOW_ORCA=1 refused "a uid that could forge a label" "malformed item list" "$ODD" plan --bot "Test Bot" --policy "$P_FULL"
+BADNUM=$(variant badnumber)
+NEG_ITEM=$(jq -c '.number = -1' <<<"$ITEM21")
+show_page "$NEG_ITEM" "$EV_SHORT" null > "$BADNUM/show.-1.first.json"
+for badnum in -1 0 13.5 1e+25 '"13"'; do
+  list_page "[$ITEM13,$(jq -c --argjson n "$badnum" '.number = $n' <<<"$ITEM21")]" null > "$BADNUM/list.first.json"
+  ALLOW_ORCA=1 refused "malformed item number $badnum" "malformed item list" "$BADNUM" plan --bot "Test Bot" --policy "$P_FULL"
+  grep -q ' show ' "$ORCA_LOG" && fail "malformed item number $badnum reached orca bot item show"
+done
 BADVER=$(variant badversion)
 show_page "$(jq -c '.version = "REPORT-SECRET"' <<<"$ITEM21")" "$EV_SHORT" null > "$BADVER/show.21.first.json"
 ALLOW_ORCA=1 refused "a version that is not a number" "malformed item or event page" "$BADVER" plan --bot "Test Bot" --policy "$P_TWO"

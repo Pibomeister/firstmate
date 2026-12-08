@@ -78,6 +78,7 @@ trim() { local s=$1; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}
 ORCA_BIN=${FM_ORCA_BOARD_ORCA_BIN:-orca}
 FIELD_NAMES=' title status waiting_on wait_note done_means question options recommended '
 ID_RE='^[A-Za-z0-9][A-Za-z0-9-]{0,63}$'
+NUM_RE='^[1-9][0-9]{0,17}$'
 MAX_PAGES=1000
 
 [ "${1-}" = plan ] || usage
@@ -135,10 +136,11 @@ case "$p_bot" in *[[:cntrl:]]*) die "policy: bot must not contain control charac
 case "$seen" in *' fields '*) ;; *) die "policy: fields is required (it may be empty)" ;; esac
 [ "$p_bot" = "$bot" ] || die "policy: --bot does not match the bot this policy is bound to"
 
-csv_lines() {  # <comma list>: one trimmed entry per line
-  local IFS=, part
+csv_lines() (  # <comma list>: one trimmed entry per line (noglob)
+  set -f
+  IFS=,
   for part in $1; do part=$(trim "$part"); [ -z "$part" ] || printf '%s\n' "$part"; done
-}
+)
 fields=$(csv_lines "$p_fields")
 while IFS= read -r f; do
   [ -z "$f" ] && continue
@@ -213,7 +215,8 @@ while :; do
   jq -e --argjson p "$policy_json" '
     .result.botId == $p.bot_id and .result.botName == $p.bot and (.result.items | type) == "array"
     and (.result.items | all((.uid | type) == "string" and (.uid | test("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$"))
-      and (.number | type) == "number" and .number == (.number | floor)))' \
+      and (.number | type) == "number" and .number >= 1 and .number == (.number | floor)
+      and (.number | tostring | test("^[1-9][0-9]{0,17}$"))))' \
     "$TMP/page.json" >/dev/null 2>&1 \
     || die "Orca listed a different bot than the policy is bound to, or a malformed item list"
   jq -c '.result.items[]' "$TMP/page.json" >> "$TMP/items.ndjson" || die "an Orca list page could not be read"
@@ -237,6 +240,9 @@ stats=$(jq -cs --argjson p "$policy_json" '
 : > "$TMP/docs.ndjson"
 while read -r number uid; do
   [ -n "$number" ] || continue
+  # `orca bot item show` rejects `--` as an unknown flag; enforce positive digits
+  # here as well so $number can never be parsed as an option.
+  [[ "$number" =~ $NUM_RE ]] || die "Orca listed a malformed item number"
   : > "$TMP/events.ndjson"
   cursor=; pages=0; seen_cursors=$'\n'
   while :; do
