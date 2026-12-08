@@ -353,7 +353,7 @@ test_run_compact_records_context_epoch_and_starts_one_doorbell() {
   : > "$root/state/.wake-queue"
   printf '#!/usr/bin/env bash\n# foreign task check\nexit 0\n' > "$root/state/reset-audit.check.sh"
   chmod 700 "$root/state/reset-audit.check.sh"
-  FM_HOME="$root" "$ROOT/bin/fm-check-register.sh" reset-audit "$root/state/reset-audit.check.sh" >/dev/null
+  FM_HOME="$root" "$ROOT/bin/fm-check-register.sh" reset-audit >/dev/null
   run_hook_claude_payload "$root" \
     "{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}" >/dev/null
   [ "$(doorbell_runs "$root")" = 1 ] || fail "a foreign check named reset-audit must still start one doorbell"
