@@ -27,7 +27,7 @@
 # shellcheck source=bin/fm-env-scrub.sh
 . "$FM_BACKEND_LIB_DIR/fm-env-scrub.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
-command -v fm_run_timed >/dev/null 2>&1 || . "$FM_BACKEND_LIB_DIR/fm-timeout-lib.sh"
+command -v fm_run_timed_cmd >/dev/null 2>&1 || . "$FM_BACKEND_LIB_DIR/fm-timeout-lib.sh"
 
 # Run <cmd> under the remaining relaunch wait. A zero remaining bound is a
 # refusal, never `timeout 0`, which would disable the deadline.
@@ -35,7 +35,7 @@ fm_backend_tmux_run() {  # <deadline> <cmd...>
   local left=$(($1 - SECONDS))
   shift
   [ "$left" -gt 0 ] || return 1
-  fm_run_timed "$left" "$@"
+  fm_run_timed_cmd "$left" "$@"
 }
 
 # fm_backend_tmux_resolve_bare_selector: the live-window-listing fallback for a

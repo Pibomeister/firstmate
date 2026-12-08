@@ -289,6 +289,7 @@ printf 'ok - non-shell sibling does not stop the wrapper child walk\n'
 # Linux ps truncates comm to 15 characters, so the advertised wrapper name
 # never matches. The truncated form must still be a wrapper.
 (
+  # shellcheck disable=SC2329 # Invoked indirectly by fm_backend_tmux_interactive_shell.
   ps() {
     case "$*" in
       '-p 129 -o comm=') printf 'reattach-to-use\n' ;;
@@ -447,6 +448,7 @@ printf 'ok - ambiguous shell argv refuses instead of selecting a child\n'
 # ps flattens argv[0] too. A process name with spaces cannot establish the
 # identity of the pane's original shell.
 (
+  # shellcheck disable=SC2329 # Invoked indirectly by fm_backend_tmux_interactive_shell.
   ps() {
     case "$*" in
       '-p 123 -o comm=') printf 'zsh\n' ;;
