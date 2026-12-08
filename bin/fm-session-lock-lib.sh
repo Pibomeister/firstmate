@@ -684,13 +684,24 @@ fm_session_lock_anchor_instance_matches() {
   [ "$current" = "$recorded" ]
 }
 
+# Output globals describing how fm_session_lock_recorded_owner_live proved
+# ownership (empty when not live):
+#   FM_SESSION_LOCK_OWNER_PROOF         anchor|codex_daemon|codex_process_scan|win_pid
+#   FM_SESSION_LOCK_CODEX_THREAD_STATUS active|idle|systemError|notLoaded (when daemon queried)
+# shellcheck disable=SC2034 # Output globals, read by watchdog and lock callers.
+FM_SESSION_LOCK_OWNER_PROOF=
+# shellcheck disable=SC2034 # Output globals, read by watchdog and lock callers.
+FM_SESSION_LOCK_CODEX_THREAD_STATUS=
+
 fm_session_lock_endpoint_gone() {
   local state=$1 backend terminal worktree proof
+  [ -f "$state/.lock-session" ] && [ ! -L "$state/.lock-session" ] || return 1
   backend=$(sed -n 's/^backend=//p' "$state/.lock-session" 2>/dev/null)
   [ "$backend" = orca ] || return 1
-  terminal=$(sed -n 's/^terminal=//p' "$state/.lock-session")
-  worktree=$(sed -n 's/^worktree=//p' "$state/.lock-session")
-  [ -n "$terminal" ] && [ -n "$worktree" ] || return 1
+  terminal=$(sed -n 's/^terminal=//p' "$state/.lock-session" 2>/dev/null)
+  worktree=$(sed -n 's/^worktree=//p' "$state/.lock-session" 2>/dev/null)
+  case "$terminal" in ''|unknown|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
+  case "$worktree" in ''|*$'\n'*|*$'\r'*) return 1 ;; esac
   proof=$(
     if ! command -v fm_backend_orca_endpoint_absence_proof >/dev/null 2>&1; then
       # shellcheck source=/dev/null # Backend checked as its own canonical root.
@@ -701,23 +712,50 @@ fm_session_lock_endpoint_gone() {
   [ "${proof%%$'\t'*}" = gone ]
 }
 
-fm_session_lock_codex_thread_state() {
-  local state=$1 id=$2 pid recorded status
+# Query the recorded Codex app-server daemon for thread status of <id>
+# (defaults to the recorded session id in <state>/.lock-session).
+# Prints active|idle|systemError|notLoaded and returns 0 when the recorded
+# daemon instance answers authoritatively; returns 1 otherwise.
+fm_session_lock_codex_thread_status() {  # <state> [<session-id>]
+  local state=$1 id=${2:-} pid recorded status
+  [ -f "$state/.lock-session" ] && [ ! -L "$state/.lock-session" ] || return 1
+  [ -n "$id" ] || id=$(fm_session_lock_recorded_session_id "$state") || return 1
   pid=$(sed -n 's/^codex_daemon_pid=//p' "$state/.lock-session" 2>/dev/null)
   recorded=$(sed -n 's/^codex_daemon_start=//p' "$state/.lock-session" 2>/dev/null)
-  case "$pid" in ''|0|1|*[!0-9]*) return 2 ;; esac
-  [ -n "$recorded" ] || return 2
-  status=$(python3 "$FM_SESSION_PROCESS_READER" thread "$pid" "$id" "$recorded" 2>/dev/null) || return 2
+  case "$pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
+  case "$recorded" in ''|*$'\n'*|*$'\r'*) return 1 ;; esac
+  status=$(python3 "$FM_SESSION_PROCESS_READER" thread "$pid" "$id" "$recorded" 2>/dev/null) || return 1
+  case "$status" in
+    active|idle|systemError|notLoaded)
+      printf '%s\n' "$status"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+fm_session_lock_codex_thread_state() {
+  local state=$1 id=$2 pid status
+  # shellcheck disable=SC2034 # Output global, read by watchdog and lock callers.
+  FM_SESSION_LOCK_CODEX_THREAD_STATUS=
+  status=$(fm_session_lock_codex_thread_status "$state" "$id") || return 2
+  # shellcheck disable=SC2034 # Output global, read by watchdog and lock callers.
+  FM_SESSION_LOCK_CODEX_THREAD_STATUS=$status
+  pid=$(sed -n 's/^codex_daemon_pid=//p' "$state/.lock-session" 2>/dev/null)
   case "$status" in
     idle|systemError)
       fm_session_lock_endpoint_gone "$state" && return 1
       FM_CODEX_IDENTITY_OWNER_PID=$pid
       FM_SESSION_LOCK_OWNER_HARNESS=codex
+      # shellcheck disable=SC2034 # Output global, read by watchdog and lock callers.
+      FM_SESSION_LOCK_OWNER_PROOF=codex_daemon
       return 0
       ;;
     active)
       FM_CODEX_IDENTITY_OWNER_PID=$pid
       FM_SESSION_LOCK_OWNER_HARNESS=codex
+      # shellcheck disable=SC2034 # Output global, read by watchdog and lock callers.
+      FM_SESSION_LOCK_OWNER_PROOF=codex_daemon
       return 0
       ;;
     notLoaded) return 1 ;;
@@ -756,20 +794,28 @@ fm_session_lock_recorded_owner_live() {
   local state=$1 lock_pid recorded verdict
   FM_SESSION_LOCK_OWNER_HARNESS=
   FM_CODEX_IDENTITY_OWNER_PID=
+  # shellcheck disable=SC2034 # Output globals, read by watchdog and lock callers.
+  FM_SESSION_LOCK_OWNER_PROOF=
+  # shellcheck disable=SC2034 # Output globals, read by watchdog and lock callers.
+  FM_SESSION_LOCK_CODEX_THREAD_STATUS=
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   case "$lock_pid" in
     # A tagged Windows holder is outside this process table: it owns the lock
     # while the Windows process table still shows it as a verified harness.
     win:*)
       fm_session_pid_valid "$lock_pid" || return 1
-      fm_harness_pid_alive "$lock_pid"
-      return
+      fm_harness_pid_alive "$lock_pid" || return 1
+      # shellcheck disable=SC2034 # Output global, read by watchdog and lock callers.
+      FM_SESSION_LOCK_OWNER_PROOF=win_pid
+      return 0
       ;;
     ''|*[!0-9]*) return 1 ;;
   esac
   if fm_session_lock_anchor_instance_matches "$state" && fm_harness_pid_alive "$lock_pid"; then
     FM_CODEX_IDENTITY_OWNER_PID=$lock_pid
     [ "$FM_HARNESS_IS_CODEX" -ne 1 ] || FM_SESSION_LOCK_OWNER_HARNESS=codex
+    # shellcheck disable=SC2034 # Output global, read by watchdog and lock callers.
+    FM_SESSION_LOCK_OWNER_PROOF=anchor
     return 0
   fi
   recorded=$(fm_session_lock_recorded_session_id "$state") || return 1
@@ -781,6 +827,8 @@ fm_session_lock_recorded_owner_live() {
   esac
   fm_codex_session_identity_live "$recorded" || return 1
   FM_SESSION_LOCK_OWNER_HARNESS=codex
+  # shellcheck disable=SC2034 # Output global, read by watchdog and lock callers.
+  FM_SESSION_LOCK_OWNER_PROOF=codex_process_scan
 }
 
 # A verified recorded session id supplies a stable key across helper

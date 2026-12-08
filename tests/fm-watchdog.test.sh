@@ -9038,6 +9038,410 @@ watcher-stale-secs=120'
   pass "an idle home with an old watcher beat stays ok/fresh through the watchdog caller"
 }
 
+# Start a local Unix-socket WebSocket Codex app-server daemon fixture whose
+# argv matches bin/fm-session-process.py's daemon classifier on Linux and macOS.
+# Prints "<pid> <start> <sock> <states-json>" and appends pid to LOCK_PIDS.
+start_daemon_codex_fixture() {  # <dir> <initial-states-json>
+  local dir=$1 initial=$2 ddir sock states pid start i
+  ddir="$dir/daemon-fixture"
+  mkdir -p "$ddir"
+  sock="$TMP_ROOT/cd-${CASE_N}-${RANDOM}.sock"
+  states="$ddir/thread-states.json"
+  printf '%s\n' "$initial" > "$states"
+  cat > "$ddir/app-server" <<'PYTHON'
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import sys
+from pathlib import Path
+
+sock_path = sys.argv[2]
+states_path = Path(sys.argv[3])
+try:
+    os.unlink(sock_path)
+except FileNotFoundError:
+    pass
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(sock_path)
+listener.listen(16)
+while True:
+    conn, _ = listener.accept()
+    conn.settimeout(8)
+    stream = conn.makefile("rwb", buffering=0)
+    try:
+        headers = {}
+        stream.readline()
+        while True:
+            line = stream.readline().strip()
+            if not line:
+                break
+            k, v = line.split(b":", 1)
+            headers[k.lower()] = v.strip()
+        accept = base64.b64encode(hashlib.sha1(
+            headers[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        ).digest())
+        stream.write(
+            b"HTTP/1.1 101 Switching Protocols\r\n"
+            b"Upgrade: websocket\r\n"
+            b"Connection: Upgrade\r\n"
+            b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+        )
+        while True:
+            hdr = stream.read(2)
+            if len(hdr) < 2:
+                break
+            size = hdr[1] & 127
+            if size == 126:
+                size = struct.unpack("!H", stream.read(2))[0]
+            mask = stream.read(4)
+            data = stream.read(size)
+            req = json.loads(bytes(c ^ mask[i % 4] for i, c in enumerate(data)))
+            if "id" not in req:
+                continue
+            result = {}
+            if req["method"] == "thread/read":
+                tid = req["params"]["threadId"]
+                st = json.loads(states_path.read_text())
+                result = {"thread": {"id": tid, "status": {"type": st.get(tid, "notLoaded")}}}
+            encoded = json.dumps({"id": req["id"], "result": result}).encode()
+            prefix = bytes([129, len(encoded)]) if len(encoded) < 126 else bytes([129, 126]) + struct.pack("!H", len(encoded))
+            stream.write(prefix + encoded)
+    except (OSError, ValueError, KeyError):
+        pass
+    finally:
+        stream.close()
+        conn.close()
+PYTHON
+  (
+    cd "$ddir" || exit 1
+    exec python3 app-server --managed-daemon "$sock" "$states" >/dev/null 2>&1
+  ) &
+  pid=$!
+  LOCK_PIDS="$LOCK_PIDS $pid"
+  for i in $(seq 1 50); do
+    [ -S "$sock" ] && break
+    sleep 0.05
+  done
+  [ -S "$sock" ] || fail "daemon codex fixture socket did not bind: $sock"
+  start=$(python3 "$ROOT/bin/fm-session-process.py" start "$pid") \
+    || fail "daemon codex fixture start time could not be read"
+  printf '%s %s %s %s\n' "$pid" "$start" "$sock" "$states"
+}
+
+# Build a case-local PATH directory with fake orca and lsof for daemon-codex
+# Orca endpoint recovery tests.
+write_daemon_orca_shims() {  # <bin-dir> <home> <terminal> <live-pty-pid> [show-worktree] [close-mode]
+  local bindir=$1 home=$2 term=$3 pty_pid=$4 real_lsof
+  local show_wt=${5:-$home} close_mode=${6:-normal}
+  mkdir -p "$bindir"
+  real_lsof=$(command -v lsof)
+  cat > "$bindir/orca" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$home/orca-calls.log"
+case "\$1 \$2" in
+  "terminal read")
+    printf '{"ok":true,"result":{"terminal":{"tail":["Primary session","> "]}}}\n'
+    ;;
+  "terminal wait")
+    printf '{"ok":true,"result":{}}\n'
+    ;;
+  "terminal show")
+    if [ -e "$home/orca-$term.closed" ]; then
+      printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"pty-%s","worktreePath":"%s","exitCause":{"kind":"operator_close"}}}}\n' "$term" "$term" "$show_wt"
+    else
+      printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":true,"writable":true,"executionHostId":"local","ptyId":"pty-%s","worktreePath":"%s","exitCause":null}}}\n' "$term" "$term" "$show_wt"
+    fi
+    ;;
+  "diagnostics memory")
+    if [ -e "$home/orca-$term.closed" ]; then
+      printf '{"ok":true,"result":{"worktrees":[]}}\n'
+    else
+      printf '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty-%s","pid":%s}]}]}}\n' "$term" "$pty_pid"
+    fi
+    ;;
+  "terminal close")
+    printf '%s\n' "\$*" >> "$home/orca-closed.log"
+    if [ "$close_mode" = normal ]; then
+      : > "$home/orca-$term.closed"
+    fi
+    printf '{"ok":true,"result":{}}\n'
+    ;;
+  "terminal create")
+    printf '%s\n' "\$*" >> "$home/orca-created.log"
+    cmd_arg=''
+    prev=''
+    for a in "\$@"; do
+      if [ "\$prev" = --command ]; then cmd_arg=\$a; break; fi
+      prev=\$a
+    done
+    printf '%s\n' "\$cmd_arg" > "$home/orca-created-cmd.txt"
+    printf '{"ok":true,"result":{"terminal":{"handle":"term-succ"}}}\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$bindir/lsof" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *' -d cwd '*)
+    printf 'p1\nn/\n'
+    exit 0
+    ;;
+esac
+exec "$real_lsof" "\$@"
+SH
+  chmod +x "$bindir/orca" "$bindir/lsof"
+}
+
+test_bug_b1_b2_idle_daemon_codex_restarts_and_closes_endpoint() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin created_cmd tok succ_pid owner_live_rc
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true
+pickup-secs=600"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle","TB":"active"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  # Simulate an exited acquiring tool-shell PID on line 1 of state/.lock.
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-pred\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  rm -f "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-pred "$dpid" "$H" normal
+
+  # Bug B1: watchdog must recognize the idle daemon-served owner on this home's
+  # Orca endpoint and restart instead of refusing on O_INSTANCE=mismatch.
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=2 run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart refused)" \
+    "idle daemon-codex restart must not refuse: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger_rows restart-requested restart pending)" \
+    "idle daemon-codex must record restart pending: ledger=$(ledger | cut -f5-8) status=$(cat "$H/data/watchdog/status.md" 2>/dev/null)"
+  assert_present "$H/orca-closed.log" "watchdog must close predecessor Orca endpoint before launch"
+  assert_grep "terminal close --terminal term-pred --json" "$H/orca-closed.log" \
+    "watchdog must close the exact recorded predecessor Orca terminal"
+  assert_present "$H/orca-created.log" "watchdog must launch replacement Orca terminal after endpoint close"
+  # Close must strictly precede create in orca-calls.log.
+  awk '
+    /terminal close --terminal term-pred/ && !cl { cl = NR }
+    /terminal create/ && !cr { cr = NR }
+    END { exit !(cl > 0 && cr > cl) }
+  ' "$H/orca-calls.log" || fail "predecessor close must precede replacement launch: $(cat "$H/orca-calls.log")"
+
+  # Bug B2: once watchdog closed term-pred, the lock contract must no longer
+  # treat the idle predecessor as HELD so a freshly spawned successor reclaims
+  # state/.lock instead of landing blocked_ro.
+  owner_live_rc=0
+  PATH="$case_bin:$PATH" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-session-lock-lib.sh"
+    fm_session_lock_recorded_owner_live "$2/state"
+  ' _ "$ROOT" "$H" >/dev/null 2>&1 || owner_live_rc=$?
+  assert_equals 1 "$owner_live_rc" \
+    "after watchdog closes predecessor endpoint, recorded_owner_live must be false (reclaimable, not HELD)"
+
+  # Verify pickup reconciles to done even when the successor is also a
+  # daemon-served Codex session whose acquiring line-1 PID has already exited.
+  created_cmd=$(cat "$H/orca-created-cmd.txt")
+  tok=$(printf '%s\n' "$created_cmd" | tr -d '\\' | sed -n 's/.*pickup \([0-9a-f][0-9a-f]*\).*/\1/p')
+  [ -n "$tok" ] || fail "restart command did not include a pickup token: $created_cmd"
+  ( exit 0 ) &
+  succ_pid=$!
+  wait "$succ_pid" || true
+  [ "$succ_pid" != "$dead_pid" ] || succ_pid=$((dead_pid + 1))
+  printf '%s\n' "$succ_pid" > "$H/state/.lock"
+  printf 'TB\nanchor_pid=%s\nanchor_start=stale-succ\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-succ\nworktree=%s\nspawn_gen=s2.2.2\n' \
+    "$succ_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  mkdir -p "$H/state/watchdog/pickups"
+  printf 'at=%s\nlock_pid=%s\n' "$((BASE + 30))" "$succ_pid" > "$H/state/watchdog/pickups/$tok"
+  PATH="$case_bin:$PATH" run_wd 60 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart "done")" \
+    "daemon-codex successor pickup must reconcile to done: $(ledger | cut -f5-8)"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "bug_b1/b2: idle daemon-codex restarts by closing predecessor Orca endpoint so successor reclaims cleanly"
+}
+
+test_daemon_codex_recycled_lock_pid_never_signaled() {
+  local dinfo dpid dstart dsock _dstates bystander_pid case_bin
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  # Simulate PID recycling: state/.lock holds a live unrelated process PID whose
+  # anchor_start does not match. Watchdog must close term-pred, never signal it.
+  bystander_pid=$LOCKPID
+  printf '%s\n' "$bystander_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-recycled-start\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-pred\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$bystander_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  rm -f "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-pred "$dpid" "$H" normal
+
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=2 run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart pending)" \
+    "idle daemon-codex with recycled line-1 PID must restart via endpoint close: $(ledger | cut -f5-8)"
+  kill -0 "$bystander_pid" 2>/dev/null \
+    || fail "unrelated recycled PID $bystander_pid was signaled during daemon-codex restart"
+  assert_present "$H/orca-closed.log" "predecessor Orca endpoint was not closed"
+  assert_present "$H/orca-created.log" "replacement Orca endpoint was not launched"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "daemon-codex restart closes Orca endpoint and never signals a recycled line-1 PID"
+}
+
+test_daemon_codex_active_turn_refuses_restart_and_close() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin owner_live_rc
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"active"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-pred\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  rm -f "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-pred "$dpid" "$H" normal
+
+  # Even though pane text and terminal wait look idle, daemon thread/read says active.
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "an active daemon-codex turn must never restart: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "an active daemon-codex turn must never have its endpoint closed"
+  assert_absent "$H/orca-created.log" "an active daemon-codex turn must never spawn a replacement"
+  owner_live_rc=0
+  PATH="$case_bin:$PATH" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-session-lock-lib.sh"
+    fm_session_lock_recorded_owner_live "$2/state"
+  ' _ "$ROOT" "$H" >/dev/null 2>&1 || owner_live_rc=$?
+  assert_equals 0 "$owner_live_rc" "active daemon-codex thread must remain HELD"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "safety: active daemon-codex turn vetoes restart and never closes its endpoint"
+}
+
+test_daemon_codex_foreign_worktree_and_unconfirmed_owner_refuse() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin other_home
+  # Subcase A: lock-session records a different home's worktree (cross-home mismatch).
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  other_home="$TMP_ROOT/other-home-$CASE_N"
+  mkdir -p "$other_home"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-foreign\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$other_home" > "$H/state/.lock-session"
+  jq -n --arg t "term-foreign" --arg s "TA" --argjson e "$BASE" --argjson p "$dead_pid" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"orca",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-foreign "$dpid" "$other_home" normal
+
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "cross-home worktree in .lock-session must refuse restart: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "cross-home terminal must never be closed"
+  assert_absent "$H/orca-created.log" "cross-home mismatch must never launch replacement"
+
+  # Subcase B: .lock-session claims this home, but Orca terminal show reports another worktree.
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-foreign\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock-session"
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 120 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "Orca worktree mismatch must refuse before close: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger_rows restart-requested restart refused)" \
+    "Orca worktree mismatch must record refusal: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "terminal belonging to another Orca worktree must never be closed"
+  assert_absent "$H/orca-created.log" "Orca worktree mismatch must never launch replacement"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+
+  # Subcase C: genuine foreign/unconfirmed direct-PID mismatch still refuses and never signals PID.
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  transcript 3000 "Working." "Done."
+  printf '%s\nanchor_pid=%s\nanchor_start=wrong-start\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "foreign direct-PID mismatch must still refuse restart: $(ledger | cut -f5-8)"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "foreign direct-PID mismatch must never be signaled"
+  pass "safety: cross-home daemon endpoints and foreign direct-PID mismatches still refuse"
+}
+
+test_daemon_codex_failed_endpoint_close_fails_closed() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-stuck\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  rm -f "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-stuck "$dpid" "$H" ignore
+
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=0 run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart failed)" \
+    "unclosed daemon endpoint must fail-closed: $(ledger | cut -f5-8)"
+  assert_present "$H/orca-closed.log" "watchdog should have attempted to close term-stuck"
+  assert_absent "$H/orca-created.log" "watchdog must not launch replacement when predecessor endpoint stays open"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "safety: daemon-codex restart fails closed when predecessor Orca endpoint does not close"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -9289,4 +9693,9 @@ fm_test_run \
   test_health_verdict_timeout_records_send_timeout \
   test_health_verdict_ledger_matches_a_backslash_home \
   test_health_verdict_dry_run_hold_clears_on_routine \
-  test_health_verdict_idle_home_keeps_watcher_exemption
+  test_health_verdict_idle_home_keeps_watcher_exemption \
+  test_bug_b1_b2_idle_daemon_codex_restarts_and_closes_endpoint \
+  test_daemon_codex_recycled_lock_pid_never_signaled \
+  test_daemon_codex_active_turn_refuses_restart_and_close \
+  test_daemon_codex_foreign_worktree_and_unconfirmed_owner_refuse \
+  test_daemon_codex_failed_endpoint_close_fails_closed

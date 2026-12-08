@@ -413,17 +413,25 @@ wd_read_composer() {
   fi
 }
 
-# wd_read_owner <state-dir>: fills O_LOCK_PID, O_ALIVE, O_INSTANCE, O_SESSION,
-# and O_OWNER (live, dead, unconfirmed, or none) for the recorded lock owner.
-# A running pid whose recorded instance matches is live. Otherwise the shared
-# lock contract (fm_session_lock_recorded_owner_live) decides, which also
-# proves a Codex owner whose line-1 pid has exited; that proof sets O_ALIVE=1
-# and leaves O_INSTANCE unmatched, so a restart refuses and no signal reaches
-# a pid that is not the owner. A running pid the contract cannot prove is
-# unconfirmed: the pid may now belong to another process.
+# wd_read_owner <state-dir> [<home>]: fills O_LOCK_PID, O_ALIVE, O_INSTANCE,
+# O_SESSION, O_OWNER (live, dead, unconfirmed, or none), and daemon-endpoint
+# binding globals (O_OWNER_PROOF, O_CODEX_THREAD_STATUS, O_DAEMON_PID,
+# O_DAEMON_START, O_LOCK_TERMINAL) for the recorded lock owner.
+# A running pid whose recorded instance matches is live (O_INSTANCE=match).
+# Otherwise the shared lock contract (fm_session_lock_recorded_owner_live)
+# decides, which also proves a daemon-served Codex owner whose line-1 acquiring
+# pid has exited (or been recycled). When that proof is codex_daemon and the
+# lock sidecar records a concrete Orca endpoint bound to this home's physical
+# path, O_INSTANCE is set to daemon-endpoint so restart closes that verified
+# Orca endpoint instead of signaling a dead or recycled line-1 pid. Any other
+# non-anchor proof (process scan, non-orca backend, or cross-home worktree)
+# keeps O_INSTANCE=mismatch so restart still refuses. A running pid the
+# contract cannot prove is unconfirmed: the pid may now belong to another
+# process.
 wd_read_owner() {
-  local st=$1
+  local st=$1 home=${2:-${1%/state}} lock_ep lock_backend lock_target dpid dstart
   O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none
+  O_OWNER_PROOF='' O_CODEX_THREAD_STATUS='' O_DAEMON_PID='' O_DAEMON_START='' O_LOCK_TERMINAL=''
   if [ -f "$st/.lock" ]; then
     O_LOCK_PID=$(head -n 1 "$st/.lock" 2>/dev/null | tr -cd '0-9')
     if wd_pid_alive "$O_LOCK_PID"; then O_ALIVE=1; fi
@@ -433,9 +441,29 @@ wd_read_owner() {
   [ -n "$O_LOCK_PID" ] || return 0
   if [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" = match ]; then
     O_OWNER=live
+    O_OWNER_PROOF=anchor
   elif fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; then
     O_OWNER=live
-    [ "$O_ALIVE" = 1 ] || O_ALIVE=1 O_INSTANCE=mismatch
+    O_ALIVE=1
+    O_OWNER_PROOF=${FM_SESSION_LOCK_OWNER_PROOF:-}
+    O_CODEX_THREAD_STATUS=${FM_SESSION_LOCK_CODEX_THREAD_STATUS:-}
+    O_INSTANCE=mismatch
+    if [ "$O_OWNER_PROOF" = codex_daemon ] && [ -n "$O_SESSION" ] && [ -n "$home" ] \
+      && lock_ep=$(wd_lock_endpoint "$st" "$home" 2>/dev/null); then
+      lock_backend=${lock_ep%%$'\n'*}
+      lock_target=${lock_ep#*$'\n'}
+      lock_target=${lock_target%%$'\n'*}
+      dpid=$(sed -n 's/^codex_daemon_pid=//p' "$st/.lock-session" 2>/dev/null)
+      dstart=$(sed -n 's/^codex_daemon_start=//p' "$st/.lock-session" 2>/dev/null)
+      if [ "$lock_backend" = orca ] && [ -n "$lock_target" ] \
+        && case "$dpid" in ''|0|1|*[!0-9]*) false ;; *) true ;; esac \
+        && case "$dstart" in ''|*$'\n'*|*$'\r'*) false ;; *) true ;; esac; then
+        O_INSTANCE=daemon-endpoint
+        O_DAEMON_PID=$dpid
+        O_DAEMON_START=$dstart
+        O_LOCK_TERMINAL=$lock_target
+      fi
+    fi
   elif [ "$O_ALIVE" = 1 ]; then
     O_OWNER=unconfirmed
   else
@@ -444,14 +472,23 @@ wd_read_owner() {
 }
 
 # wd_same_live_owner <state-dir>: the lock still names the owner wd_read_owner
-# observed (same pid and recorded session, and the same anchor instance when it
-# matched), and that owner is still live.
+# observed (same pid and recorded session, and the same anchor instance or
+# daemon-endpoint binding when proven), and that owner is still live.
 wd_same_live_owner() {
   local st=$1 pid sess
   pid=$(head -n 1 "$st/.lock" 2>/dev/null | tr -cd '0-9')
   [ -n "$pid" ] && [ "$pid" = "$O_LOCK_PID" ] || return 1
   sess=$(fm_session_lock_recorded_session_id "$st" 2>/dev/null) || sess=''
   [ "$sess" = "$O_SESSION" ] || return 1
+  if [ "$O_INSTANCE" = daemon-endpoint ]; then
+    [ -n "$O_SESSION" ] && [ -n "${O_DAEMON_PID:-}" ] && [ -n "${O_DAEMON_START:-}" ] && [ -n "${O_LOCK_TERMINAL:-}" ] || return 1
+    [ -f "$st/.lock-session" ] && [ ! -L "$st/.lock-session" ] || return 1
+    [ "$(sed -n 's/^codex_daemon_pid=//p' "$st/.lock-session" 2>/dev/null)" = "$O_DAEMON_PID" ] || return 1
+    [ "$(sed -n 's/^codex_daemon_start=//p' "$st/.lock-session" 2>/dev/null)" = "$O_DAEMON_START" ] || return 1
+    [ "$(sed -n 's/^terminal=//p' "$st/.lock-session" 2>/dev/null)" = "$O_LOCK_TERMINAL" ] || return 1
+    fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1 && [ "${FM_SESSION_LOCK_OWNER_PROOF:-}" = codex_daemon ]
+    return
+  fi
   if [ "$O_INSTANCE" = match ]; then fm_session_lock_anchor_instance_matches "$st" 2>/dev/null || return 1; fi
   wd_pid_alive "$pid" || fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1
 }
@@ -566,7 +603,7 @@ wd_observe() {
   O_HOME=$home O_PARENT=$parent O_ID=$id O_TAG=$(wd_tag "$home") O_KEY=$(wd_state_key "$home")
   O_BACKEND='' O_TARGET='' O_HARNESS='' O_SESSION='' O_HB_AGE=unknown O_HB_DEFAULT=900 O_CTX='' O_CTX_SRC='' O_CTX_READING='' O_CTX_RESET=''
   O_PANE='' O_HERDR_MISMATCH='' O_DIALOG_PANE='' O_SIG='' O_PANE_STATIC=0 O_DIALOG='' O_HUMAN_STEP='' O_AUTOWAIT=0 O_LIMIT_FOOTER=0 O_COMPOSER=unknown O_TURN=unknown
-  O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none O_CPU_BUSY=unknown O_TRANSCRIPT='' O_TR_AGE=unknown O_ACT_AGE=unknown O_ACT_SRC=''
+  O_LOCK_PID='' O_ALIVE=0 O_INSTANCE=unknown O_OWNER=none O_OWNER_PROOF='' O_CODEX_THREAD_STATUS='' O_DAEMON_PID='' O_DAEMON_START='' O_LOCK_TERMINAL='' O_CPU_BUSY=unknown O_TRANSCRIPT='' O_TR_AGE=unknown O_ACT_AGE=unknown O_ACT_SRC=''
   C_BACKEND='' C_TARGET='' C_MOVED=''
   O_LOOP=none O_LOOP_N=0 O_EVENTS='' O_RESTART_REQ=0 O_OWED_N=0 O_OWED_AGE=0
   O_AFK=0 O_DAEMON=unknown O_PREV_COMPOSER='' O_PREV_SIG='' O_COMPOSER_TEXT='' O_COMPOSER_ABOVE='' O_DRAFT=''
@@ -603,7 +640,7 @@ EOF
     [ "$row" -gt 0 ] 2>/dev/null || row=$(wd_mtime "$hb")
     O_HB_AGE=$((now - row)) hb_at=$row
   fi
-  wd_read_owner "$st"
+  wd_read_owner "$st" "$home"
   if [ -n "$O_SESSION" ] && [ "$ctx" != - ] && [ -n "$ctx" ] && [ "$hb_sid" = "$O_SESSION" ] && [ "$O_HB_AGE" != unknown ] && [ "$O_HB_AGE" -lt "$(cfgi watcher-stale-secs "$O_HB_DEFAULT")" ]; then
     # The heartbeat's percent is the same footer, read by the same parser.
     footer_text="${ctx%%.*}% until auto-compact" footer_src=heartbeat
@@ -663,12 +700,17 @@ EOF
   fi
   O_PREV_COMPOSER=$p_comp O_PREV_SIG=$p_sig
   local cpu=''
-  if [ "$O_ALIVE" = 1 ]; then
+  if [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" = match ]; then
     cpu=$(wd_cpu_seconds "$O_LOCK_PID")
     if [ -n "$cpu" ] && [ -n "$p_cpu" ] && [ -n "$p_at" ] && [ "$now" -gt "$p_at" ]; then
       dt=$((now - p_at))
       O_CPU_BUSY=$(awk -v c="$cpu" -v p="$p_cpu" -v dt="$dt" -v pct="$(cfgi cpu-busy-pct 15)" 'BEGIN { print ((c - p) * 100 >= pct * dt) ? 1 : 0 }')
     fi
+  elif [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" = daemon-endpoint ]; then
+    case "$O_CODEX_THREAD_STATUS" in
+      active) O_CPU_BUSY=1 ;;
+      idle|systemError) O_CPU_BUSY=0 ;;
+    esac
   fi
   if [ -n "$O_BACKEND" ] && [ -n "$O_TARGET" ]; then
     O_PANE=$(wd_capture "$O_BACKEND" "$O_TARGET" 60) || O_PANE=''
@@ -690,6 +732,10 @@ EOF
     wd_read_composer
     O_TURN=$(wd_turn_running "$O_BACKEND" "$O_TARGET" "$O_PANE")
     [ -n "$footer_text" ] || { footer_text=$(_fm_wd_tail_rows "$O_PANE" 10); footer_src=pane; }
+  fi
+  # An active daemon-served Codex turn overrides any idle/unknown pane probe.
+  if [ "$O_INSTANCE" = daemon-endpoint ] && [ "$O_CODEX_THREAD_STATUS" = active ]; then
+    O_TURN=1
   fi
   if O_TRANSCRIPT=$(wd_transcript "$home" "$O_SESSION"); then
     O_TR_AGE=$((now - $(wd_mtime "$O_TRANSCRIPT")))
@@ -1426,7 +1472,21 @@ wd_restart_available() {
     if [ -z "$(cfg restart-command "")" ]; then wd_gap "restart requested or context low, but no restart-command is set; no handoff is asked for"; return 1; fi
     case "$O_BACKEND" in orca|tmux) ;; *) wd_gap "restart requested or context low, but backend ${O_BACKEND:-none} has no restart launcher; no handoff is asked for"; return 1 ;; esac
     if [ -z "$O_LOCK_PID" ]; then wd_gap "restart requested or context low, but no lock holder is recorded; no handoff is asked for"; return 1; fi
-    if [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" != match ]; then wd_gap "restart requested or context low, but the lock anchor does not match; no handoff is asked for"; return 1; fi
+    if [ "$O_ALIVE" = 1 ]; then
+      case "$O_INSTANCE" in
+        match) ;;
+        daemon-endpoint)
+          if [ "$O_BACKEND" != orca ] || [ -z "${O_LOCK_TERMINAL:-}" ] || [ "$O_TARGET" != "$O_LOCK_TERMINAL" ]; then
+            wd_gap "restart requested or context low, but the daemon owner endpoint is not verified on orca; no handoff is asked for"
+            return 1
+          fi
+          ;;
+        *)
+          wd_gap "restart requested or context low, but the lock anchor does not match; no handoff is asked for"
+          return 1
+          ;;
+      esac
+    fi
   fi
   last=$(fm_wd_last_epoch "$LEDGER" "$O_HOME" '*' restart '^pending$')
   if [ -n "$last" ] && [ $(($(wd_now) - last)) -lt "$(cfgi restart-secs 7200)" ]; then
@@ -1516,8 +1576,82 @@ wd_restart() {  # <symptom> <kind>...
   return "$rc"
 }
 
+# wd_verify_daemon_endpoint_closable <state-dir> <home> <terminal>:
+# Fresh pre-close proof before closing an idle daemon-served Codex owner's Orca
+# terminal. Prints a refusal reason on failure and returns 1.
+wd_verify_daemon_endpoint_closable() {
+  local st=$1 home=$2 terminal=$3 lock_ep lock_backend lock_target status facts read host wtpath home_phys wt_phys
+  if ! wd_same_live_owner "$st"; then
+    printf '%s\n' "daemon owner changed before endpoint close"
+    return 1
+  fi
+  if ! lock_ep=$(wd_lock_endpoint "$st" "$home" 2>/dev/null); then
+    printf '%s\n' "daemon owner endpoint does not match this home"
+    return 1
+  fi
+  lock_backend=${lock_ep%%$'\n'*}
+  lock_target=${lock_ep#*$'\n'}
+  lock_target=${lock_target%%$'\n'*}
+  if [ "$lock_backend" != orca ] || [ "$lock_target" != "$terminal" ]; then
+    printf '%s\n' "daemon owner endpoint changed before close"
+    return 1
+  fi
+  status=$(fm_session_lock_codex_thread_status "$st" "$O_SESSION" 2>/dev/null) || status=''
+  case "$status" in
+    idle|systemError) ;;
+    active)
+      printf '%s\n' "daemon owner thread is active; refusing to close live turn"
+      return 1
+      ;;
+    *)
+      printf '%s\n' "daemon owner thread status could not be confirmed idle"
+      return 1
+      ;;
+  esac
+  if ! fm_backend_source orca >/dev/null 2>&1; then
+    printf '%s\n' "orca backend unavailable for daemon endpoint verification"
+    return 1
+  fi
+  if ! facts=$(fm_backend_orca_terminal_facts "$terminal" 2>/dev/null); then
+    printf '%s\n' "orca could not verify predecessor terminal $terminal"
+    return 1
+  fi
+  IFS=$'\x1f' read -r read _ _ host _ wtpath _ <<FACTS
+$facts
+FACTS
+  home_phys=$(fm_backend_orca_physical_dir "$home" 2>/dev/null) || home_phys=''
+  wt_phys=$(fm_backend_orca_physical_dir "$wtpath" 2>/dev/null) || wt_phys=''
+  if [ "$read" != ok ] || [ "$host" != local ] || [ -z "$home_phys" ] || [ "$wt_phys" != "$home_phys" ]; then
+    printf '%s\n' "predecessor terminal $terminal does not belong to local home $home"
+    return 1
+  fi
+  return 0
+}
+
+# wd_close_daemon_endpoint <state-dir> <terminal>:
+# Close the verified idle daemon-served Codex predecessor's Orca terminal and
+# confirm both endpoint absence and lock-owner release before launching a
+# successor. Fail-closed: returns 1 if the endpoint cannot be proven gone or
+# the recorded owner remains live.
+wd_close_daemon_endpoint() {
+  local st=$1 terminal=$2 wait_secs=30 i=0
+  if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    case "${FM_WD_CLOSE_WAIT_SECS:-}" in ''|*[!0-9]*) ;; *) wait_secs=$FM_WD_CLOSE_WAIT_SECS ;; esac
+  fi
+  fm_orca_cli_mutation fm_run_timed 20 orca terminal close --terminal "$terminal" --json >/dev/null 2>&1 || true
+  while [ "$i" -le "$wait_secs" ]; do
+    if fm_session_lock_endpoint_gone "$st" && ! fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; then
+      return 0
+    fi
+    [ "$i" -lt "$wait_secs" ] || break
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 wd_restart_run() {  # <symptom>
-  local symptom=$1 id handoff token cmd yolo_cmd yolo_note prompt pid i sess
+  local symptom=$1 id handoff token cmd yolo_cmd yolo_note prompt pid i sess refuse_why
   id=$(wd_id)
   handoff=$(wd_write_handoff "$symptom")
   if [ "$O_PARENT" != - ]; then
@@ -1538,7 +1672,25 @@ wd_restart_run() {  # <symptom>
   if [ "$yolo_cmd" != "$cmd" ]; then cmd=$yolo_cmd; yolo_note=' restart-command: --yolo added by default'; fi
   case "$O_BACKEND" in orca|tmux) ;; *) wd_rec "$id" "$symptom" restart refused "no restart launcher for backend $O_BACKEND"; return 0 ;; esac
   if [ -z "$O_LOCK_PID" ]; then wd_rec "$id" "$symptom" restart refused "no lock holder recorded"; return 0; fi
-  if [ "$O_ALIVE" = 1 ] && [ "$O_INSTANCE" != match ]; then wd_rec "$id" "$symptom" restart refused "lock anchor does not match its recorded instance"; return 0; fi
+  if [ "$O_ALIVE" = 1 ]; then
+    case "$O_INSTANCE" in
+      match) ;;
+      daemon-endpoint)
+        if [ "$O_BACKEND" != orca ] || [ -z "${O_LOCK_TERMINAL:-}" ] || [ "$O_TARGET" != "$O_LOCK_TERMINAL" ]; then
+          wd_rec "$id" "$symptom" restart refused "daemon owner endpoint is not verified on orca"
+          return 0
+        fi
+        if ! refuse_why=$(wd_verify_daemon_endpoint_closable "$O_HOME/state" "$O_HOME" "$O_LOCK_TERMINAL"); then
+          wd_rec "$id" "$symptom" restart refused "${refuse_why:-daemon owner endpoint could not be verified}"
+          return 0
+        fi
+        ;;
+      *)
+        wd_rec "$id" "$symptom" restart refused "lock anchor does not match its recorded instance"
+        return 0
+        ;;
+    esac
+  fi
   if [ "$O_BACKEND" = tmux ]; then
     sess=$(fm_run_timed 10 tmux display-message -p -t "$O_TARGET" '#{session_name}' 2>/dev/null) || sess=''
     sess=${sess:-firstmate-$O_TAG}
@@ -1548,12 +1700,19 @@ wd_restart_run() {  # <symptom>
   wd_rec "$id" "$symptom" restart pending "token=$token old_pid=$pid handoff=$handoff$yolo_note"
   WD_RESTARTED=1
   if [ "$O_ALIVE" = 1 ]; then
-    kill -TERM "$pid" 2>/dev/null || true
-    i=0
-    while wd_pid_alive "$pid" && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
-    if wd_pid_alive "$pid"; then
-      wd_rec "$id" "$symptom" restart failed "old session pid $pid did not stop on TERM; left running"
-      return 0
+    if [ "$O_INSTANCE" = daemon-endpoint ]; then
+      if ! wd_close_daemon_endpoint "$O_HOME/state" "$O_LOCK_TERMINAL"; then
+        wd_rec "$id" "$symptom" restart failed "old daemon endpoint $O_LOCK_TERMINAL could not be proven gone; replacement not launched"
+        return 0
+      fi
+    else
+      kill -TERM "$pid" 2>/dev/null || true
+      i=0
+      while wd_pid_alive "$pid" && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
+      if wd_pid_alive "$pid"; then
+        wd_rec "$id" "$symptom" restart failed "old session pid $pid did not stop on TERM; left running"
+        return 0
+      fi
     fi
   fi
   prompt=$(fm_wd_restart_prompt "$handoff" "$O_HOME" "$SCRIPT_DIR" "$token")
@@ -1614,7 +1773,8 @@ wd_reconcile_pending() {
           done_note="session start verified; new lock pid $lockpid"
           miss_note="second mate relaunch had no verified session start under a new lock"
         fi
-        if [ "$picked" = 1 ] && [ -n "$lockpid" ] && [ "$lockpid" != "$old" ] && wd_pid_alive "$lockpid"; then
+        if [ "$picked" = 1 ] && [ -n "$lockpid" ] && [ "$lockpid" != "$old" ] \
+          && { wd_pid_alive "$lockpid" || fm_session_lock_recorded_owner_live "$st" >/dev/null 2>&1; }; then
           if [ -f "$st/.afk" ] && ! kill -0 "$(head -n 1 "$st/.supervise-daemon.pid" 2>/dev/null | tr -cd '0-9')" 2>/dev/null; then
             [ $((now - at)) -lt "$(cfgi pickup-secs 600)" ] && continue
             FM_WD_NOW=$now fm_wd_record "$LEDGER" "$id" "$home" "$tag" "$symptom" restart failed "picked up but the away daemon is not running"
@@ -1654,6 +1814,10 @@ wd_self_heal() {  # <class> <title> <evidence>
 wd_heartbeat_owner() {
   local start
   wd_same_live_owner "$O_HOME/state" || return 1
+  if [ "$O_INSTANCE" = daemon-endpoint ]; then
+    printf 'heartbeat-owner=daemon:%s:%s:%s:%s\n' "$O_DAEMON_PID" "$O_DAEMON_START" "$O_SESSION" "$O_LOCK_TERMINAL"
+    return 0
+  fi
   start=$(fm_session_process_start "$O_LOCK_PID") || return 1
   printf 'heartbeat-owner=%s:%s:%s\n' "$O_LOCK_PID" "${O_SESSION:-none}" "$start"
 }
@@ -3706,7 +3870,7 @@ cmd_pickup() {
   mkdir -p "$st/watchdog/pickups"
   printf 'at=%s\nlock_pid=%s\n' "$(wd_now)" "$(head -n 1 "$st/.lock" 2>/dev/null)" > "$st/watchdog/pickups/$token"
   local backend target
-  wd_read_owner "$st"
+  wd_read_owner "$st" "$FM_HOME"
   backend=$(discover_supervisor_backend 2>/dev/null) || backend=''
   target=$(discover_supervisor_target 2>/dev/null) || target=''
   wd_publish_captain "$st" pickup "$backend" "$target" '' '' move
