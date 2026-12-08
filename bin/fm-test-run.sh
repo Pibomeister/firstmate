@@ -381,7 +381,7 @@ family_for_basename_var() {
     fm-lint-workflows.test.sh|\
     fm-operational-input.test.sh|fm-pi-primary-types.test.sh|fm-read-repetition.test.sh|\
     fm-calm-claude-mod.test.sh|\
-    fm-harness-adapter-references.test.sh|fm-project-mode.test.sh|fm-park.test.sh|\
+    fm-harness-adapter-references.test.sh|fm-project-mode.test.sh|fm-park.test.sh|fm-parser-properties.test.sh|\
     fm-send-popup-settle.test.sh|fm-send-settle.test.sh|fm-state-verify.test.sh|\
     fm-subagent-pretool-check.test.sh|fm-pstack-verify-hook.test.sh|\
     fm-supervision-instructions.test.sh|fm-task-delivery.test.sh|\
@@ -1003,6 +1003,7 @@ tests/fm-orca-cli-cache.test.sh 32339
 tests/fm-order.test.sh 11861
 tests/fm-parent-channel-scan-exclusion.test.sh 4265
 tests/fm-park.test.sh 2189
+tests/fm-parser-properties.test.sh 3000
 tests/fm-peek-remote.test.sh 1093
 tests/fm-pending-reply.test.sh 65326
 tests/fm-permission-prompt.test.sh 160717
@@ -1879,9 +1880,9 @@ families_for_changed_path() {
       printf '%s\n' backend-dispatch
       printf '%s\n' "__script__:fm-backend-hc-liveness-live-e2e.test.sh"
       ;;
-    bin/fm-install-hc.sh|bin/fm-hc-ci-cleanup.sh)
+    bin/fm-install-hc.sh)
       printf '%s\n' pure-contract-unit
-      # Pin or cleanup changes also select the hc family so the real lane's
+      # Pin changes also select the hc family so the real lane's
       # coverage re-runs, mirroring the real-herdr-gated arm above.
       printf '%s\n' hc
       ;;
@@ -1952,6 +1953,7 @@ families_for_changed_path() {
     bin/fm-watch*|bin/fm-classify-lib.sh)
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
+      printf '%s\n' "__script__:fm-parser-properties.test.sh"
       ;;
     bin/fm-wake*|bin/fm-inactive-reconcile.sh|\
     bin/fm-daemon*|bin/fm-turnend-guard*|bin/fm-guard.sh)
@@ -2264,8 +2266,8 @@ families_for_changed_path() {
     bin/fm-lint.sh|bin/fm-lint-workflows.sh|bin/fm-install-shellcheck.sh|\
     bin/fm-install-actionlint.sh|\
     bin/fm-brief.sh|bin/fm-ensure-agents-md.sh|bin/fm-crew-state.sh|\
-    bin/fm-captain-hold.sh|bin/fm-hold-reason-lib.sh|bin/fm-decision-hold.sh|bin/fm-supervision*|bin/fm-transition-lib.sh|\
-    bin/fm-tmux-lib.sh|bin/fm-marker-lib.sh|bin/fm-operational-input.sh|bin/fm-tasks-axi-lib.sh|\
+    bin/fm-captain-hold.sh|bin/fm-hold-reason-lib.sh|bin/fm-supervision*|bin/fm-transition-lib.sh|\
+    bin/fm-tmux-lib.sh|bin/fm-operational-input.sh|bin/fm-tasks-axi-lib.sh|\
     bin/fm-vendor-auth-probe.sh|\
     bin/fm-primary-scope-lib.sh|bin/fm-project-mode.sh|bin/fm-forge-detect.sh|bin/fm-promote.sh|bin/fm-park.sh|\
     bin/fm-ff-lib.sh|bin/fm-gotmp*|bin/*pretool*)

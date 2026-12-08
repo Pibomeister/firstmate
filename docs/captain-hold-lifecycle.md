@@ -484,13 +484,6 @@ Because that acceptance rests on a name rather than on evidence, `complete` name
 
 A markdown home keeps its legacy rows verbatim, so its resolution is unchanged.
 
-### The `fm-decision-hold.sh` shim
-
-`bin/fm-decision-hold.sh` itself remains for one release as a thin command-mapping shim over `bin/fm-captain-hold.sh`.
-In-flight work briefed before the collapse therefore keeps working, and the shim's header owns the exact mapping.
-The shim recognizes an exact replay of a pre-collapse routed resolution by its historical answer digest and routed ids.
-It then finishes any still-recorded dependency-edge cleanup without rewriting the old decision text.
-
 ## Verification record
 
 The focused end-to-end regression suite is `tests/fm-captain-hold-lifecycle.test.sh`, using only synthetic identities and decision text.
