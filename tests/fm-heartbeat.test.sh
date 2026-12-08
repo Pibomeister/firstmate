@@ -998,7 +998,7 @@ SH
 }
 
 test_watcher_runs_one_heartbeat_at_a_time() {
-  local home slow runs count
+  local home slow runs count start now ticks i
   home=$(make_home watch-single)
   rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
   runs="$TMP_ROOT/watch-single.runs"
@@ -1017,10 +1017,25 @@ SH
     "$WATCH" > "$TMP_ROOT/watch-single.out" 2> "$TMP_ROOT/watch-single.err" &
   WATCH_PID=$!
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
-  rm -f "$home/state/.last-watcher-beat"
-  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "polls stopped while a heartbeat ran"
-  rm -f "$home/state/.last-watcher-beat"
-  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "polls stopped while a heartbeat ran"
+  # Wait for two completed polls via state/.watcher-cycle rather than beacon
+  # recreations, which land at stage entries inside a single poll.
+  i=0
+  while [ "$i" -lt 2 ]; do
+    start=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+    case "$start" in ''|*[!0-9]*) start=0 ;; esac
+    ticks=0
+    now=$start
+    while [ "$ticks" -lt 300 ]; do
+      now=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+      case "$now" in ''|*[!0-9]*) now=0 ;; esac
+      [ "$now" -gt "$start" ] && break
+      sleep 0.1
+      ticks=$((ticks + 1))
+    done
+    [ "$now" -gt "$start" ] || fail "polls stopped while a heartbeat ran"
+    i=$((i + 1))
+  done
+  [ -e "$home/state/.last-watcher-beat" ] || fail "watcher never advanced its liveness beacon"
   [ ! -e "$(ledger "$home")" ] || fail "the heartbeat finished before poll independence was observed"
   count=$(wc -l < "$runs" | tr -d ' ')
   [ "$count" = 1 ] || fail "expected one heartbeat in flight, saw $count"
