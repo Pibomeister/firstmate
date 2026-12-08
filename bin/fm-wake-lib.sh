@@ -19,13 +19,21 @@ FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
 # the platform (Git Bash/MSYS) that already pays the highest fork price.
 _FM_UNAME=$(uname 2>/dev/null || echo unknown)
 
-# Ensure the state directory exists only when a caller actually writes state,
-# keeping `source bin/fm-wake-lib.sh` side-effect-free for read-only callers.
+# Ensure the state directory exists when a caller writes state.
 _fm_wake_ensure_state_dir() {
   local dir=${1:-$STATE}
   [ -n "$dir" ] || return 1
   [ -d "$dir" ] || mkdir -p "$dir"
 }
+
+# Legacy compatibility: existing CLI callers (such as bin/fm-watch-arm.sh,
+# bin/fm-wake-drain.sh, bin/fm-wake-grant.sh, bin/fm-heartbeat.sh, and
+# bin/fm-guard.sh) rely on sourcing this library to initialize $STATE.
+# Read-only callers may set FM_WAKE_LIB_LAZY_STATE=1 to keep sourcing
+# side-effect-free; write helpers below still ensure $STATE lazily.
+if [ "${FM_WAKE_LIB_LAZY_STATE:-0}" != 1 ]; then
+  mkdir -p "$STATE"
+fi
 
 # Most wake-library consumers need only queue and lock primitives, including
 # deliberately minimal recovery fixtures and remote installations.
@@ -2700,6 +2708,7 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
 # computed, or the write failed.
 fm_autoarm_claim_next() {  # <state-dir> [grace]
   local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} lock epoch pid gen identity session_id lock_pid lock_identity tmp
+  _fm_wake_ensure_state_dir "$state" || return 1
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
   FM_AUTOARM_MY_GEN=

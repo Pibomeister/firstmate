@@ -153,11 +153,14 @@ def markdown_em_dash_lines(root: Path, source: Path) -> list[int]:
         if match:
             marker, rest = match.group(1), match.group(2).strip()
             if not in_fence:
-                in_fence = True
-                fence_char = marker[0]
-                fence_len = len(marker)
-                continue
-            if marker[0] == fence_char and len(marker) >= fence_len and rest == "":
+                # CommonMark forbids backticks in the info string of a backtick
+                # opening fence, so inline triple-backtick code spans stay prose.
+                if not (marker[0] == "`" and "`" in rest):
+                    in_fence = True
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    continue
+            elif marker[0] == fence_char and len(marker) >= fence_len and rest == "":
                 in_fence = False
                 fence_char = ""
                 fence_len = 0
