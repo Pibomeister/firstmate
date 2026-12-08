@@ -29,7 +29,7 @@ SLEEPS=''
 # One row per holder this suite starts: pid, then its hold_identity.
 HOLDS_FILE="$TMP_ROOT/holds.tsv"
 # reap_fixture sets one P_<name> per fixture row; these are the ones read by name.
-D_runner='' D_testscript='' D_bareopt='' D_barename='' D_bunrun='' D_runner4='' P_runner='' P_claude='' P_wrapped='' P_exe='' P_nodeagent='' P_execd='' P_reused='' P_moved='' P_padded=''
+D_runner='' D_testscript='' D_bareopt='' D_barename='' D_bunrun='' D_runner4='' P_runner='' P_claude='' P_wrapped='' P_exe='' P_nodeagent='' P_padded=''
 
 # Fixture programs under the temp root are real files, as a scratch program must be.
 mkdir -p "$TMP_ROOT/bin" "$TMP_ROOT/live/bin" "$TMP_ROOT/work dir" "$TMP_ROOT/job" "$TMP_ROOT/claude-code"
@@ -1000,7 +1000,8 @@ test_doubled_slash_script_path() {
   new_home 'mode=reap-scratch'
   dbl_tmp="${TMP_ROOT%/*}//${TMP_ROOT##*/}"
   dbl_out="${OUT_ROOT%/*}//${OUT_ROOT##*/}"
-  P_dbl='' P_dblsup='' P_dblagent='' P_dblout='' P_dbldot=''
+  P_dbl=''
+  for name in dblsup dblagent dblout dbldot; do eval "P_$name="; done
   REAP_ROWS="dbl|bash|me|1|bash $dbl_tmp//runaway.sh
 dblsup|bash|me|1|bash $dbl_tmp/live//bin/fm-watchdog.sh run
 dblagent|node|me|1|node $dbl_tmp//claude-code/cli.js
