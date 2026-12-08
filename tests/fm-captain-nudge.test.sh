@@ -411,8 +411,8 @@ test_example_configs_parse() {
 
 test_expand_path_literal_tilde() {
   local out
-  out=$(HOME=/tmp/fm-nudge-home bash -c '. "$1/bin/fm-captain-nudge-lib.sh"; fm_nudge_expand_path "~/orca/nudge"; fm_nudge_expand_path "~"; fm_nudge_expand_path /abs/p' _ "$ROOT")
-  [ "$out" = "$(printf '/tmp/fm-nudge-home/orca/nudge\n/tmp/fm-nudge-home\n/abs/p')" ] \
+  out=$(HOME=/tmp/fm-nudge-home bash -c '. "$1/bin/fm-captain-nudge-lib.sh"; fm_nudge_expand_path "~/orca/nudge"; fm_nudge_expand_path "~/"; fm_nudge_expand_path "~"; fm_nudge_expand_path "~other/p"; fm_nudge_expand_path "~/a b/c*d"; fm_nudge_expand_path "~/~"; fm_nudge_expand_path "rel/~/p"; fm_nudge_expand_path /abs/p' _ "$ROOT")
+  [ "$out" = "$(printf '/tmp/fm-nudge-home/orca/nudge\n/tmp/fm-nudge-home/\n/tmp/fm-nudge-home\n~other/p\n/tmp/fm-nudge-home/a b/c*d\n/tmp/fm-nudge-home/~\nrel/~/p\n/abs/p')" ] \
     || fail "expand_path did not expand a literal ~ config value: $out"
   pass "fm-captain-nudge: literal ~ in config paths expands to HOME"
 }
