@@ -18,7 +18,22 @@ FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
 # confirm and 0.5s attach polls, and forking uname per call is a measurable cost on
 # the platform (Git Bash/MSYS) that already pays the highest fork price.
 _FM_UNAME=$(uname 2>/dev/null || echo unknown)
-mkdir -p "$STATE"
+
+# Ensure the state directory exists when a caller writes state.
+_fm_wake_ensure_state_dir() {
+  local dir=${1:-$STATE}
+  [ -n "$dir" ] || return 1
+  [ -d "$dir" ] || mkdir -p "$dir"
+}
+
+# Legacy compatibility: existing CLI callers (such as bin/fm-watch-arm.sh,
+# bin/fm-wake-drain.sh, bin/fm-wake-grant.sh, bin/fm-heartbeat.sh, and
+# bin/fm-guard.sh) rely on sourcing this library to initialize $STATE.
+# Read-only callers may set FM_WAKE_LIB_LAZY_STATE=1 to keep sourcing
+# side-effect-free; write helpers below still ensure $STATE lazily.
+if [ "${FM_WAKE_LIB_LAZY_STATE:-0}" != 1 ]; then
+  mkdir -p "$STATE"
+fi
 
 # Most wake-library consumers need only queue and lock primitives, including
 # deliberately minimal recovery fixtures and remote installations.
@@ -2693,6 +2708,7 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
 # computed, or the write failed.
 fm_autoarm_claim_next() {  # <state-dir> [grace]
   local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} lock epoch pid gen identity session_id lock_pid lock_identity tmp
+  _fm_wake_ensure_state_dir "$state" || return 1
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
   FM_AUTOARM_MY_GEN=
@@ -2993,6 +3009,7 @@ fm_wake_clean_field() {
 
 fm_wake_append() {
   local status=0
+  _fm_wake_ensure_state_dir "$STATE" || return 1
   fm_wake_queue_lock_acquire || return $?
   fm_wake_append_locked "$@" || status=$?
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -3006,6 +3023,7 @@ fm_wake_append_guarded() {
   local guard=$1 kind=$2 key=$3 payload=$4 status=0
   shift 4
   declare -F "$guard" >/dev/null || return 2
+  _fm_wake_ensure_state_dir "$STATE" || return 1
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
   fm_wake_append_locked "$kind" "$key" "$payload" "$guard" "$@" || status=$?
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -3027,6 +3045,7 @@ fm_wake_append_locked() {
     signal|stale|check|heartbeat|incident) ;;
     *) printf 'fm_wake_append: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
   esac
+  _fm_wake_ensure_state_dir "$STATE" || return 1
 
   clean_key=$(printf '%s' "$key" | fm_wake_clean_field)
   clean_payload=$(printf '%s' "$payload" | fm_wake_clean_field)
@@ -3080,6 +3099,7 @@ fm_wake_queued_keys() {
     signal|stale|check|heartbeat|incident) ;;
     *) printf 'fm_wake_queued_keys: invalid wake kind: %s\n' "$kind" >&2; return 2 ;;
   esac
+  [ -d "$STATE" ] || return 0
   fm_wake_queue_lock_acquire || return $?
   fm_wake_queued_keys_locked "$kind"
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
@@ -3112,6 +3132,7 @@ fm_wake_secondmate_progress_marker_write() { # <task> <observed-at> <oldest-row-
   case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   case "$observed_at" in ''|*[!0-9]*) return 1 ;; esac
   case "$oldest_row_key" in ''|*[!0-9-]*) return 1 ;; esac
+  _fm_wake_ensure_state_dir "$STATE" || return 1
   marker="$STATE/.secondmate-wake-progress-$task"
   if [ -e "$marker" ] || [ -L "$marker" ]; then
     [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
@@ -3151,6 +3172,7 @@ fm_wake_secondmate_ring_marker_write() { # <task> <row-key>
   local task=$1 row_key=$2 marker tmp
   case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   case "$row_key" in ''|*[!0-9-]*) return 1 ;; esac
+  _fm_wake_ensure_state_dir "$STATE" || return 1
   marker="$STATE/.secondmate-wake-ring-$task"
   if [ -e "$marker" ] || [ -L "$marker" ]; then
     [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
@@ -3167,6 +3189,7 @@ fm_wake_secondmate_stall_marker_write() { # <task> <row-key>
   local task=$1 row_key=$2 marker tmp
   case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   case "$row_key" in ''|*[!0-9-]*) return 1 ;; esac
+  _fm_wake_ensure_state_dir "$STATE" || return 1
   marker="$STATE/.secondmate-wake-stall-$task"
   if [ -e "$marker" ] || [ -L "$marker" ]; then
     [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
@@ -3183,6 +3206,7 @@ fm_wake_secondmate_stall_receipt_write() { # <task> <row-key>
   local task=$1 row_key=$2 root task_dir receipt tmp
   case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   case "$row_key" in ''|*[!0-9-]*) return 1 ;; esac
+  _fm_wake_ensure_state_dir "$STATE" || return 1
   root="$STATE/.secondmate-wake-stall-receipts"
   task_dir="$root/$task"
   if [ -e "$root" ] || [ -L "$root" ]; then
@@ -3230,6 +3254,7 @@ fm_wake_commit_secondmate_stall_receipts_through() { # <cutoff> [<rows-file>]
 
 fm_wake_restore_queue() {
   local drained=$1 restore
+  _fm_wake_ensure_state_dir "$STATE" || return 1
   restore="$STATE/.wake-queue.restore.$(fm_current_pid)"
   if [ -e "$FM_WAKE_QUEUE" ]; then
     cat "$drained" "$FM_WAKE_QUEUE" > "$restore" && mv "$restore" "$FM_WAKE_QUEUE"
