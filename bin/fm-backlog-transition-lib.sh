@@ -630,12 +630,6 @@ EOF
     FM_BACKLOG_ROW_ERROR="tasks-axi show $id returned no state"
     return 1
   fi
-  FM_BACKLOG_ROW_RESULT=found
-  FM_BACKLOG_ROW_STATE="$state ${held:-no} ${blocked:-no}"
-  case "$hold_kind" in
-    ''|'"-"'|-) FM_BACKLOG_ROW_HOLD_KIND= ;;
-    *) FM_BACKLOG_ROW_HOLD_KIND=$hold_kind ;;
-  esac
   case "$priority" in
     ''|'"-"'|-) FM_BACKLOG_ROW_PRIORITY= ;;
     [0-4]) FM_BACKLOG_ROW_PRIORITY=$priority ;;
@@ -644,6 +638,12 @@ EOF
       FM_BACKLOG_ROW_RESULT=error
       return 1
       ;;
+  esac
+  FM_BACKLOG_ROW_RESULT=found
+  FM_BACKLOG_ROW_STATE="$state ${held:-no} ${blocked:-no}"
+  case "$hold_kind" in
+    ''|'"-"'|-) FM_BACKLOG_ROW_HOLD_KIND= ;;
+    *) FM_BACKLOG_ROW_HOLD_KIND=$hold_kind ;;
   esac
   return 0
 }

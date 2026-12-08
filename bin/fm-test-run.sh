@@ -485,7 +485,8 @@ family_for_basename_var() {
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
     fm-watchdog-live.test.sh|fm-usage-limit-pane-live.test.sh|\
     fm-merge-review-live.test.sh|fm-failover-live-e2e.test.sh|\
-    fm-permission-route-live-e2e.test.sh)
+    fm-permission-route-live-e2e.test.sh|\
+    fm-priority-worker-live-e2e.test.sh)
       REPLY_FAMILY=live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
@@ -1256,6 +1257,7 @@ tests/fm-load-throttle.test.sh 80000
 tests/fm-orca-watchdog.test.sh 130000
 tests/fm-procevent-board.test.sh 15000
 tests/fm-pr-behind.test.sh 15000
+tests/fm-priority-worker-live-e2e.test.sh 45000
 tests/fm-refresh-singleflight.test.sh 40000
 tests/fm-stall-watch.test.sh 125000
 tests/fm-task-inbox-receipts.test.sh 15000
