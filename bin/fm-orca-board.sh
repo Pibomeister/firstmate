@@ -226,6 +226,9 @@ while :; do
   seen_cursors="$seen_cursors$cursor"$'\n'
 done
 
+jq -es 'map(.uid) as $uids | ($uids | unique | length) == ($uids | length)' "$TMP/items.ndjson" >/dev/null \
+  || die "duplicate item in Orca list; nothing is printed"
+
 # Selection is by uid only. An item number is used solely to address
 # `item show`, whose answer is then checked against the selected uid.
 jq -r --argjson p "$policy_json" '

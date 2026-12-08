@@ -436,6 +436,10 @@ ALLOW_ORCA=1 refused "missing last event marker" "malformed item or event page" 
 show_page "$(jq -c 'del(.status)' <<<"$ITEM21")" "$EV_SHORT" null > "$BADVER/show.21.first.json"
 ALLOW_ORCA=1 refused "missing item status" "malformed item or event page" "$BADVER" plan --bot "Test Bot" --policy "$P_TWO"
 
+DUP_ROW=$(variant duplicate-list-row)
+list_page "[$ITEM22,$ITEM7,$ITEM30,$ITEM13]" null > "$DUP_ROW/list.c2.json"
+ALLOW_ORCA=1 refused "same item repeated across list pages" "duplicate item in Orca list" "$DUP_ROW" plan --bot "Test Bot" --policy "$P_TWO"
+
 # --- AC-10: repeatable output ------------------------------------------------------------
 preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW" > "$TMP_ROOT/run-a.out" || fail "first repeat run failed"
 preview "$MAIN" plan --bot "Test Bot" --policy "$P_FULL" --now "$NOW" > "$TMP_ROOT/run-b.out" || fail "second repeat run failed"
