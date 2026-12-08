@@ -585,6 +585,12 @@ if [ -e "$CONFIG/wait-no-turns" ]; then
   INBOX_SECTION+="Do not poll or list the inbox while waiting; a waiting instruction rings."$'\n'
 fi
 INBOX_SECTION=${INBOX_SECTION%$'\n'}
+if [ "$KIND" != secondmate ]; then
+  INBOX_SECTION+="
+Your delegated deliverable is $(shell_quote "$DATA/$ID/report.md"). Record actual progress at least every 300 seconds during active work with FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE") bash $(shell_quote "$FM_ROOT/bin/fm-delegated.sh") heartbeat --task $(shell_quote "$ID"). A dispatch receipt alone is not progress. Before reporting completion, write the outcome and evidence to that artifact, compute its SHA-256, and run the same command with deliver --task $(shell_quote "$ID") --path $(shell_quote "$DATA/$ID/report.md") --hash <sha256>. A blocked or paused task reports that state through its ordinary status path; do not invent heartbeats while waiting.
+"
+fi
+
 
 # How a crewmate or scout waits. Every model turn resends the whole context, so
 # a wait must cost no turns: a decision wait ends the turn, an external PR
@@ -789,9 +795,10 @@ IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
      fixing, because that record can be stale after the daemon exits. A run record failed with a
      daemon error is also a real block.
      Only after ruling out socket refusal, if the run is still running or fixing, reattach and keep
-     going. A drive-call error, timeout, slow read, or generic unreachability is NOT a daemon error:
-     the daemon accepts `respond` immediately and runs the round in the background, so a killed or
-     timed-out call was only waiting for a read while the run kept working.
+     going; if it is still parked at the same gate, your response was never taken, so answer it.
+     A drive-call error, timeout, slow read, or generic unreachability is NOT evidence the daemon
+     died: `no-mistakes axi status` shows whether a response is still owed (gate still parked) or
+     was taken (step running or fixing).
    - The worktree pool your own worktree came from, and the repository every lane's worktree
      shares. Never create, remove, return, prune, move, or reassign a worktree or pool slot, and
      never write into a sibling slot's directory. Rule 2 does not cover this: removing a worktree
