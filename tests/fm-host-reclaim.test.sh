@@ -148,9 +148,9 @@ make_fake_pool() {
     wt="$pool/$i/repo"
     mkdir -p "$pool/$i"
     git -C "$dir/repo" worktree add --detach -q "$wt" HEAD
-    wts=$(printf '%s' "$wts" | "$JQ_BIN" --arg n "$i" --arg p "$wt" '. + [{name: $n, path: $p}]')
+    wts=$(printf '%s' "$wts" | jq --arg n "$i" --arg p "$wt" '. + [{name: $n, path: $p}]')
   done
-  printf '%s\n' "$wts" | "$JQ_BIN" '{version: 4, worktrees: .}' > "$pool/treehouse-state.json"
+  printf '%s\n' "$wts" | jq '{version: 4, worktrees: .}' > "$pool/treehouse-state.json"
   printf '%s\n' "$pool"
 }
 
@@ -379,7 +379,7 @@ SH
 
   # Case 1: status returns .. traversal, main checkout, symlink copy, and newline-injected path.
   local bad_json="$dir/status-bad.json"
-  "$JQ_BIN" -n \
+  jq -n \
     --arg p1 "$pool/1/repo" \
     --arg p2 "$pool/2/repo" \
     --arg trav "$pool/3/../../../repo" \
@@ -451,7 +451,7 @@ SH
   chmod +x "$race_bin/git"
 
   local status_json="$dir/status.json"
-  "$JQ_BIN" -n \
+  jq -n \
     --arg p1 "$pool/1/repo" \
     --arg p2 "$pool/2/repo" \
     --arg p3 "$pool/3/repo" \
@@ -490,7 +490,7 @@ SH
   rpool=$(make_fake_pool "$dir/remote" 3) || fail "make_fake_pool remote failed"
   "$GIT_BIN" -C "$rpool/3/repo" remote remove origin
   "$GIT_BIN" -C "$rpool/3/repo" remote add -- "--upload-pack=touch $pwn_marker" "file:///nonexistent"
-  "$JQ_BIN" -n \
+  jq -n \
     --arg p1 "$rpool/1/repo" \
     --arg p2 "$rpool/2/repo" \
     --arg p3 "$rpool/3/repo" \

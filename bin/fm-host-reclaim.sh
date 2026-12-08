@@ -195,7 +195,7 @@ copy_landed() {
   fi
   while IFS= read -r remote; do
     [ -n "$remote" ] && [ "$remote" != no-mistakes ] || continue
-    out=$(env GIT_TERMINAL_PROMPT=0 fm_run_timed 60 git -C "$p" ls-remote --heads -- "$remote" 2>/dev/null)
+    out=$(GIT_TERMINAL_PROMPT=0 fm_run_timed 60 git -C "$p" ls-remote --heads -- "$remote" 2>/dev/null)
     rc=$?
     if [ "$rc" -ne 0 ]; then
       timed_rc apply "$rc"
