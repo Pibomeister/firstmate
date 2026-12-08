@@ -1931,8 +1931,8 @@ test_one_key_decision_lookup_matches_the_whole_log_fold() {
     home=$(setup_parent decision-lookup)
     state="$home/state"
     log="$state/hibit.status"
-    own=pending-reply-00000000000000aa
-    other=pending-reply-00000000000000bb
+    own='pending-reply-00000000000000aa'
+    other='pending-reply-00000000000000bb'
     for kind in secondmate ship scout; do
       printf 'kind=%s\n' "$kind" > "$state/hibit.meta"
       : > "$log"
