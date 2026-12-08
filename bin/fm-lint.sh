@@ -33,16 +33,19 @@
 #     `gh`). That local pass drops --external-sources and excludes SC1091,
 #     SC2034, SC2153, and SC2329. A branch with zero matching changed files
 #     skips ShellCheck and prints a "no changed lint targets" note, then
-#     still runs the backend-purity and tmux-socket checks and validates
+#     still runs the static architecture/hygiene checks and validates
 #     workflows.
 # Explicit paths always bypass this file-set selection and lint exactly the
 # given paths, matching the same config, without the workflow YAML check.
 # Explicit core bin/ and bin/backends/ scripts still receive the
-# backend-purity check. The backend-purity check rejects direct Beads CLI
+# backend-purity, process-kill hygiene, library-layering, and heredoc-compat
+# checks. The backend-purity check rejects direct Beads CLI
 # invocations in the core bin/ and bin/backends/ scripts so every configured
 # backlog backend follows the same tasks-axi lifecycle path. The tmux-socket
-# check (fm_lint_run_tmux_socket owns its rule) covers bin/ and tests/ the
-# same way, explicit paths included.
+# check (fm_lint_run_tmux_socket owns its rule) and process-kill hygiene check
+# (banning killall and broad pkill -f) cover bin/ and tests/ the same way,
+# explicit paths included. Default and partition runs also reject
+# commands.test in .no-mistakes.yaml and syntax-check bin/*.py and bin/*.mjs.
 #
 # Lint defaults to two concurrency-limited workers over two stable logical
 # shards, and each worker runs ONE canonical root per ShellCheck process, so a
@@ -125,6 +128,13 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
 cd "$ROOT" || exit 1
+
+# Apply the Darwin bash here-document gate directly so fm-lint.sh stays safe
+# even when invoked without sibling libraries beside it.
+if [ -r "$SELF_DIR/fm-bash-compat-lib.sh" ]; then
+  # shellcheck source=bin/fm-bash-compat-lib.sh
+  . "$SELF_DIR/fm-bash-compat-lib.sh"
+fi
 
 # The sibling timeout library supplies the shared group-kill watchdog that
 # bounds each root when FM_LINT_REQUIRE_BOUNDS=1 requires it; without the
@@ -932,6 +942,745 @@ fm_lint_run_tmux_socket() {
   }
 }
 
+# Reject broad pattern-based process kills (`killall` and `pkill -f`) in
+# command position across bin/, bin/backends/, and tests/. Command-position
+# matching ignores quoted regexes, test data, and comments. `pkill -P <pid>`
+# remains allowed because it targets only children of a specific PID. A tests/
+# line may opt out with `# fm-lint: pkill-ok <reason>`; bin/ may not opt out.
+# Three legacy test files retain exact shrink-only budgets so no new `pkill -f`
+# can enter the tree.
+fm_lint_run_process_kill_hygiene() {
+  local findings path canonical
+  local -a kill_roots
+  kill_roots=()
+  if [ "$EXPLICIT_PATHS" -eq 0 ]; then
+    for path in bin/*.sh bin/backends/*.sh tests/*.sh; do
+      [ -f "$path" ] || continue
+      kill_roots+=("$path")
+    done
+  else
+    for path in "${ROOTS[@]}"; do
+      [ -f "$path" ] || continue
+      canonical=$(fm_lint_canonical_path "$path") || continue
+      case "$canonical" in
+        "$ROOT"/bin/*.sh|"$ROOT"/bin/backends/*.sh|"$ROOT"/tests/*.sh)
+          kill_roots+=("$canonical")
+          ;;
+      esac
+    done
+  fi
+  [ "${#kill_roots[@]}" -gt 0 ] || return 0
+  findings=$(LC_ALL=C awk -v root="$ROOT/" '
+    BEGIN {
+      legacy_budget["tests/fm-goal-digest.test.sh"] = 1
+      legacy_budget["tests/fm-relay-guard.test.sh"] = 7
+      legacy_budget["tests/fm-wake-queue.test.sh"] = 1
+    }
+    function quote_state(text,    i, c) {
+      q=""; q_open=0
+      for (i=1; i <= length(text); i++) {
+        c=substr(text, i, 1)
+        if (q == "\047") { if (c == "\047") q=""; continue }
+        if (c == "\\") { i++; continue }
+        if (q == "\"") { if (c == "\"") q=""; continue }
+        if (c == "\047" || c == "\"") { q=c; q_open=i }
+      }
+    }
+    function unquoted_command_position(prefix,    changed) {
+      do {
+        changed=0
+        sub(/[[:space:]]+$/, "", prefix)
+        if (sub(/(^|[[:space:]])[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*$/, "", prefix)) changed=1
+        else if (sub(/(^|[[:space:]])-u[[:space:]]+[A-Za-z_][A-Za-z0-9_]*$/, "", prefix)) changed=1
+        else if (sub(/(^|[[:space:]])"?\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}"?$/, "", prefix)) changed=1
+        else if (sub(/(^|[[:space:]])(env|exec|command|builtin|eval|nohup|sudo|time|nice|xargs|timeout|-[A-Za-z]+|--[A-Za-z-]*(=[^[:space:]]*)?|[0-9.]+[smhd]?)$/, "", prefix)) changed=1
+      } while (changed)
+      return prefix == "" || prefix ~ /([;&|({!`]|\$\()$/ || prefix ~ /(^|[[:space:]])(then|do|else|if|elif|while|until|trap)$/
+    }
+    function command_position(prefix,    inner, ticks) {
+      quote_state(prefix)
+      if (q == "") return unquoted_command_position(prefix)
+      inner=substr(prefix, q_open + 1)
+      if (q == "\"") {
+        ticks=inner
+        if (gsub(/`/, "", ticks) % 2 == 1) { sub(/^.*`/, "", inner); return unquoted_command_position(inner) }
+        if (inner ~ /\$\(/) {
+          sub(/^.*\$\(/, "", inner)
+          if (inner !~ /\)/) return unquoted_command_position(inner)
+          inner=substr(prefix, q_open + 1)
+        }
+      }
+      return substr(prefix, 1, q_open - 1) ~ /(^|[[:space:]])(trap|eval|-[A-Za-z]*c)[[:space:]]*$/ \
+        && unquoted_command_position(inner)
+    }
+    function strip_comment(text,    i, c, quote) {
+      quote=""
+      for (i=1; i <= length(text); i++) {
+        c=substr(text, i, 1)
+        if (quote == "\047") { if (c == "\047") quote=""; continue }
+        if (c == "\\") { i++; continue }
+        if (quote == "\"") { if (c == "\"") quote=""; continue }
+        if (c == "\047" || c == "\"") quote=c
+        else if (c == "#" && (i == 1 || substr(text, i - 1, 1) ~ /[[:space:]]/)) return substr(text, 1, i - 1)
+      }
+      return text
+    }
+    function detect_heredoc_start(code,    i, c, quote, rest, st, delim) {
+      quote=""
+      for (i=1; i <= length(code); i++) {
+        c=substr(code, i, 1)
+        if (quote == "\047") { if (c == "\047") quote=""; continue }
+        if (c == "\\") { i++; continue }
+        if (quote == "\"") { if (c == "\"") quote=""; continue }
+        if (c == "\047" || c == "\"") { quote=c; continue }
+        if (substr(code, i, 3) == "<<<") { i += 2; continue }
+        if (substr(code, i, 2) == "<<") {
+          rest=substr(code, i + 2)
+          st=0
+          if (substr(rest, 1, 1) == "-") { st=1; rest=substr(rest, 2) }
+          sub(/^[[:space:]]+/, "", rest)
+          delim=""
+          if (match(rest, /^\047[A-Za-z_][A-Za-z0-9_.-]*\047/)) delim=substr(rest, 2, RLENGTH - 2)
+          else if (match(rest, /^"[A-Za-z_][A-Za-z0-9_.-]*"/)) delim=substr(rest, 2, RLENGTH - 2)
+          else if (match(rest, /^\\[A-Za-z_][A-Za-z0-9_.-]*/)) delim=substr(rest, 2, RLENGTH - 1)
+          else if (match(rest, /^[A-Za-z_][A-Za-z0-9_.-]*/)) delim=substr(rest, 1, RLENGTH)
+          if (delim != "") {
+            hd_delim=delim
+            hd_strip_tabs=st
+            return 1
+          }
+        }
+      }
+      return 0
+    }
+    function pkill_uses_f(args,    n, w, i, tok) {
+      n=split(args, w, /[[:space:]]+/)
+      for (i=1; i <= n; i++) {
+        tok=w[i]
+        if (tok == "") continue
+        gsub(/["\047]/, "", tok)
+        if (tok == "--") return 0
+        if (tok ~ /^--full(=|$)/) return 1
+        if (tok ~ /^--signal$/) { i++; continue }
+        if (tok ~ /^--/) continue
+        if (tok !~ /^-/) return 0
+        # Options that consume the next token as their argument.
+        if (tok ~ /^-(P|g|G|s|t|u|U|F|c|signal)$/) { i++; continue }
+        if (tok ~ /^-[A-Za-z0-9]*f[A-Za-z0-9]*$/ && tok !~ /^-(F|g|G|s|t|u|U|P)/) return 1
+      }
+      return 0
+    }
+    function check_line(text, line_no, file,    rest, offset, ws, wl, word, clean, cut, lead, args) {
+      rest=text; offset=0
+      while (match(rest, /[^[:space:];|&()`]+/)) {
+        ws=RSTART; wl=RLENGTH
+        word=substr(rest, ws, wl)
+        cut=offset + ws - 1
+        lead=substr(word, 1, 1)
+        if ((lead == "\047" || lead == "\"") && gsub(lead, lead, word) % 2 == 1) cut++
+        clean=word
+        gsub(/[\\"\047{}]/, "", clean)
+        if ((clean == "killall" || clean ~ /\/killall$/ || clean == "pkill" || clean ~ /\/pkill$/) \
+            && command_position(substr(text, 1, cut))) {
+          args=substr(rest, ws + wl)
+          sub(/[;|&`].*$/, "", args)
+          if (args !~ /^[[:space:]]*[()]/) {
+            if (clean == "killall" || clean ~ /\/killall$/) {
+              print file ":" line_no ": killall is forbidden; target an explicit verified PID or process group instead"
+              return
+            }
+            if (pkill_uses_f(args)) {
+              seen_pkill[file]++
+              if (seen_pkill[file] > (legacy_budget[file] + 0)) {
+                print file ":" line_no ": pkill -f is forbidden; target an explicit verified PID or process group instead"
+              }
+              return
+            }
+          }
+        }
+        offset += ws + wl - 1
+        rest=substr(rest, ws + wl)
+      }
+    }
+    FNR == 1 {
+      pending=""; first_line=0; hd_delim=""; hd_strip_tabs=0
+      file=FILENAME; if (index(file, root) == 1) file=substr(file, length(root) + 1)
+    }
+    {
+      line=$0
+      if (hd_delim != "") {
+        check_hd=line
+        if (hd_strip_tabs) sub(/^\t+/, "", check_hd)
+        if (check_hd == hd_delim) { hd_delim=""; hd_strip_tabs=0 }
+        next
+      }
+      if (pending == "") {
+        if (line ~ /^[[:space:]]*#/) next
+        first_line=FNR
+      }
+      if (line ~ /\\$/) { pending = pending substr(line, 1, length(line) - 1) " "; next }
+      line = pending line
+      pending=""
+      has_hd = (index(line, "<<") > 0)
+      has_kill = (tolower(line) ~ /(pkill|killall)/)
+      if (!has_hd && !has_kill) next
+      code=strip_comment(line)
+      if (has_hd) detect_heredoc_start(code)
+      if (!has_kill || tolower(code) !~ /(pkill|killall)/) next
+      if (file ~ /^tests\// && substr(line, length(code) + 1) ~ /^#[[:space:]]*fm-lint:[[:space:]]*pkill-ok[[:space:]]+[^[:space:]]/) next
+      check_line(code, first_line, file)
+    }
+  ' "${kill_roots[@]}") || {
+    printf 'fm-lint.sh: the process-kill hygiene check could not run\n' >&2
+    return 1
+  }
+  [ -z "$findings" ] || {
+    printf '%s\n' "$findings" >&2
+    return 1
+  }
+}
+
+# Enforce .agents/skills/firstmate-coding-guidelines/SKILL.md: never configure
+# commands.test in .no-mistakes.yaml. Top-level test: (instructions/evidence)
+# remains valid; only a test key nested under commands: is rejected.
+fm_lint_run_no_mistakes_config() {
+  local findings cfg="$ROOT/.no-mistakes.yaml"
+  [ "$EXPLICIT_PATHS" -eq 0 ] || return 0
+  [ -f "$cfg" ] || return 0
+  findings=$(LC_ALL=C awk '
+    function strip_yaml_comment(s,    i, c, q) {
+      q=""
+      for (i=1; i <= length(s); i++) {
+        c=substr(s, i, 1)
+        if (q == "\047") { if (c == "\047") q=""; continue }
+        if (q == "\"") { if (c == "\\") { i++; continue }; if (c == "\"") q=""; continue }
+        if (c == "\047" || c == "\"") { q=c; continue }
+        if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) return substr(s, 1, i - 1)
+      }
+      return s
+    }
+    BEGIN { in_commands=0; block_indent=-1 }
+    {
+      raw=$0
+      sub(/\r$/, "", raw)
+      if (raw ~ /^[[:space:]]*(#.*)?$/) next
+      match(raw, /^[ ]*/)
+      indent=RLENGTH
+      trimmed=substr(raw, indent + 1)
+      if (indent == 0) {
+        in_commands=0
+        block_indent=-1
+        if (trimmed ~ /^commands[[:space:]]*:/) {
+          rest=strip_yaml_comment(trimmed)
+          sub(/^commands[[:space:]]*:[[:space:]]*/, "", rest)
+          if (rest ~ /^\{/) {
+            if (rest ~ /[{,][[:space:]]*["\047]?test["\047]?[[:space:]]*:/) {
+              print ".no-mistakes.yaml:" FNR ": commands.test is forbidden; keep deterministic test walks out of .no-mistakes.yaml"
+            }
+          } else {
+            in_commands=1
+          }
+        }
+        next
+      }
+      if (!in_commands) next
+      if (block_indent >= 0) {
+        if (indent > block_indent) next
+        block_indent=-1
+      }
+      clean=strip_yaml_comment(trimmed)
+      if (clean ~ /^["\047]?test["\047]?[[:space:]]*:/) {
+        print ".no-mistakes.yaml:" FNR ": commands.test is forbidden; keep deterministic test walks out of .no-mistakes.yaml"
+      }
+      if (clean ~ /:[[:space:]]*[|>][0-9+-]*[[:space:]]*$/) {
+        block_indent=indent
+      }
+    }
+  ' "$cfg") || {
+    printf 'fm-lint.sh: the .no-mistakes.yaml config check could not run\n' >&2
+    return 1
+  }
+  [ -z "$findings" ] || {
+    printf '%s\n' "$findings" >&2
+    return 1
+  }
+}
+
+# Enforce bin/*-lib.sh layering boundaries:
+#   1. Libraries must not run top-level mkdir on source (keep sourcing
+#      side-effect-free for read-only callers).
+#   2. New libraries must not source non-library bin/*.sh scripts (an exact
+#      narrow allowlist holds pre-existing legacy edges only).
+fm_lint_run_lib_layering() {
+  local findings path canonical
+  local -a lib_roots
+  lib_roots=()
+  if [ "$EXPLICIT_PATHS" -eq 0 ]; then
+    for path in bin/*-lib.sh; do
+      [ -f "$path" ] || continue
+      lib_roots+=("$path")
+    done
+  else
+    for path in "${ROOTS[@]}"; do
+      [ -f "$path" ] || continue
+      canonical=$(fm_lint_canonical_path "$path") || continue
+      case "$canonical" in
+        "$ROOT"/bin/*-lib.sh)
+          lib_roots+=("$canonical")
+          ;;
+      esac
+    done
+  fi
+  [ "${#lib_roots[@]}" -gt 0 ] || return 0
+  findings=$(LC_ALL=C awk -v root="$ROOT/" '
+    BEGIN {
+      allow_edge["fm-marker-lib.sh:fm-operational-input.sh"] = 1
+      allow_edge["fm-merge-authority-lib.sh:fm-afk-contract.sh"] = 1
+      allow_edge["fm-pending-reply-lib.sh:fm-backend.sh"] = 1
+      allow_edge["fm-push-transition-lib.sh:fm-backend.sh"] = 1
+      allow_edge["fm-secondmate-liveness-lib.sh:fm-backend.sh"] = 1
+      allow_edge["fm-secondmate-restart-lib.sh:fm-backend.sh"] = 1
+      allow_edge["fm-task-inbox-lib.sh:fm-backend.sh"] = 1
+      allow_edge["fm-session-lock-lib.sh:backends/orca.sh"] = 1
+    }
+    function strip_comment(text,    i, c, quote) {
+      quote=""
+      for (i=1; i <= length(text); i++) {
+        c=substr(text, i, 1)
+        if (quote == "\047") { if (c == "\047") quote=""; continue }
+        if (c == "\\") { i++; continue }
+        if (quote == "\"") { if (c == "\"") quote=""; continue }
+        if (c == "\047" || c == "\"") quote=c
+        else if (c == "#" && (i == 1 || substr(text, i - 1, 1) ~ /[[:space:]]/)) return substr(text, 1, i - 1)
+      }
+      return text
+    }
+    function detect_heredoc_start(code,    i, c, quote, rest, st, delim) {
+      quote=""
+      for (i=1; i <= length(code); i++) {
+        c=substr(code, i, 1)
+        if (quote == "\047") { if (c == "\047") quote=""; continue }
+        if (c == "\\") { i++; continue }
+        if (quote == "\"") { if (c == "\"") quote=""; continue }
+        if (c == "\047" || c == "\"") { quote=c; continue }
+        if (substr(code, i, 3) == "<<<") { i += 2; continue }
+        if (substr(code, i, 2) == "<<") {
+          rest=substr(code, i + 2)
+          st=0
+          if (substr(rest, 1, 1) == "-") { st=1; rest=substr(rest, 2) }
+          sub(/^[[:space:]]+/, "", rest)
+          delim=""
+          if (match(rest, /^\047[A-Za-z_][A-Za-z0-9_.-]*\047/)) delim=substr(rest, 2, RLENGTH - 2)
+          else if (match(rest, /^"[A-Za-z_][A-Za-z0-9_.-]*"/)) delim=substr(rest, 2, RLENGTH - 2)
+          else if (match(rest, /^\\[A-Za-z_][A-Za-z0-9_.-]*/)) delim=substr(rest, 2, RLENGTH - 1)
+          else if (match(rest, /^[A-Za-z_][A-Za-z0-9_.-]*/)) delim=substr(rest, 1, RLENGTH)
+          if (delim != "") { hd_delim=delim; hd_strip_tabs=st; return 1 }
+        }
+      }
+      return 0
+    }
+    function split_segments(line, segs,    i, c, quote, cur, count) {
+      delete segs
+      count=0; cur=""; quote=""
+      for (i=1; i <= length(line); i++) {
+        c=substr(line, i, 1)
+        if (quote != "") {
+          cur=cur c
+          if (c == quote) quote=""
+          else if (quote == "\"" && c == "\\") {
+            i++; if (i <= length(line)) cur=cur substr(line, i, 1)
+          }
+          continue
+        }
+        if (c == "\\") { cur=cur c; i++; if (i <= length(line)) cur=cur substr(line, i, 1); continue }
+        if (c == "\"" || c == "\047") { quote=c; cur=cur c; continue }
+        if (c ~ /[();|&{}]/) { segs[++count]=cur; cur=""; continue }
+        cur=cur c
+      }
+      segs[++count]=cur
+      return count
+    }
+    function trim_cmd_prefix(seg,    prev) {
+      sub(/^[[:space:]]+/, "", seg)
+      while (1) {
+        prev=seg
+        sub(/^(if|then|elif|else|while|until|do)[[:space:]]+/, "", seg)
+        sub(/^![[:space:]]+/, "", seg)
+        sub(/^(command|builtin|exec)[[:space:]]+/, "", seg)
+        sub(/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+/, "", seg)
+        if (seg == prev) break
+      }
+      return seg
+    }
+    function first_token(seg,    i, c, q, tok) {
+      tok=""; q=""
+      for (i=1; i <= length(seg); i++) {
+        c=substr(seg, i, 1)
+        if (q == "") {
+          if (c ~ /[[:space:]]/) break
+          if (c == "\"" || c == "\047") { q=c; continue }
+          if (c == "\\") { i++; if (i <= length(seg)) tok=tok substr(seg, i, 1); continue }
+          tok=tok c
+        } else {
+          if (c == q) { q=""; continue }
+          if (q == "\"" && c == "\\") { i++; if (i <= length(seg)) tok=tok substr(seg, i, 1); continue }
+          tok=tok c
+        }
+      }
+      return tok
+    }
+    function extract_target_key(rest,    i, c, q, arg, key) {
+      sub(/^[[:space:]]+/, "", rest)
+      arg=""; q=""
+      for (i=1; i <= length(rest); i++) {
+        c=substr(rest, i, 1)
+        if (q == "") {
+          if (c ~ /[[:space:]]/) break
+          if (c == "\"" || c == "\047") { q=c; continue }
+          if (c == "\\") { i++; if (i <= length(rest)) arg=arg substr(rest, i, 1); continue }
+          arg=arg c
+        } else {
+          if (c == q) { q=""; continue }
+          if (q == "\"" && c == "\\") { i++; if (i <= length(rest)) arg=arg substr(rest, i, 1); continue }
+          arg=arg c
+        }
+      }
+      if (arg !~ /\.sh$/) return ""
+      if (arg ~ /-lib\.sh$/) return ""
+      if (match(arg, /backends\/[A-Za-z0-9._-]+\.sh$/)) {
+        return substr(arg, RSTART, RLENGTH)
+      }
+      key=arg
+      sub(/^.*\//, "", key)
+      return key
+    }
+    FNR == 1 {
+      in_func=0; func_indent=0; hd_delim=""; hd_strip_tabs=0
+      file=FILENAME; if (index(file, root) == 1) file=substr(file, length(root) + 1)
+      base=file; sub(/^.*\//, "", base)
+    }
+    {
+      line=$0
+      if (hd_delim != "") {
+        check_hd=line
+        if (hd_strip_tabs) sub(/^\t+/, "", check_hd)
+        if (check_hd == hd_delim) { hd_delim=""; hd_strip_tabs=0 }
+        next
+      }
+      if (line ~ /^[[:space:]]*#/) next
+      has_hd = (index(line, "<<") > 0)
+      if (!in_func && (line ~ /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{/ || line ~ /^[[:space:]]*function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]*\(\))?[[:space:]]*\{/)) {
+        match(line, /^[[:space:]]*/)
+        func_indent=RLENGTH
+        code=strip_comment(line)
+        if (has_hd) detect_heredoc_start(code)
+        is_func_header=1
+        if (code !~ /\}[[:space:]]*$/) in_func=1
+      } else if (in_func && line ~ /^[[:space:]]*\}[[:space:]]*(#.*)?$/) {
+        match(line, /^[[:space:]]*/)
+        if (RLENGTH == func_indent) {
+          in_func=0
+          next
+        }
+        next
+      } else {
+        is_func_header=0
+        has_src = (line ~ /(^|[[:space:];&|{(])(\.|source)[[:space:]]/)
+        has_mkdir = (!in_func && index(line, "mkdir") > 0)
+        if (!has_hd && !has_src && !has_mkdir) next
+        code=strip_comment(line)
+        if (has_hd) detect_heredoc_start(code)
+        if (!has_src && !has_mkdir) next
+      }
+      n=split_segments(code, segs)
+      for (i=1; i <= n; i++) {
+        seg=trim_cmd_prefix(segs[i])
+        if (seg == "") continue
+        cmd=first_token(seg)
+        if (!in_func && !is_func_header && (cmd == "mkdir" || cmd ~ /\/mkdir$/)) {
+          print file ":" FNR ": bin/*-lib.sh must not run top-level mkdir on source; create directories lazily in write functions"
+        }
+        if (cmd == "." || cmd == "source") {
+          rest=seg
+          sub(/^(\.|source)/, "", rest)
+          if (rest ~ /^[[:space:]]+/) {
+            target_key=extract_target_key(rest)
+            if (target_key != "" && !((base ":" target_key) in allow_edge)) {
+              print file ":" FNR ": bin/*-lib.sh must not source non-library script " target_key
+            }
+          }
+        }
+      }
+    }
+  ' "${lib_roots[@]}") || {
+    printf 'fm-lint.sh: the library layering check could not run\n' >&2
+    return 1
+  }
+  [ -z "$findings" ] || {
+    printf '%s\n' "$findings" >&2
+    return 1
+  }
+}
+
+# Enforce the Darwin bash 5.1-5.3.15 here-document/here-string gate
+# (bin/fm-bash-compat-lib.sh) for new bin/*.sh scripts using << or <<<, and
+# ensure bin/fm-bash-compat-lib.sh itself never contains a here-document or
+# here-string. Legacy scripts without transitive compat sourcing hold an exact
+# allowlist so the debt cannot grow.
+fm_lint_run_heredoc_compat() {
+  local findings path canonical targets_list=""
+  local -a all_bin_scripts target_scripts
+  all_bin_scripts=()
+  target_scripts=()
+  for path in bin/*.sh; do
+    [ -f "$path" ] || continue
+    all_bin_scripts+=("$path")
+  done
+  [ "${#all_bin_scripts[@]}" -gt 0 ] || return 0
+  if [ "$EXPLICIT_PATHS" -eq 0 ]; then
+    target_scripts=("${all_bin_scripts[@]}")
+  else
+    for path in "${ROOTS[@]}"; do
+      [ -f "$path" ] || continue
+      canonical=$(fm_lint_canonical_path "$path") || continue
+      case "$canonical" in
+        "$ROOT"/bin/*.sh)
+          target_scripts+=("${canonical#"$ROOT"/}")
+          ;;
+      esac
+    done
+    [ "${#target_scripts[@]}" -gt 0 ] || return 0
+  fi
+  for path in "${target_scripts[@]}"; do
+    targets_list="${targets_list}${path}"$'\n'
+  done
+  findings=$(LC_ALL=C awk -v root="$ROOT/" -v targets="$targets_list" '
+    BEGIN {
+      n_t = split(targets, t_arr, "\n")
+      for (i = 1; i <= n_t; i++) if (t_arr[i] != "") want[t_arr[i]] = 1
+      legacy["fm-afk-preallow.sh"] = 1
+      legacy["fm-agent-kit-pin.sh"] = 1
+      legacy["fm-backend.sh"] = 1
+      legacy["fm-board.sh"] = 1
+      legacy["fm-ci-select.sh"] = 1
+      legacy["fm-goal-digest.sh"] = 1
+      legacy["fm-hc-ci-cleanup.sh"] = 1
+      legacy["fm-herdr-ci-cleanup.sh"] = 1
+      legacy["fm-host-cleanup.sh"] = 1
+      legacy["fm-live-lab.sh"] = 1
+      legacy["fm-memory-guard.sh"] = 1
+      legacy["fm-merge-gate-preconditions.sh"] = 1
+      legacy["fm-merge-gate.sh"] = 1
+      legacy["fm-orca-cli-cache.sh"] = 1
+      legacy["fm-pr-resync.sh"] = 1
+      legacy["fm-ready-pr-discovery.sh"] = 1
+      legacy["fm-reset-audit.sh"] = 1
+      legacy["fm-t3code-codex-env.sh"] = 1
+      legacy["fm-test-isolation-proof.sh"] = 1
+      legacy["fm-test-queue-remote.sh"] = 1
+      legacy["fm-test-queue.sh"] = 1
+      legacy["fm-test-tap-verify.sh"] = 1
+      legacy["fm-unblock.sh"] = 1
+    }
+    function strip_comment(text,    i, c, quote) {
+      quote=""
+      for (i=1; i <= length(text); i++) {
+        c=substr(text, i, 1)
+        if (quote == "\047") { if (c == "\047") quote=""; continue }
+        if (c == "\\") { i++; continue }
+        if (quote == "\"") { if (c == "\"") quote=""; continue }
+        if (c == "\047" || c == "\"") quote=c
+        else if (c == "#" && (i == 1 || substr(text, i - 1, 1) ~ /[[:space:]]/)) return substr(text, 1, i - 1)
+      }
+      return text
+    }
+    function add_edge(src, dst) {
+      if (dst == "" || dst == src) return
+      if (!((src SUBSEP dst) in edge_seen)) {
+        edge_seen[src, dst] = 1
+        edge_count[src]++
+        edges[src, edge_count[src]] = dst
+      }
+    }
+    FNR == 1 {
+      hd_delim=""; hd_strip_tabs=0
+      file=FILENAME; if (index(file, root) == 1) file=substr(file, length(root) + 1)
+      base=file; sub(/^.*\//, "", base)
+      seen_files[++file_total] = file
+      file_base[file] = base
+    }
+    {
+      line=$0
+      if (hd_delim != "") {
+        check_hd=line
+        if (hd_strip_tabs) sub(/^\t+/, "", check_hd)
+        if (check_hd == hd_delim) { hd_delim=""; hd_strip_tabs=0 }
+        next
+      }
+      if (line ~ /^[[:space:]]*#[[:space:]]*shellcheck[[:space:]]+source=/) {
+        target=line
+        sub(/^[[:space:]]*#[[:space:]]*shellcheck[[:space:]]+source=/, "", target)
+        sub(/[[:space:]].*$/, "", target)
+        if (target != "/dev/null" && target ~ /\.sh$/) {
+          sub(/^.*\//, "", target)
+          add_edge(base, target)
+        }
+        next
+      }
+      if (line ~ /^[[:space:]]*#/) next
+      has_hd = (index(line, "<<") > 0)
+      has_src = (index(line, ".sh") > 0 && line ~ /(^|[;&|{(])[[:space:]]*(source|\.)[[:space:]]/)
+      if (!has_hd && !has_src) next
+      code=strip_comment(line)
+      # Record source / . dependencies naming another fm-*.sh in bin/.
+      if (has_src && code ~ /(^|[;&|{(])[[:space:]]*(source|\.)[[:space:]]+.*fm-[A-Za-z0-9._-]+\.sh/) {
+        rest=code
+        while (match(rest, /fm-[A-Za-z0-9._-]+\.sh/)) {
+          add_edge(base, substr(rest, RSTART, RLENGTH))
+          rest=substr(rest, RSTART + RLENGTH)
+        }
+      }
+      if (!has_hd || index(code, "<<") == 0) next
+      # Scan outside quotes for << or <<<.
+      q=""
+      for (i=1; i <= length(code); i++) {
+        c=substr(code, i, 1)
+        if (q == "\047") { if (c == "\047") q=""; continue }
+        if (c == "\\") { i++; continue }
+        if (q == "\"") { if (c == "\"") q=""; continue }
+        if (c == "\047" || c == "\"") { q=c; continue }
+        if (substr(code, i, 3) == "<<<") {
+          if (!(file in first_hd_line)) first_hd_line[file] = FNR
+          i += 2
+          continue
+        }
+        if (substr(code, i, 2) == "<<") {
+          rest=substr(code, i + 2)
+          st=0
+          if (substr(rest, 1, 1) == "-") { st=1; rest=substr(rest, 2) }
+          sub(/^[[:space:]]+/, "", rest)
+          delim=""
+          if (match(rest, /^\047[A-Za-z_][A-Za-z0-9_.-]*\047/)) delim=substr(rest, 2, RLENGTH - 2)
+          else if (match(rest, /^"[A-Za-z_][A-Za-z0-9_.-]*"/)) delim=substr(rest, 2, RLENGTH - 2)
+          else if (match(rest, /^\\[A-Za-z_][A-Za-z0-9_.-]*/)) delim=substr(rest, 2, RLENGTH - 1)
+          else if (match(rest, /^[A-Za-z_][A-Za-z0-9_.-]*/)) delim=substr(rest, 1, RLENGTH)
+          if (delim != "") {
+            if (!(file in first_hd_line)) first_hd_line[file] = FNR
+            hd_delim=delim; hd_strip_tabs=st
+            break
+          }
+        }
+      }
+    }
+    END {
+      reaches["fm-bash-compat-lib.sh"] = 1
+      changed = 1
+      while (changed) {
+        changed = 0
+        for (i = 1; i <= file_total; i++) {
+          b = file_base[seen_files[i]]
+          if (b in reaches) continue
+          for (j = 1; j <= edge_count[b]; j++) {
+            if (edges[b, j] in reaches) {
+              reaches[b] = 1
+              changed = 1
+              break
+            }
+          }
+        }
+      }
+      for (i = 1; i <= file_total; i++) {
+        f = seen_files[i]
+        if (!(f in want)) continue
+        if (!(f in first_hd_line)) continue
+        b = file_base[f]
+        if (b == "fm-bash-compat-lib.sh") {
+          print f ":" first_hd_line[f] ": fm-bash-compat-lib.sh must not contain a here-document or here-string"
+          continue
+        }
+        if (b ~ /-lib\.sh$/) continue
+        if (b in reaches) continue
+        if (b in legacy) continue
+        print f ":" first_hd_line[f] ": script uses here-document/here-string without sourcing bin/fm-bash-compat-lib.sh"
+      }
+    }
+  ' "${all_bin_scripts[@]}") || {
+    printf 'fm-lint.sh: the heredoc-compat check could not run\n' >&2
+    return 1
+  }
+  [ -z "$findings" ] || {
+    printf '%s\n' "$findings" >&2
+    return 1
+  }
+}
+
+# Syntax-check auxiliary Python (bin/*.py) and Node ESM (bin/*.mjs) scripts in
+# default and partition modes. Bytecode compiles into a scratch file so bin/
+# never acquires __pycache__ artifacts.
+fm_lint_run_auxiliary_syntax() {
+  local path rc=0 tmp_pyc
+  local -a py_files mjs_files
+  [ "$EXPLICIT_PATHS" -eq 0 ] || return 0
+  py_files=()
+  mjs_files=()
+  for path in bin/*.py; do
+    [ -f "$path" ] || continue
+    py_files+=("$path")
+  done
+  for path in bin/*.mjs; do
+    [ -f "$path" ] || continue
+    mjs_files+=("$path")
+  done
+  if [ "${#py_files[@]}" -gt 0 ]; then
+    if command -v python3 >/dev/null 2>&1; then
+      tmp_pyc=$(mktemp "${TMPDIR:-/tmp}/fm-lint-pyc.XXXXXX") || return 1
+      if ! python3 -c '
+import py_compile, sys
+cfile = sys.argv[1]
+failed = False
+for path in sys.argv[2:]:
+    try:
+        py_compile.compile(path, cfile=cfile, doraise=True)
+    except py_compile.PyCompileError as exc:
+        sys.stderr.write(f"{exc.msg}\n")
+        failed = True
+sys.exit(1 if failed else 0)
+' "$tmp_pyc" "${py_files[@]}"; then
+        rc=1
+      fi
+      rm -f "$tmp_pyc"
+    elif [ "${GITHUB_ACTIONS:-}" = true ] || [ "${CI:-}" = true ]; then
+      printf 'fm-lint.sh: python3 is required in CI to syntax-check bin/*.py\n' >&2
+      rc=1
+    fi
+  fi
+  if [ "${#mjs_files[@]}" -gt 0 ]; then
+    if command -v node >/dev/null 2>&1; then
+      for path in "${mjs_files[@]}"; do
+        if ! node --check "$path"; then
+          rc=1
+        fi
+      done
+    elif [ "${GITHUB_ACTIONS:-}" = true ] || [ "${CI:-}" = true ]; then
+      printf 'fm-lint.sh: node is required in CI to syntax-check bin/*.mjs\n' >&2
+      rc=1
+    fi
+  fi
+  return "$rc"
+}
+
+fm_lint_run_static_checks() {
+  local rc=0
+  fm_lint_run_backend_purity || rc=$?
+  fm_lint_run_tmux_socket || rc=$?
+  fm_lint_run_process_kill_hygiene || rc=$?
+  fm_lint_run_no_mistakes_config || rc=$?
+  fm_lint_run_lib_layering || rc=$?
+  fm_lint_run_heredoc_compat || rc=$?
+  fm_lint_run_auxiliary_syntax || rc=$?
+  return "$rc"
+}
+
 JOBS=${FM_LINT_JOBS:-2}
 TELEMETRY=${FM_LINT_TELEMETRY:-}
 FAST=0
@@ -1181,8 +1930,7 @@ if [ "$ROOT_COUNT" -eq 0 ]; then
     printf 'fm-lint.sh: no changed lint targets\n'
   fi
   overall_rc=0
-  fm_lint_run_backend_purity || overall_rc=$?
-  fm_lint_run_tmux_socket || overall_rc=$?
+  fm_lint_run_static_checks || overall_rc=$?
   fm_lint_run_workflows || overall_rc=$?
   exit "$overall_rc"
 fi
@@ -1512,8 +2260,7 @@ EOF
 fi
 
 static_rc=0
-fm_lint_run_backend_purity || static_rc=$?
-fm_lint_run_tmux_socket || static_rc=$?
+fm_lint_run_static_checks || static_rc=$?
 if [ "$overall_rc" -eq 0 ] && [ "$static_rc" -ne 0 ]; then
   overall_rc=$static_rc
 fi

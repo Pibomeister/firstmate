@@ -6,10 +6,16 @@
 #   bin/fm-doc-audience-check.sh --root <repo> [--inventory <path>]
 #
 # The inventory owns classification and setup routing.
-# This check validates structure only and does not keyword-lint prose.
+# This check validates structure, local links, and deterministic prose hygiene
+# (no U+2014 em dashes outside fenced code blocks), without keyword-linting prose.
 set -eu
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -r "$SELF_DIR/fm-bash-compat-lib.sh" ]; then
+  # shellcheck source=bin/fm-bash-compat-lib.sh
+  . "$SELF_DIR/fm-bash-compat-lib.sh"
+fi
+ROOT="$(cd "$SELF_DIR/.." && pwd)"
 cd "$ROOT"
 exec python3 - "$@" <<'PY'
 from __future__ import annotations
@@ -26,7 +32,23 @@ from urllib.parse import unquote, urlsplit
 
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 HTML_LINK_RE = re.compile(r"\b(?:href|src)=[\"']([^\"']+)[\"']", re.IGNORECASE)
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 REQUIRED_TRACKED_PATTERNS = ["*.md", "*.mdx", "*.rst", "*.txt", "docs/examples/*"]
+EM_DASH = "\u2014"
+# Vendored agent-kit bundle files are synced from upstream, not authored here.
+VENDORED_PROSE_PREFIXES = (".cursor/",)
+# Exact shrink-only line-count ceilings for pre-existing tracked Markdown files
+# containing U+2014 em dashes outside fenced code blocks. Any new em-dash line
+# in these files or any em dash in any other tracked Markdown file fails.
+LEGACY_EM_DASH_BUDGET: dict[str, int] = {
+    "docs/optimize/startup-bootstrap-reconcile-overhead-report.md": 19,
+    "docs/optimize/wake-drain-presentation-overhead-report.md": 7,
+    "docs/prd/supervision/reviews/escalation-quiet-hours-gemini-argon.md": 7,
+    "docs/prd/supervision/reviews/heartbeat-health-gemini-argon.md": 8,
+    "docs/prd/supervision/reviews/pr-check-monitoring-gemini-argon.md": 6,
+    "docs/prd/supervision/reviews/quota-account-routing-gemini-argon.md": 6,
+    "docs/prd/supervision/reviews/stall-context-recovery-gemini-argon.md": 9,
+}
 
 
 class CheckError(Exception):
@@ -115,6 +137,34 @@ def github_heading_slug(value: str) -> str:
     value = value.replace("`", "").strip().lower()
     value = re.sub(r"[^\w\- ]", "", value, flags=re.UNICODE)
     return re.sub(r"\s", "-", value)
+
+
+def markdown_em_dash_lines(root: Path, source: Path) -> list[int]:
+    try:
+        lines = source.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        fail(f"cannot read prose surface {source.relative_to(root)}: {exc}")
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    hits: list[int] = []
+    for line_no, line in enumerate(lines, 1):
+        match = FENCE_RE.match(line)
+        if match:
+            marker, rest = match.group(1), match.group(2).strip()
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+            if marker[0] == fence_char and len(marker) >= fence_len and rest == "":
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+                continue
+        if not in_fence and EM_DASH in line:
+            hits.append(line_no)
+    return hits
 
 
 def markdown_anchors(path: Path) -> set[str]:
@@ -233,6 +283,20 @@ def validate(root: Path, inventory_path: Path) -> tuple[int, int]:
         if Path(path).suffix.lower() not in {".md", ".mdx"}:
             continue
         source = root / path
+        if not path.startswith(VENDORED_PROSE_PREFIXES):
+            em_lines = markdown_em_dash_lines(root, source)
+            budget = LEGACY_EM_DASH_BUDGET.get(path, 0)
+            if len(em_lines) > budget:
+                if budget == 0:
+                    fail(
+                        f"em dash (U+2014) is forbidden in tracked Markdown "
+                        f"({path}:{em_lines[0]}; {len(em_lines)} line(s)); use plain '-' instead"
+                    )
+                fail(
+                    f"em dash (U+2014) count grew in {path} "
+                    f"({len(em_lines)} > legacy budget {budget}, first at line {em_lines[0]}); "
+                    f"use plain '-' instead"
+                )
         for raw, target in markdown_local_links(root, source):
             checked_links += 1
             if not target.exists():
