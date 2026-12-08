@@ -237,8 +237,9 @@ SH
   pass "missing or failing SHA tools keep every affected machine named and open"
 }
 
-test_collection_creates_each_due_morning_and_reads_inbox_receipts() (
-  local h out machine artifact hash since now rc
+test_collection_creates_each_due_morning_and_reads_inbox_receipts() {
+  local h out machine artifact hash since now rc old_path
+  old_path=$PATH
   h=$(make_home collection)
   install_clock "$h"
   since=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,22,20).timestamp()))')
@@ -262,11 +263,14 @@ test_collection_creates_each_due_morning_and_reads_inbox_receipts() (
   assert_not_contains "$out" $'M3\topen' "open disagreed with collection about receipt"
   if out=$(checklist "$h" collect --until "$now" 2>&1); then rc=0; else rc=$?; fi
   assert_equals 2 "$rc" "collection accepted a historical clock override"
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
   pass "collection creates every due morning and consumes durable inbox receipts"
-)
+}
 
-test_open_machines_survive_new_away_windows_and_later_mornings() (
-  local h out artifact machine since
+test_open_machines_survive_new_away_windows_and_later_mornings() {
+  local h out artifact machine since old_path
+  old_path=$PATH
   h=$(make_home retained)
   install_clock "$h"
   POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8).timestamp()))')
@@ -290,11 +294,14 @@ test_open_machines_survive_new_away_windows_and_later_mornings() (
   checklist "$h" receipt --machine Hetzner --path "$artifact" --hash "$(sha_of "$artifact")" --night "$NIGHT" >/dev/null || fail "could not close old row"
   out=$(checklist "$h" collect --since "$since") || fail "collection after closure failed"
   assert_not_contains "$out" '2026-11-24:' "verified old checklist stayed open"
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
   pass "unresolved machines remain visible across away windows and mornings until verified"
-)
+}
 
-test_receipt_conflicts_do_not_depend_on_scan_order() (
-  local case_name h out artifact hash bad epoch rc receipt_hash
+test_receipt_conflicts_do_not_depend_on_scan_order() {
+  local case_name h out artifact hash bad epoch rc receipt_hash base_path
+  base_path=$PATH
   epoch=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8).timestamp()))')
   bad=0000000000000000000000000000000000000000000000000000000000000000
   for case_name in pending-za pending-az handled-good handled-bad ledger-good ledger-bad path; do
@@ -342,13 +349,15 @@ test_receipt_conflicts_do_not_depend_on_scan_order() (
     POSTMORTEM_TEST_EPOCH=$((epoch + 1))
     out=$(checklist "$h" receipt --machine M3 --path "$artifact" --hash "$hash") || fail "newer receipt failed"
     assert_contains "$out" $'M3\tclosed\t' "$case_name did not accept a strictly newer receipt"
-    export PATH=${PATH#*:}
+    export PATH="$base_path"
   done
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
   pass "conflicting receipts stay open across filename orders, inbox locations, and ledger boundaries"
-)
+}
 
-test_identical_ties_and_ordered_ledger_receipts_verify() (
-  local h artifact hash out
+test_identical_ties_and_ordered_ledger_receipts_verify() {
+  local h artifact hash out old_path
+  old_path=$PATH
   h=$(make_home identical)
   install_clock "$h"
   POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8).timestamp()))')
@@ -361,11 +370,14 @@ test_identical_ties_and_ordered_ledger_receipts_verify() (
   inbox_receipt "$h" "$POSTMORTEM_TEST_EPOCH" z handled M3 "$artifact" "$(printf '%s' "$hash" | tr 'a-f' 'A-F')"
   out=$(checklist "$h" open) || fail "open failed"
   assert_not_contains "$out" M3 "identical receipts were treated as conflicting"
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
   pass "identical receipt ties and known ledger order retain the successful path"
-)
+}
 
-test_calendar_dates_are_validated_and_invalid_history_is_isolated() (
-  local h artifact hash invalid action out rc before
+test_calendar_dates_are_validated_and_invalid_history_is_isolated() {
+  local h artifact hash invalid action out rc before old_path
+  old_path=$PATH
   h=$(make_home calendar)
   install_clock "$h"
   POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8).timestamp()))')
@@ -394,11 +406,14 @@ test_calendar_dates_are_validated_and_invalid_history_is_isolated() (
   assert_not_contains "$out" $'M3\topen\t2026-11-24:' "invalid history lost a valid receipt"
   assert_not_contains "$out" '2026-11-31:' "invalid legacy morning was collected"
   assert_not_contains "$out" '2026-02-29:' "invalid legacy receipt was collected"
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
   pass "Gregorian input validation rejects impossible dates and isolates invalid legacy rows"
-)
+}
 
-test_receipt_inputs_are_read_once_per_command() (
-  local h night machine artifact hash epoch directory out action
+test_receipt_inputs_are_read_once_per_command() {
+  local h night machine artifact hash epoch directory out action old_path
+  old_path=$PATH
   h=$(make_home reads)
   install_clock "$h"
   epoch=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8).timestamp()))')
@@ -474,7 +489,7 @@ SH
           assert_equals 2 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "snapshot lost or duplicated historical rows" ;;
       esac
     fi
-    "$POSTMORTEM_REAL_PYTHON" - "$h" "$POSTMORTEM_READ_LOG" <<'PYCHECK'
+    if ! "$POSTMORTEM_REAL_PYTHON" - "$h" "$POSTMORTEM_READ_LOG" <<'PYCHECK'
 import collections
 import sys
 from pathlib import Path
@@ -487,12 +502,16 @@ reads = collections.Counter(map(Path, log.read_text().splitlines()))
 assert set(reads) == expected, (set(reads), expected)
 assert all(reads[path] == 1 for path in expected), reads
 PYCHECK
-    [ "$?" -eq 0 ] || fail "$action re-read or skipped receipt inputs"
+    then
+      fail "$action re-read or skipped receipt inputs"
+    fi
   done
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH POSTMORTEM_READ_HOME POSTMORTEM_READ_LOG POSTMORTEM_REAL_AWK POSTMORTEM_REAL_PYTHON
   pass "each command reads every ledger and inbox input once while preserving historical verification"
-)
+}
 
-test_acknowledgement_during_receipt_read_preserves_other_rows() (
+test_acknowledgement_during_receipt_read_preserves_other_rows() {
   local action h artifact hash machine out rc base_path
   base_path=$PATH
   for action in check open receipt collect; do
@@ -557,8 +576,9 @@ SH
     fi
     export PATH="$base_path"
   done
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH POSTMORTEM_ACK_PENDING POSTMORTEM_ACK_HANDLED POSTMORTEM_REAL_PYTHON
   pass "acknowledgement between listing and reading preserves receipt verification for every command"
-)
+}
 
 test_acknowledgement_during_receipt_read_preserves_other_rows
 test_calendar_dates_are_validated_and_invalid_history_is_isolated

@@ -900,8 +900,9 @@ test_return_brief_lists_open_human_only_steps() {
   pass "the return brief lists open human-only steps until cleared, across a Friday-to-Monday weekend, and a worker's human-only step never holds the gate"
 }
 
-test_return_brief_names_unclosed_postmortem_machines() (
-  local dir out waiting night artifact hash machine real_date
+test_return_brief_names_unclosed_postmortem_machines() {
+  local dir out waiting night artifact hash machine real_date old_path
+  old_path=$PATH
   dir="$TMP_ROOT/brief-postmortems"
   install_runner "$dir"
   mkdir -p "$dir/fakebin"
@@ -916,7 +917,7 @@ case "$*" in
 esac
 SH
   chmod +x "$dir/fakebin/date"
-  export PATH="$dir/fakebin:$PATH"
+  export PATH="$dir/fakebin:$old_path"
   export POSTMORTEM_TEST_EPOCH
   POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,23,20).timestamp()))')
   contract_in "$dir" enter --words 'collect the overnight postmortems' >/dev/null 2>&1 || fail "could not confirm the away-posture record"
@@ -957,8 +958,10 @@ SH
   assert_contains "$waiting" '    - Studio: 2026-11-24: artifact hash mismatch' "new away window hid the bad hash"
   assert_not_contains "$waiting" '    - M3:' "second return reopened a verified machine"
   assert_not_contains "$waiting" '    - local:' "second return lost the inbox receipt"
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
   pass "the return collects receipts across midnight and names missing and bad-hash machines at 07:45"
-)
+}
 
 test_return_brief_points_at_the_drain_on_a_host_home_only() {
   local dir harness fakebin out n
