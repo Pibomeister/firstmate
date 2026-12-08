@@ -1609,7 +1609,19 @@ The no-mistakes brief tells a crewmate to run the lane gate before it starts a r
 `bin/fm-remote-home-provision.sh` refuses a new home on the receiving host the same way, and an existing home is not gated.
 A remote code root older than this gate provisions without it until that root is updated.
 A refusal places the work on another host or cloud.
+Disk floor is the earlier prune.
+It does not change these warn or pause lines.
 `bin/fm-disk-retry.sh` records each refused ship or scout launch with its spawn arguments. When the alarm admits a launch again, the watcher starts its scan, and the scan itself runs `bin/fm-dispatch-resolve.sh` on the task's brief and then `bin/fm-spawn.sh` with the recorded arguments and the fresh profile, under every spawn gate, and raises one notification with the result. It never replays the recorded harness, model, or effort: a resolution that is not clear, a missing brief, a changed harness under a recorded harness-scoped selector (`--account` or `--hermes-profile`), or a fresh Claude route with no recorded `--account` while `config/claude-accounts` exists launches nothing and names the task for dispatch by hand. The recorded harness-scoped selectors are passed again only on the same harness. A record whose task already has a task record, a newer dispatch in the ledger, or a backlog item that is no longer Queued is dropped without a launch; a Queued item that is held or blocked keeps its record and is reported as skipped.
+
+## Disk floor
+
+`FM_CLEANUP_FLOOR_GIB` (default 40) is the early prune line, in GiB.
+[`bin/fm-host-cleanup.sh`](../bin/fm-host-cleanup.sh) owns the comparison, the single-flight lock, and when `floor` runs `clean --apply`.
+[`bin/fm-host-ledger.sh`](../bin/fm-host-ledger.sh) `sample` runs `floor` after each row.
+The ledger LaunchAgent records the `FM_CLEANUP_*` overrides `floor` reads: directory, ages, target, floor, cache roots, log roots, and worktree roots.
+A per-minute sample prunes with that configuration, including a narrowed cache root and a floor other than 40.
+The 6-hour LaunchAgent records the overrides `clean --apply` reads: directory, ages, target, cache roots, log roots, and worktree roots.
+The 15 GiB warn and 10 GiB pause lines stay on `bin/fm-disk-alarm.sh`.
 
 ## Host memory guard (config/memory-guard)
 
