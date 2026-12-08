@@ -381,7 +381,7 @@ read_only_calls
 pass 'refused attach stops waiting when the ambient daemon is down, even though the resolved daemon is up'
 
 prepare_refused refused-filtered-capture
-{ status_running pending | sed 's|fm/task|fm/other|'; printf '  intent: "SECRET_GOAL_TEXT"\nnote: hunter2-secret\n  head: "deadbeef" SECRET_TAIL_TEXT\n    ci,completed,0,0,SECRET_ROW_TEXT\n    ci,completed,SECRET_COL_TEXT,0\n    review,completed,0,0 SECRET_DUR_TEXT\n    secret-step,completed,123,0\noutcome: SECRET_OUTCOME trailing\n  head: SECRET_HEAD trailing\n  status: SECRET_STATUS_X\n  step: SECRET_STEP_X\nruns_on_current_branch: SECRET_RUNS_X\n'; } > "$HOME_FIXTURE/status"
+{ status_running pending | sed 's|fm/task|fm/other|'; printf '  intent: "SECRET_GOAL_TEXT"\nnote: hunter2-secret\n  head: "deadbeef" SECRET_TAIL_TEXT\n    ci,completed,0,0,SECRET_ROW_TEXT\n    ci,completed,SECRET_COL_TEXT,0\n    review,completed,0,0 SECRET_DUR_TEXT\n    secret-step,completed,123,0\noutcome: SECRET_OUTCOME trailing\n  head: SECRET_HEAD trailing\n  status: SECRET_STATUS_X\n  step: SECRET_STEP_X\nruns_on_current_branch: SECRET_RUNS_X\n  head: de"ad"beef\n    ci,SECRET_ROWSTATUS,0,0\n'; } > "$HOME_FIXTURE/status"
 : > "$HOME_FIXTURE/status-stderr"
 : > "$HOME_FIXTURE/attach-extra"
 arm_refused
@@ -401,6 +401,9 @@ if grep -F 'SECRET_HEAD' "$RESULT" >/dev/null; then fail 'refusal capture kept a
 if grep -F 'SECRET_STATUS_X' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-enum status value'; fi
 if grep -F 'SECRET_STEP_X' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-enum step value'; fi
 if grep -F 'SECRET_RUNS_X' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-numeric runs count'; fi
+captured 'head: abc1234'
+if grep -F 'de"ad"beef' "$RESULT" >/dev/null; then fail 'refusal capture kept a malformed quoted head'; fi
+if grep -F 'SECRET_ROWSTATUS' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-enum step-row status'; fi
 if grep -F 'SECRET_ATTACH_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked attach diagnostics beyond the refusal line'; fi
 read_only_calls
 pass 'refusal capture carries only allowlisted status fields, never intent, free text, or stderr'
