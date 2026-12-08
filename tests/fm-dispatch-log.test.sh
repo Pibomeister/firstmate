@@ -484,13 +484,17 @@ for i in 1 2 3 4 5 6; do
   ) &
   pids+=("$!")
 done
-for pid in "${pids[@]}"; do wait "$pid"; done
+for pid in "${pids[@]}"; do
+  wait "$pid" || fail "concurrent dispatched worker exited nonzero"
+done
 for i in 1 2 3 4 5 6; do
   if grep -q '^LATE conc-g late=20m$' "$TMP_ROOT/conc-late.$i.out"; then
     late_prints=$((late_prints + 1))
   fi
 done
 [ "$late_prints" = 1 ] || fail "concurrent late dispatches printed LATE $late_prints times, expected 1"
+disp_rows=$(awk -F '\t' '$3 == "dispatched" && $4 == "conc-g" { n++ } END { print n + 0 }' "$CONC_STATE/dispatch-log.tsv")
+[ "$disp_rows" = 6 ] || fail "concurrent late dispatches wrote $disp_rows dispatched rows, expected 6"
 late_rows=$(awk -F '\t' '$4 == "conc-g" && $5 ~ / late=[0-9]+m$/ { n++ } END { print n + 0 }' "$CONC_STATE/dispatch-log.tsv")
 [ "$late_rows" = 1 ] || fail "concurrent late dispatches wrote $late_rows late marks, expected 1"
 [ ! -e "$CONC_STATE/.dispatch-log.lock" ] || fail "dispatch-log lock remained after concurrent dispatched"
@@ -501,7 +505,24 @@ printf '999999\n' > "$CONC_STATE/.dispatch-log.lock/pid"
 dlc "$T0" received stale-recover --summary 'reclaims dead-owner lock' >/dev/null \
   || fail "received failed to reclaim a stale dead-owner lock"
 [ ! -e "$CONC_STATE/.dispatch-log.lock" ] || fail "reclaimed dispatch-log lock was not released"
-pass "a dead holder's stale dispatch-log lock is reclaimed and released cleanly"
+mkdir -p "$CONC_STATE/.dispatch-log.lock"
+printf 'corrupt\n' > "$CONC_STATE/.dispatch-log.lock/pid"
+FM_LOCK_STALE_AFTER=0 dlc "$T0" received corrupt-pid-recover --summary 'reclaims corrupt pid lock' >/dev/null \
+  || fail "received failed to reclaim a corrupt-pid lock"
+[ ! -e "$CONC_STATE/.dispatch-log.lock" ] || fail "reclaimed corrupt-pid lock was not released"
+printf 'not-a-dir\n' > "$CONC_STATE/.dispatch-log.lock"
+dlc "$T0" received bad-lock-file --summary 'fails fast on file lock' >/dev/null 2>&1 \
+  && fail "received accepted a regular-file lock path"
+rm -f "$CONC_STATE/.dispatch-log.lock"
+if [ "$(id -u)" != 0 ]; then
+  RO_STATE="$TMP_ROOT/ro-state"
+  mkdir -p "$RO_STATE"
+  chmod 500 "$RO_STATE"
+  FM_STATE_OVERRIDE="$RO_STATE" FM_DISPATCH_NOW="$T0" bash "$DL" received ro-g --summary 'read-only state' >/dev/null 2>&1 \
+    && { chmod 755 "$RO_STATE"; fail "received succeeded on a read-only state directory"; }
+  chmod 755 "$RO_STATE"
+fi
+pass "dead-owner and corrupt-pid locks are reclaimed while file locks and read-only state fail fast"
 
 GUARD_STATE="$TMP_ROOT/guard-state"
 mkdir -p "$GUARD_STATE"

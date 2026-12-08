@@ -664,11 +664,20 @@ say_left=$(find "$custom_tmp" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')
 assert_equals "0" "$say_left" "say cleans up its temp directory even after announce_note runs"
 pass "cmd_ask and cmd_say honor TMPDIR and clean up temp files without trap clobbering"
 
-# drain --ack must reject invalid / path-traversal note ids.
+# drain --ack must reject invalid / dotfile / path-traversal note ids atomically.
+good_note=$(run_inbox "$home" note "keep pending if batch has invalid id") || fail "seed note failed"
+good_id=${good_note#queued }
+good_id=${good_id%%$'\n'*}
 set +e
-bad_drain=$(run_inbox "$home" drain --ack '../escape' 2>&1)
+bad_drain=$(run_inbox "$home" drain --ack "$good_id" '../escape' 2>&1)
 bad_drain_rc=$?
+dot_drain=$(run_inbox "$home" drain --ack '.seq' 2>&1)
+dot_drain_rc=$?
 set -e
 expect_code 1 "$bad_drain_rc" "drain --ack rejects path-traversal note ids"
 assert_contains "$bad_drain" "invalid note id" "drain --ack explains the invalid note id"
-pass "drain --ack refuses invalid note ids"
+expect_code 1 "$dot_drain_rc" "drain --ack rejects leading-dot note ids"
+assert_contains "$dot_drain" "invalid note id" "drain --ack explains the invalid dotfile id"
+assert_present "$home/state/inbox/$good_id.note" \
+  "drain --ack validates all ids before moving any note"
+pass "drain --ack refuses invalid note ids before mutating any note"

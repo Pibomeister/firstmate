@@ -284,7 +284,24 @@ order_state() {  # <id>
     fi
   done
   if [ "$still_count" -eq 0 ]; then
-    return 1
+    # Order moved twice during scan (e.g. pending -> acked -> done); rescan once.
+    found=""
+    count=0
+    for s in $STATES; do
+      if [ -f "$ORDERS/$s/$1.order" ]; then
+        found="${found:+$found }$s"
+        count=$((count + 1))
+      fi
+    done
+    if [ "$count" -eq 0 ]; then
+      return 1
+    fi
+    if [ "$count" -eq 1 ]; then
+      printf '%s\n' "$found"
+      return 0
+    fi
+    printf 'fm-order: illegal state: order %s exists in multiple states: %s\n' "$1" "$found" >&2
+    return 2
   fi
   if [ "$still_count" -eq 1 ]; then
     printf '%s\n' "$still"
@@ -292,6 +309,19 @@ order_state() {  # <id>
   fi
   printf 'fm-order: illegal state: order %s exists in multiple states: %s\n' "$1" "$still" >&2
   return 2
+}
+
+# Fail closed when <id> exists simultaneously in <cur-state> and any other state
+# directory. Re-verifies <cur-state> after matching <other> so a concurrent
+# forward mv never triggers a false duplicate-state error.
+_assert_no_duplicate_state() {  # <id> <cur-state>
+  local id=$1 cur=$2 other
+  for other in $STATES; do
+    if [ "$other" != "$cur" ] && [ -f "$ORDERS/$other/$id.order" ] && [ -f "$ORDERS/$cur/$id.order" ]; then
+      printf 'fm-order: illegal state: order %s exists in multiple states: %s %s\n' "$id" "$cur" "$other" >&2
+      exit 1
+    fi
+  done
 }
 
 require_order_state() {  # <id> -> prints state, or dies (absent vs illegal)
@@ -501,12 +531,12 @@ wake() {  # <id> <payload>
 # Deliver <id> once: wake plus nudge, logged as <event>. Prints the outcome line.
 deliver() {  # <id> <event> <outcome>
   local id=$1 event=$2 outcome=$3 file state sha8 from kind summary woke=1 nudged rc=0
-  state=$(require_order_state "$id")
+  state=$(require_order_state "$id") || return 1
   file="$ORDERS/$state/$id.order"
   sha8=${id##*-}
-  from=$(header_get "$file" from)
-  kind=$(order_kind "$file")
-  summary=$(order_summary "$file")
+  from=$(header_get "$file" from) || return 1
+  kind=$(order_kind "$file") || return 1
+  summary=$(order_summary "$file") || return 1
   wake "$id" "check: captain $kind $id from ${from:-unknown} - $summary" || { woke=0; rc=3; }
   nudged=$(nudge "$id")
   log_event "$id" "$event" "$sha8" "wake=$woke nudge=$nudged"
@@ -553,6 +583,7 @@ cmd_send() {
       log_event "$id" sent "$sha8" "from=$from kind=$kind"
       send_rc=0
       deliver "$id" delivered queued || send_rc=$?
+      case "$send_rc" in 0|3) ;; *) return "$send_rc" ;; esac
       board_dispatch send --dispatch-id "$id" --task captain --target captain
       return "$send_rc"
     fi
@@ -576,6 +607,7 @@ cmd_send() {
             # the lost wake instead of reporting success over nothing.
             send_rc=0
             deliver "$existing" resent replay || send_rc=$?
+            case "$send_rc" in 0|3) ;; *) return "$send_rc" ;; esac
             board_dispatch send --dispatch-id "$existing" --task captain --target captain
             return "$send_rc"
           fi
@@ -593,6 +625,7 @@ cmd_send() {
       log_event "$existing" sent "$sha8" "from=$from kind=$kind recovered-reservation"
       send_rc=0
       deliver "$existing" delivered queued || send_rc=$?
+      case "$send_rc" in 0|3) ;; *) return "$send_rc" ;; esac
       board_dispatch send --dispatch-id "$existing" --task captain --target captain
       return "$send_rc"
     fi
@@ -622,7 +655,7 @@ cmd_resend() {
 # means no hold is in force. A file a concurrent ack or finish moved away is not
 # a failure: pending is listed before acked, so an acked hold is still found.
 holds_in_force() {
-  local s f d kind
+  local s f d kind id
   for d in "$ORDERS" "$ORDERS/pending" "$ORDERS/acked"; do
     [ ! -d "$d" ] || { [ -r "$d" ] && [ -x "$d" ]; } || die "cannot read $d"
   done
@@ -632,10 +665,12 @@ holds_in_force() {
       [ -f "$f" ] || continue
       [ -r "$f" ] || [ ! -e "$f" ] || die "cannot read $f"
       [ -e "$f" ] || continue
+      id=${f##*/}
+      id=${id%.order}
+      _assert_no_duplicate_state "$id" "$s"
       kind=$(order_kind "$f") || { [ ! -e "$f" ] && continue; exit 1; }
       [ "$kind" = hold ] || continue
-      f=${f##*/}
-      printf '%s %s\n' "${f%.order}" "$s"
+      printf '%s %s\n' "$id" "$s"
     done
   done | sort -t - -k1,1nr
 }
@@ -695,13 +730,20 @@ EOF
 # ---------------------------------------------------------------- captain side
 
 cmd_ack() {
-  local id=${1:-} state file kind state_rc=0
+  local id=${1:-} state file kind state_rc=0 kind_err='' kind_rc=0
   valid_id "$id" || usage_die "usage: fm-order.sh ack <id>"
   ensure_dirs
   state=$(order_state "$id") || state_rc=$?
   [ "$state_rc" -ne 2 ] || exit 1
   if [ "$state_rc" -eq 0 ] && [ "$state" = pending ]; then
-    kind=$(order_kind "$ORDERS/pending/$id.order") || { [ ! -e "$ORDERS/pending/$id.order" ] || exit 1; }
+    kind_err=$(order_kind "$ORDERS/pending/$id.order" 2>&1 >/dev/null) || kind_rc=$?
+    if [ "$kind_rc" -ne 0 ]; then
+      if [ -e "$ORDERS/pending/$id.order" ]; then
+        printf '%s\n' "$kind_err" >&2
+        exit 1
+      fi
+      state_rc=1
+    fi
   fi
   if [ "$state_rc" -eq 0 ] && [ "$state" = pending ] && mv "$ORDERS/pending/$id.order" "$ORDERS/acked/$id.order" 2>/dev/null; then
     log_event "$id" acked "${id##*-}" "started=$(now_iso)"
@@ -747,10 +789,10 @@ _finish_order_locked() {  # <id> <result> <outcome>
   local id=$1 result=$2 outcome=$3 state file kind sha reserved
   _FM_FINISH_LOCK="$ORDERS/.finish-$id.lock"
   _FM_OUTCOME_TMP=""
-  fm_lock_acquire_wait "$_FM_FINISH_LOCK" || die "could not lock finish for order $id"
   trap '[ -z "${_FM_OUTCOME_TMP:-}" ] || rm -f "$_FM_OUTCOME_TMP"; fm_lock_release "$_FM_FINISH_LOCK"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  fm_lock_acquire_wait "$_FM_FINISH_LOCK" || die "could not lock finish for order $id"
   state=$(require_order_state "$id") || exit 1
   case "$state" in
     done|parked) printf '%s\n' "$state"; return 0 ;;
@@ -820,10 +862,7 @@ open_orders() {
       [ -f "$f" ] || continue
       f=${f##*/}
       id=${f%.order}
-      if [ "$s" = acked ] && [ -f "$ORDERS/pending/$id.order" ] && [ -f "$ORDERS/acked/$id.order" ]; then
-        printf 'fm-order: illegal state: order %s exists in multiple states: pending acked\n' "$id" >&2
-        exit 1
-      fi
+      _assert_no_duplicate_state "$id" "$s"
       printf '%s %s\n' "$id" "$s"
     done
   done | sort -t - -k1,1n
@@ -1088,8 +1127,15 @@ EOF
     [ "$leash" -gt 0 ] || leash=${id%-*}
     [ $((now - leash)) -ge "$REDELIVER_SECS" ] || continue
     if [ "$r" -lt "$REDELIVER_MAX" ]; then
-      deliver "$id" redelivered redelivered | head -n 1 || true
-      acted=1
+      local d_out='' d_rc=0
+      d_out=$(deliver "$id" redelivered redelivered) || d_rc=$?
+      case "$d_rc" in
+        0|3)
+          printf '%s\n' "$d_out" | head -n 1
+          acted=1
+          ;;
+        *) return "$d_rc" ;;
+      esac
     elif [ "$esc" = none ]; then
       escalate "$id" "$((now - ${id%-*}))" "$d" "$r"
       acted=1

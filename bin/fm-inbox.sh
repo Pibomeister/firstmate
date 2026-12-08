@@ -239,7 +239,7 @@ valid_request_id() {
 
 valid_note_id() {
   case "$1" in
-    ''|*/*|*[[:space:]]*|*..*) return 1 ;;
+    ''|.*|-*|*/*|*[[:space:]]*|*..*) return 1 ;;
   esac
   case "$1" in
     *[!A-Za-z0-9._-]*) return 1 ;;
@@ -355,10 +355,10 @@ announce_note() {  # <id> <summary>
   fi
   load_wake_lib || return 1
   (
-    fm_wake_queue_lock_acquire || exit 1
     trap 'fm_lock_release "$FM_WAKE_QUEUE_LOCK"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    fm_wake_queue_lock_acquire || exit 1
     if note_announced "$id"; then
       exit 0
     fi
@@ -620,10 +620,10 @@ cmd_reply() {
   load_wake_lib || die "the reply sequence needs $FM_ROOT/bin/fm-wake-lib.sh"
   (
     _FM_REPLY_STAGING=""
-    fm_lock_acquire_wait "$REPLY_SEQ_LOCK" || die "could not claim the reply sequence"
     trap '[ -z "${_FM_REPLY_STAGING:-}" ] || rm -f "$_FM_REPLY_STAGING"; fm_lock_release "$REPLY_SEQ_LOCK"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    fm_lock_acquire_wait "$REPLY_SEQ_LOCK" || die "could not claim the reply sequence"
     if [ -f "$REPLIES/$id" ]; then
       die "reply already recorded for $id"
     fi
@@ -1004,9 +1004,10 @@ cmd_say() {
   local src tmpdir work wav raw transcript
   tmpdir="${TMPDIR:-/tmp}"
   tmpdir="${tmpdir%/}"
+  case "$tmpdir" in -*) tmpdir="./$tmpdir" ;; esac
   work=$(mktemp -d "$tmpdir/fm-inbox-say.XXXXXX")
   _FM_INBOX_TMPWORK=$work
-  trap 'rm -rf "${_FM_INBOX_TMPWORK:-}"' EXIT
+  trap '[ -z "${_FM_INBOX_TMPWORK:-}" ] || rm -rf -- "$_FM_INBOX_TMPWORK"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   raw="$work/audio"
@@ -1113,9 +1114,10 @@ cmd_ask() {
   local q="$*" tmpdir work msg
   tmpdir="${TMPDIR:-/tmp}"
   tmpdir="${tmpdir%/}"
+  case "$tmpdir" in -*) tmpdir="./$tmpdir" ;; esac
   work=$(mktemp -d "$tmpdir/fm-inbox-ask.XXXXXX")
   _FM_INBOX_TMPWORK=$work
-  trap 'rm -rf "${_FM_INBOX_TMPWORK:-}"' EXIT
+  trap '[ -z "${_FM_INBOX_TMPWORK:-}" ] || rm -rf -- "$_FM_INBOX_TMPWORK"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   msg="$work/ask.json"
@@ -1157,6 +1159,8 @@ cmd_drain() {
     local id
     for id in "$@"; do
       valid_note_id "$id" || die "invalid note id: $id"
+    done
+    for id in "$@"; do
       if [ -f "$INBOX/$id.note" ]; then
         mv "$INBOX/$id.note" "$INBOX/handled/$id.note"
         printf 'acked %s\n' "$id"

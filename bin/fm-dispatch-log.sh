@@ -110,93 +110,20 @@ fail() {
   exit 1
 }
 
-LOCK_HELD=0
-STEAL_HELD=0
-
-release_lock() {
-  if [ "$STEAL_HELD" -eq 1 ]; then
-    rm -f "$LOCK.steal/pid" 2>/dev/null || true
-    rmdir "$LOCK.steal" 2>/dev/null || true
-    STEAL_HELD=0
-  fi
-  if [ "$LOCK_HELD" -eq 1 ]; then
-    rm -f "$LOCK/pid" 2>/dev/null || true
-    rmdir "$LOCK" 2>/dev/null || true
-    LOCK_HELD=0
-  fi
-}
-
-pid_dead() {  # <pid> -> 0 when numeric and not alive
-  case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
-  ! kill -0 "$1" 2>/dev/null
-}
-
 acquire_lock() {
-  local holder='' empty_waits=0 steal_waits=0
-  mkdir -p "$STATE"
-  trap 'release_lock' EXIT
+  local lib="$SCRIPT_DIR/fm-wake-lib.sh"
+  [ -r "$lib" ] || fail "missing lock library: $lib"
+  mkdir -p "$STATE" || fail "cannot create state directory: $STATE"
+  [ -w "$STATE" ] || fail "state directory is not writable: $STATE"
+  if [ -e "$LOCK" ] && [ ! -d "$LOCK" ] && [ ! -L "$LOCK" ]; then
+    fail "dispatch-log lock path is not a directory: $LOCK"
+  fi
+  # shellcheck source=bin/fm-wake-lib.sh
+  FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" . "$lib"
+  trap 'fm_lock_release "$LOCK"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  while ! mkdir "$LOCK" 2>/dev/null; do
-    [ -d "$STATE" ] || fail "state directory vanished while waiting for lock"
-    holder=$(cat "$LOCK/pid" 2>/dev/null || true)
-    if pid_dead "$holder"; then
-      if mkdir "$LOCK.steal" 2>/dev/null; then
-        STEAL_HELD=1
-        printf '%s\n' "$$" >"$LOCK.steal/pid"
-        holder=$(cat "$LOCK/pid" 2>/dev/null || true)
-        if [ -d "$LOCK" ] && pid_dead "$holder"; then
-          rm -f "$LOCK/pid" 2>/dev/null || true
-          rmdir "$LOCK" 2>/dev/null || true
-        fi
-        rm -f "$LOCK.steal/pid" 2>/dev/null || true
-        rmdir "$LOCK.steal" 2>/dev/null || true
-        STEAL_HELD=0
-        empty_waits=0
-        continue
-      fi
-    elif [ -z "$holder" ] && [ -d "$LOCK" ]; then
-      empty_waits=$((empty_waits + 1))
-      if [ "$empty_waits" -ge 40 ] && mkdir "$LOCK.steal" 2>/dev/null; then
-        STEAL_HELD=1
-        printf '%s\n' "$$" >"$LOCK.steal/pid"
-        holder=$(cat "$LOCK/pid" 2>/dev/null || true)
-        if [ -d "$LOCK" ] && [ -z "$holder" ]; then
-          rm -f "$LOCK/pid" 2>/dev/null || true
-          rmdir "$LOCK" 2>/dev/null || true
-        fi
-        rm -f "$LOCK.steal/pid" 2>/dev/null || true
-        rmdir "$LOCK.steal" 2>/dev/null || true
-        STEAL_HELD=0
-        empty_waits=0
-        continue
-      fi
-    else
-      empty_waits=0
-    fi
-    if [ -d "$LOCK.steal" ]; then
-      holder=$(cat "$LOCK.steal/pid" 2>/dev/null || true)
-      if pid_dead "$holder"; then
-        rm -f "$LOCK.steal/pid" 2>/dev/null || true
-        rmdir "$LOCK.steal" 2>/dev/null || true
-        steal_waits=0
-        continue
-      elif [ -z "$holder" ]; then
-        steal_waits=$((steal_waits + 1))
-        if [ "$steal_waits" -ge 40 ]; then
-          rm -f "$LOCK.steal/pid" 2>/dev/null || true
-          rmdir "$LOCK.steal" 2>/dev/null || true
-          steal_waits=0
-          continue
-        fi
-      fi
-    else
-      steal_waits=0
-    fi
-    sleep 0.05
-  done
-  LOCK_HELD=1
-  printf '%s\n' "$$" >"$LOCK/pid"
+  fm_state_lock_acquire "$LOCK" || fail "cannot acquire dispatch-log lock"
 }
 
 now_epoch() {

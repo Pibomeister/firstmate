@@ -841,20 +841,45 @@ test_corrupt_order_kind_fails_closed() {
   assert_contains "$out" "invalid kind" "finish names the missing/invalid kind"
   assert_present "$home/data/orders/acked/$id.order" "failed finish leaves acked order untouched"
   assert_absent "$home/data/orders/done/$id.outcome" "failed finish writes no outcome"
+
+  # sweep and wake-repair send must also fail closed when deliver() sees corrupt kind=.
+  home=$(make_home corrupt-deliver)
+  mkdir -p "$home/state/.wake-queue"
+  rc=0
+  run_order "$home" send --from operator "deliver fail closed" >/dev/null 2>&1 || rc=$?
+  assert_equals 3 "$rc" "initial send exits 3 while wake queue is blocked"
+  rmdir "$home/state/.wake-queue"
+  id=$(only_id "$home" pending)
+  file="$home/data/orders/pending/$id.order"
+  sed 's/^kind=order$/kind=corrupt/' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  rc=0
+  out=$(run_order "$home" send --from operator "deliver fail closed" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "wake-repair send must fail closed on corrupt kind (got rc=0 out=$out)"
+  assert_contains "$out" "invalid kind" "wake-repair send names the invalid kind"
+  assert_equals 0 "$(order_wakes "$home")" "failed wake-repair send appends no wake"
+  assert_equals 0 "$(count_events "$home" resent)" "failed wake-repair send logs no resent event"
+  age_log "$home" 3600
+  rc=0
+  out=$(run_order "$home" sweep 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "sweep must fail closed on corrupt kind (got rc=0 out=$out)"
+  assert_contains "$out" "invalid kind" "sweep names the invalid kind"
+  assert_equals 0 "$(order_wakes "$home")" "failed sweep appends no wake"
+  assert_equals 0 "$(count_events "$home" redelivered)" "failed sweep logs no redelivered event"
+  assert_absent "$home/data/orders/.sweep.lock" "failed sweep releases its lock"
   pass "corrupt or missing order kind fails closed everywhere"
 }
 
 test_duplicate_order_state_directories_fail_closed() {
   local home id rc out
   home=$(make_home dup-state)
-  run_order "$home" send "must exist in only one state" >/dev/null
+  run_order "$home" send --hold --from operator "must exist in only one state" >/dev/null
   id=$(only_id "$home" pending)
   cp "$home/data/orders/pending/$id.order" "$home/data/orders/acked/$id.order"
-  for sub in "status $id" "show $id" "verify $id" "resend $id" "ack $id" "pickup"; do
+  for sub in "status $id" "status" "show $id" "verify $id" "resend $id" "ack $id" "pickup" "holds" "holds --relay"; do
     rc=0
     # shellcheck disable=SC2086 # Each case is a word list.
     out=$(run_order "$home" $sub 2>&1) || rc=$?
-    [ "$rc" -ne 0 ] || fail "$sub must fail closed on duplicate state dirs (got rc=0 out=$out)"
+    [ "$rc" -ne 0 ] || fail "$sub must fail closed on duplicate pending+acked dirs (got rc=0 out=$out)"
     assert_contains "$out" "multiple states" "$sub reports the duplicate state dirs"
   done
   rc=0
@@ -862,6 +887,16 @@ test_duplicate_order_state_directories_fail_closed() {
   [ "$rc" -ne 0 ] || fail "finish must fail closed on duplicate state dirs (got rc=0 out=$out)"
   assert_contains "$out" "multiple states" "finish reports the duplicate state dirs"
   assert_absent "$home/data/orders/done/$id.outcome" "failed finish on duplicate state writes no outcome"
+  # Open + terminal duplicate (acked + done) must also fail closed on open scans and holds.
+  rm -f "$home/data/orders/pending/$id.order"
+  cp "$home/data/orders/acked/$id.order" "$home/data/orders/done/$id.order"
+  for sub in "status" "pickup" "holds" "holds --relay" "sweep"; do
+    rc=0
+    # shellcheck disable=SC2086 # Each case is a word list.
+    out=$(run_order "$home" $sub 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "$sub must fail closed on duplicate acked+done dirs (got rc=0 out=$out)"
+    assert_contains "$out" "multiple states" "$sub reports duplicate acked+done dirs"
+  done
   pass "duplicate state directories fail closed instead of silently masking state"
 }
 
