@@ -2503,7 +2503,7 @@ SH
 }
 
 test_treehouse_secondmate_retirement_with_local_project_history() {
-  local mode case_dir home project rc
+  local mode case_dir home project external rc
   local -a options
   for mode in ordinary forced; do
     case_dir=$(make_case "treehouse-secondmate-local-history-$mode")
@@ -2512,6 +2512,11 @@ test_treehouse_secondmate_retirement_with_local_project_history() {
     mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
     printf 'task-x1\n' > "$home/.fm-secondmate-home"
     printf 'treehouse\n' > "$home/config/worktree-allocator"
+    external="$case_dir/external-child"
+    mkdir -p "$external"
+    printf 'external-child\n' > "$external/.fm-secondmate-home"
+    printf -- '- external-child - fixture (home: %s; scope: fixture; projects: ; added 2026-07-14)\n' \
+      "$external" > "$home/data/secondmates.md"
     printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
     project="$home/projects/local"
     git clone -q "$case_dir/project" "$project"
@@ -2523,6 +2528,7 @@ test_treehouse_secondmate_retirement_with_local_project_history() {
     FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" "${options[@]}" \
       > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
     expect_code 0 "$rc" "Treehouse-only $mode retirement should succeed"$'\n'"$(cat "$case_dir/stderr")"
+    assert_present "$external/.fm-secondmate-home" "external Treehouse child was changed"
     assert_absent "$home" "retired Treehouse-only secondmate home survived"
     assert_absent "$case_dir/state/task-x1.meta" "retired Treehouse-only secondmate record survived"
   done
