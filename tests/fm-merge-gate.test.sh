@@ -1536,6 +1536,37 @@ test_round2_and_deferred_hardening_guards() {
   pass "${FUNCNAME[0]}"
 }
 
+test_meta_last_match_and_yellow_green_bounds() {
+  local dir
+
+  # Appended pr= supersedes an earlier pr= line (last-match semantics).
+  dir=$(make_case meta-last-match-pr-rebound)
+  printf 'pr=https://github.com/example/repo/pull/99\n' >> "$dir/home/state/task-1.meta"
+  expect_refusal "$dir" 'rebound pr in meta refuses old PR' 'task bound to another PR'
+
+  # Appended mode= supersedes an earlier mode= line: downgrade refuses.
+  dir=$(make_case meta-last-match-mode-downgrade)
+  printf 'mode=direct-PR\n' >> "$dir/home/state/task-1.meta"
+  expect_refusal "$dir" 'downgraded mode in meta refuses' 'task did not use no-mistakes'
+
+  # Appended mode=no-mistakes supersedes an earlier mode=direct-PR line: succeeds.
+  dir=$(make_case meta-last-match-mode-upgrade)
+  printf 'mode=direct-PR\nbranch=fm/TKT-1-colors\npr=%s\nmode=no-mistakes\n' "$URL" > "$dir/home/state/task-1.meta"
+  run_gate "$dir" || fail "upgraded mode in meta should pass: $(cat "$dir/output")"
+
+  # yellow_max_lines > green_max_lines must fail config validation.
+  dir=$(make_case yellow-lines-exceeds-green)
+  edit_json "$dir/home/config/merge-gate.json" '.green_max_lines = 50 | .yellow_max_lines = 100'
+  expect_refusal "$dir" 'yellow_max_lines > green_max_lines refuses' 'invalid merge-gate config'
+
+  # yellow_max_files > green_max_files must fail config validation.
+  dir=$(make_case yellow-files-exceeds-green)
+  edit_json "$dir/home/config/merge-gate.json" '.green_max_files = 2 | .yellow_max_files = 3'
+  expect_refusal "$dir" 'yellow_max_files > green_max_files refuses' 'invalid merge-gate config'
+
+  pass "${FUNCNAME[0]}"
+}
+
 fm_test_run \
   test_lowercase_branch_matches_ticket \
   test_review_blocks_and_missing_patch_refuse \
@@ -1584,4 +1615,5 @@ fm_test_run \
   test_red_path_case_insensitive \
   test_mid_gate_changes_refuse \
   test_config_replaced_after_validation_refuses \
-  test_queued_merge_is_not_landed
+  test_queued_merge_is_not_landed \
+  test_meta_last_match_and_yellow_green_bounds
