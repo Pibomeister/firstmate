@@ -25,11 +25,13 @@
 # no active run, or when the local HEAD is neither that run's submitted head nor
 # its current head. On that refusal listen reads `axi status` through the same
 # no-mistakes it attached with: while the checked-out branch's run is executing,
-# its ci monitor does not read green or no-checks, and `daemon status` does not
-# answer down, it retries the same attach every 60 seconds. Otherwise it captures the refusal with a
-# local-checkout line, a ci-checks line when that verdict ended the wait, and the
-# status output; the capture still classifies as error because the attach was
-# refused. These reads are read-only, and listen never moves the worktree.
+# its ci monitor does not read green or no-checks, and neither the ambient
+# daemon the attach spoke to nor the resolved daemon answers down, it retries
+# the same attach every 60 seconds. Otherwise it captures the refusal with a
+# local-checkout line, a ci-checks line when that verdict ended the wait, and
+# only the allowlisted status fields (refusal_status_summary); the capture
+# still classifies as error because the attach was refused. These reads are
+# read-only, and listen never moves the worktree.
 #
 # This wake is advisory for the task worktree's CURRENT BRANCH, not pinned to a
 # run id. bin/fm-dod-lib.sh owns the generated worker completion-handling
@@ -93,6 +95,13 @@ arm() {
   printf 'armed: %s\n' "$id"
 }
 
+# Only the status fields the refusal capture may carry: no free text, so a
+# status payload (or anything on its stderr, which the checked read drops)
+# cannot leak an intent, secret, or unrelated branch payload into the wake.
+refusal_status_summary() {  # <axi-status>
+  printf '%s\n' "$1" | grep -E '^(run:|gate:|outcome:|current_branch:|runs_on_current_branch:|  (id|branch|status|head|step):|    [^ ,]+,(completed|running|pending|failed|skipped),)' || true
+}
+
 # The ci monitor's green or no-checks verdict for the run in `axi status`
 # output $2, or nothing while that monitor still has checks to wait for.
 ci_ready_state() {  # <worktree> <axi-status>
@@ -132,18 +141,26 @@ listen() {
       branch=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=''
       head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=''
       status_rc=0
-      status=$(fm_nm_run_bounded "$wt" "$NM_READ_TIMEOUT" axi status 2>&1) || status_rc=$?
+      status=$(fm_nm_run_checked "$wt" "$NM_READ_TIMEOUT" axi status) || status_rc=$?
       ci=''
       if [ "$status_rc" -eq 0 ] && [ -n "$branch" ] \
         && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$status" branch)")" = "$branch" ] \
         && fm_nm_run_is_executing "$status"; then
         ci=$(ci_ready_state "$wt" "$status")
-        if [ -z "$ci" ] && [ "$(fm_nm_daemon_answer "$wt" "$NM_READ_TIMEOUT")" != down ]; then
+        # The attach spoke to the ambient daemon; a resolved home's daemon
+        # must not mask that daemon being down.
+        if [ -z "$ci" ] && [ "$(fm_nm_daemon_answer_ambient "$wt" "$NM_READ_TIMEOUT")" != down ] \
+          && [ "$(fm_nm_daemon_answer "$wt" "$NM_READ_TIMEOUT")" != down ]; then
           sleep 60
           continue
         fi
       fi
       [ -z "$ci" ] || ci="ci-checks: $ci"$'\n'
+      if [ "$status_rc" -eq 0 ]; then
+        status=$(refusal_status_summary "$status")
+      else
+        status="status-read: failed (exit $status_rc)"
+      fi
       out=$(printf '%s\nlocal-checkout: branch=%s head=%s\n%s%s' "$out" \
         "${branch:-none}" "${head:-unknown}" "$ci" "$status")
     fi

@@ -19,9 +19,9 @@ cat > "$USERBIN/no-mistakes" <<'SH'
 printf '%s\n' "$*" >> "$NM_FIXTURE_ROOT/calls"
 case "$*" in
   'axi run --wait 24h') ;;
-  'axi status') cat "$NM_FIXTURE_ROOT/status"; exit 0 ;;
+  'axi status') cat "$NM_FIXTURE_ROOT/status"; [ ! -e "$NM_FIXTURE_ROOT/status-stderr" ] || printf 'SECRET_STDERR_TEXT\n' >&2; exit 0 ;;
   'axi logs --step ci --run RUN1 --full') cat "$NM_FIXTURE_ROOT/ci-log"; exit 0 ;;
-  'daemon status') cat "$NM_FIXTURE_ROOT/daemon" 2>/dev/null || printf '● daemon running\n'; exit 0 ;;
+  'daemon status') if [ -n "${NM_HOME:-}" ] && [ "$NM_HOME" = "$NM_FIXTURE_ROOT/resolved-home" ]; then printf '● daemon running\n'; exit 0; fi; cat "$NM_FIXTURE_ROOT/daemon" 2>/dev/null || printf '● daemon running\n'; exit 0 ;;
   *) exit 90 ;;
 esac
 # The CLI's bare reattach outside the run's submitted or current head.
@@ -364,3 +364,30 @@ case "$out" in *'runs_on_current_branch: 0'*) ;; *) fail "refusal status was not
 grep -Fx 'axi status' "$HOME_FIXTURE/calls" >/dev/null || fail 'armed tool did not serve the status read'
 read_only_calls
 pass 'refusal reads use the armed tool when the runner PATH does not find it'
+
+prepare_refused refused-ambient-down
+status_running pending > "$HOME_FIXTURE/status"
+mkdir -p "$HOME_FIXTURE/config" "$HOME_FIXTURE/resolved-home"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$NM_FIXTURE_ROOT/resolved-home"\n' > "$HOME_FIXTURE/resolver"
+chmod +x "$HOME_FIXTURE/resolver"
+printf '%s\n' "$HOME_FIXTURE/resolver" > "$HOME_FIXTURE/config/nm-home-resolver"
+printf '○ daemon not running\n' > "$HOME_FIXTURE/daemon"
+arm_refused
+await_result
+captured_refusal
+[ "$(attaches)" = 1 ] || fail 'a down ambient daemon was masked by the resolved home daemon'
+read_only_calls
+pass 'refused attach stops waiting when the ambient daemon is down, even though the resolved daemon is up'
+
+prepare_refused refused-filtered-capture
+{ status_running pending | sed 's|fm/task|fm/other|'; printf '  intent: "SECRET_GOAL_TEXT"\nnote: hunter2-secret\n'; } > "$HOME_FIXTURE/status"
+: > "$HOME_FIXTURE/status-stderr"
+arm_refused
+await_result
+captured_refusal
+captured 'branch: fm/other'
+if grep -F 'SECRET_GOAL_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked a status intent field'; fi
+if grep -F 'hunter2-secret' "$RESULT" >/dev/null; then fail 'refusal capture leaked a free-text status line'; fi
+if grep -F 'SECRET_STDERR_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked status stderr'; fi
+read_only_calls
+pass 'refusal capture carries only allowlisted status fields, never intent, free text, or stderr'
