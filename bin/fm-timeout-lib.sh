@@ -35,7 +35,14 @@
 #       of its own that an outer group signal does not reach, so there the
 #       inner deadline still applies. After such a bound fires, the external
 #       runner KILLs what is left in its group 0.2 s later, before restoring
-#       the caller's traps.
+#       the caller's traps. Callers overlapping a bounded command in the
+#       background should exec fm_exec_timed directly in the backgrounded
+#       subshell (falling back to a subshell with
+#       `trap 'fm_cancel_bash_timeout; exit 143' TERM INT HUP` around
+#       fm_run_timed under the bash fallback) rather than wrapping fm_run_timed
+#       in an un-trapped helper function, so cancelling the job PID forwards
+#       TERM/INT/HUP across Bash 3.2, external timeout, perl, and bash
+#       mechanisms without stranding the bounded child.
 #
 #   fm_run_timed_fn <seconds> <function-or-command> [args...]
 #       fm_run_timed for a shell function too: the call runs in a subshell in
@@ -345,6 +352,7 @@ $current
   _FM_EXTERNAL_TIMEOUT_TRAPS=
   _FM_EXTERNAL_TIMEOUT_PID=
   _FM_EXTERNAL_TIMEOUT_STATUS=
+  _FM_EXTERNAL_TIMEOUT_PENDING_SIG=
 }
 
 # shellcheck disable=SC2317,SC2329 # Invoked by the traps fm_run_external_timeout installs.
@@ -354,6 +362,9 @@ _fm_external_timeout_forward() {  # <signal>
     kill "-$signal" -- "-$pid" 2>/dev/null || kill "-$signal" "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     kill -KILL -- "-$pid" 2>/dev/null || true
+  else
+    _FM_EXTERNAL_TIMEOUT_PENDING_SIG=$signal
+    return 0
   fi
   [ -z "${_FM_EXTERNAL_TIMEOUT_STATUS:-}" ] || rm -f "$_FM_EXTERNAL_TIMEOUT_STATUS" 2>/dev/null || true
   _fm_external_timeout_restore_traps
@@ -366,9 +377,43 @@ _fm_external_timeout_forward() {  # <signal>
 }
 
 fm_run_external_timeout() {
-  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal recorded_rc
+  local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal recorded_rc caller_trap
   shift 2
   status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null) || return 124
+  # Like the perl path, a TERM, INT or HUP that would end the caller first
+  # stops the runner's group and is then re-raised, so no command outlives it.
+  # A signal the caller already traps or ignores is the caller's deliberate
+  # choice: its trap stays in place, the command keeps running to its own
+  # bound, and the wait resumes after that trap returns.
+  _FM_EXTERNAL_TIMEOUT_SIGNALS=
+  _FM_EXTERNAL_TIMEOUT_TRAPS='
+'
+  _FM_EXTERNAL_TIMEOUT_PID=
+  _FM_EXTERNAL_TIMEOUT_STATUS=$status_file
+  _FM_EXTERNAL_TIMEOUT_PENDING_SIG=
+  # Bash 4.3+ drops inherited inactive trap strings on any trap change;
+  # older Bash (3.2) retains them across `trap -`. Probe each signal the same
+  # way the perl path does: preserve an active trap or inherited ignore, and
+  # install our forwarding trap on default/inactive signals before spawning.
+  trap - KILL
+  for signal in INT TERM HUP; do
+    caller_trap=$(trap -p "$signal")
+    if [ -n "$caller_trap" ]; then
+      case "$caller_trap" in
+        "trap -- '' "*) continue ;;
+      esac
+      trap - "$signal"
+      if [ "$caller_trap" != "$(trap -p "$signal")" ]; then
+        eval "$caller_trap"
+        continue
+      fi
+    fi
+    _FM_EXTERNAL_TIMEOUT_SIGNALS="$_FM_EXTERNAL_TIMEOUT_SIGNALS $signal"
+    # shellcheck disable=SC2064  # The signal name is fixed when the trap is set.
+    trap "_fm_external_timeout_forward $signal" "$signal"
+    _FM_EXTERNAL_TIMEOUT_TRAPS="$_FM_EXTERNAL_TIMEOUT_TRAPS$(trap -p "$signal")
+"
+  done
   # Run the executable path asynchronously (never a bare name: that is the omp
   # timeout builtin, and backgrounding it leaves $! empty) so its pid - also
   # the process-group id created by GNU/BSD timeout without --foreground -
@@ -387,28 +432,10 @@ fm_run_external_timeout() {
     exit "$command_rc"
   ' _ "$status_file" "$@"
   runner_pid=$!
-  # Like the perl path, a TERM, INT or HUP that would end the caller first
-  # stops the runner's group and is then re-raised, so no command outlives it.
-  # A signal the caller already traps or ignores is the caller's deliberate
-  # choice: its trap stays in place, the command keeps running to its own
-  # bound, and the wait resumes after that trap returns.
-  _FM_EXTERNAL_TIMEOUT_SIGNALS=
-  _FM_EXTERNAL_TIMEOUT_TRAPS='
-'
   _FM_EXTERNAL_TIMEOUT_PID=$runner_pid
-  _FM_EXTERNAL_TIMEOUT_STATUS=$status_file
-  # In a subshell, Bash 4.3+ still reports a parent's inactive trap text until
-  # the first trap change; this no-op change drops it, so only the caller's own
-  # traps and inherited ignores count as the caller's choice.
-  trap - KILL
-  for signal in INT TERM HUP; do
-    [ -z "$(trap -p "$signal")" ] || continue
-    _FM_EXTERNAL_TIMEOUT_SIGNALS="$_FM_EXTERNAL_TIMEOUT_SIGNALS $signal"
-    # shellcheck disable=SC2064  # The signal name is fixed when the trap is set.
-    trap "_fm_external_timeout_forward $signal" "$signal"
-    _FM_EXTERNAL_TIMEOUT_TRAPS="$_FM_EXTERNAL_TIMEOUT_TRAPS$(trap -p "$signal")
-"
-  done
+  if [ -n "$_FM_EXTERNAL_TIMEOUT_PENDING_SIG" ]; then
+    _fm_external_timeout_forward "$_FM_EXTERNAL_TIMEOUT_PENDING_SIG"
+  fi
   while :; do
     if wait "$runner_pid"; then
       runner_rc=0

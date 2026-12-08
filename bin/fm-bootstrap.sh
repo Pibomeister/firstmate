@@ -27,8 +27,10 @@
 #                 "SECONDMATE_HANDOFF: secondmate <id>: pending delivery: <n> item(s)",
 #                 "FMX: X mode on ..." or "FMX: X mode off ...".
 #          When a RUNNING secondmate home is fast-forwarded, its target is
-#          firstmate's own current default-branch commit. A local worktree uses
-#          a purely local fast-forward with no origin fetch; a remote route hands
+#          firstmate's own current default-branch commit. A local home never
+#          fetches origin: a linked worktree advances in the shared object
+#          store, and a standalone .git clone imports that one commit from the
+#          primary checkout. A remote route hands
 #          the same commit to its host, which imports that commit into the home
 #          without moving the host's Firstmate copy. If either placement changes
 #          its loaded instruction surface
@@ -453,12 +455,14 @@ secondmate_sync() {
   # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   # Placement-specific secondmate sync: EVERY home, local or remote, follows the
-  # primary checkout's current default-branch commit. The local path is purely
-  # LOCAL - no fetch, no origin dependency: a linked-worktree home already holds
-  # the primary's commit (fm-ff-lib.sh), while a standalone clone without it is
-  # skipped until /updatefirstmate refreshes it from origin. A remote home is on
-  # another machine, so its host is handed that same commit and imports it there
-  # (bin/fm-remote-secondmate-control.sh); this side still fetches nothing.
+  # primary checkout's current default-branch commit. The local path never
+  # touches the network or origin: a linked-worktree home already holds the
+  # primary's commit (fm-ff-lib.sh), while a local standalone .git clone imports
+  # that one commit from $FM_ROOT on local disk (objects only, no ref mutation
+  # before safety checks) and advances under the exact same guards. A remote
+  # home is on another machine, so its host is handed that same commit and
+  # imports it there (bin/fm-remote-secondmate-control.sh); this side still
+  # fetches nothing over the network.
   # Startup sends reread nudges only for RUNNING secondmates whose instruction
   # surface (AGENTS.md, bin/, or .agents/skills/) actually changed, so a secondmate already on the primary's
   # version is never disturbed (AGENTS.md bootstrap + supervision). Unlike
@@ -479,6 +483,7 @@ secondmate_sync() {
   fi
   FF_NUDGE_WINDOWS=""
   FF_SEEN_HOMES=""
+  FF_IMPORT_FROM="$FM_ROOT"
   SECOND_MATE_NUDGE_MESSAGE=$FM_SECOND_MATE_NUDGE_MESSAGE
   REMOTE_SECOND_MATE_NUDGE_MESSAGE=$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE
   SECOND_MATE_NUDGE_PENDING_DIR="$STATE/.secondmate-nudge-pending"
@@ -1005,13 +1010,18 @@ treehouse_supports_lease() {
 # never assumed current, so a development or vendored build cannot pass a floor
 # it was never checked against.
 tool_version_parts() {  # <tool>
-  local tool=$1 output parts major minor patch extra
+  local tool=$1 output line re='([0-9]+)\.([0-9]+)\.([0-9]+)'
   command -v "$tool" >/dev/null 2>&1 || return 1
   output=$("$tool" --version 2>/dev/null) || return 1
-  parts=$(printf '%s\n' "$output" | sed -nE 's/.*[vV]?([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p' | head -n 1)
-  IFS=' ' read -r major minor patch extra <<< "$parts"
-  [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] && [ -z "$extra" ] || return 1
-  printf '%s %s %s\n' "$major" "$minor" "$patch"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $re ]]; then
+      printf '%s %s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+      return 0
+    fi
+  done <<EOF
+$output
+EOF
+  return 1
 }
 
 version_parts_at_least() {  # <major minor patch> <min-version>
@@ -1396,7 +1406,7 @@ crew_dispatch_validate() {
 # snapshot's classifier and bin/fm-secondmate-reconcile.sh's nudge stay as
 # backstops for what this cannot see. Never reads or writes another home.
 backlog_record_reconcile() {
-  local marker meta control_lock meta_lock id row label has_record=0 gate_status
+  local marker meta control_lock meta_lock id row label gate_status
   # A fresh home with no state directory has no physical task records to pair.
   # Keep bootstrap diagnostics working without creating state just for a no-op.
   [ -e "$STATE" ] || [ -L "$STATE" ] || return 0
@@ -1462,23 +1472,34 @@ backlog_record_reconcile() {
   # A home that owns no records has nothing to pair, so it never pays for a
   # backlog read. A pending close remains authoritative even when replay failed:
   # the record sweep below must not start that item while its marker survives.
+  local -a meta_files=()
+  local meta_kind meta_cleanup meta_line
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || [ -L "$meta" ] || continue
-    if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
-      return 2
-    fi
-    has_record=1
-    break
+    meta_files+=("$meta")
   done
-  [ "$has_record" = 1 ] || return 0
-  for meta in "$STATE"/*.meta; do
-    [ -e "$meta" ] || [ -L "$meta" ] || continue
-    if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
-      echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
-      return 2
+  [ "${#meta_files[@]}" -gt 0 ] || return 0
+  if ! fm_backlog_records_present_batch "task record" "$STATE" "${meta_files[@]}"; then
+    echo "BACKLOG_RECONCILE: unsafe worker record refused: $FM_BACKLOG_TRANSITION_ERROR"
+    return 2
+  fi
+  local sweep_data='' _sif_sep=$'\x1f' sweep_in_flight=$'\x1f'
+  if sweep_data=$(fm_backlog_data_absolute "$DATA") && fm_backlog_source_present "$sweep_data" "$DATA"; then
+    FM_BACKLOG_SWEEP_DATA=$DATA
+    FM_BACKLOG_SWEEP_ROOT=$FM_BACKLOG_LAST_ROOT
+    if [ "${FM_BACKLOG_LAST_BACKEND:-}" = markdown ]; then
+      FM_BACKLOG_SWEEP_FILE=$FM_BACKLOG_LAST_FILE
+    else
+      FM_BACKLOG_SWEEP_FILE=
     fi
-    id=$(basename "$meta" .meta)
+    if [ "${#meta_files[@]}" -gt 1 ]; then
+      fm_backlog_list_in_flight_ids_var "$FM_BACKLOG_SWEEP_ROOT" "$FM_BACKLOG_SWEEP_FILE"
+      sweep_in_flight=$FM_BACKLOG_IN_FLIGHT_IDS
+    fi
+  fi
+  for meta in "${meta_files[@]}"; do
+    id=${meta##*/}
+    id=${id%.meta}
     meta_lock=$(fm_meta_lock_path "$meta") || continue
     fm_lock_try_acquire "$meta_lock" || continue
     if [ -e "$STATE/$id.backlog-close" ] || [ -L "$STATE/$id.backlog-close" ]; then
@@ -1488,10 +1509,29 @@ backlog_record_reconcile() {
     if ! fm_backlog_record_present "$meta" "task record" "$STATE"; then
       echo "BACKLOG_RECONCILE: $id: post-lock worker record check refused: $FM_BACKLOG_TRANSITION_ERROR"
       fm_lock_release "$meta_lock"
+      FM_BACKLOG_SWEEP_DATA=
+      FM_BACKLOG_SWEEP_ROOT=
+      FM_BACKLOG_SWEEP_FILE=
       return 2
     fi
-    if [ "$(fm_meta_get "$meta" kind)" != secondmate ] \
-       && [ "$(fm_meta_get "$meta" cleanup_recovery)" != orca ]; then
+    # Already-in_flight rows never trigger the queued->in_flight heal below.
+    # Post-lock containment was verified above; skip only the per-item
+    # tasks-axi show subprocess for confirmed in-flight items.
+    case "$sweep_in_flight" in
+      *"${_sif_sep}${id}${_sif_sep}"*)
+        fm_lock_release "$meta_lock"
+        continue
+        ;;
+    esac
+    meta_kind=''
+    meta_cleanup=''
+    while IFS= read -r meta_line || [ -n "$meta_line" ]; do
+      case "$meta_line" in
+        kind=*) meta_kind=${meta_line#kind=} ;;
+        cleanup_recovery=*) meta_cleanup=${meta_line#cleanup_recovery=} ;;
+      esac
+    done < "$meta" 2>/dev/null || true
+    if [ "$meta_kind" != secondmate ] && [ "$meta_cleanup" != orca ]; then
       row=
       if fm_backlog_row_probe "$DATA" "$id"; then
         row=$FM_BACKLOG_ROW_STATE
@@ -1511,6 +1551,9 @@ backlog_record_reconcile() {
     fi
     fm_lock_release "$meta_lock"
   done
+  FM_BACKLOG_SWEEP_DATA=
+  FM_BACKLOG_SWEEP_ROOT=
+  FM_BACKLOG_SWEEP_FILE=
 }
 
 startup_memory_budget_setup() {
@@ -1531,7 +1574,18 @@ if [ "${1:-}" = "lavish-compatible" ]; then
 fi
 
 if [ "${1:-}" = "lavish-reply-compatible" ]; then
-  lavish_parts=$(tool_version_parts lavish-axi) || exit 2
+  lavish_tool=${2:-lavish-axi}
+  if [ "$lavish_tool" != "lavish-axi" ]; then
+    case "$lavish_tool" in
+      /*) [ -f "$lavish_tool" ] && [ -x "$lavish_tool" ] || exit 2 ;;
+      *) exit 2 ;;
+    esac
+    case "$lavish_tool" in
+      *:*|*[[:cntrl:]]*) exit 2 ;;
+    esac
+    [ "${lavish_tool##*/}" = "lavish-axi" ] || exit 2
+  fi
+  lavish_parts=$(tool_version_parts "$lavish_tool") || exit 2
   version_parts_at_least "$lavish_parts" "$LAVISH_AXI_MIN" && exit 0
   version_parts_at_least "$lavish_parts" "$LAVISH_AXI_BOARD_MIN" && exit 1
   exit 2
@@ -1610,6 +1664,7 @@ fi
 # Local detection: presence, version floors, and configuration. Nothing here
 # leaves this machine, so it stays on the session-start critical path.
 detect_local_tools() {
+  local lavish_parts
   [ "${FM_BASH_HEREDOC_WARNED:-}" = 1 ] || fm_bash_heredoc_startup_warnings
   if [ "$BACKEND_VALID" -eq 0 ]; then
     echo "BACKEND_INVALID: $BACKEND (known: $FM_BACKEND_KNOWN)"
@@ -1634,9 +1689,10 @@ detect_local_tools() {
   if command -v gh-axi >/dev/null 2>&1 && ! tool_version_at_least gh-axi "$GH_AXI_MIN"; then
     echo "OUTDATED: gh-axi (installed: $(tool_version gh-axi); requires $GH_AXI_MIN; upgrade: $(upgrade_cmd gh-axi))"
   fi
-  if ! tool_version_at_least lavish-axi "$LAVISH_AXI_BOARD_MIN"; then
+  if ! lavish_parts=$(tool_version_parts lavish-axi) \
+     || ! version_parts_at_least "$lavish_parts" "$LAVISH_AXI_BOARD_MIN"; then
     echo "PRESENTATION_UNAVAILABLE: lavish-axi (requires >=$LAVISH_AXI_BOARD_MIN; install: $(install_cmd lavish-axi)) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish"
-  elif ! tool_version_at_least lavish-axi "$LAVISH_AXI_MIN"; then
+  elif ! version_parts_at_least "$lavish_parts" "$LAVISH_AXI_MIN"; then
     echo "BOOTSTRAP_INFO: lavish-axi >=$LAVISH_AXI_MIN enables confirmed board replies; this older compatible version retains the legacy reply path, but upgrade to prevent handing back a board before its reply is accepted"
   fi
   if command -v quota-axi >/dev/null 2>&1 && ! fm_quota_axi_compatible; then
@@ -1661,7 +1717,13 @@ detect_local_config() {
     fi
   fi
   crew=
-  [ -f "$CONFIG/crew-harness" ] && crew=$(tr -d '[:space:]' < "$CONFIG/crew-harness" || true)
+  if [ -f "$CONFIG/crew-harness" ]; then
+    local _ch_line=''
+    while IFS= read -r _ch_line || [ -n "$_ch_line" ]; do
+      crew="${crew}${_ch_line}"
+    done < "$CONFIG/crew-harness" 2>/dev/null || crew=
+    crew=${crew//[[:space:]]/}
+  fi
   if [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" = 1 ] && [ -n "$crew" ] && [ "$crew" != "default" ]; then
     echo "BOOTSTRAP_INFO: crew harness override active: $crew"
   fi

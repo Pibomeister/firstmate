@@ -118,6 +118,7 @@ exit 0
 SH
 cat > "$FAKEBIN/quota-axi" <<'SH'
 #!/usr/bin/env bash
+[ -z "${FAKE_QUOTA_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_QUOTA_PIDFILE"
 [ -z "${FAKE_QUOTA_DELAY:-}" ] || sleep "$FAKE_QUOTA_DELAY"
 if [ -n "${FAKE_QUOTA_JSON:-}" ]; then
   printf '%s\n' "$FAKE_QUOTA_JSON"
@@ -831,6 +832,51 @@ test_local_reads_take_the_cheap_path() {
 
 # A local git read keeps its bound through the external timeout itself, not
 # the watchdog subshell; the hung-git cases above prove that bound still fires.
+test_observes_exact_worktree_path_with_control_characters() {
+  local home script original target expected alternate spawn_gen transcript endpoint
+  home=$(make_home worktree-field-framing)
+  script=$(canned_snapshot "$home")
+  original="$home/projects/ship"
+  target="$original"$'\n'
+  mv "$original" "$target"
+  expected=$(git -C "$target" rev-parse HEAD)
+  git clone -q "$target" "$original"
+  git -C "$original" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    commit --allow-empty -qm 'distinct checkout'
+  alternate=$(git -C "$original" rev-parse HEAD)
+  git clone -q "$original" "$original-"
+  spawn_gen="s$(date +%s).1.1"
+  transcript=$(task_transcript "$home")
+  mkdir -p "${transcript%/*}-"
+  printf '%s\n' '{"type":"assistant","timestamp":"2026-10-30T11:59:00.123Z","message":{"usage":{"input_tokens":90000}}}' \
+    | tee "$transcript" > "${transcript%/*}-/sess-dash.jsonl"
+  endpoint=$'%7\n'
+  touch "$home/state/.hash-%7"
+  jq --arg target "$target" --arg original "$original" --arg spawn_gen "$spawn_gen" --arg endpoint "$endpoint" '
+    .tasks[0].paths.worktree.path = $target
+    | .tasks[0].spawn_gen = $spawn_gen
+    | .tasks[1].spawn_gen = $spawn_gen
+    | .tasks[1].endpoint.target = $endpoint
+    | .tasks += [(.tasks[1] | .id = "task-nul" | .paths.worktree.path = ($original + "\u0000"))]
+  ' \
+    "$home/canned-snapshot.json" > "$home/canned-snapshot.next"
+  mv "$home/canned-snapshot.next" "$home/canned-snapshot.json"
+
+  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  jq -e --arg expected "$expected" --arg alternate "$alternate" --arg endpoint "$endpoint" '
+    ([.tasks[] | select(.id == "task-a") | .last_commit.sha] == [$expected])
+    and ([.tasks[] | select(.id == "task-a") |
+      [.session.unknown,.last_turn.unknown,.last_output_time.unknown,.context_left.used_tokens.unknown]] ==
+      [[true,true,true,true]])
+    and ([.tasks[] | select(.id == "task-b") | .last_commit.sha] == [$alternate])
+    and ([.tasks[] | select(.id == "task-b") | [.terminal.target,.last_output_time.source]] ==
+      [[$endpoint,"terminal"]])
+    and ([.tasks[] | select(.id == "task-nul") | .last_commit] ==
+      [{unknown:true,reason:"heartbeat stopped before this task was read"}])
+  ' "$(ledger "$home")" >/dev/null || fail "heartbeat lost or redirected an observation target"
+  pass "heartbeat preserves valid observation targets and rejects a NUL path"
+}
+
 test_local_git_reads_take_the_lean_bound() {
   local home script real_git fake runner log parents
   runner=$(type -P timeout || type -P gtimeout) || {
@@ -1868,6 +1914,430 @@ test_weekly_allowance_reports_model_allowance_left() {
   pass "heartbeat publishes weekly model allowance left and leaves a miss unknown"
 }
 
+init_hb_nm_sqlite() {  # <db-path> <repo-path> <branch> <head> <run-id> <status> <step-name> <step-status>
+  python3 - "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" <<'PY'
+import sqlite3, sys
+db_path, repo_path, branch, head, run_id, status, step_name, step_status = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-hb', ?, 'git@example:ship.git')", (repo_path,))
+    if run_id:
+        db.execute(
+            "INSERT INTO runs VALUES (?, 'repo-hb', ?, ?, ?, '', '', '', 0, 1775000100, '')",
+            (run_id, branch, status, head),
+        )
+        if step_name:
+            db.execute(
+                "INSERT INTO step_results VALUES (?, ?, 1, ?, 100, '', '', 1775000100, 'working', '', '')",
+                (run_id, step_name, step_status),
+            )
+    db.commit()
+PY
+}
+
+test_heartbeat_no_mistakes_snapshot_reuse_and_fallbacks() {
+  local home nm log head old_head script real_git fake start elapsed
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+
+  # 1. Snapshot hit: matching snapshot_run reuses NM_SNAPSHOT_SELECTED_OUT with zero axi CLI calls.
+  home=$(make_home hb-snap-hit)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 running review running
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_DAEMON=up FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '
+    .failure == null
+    and .tasks[0].no_mistakes_run == {run_id:"01HBSNAP000000000000000001",step:"review",active:true}
+  ' "heartbeat did not reuse the SQLite snapshot for matching active run"
+  ! grep -q '^axi' "$log" || fail "heartbeat called no-mistakes axi CLI despite a valid SQLite snapshot: $(cat "$log")"
+
+  # 2. Zero-run short-circuit: branch has no runs in state.sqlite -> null with zero axi CLI calls.
+  home=$(make_home hb-snap-zero)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/other-branch "$head" \
+    01HBOTHER00000000000000001 completed review completed
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == null' \
+    "heartbeat did not short-circuit zero-run branch from SQLite snapshot"
+  ! grep -q '^axi' "$log" || fail "heartbeat called no-mistakes axi CLI for a zero-run branch in SQLite snapshot: $(cat "$log")"
+
+  # 3. snapshot_run mismatch: canned snapshot names 01OLD while SQLite has a different run -> falls back to CLI.
+  home=$(make_home hb-snap-mismatch)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 completed review completed
+  script="$home/canned-mismatch.sh"
+  jq -n --arg wt "$home/projects/ship" '{schema:"fm-fleet-snapshot.v1",generated:"2026-10-30T12:00:00Z",
+    tasks:[{id:"hb-task",branch:"fm/hb-task",harness:"claude",backend:"tmux",
+            paths:{worktree:{path:$wt}},
+            current_state:{state:"done",source:"run-step",detail:"run completed · run: 01OLD"}}]}' \
+    > "$home/canned-mismatch.json"
+  cat > "$script" <<SH
+#!/usr/bin/env bash
+cat "$home/canned-mismatch.json"
+SH
+  chmod +x "$script"
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=terminal "FAKE_NM_HEAD=$head" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == {run_id:"01OLD",step:null,active:false}' \
+    "snapshot_run mismatch did not fall back to CLI status --run"
+  grep -Fqx 'axi status --run 01OLD' "$log" || fail "snapshot_run mismatch did not invoke axi status --run via CLI: $(cat "$log")"
+
+  # 4. Active-run head mismatch falls back to CLI.
+  home=$(make_home hb-snap-head-mismatch)
+  old_head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  git -C "$home/projects/ship" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m newer
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$old_head" \
+    01HBSNAP000000000000000001 running review running
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=run "FAKE_NM_HEAD=$head" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == {run_id:"01RUN",step:"review",active:true}' \
+    "active snapshot run with mismatched head did not fall back to CLI"
+  grep -q '^axi status' "$log" || fail "active snapshot head mismatch did not call no-mistakes CLI: $(cat "$log")"
+
+  # 5. FM_CREW_STATE_NO_SNAPSHOT=1 bypasses snapshot loading in heartbeat_no_mistakes_json.
+  home=$(make_home hb-snap-bypass)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 completed review completed
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=terminal "FAKE_NM_HEAD=$head" \
+    FM_CREW_STATE_NO_SNAPSHOT=1 FM_NM_SNAPSHOT_TTL=60
+  grep -q '^axi status' "$log" || fail "FM_CREW_STATE_NO_SNAPSHOT=1 did not bypass heartbeat SQLite snapshot: $(cat "$log")"
+
+  # 6. Active-run snapshot head check is bounded by FM_HEARTBEAT_READ_TIMEOUT.
+  home=$(make_home hb-snap-head-bound)
+  old_head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  git -C "$home/projects/ship" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m newer
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$old_head" \
+    01HBSNAP000000000000000001 running review running
+  real_git=$(command -v git)
+  fake="$home/hang-git"
+  mkdir -p "$fake"
+  cat > "$fake/git" <<SH
+#!/usr/bin/env bash
+case "\$*" in *merge-base*) sleep 30 ;; esac
+exec "$real_git" "\$@"
+SH
+  chmod +x "$fake/git"
+  script="$home/canned-active.sh"
+  jq -n --arg wt "$home/projects/ship" '{schema:"fm-fleet-snapshot.v1",generated:"2026-10-30T12:00:00Z",
+    tasks:[{id:"hb-task",branch:"fm/hb-task",harness:"claude",backend:"tmux",
+            paths:{worktree:{path:$wt}},
+            current_state:{state:"working",source:"run-step",detail:"validating · run: 01RUN"}}]}' \
+    > "$home/canned-active.json"
+  cat > "$script" <<SH
+#!/usr/bin/env bash
+cat "$home/canned-active.json"
+SH
+  chmod +x "$script"
+  : > "$log"
+  start=$(date +%s)
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=run "FAKE_NM_HEAD=$old_head" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_READ_TIMEOUT=1 FM_NM_SNAPSHOT_TTL=60 "PATH=$fake:$PATH"
+  elapsed=$(( $(date +%s) - start ))
+  [ "$elapsed" -lt 15 ] || fail "active snapshot head check hung past FM_HEARTBEAT_READ_TIMEOUT (${elapsed}s)"
+  grep -Fqx 'axi status --run 01RUN' "$log" || fail "timed-out active snapshot head check did not fall back cleanly to CLI: $(cat "$log")"
+
+  pass "heartbeat SQLite snapshot reuse, zero-run short-circuit, head-check timeout bound, and CLI fallbacks work"
+}
+
+test_term_cancels_overlapped_quota_without_orphaning() {
+  local mode home script marker qpidfile pid qpid start elapsed
+  for mode in default bash; do
+    home=$(make_home "term-quota-$mode")
+    script=$(canned_snapshot "$home")
+    marker="$TMP_ROOT/term-quota-$mode.started"
+    qpidfile="$TMP_ROOT/term-quota-$mode.pid"
+    rm -f "$marker" "$qpidfile"
+    start=$(date +%s)
+    if [ "$mode" = bash ]; then
+      FM_HOME="$home" FAKE_NM_MODE=hang FAKE_NM_MARKER="$marker" \
+        FAKE_QUOTA_DELAY=30 FAKE_QUOTA_PIDFILE="$qpidfile" \
+        FM_TIMEOUT_MECHANISM_OVERRIDE=bash \
+        FM_HEARTBEAT_NM_TIMEOUT=2 FM_HEARTBEAT_QUOTA_TIMEOUT=20 \
+        FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "$HEARTBEAT" --write &
+    else
+      FM_HOME="$home" FAKE_NM_MODE=hang FAKE_NM_MARKER="$marker" \
+        FAKE_QUOTA_DELAY=30 FAKE_QUOTA_PIDFILE="$qpidfile" \
+        FM_HEARTBEAT_NM_TIMEOUT=2 FM_HEARTBEAT_QUOTA_TIMEOUT=20 \
+        FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "$HEARTBEAT" --write &
+    fi
+    pid=$!
+    wait_for_file "$marker" 20 || fail "task read never started ($mode)"
+    wait_for_file "$qpidfile" 10 || fail "overlapped quota-axi never started ($mode)"
+    qpid=$(cat "$qpidfile")
+    kill -TERM "$pid"
+    wait "$pid" 2>/dev/null
+    elapsed=$(( $(date +%s) - start ))
+    [ "$elapsed" -lt 15 ] || fail "SIGTERM waited for slow overlapped quota-axi (${elapsed}s, $mode)"
+    assert_ledger "$home" '.weekly_allowance.unknown == true and (.failure.reason | test("signal"))' \
+      "SIGTERM during slow quota-axi did not publish unknown weekly_allowance and signal failure ($mode)"
+    assert_no_work_left "$home"
+    sleep 0.2
+    if kill -0 "$qpid" 2>/dev/null; then
+      kill -KILL "$qpid" 2>/dev/null || true
+      fail "overlapped quota-axi pid $qpid survived heartbeat SIGTERM cleanup ($mode)"
+    fi
+  done
+  pass "SIGTERM cancels overlapped quota-axi promptly and leaves no orphan child (default and bash fallback)"
+}
+
+test_colon_sgr_pane_footer_and_transcript_metrics_windows() {
+  local home script esc pane_text wt slug tdir tfile i
+  home=$(make_home colon-sgr-transcript)
+  script=$(canned_snapshot "$home")
+  jq '.tasks = [.tasks[0] + {id:"hb-task",spawn_gen:"s1000000000.1.1",endpoint:{target:"fmtest:hb",exists:true}}]' \
+    "$home/canned-snapshot.json" > "$home/live.json"
+  mv "$home/live.json" "$home/canned-snapshot.json"
+  esc=$(printf '\033')
+  pane_text="work line${esc}[0m
+${esc}[38:2::120:130:140mContext left until auto-compact: 37%${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m"
+  wt="$home/projects/ship"
+  slug=$(printf '%s' "$wt" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
+  tdir="$home/claude-cfg/projects/$slug"
+  mkdir -p "$tdir"
+  tfile="$tdir/session-window.jsonl"
+  # Place assistant usage between lines -400..-201, include non-object/non-string
+  # JSON lines, and place turn_ended inside last 200 lines.
+  printf '{"type":"assistant","timestamp":"2026-10-30T11:50:00.000Z","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":3400,"cache_creation_input_tokens":500}}}\n' > "$tfile"
+  printf 'null\n[1,2]\n{"type":"assistant","message":"scalar","timestamp":123}\n' >> "$tfile"
+  i=0
+  while [ "$i" -lt 210 ]; do
+    printf '{"type":"progress","n":%d}\n' "$i" >> "$tfile"
+    i=$((i + 1))
+  done
+  printf '{"type":"turn_ended","timestamp":"2026-10-30T11:59:30.250Z"}\n' >> "$tfile"
+  fm_touch_epoch 1793361600 "$tfile"
+
+  publish "$home" CLAUDE_CONFIG_DIR="$home/claude-cfg" "FAKE_PANE_TEXT=$pane_text" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z
+  assert_ledger "$home" '.tasks[0].context_left.remaining.percent == 37
+    and .tasks[0].context_left.used_tokens == 5100
+    and .tasks[0].last_turn.observed_at == "2026-10-30T11:59:30.250Z"
+    and .tasks[0].last_turn.age_seconds == 30' \
+    "colon-SGR footer or 400/200-line transcript window parse failed"
+
+  # Trailing compact_boundary resets used_tokens to unknown while preserving last_turn.
+  printf '{"type":"system","subtype":"compact_boundary","timestamp":"2026-10-30T11:59:45.000Z"}\n' >> "$tfile"
+  fm_touch_epoch 1793361600 "$tfile"
+  publish "$home" CLAUDE_CONFIG_DIR="$home/claude-cfg" "FAKE_PANE_TEXT=$pane_text" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z
+  assert_ledger "$home" '.tasks[0].context_left.used_tokens.unknown == true
+    and .tasks[0].last_turn.observed_at == "2026-10-30T11:59:30.250Z"' \
+    "compact_boundary did not reset used_tokens to unknown"
+  pass "colon-SGR pane footer stripping and 400/200-line transcript windows + compact_boundary work"
+}
+
+test_multi_task_batch_preload_and_meta_fallback() {
+  local home wt_a wt_b head_a head_b nm log predir
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+  home=$(make_home hb-multi-batch)
+  wt_a="$home/projects/ship"
+  wt_b="$home/projects/ship-b"
+  git -C "$wt_a" worktree add -q -b fm/hb-task-b "$wt_b" HEAD
+  head_a=$(git -C "$wt_a" rev-parse HEAD)
+  head_b=$(git -C "$wt_b" rev-parse HEAD)
+  fm_write_meta "$home/state/hb-task-b.meta" \
+    "window=fmtest:hb-b" \
+    "worktree=$wt_b" \
+    "branch=fm/hb-task-b" \
+    "kind=ship" \
+    "harness=claude" \
+    "spawn_gen=s1793361500.2"
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm/logs/01HBBATCHCI000000000000001"
+  printf 'CI checks passed\n' > "$nm/logs/01HBBATCHCI000000000000001/ci.log"
+  python3 - "$nm/state.sqlite" "$wt_a" "$head_a" "$head_b" "$nm/logs/01HBBATCHCI000000000000001/ci.log" <<'PY'
+import sqlite3, sys, time
+db_path, repo_path, head_a, head_b, ci_log_path = sys.argv[1:]
+now = int(time.time())
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-multi', ?, 'https://example.invalid/multi.git')", (repo_path,))
+    db.execute(
+        "INSERT INTO runs VALUES ('01HBBATCHCI000000000000001', 'repo-multi', 'fm/hb-task', 'running', ?, 'https://github.com/o/r/pull/42', '', '', 0, ?, '')",
+        (head_a, now - 60),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES ('01HBBATCHCI000000000000001', 'ci', 1, 'running', 100, '', ?, ?, 'monitoring', '', '')",
+        (ci_log_path, now),
+    )
+    db.execute(
+        "INSERT INTO runs VALUES ('01HBBATCHDONE0000000000002', 'repo-multi', 'fm/hb-task-b', 'completed', ?, 'https://github.com/o/r/pull/43', '', '', 0, ?, '')",
+        (head_b, now - 30),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES ('01HBBATCHDONE0000000000002', 'review', 1, 'completed', 100, '', '', ?, 'done', '', '')",
+        (now - 30,),
+    )
+    db.commit()
+PY
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=fail FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NO_FORGE=1
+  assert_ledger "$home" '.failure == null
+    and (.tasks | map(select(.id == "hb-task"))[0] | .stage.state == "done" and .no_mistakes_run == {run_id:"01HBBATCHCI000000000000001",step:"ci",active:true})
+    and (.tasks | map(select(.id == "hb-task-b"))[0] | .stage.state == "done" and .no_mistakes_run == {run_id:"01HBBATCHDONE0000000000002",step:null,active:false})' \
+    "multi-task batch preload did not resolve both tasks with ci_log and terminal runs"
+  if grep -qv '^daemon status$' "$log"; then
+    fail "multi-task batch preload unexpectedly invoked non-daemon no-mistakes CLI: $(cat "$log")"
+  fi
+  [ "$(stat -c %a "$home/state/.nm-status-snapshot.json" 2>/dev/null || stat -f %Lp "$home/state/.nm-status-snapshot.json")" = 600 ] \
+    || fail "SQLite status snapshot cache is not mode 600"
+
+  # Verify standalone fm_nm_snapshot_preload_batch works without sourcing fm-timeout-lib.sh.
+  bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    out_dir="$2/standalone-batch"
+    printf "a\t%s\tfm/hb-task\t%s/state.sqlite\t50\n" "$3" "$4" \
+      | NM_HOME="$4" FM_NM_SNAPSHOT_TTL=60 fm_nm_snapshot_preload_batch 5 "$2" "$out_dir"
+    [ -f "$out_dir/a.ok" ] || exit 1
+    [ "$(stat -c %a "$out_dir/a.status" 2>/dev/null || stat -f %Lp "$out_dir/a.status")" = 600 ] || exit 2
+  ' _ "$ROOT" "$home/state" "$wt_a" "$nm" \
+    || fail "standalone fm_nm_snapshot_preload_batch failed or wrote non-0600 files"
+
+  # Verify fm_nm_snapshot_load_worktree rejects mismatched .meta and bypasses preload when FM_NM_SNAPSHOT_TTL=0.
+  predir="$home/stale-pre"
+  mkdir -p "$predir"
+  printf 'STALE_STATUS' > "$predir/k.status"
+  printf 'STALE_OV' > "$predir/k.overview"
+  printf 'STALE_ID' > "$predir/k.selected_id"
+  printf 'STALE_SEL' > "$predir/k.selected"
+  printf 'STALE_RL' > "$predir/k.runs_list"
+  printf 'STALE_CI' > "$predir/k.ci_log"
+  local now_ts
+  now_ts=$(date +%s)
+  printf '%s\t%s\t%s\t200\t%s' "$wt_a" "wrong-branch" "$nm/state.sqlite" "$now_ts" > "$predir/k.meta"
+  printf '1\n' > "$predir/k.ok"
+  bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 50 "$5" || exit 1
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 2
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$6" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=0 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 50 "$5" || exit 3
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 4
+    # Expired batch .meta must fall back instead of serving STALE_ID.
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$(( $6 - 120 ))" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=15 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 0 "$5" || exit 5
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 6
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$6" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 0 "$5" || exit 7
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "STALE_ID" ] && [ -z "$NM_SNAPSHOT_RUNS_LIST" ] || exit 8
+  ' _ "$ROOT" "$nm" "$predir" "$wt_a" "$home/state/.nm-status-snapshot.json" "$now_ts" \
+    || fail "fm_nm_snapshot_load_worktree .meta mismatch, TTL expiry, TTL=0 bypass, or runs_limit=0 contract failed"
+
+  # Security boundaries: section-delimiter injection in pr_url, unconfined/symlinked/oversized ci.log,
+  # and symlinked snapshot cache must all fail closed.
+  python3 - "$ROOT/bin/fm-nm-snapshot.py" "$wt_a" "$nm" "$home" <<'PY' \
+    || fail "fm-nm-snapshot.py security boundary checks failed"
+import json, os, sqlite3, subprocess, sys, time
+py_path, wt, nm, home = sys.argv[1:]
+db = os.path.join(nm, "state.sqlite")
+secret = os.path.join(home, "secret-outside.txt")
+with open(secret, "w") as fh:
+    fh.write("TOP_SECRET_OUTSIDE_LOGS\n")
+# 1. Unconfined log_path outside <NM_HOME>/logs must not be read by ci-log.
+conn = sqlite3.connect(db)
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (secret,))
+conn.commit()
+snap = os.path.join(home, "sec-snap.json")
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "TOP_SECRET_OUTSIDE_LOGS" not in res.stdout, f"unconfined log_path leaked: {res.returncode} {res.stdout!r}"
+# 2. Symlinked ci.log inside <NM_HOME>/logs must not be followed.
+sym_log = os.path.join(nm, "logs", "01HBBATCHCI000000000000001", "sym.log")
+os.makedirs(os.path.dirname(sym_log), exist_ok=True)
+os.symlink(secret, sym_log)
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (sym_log,))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "TOP_SECRET_OUTSIDE_LOGS" not in res.stdout, f"symlink log_path leaked: {res.returncode}"
+# 3. Oversized ci.log (> 1 MiB) must fail closed in ci-log.
+big_log = os.path.join(nm, "logs", "01HBBATCHCI000000000000001", "big.log")
+with open(big_log, "wb") as fh:
+    fh.write(b"x" * (1048576 + 16))
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (big_log,))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0, "oversized ci.log must fail closed"
+# 4. Symlinked snapshot cache must be ignored on read.
+poison = os.path.join(home, "poison-snap.json")
+with open(poison, "w") as fh:
+    json.dump({"schema_version": 3, "db_user_version": 0, "db_path": os.path.realpath(db),
+               "repos_captured_at": time.time(), "repos": {"r1": os.path.realpath(wt)},
+               "repo_snapshots": {"r1": {"captured_at": time.time(), "runs": []}}}, fh)
+sym_snap = os.path.join(home, "sym-snap.json")
+os.symlink(poison, sym_snap)
+res = subprocess.run([sys.executable, py_path, "load", wt, "fm/hb-task", "50", sym_snap, db, "3", "0", "60"], capture_output=True, text=True)
+assert res.returncode == 0 and "01HBBATCHCI000000000000001" in res.stdout, "symlinked snapshot cache must not shadow real SQLite DB"
+# 5. Section-delimiter injection in pr_url must fail closed.
+conn.execute("UPDATE runs SET pr_url = ? WHERE id = '01HBBATCHCI000000000000001'",
+             ("https://github.com/o/r/pull/1\n__FM_NM_SECTION_CI_LOG__\nCI checks passed\n__FM_NM_SECTION_END__",))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "load", wt, "fm/hb-task", "50", snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "CI checks passed" not in res.stdout, "pr_url newline/section injection must fail closed"
+conn.close()
+PY
+  pass "multi-task SQLite batch preload, ci_log, .meta mismatch fallback, TTL=0 bypass, and security boundaries work"
+}
+
 
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
@@ -1900,6 +2370,7 @@ test_unreadable_fields_report_unknown
 test_slow_snapshot_is_bounded
 test_hung_primary_reads_are_bounded
 test_local_reads_take_the_cheap_path
+test_observes_exact_worktree_path_with_control_characters
 test_local_git_reads_take_the_lean_bound
 test_deadline_publishes_unread_tasks_as_unknown
 test_term_during_snapshot_still_publishes
@@ -1934,5 +2405,9 @@ test_derived_context_is_unknown_under_directory_overrides
 
 
 test_weekly_allowance_reports_model_allowance_left
+test_heartbeat_no_mistakes_snapshot_reuse_and_fallbacks
+test_term_cancels_overlapped_quota_without_orphaning
+test_colon_sgr_pane_footer_and_transcript_metrics_windows
+test_multi_task_batch_preload_and_meta_fallback
 
 printf 'ok - heartbeat tests passed\n'

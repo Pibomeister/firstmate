@@ -697,6 +697,22 @@ test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
   pass "fm-control relaunch: pending composer text refuses before the exit command is typed"
 }
 
+test_relaunch_refuses_a_task_pending_teardown() {
+  local dir out rc
+  dir=$(new_case pending-teardown rl-pending)
+  add_ship_task "$dir" rl-pending claude
+  : > "$dir/home/state/rl-pending.backlog-close"
+
+  out=$(run_control "$dir" rl-pending relaunch --note "resume after a failed cleanup"); rc=$?
+  expect_code 1 "$rc" "relaunch must refuse a task with pending cleanup"
+  assert_contains "$out" "pending cleanup" "the refusal should name pending cleanup"
+  [ "$(cat "$dir/fake/command")" = claude ] \
+    || fail "a pending cleanup marker must leave the old agent untouched"
+  assert_no_grep "/exit" "$dir/fake/literal" \
+    "pending cleanup must refuse before sending exit"
+  pass "fm-control relaunch: pending teardown refuses before stopping the agent"
+}
+
 test_relaunch_does_not_kill_an_untrusted_usage_limit_endpoint() {
   local dir out rc
   dir=$(new_case untrusted-limit rl85)
@@ -5079,6 +5095,7 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_pooled_relaunch_custody_is_agy_only
 test_agy_relaunch_requires_treehouse_capabilities_before_stopping
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
+test_relaunch_refuses_a_task_pending_teardown
 test_relaunch_does_not_kill_an_untrusted_usage_limit_endpoint
 test_relaunch_refuses_an_unverified_pane_text_usage_limit
 test_relaunch_closes_a_grok_weekly_limit_composer_without_typing_enter

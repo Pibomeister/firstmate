@@ -1,7 +1,7 @@
 # adapters/runner-contract — host-neutral runner contract
 
 The local implementation is `src/runner/`; this file remains the host-neutral contract. The
-implementation exposes a supervisor-owned service and a worker-facing `ak runner call` client.
+implementation exposes a supervisor-owned service and a worker-facing `.cursor/bin/ak runner call` client.
 Its service must run with a state directory and charter outside the worker's writable scope.
 
 Neither coding-agent host this package targets can validate a delegated grant, attest that two seats
@@ -121,7 +121,7 @@ rather than reproducing a forbidden command's effect through a side door (`AGENT
 ruling `entrypoint-phase-operation-split`).
 Under the opt-in unattended policy ([ADR-0014](../../docs/decisions/0014-unattended-lifecycle-policy.md)),
 align, bound and ship start instead when the gate tool's `unattended check` exits 0, the human boundary
-being the live protected merge: an exception, for that policy only, to ruling
+being the declared run supervisor and whoever merges: an exception, for that policy only, to ruling
 `entrypoint-phase-operation-split`.
 For model-started review, see [ADR-0013](../../docs/decisions/0013-model-starts-super-review.md).
 
@@ -137,8 +137,8 @@ form of an evidence-consuming operation stops with `status: needs-input` naming 
 unavailable. That stop is the `fails-closed` row in §1. The explicit form is unaffected.
 
 The one exception is the opt-in unattended policy (ADR-0014): there the worker-attested gate records
-count, labelled so, and the boundary is the live merge-gate read with its residual assumptions
-stated. Work outside that opt-in keeps both restrictions above.
+count, labelled so, and the boundary is the declared run supervisor ([`adapters/supervisor/CONTRACT.md`](../supervisor/CONTRACT.md)) with its
+residual limits stated. Work outside that opt-in keeps both restrictions above.
 
 ---
 
@@ -149,10 +149,11 @@ prompt for a seat; the runner supplies who fills it.
 
 **Independence is a runner-enforced structural constraint, never a model identity.** It is never
 expressed as, satisfied by, or checked against a different model, provider or family. The one scoped
-exception is the forge-side independent review check under the opt-in unattended policy
-([ADR-0014](../../docs/decisions/0014-unattended-lifecycle-policy.md)), whose reviewer must be a
-canonical model identity different from every configured author model; the seats this contract fills
-and every run outside that policy are unchanged. What the runner
+exception is the final-ship identity comparison under the opt-in unattended policy
+([ADR-0014](../../docs/decisions/0014-unattended-lifecycle-policy.md), amendment of 2026-11-11): the
+attested reviewer identity must differ, as a string, from every attested author identity. It is a
+consistency guard on attested identities, not proof of model independence. The seats this contract
+fills and every run outside that policy are unchanged. What the runner
 must attest for two seats declared independent:
 
 - **Distinct seat identifiers** bound to the run, recorded in the decision card.
@@ -275,8 +276,10 @@ socket token. It returns `{run,key}` after it has delivered the wake into the ru
 runner marks the event acted only after that matching acknowledgement. An unacknowledged event
 remains in the private queue and is retried after service restart. Duplicate keys with changed
 payloads refuse; duplicate keys with the same payload never repeat an acknowledged delivery.
-The supervisor configures an explicit command timeout; a timeout leaves the event pending and
-the run guided. Payload content is an untrusted claim and cannot issue a grant.
+The supervisor configures an explicit command timeout. Without `limits.outage_backoff_seconds`, a
+timeout leaves the event pending and the run guided. When that field is set, a timeout is a
+transient event-delivery failure, named only after the window. Payload content is an untrusted
+claim and cannot issue a grant.
 
 The `loop-config` is a separate supervisor-owned command. The charter's
 `audit_cadence_seconds` arms a tick while any delegate remains active. Each tick re-reads the
@@ -285,10 +288,35 @@ start; drift refuses the tick. The adapter probes every active owner and child a
 observed side effects: commit, push, PR change, check change, or stored report. Narration is not
 progress. A delegate with no side effect within its expected runtime is sent to the adapter
 with a stable replacement key; only a matching stand-down and replacement read-back records the
-new delegate. The next tick audits the replacement too. A failed probe or replacement leaves the
-work active and the service in guided mode until a successful tick. The timer drains only when
-no active delegate remains. The adapter owns the actual process stop and replacement; the runner
-owns the policy and durable record. Neither an event nor a probe result is authority for a phase.
+new delegate. The next tick audits the replacement too. A failed probe records no progress, and a
+failed replacement records no replacement for its delegate, which stays active. Effects of earlier
+steps in the same tick stand. No failure approves a checkpoint. While a failed attempt waits for its
+retry tick, `decide` is refused with `audit retry in progress` until the next successful tick, and the
+supervisor retries `decide` after one cadence. This is a transient wait, not a guided handoff. When the charter
+sets `limits.delegate_replacements`, the next cadence tick retries and status stays autonomous
+while that cap is unspent and a delegate remains active. Status goes guided when the cap is
+spent, and `autonomy.missing` names `delegate-replacements`. A cap of N allows N failed
+attempts, and the Nth one halts the audit, so a cap of 1 allows no retry. The count is not reset by a later
+success. Without `limits.outage_backoff_seconds`, a charter that omits the cap supplies no retry
+budget, so the first failure goes guided and names `audit-failed` until a later tick succeeds. When
+the charter sets `limits.outage_backoff_seconds` (minimum 300, maximum 86400), a transient
+loop-probe or event-delivery failure retries with exponential delay starting at 5 seconds and
+doubling, capped by the time left in that window. The window is a wall-clock bound, and elapsed is a high-water mark against the file clock and a
+monotonic clock, so a clock step back cannot un-name a visible failure.
+`status.autonomy.missing` names `audit-failed` or `event-delivery-failed` once the failure has lasted
+at least that many seconds from the first failure in the streak, even while
+`limits.delegate_replacements` is unspent and the audit is still retrying. Cap exhaustion can still
+halt earlier. A later success clears the streak. The naming window is in memory; a serve restart
+starts a new one. While `limits.outage_backoff_seconds` is set, the last audit-adapter failure and a halted refused
+`auditTick` are persisted on the run, restored before listen, and cleared only after a successful
+tick, so `decide` stays refused across restart. A missing halt after a torn write or a deleted field is the same as main, which never persisted it; the run file is runner-owned state, and hand-deleting fields is tampering. When that field is set, `decide` is refused with
+`event delivery retry in progress` while a delivery is in flight or not healthy and
+`event-delivery-failed` is not yet named, until the next successful ack. Once `audit-failed` is named, `decide` is the guided-mode refusal,
+not `audit retry in progress` and not `event delivery retry in progress`. Auth failures, bundle drift, and a refused `auditTick` still go guided on the first
+failure. A charter that omits the field keeps the first-failure behavior above. The timer drains only when no active
+delegate remains, and it stops when `limits.delegate_replacements` is spent. The adapter owns the actual process stop
+and replacement; the runner owns the policy and durable record. Neither an event nor a probe
+result is authority for a phase.
 
 ### `tracker-access`
 
@@ -388,23 +416,62 @@ task-scoped service. Firstmate owns the process, two distinct 32-character-or-lo
 active charter, the seat configuration and the state directory. The supervisor token lives in a
 mode-0600 file outside the Firstmate home, outside the worker root and outside every git checkout and
 git directory, by default `~/.config/agent-kit/runner/<run>/admin.token`; its path is never written
-into a brief or any other worker-visible file. `serve` and `ak firstmate seat-judge` refuse a token
+into a brief or any other worker-visible file. `serve` and `.cursor/bin/ak firstmate seat-judge` refuse a token
 file that breaks any of these rules. The worker token comes from `AK_RUNNER_WORKER_TOKEN`. The endpoint refuses another run id. Firstmate passes only `AK_RUNNER_SOCKET` and
 `AK_RUNNER_TOKEN` (the worker token) to a Claude Code or Codex worker. Both use
-`ak runner call <verb> --json <request-file>`; the service checks the token and verb before
+`.cursor/bin/ak runner call <verb> --json <request-file>`; the service checks the token and verb before
 touching run state. `start` first validates the autopilot.start standing grant against the
 captain-approved charter (ADR-0007) and records `start_authority` before any seat dispatch.
 `start`, `collect`, `revision`, `judge`, `answer`, `cancel`, `verify`, `charge`, `effect`, `event` and
 `complete` require the supervisor token. A worker can read `status` and `ledger`, freeze a `prepare`
 card and ask `decide` to apply the next validated grant. `sync` observes the worker's current Git
 revision and diff; `run-verify` executes only the supervisor-configured command and stores its
-output privately.
+output privately. Under a lifecycle verification config it runs a configured check on a fresh clone
+of the clean revision and records a runner-attested lifecycle verifier receipt
+([CLI.md](CLI.md#lifecycle-verifier-receipts)).
+
+Workers may also register and answer prioritized questions under the
+[CLI question rules](CLI.md#prioritized-questions). These source attestations do not become
+trusted gate evidence or lift an existing approval stop.
 
 The runner's Git snapshot hashes raw worktree bytes, symlink targets, executable bits and index
 entries instead of trusting a Git text diff. At service start it pins an absolute Git executable
 outside the worker root; nested repositories use the same executable and a runner-private Git home.
-Its Git calls disable fsmonitor, hooks and the global excludes file, run with a filtered `PATH`,
-have a ten-second timeout with a kill signal, and do not invoke textconv or attribute clean filters.
+Its Git calls disable fsmonitor, hooks and the global excludes file, run with `TRUSTED_GIT_PATH`,
+have a ten-second timeout with a kill signal, pin `--git-dir` and `--work-tree` from the layout
+resolved once at start so a nested cwd cannot retarget the repository, ignore worker `diff.relative`
+with `-c diff.relative=false` and `--no-relative` on diffs, set `attr.tree` to the empty tree so
+worker `.gitattributes` cannot assign merge drivers, textconv or filters, and do not invoke those
+programs. Layout fail-closed is only the verdict-bearing calls `patchIdentity`, `ciConfigDrift`,
+`mergeTreeClean` and `cleanCommittedTree`, plus `Runner.revision` after a bound verdict. Those throw
+when no layout was resolved at start, or when that layout later changes. Non-verdict spawns
+(`runnerGit` and the like) are outside that guarantee. Verdict `merge-tree` is the exception: it runs twice against a throwaway `GIT_DIR`
+initialized with the worker's object format, outside the worker root, so neither
+`.git/info/attributes` nor a worker `merge.<driver>.driver` can run. One pass sets `attr.tree` to
+the merge-base tree so committed `binary` and `-merge` attributes still conflict. The other sets
+it to the empty tree so built-in `union` and any other merge-base driver cannot make a verdict
+clean. The merge is clean only when both passes exit 0. The first pass's
+`attr.tree` is the tree of `git merge-base` without `--all`: one merge-base, even
+when a criss-cross history has several. Unused merge-bases do not contribute
+attributes. The empty-tree pass still refuses a driver-hidden content conflict,
+because it ignores merge drivers including `union` on an unused base. Residue,
+documented with no extra refusal: an unused merge-base that only assigns `binary`
+or `-merge` is not applied. `-c merge.default=` and
+`-c merge.renormalize=false` are defense-in-depth: the throwaway `GIT_DIR` already ignores worker
+merge config, so those `-c` flags are not load-bearing while that scratch dir is in use. Verdict
+patch identity and CI-config diffs pass `--ignore-submodules=none --submodule=short` so a gitlink
+OID change cannot reuse a bound verdict. A path counts as CI when it equals a CI root
+(`.github/workflows`, `.github/actions`, `.circleci`, `.buildkite`) or starts with that root plus
+`/`, or when a CI root sits under it, or when it is a CI file (`.gitlab-ci.yml`,
+`azure-pipelines.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`).
+Verdict binding treats a worktree as clean only when its bytes equal the committed blob bytes,
+including nested gitlinks
+after their `HEAD` matches. An autocrlf or `eol=crlf` checkout whose bytes differ from the blob is
+dirty. There is no conversion path. Residues, documented with no conversion or extra refusal:
+CRLF/eol/ident/LFS stay fail-closed on raw bytes; ENOENT, sparse-checkout and skip-worktree stay
+fail-closed (stricter than porcelain); a partial or blobless clone may still promisor-fetch
+through worker `core.sshCommand` / `credential.helper`; ignored untracked files follow
+`ls-files --exclude-standard`, matching main.
 A nonregular Git index or HEAD refuses the snapshot. A tracked edit in an inspected repository
 therefore changes the runner's `diff_hash` even when worker Git config claims the tree is clean.
 An attached submodule or embedded repository with a `.git` entry is hashed recursively the same
@@ -503,6 +570,7 @@ evidence store, because nothing here changes operating-system permissions. A cha
 human-approved charter is needed.
 
 `run-verify` is the deliberate exception to the private child directory: it runs the worker's own
-verification command from the worker root and strips runner tokens. The verifier therefore executes
+verification command from the worker root and strips runner tokens. In lifecycle mode it runs from a
+fresh clone under the state directory instead, but that clone is still the worker's code. The verifier therefore executes
 worker-controlled code under the service's OS identity; an adversarial deployment must isolate that
 identity from supervisor credentials and private files outside the process environment too.

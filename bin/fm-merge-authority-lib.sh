@@ -71,7 +71,16 @@
 # Sourced by those scripts and by tests. No side effects on source beyond its
 # sourced libraries.
 
-_FM_MERGE_AUTHORITY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_FM_MERGE_AUTHORITY_LIB_DIR=${BASH_SOURCE[0]%/*}
+[ "$_FM_MERGE_AUTHORITY_LIB_DIR" != "${BASH_SOURCE[0]}" ] || _FM_MERGE_AUTHORITY_LIB_DIR=.
+case "$_FM_MERGE_AUTHORITY_LIB_DIR" in
+  /*)
+    case "$_FM_MERGE_AUTHORITY_LIB_DIR" in
+      */.|*/..|*/./*|*/../*) _FM_MERGE_AUTHORITY_LIB_DIR="$(CDPATH='' cd -- "$_FM_MERGE_AUTHORITY_LIB_DIR" && pwd)" ;;
+      *) _FM_MERGE_AUTHORITY_LIB_DIR=${_FM_MERGE_AUTHORITY_LIB_DIR%/} ;;
+    esac ;;
+  *) _FM_MERGE_AUTHORITY_LIB_DIR="$(CDPATH='' cd -- "$_FM_MERGE_AUTHORITY_LIB_DIR" && pwd)" ;;
+esac
 # shellcheck source=bin/fm-pr-lib.sh
 . "$_FM_MERGE_AUTHORITY_LIB_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
@@ -288,7 +297,10 @@ _fm_self_land_trim() {  # <text>
 }
 
 _fm_self_land_lower() {  # <text>
-  printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+  case "$1" in
+    *[A-Z]*) printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 # Load the grant. FM_SELF_LAND_ALLOW receives one lowercase repository per
