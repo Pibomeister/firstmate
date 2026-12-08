@@ -2525,7 +2525,7 @@ test_treehouse_secondmate_retirement_with_local_project_history() {
     options=()
     [ "$mode" != forced ] || options+=(--force)
     rc=0
-    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" "${options[@]}" \
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" ${options[@]+"${options[@]}"} \
       > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
     expect_code 0 "$rc" "Treehouse-only $mode retirement should succeed"$'\n'"$(cat "$case_dir/stderr")"
     assert_present "$external/.fm-secondmate-home" "external Treehouse child was changed"
