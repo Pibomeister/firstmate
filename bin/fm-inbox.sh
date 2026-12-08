@@ -344,7 +344,7 @@ PY
 # Returns 2 without waking when the note is no longer pending: firstmate has
 # already acknowledged it, so a wake would only spend a turn on an empty inbox.
 announce_note() {  # <id> <summary>
-  local id=$1 summary=$2 lib="$FM_ROOT/bin/fm-wake-lib.sh" status=0
+  local id=$1 summary=$2 lib="$FM_ROOT/bin/fm-wake-lib.sh"
   if note_announced "$id"; then
     return 0
   fi
@@ -354,22 +354,20 @@ announce_note() {  # <id> <summary>
     return 1
   fi
   load_wake_lib || return 1
-  fm_wake_queue_lock_acquire || return 1
-  if note_announced "$id"; then
-    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-    return 0
-  fi
-  if [ ! -f "$INBOX/$id.note" ]; then
-    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-    return 2
-  fi
-  if fm_wake_append_locked check "inbox:$id" "check: captain inbox note $id - $summary"; then
-    mark_announced "$id"
-  else
-    status=1
-  fi
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-  return "$status"
+  (
+    fm_wake_queue_lock_acquire || exit 1
+    trap 'fm_lock_release "$FM_WAKE_QUEUE_LOCK"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if note_announced "$id"; then
+      exit 0
+    fi
+    if [ ! -f "$INBOX/$id.note" ]; then
+      exit 2
+    fi
+    fm_wake_append_locked check "inbox:$id" "check: captain inbox note $id - $summary" || exit 1
+    mark_announced "$id" || exit 1
+  )
 }
 
 finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summary>
@@ -598,7 +596,7 @@ next_reply_seq() {
 }
 
 cmd_reply() {
-  local json=0 id body path staging seq
+  local json=0 id body path
   if [ "${1:-}" = "--json" ]; then
     json=1
     shift
@@ -620,29 +618,34 @@ cmd_reply() {
   [ -n "${body//[[:space:]]/}" ] || die "refusing to record an empty reply"
   mkdir -p "$REPLIES"
   load_wake_lib || die "the reply sequence needs $FM_ROOT/bin/fm-wake-lib.sh"
-  fm_lock_acquire_wait "$REPLY_SEQ_LOCK" || die "could not claim the reply sequence"
-  if [ -f "$REPLIES/$id" ]; then
-    fm_lock_release "$REPLY_SEQ_LOCK"
-    die "reply already recorded for $id"
-  fi
-  if ! seq=$(next_reply_seq); then
-    fm_lock_release "$REPLY_SEQ_LOCK"
-    die "could not claim the reply sequence"
-  fi
-  staging=$(mktemp "$REPLIES/.staging-XXXXXX")
-  {
-    printf 'id=%s\n' "$id"
-    printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    printf 'seq=%s\n' "$seq"
-    printf -- '--\n'
-    printf '%s' "$body"
-    case "$body" in
-      *$'\n') ;;
-      *) printf '\n' ;;
-    esac
-  } >"$staging"
-  mv "$staging" "$REPLIES/$id"
-  fm_lock_release "$REPLY_SEQ_LOCK"
+  (
+    _FM_REPLY_STAGING=""
+    fm_lock_acquire_wait "$REPLY_SEQ_LOCK" || die "could not claim the reply sequence"
+    trap '[ -z "${_FM_REPLY_STAGING:-}" ] || rm -f "$_FM_REPLY_STAGING"; fm_lock_release "$REPLY_SEQ_LOCK"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [ -f "$REPLIES/$id" ]; then
+      die "reply already recorded for $id"
+    fi
+    if [ -e "$REPLIES/$id" ] || [ -L "$REPLIES/$id" ]; then
+      die "cannot record reply for $id: $REPLIES/$id is not a regular file"
+    fi
+    seq=$(next_reply_seq) || die "could not claim the reply sequence"
+    _FM_REPLY_STAGING=$(mktemp "$REPLIES/.staging-XXXXXX")
+    {
+      printf 'id=%s\n' "$id"
+      printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      printf 'seq=%s\n' "$seq"
+      printf -- '--\n'
+      printf '%s' "$body"
+      case "$body" in
+        *$'\n') ;;
+        *) printf '\n' ;;
+      esac
+    } >"$_FM_REPLY_STAGING"
+    mv "$_FM_REPLY_STAGING" "$REPLIES/$id"
+    _FM_REPLY_STAGING=""
+  )
   if [ "$json" -eq 1 ]; then
     need_python
     python3 - "$id" "$REPLIES/$id" <<'PY'
@@ -998,11 +1001,16 @@ cmd_say() {
   need python3
   need base64
 
-  local src wav raw transcript
-  raw=$(mktemp /tmp/fm-inbox-audio-XXXXXX)
-  wav=$(mktemp /tmp/fm-inbox-wav-XXXXXX.wav)
-  # shellcheck disable=SC2064
-  trap "rm -f '$raw' '$wav' '$wav.json'" EXIT
+  local src tmpdir work wav raw transcript
+  tmpdir="${TMPDIR:-/tmp}"
+  tmpdir="${tmpdir%/}"
+  work=$(mktemp -d "$tmpdir/fm-inbox-say.XXXXXX")
+  _FM_INBOX_TMPWORK=$work
+  trap 'rm -rf "${_FM_INBOX_TMPWORK:-}"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  raw="$work/audio"
+  wav="$work/audio.wav"
 
   if [ "$#" -ge 1 ] && [ "$1" != "-" ]; then
     src=$1
@@ -1034,9 +1042,7 @@ else:
 PY
 
   local secs
-  secs=$(python3 -c "
-import wave,sys
-w=wave.open('$wav'); print(round(w.getnframes()/w.getframerate(),2))")
+  secs=$(python3 -c 'import wave,sys; w=wave.open(sys.argv[1]); print(round(w.getnframes()/w.getframerate(),2))' "$wav")
   printf 'fm-inbox: %ss of audio, transcribing with %s in %s\n' "$secs" "$STT_MODEL" "$REGION" >&2
 
   python3 - "$wav" "$wav.json" <<'PY'
@@ -1104,10 +1110,15 @@ cmd_ask() {
   need_ask_model
   need aws
   need python3
-  local q="$*" msg
-  msg=$(mktemp /tmp/fm-inbox-ask-XXXXXX.json)
-  # shellcheck disable=SC2064
-  trap "rm -f '$msg'" EXIT
+  local q="$*" tmpdir work msg
+  tmpdir="${TMPDIR:-/tmp}"
+  tmpdir="${tmpdir%/}"
+  work=$(mktemp -d "$tmpdir/fm-inbox-ask.XXXXXX")
+  _FM_INBOX_TMPWORK=$work
+  trap 'rm -rf "${_FM_INBOX_TMPWORK:-}"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  msg="$work/ask.json"
 
   Q="$q" python3 - "$msg" <<'PY'
 import json, os, sys
@@ -1145,6 +1156,7 @@ cmd_drain() {
     mkdir -p "$INBOX/handled"
     local id
     for id in "$@"; do
+      valid_note_id "$id" || die "invalid note id: $id"
       if [ -f "$INBOX/$id.note" ]; then
         mv "$INBOX/$id.note" "$INBOX/handled/$id.note"
         printf 'acked %s\n' "$id"
