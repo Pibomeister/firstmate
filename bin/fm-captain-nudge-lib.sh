@@ -60,9 +60,9 @@ fm_nudge_mtime() {
 # Expand a leading ~/ to $HOME. Other paths pass through.
 fm_nudge_expand_path() {
   case "$1" in
-    # Quoted: bash tilde-expands unquoted case patterns, so ~/* would never
-    # match a literal "~/..." config value.
-    '~/'*) printf '%s\n' "${HOME}/${1#'~/'}" ;;
+    # Backslash-escaped: bash tilde-expands unquoted case patterns, so ~/*
+    # would never match a literal "~/..." config value (and '~/'* hits SC2088).
+    \~/*) printf '%s\n' "${HOME}/${1#\~/}" ;;
     '~') printf '%s\n' "${HOME}" ;;
     *) printf '%s\n' "$1" ;;
   esac
