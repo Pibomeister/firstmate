@@ -53,21 +53,81 @@ test_budgeted_claude_relaunch_records_fingerprint() {
   mv "$fakebin/tmux" "$fakebin/tmux-original"
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
-case "$*" in
-  *'#{pane_tty}'*) printf '/dev/ttys999\n'; exit 0 ;;
-  *'#{pane_current_command}'*) printf 'zsh\n'; exit 0 ;;
+dir=$(dirname "$0")
+probe_file="$dir/.relaunch-probe"
+case "${1:-}" in
+  display-message)
+    case "$*" in
+      *'#{pane_pid}'*) printf '4242426\n'; exit 0 ;;
+      *'#{pane_tty}'*) printf '/dev/ttys999\n'; exit 0 ;;
+      *'#{pane_current_command}'*) printf 'zsh\n'; exit 0 ;;
+      *'#{cursor_y}'*) printf '1\n'; exit 0 ;;
+      *'#{cursor_x}'*) printf '7\n'; exit 0 ;;
+    esac ;;
+  capture-pane)
+    if [ -f "$probe_file" ]; then cat "$probe_file"; exit 0; fi
+    end=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -E) end=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "$end" in
+      ''|*[!0-9]*) ;;
+      *) printf '%s\n' '% '; exit 0 ;;
+    esac ;;
+  send-keys)
+    literal=0
+    skip_next=0
+    payload=
+    for a in "${@:2}"; do
+      if [ "$skip_next" = 1 ]; then
+        skip_next=0
+        continue
+      fi
+      case "$a" in
+        -t) skip_next=1 ;;
+        -l) literal=1 ;;
+        *) payload=$a; break ;;
+      esac
+    done
+    case "$payload" in C-u|Enter) rm -f "$probe_file" ;; esac
+    if [ "$literal" = 1 ]; then
+      printf '%s\n' "$payload" > "$probe_file"
+      case "$payload" in ': #__fm_relaunch_clear_'*) exit 0 ;; esac
+    fi ;;
 esac
-exec "$(dirname "$0")/tmux-original" "$@"
+exec "$dir/tmux-original" "$@"
 SH
   cat > "$fakebin/ps" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
-  *'-o pid=,pgid=,tpgid=,comm='*) printf '123 123 123 zsh\n' ;;
+  '-p 4242426 -o comm=') printf -- '-zsh\n' ;;
+  '-ww -p 4242426 -o args=') printf -- '-zsh\n' ;;
+  '-p 4242426 -o pgid=') printf '4242426\n' ;;
+  '-p 4242426 -o stat=') printf 'Ss\n' ;;
+  '-p 4242426 -o tpgid=') printf '4242426\n' ;;
+  *'-o pid=,pgid=,tpgid=,comm='*) printf '4242426 4242426 4242426 zsh\n' ;;
   *'-o args='*) printf 'zsh\n' ;;
+  *) exec /bin/ps "$@" ;;
 esac
 SH
-  chmod +x "$fakebin/tmux" "$fakebin/ps"
-  out=$(FM_FAKE_LAUNCH_LOG="$dir/launch.sh" fm_test_run_spawn "$home" "$wt" "$fakebin" budget-relaunch --relaunch) \
+  cat > "$fakebin/pgrep" <<'SH'
+#!/usr/bin/env bash
+case "$*" in '-g 4242426') printf '4242426\n' ;; *) exec /usr/bin/pgrep "$@" ;; esac
+SH
+  cat > "$fakebin/bashenv" <<SH
+kill() {
+  if [ "\${1:-}" = -INT ] && [ "\${2:-}" = 4242426 ]; then
+    rm -f "$fakebin/.relaunch-probe"
+    return 0
+  fi
+  builtin kill "\$@"
+}
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/ps" "$fakebin/pgrep"
+  out=$(BASH_ENV="$fakebin/bashenv" FM_FAKE_LAUNCH_LOG="$dir/launch.sh" fm_test_run_spawn "$home" "$wt" "$fakebin" budget-relaunch --relaunch) \
     || fail "budgeted Claude relaunch failed: $out"
   cat > "$fakebin/claude" <<'SH'
 #!/usr/bin/env bash

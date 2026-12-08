@@ -2,16 +2,135 @@
 # Exercise the relaunch handoff in an isolated real tmux pane with a login zsh.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-command -v tmux >/dev/null 2>&1 || { echo 'skip: tmux unavailable'; exit 0; }
-command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh unavailable'; exit 0; }
-REAL_TMUX=$(command -v tmux)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-tmux-relaunch.XXXXXX") || exit 1
-SOCKET="fm-relaunch-input-$$"
+REAL_TMUX=
+SOCKET=
 cleanup() {
-  "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  if [ -n "$REAL_TMUX" ] && [ -n "$SOCKET" ]; then
+    "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  fi
   rm -rf "$TMP"
 }
 trap cleanup EXIT
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-backend.sh"
+fm_backend_source tmux || exit 1
+
+unit_fail() {
+  printf 'not ok - %s\n' "$1" >&2
+  exit 1
+}
+
+# Wrapper descent must only traverse known wrappers (shell_state=1), never
+# descend through a non-shell sibling (shell_state=3) to an interactive shell
+# grandchild.
+(
+  # shellcheck disable=SC2329 # Invoked indirectly by fm_backend_tmux_prepare_relaunch.
+  tmux() {
+    case "$*" in
+      *'#{pane_pid}'*) printf '100\n' ;;
+      *'#{cursor_y}'*) printf '1\n' ;;
+      *capture-pane*) printf '%% \n' ;;
+      *) return 0 ;;
+    esac
+  }
+  # shellcheck disable=SC2329 # Invoked indirectly by fm_backend_tmux_prepare_relaunch.
+  ps() {
+    case "$*" in
+      '-p 100 -o comm=') printf 'reattach-to-user-namespace\n' ;;
+      '-ww -p 100 -o args=') printf 'reattach-to-user-namespace\n' ;;
+      '-p 200 -o comm=') printf 'python3\n' ;;
+      '-ww -p 200 -o args=') printf 'python3 helper.py\n' ;;
+      '-p 300 -o comm=') printf 'bash\n' ;;
+      '-ww -p 300 -o args=') printf 'bash -i\n' ;;
+      '-p 300 -o pgid=') printf '300\n' ;;
+      '-p 100 -o tpgid=') printf '300\n' ;;
+      '-p 300 -o ppid=') printf '200\n' ;;
+      '-p 200 -o ppid=') printf '100\n' ;;
+      '-p 300 -o stat=') printf 'Ss\n' ;;
+      '-p 200 -o stat=') printf 'S\n' ;;
+      '-p 100 -o stat=') printf 'S\n' ;;
+      *) return 1 ;;
+    esac
+  }
+  # shellcheck disable=SC2329 # Invoked indirectly by fm_backend_tmux_prepare_relaunch.
+  pgrep() {
+    case "$*" in
+      '-P 100') printf '200\n' ;;
+      '-P 200') printf '300\n' ;;
+      '-g 300') printf '100\n200\n300\n' ;;
+      *) return 1 ;;
+    esac
+  }
+  fm_backend_tmux_prepare_relaunch 'repro:0' wait-only >/dev/null 2>&1 && exit 1
+  exit 0
+) || unit_fail 'wrapper descent selected an interactive shell under a non-shell sibling'
+printf 'ok - wrapper descent does not traverse children of non-shell siblings\n'
+
+# A zombie or already-exited shell_pid must never pass as a live foreground shell.
+(
+  # shellcheck disable=SC2329 # Invoked indirectly by fm_backend_tmux_shell_is_foreground.
+  ps() {
+    case "$*" in
+      '-p 200 -o pgid=') printf '200\n' ;;
+      '-p 100 -o tpgid=') printf '200\n' ;;
+      '-p 200 -o ppid=') printf '100\n' ;;
+      '-p 200 -o stat=') printf '%s\n' "$TEST_SHELL_STAT" ;;
+      '-p 100 -o stat=') printf 'Ss\n' ;;
+      *) return 1 ;;
+    esac
+  }
+  # shellcheck disable=SC2329 # Invoked indirectly by fm_backend_tmux_shell_is_foreground.
+  pgrep() {
+    case "$*" in
+      '-g 200') printf '%s\n' "$TEST_GROUP_MEMBERS" ;;
+      *) return 1 ;;
+    esac
+  }
+  TEST_SHELL_STAT='Z+' TEST_GROUP_MEMBERS='100 200' fm_backend_tmux_shell_is_foreground 100 200 && exit 1
+  TEST_SHELL_STAT='Ss' TEST_GROUP_MEMBERS='100' fm_backend_tmux_shell_is_foreground 100 200 && exit 1
+  TEST_SHELL_STAT='Ss' TEST_GROUP_MEMBERS='100 200' fm_backend_tmux_shell_is_foreground 100 200 || exit 1
+  exit 0
+) || unit_fail 'zombie or exited shell_pid was accepted as a live foreground shell'
+printf 'ok - zombie or missing shell_pid is refused by foreground check\n'
+
+# A stalled ps during interactive-shell identification in prepare_relaunch must
+# be killed within the 10s deadline rather than hanging unbounded.
+mkdir -p "$TMP/unit-hangbin"
+cat > "$TMP/unit-hangbin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '100\n'
+SH
+cat > "$TMP/unit-hangbin/ps" <<'SH'
+#!/usr/bin/env bash
+sleep 20
+printf 'zsh\n'
+SH
+chmod +x "$TMP/unit-hangbin/tmux" "$TMP/unit-hangbin/ps"
+run_unit_stalled_ps_probe() {
+  PATH="$TMP/unit-hangbin:$PATH"
+  start=$SECONDS
+  fm_backend_tmux_prepare_relaunch 'repro:0' wait-only >/dev/null 2>&1 &
+  probe=$!
+  while kill -0 "$probe" 2>/dev/null && [ $((SECONDS - start)) -lt 15 ]; do sleep 0.1; done
+  if kill -0 "$probe" 2>/dev/null; then
+    kill "$probe" 2>/dev/null || true
+    wait "$probe" 2>/dev/null || true
+    return 1
+  fi
+  if wait "$probe"; then
+    return 1
+  fi
+  elapsed=$((SECONDS - start))
+  [ "$elapsed" -ge 9 ] && [ "$elapsed" -le 12 ]
+}
+( run_unit_stalled_ps_probe ) || unit_fail 'stalled ps in prepare_relaunch interactive-shell probe was not bounded to 10s'
+printf 'ok - stalled ps in prepare_relaunch is killed within 10s\n'
+
+command -v tmux >/dev/null 2>&1 || { echo 'skip: tmux unavailable'; exit 0; }
+command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh unavailable'; exit 0; }
+REAL_TMUX=$(command -v tmux)
+SOCKET="fm-relaunch-input-$$"
 cat > "$TMP/tmux" <<SH
 #!/usr/bin/env bash
 exec "$REAL_TMUX" -L "$SOCKET" "\$@"
@@ -19,9 +138,6 @@ SH
 chmod +x "$TMP/tmux"
 PATH="$TMP:$PATH"
 export PATH
-# shellcheck source=/dev/null
-. "$ROOT/bin/fm-backend.sh"
-fm_backend_source tmux || exit 1
 mkdir "$TMP/zdot" || exit 1
 : > "$TMP/zdot/.zshrc"
 ZDOTDIR="$TMP/zdot" SHELL=$(command -v zsh) "$REAL_TMUX" -L "$SOCKET" -f /dev/null new-session -d -s repro -x 180 -y 40 || exit 1
@@ -340,7 +456,9 @@ run_stalled_ps_probe() {
     wait "$probe" 2>/dev/null || true
     return 1
   fi
-  wait "$probe"
+  if wait "$probe"; then
+    return 1
+  fi
   elapsed=$((SECONDS - start))
   [ "$elapsed" -ge 9 ] && [ "$elapsed" -le 12 ]
 }
@@ -366,7 +484,9 @@ run_monotonic_wait() {
     wait "$probe" 2>/dev/null || true
     return 1
   fi
-  wait "$probe"
+  if wait "$probe"; then
+    return 1
+  fi
   elapsed=$((SECONDS - start))
   [ "$elapsed" -ge 9 ] && [ "$elapsed" -le 12 ]
 }

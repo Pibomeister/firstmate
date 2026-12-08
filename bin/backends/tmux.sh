@@ -211,7 +211,7 @@ fm_backend_tmux_send_literal() {  # <target> <text>
 # name live process identities, even when a child has the same executable.
 fm_backend_tmux_shell_is_foreground() {  # <pane-pid> <shell-pid> [deadline]
   local deadline=${3:-$((SECONDS + 10))}
-  local shell_pgid foreground_pgid ancestors ancestor members member member_stat permitted
+  local shell_pgid foreground_pgid ancestors ancestor members member member_stat permitted shell_live=0
   shell_pgid=$(fm_backend_tmux_run "$deadline" ps -p "$2" -o pgid=) || return 1
   foreground_pgid=$(fm_backend_tmux_run "$deadline" ps -p "$1" -o tpgid=) || return 1
   shell_pgid=${shell_pgid//[[:space:]]/}
@@ -232,6 +232,11 @@ fm_backend_tmux_shell_is_foreground() {  # <pane-pid> <shell-pid> [deadline]
   for member in $members; do
     member_stat=$(fm_backend_tmux_run "$deadline" ps -p "$member" -o stat=) || return 1
     member_stat=${member_stat//[[:space:]]/}
+    if [ "$member" = "$2" ]; then
+      case "$member_stat" in ''|Z*) return 1 ;; esac
+      shell_live=1
+      continue
+    fi
     case "$member_stat" in Z*) continue ;; esac
     permitted=0
     for ancestor in $ancestors; do
@@ -239,6 +244,7 @@ fm_backend_tmux_shell_is_foreground() {  # <pane-pid> <shell-pid> [deadline]
     done
     [ "$permitted" = 1 ] || return 1
   done
+  [ "$shell_live" = 1 ] || return 1
   return 0
 }
 
@@ -259,10 +265,10 @@ fm_backend_tmux_wait_for_foreground() {  # <pane-pid> <shell-pid> <deadline>
 # shell's flattened argv is ambiguous, and 3 when the process is not a shell.
 # Ambiguity must never license a child shell. A non-shell sibling must not
 # stop the walk to a real shell child.
-fm_backend_tmux_interactive_shell() {  # <pid>
-  local comm args arg i stdin_mode=0
+fm_backend_tmux_interactive_shell() {  # <pid> [deadline]
+  local deadline=${2:-$((SECONDS + 10))} comm args arg i stdin_mode=0
   local -a argv
-  comm=$(ps -p "$1" -o comm= 2>/dev/null) || return 2
+  comm=$(fm_backend_tmux_run "$deadline" ps -p "$1" -o comm= 2>/dev/null) || return 2
   comm=${comm##*/}
   comm=${comm#-}
   case "$comm" in
@@ -270,7 +276,7 @@ fm_backend_tmux_interactive_shell() {  # <pid>
     reattach-to-user-namespace|reattach-to-use) return 1 ;;
     *) return 3 ;;
   esac
-  args=$(ps -ww -p "$1" -o args= 2>/dev/null) || return 2
+  args=$(fm_backend_tmux_run "$deadline" ps -ww -p "$1" -o args= 2>/dev/null) || return 2
   read -r -a argv <<< "$args"
   [ "${#argv[@]}" -gt 0 ] || return 2
   arg=${argv[0]##*/}
@@ -308,30 +314,37 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
   # Prefer the pane pid when it is an interactive shell. A wrapper can keep
   # the actual prompt as a descendant; choose the nearest interactive shell.
   shell_pid=
-  if fm_backend_tmux_interactive_shell "$pane_pid"; then
+  if fm_backend_tmux_interactive_shell "$pane_pid" "$deadline"; then
     shell_pid=$pane_pid
   else
     shell_state=$?
     [ "$shell_state" -eq 1 ] || return 1
   fi
-  candidates=$(fm_backend_tmux_run "$deadline" pgrep -P "$pane_pid" || true)
-  for ((depth = 0; depth < 4; depth++)); do
-    [ -z "$shell_pid" ] || break
-    [ -n "$candidates" ] || break
-    next=
-    for child in $candidates; do
-      if fm_backend_tmux_interactive_shell "$child"; then
-        shell_pid=$child
-        break
-      else
-        shell_state=$?
-        [ "$shell_state" -eq 1 ] || [ "$shell_state" -eq 3 ] || return 1
-      fi
-      next="$next $(fm_backend_tmux_run "$deadline" pgrep -P "$child" || true)"
+  if [ -z "$shell_pid" ]; then
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    candidates=$(fm_backend_tmux_run "$deadline" pgrep -P "$pane_pid" || true)
+    for ((depth = 0; depth < 4; depth++)); do
+      [ "$SECONDS" -lt "$deadline" ] || return 1
+      [ -z "$shell_pid" ] || break
+      [ -n "$candidates" ] || break
+      next=
+      for child in $candidates; do
+        [ "$SECONDS" -lt "$deadline" ] || return 1
+        if fm_backend_tmux_interactive_shell "$child" "$deadline"; then
+          shell_pid=$child
+          break
+        else
+          shell_state=$?
+          [ "$shell_state" -eq 1 ] || [ "$shell_state" -eq 3 ] || return 1
+          # Do not descend into children of non-shell siblings.
+          [ "$shell_state" -eq 1 ] || continue
+        fi
+        next="$next $(fm_backend_tmux_run "$deadline" pgrep -P "$child" || true)"
+      done
+      [ -z "$shell_pid" ] || break
+      candidates=$next
     done
-    [ -z "$shell_pid" ] || break
-    candidates=$next
-  done
+  fi
   [ -n "$shell_pid" ] || return 1
   while [ "$SECONDS" -lt "$deadline" ]; do
     if fm_backend_tmux_shell_is_foreground "$pane_pid" "$shell_pid" "$deadline"; then
@@ -390,7 +403,9 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
         fm_backend_tmux_wait_for_foreground "$pane_pid" "$shell_pid" "$deadline" || return 1
         cursor_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
         case "$cursor_y" in ''|*[!0-9]*) return 1 ;; esac
-        current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$cursor_y" -E "$cursor_y") || return 1
+        input_start=$cursor_y
+        [ "$cursor_y" -ge 2 ] && input_start=$((cursor_y - 2))
+        current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$input_start" -E "$cursor_y") || return 1
         current_line=${current_line//$'\n'/}
         case "$current_line" in *"$probe_id"*) echo "error: tmux pane $target did not discard relaunch input after SIGINT" >&2; return 1 ;; esac
         fm_backend_tmux_wait_for_foreground "$pane_pid" "$shell_pid" "$deadline" || return 1
