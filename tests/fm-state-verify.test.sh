@@ -74,16 +74,18 @@ test_clean_home_and_readonly_guarantee() {
     (.violations | length == 0)
   ' >/dev/null || fail "invalid clean json output: $out"
 
-  # Windows tagged PID in state/.lock is accepted.
+  # Windows tagged PID in state/.lock and newline-less .wake-queue.seq are accepted.
   printf 'win:4321\n' > "$home/state/.lock"
   printf 'session-win\nanchor_pid=win:4321\n' > "$home/state/.lock-session"
-  bash "$VERIFY" --home "$home" >/dev/null || fail "Windows tagged lock pid should pass"
+  printf '3' > "$home/state/.wake-queue.seq"
+  bash "$VERIFY" --home "$home" >/dev/null || fail "Windows tagged lock pid and newline-less seq should pass"
 
   pass "${FUNCNAME[0]}"
 }
 
 test_symlink_and_missing_home_refusal() {
   local missing="$TMP_ROOT/does-not-exist" home="$TMP_ROOT/sym-home" link_home="$TMP_ROOT/sym-link"
+  local eq_home="$TMP_ROOT/env=prod"
   local out rc=0
 
   out=$(bash "$VERIFY" --home "$missing" --json) || rc=$?
@@ -98,6 +100,27 @@ test_symlink_and_missing_home_refusal() {
   expect_code 1 "$rc" "symlinked FM_HOME must exit 1"
   printf '%s\n' "$out" | jq -e '.violations | any(.code == "symlink_refusal")' >/dev/null \
     || fail "symlinked FM_HOME should report symlink_refusal: $out"
+
+  # Trailing slash on a symlinked --home must still refuse (not follow).
+  rc=0
+  out=$(bash "$VERIFY" --home "$link_home/" --json) || rc=$?
+  expect_code 1 "$rc" "trailing-slash symlinked FM_HOME must exit 1"
+  printf '%s\n' "$out" | jq -e '.violations | any(.code == "symlink_refusal")' >/dev/null \
+    || fail "trailing-slash symlinked FM_HOME should report symlink_refusal: $out"
+
+  # A home path containing '=' must not bypass AWK checks, and backslashes in
+  # malformed values must serialize as valid JSON without escape corruption.
+  make_clean_home "$eq_home"
+  printf 'bad\\t\\n\\value\\\n' > "$eq_home/state/.lock"
+  printf 'not_a_kv_line\n' > "$eq_home/state/task-1.meta"
+  rc=0
+  out=$(bash "$VERIFY" --home "$eq_home" --json) || rc=$?
+  expect_code 1 "$rc" "home with = and backslash details must fail closed"
+  printf '%s\n' "$out" | jq -e '
+    .ok == false and
+    (.violations | any(.code == "lock_invalid_pid" and (.detail | contains("\\t\\n\\value\\")))) and
+    (.violations | any(.code == "meta_malformed_line"))
+  ' >/dev/null || fail "expected uncorrupted json violations for eq_home: $out"
 
   # Symlinked state files must be refused.
   printf '99999\n' > "$TMP_ROOT/external-lock"
@@ -303,6 +326,36 @@ JSONL
   expect_code 1 "$rc" "host-path trace must be refused"
   printf '%s\n' "$out" | grep -q 'refused host-specific home path' \
     || fail "unexpected host-path refusal message: $out"
+
+  # Negative control 2b: valid JSON-escaped Windows path and slash/unicode escapes are refused.
+  printf '{"event":"order_send","kind":"order","from":"x","body":"read C:\\\\Users\\\\alice\\\\secret"}\n' > "$bad_path"
+  rc=0
+  out=$(python3 -B "$REPLAY" --trace "$bad_path" --repo-root "$ROOT" 2>&1) || rc=$?
+  expect_code 1 "$rc" "JSON-escaped Windows host path must be refused"
+  printf '%s\n' "$out" | grep -q 'refused host-specific home path' \
+    || fail "unexpected Windows host-path refusal: $out"
+
+  printf '{"event":"order_send","kind":"order","from":"x","body":"use ghp\\u005f1234567890abcdef1234567890abcdef"}\n' > "$bad_secret"
+  rc=0
+  out=$(python3 -B "$REPLAY" --trace "$bad_secret" --repo-root "$ROOT" 2>&1) || rc=$?
+  expect_code 1 "$rc" "unicode-escaped secret must be refused"
+  printf '%s\n' "$out" | grep -q 'refused unsanitized secret-like content' \
+    || fail "unexpected unicode secret refusal: $out"
+
+  printf '{"event":"order_send","kind":"order","from":"x","body":"read \\/Users\\/alice\\/private\\/key"}\n' > "$bad_path"
+  rc=0
+  out=$(python3 -B "$REPLAY" --trace "$bad_path" --repo-root "$ROOT" 2>&1) || rc=$?
+  expect_code 1 "$rc" "slash-escaped Unix host path must be refused"
+  printf '%s\n' "$out" | grep -q 'refused host-specific home path' \
+    || fail "unexpected slash-escaped path refusal: $out"
+
+  # Negative control 2c: body "-" must not read inherited caller stdin.
+  local stdin_trace="$TMP_ROOT/stdin-dash.jsonl"
+  printf '{"event":"order_send","kind":"order","from":"replay","body":"-","expect_exit":2}\n' > "$stdin_trace"
+  out=$(printf 'LEAKED_CALLER_STDIN\n' | python3 -B "$REPLAY" --trace "$stdin_trace" --repo-root "$ROOT" --json) \
+    || fail "body '-' with closed stdin should fail cleanly inside fm-order (exit 2): $out"
+  printf '%s\n' "$out" | grep -q 'LEAKED_CALLER_STDIN' \
+    && fail "replay leaked caller stdin into transcript"
 
   # Negative control 3: backward clock tick is refused.
   printf '{"event":"header","schema":"fm-session-replay.v1","initial_epoch":1700000100}\n{"event":"tick","epoch":1700000050}\n' > "$bad_clock"

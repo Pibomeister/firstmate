@@ -41,7 +41,15 @@ SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CD
 FM_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 usage() {
-  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' < "$0"
+}
+
+strip_trailing_slashes() {
+  local p=$1
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do
+    p=${p%/}
+  done
+  printf '%s' "$p"
 }
 
 JSON_OUT=0
@@ -76,9 +84,10 @@ if [ -n "$HOME_ARG" ]; then
 else
   FM_HOME="${FM_HOME:-$FM_ROOT}"
 fi
-STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
-DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
-CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+FM_HOME=$(strip_trailing_slashes "$FM_HOME")
+STATE=$(strip_trailing_slashes "${FM_STATE_OVERRIDE:-$FM_HOME/state}")
+DATA=$(strip_trailing_slashes "${FM_DATA_OVERRIDE:-$FM_HOME/data}")
+CONFIG=$(strip_trailing_slashes "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}")
 
 CHECKS_RUN=0
 VIOLATION_COUNT=0
@@ -91,6 +100,13 @@ add_violation() {
   VIOLATION_PATHS[VIOLATION_COUNT]=$2
   VIOLATION_DETAILS[VIOLATION_COUNT]=$3
   VIOLATION_COUNT=$((VIOLATION_COUNT + 1))
+}
+
+has_unsafe_path_chars() {
+  case "$1" in
+    *$'\n'*|*$'\r'*|*$'\t'*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 check_existing_dir() {
@@ -175,7 +191,7 @@ verify_home_boundaries() {
 
 verify_lock_and_handle() {
   local lock="$STATE/.lock" sidecar="$STATE/.lock-session" handle="$STATE/captain-handle"
-  local rc=0 lock_present=0 first_line="" code path detail
+  local rc=0 lock_present=0 first_line="" code detail
 
   CHECKS_RUN=$((CHECKS_RUN + 1))
   check_existing_file "$lock" "session lock" || rc=$?
@@ -194,14 +210,14 @@ verify_lock_and_handle() {
     if [ "$lock_present" -eq 0 ]; then
       add_violation "lock_orphan_sidecar" "$sidecar" "state/.lock-session exists without state/.lock"
     fi
-    while IFS=$'\t' read -r code path detail; do
+    while IFS=$'\t' read -r code detail; do
       [ -n "$code" ] || continue
-      add_violation "$code" "$path" "$detail"
-    done < <(LC_ALL=C awk -v file="$sidecar" '
+      add_violation "$code" "$sidecar" "$detail"
+    done < <(LC_ALL=C awk '
       NR == 1 { next }
       /^[[:space:]]*$/ { next }
       $0 !~ /^[A-Za-z_][A-Za-z0-9_]*=/ {
-        printf "lock_session_malformed\t%s\tline %d is not key=value\n", file, NR
+        printf "lock_session_malformed\tline %d is not key=value\n", NR
         next
       }
       {
@@ -209,25 +225,27 @@ verify_lock_and_handle() {
         k = substr($0, 1, idx - 1)
         v = substr($0, idx + 1)
         if (k == "anchor_pid" && v != "" && v !~ /^(win:)?[1-9][0-9]*$/) {
-          printf "lock_session_invalid_pid\t%s\tline %d has invalid anchor_pid: %s\n", file, NR, v
+          gsub(/[\t\r\n]/, " ", v)
+          printf "lock_session_invalid_pid\tline %d has invalid anchor_pid: %s\n", NR, v
         }
         if (k == "codex_daemon_pid" && v != "" && v !~ /^[1-9][0-9]*$/) {
-          printf "lock_session_invalid_pid\t%s\tline %d has invalid codex_daemon_pid: %s\n", file, NR, v
+          gsub(/[\t\r\n]/, " ", v)
+          printf "lock_session_invalid_pid\tline %d has invalid codex_daemon_pid: %s\n", NR, v
         }
       }
-    ' "$sidecar")
+    ' < "$sidecar")
   fi
 
   rc=0
   check_existing_file "$handle" "captain handle" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    while IFS=$'\t' read -r code path detail; do
+    while IFS=$'\t' read -r code detail; do
       [ -n "$code" ] || continue
-      add_violation "$code" "$path" "$detail"
-    done < <(LC_ALL=C awk -v file="$handle" '
+      add_violation "$code" "$handle" "$detail"
+    done < <(LC_ALL=C awk '
       /^[[:space:]]*$/ { next }
       $0 !~ /^[A-Za-z_][A-Za-z0-9_]*=/ {
-        printf "captain_handle_malformed\t%s\tline %d is not key=value\n", file, NR
+        printf "captain_handle_malformed\tline %d is not key=value\n", NR
         next
       }
       {
@@ -236,24 +254,25 @@ verify_lock_and_handle() {
         v = substr($0, idx + 1)
         seen[k] = v
         if (k == "at" && v !~ /^[0-9]+$/) {
-          printf "captain_handle_malformed\t%s\tline %d has non-numeric at=%s\n", file, NR, v
+          gsub(/[\t\r\n]/, " ", v)
+          printf "captain_handle_malformed\tline %d has non-numeric at=%s\n", NR, v
         }
       }
       END {
         if (!("backend" in seen) || seen["backend"] == "") {
-          printf "captain_handle_malformed\t%s\tmissing non-empty backend=\n", file
+          printf "captain_handle_malformed\tmissing non-empty backend=\n"
         }
         if (!("target" in seen) || seen["target"] == "") {
-          printf "captain_handle_malformed\t%s\tmissing non-empty target=\n", file
+          printf "captain_handle_malformed\tmissing non-empty target=\n"
         }
       }
-    ' "$handle")
+    ' < "$handle")
   fi
 }
 
 verify_orders() {
   local orders="$DATA/orders" s dir f base id rc
-  local code path detail
+  local code detail
   local order_entries=""
 
   CHECKS_RUN=$((CHECKS_RUN + 1))
@@ -270,51 +289,59 @@ verify_orders() {
     for f in "$dir"/*.order; do
       [ -e "$f" ] || [ -L "$f" ] || continue
       base=${f##*/}
+      if has_unsafe_path_chars "$base"; then
+        add_violation "unsafe_filename" "$dir" "order filename contains control character (tab/newline)"
+        continue
+      fi
       id=${base%.order}
       rc=0
       check_existing_file "$f" "order file" || rc=$?
       if [ "$rc" -eq 0 ]; then
         order_entries="${order_entries}${id}"$'\t'"${s}"$'\n'
-        while IFS=$'\t' read -r code path detail; do
+        while IFS=$'\t' read -r code detail; do
           [ -n "$code" ] || continue
-          add_violation "$code" "$path" "$detail"
-        done < <(LC_ALL=C awk -v file="$f" -v expected_id="$id" '
-          BEGIN { sep = 0; seen_id = 0; seen_kind = 0 }
+          add_violation "$code" "$f" "$detail"
+        done < <(FM_EXPECTED_ID="$id" LC_ALL=C awk '
+          BEGIN {
+            expected_id = ENVIRON["FM_EXPECTED_ID"]
+            sep = 0; seen_id = 0; seen_kind = 0
+          }
           $0 == "--" { sep = 1; exit }
           {
             idx = index($0, "=")
             if (idx == 0) {
-              printf "order_invalid_header\t%s\theader line %d missing =\n", file, NR
+              printf "order_invalid_header\theader line %d missing =\n", NR
               next
             }
             k = substr($0, 1, idx - 1)
             v = substr($0, idx + 1)
+            gsub(/[\t\r\n]/, " ", v)
             if (k == "id" && !seen_id) {
               seen_id = 1
               if (v != expected_id) {
-                printf "order_id_mismatch\t%s\theader id=%s does not match filename %s\n", file, v, expected_id
+                printf "order_id_mismatch\theader id=%s does not match filename %s\n", v, expected_id
               }
             } else if (k == "kind" && !seen_kind) {
               seen_kind = 1
               if (v != "order" && v != "hold") {
-                printf "order_invalid_kind\t%s\tinvalid kind=%s\n", file, v
+                printf "order_invalid_kind\tinvalid kind=%s\n", v
               }
-            } else if (k == "sha256" && v !~ /^[0-9a-f]{64}$/) {
-              printf "order_invalid_sha256\t%s\tinvalid sha256=%s\n", file, v
+            } else if (k == "sha256" && (length(v) != 64 || v !~ /^[0-9a-f]+$/)) {
+              printf "order_invalid_sha256\tinvalid sha256=%s\n", v
             }
           }
           END {
             if (!sep) {
-              printf "order_missing_separator\t%s\tmissing -- header separator\n", file
+              printf "order_missing_separator\tmissing -- header separator\n"
             }
             if (!seen_kind) {
-              printf "order_invalid_kind\t%s\tmissing kind= header\n", file
+              printf "order_invalid_kind\tmissing kind= header\n"
             }
             if (!seen_id) {
-              printf "order_id_mismatch\t%s\tmissing id= header\n", file
+              printf "order_id_mismatch\tmissing id= header\n"
             }
           }
-        ' "$f")
+        ' < "$f")
       fi
 
       if [ "$s" = 'done' ] || [ "$s" = parked ]; then
@@ -327,6 +354,10 @@ verify_orders() {
     for f in "$dir"/*.outcome; do
       [ -e "$f" ] || [ -L "$f" ] || continue
       base=${f##*/}
+      if has_unsafe_path_chars "$base"; then
+        add_violation "unsafe_filename" "$dir" "outcome filename contains control character (tab/newline)"
+        continue
+      fi
       id=${base%.outcome}
       rc=0
       check_existing_file "$f" "order outcome file" || rc=$?
@@ -339,10 +370,10 @@ verify_orders() {
   done
 
   if [ -n "$order_entries" ]; then
-    while IFS=$'\t' read -r code path detail; do
+    while IFS=$'\t' read -r code detail; do
       [ -n "$code" ] || continue
-      add_violation "$code" "$path" "$detail"
-    done < <(printf '%s' "$order_entries" | LC_ALL=C awk -F '\t' -v root="$orders" '
+      add_violation "$code" "$orders" "$detail"
+    done < <(printf '%s' "$order_entries" | LC_ALL=C awk -F '\t' '
       NF == 2 {
         id = $1; st = $2
         if (id in states) {
@@ -357,7 +388,7 @@ verify_orders() {
         for (i = 1; i <= n; i++) {
           id = order[i]
           if (dup[id]) {
-            printf "order_duplicate_state\t%s\torder %s exists in multiple states: %s\n", root, id, states[id]
+            printf "order_duplicate_state\torder %s exists in multiple states: %s\n", id, states[id]
           }
         }
       }
@@ -367,108 +398,118 @@ verify_orders() {
   rc=0
   check_existing_file "$orders/log.tsv" "order event log" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    while IFS=$'\t' read -r code path detail; do
+    while IFS=$'\t' read -r code detail; do
       [ -n "$code" ] || continue
-      add_violation "$code" "$path" "$detail"
-    done < <(LC_ALL=C awk -F '\t' -v file="$orders/log.tsv" '
+      add_violation "$code" "$orders/log.tsv" "$detail"
+    done < <(LC_ALL=C awk -F '\t' '
       /^[[:space:]]*$/ { next }
       {
         if (NF != 6) {
-          printf "order_log_malformed\t%s\tline %d has %d columns (expected 6)\n", file, NR, NF
+          printf "order_log_malformed\tline %d has %d columns (expected 6)\n", NR, NF
           next
         }
         if ($2 !~ /^[0-9]+$/) {
-          printf "order_log_malformed\t%s\tline %d has non-numeric epoch: %s\n", file, NR, $2
+          printf "order_log_malformed\tline %d has non-numeric epoch: %s\n", NR, $2
         }
         if ($4 !~ /^(sent|replay|delivered|resent|redelivered|acked|skip|done|parked|escalated|escalate-failed)$/) {
-          printf "order_log_malformed\t%s\tline %d has unknown event: %s\n", file, NR, $4
+          printf "order_log_malformed\tline %d has unknown event: %s\n", NR, $4
         }
       }
-    ' "$orders/log.tsv")
+    ' < "$orders/log.tsv")
   fi
 }
 
 verify_dispatch_log() {
-  local log="$STATE/dispatch-log.tsv" rc=0 code path detail
+  local log="$STATE/dispatch-log.tsv" rc=0 code detail
 
   CHECKS_RUN=$((CHECKS_RUN + 1))
   check_existing_file "$log" "dispatch log" || rc=$?
   [ "$rc" -eq 0 ] || return 0
 
-  while IFS=$'\t' read -r code path detail; do
+  while IFS=$'\t' read -r code detail; do
     [ -n "$code" ] || continue
-    add_violation "$code" "$path" "$detail"
-  done < <(LC_ALL=C awk -F '\t' -v file="$log" '
+    add_violation "$code" "$log" "$detail"
+  done < <(LC_ALL=C awk -F '\t' '
+    function norm_uint(v) {
+      sub(/^0+/, "", v)
+      return (v == "") ? "0" : v
+    }
     function cmp_uint(a, b) {
-      sub(/^0+/, "", a); sub(/^0+/, "", b)
+      a = norm_uint(a); b = norm_uint(b)
       if (length(a) != length(b)) return (length(a) > length(b)) ? 1 : -1
-      if (a == b) return 0
-      return (a > b) ? 1 : -1
+      if (("" a) == ("" b)) return 0
+      return (("" a) > ("" b)) ? 1 : -1
     }
     /^[[:space:]]*$/ { next }
     {
       if (NF != 5) {
-        printf "dispatch_log_malformed\t%s\tline %d has %d columns (expected 5)\n", file, NR, NF
+        printf "dispatch_log_malformed\tline %d has %d columns (expected 5)\n", NR, NF
         next
       }
       epoch = $2; ev = $3; goal = $4
       if (epoch !~ /^[0-9]+$/) {
-        printf "dispatch_log_malformed\t%s\tline %d has non-numeric epoch: %s\n", file, NR, epoch
+        printf "dispatch_log_malformed\tline %d has non-numeric epoch: %s\n", NR, epoch
         next
       }
       if (ev !~ /^(received|dispatched|queued|blocked|failover|failover-skip)$/) {
-        printf "dispatch_log_malformed\t%s\tline %d has unknown event: %s\n", file, NR, ev
+        printf "dispatch_log_malformed\tline %d has unknown event: %s\n", NR, ev
         next
       }
       if (goal !~ /^[A-Za-z0-9._-]+$/) {
-        printf "dispatch_log_malformed\t%s\tline %d has invalid goal id: %s\n", file, NR, goal
+        printf "dispatch_log_malformed\tline %d has invalid goal id: %s\n", NR, goal
         next
       }
       if (ev == "failover" || ev == "failover-skip") next
       if (ev == "received") {
         if (goal in recv_at) {
-          printf "dispatch_log_duplicate_received\t%s\tline %d duplicates received for goal %s\n", file, NR, goal
+          printf "dispatch_log_duplicate_received\tline %d duplicates received for goal %s\n", NR, goal
         } else {
           recv_at[goal] = epoch
         }
       } else {
         if (!(goal in recv_at)) {
-          printf "dispatch_log_missing_received\t%s\tline %d has %s before received for goal %s\n", file, NR, ev, goal
+          printf "dispatch_log_missing_received\tline %d has %s before received for goal %s\n", NR, ev, goal
         } else if (cmp_uint(epoch, recv_at[goal]) < 0) {
-          printf "dispatch_log_epoch_before_received\t%s\tline %d has %s epoch %s before received %s for goal %s\n", file, NR, ev, epoch, recv_at[goal], goal
+          printf "dispatch_log_epoch_before_received\tline %d has %s epoch %s before received %s for goal %s\n", NR, ev, epoch, recv_at[goal], goal
         }
       }
     }
-  ' "$log")
+  ' < "$log")
 }
 
 verify_meta_and_status_files() {
-  local f rc code path detail
+  local f base rc code detail
 
   CHECKS_RUN=$((CHECKS_RUN + 1))
   for f in "$STATE"/*.meta; do
     [ -e "$f" ] || [ -L "$f" ] || continue
+    base=${f##*/}
+    if has_unsafe_path_chars "$base"; then
+      add_violation "unsafe_filename" "$STATE" "meta filename contains control character (tab/newline)"
+      continue
+    fi
     rc=0
     check_existing_file "$f" "task metadata" || rc=$?
     [ "$rc" -eq 0 ] || continue
 
-    while IFS=$'\t' read -r code path detail; do
+    while IFS=$'\t' read -r code detail; do
       [ -n "$code" ] || continue
-      add_violation "$code" "$path" "$detail"
-    done < <(LC_ALL=C awk -v file="$f" '
+      add_violation "$code" "$f" "$detail"
+    done < <(LC_ALL=C awk '
       /^[[:space:]]*$/ { next }
       $0 !~ /^[A-Za-z_][A-Za-z0-9_]*=/ {
-        printf "meta_malformed_line\t%s\tline %d is not key=value\n", file, NR
+        printf "meta_malformed_line\tline %d is not key=value\n", NR
         next
       }
       {
         idx = index($0, "=")
         k = substr($0, 1, idx - 1)
         v = substr($0, idx + 1)
+        gsub(/[\t\r\n]/, " ", v)
         if (k in first_val) {
           if (v != last_val[k] && !(k in conflicted)) {
             conflicted[k] = 1
-            printf "meta_duplicate_key_conflict\t%s\tkey %s has conflicting values (%s vs %s)\n", file, k, first_val[k], v
+            printf "meta_duplicate_key_conflict\tkey %s has conflicting values (%s vs %s)\n", k, first_val[k], v
           }
           last_val[k] = v
         } else {
@@ -478,14 +519,19 @@ verify_meta_and_status_files() {
       }
       END {
         if ("kind" in last_val && last_val["kind"] != "" && last_val["kind"] !~ /^(ship|scout|secondmate)$/) {
-          printf "meta_invalid_kind\t%s\tinvalid kind=%s\n", file, last_val["kind"]
+          printf "meta_invalid_kind\tinvalid kind=%s\n", last_val["kind"]
         }
       }
-    ' "$f")
+    ' < "$f")
   done
 
   for f in "$STATE"/*.status; do
     [ -e "$f" ] || [ -L "$f" ] || continue
+    base=${f##*/}
+    if has_unsafe_path_chars "$base"; then
+      add_violation "unsafe_filename" "$STATE" "status filename contains control character (tab/newline)"
+      continue
+    fi
     rc=0
     check_existing_file "$f" "task status log" || rc=$?
   done
@@ -494,7 +540,7 @@ verify_meta_and_status_files() {
 verify_wake_invariants() {
   local queue="$STATE/.wake-queue" seq_file="$STATE/.wake-queue.seq" ledger="$STATE/wake-ledger.tsv"
   local q_rc=0 s_rc=0 l_rc=0
-  local has_q=0 has_s=0 has_l=0 seq_val="" code path detail
+  local has_q=0 has_s=0 has_l=0 seq_val="" code which detail target_path
 
   CHECKS_RUN=$((CHECKS_RUN + 1))
   check_existing_file "$queue" "wake queue" || q_rc=$?
@@ -503,7 +549,7 @@ verify_wake_invariants() {
   check_existing_file "$seq_file" "wake sequence counter" || s_rc=$?
   if [ "$s_rc" -eq 0 ]; then
     has_s=1
-    IFS= read -r seq_val < "$seq_file" || seq_val=""
+    IFS= read -r seq_val < "$seq_file" || [ -n "$seq_val" ] || seq_val=""
     case "$seq_val" in
       ''|*[!0-9]*)
         add_violation "wake_seq_malformed" "$seq_file" "wake sequence counter is not a whole number: $seq_val"
@@ -519,13 +565,19 @@ verify_wake_invariants() {
     return 0
   fi
 
-  while IFS=$'\t' read -r code path detail; do
+  while IFS=$'\t' read -r code which detail; do
     [ -n "$code" ] || continue
-    add_violation "$code" "$path" "$detail"
-  done < <(LC_ALL=C awk \
-    -v qfile="$queue" -v has_q="$has_q" \
-    -v lfile="$ledger" -v has_l="$has_l" \
-    -v sfile="$seq_file" -v has_s="$has_s" -v sval="$seq_val" '
+    case "$which" in
+      q) target_path=$queue ;;
+      l) target_path=$ledger ;;
+      s) target_path=$seq_file ;;
+      *) target_path=$STATE ;;
+    esac
+    add_violation "$code" "$target_path" "$detail"
+  done < <(FM_QFILE="$queue" FM_HAS_Q="$has_q" \
+    FM_LFILE="$ledger" FM_HAS_L="$has_l" \
+    FM_HAS_S="$has_s" FM_SVAL="$seq_val" \
+    LC_ALL=C awk '
     function norm_uint(v) {
       sub(/^0+/, "", v)
       return (v == "") ? "0" : v
@@ -533,41 +585,52 @@ verify_wake_invariants() {
     function cmp_uint(a, b) {
       a = norm_uint(a); b = norm_uint(b)
       if (length(a) != length(b)) return (length(a) > length(b)) ? 1 : -1
-      if (a == b) return 0
-      return (a > b) ? 1 : -1
+      if (("" a) == ("" b)) return 0
+      return (("" a) > ("" b)) ? 1 : -1
     }
     BEGIN {
+      qfile = ENVIRON["FM_QFILE"]
+      has_q = ENVIRON["FM_HAS_Q"] + 0
+      lfile = ENVIRON["FM_LFILE"]
+      has_l = ENVIRON["FM_HAS_L"] + 0
+      has_s = ENVIRON["FM_HAS_S"] + 0
+      sval  = ENVIRON["FM_SVAL"]
       max_q = "0"
       max_l = "0"
+      q_count = 0
+
       if (has_q == 1) {
         qnr = 0
-        while ((getline line < qfile) > 0) {
+        while ((rc = (getline line < qfile)) > 0) {
           qnr++
           if (line ~ /^[[:space:]]*$/) continue
           nf = split(line, f, "\t")
           if (nf < 5 || f[1] !~ /^[0-9]+$/ || f[2] !~ /^[1-9][0-9]*$/ || f[3] !~ /^(signal|stale|check|heartbeat|incident)$/) {
-            printf "wake_queue_malformed\t%s\tline %d is malformed\n", qfile, qnr
+            printf "wake_queue_malformed\tq\tline %d is malformed\n", qnr
             continue
           }
           seq = norm_uint(f[2])
           if (seq in q_seen) {
-            printf "wake_queue_duplicate_seq\t%s\tline %d duplicates sequence %s\n", qfile, qnr, seq
+            printf "wake_queue_duplicate_seq\tq\tline %d duplicates sequence %s\n", qnr, seq
           } else {
             q_seen[seq] = 1
             q_order[++q_count] = seq
           }
           if (cmp_uint(seq, max_q) > 0) max_q = seq
         }
+        if (rc < 0) {
+          printf "unreadable_file\tq\tfailed to read wake queue\n"
+        }
         close(qfile)
       }
       if (has_l == 1) {
         lnr = 0
-        while ((getline line < lfile) > 0) {
+        while ((rc = (getline line < lfile)) > 0) {
           lnr++
           if (line ~ /^[[:space:]]*$/) continue
           nf = split(line, f, "\t")
           if (nf != 6 || f[1] !~ /^[0-9]+$/ || f[2] !~ /^(ack|retired|pruned|consumed)$/ || f[5] !~ /^[0-9]+(,[0-9]+)*$/ || f[6] !~ /^\[.*\]$/) {
-            printf "wake_ledger_malformed\t%s\tline %d is malformed\n", lfile, lnr
+            printf "wake_ledger_malformed\tl\tline %d is malformed\n", lnr
             continue
           }
           nseq = split(f[5], seqs, ",")
@@ -577,20 +640,23 @@ verify_wake_invariants() {
             if (cmp_uint(s, max_l) > 0) max_l = s
           }
         }
+        if (rc < 0) {
+          printf "unreadable_file\tl\tfailed to read wake ledger\n"
+        }
         close(lfile)
       }
       for (i = 1; i <= q_count; i++) {
         s = q_order[i]
         if (s in l_seen) {
-          printf "wake_queue_ledger_overlap\t%s\tsequence %s is active in .wake-queue and already recorded in wake-ledger.tsv\n", qfile, s
+          printf "wake_queue_ledger_overlap\tq\tsequence %s is active in .wake-queue and already recorded in wake-ledger.tsv\n", s
         }
       }
       if (has_s == 1) {
         if (has_q == 1 && cmp_uint(sval, max_q) < 0) {
-          printf "wake_seq_behind_queue\t%s\tcounter %s is behind queued sequence %s\n", sfile, sval, max_q
+          printf "wake_seq_behind_queue\ts\tcounter %s is behind queued sequence %s\n", sval, max_q
         }
         if (has_l == 1 && cmp_uint(sval, max_l) < 0) {
-          printf "wake_seq_behind_ledger\t%s\tcounter %s is behind wake-ledger sequence %s\n", sfile, sval, max_l
+          printf "wake_seq_behind_ledger\ts\tcounter %s is behind wake-ledger sequence %s\n", sval, max_l
         }
       }
     }
@@ -623,7 +689,7 @@ verify_merge_gate_config() {
         (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3) and
         (.yellow_max_lines <= .green_max_lines) and
         (.yellow_max_files <= .green_max_files))
-    ' "$cfg" >/dev/null 2>&1; then
+    ' < "$cfg" >/dev/null 2>&1; then
       add_violation "merge_gate_config_invalid" "$cfg" "config/merge-gate.json fails fm-merge-gate-config.v1 schema or yellow<=green bounds"
     fi
   else
@@ -632,8 +698,9 @@ verify_merge_gate_config() {
 }
 
 json_escape() {
-  LC_ALL=C awk -v s="$1" '
+  FM_JSON_IN=$1 LC_ALL=C awk '
     BEGIN {
+      s = ENVIRON["FM_JSON_IN"]
       for (i = 1; i < 32; i++) ctl[sprintf("%c", i)] = sprintf("\\u%04x", i)
       out = ""
       n = length(s)

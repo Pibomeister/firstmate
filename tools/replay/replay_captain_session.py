@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -46,8 +47,8 @@ SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(^|[\s\"'])/(?:Users|home)/[A-Za-z0-9._-]+/"),
-    re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\"),
+    re.compile(r"(^|[\s\"'=:(,])/(?:Users|home)/[A-Za-z0-9._-]+/"),
+    re.compile(r"[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[A-Za-z0-9._-]+(?:\\{1,2}|/)", re.IGNORECASE),
 )
 
 VALID_EVENTS = frozenset(
@@ -81,27 +82,43 @@ ORDER_SENT_RE = re.compile(
     r"^(?:queued|sent|replay|resent|redelivered)\s+([0-9]+-[0-9a-f]{8})\b",
     re.MULTILINE,
 )
-ALIAS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
-GOAL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+ORDER_ID_RE = re.compile(r"[0-9]+-[0-9a-f]{8}")
+ALIAS_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,63}")
+GOAL_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 class ReplayError(Exception):
     """Raised when a trace is invalid, unsafe, or fails replay assertions."""
 
 
+def check_text_sanitized(text: str, location: str) -> None:
+    """Fail closed if text contains secret-like values or private host paths."""
+    for pat in SECRET_PATTERNS:
+        if pat.search(text):
+            raise ReplayError(f"{location}: refused unsanitized secret-like content")
+    for pat in HOST_PATH_PATTERNS:
+        if pat.search(text):
+            raise ReplayError(f"{location}: refused host-specific home path in trace")
+
+
+def scan_decoded_object(value: Any, location: str) -> None:
+    """Recursively scan all decoded JSON strings (keys and values) post-parse."""
+    if isinstance(value, str):
+        check_text_sanitized(value, location)
+    elif isinstance(value, list):
+        for item in value:
+            scan_decoded_object(item, location)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                check_text_sanitized(k, location)
+            scan_decoded_object(v, location)
+
+
 def scan_trace_sanitization(raw_text: str, trace_path: Path) -> None:
-    """Fail closed if a trace contains secret-like values or private host paths."""
+    """Fail closed on raw trace text before parsing JSON."""
     for lineno, line in enumerate(raw_text.splitlines(), start=1):
-        for pat in SECRET_PATTERNS:
-            if pat.search(line):
-                raise ReplayError(
-                    f"{trace_path}:{lineno}: refused unsanitized secret-like content"
-                )
-        for pat in HOST_PATH_PATTERNS:
-            if pat.search(line):
-                raise ReplayError(
-                    f"{trace_path}:{lineno}: refused host-specific home path in trace"
-                )
+        check_text_sanitized(line, f"{trace_path}:{lineno}")
 
 
 def load_trace(trace_path: Path) -> tuple[str, int, list[dict[str, Any]]]:
@@ -126,6 +143,8 @@ def load_trace(trace_path: Path) -> tuple[str, int, list[dict[str, Any]]]:
             raise ReplayError(f"{trace_path}:{lineno}: invalid JSON: {exc}") from exc
         if not isinstance(obj, dict):
             raise ReplayError(f"{trace_path}:{lineno}: trace entry must be a JSON object")
+        # Scan decoded JSON values too so \uXXXX or \/ escapes cannot bypass checks.
+        scan_decoded_object(obj, f"{trace_path}:{lineno}")
         ev = obj.get("event")
         if not isinstance(ev, str) or ev not in VALID_EVENTS:
             raise ReplayError(f"{trace_path}:{lineno}: unknown event {ev!r}")
@@ -162,7 +181,7 @@ def make_date_shim(shim_dir: Path, real_date: str) -> None:
     shim_path = shim_dir / "date"
     script = f"""#!/usr/bin/env bash
 set -eu
-REAL_DATE={json.dumps(real_date)}
+REAL_DATE={shlex.quote(real_date)}
 if [ "${{FM_TEST_SEAM:-}}" = 1 ]; then
   case "${{FM_NOW:-}}" in
     ''|*[!0-9]*) ;;
@@ -230,10 +249,17 @@ def require_str(obj: dict[str, Any], key: str, lineno: int) -> str:
     return val
 
 
+def require_goal(obj: dict[str, Any], lineno: int) -> str:
+    goal = require_str(obj, "goal", lineno)
+    if not GOAL_RE.fullmatch(goal):
+        raise ReplayError(f"line {lineno}: invalid goal id {goal!r}")
+    return goal
+
+
 def resolve_order_target(target: str, aliases: dict[str, str], lineno: int) -> str:
     if target in aliases:
         return aliases[target]
-    if re.match(r"^[0-9]+-[0-9a-f]{8}$", target):
+    if ORDER_ID_RE.fullmatch(target):
         return target
     raise ReplayError(f"line {lineno}: unknown order target or alias {target!r}")
 
@@ -244,18 +270,22 @@ def run_cmd(
     cwd: Path,
     timeout: int = 30,
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        argv,
-        env=env,
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            argv,
+            env=env,
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ReplayError(f"command timed out after {timeout}s: {argv[0]}") from exc
 
 
 def replay_once(
@@ -353,7 +383,7 @@ def replay_once(
                     resolved_meta["order_id"] = order_id
                     alias = ev_obj.get("alias")
                     if alias is not None:
-                        if not isinstance(alias, str) or not ALIAS_RE.match(alias):
+                        if not isinstance(alias, str) or not ALIAS_RE.fullmatch(alias):
                             raise ReplayError(f"line {lineno}: invalid alias {alias!r}")
                         aliases[alias] = order_id
                         resolved_meta["alias"] = alias
@@ -395,9 +425,7 @@ def replay_once(
             elif ev == "order_pickup":
                 proc = run_cmd([bash_bin, str(bin_dir / "fm-order.sh"), "pickup"], env, fm_home)
             elif ev == "dispatch_received":
-                goal = require_str(ev_obj, "goal", lineno)
-                if not GOAL_RE.match(goal):
-                    raise ReplayError(f"line {lineno}: invalid goal id {goal!r}")
+                goal = require_goal(ev_obj, lineno)
                 summary = require_str(ev_obj, "summary", lineno)
                 argv = [
                     bash_bin,
@@ -414,7 +442,7 @@ def replay_once(
                     argv.extend(["--project", project])
                 proc = run_cmd(argv, env, fm_home)
             elif ev in ("dispatch_queued", "dispatch_blocked"):
-                goal = require_str(ev_obj, "goal", lineno)
+                goal = require_goal(ev_obj, lineno)
                 reason = require_str(ev_obj, "reason", lineno)
                 subcmd = "queued" if ev == "dispatch_queued" else "blocked"
                 proc = run_cmd(
@@ -430,7 +458,7 @@ def replay_once(
                     fm_home,
                 )
             elif ev == "dispatch_dispatched":
-                goal = require_str(ev_obj, "goal", lineno)
+                goal = require_goal(ev_obj, lineno)
                 task = require_str(ev_obj, "task", lineno)
                 argv = [
                     bash_bin,
@@ -545,22 +573,34 @@ def replay_once(
                         f"step {idx} ({ev}): expected exit {want_rc}, got {proc.returncode}; "
                         f"stdout={norm_out!r} stderr={norm_err!r}"
                     )
-            for needle in ev_obj.get("expect_stdout_contains", []):
-                if not isinstance(needle, str):
-                    raise ReplayError(f"line {lineno}: expect_stdout_contains entries must be str")
-                if needle not in norm_out:
-                    raise ReplayError(
-                        f"step {idx} ({ev}): stdout missing expected substring {needle!r}; "
-                        f"got {norm_out!r}"
-                    )
-            for needle in ev_obj.get("expect_stderr_contains", []):
-                if not isinstance(needle, str):
-                    raise ReplayError(f"line {lineno}: expect_stderr_contains entries must be str")
-                if needle not in norm_err:
-                    raise ReplayError(
-                        f"step {idx} ({ev}): stderr missing expected substring {needle!r}; "
-                        f"got {norm_err!r}"
-                    )
+            if "expect_stdout_contains" in ev_obj:
+                stdout_needles = ev_obj["expect_stdout_contains"]
+                if not isinstance(stdout_needles, list):
+                    raise ReplayError(f"line {lineno}: expect_stdout_contains must be a list")
+                for needle in stdout_needles:
+                    if not isinstance(needle, str):
+                        raise ReplayError(
+                            f"line {lineno}: expect_stdout_contains entries must be str"
+                        )
+                    if needle not in norm_out:
+                        raise ReplayError(
+                            f"step {idx} ({ev}): stdout missing expected substring {needle!r}; "
+                            f"got {norm_out!r}"
+                        )
+            if "expect_stderr_contains" in ev_obj:
+                stderr_needles = ev_obj["expect_stderr_contains"]
+                if not isinstance(stderr_needles, list):
+                    raise ReplayError(f"line {lineno}: expect_stderr_contains must be a list")
+                for needle in stderr_needles:
+                    if not isinstance(needle, str):
+                        raise ReplayError(
+                            f"line {lineno}: expect_stderr_contains entries must be str"
+                        )
+                    if needle not in norm_err:
+                        raise ReplayError(
+                            f"step {idx} ({ev}): stderr missing expected substring {needle!r}; "
+                            f"got {norm_err!r}"
+                        )
 
             step_records.append(
                 {
