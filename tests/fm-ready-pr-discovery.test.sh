@@ -465,6 +465,7 @@ test_pass_snapshot_fast_path_serves_ready_and_gated_runs() {
   # verdict is used, with no per-run ci log re-read through the snapshot reader.
   local pybin=$TMP_ROOT/pass-snap-pybin subcmds=$TMP_ROOT/pass-snap-py-subcmds
   mkdir -p "$pybin"
+  # shellcheck disable=SC2016 # $2 and $@ expand in the generated wrapper.
   printf '#!/bin/sh\nprintf "%%s\\n" "$2" >> "%s"\nexec "%s" "$@"\n' "$subcmds" "$(command -v python3)" > "$pybin/python3"
   chmod +x "$pybin/python3"
   : > "$subcmds"

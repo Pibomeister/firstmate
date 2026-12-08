@@ -375,6 +375,7 @@ pass 'refusal reads use the armed tool when the runner PATH does not find it'
 prepare_refused refused-ambient-down
 status_running pending > "$HOME_FIXTURE/status"
 mkdir -p "$HOME_FIXTURE/config" "$HOME_FIXTURE/resolved-home"
+# shellcheck disable=SC2016 # $NM_FIXTURE_ROOT expands when the resolver runs.
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$NM_FIXTURE_ROOT/resolved-home"\n' > "$HOME_FIXTURE/resolver"
 chmod +x "$HOME_FIXTURE/resolver"
 printf '%s\n' "$HOME_FIXTURE/resolver" > "$HOME_FIXTURE/config/nm-home-resolver"
