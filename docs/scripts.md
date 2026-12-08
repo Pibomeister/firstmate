@@ -278,6 +278,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-dispatch-log.sh`     | Append-only captain-goal intake and provider-switch ledger; mark late resolutions and list open goals and goals past the 15-minute dispatch SLA |
 | `fm-ledger.sh`           | The mission ledger over the backlog: file approved work, print the plan and next ready item, claim items for opt-in self-service dispatch, safely release abandoned claims, write handoffs, and check ready depth at 17:00 and 23:00 |
 | [`fm-reset-audit.sh`](../bin/fm-reset-audit.sh) | Snapshot local durable open work and compare continuity across compaction or handoff, accounting for recorded completions and logging bounded PASS or FAIL results |
+| `fm-state-verify.sh`     | Read-only boundary invariant verifier across session locks, orders, dispatch log, task metadata, wake queue/ledger disjointness, and merge-gate config |
 | [`fm-claims.sh`](../bin/fm-claims.sh) | Check the claims in a task's status log against git, the forge, no-mistakes, AgentKit, and the terminal, record each verdict in its claim ledger, and reopen a task whose claim is refuted ([contract](claim-ledger.md)) |
 | `fm-claims-lib.sh`       | Shared words of the refuted-claim blocker, used by the claim verifier and `fm-send --resolve-key` |
 | `fm-mail.sh`             | General-purpose mail plane: read unseen IMAP mail, send one SMTP message, or surface new mail as a `check` wake via `poll` (configuration in the home's gitignored `.env`) |

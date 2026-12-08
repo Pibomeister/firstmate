@@ -382,7 +382,7 @@ family_for_basename_var() {
     fm-operational-input.test.sh|fm-pi-primary-types.test.sh|fm-read-repetition.test.sh|\
     fm-calm-claude-mod.test.sh|\
     fm-harness-adapter-references.test.sh|fm-project-mode.test.sh|fm-park.test.sh|fm-parser-properties.test.sh|\
-    fm-send-popup-settle.test.sh|fm-send-settle.test.sh|\
+    fm-send-popup-settle.test.sh|fm-send-settle.test.sh|fm-state-verify.test.sh|\
     fm-subagent-pretool-check.test.sh|fm-pstack-verify-hook.test.sh|\
     fm-supervision-instructions.test.sh|fm-task-delivery.test.sh|\
     fm-timeout-lib.test.sh|fm-bash-compat.test.sh|fm-quiet-hours.test.sh|\
@@ -1109,6 +1109,7 @@ tests/fm-startup-growth-check.test.sh 6543
 tests/fm-startup-memory-budget.test.sh 10536
 tests/fm-startup-network.test.sh 79596
 tests/fm-stat-shadowing.test.sh 58
+tests/fm-state-verify.test.sh 3000
 tests/fm-stow-cascade.test.sh 3412
 tests/fm-subagent-pretool-check.test.sh 1761
 tests/fm-successor-endpoint.test.sh 19227
@@ -2351,6 +2352,9 @@ families_for_changed_path() {
       ;;
     tools/formal/*|docs/formal/*)
       printf '%s\n' "__script__:fm-formal-fleet-lock.test.sh"
+      ;;
+    tools/replay/*|docs/rfc/captain-session-replay.md)
+      printf '%s\n' "__script__:fm-state-verify.test.sh"
       ;;
     README.md|LICENSE|assets/*|docs/*|.gitignore)
       ;;

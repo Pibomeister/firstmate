@@ -134,7 +134,9 @@ jq -e -s '
     (.green_max_lines | type == "number" and . == floor and . > 0 and . <= 400) and
     (.green_max_files | type == "number" and . == floor and . > 0 and . <= 10) and
     (.yellow_max_lines | type == "number" and . == floor and . > 0 and . <= 100) and
-    (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3))
+    (.yellow_max_files | type == "number" and . == floor and . > 0 and . <= 3) and
+    (.yellow_max_lines <= .green_max_lines) and
+    (.yellow_max_files <= .green_max_files))
 ' "$CONFIG_READ" >/dev/null 2>&1 || refuse 'invalid merge-gate config'
 fm_merge_gate_validate_proof_config "$CONFIG_READ" "$FM_HOME" || refuse "$(fm_merge_gate_error)"
 PROOF_GATE_HASH=$FM_MERGE_GATE_PROOF_AK_GATE_SHA256
@@ -185,7 +187,7 @@ CLASS=$(jq -r 'if .intake_class == "yellow" or .final_class == "yellow" then "ye
 RUN_ID=$(jq -r .pipeline_run "$RECORD_READ")
 meta_path="$FM_HOME/state/$TASK_ID.meta"
 [ -f "$meta_path" ] && [ ! -L "$meta_path" ] || refuse 'missing Firstmate task metadata'
-meta_value() { awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' "$meta_path"; }
+meta_value() { awk -F= -v key="$1" 'index($0, "=") > 0 && $1 == key { sub(/^[^=]*=/, ""); val = $0; found = 1 } END { if (found) print val }' "$meta_path"; }
 [ "$(meta_value mode)" = no-mistakes ] || refuse 'task did not use no-mistakes'
 [ "$(meta_value pr)" = "$PR_URL" ] || refuse 'task bound to another PR'
 TASK_BRANCH=$(meta_value branch)
