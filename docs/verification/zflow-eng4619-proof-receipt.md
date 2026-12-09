@@ -8,14 +8,14 @@ This record captures repeatable maintainer-verification evidence for the proof-g
 - Verification window (UTC): `2026-12-09T08:05:14Z` to `2026-12-09T08:10:47Z` (AgentKit `zflow-host-proof.v1` timestamp `2026-12-09T08:10:43Z`; FirstMate exact-head bundle recorded `2026-12-08T20:16:39Z` and SHA-256 manifest re-verified `2026-12-09T08:05:24Z`).
 - Operating system and kernel: `Linux` `6.18.58.1-microsoft-standard-WSL2` (`x86_64`).
 - Isolation and runtimes: `bubblewrap 0.11.1`, `bun 1.3.14`, `node v24.12.0`, `python 3.14.4`.
-- Execution posture: read-only verification on clean detached checkouts inside `bwrap` with `/tmp` bound to a private `/var/tmp` scratch directory.
+- Execution posture: read-only verification on clean detached checkouts, running FirstMate suites and AgentKit dependency installation inside `bwrap` with `/tmp` bound to a private `/var/tmp` scratch directory and running AgentKit `zflow_host_proof.sh` as `root` on the host (with inner `bwrap` sandboxes and a `/var/tmp` output directory).
 
 ## Audited `origin/main` SHAs and ancestry
 
 | Repository | `origin/main` SHA | Commit subject | Verified ancestry (`git merge-base --is-ancestor`, `rc=0`) |
 | --- | --- | --- | --- |
 | `Pibomeister/firstmate` | `eabbdd86e1a19f6b81919120db49fe4d861ce76a` | `fix(bin): keep the watcher beacon fresh while stages return (#355)` | `#420` (`3f068b1b4e1b9dc1bec4df9f4489e8228d4e6baa`), `#445` (`b583c3b539ed1dd4dcb08964c96204c4610481f7`), `#355` (`eabbdd86e1a19f6b81919120db49fe4d861ce76a`) |
-| `Pibomeister/agent-kit` | `a35808bf7ebbed172a38d70d4468ebab7c7e8ace` | `test: add fast in-process mutation baseline for core verdict and council rules (#323)` | `#313` (`444bbaee`), prior proof baseline (`d2f1c889`) including `#320` (`32ccc3b9`), `#321` (`bcfc2cc6`), and `#323` (`a35808bf`) |
+| `Pibomeister/agent-kit` | `a35808bf7ebbed172a38d70d4468ebab7c7e8ace` | `test: add fast in-process mutation baseline for core verdict and council rules (#323)` | `#313` (`444bbaee`), prior proof baseline (`d2f1c889`), and subsequent `#320` (`32ccc3b9`), `#321` (`bcfc2cc6`), and `#323` (`a35808bf`) |
 
 ## AgentKit `zflow-host-proof.v1` results (`a35808bf`)
 
@@ -48,7 +48,7 @@ All six focused proof suites and both repository structural gates passed on `eab
 | Proof-suite total | 6 TAP test suites | `85/85` TAP assertions pass (`0` fail) | `0` |
 | Coverage gate | `bin/fm-test-run.sh --check-coverage` | `FM_TEST_COVERAGE ok total=469 parallel=26 serial=426 herdr=17` | `0` |
 | Documentation gate | `bin/fm-doc-audience-check.sh` | `fm-doc-audience-check: ok surfaces=389 local_links=2281` | `0` |
-| SHA-256 manifest | `sha256sum -c receipts.sha256` | `11/11` files verified (`summary.txt` SHA-256 `384e92964f9f3c42792e87b20715c5c73e3affa45ad57d27253eef3c24edaa4b`) | `0` |
+| SHA-256 manifest (recorded evidence bundle) | `sha256sum -c receipts.sha256` | `11/11` files verified (`summary.txt` SHA-256 `384e92964f9f3c42792e87b20715c5c73e3affa45ad57d27253eef3c24edaa4b`) | `0` |
 
 ## Reproduction
 
@@ -57,7 +57,7 @@ Run the FirstMate proof suites and repository gates on a clean checkout inside `
 ```sh
 WORK="$(mktemp -d /var/tmp/zflow-firstmate-proof.XXXXXX)"
 mkdir -p "$WORK/tmp"
-bwrap --dev-bind / / --bind "$WORK/tmp" /tmp -- bash -lc '
+bwrap --dev-bind / / --bind "$WORK/tmp" /tmp -- env TMPDIR=/tmp bash -lc '
   set -euo pipefail
   cd "<firstmate-checkout>"
   git merge-base --is-ancestor 3f068b1b4e1b9dc1bec4df9f4489e8228d4e6baa HEAD
@@ -76,17 +76,22 @@ bwrap --dev-bind / / --bind "$WORK/tmp" /tmp -- bash -lc '
 '
 ```
 
-Run the AgentKit `zflow-host-proof.v1` harness as `root` on a clean checkout with frozen dependencies installed inside `bwrap`:
+Run the AgentKit `zflow-host-proof.v1` harness as `root` from the AgentKit checkout root after installing frozen dependencies inside `bwrap` (leaving `$WORK/out` uncreated and `$WORK` world-traversable as required by `zflow_host_proof.sh`):
 
 ```sh
 WORK="$(mktemp -d /var/tmp/zflow-agentkit-proof.XXXXXX)"
-mkdir -p "$WORK/tmp" "$WORK/out"
-bwrap --dev-bind / / --bind "$WORK/tmp" /tmp -- bash -lc '
+chmod 0755 "$WORK"
+mkdir -p "$WORK/tmp"
+bwrap --dev-bind / / --bind "$WORK/tmp" /tmp -- env TMPDIR=/tmp bash -lc '
   set -euo pipefail
   cd "<agent-kit-checkout>"
   git merge-base --is-ancestor 444bbaee HEAD
   bun install --frozen-lockfile
 '
-bash "<agent-kit-checkout>/tools/evidence/zflow_host_proof.sh" --supervisor-uid 1000 "$WORK/out"
+(
+  cd "<agent-kit-checkout>"
+  env -u TMPDIR -u SUDO_UID -u AK_TEST_PROTECTED_WORKER_PID \
+    bash tools/evidence/zflow_host_proof.sh --supervisor-uid 1000 "$WORK/out"
+)
 (cd "$WORK/out" && sha256sum -c receipts.sha256)
 ```
