@@ -551,7 +551,12 @@ fi
 BUDGET_CHARGED_EPOCH=
 budget_account_current_epoch() {  # [observe|block]
   local mode=${1:-observe} current_epoch outcome old_session old_count old_epoch tmp initialized charged
-  fm_lock_try_acquire "$BUDGET_LOCK" || return 1
+  local lock_attempt=0
+  while ! fm_lock_try_acquire "$BUDGET_LOCK"; do
+    [ "$lock_attempt" -lt 20 ] || return 1
+    sleep 0.02
+    lock_attempt=$((lock_attempt + 1))
+  done
   current_epoch=$(sed -n '1s/^epoch=\([0-9][0-9]*\) .*/\1/p' "$STATE/.claude-autoarm-epoch" 2>/dev/null || true)
   outcome=$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$STATE/.claude-autoarm-epoch" 2>/dev/null || true)
   initialized=0
