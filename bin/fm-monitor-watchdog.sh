@@ -343,7 +343,9 @@ budget_close_pending() {
   fi
   BUDGET_CLEAR_RETRY_AT=0
   BUDGET_CLEAR_PENDING=
-  rm -f -- "$ESCALATED"
+  if [ ! -d "$ESCALATED" ]; then
+    rm -f -- "$ESCALATED"
+  fi
   return 0
 }
 
@@ -597,8 +599,7 @@ budget_should_arm() {
         return 1
         ;;
       0)
-        if [ "$BUDGET_EXHAUST_PENDING" = exhausted ] \
-          && [ ! -f "$BUDGET" ] && [ ! -f "$ESCALATED" ]; then
+        if [ ! -f "$BUDGET" ] && [ ! -f "$ESCALATED" ]; then
           BUDGET_EXHAUST_PENDING=
           BUDGET_CLIMBED=
           return 0

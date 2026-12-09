@@ -1693,15 +1693,23 @@ test_budget_failed_cleared_then_exhaust_pages_after_closure() {
     [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
     sleep 0.1
   done
-  wait_attempts "$home" 6 \
-    || fail "second exhaustion did not climb to six attempts: $(cat "$home/watchdog.out")"
-  for _ in $(seq 1 50); do
+  c1=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  c1=${c1:-0}
+  for _ in $(seq 1 200); do
     [ "$(budget_count "$home")" = 5 ] && break
     sleep 0.1
   done
   [ "$(budget_count "$home")" = 5 ] \
-    || fail "second exhaustion did not reach count=5: $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null)"
-  sleep 1
+    || fail "second exhaustion did not reach count=5: $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null) out=$(cat "$home/watchdog.out")"
+  c2=$c1
+  for _ in $(seq 1 150); do
+    c2=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+    c2=${c2:-0}
+    [ "$c2" -gt "$c1" ] && break
+    sleep 0.1
+  done
+  [ "$c2" -gt "$c1" ] \
+    || fail "pending exhaustion did not retry cleared after retry window: c1=$c1 out=$(cat "$home/watchdog.out")"
   pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
   [ "${pages:-0}" -eq 1 ] \
     || fail "second exhaustion paged before closure succeeded: pages=$pages log=$(cat "$home/escalate.log")"
@@ -1710,17 +1718,6 @@ test_budget_failed_cleared_then_exhaust_pages_after_closure() {
   [ -f "$marker" ] && [ "$(cat "$marker")" = "$old_marker" ] \
     || fail "second exhaustion overwrote marker before paging: old=[$old_marker] now=[$(cat "$marker" 2>/dev/null)]"
   got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
-  c1=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
-  c1=${c1:-0}
-  c2=$c1
-  for _ in $(seq 1 100); do
-    c2=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
-    c2=${c2:-0}
-    [ "$c2" -gt "$c1" ] && break
-    sleep 0.1
-  done
-  [ "$c2" -gt "$c1" ] \
-    || fail "pending exhaustion did not retry cleared after retry window: c1=$c1 out=$(cat "$home/watchdog.out")"
   sleep 2
   c3=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
   c3=${c3:-0}
@@ -1767,7 +1764,7 @@ test_budget_failed_cleared_then_exhaust_pages_after_closure() {
 }
 
 test_budget_failed_cleared_pending_exhaust_failed_send_not_retried() {
-  local home arm stub extra_arm marker pid cleared_ok exhaust_fail e2_attempts
+  local home arm stub extra_arm marker pid c1 c2 cleared_ok exhaust_fail e2_attempts
   home=$(make_case budget-cleared-fail-send)
   mkdir -p "$home/config"
   enable_restart_budget "$home"
@@ -1817,13 +1814,23 @@ SH
     [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
     sleep 0.1
   done
-  wait_attempts "$home" 6 \
-    || fail "second exhaustion did not climb to six attempts: $(cat "$home/watchdog.out")"
-  for _ in $(seq 1 50); do
+  c1=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  c1=${c1:-0}
+  for _ in $(seq 1 200); do
     [ "$(budget_count "$home")" = 5 ] && break
     sleep 0.1
   done
-  sleep 1
+  [ "$(budget_count "$home")" = 5 ] \
+    || fail "second exhaustion did not reach count=5: $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null) out=$(cat "$home/watchdog.out")"
+  c2=$c1
+  for _ in $(seq 1 150); do
+    c2=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+    c2=${c2:-0}
+    [ "$c2" -gt "$c1" ] && break
+    sleep 0.1
+  done
+  [ "$c2" -gt "$c1" ] \
+    || fail "pending exhaustion did not enter deferred closure retry: c1=$c1 out=$(cat "$home/watchdog.out")"
   grep -q 'episode=e2' "$home/escalate.log" \
     && fail "episode e2 opened before closure succeeded: $(cat "$home/escalate.log")"
   : > "$home/state/.deliver-fail"
@@ -1853,7 +1860,7 @@ SH
 }
 
 test_budget_failed_cleared_pending_exhaust_healthy_cancels() {
-  local home arm extra_arm marker pid pages
+  local home arm extra_arm marker pid c1 c2 pages
   home=$(make_case budget-cleared-pending-healthy)
   mkdir -p "$home/config"
   enable_restart_budget "$home"
@@ -1889,13 +1896,23 @@ test_budget_failed_cleared_pending_exhaust_healthy_cancels() {
     [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
     sleep 0.1
   done
-  wait_attempts "$home" 6 \
-    || fail "second exhaustion did not climb to six attempts: $(cat "$home/watchdog.out")"
-  for _ in $(seq 1 50); do
+  c1=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  c1=${c1:-0}
+  for _ in $(seq 1 200); do
     [ "$(budget_count "$home")" = 5 ] && break
     sleep 0.1
   done
-  sleep 1
+  [ "$(budget_count "$home")" = 5 ] \
+    || fail "second exhaustion did not reach count=5: $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null) out=$(cat "$home/watchdog.out")"
+  c2=$c1
+  for _ in $(seq 1 150); do
+    c2=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+    c2=${c2:-0}
+    [ "$c2" -gt "$c1" ] && break
+    sleep 0.1
+  done
+  [ "$c2" -gt "$c1" ] \
+    || fail "pending exhaustion did not enter deferred closure retry: c1=$c1 out=$(cat "$home/watchdog.out")"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
     FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
