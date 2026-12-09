@@ -276,9 +276,13 @@
 #   when the worktree is not the recorded Orca worktree or another record names
 #   it, when it is a protected lane (this firstmate home, a primary checkout,
 #   or an Orca worktree that is main, pinned, bare, or unreadable), when the
-#   recorded endpoint is not proved gone (stop the worker first with
-#   bin/fm-control.sh <id> exit), when any process still has its working
-#   directory in the worktree or the task temp directory or that scan fails,
+#   recorded endpoint is not proved gone (a running agent is stopped first with
+#   bin/fm-control.sh <id> exit, which keeps its terminal open; a terminal left
+#   with only an idle shell reads as stopped but open, and must be closed in
+#   Orca before the release, which closes nothing itself), when any process
+#   still has its working directory in the worktree or the task temp directory
+#   or that scan fails (its owner must end it, for example by closing the
+#   worker's terminal in Orca; the release ends no process),
 #   when a ship's own no-mistakes run is still parked, when
 #   `git status --porcelain --untracked-files=all` prints anything, or when
 #   HEAD is detached. The ordinary landed-work checks still apply. After those
@@ -288,7 +292,9 @@
 #   branch, the tag, and the record), asks Orca to remove the worktree with its
 #   own refusals in force, then reads the branch back: a branch the host dropped
 #   is recreated at the recorded commit, and a branch at another commit or a
-#   missing tag refuses before the record is retired.
+#   missing tag refuses before the record is retired. That late refusal names
+#   the git commands that restore each ref; with the worktree gone, only
+#   --force, on the captain's explicit approval, can then retire the record.
 #
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
@@ -4105,7 +4111,7 @@ release_require_no_task_processes() {
   task_pids_under_roots "$RELEASE_WT" "$TASK_TMP" \
     || teardown_release_refused "the scan for processes working in ${TASK_PIDS_FAILED_DIR:-the worktree} failed, so a live process there cannot be ruled out"
   [ -z "$TASK_PIDS" ] \
-    || teardown_release_refused "process(es) $(printf '%s\n' "$TASK_PIDS" | paste -sd ' ' -) still work in the worktree or the task temp directory; stop them first"
+    || teardown_release_refused "process(es) $(printf '%s\n' "$TASK_PIDS" | paste -sd ' ' -) still work in the worktree or the task temp directory (for example the idle shell of the worker's terminal); their owner must end them, such as by closing the worker's terminal in Orca, before the release is re-run, because the release ends no process"
 }
 
 release_require_clean_worktree() {
@@ -4161,7 +4167,8 @@ teardown_release_preflight() {
   verdict=$(fm_control_endpoint_absence_verdict orca "$T_ORCA" "$RELEASE_WT" "$META")
   case "$verdict" in
     gone$'\t'*) ;;
-    alive$'\t'*|dead$'\t'*) teardown_release_refused "the worker's terminal ${T_ORCA:-<none>} is still open (${verdict%%$'\t'*}); stop the worker first with bin/fm-control.sh $ID exit" ;;
+    alive$'\t'*) teardown_release_refused "the worker's agent is still running in terminal ${T_ORCA:-<none>}; stop the worker first with bin/fm-control.sh $ID exit" ;;
+    dead$'\t'*) teardown_release_refused "the worker's agent has stopped, but its Orca terminal ${T_ORCA:-<none>} is still open; close that terminal in Orca, then re-run the release (it closes nothing itself)" ;;
     *) teardown_release_refused "the worker's exit is not proved: ${verdict#*$'\t'}; stop the worker first with bin/fm-control.sh $ID exit" ;;
   esac
   release_require_no_task_processes
@@ -4209,7 +4216,7 @@ release_verify_kept_refs() {
   fi
   tag_sha=$(git --git-dir="$RELEASE_COMMON_DIR" rev-parse --verify -q "refs/tags/$RELEASE_TAG^{commit}" 2>/dev/null) || tag_sha=
   if [ "$branch_sha" != "$RELEASE_SHA" ] || [ "$tag_sha" != "$RELEASE_SHA" ]; then
-    echo "REFUSED: release of task $ID removed its worktree, but branch $RELEASE_BRANCH reads '${branch_sha:-missing}' and backup tag $RELEASE_TAG reads '${tag_sha:-missing}', not $RELEASE_SHA; the task record is kept. Restore the branch at $RELEASE_SHA in $RELEASE_COMMON_DIR, then re-run plain teardown to retire the record." >&2
+    echo "REFUSED: release of task $ID removed its worktree, but branch $RELEASE_BRANCH reads '${branch_sha:-missing}' and backup tag $RELEASE_TAG reads '${tag_sha:-missing}', not $RELEASE_SHA; the task record is kept. Restore each missing ref at the released commit with git --git-dir=$RELEASE_COMMON_DIR branch $RELEASE_BRANCH $RELEASE_SHA and git --git-dir=$RELEASE_COMMON_DIR tag $RELEASE_TAG $RELEASE_SHA. The worktree is already removed, so plain teardown and --release both refuse now; the kept task record can then be retired only with bin/fm-teardown.sh $ID --force, which needs the captain's explicit approval." >&2
     exit 1
   fi
 }

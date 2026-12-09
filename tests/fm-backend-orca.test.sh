@@ -3117,7 +3117,7 @@ test_release_keeps_everything_when_orca_refuses_removal() {
 
 test_release_refuses_with_the_concrete_reason() {
   local name reason log wt
-  for name in tmux secondmate nospawngen legacy unproven sessionlisted process dirty untracked detached \
+  for name in tmux secondmate nospawngen legacy unproven sessionlisted openterminal process dirty untracked detached \
               mainwt pinned protectunknown primary pathmismatch otherrecord tagconflict parked insidewt unlanded; do
     release_case "$name"
     reason=
@@ -3130,6 +3130,12 @@ test_release_refuses_with_the_concrete_reason() {
         orca_show_json "term-$REL_ID" false false '' local pty-1 "$REL_WT" > "$REL_ORCA/terminal-show.json"
         reason="exit is not proved" ;;
       sessionlisted) orca_memory_json pty-1 4242 > "$REL_ORCA/memory.json"; reason="exit is not proved" ;;
+      openterminal)
+        orca_tree shell
+        orca_show_json "term-$REL_ID" true true '' local pty-1 "$REL_WT" > "$REL_ORCA/terminal-show.json"
+        orca_memory_json pty-1 "$ORCA_TREE_ROOT" > "$REL_ORCA/memory.json"
+        printf 'p%s\nn%s\n' "$ORCA_TREE_ROOT" "$REL_WT" > "$(dirname "$REL_WT")/lsof.out"
+        reason="agent has stopped, but its Orca terminal term-$REL_ID is still open; close that terminal in Orca" ;;
       process)
         printf 'p%s\nn%s\n' "$$" "$REL_WT" > "$(dirname "$REL_WT")/lsof.out"
         reason="process(es) $$ still work in the worktree" ;;
@@ -3175,6 +3181,7 @@ test_release_refuses_with_the_concrete_reason() {
       release_run --release
     fi
     unset FM_FAKE_AXI_STATUS
+    [ "$name" != openterminal ] || orca_tree_cleanup
     [ "$REL_RC" -ne 0 ] || fail "the '$name' release must refuse"$'\n'"$REL_OUT"
     assert_contains "$REL_OUT" "REFUSED" "the '$name' release must refuse rather than proceed"
     [ -z "$reason" ] || assert_contains "$REL_OUT" "$reason" "the '$name' refusal must name its concrete reason"
@@ -3185,6 +3192,8 @@ test_release_refuses_with_the_concrete_reason() {
     wt=$(sed -n 's/^worktree=//p' "$REL_STATE/$REL_ID.meta")
     [ -d "$wt" ] || fail "the '$name' refusal must keep the worktree"
     [ "$name" = tagconflict ] || [ -z "$(release_tags)" ] || fail "the '$name' refusal must create no backup tag"
+    [ "$(git -C "$REL_PROJ" rev-parse --verify -q "refs/heads/fm/$REL_ID")" = "$(git -C "$REL_WT" rev-parse HEAD)" ] \
+      || fail "the '$name' refusal must keep the task branch"
   done
   pass "fm-teardown.sh --release: refuses with the concrete reason and changes nothing for every unproved fact"
 }

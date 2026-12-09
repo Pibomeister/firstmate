@@ -104,6 +104,9 @@ Reinstall the CLI and rerun; [`verification/runtime-backends.md`](verification/r
 
 A guarded release, `bin/fm-teardown.sh <id> --release`, is the no-force path for a ship or scout whose worker already exited.
 It stops, kills, and closes nothing, so it runs only once the recorded terminal is proved gone and no process works in the worktree.
+`bin/fm-control.sh <id> exit` stops a running agent but keeps its terminal open.
+A terminal left with only an idle shell reads as stopped but still open, and its shell still works in the worktree.
+Close that terminal in Orca before you run the release.
 It refuses, naming the reason, an unknown owner, a live or unproved endpoint, any `git status --porcelain --untracked-files=all` output, and a protected lane such as an Orca main or pinned worktree.
 It removes the worktree without `--force`, so Orca's own refusals stay in force, keeps the task branch, and leaves a local backup tag at its head.
 `bin/fm-teardown.sh`'s header owns the full refusal list and the branch read-back after removal.
