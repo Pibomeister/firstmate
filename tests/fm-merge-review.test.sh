@@ -179,7 +179,8 @@ SH
 # (the primary seats disagree), veto (the veto seat chose the other option),
 # veto-unavailable (the veto seat gave no answer), unavailable (a primary seat
 # gave no answer), late (an approving record, then the exit status of a call
-# stopped at its time limit), refused, or usage. No model is called.
+# stopped at its time limit), approve-missing-veto (an approving record without
+# the veto seat), refused, or usage. No model is called.
 write_ak_stub() {  # <fakebin>
   cat > "$1/ak" <<'SH'
 #!/usr/bin/env bash
@@ -214,8 +215,8 @@ record() {  # <outcome> <choice-json> <card-json> <primary-choices-json> [veto-c
     --argjson veto "${5:-false}" --arg asked "${5+yes}" '
     {schema: "council-record", schema_version: 1, at: "2026-01-01T00:00:00.000Z", card: $card,
      payload: {sha256: "0", bytes: 0, context: []},
-     seats: (($primary | map({role: "primary", choice: .})) +
-       (if $asked == "yes" then [{role: "veto", choice: $veto}] else [] end)),
+     seats: (($primary | to_entries | map({role: "primary", seat: ("primary-" + ((.key + 1) | tostring)), choice: .value})) +
+       (if $asked == "yes" then [{role: "veto", seat: "veto", choice: $veto}] else [] end)),
      outcome: $outcome, choice: $choice,
      causes: [], grants: [], note: "This record grants no authority."}' > "$out"
   printf 'council %s: %s\n' "$1" "$out"
@@ -230,6 +231,7 @@ case "$(cat "$stub/ak.outcome" 2>/dev/null || echo approve)" in
   veto-unavailable) record escalate null "$(cat "$card")" "[$yes, $yes]" null; exit 1 ;;
   unavailable) record escalate null "$(cat "$card")" "[$yes, null]"; exit 1 ;;
   late) record approve "$yes" "$(cat "$card")" "[$yes, $yes]" "$yes"; exit 124 ;;
+  approve-missing-veto) record approve "$yes" "$(cat "$card")" "[$yes, $yes]" ;;
   refused) record refused null "$(jq '{id}' "$card")" '[]'; exit 1 ;;
   *) echo "stand-in ak: usage" >&2; exit 2 ;;
 esac
@@ -3526,6 +3528,109 @@ test_a_tie_goes_to_the_agentkit_council_and_its_edge_case_ruling_defers() {
   pass "a tie goes once to the AgentKit council, and its edge-case ruling defers the finding"
 }
 
+test_a_stored_council_approval_requires_all_three_seat_votes() {
+  local rc=0 store valid variant filter
+  tie_rounds tie-seat-votes
+  split_reviews
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "tie-seat-votes: round 3 before follow-up"
+  run_supervisor followup "$PR_URL" --head "$HEAD_SHA" --finding F1 --ref 'https://example.invalid/issues/380' \
+    || fail "tie-seat-votes: follow-up was refused ($(cat "$CASE/stderr"))"
+
+  # 1. Valid stored approval (2 distinct primary seats + 1 distinct veto seat,
+  #    all edge-case, matching card) is accepted.
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 0 "$rc" "tie-seat-votes: valid stored approval ($(cat "$CASE/stdout"))"
+  assert_grep "merge-review: approved" "$CASE/stdout" "tie-seat-votes: valid approval was not approved"
+  assert_grep " deferred=F1 " "$CASE/stdout" "tie-seat-votes: valid approval did not defer F1"
+
+  store=$(store_dir)
+  valid="$CASE/tie.F1.1.valid.json"
+  cp "$store/tie.F1.1.record.json" "$valid" \
+    || fail "tie-seat-votes: stored council record is missing"
+
+  # 2-5. Any damaged approval that omits the veto, disagrees on any seat, has
+  #      wrong seat arity, duplicates seat names, or holds malformed/non-object
+  #      seat data must fail closed and leave the tie pending even with a
+  #      recorded follow-up.
+  while IFS='|' read -r variant filter; do
+    [ -n "$variant" ] || continue
+    jq "$filter" "$valid" > "$store/tie.F1.1.record.json" \
+      || fail "tie-seat-votes ($variant): could not build damaged record"
+    rc=0
+    run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+    expect_code 1 "$rc" "tie-seat-votes ($variant): damaged approval must not approve ($(cat "$CASE/stdout"))"
+    assert_grep "merge-review: incomplete" "$CASE/stdout" "tie-seat-votes ($variant): expected incomplete ($(cat "$CASE/stdout"))"
+    assert_no_grep " deferred=" "$CASE/stdout" "tie-seat-votes ($variant): damaged approval still deferred F1"
+    assert_grep "waits for a seat or the tie-break council" "$CASE/stdout" "tie-seat-votes ($variant): tie wait not reported"
+  done <<'EOF'
+missing-veto|.seats |= map(select(.role != "veto"))
+veto-regression|(.seats[] | select(.role == "veto")).choice = "regression"
+veto-unavailable|(.seats[] | select(.role == "veto")).choice = null
+veto-other-choice|(.seats[] | select(.role == "veto")).choice = "defer"
+one-primary|.seats |= [.[] | select(.role == "veto")] + [[.[] | select(.role == "primary")][0]]
+three-primaries|.seats += [{role: "primary", seat: "primary-3", choice: "edge-case"}]
+two-vetoes|.seats += [{role: "veto", seat: "veto-2", choice: "edge-case"}]
+extra-role|.seats += [{role: "observer", seat: "observer-1", choice: "edge-case"}]
+primary-regression|.seats[0].choice = "regression"
+primary-unavailable|.seats[1].choice = null
+duplicate-primary-seat|.seats[1].seat = .seats[0].seat
+duplicate-veto-seat|(.seats[] | select(.role == "veto")).seat = .seats[0].seat
+trailing-newline-duplicate-seat|.seats[1].seat = (.seats[0].seat + "\n")
+control-char-seat|.seats[0].seat = "primary-1\u001b"
+missing-one-seat-name|del(.seats[0].seat)
+empty-seat-name|.seats[0].seat = ""
+blank-seat-name|.seats[0].seat = "   "
+missing-all-seat-names|.seats |= map(del(.seat))
+seats-missing|del(.seats)
+seats-null|.seats = null
+seats-object|.seats = {"a": .seats[0], "b": .seats[1], "c": .seats[2]}
+non-object-entry|.seats[2] = "veto"
+malformed-seat-missing-choice|del(.seats[2].choice)
+EOF
+
+  # Two concatenated JSON records (damaged + valid) must also fail closed.
+  jq 'del(.seats)' "$valid" > "$store/tie.F1.1.record.json"
+  cat "$valid" >> "$store/tie.F1.1.record.json"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 1 "$rc" "tie-seat-votes (concatenated): must not approve ($(cat "$CASE/stdout"))"
+  assert_grep "merge-review: incomplete" "$CASE/stdout" "tie-seat-votes (concatenated): expected incomplete"
+  assert_no_grep " deferred=" "$CASE/stdout" "tie-seat-votes (concatenated): still deferred F1"
+
+  # Leave a damaged approval in place and confirm the next run asks the council
+  # again, stores a fresh valid record, and approves with the existing follow-up.
+  jq '.seats |= map(select(.role != "veto"))' "$valid" > "$store/tie.F1.1.record.json"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "tie-seat-votes: rerun after damaged approval ($(cat "$CASE/stdout"))"
+  assert_equals 2 "$(council_calls)" "tie-seat-votes: rerun did not ask the council again"
+  assert_grep "merge-review: approved" "$CASE/stdout" "tie-seat-votes: rerun did not approve after fresh council record"
+  assert_present "$store/tie.F1.2.record.json" "tie-seat-votes: fresh council record was not stored"
+
+  # A live council call that returns an approve record without a veto seat on
+  # exit 0 must be refused as failed, stay pending, and ask again on rerun.
+  tie_rounds tie-live-missing-veto
+  split_reviews
+  printf 'approve-missing-veto\n' > "$STUB/ak.outcome"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "tie-live-missing-veto: damaged approve from ak"
+  assert_grep "merge-review: incomplete" "$CASE/stdout" "tie-live-missing-veto: expected incomplete ($(cat "$CASE/stdout"))"
+  assert_no_grep " deferred=" "$CASE/stdout" "tie-live-missing-veto: damaged live approval deferred F1"
+  assert_grep "waits for a seat or the tie-break council" "$CASE/stdout" "tie-live-missing-veto: tie wait not reported"
+  store=$(store_dir)
+  assert_absent "$store/tie.F1.1.record.json" "tie-live-missing-veto: damaged record must not be stored as accepted"
+  printf 'approve\n' > "$STUB/ak.outcome"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "tie-live-missing-veto: rerun before follow-up"
+  assert_equals 2 "$(council_calls)" "tie-live-missing-veto: rerun did not ask the council again"
+  assert_grep " deferred=F1 " "$CASE/stdout" "tie-live-missing-veto: valid rerun did not defer F1"
+  pass "a stored council approval counts only when two distinct primary seats and one distinct veto seat all chose edge-case"
+}
+
 test_a_council_that_does_not_defer_a_tie_leaves_it_open_and_is_not_asked_again() {
   local rc outcome
   for outcome in decline escalate veto veto-unavailable; do
@@ -4692,6 +4797,7 @@ fm_test_run \
   test_a_round_waits_for_a_running_head_that_is_not_in_the_ledger_yet \
   test_a_rerun_never_writes_the_stored_delta_in_place \
   test_a_tie_goes_to_the_agentkit_council_and_its_edge_case_ruling_defers \
+  test_a_stored_council_approval_requires_all_three_seat_votes \
   test_a_council_that_does_not_defer_a_tie_leaves_it_open_and_is_not_asked_again \
   test_a_council_call_with_no_answer_leaves_the_tie_waiting_and_a_rerun_asks_again \
   test_the_council_is_not_asked_past_a_class_a_block_verdict_or_a_single_ruling \
