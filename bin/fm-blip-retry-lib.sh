@@ -39,8 +39,7 @@
 #       buffer is capped at FM_BLIP_RETRY_MAX_OUTPUT_BYTES (default 33554432).
 #       A command that writes more to the helper is stopped by the closed pipe,
 #       is not retried, and returns 1 with one cap line on stderr and none of
-#       its output. The cap does not bound files that a called layer writes
-#       itself, such as the Orca CLI buffering layers.
+#       its output.
 #
 #       The call runs in a subshell: the command's variable changes do not
 #       reach the caller. Its temporary folder is removed on exit and on
@@ -54,6 +53,14 @@
 #       The base and the cap must be >= 1, and the cap must be >= the base.
 #       The budget may be 0, which runs one attempt and does not retry.
 #       The output cap must be >= 1.
+#
+#   fm_blip_capped <dir> <command...>
+#       One capped run for a layer that keeps its own buffer, such as the Orca
+#       CLI wrappers. The function comment owns its exit codes. The same
+#       FM_BLIP_RETRY_MAX_OUTPUT_BYTES cap applies to each stream. A layer
+#       names <dir> <prefix>.<calling-shell-PID>.<random> and calls
+#       fm_blip_retry_sweep <parent> <prefix> first, so a killed caller's
+#       buffer is removed by a later call.
 #
 #   fm_blip_now
 #   fm_blip_sleep <seconds>
@@ -184,16 +191,51 @@ fm_blip_capture() { # <dir> <cap> <command...>
 
 # Remove buffers left by a shell that was killed before its trap could run.
 # Only a dead creator licenses the removal; a reused PID keeps the folder.
-fm_blip_retry_sweep() {
-  local left pid
-  for left in "${TMPDIR:-/tmp}"/fm-blip-retry.*.*; do
+fm_blip_retry_sweep() { # [<parent-folder> <name-prefix>]
+  local parent=${1:-${TMPDIR:-/tmp}} prefix=${2:-fm-blip-retry} left pid
+  for left in "$parent/$prefix".*.*; do
     [ -d "$left" ] && [ ! -L "$left" ] && [ -O "$left" ] || continue
-    pid=${left##*/fm-blip-retry.}
+    pid=${left##*/"$prefix".}
     pid=${pid%%.*}
     case "$pid" in ''|*[!0-9]*) continue ;; esac
     kill -0 "$pid" 2>/dev/null || rm -rf -- "$left"
   done
 }
+
+# One capped run into <dir>/out, <dir>/err, and <dir>/rc for a layer that
+# buffers its own output. A subshell body, so its traps never replace the
+# caller's. HUP, INT, PIPE, or TERM removes <dir>, and an INT still interrupts
+# the caller. Exit 0 means the run finished within the cap and <dir>/rc holds its
+# status. Exit 3 means a stream passed the cap: one cap line is on stderr and
+# <dir> is removed. Exit 2 means an invalid cap override.
+fm_blip_capped() ( # <dir> <command...>
+  local dir=$1 max stream
+  shift
+  max=$(fm_blip_retry_number FM_BLIP_RETRY_MAX_OUTPUT_BYTES "$FM_BLIP_RETRY_MAX_OUTPUT_DEFAULT" 1) || {
+    rm -rf -- "$dir"
+    return 2
+  }
+  # Not local: a trap can run after this function's locals are gone.
+  FM_BLIP_CAPPED_DIR=$dir
+  trap 'rm -rf -- "$FM_BLIP_CAPPED_DIR"; exit 129' HUP
+  # shellcheck disable=SC2016 # sh expands its own PPID: this subshell's PID.
+  trap 'rm -rf -- "$FM_BLIP_CAPPED_DIR"; trap - INT; kill -INT "$(exec /bin/sh -c '\''echo "$PPID"'\'')"' INT
+  trap 'rm -rf -- "$FM_BLIP_CAPPED_DIR"; exit 143' TERM
+  # A nested layer reports a stopped command on stderr; when that stderr is an
+  # outer buffer whose reader already stopped, the write raises PIPE.
+  trap 'rm -rf -- "$FM_BLIP_CAPPED_DIR"; exit 141' PIPE
+  set +e
+  fm_blip_capture "$dir" "$max" "$@"
+  [ -s "$dir/rc" ] || printf '141\n' > "$dir/rc"
+  for stream in out err; do
+    if [ "$(wc -c < "$dir/$stream")" -gt "$max" ]; then
+      printf 'fm-blip-retry: std%s exceeded the %s-byte cap; output discarded\n' "$stream" "$max" >&2
+      rm -rf -- "$dir"
+      return 3
+    fi
+  done
+  return 0
+)
 
 # A subshell body, so its traps never replace the caller's.
 fm_blip_retry() (

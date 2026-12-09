@@ -42,6 +42,7 @@ SH
 cat > "$FAKEBIN/no-mistakes" <<'SH'
 #!/usr/bin/env bash
 [ -z "${FAKE_NM_MARKER:-}" ] || : > "$FAKE_NM_MARKER"
+[ -z "${FAKE_NM_LOG:-}" ] || printf '%s\n' "$*" >> "$FAKE_NM_LOG"
 if [ "${1:-}" = daemon ]; then
   case "${FAKE_NM_DAEMON:-up}" in
     up) printf '● daemon running\n' ;;
@@ -117,6 +118,7 @@ exit 0
 SH
 cat > "$FAKEBIN/quota-axi" <<'SH'
 #!/usr/bin/env bash
+[ -z "${FAKE_QUOTA_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_QUOTA_PIDFILE"
 [ -z "${FAKE_QUOTA_DELAY:-}" ] || sleep "$FAKE_QUOTA_DELAY"
 if [ -n "${FAKE_QUOTA_JSON:-}" ]; then
   printf '%s\n' "$FAKE_QUOTA_JSON"
@@ -216,7 +218,9 @@ wait_for_file() {  # <path> <seconds>
 test_ledger_schema_and_clean_run() {
   local home
   home=$(make_home clean)
-  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z
+  # This fixture checks a clean publication, not the production read deadline.
+  # Allow ancestry discovery to finish on the loaded hosts this change targets.
+  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z FM_HEARTBEAT_READ_TIMEOUT=15
   assert_ledger "$home" '
     .schema == "fm-heartbeat.v1"
     and .generated == "2026-10-30T12:00:00Z"
@@ -397,6 +401,63 @@ test_daemon_answer_qualifies_executing_run() {
   assert_ledger "$home" '.tasks[0].no_mistakes_run | .run_id == "01OLD" and .active.unknown == true' \
     "a parked run claimed to be live with its daemon down"
   pass "only an answered daemon-down suppresses an active run's live claim"
+}
+
+# One heartbeat run asks the shared no-mistakes daemon once, however many reads
+# need its answer, and a task row reuses the run its snapshot crew-state read
+# already selected instead of selecting it again.
+test_one_daemon_probe_and_snapshot_run_reuse() {
+  local home log script head
+  home=$(make_home nm-probe-once)
+  log="$home/nm-calls"
+  : > "$log"
+  publish "$home" FAKE_NM_MODE=run "FAKE_NM_LOG=$log"
+  assert_ledger "$home" '.tasks[0].no_mistakes_run == {run_id:"01RUN",step:"review",active:true} and .failure == null' \
+    "the shared daemon answer changed the row"
+  [ "$(grep -cx 'daemon status' "$log")" = 1 ] \
+    || fail "one heartbeat run probed the daemon more than once: $(tr '\n' ';' < "$log")"
+  [ "$(grep -cx 'axi status' "$log")" = 1 ] && [ "$(grep -cx 'axi' "$log")" = 1 ] \
+    || fail "the row selected the run again after crew-state selected it: $(tr '\n' ';' < "$log")"
+
+  home=$(make_home nm-reuse)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  script="$home/reuse-snapshot.sh"
+  printf '#!/usr/bin/env bash\ncat "%s"\n' "$home/reuse-snapshot.json" > "$script"
+  chmod +x "$script"
+  reuse_snapshot() {  # <source> <detail>
+    jq -n --arg wt "$home/projects/ship" --arg source "$1" --arg detail "$2" '{schema:"fm-fleet-snapshot.v1",generated:"2026-10-30T12:00:00Z",
+      tasks:[{id:"task-a",branch:"fm/hb-task",harness:"codex",backend:"tmux",paths:{worktree:{path:$wt}},
+              current_state:{state:"working",source:$source,detail:$detail}},
+             {id:"task-b",branch:"fm/hb-task",harness:"codex",backend:"tmux",paths:{worktree:{path:$wt}},
+              current_state:{state:"working",source:$source,detail:$detail}}]}' > "$home/reuse-snapshot.json"
+  }
+  reuse_snapshot run-step "validating (running) · run: 01RUN"
+  : > "$log"
+  publish "$home" FAKE_NM_MODE=run "FAKE_NM_LOG=$log" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  assert_ledger "$home" '[.tasks[].no_mistakes_run] == [{run_id:"01RUN",step:"review",active:true},{run_id:"01RUN",step:"review",active:true}]' \
+    "a row did not publish the run crew-state selected"
+  if grep -qx 'axi status' "$log" || grep -qx 'axi' "$log"; then
+    fail "a row re-selected a run the snapshot already named: $(tr '\n' ';' < "$log")"
+  fi
+  [ "$(grep -cx 'axi status --run 01RUN' "$log")" = 2 ] && [ "$(grep -cx 'daemon status' "$log")" = 1 ] \
+    || fail "rows did not each re-read the run once and share one daemon answer: $(tr '\n' ';' < "$log")"
+
+  reuse_snapshot run-step "run completed · run: 01OLD · pr=https://example.invalid/pull/1"
+  : > "$log"
+  publish "$home" FAKE_NM_MODE=terminal "FAKE_NM_HEAD=$head" "FAKE_NM_LOG=$log" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  assert_ledger "$home" '.tasks[0].no_mistakes_run == {run_id:"01OLD",step:null,active:false}' \
+    "a terminal reading's run before its PR field was not reused"
+  ! grep -qx 'axi status' "$log" || fail "a terminal reading's run was selected again"
+
+  # A status-log note is the worker's own prose, and an earlier run is not the
+  # selected one, so neither is reused.
+  for detail in "status-log|blocked on review · run: 01RUN" "run-step|superseded · earlier run: 01RUN"; do
+    reuse_snapshot "${detail%%|*}" "${detail#*|}"
+    : > "$log"
+    publish "$home" FAKE_NM_MODE=run "FAKE_NM_LOG=$log" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+    grep -qx 'axi status' "$log" || fail "${detail%%|*} detail '${detail#*|}' skipped run selection"
+  done
+  pass "a heartbeat run probes the daemon once and reuses the run crew-state selected"
 }
 
 test_failed_status_is_unknown_not_no_run() {
@@ -743,6 +804,109 @@ test_hung_primary_reads_are_bounded() {
   pass "each hung primary read has its own bound and sets failure"
 }
 
+# A missing TMPDIR stops the bash watchdog before it runs anything (it reports
+# its bound status), so every read that still lands took the cheap path, and
+# every read that reports its bound still goes through the watchdog.
+test_local_reads_take_the_cheap_path() {
+  local home script project line
+  home=$(make_home cheap-local)
+  script=$(canned_snapshot "$home")
+  line='{"type":"assistant","timestamp":"2026-10-30T11:59:00.123Z","message":{"usage":{"input_tokens":90000}}}'
+  printf 'sess-cheap\n' > "$home/state/.lock-session"
+  printf '4242\n' > "$home/state/.lock"
+  project="$CLAUDE_CONFIG_DIR/projects/cheap-project"
+  mkdir -p "$project"
+  printf '%s\n' "$line" > "$project/sess-cheap.jsonl"
+  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" \
+    FM_SUPERVISOR_BACKEND=tmux FM_SUPERVISOR_TARGET=%1 TMPDIR="$TMP_ROOT/no-such-tmpdir"
+  assert_ledger "$home" '
+    .primary.session.trusted_id == "sess-cheap"
+    and .primary.session.anchor_pid == 4242
+    and .primary.last_turn.age_seconds == 60
+    and .primary.context_left.used_tokens == 90000
+    and (.failure.reason | test("primary backend timed out"))
+    and (.failure.reason | test("primary (session|anchor|transcript|last turn|context)") | not)
+  ' "local reads needed the watchdog, or a blocking read skipped it"
+  pass "local file reads run without the watchdog while backend reads keep it"
+}
+
+# A local git read keeps its bound through the external timeout itself, not
+# the watchdog subshell; the hung-git cases above prove that bound still fires.
+test_observes_exact_worktree_path_with_control_characters() {
+  local home script original target expected alternate spawn_gen transcript endpoint
+  home=$(make_home worktree-field-framing)
+  script=$(canned_snapshot "$home")
+  original="$home/projects/ship"
+  target="$original"$'\n'
+  mv "$original" "$target"
+  expected=$(git -C "$target" rev-parse HEAD)
+  git clone -q "$target" "$original"
+  git -C "$original" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    commit --allow-empty -qm 'distinct checkout'
+  alternate=$(git -C "$original" rev-parse HEAD)
+  git clone -q "$original" "$original-"
+  spawn_gen="s$(date +%s).1.1"
+  transcript=$(task_transcript "$home")
+  mkdir -p "${transcript%/*}-"
+  printf '%s\n' '{"type":"assistant","timestamp":"2026-10-30T11:59:00.123Z","message":{"usage":{"input_tokens":90000}}}' \
+    | tee "$transcript" > "${transcript%/*}-/sess-dash.jsonl"
+  endpoint=$'%7\n'
+  touch "$home/state/.hash-%7"
+  jq --arg target "$target" --arg original "$original" --arg spawn_gen "$spawn_gen" --arg endpoint "$endpoint" '
+    .tasks[0].paths.worktree.path = $target
+    | .tasks[0].spawn_gen = $spawn_gen
+    | .tasks[1].spawn_gen = $spawn_gen
+    | .tasks[1].endpoint.target = $endpoint
+    | .tasks += [(.tasks[1] | .id = "task-nul" | .paths.worktree.path = ($original + "\u0000"))]
+  ' \
+    "$home/canned-snapshot.json" > "$home/canned-snapshot.next"
+  mv "$home/canned-snapshot.next" "$home/canned-snapshot.json"
+
+  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script"
+  jq -e --arg expected "$expected" --arg alternate "$alternate" --arg endpoint "$endpoint" '
+    ([.tasks[] | select(.id == "task-a") | .last_commit.sha] == [$expected])
+    and ([.tasks[] | select(.id == "task-a") |
+      [.session.unknown,.last_turn.unknown,.last_output_time.unknown,.context_left.used_tokens.unknown]] ==
+      [[true,true,true,true]])
+    and ([.tasks[] | select(.id == "task-b") | .last_commit.sha] == [$alternate])
+    and ([.tasks[] | select(.id == "task-b") | [.terminal.target,.last_output_time.source]] ==
+      [[$endpoint,"terminal"]])
+    and ([.tasks[] | select(.id == "task-nul") | .last_commit] ==
+      [{unknown:true,reason:"heartbeat stopped before this task was read"}])
+  ' "$(ledger "$home")" >/dev/null || fail "heartbeat lost or redirected an observation target"
+  pass "heartbeat preserves valid observation targets and rejects a NUL path"
+}
+
+test_local_git_reads_take_the_lean_bound() {
+  local home script real_git fake runner log parents
+  runner=$(type -P timeout || type -P gtimeout) || {
+    pass "no external timeout on this host: local git reads use the watchdog bound"
+    return 0
+  }
+  home=$(make_home lean-git)
+  script=$(canned_snapshot "$home")
+  real_git=$(command -v git)
+  fake="$TMP_ROOT/lean-git"
+  log="$TMP_ROOT/lean-git.log"
+  mkdir -p "$fake"
+  : > "$log"
+  cat > "$fake/git" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *symbolic-ref*|*rev-parse*) printf '%s\n' "\$(ps -o comm= -p "\$PPID")" >> "$log" ;;
+esac
+exec "$real_git" "\$@"
+SH
+  chmod +x "$fake/git"
+  publish "$home" FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "PATH=$fake:$PATH"
+  assert_ledger "$home" '(.tasks[0].last_commit.sha | type) == "string" and .tasks[0].last_commit.branch == "fm/hb-task"' \
+    "the lean git reads lost their result"
+  [ -s "$log" ] || fail "no local git read ran"
+  parents=$(sort -u "$log" | tr '\n' ' ')
+  [ "$parents" = "${runner##*/} " ] || fail "local git reads ran under '$parents', not only ${runner##*/}"
+  pass "local git reads run directly under the external timeout"
+}
+
 test_deadline_publishes_unread_tasks_as_unknown() {
   local home script
   home=$(make_home deadline)
@@ -803,7 +967,8 @@ test_stale_work_dir_is_swept() {
   stale="$home/state/.heartbeat-work.killed"
   mkdir "$stale"
   fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$stale"
-  publish "$home"
+  # Observation-time fixtures must not move the real scratch-retention clock.
+  publish "$home" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z
   assert_no_work_left "$home"
   pass "the next run removes what a SIGKILLed run left"
 }
@@ -833,7 +998,7 @@ SH
 }
 
 test_watcher_runs_one_heartbeat_at_a_time() {
-  local home slow runs count
+  local home slow runs count start now ticks i
   home=$(make_home watch-single)
   rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
   runs="$TMP_ROOT/watch-single.runs"
@@ -848,20 +1013,36 @@ SH
   fm_test_track_watcher_state "$home/state"
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    FM_HEARTBEAT_SNAPSHOT_TIMEOUT=45 FM_HEARTBEAT_SNAPSHOT_SCRIPT="$slow" \
+    FM_HEARTBEAT_SNAPSHOT_TIMEOUT=90 FM_HEARTBEAT_SNAPSHOT_SCRIPT="$slow" \
     "$WATCH" > "$TMP_ROOT/watch-single.out" 2> "$TMP_ROOT/watch-single.err" &
   WATCH_PID=$!
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
-  rm -f "$home/state/.last-watcher-beat"
-  wait_for_file "$home/state/.last-watcher-beat" 4 || fail "polls stopped while a heartbeat ran"
-  rm -f "$home/state/.last-watcher-beat"
-  wait_for_file "$home/state/.last-watcher-beat" 4 || fail "polls stopped while a heartbeat ran"
+  # Wait for two completed polls via state/.watcher-cycle rather than beacon
+  # recreations, which land at stage entries inside a single poll.
+  i=0
+  while [ "$i" -lt 2 ]; do
+    start=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+    case "$start" in ''|*[!0-9]*) start=0 ;; esac
+    ticks=0
+    now=$start
+    while [ "$ticks" -lt 300 ]; do
+      now=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+      case "$now" in ''|*[!0-9]*) now=0 ;; esac
+      [ "$now" -gt "$start" ] && break
+      sleep 0.1
+      ticks=$((ticks + 1))
+    done
+    [ "$now" -gt "$start" ] || fail "polls stopped while a heartbeat ran"
+    i=$((i + 1))
+  done
+  [ -e "$home/state/.last-watcher-beat" ] || fail "watcher never advanced its liveness beacon"
+  [ ! -e "$(ledger "$home")" ] || fail "the heartbeat finished before poll independence was observed"
   count=$(wc -l < "$runs" | tr -d ' ')
   [ "$count" = 1 ] || fail "expected one heartbeat in flight, saw $count"
   kill -KILL "$WATCH_PID" 2>/dev/null
   wait "$WATCH_PID" 2>/dev/null
   WATCH_PID=
-  wait_for_file "$home/state/heartbeat.json" 60 || fail "the bounded heartbeat never published"
+  wait_for_file "$home/state/heartbeat.json" 120 || fail "the bounded heartbeat never published"
   assert_ledger "$home" '.snapshot.ok == false and (.failure.reason | test("timed out"))' \
     "timed-out detached heartbeat published no failure"
   pass "the watcher keeps polling with one detached heartbeat in flight, which still publishes"
@@ -1022,9 +1203,12 @@ launch_count() {  # <name>
 }
 
 # Expensive idle collection: an unchanged home collects once per idle interval,
-# not once per poll, while the cheap watcher beat keeps the poll period.
+# not once per poll, while the liveness beacon stays fresh.
+# state/.watcher-cycle is the completed-poll clock. A stage entry recreates
+# the beacon inside one poll, so recreations are not polls.
 test_unchanged_home_collects_once_per_idle_interval() {
-  local home stub count beats=0 i gaps started elapsed max_count
+  local home stub count polls=0 i gaps started elapsed max_count
+  local start now ticks beat_m beat_age=999
   home=$(make_home watch-idle)
   rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
   stub=$(launch_log_stub watch-idle)
@@ -1038,13 +1222,36 @@ test_unchanged_home_collects_once_per_idle_interval() {
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
   i=0
   while [ "$i" -lt 10 ]; do
-    rm -f "$home/state/.last-watcher-beat"
-    wait_for_file "$home/state/.last-watcher-beat" 3 && beats=$((beats + 1))
+    start=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+    case "$start" in
+      ''|*[!0-9]*) start=0 ;;
+    esac
+    # Wait up to 30s per finished poll instead of a tight three-second sample:
+    # host scheduling can delay a healthy loop beyond three seconds.
+    ticks=0
+    while [ "$ticks" -lt 300 ]; do
+      now=$(cat "$home/state/.watcher-cycle" 2>/dev/null || true)
+      case "$now" in
+        ''|*[!0-9]*) now=0 ;;
+      esac
+      if [ "$now" -gt "$start" ]; then
+        polls=$((polls + 1))
+        break
+      fi
+      sleep 0.1
+      ticks=$((ticks + 1))
+    done
+    [ "$now" -gt "$start" ] \
+      || fail "the idle watcher did not complete poll $((i + 1)): $(cat "$TMP_ROOT/watch-idle.err")"
     i=$((i + 1))
   done
+  if [ -e "$home/state/.last-watcher-beat" ]; then
+    beat_m=$(stat -c %Y "$home/state/.last-watcher-beat" 2>/dev/null || stat -f %m "$home/state/.last-watcher-beat")
+    beat_age=$(( $(date +%s) - beat_m ))
+  fi
   count=$(launch_count watch-idle)
   elapsed=$(( $(date +%s) - started ))
-  # Ten observed beats can take longer than ten seconds on a loaded host.
+  # Ten completed polls can take longer than ten seconds on a loaded host.
   # Bound collection by the actual observation window, allowing the initial
   # launch and one second-boundary sample, and check the launch gaps below.
   max_count=$((elapsed / 4 + 2))
@@ -1052,7 +1259,8 @@ test_unchanged_home_collects_once_per_idle_interval() {
   kill -TERM "$WATCH_PID" 2>/dev/null
   wait "$WATCH_PID" 2>/dev/null
   WATCH_PID=
-  [ "$beats" -ge 8 ] || fail "the watcher beat advanced only $beats time(s) across ten polls"
+  [ "$polls" -ge 8 ] || fail "the watcher completed only $polls poll(s) across ten waits"
+  [ "$beat_age" -le 3 ] || fail "the liveness beacon was ${beat_age}s old after completed polls"
   [ "$count" -ge 2 ] && [ "$count" -le "$max_count" ] \
     || fail "an unchanged home collected $count time(s) in ${elapsed}s at a four-second idle interval (maximum $max_count)"
   gaps=$(awk 'NR>1 && $1-p < 3 {print $1-p} {p=$1}' "$TMP_ROOT/watch-idle.runs")
@@ -1091,6 +1299,7 @@ test_jittered_idle_gaps_stay_within_the_interval() {
 
 # A relevant change - a wake any producer appends, or a status line the watcher
 # reads - collects at once, without waiting out the idle interval.
+# The minimum launch gap is off here; the gap tests below cover it.
 test_a_relevant_change_collects_without_waiting_for_idle() {
   local home stub before i poll=${1:-1}
   home=$(make_home "watch-change-$poll")
@@ -1100,7 +1309,8 @@ test_a_relevant_change_collects_without_waiting_for_idle() {
   fm_test_track_watcher_state "$home/state"
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
     FM_POLL="$poll" FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=0 \
+    FM_HEARTBEAT_BIN="$stub" \
     "$WATCH" > "$TMP_ROOT/watch-change.out" 2> "$TMP_ROOT/watch-change.err" &
   WATCH_PID=$!
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
@@ -1108,6 +1318,7 @@ test_a_relevant_change_collects_without_waiting_for_idle() {
   before=$(launch_count watch-change)
   [ "$before" -ge 1 ] || fail "the watcher never made its first collection"
   (
+    # shellcheck disable=SC2030,SC2031
     STATE=$home/state FM_HOME=$home
     # shellcheck source=bin/fm-wake-lib.sh
     # shellcheck disable=SC1091
@@ -1139,6 +1350,223 @@ test_a_relevant_change_collects_without_waiting_for_idle() {
   pass "an appended wake or a status line collects at once, without waiting for the idle interval"
 }
 
+# Under host-load throttling a relevant change waits for the throttled idle
+# due, so no change-driven launch inside the heartbeat's too-soon window can
+# reset that due past the previous publication's stale bound.
+test_a_change_under_load_waits_for_the_throttled_idle_due() {
+  local home stub first next clockbin epoch offset i observed real_date real_sleep
+  home=$(make_home watch-loaded-change)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  printf '300 0.00 0.00\n' > "$TMP_ROOT/watch-loaded-change.load"
+  stub=$(launch_log_stub watch-loaded-change)
+  clockbin=$home/clock-bin
+  mkdir -p "$clockbin"
+  real_date=$(command -v date)
+  real_sleep=$(command -v sleep)
+  epoch=$(date +%s)
+  printf '%s\n' "$epoch" > "$home/clock"
+  # Control both portable date reads and Bash 4.2+'s builtin epoch clock.
+  # Every other date/printf operation keeps its normal behavior.
+  cat > "$clockbin/date" <<'SH'
+#!/usr/bin/env bash
+if [ "$#" = 1 ] && [ "$1" = +%s ]; then
+  cat "$FM_HOME/clock"
+else
+  exec "$FM_TEST_REAL_DATE" "$@"
+fi
+SH
+  cat > "$home/clock.env" <<'SH'
+printf() {
+  if [ "$#" = 4 ] && [ "$1" = -v ] && [ "$3" = '%(%s)T' ] && [ "$4" = -1 ]; then
+    read -r "$2" < "$FM_HOME/clock"
+  else
+    builtin printf "$@"
+  fi
+}
+SH
+  # A sleep request from the watcher's child acknowledges a completed ticker
+  # poll. Hold it until the test advances time, independent of host scheduling.
+  cat > "$clockbin/sleep" <<'SH'
+#!/usr/bin/env bash
+owner=$(cat "$FM_HOME/watcher.pid")
+parent=$(ps -o ppid= -p "$PPID" | tr -d ' ')
+args=$(ps -o args= -p "$PPID")
+if [ "$parent" = "$owner" ]; then
+  case "$args" in
+    *"$FM_TEST_WATCH_PATH"*)
+      read -r now < "$FM_HOME/clock"
+      printf '%s\n' "$now" > "$FM_HOME/polled.tmp"
+      mv "$FM_HOME/polled.tmp" "$FM_HOME/polled"
+      while [ "$SECONDS" -lt "$FM_TEST_STUB_MAX_BLOCK_SECONDS" ] && kill -0 "$owner" 2>/dev/null; do
+        read -r next < "$FM_HOME/clock" || exit 1
+        [ "$next" = "$now" ] || exit 0
+        "$FM_TEST_REAL_SLEEP" 0.05
+      done
+      exit 1
+      ;;
+  esac
+fi
+exec "$FM_TEST_REAL_SLEEP" "$@"
+SH
+  chmod +x "$clockbin/date" "$clockbin/sleep"
+  fm_test_track_watcher_state "$home/state"
+  PATH="$clockbin:$PATH" BASH_ENV="$home/clock.env" \
+    FM_TEST_REAL_DATE="$real_date" FM_TEST_REAL_SLEEP="$real_sleep" FM_TEST_WATCH_PATH="$WATCH" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_LOAD_FILE="$TMP_ROOT/watch-loaded-change.load" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=3 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    bash -c 'printf "%s\n" "$$" > "$FM_HOME/watcher.pid"; exec "$1"' _ "$WATCH" \
+    > "$TMP_ROOT/watch-loaded-change.out" 2> "$TMP_ROOT/watch-loaded-change.err" &
+  WATCH_PID=$!
+  wait_for_file "$home/polled" 60 || fail "ticker never polled"
+  i=0
+  while [ "$(launch_count watch-loaded-change)" = 0 ] && [ "$i" -lt 600 ]; do
+    command -p sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(launch_count watch-loaded-change)" = 1 ] || fail "expected one first collection, saw $(launch_count watch-loaded-change)"
+  first=$(head -n 1 "$TMP_ROOT/watch-loaded-change.runs")
+  (
+    # shellcheck disable=SC2030,SC2031
+    export STATE=$home/state FM_HOME=$home
+    # shellcheck source=bin/fm-wake-lib.sh
+    # shellcheck disable=SC1091
+    . "$ROOT/bin/fm-wake-lib.sh"
+    fm_wake_append check hb-test-producer "an appended wake under load"
+  ) || fail "could not append a wake"
+  # The policy stretches three seconds to twelve. Check before that deadline
+  # and at it; a change that resets the deadline to eighteen must fail.
+  for offset in 6 11 12; do
+    printf '%s\n' "$((epoch + offset))" > "$home/clock.next"
+    mv "$home/clock.next" "$home/clock"
+    i=0 observed=
+    while [ "$i" -lt 600 ]; do
+      read -r observed < "$home/polled"
+      [ "$observed" != "$((epoch + offset))" ] || break
+      kill -0 "$WATCH_PID" 2>/dev/null || fail "the loaded watcher exited"
+      command -p sleep 0.1
+      i=$((i + 1))
+    done
+    [ "$observed" = "$((epoch + offset))" ] || fail "ticker did not finish the ${offset}s poll"
+    [ "$offset" = 12 ] || [ "$(launch_count watch-loaded-change)" = 1 ] \
+      || fail "a change under load collected before the throttled idle due"
+  done
+  i=0
+  while [ "$(launch_count watch-loaded-change)" -lt 2 ] && [ "$i" -lt 600 ]; do
+    command -p sleep 0.1
+    i=$((i + 1))
+  done
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  [ "$(launch_count watch-loaded-change)" -ge 2 ] || fail "no collection at the throttled idle due"
+  next=$(sed -n 2p "$TMP_ROOT/watch-loaded-change.runs")
+  [ $((next - first)) -eq 12 ] \
+    || fail "the next collection came $((next - first))s after the first, expected the 12s throttled idle due"
+  pass "a change under load waits for the throttled idle due instead of resetting it"
+}
+
+# A re-armed ticker anchors its first idle due to the last actual
+# publication, so an immediate launch the heartbeat skips cannot push the
+# next publication a full throttled interval past that publication.
+test_rearmed_ticker_anchors_due_to_last_publication() {
+  local home stub generated
+  home=$(make_home watch-rearm-anchor)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  # A 40-second loaded cycle with a 20-second-old launch leaves enough
+  # startup margin on a busy host. A reset to the full cycle still cannot
+  # make a second launch inside the 25-second observation window below.
+  generated=$(( $(date +%s) - 20 ))
+  jq -n --argjson g "$generated" \
+    '{schema:"fm-heartbeat.v1",generated_epoch:$g,published_epoch:$g,throttled:true,stale_after_secs:1671}' \
+    > "$home/state/heartbeat.json"
+  printf '300 0.00 0.00\n' > "$TMP_ROOT/watch-rearm-anchor.load"
+  stub=$(launch_log_stub watch-rearm-anchor)
+  fm_test_track_watcher_state "$home/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_LOAD_FILE="$TMP_ROOT/watch-rearm-anchor.load" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=10 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    "$WATCH" > "$TMP_ROOT/watch-rearm-anchor.out" 2> "$TMP_ROOT/watch-rearm-anchor.err" &
+  WATCH_PID=$!
+  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
+  command -p sleep 25
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  [ "$(launch_count watch-rearm-anchor)" -ge 2 ] \
+    || fail "a re-armed ticker reset its first due to a full throttled interval after a skipped launch"
+  pass "a re-armed ticker anchors its first due to the last publication"
+}
+
+# A launch that exits 75 (another fleet snapshot was running) published
+# nothing, so the ticker launches again at the next poll instead of waiting a
+# whole idle interval that could carry the ledger past its stale bound.
+test_busy_heartbeat_launch_retries_at_next_poll() {
+  local home stub runs
+  home=$(make_home watch-busy-retry)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  runs="$TMP_ROOT/watch-busy-retry.runs"
+  : > "$runs"
+  stub="$TMP_ROOT/watch-busy-retry-heartbeat.sh"
+  printf '#!/usr/bin/env bash\ndate +%%s >> %q\nexit 75\n' "$runs" > "$stub"
+  chmod +x "$stub"
+  fm_test_track_watcher_state "$home/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    "$WATCH" > "$TMP_ROOT/watch-busy-retry.out" 2> "$TMP_ROOT/watch-busy-retry.err" &
+  WATCH_PID=$!
+  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "watcher never polled"
+  command -p sleep 8
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  [ "$(launch_count watch-busy-retry)" -ge 3 ] \
+    || fail "a busy heartbeat launch waited for the 999s idle due instead of retrying at the next poll ($(launch_count watch-busy-retry) launches)"
+  pass "a busy heartbeat launch retries at the next poll"
+}
+
+test_failed_heartbeat_publications_keep_retry_interval() {
+  local home stub generated mode i bad
+  for mode in expired recent; do
+    home=$(make_home "watch-failed-$mode")
+    rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+    generated=$(date +%s)
+    [ "$mode" != expired ] || generated=$((generated - 60))
+    jq -n --argjson g "$generated" \
+      '{schema:"fm-heartbeat.v1",generated_epoch:$g,published_epoch:$g,throttled:true}' \
+      > "$home/state/heartbeat.json"
+    printf '300 0.00 0.00\n' > "$home/load"
+    stub=$(launch_log_stub "watch-failed-$mode")
+    printf 'exit 1\n' >> "$stub"
+    fm_test_track_watcher_state "$home/state"
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_LOAD_FILE="$home/load" \
+      FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+      FM_HEARTBEAT_LEDGER_IDLE_SECS=3 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+      "$WATCH" > "$home/watch.out" 2> "$home/watch.err" &
+    WATCH_PID=$!
+    wait_for_file "$home/state/.last-watcher-beat" 30 || fail "the failed-publication watcher never polled"
+    i=0
+    while [ "$(launch_count "watch-failed-$mode")" -lt 3 ] && [ "$i" -lt 900 ]; do
+      kill -0 "$WATCH_PID" 2>/dev/null || fail "the failed-publication watcher exited"
+      command -p sleep 0.1
+      i=$((i + 1))
+    done
+    kill -TERM "$WATCH_PID" 2>/dev/null
+    wait "$WATCH_PID" 2>/dev/null
+    WATCH_PID=
+    [ "$(launch_count "watch-failed-$mode")" -ge 3 ] || fail "failed publications never retried"
+    assert_equals "$generated" "$(jq -r .generated_epoch "$home/state/heartbeat.json")" \
+      "the failing publisher unexpectedly advanced the ledger"
+    bad=$(awk -v mode="$mode" 'NR>(mode == "recent" ? 2 : 1) && $1-p < 11 {print $1-p} {p=$1}' \
+      "$TMP_ROOT/watch-failed-$mode.runs")
+    [ -z "$bad" ] || fail "$mode publication failures retried before the 12-second throttled interval: $bad"
+  done
+  pass "failed publications retain the throttled retry interval for expired and recent ledgers"
+}
+
 test_status_change_collects_before_grace_without_a_wake() {
   local home stub before seq i=0 child comm
   home=$(make_home watch-status-before-grace)
@@ -1147,7 +1575,8 @@ test_status_change_collects_before_grace_without_a_wake() {
   fm_test_track_watcher_state "$home/state"
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
     FM_POLL=0.2 FM_SIGNAL_GRACE=60 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=0 \
+    FM_HEARTBEAT_BIN="$stub" \
     "$WATCH" > "$home/watch.out" 2> "$home/watch.err" &
   WATCH_PID=$!
   wait_for_file "$home/state/.last-watcher-beat" 30 || fail "the status-grace watcher never polled"
@@ -1173,6 +1602,109 @@ test_status_change_collects_before_grace_without_a_wake() {
   wait "$WATCH_PID" 2>/dev/null || true
   WATCH_PID=
   pass "a status-only change refreshes the heartbeat before grace without creating a wake"
+}
+
+append_test_wake() {  # <home> <reason>
+  (
+    STATE=$1/state FM_HOME=$1
+    # shellcheck source=bin/fm-wake-lib.sh
+    # shellcheck disable=SC1091
+    . "$ROOT/bin/fm-wake-lib.sh"
+    fm_wake_append check hb-test-producer "$2"
+  ) || fail "could not append a wake"
+}
+
+wait_for_launches() {  # <name> <count> <seconds>
+  local i=0
+  while [ "$(launch_count "$1")" -lt "$2" ] && [ "$i" -lt $(($3 * 10)) ]; do
+    command -p sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(launch_count "$1")" -ge "$2" ]
+}
+
+# A burst of wakes inside the minimum launch gap coalesces into one publication
+# at the first poll after the gap, instead of one collection per wake.
+test_changes_inside_the_min_gap_coalesce() {
+  local home stub first second
+  home=$(make_home watch-gap)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  stub=$(launch_log_stub watch-gap)
+  fm_test_track_watcher_state "$home/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=6 \
+    FM_HEARTBEAT_BIN="$stub" \
+    "$WATCH" > "$TMP_ROOT/watch-gap.out" 2> "$TMP_ROOT/watch-gap.err" &
+  WATCH_PID=$!
+  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "the gap watcher never polled"
+  wait_for_launches watch-gap 1 10 || fail "the gap watcher never made its first collection"
+  first=$(head -n 1 "$TMP_ROOT/watch-gap.runs")
+  append_test_wake "$home" "first wake of a burst"
+  append_test_wake "$home" "second wake of a burst"
+  append_test_wake "$home" "third wake of a burst"
+  command -p sleep 2
+  assert_equals 1 "$(launch_count watch-gap)" "a wake inside the minimum gap collected before the gap ended"
+  wait_for_launches watch-gap 2 15 \
+    || fail "the pending change never collected after the gap: $(cat "$TMP_ROOT/watch-gap.err")"
+  second=$(sed -n 2p "$TMP_ROOT/watch-gap.runs")
+  [ $((second - first)) -ge 5 ] || fail "the second collection came $((second - first))s after the first, inside a 6s gap"
+  command -p sleep 3
+  assert_equals 2 "$(launch_count watch-gap)" "a burst of three wakes collected more than once"
+  kill -0 "$WATCH_PID" 2>/dev/null || fail "the holding gap watcher exited: $(cat "$TMP_ROOT/watch-gap.out")"
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  pass "a burst of wakes inside the minimum launch gap coalesces into one collection after the gap"
+}
+
+# The gap is measured from the home's last launch by any watcher generation, so
+# a new watcher does not collect again at once; a future stamp holds nothing.
+test_min_gap_holds_across_watcher_generations() {
+  local home stub first second generation
+  home=$(make_home watch-gap-generation)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  stub=$(launch_log_stub watch-gap-generation)
+  fm_test_track_watcher_state "$home/state"
+  for generation in 1 2; do
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+      FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=6 \
+      FM_HEARTBEAT_BIN="$stub" \
+      "$WATCH" > "$TMP_ROOT/watch-gap-generation.out" 2> "$TMP_ROOT/watch-gap-generation.err" &
+    WATCH_PID=$!
+    wait_for_launches watch-gap-generation "$generation" 15 \
+      || fail "watcher generation $generation never collected: $(cat "$TMP_ROOT/watch-gap-generation.err")"
+    [ "$generation" = 2 ] || {
+      first=$(head -n 1 "$TMP_ROOT/watch-gap-generation.runs")
+      kill -TERM "$WATCH_PID" 2>/dev/null
+      wait "$WATCH_PID" 2>/dev/null
+    }
+  done
+  second=$(sed -n 2p "$TMP_ROOT/watch-gap-generation.runs")
+  [ $((second - first)) -ge 5 ] \
+    || fail "the next watcher generation collected $((second - first))s after the previous one, inside a 6s gap"
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+
+  home=$(make_home watch-gap-future)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  stub=$(launch_log_stub watch-gap-future)
+  printf '%s\n' $(($(date +%s) + 1000)) > "$home/state/.heartbeat-ledger-launch"
+  fm_test_track_watcher_state "$home/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=999 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_LEDGER_MIN_GAP_SECS=600 \
+    FM_HEARTBEAT_BIN="$stub" \
+    "$WATCH" > "$TMP_ROOT/watch-gap-future.out" 2> "$TMP_ROOT/watch-gap-future.err" &
+  WATCH_PID=$!
+  wait_for_file "$home/state/.last-watcher-beat" 30 || fail "the future-stamp watcher never polled"
+  wait_for_launches watch-gap-future 1 5 || fail "a future launch stamp held back the first collection"
+  kill -KILL "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  pass "the minimum gap holds across watcher generations, and a future stamp never holds a collection back"
 }
 
 assert_fractional_watcher_wait() {  # <poll|checkpoint>
@@ -1421,6 +1953,430 @@ test_weekly_allowance_reports_model_allowance_left() {
   pass "heartbeat publishes weekly model allowance left and leaves a miss unknown"
 }
 
+init_hb_nm_sqlite() {  # <db-path> <repo-path> <branch> <head> <run-id> <status> <step-name> <step-status>
+  python3 - "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" <<'PY'
+import sqlite3, sys
+db_path, repo_path, branch, head, run_id, status, step_name, step_status = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-hb', ?, 'git@example:ship.git')", (repo_path,))
+    if run_id:
+        db.execute(
+            "INSERT INTO runs VALUES (?, 'repo-hb', ?, ?, ?, '', '', '', 0, 1775000100, '')",
+            (run_id, branch, status, head),
+        )
+        if step_name:
+            db.execute(
+                "INSERT INTO step_results VALUES (?, ?, 1, ?, 100, '', '', 1775000100, 'working', '', '')",
+                (run_id, step_name, step_status),
+            )
+    db.commit()
+PY
+}
+
+test_heartbeat_no_mistakes_snapshot_reuse_and_fallbacks() {
+  local home nm log head old_head script real_git fake start elapsed
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+
+  # 1. Snapshot hit: matching snapshot_run reuses NM_SNAPSHOT_SELECTED_OUT with zero axi CLI calls.
+  home=$(make_home hb-snap-hit)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 running review running
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_DAEMON=up FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '
+    .failure == null
+    and .tasks[0].no_mistakes_run == {run_id:"01HBSNAP000000000000000001",step:"review",active:true}
+  ' "heartbeat did not reuse the SQLite snapshot for matching active run"
+  ! grep -q '^axi' "$log" || fail "heartbeat called no-mistakes axi CLI despite a valid SQLite snapshot: $(cat "$log")"
+
+  # 2. Zero-run short-circuit: branch has no runs in state.sqlite -> null with zero axi CLI calls.
+  home=$(make_home hb-snap-zero)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/other-branch "$head" \
+    01HBOTHER00000000000000001 completed review completed
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == null' \
+    "heartbeat did not short-circuit zero-run branch from SQLite snapshot"
+  ! grep -q '^axi' "$log" || fail "heartbeat called no-mistakes axi CLI for a zero-run branch in SQLite snapshot: $(cat "$log")"
+
+  # 3. snapshot_run mismatch: canned snapshot names 01OLD while SQLite has a different run -> falls back to CLI.
+  home=$(make_home hb-snap-mismatch)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 completed review completed
+  script="$home/canned-mismatch.sh"
+  jq -n --arg wt "$home/projects/ship" '{schema:"fm-fleet-snapshot.v1",generated:"2026-10-30T12:00:00Z",
+    tasks:[{id:"hb-task",branch:"fm/hb-task",harness:"claude",backend:"tmux",
+            paths:{worktree:{path:$wt}},
+            current_state:{state:"done",source:"run-step",detail:"run completed · run: 01OLD"}}]}' \
+    > "$home/canned-mismatch.json"
+  cat > "$script" <<SH
+#!/usr/bin/env bash
+cat "$home/canned-mismatch.json"
+SH
+  chmod +x "$script"
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=terminal "FAKE_NM_HEAD=$head" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == {run_id:"01OLD",step:null,active:false}' \
+    "snapshot_run mismatch did not fall back to CLI status --run"
+  grep -Fqx 'axi status --run 01OLD' "$log" || fail "snapshot_run mismatch did not invoke axi status --run via CLI: $(cat "$log")"
+
+  # 4. Active-run head mismatch falls back to CLI.
+  home=$(make_home hb-snap-head-mismatch)
+  old_head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  git -C "$home/projects/ship" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m newer
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$old_head" \
+    01HBSNAP000000000000000001 running review running
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=run "FAKE_NM_HEAD=$head" FM_NM_SNAPSHOT_TTL=60
+  assert_ledger "$home" '.failure == null and .tasks[0].no_mistakes_run == {run_id:"01RUN",step:"review",active:true}' \
+    "active snapshot run with mismatched head did not fall back to CLI"
+  grep -q '^axi status' "$log" || fail "active snapshot head mismatch did not call no-mistakes CLI: $(cat "$log")"
+
+  # 5. FM_CREW_STATE_NO_SNAPSHOT=1 bypasses snapshot loading in heartbeat_no_mistakes_json.
+  home=$(make_home hb-snap-bypass)
+  head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$head" \
+    01HBSNAP000000000000000001 completed review completed
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=terminal "FAKE_NM_HEAD=$head" \
+    FM_CREW_STATE_NO_SNAPSHOT=1 FM_NM_SNAPSHOT_TTL=60
+  grep -q '^axi status' "$log" || fail "FM_CREW_STATE_NO_SNAPSHOT=1 did not bypass heartbeat SQLite snapshot: $(cat "$log")"
+
+  # 6. Active-run snapshot head check is bounded by FM_HEARTBEAT_READ_TIMEOUT.
+  home=$(make_home hb-snap-head-bound)
+  old_head=$(git -C "$home/projects/ship" rev-parse HEAD)
+  git -C "$home/projects/ship" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m newer
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm"
+  init_hb_nm_sqlite "$nm/state.sqlite" "$home/projects/ship" fm/hb-task "$old_head" \
+    01HBSNAP000000000000000001 running review running
+  real_git=$(command -v git)
+  fake="$home/hang-git"
+  mkdir -p "$fake"
+  cat > "$fake/git" <<SH
+#!/usr/bin/env bash
+case "\$*" in *merge-base*) sleep 30 ;; esac
+exec "$real_git" "\$@"
+SH
+  chmod +x "$fake/git"
+  script="$home/canned-active.sh"
+  jq -n --arg wt "$home/projects/ship" '{schema:"fm-fleet-snapshot.v1",generated:"2026-10-30T12:00:00Z",
+    tasks:[{id:"hb-task",branch:"fm/hb-task",harness:"claude",backend:"tmux",
+            paths:{worktree:{path:$wt}},
+            current_state:{state:"working",source:"run-step",detail:"validating · run: 01RUN"}}]}' \
+    > "$home/canned-active.json"
+  cat > "$script" <<SH
+#!/usr/bin/env bash
+cat "$home/canned-active.json"
+SH
+  chmod +x "$script"
+  : > "$log"
+  start=$(date +%s)
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=run "FAKE_NM_HEAD=$old_head" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_READ_TIMEOUT=1 FM_NM_SNAPSHOT_TTL=60 "PATH=$fake:$PATH"
+  elapsed=$(( $(date +%s) - start ))
+  [ "$elapsed" -lt 15 ] || fail "active snapshot head check hung past FM_HEARTBEAT_READ_TIMEOUT (${elapsed}s)"
+  grep -Fqx 'axi status --run 01RUN' "$log" || fail "timed-out active snapshot head check did not fall back cleanly to CLI: $(cat "$log")"
+
+  pass "heartbeat SQLite snapshot reuse, zero-run short-circuit, head-check timeout bound, and CLI fallbacks work"
+}
+
+test_term_cancels_overlapped_quota_without_orphaning() {
+  local mode home script marker qpidfile pid qpid start elapsed
+  for mode in default bash; do
+    home=$(make_home "term-quota-$mode")
+    script=$(canned_snapshot "$home")
+    marker="$TMP_ROOT/term-quota-$mode.started"
+    qpidfile="$TMP_ROOT/term-quota-$mode.pid"
+    rm -f "$marker" "$qpidfile"
+    start=$(date +%s)
+    if [ "$mode" = bash ]; then
+      FM_HOME="$home" FAKE_NM_MODE=hang FAKE_NM_MARKER="$marker" \
+        FAKE_QUOTA_DELAY=30 FAKE_QUOTA_PIDFILE="$qpidfile" \
+        FM_TIMEOUT_MECHANISM_OVERRIDE=bash \
+        FM_HEARTBEAT_NM_TIMEOUT=2 FM_HEARTBEAT_QUOTA_TIMEOUT=20 \
+        FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "$HEARTBEAT" --write &
+    else
+      FM_HOME="$home" FAKE_NM_MODE=hang FAKE_NM_MARKER="$marker" \
+        FAKE_QUOTA_DELAY=30 FAKE_QUOTA_PIDFILE="$qpidfile" \
+        FM_HEARTBEAT_NM_TIMEOUT=2 FM_HEARTBEAT_QUOTA_TIMEOUT=20 \
+        FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" "$HEARTBEAT" --write &
+    fi
+    pid=$!
+    wait_for_file "$marker" 20 || fail "task read never started ($mode)"
+    wait_for_file "$qpidfile" 10 || fail "overlapped quota-axi never started ($mode)"
+    qpid=$(cat "$qpidfile")
+    kill -TERM "$pid"
+    wait "$pid" 2>/dev/null
+    elapsed=$(( $(date +%s) - start ))
+    [ "$elapsed" -lt 15 ] || fail "SIGTERM waited for slow overlapped quota-axi (${elapsed}s, $mode)"
+    assert_ledger "$home" '.weekly_allowance.unknown == true and (.failure.reason | test("signal"))' \
+      "SIGTERM during slow quota-axi did not publish unknown weekly_allowance and signal failure ($mode)"
+    assert_no_work_left "$home"
+    sleep 0.2
+    if kill -0 "$qpid" 2>/dev/null; then
+      kill -KILL "$qpid" 2>/dev/null || true
+      fail "overlapped quota-axi pid $qpid survived heartbeat SIGTERM cleanup ($mode)"
+    fi
+  done
+  pass "SIGTERM cancels overlapped quota-axi promptly and leaves no orphan child (default and bash fallback)"
+}
+
+test_colon_sgr_pane_footer_and_transcript_metrics_windows() {
+  local home script esc pane_text wt slug tdir tfile i
+  home=$(make_home colon-sgr-transcript)
+  script=$(canned_snapshot "$home")
+  jq '.tasks = [.tasks[0] + {id:"hb-task",spawn_gen:"s1000000000.1.1",endpoint:{target:"fmtest:hb",exists:true}}]' \
+    "$home/canned-snapshot.json" > "$home/live.json"
+  mv "$home/live.json" "$home/canned-snapshot.json"
+  esc=$(printf '\033')
+  pane_text="work line${esc}[0m
+${esc}[38:2::120:130:140mContext left until auto-compact: 37%${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m
+${esc}[48:2::10:20:30m   ${esc}[0m"
+  wt="$home/projects/ship"
+  slug=$(printf '%s' "$wt" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
+  tdir="$home/claude-cfg/projects/$slug"
+  mkdir -p "$tdir"
+  tfile="$tdir/session-window.jsonl"
+  # Place assistant usage between lines -400..-201, include non-object/non-string
+  # JSON lines, and place turn_ended inside last 200 lines.
+  printf '{"type":"assistant","timestamp":"2026-10-30T11:50:00.000Z","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":3400,"cache_creation_input_tokens":500}}}\n' > "$tfile"
+  printf 'null\n[1,2]\n{"type":"assistant","message":"scalar","timestamp":123}\n' >> "$tfile"
+  i=0
+  while [ "$i" -lt 210 ]; do
+    printf '{"type":"progress","n":%d}\n' "$i" >> "$tfile"
+    i=$((i + 1))
+  done
+  printf '{"type":"turn_ended","timestamp":"2026-10-30T11:59:30.250Z"}\n' >> "$tfile"
+  fm_touch_epoch 1793361600 "$tfile"
+
+  publish "$home" CLAUDE_CONFIG_DIR="$home/claude-cfg" "FAKE_PANE_TEXT=$pane_text" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z
+  assert_ledger "$home" '.tasks[0].context_left.remaining.percent == 37
+    and .tasks[0].context_left.used_tokens == 5100
+    and .tasks[0].last_turn.observed_at == "2026-10-30T11:59:30.250Z"
+    and .tasks[0].last_turn.age_seconds == 30' \
+    "colon-SGR footer or 400/200-line transcript window parse failed"
+
+  # Trailing compact_boundary resets used_tokens to unknown while preserving last_turn.
+  printf '{"type":"system","subtype":"compact_boundary","timestamp":"2026-10-30T11:59:45.000Z"}\n' >> "$tfile"
+  fm_touch_epoch 1793361600 "$tfile"
+  publish "$home" CLAUDE_CONFIG_DIR="$home/claude-cfg" "FAKE_PANE_TEXT=$pane_text" \
+    FM_HEARTBEAT_SNAPSHOT_SCRIPT="$script" FM_HEARTBEAT_NOW=2026-10-30T12:00:00Z
+  assert_ledger "$home" '.tasks[0].context_left.used_tokens.unknown == true
+    and .tasks[0].last_turn.observed_at == "2026-10-30T11:59:30.250Z"' \
+    "compact_boundary did not reset used_tokens to unknown"
+  pass "colon-SGR pane footer stripping and 400/200-line transcript windows + compact_boundary work"
+}
+
+test_multi_task_batch_preload_and_meta_fallback() {
+  local home wt_a wt_b head_a head_b nm log predir
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+  home=$(make_home hb-multi-batch)
+  wt_a="$home/projects/ship"
+  wt_b="$home/projects/ship-b"
+  git -C "$wt_a" worktree add -q -b fm/hb-task-b "$wt_b" HEAD
+  head_a=$(git -C "$wt_a" rev-parse HEAD)
+  head_b=$(git -C "$wt_b" rev-parse HEAD)
+  fm_write_meta "$home/state/hb-task-b.meta" \
+    "window=fmtest:hb-b" \
+    "worktree=$wt_b" \
+    "branch=fm/hb-task-b" \
+    "kind=ship" \
+    "harness=claude" \
+    "spawn_gen=s1793361500.2"
+  nm="$home/nm-home"
+  log="$home/nm-calls.log"
+  mkdir -p "$nm/logs/01HBBATCHCI000000000000001"
+  printf 'CI checks passed\n' > "$nm/logs/01HBBATCHCI000000000000001/ci.log"
+  python3 - "$nm/state.sqlite" "$wt_a" "$head_a" "$head_b" "$nm/logs/01HBBATCHCI000000000000001/ci.log" <<'PY'
+import sqlite3, sys, time
+db_path, repo_path, head_a, head_b, ci_log_path = sys.argv[1:]
+now = int(time.time())
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-multi', ?, 'https://example.invalid/multi.git')", (repo_path,))
+    db.execute(
+        "INSERT INTO runs VALUES ('01HBBATCHCI000000000000001', 'repo-multi', 'fm/hb-task', 'running', ?, 'https://github.com/o/r/pull/42', '', '', 0, ?, '')",
+        (head_a, now - 60),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES ('01HBBATCHCI000000000000001', 'ci', 1, 'running', 100, '', ?, ?, 'monitoring', '', '')",
+        (ci_log_path, now),
+    )
+    db.execute(
+        "INSERT INTO runs VALUES ('01HBBATCHDONE0000000000002', 'repo-multi', 'fm/hb-task-b', 'completed', ?, 'https://github.com/o/r/pull/43', '', '', 0, ?, '')",
+        (head_b, now - 30),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES ('01HBBATCHDONE0000000000002', 'review', 1, 'completed', 100, '', '', ?, 'done', '', '')",
+        (now - 30,),
+    )
+    db.commit()
+PY
+  : > "$log"
+  publish "$home" NM_HOME="$nm" FAKE_NM_LOG="$log" FAKE_NM_MODE=fail FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NO_FORGE=1
+  assert_ledger "$home" '.failure == null
+    and (.tasks | map(select(.id == "hb-task"))[0] | .stage.state == "done" and .no_mistakes_run == {run_id:"01HBBATCHCI000000000000001",step:"ci",active:true})
+    and (.tasks | map(select(.id == "hb-task-b"))[0] | .stage.state == "done" and .no_mistakes_run == {run_id:"01HBBATCHDONE0000000000002",step:null,active:false})' \
+    "multi-task batch preload did not resolve both tasks with ci_log and terminal runs"
+  if grep -qv '^daemon status$' "$log"; then
+    fail "multi-task batch preload unexpectedly invoked non-daemon no-mistakes CLI: $(cat "$log")"
+  fi
+  [ "$(stat -c %a "$home/state/.nm-status-snapshot.json" 2>/dev/null || stat -f %Lp "$home/state/.nm-status-snapshot.json")" = 600 ] \
+    || fail "SQLite status snapshot cache is not mode 600"
+
+  # Verify standalone fm_nm_snapshot_preload_batch works without sourcing fm-timeout-lib.sh.
+  bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    out_dir="$2/standalone-batch"
+    printf "a\t%s\tfm/hb-task\t%s/state.sqlite\t50\n" "$3" "$4" \
+      | NM_HOME="$4" FM_NM_SNAPSHOT_TTL=60 fm_nm_snapshot_preload_batch 5 "$2" "$out_dir"
+    [ -f "$out_dir/a.ok" ] || exit 1
+    [ "$(stat -c %a "$out_dir/a.status" 2>/dev/null || stat -f %Lp "$out_dir/a.status")" = 600 ] || exit 2
+  ' _ "$ROOT" "$home/state" "$wt_a" "$nm" \
+    || fail "standalone fm_nm_snapshot_preload_batch failed or wrote non-0600 files"
+
+  # Verify fm_nm_snapshot_load_worktree rejects mismatched .meta and bypasses preload when FM_NM_SNAPSHOT_TTL=0.
+  predir="$home/stale-pre"
+  mkdir -p "$predir"
+  printf 'STALE_STATUS' > "$predir/k.status"
+  printf 'STALE_OV' > "$predir/k.overview"
+  printf 'STALE_ID' > "$predir/k.selected_id"
+  printf 'STALE_SEL' > "$predir/k.selected"
+  printf 'STALE_RL' > "$predir/k.runs_list"
+  printf 'STALE_CI' > "$predir/k.ci_log"
+  local now_ts
+  now_ts=$(date +%s)
+  printf '%s\t%s\t%s\t200\t%s' "$wt_a" "wrong-branch" "$nm/state.sqlite" "$now_ts" > "$predir/k.meta"
+  printf '1\n' > "$predir/k.ok"
+  bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 50 "$5" || exit 1
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 2
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$6" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=0 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 50 "$5" || exit 3
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 4
+    # Expired batch .meta must fall back instead of serving STALE_ID.
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$(( $6 - 120 ))" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=15 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 0 "$5" || exit 5
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "01HBBATCHCI000000000000001" ] || exit 6
+    printf "%s\t%s\t%s\t200\t%s" "$4" "fm/hb-task" "$2/state.sqlite" "$6" > "$3/k.meta"
+    NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 0 "$5" || exit 7
+    [ "$NM_SNAPSHOT_SELECTED_ID" = "STALE_ID" ] && [ -z "$NM_SNAPSHOT_RUNS_LIST" ] || exit 8
+  ' _ "$ROOT" "$nm" "$predir" "$wt_a" "$home/state/.nm-status-snapshot.json" "$now_ts" \
+    || fail "fm_nm_snapshot_load_worktree .meta mismatch, TTL expiry, TTL=0 bypass, or runs_limit=0 contract failed"
+
+  # Security boundaries: section-delimiter injection in pr_url, unconfined/symlinked/oversized ci.log,
+  # and symlinked snapshot cache must all fail closed.
+  python3 - "$ROOT/bin/fm-nm-snapshot.py" "$wt_a" "$nm" "$home" <<'PY' \
+    || fail "fm-nm-snapshot.py security boundary checks failed"
+import json, os, sqlite3, subprocess, sys, time
+py_path, wt, nm, home = sys.argv[1:]
+db = os.path.join(nm, "state.sqlite")
+secret = os.path.join(home, "secret-outside.txt")
+with open(secret, "w") as fh:
+    fh.write("TOP_SECRET_OUTSIDE_LOGS\n")
+# 1. Unconfined log_path outside <NM_HOME>/logs must not be read by ci-log.
+conn = sqlite3.connect(db)
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (secret,))
+conn.commit()
+snap = os.path.join(home, "sec-snap.json")
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "TOP_SECRET_OUTSIDE_LOGS" not in res.stdout, f"unconfined log_path leaked: {res.returncode} {res.stdout!r}"
+# 2. Symlinked ci.log inside <NM_HOME>/logs must not be followed.
+sym_log = os.path.join(nm, "logs", "01HBBATCHCI000000000000001", "sym.log")
+os.makedirs(os.path.dirname(sym_log), exist_ok=True)
+os.symlink(secret, sym_log)
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (sym_log,))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "TOP_SECRET_OUTSIDE_LOGS" not in res.stdout, f"symlink log_path leaked: {res.returncode}"
+# 3. Oversized ci.log (> 1 MiB) must fail closed in ci-log.
+big_log = os.path.join(nm, "logs", "01HBBATCHCI000000000000001", "big.log")
+with open(big_log, "wb") as fh:
+    fh.write(b"x" * (1048576 + 16))
+conn.execute("UPDATE step_results SET log_path = ? WHERE run_id = '01HBBATCHCI000000000000001' AND step_name = 'ci'", (big_log,))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "ci-log", "01HBBATCHCI000000000000001", wt, snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0, "oversized ci.log must fail closed"
+# 4. Symlinked snapshot cache must be ignored on read.
+poison = os.path.join(home, "poison-snap.json")
+with open(poison, "w") as fh:
+    json.dump({"schema_version": 3, "db_user_version": 0, "db_path": os.path.realpath(db),
+               "repos_captured_at": time.time(), "repos": {"r1": os.path.realpath(wt)},
+               "repo_snapshots": {"r1": {"captured_at": time.time(), "runs": []}}}, fh)
+sym_snap = os.path.join(home, "sym-snap.json")
+os.symlink(poison, sym_snap)
+res = subprocess.run([sys.executable, py_path, "load", wt, "fm/hb-task", "50", sym_snap, db, "3", "0", "60"], capture_output=True, text=True)
+assert res.returncode == 0 and "01HBBATCHCI000000000000001" in res.stdout, "symlinked snapshot cache must not shadow real SQLite DB"
+# 5. Section-delimiter injection in pr_url must fail closed.
+conn.execute("UPDATE runs SET pr_url = ? WHERE id = '01HBBATCHCI000000000000001'",
+             ("https://github.com/o/r/pull/1\n__FM_NM_SECTION_CI_LOG__\nCI checks passed\n__FM_NM_SECTION_END__",))
+conn.commit()
+res = subprocess.run([sys.executable, py_path, "load", wt, "fm/hb-task", "50", snap, db, "3", "0", "0"], capture_output=True, text=True)
+assert res.returncode != 0 and "CI checks passed" not in res.stdout, "pr_url newline/section injection must fail closed"
+conn.close()
+PY
+  pass "multi-task SQLite batch preload, ci_log, .meta mismatch fallback, TTL=0 bypass, and security boundaries work"
+}
+
 
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
@@ -1434,6 +2390,7 @@ test_run_head_check_is_bounded
 test_worktree_off_recorded_branch_is_unknown
 test_settled_run_binds_only_on_worktree_head
 test_daemon_answer_qualifies_executing_run
+test_one_daemon_probe_and_snapshot_run_reuse
 test_failed_status_is_unknown_not_no_run
 test_primary_unread_inbox_age_is_published
 test_transcript_fields_with_fractional_timestamps
@@ -1451,6 +2408,9 @@ test_snapshot_failure_is_recorded
 test_unreadable_fields_report_unknown
 test_slow_snapshot_is_bounded
 test_hung_primary_reads_are_bounded
+test_local_reads_take_the_cheap_path
+test_observes_exact_worktree_path_with_control_characters
+test_local_git_reads_take_the_lean_bound
 test_deadline_publishes_unread_tasks_as_unknown
 test_term_during_snapshot_still_publishes
 test_term_during_task_read_still_publishes
@@ -1469,7 +2429,13 @@ test_unchanged_home_collects_once_per_idle_interval
 test_jittered_idle_gaps_stay_within_the_interval
 test_a_relevant_change_collects_without_waiting_for_idle
 test_a_relevant_change_collects_without_waiting_for_idle 0.2
+test_a_change_under_load_waits_for_the_throttled_idle_due
+test_rearmed_ticker_anchors_due_to_last_publication
+test_busy_heartbeat_launch_retries_at_next_poll
+test_failed_heartbeat_publications_keep_retry_interval
 test_status_change_collects_before_grace_without_a_wake
+test_changes_inside_the_min_gap_coalesce
+test_min_gap_holds_across_watcher_generations
 test_fractional_open_work_poll_wait
 test_fractional_checkpoint_poll_wait
 test_derived_context_sits_beside_the_footer
@@ -1478,5 +2444,9 @@ test_derived_context_is_unknown_under_directory_overrides
 
 
 test_weekly_allowance_reports_model_allowance_left
+test_heartbeat_no_mistakes_snapshot_reuse_and_fallbacks
+test_term_cancels_overlapped_quota_without_orphaning
+test_colon_sgr_pane_footer_and_transcript_metrics_windows
+test_multi_task_batch_preload_and_meta_fallback
 
 printf 'ok - heartbeat tests passed\n'

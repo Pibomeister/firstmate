@@ -44,13 +44,23 @@
 # The launch prompt names the handoff by path and never includes its text.
 # bin/fm-handoff-lib.sh owns the warning when that document is longer than 60 lines.
 # Each claim records the predecessor's own endpoint from state/.lock-session.
-# After a committed verified transfer, the successor's fm-handoff-ack.sh runs
-# bin/fm-handoff-close.sh, which closes only that endpoint once it proves the
-# endpoint still hosts this predecessor; its header owns the proof and the one
-# event it records. This launcher never signals the predecessor itself. A
-# failed, expired, or unresolved handoff closes nothing: the predecessor and,
-# on Orca, failed attempts' panes stay for diagnosis. A failed attempt's nonce
-# expires and cannot take ownership.
+# The predecessor exits itself: once this launcher has recorded a committed
+# verified transfer in state/.handoff-successor and released its locks, it
+# starts bin/fm-handoff-close.sh in its own session, hangup ignored,
+# and exits 0, also when a signal arrives after that record; a predecessor
+# already dead, as after a stale takeover, starts none. That close ends this
+# predecessor's session by closing only its recorded endpoint, once it proves
+# the endpoint still hosts this predecessor;
+# its header owns the proof and the one event it records. The successor never
+# closes or signals the predecessor. A failed, expired, or unresolved handoff
+# starts no predecessor close. On Orca, once the launcher holds .lock.acquire
+# and confirms state/.lock still belongs to this predecessor, it closes only
+# the specific unacknowledged successor terminal handle returned by this
+# attempt's launch (never the predecessor's terminal, never an unresolved or
+# transferred handle). If closing a spawned handle fails, cleanup still finishes
+# normally and records the uncleaned handle(s) in state/.handoff-cleanup-failed
+# so bin/fm-handoff-trigger.sh surfaces them before letting the primary idle.
+# A failed attempt's nonce expires and cannot take ownership.
 # Every unfinished exit after handoff_started emits one handoff_failed event,
 # unless the lock already moved to a successor with a valid ack: that exit
 # records completion instead. Completion and failure are decided only while
@@ -286,6 +296,9 @@ FAILED_RECORD_CLEARED=0
 HANDOFF_COMPLETE=0
 HANDOFF_FAIL_REQUESTED=0
 HANDOFF_FAILURE_REASON=error
+ATTEMPT_SPAWNED_HANDLE=
+FAILED_CLEANUP_HANDLES=
+FAILED_CLEANUP_REASON=
 attempt=0
 # A signal may arrive inside a call whose stdout is redirected to the backend
 # receipt. Keep the event stream on its original descriptor, out of that receipt.
@@ -311,6 +324,34 @@ cleanup() {
     && transfer_committed && record_completion; then
     rc=0
   fi
+  # A recorded completion is a success even when a signal ended this launch
+  # after the record, so the self-exit below still starts.
+  [ "$HANDOFF_COMPLETE" != 1 ] || rc=0
+  if [ "$CLAIM_HELD" = 1 ] && [ -n "$NONCE" ] \
+    && [ "$(jq -r '.nonce // ""' "$STATE/.handoff-pending" 2>/dev/null)" = "$NONCE" ]; then
+    rm -f "$STATE/.handoff-pending"
+  fi
+  if [ "$HANDOFF_COMPLETE" -eq 0 ] && [ -n "$ATTEMPT_SPAWNED_HANDLE" ]; then
+    cleanup_failed_successor "$ATTEMPT_SPAWNED_HANDLE" || true
+    ATTEMPT_SPAWNED_HANDLE=
+  fi
+  if [ "$HANDOFF_COMPLETE" -eq 0 ] && [ -n "$FAILED_CLEANUP_HANDLES" ]; then
+    local cf_nonce=${NONCE:-none} cf_reason=${FAILED_CLEANUP_REASON:-close_failed} cf_tmp
+    case "$cf_nonce" in ''|*[!a-f0-9]*) cf_nonce=none ;; esac
+    case "$cf_reason" in ''|*[!A-Za-z0-9_.:-]*) cf_reason=close_failed ;; esac
+    cf_tmp=$(mktemp "$STATE/.handoff-cleanup-failed.XXXXXX") || cf_tmp=
+    if [ -n "$cf_tmp" ] \
+      && printf 'at=%s pid=%s nonce=%s backend=%s handles=%s reason=%s\n' \
+        "$(date +%s)" "$PRED_PID" "$cf_nonce" "$BACKEND" "$FAILED_CLEANUP_HANDLES" "$cf_reason" > "$cf_tmp" \
+      && mv -f "$cf_tmp" "$STATE/.handoff-cleanup-failed"; then
+      :
+    else
+      [ -z "$cf_tmp" ] || rm -f "$cf_tmp"
+      printf 'error: cannot record uncleaned successor handles in state/.handoff-cleanup-failed\n' >&2
+    fi
+  else
+    rm -f "$STATE/.handoff-cleanup-failed"
+  fi
   if [ "$HANDOFF_COMPLETE" -eq 0 ] \
     && { [ "$HANDOFF_STARTED" -eq 1 ] || [ "$HANDOFF_FAIL_REQUESTED" -eq 1 ]; }; then
     fm_handoff_event handoff_failed "$NONCE" "$attempt" "$PRED_PID" none "$HANDOFF_FAILURE_REASON" >&9
@@ -322,13 +363,23 @@ cleanup() {
     fm_handoff_record_launch_failed "$PRED_PID" "$NONCE" "${attempt:-0}" "$HANDOFF_FAILURE_REASON" \
       || printf 'error: cannot record the failed launch in state/.handoff-launch-failed\n' >&2
   fi
-  if [ "$CLAIM_HELD" = 1 ] && [ -n "$NONCE" ] \
-    && [ "$(jq -r '.nonce // ""' "$STATE/.handoff-pending" 2>/dev/null)" = "$NONCE" ]; then
-    rm -f "$STATE/.handoff-pending"
-  fi
   if [ "$CLAIM_HELD" = 1 ]; then fm_lock_release "$STATE/.lock.acquire"; fi
   fm_lock_release "$STATE/.handoff-launch.lock"
   exec 9>&-
+  # The predecessor's self-exit, only after a recorded committed transfer from
+  # this still-live predecessor; a stale takeover of a dead one ends nothing.
+  if [ "$HANDOFF_COMPLETE" = 1 ] && [ "$rc" = 0 ] && fm_harness_pid_alive "$PRED_PID" \
+    && [ "$(fm_session_process_start "$PRED_PID" 2>/dev/null)" = "$PRED_START" ]; then
+    # In its own session, so neither this terminal's hangup, which the close
+    # itself delivers, nor a reap of this process group can reach it.
+    local close_cmd=(bash "$SCRIPT_DIR/fm-handoff-close.sh" "$NONCE")
+    if command -v perl >/dev/null 2>&1; then
+      close_cmd=(perl -MPOSIX=setsid -e 'setsid(); exec @ARGV or exit 127' "${close_cmd[@]}")
+    fi
+    (trap - INT TERM; trap '' HUP
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" exec "${close_cmd[@]}" \
+        </dev/null >/dev/null 2>&1) &
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
@@ -336,7 +387,7 @@ trap 'HANDOFF_FAILURE_REASON=interrupted; exit 1' HUP INT TERM
 # Mark the record cleared before removing it, so a signal during the removal
 # still leaves this launch's own failure record for the surviving session.
 FAILED_RECORD_CLEARED=1
-rm -f "$STATE/.handoff-successor" "$STATE/.handoff-launch-failed"
+rm -f "$STATE/.handoff-successor" "$STATE/.handoff-launch-failed" "$STATE/.handoff-cleanup-failed"
 DEADLINE=$(( $(date +%s) + TIMEOUT ))
 MONO_DEADLINE=$((SECONDS + TIMEOUT))
 
@@ -373,7 +424,7 @@ record_completion() {
   fm_failover_log "event=successor_ready pid=$(cat "$STATE/.lock") $SUCC_RECORD" || true
 }
 
-# The predecessor's own endpoint, for bin/fm-handoff-close.sh after a committed
+# The predecessor's own endpoint, for its self-exit after a committed
 # transfer. Read under the claim lock from the sidecar fm-lock.sh wrote for
 # this exact instance in this home; anything less concrete records none.
 predecessor_endpoint() {
@@ -390,6 +441,142 @@ predecessor_endpoint() {
   PRED_BACKEND=$backend PRED_TERMINAL=$terminal
 }
 
+# 0 when <pid> is <root> or descends from it.
+pred_descends_from() { # <pid> <root>
+  local p=$1 i=0
+  while [ "$i" -lt 64 ]; do
+    [ "$p" = "$2" ] && return 0
+    case "$p" in ''|0|1|*[!0-9]*) return 1 ;; esac
+    p=$(fm_ps_ppid "$p") || return 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+record_failed_cleanup_handle() { # <handle> <reason>
+  local h=$1 reason=${2:-close_failed}
+  case ",$FAILED_CLEANUP_HANDLES," in
+    *",$h,"*) ;;
+    *) FAILED_CLEANUP_HANDLES="${FAILED_CLEANUP_HANDLES:+$FAILED_CLEANUP_HANDLES,}$h" ;;
+  esac
+  FAILED_CLEANUP_REASON=$reason
+}
+
+# Close only the specific unacknowledged Orca terminal handle created by THIS
+# attempt, only while holding .lock.acquire with state/.lock still on PRED_PID.
+# Fails closed: requires Orca terminal show + diagnostics memory to confirm the
+# handle belongs to this local worktree and does not host PRED_PID or this
+# launcher before closing. Degrades gracefully on verify or close failure.
+cleanup_failed_successor() { # <handle>
+  local handle=$1 lock_terminal='' self_handle show_rc show_out show_state wtpath host pty wt_phys home_phys mem_rc mem_out mem_pids root_pid close_rc close_out
+  [ "$BACKEND" = orca ] || return 0
+  case "$handle" in
+    ''|-*|none|unknown|*[!A-Za-z0-9_.:%-]*) return 0 ;;
+  esac
+  if [ "$HANDOFF_COMPLETE" -ne 0 ] || [ "$CLAIM_HELD" != 1 ] \
+    || [ "$(cat "$STATE/.lock" 2>/dev/null)" != "$PRED_PID" ]; then
+    return 0
+  fi
+  if [ -f "$STATE/.lock-session" ] && [ ! -L "$STATE/.lock-session" ]; then
+    lock_terminal=$(sed -n 's/^terminal=//p' "$STATE/.lock-session" 2>/dev/null)
+  fi
+  self_handle=$(fm_handoff_endpoint_handle 2>/dev/null) || self_handle=
+  if { [ -n "${PRED_TERMINAL:-}" ] && [ "$handle" = "$PRED_TERMINAL" ]; } \
+    || { [ -n "$lock_terminal" ] && [ "$handle" = "$lock_terminal" ]; } \
+    || { [ -n "${ORCA_TERMINAL_HANDLE:-}" ] && [ "$handle" = "$ORCA_TERMINAL_HANDLE" ]; } \
+    || { [ -n "$self_handle" ] && [ "$handle" = "$self_handle" ]; }; then
+    printf 'warning: refusing to close failed successor handle %s because it matches the lock owner terminal\n' "$handle" >&2
+    return 0
+  fi
+  show_rc=0
+  show_out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 3 "${BACKEND_EXEC[@]}" orca terminal show --terminal "$handle" --json 2>/dev/null) || show_rc=$?
+  if [ -n "$show_out" ] \
+    && printf '%s' "$show_out" | jq -e '.ok == false and ((.error.code // "") == "terminal_handle_stale" or (.error.code // "") == "selector_not_found")' >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "$show_rc" -ne 0 ] || [ -z "$show_out" ]; then
+    record_failed_cleanup_handle "$handle" verify_failed
+    printf 'warning: cannot verify unacknowledged successor terminal %s before close (show_rc=%s); leaving it open for manual close\n' "$handle" "$show_rc" >&2
+    return 1
+  fi
+  show_state=$(printf '%s' "$show_out" | jq -er --arg h "$handle" '
+    select(.ok != false) | (.result.terminal // .terminal // .) |
+    select(type == "object") |
+    if .handle != $h then "mismatch"
+    elif .connected == false and .writable == false then "closed"
+    else "open" end' 2>/dev/null) || show_state=
+  case "$show_state" in
+    closed) return 0 ;;
+    mismatch)
+      printf 'warning: refusing to close failed successor handle %s because Orca terminal show returned a different handle\n' "$handle" >&2
+      return 0
+      ;;
+    open) ;;
+    *)
+      record_failed_cleanup_handle "$handle" verify_failed
+      printf 'warning: cannot verify unacknowledged successor terminal %s state before close; leaving it open for manual close\n' "$handle" >&2
+      return 1
+      ;;
+  esac
+  wtpath=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .worktreePath // ""' 2>/dev/null) || wtpath=
+  host=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .executionHostId // ""' 2>/dev/null) || host=
+  pty=$(printf '%s' "$show_out" | jq -r '(.result.terminal // .terminal // .) | .ptyId // ""' 2>/dev/null) || pty=
+  if [ -n "$host" ] && [ "$host" != local ]; then
+    printf 'warning: refusing to close failed successor handle %s because it is on a non-local execution host (%s)\n' "$handle" "$host" >&2
+    return 0
+  fi
+  wt_phys=''
+  home_phys=''
+  if [ -n "$wtpath" ]; then
+    wt_phys=$(CDPATH='' cd -P -- "$wtpath" 2>/dev/null && pwd -P) || wt_phys=
+  fi
+  home_phys=$(CDPATH='' cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || home_phys=
+  if [ -z "$wt_phys" ] || [ -z "$home_phys" ]; then
+    record_failed_cleanup_handle "$handle" verify_failed
+    printf 'warning: cannot verify worktree for unacknowledged successor terminal %s before close; leaving it open for manual close\n' "$handle" >&2
+    return 1
+  fi
+  if [ "$wt_phys" != "$home_phys" ]; then
+    printf 'warning: refusing to close failed successor handle %s because it belongs to another worktree\n' "$handle" >&2
+    return 0
+  fi
+  if [ -z "$pty" ]; then
+    record_failed_cleanup_handle "$handle" verify_failed
+    printf 'warning: cannot verify pty session for unacknowledged successor terminal %s before close; leaving it open for manual close\n' "$handle" >&2
+    return 1
+  fi
+  mem_rc=0
+  mem_out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 3 "${BACKEND_EXEC[@]}" orca diagnostics memory --json 2>/dev/null) || mem_rc=$?
+  if [ "$mem_rc" -ne 0 ] || [ -z "$mem_out" ] \
+    || ! printf '%s' "$mem_out" | jq -e 'type == "object" and .ok != false' >/dev/null 2>&1; then
+    record_failed_cleanup_handle "$handle" verify_failed
+    printf 'warning: cannot verify process ownership for unacknowledged successor terminal %s before close (mem_rc=%s); leaving it open for manual close\n' "$handle" "$mem_rc" >&2
+    return 1
+  fi
+  mem_pids=$(printf '%s' "$mem_out" | jq -r --arg pty "$pty" '
+    [(.result.worktrees // [])[]?.sessions[]? | select(.sessionId == $pty) | .pid | select(type == "number")] | .[]' 2>/dev/null) || mem_pids=
+  for root_pid in $mem_pids; do
+    case "$root_pid" in ''|0|1|*[!0-9]*) continue ;; esac
+    if pred_descends_from "$PRED_PID" "$root_pid" || pred_descends_from "$$" "$root_pid"; then
+      printf 'warning: refusing to close failed successor handle %s because it hosts the lock owner process\n' "$handle" >&2
+      return 0
+    fi
+  done
+  close_rc=0
+  close_out=$(fm_orca_cli_mutation fm_run_timed 5 "${BACKEND_EXEC[@]}" orca terminal close --terminal "$handle" --json 2>/dev/null) || close_rc=$?
+  if [ -n "$close_out" ] && printf '%s' "$close_out" | jq -e '.ok == false and ((.error.code // "") == "terminal_handle_stale" or (.error.code // "") == "selector_not_found")' >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "$close_rc" -eq 0 ]; then
+    if [ -z "$close_out" ] || printf '%s' "$close_out" | jq -e 'type == "object" and .ok != false' >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  record_failed_cleanup_handle "$handle" close_failed
+  printf 'warning: failed to close unacknowledged successor terminal %s (rc=%s); close it manually so it does not stall read-only against this session lock\n' "$handle" "$close_rc" >&2
+  return 1
+}
+
 # The successor's argv for this attempt's prompt; launch data stays argv.
 successor_argv() {
   case "$SUCC_HARNESS" in
@@ -400,6 +587,7 @@ successor_argv() {
 }
 
 for attempt in 1 2; do
+  ATTEMPT_SPAWNED_HANDLE=
   if ! take_claim; then
     fail_handoff claim_busy
   fi
@@ -417,14 +605,18 @@ for attempt in 1 2; do
   [ "$CLAIM_DEADLINE" -le "$DEADLINE" ] || CLAIM_DEADLINE=$DEADLINE
   tmp=$(mktemp "$STATE/.handoff-pending.XXXXXX")
   jq -n --arg nonce "$NONCE" --arg doc "$HANDOFF" --arg sha "$SHA256" \
+    --arg backend "$BACKEND" --arg harness "$SUCC_HARNESS" \
     --arg start "$PRED_START" --argjson pid "$PRED_PID" --argjson deadline "$CLAIM_DEADLINE" --arg successor "$SUCC_RECORD" \
     --arg pbackend "$PRED_BACKEND" --arg pterminal "$PRED_TERMINAL" \
     '{version:1,nonce:$nonce,handoff:$doc,sha256:$sha,predecessor_pid:$pid,predecessor_start:$start,deadline:$deadline,successor:$successor,
+      successor_backend:$backend,successor_harness:$harness,
       predecessor_backend:($pbackend | if . == "" then null else . end),
       predecessor_terminal:($pterminal | if . == "" then null else . end)}' > "$tmp"
   mv "$tmp" "$STATE/.handoff-pending"
-  fm_lock_release "$STATE/.lock.acquire"
-  CLAIM_HELD=0
+  if [ "$BACKEND:$SUCC_HARNESS" != orca:codex ]; then
+    fm_lock_release "$STATE/.lock.acquire"
+    CLAIM_HELD=0
+  fi
   event=handoff_started
   [ "$attempt" = 1 ] || event=handoff_retry
   printf -v ACK_CMD 'FM_HOME=%q bash %q %q %q' "$FM_HOME" "$SCRIPT_DIR/fm-handoff-ack.sh" "$NONCE" "$SHA256"
@@ -436,8 +628,31 @@ for attempt in 1 2; do
       orca)
         HANDOFF_STARTED=1
         fm_handoff_event "$event" "$NONCE" "$attempt" "$PRED_PID" "$(fm_handoff_endpoint_handle || true)" awaiting_ack
+        launch_rc=0
+        : > "$STATE/.handoff-launch-result"
         fm_orca_cli_mutation fm_run_timed "$remaining" "${BACKEND_EXEC[@]}" orca agent launch --agent "$SUCC_HARNESS" --worktree "path:$FM_HOME" \
-          --surface terminal ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} --prompt "$PROMPT" --json > "$STATE/.handoff-launch-result" 2>&1 || true
+          --surface terminal ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} --prompt "$PROMPT" --json > "$STATE/.handoff-launch-result" 2>&1 || launch_rc=$?
+        ATTEMPT_SPAWNED_HANDLE=$(jq -er 'select(.ok != false) | (.result.launch // .result // .).outcome |
+          select(.kind == "terminal") | (.handle // .terminal.handle) |
+          select(type == "string" and test("^[A-Za-z0-9_.:%][A-Za-z0-9_.:%-]*$"))' "$STATE/.handoff-launch-result" 2>/dev/null) || ATTEMPT_SPAWNED_HANDLE=
+        if [ "$SUCC_HARNESS" = codex ]; then
+          [ "$launch_rc" -eq 0 ] || fail_handoff launch_failed
+          terminal=$ATTEMPT_SPAWNED_HANDLE
+          [ -n "$terminal" ] || fail_handoff invalid_launch
+          fm_backend_source orca || fail_handoff invalid_launch
+          endpoint=$(fm_backend_orca_handoff_terminal "$terminal" "$FM_HOME") || fail_handoff invalid_launch
+          tmp=$(mktemp "$STATE/.handoff-pending.XXXXXX")
+          if jq --arg nonce "$NONCE" --argjson endpoint "$endpoint" \
+            'if .nonce == $nonce then .successor_endpoint=$endpoint else error("stale nonce") end' \
+            "$STATE/.handoff-pending" > "$tmp" \
+            && mv "$tmp" "$STATE/.handoff-pending"; then
+            :
+          else
+            fail_handoff invalid_launch
+          fi
+          fm_lock_release "$STATE/.lock.acquire"
+          CLAIM_HELD=0
+        fi
         ;;
       tmux)
         SESS=
@@ -484,6 +699,10 @@ for attempt in 1 2; do
     fail_handoff ownership_changed
   fi
   rm -f "$STATE/.handoff-pending"
+  if [ -n "$ATTEMPT_SPAWNED_HANDLE" ]; then
+    cleanup_failed_successor "$ATTEMPT_SPAWNED_HANDLE" || true
+    ATTEMPT_SPAWNED_HANDLE=
+  fi
   fm_lock_release "$STATE/.lock.acquire"
   CLAIM_HELD=0
 done

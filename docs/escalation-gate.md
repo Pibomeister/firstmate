@@ -49,7 +49,7 @@ Quiet hours never hold or delay a wake.
 No consumer handles an `incident` wake yet.
 The away-mode daemon loop skips a row of that kind, and its acknowledgement consumes it.
 The supervisor contract names no handling for it.
-Nothing calls the gate yet.
+The watchdog reports health-verdict transitions without `--wake` when `config/watchdog` `health-verdict=on`.
 No producer may call the gate with `--wake` until that handling lands, so that handling comes before any existing sender is routed through the gate.
 
 ## Delivery
@@ -61,7 +61,7 @@ A send that fails or finds no channel is reported on the result line, and the le
 ## Not built yet
 
 This gate holds no quiet-hours window, withholds no secret text, retries no send and keeps no durable send record.
-It builds no digest, and no existing sender routes through it yet.
+It builds no digest.
 Those belong to later work on the same PRD.
 
 ## Verification

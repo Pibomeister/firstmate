@@ -378,6 +378,325 @@ test_other_checkout_inventory_unreadable_is_reported() {
   pass "unreadable other-checkout inventory is reported"
 }
 
+init_pass_snapshot_sqlite() {  # <db-path> <repo-path> <ci-run-id> <gate-run-id> <ci-log-path>
+  python3 - "$1" "$2" "$3" "$4" "$5" <<'PY'
+import json, sqlite3, sys
+db_path, repo_path, ci_id, gate_id, ci_log = sys.argv[1:]
+findings = json.dumps({
+    "summary": "Review approval required",
+    "findings": [
+        {"id": "f1", "severity": "warning", "file": "bin/app.sh", "action": "ask-user", "description": "confirm rollout"}
+    ],
+})
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-casco', ?, 'git@example:casco.git')", (repo_path,))
+    db.executemany(
+        "INSERT INTO runs VALUES (?, 'repo-casco', ?, ?, ?, ?, '', '', ?, ?, '')",
+        [
+            (ci_id, "feat/snap-ci-ready", "running", "abc1234", "https://github.com/example/casco/pull/501", 0, 1793746920),
+            (gate_id, "feat/snap-gated", "running", "def5678", "", 1793746920, 1793746910),
+            ("01M6HTBRJ0HANDEDOFF0000001", "feat/snap-handed", "handed_off", "fed4321", "https://github.com/example/casco/pull/500", 0, 1793746900),
+        ],
+    )
+    db.executemany(
+        "INSERT INTO step_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '')",
+        [
+            (ci_id, "review", 1, "completed", 10, "", "", 1793746920, "done"),
+            (ci_id, "pr", 2, "completed", 10, "", "", 1793746920, "done"),
+            (ci_id, "ci", 3, "running", 10, "", ci_log, 1793746920, "monitoring"),
+            (gate_id, "review", 1, "awaiting_approval", 10, findings, "", 1793746910, "waiting"),
+            ("01M6HTBRJ0HANDEDOFF0000001", "pr", 1, "completed", 10, "", "", 1793746900, "done"),
+        ],
+    )
+    db.commit()
+PY
+}
+
+test_pass_snapshot_fast_path_serves_ready_and_gated_runs() {
+  local home=$TMP_ROOT/pass-snap-home nm=$TMP_ROOT/pass-snap-nm snap out json
+  local ci_id=01M6HTBRJ0SNAPCIREADY00001 gate_id=01M6HTBRJ0SNAPGATED0000001
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+  mkdir -p "$home/data" "$home/state" "$home/projects/casco" "$nm/logs/$ci_id"
+  printf '# Projects\n\n- casco [no-mistakes] - Casco platform (added 2026-11-04)\n' > "$home/data/projects.md"
+  printf 'CI checks passed\n' > "$nm/logs/$ci_id/ci.log"
+  init_pass_snapshot_sqlite "$nm/state.sqlite" "$home/projects/casco" "$ci_id" "$gate_id" "$nm/logs/$ci_id/ci.log"
+  snap="$home/state/.nm-status-snapshot.json"
+  : > "$FAKE_NM_CALLS"
+
+  out=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  assert_contains "$out" "ready-pr: repo=casco branch=feat/snap-ci-ready pr=https://github.com/example/casco/pull/501 head=abc1234" \
+    "pass snapshot fast path did not report ci-ready run"
+  assert_contains "$out" "kind=ci-ready gate=- checks=green run=$ci_id" \
+    "pass snapshot fast path did not read ci.log green checks"
+  assert_contains "$out" "ready-pr: repo=casco branch=feat/snap-gated pr=- head=def5678" \
+    "pass snapshot fast path did not report parked gate run"
+  assert_contains "$out" "kind=gate gate=review checks=- run=$gate_id" \
+    "pass snapshot fast path did not render parked gate detail"
+  assert_not_contains "$out" "feat/snap-handed" "handed_off run was listed as live ready-pr"
+  assert_not_contains "$out" "ready-pr-unreadable" "pass snapshot fast path reported unreadable repo"
+  [ ! -s "$FAKE_NM_CALLS" ] || fail "pass snapshot fast path unexpectedly invoked no-mistakes CLI: $(cat "$FAKE_NM_CALLS")"
+  [ -f "$snap" ] || fail "pass snapshot fast path did not populate snapshot cache"
+
+  # Second pass reuses the warm snapshot cache with zero CLI calls as well.
+  json=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --json)
+  printf '%s' "$json" | jq -e '(.runs | length) == 2 and (.unreadable | length) == 0' >/dev/null \
+    || fail "warm pass snapshot JSON did not match expected runs: $json"
+  [ ! -s "$FAKE_NM_CALLS" ] || fail "warm pass snapshot invoked no-mistakes CLI: $(cat "$FAKE_NM_CALLS")"
+  pass "pass-scoped SQLite snapshot serves axi, axi status --run, and ci logs with zero CLI calls"
+}
+
+test_pass_snapshot_fast_path_fails_closed_to_cli() {
+  local home=$TMP_ROOT/pass-snap-fallback nm=$TMP_ROOT/pass-snap-fallback-nm snap out
+  local ci_id=01M6HTBRJ0SNAPCIREADY00001 gate_id=01M6HTBRJ0SNAPGATED0000001
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+  mkdir -p "$home/data" "$home/state" "$home/projects/casco" "$nm/logs/$ci_id" "$nm/not-a-file"
+  printf '# Projects\n\n- casco [no-mistakes] - Casco platform (added 2026-11-04)\n' > "$home/data/projects.md"
+  init_pass_snapshot_sqlite "$nm/state.sqlite" "$home/projects/casco" "$ci_id" "$gate_id" ""
+  snap="$home/state/.nm-status-snapshot.json"
+
+  # (a) Missing ci.log falls back to CLI for axi logs while axi and axi status --run stay served from snapshot.
+  : > "$FAKE_NM_CALLS"
+  out=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  assert_contains "$out" "kind=ci-ready gate=- checks=green run=$ci_id" \
+    "missing ci.log fallback to CLI did not resolve green checks"
+  grep -Fqx "casco|axi logs --step ci --run $ci_id --full" "$FAKE_NM_CALLS" \
+    || fail "missing ci.log did not fall back to CLI: $(cat "$FAKE_NM_CALLS")"
+  ! grep -Fqx 'casco|axi' "$FAKE_NM_CALLS" || fail "missing ci.log should not invalidate axi overview snapshot: $(cat "$FAKE_NM_CALLS")"
+
+  # (b) Existing but unreadable primary step_results.log_path (directory) fails closed to CLI even if default ci.log exists.
+  printf 'CI checks passed\n' > "$nm/logs/$ci_id/ci.log"
+  rm -f "$snap"
+  python3 - "$nm/state.sqlite" "$ci_id" "$nm/not-a-file" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE step_results SET log_path = ? WHERE run_id = ? AND step_name = 'ci'", (sys.argv[3], sys.argv[2]))
+    db.commit()
+PY
+  : > "$FAKE_NM_CALLS"
+  out=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  grep -Fqx "casco|axi logs --step ci --run $ci_id --full" "$FAKE_NM_CALLS" \
+    || fail "unreadable primary log_path fell through to default ci.log instead of failing closed to CLI: $(cat "$FAKE_NM_CALLS")"
+
+  # (c) Cached snapshot with missing steps on target run fails closed to CLI for status-run and ci-log.
+  python3 - "$snap" "$ci_id" <<'PY'
+import json, sys
+snap_path, ci_id = sys.argv[1:]
+with open(snap_path, "r", encoding="utf-8") as fh:
+    snap = json.load(fh)
+for entry in snap["repo_snapshots"].values():
+    for r in entry["runs"]:
+        if r["id"] == ci_id:
+            r.pop("steps", None)
+with open(snap_path, "w", encoding="utf-8") as fh:
+    json.dump(snap, fh)
+PY
+  : > "$FAKE_NM_CALLS"
+  out=$(bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    NM_HOME="$2" FM_NM_PASS_SNAPSHOT_FILE="$3" FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_run_checked "$4" 5 axi status --run "$5"
+  ' _ "$ROOT" "$nm" "$snap" "$home/projects/casco" "$ci_id")
+  grep -Fqx "casco|axi status --run $ci_id" "$FAKE_NM_CALLS" \
+    || fail "missing steps in cached snapshot did not fall back to CLI: $(cat "$FAKE_NM_CALLS")"
+
+  # (d) Tampered cached snapshot containing an unknown status row on another branch fails closed to CLI.
+  python3 - "$snap" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    snap = json.load(fh)
+for entry in snap["repo_snapshots"].values():
+    entry["runs"].append({
+        "id": "01M6HTBRJ0UNKNOWNROW000001",
+        "branch": "feat/bad-status",
+        "status": "future_unknown_status",
+        "head_sha": "1111111",
+        "pr_url": "",
+    })
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump(snap, fh)
+PY
+  : > "$FAKE_NM_CALLS"
+  out=$(bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    NM_HOME="$2" FM_NM_PASS_SNAPSHOT_FILE="$3" FM_NM_SNAPSHOT_TTL=60 \
+      fm_nm_run_checked "$4" 5 axi status --run "$5"
+  ' _ "$ROOT" "$nm" "$snap" "$home/projects/casco" "$gate_id")
+  grep -Fqx "casco|axi status --run $gate_id" "$FAKE_NM_CALLS" \
+    || fail "unknown status row in cached snapshot was not rejected before serving status --run: $(cat "$FAKE_NM_CALLS")"
+
+  # (e) Unknown status row in SQLite is never written to snapshot and falls back to CLI.
+  rm -f "$snap"
+  python3 - "$nm/state.sqlite" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute(
+        "INSERT INTO runs VALUES ('01M6HTBRJ0DBUNKNOWN0000001', 'repo-casco', 'feat/bad', 'future_unknown_status', '2222222', '', '', '', 0, 1793746999, '')"
+    )
+    db.commit()
+PY
+  : > "$FAKE_NM_CALLS"
+  out=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  [ ! -f "$snap" ] || fail "unknown status in SQLite was persisted to snapshot file"
+  grep -Fqx 'casco|axi' "$FAKE_NM_CALLS" || fail "unknown status in SQLite did not fall back to CLI axi overview: $(cat "$FAKE_NM_CALLS")"
+
+  # (f) Expired TTL refreshes from SQLite (never serves stale data), and FM_CREW_STATE_NO_SNAPSHOT=1 bypasses snapshot completely.
+  python3 - "$nm/state.sqlite" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("DELETE FROM runs WHERE id = '01M6HTBRJ0DBUNKNOWN0000001'")
+    db.execute("UPDATE step_results SET log_path = '' WHERE step_name = 'ci'")
+    db.commit()
+PY
+  : > "$FAKE_NM_CALLS"
+  out=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NO_SNAPSHOT=1 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  grep -Fqx 'casco|axi' "$FAKE_NM_CALLS" || fail "FM_CREW_STATE_NO_SNAPSHOT=1 did not bypass pass snapshot fast path: $(cat "$FAKE_NM_CALLS")"
+  assert_contains "$out" "branch=feat/orphan-ready" "FM_CREW_STATE_NO_SNAPSHOT=1 did not use CLI output"
+
+  # (g) Expired cached entry refreshes from SQLite cleanly without serving stale data.
+  : > "$FAKE_NM_CALLS"
+  NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact >/dev/null
+  [ -f "$snap" ] || fail "fresh pass did not write snapshot"
+  python3 - "$snap" "$nm/state.sqlite" "$gate_id" <<'PY'
+import json, sqlite3, sys, time
+snap_path, db_path, gate_id = sys.argv[1:]
+with open(snap_path, "r", encoding="utf-8") as fh:
+    snap = json.load(fh)
+snap["repos_captured_at"] = time.time() - 3600
+for entry in snap["repo_snapshots"].values():
+    entry["captured_at"] = time.time() - 3600
+with open(snap_path, "w", encoding="utf-8") as fh:
+    json.dump(snap, fh)
+with sqlite3.connect(db_path) as db:
+    db.execute("UPDATE runs SET status = 'completed', awaiting_agent_since = 0 WHERE id = ?", (gate_id,))
+    db.execute("UPDATE step_results SET status = 'completed', findings_json = '' WHERE run_id = ?", (gate_id,))
+    db.commit()
+PY
+  : > "$FAKE_NM_CALLS"
+  out=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=5 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  assert_not_contains "$out" "run=$gate_id" "expired pass snapshot served stale gated run instead of refreshing"
+  [ ! -s "$FAKE_NM_CALLS" ] || fail "expired pass snapshot refresh unexpectedly invoked CLI: $(cat "$FAKE_NM_CALLS")"
+
+  pass "pass-scoped SQLite snapshot fails closed to CLI on missing/unreadable ci.log, missing steps, bad status, and bypass"
+}
+
+test_pass_snapshot_sibling_checkout_preload_and_fallback() {
+  local home=$TMP_ROOT/pass-snap-sib nm=$TMP_ROOT/pass-snap-sib-nm sib=$TMP_ROOT/pass-snap-sib-checkout snap out
+  local main_id=01M6HTBRJ0SIBMAIN000000001 sib_id=01M6HTBRJ0SIBOTHER00000001
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found"; return; }
+  mkdir -p "$home/data" "$home/state" "$home/projects/casco" "$sib" \
+    "$nm/logs/$main_id" "$nm/logs/$sib_id"
+  printf '# Projects\n\n- casco [no-mistakes] - Casco platform (added 2026-11-04)\n' > "$home/data/projects.md"
+  printf 'CI checks passed\n' > "$nm/logs/$main_id/ci.log"
+  printf 'CI checks passed\n' > "$nm/logs/$sib_id/ci.log"
+  python3 - "$nm/state.sqlite" "$home/projects/casco" "$sib" "$main_id" "$sib_id" <<'PY'
+import sqlite3, sys
+db_path, main_path, sib_path, main_id, sib_id = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute("PRAGMA user_version = 0")
+    db.execute("CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT)")
+    db.execute(
+        "CREATE TABLE runs ("
+        "id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, status TEXT, head_sha TEXT, "
+        "pr_url TEXT, gates_json TEXT, error TEXT, awaiting_agent_since INTEGER, "
+        "created_at INTEGER, worktree_dir TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE step_results ("
+        "run_id TEXT, step_name TEXT, step_order INTEGER, status TEXT, duration_ms INTEGER, "
+        "findings_json TEXT, log_path TEXT, last_activity_at INTEGER, last_activity TEXT, "
+        "override_reason TEXT, skip_reason TEXT)"
+    )
+    db.execute("INSERT INTO repos VALUES ('repo-main', ?, 'https://github.com/o/casco.git')", (main_path,))
+    db.execute("INSERT INTO repos VALUES ('repo-sib', ?, 'https://github.com/o/casco.git')", (sib_path,))
+    db.execute(
+        "INSERT INTO runs VALUES (?, 'repo-main', 'feat/main-ready', 'running', 'aaaaaaa', 'https://github.com/o/casco/pull/101', '', '', 0, 1793746900, '')",
+        (main_id,),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES (?, 'ci', 1, 'running', 100, '', '', 1793746900, 'monitoring', '', '')",
+        (main_id,),
+    )
+    db.execute(
+        "INSERT INTO runs VALUES (?, 'repo-sib', 'feat/sib-ready', 'running', 'bbbbbbb', 'https://github.com/o/casco/pull/102', '', '', 0, 1793746910, '')",
+        (sib_id,),
+    )
+    db.execute(
+        "INSERT INTO step_results VALUES (?, 'ci', 1, 'running', 100, '', '', 1793746910, 'monitoring', '', '')",
+        (sib_id,),
+    )
+    db.commit()
+PY
+  snap="$home/state/.nm-status-snapshot.json"
+  : > "$FAKE_NM_CALLS"
+  out=$(NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact)
+  assert_contains "$out" "branch=feat/main-ready pr=https://github.com/o/casco/pull/101" \
+    "sibling preload test missed main clone run"
+  assert_contains "$out" "branch=feat/sib-ready pr=https://github.com/o/casco/pull/102" \
+    "sibling preload test missed sibling checkout run"
+  [ ! -s "$FAKE_NM_CALLS" ] || fail "sibling checkout pass-snapshot preload invoked CLI: $(cat "$FAKE_NM_CALLS")"
+
+  # Missing sibling ci.log fails closed to CLI for that ci log only.
+  rm -f "$nm/logs/$sib_id/ci.log"
+  : > "$FAKE_NM_CALLS"
+  NM_HOME="$nm" FM_NM_PASS_SNAPSHOT_FILE="$snap" FM_NM_SNAPSHOT_TTL=60 \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --compact >/dev/null
+  grep -Fqx "pass-snap-sib-checkout|axi logs --step ci --run $sib_id --full" "$FAKE_NM_CALLS" \
+    || fail "missing sibling ci.log did not fail closed to CLI: $(cat "$FAKE_NM_CALLS")"
+  ! grep -Fqx 'casco|axi' "$FAKE_NM_CALLS" || fail "missing sibling ci.log should not fall back on main axi overview"
+  pass "pass-scoped SQLite sibling checkout preload serves runs with zero CLI calls and fails closed on missing ci.log"
+}
+
+test_empty_projects_registry_and_ttl_zero_bypass() {
+  local home=$TMP_ROOT/empty-reg out
+  mkdir -p "$home/data" "$home/state" "$home/projects"
+  printf '# Projects\n\n' > "$home/data/projects.md"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --json) \
+    || fail "empty data/projects.md failed under set -u"
+  printf '%s\n' "$out" | jq -e '.schema == "fm-ready-pr-discovery.v1" and (.runs | length) == 0 and (.unreadable | length) == 0' >/dev/null \
+    || fail "empty data/projects.md produced wrong json: $out"
+  rm -f "$home/data/projects.md"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" "$DISCOVERY" --json) \
+    || fail "missing data/projects.md failed under set -u"
+  printf '%s\n' "$out" | jq -e '.schema == "fm-ready-pr-discovery.v1" and (.runs | length) == 0' >/dev/null \
+    || fail "missing data/projects.md produced wrong json: $out"
+  pass "empty and missing projects registry succeed cleanly under set -u"
+}
+
 fm_test_run \
   test_orphan_ready_run_is_listed \
   test_owned_run_is_marked_owned \
@@ -391,4 +710,8 @@ fm_test_run \
   test_truncated_overview_without_inventory_is_reported_incomplete \
   test_budget_stops_inside_a_repo_and_keeps_results \
   test_other_checkout_gate_runs_are_listed \
-  test_other_checkout_inventory_unreadable_is_reported
+  test_other_checkout_inventory_unreadable_is_reported \
+  test_pass_snapshot_fast_path_serves_ready_and_gated_runs \
+  test_pass_snapshot_fast_path_fails_closed_to_cli \
+  test_pass_snapshot_sibling_checkout_preload_and_fallback \
+  test_empty_projects_registry_and_ttl_zero_bypass

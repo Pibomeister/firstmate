@@ -108,11 +108,13 @@ perm_of() {  # <path> -> octal permissions
   if [ "$(uname)" = Darwin ]; then /usr/bin/stat -f %Lp "$1"; else stat -c %a "$1"; fi
 }
 
-# An agent whose child writes a little every 20 seconds and uses almost no CPU.
+# An agent whose child keeps writing and uses almost no CPU. The writer sleeps
+# in real time while the ladder samples on a fake clock, so it must write many
+# times within any 15 fake minutes.
 WRITER="$TMP_ROOT/writer-agent"
 cat > "$WRITER" <<'EOF'
 #!/usr/bin/env bash
-perl -e 'while (1) { open(my $f, ">>", $ARGV[0]) or die; print $f "x" x 4096; close $f; sleep 20 }' "$1" &
+perl -e 'while (1) { open(my $f, ">>", $ARGV[0]) or die; print $f "x" x 4096; close $f; select(undef, undef, undef, 0.1) }' "$1" &
 wait
 EOF
 chmod +x "$WRITER"
@@ -518,6 +520,12 @@ EOF
   PANE_STYLE=pager ticks "$h" pg "$B" $((B + 1800))
   no_escalation "$h" pg 'pager'
   case "$(reason_of "$h" pg would-act 5)" in *'screen-block pager'*) ;; *) fail 'a pager parks' ;; esac
+
+  # A yes/no prompt, in a wording only the shared owner of that row reads.
+  new_task "$h" yn
+  PANE_STYLE='Overwrite the build output (yes/no)?' ticks "$h" yn "$B" $((B + 1800))
+  no_escalation "$h" yn 'yes-no prompt'
+  case "$(reason_of "$h" yn would-act 5)" in *'screen-block yes-no prompt'*) ;; *) fail "a yes/no prompt parks: $(reason_of "$h" yn would-act 5)" ;; esac
 
   # A validation run in flight, in each state the crew state reports.
   new_task "$h" nm

@@ -796,6 +796,11 @@ test_capture_is_the_default_before_the_drift_cap() {
         and contains("do not hand off") and contains("Compactions so far: 0")
         and contains("planned fresh start comes after 4")' >/dev/null \
     || fail "the capture instruction must name the durable records, the re-entry card, the re-check, and the drift cap: $out"
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.additionalContext
+      | contains("Capture first, before you start any new work")
+        and contains("file anything new at once")
+        and contains("unless a compaction fails")' >/dev/null \
+    || fail "the capture instruction must put the capture before new work and name the failed-compaction fallback: $out"
   assert_equals 0 "$(stop_rc s-capture "$t")" "a capture firing never gates the stop"
   expect_silent "$(run_hook "$PRIMARY" s-capture "$t")" "the capture fires once per cycle"
   boundary "$t"
@@ -996,6 +1001,97 @@ EOF
   pass "a failed fresh-start launch releases the cycle's Stop gate and falls back to auto-compaction"
 }
 
+test_failed_launch_with_uncleaned_successor_guards_stop() {
+  local t="$TMP_ROOT/t-cleanup-failed" fail_rec="$PRIMARY/state/.handoff-launch-failed"
+  local clean_rec="$PRIMARY/state/.handoff-cleanup-failed" fakebin="$TMP_ROOT/cleanup-orca-bin"
+  local holder at
+  reset_lab
+  rm -rf "$PRIMARY/data/orders" "$PRIMARY/state/.order-handoff" "$PRIMARY/state/.handoff-successor" \
+    "$fail_rec" "$clean_rec" "$fakebin"
+  mkdir -p "$fakebin"
+  cat > "$fakebin/orca" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [ "$1 $2" = 'terminal show' ]; then
+  h=$4
+  if [ -e "${FM_CLEANUP_TEST_DIR}/gone-$h" ]; then
+    printf '{"ok":false,"error":{"code":"terminal_handle_stale"}}\n'
+    exit 1
+  fi
+  if [ -e "${FM_CLEANUP_TEST_DIR}/closed-$h" ]; then
+    jq -n --arg h "$h" '{ok:true,result:{terminal:{handle:$h,connected:false,writable:false}}}'
+    exit 0
+  fi
+  jq -n --arg h "$h" '{ok:true,result:{terminal:{handle:$h,connected:true,writable:true}}}'
+  exit 0
+fi
+exit 91
+EOF
+  chmod +x "$fakebin/orca"
+  printf 'compact-at-tokens=100000\nfresh-start-after=0\n' > "$PRIMARY/config/handoff-trigger"
+  transcript "$t" 90000
+  sleep 3600 >/dev/null 2>&1 &
+  holder=$!
+  CLEANUP_HOLDER_PID=$holder
+  trap '[ -z "${CLEANUP_HOLDER_PID:-}" ] || kill "$CLEANUP_HOLDER_PID" 2>/dev/null || true; fm_test_cleanup' EXIT
+  printf '%s\n' "$holder" > "$PRIMARY/state/.lock"
+  expect_mode "$(run_hook "$PRIMARY" s-cf "$t")" handoff "the firing plans a fresh start"
+  at=$(sed -n '1s/^\([0-9][0-9]*\) .*/\1/p' "$PRIMARY/state/.handoff-trigger.s-cf.0")
+  printf 'at=%s pid=%s nonce=%s attempt=2 reason=deadline\n' "$at" "$holder" "$(printf '%032d' 0)" > "$fail_rec"
+
+  # Valid uncleaned-handle record blocks Stop once and names the uncleaned handles.
+  printf 'at=%s pid=%s nonce=%s backend=orca handles=term_orphan_1,term_orphan_2 reason=close_failed\n' \
+    "$at" "$holder" "$(printf '%032d' 0)" > "$clean_rec"
+  assert_equals 2 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "an uncleaned failed successor handle blocks Stop before the primary idles"
+  assert_contains "$(cat "$TMP_ROOT/stop-rc.err")" "term_orphan_1,term_orphan_2" \
+    "the Stop block names the uncleaned handles"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t" '. + {stop_hook_active: true}')" \
+    "stop_hook_active=true still allows the Stop so the session never wedges"
+
+  # Stale, foreign-PID, malformed, and symlinked cleanup-failed records are ignored.
+  printf 'at=%s pid=%s nonce=none backend=orca handles=term_orphan_1 reason=close_failed\n' "$((at - 1))" "$holder" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a cleanup-failed record older than this firing is ignored"
+  printf 'at=%s pid=%s nonce=none backend=orca handles=term_orphan_1 reason=close_failed\n' "$at" "$((holder + 1))" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a cleanup-failed record for another PID is ignored"
+  printf 'malformed line\n' > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a malformed cleanup-failed record is ignored"
+  printf 'at=%s pid=%s nonce=none backend=orca handles=--force reason=close_failed\n' "$at" "$holder" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a leading-hyphen handle in cleanup-failed is ignored"
+  printf 'at=%s pid=%s nonce=none backend=orca handles=,,, reason=close_failed\n' "$at" "$holder" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "empty comma-separated handles in cleanup-failed are ignored"
+  ln -sf "$TMP_ROOT/absent" "$clean_rec.link"
+  rm -f "$clean_rec"
+  mv "$clean_rec.link" "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a symlinked cleanup-failed record is ignored"
+  rm -f "$clean_rec"
+
+  # Partial cleanup still blocks on the remaining handle; full confirmation clears the sidecar and releases Stop.
+  printf 'at=%s pid=%s nonce=none backend=orca handles=term_orphan_1,term_orphan_2 reason=close_failed\n' "$at" "$holder" > "$clean_rec"
+  touch "$TMP_ROOT/gone-term_orphan_1"
+  assert_equals 2 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "Stop stays blocked while term_orphan_2 is still live"
+  assert_contains "$(cat "$TMP_ROOT/stop-rc.err")" "term_orphan_2" "Stop names only the remaining live handle"
+  assert_not_contains "$(cat "$TMP_ROOT/stop-rc.err")" "term_orphan_1" "already-gone handle is omitted from the block"
+  touch "$TMP_ROOT/closed-term_orphan_2"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "Stop releases once Orca confirms all uncleaned handles gone"
+  [ ! -e "$clean_rec" ] || fail "confirmed cleanup must remove state/.handoff-cleanup-failed"
+
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  CLEANUP_HOLDER_PID=
+  trap fm_test_cleanup EXIT
+  rm -rf "$PRIMARY/state/.lock" "$PRIMARY/state/compact-point" "$fail_rec" "$clean_rec" "$fakebin" \
+    "$TMP_ROOT/gone-term_orphan_1" "$TMP_ROOT/closed-term_orphan_2"
+  pass "failed launch with uncleaned successor handles guards Stop until confirmed closed"
+}
+
 # lib_reset <session>: the reset the watchdog's context reader names for it.
 lib_reset() {
   bash -c '. "$1/bin/fm-context-reading-lib.sh"; fm_context_reset_for_session "$2" "$3"' _ "$ROOT" "$PRIMARY" "$1"
@@ -1062,6 +1158,7 @@ test_fresh_start_after_n_compactions
 test_fresh_start_on_high_context_after_compaction
 test_a_legacy_marker_gates_as_a_handoff
 test_a_failed_fresh_start_launch_releases_the_stop
+test_failed_launch_with_uncleaned_successor_guards_stop
 test_threshold_configurable
 test_fires_once_per_context_cycle
 test_rearms_after_compaction

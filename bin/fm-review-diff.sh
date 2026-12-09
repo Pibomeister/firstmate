@@ -42,7 +42,8 @@
 #   --stat prints only the stat summary; default prints stat summary plus full diff.
 #   --since <full-sha> prints the change from an already reviewed head to the
 #     compare side instead of the whole change, for a later review round;
-#     `fm-merge-review.sh findings` prints that head as previous=. It is a
+#     a converging `fm-merge-review.sh run` reviews from the head its ledger
+#     covers and prints it in its round line. It is a
 #     direct two-commit diff, so after a rebase it also shows base branch
 #     changes, and a note says so. The default stays the whole change.
 set -eu
@@ -70,8 +71,6 @@ SINCE=
 shift
 while [ $# -gt 0 ]; do
   case "$1" in
-    # An empty argument is an option the caller left out.
-    '') ;;
     --stat) STAT_ONLY=true ;;
     --since)
       SINCE=${2:-}
@@ -251,21 +250,23 @@ git -C "$WT" rev-parse --verify --quiet "$BASE^{commit}" >/dev/null || { echo "e
 git -C "$WT" rev-parse --verify --quiet "$COMPARE_REF^{commit}" >/dev/null || { echo "error: compare ref $COMPARE_REF does not resolve in $WT" >&2; exit 1; }
 
 if [ -n "$SINCE" ]; then
-  git -C "$WT" rev-parse --verify --quiet "$SINCE^{commit}" >/dev/null \
-    || { echo "error: --since commit $SINCE does not exist in $WT" >&2; exit 1; }
+  # The id must name a commit itself: a tag object that peels to a commit, or
+  # a local replacement ref, would show a delta from another commit.
+  [ "$(git --no-replace-objects -C "$WT" rev-parse --verify --quiet "$SINCE^{commit}" 2>/dev/null)" = "$SINCE" ] \
+    || { echo "error: --since $SINCE is not a commit in $WT" >&2; exit 1; }
   echo "diff base: $BASE"
   echo "delta since: $SINCE"
-  if ! git -C "$WT" merge-base --is-ancestor "$SINCE" "$COMPARE_REF" 2>/dev/null; then
+  if ! git --no-replace-objects -C "$WT" merge-base --is-ancestor "$SINCE" "$COMPARE_REF" 2>/dev/null; then
     echo "note: $COMPARE_REF does not descend from $SINCE, so this delta also shows changes that came from the base branch" >&2
   fi
-  if git -C "$WT" diff --quiet "$SINCE" "$COMPARE_REF" --; then
+  if git --no-replace-objects -C "$WT" diff --quiet "$SINCE" "$COMPARE_REF" --; then
     echo "no changes since $SINCE"
     exit 0
   fi
-  git -C "$WT" diff --stat "$SINCE" "$COMPARE_REF" --
+  git --no-replace-objects -C "$WT" diff --stat "$SINCE" "$COMPARE_REF" --
   if ! "$STAT_ONLY"; then
     echo
-    git -C "$WT" diff "$SINCE" "$COMPARE_REF" --
+    git --no-replace-objects -C "$WT" diff "$SINCE" "$COMPARE_REF" --
   fi
   exit 0
 fi

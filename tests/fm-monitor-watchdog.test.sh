@@ -34,9 +34,11 @@ wait_healthy() {  # <home> [different-from-pid]
 
 start_owner() {  # <home>
   local home=$1
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+  # Startup can exceed five seconds on a busy shared test host. The cases
+  # assert watcher health and recovery, not the arm's confirmation deadline.
+  LC_ALL=C FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
-    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=5 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
     bash "$WATCHDOG" run > "$home/watchdog.out" 2>&1 &
   OWNER_PID=$!
 }
@@ -44,6 +46,91 @@ start_owner() {  # <home>
 stop_owner() {
   kill -TERM "$OWNER_PID" 2>/dev/null || true
   wait "$OWNER_PID" 2>/dev/null || true
+}
+
+BUDGET_STUB="$TMP_ROOT/escalate-stub"
+cat > "$BUDGET_STUB" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "${FM_ESCALATE_LOG:-/dev/null}"
+exit 0
+EOF
+chmod +x "$BUDGET_STUB"
+
+enable_restart_budget() {
+  printf 'restart-budget=on\n' > "$1/config/monitor-watchdog"
+}
+
+install_counting_arm() {
+  cat > "$1" <<'SH'
+#!/usr/bin/env bash
+count=$(cat "$FM_STATE_OVERRIDE/attempts" 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s\n' "$count" > "$FM_STATE_OVERRIDE/attempts"
+if [ -f "$FM_STATE_OVERRIDE/succeed-after" ]; then
+  need=$(cat "$FM_STATE_OVERRIDE/succeed-after")
+  if [ "$count" -gt "$need" ]; then
+    exec bash "$FM_TEST_REAL_ARM"
+  fi
+fi
+echo 'watcher: FAILED - fixture arm could not start'
+exit 1
+SH
+  chmod 0700 "$1"
+}
+
+wait_attempts() {
+  local home=$1 want=$2 i got
+  for i in $(seq 1 200); do
+    got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+    [ "$got" -ge "$want" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+wait_grep() {
+  local file=$1 pattern=$2 i
+  for i in $(seq 1 200); do
+    grep -q "$pattern" "$file" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+budget_count() {
+  sed -n 's/^count=//p' "$1/state/.monitor-watchdog-budget" 2>/dev/null || true
+}
+
+budget_mtime() {
+  stat -c %y "$1" 2>/dev/null || stat -f %m "$1"
+}
+
+start_budget_owner() {
+  local home=$1 arm=$2
+  FM_ESCALATE_DELIVER="$BUDGET_STUB" \
+    FM_ESCALATE_LOG="$home/escalate.log" \
+    FM_TEST_WATCHDOG_ARM="$arm" FM_TEST_REAL_ARM="$ROOT/bin/fm-watch-arm.sh" \
+    start_owner "$home"
+}
+
+budget_delay_for() {
+  case "$1" in
+    1) printf '30\n' ;;
+    2) printf '60\n' ;;
+    3) printf '120\n' ;;
+    4) printf '240\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+assert_kept_idle() {
+  local home=$1 why=$2
+  wait_grep "$home/watchdog.out" 'idling until' \
+    || fail "$why did not idle: $(cat "$home/watchdog.out")"
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "$why dropped the marker"
+  [ ! -f "$home/state/attempts" ] \
+    || fail "$why re-armed: $(cat "$home/state/attempts")"
 }
 
 drain_and_ack() {  # <home>
@@ -322,6 +409,1250 @@ test_configured_page_results() {
   pass 'configured notifier records actual success and failure'
 }
 
+test_budget_off_by_default() {
+  local home arm start elapsed label min
+  assert_uncapped() {
+    label=$1
+    min=$2
+    mkdir -p "$home/config"
+    arm="$home/failing-arm.sh"
+    install_counting_arm "$arm"
+    start=$(date +%s)
+    FM_TEST_WATCHDOG_ARM="$arm" start_owner "$home"
+    wait_attempts "$home" "$min" \
+      || fail "$label did not keep re-arming: $(cat "$home/watchdog.out")"
+    if [ "$min" -ge 7 ]; then
+      elapsed=$(( $(date +%s) - start ))
+      [ "$elapsed" -ge 5 ] \
+        || fail "$label cadence ${elapsed}s is faster than about 1 to 2 s per cycle"
+    fi
+    stop_owner
+    [ ! -f "$home/state/.monitor-watchdog-budget" ] \
+      || fail "$label wrote a budget file"
+    [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+      || fail "$label wrote an escalated marker"
+    grep -q 'restart backoff' "$home/watchdog.out" \
+      && fail "$label applied restart backoff"
+  }
+  home=$(make_case budget-off)
+  assert_uncapped default 7
+  home=$(make_case budget-off-value)
+  mkdir -p "$home/config"
+  printf 'restart-budget=off\n' > "$home/config/monitor-watchdog"
+  assert_uncapped 'restart-budget=off' 3
+  home=$(make_case budget-true-value)
+  mkdir -p "$home/config"
+  printf 'restart-budget=true\n' > "$home/config/monitor-watchdog"
+  assert_uncapped 'restart-budget=true' 3
+  home=$(make_case budget-empty-value)
+  mkdir -p "$home/config"
+  printf 'restart-budget=\n' > "$home/config/monitor-watchdog"
+  assert_uncapped 'restart-budget empty' 3
+  pass 'restart budget stays off without config/monitor-watchdog restart-budget=on'
+}
+
+test_budget_delays_grow_and_sum() {
+  local home arm lines sum
+  home=$(make_case budget-delays)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'restart backoff 240s' \
+    || fail "backoff lines missing: $(cat "$home/watchdog.out")"
+  stop_owner
+  lines=$(grep 'restart backoff ' "$home/watchdog.out" | sed -n 's/.*restart backoff \([0-9][0-9]*\)s/\1/p')
+  [ "$(printf '%s\n' "$lines" | tr '\n' ' ' | sed 's/ $//')" = '15 30 60 120 240' ] \
+    || fail "delays were not 15 30 60 120 240: $(printf '%s' "$lines" | tr '\n' ',')"
+  sum=0
+  for n in $lines; do sum=$((sum + n)); done
+  [ "$sum" -eq 465 ] || fail "backoff total $sum is not 465"
+  pass 'restart backoff delays grow 15 30 60 120 240 and sum to 465'
+}
+
+test_budget_persists_across_relaunch() {
+  local home arm first got want delay_line
+  home=$(make_case budget-persist)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  start_budget_owner "$home" "$arm"
+  for _ in $(seq 1 200); do
+    first=$(budget_count "$home")
+    case "$first" in
+      1|2|3|4) break ;;
+    esac
+    sleep 0.1
+  done
+  stop_owner
+  first=$(budget_count "$home")
+  case "$first" in
+    1|2|3|4) ;;
+    *) fail "count did not persist mid-window: $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null) $(cat "$home/watchdog.out")" ;;
+  esac
+  want=$(budget_delay_for "$first") \
+    || fail "count $first has no delay"
+  : > "$home/watchdog.out"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" "restart backoff ${want}s" \
+    || fail "relaunch did not resume delay ${want}s for count=$first: $(cat "$home/watchdog.out")"
+  delay_line=$(grep 'restart backoff ' "$home/watchdog.out" | head -n 1)
+  [ "$delay_line" = "watchdog: restart backoff ${want}s" ] \
+    || fail "relaunch first backoff was not ${want}s for count=$first: $delay_line"
+  got=
+  for _ in $(seq 1 200); do
+    got=$(budget_count "$home")
+    case "$got" in
+      ''|*[!0-9]*) ;;
+      *)
+        [ "$got" -ge "$first" ] \
+          || fail "relaunch lowered the budget: before=$first after=$got"
+        if [ "$got" -gt "$first" ]; then
+          break
+        fi
+        ;;
+    esac
+    sleep 0.1
+  done
+  case "$got" in
+    ''|*[!0-9]*) fail "relaunch did not step the budget: before=$first after=$got out=$(cat "$home/watchdog.out")" ;;
+  esac
+  [ "$got" -gt "$first" ] \
+    || fail "relaunch did not climb past saved count=$first: after=$got out=$(cat "$home/watchdog.out")"
+  for _ in $(seq 1 20); do
+    got=$(budget_count "$home")
+    case "$got" in
+      ''|*[!0-9]*) fail "relaunch dropped the budget after climb: before=$first" ;;
+    esac
+    [ "$got" -ge "$first" ] \
+      || fail "relaunch lowered the budget after climb: before=$first after=$got"
+    sleep 0.1
+  done
+  stop_owner
+  pass 'restart budget count survives a service relaunch'
+}
+
+test_budget_exhaustion_one_marker_one_page() {
+  local home arm marker pages mtime attempts marker_body
+  home=$(make_case budget-exhaust)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  marker="$home/state/.monitor-watchdog-escalated"
+  wait_grep "$home/watchdog.out" 'restart budget exhausted' \
+    || fail "exhaustion was not logged: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "exhaustion page did not send: out=$(cat "$home/watchdog.out") log=$(cat "$home/escalate.log" 2>/dev/null)"
+  for _ in $(seq 1 80); do
+    [ -f "$marker" ] && break
+    sleep 0.1
+  done
+  [ -f "$marker" ] || fail "exhaustion left no marker"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  pages=${pages:-0}
+  [ "$pages" -eq 1 ] || fail "exhaustion pages=$pages log=$(cat "$home/escalate.log" 2>/dev/null) out=$(cat "$home/watchdog.out")"
+  if [ -f "$home/state/.wake-queue" ] && grep -q incident "$home/state/.wake-queue"; then
+    fail "exhaustion enqueued an incident wake: $(cat "$home/state/.wake-queue")"
+  fi
+  sleep 1
+  mtime=$(budget_mtime "$marker")
+  marker_body=$(cat "$marker")
+  attempts=$(cat "$home/state/attempts")
+  sleep 2
+  [ "$(budget_mtime "$marker")" = "$mtime" ] && [ "$(cat "$marker")" = "$marker_body" ] \
+    || fail "repeated passes rewrote the marker"
+  [ "$(grep -c 'state=budget-exhausted' "$home/escalate.log")" -eq 1 ] \
+    || fail "repeated passes sent another page"
+  [ "$(cat "$home/state/attempts")" = "$attempts" ] \
+    || fail "exhausted owner kept re-arming: $(cat "$home/state/attempts")"
+  [ "$attempts" = 6 ] \
+    || fail "five delayed re-arms should be six attempts, got $attempts"
+  stop_owner
+  [ -f "$marker" ] || fail "stop removed the marker"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'idling until' \
+    || fail "relaunch after exhaustion did not idle: $(cat "$home/watchdog.out")"
+  [ -f "$marker" ] || fail "relaunch after exhaustion dropped the marker"
+  [ "$(budget_mtime "$marker")" = "$mtime" ] && [ "$(cat "$marker")" = "$marker_body" ] \
+    || fail "relaunch rewrote the marker"
+  [ ! -s "$home/escalate.log" ] || fail "relaunch after exhaustion paged again: $(cat "$home/escalate.log")"
+  [ "$(cat "$home/state/attempts")" = "$attempts" ] \
+    || fail "relaunch after exhaustion re-armed: was $attempts now $(cat "$home/state/attempts")"
+  stop_owner
+  pass 'exhaustion writes one marker and one page and relaunch stays idle'
+}
+
+test_budget_comment_config_enables() {
+  local home arm
+  home=$(make_case budget-comment-config)
+  mkdir -p "$home/config"
+  printf '  restart-budget = on # opt in\n' > "$home/config/monitor-watchdog"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'restart backoff 15s' \
+    || fail "commented config did not enable the budget: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ -f "$home/state/.monitor-watchdog-budget" ] \
+    || fail "commented config did not persist a budget count"
+  pass 'restart-budget=on still wins with spaces and a trailing comment'
+}
+
+test_budget_clears_after_exhaustion_when_healthy() {
+  local home arm marker extra_arm
+  home=$(make_case budget-exhaust-healthy)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  marker="$home/state/.monitor-watchdog-escalated"
+  wait_grep "$home/watchdog.out" 'restart budget exhausted' \
+    || fail "exhaustion was not logged: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    [ -f "$marker" ] && break
+    sleep 0.1
+  done
+  [ -f "$marker" ] || fail "exhaustion left no marker"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  wait_healthy "$home" >/dev/null \
+    || fail "independent arm did not start a watcher: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=cleared' \
+    || fail "healthy recovery did not close the incident: $(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    [ ! -f "$marker" ] && [ ! -f "$home/state/.monitor-watchdog-budget" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  kill -TERM "$extra_arm" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  [ ! -f "$marker" ] || fail "healthy watcher left the exhaustion marker"
+  [ ! -f "$home/state/.monitor-watchdog-budget" ] \
+    || fail "healthy watcher left a budget file: $(cat "$home/state/.monitor-watchdog-budget")"
+  pass 'a healthy watcher after exhaustion clears the marker and closes the incident'
+}
+
+test_budget_resets_after_healthy() {
+  local home arm
+  home=$(make_case budget-healthy)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/fail-then-arm.sh"
+  install_counting_arm "$arm"
+  printf '2\n' > "$home/state/succeed-after"
+  start_budget_owner "$home" "$arm"
+  wait_healthy "$home" >/dev/null || fail "watcher did not recover: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 50); do
+    [ ! -f "$home/state/.monitor-watchdog-budget" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  [ ! -f "$home/state/.monitor-watchdog-budget" ] \
+    || fail "healthy watcher left a budget file: $(cat "$home/state/.monitor-watchdog-budget")"
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "healthy watcher left an escalated marker"
+  pass 'a healthy watcher clears the restart budget'
+}
+
+test_budget_window_expiry_resets() {
+  local home arm t0
+  home=$(make_case budget-window)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  t0=1800000000
+  printf 'count=4\nwindow_start=%s\n' "$((t0 - 7200))" > "$home/state/.monitor-watchdog-budget"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'restart backoff 15s' \
+    || fail "expired window did not restart at 15s: $(cat "$home/watchdog.out") $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null)"
+  for _ in $(seq 1 80); do
+    [ "$(budget_count "$home")" = 1 ] && break
+    sleep 0.1
+  done
+  stop_owner
+  [ "$(budget_count "$home")" = 1 ] || fail "expired window kept the old count: $(cat "$home/state/.monitor-watchdog-budget")"
+  grep -q 'restart backoff 240s' "$home/watchdog.out" \
+    && fail "expired window used the pre-expiry delay"
+  pass 'window expiry resets the restart budget'
+}
+
+test_budget_corrupt_and_unwritable_fail_closed() {
+  local home arm got pages msgs
+  home=$(make_case budget-corrupt)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'watchdog: budget file corrupt' \
+    || fail "corrupt budget was silent: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "corrupt budget did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    [ -f "$home/state/.monitor-watchdog-escalated" ] && break
+    sleep 0.1
+  done
+  sleep 2
+  stop_owner
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "corrupt budget left no marker"
+  grep -q 'reason=corrupt' "$home/state/.monitor-watchdog-escalated" \
+    || fail "corrupt marker missing reason: $(cat "$home/state/.monitor-watchdog-escalated")"
+  [ ! -f "$home/state/attempts" ] \
+    || fail "corrupt budget still re-armed: attempts=$(cat "$home/state/attempts")"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 1 ] || fail "corrupt pages=$pages log=$(cat "$home/escalate.log")"
+  msgs=$(grep -c 'watchdog: budget file corrupt' "$home/watchdog.out" || true)
+  [ "$msgs" -eq 1 ] || fail "corrupt messages=$msgs out=$(cat "$home/watchdog.out")"
+  pass 'corrupt pages once then idles'
+}
+
+test_budget_hand_clear_corrupt_pages() {
+  local home arm pages cleared_at corrupt_at page_at
+  home=$(make_case budget-hand-clear-corrupt)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "first exhaustion did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  wait_grep "$home/watchdog.out" 'restart budget exhausted' \
+    || fail "first exhaustion was not logged: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    [ -f "$home/state/.monitor-watchdog-escalated" ] && break
+    sleep 0.1
+  done
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "first exhaustion left no marker"
+  stop_owner
+  rm -f -- "$home/state/.monitor-watchdog-escalated" "$home/state/.monitor-watchdog-budget"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  : > "$home/watchdog.out"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'watchdog: budget file corrupt' \
+    || fail "hand-clear corrupt was silent: $(cat "$home/watchdog.out")"
+  wait_grep "$home/watchdog.out" 'escalate cleared' \
+    || fail "hand-clear corrupt sent no cleared: $(cat "$home/watchdog.out") log=$(cat "$home/escalate.log")"
+  for _ in $(seq 1 80); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  # Delivery precedes marker publication. Let that durable write finish before
+  # stopping the owner; interrupting it here tests the separate crash contract.
+  wait_grep "$home/state/.monitor-watchdog-escalated" '^reason=corrupt$' \
+    || fail "hand-clear corrupt left no marker: $(cat "$home/watchdog.out")"
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 2 ] \
+    || fail "hand-clear corrupt pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  grep -q 'state=cleared' "$home/escalate.log" \
+    || fail "hand-clear corrupt did not close the episode: $(cat "$home/escalate.log")"
+  grep -q 'reason=corrupt' "$home/state/.monitor-watchdog-escalated" 2>/dev/null \
+    || fail "hand-clear corrupt marker missing reason: $(cat "$home/state/.monitor-watchdog-escalated" 2>/dev/null)"
+  cleared_at=$(grep -n 'escalate cleared' "$home/watchdog.out" | head -n 1 | cut -d: -f1)
+  corrupt_at=$(grep -n 'budget file corrupt' "$home/watchdog.out" | head -n 1 | cut -d: -f1)
+  page_at=$(grep -n 'escalate budget-exhausted' "$home/watchdog.out" | head -n 1 | cut -d: -f1)
+  [ -n "$cleared_at" ] && [ -n "$corrupt_at" ] && [ -n "$page_at" ] \
+    || fail "hand-clear corrupt missing order lines: $(cat "$home/watchdog.out")"
+  [ "$cleared_at" -lt "$corrupt_at" ] && [ "$cleared_at" -lt "$page_at" ] \
+    || fail "hand-clear corrupt paged before cleared: cleared=$cleared_at corrupt=$corrupt_at page=$page_at out=$(cat "$home/watchdog.out")"
+  pass 'hand-clear then corrupt budget sends cleared before the corrupt page'
+}
+
+test_budget_directory_at_budget_file() {
+  local home arm got msgs pages
+  home=$(make_case budget-dir-at-budget)
+  mkdir -p "$home/config" "$home/state/.monitor-watchdog-budget"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'watchdog: cannot persist restart budget' \
+    || fail "directory at BUDGET was silent: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "directory at BUDGET did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  sleep 2
+  stop_owner
+  got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+  [ "$got" -le 1 ] \
+    || fail "directory at BUDGET kept re-arming: $got"
+  msgs=$(grep -c 'watchdog: cannot persist restart budget' "$home/watchdog.out" || true)
+  [ "$msgs" -eq 1 ] || fail "directory-at-BUDGET messages=$msgs out=$(cat "$home/watchdog.out")"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 1 ] || fail "directory at BUDGET pages=$pages log=$(cat "$home/escalate.log")"
+  pass 'a directory at the budget path idles, pages once, and rate-limits the persist message'
+}
+
+test_budget_directory_healthy_does_not_storm() {
+  local home arm extra_arm pages1 pages2 cleared1 cleared2
+  home=$(make_case budget-dir-healthy)
+  mkdir -p "$home/config" "$home/state/.monitor-watchdog-budget"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  wait_healthy "$home" >/dev/null \
+    || fail "independent arm did not start a watcher"
+  start_budget_owner "$home" "$arm"
+  wait_attempts "$home" 1 \
+    || fail "directory plus healthy watcher owner did not run a pass: $(cat "$home/watchdog.out")"
+  pages1=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  cleared1=$(grep -c 'state=cleared' "$home/escalate.log" 2>/dev/null || true)
+  sleep 2
+  pages2=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  cleared2=$(grep -c 'state=cleared' "$home/escalate.log" 2>/dev/null || true)
+  stop_owner
+  kill -TERM "$extra_arm" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  pages1=${pages1:-0}
+  pages2=${pages2:-0}
+  cleared1=${cleared1:-0}
+  cleared2=${cleared2:-0}
+  [ "$pages2" -eq 0 ] \
+    || fail "directory plus healthy watcher pages=$pages2 log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  [ "$cleared2" -eq 0 ] \
+    || fail "directory plus healthy watcher cleared=$cleared2 log=$(cat "$home/escalate.log")"
+  [ -d "$home/state/.monitor-watchdog-budget" ] \
+    || fail "directory plus healthy watcher removed the budget path"
+  LC_ALL=C grep -qE 'Is a directory|cannot remove' "$home/watchdog.out" \
+    && fail "directory plus healthy watcher logged rm errors: $(cat "$home/watchdog.out")"
+  [ "$pages2" -eq "$pages1" ] && [ "$cleared2" -eq "$cleared1" ] \
+    || fail "directory plus healthy watcher grew during the sample"
+  pass 'a directory at the budget path with a healthy watcher does not page, clear, or log rm errors'
+}
+
+test_budget_save_failure_holds() {
+  local home arm got pages
+  home=$(make_case budget-save-fail)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_BUDGET_SAVE_FAIL=1 start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'watchdog: cannot persist restart budget' \
+    || fail "save failure was silent: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "save failure did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  sleep 2
+  stop_owner
+  got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+  [ "$got" -eq 1 ] || fail "save failure re-armed uncapped: $got out=$(cat "$home/watchdog.out")"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 1 ] || fail "save failure pages=$pages log=$(cat "$home/escalate.log")"
+  pass 'a save failure holds with one page and no uncapped re-arm'
+}
+
+test_budget_two_exhaustions_page_twice() {
+  local home arm extra_arm pages pid got later
+  home=$(make_case budget-two-exhaust)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'restart budget exhausted' \
+    || fail "first exhaustion was not logged: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "first exhaustion did not page: $(cat "$home/escalate.log")"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not start a watcher: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=cleared' \
+    || fail "healthy recovery did not close the first incident: $(cat "$home/escalate.log")"
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 2 ] \
+    || fail "expected two exhaustion pages in one process, got $pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+  sleep 3
+  later=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+  stop_owner
+  [ "$later" -eq "$got" ] \
+    || fail "attempts kept growing after the second exhaustion: $got then $later out=$(cat "$home/watchdog.out")"
+  pass 'exhaust, healthy, exhaust again pages twice in one process'
+}
+
+test_budget_hold_then_exhaust_still_pages() {
+  local home arm extra_arm pages pid
+  home=$(make_case budget-hold-then-exhaust)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  : > "$home/state/.budget-save-fail"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "persist-failed hold did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  rm -f -- "$home/state/.budget-save-fail"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not clear the hold: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=cleared' \
+    || fail "healthy recovery did not close the persist-failed incident: $(cat "$home/escalate.log")"
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  wait_grep "$home/watchdog.out" 'restart budget exhausted' \
+    || fail "later exhaustion was not logged: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 2 ] \
+    || fail "later exhaustion did not page after a persist hold, pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  pass 'a persist-failed hold that a healthy watcher clears still pages a later exhaustion'
+}
+
+test_budget_marker_directory_idles() {
+  local home arm got pages
+  home=$(make_case budget-marker-dir)
+  mkdir -p "$home/config" "$home/state/.monitor-watchdog-escalated"
+  enable_restart_budget "$home"
+  printf 'count=5\nwindow_start=1800000000\n' > "$home/state/.monitor-watchdog-budget"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=1800000000 start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "directory at ESCALATED did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  sleep 2
+  stop_owner
+  got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+  [ "$got" -le 1 ] || fail "directory at ESCALATED kept re-arming: $got"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 1 ] || fail "directory at ESCALATED pages=$pages log=$(cat "$home/escalate.log")"
+  [ -d "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "directory at ESCALATED was replaced"
+  pass 'a directory at the marker path idles and calls escalate at most once'
+}
+
+test_budget_backward_clock_keeps_marker() {
+  local home arm t0
+  home=$(make_case budget-clock-back)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  t0=1800000000
+  printf 'count=5\nwindow_start=%s\n' "$((t0 + 1000))" > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'backward clock'
+  stop_owner
+  grep -q 'state=cleared' "$home/escalate.log" 2>/dev/null \
+    && fail "backward clock sent cleared: $(cat "$home/escalate.log")"
+  pass 'a backward clock jump keeps the marker and sends no cleared report'
+}
+
+test_budget_corrupt_healthy_clears_silently() {
+  local home extra_arm
+  home=$(make_case budget-corrupt-healthy)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  : > "$home/escalate.log"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  wait_healthy "$home" >/dev/null || fail "independent arm did not start a watcher"
+  FM_ESCALATE_DELIVER="$BUDGET_STUB" FM_ESCALATE_LOG="$home/escalate.log" \
+    start_owner "$home"
+  for _ in $(seq 1 50); do
+    [ ! -f "$home/state/.monitor-watchdog-budget" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  kill -TERM "$extra_arm" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  [ ! -f "$home/state/.monitor-watchdog-budget" ] \
+    || fail "healthy watcher left the corrupt budget: $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null) out=$(cat "$home/watchdog.out")"
+  grep -q 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null \
+    && fail "healthy corrupt path paged: $(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  grep -q 'state=cleared' "$home/escalate.log" 2>/dev/null \
+    && fail "healthy corrupt path sent cleared: $(cat "$home/escalate.log")"
+  pass 'a corrupt budget with a healthy watcher clears silently with no page'
+}
+
+test_budget_marker_expires_without_budget_file() {
+  local home arm t0
+  home=$(make_case budget-marker-expire)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  t0=1800000000
+  printf 'at=%s\nreason=exhausted\n' "$((t0 - 7200))" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_attempts "$home" 1 \
+    || fail "expired marker without a budget file did not re-arm: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "expired marker was left in place"
+  pass 'a marker with no budget file expires after 7200s and the guard re-arms'
+}
+
+test_budget_crash_between_report_and_marker() {
+  local home arm pages
+  home=$(make_case budget-crash-report)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'count=5\nwindow_start=1800000000\n' > "$home/state/.monitor-watchdog-budget"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=1800000000 FM_BUDGET_CRASH_AT=after-report start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'crash after exhaustion report' \
+    || fail "crash seam did not fire: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "report before crash did not page: $(cat "$home/escalate.log")"
+  stop_owner
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "crash after report already wrote the marker"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  unset FM_BUDGET_CRASH_AT
+  : > "$home/escalate.log"
+  FM_NOW=1800000000 start_budget_owner "$home" "$arm"
+  for _ in $(seq 1 80); do
+    [ -f "$home/state/.monitor-watchdog-escalated" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "relaunch after crash did not write the marker: $(cat "$home/watchdog.out")"
+  pages=$((pages + $(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)))
+  [ "$pages" -le 1 ] || fail "relaunch paged again: pages=$pages"
+  pass 'a crash between report and marker pages at most once then writes the marker'
+}
+
+test_budget_cleared_report_failure_keeps_marker() {
+  local home arm msgs t0
+  home=$(make_case budget-cleared-fail)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  t0=1800000000
+  printf 'count=5\nwindow_start=%s\n' "$((t0 - 7200))" > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$((t0 - 7200))" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'could not close restart-budget incident' \
+    || fail "failed cleared report was silent: $(cat "$home/watchdog.out")"
+  sleep 2
+  stop_owner
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "failed cleared report removed the marker"
+  msgs=$(grep -c 'could not close restart-budget incident' "$home/watchdog.out" || true)
+  [ "$msgs" -eq 1 ] || fail "cleared-failure messages=$msgs out=$(cat "$home/watchdog.out")"
+  pass 'a failed cleared report keeps the marker and rate-limits the error'
+}
+
+test_budget_cleared_report_retry_throttled() {
+  local home arm extra_arm n1 n2 at owner
+  home=$(make_case budget-cleared-retry)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  at=$(date +%s)
+  printf 'at=%s\nreason=exhausted\n' "$at" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  wait_healthy "$home" >/dev/null \
+    || fail "independent arm did not start a watcher"
+  FM_BUDGET_REPORT_FAIL=cleared FM_BUDGET_CLEAR_RETRY_SECS=8 \
+    start_budget_owner "$home" "$arm"
+  owner=$OWNER_PID
+  wait_grep "$home/watchdog.out" 'escalate cleared' \
+    || fail "failed cleared report was silent: $(cat "$home/watchdog.out")"
+  sleep 1
+  n1=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  sleep 1
+  n2=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  n1=${n1:-0}
+  n2=${n2:-0}
+  [ "$n2" -eq "$n1" ] \
+    || fail "cleared retry grew $n1 to $n2 inside the throttle window out=$(cat "$home/watchdog.out")"
+  [ "$n1" -eq 1 ] \
+    || fail "cleared retry attempts=$n1 out=$(cat "$home/watchdog.out")"
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "failed cleared report removed the marker"
+  : > "$home/state/.budget-cleared-ok"
+  wait_grep "$home/watchdog.out" 'escalate cleared rc=0' \
+    || fail "same process did not retry cleared after the window: log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  kill -0 "$owner" 2>/dev/null \
+    || fail "cleared retry left the original owner"
+  for _ in $(seq 1 50); do
+    [ ! -f "$home/state/.monitor-watchdog-escalated" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  kill -TERM "$extra_arm" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "recovered cleared report kept the marker out=$(cat "$home/watchdog.out")"
+  pass 'a failing cleared report retries at most once per throttle window and recovers'
+}
+
+test_budget_leading_zeros_do_not_crash() {
+  local home arm
+  home=$(make_case budget-octal)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'count=08\nwindow_start=0000000008\n' > "$home/state/.monitor-watchdog-budget"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=100 start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'idling until' \
+    || fail "leading zeros did not idle as exhausted: $(cat "$home/watchdog.out")"
+  kill -0 "$OWNER_PID" 2>/dev/null \
+    || fail "leading zeros aborted the owner: $(cat "$home/watchdog.out")"
+  grep -q 'budget file corrupt' "$home/watchdog.out" \
+    && fail "leading zeros treated the budget as corrupt: $(cat "$home/watchdog.out")"
+  grep -q 'reason=corrupt' "$home/state/.monitor-watchdog-escalated" 2>/dev/null \
+    && fail "leading zeros wrote reason=corrupt: $(cat "$home/state/.monitor-watchdog-escalated")"
+  stop_owner
+  pass 'count=08 and window_start=0000000008 do not crash'
+}
+
+test_budget_crash_recovery_next_exhaust_pages() {
+  local home arm extra_arm pages pid
+  home=$(make_case budget-crash-next)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'count=5\nwindow_start=1800000000\n' > "$home/state/.monitor-watchdog-budget"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=1800000000 FM_BUDGET_CRASH_AT=after-report start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'crash after exhaustion report' \
+    || fail "crash seam did not fire: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "report before crash did not page: $(cat "$home/escalate.log")"
+  stop_owner
+  unset FM_BUDGET_CRASH_AT
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "crash after report already wrote the marker"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not start a watcher: $(cat "$home/watchdog.out")"
+  FM_NOW=1800000000 start_budget_owner "$home" "$arm"
+  for _ in $(seq 1 50); do
+    [ ! -f "$home/state/.monitor-watchdog-budget" ] && break
+    sleep 0.1
+  done
+  [ ! -f "$home/state/.monitor-watchdog-budget" ] \
+    || fail "healthy after crash did not reset the budget: $(cat "$home/watchdog.out")"
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "healthy after crash wrote a marker: $(cat "$home/watchdog.out")"
+  grep -q 'state=cleared' "$home/escalate.log" 2>/dev/null \
+    && fail "healthy after crash sent cleared: $(cat "$home/escalate.log")"
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 2 ] \
+    || fail "later exhaustion after crash recovery did not page, pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  pass 'crash between report and marker, healthy reset, later exhaustion pages'
+}
+
+test_budget_restart_after_persist_hold_pages() {
+  local home arm pages
+  home=$(make_case budget-hold-restart)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  : > "$home/state/.budget-save-fail"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "persist-failed hold did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  stop_owner
+  rm -f -- "$home/state/.budget-save-fail"
+  start_budget_owner "$home" "$arm"
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 2 ] \
+    || fail "later exhaustion after persist-hold restart did not page, pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  pass 'restart after a persist-failed hold still pages a later exhaustion'
+}
+
+test_budget_failed_cleared_hold_next_exhaust_pages() {
+  local home arm extra_arm pages pid before n
+  home=$(make_case budget-cleared-hold-next)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  : > "$home/state/.budget-save-fail"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "persist-failed hold did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  before=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  before=${before:-0}
+  rm -f -- "$home/state/.budget-save-fail"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not start a watcher: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    n=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+    [ "${n:-0}" -gt "$before" ] && break
+    sleep 0.1
+  done
+  n=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  [ "${n:-0}" -gt "$before" ] \
+    || fail "failed cleared report was silent: before=$before out=$(cat "$home/watchdog.out")"
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  : > "$home/state/.budget-cleared-ok"
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 2 ] \
+    || fail "later exhaustion after a failed hold cleared did not page, pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  pass 'a failed hold cleared still pages a later exhaustion'
+}
+
+test_budget_failed_cleared_healthy_death_rearms() {
+  local home arm extra_arm pid got
+  home=$(make_case budget-cleared-death-rearm)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'at=%s\nreason=exhausted\n' "$(date +%s)" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not start a watcher"
+  FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'could not close restart-budget incident' \
+    || fail "failed cleared report was silent: $(cat "$home/watchdog.out")"
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "failed cleared report removed the marker"
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] \
+    || fail "watcher still healthy after kill: $(cat "$home/watchdog.out")"
+  got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+  wait_attempts "$home" "$((got + 1))" \
+    || fail "guard did not re-arm after death: before=$got after=$(cat "$home/state/attempts" 2>/dev/null || echo 0) out=$(cat "$home/watchdog.out")"
+  stop_owner
+  pass 'failing cleared, healthy watcher, then death, guard re-arms'
+}
+
+test_budget_far_future_window_expires() {
+  local home arm t0
+  home=$(make_case budget-future-far)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  t0=1800000000
+  printf 'count=5\nwindow_start=%s\n' "$((t0 + 8000))" > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_attempts "$home" 1 \
+    || fail "far-future window_start did not expire: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "far-future window_start kept the marker"
+  home=$(make_case budget-future-slight)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'count=5\nwindow_start=%s\n' "$((t0 + 1000))" > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'slight-future window_start'
+  stop_owner
+  grep -q 'state=cleared' "$home/escalate.log" 2>/dev/null \
+    && fail "slight-future window_start sent cleared: $(cat "$home/escalate.log")"
+  pass 'window_start far in the future expires; slightly in the future keeps state'
+}
+
+test_budget_idle_after_healthy_then_exhaust() {
+  local home arm extra_arm pages pid got later
+  home=$(make_case budget-idle-after-healthy)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not start a watcher"
+  start_budget_owner "$home" "$arm"
+  sleep 1
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "exhaustion after healthy did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    [ -f "$home/state/.monitor-watchdog-escalated" ] && break
+    sleep 0.1
+  done
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "exhaustion after healthy left no marker: $(cat "$home/watchdog.out")"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 1 ] \
+    || fail "exhaustion after healthy pages=$pages log=$(cat "$home/escalate.log")"
+  got=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+  sleep 3
+  later=$(cat "$home/state/attempts" 2>/dev/null || echo 0)
+  stop_owner
+  [ "$later" -eq "$got" ] \
+    || fail "attempts kept growing after exhaustion: $got then $later out=$(cat "$home/watchdog.out")"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 1 ] \
+    || fail "idle after exhaustion paged again, pages=$pages log=$(cat "$home/escalate.log")"
+  pass 'healthy then death then exhaust idles with one page'
+}
+
+test_budget_expired_cleared_fail_still_arms() {
+  local home arm t0
+  home=$(make_case budget-expire-cleared-arm)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  t0=1800000000
+  printf 'count=5\nwindow_start=%s\n' "$((t0 - 7200))" > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$((t0 - 7200))" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'could not close restart-budget incident' \
+    || fail "failed cleared report was silent: $(cat "$home/watchdog.out")"
+  wait_attempts "$home" 1 \
+    || fail "expired window with failing cleared did not arm: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "expired failing cleared removed the marker"
+  pass 'expired window with failing cleared still arms'
+}
+
+test_budget_failed_cleared_hold_then_later_hold_pages() {
+  local home arm extra_arm pages pid before n
+  home=$(make_case budget-hold-cleared-later)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  : > "$home/state/.budget-save-fail"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "persist-failed hold did not page: $(cat "$home/escalate.log") $(cat "$home/watchdog.out")"
+  before=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  before=${before:-0}
+  rm -f -- "$home/state/.budget-save-fail"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  pid=$(wait_healthy "$home") \
+    || fail "independent arm did not start a watcher: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    n=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+    [ "${n:-0}" -gt "$before" ] && break
+    sleep 0.1
+  done
+  n=$(grep -c 'escalate cleared' "$home/watchdog.out" 2>/dev/null || true)
+  [ "${n:-0}" -gt "$before" ] \
+    || fail "failed hold cleared was silent: before=$before out=$(cat "$home/watchdog.out")"
+  kill -TERM "$extra_arm" "$pid" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -z "$(healthy_pid "$home" 2>/dev/null || true)" ] && break
+    sleep 0.1
+  done
+  : > "$home/state/.budget-cleared-ok"
+  : > "$home/state/.budget-save-fail"
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "$pages" -eq 2 ] \
+    || fail "later hold did not page after a failed hold cleared, pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  pass 'a failed hold cleared still pages a later hold'
+}
+
+test_budget_term_during_backoff() {
+  local home arm start elapsed
+  home=$(make_case budget-term-backoff)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_BUDGET_TEST_DELAY=8 start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'restart backoff ' \
+    || fail "backoff did not start: $(cat "$home/watchdog.out")"
+  start=$(date +%s)
+  kill -TERM "$OWNER_PID"
+  wait "$OWNER_PID" 2>/dev/null || true
+  elapsed=$(( $(date +%s) - start ))
+  OWNER_PID=
+  [ "$elapsed" -le 3 ] || fail "TERM during backoff took ${elapsed}s"
+  pass 'TERM during backoff exits promptly'
+}
+
+test_budget_window_bounds() {
+  local home arm t0
+  t0=1800000000
+  home=$(make_case budget-window-past-3600)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'count=5\nwindow_start=%s\n' "$((t0 - 3600))" > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$((t0 - 3600))" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'window_start t0-3600'
+  stop_owner
+  home=$(make_case budget-window-past-7199)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'count=5\nwindow_start=%s\n' "$((t0 - 7199))" > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$((t0 - 7199))" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'window_start t0-7199'
+  stop_owner
+  home=$(make_case budget-marker-ahead-elapsed)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'at=%s\nreason=exhausted\n' "$((t0 + 7201))" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_attempts "$home" 1 \
+    || fail "marker at= t0+7201 did not expire: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "marker at= t0+7201 kept the marker"
+  home=$(make_case budget-marker-ahead-kept)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'at=%s\nreason=exhausted\n' "$((t0 + 7200))" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'marker at= t0+7200'
+  stop_owner
+  pass 'window_start inside 7200s past is kept; marker at= more than 7200s ahead expires, at most 7200s ahead is kept'
+}
+
+test_budget_healthy_during_backoff_recovers() {
+  local home arm extra_arm got pages start elapsed reset
+  home=$(make_case budget-backoff-healthy)
+  mkdir -p "$home/config"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_BUDGET_TEST_DELAY=30 start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'restart backoff ' \
+    || fail "backoff did not start: $(cat "$home/watchdog.out")"
+  got=$(budget_count "$home")
+  case "$got" in
+    ''|0) fail "backoff started with no count: $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null)" ;;
+  esac
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=10 FM_ARM_CONFIRM_TIMEOUT=30 \
+    bash "$ROOT/bin/fm-watch-arm.sh" >/dev/null 2>&1 &
+  extra_arm=$!
+  wait_healthy "$home" >/dev/null \
+    || fail "independent arm did not start a watcher during backoff"
+  start=$(date +%s)
+  reset=0
+  for _ in $(seq 1 70); do
+    got=$(budget_count "$home")
+    case "$got" in
+      ''|0)
+        reset=1
+        break
+        ;;
+    esac
+    elapsed=$(( $(date +%s) - start ))
+    [ "$elapsed" -le 6 ] \
+      || fail "healthy watcher during backoff reset after ${elapsed}s, not about 3s: count=$got"
+    sleep 0.1
+  done
+  elapsed=$(( $(date +%s) - start ))
+  [ "$reset" -eq 1 ] && [ "$elapsed" -le 6 ] \
+    || fail "healthy watcher during backoff did not reset within about 3s: count=$got elapsed=${elapsed}s"
+  stop_owner
+  kill -TERM "$extra_arm" 2>/dev/null || true
+  wait "$extra_arm" 2>/dev/null || true
+  got=$(budget_count "$home")
+  case "$got" in
+    ''|0) ;;
+    *) fail "healthy watcher during backoff left count=$got $(cat "$home/state/.monitor-watchdog-budget" 2>/dev/null)" ;;
+  esac
+  [ ! -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "healthy watcher during backoff left a marker"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 0 ] \
+    || fail "healthy watcher during backoff paged: $(cat "$home/escalate.log")"
+  grep -q 'could not close restart-budget incident' "$home/watchdog.out" \
+    && fail "healthy watcher during backoff left a failed cleared report: $(cat "$home/watchdog.out")"
+  pass 'a healthy watcher during backoff resets the budget with no page'
+}
+
+test_budget_idle_note_once_per_throttle() {
+  local home arm t0 msgs pages
+  t0=1800000000
+  home=$(make_case budget-idle-note)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'count=5\nwindow_start=%s\n' "$t0" > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'idling until' \
+    || fail "idle note missing on first owner: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ -f "$home/state/.monitor-watchdog-escalated" ] \
+    || fail "idle note path dropped the marker"
+  : > "$home/watchdog.out"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'idling until' \
+    || fail "idle note missing after relaunch: $(cat "$home/watchdog.out")"
+  sleep 2
+  msgs=$(grep -c 'idling until' "$home/watchdog.out" 2>/dev/null || true)
+  [ "${msgs:-0}" -eq 1 ] \
+    || fail "idle note count=$msgs inside the throttle window out=$(cat "$home/watchdog.out")"
+  grep -q 'remove state/.monitor-watchdog-escalated and state/.monitor-watchdog-budget to clear' "$home/watchdog.out" \
+    || fail "idle note omitted the clear path: $(cat "$home/watchdog.out")"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 0 ] \
+    || fail "idle note paged: $(cat "$home/escalate.log")"
+  if [ -f "$home/state/.wake-queue" ] && grep -q incident "$home/state/.wake-queue"; then
+    fail "idle note enqueued a wake: $(cat "$home/state/.wake-queue")"
+  fi
+  stop_owner
+  pass 'idle-while-exhausted logs one throttled line after relaunch and does not page'
+}
+
 test_failed_rearm_retries_pending_page() {
   local home arm alert i
   home=$(make_case retry-page)
@@ -364,6 +1695,41 @@ case "${1:-all}" in
   stalled) test_stalled_watcher_bound ;;
   configured-page) test_configured_page_results ;;
   retry-page) test_failed_rearm_retries_pending_page ;;
+  budget-off) test_budget_off_by_default ;;
+  budget-delays) test_budget_delays_grow_and_sum ;;
+  budget-persist) test_budget_persists_across_relaunch ;;
+  budget-exhaust) test_budget_exhaustion_one_marker_one_page ;;
+  budget-healthy) test_budget_resets_after_healthy ;;
+  budget-comment) test_budget_comment_config_enables ;;
+  budget-exhaust-healthy) test_budget_clears_after_exhaustion_when_healthy ;;
+  budget-window) test_budget_window_expiry_resets ;;
+  budget-fail-closed) test_budget_corrupt_and_unwritable_fail_closed ;;
+  budget-hand-clear-corrupt) test_budget_hand_clear_corrupt_pages ;;
+  budget-dir-budget) test_budget_directory_at_budget_file ;;
+  budget-dir-healthy) test_budget_directory_healthy_does_not_storm ;;
+  budget-save-fail) test_budget_save_failure_holds ;;
+  budget-two-exhaust) test_budget_two_exhaustions_page_twice ;;
+  budget-hold-then-exhaust) test_budget_hold_then_exhaust_still_pages ;;
+  budget-marker-dir) test_budget_marker_directory_idles ;;
+  budget-clock-back) test_budget_backward_clock_keeps_marker ;;
+  budget-corrupt-healthy) test_budget_corrupt_healthy_clears_silently ;;
+  budget-marker-expire) test_budget_marker_expires_without_budget_file ;;
+  budget-crash-report) test_budget_crash_between_report_and_marker ;;
+  budget-cleared-fail) test_budget_cleared_report_failure_keeps_marker ;;
+  budget-cleared-retry) test_budget_cleared_report_retry_throttled ;;
+  budget-crash-next) test_budget_crash_recovery_next_exhaust_pages ;;
+  budget-hold-restart) test_budget_restart_after_persist_hold_pages ;;
+  budget-cleared-hold-next) test_budget_failed_cleared_hold_next_exhaust_pages ;;
+  budget-cleared-death-rearm) test_budget_failed_cleared_healthy_death_rearms ;;
+  budget-future-window) test_budget_far_future_window_expires ;;
+  budget-idle-healthy) test_budget_idle_after_healthy_then_exhaust ;;
+  budget-expire-arm) test_budget_expired_cleared_fail_still_arms ;;
+  budget-hold-later) test_budget_failed_cleared_hold_then_later_hold_pages ;;
+  budget-octal) test_budget_leading_zeros_do_not_crash ;;
+  budget-term) test_budget_term_during_backoff ;;
+  budget-window-bounds) test_budget_window_bounds ;;
+  budget-backoff-healthy) test_budget_healthy_during_backoff_recovers ;;
+  budget-idle-note) test_budget_idle_note_once_per_throttle ;;
   all)
     test_actionable_close_without_successor
     test_unacked_actionable_close_stability
@@ -376,6 +1742,41 @@ case "${1:-all}" in
     test_two_home_term_isolation
     test_stalled_watcher_bound
     test_configured_page_results
-    test_failed_rearm_retries_pending_page ;;
+    test_failed_rearm_retries_pending_page
+    test_budget_off_by_default
+    test_budget_delays_grow_and_sum
+    test_budget_persists_across_relaunch
+    test_budget_exhaustion_one_marker_one_page
+    test_budget_resets_after_healthy
+    test_budget_comment_config_enables
+    test_budget_clears_after_exhaustion_when_healthy
+    test_budget_window_expiry_resets
+    test_budget_corrupt_and_unwritable_fail_closed
+    test_budget_hand_clear_corrupt_pages
+    test_budget_directory_at_budget_file
+    test_budget_directory_healthy_does_not_storm
+    test_budget_save_failure_holds
+    test_budget_two_exhaustions_page_twice
+    test_budget_hold_then_exhaust_still_pages
+    test_budget_marker_directory_idles
+    test_budget_backward_clock_keeps_marker
+    test_budget_corrupt_healthy_clears_silently
+    test_budget_marker_expires_without_budget_file
+    test_budget_crash_between_report_and_marker
+    test_budget_cleared_report_failure_keeps_marker
+    test_budget_cleared_report_retry_throttled
+    test_budget_crash_recovery_next_exhaust_pages
+    test_budget_restart_after_persist_hold_pages
+    test_budget_failed_cleared_hold_next_exhaust_pages
+    test_budget_failed_cleared_healthy_death_rearms
+    test_budget_far_future_window_expires
+    test_budget_idle_after_healthy_then_exhaust
+    test_budget_expired_cleared_fail_still_arms
+    test_budget_failed_cleared_hold_then_later_hold_pages
+    test_budget_leading_zeros_do_not_crash
+    test_budget_term_during_backoff
+    test_budget_window_bounds
+    test_budget_healthy_during_backoff_recovers
+    test_budget_idle_note_once_per_throttle ;;
   *) fail "unknown case: $1" ;;
 esac

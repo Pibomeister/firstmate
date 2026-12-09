@@ -472,7 +472,9 @@ _fm_task_inbox_strip_holds() {  # <file>
 # distinct logical requests never collapse in practice because a marked
 # secondmate request embeds a per-request correlation token in its body. The
 # local plane keeps plain fm_task_inbox_write: its outcome is synchronous, so
-# a repeated identical local steer is a deliberate new instruction.
+# a repeated identical local steer is a deliberate new instruction, unless the
+# caller opts into this dedup with bin/fm-send.sh's FM_SEND_IDEMPOTENT=1 for a
+# delivery it may repeat (scout promotion's ship instructions).
 fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
   local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock want have f rec='' status=0
   local first_line=${3%%$'\n'*} scan_dir
@@ -951,7 +953,10 @@ fm_task_inbox_records_in() {  # <inbox-dir>
   local f n
   for f in "$1"/*.msg; do
     [ -e "$f" ] || continue
-    n=$(fm_task_inbox_seq_of "${f##*/}") || continue
+    n=${f##*/}
+    n=${n%.msg}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    n=$((10#$n))
     printf '%s\t%s\n' "$n" "${f##*/}"
   done | sort -n | cut -f2
 }

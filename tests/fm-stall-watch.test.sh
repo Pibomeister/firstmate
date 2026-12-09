@@ -22,7 +22,9 @@ DELEGATES="$TMP_ROOT/delegates"
 LOGS="$TMP_ROOT/logs"
 mkdir -p "$FAKEBIN" "$DELEGATES" "$LOGS" "$TMP_ROOT/user"
 ln -s "$(command -v sleep)" "$TMP_ROOT/claude"
-"$TMP_ROOT/claude" 600 &
+# Keep the fixture's session owner alive through the suite on loaded hosts.
+# The EXIT trap above stops and reaps it.
+"$TMP_ROOT/claude" 1800 &
 CAPTAIN_OWNER=$!
 
 # curl stand-in: keeps argv, the body, and the fd-3 header; writes the reply
@@ -63,12 +65,11 @@ printf '%s ' "$@" > "$FM_TEST_LOGS/failover.argv.$n"
 printf '%s\n' "${FM_CAPTAIN_WATCHER_FAILOVER:-unset}" > "$FM_TEST_LOGS/failover.captain-env.$n"
 rc=${FM_TEST_FO_RC:-0}
 if [ "${FM_TEST_FO_SILENT:-0}" != 1 ]; then
-  if [ "$rc" = 0 ] && [ "${FM_TEST_FO_WAITING:-0}" = 1 ]; then
+  if [ -n "${FM_TEST_FO_LINE:-}" ]; then echo "$FM_TEST_FO_LINE";
+  elif [ "$rc" = 0 ] && [ "${FM_TEST_FO_WAITING:-0}" = 1 ]; then
     echo "relaunched task=${2:-captain} from=claude to=codex reason=${4:-x} waiting=${FM_TEST_FO_WAIT_KIND:-question}"
-  elif [ "$rc" = 0 ]; then
-    echo "switched task=${2:-captain} from=claude to=codex reason=${4:-x}"
-  fi
-  [ "$rc" != 1 ] || echo "none task=${2:-captain} reason=no_eligible_runtime"
+  elif [ "$rc" = 0 ]; then echo "switched task=${2:-captain} from=claude to=codex reason=${4:-x}";
+  elif [ "$rc" = 1 ]; then echo "none task=${2:-captain} reason=no_eligible_runtime"; fi
 fi
 exit "$rc"
 SH
@@ -1109,6 +1110,14 @@ test_decided_scenarios() {
   done
   assert_equals "worker m-billing --reason billing --state $LAB/state " "$(cat "$LOGS/failover.argv.3")" 'the worker failover carries the class'
 
+  make_worker ul1 api-error.screen
+  jev_says api_error 0.9
+  FM_TEST_FO_LINE='relaunched task=ul1 from=claude to=codex reason=api_error waiting=usage-limit' sw check ul1
+  FM_TEST_FO_LINE='relaunched task=ul1 from=claude to=codex reason=api_error waiting=usage-limit' sw check ul1
+  assert_contains "$OUT" 'action=failover-switched' 'a usage-limit replacement still counts as a runtime change'
+  assert_contains "$(cat "$LAB/state/stall-watch"/.report.*)" 'do not type into that usage-limit pane' 'a usage-limit replacement never tells a person to type into it'
+  assert_not_contains "$(cat "$LAB/state/stall-watch"/.report.*)" 'answer the prompt' 'a usage-limit replacement is never reported with answer-the-prompt wording'
+
   make_worker n1 stalled.screen
   jev_says idle_with_goals 0.9
   FM_STALL_WATCH_NOW=1000 sw check n1
@@ -1167,7 +1176,34 @@ test_decided_scenarios() {
   pass 'decisions: auth and crashed escalate, model refusals fail over, nudges expire, every failover exit maps, skipped targets are recorded'
 }
 
+
+test_complete_failover_result() {
+  local id label state result expected report
+  id=$(printf '%064d' 1)
+  label=$(printf '%060d' 2)
+  for state in waiting=usage-limit waiting=launch_screen launch=unverified waiting=trust; do
+    reset_lab
+    make_worker "$id" api-error.screen
+    jev_says api_error 0.9
+    result="relaunched task=$id from=$label to=$label reason=api_error $state"
+    FM_TEST_FO_LINE="$result" sw check "$id"
+    FM_TEST_FO_LINE="$result" sw check "$id"
+    case "$state" in
+      waiting=usage-limit) expected='do not type into that usage-limit pane' ;;
+      waiting=trust) expected='answer the prompt in its terminal' ;;
+      *) expected='check its terminal' ;;
+    esac
+    report=$(cat "$LAB/state/stall-watch"/.report.*)
+    assert_contains "$report" "$expected" "stall watcher classification uses the complete $state result"
+    if [ "$state" != waiting=trust ]; then
+      assert_not_contains "$report" 'answer the prompt' "stall watcher never invents a prompt for $state"
+    fi
+  done
+  pass 'stall watcher classifies complete failover protocol lines before shortening detail'
+}
+
 fm_test_run \
+  test_complete_failover_result \
   test_screen_redacts_secrets_and_paths \
   test_deterministic_pass_skips_the_model \
   test_rendered_activity_is_not_a_rule \

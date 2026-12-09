@@ -1791,6 +1791,9 @@ do_relaunch() {
   local exit_result state note_line spawn_rc spawn_err spawn_msg
   local -a spawn_args
 
+  if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
+    die "task $ID has pending cleanup; rerun teardown before relaunching it"
+  fi
   require_state_verified_backend relaunch
   fm_control_backend_relaunch_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"

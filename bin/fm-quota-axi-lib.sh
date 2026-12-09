@@ -185,15 +185,21 @@ FM_QUOTA_ROW_JQ='
 # Callers that already captured a bounded --version pass that text here so they
 # do not launch a second, unbounded version probe.
 fm_quota_axi_version_compatible() {
-  local output=${1-} parts major minor patch extra
+  local output=${1-} line major='' minor='' patch='' re='([0-9]+)\.([0-9]+)\.([0-9]+)'
   local min_major min_minor min_patch min_extra
-  parts=$(printf '%s\n' "$output" |
-    sed -n 's/.*\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' |
-    head -1)
-  IFS=' ' read -r major minor patch extra <<< "$parts"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $re ]]; then
+      major=${BASH_REMATCH[1]}
+      minor=${BASH_REMATCH[2]}
+      patch=${BASH_REMATCH[3]}
+      break
+    fi
+  done <<EOF
+$output
+EOF
   # An unparseable version is incompatible, never assumed current, so a
   # development or vendored build cannot pass a floor it was never checked against.
-  [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] && [ -z "$extra" ] || return 1
+  [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] || return 1
   # The floor is compared from FM_QUOTA_AXI_MIN so bumping it needs one edit.
   IFS='.' read -r min_major min_minor min_patch min_extra <<< "$FM_QUOTA_AXI_MIN"
   [ -n "$min_major" ] && [ -n "$min_minor" ] && [ -n "$min_patch" ] && [ -z "$min_extra" ] || return 1

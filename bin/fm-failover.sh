@@ -52,8 +52,10 @@
 #              account, or exhausted by quota-axi (unmeasured quota is
 #              disclosed and does not skip). A failed relaunch moves on to the
 #              next runtime.
-#              Records each switch with bin/fm-dispatch-log.sh failover and in
-#              state/.failover-<task-id>, and removes the task's record.
+#              Removes the prior provider-error record before attempting the
+#              relaunch. Records each runtime takeover with
+#              bin/fm-dispatch-log.sh failover and in state/.failover-<task-id>,
+#              including a replacement still waiting or unverified at launch.
 #              For a second mate it instead runs
 #              bin/fm-supervisor-failover.sh secondmate <id> --reason <class>,
 #              which owns the candidates and the relaunch, and reports that
@@ -66,24 +68,25 @@
 #              successor on the first eligible primary runtime (claude, codex,
 #              or agy; a Claude account switch on tmux only) through
 #              bin/fm-handoff-launch.sh, which verifies the lock transfer;
-#              the successor then closes this session's terminal through
-#              bin/fm-handoff-close.sh. Runs only when this session holds the
+#              this session then exits itself by closing its own terminal
+#              through bin/fm-handoff-close.sh. Runs only when this session holds the
 #              lock and the home needs supervision (bin/fm-supervision-lib.sh).
 #              Records the switch like worker, in state/.failover-captain.
 #
 # Output: one `candidate runtime=<label> ...` line per evaluated runtime, then
-# `switched task=<id> from=<label> to=<label> reason=<class>`, or `none ...`.
-# After a worker relaunch the new screen is read for up to
-# FM_FAILOVER_SETTLE_SECS (45s, every FM_FAILOVER_SETTLE_POLL 3s; 0 skips it):
-# a session still on a prompt, or on a screen that never changed from its
-# first read (`waiting=launch_screen`), is reported as
+# `switched task=<id> from=<label> to=<label> reason=<class>`,
+# `relaunched ...`, or `none ...`.
+# After a worker relaunch the new visible screen is read for up to
+# FM_FAILOVER_SETTLE_SECS (45s, every FM_FAILOVER_SETTLE_POLL 3s):
+# a session still on a prompt, on a usage-limit auto-wait footer, on an empty
+# screen, or on a boot spinner is reported as
 # `relaunched task=<id> from=<label> to=<label> reason=<class> waiting=<kind>`
-# instead of `switched`, with exit 0, because the runtime did change and a
-# person must answer the prompt, or for `launch_screen` check the session,
-# which may show no prompt at all; a screen that could not be read adds
-# `launch=unverified` to `switched`; a new session proven gone is
-# `failed ... rc=launch_gone` and no switch. No key is pressed.
-# Exit 0 on a switch, 1 when no runtime took over,
+# instead of `switched`, with exit 0, because the runtime did change.
+# An unreadable screen or a reading budget that ends before a launch verdict
+# adds `launch=unverified` to `relaunched`; a new session proven gone emits
+# `failed ... rc=launch_gone` then `none ...` with exit 1. No key is pressed.
+# Exit 0 when a runtime took over, including waiting or unverified launches;
+# 1 when no runtime took over,
 # 2 for a usage or configuration error, 3 when the attempt bound holds
 # (FM_FAILOVER_MAX_ATTEMPTS, default 3, captain 2, inside
 # FM_FAILOVER_WINDOW_SECS, default 3600), 5 when
@@ -150,6 +153,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-supervisor-failover-lib.sh
 . "$SCRIPT_DIR/fm-supervisor-failover-lib.sh"
+# shellcheck source=bin/fm-composer-lib.sh
+. "$SCRIPT_DIR/fm-composer-lib.sh"
 # shellcheck source=bin/fm-watchdog-lib.sh
 . "$SCRIPT_DIR/fm-watchdog-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -572,7 +577,7 @@ cmd_hook() {
   exit 0
 }
 
-# --- worker --------------------------------------------------------------------
+# --- worker launch screen ------------------------------------------------------
 # launch_screen <task>: the task's current screen, from its recorded endpoint.
 launch_screen() {
   local t b label
@@ -583,8 +588,19 @@ launch_screen() {
   t=$(fm_backend_resolve_selector "$1" "$STATE") || return 1
   b=$(fm_backend_of_selector "$1" "$t" "$STATE") || return 1
   label=$(fm_backend_expected_label_of_selector "$1" "$STATE" 2>/dev/null || true)
-  fm_backend_capture "$b" "$t" 60 "$label"
+  fm_backend_visible_capture "$b" "$t" "$label"
 }
+
+# tmux passes its output descriptor to the server. A stopped server can keep
+# a command-substitution pipe open after the timeout kills the client. Capture
+# into a file so that only this shell holds the pipe the caller waits on.
+launch_screen_bounded() (  # <seconds> <task>
+  local capture
+  capture=$(mktemp "${TMPDIR:-/tmp}/fm-failover-screen.XXXXXX") || return 1
+  trap 'rm -f "$capture"' EXIT
+  fm_run_timed_fn "$1" launch_screen "$2" > "$capture" || return $?
+  cat "$capture"
+)
 
 # launch_gone <task>: 0 only when the task's endpoint is proven gone.
 launch_gone() {
@@ -599,8 +615,8 @@ launch_gone() {
   [ "$(fm_backend_agent_alive "$b" "$t" 2>/dev/null)" = dead ]
 }
 
-# codex_trust_screen <screen>: 0 when it ends on codex-cli 0.172.0's
-# folder-trust menu, which the shared prompt detectors do not read.
+# codex_trust_screen <screen>: 0 when it ends on codex-cli's folder-trust menu,
+# which the shared prompt detectors do not read.
 codex_trust_screen() {
   printf '%s\n' "$1" | fm_wd_strip_ansi | LC_ALL=C awk '
     NF { r[++n] = $0 }
@@ -611,51 +627,59 @@ codex_trust_screen() {
     }'
 }
 
+launch_screen_empty() {  # <screen>
+  ! printf '%s' "$1" | fm_wd_strip_ansi | LC_ALL=C grep -q '[^[:space:]]'
+}
+
+launch_screen_boot() {  # <screen>: a boot or spinner frame, not a started session
+  printf '%s\n' "$1" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eiq '^[[:space:]]*('"$FM_OMP_SPINNER_FRAMES_RE"'([[:space:]]|$)|((✻|✽|✶|✢|✳|·|•|○|\*)[[:space:]]+)?(working|thinking|processing|connecting|retrying|loading|starting)([[:space:]]*(\.\.\.|…)|[[:space:]]*$|[[:space:]]+\([0-9]+[smh][^)]*esc to interrupt\))|(✻|✽|✶|✢|✳|·|•|○|\*)[[:space:]]+[[:alpha:]][[:alpha:]-]*(\.\.\.|…)([[:space:]]*$|[[:space:]]+(\([0-9]+[smh]|esc to interrupt([[:space:]]|$))))'
+}
+
+launch_screen_composer() {  # <screen>
+  printf '%s\n' "$1" | fm_wd_strip_ansi | tail -n 12 | LC_ALL=C grep -Eq "$FM_WD_PROMPT_RE"
+}
+
 # A relaunch that returned success proved a running agent, not a session past
-# its launch prompts. launch_settle <task> <harness> reads the new screen every
-# FM_FAILOVER_SETTLE_POLL seconds (3) for up to FM_FAILOVER_SETTLE_SECS (45; 0
-# skips the check), never past FM_FAILOVER_DEADLINE: no read, probe, or
-# classification starts once the window has no whole second left, and each is
-# bounded by the time that remains. A composer row does not end the window,
-# because a harness can draw one while booting, before its launch prompt, so a
-# prompt-free screen counts as started only once it differs from the first
-# one read. It sets LAUNCH to:
-#   waiting=<kind>  a prompt showed on the last read. A prompt is any dialog
-#                   fm_wd_pane_dialog names, any screen
-#                   bin/fm-permission-prompt.sh gives a verdict, any
-#                   human-only step fm_wd_human_step names, such as a sign-in,
-#                   or the Codex folder-trust menu (`trust`).
-#   waiting=launch_screen
-#                   no prompt showed, but the screen never changed from the
-#                   first read, so the session was not seen past its launch.
-#   ok              no prompt showed on the last read, and the screen changed.
+# its launch screen. launch_settle <task> <harness> reads the new screen every
+# FM_FAILOVER_SETTLE_POLL seconds (3) for up to FM_FAILOVER_SETTLE_SECS (45),
+# never past FM_FAILOVER_DEADLINE. It sets LAUNCH to:
+#   waiting=<kind>  a prompt, a usage-limit auto-wait footer, an empty screen,
+#                   or a boot spinner showed on the last read. A prompt is any
+#                   dialog fm_wd_observe_dialog names, any screen
+#                   bin/fm-permission-prompt.sh gives a verdict, any human-only
+#                   step fm_wd_human_step names, or the Codex folder-trust menu.
+#   ok              a started session: a composer row on two reads in a row, or
+#                   a non-boot screen that changed and then held still.
 #   gone            the new endpoint is proven gone.
-#   unverified      no screen could be read; three failed reads in a row end
-#                   the window early.
-# Nothing is typed.
-LAUNCH=ok
-# settle_left <end>: whole seconds left before <end>, at most 10; returns 1
-# when none is left, so the caller starts nothing more.
-settle_left() {
+#   unverified      no launch verdict completed before the deadline, or the
+#                   screen could not be read; three failed reads end it early.
+# Nothing is typed. A changed screen alone never counts as started, so a
+# boot frame that moves to an auto-wait footer, to an empty screen, or to
+# another spinner frame stays waiting.
+LAUNCH=unverified
+settle_left() {  # <end>
   local left=$(( $1 - $(now) ))
   [ "$left" -ge 1 ] || return 1
   [ "$left" -le 10 ] || left=10
   printf '%s\n' "$left"
 }
 launch_settle() {  # <task> <harness>
-  local id=$1 h=$2 settle poll end left got screen first='' seen=0 moved=0 dialog verdict step miss=0
-  LAUNCH=ok
+  local id=$1 h=$2 settle poll end left got screen first='' prev='' seen=0 moved=0 stable=0 clear=0 dialog verdict step miss=0
+  LAUNCH=unverified
   settle=$(int_or "${FM_FAILOVER_SETTLE_SECS:-}" 45)
   poll=$(int_or "${FM_FAILOVER_SETTLE_POLL:-}" 3)
-  [ "$settle" -gt 0 ] || return 0
+  if [ "$settle" -eq 0 ] && [ "${FM_TEST_SEAM:-}" = 1 ]; then
+    LAUNCH=ok
+    return 0
+  fi
+  [ "$settle" -gt 0 ] || settle=45
   [ "$poll" -gt 0 ] || poll=1
   end=$(( $(now) + settle ))
   [ -z "$DEADLINE" ] || [ "$end" -le "$DEADLINE" ] || end=$DEADLINE
-  LAUNCH=unverified
   while :; do
     left=$(settle_left "$end") || return 0
     got=1
-    screen=$(fm_run_timed_fn "$left" launch_screen "$id" 2>/dev/null </dev/null) || got=0
+    screen=$(launch_screen_bounded "$left" "$id" 2>/dev/null </dev/null) || got=0
     left=$(settle_left "$end") || return 0
     if fm_run_timed_fn "$left" launch_gone "$id" >/dev/null 2>&1 </dev/null; then
       LAUNCH=gone
@@ -668,9 +692,11 @@ launch_settle() {  # <task> <harness>
       elif [ "$screen" != "$first" ]; then
         moved=1
       fi
+      if [ -n "$prev" ] && [ "$screen" = "$prev" ]; then stable=$((stable + 1)); else stable=0; fi
+      prev=$screen
       left=$(settle_left "$end") || return 0
-      dialog=$(fm_wd_pane_dialog "$screen" "$h" 2>/dev/null) || dialog=
-      # shellcheck disable=SC2016 # the inner shell expands its own arguments
+      dialog=$(fm_wd_observe_dialog "$screen" "$h" 2>/dev/null) || dialog=
+      # shellcheck disable=SC2016 # The inner shell expands its own arguments.
       verdict=$(fm_run_timed "$left" bash -c 'printf "%s\n" "$1" | bash "$2" classify --harness "$3"' _ \
         "$screen" "$SCRIPT_DIR/fm-permission-prompt.sh" "$h" 2>/dev/null </dev/null) || verdict=
       step=$(fm_wd_human_step "$screen" 2>/dev/null) || step=
@@ -678,12 +704,34 @@ launch_settle() {  # <task> <harness>
       if [ -n "$dialog$verdict$step" ]; then
         [ -n "$dialog" ] || dialog=$(printf '%s' "$verdict" | tr '\t' '-')
         LAUNCH="waiting=$(tok "${dialog:-$step}")"
-      elif [ "$moved" = 1 ]; then
+        clear=0
+      elif fm_wd_usage_limit_autowait "$screen"; then
+        LAUNCH='waiting=usage-limit'
+        clear=0
+      elif launch_screen_empty "$screen"; then
+        LAUNCH='waiting=launch_screen'
+        clear=0
+      elif launch_screen_boot "$screen"; then
+        LAUNCH='waiting=launch_screen'
+        clear=0
+      elif launch_screen_composer "$screen"; then
+        LAUNCH='waiting=launch_screen'
+        clear=$((clear + 1))
+        if [ "$clear" -ge 2 ]; then
+          LAUNCH=ok
+          return 0
+        fi
+      elif [ "$moved" = 1 ] && [ "$stable" -ge 1 ]; then
         LAUNCH=ok
+        return 0
       else
-        LAUNCH=waiting=launch_screen
+        LAUNCH='waiting=launch_screen'
+        clear=0
       fi
     else
+      LAUNCH=unverified
+      clear=0
+      prev=''
       miss=$((miss + 1))
       [ "$miss" -lt 3 ] || return 0
     fi
@@ -692,18 +740,17 @@ launch_settle() {  # <task> <harness>
   done
 }
 
-# launch_result <task> <from> <to> <reason>: the line and exit status for a
-# relaunch that returned success, by what launch_settle found. A new session
-# still on a prompt is a completed runtime change that a person must unblock,
-# so it exits 0 under its own first word and no other runtime is tried.
+# launch_result <task> <from> <to> <reason>: the line for a relaunch that
+# returned success, by what launch_settle found.
 launch_result() {
   case "$LAUNCH" in
     ok) printf 'switched task=%s from=%s to=%s reason=%s\n' "$1" "$2" "$3" "$4" ;;
     waiting=*) printf 'relaunched task=%s from=%s to=%s reason=%s %s\n' "$1" "$2" "$3" "$4" "$LAUNCH" ;;
-    *) printf 'switched task=%s from=%s to=%s reason=%s launch=unverified\n' "$1" "$2" "$3" "$4" ;;
+    *) printf 'relaunched task=%s from=%s to=%s reason=%s launch=unverified\n' "$1" "$2" "$3" "$4" ;;
   esac
 }
 
+# --- worker --------------------------------------------------------------------
 # A second mate is a supervisor, so bin/fm-supervisor-failover.sh owns its
 # candidates, quota verdicts, and relaunch. This command keeps its own lock,
 # attempt bound, ledger, and result lines around that one call. Never returns.
@@ -849,6 +896,7 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
       [ "$left" -ge "$rto" ] || rto=$left
     fi
     ledger_add "$ledger" attempt "$from" "$label" "$reason"
+    rm -f "$(fm_failover_record_path "$STATE" "$TARGET")"
     rc=0
     out=$(FM_HOME=$FM_HOME FM_CONTROL_EXPECTED_SPAWN_GEN=$gen fm_run_timed "$rto" "$CONTROL_BIN" "${args[@]}" </dev/null 2>&1) || rc=$?
     published_gen=$(fm_meta_get "$meta" spawn_gen)
@@ -864,7 +912,6 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
         exit 1
       fi
       ledger_add "$ledger" switched "$from" "$label" "$reason"
-      rm -f "$(fm_failover_record_path "$STATE" "$TARGET")"
       dispatch_record "$TARGET" "$from" "$label" "$reason"
       launch_result "$TARGET" "$from" "$label" "$reason"
       exit 0
@@ -969,12 +1016,12 @@ cmd_captain() {
     fi
     ledger_add "$ledger" attempt "$from" "$label" "$reason"
     fm_failover_log "event=provider_failover_choice scope=primary from=$from to=$label reason=$reason $quota"
+    rm -f "$(fm_failover_record_path "$STATE" captain)"
     rc=0
     out=$(FM_HOME=$FM_HOME fm_run_timed "$rto" bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$doc" </dev/null 2>&1) || rc=$?
     printf '%s\n' "$out" | sed 's/^/  handoff: /'
     if [ "$rc" -eq 0 ]; then
       ledger_add "$ledger" switched "$from" "$label" "$reason"
-      rm -f "$(fm_failover_record_path "$STATE" captain)"
       fm_failover_log "event=provider_failover_result scope=primary from=$from to=$label result=replaced"
       dispatch_record captain "$from" "$label" "$reason"
       printf 'switched task=captain from=%s to=%s reason=%s\n' "$from" "$label" "$reason"
