@@ -3577,6 +3577,8 @@ primary-regression|.seats[0].choice = "regression"
 primary-unavailable|.seats[1].choice = null
 duplicate-primary-seat|.seats[1].seat = .seats[0].seat
 duplicate-veto-seat|(.seats[] | select(.role == "veto")).seat = .seats[0].seat
+trailing-newline-duplicate-seat|.seats[1].seat = (.seats[0].seat + "\n")
+control-char-seat|.seats[0].seat = "primary-1\u001b"
 missing-one-seat-name|del(.seats[0].seat)
 empty-seat-name|.seats[0].seat = ""
 blank-seat-name|.seats[0].seat = "   "

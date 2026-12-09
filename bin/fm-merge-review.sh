@@ -1184,7 +1184,8 @@ mr_tie_record_outcome() {  # <record-file> <card-json>
       (.seats | length == 3 and
         ([.[] | select(.role == "primary")] | length == 2) and
         ([.[] | select(.role == "veto")] | length == 1) and
-        all(.[]; .choice == "edge-case" and (.seat | type == "string" and test("^[^[:space:]]+$"))) and
+        all(.[]; .choice == "edge-case" and
+          (.seat | type == "string" and length > 0 and (test("[[:space:][:cntrl:]]") | not))) and
         ([.[].seat] | unique | length == 3))
     then "approve"
     elif .outcome == "decline" and .choice == "regression" then "decline"
