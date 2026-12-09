@@ -598,10 +598,23 @@ wd_activity() {
   [ -z "$src" ] || O_ACT_AGE=$((now - at)) O_ACT_SRC=$src
 }
 
+# wd_hb_proves_owner <hb-sid> <hb-at> <lock-at> <hb-wpid> <hb-wsid>:
+# 0 when a heartbeat names the recorded lock session, is at or after the lock
+# write (failing closed on empty or non-numeric epochs), and comes from a
+# writer inside the lock owner.
+wd_hb_proves_owner() {
+  local hb_sid=$1 hb_at=$2 lock_at=$3 hb_wpid=$4 hb_wsid=$5
+  [ -n "$O_SESSION" ] && [ "$hb_sid" = "$O_SESSION" ] || return 1
+  fm_wd_epoch_ok "$hb_at" && fm_wd_epoch_ok "$lock_at" && [ "$hb_at" -ge "$lock_at" ] || return 1
+  { [ -n "$O_LOCK_PID" ] && [ "$hb_wpid" = "$O_LOCK_PID" ]; } \
+    || { [ -n "$hb_wsid" ] && [ "$hb_wsid" = "$O_SESSION" ]; }
+}
+
 # wd_observe <home> <parent> <id>: fills the O_* globals for one subject and
 # saves the comparable parts to state/watchdog/subjects/<home-basename>-<path-cksum>.
 wd_observe() {
   local home=$1 parent=$2 id=$3 st now hb prev meta row hb_sid hb_wpid='' hb_wsid='' ctx dt hb_at=0 cb='' ct=''
+  local lock_at_now='' hb_proves=0
   local lock_ep='' lock_backend='' lock_target=''
   local footer_text='' footer_src='' reading
   st=$home/state
@@ -643,16 +656,23 @@ EOF
     # after adding the completed collection's duration and one expiry second.
     case "$O_HB_DEFAULT" in ''|*[!0-9]*) O_HB_DEFAULT=900 ;; esac
     [ "$O_HB_DEFAULT" -ge 900 ] || O_HB_DEFAULT=900
-    [ "$row" -gt 0 ] 2>/dev/null || row=$(wd_mtime "$hb")
-    O_HB_AGE=$((now - row)) hb_at=$row
+    if fm_wd_epoch_ok "$row"; then
+      hb_at=$row
+    else
+      hb_at=''
+      row=$(wd_mtime "$hb")
+    fi
+    if fm_wd_epoch_ok "$row"; then
+      O_HB_AGE=$((now - row))
+    fi
   fi
   wd_read_owner "$st" "$home"
   if [ -n "$O_SESSION" ] && [ "$ctx" != - ] && [ -n "$ctx" ] && [ "$hb_sid" = "$O_SESSION" ] && [ "$O_HB_AGE" != unknown ] && [ "$O_HB_AGE" -lt "$(cfgi watcher-stale-secs "$O_HB_DEFAULT")" ]; then
     # The heartbeat's percent is the same footer, read by the same parser.
     footer_text="${ctx%%.*}% until auto-compact" footer_src=heartbeat
   fi
-  # A second mate whose own heartbeat names another session, or none, uses the
-  # parent's recorded endpoint for it.
+  # A second mate uses the parent's recorded endpoint unless its own heartbeat
+  # has a concrete endpoint and passes the lock-owner proof (HB-20).
   meta=''
   [ "$parent" = - ] || meta=$parent/state/$id.meta
   if [ -n "$meta" ] && [ -f "$meta" ]; then
@@ -667,16 +687,23 @@ EOF
   if [ -z "$O_HARNESS" ] && [ -n "$O_LOCK_PID" ] && declare -F fm_ps_comm >/dev/null 2>&1 && declare -F fm_harness_path_name >/dev/null 2>&1; then
     O_HARNESS=$(fm_harness_path_name "$(fm_ps_comm "$O_LOCK_PID" 2>/dev/null)" 2>/dev/null) || O_HARNESS=''
   fi
-  if [ -n "$meta" ] && [ -f "$meta" ] && { [ -z "$O_TARGET" ] || [ -z "$O_SESSION" ] || [ "$hb_sid" != "$O_SESSION" ]; }; then
+  lock_at_now=$(wd_lock_at "$st")
+  if wd_hb_proves_owner "$hb_sid" "$hb_at" "$lock_at_now" "$hb_wpid" "$hb_wsid"; then
+    hb_proves=1
+  fi
+  if [ -n "$meta" ] && [ -f "$meta" ] && { [ -z "$O_BACKEND" ] || [ -z "$O_TARGET" ] || [ "$hb_proves" != 1 ]; }; then
     O_BACKEND=$(fm_backend_of_meta "$meta" 2>/dev/null)
     O_TARGET=$(fm_backend_target_of_meta "$meta" 2>/dev/null)
-    cb=$O_BACKEND ct=$O_TARGET
-  elif [ -z "$O_SESSION" ] || [ "$hb_sid" != "$O_SESSION" ]; then
-    O_BACKEND='' O_TARGET=''
-  elif [ "$hb_at" -ge "$(wd_lock_at "$st")" ] \
-    && { { [ -n "$hb_wpid" ] && [ "$hb_wpid" = "$O_LOCK_PID" ]; } || { [ -n "$hb_wsid" ] && [ "$hb_wsid" = "$O_SESSION" ]; }; }; then
+    # A heartbeat naming the current lock session that fails the owner proof
+    # (older than lock_at or written outside the lock owner) proves no terminal.
+    if [ -z "$O_SESSION" ] || [ "$hb_sid" != "$O_SESSION" ] || [ "$hb_proves" = 1 ]; then
+      cb=$O_BACKEND ct=$O_TARGET
+    fi
+  elif [ "$hb_proves" = 1 ]; then
     # Only a heartbeat written inside the lock owner names the owner's terminal.
     cb=$O_BACKEND ct=$O_TARGET
+  else
+    O_BACKEND='' O_TARGET=''
   fi
   # A primary heartbeat that does not prove a terminal must not keep that pane
   # for capture. The endpoint recorded when this session took the lock is the

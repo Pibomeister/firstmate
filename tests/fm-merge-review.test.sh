@@ -4075,6 +4075,443 @@ test_a_review_a_stopped_run_left_with_no_receipt_reaches_the_next_round() {
   pass "a review a stopped run left with no receipt is read by the next round, and what it holds stays open"
 }
 
+test_file_id() {  # <path>
+  stat -c '%d:%i' -- "$1" 2>/dev/null || stat -f '%d:%i' -- "$1" 2>/dev/null
+}
+
+test_a_rerun_with_an_unbound_review_keeps_its_round_and_prior_findings() {
+  local rc=0 h0 h1 h2 pr h1_store round_id prior_id
+  make_case unbound-rerun "${TWO_SEATS[@]}"
+  set_review claude \
+    'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' \
+    'VERDICT: BLOCK @HEAD@'
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: round 1 at H0"
+  h0=$HEAD_SHA
+
+  next_head 'second head'
+  h1=$HEAD_SHA
+  set_review claude \
+    'FINDING F1 | BLOCKING | none | feature.txt:1 | The reader still breaks.' \
+    'FINDING NEW | BLOCKING | none | feature.txt:2 | The writer drops the last line.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: round 2 at H1"
+
+  # Simulate a run at H1 that stopped after storing claude's review and before
+  # storing its receipt, its finding id, or any other seat's review.
+  h1_store=$(store_dir)
+  pr=$(dirname "$h1_store")
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$AGY_SEAT".*
+  awk -F'\t' -v h="$h1" '$2 != h' "$pr/ids" > "$pr/ids.tmp" && mv "$pr/ids.tmp" "$pr/ids"
+  cp "$h1_store/round" "$CASE/h1.round.orig"
+  cp "$h1_store/prior.md" "$CASE/h1.prior.orig"
+  round_id=$(test_file_id "$h1_store/round")
+  prior_id=$(test_file_id "$h1_store/prior.md")
+  [ -n "$round_id" ] && [ -n "$prior_id" ] || fail "unbound-rerun: stat failed to read file ids"
+
+  # Rerun at H1 while agy fails: H1 keeps the exact round and prior.md files
+  # in place rather than deleting and rewriting them.
+  echo fail > "$STUB/agy.mode"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: rerun at H1"
+  assert_equals "$round_id" "$(test_file_id "$h1_store/round")" \
+    "unbound-rerun: rerun replaced H1/round instead of keeping it"
+  assert_equals "$prior_id" "$(test_file_id "$h1_store/prior.md")" \
+    "unbound-rerun: rerun replaced H1/prior.md instead of keeping it"
+  cmp -s "$CASE/h1.round.orig" "$h1_store/round" || fail "unbound-rerun: H1/round contents changed"
+  cmp -s "$CASE/h1.prior.orig" "$h1_store/prior.md" || fail "unbound-rerun: H1/prior.md contents changed"
+
+  # At H2, two plain approvals must see both F1 (from H0) and F2 (from H1's
+  # stopped review) and must not approve.
+  echo approve > "$STUB/agy.mode"
+  rm -f "$STUB/claude.review" "$STUB/agy.review"
+  next_head 'third head'
+  h2=$HEAD_SHA
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: round 3 at H2 with plain approvals ($(cat "$CASE/stdout"))"
+  assert_no_grep "merge-review: approved" "$CASE/stdout" \
+    "unbound-rerun: H2 approved without ruling on F1 or H1's unbound finding"
+  assert_grep "round=3" "$(store_dir)/round" "unbound-rerun: H2 is not round 3"
+  assert_grep "previous=$h1" "$(store_dir)/round" "unbound-rerun: H2 does not name H1 as previous"
+  assert_match "^F1 | open | none | feature.txt:1 | The reader breaks on the first line.$" "$STUB/agy.prior" \
+    "unbound-rerun: H2 did not carry F1 from H0"
+  assert_match "^F2 | open | none | feature.txt:2 | The writer drops the last line.$" "$STUB/agy.prior" \
+    "unbound-rerun: H2 did not carry F2 from H1's unbound review"
+
+  # Even after H2 has run, rerunning H1 keeps H1's original round=2 and prior.md
+  # rather than moving H1 after H2.
+  HEAD_SHA=$h1
+  echo fail > "$STUB/agy.mode"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: second rerun at H1 after H2"
+  assert_equals "$round_id" "$(test_file_id "$h1_store/round")" \
+    "unbound-rerun: later rerun replaced H1/round"
+  assert_grep "round=2" "$h1_store/round" "unbound-rerun: H1 lost round=2 after H2"
+  assert_grep "previous=$h0" "$h1_store/round" "unbound-rerun: H1 lost previous=$h0 after H2"
+  [ -n "$h2" ] || fail "unbound-rerun: H2 sha empty"
+  pass "a rerun at a head with an unbound review keeps its round and prior findings intact"
+}
+
+test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
+  local rc=0 h0 h1 pr h0_store h1_store calls_before
+  make_case unbound-no-round "${TWO_SEATS[@]}"
+  set_review claude \
+    'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' \
+    'VERDICT: BLOCK @HEAD@'
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-no-round: round 1 at H0"
+  h0=$HEAD_SHA
+  h0_store=$(store_dir)
+
+  next_head 'second head'
+  h1=$HEAD_SHA
+  set_review claude \
+    'FINDING F1 | BLOCKING | none | feature.txt:1 | The reader still breaks.' \
+    'FINDING NEW | BLOCKING | none | feature.txt:2 | The writer drops the last line.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-no-round: round 2 at H1"
+
+  # Damage H1 so it holds only an unbound review with no round or prior.md.
+  h1_store=$(store_dir)
+  pr=$(dirname "$h1_store")
+  cp "$h1_store/round" "$CASE/h1.round.saved"
+  cp "$h1_store/prior.md" "$CASE/h1.prior.saved"
+  cp "$h1_store/$CLAUDE_SEAT.review.md" "$CASE/h1.review.saved"
+  cp "$h1_store/$CLAUDE_SEAT.receipt" "$CASE/h1.receipt.saved"
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$AGY_SEAT".* "$h1_store/round" "$h1_store/prior.md"
+  awk -F'\t' -v h="$h1" '$2 != h' "$pr/ids" > "$pr/ids.tmp" && mv "$pr/ids.tmp" "$pr/ids"
+
+  # At H2, two plain approvals must stop with cannot read every finding of the
+  # previous round instead of approving with empty prior findings.
+  rm -f "$STUB/claude.review" "$STUB/agy.review"
+  next_head 'third head'
+  calls_before=$(calls claude)
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after H1 lost round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 refusal did not report unreadable previous round ($(cat "$CASE/stderr"))"
+  assert_absent "$(store_dir)/round" "unbound-no-round: refused H2 wrote round"
+  assert_absent "$(store_dir)/prior.md" "unbound-no-round: refused H2 wrote prior.md"
+  assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: refused H2 called a reviewer"
+
+  # Restoring H1/round while H1/prior.md is still missing must also fail closed.
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after H1 lost prior.md ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 refusal did not report missing prior.md ($(cat "$CASE/stderr"))"
+  assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer with missing H1/prior.md"
+
+  # A symlinked H1/round must also fail closed.
+  rm "$h1_store/round"
+  ln -s "$h0_store/round" "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 refusal did not reject symlinked H1/round ($(cat "$CASE/stderr"))"
+  assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer with symlinked H1/round"
+
+  # Inconsistent round/previous pairs (round=2 with previous=none, or round=1
+  # with a stray prior.md) must also fail closed.
+  rm "$h1_store/round"
+  printf 'round=2\nprevious=none\n' > "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with inconsistent round=2 previous=none"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject inconsistent round=2 previous=none ($(cat "$CASE/stderr"))"
+  printf 'round=1\nprevious=none\n' > "$h1_store/round"
+  printf 'F1 | open | none | feature.txt:1 | stray\n' > "$h1_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with round=1 and stray prior.md"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject stray prior.md on round=1 ($(cat "$CASE/stderr"))"
+
+  # A truncated/corrupted receipt (or one carrying prior_sha256= without round=)
+  # with missing H1/round must not be misclassified as a legacy pre-rounds head:
+  # both H2 and rerun at H1 fail closed.
+  local saved_h2=$HEAD_SHA
+  rm -f "$h1_store/round" "$h1_store/prior.md"
+  printf 'format=corrupted\n' > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after corrupted receipt and missing H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject corrupted receipt without round ($(cat "$CASE/stderr"))"
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with corrupted receipt and missing round"
+  assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over corrupted receipt"
+
+  # Receipt truncated right after review_sha256= (before prompt/diff/round).
+  sed '/^review_sha256=/q' "$CASE/h1.receipt.saved" > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after receipt truncated after review_sha256="
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject truncated receipt ($(cat "$CASE/stderr"))"
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with receipt truncated after review_sha256="
+  assert_absent "$h1_store/round" "unbound-no-round: rerun synthesized round over truncated receipt"
+
+  # Receipt missing round= while still carrying prior_sha256=.
+  grep -v '^round=' "$CASE/h1.receipt.saved" > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after receipt with prior_sha256= and no round="
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject prior_sha256= without round= ($(cat "$CASE/stderr"))"
+
+  # A corrupted/truncated receipt WITH intact H1/round and H1/prior.md must
+  # also fail H2 closed instead of dropping H1's findings.
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  printf 'format=corrupted\n' > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after corrupted receipt with intact H1/round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 dropped findings on corrupted receipt with intact round ($(cat "$CASE/stderr"))"
+  rm -f "$h1_store/round" "$h1_store/prior.md"
+
+  # An unreadable (chmod 000) round-bearing receipt with missing or intact
+  # H1/round must fail closed (non-root only, since UID 0 bypasses mode 000).
+  cp "$h0_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.receipt"
+  if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+    rc=0
+    run_at_head || rc=$?
+    expect_code 2 "$rc" "unbound-no-round: H2 after unreadable receipt and missing H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 did not reject unreadable receipt without round ($(cat "$CASE/stderr"))"
+    assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer after unreadable receipt"
+    HEAD_SHA=$h1
+    rc=0
+    run_at_head || rc=$?
+    chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
+    HEAD_SHA=$saved_h2
+    expect_code 2 "$rc" "unbound-no-round: rerun at H1 with unreadable receipt and missing round"
+    assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over unreadable receipt"
+
+    # A chmod 000 receipt even WITH intact H1/round and H1/prior.md must still fail H2 closed.
+    cp "$CASE/h1.round.saved" "$h1_store/round"
+    cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+    chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+    rc=0
+    run_at_head || rc=$?
+    chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
+    expect_code 2 "$rc" "unbound-no-round: H2 with unreadable receipt and intact H1/round"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 did not fail closed on unreadable receipt with intact round ($(cat "$CASE/stderr"))"
+  else
+    cp "$CASE/h1.round.saved" "$h1_store/round"
+    cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  fi
+
+  # A symlinked receipt (with and without H1/round) must fail H2 closed rather
+  # than silently skipping H1.
+  rm "$h1_store/$CLAUDE_SEAT.receipt"
+  ln -s "$h0_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 receipt and intact round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked receipt ($(cat "$CASE/stderr"))"
+  rm "$h1_store/round" "$h1_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 receipt and missing round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked receipt and missing round ($(cat "$CASE/stderr"))"
+
+  # A symlinked unbound review.md must fail both H2 and a rerun at H1 closed.
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.review.md"
+  ln -s "$CASE/h1.review.saved" "$h1_store/$CLAUDE_SEAT.review.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 review.md"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked review.md ($(cat "$CASE/stderr"))"
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with symlinked review.md and missing round"
+  assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over symlinked review.md"
+
+  # A chmod 000 or symlinked previous head store directory must fail H2 closed.
+  rm "$h1_store/$CLAUDE_SEAT.review.md"
+  cp "$CASE/h1.review.saved" "$h1_store/$CLAUDE_SEAT.review.md"
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$h1_store"
+    rc=0
+    run_at_head || rc=$?
+    chmod 0755 "$h1_store"
+    expect_code 2 "$rc" "unbound-no-round: H2 with unreadable H1 store directory"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 skipped unreadable H1 store directory ($(cat "$CASE/stderr"))"
+  fi
+  mv "$h1_store" "$CASE/h1-store-moved"
+  ln -s "$CASE/h1-store-moved" "$h1_store"
+  rc=0
+  run_at_head || rc=$?
+  rm "$h1_store"
+  mv "$CASE/h1-store-moved" "$h1_store"
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 store directory"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped symlinked H1 store directory ($(cat "$CASE/stderr"))"
+  pass "a new round whose previous head holds an unbound review without valid round records fails closed"
+}
+
+test_unbound_review_with_missing_round_refuses_rerun_and_clean_head_still_updates() {
+  local rc=0 h0 h1 h2 h0_store h1_store calls_before
+  # 1. Rerun at H1 with unbound review + missing/symlinked round or prior.md fails closed.
+  make_case unbound-damaged-rerun "${TWO_SEATS[@]}"
+  set_review claude \
+    'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' \
+    'VERDICT: BLOCK @HEAD@'
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-damaged-rerun: round 1 at H0"
+  h0=$HEAD_SHA
+  h0_store=$(store_dir)
+
+  next_head 'second head'
+  h1=$HEAD_SHA
+  set_review claude \
+    'FINDING F1 | BLOCKING | none | feature.txt:1 | The reader still breaks.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-damaged-rerun: round 2 at H1"
+  h1_store=$(store_dir)
+  cp "$h1_store/round" "$CASE/h1.round.saved"
+  cp "$h1_store/prior.md" "$CASE/h1.prior.saved"
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$AGY_SEAT".* "$h1_store/round"
+
+  calls_before=$(calls agy)
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-damaged-rerun: rerun at H1 without round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "the review round record at $h1_store/round is unreadable" "$CASE/stderr" \
+    "unbound-damaged-rerun: unexpected error ($(cat "$CASE/stderr"))"
+  assert_absent "$h1_store/round" "unbound-damaged-rerun: rerun synthesized H1/round over unbound review"
+  assert_equals "$calls_before" "$(calls agy)" "unbound-damaged-rerun: rerun called agy without H1/round"
+
+  # Symlinked round on unbound-review H1 also fails closed.
+  ln -s "$h0_store/round" "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-damaged-rerun: rerun at H1 with symlinked round"
+  assert_equals "$calls_before" "$(calls agy)" "unbound-damaged-rerun: rerun called agy with symlinked round"
+
+  # Valid round with missing prior.md on unbound-review H1 also fails closed.
+  rm "$h1_store/round" "$h1_store/prior.md"
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-damaged-rerun: rerun at H1 with missing prior.md"
+  assert_equals "$calls_before" "$(calls agy)" "unbound-damaged-rerun: rerun called agy with missing prior.md"
+
+  # Symlinked prior.md on unbound-review H1 also fails closed.
+  ln -s "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-damaged-rerun: rerun at H1 with symlinked prior.md"
+  assert_equals "$calls_before" "$(calls agy)" "unbound-damaged-rerun: rerun called agy with symlinked prior.md"
+
+  # 2. A clean rerun at a head with NO receipt and NO unbound review still updates
+  # its round and prior.md normally when another head reviewed in between.
+  make_case clean-rerun-updates "${TWO_SEATS[@]}"
+  set_review claude \
+    'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "clean-rerun-updates: round 1 at H0"
+  h0=$HEAD_SHA
+
+  next_head 'failed second head'
+  h1=$HEAD_SHA
+  echo fail > "$STUB/claude.mode"
+  echo fail > "$STUB/agy.mode"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "clean-rerun-updates: all-failed run at H1"
+  h1_store=$(store_dir)
+  assert_grep "round=2" "$h1_store/round" "clean-rerun-updates: failed H1 did not write round=2"
+  assert_grep "previous=$h0" "$h1_store/round" "clean-rerun-updates: failed H1 did not name H0"
+
+  echo approve > "$STUB/claude.mode"
+  echo approve > "$STUB/agy.mode"
+  next_head 'reviewed third head'
+  h2=$HEAD_SHA
+  set_review claude \
+    'FINDING F1 | BLOCKING | none | feature.txt:1 | Still broken.' \
+    'FINDING NEW | BLOCKING | none | feature.txt:2 | Second defect.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "clean-rerun-updates: round 2 at H2"
+  assert_grep "round=2" "$(store_dir)/round" "clean-rerun-updates: H2 is not round 2 after failed H1"
+
+  # Retrying H1 (which has no receipt and no unbound review) now advances H1 to
+  # round 3 with previous=H2 and both F1 and F2 in prior.md.
+  HEAD_SHA=$h1
+  set_review claude \
+    'FINDING F1 | RESOLVED | none | feature.txt:1 | Fixed.' \
+    'FINDING F2 | RESOLVED | none | feature.txt:2 | Fixed.' \
+    'VERDICT: APPROVE @HEAD@'
+  set_review agy \
+    'FINDING F1 | RESOLVED | none | feature.txt:1 | Fixed.' \
+    'FINDING F2 | RESOLVED | none | feature.txt:2 | Fixed.' \
+    'VERDICT: APPROVE @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "clean-rerun-updates: clean rerun at H1 ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "round=3" "$h1_store/round" "clean-rerun-updates: clean rerun at H1 did not update to round 3"
+  assert_grep "previous=$h2" "$h1_store/round" "clean-rerun-updates: clean rerun at H1 did not update previous to H2"
+  assert_match "^F1 | open | " "$h1_store/prior.md" "clean-rerun-updates: H1/prior.md missing F1"
+  assert_match "^F2 | open | " "$h1_store/prior.md" "clean-rerun-updates: H1/prior.md missing F2"
+
+  # 3. On a clean head (no receipt, no unbound review), a symlink-to-directory
+  # at prior.md or round must fail closed without writing into the target dir.
+  next_head 'symlink target head'
+  local sym_store sym_target
+  sym_store=$(store_dir)
+  sym_target="$CASE/outside-target"
+  mkdir -p "$sym_store" "$sym_target"
+  ln -s "$sym_target" "$sym_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "clean-rerun-updates: symlink-to-dir prior.md must fail closed"
+  assert_absent "$sym_target/prior.new" "clean-rerun-updates: mv wrote prior.new into symlink target directory"
+  rm "$sym_store/prior.md"
+  ln -s "$sym_target" "$sym_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "clean-rerun-updates: symlink-to-dir round must fail closed"
+  assert_absent "$sym_target/round.new" "clean-rerun-updates: mv wrote round.new into symlink target directory"
+  pass "damaged unbound-review reruns fail closed while clean heads with no review still update round records"
+}
+
 
 test_a_run_lock_with_no_owner_yet_is_read_as_held() {
   local rc=0 pr calls_before
@@ -4809,6 +5246,9 @@ fm_test_run \
   test_an_edge_case_line_keeps_a_review_with_a_form_defect \
   test_a_review_with_a_form_defect_puts_no_new_finding_to_a_vote \
   test_a_review_a_stopped_run_left_with_no_receipt_reaches_the_next_round \
+  test_a_rerun_with_an_unbound_review_keeps_its_round_and_prior_findings \
+  test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed \
+  test_unbound_review_with_missing_round_refuses_rerun_and_clean_head_still_updates \
   test_a_run_lock_with_no_owner_yet_is_read_as_held \
   test_a_finding_a_stopped_run_left_without_an_id_reaches_the_next_round \
   test_a_council_answer_counts_only_while_the_roster_is_configured \
