@@ -1881,9 +1881,12 @@ test_changes_while_the_merge_gate_waits_stop_the_merge_command() {
   assert_gate_stopped "$case_dir" stop-file "gate-stop-late"
 
   # The review requirement is removed after the wrapper's own review check, so
-  # the merge gate no longer asks for a review.
+  # the merge gate no longer asks for a review. A saved exact-head review file
+  # keeps the merge gate's own review-file check satisfied, so the stop comes
+  # from the wrapper's evidence check in front of the merge command.
   url=$REPO_URL/pull/438
   read -r case_dir head <<< "$(ready_case gate-review 438)"
+  fm_test_review_file "$case_dir/home" "$url" "$head" --meta="$case_dir/state/task-x1.meta" > /dev/null
   printf '%s\n' 'rm -f "$d/home/config/merge-review"' > "$case_dir/hook-files-read"
   land "$case_dir" task-x1 "$url" --head "$head"
   assert_gate_stopped "$case_dir" evidence "gate-review"
