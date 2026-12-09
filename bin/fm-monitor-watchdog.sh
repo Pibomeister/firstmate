@@ -38,9 +38,16 @@
 # budget file. A healthy watcher still resets the budget count and re-arm
 # eligibility when that cleared report fails. The marker stays until cleared
 # succeeds, retried at most once per 60 seconds while recovery is observed.
-# Re-arm eligibility after recovery is in-process only, including after window
-# expiry. A relaunch with an unexpired marker and no healthy watcher idles again.
-# A marker with no budget file expires from its at= after 7200 seconds.
+# When recovery leaves a marker behind because cleared failed, the marker
+# fingerprint and last clearance retry timestamp are persisted in
+# state/.monitor-watchdog-clear-pending so a process relaunch preserves re-arm
+# eligibility and the 60-second clearance retry bound. Missing, symlink,
+# directory, corrupt, or mismatched pending state fails closed so a relaunch
+# with an unexpired marker and no recorded recovery still idles again.
+# state/.monitor-watchdog-clear-pending is removed once cleared succeeds, a
+# new exhaustion marker is written, a persist hold begins, or the marker is
+# removed. A marker with no budget file expires from its at= after 7200
+# seconds.
 #
 # Persist failure. A save or marker write failure sets an in-process hold.
 # The guard idles, pages once per hold, prints at most once per 60 seconds,
@@ -81,6 +88,7 @@ ALERT="$STATE/.monitor-watchdog-alert"
 BUDGET="$STATE/.monitor-watchdog-budget"
 ESCALATED="$STATE/.monitor-watchdog-escalated"
 CORRUPT_PENDING="$STATE/.monitor-watchdog-corrupt-pending"
+CLEAR_PENDING="$STATE/.monitor-watchdog-clear-pending"
 BUDGET_MAX=5
 BUDGET_WINDOW_SECS=7200
 BUDGET_COUNT=0
@@ -344,6 +352,9 @@ budget_close_pending() {
   if ! budget_report cleared; then
     BUDGET_CLEAR_RETRY_AT=$now
     BUDGET_CLEAR_PENDING=1
+    if [ -n "$BUDGET_RECOVERED" ] && [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ]; then
+      budget_write_clear_pending "$now" || true
+    fi
     budget_note 'watchdog: could not close restart-budget incident' rate
     return 1
   fi
@@ -352,6 +363,7 @@ budget_close_pending() {
   if [ ! -d "$ESCALATED" ]; then
     rm -f -- "$ESCALATED"
   fi
+  budget_clear_clear_pending
   return 0
 }
 
@@ -370,6 +382,7 @@ budget_clear_hold() {
 budget_hold() {
   local msg=${1:-watchdog: cannot persist restart budget}
   BUDGET_RECOVERED=
+  budget_clear_clear_pending
   BUDGET_HOLD=persist-failed
   if [ "$BUDGET_HOLD_PAGED" = 1 ]; then
     budget_note "$msg" rate
@@ -425,15 +438,80 @@ budget_file_stat() {
   esac
 }
 
-budget_corrupt_fingerprint() {
-  local st sum='' bytes='' _
-  [ -f "$BUDGET" ] || return 1
-  st=$(budget_file_stat "$BUDGET") || return 1
+budget_file_fingerprint() {
+  local path=$1 st sum='' bytes='' _
+  [ -f "$path" ] || return 1
+  st=$(budget_file_stat "$path") || return 1
   read -r sum bytes _ <<EOF
-$(cksum < "$BUDGET" 2>/dev/null)
+$(cksum < "$path" 2>/dev/null)
 EOF
   [ -n "$sum" ] && [ -n "$bytes" ] || return 1
   printf '%s:%s:%s\n' "$st" "$sum" "$bytes"
+}
+
+budget_corrupt_fingerprint() {
+  budget_file_fingerprint "$BUDGET"
+}
+
+budget_write_clear_pending() {
+  local retry_at=$1 fp tmp
+  [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ] || return 1
+  if [ -d "$CLEAR_PENDING" ]; then
+    return 1
+  fi
+  retry_at=$(budget_uint "$retry_at") || return 1
+  fp=$(budget_file_fingerprint "$ESCALATED") || return 1
+  tmp=$(mktemp "$STATE/.monitor-watchdog-clear-pending.XXXXXX") || return 1
+  if ! printf 'marker=%s\nretry_at=%s\n' "$fp" "$retry_at" > "$tmp" \
+    || ! mv -f -- "$tmp" "$CLEAR_PENDING" || [ ! -f "$CLEAR_PENDING" ]; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+budget_clear_clear_pending() {
+  if [ -L "$CLEAR_PENDING" ] || { [ -e "$CLEAR_PENDING" ] && [ ! -d "$CLEAR_PENDING" ]; }; then
+    rm -f -- "$CLEAR_PENDING"
+  fi
+}
+
+budget_load_clear_pending() {
+  local want line key val marker='' retry_at=''
+  [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ] || return 1
+  [ -f "$CLEAR_PENDING" ] && [ ! -L "$CLEAR_PENDING" ] || return 1
+  want=$(budget_file_fingerprint "$ESCALATED") || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '') continue ;;
+      *=*) ;;
+      *) return 1 ;;
+    esac
+    key=${line%%=*}
+    val=${line#*=}
+    case "$key" in
+      marker) marker=$val ;;
+      retry_at) retry_at=$val ;;
+      *) return 1 ;;
+    esac
+  done < "$CLEAR_PENDING"
+  [ -n "$marker" ] && [ "$marker" = "$want" ] || return 1
+  retry_at=$(budget_uint "$retry_at") || return 1
+  BUDGET_RECOVERED=1
+  BUDGET_CLEAR_PENDING=1
+  if [ "$BUDGET_CLEAR_RETRY_AT" -eq 0 ] || [ "$retry_at" -gt "$BUDGET_CLEAR_RETRY_AT" ]; then
+    BUDGET_CLEAR_RETRY_AT=$retry_at
+  fi
+}
+
+budget_sync_clear_pending() {
+  if [ ! -f "$ESCALATED" ] || [ -L "$ESCALATED" ]; then
+    budget_clear_clear_pending
+    return 0
+  fi
+  if [ -n "$BUDGET_RECOVERED" ]; then
+    return 0
+  fi
+  budget_load_clear_pending || true
 }
 
 budget_corrupt_is_replay() {
@@ -504,6 +582,8 @@ budget_reset() {
     if ! budget_close_pending; then
       pending=1
     fi
+  else
+    budget_clear_clear_pending
   fi
   if [ ! -d "$BUDGET" ]; then
     rm -f -- "$BUDGET"
@@ -516,9 +596,14 @@ budget_reset() {
 
 budget_recover() {
   BUDGET_EXHAUST_PENDING=
-  budget_reset || true
   BUDGET_RECOVERED=1
   BUDGET_CLIMBED=
+  budget_reset || true
+  if [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ]; then
+    if [ ! -d "$CLEAR_PENDING" ] && { [ ! -f "$CLEAR_PENDING" ] || [ -L "$CLEAR_PENDING" ]; }; then
+      budget_write_clear_pending "$BUDGET_CLEAR_RETRY_AT" || true
+    fi
+  fi
 }
 
 budget_window_elapsed() {
@@ -551,12 +636,9 @@ budget_expire_if_needed() {
 
 budget_exhaust() {
   local reason=${1:-exhausted} now need_clear='' corrupt_fp='' corrupt_replay=''
-  if [ -f "$ESCALATED" ] && [ -z "$BUDGET_CLIMBED" ] && [ -z "$BUDGET_EXHAUST_PENDING" ]; then
-    if [ "$reason" != corrupt ] || [ -z "$BUDGET_RECOVERED" ]; then
-      BUDGET_RECOVERED=
-      budget_clear_corrupt_pending
-      return 0
-    fi
+  if [ -f "$ESCALATED" ] && [ -z "$BUDGET_CLIMBED" ] && [ -z "$BUDGET_EXHAUST_PENDING" ] && [ -z "$BUDGET_RECOVERED" ]; then
+    budget_clear_corrupt_pending
+    return 0
   fi
   if [ "$reason" = corrupt ]; then
     corrupt_fp=$(budget_corrupt_fingerprint) || corrupt_fp=
@@ -614,6 +696,7 @@ budget_exhaust() {
     return 1
   fi
   budget_clear_corrupt_pending
+  budget_clear_clear_pending
   BUDGET_RECOVERED=
 }
 
@@ -677,6 +760,7 @@ budget_should_arm() {
         if [ ! -f "$BUDGET" ] && [ ! -f "$ESCALATED" ]; then
           BUDGET_EXHAUST_PENDING=
           BUDGET_CLIMBED=
+          budget_clear_clear_pending
           return 0
         fi
         budget_expire_if_needed || return 1
@@ -688,6 +772,7 @@ budget_should_arm() {
     budget_exhaust "$BUDGET_EXHAUST_PENDING" || true
     return 1
   fi
+  budget_sync_clear_pending
   if [ -f "$ESCALATED" ] \
     && fm_watcher_healthy "$STATE" "$WATCH" "${FM_GUARD_GRACE:-300}" "$FM_HOME"; then
     budget_recover
