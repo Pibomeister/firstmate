@@ -2928,6 +2928,288 @@ test_orca_state_is_read_only_by_the_control_plane() {
   pass "orca agent state: the control plane reads the classifier while fleet callers still see unverified"
 }
 
+test_remove_worktree_no_force_leaves_orca_refusals_in_force() {
+  local out rc
+  orca_case remove-no-force
+  printf '{"ok":true,"result":{"removed":true}}\n' > "$RESP/1.out"
+  out=$(orca_run 'fm_backend_orca_remove_worktree wt-1 "" --no-force' 2>&1) \
+    || fail "a --no-force removal Orca accepts must succeed: $out"
+  assert_contains "$(cat "$LOG")" $'orca\x1fworktree\x1frm\x1f--worktree\x1fid:wt-1\x1f--json' \
+    "a --no-force removal must ask Orca to remove the worktree"
+  assert_not_contains "$(cat "$LOG")" '--force' "a --no-force removal must not pass --force"
+  orca_case remove-bad-option
+  set +e
+  out=$(orca_run 'fm_backend_orca_remove_worktree wt-1 "" --sideways' 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "an unknown removal option must refuse"
+  assert_contains "$out" "unknown Orca worktree removal option" "the refusal must name the unknown option"
+  [ ! -s "$LOG" ] || fail "an unknown removal option must not reach Orca"
+  pass "fm_backend_orca_remove_worktree: --no-force omits --force, and an unknown option refuses before Orca"
+}
+
+test_worktree_protection_reads_orca_flags() {
+  local name want out
+  for name in clear main pinned bare other-id missing-field error-json unreadable; do
+    orca_case "protection-$name"
+    case "$name" in
+      clear) want=clear; printf '{"ok":true,"result":{"worktree":{"id":"wt-1","isMainWorktree":false,"isPinned":false,"isBare":false}}}\n' > "$RESP/1.out" ;;
+      main) want=protected; printf '{"ok":true,"result":{"worktree":{"id":"wt-1","isMainWorktree":true,"isPinned":false,"isBare":false}}}\n' > "$RESP/1.out" ;;
+      pinned) want=protected; printf '{"ok":true,"result":{"worktree":{"id":"wt-1","isMainWorktree":false,"isPinned":true,"isBare":false}}}\n' > "$RESP/1.out" ;;
+      bare) want=protected; printf '{"ok":true,"result":{"worktree":{"id":"wt-1","isMainWorktree":false,"isPinned":false,"isBare":true}}}\n' > "$RESP/1.out" ;;
+      other-id) want=unknown; printf '{"ok":true,"result":{"worktree":{"id":"wt-2","isMainWorktree":false,"isPinned":false,"isBare":false}}}\n' > "$RESP/1.out" ;;
+      missing-field) want=unknown; printf '{"ok":true,"result":{"worktree":{"id":"wt-1","isMainWorktree":false,"isPinned":false}}}\n' > "$RESP/1.out" ;;
+      error-json) want=unknown; printf '{"ok":false,"error":{"code":"worktree_not_found"}}\n' > "$RESP/1.out" ;;
+      unreadable) want=unknown; printf 'not json\n' > "$RESP/1.out"; echo 1 > "$RESP/1.exit" ;;
+    esac
+    out=$(orca_run 'fm_backend_orca_worktree_protection wt-1')
+    case "$out" in
+      "$want"$'\t'*) ;;
+      *) fail "the '$name' Orca record must classify as $want, got '$out'" ;;
+    esac
+    [ "$want" = clear ] || [ -n "${out#*$'\t'}" ] || fail "the '$name' verdict must carry a reason"
+  done
+  assert_contains "$(cat "$LOG")" $'orca\x1fworktree\x1fshow\x1f--worktree\x1fid:wt-1\x1f--json' \
+    "the protection read must come from Orca's own worktree record"
+  pass "fm_backend_orca_worktree_protection: main, pinned, or bare is protected, and any unreadable fact is unknown"
+}
+
+# release_case: a landed Orca task whose worker already exited, for
+# fm-teardown.sh --release. A keyed fake orca answers from $REL_ORCA (the
+# worktree record, a closed terminal of the worktree, a sweep that no longer
+# lists its session) and deletes the copy's directory on `worktree rm`,
+# recording its argv in $REL_ORCA/log. A fake lsof sees no process in the copy,
+# and a fake no-mistakes reports $FM_FAKE_AXI_STATUS. Sets REL_ID, REL_WT,
+# REL_PROJ, REL_STATE, REL_DATA, REL_CONFIG, REL_ORCA, REL_FB, REL_ROOT,
+# REL_SHA, and REL_TAG.
+release_case() {  # <name> [ship|scout]
+  local kind=${2:-ship} dir
+  dir="$TMP_ROOT/release-$1"
+  REL_ID="orcarel$1"
+  REL_PROJ="$dir/project"
+  REL_WT="$dir/wt"
+  REL_STATE="$dir/state"
+  REL_DATA="$dir/data"
+  REL_CONFIG="$dir/config"
+  REL_ORCA="$dir/orca"
+  REL_FB="$dir/fakebin"
+  mkdir -p "$REL_STATE" "$REL_DATA/$REL_ID" "$REL_CONFIG" "$REL_ORCA" "$REL_FB"
+  fm_git_worktree "$REL_PROJ" "$REL_WT" "fm/$REL_ID"
+  REL_SHA=$(git -C "$REL_WT" rev-parse HEAD)
+  REL_TAG="fm-release/$REL_ID/$(printf '%s' "$REL_SHA" | cut -c1-12)"
+  [ "$kind" != scout ] || printf 'report\n' > "$REL_DATA/$REL_ID/report.md"
+  touch "$REL_STATE/.last-watcher-beat"
+  fm_write_meta "$REL_STATE/$REL_ID.meta" \
+    "window=fm-$REL_ID" "endpoint_task_id=$REL_ID" "terminal=term-$REL_ID" "worktree=$REL_WT" "project=$REL_PROJ" \
+    "harness=claude" "kind=$kind" "mode=local-only" "yolo=off" "spawn_gen=release-test-$REL_ID" \
+    "backend=orca" "orca_worktree_id=wt-$REL_ID::/orca/wt-$REL_ID" \
+    "decisions_reviewed=1" "decision_keys="
+  release_worktree_record "$REL_WT" false false false
+  orca_show_json "term-$REL_ID" false false operator_close local pty-1 "$REL_WT" > "$REL_ORCA/terminal-show.json"
+  orca_memory_json pty-0 1234 > "$REL_ORCA/memory.json"
+  printf '%s\n' "$REL_WT" > "$REL_ORCA/wt-path"
+  printf 'p1\nn/\n' > "$dir/lsof.out"
+  add_lsof_fake "$REL_FB"
+  cat > "$REL_FB/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+D="${FM_REL_ORCA:?}"
+{ printf 'orca'; for a in "$@"; do printf '\x1f%s' "$a"; done; printf '\n'; } >> "$D/log"
+case "${1:-} ${2:-}" in
+  'status '*) printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
+  'worktree show') cat "$D/worktree-show.json" ;;
+  'terminal show') cat "$D/terminal-show.json" ;;
+  'diagnostics memory') cat "$D/memory.json" ;;
+  'worktree rm')
+    if [ -e "$D/rm-refuses" ]; then
+      printf '{"ok":false,"error":{"code":"worktree_dirty","message":"worktree has changes"}}\n'
+      exit 1
+    fi
+    wt=$(cat "$D/wt-path")
+    rm -rf -- "${wt:?}"
+    if [ -e "$D/rm-drops-branch" ]; then
+      git --git-dir="$(cat "$D/rm-drops-branch")" update-ref -d "refs/heads/$(cat "$D/rm-branch")"
+    fi
+    printf '{"ok":true,"result":{"removed":true}}\n'
+    ;;
+  *) printf '{"ok":true,"result":{}}\n' ;;
+esac
+SH
+  cat > "$REL_FB/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-}" != 'axi status' ] || printf '%s\n' "${FM_FAKE_AXI_STATUS:-}"
+exit 0
+SH
+  chmod +x "$REL_FB/orca" "$REL_FB/no-mistakes"
+  : > "$REL_ORCA/log"
+  REL_ROOT=$(neutral_fm_root "$dir/neutral")
+}
+
+release_worktree_record() {  # <path> <isMainWorktree> <isPinned> <isBare>
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-%s::/orca/wt-%s","path":"%s","isMainWorktree":%s,"isPinned":%s,"isBare":%s}}}\n' \
+    "$REL_ID" "$REL_ID" "$1" "$2" "$3" "$4" > "$REL_ORCA/worktree-show.json"
+}
+
+release_meta_edit() {  # <perl-substitution>
+  perl -i -pe "$1" "$REL_STATE/$REL_ID.meta"
+}
+
+release_run() {  # [args...] -> REL_OUT, REL_RC
+  set +e
+  REL_OUT=$( PATH="$REL_FB:$PATH" FM_REL_ORCA="$REL_ORCA" FM_FAKE_LSOF="$(dirname "$REL_WT")/lsof.out" \
+    FM_ROOT_OVERRIDE="$REL_ROOT" FM_STATE_OVERRIDE="$REL_STATE" FM_DATA_OVERRIDE="$REL_DATA" FM_CONFIG_OVERRIDE="$REL_CONFIG" \
+    "$ROOT/bin/fm-teardown.sh" "$REL_ID" "$@" 2>&1 )
+  REL_RC=$?
+  set -e
+}
+
+release_tags() {
+  git -C "$REL_PROJ" tag --list 'fm-release/*'
+}
+
+test_release_keeps_branch_and_tag_without_force() {
+  local kind log
+  for kind in ship scout; do
+    release_case "ok$kind" "$kind"
+    release_run --release
+    expect_code 0 "$REL_RC" "a $kind release of an exited worker must succeed"$'\n'"$REL_OUT"
+    log=$(cat "$REL_ORCA/log")
+    assert_contains "$log" $'orca\x1fworktree\x1frm\x1f--worktree\x1fid:wt-'"$REL_ID::/orca/wt-$REL_ID"$'\x1f--json' \
+      "a $kind release must ask Orca to remove the worktree"
+    assert_not_contains "$log" '--force' "a $kind release must never pass --force"
+    assert_not_contains "$log" $'orca\x1fterminal\x1fclose' "a $kind release must close no terminal"
+    [ "$(git -C "$REL_PROJ" rev-parse --verify -q "refs/heads/fm/$REL_ID")" = "$REL_SHA" ] \
+      || fail "a $kind release must keep the task branch at its commit"
+    [ "$(git -C "$REL_PROJ" rev-parse --verify -q "refs/tags/$REL_TAG")" = "$REL_SHA" ] \
+      || fail "a $kind release must leave the backup tag at HEAD"
+    assert_absent "$REL_WT" "a $kind release must remove the worktree through Orca"
+    assert_absent "$REL_STATE/$REL_ID.meta" "a $kind release must retire the task record"
+    assert_contains "$REL_OUT" "kept branch fm/$REL_ID and backup tag $REL_TAG" "a $kind release must name what it kept"
+  done
+  pass "fm-teardown.sh --release: removes an exited worker's worktree without force and keeps its branch and backup tag"
+}
+
+test_release_restores_a_branch_the_host_dropped() {
+  release_case dropped
+  ( cd "$REL_PROJ" && cd "$(git rev-parse --git-common-dir)" && pwd -P ) > "$REL_ORCA/rm-drops-branch"
+  printf 'fm/%s\n' "$REL_ID" > "$REL_ORCA/rm-branch"
+  release_run --release
+  expect_code 0 "$REL_RC" "a release must recover when the host drops the branch"$'\n'"$REL_OUT"
+  assert_contains "$REL_OUT" "did not keep branch fm/$REL_ID" "a release must say the host dropped the branch"
+  [ "$(git -C "$REL_PROJ" rev-parse --verify -q "refs/heads/fm/$REL_ID")" = "$REL_SHA" ] \
+    || fail "a release must recreate a dropped branch at the released commit"
+  pass "fm-teardown.sh --release: a branch the Orca host dropped is recreated at the released commit"
+}
+
+test_release_keeps_everything_when_orca_refuses_removal() {
+  release_case orcarefuses
+  touch "$REL_ORCA/rm-refuses"
+  release_run --release
+  [ "$REL_RC" -ne 0 ] || fail "a release must fail when Orca refuses the removal"$'\n'"$REL_OUT"
+  assert_contains "$REL_OUT" "worktree has changes" "the failure must carry Orca's own refusal"
+  assert_not_contains "$(cat "$REL_ORCA/log")" '--force' "a refused release must not retry with --force"
+  assert_present "$REL_WT" "a refused release must keep the worktree"
+  assert_present "$REL_STATE/$REL_ID.meta" "a refused release must keep the task record"
+  [ "$(git -C "$REL_PROJ" rev-parse --verify -q "refs/heads/fm/$REL_ID")" = "$REL_SHA" ] \
+    || fail "a refused release must keep the branch"
+  pass "fm-teardown.sh --release: Orca's own removal refusal stays in force and keeps the worktree, branch, and record"
+}
+
+test_release_refuses_with_the_concrete_reason() {
+  local name reason log wt
+  for name in tmux secondmate nospawngen legacy unproven sessionlisted openterminal process dirty untracked detached \
+              mainwt pinned protectunknown primary pathmismatch otherrecord tagconflict parked insidewt unlanded; do
+    release_case "$name"
+    reason=
+    case "$name" in
+      tmux) release_meta_edit 's/^backend=orca$/backend=tmux/'; reason="supports only the Orca runtime" ;;
+      secondmate) release_meta_edit 's/^kind=ship$/kind=secondmate/'; reason="protected lane" ;;
+      nospawngen) release_meta_edit 's/^spawn_gen=.*\n//'; reason="owner is unknown" ;;
+      legacy) release_meta_edit 's/^spawn_gen=.*/spawn_gen=legacy-1700000000-abc/'; reason="owner is unknown" ;;
+      unproven)
+        orca_show_json "term-$REL_ID" false false '' local pty-1 "$REL_WT" > "$REL_ORCA/terminal-show.json"
+        reason="exit is not proved" ;;
+      sessionlisted) orca_memory_json pty-1 4242 > "$REL_ORCA/memory.json"; reason="exit is not proved" ;;
+      openterminal)
+        orca_tree shell
+        orca_show_json "term-$REL_ID" true true '' local pty-1 "$REL_WT" > "$REL_ORCA/terminal-show.json"
+        orca_memory_json pty-1 "$ORCA_TREE_ROOT" > "$REL_ORCA/memory.json"
+        printf 'p%s\nn%s\n' "$ORCA_TREE_ROOT" "$REL_WT" > "$(dirname "$REL_WT")/lsof.out"
+        reason="agent has stopped, but its Orca terminal term-$REL_ID is still open; close that terminal in Orca" ;;
+      process)
+        printf 'p%s\nn%s\n' "$$" "$REL_WT" > "$(dirname "$REL_WT")/lsof.out"
+        reason="process(es) $$ still work in the worktree" ;;
+      dirty) printf 'changed\n' >> "$REL_WT/README.md"; reason="the worktree is dirty" ;;
+      untracked) printf 'new\n' > "$REL_WT/scratch.txt"; reason="the worktree is dirty" ;;
+      detached) git -C "$REL_WT" checkout --detach -q; reason="HEAD is detached" ;;
+      mainwt) release_worktree_record "$REL_WT" true false false; reason="protected lane" ;;
+      pinned) release_worktree_record "$REL_WT" false true false; reason="protected lane" ;;
+      protectunknown)
+        printf '{"ok":true,"result":{"worktree":{"id":"wt-%s::/orca/wt-%s","path":"%s"}}}\n' \
+          "$REL_ID" "$REL_ID" "$REL_WT" > "$REL_ORCA/worktree-show.json"
+        reason="could not prove the worktree is not a protected lane" ;;
+      primary)
+        release_meta_edit "s|^worktree=.*|worktree=$REL_PROJ|"
+        release_worktree_record "$REL_PROJ" false false false
+        reason="primary checkout" ;;
+      pathmismatch)
+        mkdir -p "$(dirname "$REL_WT")/elsewhere"
+        release_worktree_record "$(dirname "$REL_WT")/elsewhere" false false false
+        reason="is not the Orca worktree the record names" ;;
+      otherrecord)
+        fm_write_meta "$REL_STATE/orcareltwin.meta" "window=fm-orcareltwin" "worktree=$REL_WT" "kind=ship" "backend=orca"
+        reason="task orcareltwin's record also names it" ;;
+      tagconflict)
+        git -C "$REL_PROJ" tag "$REL_TAG" \
+          "$(git -C "$REL_PROJ" -c user.name=t -c user.email=t@example.invalid commit-tree "HEAD^{tree}" -m other)"
+        reason="already exists at" ;;
+      parked)
+        FM_FAKE_AXI_STATUS=$(printf 'run:\n  id: "01RUN"\n  branch: fm/%s\n  status: awaiting_approval\n  awaiting_agent: parked 2m10s\n  head: "%s"\n  pr: ""\n  findings: none\ngate: review\n' "$REL_ID" "$REL_SHA")
+        export FM_FAKE_AXI_STATUS
+        reason="still parked at a gate" ;;
+      insidewt) reason="runs inside the worktree" ;;
+      unlanded) git -C "$REL_WT" -c user.name=t -c user.email=t@example.invalid commit --allow-empty -q -m unlanded ;;
+    esac
+    if [ "$name" = insidewt ]; then
+      set +e
+      REL_OUT=$( cd "$REL_WT" && PATH="$REL_FB:$PATH" FM_REL_ORCA="$REL_ORCA" FM_FAKE_LSOF="$(dirname "$REL_WT")/lsof.out" \
+        FM_ROOT_OVERRIDE="$REL_ROOT" FM_STATE_OVERRIDE="$REL_STATE" FM_DATA_OVERRIDE="$REL_DATA" FM_CONFIG_OVERRIDE="$REL_CONFIG" \
+        "$ROOT/bin/fm-teardown.sh" "$REL_ID" --release 2>&1 )
+      REL_RC=$?
+      set -e
+    else
+      release_run --release
+    fi
+    unset FM_FAKE_AXI_STATUS
+    [ "$name" != openterminal ] || orca_tree_cleanup
+    [ "$REL_RC" -ne 0 ] || fail "the '$name' release must refuse"$'\n'"$REL_OUT"
+    assert_contains "$REL_OUT" "REFUSED" "the '$name' release must refuse rather than proceed"
+    [ -z "$reason" ] || assert_contains "$REL_OUT" "$reason" "the '$name' refusal must name its concrete reason"
+    log=$(cat "$REL_ORCA/log")
+    assert_not_contains "$log" $'orca\x1fworktree\x1frm' "the '$name' refusal must remove nothing"
+    assert_not_contains "$log" $'orca\x1fterminal\x1fclose' "the '$name' refusal must close nothing"
+    assert_present "$REL_STATE/$REL_ID.meta" "the '$name' refusal must keep the task record"
+    wt=$(sed -n 's/^worktree=//p' "$REL_STATE/$REL_ID.meta")
+    [ -d "$wt" ] || fail "the '$name' refusal must keep the worktree"
+    [ "$name" = tagconflict ] || [ -z "$(release_tags)" ] || fail "the '$name' refusal must create no backup tag"
+    [ "$(git -C "$REL_PROJ" rev-parse --verify -q "refs/heads/fm/$REL_ID")" = "$(git -C "$REL_WT" rev-parse HEAD)" ] \
+      || fail "the '$name' refusal must keep the task branch"
+  done
+  pass "fm-teardown.sh --release: refuses with the concrete reason and changes nothing for every unproved fact"
+}
+
+test_release_refuses_combination_with_force() {
+  local flag
+  for flag in --force --legacy-record; do
+    release_case "combo$(printf '%s' "${flag#--}" | tr -d -)"
+    release_run --release "$flag"
+    expect_code 2 "$REL_RC" "--release with $flag must be an invalid request"$'\n'"$REL_OUT"
+    [ ! -s "$REL_ORCA/log" ] || fail "--release with $flag must not reach Orca"
+    assert_present "$REL_STATE/$REL_ID.meta" "--release with $flag must keep the task record"
+  done
+  pass "fm-teardown.sh --release: cannot be combined with --force or --legacy-record"
+}
+
 test_capture_reads_terminal_tail_json
 test_capture_falls_back_to_text_fields
 test_capture_fails_on_orca_error_json
@@ -3015,3 +3297,10 @@ test_orca_absence_proof_ignores_a_forged_boot_override
 test_orca_absence_proof_reboot_stale_handle_refuses_a_surviving_agent
 test_orca_absence_proof_reboot_stale_handle_refuses_without_the_boot_proof
 test_orca_state_is_read_only_by_the_control_plane
+test_remove_worktree_no_force_leaves_orca_refusals_in_force
+test_worktree_protection_reads_orca_flags
+test_release_keeps_branch_and_tag_without_force
+test_release_restores_a_branch_the_host_dropped
+test_release_keeps_everything_when_orca_refuses_removal
+test_release_refuses_with_the_concrete_reason
+test_release_refuses_combination_with_force
