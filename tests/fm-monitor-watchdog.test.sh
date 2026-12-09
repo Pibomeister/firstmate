@@ -1944,6 +1944,128 @@ test_budget_failed_cleared_pending_exhaust_healthy_cancels() {
   pass 'a healthy watcher cancels a pending exhaustion before delayed closure succeeds'
 }
 
+test_budget_corrupt_replay_preserves_one_incident() {
+  local home arm marker pages cleared_count e2_count cleared_at page_at
+  home=$(make_case budget-corrupt-replay)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  marker="$home/state/.monitor-watchdog-escalated"
+  FM_NOW=1800000000 FM_BUDGET_CRASH_AT=after-report start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'crash after exhaustion report' \
+    || fail "corrupt crash seam did not fire: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "corrupt report before crash did not page: $(cat "$home/escalate.log")"
+  stop_owner
+  unset FM_BUDGET_CRASH_AT
+  [ ! -f "$marker" ] \
+    || fail "corrupt crash after report already wrote the marker"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 1 ] \
+    || fail "corrupt report before crash pages=$pages log=$(cat "$home/escalate.log")"
+  grep -q 'state=budget-exhausted.*episode=e1' "$home/escalate.log" \
+    || fail "corrupt report before crash did not open episode e1: $(cat "$home/escalate.log")"
+  : > "$home/watchdog.out"
+  FM_NOW=1800000000 start_budget_owner "$home" "$arm"
+  for _ in $(seq 1 80); do
+    [ -f "$marker" ] && break
+    sleep 0.1
+  done
+  wait_grep "$home/watchdog.out" 'idling until' \
+    || fail "corrupt replay did not idle after persisting marker: $(cat "$home/watchdog.out")"
+  sleep 2
+  stop_owner
+  [ -f "$marker" ] \
+    || fail "corrupt replay did not write the marker: $(cat "$home/watchdog.out")"
+  grep -q '^reason=corrupt$' "$marker" \
+    || fail "corrupt replay marker missing reason: $(cat "$marker")"
+  [ ! -f "$home/state/.monitor-watchdog-corrupt-pending" ] \
+    || fail "corrupt replay left pending marker behind"
+  [ ! -f "$home/state/attempts" ] \
+    || fail "corrupt replay re-armed: attempts=$(cat "$home/state/attempts")"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 1 ] \
+    || fail "corrupt replay paged again: pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  cleared_count=$(grep -c 'state=cleared' "$home/escalate.log" 2>/dev/null || true)
+  [ "${cleared_count:-0}" -eq 0 ] \
+    || fail "corrupt replay closed the incident: log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  e2_count=$(grep -c 'episode=e2' "$home/escalate.log" 2>/dev/null || true)
+  [ "${e2_count:-0}" -eq 0 ] \
+    || fail "corrupt replay opened a second episode: log=$(cat "$home/escalate.log")"
+  grep -q 'escalate cleared' "$home/watchdog.out" \
+    && fail "corrupt replay reported cleared: $(cat "$home/watchdog.out")"
+  # Intentional manual clear must still close e1 and start a new incident e2.
+  rm -f -- "$marker" "$home/state/.monitor-watchdog-budget"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  : > "$home/watchdog.out"
+  FM_NOW=1800000000 start_budget_owner "$home" "$arm"
+  for _ in $(seq 1 80); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  wait_grep "$marker" '^reason=corrupt$' \
+    || fail "manual clear after corrupt replay did not persist marker: $(cat "$home/watchdog.out")"
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 2 ] \
+    || fail "manual clear after corrupt replay pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  grep -q 'state=cleared.*episode=e1' "$home/escalate.log" \
+    || fail "manual clear after corrupt replay did not close e1: $(cat "$home/escalate.log")"
+  grep -q 'state=budget-exhausted.*episode=e2' "$home/escalate.log" \
+    || fail "manual clear after corrupt replay did not open e2: $(cat "$home/escalate.log")"
+  cleared_at=$(grep -n 'escalate cleared' "$home/watchdog.out" | head -n 1 | cut -d: -f1)
+  page_at=$(grep -n 'escalate budget-exhausted' "$home/watchdog.out" | head -n 1 | cut -d: -f1)
+  [ -n "$cleared_at" ] && [ -n "$page_at" ] && [ "$cleared_at" -lt "$page_at" ] \
+    || fail "manual clear did not close before paging: cleared=$cleared_at page=$page_at out=$(cat "$home/watchdog.out")"
+  pass 'corrupt replay preserves one incident and one page; manual clear starts a new incident'
+}
+
+test_budget_corrupt_crash_manual_clear_starts_new_incident() {
+  local home arm marker pages
+  home=$(make_case budget-corrupt-crash-clear)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  marker="$home/state/.monitor-watchdog-escalated"
+  FM_NOW=1800000000 FM_BUDGET_CRASH_AT=after-report start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'crash after exhaustion report' \
+    || fail "corrupt crash seam did not fire: $(cat "$home/watchdog.out")"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "corrupt report before crash did not page: $(cat "$home/escalate.log")"
+  stop_owner
+  unset FM_BUDGET_CRASH_AT
+  [ ! -f "$marker" ] \
+    || fail "corrupt crash after report already wrote the marker"
+  rm -f -- "$marker" "$home/state/.monitor-watchdog-budget"
+  : > "$home/watchdog.out"
+  FM_NOW=1800000000 start_budget_owner "$home" "$arm"
+  for _ in $(seq 1 400); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  wait_grep "$marker" '^reason=exhausted$' \
+    || fail "manual clear after crash did not persist exhausted marker: $(cat "$home/watchdog.out")"
+  stop_owner
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 2 ] \
+    || fail "manual clear after corrupt crash pages=$pages log=$(cat "$home/escalate.log") out=$(cat "$home/watchdog.out")"
+  grep -q 'state=cleared.*episode=e1' "$home/escalate.log" \
+    || fail "manual clear after corrupt crash did not close e1: $(cat "$home/escalate.log")"
+  grep -q 'state=budget-exhausted.*episode=e2' "$home/escalate.log" \
+    || fail "manual clear after corrupt crash did not open e2: $(cat "$home/escalate.log")"
+  [ ! -f "$home/state/.monitor-watchdog-corrupt-pending" ] \
+    || fail "manual clear after corrupt crash left pending marker behind"
+  pass 'intentional manual clear after a corrupt crash before marker persistence starts a new incident'
+}
+
 test_failed_rearm_retries_pending_page() {
   local home arm alert i
   home=$(make_case retry-page)
@@ -2024,6 +2146,8 @@ case "${1:-all}" in
   budget-cleared-fail-exhaust) test_budget_failed_cleared_then_exhaust_pages_after_closure ;;
   budget-cleared-fail-send) test_budget_failed_cleared_pending_exhaust_failed_send_not_retried ;;
   budget-cleared-pending-healthy) test_budget_failed_cleared_pending_exhaust_healthy_cancels ;;
+  budget-corrupt-replay) test_budget_corrupt_replay_preserves_one_incident ;;
+  budget-corrupt-crash-clear) test_budget_corrupt_crash_manual_clear_starts_new_incident ;;
   all)
     test_actionable_close_without_successor
     test_unacked_actionable_close_stability
@@ -2074,6 +2198,8 @@ case "${1:-all}" in
     test_budget_idle_note_once_per_throttle
     test_budget_failed_cleared_then_exhaust_pages_after_closure
     test_budget_failed_cleared_pending_exhaust_failed_send_not_retried
-    test_budget_failed_cleared_pending_exhaust_healthy_cancels ;;
+    test_budget_failed_cleared_pending_exhaust_healthy_cancels
+    test_budget_corrupt_replay_preserves_one_incident
+    test_budget_corrupt_crash_manual_clear_starts_new_incident ;;
   *) fail "unknown case: $1" ;;
 esac
