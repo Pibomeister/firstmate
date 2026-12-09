@@ -460,10 +460,11 @@ budget_write_clear_pending() {
     return 1
   fi
   retry_at=$(budget_uint "$retry_at") || return 1
+  [ "$retry_at" -gt 0 ] || return 1
   fp=$(budget_file_fingerprint "$ESCALATED") || return 1
   tmp=$(mktemp "$STATE/.monitor-watchdog-clear-pending.XXXXXX") || return 1
   if ! printf 'marker=%s\nretry_at=%s\n' "$fp" "$retry_at" > "$tmp" \
-    || ! mv -f -- "$tmp" "$CLEAR_PENDING" || [ ! -f "$CLEAR_PENDING" ]; then
+    || ! mv -f -- "$tmp" "$CLEAR_PENDING" || [ ! -f "$CLEAR_PENDING" ] || [ -L "$CLEAR_PENDING" ]; then
     rm -f -- "$tmp"
     return 1
   fi
@@ -475,27 +476,50 @@ budget_clear_clear_pending() {
   fi
 }
 
-budget_load_clear_pending() {
-  local want line key val marker='' retry_at=''
+budget_read_clear_pending() {
+  local want st size='' line key val marker='' retry_at='' lines=0 seen_marker=0 seen_retry=0
   [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ] || return 1
   [ -f "$CLEAR_PENDING" ] && [ ! -L "$CLEAR_PENDING" ] || return 1
+  st=$(budget_file_stat "$CLEAR_PENDING") || return 1
+  IFS=: read -r _ _ size _ <<EOF
+$st
+EOF
+  size=$(budget_uint "$size") || return 1
+  [ "$size" -gt 0 ] && [ "$size" -le 512 ] || return 1
   want=$(budget_file_fingerprint "$ESCALATED") || return 1
   while IFS= read -r line || [ -n "$line" ]; do
+    lines=$((lines + 1))
+    [ "$lines" -le 2 ] || return 1
     case "$line" in
-      '') continue ;;
       *=*) ;;
       *) return 1 ;;
     esac
     key=${line%%=*}
     val=${line#*=}
     case "$key" in
-      marker) marker=$val ;;
-      retry_at) retry_at=$val ;;
+      marker)
+        [ "$seen_marker" -eq 0 ] || return 1
+        seen_marker=1
+        marker=$val
+        ;;
+      retry_at)
+        [ "$seen_retry" -eq 0 ] || return 1
+        seen_retry=1
+        retry_at=$val
+        ;;
       *) return 1 ;;
     esac
   done < "$CLEAR_PENDING"
+  [ "$seen_marker" -eq 1 ] && [ "$seen_retry" -eq 1 ] || return 1
   [ -n "$marker" ] && [ "$marker" = "$want" ] || return 1
   retry_at=$(budget_uint "$retry_at") || return 1
+  [ "$retry_at" -gt 0 ] || return 1
+  printf '%s\n' "$retry_at"
+}
+
+budget_load_clear_pending() {
+  local retry_at
+  retry_at=$(budget_read_clear_pending) || return 1
   BUDGET_RECOVERED=1
   BUDGET_CLEAR_PENDING=1
   if [ "$BUDGET_CLEAR_RETRY_AT" -eq 0 ] || [ "$retry_at" -gt "$BUDGET_CLEAR_RETRY_AT" ]; then
@@ -599,8 +623,8 @@ budget_recover() {
   BUDGET_RECOVERED=1
   BUDGET_CLIMBED=
   budget_reset || true
-  if [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ]; then
-    if [ ! -d "$CLEAR_PENDING" ] && { [ ! -f "$CLEAR_PENDING" ] || [ -L "$CLEAR_PENDING" ]; }; then
+  if [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ] && [ "$BUDGET_CLEAR_RETRY_AT" -gt 0 ]; then
+    if [ ! -d "$CLEAR_PENDING" ] && ! budget_read_clear_pending >/dev/null; then
       budget_write_clear_pending "$BUDGET_CLEAR_RETRY_AT" || true
     fi
   fi

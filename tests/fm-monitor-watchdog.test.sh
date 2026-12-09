@@ -2128,6 +2128,10 @@ test_budget_relaunch_after_failed_cleared_rearms_and_throttles() {
   FM_NOW=$((t0 + 40)) FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
   pid=$(wait_healthy "$home") \
     || fail "relaunch after failed clearance did not re-arm: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 50); do
+    [ ! -f "$home/state/.monitor-watchdog-budget" ] && break
+    sleep 0.1
+  done
   sleep 2
   stop_owner
   grep -q 'idling until' "$home/watchdog.out" \
@@ -2192,7 +2196,18 @@ test_budget_relaunch_after_failed_cleared_rearms_and_throttles() {
 }
 
 test_budget_relaunch_after_failed_cleared_reexhaust_and_fail_closed() {
-  local home arm extra_arm marker pending old_marker pid lines cleared_n pages got later cleared_at page_at t0
+  local home arm extra_arm marker pending old_marker pid lines cleared_n pages got later cleared_at page_at t0 fp
+  marker_fp() {
+    local path=$1 st sum='' bytes='' _
+    case "$(uname -s)" in
+      Darwin) st=$(/usr/bin/stat -L -f '%d:%i:%z:%m' "$path") ;;
+      *) st=$(stat -L -c '%d:%i:%s:%Y' "$path") ;;
+    esac
+    read -r sum bytes _ <<EOF
+$(cksum < "$path")
+EOF
+    printf '%s:%s:%s\n' "$st" "$sum" "$bytes"
+  }
   t0=1800000000
   home=$(make_case budget-cleared-relaunch-exhaust)
   mkdir -p "$home/config"
@@ -2301,8 +2316,9 @@ test_budget_relaunch_after_failed_cleared_reexhaust_and_fail_closed() {
   [ -n "$cleared_at" ] && [ -n "$page_at" ] && [ "$cleared_at" -lt "$page_at" ] \
     || fail "closure did not precede e2 page: cleared=$cleared_at page=$page_at out=$(cat "$home/watchdog.out")"
 
-  # Fail-closed checks: corrupt, symlink, directory, or mismatched clear-pending
-  # must never grant re-arm eligibility for an unexpired marker.
+  # Fail-closed checks: corrupt, symlink, directory, mismatched, duplicate-key,
+  # retry_at=0, blank-line padded, oversized, or symlinked marker must never
+  # grant re-arm eligibility for an unexpired marker.
   home=$(make_case budget-clear-pending-corrupt)
   mkdir -p "$home/config" "$home/state"
   enable_restart_budget "$home"
@@ -2318,7 +2334,8 @@ test_budget_relaunch_after_failed_cleared_reexhaust_and_fail_closed() {
   mkdir -p "$home/config" "$home/state"
   enable_restart_budget "$home"
   printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
-  printf 'marker=fake\nretry_at=%s\n' "$t0" > "$home/state/real-pending"
+  fp=$(marker_fp "$home/state/.monitor-watchdog-escalated")
+  printf 'marker=%s\nretry_at=%s\n' "$fp" "$t0" > "$home/state/real-pending"
   ln -s "$home/state/real-pending" "$home/state/.monitor-watchdog-clear-pending"
   arm="$home/failing-arm.sh"
   install_counting_arm "$arm"
@@ -2347,6 +2364,55 @@ test_budget_relaunch_after_failed_cleared_reexhaust_and_fail_closed() {
   install_counting_arm "$arm"
   FM_NOW=$t0 start_budget_owner "$home" "$arm"
   assert_kept_idle "$home" 'mismatched clear-pending'
+  stop_owner
+
+  home=$(make_case budget-clear-pending-dup)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
+  fp=$(marker_fp "$home/state/.monitor-watchdog-escalated")
+  printf 'marker=%s\nretry_at=%s\nretry_at=1\n' "$fp" "$t0" > "$home/state/.monitor-watchdog-clear-pending"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'duplicate-key clear-pending'
+  stop_owner
+
+  home=$(make_case budget-clear-pending-zero-retry)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
+  fp=$(marker_fp "$home/state/.monitor-watchdog-escalated")
+  printf 'marker=%s\nretry_at=0\n' "$fp" > "$home/state/.monitor-watchdog-clear-pending"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'zero-retry clear-pending'
+  stop_owner
+
+  home=$(make_case budget-clear-pending-blank-pad)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
+  fp=$(marker_fp "$home/state/.monitor-watchdog-escalated")
+  printf '\nmarker=%s\nretry_at=%s\n' "$fp" "$t0" > "$home/state/.monitor-watchdog-clear-pending"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'blank-padded clear-pending'
+  stop_owner
+
+  home=$(make_case budget-clear-pending-symlink-marker)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/real-escalated"
+  ln -s "$home/state/real-escalated" "$home/state/.monitor-watchdog-escalated"
+  fp=$(marker_fp "$home/state/real-escalated")
+  printf 'marker=%s\nretry_at=%s\n' "$fp" "$t0" > "$home/state/.monitor-watchdog-clear-pending"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  assert_kept_idle "$home" 'symlink escalated marker'
   stop_owner
 
   pass 'relaunch after failed clearance preserves schedule, pages subsequent exhaustion cleanly, and fails closed on invalid pending state'
