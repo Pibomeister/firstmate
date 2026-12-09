@@ -2207,17 +2207,39 @@ assert_autoarm_commits_attended_alarm_on_exhausted_continuation() {
   install_integrated_autoarm "$dir"
   case "$variant" in
     arm|alarm-signal)
-      printf '#!/usr/bin/env bash\nsleep 1\nprintf '"'"'watcher: FAILED - persistent fixture failure\\n'"'"'\nexit 1\n' > "$dir/bin/fm-watch-arm.sh"
+      cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/arm-entered"
+waited=0
+while [ ! -e "$FM_HOME/guard-done" ] && [ "$waited" -lt 600 ]; do
+  sleep 0.05
+  waited=$((waited + 1))
+done
+printf 'watcher: FAILED - persistent fixture failure\n'
+exit 1
+SH
       ;;
     signal)
-      printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$dir/bin/fm-watch-arm.sh"
+      cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/arm-entered"
+exec sleep 60
+SH
       ;;
     lost-handback|lost-announced-handback)
       local marker=pending
       [ "$variant" = lost-handback ] || marker=announced
       rm -f "$dir/config/supervision-host-off"
       {
-        printf '#!/usr/bin/env bash\nsleep 1\n'
+        cat <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/arm-entered"
+waited=0
+while [ ! -e "$FM_HOME/guard-done" ] && [ "$waited" -lt 600 ]; do
+  sleep 0.05
+  waited=$((waited + 1))
+done
+SH
         printf "printf '%s:handling:fixture-generation\\\\n' > \"\$FM_HOME/state/.watcher-down\"\n" "$marker"
         cat <<'SH'
 printf 'signal: fixture.status\n'
@@ -2239,6 +2261,7 @@ eval "$(declare -f fm_lock_release | sed '1s/fm_lock_release/fixture_lock_releas
 fm_lock_release() {
   fixture_lock_release "$@"
   if [ "$fixture_alarm_present" -eq 0 ] \
+    && [ "${AUTOARM_COMMITTED_ALARM:-0}" -eq 1 ] \
     && [ "$1" = "$FM_HOME/state/.turnend-claude-blocks.lock" ] \
     && [ -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ]; then
     kill -TERM "${BASHPID:-$$}"
@@ -2261,7 +2284,8 @@ printf '%s\n' "$CLAUDE_CODE_SESSION_ID" > "$FM_HOME/state/.lock-session"
 # This test covers the attended-alarm episode, not the stop policy's rolling
 # continuation cap (tests/fm-stop-policy.test.sh owns that). The ledger is
 # cleared so these Stops do not spend that session's reservations.
-rm -f "$FM_HOME/state/.stop-hook.$CLAUDE_CODE_SESSION_ID.json"
+rm -f "$FM_HOME/state/.stop-hook.$CLAUDE_CODE_SESSION_ID.json" \
+  "$FM_HOME/guard-done" "$FM_HOME/arm-entered"
 transcript="$FM_HOME/stop-transcript.jsonl"
 printf '{"type":"assistant","message":{"content":"recovery turn %s"}}\n' "$i" >> "$transcript"
 payload=$(jq -nc --arg t "$transcript" \
@@ -2269,19 +2293,23 @@ payload=$(jq -nc --arg t "$transcript" \
 printf '%s\n' "$payload" \
   | FM_CLAUDE_AUTOARM_ATTEMPTS=1 "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/auto-$i.out" 2>&1 &
 auto_pid=$!
-# Fire the guard only once this generation's claim is observed open, so the
-# guard deterministically takes its step-aside observe branch instead of racing
-# the pre-claim ledger (the fixture still runs for ~1s).
+# Fire the guard only once this generation's claim is observed open and the
+# auto-arm has entered its arm/host body, so the guard deterministically takes
+# its step-aside observe branch while the arm holds on $FM_HOME/guard-done.
 waited=0
-while [ "$waited" -lt 100 ]; do
-  [ "$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" = arming ] && break
+while [ "$waited" -lt 200 ]; do
+  if [ "$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" = arming ] \
+    && [ -e "$FM_HOME/arm-entered" ]; then
+    break
+  fi
   sleep 0.05
   waited=$((waited + 1))
 done
-[ "$waited" -lt 100 ] || : > "$FM_HOME/noclaim-$i"
+[ "$waited" -lt 200 ] || : > "$FM_HOME/noclaim-$i"
 printf '%s\n' "$payload" \
   | CLAUDECODE=1 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 bash "$FM_HOME/bin/fm-turnend-guard.sh" --claude > "$FM_HOME/guard-$i.out" 2>&1
 printf '%s' "$?" > "$FM_HOME/guard-$i.status"
+: > "$FM_HOME/guard-done"
 [ "$variant" != signal ] || kill -TERM "$auto_pid" 2>/dev/null || : > "$FM_HOME/nokill-$i"
 wait "$auto_pid"
 printf '%s' "$?" > "$FM_HOME/auto-$i.status"
@@ -2333,9 +2361,11 @@ SH
     *) assert_contains "$(cat "$dir/auto-1.out")" "auto-arm FAILED - the supervision host returned an actionable wake" "the first lost hand-back omitted its notice" ;;
   esac
   [ "$alarmed" -ge 2 ] || fail "the alarm cannot precede the consumed failure notice, it fired at stop $alarmed ($variant)"
-  for i in $(seq $((alarmed + 1)) 7); do
+  i=$((alarmed + 1))
+  while [ "$i" -le 7 ]; do
     expect_code 0 "$(cat "$dir/auto-$i.status")" "a post-alarm generation must stay suppressed, not rewake ($variant, stop $i)"
     assert_not_contains "$(cat "$dir/auto-$i.out")" 'FIRSTMATE SUPERVISION IS GENUINELY DOWN' "the attended alarm repeated after commit ($variant, stop $i)"
+    i=$((i + 1))
   done
   # Positive recovery clears the whole episode - notice, alarm, and budget - so
   # the next failure episode restarts its own attended budget. The recovery
@@ -2371,6 +2401,68 @@ test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption() {
   assert_autoarm_commits_attended_alarm_on_exhausted_continuation signal
   assert_autoarm_commits_attended_alarm_on_exhausted_continuation alarm-signal
   pass "fm-turnend-guard --claude: interruption reaches the attended alarm and preserves its final rewake after commit"
+}
+
+test_hook_claude_mode_observe_retries_brief_budget_lock_contention() {
+  local dir guard_status count epoch
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-observe-lock-retry")
+  : > "$dir/state/task1.meta"
+  : > "$dir/state/.claude-autoarm-failure-notified"
+  install_integrated_autoarm "$dir"
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/arm-entered"
+exec sleep 30
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  # Simulate one transient BUDGET_LOCK collision on the first try_acquire call
+  # so the observe path must retry instead of silently dropping the charge.
+  cat >> "$dir/bin/fm-wake-lib.sh" <<'SH'
+eval "$(declare -f fm_lock_try_acquire | sed '1s/fm_lock_try_acquire/fixture_lock_try_acquire/')"
+fm_lock_try_acquire() {
+  if [ "$1" = "$FM_HOME/state/.turnend-claude-blocks.lock" ] \
+    && [ ! -e "$FM_HOME/state/.fixture-budget-lock-contended" ]; then
+    : > "$FM_HOME/state/.fixture-budget-lock-contended"
+    return 1
+  fi
+  fixture_lock_try_acquire "$@"
+}
+SH
+  cat > "$dir/observe-driver.sh" <<'SH'
+export CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=sess-claude-mode CLAUDE_PID=$$
+printf '%s\n' "$$" > "$FM_HOME/state/.lock"
+printf '%s\n' "$CLAUDE_CODE_SESSION_ID" > "$FM_HOME/state/.lock-session"
+payload=$(jq -nc '{session_id:"sess-claude-mode",stop_hook_active:false}')
+printf '%s\n' "$payload" \
+  | FM_CLAUDE_AUTOARM_ATTEMPTS=1 "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/auto.out" 2>&1 &
+auto_pid=$!
+waited=0
+while [ "$waited" -lt 200 ]; do
+  if [ "$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" = arming ] \
+    && [ -e "$FM_HOME/arm-entered" ]; then
+    break
+  fi
+  sleep 0.05
+  waited=$((waited + 1))
+done
+[ "$waited" -lt 200 ] || : > "$FM_HOME/noclaim"
+printf '%s\n' "$payload" \
+  | CLAUDECODE=1 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 bash "$FM_HOME/bin/fm-turnend-guard.sh" --claude > "$FM_HOME/guard.out" 2>&1
+printf '%s' "$?" > "$FM_HOME/guard.status"
+kill -TERM "$auto_pid" 2>/dev/null || true
+wait "$auto_pid" 2>/dev/null || true
+SH
+  FM_HOME="$(cd "$dir" && pwd)" "$dir/fake-claude" "$dir/observe-driver.sh"
+  assert_absent "$dir/noclaim" "the auto-arm never opened its generation claim under lock-retry test"
+  guard_status=$(cat "$dir/guard.status")
+  expect_code 0 "$guard_status" "the guard must still step aside after retrying the budget lock"
+  assert_present "$dir/state/.fixture-budget-lock-contended" "the test never exercised budget-lock contention"
+  assert_present "$dir/state/.turnend-claude-blocks" "brief budget-lock contention dropped the observe-path budget charge"
+  count=$(sed -n '2s/^count=//p' "$dir/state/.turnend-claude-blocks" 2>/dev/null || true)
+  epoch=$(sed -n '3s/^epoch=//p' "$dir/state/.turnend-claude-blocks" 2>/dev/null || true)
+  [ "$count" = 1 ] || fail "expected count=1 after brief budget-lock contention, got $count"
+  [ "$epoch" = 1 ] || fail "expected epoch=1 after brief budget-lock contention, got $epoch"
+  pass "fm-turnend-guard --claude: observe-path budget accounting retries brief budget-lock contention"
 }
 
 test_hook_claude_mode_stale_rewake_epoch_blocks() {
@@ -3705,6 +3797,7 @@ if [ "${FM_TEST_ONLY:-}" = stop-policy ]; then
   test_hook_claude_mode_autoarm_commits_attended_alarm_on_exhausted_continuation
   test_hook_claude_mode_autoarm_commits_attended_alarm_on_lost_handback
   test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption
+  test_hook_claude_mode_observe_retries_brief_budget_lock_contention
   test_codex_reblocks_open_checkpoint_after_its_own_block
   test_codex_holds_own_checkpoint_then_active_continuation_can_end
   test_hook_passive_parked_home_without_watcher_blocks
@@ -3806,6 +3899,7 @@ test_hook_claude_mode_concurrent_recovery_resets_are_idempotent
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_exhausted_continuation
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_lost_handback
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption
+test_hook_claude_mode_observe_retries_brief_budget_lock_contention
 test_hook_claude_mode_stale_rewake_epoch_blocks
 test_hook_claude_mode_budget_without_verified_failure_keeps_blocking
 test_hook_claude_mode_verified_failure_alarm_is_loud_and_once
