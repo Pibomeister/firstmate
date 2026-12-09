@@ -884,6 +884,7 @@ glab_merge_line() {
 # and Forgejo fixture heads. A case that tests the review rule itself opts out
 # and writes its own.
 write_case_reviews() {  # <case_dir> <task-id> <url> [merge args...]
+  [ "$#" -ge 3 ] || return 0
   local case_dir=$1 home url=$3 head pinned='' file
   home=${FM_TEST_HOME:-$case_dir/home}
   shift 3
