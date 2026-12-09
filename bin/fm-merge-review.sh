@@ -2076,13 +2076,15 @@ mr_dir_has_review_entry() {  # <head-store>
 }
 
 # True when the head store holds a receipt that carries a review round, or any
-# receipt entry that cannot be read as a regular non-symlink file.
+# receipt entry that is not a readable regular format-v1 receipt.
 mr_dir_has_round_receipt() {  # <head-store>
   local receipt
   [ -d "$1" ] && [ ! -L "$1" ] || return 1
   for receipt in "$1"/*.receipt; do
     { [ -e "$receipt" ] || [ -L "$receipt" ]; } || continue
     [ -f "$receipt" ] && [ ! -L "$receipt" ] && [ -r "$receipt" ] || return 0
+    [ "$(mr_receipt_get "$receipt" format)" = "$MR_FORMAT" ] || return 0
+    [ -n "$(mr_receipt_get "$receipt" verdict)" ] && [ -n "$(mr_receipt_get "$receipt" review_sha256)" ] || return 0
     [ -n "$(mr_receipt_get "$receipt" round)" ] && return 0
   done
   return 1
@@ -2093,7 +2095,7 @@ mr_dir_has_round_receipt() {  # <head-store>
 # unreadable receipt, nor an unbound or unreadable review (an unreviewed head,
 # or one reviewed before review rounds existed).
 mr_head_round_ok() {  # <head-store>
-  local store=$1 round previous review
+  local LC_ALL=C store=$1 round previous review
   if [ -L "$store" ] || { [ -e "$store" ] && { [ ! -d "$store" ] || [ ! -r "$store" ] || [ ! -x "$store" ]; }; }; then
     return 1
   fi
@@ -2256,7 +2258,7 @@ mr_round_begin() {  # <repo>
   if ! mr_dir_has_review_entry "$MR_STORE"; then
     fresh_round=1
   fi
-  if [ "$fresh_round" -eq 0 ] && { ! mr_dir_has_receipt "$MR_STORE" || mr_dir_has_unbound_review "$MR_STORE" || mr_dir_has_round_receipt "$MR_STORE"; }; then
+  if [ "$fresh_round" -eq 0 ]; then
     # A review (with or without a receipt) or damaged review entry stands here;
     # keep round and prior.md intact and fail closed if lost or unreadable.
     mr_head_round_ok "$MR_STORE" || mr_die "the review round record at $MR_STORE/round is unreadable"
@@ -2336,6 +2338,8 @@ mr_round_begin() {  # <repo>
         mr_die 'cannot record the prior findings'
       fi
       rm -f "$MR_STORE/prior.md" || mr_die 'cannot record the prior findings'
+    elif [ -e "$MR_STORE/prior.md" ] || [ -L "$MR_STORE/prior.md" ]; then
+      mr_die 'cannot record the prior findings'
     fi
     printf 'round=%s\nprevious=%s\n' "$round" "$previous" > "$MR_RECORDS/round.new"
     if [ -L "$MR_STORE/round" ] || { [ -e "$MR_STORE/round" ] && [ ! -f "$MR_STORE/round" ]; }; then

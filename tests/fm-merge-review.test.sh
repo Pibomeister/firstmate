@@ -4237,37 +4237,56 @@ test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
   assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
     "unbound-no-round: H2 did not reject stray prior.md on round=1 ($(cat "$CASE/stderr"))"
 
-  # An unreadable (chmod 000) round-bearing receipt with missing H1/round must
-  # not be misclassified as a legacy pre-rounds head: both H2 and rerun at H1
-  # must fail closed.
+  # A truncated/corrupted receipt without round= and missing H1/round must not
+  # be misclassified as a legacy pre-rounds head: both H2 and rerun at H1 fail closed.
+  local saved_h2=$HEAD_SHA
   rm -f "$h1_store/round" "$h1_store/prior.md"
-  cp "$h0_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.receipt"
-  chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+  printf 'format=corrupted\n' > "$h1_store/$CLAUDE_SEAT.receipt"
   rc=0
   run_at_head || rc=$?
-  expect_code 2 "$rc" "unbound-no-round: H2 after unreadable receipt and missing H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  expect_code 2 "$rc" "unbound-no-round: H2 after corrupted receipt and missing H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
   assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
-    "unbound-no-round: H2 did not reject unreadable receipt without round ($(cat "$CASE/stderr"))"
-  assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer after unreadable receipt"
-  local saved_h2=$HEAD_SHA
+    "unbound-no-round: H2 did not reject corrupted receipt without round ($(cat "$CASE/stderr"))"
   HEAD_SHA=$h1
   rc=0
   run_at_head || rc=$?
-  chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
   HEAD_SHA=$saved_h2
-  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with unreadable receipt and missing round"
-  assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over unreadable receipt"
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with corrupted receipt and missing round"
+  assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over corrupted receipt"
 
-  # A chmod 000 receipt even WITH intact H1/round and H1/prior.md must still fail H2 closed.
-  cp "$CASE/h1.round.saved" "$h1_store/round"
-  cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
-  chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
-  rc=0
-  run_at_head || rc=$?
-  chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
-  expect_code 2 "$rc" "unbound-no-round: H2 with unreadable receipt and intact H1/round"
-  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
-    "unbound-no-round: H2 did not fail closed on unreadable receipt with intact round ($(cat "$CASE/stderr"))"
+  # An unreadable (chmod 000) round-bearing receipt with missing or intact
+  # H1/round must fail closed (non-root only, since UID 0 bypasses mode 000).
+  cp "$h0_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.receipt"
+  if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+    rc=0
+    run_at_head || rc=$?
+    expect_code 2 "$rc" "unbound-no-round: H2 after unreadable receipt and missing H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 did not reject unreadable receipt without round ($(cat "$CASE/stderr"))"
+    assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer after unreadable receipt"
+    HEAD_SHA=$h1
+    rc=0
+    run_at_head || rc=$?
+    chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
+    HEAD_SHA=$saved_h2
+    expect_code 2 "$rc" "unbound-no-round: rerun at H1 with unreadable receipt and missing round"
+    assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over unreadable receipt"
+
+    # A chmod 000 receipt even WITH intact H1/round and H1/prior.md must still fail H2 closed.
+    cp "$CASE/h1.round.saved" "$h1_store/round"
+    cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+    chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+    rc=0
+    run_at_head || rc=$?
+    chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
+    expect_code 2 "$rc" "unbound-no-round: H2 with unreadable receipt and intact H1/round"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 did not fail closed on unreadable receipt with intact round ($(cat "$CASE/stderr"))"
+  else
+    cp "$CASE/h1.round.saved" "$h1_store/round"
+    cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  fi
 
   # A symlinked receipt (with and without H1/round) must fail H2 closed rather
   # than silently skipping H1.
@@ -4305,13 +4324,15 @@ test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
   cp "$CASE/h1.review.saved" "$h1_store/$CLAUDE_SEAT.review.md"
   cp "$CASE/h1.round.saved" "$h1_store/round"
   cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
-  chmod 000 "$h1_store"
-  rc=0
-  run_at_head || rc=$?
-  chmod 0755 "$h1_store"
-  expect_code 2 "$rc" "unbound-no-round: H2 with unreadable H1 store directory"
-  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
-    "unbound-no-round: H2 skipped unreadable H1 store directory ($(cat "$CASE/stderr"))"
+  if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$h1_store"
+    rc=0
+    run_at_head || rc=$?
+    chmod 0755 "$h1_store"
+    expect_code 2 "$rc" "unbound-no-round: H2 with unreadable H1 store directory"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 skipped unreadable H1 store directory ($(cat "$CASE/stderr"))"
+  fi
   mv "$h1_store" "$CASE/h1-store-moved"
   ln -s "$CASE/h1-store-moved" "$h1_store"
   rc=0
