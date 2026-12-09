@@ -1430,9 +1430,11 @@ mr_check() {
       fi
     done
   fi
-  if [ -z "$MR_AK" ] && [ -f "$store/round" ]; then
-    round=$(mr_receipt_get "$store/round" round)
-    findings=$(mr_head_findings)
+  if [ -z "$MR_AK" ] && { [ -e "$store/round" ] || [ -L "$store/round" ]; }; then
+    if mr_head_round_ok "$store" && [ -f "$store/round" ]; then
+      round=$(mr_receipt_get "$store/round" round)
+    fi
+    findings=$(mr_head_findings) || true
     open=$(printf '%s\n' "$findings" | mr_ids_in_state open)
     deferred=$(printf '%s\n' "$findings" | mr_ids_in_state deferred)
     dropped=$(printf '%s\n' "$findings" | mr_ids_in_state dropped)
@@ -2036,7 +2038,7 @@ mr_round_seats() {
   MR_POST=$saved_post
   [ -n "$MR_FORMER_SEATS" ] || return 0
   for review in "$store"/*.review.md; do
-    [ -f "$review" ] || continue
+    [ -f "$review" ] && [ ! -L "$review" ] || continue
     seat=${review##*/}
     seat=${seat%.review.md}
     case "$seat" in '' | *[!A-Za-z0-9._-]*) continue ;; esac
@@ -2062,6 +2064,80 @@ mr_dir_has_unbound_review() {  # <head-store>
   return 1
 }
 
+# True when the head store holds any receipt or review entry, including a
+# symlink, non-regular, or unreadable one.
+mr_dir_has_review_entry() {  # <head-store>
+  local entry
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  for entry in "$1"/*.receipt "$1"/*.review.md; do
+    { [ -e "$entry" ] || [ -L "$entry" ]; } && return 0
+  done
+  return 1
+}
+
+# Validate one receipt against <head> without disturbing caller MR_R_* globals.
+mr_receipt_valid_for_head() {  # <head> <receipt>
+  local MR_HEAD=$1 MR_AK='' MR_POST=off MR_EXPECTED_BASE='' MR_FORMER_SEATS=1
+  local MR_R_VERDICT='' MR_R_FAMILY='' MR_R_SEAT='' MR_R_ROUND='' MR_R_REASON=''
+  mr_receipt_valid "$2"
+}
+
+# True when the head store holds a receipt that carries a review round (or
+# round-only metadata), or any receipt entry that fails legacy receipt
+# validation.
+mr_dir_has_round_receipt() {  # <head-store>
+  local dir=${1%/} receipt
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  for receipt in "$dir"/*.receipt; do
+    { [ -e "$receipt" ] || [ -L "$receipt" ]; } || continue
+    [ -f "$receipt" ] && [ ! -L "$receipt" ] && [ -r "$receipt" ] || return 0
+    [ -n "$(mr_receipt_get "$receipt" round)" ] && return 0
+    [ -n "$(mr_receipt_get "$receipt" prior_sha256)" ] && return 0
+    [ -n "$(mr_receipt_get "$receipt" delta_sha256)" ] && return 0
+    mr_receipt_valid_for_head "${dir##*/}" "$receipt" || return 0
+  done
+  return 1
+}
+
+# True when <head-store>'s round record and prior findings are valid regular
+# files, or when the head holds neither a round record, a round-bearing or
+# unreadable receipt, nor an unbound or unreadable review (an unreviewed head,
+# or one reviewed before review rounds existed).
+mr_head_round_ok() {  # <head-store>
+  local LC_ALL=C store=$1 round previous review
+  if [ -L "$store" ] || { [ -e "$store" ] && { [ ! -d "$store" ] || [ ! -r "$store" ] || [ ! -x "$store" ]; }; }; then
+    return 1
+  fi
+  if [ ! -e "$store/round" ] && [ ! -L "$store/round" ]; then
+    if mr_dir_has_unbound_review "$store" || mr_dir_has_round_receipt "$store"; then
+      return 1
+    fi
+    if [ -d "$store" ]; then
+      for review in "$store"/*.review.md; do
+        { [ -e "$review" ] || [ -L "$review" ]; } || continue
+        [ -f "$review" ] && [ ! -L "$review" ] && [ -r "$review" ] || return 1
+      done
+    fi
+    return 0
+  fi
+  [ -f "$store/round" ] && [ ! -L "$store/round" ] && [ -r "$store/round" ] || return 1
+  round=$(mr_receipt_get "$store/round" round)
+  previous=$(mr_receipt_get "$store/round" previous)
+  case "$round" in
+    '' | 0* | *[!0-9]*) return 1 ;;
+  esac
+  [ "${#round}" -le 9 ] || return 1
+  if [ "$previous" = none ]; then
+    [ "$round" = 1 ] || return 1
+    [ ! -e "$store/prior.md" ] && [ ! -L "$store/prior.md" ] || return 1
+  else
+    [ "$round" -ge 2 ] || return 1
+    fm_pr_head_valid "$previous" || return 1
+    [ -f "$store/prior.md" ] && [ ! -L "$store/prior.md" ] && [ -r "$store/prior.md" ] || return 1
+  fi
+  return 0
+}
+
 # Print the hash that names a seat's review in the ids ledger.
 mr_seat_review_sha() {  # <head-store> <seat-id>
   if mr_seat_has_no_receipt "$1" "$2"; then
@@ -2075,6 +2151,10 @@ mr_seat_review_sha() {  # <head-store> <seat-id>
 mr_head_findings() {
   local store seats
   store=$(mr_store_dir)
+  if ! mr_head_round_ok "$store"; then
+    printf 'E\tthe review round record at %s/round is missing or unreadable\n' "$store"
+    return 1
+  fi
   [ -f "$store/round" ] || return 0
   seats=$(mr_round_seats | tr '\n' ' ')
   mr_findings_state "$store" "$seats" "${1:-}"
@@ -2129,7 +2209,28 @@ mr_deferred_at() {  # <head>
 # after giving an id to any finding a stopped run left without one. The caller
 # holds the pull request ledger lock.
 mr_findings_left_at() {  # <head>
-  local MR_HEAD=$1 MR_EXPECTED_BASE='' MR_FORMER_SEATS=1
+  local MR_HEAD=$1 MR_EXPECTED_BASE='' MR_FORMER_SEATS=1 store entry
+  store=$(mr_store_dir)
+  if ! mr_head_round_ok "$store"; then
+    printf 'E\tthe review round record at %s/round is missing or unreadable\n' "$store"
+    return 1
+  fi
+  if [ -d "$store" ]; then
+    for entry in "$store"/*.receipt "$store"/*.review.md; do
+      { [ -e "$entry" ] || [ -L "$entry" ]; } || continue
+      if [ ! -f "$entry" ] || [ -L "$entry" ] || [ ! -r "$entry" ]; then
+        printf 'E\treview evidence at %s is unreadable\n' "$entry"
+        return 1
+      fi
+    done
+    for entry in "$store"/*.receipt; do
+      [ -f "$entry" ] || continue
+      if ! mr_receipt_valid_for_head "$MR_HEAD" "$entry"; then
+        printf 'E\treview evidence at %s is invalid\n' "$entry"
+        return 1
+      fi
+    done
+  fi
   mr_assign_ids
   mr_head_findings
 }
@@ -2150,11 +2251,13 @@ mr_store_bound() {  # <file> <prefix> <sha256> <suffix>
 MR_PREVIOUS=none
 MR_PRIOR_SHA=
 mr_round_begin() {  # <repo>
-  local repo=$1 pr ledger dir head receipt started holder tries round=1 previous=none tab
+  local repo=$1 pr ledger dir head receipt started holder tries round=1 previous=none tab fresh_round=0
   tab=$(printf '\t')
   pr=$(mr_pr_dir)
   ledger="$pr/rounds"
   mr_pr_lock
+  [ -d "$MR_STORE" ] && [ ! -L "$MR_STORE" ] && [ -r "$MR_STORE" ] && [ -x "$MR_STORE" ] \
+    || mr_die "the review round record at $MR_STORE/round is unreadable"
   if [ ! -f "$ledger" ]; then
     # Heads reviewed before the ledger existed, oldest first.
     for dir in "$pr"/*/; do
@@ -2168,7 +2271,15 @@ mr_round_begin() {  # <repo>
     done | LC_ALL=C sort -s -t "$tab" -k2,2n > "$MR_RECORDS/rounds.new"
     mv "$MR_RECORDS/rounds.new" "$ledger" || mr_die 'cannot write the review round ledger'
   fi
-  if ! mr_dir_has_receipt "$MR_STORE" || [ ! -f "$MR_STORE/round" ]; then
+  if ! mr_dir_has_review_entry "$MR_STORE"; then
+    fresh_round=1
+  fi
+  if [ "$fresh_round" -eq 0 ]; then
+    # A review (with or without a receipt) or damaged review entry stands here;
+    # keep round and prior.md intact and fail closed if lost or unreadable.
+    mr_head_round_ok "$MR_STORE" || mr_die "the review round record at $MR_STORE/round is unreadable"
+  fi
+  if [ "$fresh_round" -eq 1 ] || [ ! -f "$MR_STORE/round" ] || [ -L "$MR_STORE/round" ]; then
     # This head is about to begin a round. A round begun while another head's
     # run is still going would miss the findings that run is about to leave.
     # Every head store is read, not only the ledger: a first run takes its
@@ -2196,19 +2307,24 @@ mr_round_begin() {  # <repo>
       esac
     done
   fi
-  if ! mr_dir_has_receipt "$MR_STORE"; then
-    # No review counts at this head yet, so it takes the next round now.
-    rm -f "$MR_STORE/round" "$MR_STORE/prior.md"
+  if [ "$fresh_round" -eq 1 ]; then
+    # No review is stored at this head yet, so it takes the next round now.
     awk -F'\t' -v h="$MR_HEAD" '$1 != h' "$ledger" > "$MR_RECORDS/rounds.new"
     printf '%s\t%s\n' "$MR_HEAD" "$(date +%s)" >> "$MR_RECORDS/rounds.new"
     mv "$MR_RECORDS/rounds.new" "$ledger" || mr_die 'cannot write the review round ledger'
   elif ! awk -F'\t' -v h="$MR_HEAD" '$1 == h { found = 1 } END { exit !found }' "$ledger"; then
     printf '%s\t%s\n' "$MR_HEAD" "$(date +%s)" >> "$ledger" || mr_die 'cannot write the review round ledger'
   fi
-  if [ ! -f "$MR_STORE/round" ]; then
+  if [ "$fresh_round" -eq 1 ] || [ ! -f "$MR_STORE/round" ]; then
+    if [ "$fresh_round" -eq 0 ] && { [ -e "$MR_STORE/round" ] || [ -L "$MR_STORE/round" ]; }; then
+      mr_die "the review round record at $MR_STORE/round is unreadable"
+    fi
     while IFS="$tab" read -r head started; do
       [ "$head" != "$MR_HEAD" ] || break
-      mr_dir_has_receipt "$pr/$head" || mr_dir_has_unbound_review "$pr/$head" || continue
+      if [ -L "$pr/$head" ] || { [ -e "$pr/$head" ] && { [ ! -d "$pr/$head" ] || [ ! -r "$pr/$head" ] || [ ! -x "$pr/$head" ]; }; }; then
+        mr_die "cannot read every finding of the previous round at $head"
+      fi
+      mr_dir_has_review_entry "$pr/$head" || continue
       round=$((round + 1))
       previous=$head
     done < "$ledger"
@@ -2222,21 +2338,39 @@ mr_round_begin() {  # <repo>
           print $1 " | " state " | " $3 " | " $4 " | " $5
         }
         END { exit bad }' > "$MR_RECORDS/prior.new" || mr_die "cannot read every finding of the previous round at $previous"
-      if ! ln "$MR_RECORDS/prior.new" "$MR_STORE/prior.md" 2>/dev/null; then
+      if [ -L "$MR_STORE/prior.md" ] || { [ -e "$MR_STORE/prior.md" ] && [ ! -f "$MR_STORE/prior.md" ]; }; then
+        mr_die 'cannot record the prior findings'
+      fi
+      if [ "$fresh_round" -eq 1 ]; then
+        mv -f "$MR_RECORDS/prior.new" "$MR_STORE/prior.md" || mr_die 'cannot record the prior findings'
+      elif ! ln "$MR_RECORDS/prior.new" "$MR_STORE/prior.md" 2>/dev/null; then
         # A run that stopped before it stored the round record left these same
         # prior findings here. Any other content is not this round's.
-        cmp -s "$MR_RECORDS/prior.new" "$MR_STORE/prior.md" || mr_die 'cannot record the prior findings'
+        { [ -f "$MR_STORE/prior.md" ] && [ ! -L "$MR_STORE/prior.md" ] &&
+          cmp -s "$MR_RECORDS/prior.new" "$MR_STORE/prior.md"; } || mr_die 'cannot record the prior findings'
       fi
+    elif [ "$fresh_round" -eq 1 ]; then
+      if [ -L "$MR_STORE/prior.md" ] || { [ -e "$MR_STORE/prior.md" ] && [ ! -f "$MR_STORE/prior.md" ]; }; then
+        mr_die 'cannot record the prior findings'
+      fi
+      rm -f "$MR_STORE/prior.md" || mr_die 'cannot record the prior findings'
+    elif [ -e "$MR_STORE/prior.md" ] || [ -L "$MR_STORE/prior.md" ]; then
+      mr_die 'cannot record the prior findings'
     fi
     printf 'round=%s\nprevious=%s\n' "$round" "$previous" > "$MR_RECORDS/round.new"
-    ln "$MR_RECORDS/round.new" "$MR_STORE/round" || mr_die 'cannot record the review round'
+    if [ -L "$MR_STORE/round" ] || { [ -e "$MR_STORE/round" ] && [ ! -f "$MR_STORE/round" ]; }; then
+      mr_die 'cannot record the review round'
+    fi
+    if [ "$fresh_round" -eq 1 ]; then
+      mv -f "$MR_RECORDS/round.new" "$MR_STORE/round" || mr_die 'cannot record the review round'
+    else
+      ln "$MR_RECORDS/round.new" "$MR_STORE/round" || mr_die 'cannot record the review round'
+    fi
   fi
   mr_pr_unlock
+  mr_head_round_ok "$MR_STORE" || mr_die "the review round record at $MR_STORE/round is unreadable"
   MR_ROUND=$(mr_receipt_get "$MR_STORE/round" round)
   MR_PREVIOUS=$(mr_receipt_get "$MR_STORE/round" previous)
-  case "$MR_ROUND" in
-    '' | 0* | *[!0-9]*) mr_die "the review round record at $MR_STORE/round is unreadable" ;;
-  esac
   if [ -f "$MR_STORE/prior.md" ]; then
     MR_PRIOR_SHA=$(mr_sha256 "$MR_STORE/prior.md") || mr_die 'cannot hash the prior findings'
     cp "$MR_STORE/prior.md" "$MR_WORK/prior-findings.md" || mr_die 'cannot stage the prior findings'
@@ -2415,6 +2549,7 @@ mr_findings_print() {
   local store round previous followups id state class where text ref tab
   tab=$(printf '\t')
   store=$(mr_store_dir)
+  mr_head_round_ok "$store" || mr_die "the review round record at $store/round is missing or unreadable"
   followups="${store%/*}/followups"
   round=$(mr_receipt_get "$store/round" round)
   previous=$(mr_receipt_get "$store/round" previous)
