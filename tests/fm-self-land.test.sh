@@ -36,7 +36,8 @@ make_case() {
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
     "kind=ship" \
-    "mode=no-mistakes"
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}"
   : > "$case_dir/gh.log"
   printf '%s\n' "$case_dir"
 }
@@ -654,7 +655,30 @@ test_refuses_without_an_approved_review_at_the_head() {
   rm -f "$case_dir/home/config/merge-review"
   land "$case_dir" task-x1 "$url" --head "$head"
   assert_refused "$case_dir" evidence "evidence-uncovered"
-  pass "refuses a landing with missing review evidence"
+
+  # Approved by both models, but each approving seat shares the author's
+  # harness or the author's model, so no one but the author reviewed it.
+  url=$REPO_URL/pull/316
+  read -r case_dir head <<< "$(ready_case evidence-author-only 316)"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "harness=claude" \
+    "model=gemini-test-high"
+  land "$case_dir" task-x1 "$url" --head "$head"
+  assert_refused "$case_dir" evidence "evidence-author-only"
+  assert_grep 'whose harness and model both differ' "$case_dir/stderr" \
+    "evidence-author-only: the refusal did not name the non-author requirement: $(cat "$case_dir/stderr")"
+  # A review file from another model and seat then proves the head.
+  fm_test_review_file "$case_dir/home" "$url" "$head" model=gpt-test-reviewer \
+    author_model=gemini-test-high >/dev/null
+  land "$case_dir" task-x1 "$url" --head "$head"
+  expect_code 0 "$(cat "$case_dir/rc")" \
+    "evidence-author-only: a non-author review file must prove the head: $(cat "$case_dir/stderr")"
+  pass "refuses a landing with missing or author-only review evidence"
 }
 
 test_refuses_a_diff_that_touches_a_protected_path() {
@@ -694,11 +718,12 @@ test_refuses_a_diff_that_touches_a_protected_path() {
   # publishes, decide a merge as much as the gates do. The refusal names every
   # protected path of the diff, so one landing proves each of them.
   local lib libs='fm-timeout-lib.sh fm-dod-lib.sh fm-pr-poll.sh fm-classify-lib.sh fm-tasks-axi-lib.sh
-    fm-hold-reason-lib.sh fm-parent-channel-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh fm-session-lock-lib.sh'
+    fm-hold-reason-lib.sh fm-parent-channel-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh fm-session-lock-lib.sh
+    fm-review-file-lib.sh'
   # shellcheck disable=SC2086 # The list is split into one argument per library.
   write_files "$case_dir" 321 "$(printf '{filename: "bin/%s"}\n' $libs | jq -R -s -r '
     "[{filename: \"change.txt\"}, " + (split("\n") | map(select(length > 0)) | join(", ")) + "]"')"
-  write_pull "$case_dir" 321 "$head" 11
+  write_pull "$case_dir" 321 "$head" 12
   land "$case_dir" task-x1 "$url" --head "$head"
   assert_refused "$case_dir" protected-path "protected-gate-libs"
   for lib in $libs; do

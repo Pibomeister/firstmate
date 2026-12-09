@@ -107,7 +107,8 @@ make_case() {
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
     "kind=ship" \
-    "mode=no-mistakes"
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}"
   printf '%s\n' \
     'state=MERGED' \
     'merged=true' \
@@ -876,8 +877,35 @@ glab_merge_line() {
   grep -F ' mr merge ' "$1" || true
 }
 
+# Every merge needs an exact-head non-author review file
+# (bin/fm-review-file-lib.sh). Unless a case sets FM_TEST_NO_REVIEW_FILE, give
+# the requested pull request one at each head the case can present: the
+# caller's --expected-head, the live and updated GitHub heads, and the GitLab
+# and Forgejo fixture heads. A case that tests the review rule itself opts out
+# and writes its own.
+write_case_reviews() {  # <case_dir> <task-id> <url> [merge args...]
+  local case_dir=$1 home url=$3 head pinned='' file
+  home=${FM_TEST_HOME:-$case_dir/home}
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --expected-head) pinned=${2:-}; shift ;;
+      --) break ;;
+    esac
+    shift
+  done
+  for head in "$pinned" "$MR_HEAD" "$MR_STALE_HEAD" "$FJ_HEAD" "$FJ_STALE_HEAD" \
+    "$(cat "$case_dir/github-head" 2>/dev/null || true)" \
+    "$(cat "$case_dir/github-head-after-update" 2>/dev/null || true)"; do
+    [[ "$head" =~ ^[0-9a-f]{40}$|^[0-9a-f]{64}$ ]] || continue
+    file=$(fm_test_review_file "$home" "$url" "$head" 2>/dev/null) || continue
+    [ -n "$file" ] || continue
+  done
+}
+
 run_pr_merge() {
   local case_dir=$1 rc; shift
+  [ -n "${FM_TEST_NO_REVIEW_FILE:-}" ] || write_case_reviews "$case_dir" "$@"
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
   FM_STATE_OVERRIDE="$case_dir/state" \

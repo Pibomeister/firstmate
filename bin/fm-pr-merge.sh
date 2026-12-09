@@ -226,6 +226,15 @@
 # missing, blocked, or other-head review refuses with nothing recorded, and a
 # config that cannot be read refuses rather than merging unreviewed. A home
 # without that file, or a repository it does not list, keeps the behavior above.
+#
+# Every merge also needs an exact-head non-author review of the head it lands,
+# saved before the merge: a review file, or for a covered repository an
+# approving two-model seat whose harness and model both differ from the
+# author's. bin/fm-review-file-lib.sh owns that rule, the file's path and
+# format, and how the author is read from the task record. A supplied
+# --expected-head is checked before any forge read or write, and every merge
+# is checked again at the live head the forge merge is bound to. There is no
+# waiver flag.
 # A caller using bin/fm-merge-gate.sh sets FM_PR_MERGE_AUTOMERGE_SWITCH to this
 # home's data/bug-bot/handoff/automerge and FM_PR_MERGE_AUTOMERGE_EXPECTED to
 # the green or green,yellow value it verified. It also passes the SHA-256 of
@@ -284,6 +293,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-review-file-lib.sh
+. "$SCRIPT_DIR/fm-review-file-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -460,6 +471,7 @@ fi
 # No flag skips either check.
 merge_review_rc=0
 MERGE_REVIEW_REQUIRED=false
+MERGE_REVIEW_LINE=
 FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-merge-review.sh" covers "$URL" || merge_review_rc=$?
 case "$merge_review_rc" in
   1) ;;
@@ -474,6 +486,7 @@ case "$merge_review_rc" in
       exit 1
     }
     echo "$merge_review_line" >&2
+    MERGE_REVIEW_LINE=$merge_review_line
     ;;
   *)
     echo "error: cannot tell whether $URL needs a merge review (bin/fm-merge-review.sh covers exited $merge_review_rc); correct config/merge-review before merging" >&2
@@ -636,6 +649,22 @@ if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE"; then
   exit 1
 fi
 MERGE_EXPECTED_SPAWN_GEN=$FM_BACKLOG_META_SPAWN_GEN
+# The exact-head non-author review (bin/fm-review-file-lib.sh owns the rule),
+# checked at the head the forge merge is bound to, so a merge without
+# --expected-head is held to the same rule at its live head.
+verify_review_file() {  # <head>
+  if ! fm_review_file_check "$URL" "$1" "$META" "$MERGE_REVIEW_LINE"; then
+    printf 'error: refusing to merge %s: %s\n' "$URL" "$FM_REVIEW_FILE_REFUSAL" >&2
+    return 1
+  fi
+  printf 'verified: exact-head non-author review: %s\n' "$FM_REVIEW_FILE_PROOF" >&2
+}
+
+# A pinned head is checked for its exact-head non-author review before any
+# forge read or write; every merge is checked again at its live head.
+if [ -n "$EXPECTED_HEAD" ]; then
+  verify_review_file "$EXPECTED_HEAD" || exit 1
+fi
 
 MERGE_CONTROL_LOCK=
 MERGE_META_LOCK=
@@ -733,6 +762,7 @@ verify_merge_review_scope() {  # <live-merge-base> <live-head>
     printf 'error: review merge base does not authorize the current diff for %s (%s)\n' "$URL" "$verdict" >&2
     return 1
   }
+  MERGE_REVIEW_LINE=$verdict
 }
 
 gitlab_verify_mergeable() {
@@ -849,6 +879,7 @@ FIELDS
       || { echo "error: could not verify the live merge base at the current GitLab head" >&2; return 1; }
     verify_merge_review_scope "$(printf '%s' "$json" | jq -r '.diff_refs.base_sha // empty')" "$live_head" || return 1
   fi
+  verify_review_file "$live_head" || return 1
   if [ "$pipeline_waived" = true ]; then
     printf 'verified: %s is open and mergeable at head %s, with no head pipeline, waived by --allow-no-pipeline\n' \
       "$URL" "$live_head" >&2
@@ -993,6 +1024,7 @@ FIELDS
   if [ "$MERGE_REVIEW_REQUIRED" = true ]; then
     verify_merge_review_scope "$(printf '%s' "$pr_json" | jq -r '.merge_base // empty')" "$live_head" || return 1
   fi
+  verify_review_file "$live_head" || return 1
   printf 'verified: %s is open and mergeable, with a successful combined status at head %s\n' \
     "$URL" "$live_head" >&2
   FM_PR_MERGE_HEAD=$live_head
@@ -1419,6 +1451,7 @@ EOF
       || { echo "error: could not verify the live GitHub merge base" >&2; return 1; }
     verify_merge_review_scope "$merge_base" "$live_head" || return 1
   fi
+  verify_review_file "$live_head" || return 1
   FM_PR_MERGE_HEAD=$live_head
   FM_PR_GITHUB_BASE=$base
 }
