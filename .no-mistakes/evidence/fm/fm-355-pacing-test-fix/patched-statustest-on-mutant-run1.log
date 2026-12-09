@@ -1,0 +1,7 @@
+ok - watcher-carried status append publishes the real home summary
+ok - large backlog snapshots and home-summary publication stay within exec limits
+ok - fleet snapshot transport does not require or mutate operational state
+ok - parent snapshot consumes large child ledgers without argument transport
+ok - live watcher cadence bounds publication staleness without signals
+not ok - loaded-status refreshed before the 12-second throttled gap (expected '1', got '2')
+tests/lib.sh: line 378:  5125 Killed: 9               PATH="$FAKEBIN:$PATH" BASH_ENV="$hook" FM_TEST_SUMMARY_RUNS="$runs" FM_TEST_SUMMARY_MODE="$mode" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=0 FM_HOME_SUMMARY_INTERVAL="$interval" FM_HOME_SUMMARY_JITTER="$jitter" FM_TEST_SEAM=1 FM_WATCH_RANDOM_SEED=42 FM_HEARTBEAT_BIN=/usr/bin/true FM_LOAD_FILE="$home/load" FM_CREW_STATE_BIN="$home/crew-state.sh" FM_CHECK_INTERVAL=9999999 FM_HEARTBEAT=9999999 "$WATCH" > "$home/watch.out" 2> "$home/watch.err"

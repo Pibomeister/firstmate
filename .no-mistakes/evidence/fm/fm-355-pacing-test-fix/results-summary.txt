@@ -1,0 +1,10 @@
+merged-test-on-mutant run1 exit=0 secs=241 ok - summary idle refreshes slow above load 200 and resume ordinary pacing below it|ok - status signals respect the loaded summary gap and refresh promptly when calm|
+patched-repeat run1 exit=0 secs=164 ok - summary idle refreshes slow above load 200 and resume ordinary pacing below it|ok - status signals respect the loaded summary gap and refresh promptly when calm|
+patched-repeat run2 exit=0 secs=115 ok - summary idle refreshes slow above load 200 and resume ordinary pacing below it|ok - status signals respect the loaded summary gap and refresh promptly when calm|
+patched-repeat run3 exit=0 secs=170 ok - summary idle refreshes slow above load 200 and resume ordinary pacing below it|ok - status signals respect the loaded summary gap and refresh promptly when calm|
+patched-statusonly run1 exit=0 secs=148 ok - status signals respect the loaded summary gap and refresh promptly when calm|
+patched-statusonly run2 exit=0 secs=102 ok - status signals respect the loaded summary gap and refresh promptly when calm|
+patched-statusonly run3 exit=0 secs=82 ok - status signals respect the loaded summary gap and refresh promptly when calm|
+patched-statustest-on-mutant run1 exit=1 secs=136 not ok - loaded-status refreshed before the 12-second throttled gap (expected '1', got '2')|
+patched run1 exit=0 secs=258 ok - summary idle refreshes slow above load 200 and resume ordinary pacing below it|ok - status signals respect the loaded summary gap and refresh promptly when calm|
+patched-test-on-mutant run1 exit=1 secs=199 not ok - loaded-idle refreshed before the 12-second throttled gap (expected '1', got '2')|
