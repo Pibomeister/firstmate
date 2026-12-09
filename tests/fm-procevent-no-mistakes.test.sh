@@ -25,8 +25,40 @@ cat > "$USERBIN/no-mistakes" <<'SH'
 printf '%s\n' "$*" >> "$NM_FIXTURE_ROOT/calls"
 case "$*" in
   'axi run --wait 24h') ;;
+  'axi')
+    if [ -n "${NM_HOME:-}" ] && [ "$NM_HOME" = "$NM_FIXTURE_ROOT/resolved-home" ] && [ -e "$NM_FIXTURE_ROOT/resolved-overview" ]; then
+      cat "$NM_FIXTURE_ROOT/resolved-overview"; exit 0
+    fi
+    if [ -e "$NM_FIXTURE_ROOT/overview" ]; then
+      cat "$NM_FIXTURE_ROOT/overview"; exit 0
+    fi
+    awk '
+      /^  id:/ && id == "" { id = $2; gsub(/"/, "", id) }
+      /^  branch:/ && br == "" { br = $2; gsub(/"/, "", br) }
+      /^  status:/ && st == "" { st = $2; gsub(/"/, "", st) }
+      /^  head:/ && hd == "" { hd = $2; gsub(/"/, "", hd) }
+      END {
+        if (id != "" && br != "" && st != "" && hd != "") {
+          if (st == "ci" || st == "fixing") st = "running"
+          printf "count: 1 of 1 total\nruns[1]{id,branch,status,head,pr}:\n  %s,%s,%s,%s,\"\"\n", id, br, st, hd
+        } else {
+          printf "count: 0 of 0 total\nruns[0]{id,branch,status,head,pr}:\n"
+        }
+      }
+    ' "$NM_FIXTURE_ROOT/status"
+    exit 0 ;;
   'axi status') if [ -n "${NM_HOME:-}" ] && [ "$NM_HOME" = "$NM_FIXTURE_ROOT/resolved-home" ] && [ -e "$NM_FIXTURE_ROOT/resolved-status" ]; then cat "$NM_FIXTURE_ROOT/resolved-status"; exit 0; fi; cat "$NM_FIXTURE_ROOT/status"; [ ! -e "$NM_FIXTURE_ROOT/status-stderr" ] || printf 'SECRET_STDERR_TEXT\n' >&2; exit 0 ;;
-  'axi logs --step ci --run RUN1 --full') cat "$NM_FIXTURE_ROOT/ci-log"; exit 0 ;;
+  'axi status --run '*)
+    args="$*"
+    run_id=${args#'axi status --run '}
+    if [ -e "$NM_FIXTURE_ROOT/status.$run_id" ]; then cat "$NM_FIXTURE_ROOT/status.$run_id"; exit 0; fi
+    cat "$NM_FIXTURE_ROOT/status"; exit 0 ;;
+  'axi logs --step ci --run '*' --full')
+    args="$*"
+    run_id=${args#'axi logs --step ci --run '}
+    run_id=${run_id%' --full'}
+    if [ -e "$NM_FIXTURE_ROOT/ci-log.$run_id" ]; then cat "$NM_FIXTURE_ROOT/ci-log.$run_id"; exit 0; fi
+    cat "$NM_FIXTURE_ROOT/ci-log"; exit 0 ;;
   'daemon status') if [ -n "${NM_HOME:-}" ] && [ "$NM_HOME" = "$NM_FIXTURE_ROOT/resolved-home" ]; then printf '● daemon running\n'; exit 0; fi; cat "$NM_FIXTURE_ROOT/daemon" 2>/dev/null || printf '● daemon running\n'; exit 0 ;;
   *) exit 90 ;;
 esac
@@ -419,9 +451,67 @@ case "$out" in *'runs_on_current_branch: 0'*) ;; *) fail "custom-named armed too
 read_only_calls
 pass 'refusal reads invoke the exact armed executable directly without mutating PATH'
 
+prepare_refused refused-older-live-sibling
+status_running pending | sed 's/"RUN1"/"RUN_OLD"/' > "$HOME_FIXTURE/status"
+{ status_running completed | sed 's/"RUN1"/"RUN_NEW"/; s/status: running/status: completed/'; printf 'outcome: passed\n'; } > "$HOME_FIXTURE/status.RUN_NEW"
+cat > "$HOME_FIXTURE/overview" <<'EOF'
+count: 2 of 2 total
+runs[2]{id,branch,status,head,pr}:
+  RUN_NEW,fm/task,completed,def5678,""
+  RUN_OLD,fm/task,running,abc1234,""
+EOF
+arm_refused
+await_result
+captured_refusal
+captured 'id: RUN_NEW'
+captured 'outcome: passed'
+[ "$(attaches)" = 1 ] || fail 'an older live sibling masked a newer finished run in branch inventory'
+read_only_calls
+pass 'refused attach resolves newer finished run from branch inventory instead of retrying an older live sibling'
+
+prepare_refused refused-older-green-sibling
+status_running running | sed 's/"RUN1"/"RUN_OLD"/' > "$HOME_FIXTURE/status"
+printf 'all CI checks passed - still monitoring until merged or closed\n' > "$HOME_FIXTURE/ci-log.RUN_OLD"
+status_running pending | sed 's/"RUN1"/"RUN_NEW"/' > "$HOME_FIXTURE/status.RUN_NEW"
+cat > "$HOME_FIXTURE/overview" <<'EOF'
+count: 2 of 2 total
+runs[2]{id,branch,status,head,pr}:
+  RUN_NEW,fm/task,running,def5678,""
+  RUN_OLD,fm/task,completed,abc1234,""
+EOF
+arm_refused
+still_waiting
+status_gate | sed 's/"RUN1"/"RUN_NEW"/' > "$HOME_FIXTURE/status.RUN_NEW.new"
+mv "$HOME_FIXTURE/status.RUN_NEW.new" "$HOME_FIXTURE/status.RUN_NEW"
+await_result
+captured_refusal
+captured 'id: RUN_NEW'
+captured 'step: review'
+if grep -F 'ci-checks: green' "$RESULT" >/dev/null; then fail 'older sibling green CI marker woke the newer executing run'; fi
+read_only_calls
+pass 'refused attach keeps waiting on a newer executing run even when bare axi status shows an older green sibling'
+
+prepare_refused refused-ci-unrelated-table-ignored
+{ status_running pending; printf '  other[1]{step,status,findings,duration_ms}:\n    ci,running,0,0\n'; } > "$HOME_FIXTURE/status"
+printf 'all CI checks passed - still monitoring until merged or closed\n' > "$HOME_FIXTURE/ci-log"
+arm_refused
+still_waiting
+status_gate > "$HOME_FIXTURE/status.new"
+mv "$HOME_FIXTURE/status.new" "$HOME_FIXTURE/status"
+await_result
+captured_refusal
+captured 'step: review'
+if grep -F 'ci-checks: green' "$RESULT" >/dev/null; then fail 'a ci,running row in an unrelated table triggered an early CI-green wake'; fi
+read_only_calls
+pass 'ci step status ignores ci,running rows outside the run steps table'
+
 prepare_refused refused-filtered-capture
+cat > "$HOME_FIXTURE/overview" <<'EOF'
+count: 0 of 0 total
+runs[0]{id,branch,status,head,pr}:
+EOF
 {
-  printf 'run:\n  id: "RUN1"\n  branch: fm/other\n  status: ci\n  head: "abc1234"\n  intent: "SECRET_GOAL_TEXT"\n  head: "deadbeef" SECRET_TAIL_TEXT\n  head: SECRET_HEAD trailing\n  head: de"ad"beef\n  status: SECRET_STATUS_X\n  step: SECRET_STEP_X\n  steps[2]{step,status,findings,duration_ms}:\n    review,completed,0,0\n    ci,fixing,0,0\n    ci,completed,0,0,SECRET_ROW_TEXT\n    ci,completed,SECRET_COL_TEXT,0\n    review,completed,0,0 SECRET_DUR_TEXT\n    secret-step,completed,123,0\n    ci,SECRET_ROWSTATUS,0,0\n    l\ti\tnt,completed,0,0\nnote: hunter2-secret\n  branch: fm/out-of-section\noutcome: SECRET_OUTCOME trailing\nruns_on_current_branch: SECRET_RUNS_X\n'
+  printf 'run:\n  id: RUN_BAD extra\n  id: "RUN1"\n  branch: fm/other\n  status: SECRET_STATUS_X\n  status: ci\n  head: "deadbeef" SECRET_TAIL_TEXT\n  head: SECRET_HEAD trailing\n  head: de"ad"beef\n  head: "abc1234"\n  intent: "SECRET_GOAL_TEXT"\n  step: SECRET_STEP_X\n  steps[8]{step,status,findings,duration_ms}:\n    ci,completed,0,0,SECRET_ROW_TEXT\n    ci,completed,SECRET_COL_TEXT,0\n    review,completed,0,0 SECRET_DUR_TEXT\n    secret-step,completed,123,0\n    ci,SECRET_ROWSTATUS,0,0\n    l\ti\tnt,completed,0,0\n    review,completed,0,0\n    ci,fixing,0,0\n    lint,completed,0,0\nnote: hunter2-secret\n  branch: fm/out-of-section\noutcome: SECRET_OUTCOME trailing\noutcome: passed extra\nruns_on_current_branch: SECRET_RUNS_X\n'
 } > "$HOME_FIXTURE/status"
 : > "$HOME_FIXTURE/status-stderr"
 : > "$HOME_FIXTURE/attach-extra"
@@ -432,7 +522,11 @@ captured 'id: RUN1'
 captured 'branch: fm/other'
 captured 'status: ci'
 captured 'head: abc1234'
+captured '    review,completed,0,0'
 captured '    ci,fixing,0,0'
+if grep -F 'RUN_BAD' "$RESULT" >/dev/null; then fail 'refusal capture kept a scalar id with trailing tokens'; fi
+if grep -F 'deadbeef' "$RESULT" >/dev/null; then fail 'refusal capture kept a scalar head with trailing tokens'; fi
+if grep -F 'outcome: passed' "$RESULT" >/dev/null; then fail 'refusal capture kept a scalar outcome with trailing tokens'; fi
 if grep -F 'SECRET_GOAL_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked a status intent field'; fi
 if grep -F 'hunter2-secret' "$RESULT" >/dev/null; then fail 'refusal capture leaked a free-text status line'; fi
 if grep -F 'SECRET_STDERR_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked status stderr'; fi
@@ -450,6 +544,6 @@ if grep -F 'de"ad"beef' "$RESULT" >/dev/null; then fail 'refusal capture kept a 
 if grep -F 'SECRET_ROWSTATUS' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-enum step-row status'; fi
 if grep -F 'SECRET_ATTACH_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked attach diagnostics beyond the refusal line'; fi
 if grep -F 'fm/out-of-section' "$RESULT" >/dev/null; then fail 'refusal capture kept a field outside its TOON section'; fi
-if grep -F 'lint,completed,0,0' "$RESULT" >/dev/null; then fail 'refusal capture normalized a tab-split step row into an allowed step'; fi
+if grep -F 'lint,completed,0,0' "$RESULT" >/dev/null; then fail 'refusal capture emitted a tab-split or past-table-boundary step row'; fi
 read_only_calls
 pass 'refusal capture carries only allowlisted status fields, never intent, free text, or stderr'

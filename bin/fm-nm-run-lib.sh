@@ -706,19 +706,49 @@ fm_nm_run_is_executing() {  # <toon-output>
 
 # Status of the ci step for the run in captured `axi status` TOON $1 whose
 # top-level status word is $2: `running`, `fixing`, or nothing when the ci step
-# is not active. A run that is fixing reads `fixing` whatever the steps table
-# says, and a top-level `ci` run with no ci row reads `running`.
+# is not active. Only rows inside the run's `steps[N]{...}:` table (within its
+# declared row count, whether indented under `run:` or top-level as emitted by
+# fm-nm-snapshot.py) are inspected, so rows in unrelated tables never match.
+# A run that is fixing reads `fixing` whatever the steps table says, and a
+# top-level `ci` run with no ci row reads `running`.
 fm_nm_ci_step_status() {  # <toon-output> <run-status>
-  local row rest
+  local st
   if [ "${2:-}" = fixing ]; then
     printf 'fixing'
     return 0
   fi
-  row=$(printf '%s\n' "$1" | grep -E '^[[:space:]]*ci,[[:space:]]*"?(running|fixing)"?[[:space:]]*,' | head -1)
-  if [ -n "$row" ]; then
-    row=$(fm_nm_trim "$row")
-    rest=${row#*,}
-    fm_nm_strip_quotes "${rest%%,*}"
+  st=$(printf '%s\n' "$1" | awk '
+    /^run:[ \t]*$/ { sec = "run"; in_steps = 0; steps_left = 0; next }
+    /^steps\[[0-9]+\]\{[^}]*\}:[ \t]*$/ {
+      sec = "steps"
+      cnt = $0; sub(/^steps\[/, "", cnt); sub(/\].*$/, "", cnt)
+      steps_left = cnt + 0; in_steps = (steps_left > 0); hdr = 1
+      next
+    }
+    /^[^ \t]/ { sec = ""; in_steps = 0; steps_left = 0; next }
+    sec == "run" && /^  steps\[[0-9]+\]\{[^}]*\}:[ \t]*$/ {
+      cnt = $0; sub(/^  steps\[/, "", cnt); sub(/\].*$/, "", cnt)
+      steps_left = cnt + 0; in_steps = (steps_left > 0); hdr = 3
+      next
+    }
+    in_steps {
+      if ($0 ~ /^[ \t]*$/) { in_steps = 0; steps_left = 0; next }
+      match($0, /[^ \t]/)
+      if (RSTART <= hdr) { in_steps = 0; steps_left = 0; next }
+      steps_left--
+      if (steps_left <= 0) in_steps = 0
+      line = $0; sub(/^[ \t]+/, "", line)
+      if (line ~ /^ci,[ \t]*"?(running|fixing)"?[ \t]*,/) {
+        split(line, col, ",")
+        v = col[2]; sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+        if (v ~ /^"[^"]*"$/) { sub(/^"/, "", v); sub(/"$/, "", v) }
+        if (v == "running" || v == "fixing") { print v; exit }
+      }
+      next
+    }
+  ')
+  if [ -n "$st" ]; then
+    printf '%s' "$st"
     return 0
   fi
   [ "${2:-}" != ci ] || printf 'running'
