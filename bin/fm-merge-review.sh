@@ -1170,17 +1170,27 @@ mr_tie_card() {  # <head-store> <finding-id> <votes> <finding rows>
 }
 
 # Print the outcome (approve, decline, or escalate) of a council record that
-# answers <card>, or fail when the file is no such record. An escalation is an
-# answer when both primary seats chose: they disagreed, or the blind veto did
-# not agree or gave no answer. With a primary seat that gave no choice, the
-# call failed.
+# answers <card>, or fail when the file is no such record. An approval counts
+# only when two distinct primary seats and one distinct veto seat all chose
+# edge-case. An escalation is an answer when both primary seats chose: they
+# disagreed, or the blind veto did not agree or gave no answer. With a
+# primary seat that gave no choice, the call failed.
 mr_tie_record_outcome() {  # <record-file> <card-json>
-  jq -er --argjson card "$2" '
-    select(.schema == "council-record" and .schema_version == 1 and .card == $card) |
-    if .outcome == "approve" and .choice == "edge-case" then "approve"
+  jq -ser --argjson card "$2" '
+    select(length == 1) | .[0] |
+    select(type == "object" and .schema == "council-record" and .schema_version == 1 and
+      .card == $card and (.seats | type == "array") and all(.seats[]; type == "object")) |
+    if .outcome == "approve" and .choice == "edge-case" and
+      (.seats | length == 3 and
+        ([.[] | select(.role == "primary")] | length == 2) and
+        ([.[] | select(.role == "veto")] | length == 1) and
+        all(.[]; .choice == "edge-case" and
+          (.seat | type == "string" and length > 0 and (test("[[:space:][:cntrl:]]") | not))) and
+        ([.[].seat] | unique | length == 3))
+    then "approve"
     elif .outcome == "decline" and .choice == "regression" then "decline"
     elif .outcome == "escalate" and
-      ([.seats[]? | select(.role == "primary")] | length == 2 and all(.[]; .choice != null))
+      ([.seats[] | select(.role == "primary")] | length == 2 and all(.[]; .choice != null))
     then "escalate"
     else empty end' "$1" 2>/dev/null
 }

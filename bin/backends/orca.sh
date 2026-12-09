@@ -339,12 +339,24 @@ try {
 ' "$1"
 }
 
-fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path]
+# fm_backend_orca_remove_worktree removes a task worktree through Orca. It
+# passes `--force` unless the third argument is `--no-force`, which leaves
+# Orca's own refusals in force: a live terminal or agent session, or a dirty
+# tree, then fails the removal instead of being overridden. Neither form
+# passes `--delete-branch`.
+fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [--no-force]
   local worktree_id=${1:-} worktree_path=${2:-} out orca_rc=0 json_error='' json_rc=0 error_code='' path_inspection path_state path_error err_file
+  local -a force_args=(--force)
   [ -n "$worktree_id" ] || { echo "error: missing Orca worktree id; cannot remove worktree" >&2; return 1; }
+  case "${3:-}" in
+    '') ;;
+    --no-force) force_args=() ;;
+    *) echo "error: unknown Orca worktree removal option '$3'; nothing was removed" >&2; return 1 ;;
+  esac
   fm_backend_orca_tool_check || return 1
   err_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-rm.XXXXXX") || return 1
-  out=$(fm_backend_orca_blip_mutation fm_orca_cli worktree rm --worktree "id:$worktree_id" --force --json 2>"$err_file") || orca_rc=$?
+  out=$(fm_backend_orca_blip_mutation fm_orca_cli worktree rm --worktree "id:$worktree_id" \
+    ${force_args[@]+"${force_args[@]}"} --json 2>"$err_file") || orca_rc=$?
   json_error=$(printf '%s' "$out" | fm_backend_orca_json_ok 2>&1) || json_rc=$?
   if [ "$orca_rc" -eq 0 ] && [ "$json_rc" -eq 0 ]; then
     rm -f -- "$err_file"
@@ -399,6 +411,51 @@ process.stdout.write(String(code));
   fi
   rm -f -- "$err_file"
   return 1
+}
+
+# fm_backend_orca_worktree_protection prints `<verdict>\t<reason>` for Orca
+# worktree <worktree-id>, read fresh from `orca worktree show`. `clear` needs
+# the record Orca returns to name that exact id and to report isMainWorktree,
+# isPinned, and isBare each as false. Any of them true is `protected`. A failed
+# read, an error reply, another id, or a missing or non-boolean field is
+# `unknown`, so a caller can refuse rather than guess.
+fm_backend_orca_worktree_protection() {  # <worktree-id>
+  local worktree_id=${1:-} out
+  [ -n "$worktree_id" ] || { printf 'unknown\tthe task record names no Orca worktree id'; return 0; }
+  fm_backend_orca_tool_check 2>/dev/null || { printf 'unknown\tthe orca CLI is not installed'; return 0; }
+  out=$(FM_ORCA_CLI_CACHE=0 fm_backend_orca_blip fm_orca_cli worktree show --worktree "id:$worktree_id" --json 2>/dev/null) \
+    || { printf 'unknown\tOrca could not describe worktree %s' "$worktree_id"; return 0; }
+  # shellcheck disable=SC2016 # JavaScript template expressions belong to Node.
+  printf '%s' "$out" | node -e '
+const fs = require("fs");
+const id = process.argv[1];
+function verdict(v, reason) {
+  process.stdout.write(v + "\t" + String(reason).replace(/[\t\r\n]/g, " "));
+  process.exit(0);
+}
+let data;
+try { data = JSON.parse(fs.readFileSync(0, "utf8")); } catch (_) {
+  verdict("unknown", `Orca returned unreadable JSON for worktree ${id}`);
+}
+if (!data || typeof data !== "object" || data.ok === false) {
+  verdict("unknown", `Orca reported an error for worktree ${id}`);
+}
+const wt = data.result && data.result.worktree;
+if (!wt || typeof wt !== "object") verdict("unknown", `Orca returned no worktree record for ${id}`);
+if (wt.id !== id) verdict("unknown", `Orca described worktree ${String(wt.id)}, not ${id}`);
+const facts = [
+  ["isMainWorktree", "the main checkout of its repository"],
+  ["isPinned", "pinned in Orca"],
+  ["isBare", "a bare repository"],
+];
+for (const [field, label] of facts) {
+  if (wt[field] === true) verdict("protected", `Orca reports worktree ${id} is ${label}`);
+}
+for (const [field] of facts) {
+  if (wt[field] !== false) verdict("unknown", `Orca did not report ${field} for worktree ${id}`);
+}
+verdict("clear", "");
+' "$worktree_id" || printf 'unknown\tOrca worktree %s could not be classified' "$worktree_id"
 }
 
 fm_backend_orca_worktree_path() {

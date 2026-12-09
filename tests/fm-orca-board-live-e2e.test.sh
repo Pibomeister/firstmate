@@ -34,9 +34,41 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP_ROOT=$(fm_test_tmproot fm-orca-board-live) || fail "no scratch root"
 printf '# orca %s\n' "$(orca --version 2>/dev/null | head -n 1)"
 
-orca bot item list --bot "$BOT" --all --json > "$TMP_ROOT/list.json" 2>/dev/null \
-  || fail "orca bot item list --bot <bot> --all --json failed"
-bot_id=$(jq -r '.result.botId // empty' "$TMP_ROOT/list.json")
+# Read every list page: an open card is just as likely to sit past the
+# first page, and the checks below choose from the whole list. Fail closed
+# on an unreadable page, a bot change, a repeating cursor, or no end.
+: > "$TMP_ROOT/items.ndjson"
+cursor=; pages=0; seen_cursors=$'\n'; bot_id=
+while :; do
+  pages=$((pages + 1))
+  [ "$pages" -le 200 ] || fail "the item list did not end"
+  if [ -z "$cursor" ]; then
+    orca bot item list --bot "$BOT" --all --json > "$TMP_ROOT/list-page.json" 2>/dev/null \
+      || fail "orca bot item list --bot <bot> --all --json failed"
+  else
+    orca bot item list --bot "$BOT" --all --json --cursor "$cursor" > "$TMP_ROOT/list-page.json" 2>/dev/null \
+      || fail "orca bot item list --bot <bot> --all --json --cursor failed"
+  fi
+  jq -se 'length == 1 and (.[0] | .ok == true and (.result.botId | type) == "string" and (.result.botId | test("\\A[^\\p{Cc}\\p{Z}]+\\z")) and (.result.items | type) == "array" and (.result.nextCursor == null or ((.result.nextCursor | type) == "string" and (.result.nextCursor | test("\\A[^\\p{Cc}\\p{Z}]+\\z")))))' \
+    "$TMP_ROOT/list-page.json" >/dev/null 2>&1 || fail "an Orca list page was not usable"
+  page_bot=$(jq -r '.result.botId' "$TMP_ROOT/list-page.json") \
+    || fail "an Orca list page could not be read"
+  if [ -z "$bot_id" ]; then
+    bot_id=$page_bot
+    cp "$TMP_ROOT/list-page.json" "$TMP_ROOT/list.json"
+  else
+    [ "$page_bot" = "$bot_id" ] || fail "an Orca list page belongs to a different bot"
+  fi
+  jq -c '.result.items[]' "$TMP_ROOT/list-page.json" >> "$TMP_ROOT/items.ndjson" \
+    || fail "an Orca list page could not be read"
+  cursor=$(jq -r '.result.nextCursor // empty' "$TMP_ROOT/list-page.json") \
+    || fail "an Orca list page could not be read"
+  [ -n "$cursor" ] || break
+  case "$seen_cursors" in *$'\n'"$cursor"$'\n'*) fail "the Orca item list cursor did not advance" ;; esac
+  seen_cursors="$seen_cursors$cursor"$'\n'
+done
+jq -cs '{result: {items: .}}' "$TMP_ROOT/items.ndjson" > "$TMP_ROOT/list-all.json" \
+  || fail "the Orca item list could not be combined"
 total=$(jq -r '[.result.counts[]?] | add // 0' "$TMP_ROOT/list.json")
 [ -n "$bot_id" ] || fail "the list result carries no botId"
 [ "$total" -gt 0 ] || fail "the bot has no items, so the guard would check nothing"
@@ -48,7 +80,7 @@ assert_contains "$out" "items read: $total; opted in: $total; not opted in: 0; r
   "every item Orca counts for the bot is read, across list pages"
 assert_equals "$total" "$(grep -c '^item live\.' <<<"$out")" "one block per item"
 
-# Every open card on the first list page must appear under its own item key
+# Every open card on any list page must appear under its own item key
 # with the ask event id Orca reports.
 cards=0
 while IFS=' ' read -r uid ask; do
@@ -57,7 +89,7 @@ while IFS=' ' read -r uid ask; do
   grep -q "^labels: source=orca item=live\.$uid .* ask=$ask help=open\$" <<<"$out" \
     || fail "an item with an open card is not rendered with its ask event id"
 done <<EOF2
-$(jq -r '.result.items[] | select(.question != null) | "\(.uid) \(.question.eventId)"' "$TMP_ROOT/list.json")
+$(jq -r '.result.items[] | select(.question != null) | "\(.uid) \(.question.eventId)"' "$TMP_ROOT/list-all.json")
 EOF2
 printf '# items=%s open cards checked=%s\n' "$total" "$cards"
 pass "the preview reads every item of a live bot and reports each open card's ask event"
@@ -66,9 +98,9 @@ pass "the preview reads every item of a live bot and reports each open card's as
 # The card item's question lines must equal what Orca's own card and ask event
 # say, derived here from `item show` without the preview. Item text is compared
 # but never printed.
-card_n=$(jq -r '[.result.items[] | select((.question.decisions // []) | length > 0)][0].number // empty' "$TMP_ROOT/list.json")
-card_uid=$(jq -r '[.result.items[] | select((.question.decisions // []) | length > 0)][0].uid // empty' "$TMP_ROOT/list.json")
-other_uid=$(jq -r --arg u "$card_uid" '[.result.items[] | select(.uid != $u)][0].uid // empty' "$TMP_ROOT/list.json")
+card_n=$(jq -r '[.result.items[] | select((.question.decisions // []) | length > 0)][0].number // empty' "$TMP_ROOT/list-all.json")
+card_uid=$(jq -r '[.result.items[] | select((.question.decisions // []) | length > 0)][0].uid // empty' "$TMP_ROOT/list-all.json")
+other_uid=$(jq -r --arg u "$card_uid" '[.result.items[] | select(.uid != $u)][0].uid // empty' "$TMP_ROOT/list-all.json")
 if [ -z "$card_uid" ] || [ -z "$other_uid" ]; then
   [ "${FM_ORCA_BOARD_LIVE:-}" != 1 ] || fail "the bot has no open card plus a second item, so the allowlist check would check nothing"
   printf 'skip: live: the bot has no open card plus a second item to compare\n'

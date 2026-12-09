@@ -842,6 +842,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/verification/zflow-eng4619-proof-receipt.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/voice-relay.md",
       "audience": "operator-current"
     },

@@ -989,18 +989,18 @@ _fm_status_kind() {
   case "$kind" in ship|scout|secondmate) printf '%s' "$kind" ;; *) printf unknown ;; esac
 }
 
-_fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed]
+_fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed|timed-all] [opening-event-id]
   local __fm_fold_printed
   _fm_decision_fold_line_into __fm_fold_printed "$@"
   printf '%s' "$__fm_fold_printed"
 }
 # The fold rule itself. It assigns the next open set to <out-var>, in the form
 # `$(_fm_decision_fold_line ...)` captured before: no trailing newline.
-_fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed]
+_fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed|timed-all] [opening-event-id]
   local __fm_fl_open=$2 __fm_fl_line=$3 __fm_fl_resolve=$4 __fm_fl_held=$5 __fm_fl_kind=$6
-  local __fm_fl_timed=${7:-} __fm_fl_verb __fm_fl_key __fm_fl_note __fm_fl_unstamped
+  local __fm_fl_timed=${7:-} __fm_fl_opening=${8:-unknown} __fm_fl_verb __fm_fl_key __fm_fl_note __fm_fl_unstamped
   local __fm_fl_epoch __fm_fl_until __fm_fl_stated __fm_fl_old_key __fm_fl_old_verb
-  local __fm_fl_old_epoch __fm_fl_old_note
+  local __fm_fl_old_epoch __fm_fl_old_note __fm_fl_old_rest __fm_fl_old_opening
   # Both colon tests below ask where the head ends, the same question the note
   # and key readers ask, so they read the same unstamped copy those readers do.
   # A worker-written time tag must never decide whether a decision opens or
@@ -1039,34 +1039,53 @@ _fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-v
     || { _fm_fold_line_result "$1" "$__fm_fl_open"; return 0; }
   case "$__fm_fl_verb" in
     needs-decision|blocked)
-      if [ "$__fm_fl_timed" = timed ]; then
+      if [ "$__fm_fl_timed" = timed ] || [ "$__fm_fl_timed" = timed-all ]; then
         # The timed view adds emission-time and deferral-date columns, without
-        # changing any open/closed rule. Keyless or unstamped events have
-        # unknown age. A republish of a still-open key with the same verb and
-        # note keeps the open row's earlier time, so its age and reminder
-        # schedule survive; a resolution has already dropped the key, so a
-        # reopen takes its own time. The deferral column always comes from the
+        # changing any open/closed rule. The timed-all view also ages keyless
+        # events; unstamped events have unknown age. timed-all also carries
+        # the original opening event identity and preserves its time across
+        # keyed note updates. Unknown opening times remain unknown. The ordinary
+        # timed view retains its existing same-note reminder behavior. Resolution
+        # drops the key, so a reopen takes its own identity and time. The deferral column always comes from the
         # newest line; it is `-` when absent and `?` when malformed, never
         # empty, so a TAB-split read cannot collapse it.
         __fm_fl_epoch=unknown
-        if _fm_decision_key_into __fm_fl_stated "$__fm_fl_line" '' && [ -n "$__fm_fl_stated" ]; then
+        __fm_fl_stated=''
+        _fm_decision_key_into __fm_fl_stated "$__fm_fl_line" '' || __fm_fl_stated=''
+        if [ "$__fm_fl_timed" = timed-all ] || [ -n "$__fm_fl_stated" ]; then
           _fm_status_at_epoch "$__fm_fl_line" __fm_fl_epoch || __fm_fl_epoch=unknown
         fi
         _fm_status_until_date "$__fm_fl_line" __fm_fl_until \
           || case $? in 1) __fm_fl_until=- ;; *) __fm_fl_until='?' ;; esac
-        while IFS=$'\t' read -r __fm_fl_old_key __fm_fl_old_verb __fm_fl_old_epoch _ __fm_fl_old_note; do
+        while IFS=$'\t' read -r __fm_fl_old_key __fm_fl_old_verb __fm_fl_old_epoch _ __fm_fl_old_rest; do
           [ "$__fm_fl_old_key" = "$__fm_fl_key" ] || continue
-          case "$__fm_fl_old_epoch" in
-            ''|unknown|*[!0-9]*) ;;
-            *)
-              [ "$__fm_fl_old_verb" = "$__fm_fl_verb" ] && [ "$__fm_fl_old_note" = "$__fm_fl_note" ] \
-                && __fm_fl_epoch=$__fm_fl_old_epoch
-              ;;
-          esac
+          __fm_fl_old_note=$__fm_fl_old_rest
+          if [ "$__fm_fl_timed" = timed-all ]; then
+            __fm_fl_old_opening=${__fm_fl_old_rest%%$'\t'*}
+            case "$__fm_fl_old_rest" in
+              *$'\t'*) status_line_note "${__fm_fl_old_rest#*$'\t'}" __fm_fl_old_note ;;
+              *) __fm_fl_old_note='' ;;
+            esac
+            if [ "$__fm_fl_old_verb" = "$__fm_fl_verb" ] && { [ -n "$__fm_fl_stated" ] || [ "$__fm_fl_old_note" = "$__fm_fl_note" ]; }; then
+              __fm_fl_epoch=$__fm_fl_old_epoch
+              __fm_fl_opening=$__fm_fl_old_opening
+            fi
+          else
+            case "$__fm_fl_old_epoch" in
+              ''|unknown|*[!0-9]*) ;;
+              *)
+                [ "$__fm_fl_old_verb" = "$__fm_fl_verb" ] && [ "$__fm_fl_old_note" = "$__fm_fl_note" ] \
+                  && __fm_fl_epoch=$__fm_fl_old_epoch
+                ;;
+            esac
+          fi
           break
         done <<EOF
 $__fm_fl_open
 EOF
+        if [ "$__fm_fl_timed" = timed-all ]; then
+          __fm_fl_note="$__fm_fl_opening"$'\t'"$__fm_fl_line"
+        fi
         __fm_fl_note="$__fm_fl_epoch"$'\t'"$__fm_fl_until"$'\t'"$__fm_fl_note"
       fi
       # The drop keeps each kept record's newline, so a non-empty result is
@@ -1408,8 +1427,9 @@ EOF
 #
 # The cursor format is `version` (FM_OPEN_DECISIONS_FOLD_VERSION plus the task
 # kind, as `<n>:<kind>`), `offset`, `ident`, then the folded open set.
-# The optional timed view uses a separate `.timed` cursor and adds `:timed3`
-# to the version; status_open_decisions_incremental owns its row format.
+# Optional timed views use separate cursors: `.timed` with version suffix
+# `:timed3`, or `.timed-all` with `:timed-all3` to age keyless events and retain opening identities.
+# status_open_decisions_incremental owns their row format.
 # A long fold also saves a cursor at a whole-line boundary every 64 lines, so a
 # caller stopped at a deadline resumes from its last checkpoint.
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
@@ -1470,10 +1490,13 @@ _fm_open_decisions_cursor_path() {  # <status-file>
 # malformed worker stamp whose colons used to pose as the head/note separator
 # no longer opens or closes anything; cursors folded under that reading are
 # discarded.
+# 10: the fold gained the timed-all view, which ages keyless events and keeps
+# each opening's identity across keyed note updates, so cursors folded before
+# it are discarded.
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
-FM_OPEN_DECISIONS_FOLD_VERSION=9
+FM_OPEN_DECISIONS_FOLD_VERSION=10
 
 # Portable device:inode identity for the rotation/recreation check below.
 _fm_open_decisions_file_ident() {  # <file> -> strongest available identity
@@ -1574,11 +1597,11 @@ _fm_status_read_span() {  # <status-file> <start-offset> <byte-length>
   ' "$f" "$start" "$length"
 }
 
-status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed] [strict]
+status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed|timed-all] [strict]
   local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
   local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
-  local kind fold_version timed=${3:-} read_rc=0 folded='' folded_lines=0
-  case "$timed" in ''|timed) ;; *) return 2 ;; esac
+  local kind fold_version timed=${3:-} read_rc=0 folded='' folded_lines=0 event_offset
+  case "$timed" in ''|timed|timed-all) ;; *) return 2 ;; esac
   # `strict` makes every read failure below return 3 instead of 0, for a caller
   # that must not read the already-trusted set (empty without a cursor) as the
   # log's whole open set.
@@ -1589,9 +1612,14 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
   cf=$(_fm_open_decisions_cursor_path "$f")
   # A separate cursor keeps the ordinary presentation view byte-compatible.
   # Timed rows are <key> TAB <verb> TAB <epoch-or-unknown> TAB
-  # <until-date, `-` absent, `?` malformed> TAB <note>. The suffix number
-  # retires timed cursors persisted under an older row format or epoch rule.
-  if [ "$timed" = timed ]; then cf="$cf.timed"; fold_version="$fold_version:timed3"; fi
+  # <until-date, `-` absent, `?` malformed> TAB <note>. timed-all replaces the
+  # note with <opening-event identity> TAB <declaration>. The identity is the file
+  # identity plus original line byte offset, distinguishing malformed reopens without inventing
+  # a clock value. The suffix retires older row formats and epoch rules.
+  case "$timed" in
+    timed) cf="$cf.timed"; fold_version="$fold_version:timed3" ;;
+    timed-all) cf="$cf.timed-all"; fold_version="$fold_version:timed-all3" ;;
+  esac
   offset=0
   ident=''
   if [ -f "$cf" ] && [ -r "$cf" ] && [ ! -L "$cf" ]; then
@@ -1678,9 +1706,16 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
       && printf '%s\t%s\n' "$f" "$chunk_size" >> "$FM_OPEN_DECISIONS_READ_PROBE"
     resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
     held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+    event_offset=$offset
     # shellcheck disable=SC2094 # The deadline exit removes the chunk only before returning; the open descriptor stays valid.
     while IFS= read -r line || [ -n "$line" ]; do
-      _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed"
+      if [ "$timed" = timed-all ]; then
+        _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed" "$cur_ident:$event_offset"
+        _fm_status_byte_length "$line"
+        event_offset=$((event_offset + _FM_STATUS_BYTE_LENGTH + 1))
+      else
+        _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed"
+      fi
       folded="$folded$line"$'\n'
       folded_lines=$((folded_lines + 1))
       # A long cold fold saves whole-line progress every 64 lines, so a caller
@@ -2320,6 +2355,8 @@ status_retire_presentation_task() {  # <state> <task-id> [<archive-file>]
     && [ ! -L "$state/.$task.open-decisions-cursor" ] \
     && [ ! -e "$state/.$task.open-decisions-cursor.timed" ] \
     && [ ! -L "$state/.$task.open-decisions-cursor.timed" ] \
+    && [ ! -e "$state/.$task.open-decisions-cursor.timed-all" ] \
+    && [ ! -L "$state/.$task.open-decisions-cursor.timed-all" ] \
     && [ ! -e "$home_appends" ] && [ ! -L "$home_appends" ] \
     && [ ! -e "$home_appends_lock" ] && [ ! -L "$home_appends_lock" ] \
     && [ ! -e "$signal_marker" ] && [ ! -L "$signal_marker" ] \
@@ -2390,6 +2427,7 @@ EOF
   if [ "$rc" -eq 0 ]; then
     rm -f -- "$state/$task.status" "$state/.$task.open-decisions-cursor" \
       "$state/.$task.open-decisions-cursor.timed" \
+      "$state/.$task.open-decisions-cursor.timed-all" \
       "$home_appends" "$signal_marker" "$heartbeat_marker" "$daemon_marker" || rc=1
     fm_lock_remove_path "$home_appends_lock" 2>/dev/null || true
   fi

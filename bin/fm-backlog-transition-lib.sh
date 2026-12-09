@@ -70,6 +70,10 @@ FM_BACKLOG_ROW_ERROR=
 # the row is not held.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_BACKLOG_ROW_HOLD_KIND=
+# Set by fm_backlog_row_probe on a found row: 0-4, empty when the row carries
+# no explicit priority.
+# shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+FM_BACKLOG_ROW_PRIORITY=
 # Set by fm_backlog_close_marker_replay: closed | closed_incomplete | retained |
 # retained_incomplete | answered | stale | noop.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
@@ -524,11 +528,12 @@ EOF
 }
 
 fm_backlog_row_probe() {  # <data-dir> <id>
-  local data authorized_data=$1 id=$2 out state='' held='' blocked='' hold_kind='' command_status source_status
+  local data authorized_data=$1 id=$2 out state='' held='' blocked='' hold_kind='' priority='' command_status source_status
   local line first_line='' found_not_found=0 axi_file='' axi_root=''
   FM_BACKLOG_ROW_RESULT=error
   FM_BACKLOG_ROW_STATE=
   FM_BACKLOG_ROW_HOLD_KIND=
+  FM_BACKLOG_ROW_PRIORITY=
   FM_BACKLOG_ROW_ERROR=
   if [ -n "${FM_BACKLOG_SWEEP_DATA:-}" ] && [ "${FM_BACKLOG_SWEEP_DATA}" = "$authorized_data" ] \
     && [ -n "${FM_BACKLOG_SWEEP_ROOT:-}" ]; then
@@ -611,6 +616,12 @@ EOF
           hold_kind=${hold_kind#"${hold_kind%%[! ]*}"}
         fi
         ;;
+      '  priority:'*)
+        if [ -z "$priority" ]; then
+          priority=${line#'  priority:'}
+          priority=${priority#"${priority%%[! ]*}"}
+        fi
+        ;;
     esac
   done <<EOF
 $out
@@ -619,6 +630,15 @@ EOF
     FM_BACKLOG_ROW_ERROR="tasks-axi show $id returned no state"
     return 1
   fi
+  case "$priority" in
+    ''|'"-"'|-) FM_BACKLOG_ROW_PRIORITY= ;;
+    [0-4]) FM_BACKLOG_ROW_PRIORITY=$priority ;;
+    *)
+      FM_BACKLOG_ROW_ERROR="tasks-axi show $id returned invalid priority $priority"
+      FM_BACKLOG_ROW_RESULT=error
+      return 1
+      ;;
+  esac
   FM_BACKLOG_ROW_RESULT=found
   FM_BACKLOG_ROW_STATE="$state ${held:-no} ${blocked:-no}"
   case "$hold_kind" in
@@ -1057,11 +1077,40 @@ fm_backlog_relaunch_admission() {  # <config-dir> <data-dir> <kind> <id>
   return 0
 }
 
+fm_backlog_record_set_priority() {  # <meta> <priority-or-empty> <state>
+  local meta=$1 value=$2 state=$3 tmp
+  tmp=$(mktemp "$state/.$(basename "$meta").priority.XXXXXX") || {
+    FM_BACKLOG_TRANSITION_ERROR="could not stage the task record's priority update"
+    return 1
+  }
+  # grep, unlike the shell's line reader, reports a read error (status 2)
+  # instead of ending as if at end of file; status 1 only means no other line.
+  {
+    LC_ALL=C grep -av '^priority=' "$meta"
+    [ "$?" -le 1 ] &&
+      { [ -z "$value" ] || printf 'priority=%s\n' "$value"; }
+  } > "$tmp" || {
+    rm -f "$tmp"
+    FM_BACKLOG_TRANSITION_ERROR="could not stage the task record's priority update"
+    return 1
+  }
+  if ! fm_backlog_atomic_transition publish "$tmp" "$meta" "task record" "$state"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 # <mode> is `relaunch` for a replacement worker, which admits a held In-flight
 # row without moving or releasing it (fm_backlog_row_relaunchable); any other
 # value, or none, is a fresh dispatch.
+# A fresh dispatch whose row priority changed while the endpoint started adopts
+# the row's current priority into the task record and warns, instead of
+# refusing: the endpoint is already running, and a refusal here would roll back
+# the only record that lets supervision find it. For the same reason that
+# adoption is best effort: a failed rewrite keeps the record as it was, warns
+# with the manual fix, and the dispatch still commits.
 fm_backlog_dispatch_transition() {
-  local meta=$1 data=$2 id=$3 state=$4 mode=${5:-dispatch} row row_status
+  local meta=$1 data=$2 id=$3 state=$4 mode=${5:-dispatch} row row_status recorded fix
   fm_backlog_record_present "$meta" "task record" "$state" || return 1
   fm_backlog_row_probe "$data" "$id"
   row_status=$?
@@ -1082,6 +1131,20 @@ fm_backlog_dispatch_transition() {
   elif ! fm_backlog_row_dispatchable "$row"; then
     FM_BACKLOG_TRANSITION_ERROR="backlog item $id is not dispatchable in state $row"
     return 1
+  else
+    recorded=$(sed -n 's/^priority=//p' "$meta" | tail -n 1)
+    if [ "$recorded" != "$FM_BACKLOG_ROW_PRIORITY" ]; then
+      if fm_backlog_record_set_priority "$meta" "$FM_BACKLOG_ROW_PRIORITY" "$state"; then
+        printf 'warning: backlog item %s priority changed while its worker started: its row is %s, so the task record now carries %s instead of %s\n' \
+          "$id" "${FM_BACKLOG_ROW_PRIORITY:--}" "${FM_BACKLOG_ROW_PRIORITY:--}" "${recorded:--}" >&2
+      else
+        fix="set priority=$FM_BACKLOG_ROW_PRIORITY"
+        [ -n "$FM_BACKLOG_ROW_PRIORITY" ] || fix='remove the priority line'
+        printf 'warning: backlog item %s priority changed while its worker started: its row is %s but the task record still carries %s, because the record could not be updated (%s); the worker keeps running - %s in %s by hand\n' \
+          "$id" "${FM_BACKLOG_ROW_PRIORITY:--}" "${recorded:--}" "${FM_BACKLOG_TRANSITION_ERROR:-no error recorded}" "$fix" "$meta" >&2
+        FM_BACKLOG_TRANSITION_ERROR=
+      fi
+    fi
   fi
   case "$row" in
     in_flight\ no\ no|in_flight\ yes\ no) return 0 ;;

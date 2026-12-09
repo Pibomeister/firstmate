@@ -78,8 +78,31 @@ set_summary_clock() {
   mv "$1/clock.next" "$1/clock"
 }
 
+# 0 once the watcher <pid> records <count> more completed polls in
+# <home>/state/.watcher-cycle while it stays alive, 1 otherwise. A completed
+# poll has run both summary launch sites, the loop-top idle check and the
+# status-signal pass. Stage entries also refresh .last-watcher-beat inside one
+# poll, so counting beacon changes cannot mark a poll boundary.
+wait_summary_cycles() {  # <home> <pid> <count> [limit-ticks]
+  local cycle_file=$1/state/.watcher-cycle pid=$2 need=$3 limit=${4:-600} start now n=0 i=0
+  while [ "$n" -lt "$need" ]; do
+    start=$(cat "$cycle_file" 2>/dev/null || true)
+    case "$start" in ''|*[!0-9]*) start=0 ;; esac
+    now=$start
+    while [ "$now" -le "$start" ]; do
+      kill -0 "$pid" 2>/dev/null || return 1
+      [ "$i" -lt "$limit" ] || return 1
+      sleep 0.1
+      i=$((i + 1))
+      now=$(cat "$cycle_file" 2>/dev/null || true)
+      case "$now" in ''|*[!0-9]*) now=0 ;; esac
+    done
+    n=$((n + 1))
+  done
+}
+
 assert_summary_idle_launches() {  # <jitter|failure|busy|loaded-idle|loaded-status>
-  local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch beat cycles
+  local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch
   home=$TMP_ROOT/scheduler-$mode
   runs=$home/refresh-starts
   hook=$home/refresh-boundary.sh
@@ -180,18 +203,10 @@ SH
       [ -s "$runs" ] || fail "the loaded summary never made its first launch"
       set_summary_clock "$home" "$((epoch + 11))"
       [ "$mode" != loaded-status ] || printf 'working: loaded summary refresh\n' >> "$home/state/summary.status"
-      beat=$first_beat cycles=0 i=0
-      while [ "$cycles" -lt 3 ] && [ "$i" -lt 600 ]; do
-        kill -0 "$WATCH_PID" 2>/dev/null || break
-        last_beat=$(python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$home/state/.last-watcher-beat")
-        if [ "$last_beat" != "$beat" ]; then
-          cycles=$((cycles + 1))
-          beat=$last_beat
-        fi
-        sleep 0.1
-        i=$((i + 1))
-      done
-      [ "$cycles" -ge 3 ] || fail "the loaded summary watcher stopped polling (observed $cycles polls; stdout: $(cat "$home/watch.out"); stderr: $(cat "$home/watch.err"))"
+      # The poll in progress may have started before the clock moved, so wait
+      # for it and then one whole poll that ran both launch sites at epoch+11.
+      wait_summary_cycles "$home" "$WATCH_PID" 2 \
+        || fail "the loaded summary watcher stopped completing polls (stdout: $(cat "$home/watch.out"); stderr: $(cat "$home/watch.err"))"
       assert_equals 1 "$(wc -l < "$runs" | tr -d ' ')" \
         "$mode refreshed before the 12-second throttled gap"
       set_summary_clock "$home" "$((epoch + 12))"
@@ -202,6 +217,11 @@ SH
         i=$((i + 1))
       done
       [ "$(wc -l < "$runs" | tr -d ' ')" -ge 2 ] || fail "the loaded summary never refreshed at its due"
+      # Let the poll that made the second launch finish its status pass, so
+      # the calm line below arrives as a new signal and is not coalesced into
+      # the signal set that already launched.
+      wait_summary_cycles "$home" "$WATCH_PID" 1 \
+        || fail "the loaded summary watcher stopped completing polls after its due refresh"
       printf '10 0.00 0.00\n' > "$home/load"
       if [ "$mode" = loaded-status ]; then
         set_summary_clock "$home" "$((epoch + 13))"

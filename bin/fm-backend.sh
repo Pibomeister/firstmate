@@ -1464,7 +1464,7 @@ fm_backend_kill() {  # <backend> <target>
   esac
 }
 
-fm_backend_remove_worktree() {  # <backend> <worktree-id>
+fm_backend_remove_worktree() {  # <backend> <worktree-id> [recorded-worktree-path] [--no-force]
   local backend=$1
   shift
   fm_backend_source "$backend" || return 1
