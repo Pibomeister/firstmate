@@ -486,13 +486,15 @@ watch_lock_age() {  # <path>; retain fm_path_age's future-mtime semantics
   fm_watch_now now
   echo $(( now - m ))
 }
-# The liveness beacon is touched at the start of each cycle, when an away
-# scan's pre-checks and each prior status fold have returned, when a
-# pane-staleness record begins after the previous record has returned, and
-# when that scan returns. A subordinate that has not returned does not refresh
-# it, so a stuck fold, page, or capture still ages past grace. After the scan,
-# the beacon can still age through the rest of the cycle and the terminal
-# wait, up to one in-flight record plus POLL seconds. fm_poll_derived_grace
+# The liveness beacon is touched at the start of each cycle, when the next
+# stage begins after the previous stage has returned, when an away scan's
+# pre-checks and each prior status fold have returned, when a pane-staleness
+# record begins after the previous record has returned, and when that scan
+# returns. A stage or subordinate that has not returned does not refresh
+# it, so a stuck stage, fold, page, or capture still ages past grace. After
+# the scan, the beacon can still age through the rest of the cycle and the
+# terminal wait, up to one in-flight stage or record plus POLL seconds.
+# fm_poll_derived_grace
 # (bin/fm-wake-lib.sh, already sourced transitively above) is the single owner
 # of the max(300, poll+60) derivation - see docs/turnend-guard.md
 # "Guard grace and the poll cadence".
@@ -4916,8 +4918,12 @@ watch_owns_singleton_lock() {
   return 0
 }
 
-# Call only after scan pre-checks, a prior record, or the scan itself returns;
-# a blocked fold, page, or capture must not refresh its own liveness evidence.
+# Refresh the beacon at a completed boundary: when the next stage begins after
+# the previous stage has returned, after away scan pre-checks or a prior
+# status/claim fold returns, when a pane-staleness record begins after the
+# previous record has returned, or when a scan itself returns. A blocked stage,
+# fold, page, or capture must not refresh its own liveness evidence. This is
+# not a timer.
 # docs/turnend-guard.md "Guard grace and the poll cadence" owns the contract.
 # Never follows symlinks, never beats for a superseded watcher, and never
 # aborts the caller on a beacon write failure.
@@ -4928,13 +4934,39 @@ watch_record_progress_beat() {
   touch -- "$beat" 2>/dev/null || return 0
 }
 
+# watch_record_cycle: state/.watcher-cycle is a decimal that increases by one
+# after a poll's signal, pane, and heartbeat decisions and before the wait for
+# the next poll. Tests wait on this file. It is not the liveness beacon, so a
+# stage touch cannot end that wait. A poll that exits on a wake never reaches
+# this call. Never follows symlinks and never writes for a superseded watcher.
+watch_record_cycle() {
+  local n=0 tmp cycle_file="$STATE/.watcher-cycle"
+  watch_owns_singleton_lock || return 0
+  [ ! -L "$cycle_file" ] && { [ ! -e "$cycle_file" ] || [ -f "$cycle_file" ]; } || return 0
+  if [ -f "$cycle_file" ]; then
+    n=$(cat -- "$cycle_file" 2>/dev/null || true)
+    case "$n" in
+      ''|*[!0-9]*) n=0 ;;
+    esac
+  fi
+  n=$((10#$n + 1))
+  tmp=$(mktemp "$STATE/.watcher-cycle-XXXXXX" 2>/dev/null) || return 0
+  if ! { printf '%s\n' "$n" > "$tmp" && mv -f -- "$tmp" "$cycle_file"; } 2>/dev/null; then
+    rm -f -- "$tmp" 2>/dev/null || true
+  fi
+}
+
 # watch_stage <name>: record which part of its poll this watcher is in, as one
 # line "<pid>\t<epoch>\t<stage>" in state/.watcher-stage, so the guard's
 # watcher-down banner can name where a stalled watcher stopped (bin/fm-guard.sh).
 # Publish by rename so concurrent readers always see a complete record.
+# Entering a stage also refreshes the liveness beacon, because the previous
+# stage returned. A retry loop that calls this again would refresh it too.
 watch_stage() {  # <name>
   local now tmp stage_file="$STATE/.watcher-stage"
   watch_owns_singleton_lock || return 0
+  # Entering a stage means the previous one returned: a completed boundary.
+  watch_record_progress_beat
   [ ! -L "$stage_file" ] && [ ! -d "$stage_file" ] || return 0
   fm_watch_now now
   tmp=$(mktemp "$STATE/.watcher-stage-XXXXXX" 2>/dev/null) || return 0
@@ -7127,6 +7159,9 @@ EOF
       triage_log "absorbed heartbeat (no captain-relevant change)"
     fi
   fi
+
+  # Poll decisions have returned. watch_record_cycle owns the test boundary.
+  watch_record_cycle
 
   # Terminal wait: a bounded native-event wait for push-capable homes (herdr, rex),
   # else the blind poll sleep. See event_wait_or_sleep.

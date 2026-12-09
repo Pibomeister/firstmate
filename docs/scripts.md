@@ -130,6 +130,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-board.sh`            | Direct Vercel Board adapter: preflight, channels, read, wait, and attributed post/reply/edit/label over a stub-able board CLI |
 | `fm-dispatch-record.sh`  | One shared-board thread per worker spawn or captain-order send, with idempotent resend, worker-relaunch supersede, stale completion, and an hourly stuck check |
 | `fm-board-lib.sh`        | Shared config/board validation, board CLI resolution, and safe invocation helpers for the board adapters |
+| `fm-orca-board.sh`       | Read-only preview of Orca items as proposed Board threads under a required disclosure policy; writes nothing |
 | `fm-procevent-board.sh`  | Optional Vercel Board process-event adapter: capture matching events on a watched channel or thread ([setup](configuration.md#process-to-event-sources-stateprocevent)) |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
@@ -211,8 +212,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-captain-nudge-lib.sh` | Decision procedure, JSONL, `NUDGE v1` beacon line, and read-only open-work probes for the captain self-nudge |
 | `fm-relay-guard.sh`      | Single owner of a host's network-daemon-bound relays: restart relays that predate a daemon restart, are missing, or keep failing their required probe, with backoff and a cap; renders its launchd or systemd unit ([example config](examples/relay-guard)) |
 | `fm-host-health.sh`      | Read-only host probes (identity, directory service, GitHub auth/TLS, optional SSH, uptime/load) that append one `HOSTHEALTH v1` beacon line for an external watchdog; renders its LaunchAgent plist |
-| `fm-host-ledger.sh`      | Append a per-minute host load ledger row (launch rate, load, swap, disk, live workers and RSS per agent CLI, account-wide quota-axi percent remaining and pace), summarize it with local worker-hours per CLI, render its 60-second LaunchAgent, and run the exec-cost microbench and process/file limits read |
-| `fm-host-cleanup.sh`     | Report free disk and worktree sizes, delete only whole old allowlisted cache and old log entries, and render the 6-hour LaunchAgent that runs this periodic host disk hygiene with its log |
+| `fm-host-ledger.sh`      | Append a per-minute host load ledger row (launch rate, load, swap, disk, live workers and RSS per agent CLI, account-wide quota-axi percent remaining and pace), summarize it with local worker-hours per CLI, render its 60-second LaunchAgent, run the disk-floor prune after each sample, and run the exec-cost microbench and process/file limits read |
+| `fm-host-cleanup.sh`     | Report free disk and worktree sizes, delete only whole old allowlisted cache and old log entries, run that same guarded delete early when free space is under `FM_CLEANUP_FLOOR_GIB` (default 40), and render the 6-hour LaunchAgent that runs this periodic host disk hygiene with its log |
 | `fm-host-audit.sh`       | Read-only host audit: report disk, growth, load, memory, processes, working copies, and stale owner claims, append a heartbeat, and wake or order on crossed levels |
 | `fm-compact-point-lib.sh` | Compute a Claude session's percent left before auto-compact, shared by the handoff trigger and the context-burn recorder |
 | `fm-warm-compact.sh` | Check or dry-run idle Claude warm-cache compaction; today no production caller runs it as lock owner; `--host engine` is check-only ([configuration](configuration.md#warm-cache-compaction-configwarm-compact)) |

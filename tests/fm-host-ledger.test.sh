@@ -4,7 +4,7 @@
 # first, report summarizes peaks and local worker-hours, quota-axi's
 # account-wide percent remaining and pace are recorded as reported and never
 # turned into a per-host token rate, microbench and limits run, render-launchd emits a runnable 60-second
-# LaunchAgent, and usage errors exit 2.
+# LaunchAgent whose floor prune keeps the captured cleanup roots and floor, and usage errors exit 2.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -294,6 +294,117 @@ test_microbench_and_limits_run() {
   pass "microbench and limits produce their readings"
 }
 
+test_sample_runs_disk_floor() {
+  local high="$TMP_ROOT/floor-high" low="$TMP_ROOT/floor-low" ps="$TMP_ROOT/floor-ps" world avail
+  cat > "$ps" <<'EOF'
+  100     1  10000 /sbin/launchd
+EOF
+  for world in "$high" "$low"; do
+    mkdir -p "$world/cache" "$world/logs" "$world/state" "$world/vol" "$world/wt" "$world/ledger"
+    printf 'old\n' > "$world/cache/pip"
+    printf 'proj\n' > "$world/wt/tracked.txt"
+    touch -t 202501010000 "$world/cache/pip" "$world/wt/tracked.txt"
+  done
+  run_sample_floor() {  # <world> <df-avail-kib>
+    world=$1 avail=$2
+    RC=0
+    OUT=$(FM_FAKE_PS_FILE="$ps" FM_HOST_LEDGER_DIR="$world/ledger" FM_HOST_LEDGER_NO_TOP=1 \
+      FM_TEST_SEAM=1 FM_CLEANUP_VOLUME="$world/vol" FM_FAKE_VOLUME="$world/vol" \
+      FM_FAKE_DF_AVAIL="$avail" \
+      FM_CLEANUP_CACHE_ROOTS="$world/cache" FM_CLEANUP_LOG_ROOTS="$world/logs" \
+      FM_CLEANUP_WORKTREE_ROOTS="$world/none" FM_CLEANUP_DIR="$world/state" \
+      FM_CLEANUP_TARGET_GIB=1 FM_CLEANUP_FLOOR_GIB=40 \
+      PATH="$FAKE:$BASE_PATH" bash "$LEDGER" sample 2>&1) || RC=$?
+  }
+  run_sample_floor "$high" 52428800
+  [ "$RC" = 0 ] || fail "sample above floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_contains "$OUT" "52428800" "the sample records the 50 GiB reading"
+  assert_present "$high/cache/pip" "a sample at 50 GiB free does not prune"
+  [ ! -e "$high/state/cleanup.log" ] || fail "a sample above the floor must not clean"
+  run_sample_floor "$low" 20971520
+  [ "$RC" = 0 ] || fail "sample under floor: expected exit 0, got $RC"$'\n'"$OUT"
+  assert_absent "$low/cache/pip" "a sample at 20 GiB free runs the guarded prune"
+  assert_present "$low/wt/tracked.txt" "the sample prune does not touch files outside the cache and log roots"
+  assert_grep "clean free_before_kib=20971520" "$low/state/cleanup.log" "the sample runs clean --apply"
+  pass "sample runs the disk floor below 40 GiB and not above it"
+}
+
+seed_narrow_floor_home() {  # <home>: old files on the default roots and on a narrowed pair of roots
+  local home=$1 mid_cache mid_log
+  rm -rf "$home"
+  mkdir -p "$home/Library/Caches" "$home/.cache" "$home/.npm" "$home/Library/Logs" \
+    "$home/narrow" "$home/narrow-logs" "$home/state" "$home/ledger" "$home/wt"
+  printf 'default cache\n' > "$home/Library/Caches/pip"
+  printf 'default cache\n' > "$home/.cache/pip"
+  printf 'default cache\n' > "$home/.npm/pip"
+  printf 'default log\n' > "$home/Library/Logs/old.log"
+  printf 'narrow cache\n' > "$home/narrow/pip"
+  printf 'younger cache\n' > "$home/narrow/yarn"
+  printf 'narrow log\n' > "$home/narrow-logs/old.log"
+  printf 'younger log\n' > "$home/narrow-logs/recent.log"
+  printf 'project\n' > "$home/wt/tracked.txt"
+  touch -t 202501010000 "$home/Library/Caches/pip" "$home/.cache/pip" "$home/.npm/pip" \
+    "$home/Library/Logs/old.log" "$home/narrow/pip" "$home/narrow-logs/old.log" "$home/wt/tracked.txt"
+  mid_cache=$(python3 -c 'import datetime; print((datetime.datetime.now()-datetime.timedelta(days=3)).strftime("%Y%m%d%H%M"))')
+  mid_log=$(python3 -c 'import datetime; print((datetime.datetime.now()-datetime.timedelta(days=10)).strftime("%Y%m%d%H%M"))')
+  touch -t "$mid_cache" "$home/narrow/yarn"
+  touch -t "$mid_log" "$home/narrow-logs/recent.log"
+}
+
+run_rendered_ledger_sample() {  # <home> <df-avail-kib> <floor-gib>: launchd's sample, with only the rendered environment
+  local home=$1 avail=$2 floor=$3 plist="$TMP_ROOT/narrow-ledger.plist" ps="$TMP_ROOT/narrow-ps"
+  printf '  100     1  10000 /sbin/launchd\n' > "$ps"
+  HOME="$home" \
+    FM_HOST_LEDGER_DIR="$home/ledger" \
+    FM_CLEANUP_DIR="$home/state" \
+    FM_CLEANUP_AGE_DAYS=1 \
+    FM_CLEANUP_LOG_AGE_DAYS=3 \
+    FM_CLEANUP_TARGET_GIB=3 \
+    FM_CLEANUP_FLOOR_GIB="$floor" \
+    FM_CLEANUP_CACHE_ROOTS="$home/narrow" \
+    FM_CLEANUP_LOG_ROOTS="$home/narrow-logs" \
+    FM_CLEANUP_WORKTREE_ROOTS="$home/wt" \
+    PATH="$FAKE:$BASE_PATH" \
+    bash "$LEDGER" render-launchd > "$plist" || fail "render-launchd failed"
+  FM_FAKE_DF_AVAIL="$avail" FM_FAKE_PS_FILE="$ps" FM_HOST_LEDGER_NO_TOP=1 \
+    python3 - "$plist" <<'PY' || fail "rendered ledger sample failed"
+import os, plistlib, subprocess, sys
+with open(sys.argv[1], 'rb') as f:
+    p = plistlib.load(f)
+env = dict(p['EnvironmentVariables'])
+for key in ('FM_FAKE_DF_AVAIL', 'FM_FAKE_PS_FILE', 'FM_HOST_LEDGER_NO_TOP'):
+    env[key] = os.environ[key]
+out = subprocess.run(p['ProgramArguments'], env=env, cwd='/', capture_output=True, text=True, timeout=60)
+if out.returncode != 0:
+    sys.stderr.write(out.stdout + out.stderr)
+    raise SystemExit(out.returncode)
+PY
+}
+
+test_launchd_floor_keeps_narrowed_cleanup_roots() {
+  local home="$TMP_ROOT/narrow-home"
+  seed_narrow_floor_home "$home"
+  run_rendered_ledger_sample "$home" 20971520 40
+  assert_absent "$home/narrow/pip" "the narrowed cache root's old allowlisted entry is deleted"
+  assert_absent "$home/narrow/yarn" "a 3-day-old allowlisted entry is deleted at the captured 1-day age"
+  assert_absent "$home/narrow-logs/old.log" "the narrowed log root's old entry is deleted"
+  assert_absent "$home/narrow-logs/recent.log" "a 10-day-old log is deleted at the captured 3-day log age"
+  assert_present "$home/Library/Caches/pip" "an old allowlisted entry under ~/Library/Caches is kept"
+  assert_present "$home/.cache/pip" "an old allowlisted entry under ~/.cache is kept"
+  assert_present "$home/.npm/pip" "an old allowlisted entry under ~/.npm is kept"
+  assert_present "$home/Library/Logs/old.log" "an old log under ~/Library/Logs is kept"
+  assert_present "$home/wt/tracked.txt" "a worktree file is kept"
+  assert_grep "target_gib=3" "$home/state/cleanup.log" "clean records the captured target"
+  assert_absent "$home/.local/state/firstmate/host-cleanup/cleanup.log" "the prune writes the captured state directory"
+  seed_narrow_floor_home "$home"
+  run_rendered_ledger_sample "$home" 20971520 10
+  assert_present "$home/narrow/pip" "20 GiB stays at a captured 10 GiB floor, so the narrowed cache is kept"
+  assert_present "$home/Library/Caches/pip" "a floor skip leaves the default cache roots in place"
+  assert_present "$home/narrow-logs/old.log" "a floor skip leaves the narrowed log in place"
+  assert_absent "$home/state/cleanup.log" "a floor skip writes no clean log"
+  pass "the ledger LaunchAgent prunes only the captured cleanup roots, ages, and floor"
+}
+
 test_usage_errors_exit_2() {
   run_ledger "$TMP_ROOT/ps1" "$TMP_ROOT/ledger" frobnicate
   assert_equals "2" "$RC" "an unknown mode is a usage error"
@@ -314,4 +425,6 @@ fm_test_run \
   test_render_launchd_runs_sample_every_minute \
   test_report_without_ledger_is_honest \
   test_microbench_and_limits_run \
+  test_sample_runs_disk_floor \
+  test_launchd_floor_keeps_narrowed_cleanup_roots \
   test_usage_errors_exit_2
