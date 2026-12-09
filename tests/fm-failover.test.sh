@@ -598,7 +598,7 @@ test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
   codex_signin_screen > "$SCREENS/w7.screen"
   FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
   expect_code 0 "$RC" "a new session at the Codex sign-in menu: $OUT"
-  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=sign-in' 'a signed-out successor waits at sign-in'
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=hardstop-sign-in' 'a signed-out successor waits at sign-in'
   assert_not_contains "$OUT" 'switched task=w7' 'a session at sign-in is not reported as switched'
 
   reset_lab
@@ -619,7 +619,7 @@ test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
   FM_FAILOVER_SETTLE_SECS=15 fo worker w7 --reason rate_limit
   kill "$swap" 2>/dev/null || true
   wait "$swap" 2>/dev/null || true
-  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=sign-in' 'a boot frame composer does not end the check'
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=hardstop-sign-in' 'a boot frame composer does not end the check'
 
   # A session that moves on from its first frame with no prompt is switched.
   reset_lab
