@@ -1,0 +1,104 @@
+
+=================== S1 ship release of an exited worker ===================
+$ fm-teardown.sh relokship --release
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 2s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+release: task relokship's worktree was removed without force; kept branch fm/relokship and backup tag fm-release/relokship/24d0e431c37f at 24d0e431c37f367e07610d4ac6c6f55f148e2d72
+teardown relokship complete (window term-relokship, worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/okship/wt)
+Backlog: relokship just finished (this home keeps no markdown backlog at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/home/data/backlog.md). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/home/data/backlog.md - move relokship to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+[exit 0]
+  orca calls: 5 ; any --force: 0 ; terminal close: 0 ; worktree rm: 1
+  branch fm/relokship -> 24d0e431c37f367e07610d4ac6c6f55f148e2d72 (HEAD was 24d0e431c37f367e07610d4ac6c6f55f148e2d72)
+  tags: fm-release/relokship/24d0e431c37f
+  worktree dir: removed ; task record: retired
+
+=================== S1b scout release of an exited worker ===================
+$ fm-teardown.sh relokscout --release
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 34s) - full banner already printed this episode.
+release: task relokscout's worktree was removed without force; kept branch fm/relokscout and backup tag fm-release/relokscout/8e2f987200e2 at 8e2f987200e2c8f24b1eaff41ab78ebfec185962
+teardown relokscout complete (window term-relokscout, worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/okscout/wt)
+Backlog: relokscout just finished (this home keeps no markdown backlog at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/home/data/backlog.md). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/home/data/backlog.md - move relokscout to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+[exit 0]
+  orca calls: 5 ; any --force: 0 ; terminal close: 0 ; worktree rm: 1
+  branch fm/relokscout -> 8e2f987200e2c8f24b1eaff41ab78ebfec185962 (HEAD was 8e2f987200e2c8f24b1eaff41ab78ebfec185962)
+  tags: fm-release/relokscout/8e2f987200e2
+  worktree dir: removed ; task record: retired
+
+=================== S2 worker stopped but terminal still open with an idle shell (real bash in worktree) ===================
+idle shell pid=15738 cwd=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/idle/wt
+$ fm-teardown.sh relidle --release
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 86s) - full banner already printed this episode.
+REFUSED: release of task relidle: the worker's agent has stopped, but its Orca terminal term-relidle is still open; close that terminal in Orca, then re-run the release (it closes nothing itself); nothing was changed
+[exit 1]
+  orca calls: 5 ; any --force: 0 ; terminal close: 0 ; worktree rm: 0
+  branch fm/relidle -> 1c4392fc9ad6111986e07fedf189b5bbcf19669a (HEAD was 1c4392fc9ad6111986e07fedf189b5bbcf19669a)
+  tags: 
+  worktree dir: present ; task record: kept
+idle shell still alive after release attempt? no (killed by driver)
+
+=================== S3 stray real process working in the worktree, terminal closed ===================
+/tmp/nmrel/drive.sh: line 35: 15738 Terminated: 15          ( cd "$WT" && exec bash -c 'exec 3<>"$0"; read -r _ <&3' "$BASE/fifo-idle" )
+$ fm-teardown.sh relproc --release
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 105s) - full banner already printed this episode.
+REFUSED: release of task relproc: process(es) 47971 still work in the worktree or the task temp directory (for example the idle shell of the worker's terminal); their owner must end them, such as by closing the worker's terminal in Orca, before the release is re-run, because the release ends no process; nothing was changed
+[exit 1]
+  orca calls: 4 ; any --force: 0 ; terminal close: 0 ; worktree rm: 0
+  branch fm/relproc -> b51881cd819f699af45bf119d23be68c0406a212 (HEAD was b51881cd819f699af45bf119d23be68c0406a212)
+  tags: 
+  worktree dir: present ; task record: kept
+stray process alive after refusal: yes
+
+=================== S4 untracked file in the worktree ===================
+$ fm-teardown.sh reldirty --release
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 122s) - full banner already printed this episode.
+REFUSED: release of task reldirty: the worktree is dirty: git status --porcelain --untracked-files=all lists 1 path(s), first '?? scratch.txt'; nothing was changed
+[exit 1]
+  orca calls: 4 ; any --force: 0 ; terminal close: 0 ; worktree rm: 0
+  branch fm/reldirty -> 77a36108457406d37b6e665a6b8706b328518bc4 (HEAD was 77a36108457406d37b6e665a6b8706b328518bc4)
+  tags: 
+  worktree dir: present ; task record: kept
+
+=================== S5 --release combined with --force ===================
+$ fm-teardown.sh relcombo --release --force
+error: invalid teardown request: --release cannot be combined with --force or --legacy-record
+[exit 2]
+  orca calls: 0 ; any --force: 0 ; terminal close: 0 ; worktree rm: 0
+  branch fm/relcombo -> 994ec5df8c4ae80de9e06ea581aeda6580472cc4 (HEAD was 994ec5df8c4ae80de9e06ea581aeda6580472cc4)
+  tags: 
+  worktree dir: present ; task record: kept
+
+=================== S6 Orca itself refuses the removal ===================
+$ fm-teardown.sh relorcano --release
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 138s) - full banner already printed this episode.
+REFUSED: Orca worktree removal failed for task relorcano at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/orcano/wt: worktree has changes; preserving metadata.
+[exit 1]
+  orca calls: 5 ; any --force: 0 ; terminal close: 0 ; worktree rm: 1
+  branch fm/relorcano -> fba0fce6356ebe0668b95434f43d6ae692dca33f (HEAD was fba0fce6356ebe0668b95434f43d6ae692dca33f)
+  tags: fm-release/relorcano/fba0fce6356e
+  worktree dir: present ; task record: kept
+
+=================== S7 host loses the backup tag on removal (post-removal ref check) ===================
+$ fm-teardown.sh rellost --release
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 159s) - full banner already printed this episode.
+REFUSED: release of task rellost removed its worktree, but branch fm/rellost reads '5250a79ce9fbb20197aba4f65841c3fb1336fefd' and backup tag fm-release/rellost/5250a79ce9fb reads 'missing', not 5250a79ce9fbb20197aba4f65841c3fb1336fefd; the task record is kept. Restore each missing ref at the released commit with git --git-dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/lost/project/.git branch fm/rellost 5250a79ce9fbb20197aba4f65841c3fb1336fefd and git --git-dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.tb2lhP/lost/project/.git tag fm-release/rellost/5250a79ce9fb 5250a79ce9fbb20197aba4f65841c3fb1336fefd. The worktree is already removed, so plain teardown and --release both refuse now; the kept task record can then be retired only with bin/fm-teardown.sh rellost --force, which needs the captain's explicit approval.
+[exit 1]
+  orca calls: 5 ; any --force: 0 ; terminal close: 0 ; worktree rm: 1
+  branch fm/rellost -> 5250a79ce9fbb20197aba4f65841c3fb1336fefd (HEAD was 5250a79ce9fbb20197aba4f65841c3fb1336fefd)
+  tags: 
+  worktree dir: removed ; task record: kept
+
+=================== S8 pinned Orca worktree (protected lane) ===================
+$ fm-teardown.sh relpinned --release
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 182s) - full banner already printed this episode.
+REFUSED: release of task relpinned: the Orca worktree wt-relpinned::/orca/wt-relpinned is a protected lane: Orca reports worktree wt-relpinned::/orca/wt-relpinned is pinned in Orca; nothing was changed
+[exit 1]
+  orca calls: 2 ; any --force: 0 ; terminal close: 0 ; worktree rm: 0
+  branch fm/relpinned -> 34f13499fac9511f8dc12b37c23227ce9d2fe6f3 (HEAD was 34f13499fac9511f8dc12b37c23227ce9d2fe6f3)
+  tags: 
+  worktree dir: present ; task record: kept
