@@ -1431,7 +1431,7 @@ mr_check() {
     done
   fi
   if [ -z "$MR_AK" ] && { [ -e "$store/round" ] || [ -L "$store/round" ]; }; then
-    if [ -f "$store/round" ] && [ ! -L "$store/round" ]; then
+    if mr_head_round_ok "$store" && [ -f "$store/round" ]; then
       round=$(mr_receipt_get "$store/round" round)
     fi
     findings=$(mr_head_findings) || true
@@ -2075,17 +2075,26 @@ mr_dir_has_review_entry() {  # <head-store>
   return 1
 }
 
-# True when the head store holds a receipt that carries a review round, or any
-# receipt entry that is not a readable regular format-v1 receipt.
+# Validate one receipt against <head> without disturbing caller MR_R_* globals.
+mr_receipt_valid_for_head() {  # <head> <receipt>
+  local MR_HEAD=$1 MR_AK='' MR_POST=off MR_EXPECTED_BASE='' MR_FORMER_SEATS=1
+  local MR_R_VERDICT='' MR_R_FAMILY='' MR_R_SEAT='' MR_R_ROUND='' MR_R_REASON=''
+  mr_receipt_valid "$2"
+}
+
+# True when the head store holds a receipt that carries a review round (or
+# round-only metadata), or any receipt entry that fails legacy receipt
+# validation.
 mr_dir_has_round_receipt() {  # <head-store>
-  local receipt
-  [ -d "$1" ] && [ ! -L "$1" ] || return 1
-  for receipt in "$1"/*.receipt; do
+  local dir=${1%/} receipt
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  for receipt in "$dir"/*.receipt; do
     { [ -e "$receipt" ] || [ -L "$receipt" ]; } || continue
     [ -f "$receipt" ] && [ ! -L "$receipt" ] && [ -r "$receipt" ] || return 0
-    [ "$(mr_receipt_get "$receipt" format)" = "$MR_FORMAT" ] || return 0
-    [ -n "$(mr_receipt_get "$receipt" verdict)" ] && [ -n "$(mr_receipt_get "$receipt" review_sha256)" ] || return 0
     [ -n "$(mr_receipt_get "$receipt" round)" ] && return 0
+    [ -n "$(mr_receipt_get "$receipt" prior_sha256)" ] && return 0
+    [ -n "$(mr_receipt_get "$receipt" delta_sha256)" ] && return 0
+    mr_receipt_valid_for_head "${dir##*/}" "$receipt" || return 0
   done
   return 1
 }
@@ -2211,6 +2220,13 @@ mr_findings_left_at() {  # <head>
       { [ -e "$entry" ] || [ -L "$entry" ]; } || continue
       if [ ! -f "$entry" ] || [ -L "$entry" ] || [ ! -r "$entry" ]; then
         printf 'E\treview evidence at %s is unreadable\n' "$entry"
+        return 1
+      fi
+    done
+    for entry in "$store"/*.receipt; do
+      [ -f "$entry" ] || continue
+      if ! mr_receipt_valid_for_head "$MR_HEAD" "$entry"; then
+        printf 'E\treview evidence at %s is invalid\n' "$entry"
         return 1
       fi
     done

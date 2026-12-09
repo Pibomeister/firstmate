@@ -4184,6 +4184,7 @@ test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
   cp "$h1_store/round" "$CASE/h1.round.saved"
   cp "$h1_store/prior.md" "$CASE/h1.prior.saved"
   cp "$h1_store/$CLAUDE_SEAT.review.md" "$CASE/h1.review.saved"
+  cp "$h1_store/$CLAUDE_SEAT.receipt" "$CASE/h1.receipt.saved"
   rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$AGY_SEAT".* "$h1_store/round" "$h1_store/prior.md"
   awk -F'\t' -v h="$h1" '$2 != h' "$pr/ids" > "$pr/ids.tmp" && mv "$pr/ids.tmp" "$pr/ids"
 
@@ -4237,8 +4238,9 @@ test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
   assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
     "unbound-no-round: H2 did not reject stray prior.md on round=1 ($(cat "$CASE/stderr"))"
 
-  # A truncated/corrupted receipt without round= and missing H1/round must not
-  # be misclassified as a legacy pre-rounds head: both H2 and rerun at H1 fail closed.
+  # A truncated/corrupted receipt (or one carrying prior_sha256= without round=)
+  # with missing H1/round must not be misclassified as a legacy pre-rounds head:
+  # both H2 and rerun at H1 fail closed.
   local saved_h2=$HEAD_SHA
   rm -f "$h1_store/round" "$h1_store/prior.md"
   printf 'format=corrupted\n' > "$h1_store/$CLAUDE_SEAT.receipt"
@@ -4253,6 +4255,40 @@ test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
   HEAD_SHA=$saved_h2
   expect_code 2 "$rc" "unbound-no-round: rerun at H1 with corrupted receipt and missing round"
   assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over corrupted receipt"
+
+  # Receipt truncated right after review_sha256= (before prompt/diff/round).
+  sed '/^review_sha256=/q' "$CASE/h1.receipt.saved" > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after receipt truncated after review_sha256="
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject truncated receipt ($(cat "$CASE/stderr"))"
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with receipt truncated after review_sha256="
+  assert_absent "$h1_store/round" "unbound-no-round: rerun synthesized round over truncated receipt"
+
+  # Receipt missing round= while still carrying prior_sha256=.
+  grep -v '^round=' "$CASE/h1.receipt.saved" > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after receipt with prior_sha256= and no round="
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject prior_sha256= without round= ($(cat "$CASE/stderr"))"
+
+  # A corrupted/truncated receipt WITH intact H1/round and H1/prior.md must
+  # also fail H2 closed instead of dropping H1's findings.
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  printf 'format=corrupted\n' > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after corrupted receipt with intact H1/round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 dropped findings on corrupted receipt with intact round ($(cat "$CASE/stderr"))"
+  rm -f "$h1_store/round" "$h1_store/prior.md"
 
   # An unreadable (chmod 000) round-bearing receipt with missing or intact
   # H1/round must fail closed (non-root only, since UID 0 bypasses mode 000).
