@@ -2,6 +2,7 @@
 # Synthetic worker integration: real private terminals, watcher, inbox and
 # relaunch; no vendor model, shared watcher, daemon or Herdr session is used.
 set -euo pipefail
+# shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 fm_live_gate default-on FM_PRIORITY_WORKER_LIVE_E2E tmux python3 tasks-axi
 # The stand-in uses Linux prctl to expose its kernel process identity.
