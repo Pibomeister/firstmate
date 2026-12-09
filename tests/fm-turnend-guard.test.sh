@@ -2254,18 +2254,24 @@ SH
     # Deterministically TERM after the alarm commit, at budget-lock release.
     # The final-rewake contract requires exit 2 with the banner, not the quiet
     # exit used when some earlier invocation committed the episode's alarm.
+    # Scope by script basename (never by AUTOARM_COMMITTED_ALARM) so only the
+    # auto-arm hook self-TERMs and any missing/late flag regression still fails.
     cat >> "$dir/bin/fm-wake-lib.sh" <<'SH'
 fixture_alarm_present=0
 [ ! -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ] || fixture_alarm_present=1
 eval "$(declare -f fm_lock_release | sed '1s/fm_lock_release/fixture_lock_release/')"
 fm_lock_release() {
   fixture_lock_release "$@"
-  if [ "$fixture_alarm_present" -eq 0 ] \
-    && [ "${AUTOARM_COMMITTED_ALARM:-0}" -eq 1 ] \
-    && [ "$1" = "$FM_HOME/state/.turnend-claude-blocks.lock" ] \
-    && [ -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ]; then
-    kill -TERM "${BASHPID:-$$}"
-  fi
+  case "${0##*/}" in
+    fm-claude-stop-autoarm.sh)
+      if [ "$fixture_alarm_present" -eq 0 ] \
+        && [ "$1" = "$FM_HOME/state/.turnend-claude-blocks.lock" ] \
+        && [ -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ]; then
+        : > "$FM_HOME/state/.fixture-alarm-signaled"
+        kill -TERM "${BASHPID:-$$}"
+      fi
+      ;;
+  esac
 }
 SH
   fi
@@ -2361,6 +2367,10 @@ SH
     *) assert_contains "$(cat "$dir/auto-1.out")" "auto-arm FAILED - the supervision host returned an actionable wake" "the first lost hand-back omitted its notice" ;;
   esac
   [ "$alarmed" -ge 2 ] || fail "the alarm cannot precede the consumed failure notice, it fired at stop $alarmed ($variant)"
+  if [ "${FM_CLAUDE_TURNEND_BLOCK_BUDGET:-3}" -le 3 ]; then
+    [ "$alarmed" -lt 7 ] || fail "the alarm arrived too late at stop $alarmed to verify post-alarm suppression ($variant)"
+  fi
+  [ "$variant" != alarm-signal ] || assert_present "$dir/state/.fixture-alarm-signaled" "the alarm-signal fixture never injected its post-commit SIGTERM"
   i=$((alarmed + 1))
   while [ "$i" -le 7 ]; do
     expect_code 0 "$(cat "$dir/auto-$i.status")" "a post-alarm generation must stay suppressed, not rewake ($variant, stop $i)"
