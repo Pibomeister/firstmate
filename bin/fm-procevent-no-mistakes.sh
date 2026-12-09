@@ -23,15 +23,17 @@
 #
 # The CLI refuses a bare reattach (exit 2, intent required) when the branch has
 # no active run, or when the local HEAD is neither that run's submitted head nor
-# its current head. On that refusal listen reads `axi status` through the same
-# no-mistakes it attached with: while the checked-out branch's run is executing,
-# its ci monitor does not read green or no-checks, and neither the ambient
-# daemon the attach spoke to nor the resolved daemon answers down, it retries
-# the same attach every 60 seconds. Otherwise it captures the refusal with a
-# local-checkout line, a ci-checks line when that verdict ended the wait, and
-# only the allowlisted status fields (refusal_status_summary); the capture
-# still classifies as error because the attach was refused. These reads are
-# read-only, and listen never moves the worktree.
+# its current head. On that refusal listen reads `axi status`, `axi logs`, and
+# `daemon status` through the exact armed no-mistakes executable against the
+# ambient home the attach spoke to (never redirected by config/nm-home-resolver
+# or a pass snapshot): while the checked-out branch's run is executing, its ci
+# monitor does not read green or no-checks, and the ambient daemon does not
+# answer down, it retries the same attach every 60 seconds. Otherwise it
+# captures the refusal with a local-checkout line, a ci-checks line when that
+# verdict ended the wait, and only the allowlisted status fields
+# (refusal_status_summary); the capture still classifies as error because the
+# attach was refused. These reads are read-only, and listen never moves the
+# worktree.
 #
 # This wake is advisory for the task worktree's CURRENT BRANCH, not pinned to a
 # run id. bin/fm-dod-lib.sh owns the generated worker completion-handling
@@ -95,60 +97,126 @@ arm() {
   printf 'armed: %s\n' "$id"
 }
 
-# Only the status fields the refusal capture may carry, each cut to its
-# first value token (step rows to their first four columns): no free text,
-# so a status payload (or anything on its stderr, which the checked read
-# drops) cannot leak an intent, secret, or unrelated branch payload.
+# Only the status fields the refusal capture may carry, scoped to TOON sections,
+# deduplicated, length-bounded, and cut to each field's first value token (step
+# rows to their first four columns under run:/steps[]): no free text, so a
+# status payload (or anything on its stderr, which the checked read drops)
+# cannot leak an intent, secret, or unrelated branch payload.
 refusal_status_summary() {  # <axi-status>
   printf '%s\n' "$1" | awk '
+    function strip_pair_quotes(v) {
+      if (v ~ /^"[^"]*"$/) { sub(/^"/, "", v); sub(/"$/, "", v) }
+      return v
+    }
     function value_ok(key, tok) {
-      if (key == "head") return tok ~ /^[0-9a-f]{7,64}$/
-      if (key == "status" || key == "step-status") return tok ~ /^(running|completed|pending|failed|cancelled|fixing|skipped)$/
+      if (key == "head") return length(tok) >= 7 && length(tok) <= 64 && tok ~ /^[0-9a-f]+$/
+      if (key == "status") return tok ~ /^(running|completed|pending|failed|cancelled|fixing|skipped|ci|awaiting_approval|fix_review|handed_off)$/
       if (key == "step") return tok ~ /^(intent|rebase|review|test|document|lint|push|pr|ci|fix)$/
       if (key == "outcome") return tok ~ /^(passed|failed|checks-passed|passed-with-override|passed-with-skips|cancelled)$/
-      if (key == "runs_on_current_branch") return tok ~ /^[0-9]+$/
-      if (key == "branch" || key == "current_branch") return tok ~ /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/
-      if (key == "id") return tok ~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+      if (key == "runs_on_current_branch") return length(tok) <= 10 && tok ~ /^[0-9]+$/
+      if (key == "branch" || key == "current_branch") return length(tok) <= 128 && tok ~ /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/
+      if (key == "id") return length(tok) <= 64 && tok ~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/
       return 0
     }
-    /^(run:|gate:)$/ { print; next }
-    /^(outcome:|current_branch:|runs_on_current_branch:)/ {
+    function emit(line) {
+      if (emitted >= 32) return
+      emitted++
+      print line
+    }
+    /^run:$/ {
+      sec = "run"; in_steps = 0
+      if (!seen["sec:run"]++) emit("run:")
+      next
+    }
+    /^gate:$/ {
+      sec = "gate"; in_steps = 0
+      if (!seen["sec:gate"]++) emit("gate:")
+      next
+    }
+    /^gate:[ \t]+/ {
+      sec = ""; in_steps = 0
+      rest = $0; sub(/^gate:[ \t]*/, "", rest)
+      split(rest, tok, /[ \t]+/)
+      val = strip_pair_quotes(tok[1])
+      if (value_ok("step", val) && !seen["top:gate"]++) emit("gate: " val)
+      next
+    }
+    /^(outcome|current_branch|runs_on_current_branch):/ {
+      sec = ""; in_steps = 0
       label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^[^:]*:[ \t]*/, "", rest)
       split(rest, tok, /[ \t]+/); key = label; sub(/:/, "", key)
-      if (value_ok(key, tok[1])) print label " " tok[1]
-      next }
-    /^  (id|branch|status|head|step):/ {
+      val = strip_pair_quotes(tok[1])
+      if (value_ok(key, val) && !seen["top:" key]++) emit(label " " val)
+      next
+    }
+    /^[^ \t]/ {
+      sec = ""; in_steps = 0
+      next
+    }
+    sec == "run" && /^  steps\[[0-9]+\]\{step,status,findings,duration_ms\}:$/ {
+      in_steps = 1
+      next
+    }
+    sec == "run" && /^  (id|branch|status|head):/ {
+      in_steps = 0
       label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^  [^:]*:[ \t]*/, "", rest)
-      split(rest, tok, /[ \t]+/); key = label; gsub(/[ :]/, "", key); val = tok[1]
-      if (key == "head" && val ~ /^"[^"]*"$/) { sub(/^"/, "", val); sub(/"$/, "", val) }
-      if (value_ok(key, val)) print label " " val
-      next }
-    /^    [^ ,]+,(completed|running|pending|failed|skipped),/ {
-      n = split($0, col, ","); name = col[1]; gsub(/[ \t]/, "", name)
-      if (value_ok("step", name) && col[3] ~ /^[0-9]+$/ && col[4] ~ /^[0-9]+$/)
-        printf "    %s,%s,%s,%s\n", name, col[2], col[3], col[4]
-      next }
+      split(rest, tok, /[ \t]+/); key = label; gsub(/[ :]/, "", key)
+      val = strip_pair_quotes(tok[1])
+      if (value_ok(key, val) && !seen["run:" key]++) emit(label " " val)
+      next
+    }
+    sec == "run" && /^  [^ ]/ {
+      in_steps = 0
+      next
+    }
+    sec == "gate" && /^  (step|status):/ {
+      label = $0; sub(/:.*/, ":", label); rest = $0; sub(/^  [^:]*:[ \t]*/, "", rest)
+      split(rest, tok, /[ \t]+/); key = label; gsub(/[ :]/, "", key)
+      val = strip_pair_quotes(tok[1])
+      if (value_ok(key, val) && !seen["gate:" key]++) emit(label " " val)
+      next
+    }
+    sec == "run" && in_steps && /^    [^ ,\t]+,(completed|running|pending|failed|fixing|skipped|cancelled|awaiting_approval|fix_review),/ {
+      split($0, col, ",")
+      name = col[1]; sub(/^ +/, "", name)
+      if (value_ok("step", name) && col[3] ~ /^[0-9]+$/ && length(col[3]) <= 10 && col[4] ~ /^[0-9]+$/ && length(col[4]) <= 12 && !seen["step:" name]++)
+        emit(sprintf("    %s,%s,%s,%s", name, col[2], col[3], col[4]))
+      next
+    }
   '
 }
 
+# Bounded read-only call through the exact armed no-mistakes executable
+# against the ambient home that `axi run --wait 24h` spoke to: never
+# redirected by config/nm-home-resolver or a pass snapshot, and never
+# mutating PATH or falling back to another binary.
+nm_ambient_checked() {  # <worktree> <nm-bin> <args...>
+  local wt=$1 nm=$2
+  shift 2
+  fm_nm_bounded "$wt" "$NM_READ_TIMEOUT" "$nm" "$@" 2>/dev/null
+}
+
+nm_ambient_daemon_answer() {  # <worktree> <nm-bin>
+  local rc=0 out
+  out=$(nm_ambient_checked "$1" "$2" daemon status) || rc=$?
+  fm_nm_daemon_answer_of "$rc" "$out"
+}
+
 # The ci monitor's green or no-checks verdict for the run in `axi status`
-# output $2, or nothing while that monitor still has checks to wait for.
-ci_ready_state() {  # <worktree> <axi-status>
+# output $3, or nothing while that monitor still has checks to wait for.
+ci_ready_state() {  # <worktree> <nm-bin> <axi-status>
   local run_status run_id log state
-  run_status=$(fm_nm_strip_quotes "$(fm_nm_field "$2" status)")
-  [ "$(fm_nm_ci_step_status "$2" "$run_status")" = running ] || return 0
-  run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$2" id)")
+  run_status=$(fm_nm_strip_quotes "$(fm_nm_field "$3" status)")
+  [ "$(fm_nm_ci_step_status "$3" "$run_status")" = running ] || return 0
+  run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$3" id)")
   [ -n "$run_id" ] || return 0
-  log=$(fm_nm_run_checked "$1" "$NM_READ_TIMEOUT" axi logs --step ci --run "$run_id" --full) || return 0
+  log=$(nm_ambient_checked "$1" "$2" axi logs --step ci --run "$run_id" --full) || return 0
   state=$(fm_nm_ci_log_state "$log")
   case "$state" in green|no-checks) printf '%s' "$state" ;; esac
 }
 
 listen() {
   local wt=$1 nm=${2:-no-mistakes} out rc branch head status status_rc ci
-  # The refusal reads below go through the shared helpers, which run
-  # no-mistakes by name; resolve that name to the armed tool first.
-  case "$nm" in */*) local PATH="${nm%/*}:$PATH" ;; esac
   while :; do
     rc=0
     out=$( ( cd "$wt" && "$nm" axi run --wait 24h ) 2>&1) || rc=$?
@@ -164,22 +232,19 @@ listen() {
       continue
     fi
     # The one quiet retry of a failure: a refused attach while this branch's own
-    # run is positively executing.
+    # run is positively executing in the same ambient home the attach spoke to.
     if [ "$rc" -eq 2 ] && printf '%s\n' "$out" \
       | grep -Fxq 'error: "--intent or --intent-file is required to start a run"'; then
       branch=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=''
       head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || head=''
       status_rc=0
-      status=$(fm_nm_run_checked "$wt" "$NM_READ_TIMEOUT" axi status) || status_rc=$?
+      status=$(nm_ambient_checked "$wt" "$nm" axi status) || status_rc=$?
       ci=''
       if [ "$status_rc" -eq 0 ] && [ -n "$branch" ] \
         && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$status" branch)")" = "$branch" ] \
         && fm_nm_run_is_executing "$status"; then
-        ci=$(ci_ready_state "$wt" "$status")
-        # The attach spoke to the ambient daemon; a resolved home's daemon
-        # must not mask that daemon being down.
-        if [ -z "$ci" ] && [ "$(fm_nm_daemon_answer_ambient "$wt" "$NM_READ_TIMEOUT")" != down ] \
-          && [ "$(fm_nm_daemon_answer "$wt" "$NM_READ_TIMEOUT")" != down ]; then
+        ci=$(ci_ready_state "$wt" "$nm" "$status")
+        if [ -z "$ci" ] && [ "$(nm_ambient_daemon_answer "$wt" "$nm")" != down ]; then
           sleep 60
           continue
         fi

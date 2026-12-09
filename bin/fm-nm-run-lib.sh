@@ -144,16 +144,6 @@ fm_nm_daemon_answer() {  # <dir> <timeout_secs>
   fm_nm_daemon_answer_of "$rc" "$daemon_status"
 }
 
-# The daemon answer for the ambient home only: no home resolver, so this is
-# the daemon a start/drive call (which the resolver never redirects) spoke
-# to. Callers that poll after such a call must not let a resolved home's
-# daemon mask this one's down answer.
-fm_nm_daemon_answer_ambient() {  # <dir> <timeout_secs>
-  local rc=0 out
-  out=$(fm_nm_bounded "$1" "$2" no-mistakes daemon status 2>/dev/null) || rc=$?
-  fm_nm_daemon_answer_of "$rc" "$out"
-}
-
 fm_nm_daemon_answer_of() {  # <daemon-status-exit> <daemon-status-output>
   local rc=$1 daemon_status=$2
   case "$rc" in
@@ -737,7 +727,7 @@ fm_nm_ci_step_status() {  # <toon-output> <run-status>
 # Verdict of ci step log text $1, as `green`, `no-checks`, `not-ready`, or
 # `unknown`.
 # Root cause of the PR #252 incident (2026-07): for a repo where merge is left
-# to the captain, no-mistakes' ci step (and therefore top-level status/outcome)
+# to the operator, no-mistakes' ci step (and therefore top-level status/outcome)
 # stays "running" for the ENTIRE CI-monitor phase, including long after GitHub
 # reports every check green - it only reaches outcome=passed once the PR is
 # actually merged (or failed/cancelled if closed). `axi status`'s steps[] table

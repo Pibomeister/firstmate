@@ -25,7 +25,7 @@ cat > "$USERBIN/no-mistakes" <<'SH'
 printf '%s\n' "$*" >> "$NM_FIXTURE_ROOT/calls"
 case "$*" in
   'axi run --wait 24h') ;;
-  'axi status') cat "$NM_FIXTURE_ROOT/status"; [ ! -e "$NM_FIXTURE_ROOT/status-stderr" ] || printf 'SECRET_STDERR_TEXT\n' >&2; exit 0 ;;
+  'axi status') if [ -n "${NM_HOME:-}" ] && [ "$NM_HOME" = "$NM_FIXTURE_ROOT/resolved-home" ] && [ -e "$NM_FIXTURE_ROOT/resolved-status" ]; then cat "$NM_FIXTURE_ROOT/resolved-status"; exit 0; fi; cat "$NM_FIXTURE_ROOT/status"; [ ! -e "$NM_FIXTURE_ROOT/status-stderr" ] || printf 'SECRET_STDERR_TEXT\n' >&2; exit 0 ;;
   'axi logs --step ci --run RUN1 --full') cat "$NM_FIXTURE_ROOT/ci-log"; exit 0 ;;
   'daemon status') if [ -n "${NM_HOME:-}" ] && [ "$NM_HOME" = "$NM_FIXTURE_ROOT/resolved-home" ]; then printf '● daemon running\n'; exit 0; fi; cat "$NM_FIXTURE_ROOT/daemon" 2>/dev/null || printf '● daemon running\n'; exit 0 ;;
   *) exit 90 ;;
@@ -323,7 +323,8 @@ prepare_refused refused-daemon-down
 status_running pending > "$HOME_FIXTURE/status"
 arm_refused
 still_waiting
-printf '○ daemon not running\n' > "$HOME_FIXTURE/daemon"
+printf '○ daemon not running\n' > "$HOME_FIXTURE/daemon.new"
+mv "$HOME_FIXTURE/daemon.new" "$HOME_FIXTURE/daemon"
 await_result
 captured_refusal
 read_only_calls
@@ -387,14 +388,51 @@ captured_refusal
 read_only_calls
 pass 'refused attach stops waiting when the ambient daemon is down, even though the resolved daemon is up'
 
+prepare_refused refused-resolved-home-does-not-mask-ambient
+printf 'current_branch: fm/task\nruns_on_current_branch: 0\n' > "$HOME_FIXTURE/status"
+status_running pending > "$HOME_FIXTURE/resolved-status"
+mkdir -p "$HOME_FIXTURE/config" "$HOME_FIXTURE/resolved-home"
+# shellcheck disable=SC2016 # $NM_FIXTURE_ROOT expands when the resolver runs.
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$NM_FIXTURE_ROOT/resolved-home"\n' > "$HOME_FIXTURE/resolver"
+chmod +x "$HOME_FIXTURE/resolver"
+printf '%s\n' "$HOME_FIXTURE/resolver" > "$HOME_FIXTURE/config/nm-home-resolver"
+arm_refused
+await_result
+captured_refusal
+captured 'runs_on_current_branch: 0'
+[ "$(attaches)" = 1 ] || fail 'an executing run in a resolved home masked an ambient refusal with no run'
+read_only_calls
+pass 'refused attach does not retry against a run in a different resolved home'
+
+prepare_refused refused-custom-nm-no-path-shadow
+printf 'current_branch: fm/task\nruns_on_current_branch: 0\n' > "$HOME_FIXTURE/status"
+CUSTOM_NM_DIR="$HOME_FIXTURE/custom-bin"
+mkdir -p "$CUSTOM_NM_DIR"
+cp "$USERBIN/no-mistakes" "$CUSTOM_NM_DIR/no-mistakes-custom"
+chmod +x "$CUSTOM_NM_DIR/no-mistakes-custom"
+printf '#!/usr/bin/env bash\n: > "%s/shadowed-awk-called"\nexit 99\n' "$HOME_FIXTURE" > "$CUSTOM_NM_DIR/awk"
+chmod +x "$CUSTOM_NM_DIR/awk"
+out=$(PATH=$RUNNER_PATH "$ROOT/bin/fm-procevent-no-mistakes.sh" listen "$HOME_FIXTURE/workdir" "$CUSTOM_NM_DIR/no-mistakes-custom" 2>&1) \
+  || fail "custom-named armed tool refusal listen failed: $out"
+case "$out" in *'runs_on_current_branch: 0'*) ;; *) fail "custom-named armed tool did not serve refusal status: $out" ;; esac
+[ ! -e "$HOME_FIXTURE/shadowed-awk-called" ] || fail 'refusal listen mutated PATH and executed an adjacent shadowed command'
+read_only_calls
+pass 'refusal reads invoke the exact armed executable directly without mutating PATH'
+
 prepare_refused refused-filtered-capture
-{ status_running pending | sed 's|fm/task|fm/other|'; printf '  intent: "SECRET_GOAL_TEXT"\nnote: hunter2-secret\n  head: "deadbeef" SECRET_TAIL_TEXT\n    ci,completed,0,0,SECRET_ROW_TEXT\n    ci,completed,SECRET_COL_TEXT,0\n    review,completed,0,0 SECRET_DUR_TEXT\n    secret-step,completed,123,0\noutcome: SECRET_OUTCOME trailing\n  head: SECRET_HEAD trailing\n  status: SECRET_STATUS_X\n  step: SECRET_STEP_X\nruns_on_current_branch: SECRET_RUNS_X\n  head: de"ad"beef\n    ci,SECRET_ROWSTATUS,0,0\n'; } > "$HOME_FIXTURE/status"
+{
+  printf 'run:\n  id: "RUN1"\n  branch: fm/other\n  status: ci\n  head: "abc1234"\n  intent: "SECRET_GOAL_TEXT"\n  head: "deadbeef" SECRET_TAIL_TEXT\n  head: SECRET_HEAD trailing\n  head: de"ad"beef\n  status: SECRET_STATUS_X\n  step: SECRET_STEP_X\n  steps[2]{step,status,findings,duration_ms}:\n    review,completed,0,0\n    ci,fixing,0,0\n    ci,completed,0,0,SECRET_ROW_TEXT\n    ci,completed,SECRET_COL_TEXT,0\n    review,completed,0,0 SECRET_DUR_TEXT\n    secret-step,completed,123,0\n    ci,SECRET_ROWSTATUS,0,0\n    l\ti\tnt,completed,0,0\nnote: hunter2-secret\n  branch: fm/out-of-section\noutcome: SECRET_OUTCOME trailing\nruns_on_current_branch: SECRET_RUNS_X\n'
+} > "$HOME_FIXTURE/status"
 : > "$HOME_FIXTURE/status-stderr"
 : > "$HOME_FIXTURE/attach-extra"
 arm_refused
 await_result
 captured_refusal
+captured 'id: RUN1'
 captured 'branch: fm/other'
+captured 'status: ci'
+captured 'head: abc1234'
+captured '    ci,fixing,0,0'
 if grep -F 'SECRET_GOAL_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked a status intent field'; fi
 if grep -F 'hunter2-secret' "$RESULT" >/dev/null; then fail 'refusal capture leaked a free-text status line'; fi
 if grep -F 'SECRET_STDERR_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked status stderr'; fi
@@ -408,9 +446,10 @@ if grep -F 'SECRET_HEAD' "$RESULT" >/dev/null; then fail 'refusal capture kept a
 if grep -F 'SECRET_STATUS_X' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-enum status value'; fi
 if grep -F 'SECRET_STEP_X' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-enum step value'; fi
 if grep -F 'SECRET_RUNS_X' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-numeric runs count'; fi
-captured 'head: abc1234'
 if grep -F 'de"ad"beef' "$RESULT" >/dev/null; then fail 'refusal capture kept a malformed quoted head'; fi
 if grep -F 'SECRET_ROWSTATUS' "$RESULT" >/dev/null; then fail 'refusal capture kept a non-enum step-row status'; fi
 if grep -F 'SECRET_ATTACH_TEXT' "$RESULT" >/dev/null; then fail 'refusal capture leaked attach diagnostics beyond the refusal line'; fi
+if grep -F 'fm/out-of-section' "$RESULT" >/dev/null; then fail 'refusal capture kept a field outside its TOON section'; fi
+if grep -F 'lint,completed,0,0' "$RESULT" >/dev/null; then fail 'refusal capture normalized a tab-split step row into an allowed step'; fi
 read_only_calls
 pass 'refusal capture carries only allowlisted status fields, never intent, free text, or stderr'
