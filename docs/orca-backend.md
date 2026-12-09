@@ -102,6 +102,12 @@ It never raw-deletes an Orca worktree.
 A close the CLI never attempted, because `orca` is not on the path, stops cleanup with the metadata intact even under `--force`: removing those records would leave nothing on disk naming a terminal that may still be live.
 Reinstall the CLI and rerun; [`verification/runtime-backends.md`](verification/runtime-backends.md) "Endpoint close" owns what this arm can and cannot prove about its own close.
 
+A guarded release, `bin/fm-teardown.sh <id> --release`, is the no-force path for a ship or scout whose worker already exited.
+It stops, kills, and closes nothing, so it runs only once the recorded terminal is proved gone and no process works in the worktree.
+It refuses, naming the reason, an unknown owner, a live or unproved endpoint, any `git status --porcelain --untracked-files=all` output, and a protected lane such as an Orca main or pinned worktree.
+It removes the worktree without `--force`, so Orca's own refusals stay in force, keeps the task branch, and leaves a local backup tag at its head.
+`bin/fm-teardown.sh`'s header owns the full refusal list and the branch read-back after removal.
+
 ## Agent stop proof
 
 `fm-control.sh` and `fm-spawn.sh --relaunch` read a recovery-grade agent state for an Orca task, so a stopped worker can be exited, relaunched, or moved to another harness in place.

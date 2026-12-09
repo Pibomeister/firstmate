@@ -231,7 +231,7 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force] [--legacy-record] [--expect-spawn-gen <gen>]
+# Usage: fm-teardown.sh <task-id> [--force | --release] [--legacy-record] [--expect-spawn-gen <gen>]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
@@ -265,6 +265,30 @@
 #   --expect-spawn-gen refuses, with nothing changed, unless the record read
 #   under the control and metadata locks still carries that spawn_gen, so a
 #   caller that decided on one launch never removes a later one.
+#   --release is the guarded release of a ship or scout task on the Orca
+#   runtime: it retires the task record and removes the task's Orca worktree
+#   without --force and without stopping, killing, or closing anything, and it
+#   keeps the task branch plus a local backup tag. It cannot be combined with
+#   --force or --legacy-record. Before anything changes it refuses, naming the
+#   concrete reason, when the record is not an Orca ship or scout record with
+#   exactly one valid spawn_gen (unknown owner), when a spawn rollback is
+#   still pending, when the caller runs inside the worktree,
+#   when the worktree is not the recorded Orca worktree or another record names
+#   it, when it is a protected lane (this firstmate home, a primary checkout,
+#   or an Orca worktree that is main, pinned, bare, or unreadable), when the
+#   recorded endpoint is not proved gone (stop the worker first with
+#   bin/fm-control.sh <id> exit), when any process still has its working
+#   directory in the worktree or the task temp directory or that scan fails,
+#   when a ship's own no-mistakes run is still parked, when
+#   `git status --porcelain --untracked-files=all` prints anything, or when
+#   HEAD is detached. The ordinary landed-work checks still apply. After those
+#   proofs it creates the lightweight local tag
+#   fm-release/<task-id>/<12-hex-sha> at HEAD (never pushed, never moved),
+#   rechecks processes and porcelain (a late refusal keeps the worktree, the
+#   branch, the tag, and the record), asks Orca to remove the worktree with its
+#   own refusals in force, then reads the branch back: a branch the host dropped
+#   is recreated at the recorded commit, and a branch at another commit or a
+#   missing tag refuses before the record is retired.
 #
 # Transient / stale worktree git lock recovery (teardown-lock-race): a crew process
 # killed mid-git-operation can leave a .git/worktrees/<wt>/index.lock (or, for a
@@ -624,10 +648,12 @@ FORCE=
 LEGACY_RECORD_GIVEN=0
 EXPECT_SPAWN_GEN=
 EXPECT_SPAWN_GEN_GIVEN=0
+RELEASE=0
 shift
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force) FORCE=--force ;;
+    --release) RELEASE=1 ;;
     --legacy-record) LEGACY_RECORD_GIVEN=1 ;;
     --expect-spawn-gen)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then
@@ -645,6 +671,10 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+if [ "$RELEASE" = 1 ] && { [ -n "$FORCE" ] || [ "$LEGACY_RECORD_GIVEN" = 1 ]; }; then
+  echo "error: invalid teardown request: --release cannot be combined with --force or --legacy-record" >&2
+  exit 2
+fi
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
@@ -945,6 +975,33 @@ if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
     esac
   fi
   [ "$TEARDOWN_LEGACY_PENDING" = 1 ] || TEARDOWN_META_SPAWN_GEN=$FM_BACKLOG_META_SPAWN_GEN
+fi
+# teardown_release_refused: the one refusal shape of --release (see the
+# header). RELEASE_KEPT names what a refusal after the backup tag leaves.
+RELEASE_KEPT='nothing was changed'
+teardown_release_refused() {  # <reason>
+  echo "REFUSED: release of task $ID: $1; $RELEASE_KEPT" >&2
+  exit 1
+}
+# --release answers its metadata-only refusals first, before the captain-hold
+# read or any other step.
+if [ "$RELEASE" = 1 ]; then
+  case "$TEARDOWN_META_KIND" in
+    ship|scout) ;;
+    secondmate) teardown_release_refused "a secondmate home is a protected lane" ;;
+    *) teardown_release_refused "its record kind '$TEARDOWN_META_KIND' is not a ship or scout task" ;;
+  esac
+  [ "$TEARDOWN_BACKEND_COUNT:$(fm_meta_get "$META" backend)" = 1:orca ] \
+    || teardown_release_refused "release supports only the Orca runtime, and the record does not name exactly one backend=orca"
+  [ -z "$TEARDOWN_CLEANUP_RECOVERY" ] \
+    || teardown_release_refused "a spawn rollback is still pending on the record (cleanup_recovery=$TEARDOWN_CLEANUP_RECOVERY)"
+  fm_backlog_meta_spawn_gen "$META" "$STATE" \
+    || teardown_release_refused "the task's owner is unknown: $FM_BACKLOG_TRANSITION_ERROR"
+  case "$FM_BACKLOG_META_SPAWN_GEN" in
+    legacy-*) teardown_release_refused "the task's owner is unknown: the record carries the legacy stamp $FM_BACKLOG_META_SPAWN_GEN, not an incarnation a spawn published" ;;
+  esac
+  [ "$TEARDOWN_LEGACY_PENDING" = 0 ] \
+    || teardown_release_refused "the task's owner is unknown: the record is a legacy record"
 fi
 # Cleanup never closes a captain call (see the header). Asked here, before any
 # destructive step, so "cannot tell" can refuse while everything is intact.
@@ -2850,17 +2907,15 @@ collect_local_firstmate_states() {
   TREEHOUSE_OWNER_STATES=("${FM_LOCAL_FIRSTMATE_STATES[@]}")
 }
 
-require_exclusive_worktree_slot_record() {
-  local record_meta=$1 record_id=$2 record_state=$3 worktree=$4
-  local slot state_dir other other_id field other_path other_slot
-  slot=$(canonical_existing_dir "$worktree") || return 0
-  # A slot whose owner claim names another task was reassigned, so this record's
-  # teardown is records-only and touches nothing under it; another record naming
-  # the slot is then no hazard, and refusing would strand this stale record and
-  # block the claimant's own teardown behind it.
-  fm_treehouse_slot_owner_state "$slot" "$record_id"
-  [ "$FM_TREEHOUSE_SLOT_OWNER" != other ] || return 0
-  collect_local_firstmate_states "$record_state" || return 1
+# other_record_naming_worktree: whether any other local task record names the
+# canonical <slot> as its worktree or home. Sets OTHER_RECORD_ID and
+# OTHER_RECORD_FIELD and returns 0 when one does, 1 when none does, and 2 when
+# the local state directories cannot be walked (that refusal is already printed).
+other_record_naming_worktree() {  # <record-meta> <record-state> <slot>
+  local record_meta=$1 record_state=$2 slot=$3 state_dir other field other_path other_slot
+  OTHER_RECORD_ID=
+  OTHER_RECORD_FIELD=
+  collect_local_firstmate_states "$record_state" || return 2
   for state_dir in "${TREEHOUSE_OWNER_STATES[@]}"; do
     for other in "$state_dir"/*.meta; do
       [ -f "$other" ] && [ ! -L "$other" ] || continue
@@ -2869,19 +2924,39 @@ require_exclusive_worktree_slot_record() {
       # differently named hardlink is another task's record, so the name must
       # match too.
       [ "${other##*/}" = "${record_meta##*/}" ] && [ "$other" -ef "$record_meta" ] && continue
-      other_id=$(basename "$other" .meta)
       for field in worktree home; do
         other_path=$(fm_meta_get "$other" "$field")
         [ -n "$other_path" ] || continue
         other_slot=$(canonical_existing_dir "$other_path") || continue
         [ "$other_slot" = "$slot" ] || continue
-        echo "REFUSED: task $record_id's recorded worktree $slot is also task $other_id's recorded $field." >&2
-        echo "Returning that pool slot would kill $other_id's processes and reset its copy, so nothing was changed - not even with --force." >&2
-        echo "Reconcile whichever record is wrong (bin/fm-crew-state.sh $record_id; bin/fm-crew-state.sh $other_id), then re-run teardown." >&2
-        return 1
+        OTHER_RECORD_ID=$(basename "$other" .meta)
+        OTHER_RECORD_FIELD=$field
+        return 0
       done
     done
   done
+  return 1
+}
+
+require_exclusive_worktree_slot_record() {
+  local record_meta=$1 record_id=$2 record_state=$3 worktree=$4
+  local slot rc=0
+  slot=$(canonical_existing_dir "$worktree") || return 0
+  # A slot whose owner claim names another task was reassigned, so this record's
+  # teardown is records-only and touches nothing under it; another record naming
+  # the slot is then no hazard, and refusing would strand this stale record and
+  # block the claimant's own teardown behind it.
+  fm_treehouse_slot_owner_state "$slot" "$record_id"
+  [ "$FM_TREEHOUSE_SLOT_OWNER" != other ] || return 0
+  other_record_naming_worktree "$record_meta" "$record_state" "$slot" || rc=$?
+  case "$rc" in
+    1) return 0 ;;
+    2) return 1 ;;
+  esac
+  echo "REFUSED: task $record_id's recorded worktree $slot is also task $OTHER_RECORD_ID's recorded $OTHER_RECORD_FIELD." >&2
+  echo "Returning that pool slot would kill $OTHER_RECORD_ID's processes and reset its copy, so nothing was changed - not even with --force." >&2
+  echo "Reconcile whichever record is wrong (bin/fm-crew-state.sh $record_id; bin/fm-crew-state.sh $OTHER_RECORD_ID), then re-run teardown." >&2
+  return 1
 }
 
 require_exclusive_task_worktree_slot() {
@@ -4003,7 +4078,145 @@ if [ -n "$X_REQUEST" ]; then
   echo "warning: task $ID still carries an unreconciled Relay request link ($X_REQUEST) on its task record." >&2
 fi
 
-if [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$FORCE" != "--force" ]; then
+# --release proofs (see the header). Each refusal names the fact that could not
+# be established. RELEASE_BRANCH, RELEASE_SHA, RELEASE_COMMON_DIR, and
+# RELEASE_TAG record what the release keeps.
+RELEASE_BRANCH=
+RELEASE_SHA=
+RELEASE_COMMON_DIR=
+RELEASE_TAG=
+RELEASE_WT=
+release_reason() {  # <captured-refusal> -> its first line, without the refusal wording around it
+  local reason
+  reason=$(printf '%s\n' "$1" | head -1)
+  reason=${reason#REFUSED: }
+  reason=${reason%; preserving metadata.}
+  printf '%s' "${reason%.}"
+}
+
+release_git_dir() {  # <worktree> <--git-dir|--git-common-dir> -> canonical path
+  local dir
+  dir=$(git -C "$1" rev-parse "$2" 2>/dev/null) || return 1
+  [ -n "$dir" ] || return 1
+  ( cd "$1" && cd "$dir" && pwd -P ) 2>/dev/null
+}
+
+release_require_no_task_processes() {
+  task_pids_under_roots "$RELEASE_WT" "$TASK_TMP" \
+    || teardown_release_refused "the scan for processes working in ${TASK_PIDS_FAILED_DIR:-the worktree} failed, so a live process there cannot be ruled out"
+  [ -z "$TASK_PIDS" ] \
+    || teardown_release_refused "process(es) $(printf '%s\n' "$TASK_PIDS" | paste -sd ' ' -) still work in the worktree or the task temp directory; stop them first"
+}
+
+release_require_clean_worktree() {
+  local porcelain
+  porcelain=$(git -C "$RELEASE_WT" status --porcelain --untracked-files=all 2>/dev/null) \
+    || teardown_release_refused "git could not read the worktree's status, so uncommitted work cannot be ruled out"
+  [ -z "$porcelain" ] \
+    || teardown_release_refused "the worktree is dirty: git status --porcelain --untracked-files=all lists $(printf '%s\n' "$porcelain" | wc -l | tr -d ' ') path(s), first '$(printf '%s\n' "$porcelain" | head -1)'"
+}
+
+teardown_release_preflight() {
+  local caller top protected protected_abs git_dir protection verdict captured rc=0 tag_sha
+  inspectable_git_worktree "$WT" \
+    || teardown_release_refused "there is no inspectable git worktree at ${WT:-<missing>}"
+  RELEASE_WT=$(canonical_existing_dir "$WT") \
+    || teardown_release_refused "the worktree path $WT cannot be resolved"
+  caller=$(pwd -P 2>/dev/null) || caller=
+  case "$caller/" in
+    "$RELEASE_WT"/*) teardown_release_refused "this command runs inside the worktree $RELEASE_WT; run it from outside the worktree" ;;
+  esac
+  top=$(git -C "$RELEASE_WT" rev-parse --show-toplevel 2>/dev/null) || top=
+  [ -n "$top" ] && [ "$(canonical_existing_dir "$top" || true)" = "$RELEASE_WT" ] \
+    || teardown_release_refused "the recorded path $RELEASE_WT is not the root of its git worktree"
+  captured=$(require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$RELEASE_WT" 2>&1) \
+    || teardown_release_refused "the recorded worktree is not the Orca worktree the record names ($(release_reason "$captured"))"
+  ORCA_PATH_MATCH_VERIFIED=1
+  for protected in "$FM_ROOT" "$FM_HOME"; do
+    protected_abs=$(canonical_existing_dir "$protected") || continue
+    case "$protected_abs/" in
+      "$RELEASE_WT"/*) teardown_release_refused "the worktree $RELEASE_WT is a protected lane: it holds the firstmate home or code root $protected_abs" ;;
+    esac
+  done
+  git_dir=$(release_git_dir "$RELEASE_WT" --git-dir) \
+    || teardown_release_refused "git could not name the worktree's own git directory"
+  RELEASE_COMMON_DIR=$(release_git_dir "$RELEASE_WT" --git-common-dir) \
+    || teardown_release_refused "git could not name the repository's common git directory"
+  [ "$git_dir" != "$RELEASE_COMMON_DIR" ] \
+    || teardown_release_refused "the worktree $RELEASE_WT is a protected lane: it is a primary checkout, not a linked worktree"
+  fm_backend_source orca \
+    || teardown_release_refused "the Orca runtime helpers could not be loaded"
+  protection=$(fm_backend_orca_worktree_protection "$ORCA_WORKTREE_ID")
+  case "$protection" in
+    clear$'\t'*) ;;
+    protected$'\t'*) teardown_release_refused "the Orca worktree $ORCA_WORKTREE_ID is a protected lane: ${protection#*$'\t'}" ;;
+    *) teardown_release_refused "Orca could not prove the worktree is not a protected lane: ${protection#*$'\t'}" ;;
+  esac
+  other_record_naming_worktree "$META" "$STATE" "$RELEASE_WT" || rc=$?
+  case "$rc" in
+    0) teardown_release_refused "the worktree's owner is unknown: task $OTHER_RECORD_ID's record also names it as its $OTHER_RECORD_FIELD" ;;
+    1) ;;
+    *) teardown_release_refused "the worktree's owner is unknown: the local task records could not be read" ;;
+  esac
+  verdict=$(fm_control_endpoint_absence_verdict orca "$T_ORCA" "$RELEASE_WT" "$META")
+  case "$verdict" in
+    gone$'\t'*) ;;
+    alive$'\t'*|dead$'\t'*) teardown_release_refused "the worker's terminal ${T_ORCA:-<none>} is still open (${verdict%%$'\t'*}); stop the worker first with bin/fm-control.sh $ID exit" ;;
+    *) teardown_release_refused "the worker's exit is not proved: ${verdict#*$'\t'}; stop the worker first with bin/fm-control.sh $ID exit" ;;
+  esac
+  release_require_no_task_processes
+  if [ "$KIND" = ship ] && command -v no-mistakes >/dev/null 2>&1 && task_run_is_own_parked_run "$RELEASE_WT"; then
+    teardown_release_refused "the task's own no-mistakes run $TASK_RUN_ID is still parked at a gate; finish or abort it first"
+  fi
+  release_require_clean_worktree
+  RELEASE_BRANCH=$(git -C "$RELEASE_WT" symbolic-ref --quiet --short HEAD 2>/dev/null) || RELEASE_BRANCH=
+  [ -n "$RELEASE_BRANCH" ] \
+    || teardown_release_refused "HEAD is detached, so there is no branch ref to keep"
+  RELEASE_SHA=$(git -C "$RELEASE_WT" rev-parse --verify -q "HEAD^{commit}" 2>/dev/null) || RELEASE_SHA=
+  [ -n "$RELEASE_SHA" ] \
+    || teardown_release_refused "git could not read the commit at HEAD"
+  RELEASE_TAG="fm-release/$ID/$(printf '%s' "$RELEASE_SHA" | cut -c1-12)"
+  git check-ref-format "refs/tags/$RELEASE_TAG" \
+    || teardown_release_refused "the backup tag name $RELEASE_TAG is not a valid git ref"
+  tag_sha=$(git -C "$RELEASE_WT" rev-parse --verify -q "refs/tags/$RELEASE_TAG^{commit}" 2>/dev/null) || tag_sha=
+  [ -z "$tag_sha" ] || [ "$tag_sha" = "$RELEASE_SHA" ] \
+    || teardown_release_refused "the backup tag $RELEASE_TAG already exists at $tag_sha, not at HEAD $RELEASE_SHA"
+}
+
+# Create the backup tag the preflight named, never moving an existing one.
+release_create_backup_tag() {
+  local tag_sha
+  tag_sha=$(git -C "$RELEASE_WT" rev-parse --verify -q "refs/tags/$RELEASE_TAG^{commit}" 2>/dev/null) || tag_sha=
+  if [ -z "$tag_sha" ]; then
+    git -C "$RELEASE_WT" tag "$RELEASE_TAG" "$RELEASE_SHA" \
+      || teardown_release_refused "git could not create the backup tag $RELEASE_TAG at $RELEASE_SHA"
+  elif [ "$tag_sha" != "$RELEASE_SHA" ]; then
+    teardown_release_refused "the backup tag $RELEASE_TAG now points at $tag_sha, not at HEAD $RELEASE_SHA"
+  fi
+  RELEASE_KEPT="the worktree, branch $RELEASE_BRANCH, and the task record were kept, and backup tag $RELEASE_TAG marks $RELEASE_SHA"
+}
+
+# After Orca removed the worktree: the branch must still name the released
+# commit, and the backup tag must still exist. A branch the host dropped is
+# recreated at that commit; anything else refuses with the record kept.
+release_verify_kept_refs() {
+  local branch_sha tag_sha
+  branch_sha=$(git --git-dir="$RELEASE_COMMON_DIR" rev-parse --verify -q "refs/heads/$RELEASE_BRANCH^{commit}" 2>/dev/null) || branch_sha=
+  if [ -z "$branch_sha" ] \
+     && git --git-dir="$RELEASE_COMMON_DIR" branch "$RELEASE_BRANCH" "$RELEASE_SHA" >/dev/null 2>&1; then
+    echo "warning: the Orca host did not keep branch $RELEASE_BRANCH when it removed task $ID's worktree; recreated it at $RELEASE_SHA" >&2
+    branch_sha=$(git --git-dir="$RELEASE_COMMON_DIR" rev-parse --verify -q "refs/heads/$RELEASE_BRANCH^{commit}" 2>/dev/null) || branch_sha=
+  fi
+  tag_sha=$(git --git-dir="$RELEASE_COMMON_DIR" rev-parse --verify -q "refs/tags/$RELEASE_TAG^{commit}" 2>/dev/null) || tag_sha=
+  if [ "$branch_sha" != "$RELEASE_SHA" ] || [ "$tag_sha" != "$RELEASE_SHA" ]; then
+    echo "REFUSED: release of task $ID removed its worktree, but branch $RELEASE_BRANCH reads '${branch_sha:-missing}' and backup tag $RELEASE_TAG reads '${tag_sha:-missing}', not $RELEASE_SHA; the task record is kept. Restore the branch at $RELEASE_SHA in $RELEASE_COMMON_DIR, then re-run plain teardown to retire the record." >&2
+    exit 1
+  fi
+}
+
+if [ "$RELEASE" = 1 ]; then
+  teardown_release_preflight
+elif [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$FORCE" != "--force" ]; then
   if ! inspectable_git_worktree "$WT"; then
     echo "REFUSED: Orca ship task $ID has no inspectable git worktree at ${WT:-<missing>}." >&2
     echo "Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force." >&2
@@ -4018,7 +4231,9 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
     :
   else
     safety_rc=$?
-    if [ "$safety_rc" -eq "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED" ]; then
+    if [ "$safety_rc" -eq "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED" ] && [ "$RELEASE" = 1 ]; then
+      teardown_release_refused "a git lock in the worktree blocks the landed-work check, and a release removes no lock"
+    elif [ "$safety_rc" -eq "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED" ]; then
       cleanup_stale_lock_for_safety_check "$WT" || exit 1
       validate_worktree_teardown_safety || exit 1
     else
@@ -4062,7 +4277,7 @@ fi
 # kind=secondmate: a secondmate home's own runtime lifecycle is owned by the
 # dedicated process-event and firstmate-home removal machinery further below,
 # not by task-worktree cleanup.
-if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
+if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$RELEASE" != 1 ]; then
   conclude_task_no_mistakes_run "$WT"
 fi
 
@@ -4157,7 +4372,10 @@ if [ "$BACKEND" = herdr ]; then
   fi
 fi
 
-if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
+if [ "$RELEASE" = 1 ]; then
+  # A release stops nothing: a process that appeared since the preflight refuses.
+  release_require_no_task_processes
+elif [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
 elif [ "$KIND" != secondmate ]; then
   reap_task_worktree_processes tasktmp "$TASK_TMP"
@@ -4176,6 +4394,12 @@ fi
 # returning it on either backend path.
 if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   validate_worktree_teardown_safety || exit 1
+fi
+# A release proves the copy is still clean and keeps a backup tag before the
+# pending-close record binds to it.
+if [ "$RELEASE" = 1 ]; then
+  release_require_clean_worktree
+  release_create_backup_tag
 fi
 
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
@@ -4255,7 +4479,8 @@ fi
 
 # Fix 3 (see script header): sweep remote job workers abandoned by an already
 # pruned code root. Best effort - a sweep failure never blocks this teardown.
-"$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
+# A release signals nothing, so it leaves that sweep to ordinary teardown.
+[ "$RELEASE" = 1 ] || "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
 
 # A t3code thread is stopped and archived BEFORE its slot goes back to the pool
 # or, for a secondmate, before its home is removed: a live thread whose
@@ -4280,7 +4505,12 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
     ORCA_PATH_MATCH_VERIFIED=1
   fi
   orca_created_branch=$(meta_value "$META" orca_created_branch)
-  if [ -d "$WT" ]; then
+  # A release changes nothing in the copy and keeps its branch: the copy goes
+  # away whole, and the proofs above already showed it clean with no process.
+  if [ "$RELEASE" = 1 ]; then
+    release_require_no_task_processes
+    release_require_clean_worktree
+  elif [ -d "$WT" ]; then
     branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
     if [ "$branch" != "HEAD" ]; then
       if git -C "$WT" checkout --detach -q 2>/dev/null; then
@@ -4298,14 +4528,15 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   # remote-tracking containment proof permits deleting it.
   orca_branch_repo=$WT
   [ -d "$WT" ] || orca_branch_repo=$PROJ
-  fm_backend_orca_safe_delete_created_branch "$orca_branch_repo" "$orca_created_branch" "$BASE_BRANCH" || true
-  if [ -n "$T_ORCA" ]; then
+  [ "$RELEASE" = 1 ] \
+    || fm_backend_orca_safe_delete_created_branch "$orca_branch_repo" "$orca_created_branch" "$BASE_BRANCH" || true
+  if [ -n "$T_ORCA" ] && [ "$RELEASE" != 1 ]; then
     fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" \
       || { endpoint_close_refusal "$ID" "$BACKEND" "$T" 0; exit 1; }
   fi
   # The header owns which terminals this sweep closes and when it refuses
   # or only warns. The recorded handle is what proves a remote close.
-  if [ -n "$WT" ] && [ -d "$WT" ] && fm_backend_source orca; then
+  if [ "$RELEASE" != 1 ] && [ -n "$WT" ] && [ -d "$WT" ] && fm_backend_source orca; then
     orca_sweep_rc=0
     orca_sweep_out=$(fm_backend_orca_close_worktree_terminals "$WT" "$T_ORCA") || orca_sweep_rc=$?
     orca_remote_matched=$(printf '%s' "$orca_sweep_out" | sed -n 's/.*remote_matched=\([0-9]*\).*/\1/p')
@@ -4322,12 +4553,19 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
     esac
   fi
   orca_remove_error=
-  if orca_remove_error=$(fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID" "$WT" 2>&1); then
+  orca_remove_args=()
+  [ "$RELEASE" != 1 ] || orca_remove_args=(--no-force)
+  if orca_remove_error=$(fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID" "$WT" \
+      ${orca_remove_args[@]+"${orca_remove_args[@]}"} 2>&1); then
     [ -z "$orca_remove_error" ] || printf '%s\n' "$orca_remove_error" >&2
   else
     orca_remove_error=${orca_remove_error//$'\n'/; }
     echo "REFUSED: Orca worktree removal failed for task $ID at ${WT:-<missing>}: ${orca_remove_error:-unknown Orca error}; preserving metadata." >&2
     exit 1
+  fi
+  if [ "$RELEASE" = 1 ]; then
+    release_verify_kept_refs
+    echo "release: task $ID's worktree was removed without force; kept branch $RELEASE_BRANCH and backup tag $RELEASE_TAG at $RELEASE_SHA"
   fi
 elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
   :
