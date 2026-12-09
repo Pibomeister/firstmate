@@ -994,6 +994,65 @@ test_verified_merge_records_pr_and_head() {
   pass "fm-pr-merge records pr= and pr_head= for a verified GitHub merge"
 }
 
+# No merge without an exact-head non-author review saved before it
+# (bin/fm-review-file-lib.sh). A pinned head is refused before any forge call; an
+# unpinned merge is refused at the live head the forge would merge.
+test_merge_needs_an_exact_head_non_author_review() {
+  local case_dir rc url=https://github.com/example/repo/pull/9 head=deadbeefcafefeed0000000000000000deadbeef
+  local other=1234567812345678123456781234567812345678
+
+  case_dir=$(make_case review-file-pinned-missing)
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/gh-axi.log"
+  : > "$case_dir/gh.log"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "review-file-pinned-missing: a merge with no review file must refuse"
+  assert_grep 'no exact-head non-author review file exists' "$case_dir/stderr" \
+    "review-file-pinned-missing: the refusal did not name the review file"
+  [ ! -s "$case_dir/gh.log" ] && [ ! -s "$case_dir/gh-axi.log" ] \
+    || fail "review-file-pinned-missing: the forge was called before the review was checked"
+  assert_no_grep '^pr=' "$case_dir/state/task-x1.meta" \
+    "review-file-pinned-missing: a refused merge recorded its pull request"
+
+  # A review of another head never stands for the live head.
+  case_dir=$(make_case review-file-live-other-head)
+  add_gh_mocks "$case_dir" "$head"
+  fm_test_review_file "$case_dir/home" "$url" "$other" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "review-file-live-other-head: a review of another head must refuse"
+  assert_grep "head $head" "$case_dir/stderr" \
+    "review-file-live-other-head: the refusal did not name the live head"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "review-file-live-other-head: the forge merge ran without a review of its head"
+
+  # The author's own model reviewing its own head does not count.
+  case_dir=$(make_case review-file-same-model)
+  add_gh_mocks "$case_dir" "$head"
+  fm_test_review_file "$case_dir/home" "$url" "$head" tool=claude model=claude-test-author \
+    seat=claude:second >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "review-file-same-model: a same-model review must refuse"
+  assert_grep "is the author's model" "$case_dir/stderr" \
+    "review-file-same-model: the refusal did not name the author model"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "review-file-same-model: the forge merge ran on an author-model review"
+
+  # A non-author review at the live head lets the merge proceed.
+  fm_test_review_file "$case_dir/home" "$url" "$head" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "review-file-same-model: a non-author review must allow the merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 9 example/repo --squash
+  pass "fm-pr-merge refuses a missing, other-head, or author-model review and merges with a non-author one"
+}
+
 # The forge call is the point of no return: once gh-axi has merged, nothing this
 # script does afterwards can un-merge it. Proving pr= is already in the task's
 # meta at that moment is what makes a later failure unable to lose the merge.
@@ -6377,3 +6436,4 @@ test_covered_repository_needs_an_approved_review_at_the_expected_head
 test_merge_review_gate_applies_only_where_configured
 test_review_scope_tracks_the_live_merge_base
 test_other_forges_bind_reviews_to_the_live_diff_base
+test_merge_needs_an_exact_head_non_author_review
