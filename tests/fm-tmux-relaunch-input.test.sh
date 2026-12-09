@@ -127,8 +127,22 @@ run_unit_stalled_ps_probe() {
 ( run_unit_stalled_ps_probe ) || unit_fail 'stalled ps in prepare_relaunch interactive-shell probe was not bounded to 10s'
 printf 'ok - stalled ps in prepare_relaunch is killed within 10s\n'
 
+# Bare '-' argument must be treated as ambiguous rather than skipped.
+(
+  # shellcheck disable=SC2329 # Invoked indirectly by fm_backend_tmux_interactive_shell.
+  ps() {
+    case "$*" in
+      '-p 130 -o comm=') printf 'sh\n' ;;
+      '-ww -p 130 -o args=') printf 'sh - -i\n' ;;
+      *) return 1 ;;
+    esac
+  }
+  fm_backend_tmux_interactive_shell 130
+  [ "$?" -eq 2 ]
+) || unit_fail 'bare dash shell argument was not treated as ambiguous'
+printf 'ok - bare dash shell argument is refused as ambiguous\n'
+
 command -v tmux >/dev/null 2>&1 || { echo 'skip: tmux unavailable'; exit 0; }
-command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh unavailable'; exit 0; }
 REAL_TMUX=$(command -v tmux)
 SOCKET="fm-relaunch-input-$$"
 cat > "$TMP/tmux" <<SH
@@ -138,15 +152,10 @@ SH
 chmod +x "$TMP/tmux"
 PATH="$TMP:$PATH"
 export PATH
-mkdir "$TMP/zdot" || exit 1
-: > "$TMP/zdot/.zshrc"
-ZDOTDIR="$TMP/zdot" SHELL=$(command -v zsh) "$REAL_TMUX" -L "$SOCKET" -f /dev/null new-session -d -s repro -x 180 -y 40 || exit 1
-TARGET=repro:0
-PANE_PID=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$TARGET" '#{pane_pid}')
 
 fail() {
   printf 'not ok - %s\n' "$1" >&2
-  "$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0 >&2 || true
+  [ -z "${TARGET:-}" ] || "$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0 >&2 || true
   exit 1
 }
 wait_for() {
@@ -178,6 +187,85 @@ wait_child() {
   done
   return 1
 }
+
+# Real-tmux Bash regressions: run even when zsh is unavailable.
+"$REAL_TMUX" -L "$SOCKET" -f /dev/null new-session -d -s bashrepro -x 120 -y 24 '/bin/bash --norc --noprofile --posix -i' || exit 1
+TARGET=bashrepro:0
+BASH_REPRO_PID=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$TARGET" '#{pane_pid}')
+wait_for '$' || fail 'bash fixture prompt did not appear'
+
+# 1. Interactive bash prepare must succeed past cursor_y >= 2 (interrupted probe stays on cursor_y - 1).
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'stale-bash-input'
+fm_backend_tmux_prepare_relaunch "$TARGET" || fail 'prepare failed on interactive bash pane'
+fm_backend_tmux_send_text_line "$TARGET" "printf 'result:%s\\n' bash-prepare-ok" || fail 'bash replacement could not be sent'
+wait_for 'result:bash-prepare-ok' || fail 'bash replacement did not execute'
+printf 'ok - real-tmux bash prepare clears stale input and passes post-SIGINT check\n'
+
+# 2. wait-only accepts a clean bash prompt even when prior output contains '% '.
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'echo "progress 50% done"'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+wait_for 'progress 50% done' || fail 'bash echo output did not appear'
+sleep 0.2
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only falsely refused clean bash prompt after prior % output'
+printf 'ok - wait-only accepts clean bash prompt after prior percent output\n'
+
+# 3. wait-only refuses stale input ending with a prompt delimiter without typing.
+for stale_delim in 'rm -rf /tmp/oops $ ' 'rm -rf /tmp/oops % ' 'echo hi # '; do
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "$stale_delim"
+  sleep 0.1
+  BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+  if fm_backend_tmux_prepare_relaunch "$TARGET" wait-only > "$TMP/bash-waitonly.out" 2>&1; then
+    fail "wait-only accepted stale input ending in delimiter: $stale_delim"
+  fi
+  AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+  [ "$BEFORE" = "$AFTER" ] || fail "wait-only typed into pane while refusing: $stale_delim"
+  kill -INT "$BASH_REPRO_PID" || fail 'could not interrupt bash fixture'
+  sleep 0.2
+done
+printf 'ok - wait-only refuses stale input ending in prompt delimiters without typing\n'
+
+# 4. wait-only refuses when a Terminated notice is visible above a clean prompt.
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "env -u CURSOR_AGENT /bin/sh -c 'sleep 60'"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+BASH_TERM_CHILD=$(wait_child "$BASH_REPRO_PID") || fail 'bash terminated-notice child did not start'
+kill -TERM "$BASH_TERM_CHILD" 2>/dev/null || fail 'could not stop bash terminated-notice child'
+wait_for 'Terminated' || fail 'bash fixture did not show Terminated notice'
+sleep 0.2
+BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+if fm_backend_tmux_prepare_relaunch "$TARGET" wait-only > "$TMP/bash-waitonly-term.out" 2>&1; then
+  fail 'wait-only accepted pane with visible Terminated notice'
+fi
+AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+[ "$BEFORE" = "$AFTER" ] || fail 'wait-only typed into pane while refusing Terminated notice'
+printf 'ok - wait-only refuses visible Terminated notice without typing\n'
+
+# 5. prepare succeeds when cursor is at the bottom row (scrolled pane).
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'seq -f "line-%g" 1 30'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+wait_for 'line-30' || fail 'scroll lines did not appear'
+sleep 0.2
+fm_backend_tmux_prepare_relaunch "$TARGET" || fail 'prepare failed at bottom row of scrolled bash pane'
+printf 'ok - prepare succeeds at bottom row of scrolled bash pane\n'
+
+# 6. prepare refuses when shell ignores SIGINT (trap '' INT).
+"$REAL_TMUX" -L "$SOCKET" new-window -d -t bashrepro: -n trapint '/bin/bash --norc --noprofile -i' || fail 'trapint window did not start'
+TARGET=bashrepro:trapint
+wait_for '$' || fail 'trapint prompt did not appear'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "trap '' INT"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+sleep 0.2
+if fm_backend_tmux_prepare_relaunch "$TARGET" > "$TMP/bash-trapint.out" 2>&1; then
+  fail 'prepare accepted bash pane ignoring SIGINT'
+fi
+grep -q 'did not discard relaunch input after SIGINT' "$TMP/bash-trapint.out" || fail 'ignored SIGINT refusal lacked expected diagnostic'
+printf 'ok - prepare refuses bash pane that ignores SIGINT\n'
+
+command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh unavailable'; exit 0; }
+mkdir "$TMP/zdot" || exit 1
+: > "$TMP/zdot/.zshrc"
+ZDOTDIR="$TMP/zdot" SHELL=$(command -v zsh) "$REAL_TMUX" -L "$SOCKET" -f /dev/null new-session -d -s repro -x 180 -y 40 || exit 1
+TARGET=repro:0
+PANE_PID=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$TARGET" '#{pane_pid}')
 
 # SIGTERM on the pane's foreground agent produces zsh's notice.
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "env -u CURSOR_AGENT /bin/sh -c 'sleep 60'"

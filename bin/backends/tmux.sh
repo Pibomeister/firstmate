@@ -289,6 +289,7 @@ fm_backend_tmux_interactive_shell() {  # <pid> [deadline]
       --norc|--no-rcs|--noprofile|--login|--posix) ;;
       --command|--command=*) return 1 ;;
       --*) return 2 ;;
+      -) return 2 ;;
       -*)
         case "${arg#-}" in
           *c*) return 1 ;;
@@ -306,7 +307,7 @@ fm_backend_tmux_interactive_shell() {  # <pid> [deadline]
 # relaunch types into it. The pane pid can be a shell wrapper, so find its
 # shell descendant and compare process groups rather than executable names.
 fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
-  local target=$1 mode=${2:-prepare} pane_pid shell_pid candidates next child depth deadline probe probe_id visible cursor_y current_line input_start clean_x clean_y current_x shell_state after_y leftover
+  local target=$1 mode=${2:-prepare} pane_pid shell_pid candidates next child depth deadline probe probe_id visible cursor_y current_line input_start clean_x clean_y current_x shell_state after_y leftover before_y before_snap after_snap delim prefix best_prefix best_delim
   case "$mode" in prepare|wait-only|no-wait) ;; *) return 1 ;; esac
   deadline=$((SECONDS + 10))
   pane_pid=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_pid}') || return 1
@@ -323,6 +324,10 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
   if [ -z "$shell_pid" ]; then
     [ "$SECONDS" -lt "$deadline" ] || return 1
     candidates=$(fm_backend_tmux_run "$deadline" pgrep -P "$pane_pid" || true)
+    while [ -z "$candidates" ] && [ "$mode" != no-wait ] && [ "$SECONDS" -lt "$deadline" ]; do
+      sleep 0.1
+      candidates=$(fm_backend_tmux_run "$deadline" pgrep -P "$pane_pid" || true)
+    done
     for ((depth = 0; depth < 4; depth++)); do
       [ "$SECONDS" -lt "$deadline" ] || return 1
       [ -z "$shell_pid" ] || break
@@ -352,33 +357,42 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
       if fm_backend_tmux_shell_is_foreground "$pane_pid" "$shell_pid" "$deadline"; then
         [ "$SECONDS" -lt "$deadline" ] || return 1
         if [ "$mode" = wait-only ]; then
-          # wait-only must not type. Leftover editor text is a refusal so a
-          # later launch cannot append to it and a later refusal cannot have
-          # sent keys.
+          # wait-only must not type. Leftover editor text or a visible
+          # termination notice is a refusal so a later launch cannot append to
+          # it and a later refusal cannot have sent keys.
           cursor_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
           case "$cursor_y" in ''|*[!0-9]*) return 1 ;; esac
-          input_start=$cursor_y
-          [ "$cursor_y" -ge 2 ] && input_start=$((cursor_y - 2))
-          current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$input_start" -E "$cursor_y") || return 1
+          current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$cursor_y" -E "$cursor_y") || return 1
           current_line=${current_line//$'\n'/}
-          leftover=$current_line
-          case "$current_line" in
-            *'%# '*) leftover=${current_line##*%# } ;;
-            *'% '*) leftover=${current_line##*% } ;;
-            *'$ '*) leftover=${current_line##*'$ '} ;;
-            *'# '*) leftover=${current_line##*'# '} ;;
-            *'> '*) leftover=${current_line##*'> '} ;;
-            *)
-              echo "error: tmux pane $target still has typed input" >&2
-              return 1
-              ;;
-          esac
+          best_delim=
+          best_prefix=
+          for delim in '%# ' '% ' '$ ' '# ' '> '; do
+            case "$current_line" in
+              *"$delim"*)
+                prefix=${current_line%%"$delim"*}
+                if [ -z "$best_delim" ] || [ "${#prefix}" -lt "${#best_prefix}" ]; then
+                  best_prefix=$prefix
+                  best_delim=$delim
+                fi
+                ;;
+            esac
+          done
+          if [ -z "$best_delim" ]; then
+            echo "error: tmux pane $target still has typed input" >&2
+            return 1
+          fi
+          leftover=${current_line#*"$best_delim"}
           case "$leftover" in
             *[![:space:]]*)
               echo "error: tmux pane $target still has typed input" >&2
               return 1
               ;;
           esac
+          visible=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target") || return 1
+          visible=${visible//$'\n'/}
+          case "$visible" in *'zsh: terminated'*|*'Terminated'*) echo "error: tmux pane $target still shows a termination notice" >&2; return 1 ;; esac
+          fm_backend_tmux_shell_is_foreground "$pane_pid" "$shell_pid" "$deadline" || return 1
+          [ "$SECONDS" -lt "$deadline" ] || return 1
           return 0
         fi
         # Signal the shell directly before any line-editor key is sent. A
@@ -394,20 +408,34 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
         case "$visible" in *"$probe"*) ;; *) echo "error: tmux pane $target did not echo relaunch signal probe" >&2; return 1 ;; esac
         cursor_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
         case "$cursor_y" in ''|*[!0-9]*) return 1 ;; esac
-        input_start=$cursor_y
-        [ "$cursor_y" -ge 2 ] && input_start=$((cursor_y - 2))
+        input_start=$((cursor_y - 2))
+        [ "$input_start" -ge 0 ] || input_start=0
         current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$input_start" -E "$cursor_y") || return 1
         current_line=${current_line//$'\n'/}
         case "$current_line" in *"$probe_id"*) ;; *) echo "error: tmux pane $target did not show relaunch signal probe on its input line" >&2; return 1 ;; esac
+        before_y=$cursor_y
+        before_snap=$current_line
         kill -INT "$shell_pid" || return 1
         fm_backend_tmux_wait_for_foreground "$pane_pid" "$shell_pid" "$deadline" || return 1
-        cursor_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
-        case "$cursor_y" in ''|*[!0-9]*) return 1 ;; esac
-        input_start=$cursor_y
-        [ "$cursor_y" -ge 2 ] && input_start=$((cursor_y - 2))
-        current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$input_start" -E "$cursor_y") || return 1
-        current_line=${current_line//$'\n'/}
-        case "$current_line" in *"$probe_id"*) echo "error: tmux pane $target did not discard relaunch input after SIGINT" >&2; return 1 ;; esac
+        after_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
+        case "$after_y" in ''|*[!0-9]*) return 1 ;; esac
+        if [ "$after_y" -gt "$before_y" ]; then
+          current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$((before_y + 1))" -E "$after_y") || return 1
+          current_line=${current_line//$'\n'/}
+          case "$current_line" in *"$probe_id"*) echo "error: tmux pane $target did not discard relaunch input after SIGINT" >&2; return 1 ;; esac
+        else
+          current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$after_y" -E "$after_y") || return 1
+          current_line=${current_line//$'\n'/}
+          case "$current_line" in *"$probe_id"*) echo "error: tmux pane $target did not discard relaunch input after SIGINT" >&2; return 1 ;; esac
+          input_start=$((after_y - 2))
+          [ "$input_start" -ge 0 ] || input_start=0
+          after_snap=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$input_start" -E "$after_y") || return 1
+          after_snap=${after_snap//$'\n'/}
+          if [ "$after_snap" = "$before_snap" ]; then
+            echo "error: tmux pane $target did not discard relaunch input after SIGINT" >&2
+            return 1
+          fi
+        fi
         fm_backend_tmux_wait_for_foreground "$pane_pid" "$shell_pid" "$deadline" || return 1
         fm_backend_tmux_run "$deadline" tmux send-keys -t "$target" C-e C-u C-l || return 1
         sleep 0.1
@@ -439,6 +467,7 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
         visible=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target") || return 1
         visible=${visible//$'\n'/}
         case "$visible" in *'zsh: terminated'*|*'Terminated'*) echo "error: tmux pane $target still shows a termination notice" >&2; return 1 ;; esac
+        fm_backend_tmux_shell_is_foreground "$pane_pid" "$shell_pid" "$deadline" || return 1
         [ "$SECONDS" -lt "$deadline" ] || return 1
         return 0
       fi
