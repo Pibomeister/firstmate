@@ -4216,6 +4216,44 @@ test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
   assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
     "unbound-no-round: H2 refusal did not reject symlinked H1/round ($(cat "$CASE/stderr"))"
   assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer with symlinked H1/round"
+
+  # Inconsistent round/previous pairs (round=2 with previous=none, or round=1
+  # with a stray prior.md) must also fail closed.
+  rm "$h1_store/round"
+  printf 'round=2\nprevious=none\n' > "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with inconsistent round=2 previous=none"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject inconsistent round=2 previous=none ($(cat "$CASE/stderr"))"
+  printf 'round=1\nprevious=none\n' > "$h1_store/round"
+  printf 'F1 | open | none | feature.txt:1 | stray\n' > "$h1_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with round=1 and stray prior.md"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject stray prior.md on round=1 ($(cat "$CASE/stderr"))"
+
+  # An unreadable (chmod 000) round-bearing receipt with missing H1/round must
+  # not be misclassified as a legacy pre-rounds head: both H2 and rerun at H1
+  # must fail closed.
+  rm -f "$h1_store/round" "$h1_store/prior.md"
+  cp "$h0_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.receipt"
+  chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after unreadable receipt and missing H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject unreadable receipt without round ($(cat "$CASE/stderr"))"
+  assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer after unreadable receipt"
+  local saved_h2=$HEAD_SHA
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with unreadable receipt and missing round"
+  assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over unreadable receipt"
   pass "a new round whose previous head holds an unbound review without valid round records fails closed"
 }
 
@@ -4328,6 +4366,25 @@ test_unbound_review_with_missing_round_refuses_rerun_and_clean_head_still_update
   assert_grep "previous=$h2" "$h1_store/round" "clean-rerun-updates: clean rerun at H1 did not update previous to H2"
   assert_match "^F1 | open | " "$h1_store/prior.md" "clean-rerun-updates: H1/prior.md missing F1"
   assert_match "^F2 | open | " "$h1_store/prior.md" "clean-rerun-updates: H1/prior.md missing F2"
+
+  # 3. On a clean head (no receipt, no unbound review), a symlink-to-directory
+  # at prior.md or round must fail closed without writing into the target dir.
+  next_head 'symlink target head'
+  local sym_store sym_target
+  sym_store=$(store_dir)
+  sym_target="$CASE/outside-target"
+  mkdir -p "$sym_store" "$sym_target"
+  ln -s "$sym_target" "$sym_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "clean-rerun-updates: symlink-to-dir prior.md must fail closed"
+  assert_absent "$sym_target/prior.new" "clean-rerun-updates: mv wrote prior.new into symlink target directory"
+  rm "$sym_store/prior.md"
+  ln -s "$sym_target" "$sym_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "clean-rerun-updates: symlink-to-dir round must fail closed"
+  assert_absent "$sym_target/round.new" "clean-rerun-updates: mv wrote round.new into symlink target directory"
   pass "damaged unbound-review reruns fail closed while clean heads with no review still update round records"
 }
 
