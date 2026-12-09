@@ -4109,6 +4109,7 @@ test_a_rerun_with_an_unbound_review_keeps_its_round_and_prior_findings() {
   cp "$h1_store/prior.md" "$CASE/h1.prior.orig"
   round_id=$(test_file_id "$h1_store/round")
   prior_id=$(test_file_id "$h1_store/prior.md")
+  [ -n "$round_id" ] && [ -n "$prior_id" ] || fail "unbound-rerun: stat failed to read file ids"
 
   # Rerun at H1 while agy fails: H1 keeps the exact round and prior.md files
   # in place rather than deleting and rewriting them.
@@ -4181,6 +4182,8 @@ test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
   h1_store=$(store_dir)
   pr=$(dirname "$h1_store")
   cp "$h1_store/round" "$CASE/h1.round.saved"
+  cp "$h1_store/prior.md" "$CASE/h1.prior.saved"
+  cp "$h1_store/$CLAUDE_SEAT.review.md" "$CASE/h1.review.saved"
   rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$AGY_SEAT".* "$h1_store/round" "$h1_store/prior.md"
   awk -F'\t' -v h="$h1" '$2 != h' "$pr/ids" > "$pr/ids.tmp" && mv "$pr/ids.tmp" "$pr/ids"
 
@@ -4254,6 +4257,70 @@ test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
   HEAD_SHA=$saved_h2
   expect_code 2 "$rc" "unbound-no-round: rerun at H1 with unreadable receipt and missing round"
   assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over unreadable receipt"
+
+  # A chmod 000 receipt even WITH intact H1/round and H1/prior.md must still fail H2 closed.
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
+  expect_code 2 "$rc" "unbound-no-round: H2 with unreadable receipt and intact H1/round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not fail closed on unreadable receipt with intact round ($(cat "$CASE/stderr"))"
+
+  # A symlinked receipt (with and without H1/round) must fail H2 closed rather
+  # than silently skipping H1.
+  rm "$h1_store/$CLAUDE_SEAT.receipt"
+  ln -s "$h0_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 receipt and intact round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked receipt ($(cat "$CASE/stderr"))"
+  rm "$h1_store/round" "$h1_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 receipt and missing round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked receipt and missing round ($(cat "$CASE/stderr"))"
+
+  # A symlinked unbound review.md must fail both H2 and a rerun at H1 closed.
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.review.md"
+  ln -s "$CASE/h1.review.saved" "$h1_store/$CLAUDE_SEAT.review.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 review.md"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked review.md ($(cat "$CASE/stderr"))"
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with symlinked review.md and missing round"
+  assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over symlinked review.md"
+
+  # A chmod 000 or symlinked previous head store directory must fail H2 closed.
+  rm "$h1_store/$CLAUDE_SEAT.review.md"
+  cp "$CASE/h1.review.saved" "$h1_store/$CLAUDE_SEAT.review.md"
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  chmod 000 "$h1_store"
+  rc=0
+  run_at_head || rc=$?
+  chmod 0755 "$h1_store"
+  expect_code 2 "$rc" "unbound-no-round: H2 with unreadable H1 store directory"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped unreadable H1 store directory ($(cat "$CASE/stderr"))"
+  mv "$h1_store" "$CASE/h1-store-moved"
+  ln -s "$CASE/h1-store-moved" "$h1_store"
+  rc=0
+  run_at_head || rc=$?
+  rm "$h1_store"
+  mv "$CASE/h1-store-moved" "$h1_store"
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 store directory"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped symlinked H1 store directory ($(cat "$CASE/stderr"))"
   pass "a new round whose previous head holds an unbound review without valid round records fails closed"
 }
 
