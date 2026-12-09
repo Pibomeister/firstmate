@@ -1,0 +1,4 @@
+1..43
+ok - second mate: a relaunch ends the pass for its old endpoint
+ok - second mate: a zero-exit relaunch is done only after a verified pickup, and caps hold
+ok - second mate: a relaunch is done once its session start runs under a new live lock

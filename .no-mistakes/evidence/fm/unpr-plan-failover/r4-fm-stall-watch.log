@@ -1,0 +1,36 @@
+1..33
+ok - stall watcher classifies complete failover protocol lines before shortening detail
+ok - screen: tokens, keys, URL credentials, private keys, and user paths are redacted; leftovers withheld
+ok - deterministic pass: rule refusals, dialogs, and no open work never reach a model
+ok - rendered activity: a busy footer reaches the classifier instead of a rule
+ok - decisions: auth and crashed escalate, model refusals fail over, nudges expire, every failover exit maps, skipped targets are recorded
+ok - model judge: Jev alone handles answers, failures, floor, and secret key delivery
+ok - unavailable Jev: repeated ambiguity remains unknown without action
+ok - unavailable Jev: source failures keep distinct result notes
+ok - Jev transport: only HTTPS or loopback HTTP receives a screen
+ok - captain endpoint: stale owner is not captured, checked, or nudged
+ok - captain: a terminal API error reaches recovery without open work
+ok - worker turnover: stale failover and nudge are suppressed
+ok - runtime turnover: prior nudge and acted state do not carry over
+ok - captain turnover: an old verdict sends no nudge
+ok - captain: overdue probe failure reaches the classifier
+ok - fingerprint: error status changes count as progress, timer counters do not
+ok - redaction boundary: Jev receives no planted secret or private path
+ok - guard: only an unchanged screen, HEAD, and status reach the judge; busy is working
+ok - actions: failover, nudge then failover, escalation, rule refusals left alone, once per screen
+ok - actions: a failover onto a session waiting on a launch prompt reports the prompt
+ok - actions: a failover onto an unmoved launch screen asks for a check, not an answer
+ok - target lock: direct and tick checks cannot act concurrently
+ok - captain: idle and owing nothing is healthy; owed work comes from overdue goals or old wakes; nudge then one escalation, never a stalled failover
+ok - declared status: the verb stays local and status prose is not sent
+ok - nudge: a commit or status line ends it; a screen change alone does not
+ok - status content: equal-length changes reset the nudge
+ok - refusal rows: left to the watcher unless the Claude hook recorded an ordinary stop, which makes them history
+ok - tick: opt-in, interval, single-flight, config validation, and one report per invalid file
+ok - successful checks: direct and tick EXIT handlers release their locks
+ok - tick lock: concurrent stale reclaim is single-flight
+ok - tick lock: an unpublished fresh owner is not stolen
+ok - timing configuration: check and tick reject nonnumeric values
+ok - watcher: starts the tick detached at most once a minute while opted in and delivers each report once
+FM_TEST_COMPLETE
+fm-stall-watch rc=0 secs=451 ok=33

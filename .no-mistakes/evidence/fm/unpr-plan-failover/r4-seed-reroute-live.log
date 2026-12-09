@@ -1,0 +1,19 @@
+## Seed a disposable second-mate home with fm-home-seed (HEAD d6f10851)
+seed rc=0
+total 16
+drwxr-xr-x@  5 eduardopicazo  staff   160 Dec  9 00:22 .
+drwxr-xr-x@ 39 eduardopicazo  staff  1248 Dec  9 00:22 ..
+drwxr-xr-x@  3 eduardopicazo  staff    96 Dec  9 00:22 mods
+-rw-r--r--@  1 eduardopicazo  staff  4890 Dec  9 00:22 settings.json
+lrwxr-xr-x@  1 eduardopicazo  staff    17 Dec  9 00:22 skills -> ../.agents/skills
+## HEAD d6f10851: fm-quota-reroute.sh claude-tooling on the unchanged seeded home
+rc=1 (1 = no Claude-specific signal)
+## Before fix (fa46f1e2 manifest, same seeded home)
+worktree .agents/skills/bootstrap-diagnostics/SKILL.md
+rc=0
+## Adversarial: user hook beside the seed material (HEAD)
+worktree .claude/hooks/hooks.json
+rc=0 (0 = signal present)
+## Adversarial: edit the seeded settings.json (HEAD)
+worktree .claude/settings.json
+rc=0 (0 = signal present)

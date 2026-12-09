@@ -1,0 +1,8 @@
+1..43
+ok - rapid loop: a fresh burst is nudged without invented input, and its aged tail stays quiet
+ok - primary endpoint: another session's heartbeat is never typed into, and a match restores it
+ok - primary identity: an absent lock id never authenticates a heartbeat, and a recorded match restores delivery
+ok - boundary: a long running turn is not a stall and is never restarted
+ok - restart: lean handoff, new terminal, verified pickup with lock takeover; a loop stops and escalates
+ok - captain record: lock pid, real liveness, terminal, and move time; pickup moves it, a pane never proves it
+ok - captain record: a heartbeat written outside the lock owner, as by a detached away daemon, never proves a terminal

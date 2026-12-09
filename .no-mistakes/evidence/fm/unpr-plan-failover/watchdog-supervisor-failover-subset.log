@@ -1,0 +1,10 @@
+1..7
+ok - supervisor failover: off without its key, and dry-run records one row and starts nothing
+ok - supervisor failover: a limit-stopped primary is handed to the failover script once per window, with what the watchdog observed
+ok - supervisor failover: no supported path and a failed start are each recorded once and not repeated
+ok - supervisor failover: a footer quoted in conversation and a do-not-touch endpoint start nothing
+ok - supervisor failover: a limit-stopped second mate is relaunched through its parent home, once per window, bound to the observed generation
+ok - supervisor failover: a primary on the 2.1.323 limit picker is handed to the failover script, and the picker gets no key
+ok - supervisor failover: the handoff accepts the watchdog only from this code root, with its flag, for the live owner it observed
+FM_TEST_COMPLETE
+rc=0

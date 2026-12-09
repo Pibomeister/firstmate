@@ -1,0 +1,13 @@
+1..43
+ok - council: validation covers every metadata block before the record body
+ok - council: portable paths preserve distinct identities on case-folding filesystems
+ok - council: only supported well-formed metadata fields authenticate a record
+ok - council: size validation precedes replay and preserves valid recorded outcomes
+ok - council: seats use the same required field separator as other metadata
+ok - automatic decisions: context size is checked before either recorded-outcome lookup
+ok - council command: a home whose decision path is a dry run gets no council
+ok - council: one convening of a decision at a time; a dead owner's lock is cleared
+ok - council: a no-mistakes awaiting_approval step reaches the council despite a merge word; a human-only category stays held
+ok - council: a known unreachable timing flake is put to the seats as a default approve, labeled not clean
+ok - native pointers resolve authenticated gate evidence for demand, file and automatic council paths
+ok - native pointer authentication failures and PR-caused failures stay held

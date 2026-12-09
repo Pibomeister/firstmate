@@ -1,0 +1,5 @@
+1..2
+ok - worker relaunch: an auto-wait footer, an empty screen, a changing spinner, and a usage-limit picker are relaunched not switched; a session that reaches its composer is switched
+ok - watcher classifies complete failover protocol lines before shortening detail
+FM_TEST_COMPLETE
+rc=0

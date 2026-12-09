@@ -1,0 +1,15 @@
+ok - tmux resume discovers %32 and preserves explicit metadata precedence
+ok - tmux resume discovers old_endpoint and preserves explicit metadata precedence
+ok - orca resume discovers term_new and preserves explicit metadata precedence
+ok - orca resume discovers term_explicit and preserves explicit metadata precedence
+HANDOFF v1 ts=1796793172 event=handoff_started nonce=6e93160b3fb2b8e5159b4149c337b3fd attempt=1 pid=77238 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1796793172 event=handoff_failed nonce=6e93160b3fb2b8e5159b4149c337b3fd attempt=1 pid=77238 handle=none reason=interrupted
+ok - DRILL interrupt: one failure on stdout and log, predecessor lock retained
+HANDOFF v1 ts=1796793177 event=handoff_started nonce=77ff6c86cc7e6e4ae32d522379f888c5 attempt=1 pid=87893 handle=none reason=awaiting_ack
+HANDOFF v1 ts=1796793177 event=handoff_failed nonce=77ff6c86cc7e6e4ae32d522379f888c5 attempt=1 pid=87893 handle=none reason=error
+ok - DRILL error-exit: one failure on stdout and log, predecessor lock retained
+ok - a handoff that omits an open captain order is refused before any claim, record, or launch
+ok - a failed planned fresh start releases its Stop gate and falls back to auto-compaction
+ok - a launch interrupted before any attempt still records its failure for the surviving session
+ok - a launch interrupted while removing the earlier failure record still records its failure
+not ok - bug_a timeout drill must attempt both launches

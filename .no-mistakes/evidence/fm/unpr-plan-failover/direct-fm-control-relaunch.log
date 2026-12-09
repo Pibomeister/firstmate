@@ -1,0 +1,15 @@
+ok - fm-spawn --relaunch: tracked opencode wiring is retired as on main
+ok - fm-control removes the dialog file after exit and after relaunch
+ok - fm-control exit removes the dialog file before it releases the control lock
+ok - fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree
+ok - pooled relaunches preserve legacy compatibility and require custody for either AGY harness
+ok - AGY relaunch checks Treehouse capabilities before stopping or replacing a worker
+ok - fm-control relaunch: pending composer text refuses before the exit command is typed
+ok - fm-control relaunch: pending teardown refuses before stopping the agent
+ok - fm-control relaunch: an untrusted usage-limit endpoint is not killed
+ok - fm-control relaunch: pane-text usage-limit refuses without kill or Enter
+ok - fm-control relaunch: a Grok weekly-limit composer is closed without typing Enter
+ok - fm-control relaunch: a Grok weekly-limit composer is closed without typing Enter
+not ok - a Grok weekly-limit relaunch should close the endpoint and start the replacement
+error: the replacement agent for rl96 could not be launched on codex: error: task rl96's recorded endpoint fmses:fm-rl96 reads 'missing', but the working-directory scan of the task's copy could not finish. An endpoint that cannot be proven absent may still hold a live agent on this task's worktree; refusing rather than launching a second agent into it 
+error: rl96's agent was stopped but the replacement did not launch; no agent is running, and its work plus the recorded progress note are preserved at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-control-relaunch.AMEmCC/grok-limit-relaunch-14423/wt: expected exit 0, got 1

@@ -1,0 +1,13 @@
+1..43
+ok - supervisor failover: a footer quoted in conversation and a do-not-touch endpoint start nothing
+ok - supervisor failover: a limit-stopped second mate is relaunched through its parent home, once per window, bound to the observed generation
+ok - supervisor failover: a primary on the 2.1.323 limit picker is handed to the failover script, and the picker gets no key
+ok - supervisor failover: the handoff accepts the watchdog only from this code root, with its flag, for the live owner it observed
+ok - usage-limit auto-wait: an ordinary idle primary is not paged
+ok - human-only step: sign-in, OTP, code, captcha, and approval prompts are detected, and conversation, dialogs, and status lines about them are not
+ok - permission prompt: a Codex approval naming an OTP command on a worker is a hard stop, not a human-only step
+ok - human-only step: replacing a tool approval resolves its permission blocker without typing into the worker
+ok - human-only step: a wrapped composer draft that mentions a sign-in is unsent input, not a step
+ok - human-only step: escalated once after ten minutes by day, never typed into, restarted, or nudged
+ok - human-only step: overnight, the status names a dry run or a failed write, never a record that was not written
+ok - human-only step: a daytime dry run names the page it would send and sends none
