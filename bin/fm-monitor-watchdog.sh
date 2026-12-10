@@ -32,9 +32,12 @@
 # deferred exhaustion and retry bound without re-arming, retries cleared at
 # most once per 60 seconds, and emits the new budget-exhausted page and marker
 # once cleared succeeds (unless a healthy watcher, window expiry, or removing
-# both budget and escalated files cancels it first). Invalid, symlink,
-# directory, corrupt, or mismatched exhaust-pending state fails closed and
-# idles without arming or paging. A corrupt budget file is
+# both budget and escalated files cancels it first). If the guard stops after
+# removing the old marker and before clearing exhaust-pending, relaunch still
+# completes closure and emits the pending page without re-arming. Invalid,
+# symlink, directory, corrupt, or mismatched exhaust-pending state fails closed
+# and idles without arming or paging until healthy recovery, window expiry (for
+# non-directory files), or manual removal. A corrupt budget file is
 # exhausted with reason=corrupt unless a healthy watcher is already present, in
 # which case the file is dropped with no page. A new marker or persist hold
 # makes a leftover marker idle the guard again. While idling on a marker the
@@ -279,6 +282,7 @@ budget_note() {
 }
 
 budget_idle_note() {
+  local hint=${1:-'remove state/.monitor-watchdog-escalated and state/.monitor-watchdog-budget to clear'}
   local now start=0 at until_at
   now=$(fm_now) || now=0
   now=$(budget_uint "$now") || now=0
@@ -292,7 +296,7 @@ budget_idle_note() {
     start=$now
   fi
   until_at=$((start + BUDGET_WINDOW_SECS))
-  budget_note "watchdog: restart budget exhausted; idling until $until_at; remove state/.monitor-watchdog-escalated and state/.monitor-watchdog-budget to clear" rate
+  budget_note "watchdog: restart budget exhausted; idling until $until_at; $hint" rate
 }
 
 budget_delay_secs() {
@@ -360,7 +364,7 @@ budget_close_pending() {
     BUDGET_CLEAR_RETRY_AT=$now
     BUDGET_CLEAR_PENDING=1
     if [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ]; then
-      if [ -n "$BUDGET_RECOVERED" ] || { [ -f "$CLEAR_PENDING" ] && [ ! -L "$CLEAR_PENDING" ]; }; then
+      if [ -n "$BUDGET_RECOVERED" ] || budget_read_clear_pending >/dev/null 2>&1; then
         budget_write_clear_pending "$now" || true
       fi
     fi
@@ -549,6 +553,28 @@ budget_sync_clear_pending() {
   budget_load_clear_pending || true
 }
 
+budget_valid_marker_token() {
+  local token=$1 a='' b='' c='' d='' e='' f='' extra='' part
+  if [ "$token" = none ]; then
+    return 0
+  fi
+  case "$token" in
+    :*|*:) return 1 ;;
+  esac
+  IFS=: read -r a b c d e f extra <<EOF
+$token
+EOF
+  [ -z "$extra" ] || return 1
+  for part in "$a" "$b" "$c" "$d" "$e" "$f"; do
+    case "$part" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#part}" -le 20 ] || return 1
+  done
+}
+
+# Threat model: $STATE is single-owner 0700 (umask 077), so pre-check -L/-d
+# guards plus post-rename -f/!-L checks suffice without GNU-only mv -T.
 budget_write_exhaust_pending() {
   local reason=$1 retry_at=$2 marker=none tmp
   case "$reason" in
@@ -625,16 +651,14 @@ EOF
     exhausted|corrupt) ;;
     *) return 1 ;;
   esac
-  case "$marker" in
-    ''|*[[:space:]]*) return 1 ;;
-  esac
+  budget_valid_marker_token "$marker" || return 1
   retry_at=$(budget_uint "$retry_at") || return 1
   [ "$retry_at" -gt 0 ] || return 1
   printf '%s:%s:%s\n' "$reason" "$retry_at" "$marker"
 }
 
 budget_read_exhaust_pending() {
-  local want=none parsed reason retry_at marker
+  local want='' parsed reason retry_at marker
   if [ -L "$ESCALATED" ] || [ -d "$ESCALATED" ]; then
     return 1
   fi
@@ -647,7 +671,9 @@ budget_read_exhaust_pending() {
   IFS=: read -r reason retry_at marker <<EOF
 $parsed
 EOF
-  [ "$marker" = "$want" ] || return 1
+  if [ -n "$want" ]; then
+    [ "$marker" = "$want" ] || return 1
+  fi
   printf '%s:%s\n' "$reason" "$retry_at"
 }
 
@@ -670,7 +696,9 @@ budget_sync_exhaust_pending() {
   fi
   if [ ! -e "$BUDGET" ] && [ ! -L "$BUDGET" ] \
     && [ ! -e "$ESCALATED" ] && [ ! -L "$ESCALATED" ]; then
-    budget_parse_exhaust_pending >/dev/null || return 1
+    if [ -d "$EXHAUST_PENDING" ]; then
+      return 1
+    fi
     budget_clear_exhaust_pending
     budget_clear_clear_pending
     return 0
@@ -837,13 +865,23 @@ budget_exhaust() {
     need_clear=1
   fi
   if [ -n "$need_clear" ]; then
+    if [ "$BUDGET_CLEAR_RETRY_AT" -gt 0 ]; then
+      if ! budget_persist_exhaust_pending "$reason" "$BUDGET_CLEAR_RETRY_AT"; then
+        BUDGET_EXHAUST_PENDING=
+        budget_clear_corrupt_pending
+        budget_hold 'watchdog: cannot persist restart-budget marker'
+        return 1
+      fi
+    fi
     if ! budget_close_pending; then
       BUDGET_EXHAUST_PENDING=$reason
       if ! budget_persist_exhaust_pending "$reason" "$BUDGET_CLEAR_RETRY_AT"; then
         BUDGET_EXHAUST_PENDING=
         budget_clear_corrupt_pending
         budget_hold 'watchdog: cannot persist restart-budget marker'
+        return 1
       fi
+      budget_note "watchdog: exhaustion deferred until clearance; next retry at $((BUDGET_CLEAR_RETRY_AT + $(budget_clear_retry_secs)))" rate
       return 1
     fi
     BUDGET_CLIMBED=
@@ -940,10 +978,32 @@ budget_should_arm() {
       fi
       return 0
     fi
-    if [ -f "$ESCALATED" ] || [ -L "$ESCALATED" ]; then
+    if [ ! -d "$EXHAUST_PENDING" ] && [ ! -L "$ESCALATED" ]; then
+      budget_load || rc=$?
+      case "$rc" in
+        1)
+          budget_clear_corrupt_pending
+          budget_hold
+          return 1
+          ;;
+        0)
+          budget_expire_if_needed || return 1
+          if [ ! -e "$EXHAUST_PENDING" ] && [ ! -L "$EXHAUST_PENDING" ]; then
+            return 0
+          fi
+          ;;
+      esac
+    fi
+    if [ -d "$EXHAUST_PENDING" ]; then
+      if [ -f "$ESCALATED" ] || [ -L "$ESCALATED" ]; then
+        budget_idle_note 'remove state/.monitor-watchdog-escalated, state/.monitor-watchdog-budget, and directory state/.monitor-watchdog-exhaust-pending to clear'
+      else
+        budget_note 'watchdog: invalid directory state/.monitor-watchdog-exhaust-pending; idling; remove state/.monitor-watchdog-exhaust-pending to clear' rate
+      fi
+    elif [ -f "$ESCALATED" ] || [ -L "$ESCALATED" ]; then
       budget_idle_note
     else
-      budget_note 'watchdog: invalid exhaust-pending state; idling' rate
+      budget_note 'watchdog: invalid state/.monitor-watchdog-exhaust-pending; idling; remove state/.monitor-watchdog-exhaust-pending and state/.monitor-watchdog-budget to clear' rate
     fi
     return 1
   fi
