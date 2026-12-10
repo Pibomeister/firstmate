@@ -7461,7 +7461,7 @@ test_supervisor_failover_relaunches_a_second_mate_through_its_parent() {
     'replaced scope=secondmate:ghost-mate from=claude:default:pin harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok'
   sleep 0.5
   run_wd_failover 0 || fail "second mate failover pass failed"
-  assert_equals 'argv: secondmate ghost-mate --expect-spawn-gen g7' "$(grep '^argv:' "$parent/failover.log")" "the second mate and the generation this pass observed are named to the failover script: $(cat "$parent/failover.log" 2>&1)"
+  assert_equals 'argv: secondmate ghost-mate --expect-spawn-gen g7 --at-usage-limit' "$(grep '^argv:' "$parent/failover.log")" "the second mate, the generation this pass observed, and its limit are named to the failover script: $(cat "$parent/failover.log" 2>&1)"
   assert_grep "env: home=$parent " "$parent/failover.log" "the parent home owns the relaunch: $(cat "$parent/failover.log")"
   assert_equals 1 "$(failover_rows pending)" "one second mate failover start is recorded: $(ledger | cut -f4-8)"
   assert_equals 1 "$(failover_rows "done")" "the second mate replacement is recorded: $(ledger | cut -f4-8)"
@@ -7477,6 +7477,42 @@ test_supervisor_failover_relaunches_a_second_mate_through_its_parent() {
   assert_equals 2 "$(failover_rows refused)" "a second mate relaunched since it was observed is recorded as held: $(ledger | cut -f4-8)"
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "self-heal"' | wc -l | tr -d ' ')" "a relaunched second mate is not a failure to report: $(ledger | cut -f4-8)"
   pass "supervisor failover: a limit-stopped second mate is relaunched through its parent home, once per window, bound to the observed generation"
+}
+
+# The rate gate counts starts by their pending row, so a start the ledger cannot
+# record would never be counted. Neither the primary nor a second mate starts
+# then. A directory in the ledger's place makes every append fail, as root too.
+test_supervisor_failover_holds_a_start_it_cannot_record() {
+  local parent mate
+  failover_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
+  transcript 100 "Working."
+  failover_seam 0 'replaced scope=primary harness=codex model=gpt-5.5 via=runtime_switch verdict=ok'
+  rm -f "$H/state/watchdog/actions.tsv"
+  mkdir -p "$H/state/watchdog/actions.tsv"
+  run_wd_failover 0 || fail "unrecorded primary failover pass failed"
+  [ ! -e "$H/failover.log" ] || fail "a primary failover started with no pending row: $(cat "$H/failover.log")"
+  assert_grep 'supervisor failover held; its start for the primary could not be recorded in the ledger' "$H/data/watchdog/status.md" \
+    "the held primary start is reported: $(cat "$H/data/watchdog/status.md" 2>&1)"
+  wd_pid_alive_check "$LOCKPID" || fail "the primary was killed when its failover was held"
+
+  make_home $'Captain session\n> ' 'supervisor-failover=on'
+  parent=$H
+  transcript 100 "Working."
+  make_home "$AUTOWAIT_SCREEN"
+  mate=$H
+  transcript 100 "Working."
+  H=$parent
+  printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\nkind=secondmate\nhome=%s\nworktree=%s\nmodel=default\nspawn_gen=g7\n' "$mate" "$mate" > "$parent/state/ghost-mate.meta"
+  failover_seam 0 'replaced scope=secondmate:ghost-mate from=claude:default:pin harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok'
+  rm -f "$parent/state/watchdog/actions.tsv"
+  mkdir -p "$parent/state/watchdog/actions.tsv"
+  sleep 0.5
+  run_wd_failover 0 || fail "unrecorded second mate failover pass failed"
+  [ ! -e "$parent/failover.log" ] || fail "a second mate failover started with no pending row: $(cat "$parent/failover.log")"
+  assert_grep 'supervisor failover held; its start for second mate ghost-mate could not be recorded in the ledger' "$parent/data/watchdog/status.md" \
+    "the held second mate start is reported: $(cat "$parent/data/watchdog/status.md" 2>&1)"
+  pass "supervisor failover: a start whose pending row cannot be written is held, for a primary and a second mate"
 }
 
 test_supervisor_failover_starts_for_a_primary_on_the_limit_picker() {
@@ -10006,6 +10042,7 @@ fm_test_run \
   test_supervisor_failover_reports_no_path_and_a_failure_without_looping \
   test_supervisor_failover_ignores_a_quoted_footer_and_do_not_touch \
   test_supervisor_failover_relaunches_a_second_mate_through_its_parent \
+  test_supervisor_failover_holds_a_start_it_cannot_record \
   test_supervisor_failover_starts_for_a_primary_on_the_limit_picker \
   test_supervisor_failover_handoff_authority_needs_the_watchdog_and_the_observed_owner \
   test_primary_ordinary_idle_is_not_paged \

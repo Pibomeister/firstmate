@@ -47,6 +47,7 @@ printf '%s\n' "$(basename "$0")" "$@" > "$FM_HOME/delegate.argv"
 {
   printf 'expected_gen=%s\n' "${FM_CONTROL_EXPECTED_SPAWN_GEN-unset}"
   printf 'expected_gen_set=%s\n' "${FM_CONTROL_EXPECTED_SPAWN_GEN_SET-unset}"
+  printf 'require_limit=%s\n' "${FM_CONTROL_REQUIRE_USAGE_LIMIT-unset}"
   if [ -n "${FM_HANDOFF_DEADLINE:-}" ]; then printf 'handoff_deadline=%s\n' "$FM_HANDOFF_DEADLINE"; else printf 'handoff_deadline=unset\n'; fi
 } > "$FM_HOME/delegate.env"
 exit "${FM_TEST_DELEGATE_RC:-0}"
@@ -317,6 +318,9 @@ assert_contains "$OUT" 'candidate harness=claude model=opus account=pin skip=sec
 assert_contains "$OUT" 'replaced scope=secondmate:mate-a from=claude:opus:pin harness=codex model=gpt-5.5' 'the secondmate replacement is reported'
 delegate_is 'secondmate' fm-control.sh mate-a relaunch --harness codex --provider-failover --model gpt-5.5 \
   --note 'Supervisor failover: claude pool ran out (claude_pool_exhausted); relaunched on codex gpt-5.5 (verdict=ok scope=all_models remaining=45 runway=through_reset).'
+# A pool that only runs short is failed over with no limit on screen, so an
+# unbound failover may stop a healthy secondmate.
+assert_equals 'require_limit=unset' "$(grep '^require_limit=' "$LAB/delegate.env")" 'an unbound failover does not require a usage limit at the stop'
 failover tmux secondmate missing-mate --candidate codex:gpt-5.5
 [ "$RC" = 2 ] || fail "an unknown secondmate must refuse: $OUT"
 no_delegate 'unknown secondmate'
@@ -348,11 +352,14 @@ pass 'secondmate lock: a second failover of the same secondmate reports busy and
 # generation reaches fm-control with its lifecycle-lock recheck set; a second
 # mate relaunched since then is refused before any quota read or delegate.
 printf 'kind=secondmate\nharness=claude\nmodel=opus\nspawn_gen=g7\nworktree=%s\n' "$TMP_ROOT/mate" > "$LAB/state/mate-g.meta"
-failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen g7
+failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen g7 --at-usage-limit
 [ "$RC" = 0 ] || fail "a failover bound to the current generation must proceed: $OUT"
 assert_equals $'fm-control.sh\nmate-g\nrelaunch\n--harness\ncodex\n--provider-failover' "$(head -n 6 "$LAB/delegate.argv")" 'the bound secondmate is relaunched through fm-control'
 assert_equals 'expected_gen=g7' "$(grep '^expected_gen=' "$LAB/delegate.env")" 'fm-control rechecks the observed generation under its lock'
 assert_equals 'expected_gen_set=1' "$(grep '^expected_gen_set=' "$LAB/delegate.env")" 'fm-control is told the generation check applies'
+# Quota selection runs after the watchdog saw the limit, so fm-control stops
+# the secondmate only if its own read just before the stop still shows one.
+assert_equals 'require_limit=1' "$(grep '^require_limit=' "$LAB/delegate.env")" 'a failover started at a usage limit stops the secondmate only at one'
 failover tmux secondmate mate-g --candidate codex:gpt-5.5 --expect-spawn-gen g6
 [ "$RC" = 6 ] || fail "a failover bound to an older generation must exit 6, got $RC: $OUT"
 assert_contains "$OUT" 'stale scope=secondmate:mate-g from=claude:opus:pin reason=spawn_gen_changed_since_observed' 'the changed generation is reported'
@@ -372,6 +379,8 @@ assert_equals 'expected_gen=unset' "$(grep '^expected_gen=' "$LAB/delegate.env")
 assert_equals 'expected_gen_set=unset' "$(grep '^expected_gen_set=' "$LAB/delegate.env")" 'an unbound failover marks no generation check'
 failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5 --expect-spawn-gen g7
 [ "$RC" = 2 ] || fail "--expect-spawn-gen on a primary must refuse, got $RC: $OUT"
+failover tmux primary "$LAB/data/handoff.md" --candidate codex:gpt-5.5 --at-usage-limit
+[ "$RC" = 2 ] || fail "--at-usage-limit on a primary must refuse, got $RC: $OUT"
 pass 'secondmate generation: a failover acts only on the incarnation its caller observed'
 
 # A secondmate is judged on its own recorded backend, not this home's.

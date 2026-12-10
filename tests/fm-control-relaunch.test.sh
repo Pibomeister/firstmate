@@ -947,6 +947,38 @@ test_provider_failover_closes_a_usage_limit_autowait_footer() {
     || fail "a refused relaunch must keep the prior harness"
   pass "fm-control relaunch --provider-failover: the auto-wait footer is closed untyped; a quote of it is not"
 }
+# A second mate's supervisor failover chooses its runtime after the caller saw
+# the limit, so the limit can clear before the stop. Bound to a limit, the
+# relaunch reads the pane again under its lock and stops only a session still
+# at one.
+test_provider_failover_bound_to_a_limit_leaves_a_cleared_session_running() {
+  local dir out rc sock
+  dir=$(new_case provider-failover-cleared rl84)
+  add_ship_task "$dir" rl84 claude
+  sock=$(trust_endpoint "$dir" rl84)
+  printf 'codex' > "$dir/fake/becomes"
+  out=$(FM_CONTROL_REQUIRE_USAGE_LIMIT=1 FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
+    run_control "$dir" rl84 relaunch --harness codex --provider-failover --note "the provider refused this task"); rc=$?
+  expect_code 1 "$rc" "a failover bound to a limit must refuse a session with no limit on screen"$'\n'"$out"
+  assert_contains "$out" "shows no usage-limit screen at the stop" "the refusal names the missing limit"
+  assert_no_grep "/exit" "$dir/fake/literal" "the exit command must not reach a session with no limit"
+  [ ! -s "$dir/fake/keys" ] || fail "a session with no limit received keys: $(cat "$dir/fake/keys")"
+  [ "$(cat "$dir/fake/command")" = claude ] \
+    || fail "a session with no limit must keep running: $(cat "$dir/fake/command")"
+  [ "$(meta_field "$dir" rl84 harness)" = claude ] || fail "a refused relaunch must keep the prior harness"
+
+  dir=$(new_case provider-failover-bound-limit rl83)
+  add_ship_task "$dir" rl83 claude
+  sock=$(trust_endpoint "$dir" rl83)
+  claude_limit_picker "$dir/fake/capture"
+  printf 'codex' > "$dir/fake/becomes"
+  out=$(FM_CONTROL_REQUIRE_USAGE_LIMIT=1 FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
+    run_control "$dir" rl83 relaunch --harness codex --provider-failover --note "the provider refused this task"); rc=$?
+  expect_code 0 "$rc" "a failover bound to a limit must still close a session at its limit"$'\n'"$out"
+  assert_no_grep "/exit" "$dir/fake/literal" "the exit command must not be typed into a usage-limit picker"
+  [ "$(meta_field "$dir" rl83 harness)" = codex ] || fail "the record should follow the replacement harness"
+  pass "fm-control relaunch --provider-failover bound to a limit: a session whose limit cleared keeps running; one at its limit is closed"
+}
 
 test_busy_relaunch_refuses_pane_text_usage_limit_after_interrupt() {
   local dir out rc gen
@@ -5150,6 +5182,7 @@ test_busy_relaunch_closes_a_grok_weekly_limit_after_interrupt
 test_busy_relaunch_refuses_pane_text_usage_limit_after_interrupt
 test_provider_failover_closes_a_usage_limit_picker
 test_provider_failover_closes_a_usage_limit_autowait_footer
+test_provider_failover_bound_to_a_limit_leaves_a_cleared_session_running
 test_interrupt_refuses_a_usage_limit_screen
 test_interrupt_refuses_a_grok_weekly_limit_and_names_relaunch
 test_control_relaunch_of_a_gone_tmux_endpoint

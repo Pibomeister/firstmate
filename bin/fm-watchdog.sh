@@ -2585,6 +2585,8 @@ wd_handle_captain_autowait() {
 # passed down as FM_SUPERVISOR_FAILOVER_DEADLINE so the quota reads and the
 # handoff wait inside it stop in time. One start per supervisor per failover-secs, whatever
 # its outcome, so a refused or failed attempt is not repeated in a loop.
+# A start whose pending row cannot be written is held, never run, because the
+# rate gate reads that row.
 # A start that fails is reported like a failed restart (wd_self_heal); finding
 # no supported path is an answer, not a failure.
 # docs/watchdog.md "Supervisor failover" owns the gates and the ledger rows.
@@ -2629,17 +2631,23 @@ wd_supervisor_failover() {  # <symptom>
       printf '\nThe earlier session stopped at a usage limit.\n'
       printf '\nCAPTAIN ORDERS at handoff (%s):\n%s\n' "$(fm_wd_iso "$(wd_now)")" "${orders:-none open.}"
     } >> "$doc"
-    wd_rec "$id" "$symptom" failover pending "start supervisor failover for the primary; old_pid=$O_LOCK_PID handoff=$doc"
+    if ! wd_rec "$id" "$symptom" failover pending "start supervisor failover for the primary; old_pid=$O_LOCK_PID handoff=$doc"; then
+      wd_gap "supervisor failover held; its start for $what could not be recorded in the ledger"
+      return 0
+    fi
     WD_RESTARTED=1
     out=$(FM_HOME=$O_HOME FM_BACKEND=$O_BACKEND FM_CAPTAIN_WATCHDOG_FAILOVER=1 FM_CAPTAIN_WATCHDOG_LOCK_PID=$O_LOCK_PID \
       FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + limit )) fm_run_timed "$limit" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u CLAUDE_CONFIG_DIR \
       bash "$WD_FAILOVER" primary "$doc" --from-harness "$O_HARNESS" --from-account "$acct" 2>&1 </dev/null) || rc=$?
   else
     what="second mate $O_ID"
-    wd_rec "$id" "$symptom" failover pending "start supervisor failover for $what through its parent"
+    if ! wd_rec "$id" "$symptom" failover pending "start supervisor failover for $what through its parent"; then
+      wd_gap "supervisor failover held; its start for $what could not be recorded in the ledger"
+      return 0
+    fi
     WD_RESTARTED=1
     out=$(FM_HOME=$O_PARENT FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + limit )) fm_run_timed "$limit" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
-      bash "$WD_FAILOVER" secondmate "$O_ID" --expect-spawn-gen "$O_SPAWN_GEN" 2>&1 </dev/null) || rc=$?
+      bash "$WD_FAILOVER" secondmate "$O_ID" --expect-spawn-gen "$O_SPAWN_GEN" --at-usage-limit 2>&1 </dev/null) || rc=$?
   fi
   # The result line names the account store by path, so only its runtime
   # fields reach the ledger and the status file.

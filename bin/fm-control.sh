@@ -243,6 +243,15 @@
 #                                expected value is empty, so a caller that
 #                                observed no spawn_gen is refused once the
 #                                record has gained one.
+#   FM_CONTROL_REQUIRE_USAGE_LIMIT  1 stops a live agent only when the read
+#                                taken under the lifecycle lock, just before
+#                                the stop, shows a usage-limit screen or the
+#                                usage-limit auto-wait footer; otherwise exit
+#                                1 before any key, command, or close reaches
+#                                it. bin/fm-supervisor-failover.sh
+#                                --at-usage-limit sets it, so a second mate
+#                                whose limit cleared after the caller looked
+#                                is never stopped.
 #   FM_CONTROL_REQUIRE_RECORD, FM_CONTROL_REQUIRE_TOKEN  internal callers may
 #                                require that file to still hold the line
 #                                token=<FM_CONTROL_REQUIRE_TOKEN>, checked under
@@ -1117,6 +1126,9 @@ do_exit() {
       die "task $ID is at a usage-limit screen; refusing to type Enter into it. Relaunch onto another runtime instead."
     fi
     die "task $ID is at a usage-limit screen; refusing to type Enter into it. Queue until reset."
+  fi
+  if [ "${FM_CONTROL_REQUIRE_USAGE_LIMIT:-}" = 1 ]; then
+    die "task $ID shows no usage-limit screen at the stop, so its limit has cleared or is not on screen; refusing to stop a session that is not at a limit"
   fi
   if [ "$VERB" = relaunch ] && [ "$BACKEND" = orca ] && [ "$HARNESS" != droid ]; then
     orca_relaunch_close

@@ -332,7 +332,8 @@ A start needs every one of these:
 - an endpoint that is not on `do-not-touch`, and a home whose restarts are not escalated;
 - no restart of that home awaiting pickup;
 - no start for that supervisor in the last `failover-secs`, whatever the earlier outcome;
-- for a primary, a live lock holder that is still the one the pass observed, a known runtime, an Orca or tmux backend, no handoff under way, and readable captain orders.
+- for a primary, a live lock holder that is still the one the pass observed, a known runtime, an Orca or tmux backend, no handoff under way, and readable captain orders;
+- a `pending` ledger row the watchdog could write, because the rate gate reads that row; when the write fails, the start is held as a status gap and does not run.
 
 For a primary the watchdog writes a handoff under `data/watchdog/handoffs/` that lists the open captain orders, and passes the runtime and Claude account it observed.
 The script tries another signed-in Claude account with measured headroom first, then a declared comparable model on another runtime.
@@ -342,6 +343,7 @@ An account the watchdog cannot name skips the account step, so the primary is ne
 A second mate is relaunched by its parent home on a declared comparable runtime.
 It gets no account step, because its Claude account is an owner-held pin.
 The start is bound to the second mate's launch generation this pass observed, so a second mate that was relaunched in the meantime is not replaced again.
+The relaunch stops the second mate only when its own read, just before the stop, still shows the limit, so a second mate whose limit cleared after the pass looked keeps running and the start ends `failed`.
 The watchdog passes the end of `relaunch-timeout-secs` down as a deadline, so quota reads and the successor wait end before the start is stopped.
 
 The ledger row is `failover`, written `pending` before the start and closed with one outcome.

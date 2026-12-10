@@ -27,6 +27,16 @@
 #                                it under its lifecycle lock before the stop,
 #                                so a second mate relaunched meanwhile is never
 #                                relaunched again.
+#   --at-usage-limit             secondmate only: the caller saw it stopped at
+#                                a usage limit (the watchdog's start). Quota
+#                                selection runs after that look, so fm-control
+#                                stops it only when its own read under its
+#                                lifecycle lock, just before the stop, still
+#                                shows the limit (FM_CONTROL_REQUIRE_USAGE_LIMIT);
+#                                one whose limit cleared meanwhile keeps
+#                                running and the delegate exits 1. Without it,
+#                                such as for a pool that is only running short,
+#                                fm-control stops a healthy secondmate as usual.
 #
 # The captain declares which models are comparable: a candidate must keep the
 # supervisor's reasoning class, so this script never invents one, and an empty
@@ -102,7 +112,7 @@ shift 2
 CANDIDATES=()
 REASON=''
 GIVEN_HARNESS='' GIVEN_ACCOUNT=''
-EXPECT_GEN='' EXPECT_GEN_SET=0
+EXPECT_GEN='' EXPECT_GEN_SET=0 AT_LIMIT=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --candidate) [ -n "${2:-}" ] || die '--candidate needs <harness:model>'; CANDIDATES+=("$2"); shift 2 ;;
@@ -110,6 +120,7 @@ while [ $# -gt 0 ]; do
     --from-harness) [ -n "${2:-}" ] || die '--from-harness needs a harness'; GIVEN_HARNESS=$2; shift 2 ;;
     --from-account) [ -n "${2:-}" ] || die '--from-account needs ordinary, a declared path, or unknown'; GIVEN_ACCOUNT=$2; shift 2 ;;
     --expect-spawn-gen) [ $# -ge 2 ] || die '--expect-spawn-gen needs the observed generation (empty for none)'; EXPECT_GEN=$2; EXPECT_GEN_SET=1; shift 2 ;;
+    --at-usage-limit) AT_LIMIT=1; shift ;;
     *) die "unexpected argument: $1" ;;
   esac
 done
@@ -124,6 +135,7 @@ if [ "$EXPECT_GEN_SET" = 1 ]; then
   [ "$SCOPE" = secondmate ] || die '--expect-spawn-gen describes a secondmate'
   case "$EXPECT_GEN" in *[!A-Za-z0-9_.:-]*) die '--expect-spawn-gen must be one token' ;; esac
 fi
+[ "$AT_LIMIT" = 0 ] || [ "$SCOPE" = secondmate ] || die '--at-usage-limit describes a secondmate'
 if [ -n "$GIVEN_HARNESS$GIVEN_ACCOUNT" ]; then
   [ "$SCOPE" = primary ] || die '--from-harness and --from-account describe a primary'
   [ "${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" = 1 ] \
@@ -347,6 +359,11 @@ else
   args=(--harness "$CHOICE_HARNESS" --provider-failover)
   [ "$CHOICE_MODEL" = default ] || args+=(--model "$CHOICE_MODEL")
   note="Supervisor failover: $FROM_HARNESS pool ran out ($REASON); relaunched on $CHOICE_HARNESS $CHOICE_MODEL ($CHOICE_QUOTA)."
+  if [ "$AT_LIMIT" = 1 ]; then
+    export FM_CONTROL_REQUIRE_USAGE_LIMIT=1
+  else
+    unset FM_CONTROL_REQUIRE_USAGE_LIMIT
+  fi
   if [ "$EXPECT_GEN_SET" = 1 ]; then
     FM_CONTROL_EXPECTED_SPAWN_GEN=$EXPECT_GEN FM_CONTROL_EXPECTED_SPAWN_GEN_SET=1 bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
   else
