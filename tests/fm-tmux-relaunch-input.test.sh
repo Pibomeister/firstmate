@@ -1093,19 +1093,23 @@ start_zsh_waitonly_refusal_case 'dotscript'   60 '$ '          '                
 start_zsh_waitonly_refusal_case 'semi-rm'     60 '$ '          '                                 ; rm -rf /tmp/oops' 'C-a'
 start_zsh_waitonly_refusal_case 'dot-glob'    60 '$ '          '                                             .(e:reboot:)' 'C-a'
 start_zsh_waitonly_refusal_case 'tild-glob'   60 '$ '          '                                               ~(+reboot)' 'C-a'
+start_zsh_waitonly_refusal_case 'git-eglob'   60 '$ '          '                                          git:(e.reboot.)' 'C-a'
 start_zsh_waitonly_refusal_case 'lead-marg'   40 '$ '          ' git push --force origin main && rm x' 'C-a'
 start_zsh_waitonly_refusal_case 'lead-wrap'   40 '$ '          ' git push --force origin main && rm -rf /tmp/oops' 'C-a'
 start_zsh_waitonly_refusal_case 'robby-gpf'  180 '➜  ~ '       'gpf ❯ '
 # shellcheck disable=SC2088 # Literal ~/ path typed as stale input into the pane.
 start_zsh_waitonly_refusal_case 'robby-tild' 180 '➜  ~ '       '~/bin/nuke ❯ '
 start_zsh_waitonly_refusal_case 'robby-rel'  180 '➜  ~ '       'bin/nuke ❯ '
+start_zsh_waitonly_refusal_case 'robby-sub'  180 '➜  ~ '       '(reboot) ❯ '
 start_zsh_waitonly_refusal_case 'unsp-semi'  180 '➜  ~ '       'x@h;reboot ❯ '
 start_zsh_waitonly_refusal_case 'unsp-amp'   180 '➜  ~ '       'x@h&reboot ❯ '
 start_zsh_waitonly_refusal_case 'unsp-and'   180 '➜  ~ '       'x@h&&reboot ❯ '
 start_zsh_waitonly_refusal_case 'unsp-pipe'  180 '➜  ~ '       'x@h|sh ❯ '
 start_zsh_waitonly_refusal_case 'glob-qual'  180 '➜  ~ '       '.(e:reboot:) ❯ '
 start_zsh_waitonly_refusal_case 'src-deploy' 180 'repo/src '   'deploy ❯ '
+start_zsh_waitonly_refusal_case 'me-dep-pct' 180 'me@h '       'deploy % '
 start_zsh_waitonly_refusal_case 'empty-cmd'  180 ''            'reboot $ '
+start_zsh_waitonly_refusal_case 'empty-al'   180 ''            'deploy ❯ '
 # Stale text typed next to an actual active zsh RPROMPT (before cursor, at cursor, leading spaces).
 for actcase in 'actrp:stale-input:' 'actat:stale:C-a' 'actsp:   stale:C-a'; do
   aname=${actcase%%:*}
