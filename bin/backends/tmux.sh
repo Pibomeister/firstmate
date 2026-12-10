@@ -403,7 +403,7 @@ fm_backend_tmux_wait_only_prompt_clean() {  # <target> <deadline> [py_bin] [allo
   local cursor_y cursor_y_after cursor_x pane_width pane_height row_line joined joined_line next_joined next_first below
   local row_left row_right row_trimmed_width gap_w rprompt_w prefix_rows left_of_cursor
   local py_out py_rest rprompt_body rprompt_first delim prefix best_delim best_prefix leftover
-  local trimmed_prefix first_tok tok_idx tok prev_tok last_idx
+  local trimmed_prefix first_tok tok_idx tok prev_tok last_idx exp_path pane_cwd
 
   cursor_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
   case "$cursor_y" in ''|*[!0-9]*) return 1 ;; esac
@@ -587,10 +587,10 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       if fm_backend_tmux_is_command_token "$rprompt_first"; then
         return 2
       fi
-      case "$rprompt_body" in
+      case "$rprompt_first" in
         *[:\[\(@%0-9]*) ;;
         *)
-          fm_backend_tmux_has_non_ascii "$rprompt_body" || return 2
+          fm_backend_tmux_has_non_ascii "$rprompt_first" || return 2
           ;;
       esac
       pane_width=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_width}') || return 1
@@ -669,11 +669,30 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
             return 2
           fi
           ;;
+        \~/*)
+          exp_path="${HOME-}/${tok#\~/}"
+          if [ -f "$exp_path" ] && [ -x "$exp_path" ]; then
+            return 2
+          fi
+          ;;
       esac
       if [ "$tok_idx" -eq "$last_idx" ] && [ -n "$user_name" ] && [ "$tok" = "$user_name" ]; then
         continue
       fi
       if fm_backend_tmux_is_command_token "$tok"; then
+        # Exempt macOS zsh 'user@host dir % ' when dir equals basename of pane cwd
+        # (e.g. 'me@mac git % ' inside a directory named 'git').
+        if [ "${#prefix_toks[@]}" -eq 2 ] && [ "$tok_idx" -eq 1 ]; then
+          case "$best_delim:$first_tok" in
+            '% ':*@*|'%# ':*@*)
+              case "$first_tok" in
+                *[/~:]*) return 2 ;;
+              esac
+              pane_cwd=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_current_path}' 2>/dev/null || true)
+              [ "${pane_cwd##*/}" = "$tok" ] && continue
+              ;;
+          esac
+        fi
         return 2
       fi
     done
@@ -748,13 +767,15 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
                 ;;
             esac
           done
+          # Once an earlier token carries a path (~ or /), refuse any later
+          # path-shaped token (e.g. '➜  ~ ~/bin/nuke ❯ ', '➜  ~ bin/nuke ❯ ').
           for ((tok_idx = 0; tok_idx < last_idx; tok_idx++)); do
             prev_tok=${prefix_toks[tok_idx]}
             case "$prev_tok" in
               *[/~]*)
                 tok=${prefix_toks[last_idx]}
                 case "$tok" in
-                  ./*|../*|/*) return 2 ;;
+                  *[/~]*) return 2 ;;
                 esac
                 ;;
             esac

@@ -1021,13 +1021,14 @@ sleep 0.1
 wait_for 'git:main' || fail 'real zsh fallback RPROMPT did not appear'
 sleep 0.1
 (PATH="$TMP/badpy:$PATH" LC_ALL=C fm_backend_tmux_prepare_relaunch "$TARGET" wait-only) || fail 'wait-only refused real zsh RPROMPT under failing python3 + LC_ALL=C'
-# Default macOS zsh '% ' prompt ('user@host dir % ') + RPROMPT.
-# In zsh PROMPT, '%%' renders a literal '%'.
-"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PROMPT='admin@macbook firstmate %% '; RPROMPT='[ok]'"
+# Default macOS zsh '% ' prompt ('user@host dir % ') + RPROMPT, including when
+# the directory basename matches a command name ('git').
+mkdir -p "$TMP/git" || fail 'could not create git dir fixture'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "cd '$TMP/git'; PROMPT='admin@macbook git %% '; RPROMPT='[ok]'"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-wait_for_line 'admin@macbook firstmate %' || fail 'real zsh macOS default prompt + RPROMPT did not appear'
+wait_for_line 'admin@macbook git %' || fail 'real zsh macOS default prompt + RPROMPT did not appear'
 sleep 0.1
-fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean macOS default zsh prompt + RPROMPT'
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean macOS default zsh prompt in dir named git + RPROMPT'
 printf 'ok - real zsh wait-only accepts RPROMPT (oh-my-zsh, p10k, isolated python3, LC_ALL=C fallback, and macOS zsh) with ❯, λ, →, and %%\n'
 
 # Real zsh refusal suite: exercises the actual RPROMPT filter (allow_rprompt=1),
@@ -1080,10 +1081,34 @@ start_zsh_waitonly_refusal_case 'glob'        60 '$ '          '                
 start_zsh_waitonly_refusal_case 'bang'        60 '$ '          '                                                    x@h!!' 'C-a'
 start_zsh_waitonly_refusal_case 'make'        60 '$ '          '                                              make deploy' 'C-a'
 start_zsh_waitonly_refusal_case '2sp'         60 '$ '          '                                          stale  git:main' 'C-a'
+start_zsh_waitonly_refusal_case 'gpf-pad'     60 '$ '          '                                          gpf origin:main' 'C-a'
+start_zsh_waitonly_refusal_case 'stale-pad'   60 '$ '          '                                           stale git:main' 'C-a'
 start_zsh_waitonly_refusal_case 'pathcmd'     60 '$ '          '                                          /usr/bin/reboot' 'C-a'
 start_zsh_waitonly_refusal_case 'robby-gpf'  180 '➜  ~ '       'gpf ❯ '
+# shellcheck disable=SC2088 # Literal ~/ path typed as stale input into the pane.
+start_zsh_waitonly_refusal_case 'robby-tild' 180 '➜  ~ '       '~/bin/nuke ❯ '
+start_zsh_waitonly_refusal_case 'robby-rel'  180 '➜  ~ '       'bin/nuke ❯ '
 start_zsh_waitonly_refusal_case 'src-deploy' 180 'repo/src '   'deploy ❯ '
 start_zsh_waitonly_refusal_case 'empty-cmd'  180 ''            'reboot $ '
+# Stale text typed next to an actual active zsh RPROMPT must refuse.
+"$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zr-actrp || fail 'zsh active-rprompt window did not start'
+sleep 0.3
+"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-actrp -l "PROMPT='repo/proj ❯ '; RPROMPT='git:main'"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-actrp Enter
+sleep 0.15
+"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-actrp -l 'stale-input'
+sleep 0.15
+(
+  b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t repro:zr-actrp -S -0)
+  if fm_backend_tmux_prepare_relaunch repro:zr-actrp wait-only > "$TMP/zsh-actrp-guard.out" 2>&1; then
+    printf 'accepted\n' > "$TMP/zsh-actrp.status"
+  else
+    a=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t repro:zr-actrp -S -0)
+    [ "$b" = "$a" ] && printf 'ok\n' > "$TMP/zsh-actrp.status" || printf 'typed\n' > "$TMP/zsh-actrp.status"
+  fi
+) &
+ZSH_REF_PIDS="$ZSH_REF_PIDS $!"
+ZSH_REF_NAMES="$ZSH_REF_NAMES actrp"
 # Hard-newline multi-line buffer below cursor_y (C-v C-j inserts literal newline in zsh zle).
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zr-below || fail 'zsh below window did not start'
 sleep 0.3
