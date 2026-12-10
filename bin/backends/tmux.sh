@@ -398,12 +398,12 @@ fm_backend_tmux_split_row_bash() {  # <row_line> <cursor_x>
 # optional right-aligned zsh RPROMPT after a wide whitespace gap at the right
 # margin), 1 on a tmux/deadline error, 2 on leftover/unsafe typed input, and
 # 3 when the pane has not yet settled to a prompt (blank/rc loading/mid-update).
-fm_backend_tmux_wait_only_prompt_clean() {  # <target> <deadline> [py_bin]
-  local target=$1 deadline=$2 py_bin=${3:-}
+fm_backend_tmux_wait_only_prompt_clean() {  # <target> <deadline> [py_bin] [allow_rprompt] [user_name]
+  local target=$1 deadline=$2 py_bin=${3:-} allow_rprompt=${4:-0} user_name=${5:-}
   local cursor_y cursor_y_after cursor_x pane_width row_line joined joined_line next_joined next_first
   local row_left row_right row_trimmed_width gap_w rprompt_w prefix_rows left_of_cursor
   local py_out py_rest rprompt_body rprompt_first delim prefix best_delim best_prefix leftover
-  local trimmed_prefix first_tok tok_idx tok prev_tok
+  local trimmed_prefix first_tok tok_idx tok prev_tok last_idx
 
   cursor_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
   case "$cursor_y" in ''|*[!0-9]*) return 1 ;; esac
@@ -542,12 +542,13 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
     fi
   fi
 
-  # Non-whitespace to the right of the cursor is only permitted when it is a
-  # right-aligned RPROMPT: separated from the cursor by at least 4 columns of
-  # whitespace, anchored at the right margin, compact (<= half the pane), and
-  # free of wide internal gaps or shell command syntax hiding stale text.
+  # Non-whitespace to the right of the cursor is only permitted on shells that
+  # support RPROMPT (zsh/fish), and only when it is a compact right-aligned
+  # RPROMPT badge separated by >= 4 columns of whitespace at the right margin,
+  # containing prompt metadata and free of command syntax, flags, or assignments.
   case "$row_right" in
     *[![:space:]]*)
+      [ "$allow_rprompt" -eq 1 ] || return 2
       case "$row_right" in
         [[:space:]]*) ;;
         *) return 2 ;;
@@ -556,19 +557,25 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       rprompt_body=${rprompt_body%"${rprompt_body##*[![:space:]]}"}
       # shellcheck disable=SC2016 # Literal '$(' and backtick match shell substitution syntax.
       case "$rprompt_body" in
-        *'  '*|*$'\t'*|*';'*|*'&&'*|*'||'*|*' | '*|*'|&'*|*'>'*|*'<'*|*'&'|*'`'*|*'$('*|*'$'[A-Za-z]*|*'$''{'*|*' -'[a-zA-Z0-9]*|'-'[a-zA-Z0-9]*|*[a-zA-Z0-9]'|'[a-zA-Z0-9]*)
+        *'  '*|*$'\t'*|*';'*|*'&&'*|*'||'*|*' | '*|*'|&'*|*'>'*|*'<'*|*'&'|*'`'*|*'$('*|*'$'[A-Za-z]*|*'$''{'*|*' -'*|-*|*'='*|*[a-zA-Z0-9]'|'[a-zA-Z0-9]*)
           return 2
           ;;
       esac
       rprompt_first=${rprompt_body%%[[:space:]]*}
       case "$rprompt_first" in
-        /*|./*|../*|~/*|\\*|\"*|\'*)
+        /*|./*|../*|\~/*|\\*|\"*|\'*)
           return 2
           ;;
       esac
       if fm_backend_tmux_is_command_token "$rprompt_first"; then
         return 2
       fi
+      case "$rprompt_body" in
+        *[:\[\(@%0-9]*) ;;
+        *)
+          fm_backend_tmux_has_non_ascii "$rprompt_body" || return 2
+          ;;
+      esac
       pane_width=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_width}') || return 1
       case "$pane_width" in ''|*[!0-9]*) return 2 ;; esac
       [ "$pane_width" -ge 10 ] || return 2
@@ -612,21 +619,26 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       return 2
       ;;
   esac
-  # For multi-token prefixes, require prompt structure rather than bare
-  # unrecognized words or long command lines ending in a sigil:
-  # - ASCII sigils (%#, %, $, #): at most 3 whitespace-separated tokens, and if
-  #   >= 2 tokens, the first must carry prompt metadata (@, /, ~, :, [, (, or
-  #   non-ASCII).
-  # - Unicode sigils (❯, λ, →): if >= 3 tokens, the first must carry prompt
-  #   metadata.
+  # For multi-token prefixes, allowlist prompt structure so bare aliases,
+  # commands, or unrecognized words ending in a sigil can never pass:
+  # - ASCII sigils (%#, %, $, #): <= 3 tokens, first token carries ASCII prompt
+  #   metadata (@, /, ~, :, [, (); non-first tokens must carry prompt metadata,
+  #   be non-ASCII, equal $(id -un) (stock macOS bash 'host:dir user$ '), or be
+  #   a single dir basename in 'user@host dir % '.
+  # - Unicode sigils (❯, λ, →): <= 4 tokens, if >= 2 tokens the first carries
+  #   prompt metadata or non-ASCII, and non-first tokens must carry prompt
+  #   metadata, be non-ASCII, equal $(id -un), or be a bare branch token
+  #   immediately following a path token.
   trimmed_prefix=${best_prefix%"${best_prefix##*[![:space:]]}"}
   trimmed_prefix=${trimmed_prefix#"${trimmed_prefix%%[![:space:]]*}"}
   if [ -n "$trimmed_prefix" ]; then
     local -a prefix_toks
     read -r -a prefix_toks <<< "$trimmed_prefix"
     first_tok=${prefix_toks[0]}
+    last_idx=$((${#prefix_toks[@]} - 1))
     # Refuse any non-first prefix token that is a relative/escaped/quoted
-    # command, an executable file path, or a shell builtin/PATH command.
+    # command, an executable file path, or a shell builtin/PATH command
+    # (exempting the local username when it is the final token, e.g. macOS bash).
     for ((tok_idx = 1; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
       tok=${prefix_toks[tok_idx]}
       case "$tok" in
@@ -637,6 +649,9 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
           fi
           ;;
       esac
+      if [ "$tok_idx" -eq "$last_idx" ] && [ -n "$user_name" ] && [ "$tok" = "$user_name" ]; then
+        continue
+      fi
       if fm_backend_tmux_is_command_token "$tok"; then
         return 2
       fi
@@ -649,14 +664,43 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
             *[@/~:\[\(]*) ;;
             *) return 2 ;;
           esac
+          for ((tok_idx = 1; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
+            tok=${prefix_toks[tok_idx]}
+            if [ "$tok_idx" -eq "$last_idx" ] && [ -n "$user_name" ] && [ "$tok" = "$user_name" ]; then
+              continue
+            fi
+            case "$tok" in
+              *[@/~:\[\]\(\)]*) ;;
+              *)
+                if ! fm_backend_tmux_has_non_ascii "$tok"; then
+                  # Allow default macOS zsh 'user@host dir % ' (2 tokens, non-root % / %#).
+                  if [ "${#prefix_toks[@]}" -eq 2 ] && [ "$tok_idx" -eq 1 ]; then
+                    case "$best_delim:$first_tok" in
+                      '% ':*@*|'%# ':*@*) ;;
+                      *) return 2 ;;
+                    esac
+                    case "$first_tok" in
+                      *[/~:]*) return 2 ;;
+                    esac
+                  else
+                    return 2
+                  fi
+                fi
+                ;;
+            esac
+          done
           # If an earlier token already carries a path (~ or /) or host:path (:),
-          # a trailing token before an ASCII sigil (e.g. 'me@h ~ deploy # ',
-          # 'me@h ~ /sbin/reboot # ') is stale input rather than a prompt.
-          for ((tok_idx = 0; tok_idx < ${#prefix_toks[@]} - 1; tok_idx++)); do
+          # only the local username (stock macOS bash 'Mac:~ me$ ') may follow.
+          for ((tok_idx = 0; tok_idx < last_idx; tok_idx++)); do
             prev_tok=${prefix_toks[tok_idx]}
             case "$prev_tok" in
               *[/~]*|*@*:*|*:/*|*:\~*)
-                return 2
+                tok=${prefix_toks[last_idx]}
+                if [ -n "$user_name" ] && [ "$tok" = "$user_name" ] && [ "${#prefix_toks[@]}" -eq 2 ]; then
+                  :
+                else
+                  return 2
+                fi
                 ;;
             esac
           done
@@ -671,11 +715,30 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
               fm_backend_tmux_has_non_ascii "$first_tok" || return 2
               ;;
           esac
-          for ((tok_idx = 0; tok_idx < ${#prefix_toks[@]} - 1; tok_idx++)); do
+          for ((tok_idx = 1; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
+            tok=${prefix_toks[tok_idx]}
+            if [ "$tok_idx" -eq "$last_idx" ] && [ -n "$user_name" ] && [ "$tok" = "$user_name" ]; then
+              continue
+            fi
+            case "$tok" in
+              *[@/~:\[\]\(\)]*) ;;
+              *)
+                if ! fm_backend_tmux_has_non_ascii "$tok"; then
+                  # Permit a bare branch name only immediately after a path token.
+                  prev_tok=${prefix_toks[tok_idx - 1]}
+                  case "$prev_tok" in
+                    *[/~]*) ;;
+                    *) return 2 ;;
+                  esac
+                fi
+                ;;
+            esac
+          done
+          for ((tok_idx = 0; tok_idx < last_idx; tok_idx++)); do
             prev_tok=${prefix_toks[tok_idx]}
             case "$prev_tok" in
               *[/~]*)
-                tok=${prefix_toks[${#prefix_toks[@]} - 1]}
+                tok=${prefix_toks[last_idx]}
                 case "$tok" in
                   ./*|../*|/*) return 2 ;;
                 esac
@@ -695,7 +758,7 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
 # relaunch types into it. The pane pid can be a shell wrapper, so find its
 # shell descendant and compare process groups rather than executable names.
 fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
-  local target=$1 mode=${2:-prepare} pane_pid shell_pid candidates next child depth deadline probe probe_id visible cursor_y current_line input_start clean_x clean_y current_x shell_state after_y before_y before_snap after_snap prompt_rc wait_only_err='' py_bin='' py_path snap1 pre_exec_tries=0
+  local target=$1 mode=${2:-prepare} pane_pid shell_pid candidates next child depth deadline probe probe_id visible cursor_y current_line input_start clean_x clean_y current_x shell_state after_y before_y before_snap after_snap prompt_rc wait_only_err='' py_bin='' py_path snap1 pre_exec_tries=0 shell_comm allow_rprompt=0 user_name=''
   local _FM_ROW_TRIMMED_W=0 _FM_ROW_GAP_W=0 _FM_ROW_RPROMPT_W=0 _FM_ROW_LEFT='' _FM_ROW_RIGHT='' _FM_WAIT_ONLY_SNAP=''
   case "$mode" in prepare|wait-only|no-wait) ;; *) return 1 ;; esac
   deadline=$((SECONDS + 10))
@@ -759,12 +822,21 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
     done
   fi
   [ -n "$shell_pid" ] || return 1
-  if [ "$mode" = wait-only ] && py_path=$(command -v python3 2>/dev/null) && [ "${py_path#/}" != "$py_path" ]; then
-    # On stock macOS without Command Line Tools, /usr/bin/python3 is an xcrun
-    # shim that fails and can trigger a GUI dialog; probe only real binaries.
-    if [ "$py_path" != /usr/bin/python3 ] || [ "$(uname -s 2>/dev/null || true)" != Darwin ] || xcode-select -p >/dev/null 2>&1; then
-      if (cd / && fm_backend_tmux_run "$deadline" "$py_path" -I -c 'import unicodedata' >/dev/null 2>&1); then
-        py_bin=$py_path
+  if [ "$mode" = wait-only ]; then
+    shell_comm=$(fm_backend_tmux_run "$deadline" ps -p "$shell_pid" -o comm= 2>/dev/null || true)
+    shell_comm=${shell_comm##*/}
+    shell_comm=${shell_comm#-}
+    case "$shell_comm" in
+      zsh|fish) allow_rprompt=1 ;;
+    esac
+    user_name=$(id -un 2>/dev/null || true)
+    if py_path=$(command -v python3 2>/dev/null) && [ "${py_path#/}" != "$py_path" ]; then
+      # On stock macOS without Command Line Tools, /usr/bin/python3 is an xcrun
+      # shim that fails and can trigger a GUI dialog; probe only real binaries.
+      if [ "$py_path" != /usr/bin/python3 ] || [ "$(uname -s 2>/dev/null || true)" != Darwin ] || xcode-select -p >/dev/null 2>&1; then
+        if (cd / && fm_backend_tmux_run "$deadline" "$py_path" -I -c 'import unicodedata' >/dev/null 2>&1); then
+          py_bin=$py_path
+        fi
       fi
     fi
   fi
@@ -778,7 +850,7 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
           # not have rendered a clean prompt yet, so poll until the deadline
           # and require two identical stable reads before accepting.
           prompt_rc=0
-          fm_backend_tmux_wait_only_prompt_clean "$target" "$deadline" "$py_bin" || prompt_rc=$?
+          fm_backend_tmux_wait_only_prompt_clean "$target" "$deadline" "$py_bin" "$allow_rprompt" "$user_name" || prompt_rc=$?
           if [ "$prompt_rc" -eq 1 ]; then
             echo "${wait_only_err:-error: tmux pane $target did not reach a clean shell prompt before relaunch}" >&2
             return 1
@@ -795,7 +867,7 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
           sleep 0.2
           [ "$SECONDS" -lt "$deadline" ] || { wait_only_err="error: tmux pane $target did not reach a clean shell prompt before relaunch"; break; }
           prompt_rc=0
-          fm_backend_tmux_wait_only_prompt_clean "$target" "$deadline" "$py_bin" || prompt_rc=$?
+          fm_backend_tmux_wait_only_prompt_clean "$target" "$deadline" "$py_bin" "$allow_rprompt" "$user_name" || prompt_rc=$?
           if [ "$prompt_rc" -eq 1 ]; then
             echo "${wait_only_err:-error: tmux pane $target did not reach a clean shell prompt before relaunch}" >&2
             return 1
