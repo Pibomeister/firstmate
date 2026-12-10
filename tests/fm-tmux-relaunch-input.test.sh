@@ -1022,69 +1022,97 @@ wait_for 'git:main' || fail 'real zsh fallback RPROMPT did not appear'
 sleep 0.1
 (PATH="$TMP/badpy:$PATH" LC_ALL=C fm_backend_tmux_prepare_relaunch "$TARGET" wait-only) || fail 'wait-only refused real zsh RPROMPT under failing python3 + LC_ALL=C'
 # Default macOS zsh '% ' prompt ('user@host dir % ') + RPROMPT.
-"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PROMPT='admin@macbook firstmate % '; RPROMPT='[ok]'"
+# In zsh PROMPT, '%%' renders a literal '%'.
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PROMPT='admin@macbook firstmate %% '; RPROMPT='[ok]'"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-wait_for 'admin@macbook firstmate %' || fail 'real zsh macOS default prompt + RPROMPT did not appear'
+wait_for_line 'admin@macbook firstmate %' || fail 'real zsh macOS default prompt + RPROMPT did not appear'
 sleep 0.1
 fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean macOS default zsh prompt + RPROMPT'
 printf 'ok - real zsh wait-only accepts RPROMPT (oh-my-zsh, p10k, isolated python3, LC_ALL=C fallback, and macOS zsh) with ❯, λ, →, and %%\n'
 
-# Real zsh > leftover hole, zsh PS2 ('dquote> 50% '), and padded non-command/flag/tilde
-# stale text at the right margin must all refuse without typing.
-"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "RPROMPT=''; PROMPT='❯ '"
-"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-wait_for_line '❯' || fail 'real zsh bare ❯ prompt did not appear'
-sleep 0.1
-"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'rm -rf /tmp/oops > '
-sleep 0.1
-"$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zshps2 || fail 'zsh ps2 window did not start'
-sleep 0.3
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshps2 -l 'echo "unclosed'
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshps2 Enter
-sleep 0.15
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshps2 -l '50% '
-sleep 0.1
-"$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zshyolo || fail 'zsh yolo window did not start'
-"$REAL_TMUX" -L "$SOCKET" resize-window -t repro:zshyolo -x 60 -y 24 || fail 'zsh yolo resize failed'
-sleep 0.3
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshyolo -l "RPROMPT=''; PROMPT='$ '"
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshyolo Enter
-sleep 0.15
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshyolo -l '                                                   --yolo'
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshyolo C-a
-sleep 0.1
-"$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zshprod || fail 'zsh prod window did not start'
-"$REAL_TMUX" -L "$SOCKET" resize-window -t repro:zshprod -x 60 -y 24 || fail 'zsh prod resize failed'
-sleep 0.3
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshprod -l "RPROMPT=''; PROMPT='$ '"
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshprod Enter
-sleep 0.15
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshprod -l '                                               ~/bin/nuke'
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zshprod C-a
-sleep 0.1
-ZSH_REF_PIDS=
-for zcase in "gt:$TARGET" 'ps2:repro:zshps2' 'yolo:repro:zshyolo' 'tilde:repro:zshprod'; do
-  zname=${zcase%%:*}
-  zwin=${zcase#*:}
+# Real zsh refusal suite: exercises the actual RPROMPT filter (allow_rprompt=1),
+# multi-line hard-newline buffers below cursor_y, > leftover hole, PS2, aliases
+# after path tokens, and single-token commands on empty prompt.
+start_zsh_waitonly_refusal_case() {
+  local name=$1 width=$2 zprompt=$3 keys=$4 extra_key=${5:-} after_keys=${6:-} win="repro:zr-$1"
+  "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n "zr-$name" || fail "zsh $name window did not start"
+  if [ "$width" != 180 ]; then
+    "$REAL_TMUX" -L "$SOCKET" resize-window -t "$win" -x "$width" -y 24 || fail "zsh $name resize failed"
+  fi
+  sleep 0.3
+  if [ -n "$zprompt" ]; then
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "RPROMPT=''; PROMPT='${zprompt}'"
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" Enter
+    sleep 0.15
+  fi
+  if [ -n "$keys" ]; then
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "$keys"
+  fi
+  if [ -n "$extra_key" ]; then
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" "$extra_key"
+  fi
+  if [ -n "$after_keys" ]; then
+    sleep 0.1
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "$after_keys"
+  fi
+  sleep 0.15
   (
-    b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$zwin" -S -0)
-    if fm_backend_tmux_prepare_relaunch "$zwin" wait-only > "$TMP/zsh-$zname-guard.out" 2>&1; then
-      printf 'accepted\n' > "$TMP/zsh-$zname.status"
+    b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$win" -S -0)
+    if fm_backend_tmux_prepare_relaunch "$win" wait-only > "$TMP/zsh-$name-guard.out" 2>&1; then
+      printf 'accepted\n' > "$TMP/zsh-$name.status"
     else
-      a=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$zwin" -S -0)
-      [ "$b" = "$a" ] && printf 'ok\n' > "$TMP/zsh-$zname.status" || printf 'typed\n' > "$TMP/zsh-$zname.status"
+      a=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$win" -S -0)
+      [ "$b" = "$a" ] && printf 'ok\n' > "$TMP/zsh-$name.status" || printf 'typed\n' > "$TMP/zsh-$name.status"
     fi
   ) &
   ZSH_REF_PIDS="$ZSH_REF_PIDS $!"
-done
+  ZSH_REF_NAMES="$ZSH_REF_NAMES $name"
+}
+ZSH_REF_PIDS=
+ZSH_REF_NAMES=
+start_zsh_waitonly_refusal_case 'gt'         180 '❯ '          'rm -rf /tmp/oops > '
+start_zsh_waitonly_refusal_case 'ps2'        180 '$ '          'echo "unclosed' 'Enter' '50% '
+start_zsh_waitonly_refusal_case 'yolo'        60 '$ '          '                                                   --yolo' 'C-a'
+start_zsh_waitonly_refusal_case 'tilde'       60 '$ '          '                                               ~/bin/nuke' 'C-a'
+start_zsh_waitonly_refusal_case 'amp'         60 '$ '          '                                               x@h&reboot' 'C-a'
+start_zsh_waitonly_refusal_case 'pipe'        60 '$ '          '                                              x@h|/bin/sh' 'C-a'
+start_zsh_waitonly_refusal_case 'glob'        60 '$ '          '                                             *(e:reboot:)' 'C-a'
+start_zsh_waitonly_refusal_case 'bang'        60 '$ '          '                                                    x@h!!' 'C-a'
+start_zsh_waitonly_refusal_case 'make'        60 '$ '          '                                              make deploy' 'C-a'
+start_zsh_waitonly_refusal_case '2sp'         60 '$ '          '                                          stale  git:main' 'C-a'
+start_zsh_waitonly_refusal_case 'pathcmd'     60 '$ '          '                                          /usr/bin/reboot' 'C-a'
+start_zsh_waitonly_refusal_case 'robby-gpf'  180 '➜  ~ '       'gpf ❯ '
+start_zsh_waitonly_refusal_case 'src-deploy' 180 'repo/src '   'deploy ❯ '
+start_zsh_waitonly_refusal_case 'empty-cmd'  180 ''            'reboot $ '
+# Hard-newline multi-line buffer below cursor_y (C-v C-j inserts literal newline in zsh zle).
+"$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zr-below || fail 'zsh below window did not start'
+sleep 0.3
+"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below -l "RPROMPT=''; PROMPT='❯ '"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below Enter
+sleep 0.15
+"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below C-v C-j
+"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below -l 'rm -rf /tmp/oops'
+"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below Up
+sleep 0.15
+(
+  b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t repro:zr-below -S -0)
+  if fm_backend_tmux_prepare_relaunch repro:zr-below wait-only > "$TMP/zsh-below-guard.out" 2>&1; then
+    printf 'accepted\n' > "$TMP/zsh-below.status"
+  else
+    a=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t repro:zr-below -S -0)
+    [ "$b" = "$a" ] && printf 'ok\n' > "$TMP/zsh-below.status" || printf 'typed\n' > "$TMP/zsh-below.status"
+  fi
+) &
+ZSH_REF_PIDS="$ZSH_REF_PIDS $!"
+ZSH_REF_NAMES="$ZSH_REF_NAMES below"
 for pid in $ZSH_REF_PIDS; do
   wait "$pid" || fail 'real zsh refusal worker exited unexpectedly'
 done
-for zname in gt ps2 yolo tilde; do
+for zname in $ZSH_REF_NAMES; do
   [ "$(cat "$TMP/zsh-$zname.status" 2>/dev/null || true)" = ok ] || fail "wait-only failed on real zsh case $zname ($(cat "$TMP/zsh-$zname.status" 2>/dev/null || true))"
   grep -q 'error: tmux pane' "$TMP/zsh-$zname-guard.out" || fail "real zsh refusal case $zname lacked diagnostic"
 done
-printf 'ok - real zsh wait-only refuses > leftover, dquote> PS2, padded --yolo, and ~/bin/nuke without typing\n'
+printf 'ok - real zsh wait-only refuses > leftover, PS2, RPROMPT metacharacter/command payloads, below-cursor buffers, and aliases without typing\n'
 
 mkdir -p "$TMP/zdot-slow" || fail 'could not create slow zdotdir'
 mkfifo "$TMP/zsh-slowrc.fifo" || fail 'could not create zsh slowrc fifo'

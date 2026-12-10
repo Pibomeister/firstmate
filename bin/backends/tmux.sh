@@ -400,7 +400,7 @@ fm_backend_tmux_split_row_bash() {  # <row_line> <cursor_x>
 # 3 when the pane has not yet settled to a prompt (blank/rc loading/mid-update).
 fm_backend_tmux_wait_only_prompt_clean() {  # <target> <deadline> [py_bin] [allow_rprompt] [user_name]
   local target=$1 deadline=$2 py_bin=${3:-} allow_rprompt=${4:-0} user_name=${5:-}
-  local cursor_y cursor_y_after cursor_x pane_width row_line joined joined_line next_joined next_first
+  local cursor_y cursor_y_after cursor_x pane_width pane_height row_line joined joined_line next_joined next_first below
   local row_left row_right row_trimmed_width gap_w rprompt_w prefix_rows left_of_cursor
   local py_out py_rest rprompt_body rprompt_first delim prefix best_delim best_prefix leftover
   local trimmed_prefix first_tok tok_idx tok prev_tok last_idx
@@ -429,6 +429,22 @@ fm_backend_tmux_wait_only_prompt_clean() {  # <target> <deadline> [py_bin] [allo
   next_joined=${next_joined%$'\n'}
   next_first=${next_joined%%$'\n'*}
   [ "$next_first" = "$row_line" ] || return 2
+
+  # Refuse if any row below the cursor is non-blank (e.g. a multi-line editor
+  # buffer containing hard newlines below the cursor row).
+  pane_height=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_height}') || pane_height=''
+  [ "$SECONDS" -lt "$deadline" ] || return 1
+  case "$pane_height" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$((cursor_y + 1))" -lt "$pane_height" ]; then
+        below=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -t "$target" -S "$((cursor_y + 1))" -E "$((pane_height - 1))") || return 1
+        case "$below" in
+          *[![:space:]]*) return 2 ;;
+        esac
+      fi
+      ;;
+  esac
 
   case "$joined_line" in
     *[![:space:]]*) ;;
@@ -555,9 +571,10 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       esac
       rprompt_body=${row_right#"${row_right%%[![:space:]]*}"}
       rprompt_body=${rprompt_body%"${rprompt_body##*[![:space:]]}"}
-      # shellcheck disable=SC2016 # Literal '$(' and backtick match shell substitution syntax.
+      # Reject shell metacharacters, flags, and 2-space internal gaps in candidate RPROMPT.
+      # shellcheck disable=SC2016 # Literal shell metacharacters rejected in candidate RPROMPT.
       case "$rprompt_body" in
-        *'  '*|*$'\t'*|*';'*|*'&&'*|*'||'*|*' | '*|*'|&'*|*'>'*|*'<'*|*'&'|*'`'*|*'$('*|*'$'[A-Za-z]*|*'$''{'*|*' -'*|-*|*'='*|*[a-zA-Z0-9]'|'[a-zA-Z0-9]*)
+        *'  '*|*$'\t'*|*[\&\|\;\<\>\$\`\!\*\?\{\}=\\\"\']*|*' -'*|-*)
           return 2
           ;;
       esac
@@ -619,16 +636,17 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       return 2
       ;;
   esac
-  # For multi-token prefixes, allowlist prompt structure so bare aliases,
-  # commands, or unrecognized words ending in a sigil can never pass:
+  # For prefixes, allowlist prompt structure so bare aliases, commands, or
+  # unrecognized words ending in a sigil can never pass:
+  # - Single-token prefix: refuse executable paths, relative/escaped/quoted
+  #   commands, and resolvable commands (exempting local username).
   # - ASCII sigils (%#, %, $, #): <= 3 tokens, first token carries ASCII prompt
   #   metadata (@, /, ~, :, [, (); non-first tokens must carry prompt metadata,
   #   be non-ASCII, equal $(id -un) (stock macOS bash 'host:dir user$ '), or be
   #   a single dir basename in 'user@host dir % '.
   # - Unicode sigils (❯, λ, →): <= 4 tokens, if >= 2 tokens the first carries
   #   prompt metadata or non-ASCII, and non-first tokens must carry prompt
-  #   metadata, be non-ASCII, equal $(id -un), or be a bare branch token
-  #   immediately following a path token.
+  #   metadata, be non-ASCII, or equal $(id -un).
   trimmed_prefix=${best_prefix%"${best_prefix##*[![:space:]]}"}
   trimmed_prefix=${trimmed_prefix#"${trimmed_prefix%%[![:space:]]*}"}
   if [ -n "$trimmed_prefix" ]; then
@@ -636,11 +654,14 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
     read -r -a prefix_toks <<< "$trimmed_prefix"
     first_tok=${prefix_toks[0]}
     last_idx=$((${#prefix_toks[@]} - 1))
-    # Refuse any non-first prefix token that is a relative/escaped/quoted
-    # command, an executable file path, or a shell builtin/PATH command
-    # (exempting the local username when it is the final token, e.g. macOS bash).
-    for ((tok_idx = 1; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
+    # Refuse any prefix token (including single-token prefix when PS1 is empty)
+    # that is a relative/escaped/quoted command, an executable file path, or a
+    # resolvable command (exempting the local username as the final token).
+    for ((tok_idx = 0; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
       tok=${prefix_toks[tok_idx]}
+      if [ "$tok_idx" -eq 0 ] && [ "${#prefix_toks[@]}" -gt 1 ]; then
+        continue
+      fi
       case "$tok" in
         ./*|../*|\\*|\"*|\'*) return 2 ;;
         /*)
@@ -723,14 +744,7 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
             case "$tok" in
               *[@/~:\[\]\(\)]*) ;;
               *)
-                if ! fm_backend_tmux_has_non_ascii "$tok"; then
-                  # Permit a bare branch name only immediately after a path token.
-                  prev_tok=${prefix_toks[tok_idx - 1]}
-                  case "$prev_tok" in
-                    *[/~]*) ;;
-                    *) return 2 ;;
-                  esac
-                fi
+                fm_backend_tmux_has_non_ascii "$tok" || return 2
                 ;;
             esac
           done
