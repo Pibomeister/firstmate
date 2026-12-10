@@ -273,6 +273,22 @@ test_orca_droid_composer_requires_exact_task_binding() {
     FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
     bash -c '. "$0/bin/fm-backend.sh"; fm_backend_composer_state orca term-123 fm-other' "$ROOT")
   [ "$out" = unknown ] || fail "an unbound Orca target must not borrow Droid's composer proof"
+  # A copied pointer into another home's metadata must not confer ownership.
+  mkdir -p "$CASE_DIR/foreign"
+  mv "$state/droid1.meta" "$CASE_DIR/foreign/droid1.meta"
+  ln -s "$CASE_DIR/foreign/droid1.meta" "$state/droid1.meta"
+  rm -f "$RESP/.count"
+  out=$(PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    bash -c '. "$0/bin/fm-backend.sh"; fm_backend_composer_state orca term-123 fm-droid1' "$ROOT")
+  [ "$out" = unknown ] || fail "foreign metadata must not authorize the Droid composer"
+  : > "$LOG"
+  if PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    bash -c '. "$0/bin/fm-backend.sh"; fm_backend_source orca; fm_backend_orca_send_key term-123 Escape fm-droid1' "$ROOT"; then
+    fail "foreign metadata must not authorize interrupting a Droid terminal"
+  fi
+  [ ! -s "$LOG" ] || fail "the refused foreign-terminal interrupt reached Orca"
   pass "Orca Droid composer proof requires an exact task and terminal binding"
 }
 
@@ -1223,6 +1239,16 @@ test_spawn_refuses_orca_secondmate_before_home_mutation() {
     "orca secondmate refusal should happen at backend selection"
   assert_absent "$subhome/config/crew-harness" \
     "orca secondmate refusal should not propagate inherited local material into the secondmate home"
+  status=0
+  out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$home/projects" FM_SPAWN_NO_GUARD=1 FM_DROID_SECONDMATE_ORCA=1 \
+    "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" --harness droid --model kimi-k3 --backend orca --secondmate 2>&1 ) || status=$?
+  [ "$status" -eq 1 ] || fail "an unadmitted Droid secondmate should refuse even with opt-in: $out"
+  assert_not_contains "$out" "does not support --secondmate spawns yet" \
+    "Droid secondmates take the narrow Orca route rather than the generic backend refusal"
+  assert_contains "$out" "error:" "Droid refusal should name what is missing"
+  assert_absent "$state/$id.meta" "refused Droid launch must not publish an endpoint"
+  assert_absent "$subhome/config/crew-harness" "refused Droid launch must not change the seeded home"
   pass "fm-spawn.sh --backend orca --secondmate: refuses before secondmate-home mutation"
 }
 
