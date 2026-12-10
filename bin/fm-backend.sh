@@ -282,18 +282,27 @@ fm_backend_detect() {
 # at <path> right now - a real connect, not liveness by file shape: a stale
 # socket file refuses, an absent one never binds. python3 is required
 # (firstmate's toolchain already relies on it); nc's -U/-z flags are
-# unreliable for this on macOS.
+# unreliable for this on macOS. Runs Python in isolated mode (-I) so ambient
+# PYTHONPATH or cwd files cannot shadow stdlib imports, and connects via a
+# short relative name in the socket's parent directory when the path nears
+# AF_UNIX's sun_path cap.
 fm_backend_unix_sock_live() {  # <path>
   command -v python3 >/dev/null 2>&1 || return 1
   [ -S "$1" ] || return 1
-  python3 - "$1" <<'PY' >/dev/null 2>&1
-import socket, sys
-s = socket.socket(socket.AF_UNIX)
-s.settimeout(0.75)
-try:
-    s.connect(sys.argv[1])
-except OSError:
-    sys.exit(1)
+  python3 -I - "$1" <<'PY' >/dev/null 2>&1
+import os, socket, sys
+path = sys.argv[1]
+parent, name = os.path.split(path)
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(0.75)
+    try:
+        if parent and name and len(os.fsencode(path)) >= 100:
+            os.chdir(parent)
+            s.connect(name)
+        else:
+            s.connect(path)
+    except OSError:
+        sys.exit(1)
 PY
 }
 
