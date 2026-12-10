@@ -1011,7 +1011,7 @@ fm_write_meta() {
 FM_TEST_AUTHOR_META=(harness=claude model=claude-test-author)
 fm_test_review_file() {
   local home=$1 target=$2 head=$3 path kv key i found author_tool=claude author_model=claude-test-author
-  local author_seat=claude:default seat=codex:default author
+  local author_seat=claude:default seat=codex:default tool=codex model=gpt-test-reviewer author
   shift 3
   path=$(FM_HOME="$home" bash -c '. "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" && fm_review_file_path "$2" "$3"' \
     _ "$ROOT" "$target" "$head") || return 1
@@ -1024,10 +1024,14 @@ fm_test_review_file() {
       [ -z "$(sed -n 2p <<< "$author")" ] || author_model=$(sed -n 2p <<< "$author")
       author_seat=$(sed -n 3p <<< "$author")
       [ "$author_seat" != "$seat" ] || seat=codex:reviewer
+      # A task record without a model needs a reviewer on another tool.
+      if [ "$author_tool" = "$tool" ]; then
+        tool=droid model=glm-test-reviewer seat=droid:default
+      fi
       shift
       ;;
   esac
-  local -a lines=(format=fm-review-file-v1 "target=$target" "head=$head" tool=codex model=gpt-test-reviewer
+  local -a lines=(format=fm-review-file-v1 "target=$target" "head=$head" "tool=$tool" "model=$model"
     "seat=$seat" "author_tool=$author_tool" "author_model=$author_model" "author_seat=$author_seat" verdict=APPROVE)
   for kv in "$@"; do
     case "$kv" in
