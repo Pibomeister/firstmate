@@ -485,6 +485,7 @@ family_for_basename_var() {
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
     fm-watchdog-live.test.sh|fm-usage-limit-pane-live.test.sh|\
     fm-merge-review-live.test.sh|fm-failover-live-e2e.test.sh|\
+    fm-claude-channel-trust-live-e2e.test.sh|\
     fm-permission-route-live-e2e.test.sh|\
     fm-priority-worker-live-e2e.test.sh)
       REPLY_FAMILY=live-harness-optin
@@ -895,6 +896,7 @@ tests/fm-ci-workflow.test.sh 14058
 tests/fm-claims.test.sh 97062
 tests/fm-classify-corr-token.test.sh 29212
 tests/fm-classify-decision-key.test.sh 4835
+tests/fm-claude-channel-trust-live-e2e.test.sh 90
 tests/fm-claude-stop-autoarm-live-e2e.test.sh 68
 tests/fm-claude-stop-autoarm.test.sh 61708
 tests/fm-claude-trust.test.sh 20790

@@ -28,6 +28,8 @@
 # do, so its tool shells keep TMUX_PANE for the acknowledgement; on Orca, Orca
 # owns the agent's posture, so a non-bypass setting refuses.
 # agy launches on tmux only, and only into a home agy already trusts.
+# With --account, a home that is the top level of a git checkout is first
+# registered as trusted in that account's Claude store, or the launch refuses.
 # A tmux pane does not inherit this session's environment, so without
 # --account a claude successor gets this session's CLAUDE_CONFIG_DIR when set,
 # and a codex successor gets its CODEX_HOME, or has it cleared when unset.
@@ -42,6 +44,13 @@
 # The launch prompt names the handoff by path and never includes its text.
 # bin/fm-handoff-lib.sh owns the warning when that document is longer than 60 lines.
 # Each claim records the predecessor's own endpoint from state/.lock-session.
+# A launch with FM_CAPTAIN_WATCHDOG_FAILOVER=1 is the machine watchdog's
+# takeover of a primary it saw stopped at a usage limit. Each attempt, under the
+# claim lock and before any claim, reads that endpoint's screen again
+# (fm_handoff_predecessor_at_limit in bin/fm-handoff-lib.sh), and its claim sets
+# require_predecessor_limit so the transfer reads it once more. A primary that
+# resumed, or whose screen cannot be read, keeps the lock: the launch ends with
+# handoff_failed reason=predecessor_resumed or reason=predecessor_unverified.
 # The predecessor exits itself: once this launcher has recorded a committed
 # verified transfer in state/.handoff-successor and released its locks, it
 # starts bin/fm-handoff-close.sh in its own session, hangup ignored,
@@ -73,6 +82,9 @@
 # how it releases a planned fresh start's Stop gate for the surviving session.
 # Outputs only the versioned events owned by fm-handoff-lib.sh. Other errors
 # go to stderr. state/.handoff-successor is written only after lock verification.
+# FM_HANDOFF_DEADLINE (an epoch, set by bin/fm-supervisor-failover.sh) caps
+# the successor budget at the time left before it; with less than 4 seconds
+# left the launch is refused before any claim.
 # Test-only: FM_TEST_SEAM=1 enables FM_HANDOFF_TEST_HARNESS and
 # FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS (total budget, minimum 4 seconds).
 # Usage: fm-handoff-launch.sh [--harness <h>] [--model <id>] [--account <entry>]
@@ -136,6 +148,8 @@ fm_handoff_warn_line_cap "$HANDOFF"
 # shellcheck source=bin/fm-supervisor-failover-lib.sh
 . "$SCRIPT_DIR/fm-supervisor-failover-lib.sh"
 fm_session_lock_handoff_actor_authorized "$STATE" "$FM_HOME" "$SCRIPT_DIR/fm-watch.sh" || die 'only the current session lock owner or its watcher can launch its successor'
+LIMIT_TAKEOVER=0
+[ "${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" != 1 ] || LIMIT_TAKEOVER=1
 # Open-order coverage: a handoff that omits an open captain order would drop it
 # across the session boundary, so refuse before any preflight, claim, or record.
 cover_rc=0
@@ -249,12 +263,37 @@ if [ "$quota_rc" -eq 1 ]; then
 fi
 fm_failover_log "event=successor_preflight $SUCC_RECORD"
 printf 'successor: %s\n' "$SUCC_RECORD" >&2
+# A claude successor on a chosen account starts in this home under that
+# account's store. A store that never saw the home would park it on Claude's
+# trust prompt, so the home is registered there first
+# (bin/fm-claude-trust.sh --channel-home owns the scope test). A home that is
+# not the top level of a git checkout has nothing that mode registers.
+if [ -n "$SUCC_ACCOUNT" ]; then
+  home_real=$(cd "$FM_HOME" && pwd -P) || die "cannot resolve $FM_HOME"
+  home_top=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$home_real" rev-parse --show-toplevel 2>/dev/null) || home_top=
+  [ -z "$home_top" ] || home_top=$(cd "$home_top" 2>/dev/null && pwd -P) || home_top=
+  if [ -n "$home_top" ] && [ "$home_top" = "$home_real" ]; then
+    trust_env=(env -u CLAUDE_CONFIG_DIR)
+    [ "$SUCC_ACCOUNT" = ordinary ] || trust_env=(env "CLAUDE_CONFIG_DIR=$SUCC_ACCOUNT")
+    "${trust_env[@]}" "FM_HOME=$FM_HOME" "$SCRIPT_DIR/fm-claude-trust.sh" --channel-home "$home_real" >/dev/null \
+      || die "could not record Claude trust for this home in the chosen account's store, so the successor would stop on Claude's trust prompt"
+  fi
+fi
 TIMEOUT=600
 if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   case "${FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS:-}" in
     ''|*[!0-9]*) ;; *) TIMEOUT=$FM_HANDOFF_SUCCESSOR_TIMEOUT_SECS ;;
   esac
 fi
+case "${FM_HANDOFF_DEADLINE:-}" in
+  '') ;;
+  *[!0-9]*) die 'FM_HANDOFF_DEADLINE must be an epoch' ;;
+  *)
+    left=$(( FM_HANDOFF_DEADLINE - $(date +%s) ))
+    [ "$left" -ge 4 ] || die 'too little time is left before the failover deadline to start a successor'
+    [ "$left" -ge "$TIMEOUT" ] || TIMEOUT=$left
+    ;;
+esac
 [ "$TIMEOUT" -ge 4 ] || die 'handoff budget must be at least four seconds'
 SHA256=$(fm_handoff_hash "$HANDOFF") || die 'cannot hash handoff'
 mkdir -p "$FM_HOME/data"
@@ -565,6 +604,21 @@ for attempt in 1 2; do
     die 'predecessor no longer owns the lock'
   fi
   predecessor_endpoint
+  if [ "$LIMIT_TAKEOVER" = 1 ]; then
+    limit_rc=0
+    fm_handoff_predecessor_at_limit "$PRED_BACKEND" "$PRED_TERMINAL" || limit_rc=$?
+    case "$limit_rc" in
+      0) ;;
+      1)
+        printf 'error: the primary no longer shows its usage limit, so it has resumed; it keeps the lock and no successor is launched\n' >&2
+        fail_handoff predecessor_resumed
+        ;;
+      *)
+        printf 'error: the primary'"'"'s screen cannot be read to confirm its usage limit; it keeps the lock and no successor is launched\n' >&2
+        fail_handoff predecessor_unverified
+        ;;
+    esac
+  fi
   NONCE=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   remaining=$((MONO_DEADLINE - SECONDS))
   [ "$remaining" -gt 0 ] || fail_handoff deadline
@@ -577,11 +631,12 @@ for attempt in 1 2; do
   jq -n --arg nonce "$NONCE" --arg doc "$HANDOFF" --arg sha "$SHA256" \
     --arg backend "$BACKEND" --arg harness "$SUCC_HARNESS" \
     --arg start "$PRED_START" --argjson pid "$PRED_PID" --argjson deadline "$CLAIM_DEADLINE" --arg successor "$SUCC_RECORD" \
-    --arg pbackend "$PRED_BACKEND" --arg pterminal "$PRED_TERMINAL" \
+    --arg pbackend "$PRED_BACKEND" --arg pterminal "$PRED_TERMINAL" --arg limit "$LIMIT_TAKEOVER" \
     '{version:1,nonce:$nonce,handoff:$doc,sha256:$sha,predecessor_pid:$pid,predecessor_start:$start,deadline:$deadline,successor:$successor,
       successor_backend:$backend,successor_harness:$harness,
       predecessor_backend:($pbackend | if . == "" then null else . end),
-      predecessor_terminal:($pterminal | if . == "" then null else . end)}' > "$tmp"
+      predecessor_terminal:($pterminal | if . == "" then null else . end),
+      require_predecessor_limit:($limit == "1")}' > "$tmp"
   mv "$tmp" "$STATE/.handoff-pending"
   if [ "$BACKEND:$SUCC_HARNESS" != orca:codex ]; then
     fm_lock_release "$STATE/.lock.acquire"

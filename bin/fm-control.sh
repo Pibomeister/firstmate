@@ -128,6 +128,9 @@
 #              --account) is the one exception: the task is leaving a provider
 #              that refused it, so any usage-limit screen is closed the same
 #              way, by destroying the endpoint without typing into the picker.
+#              The same exception covers the usage-limit auto-wait footer
+#              (fm_wd_usage_limit_autowait): no Enter, key, interrupt, or exit
+#              command reaches that pane.
 #              Moving a Claude task onto another harness is refused when
 #              bin/fm-quota-reroute.sh claude-tooling reports a signal, and
 #              when that check cannot complete; there is no override.
@@ -236,6 +239,19 @@
 #                                It applies to every verb (load relief binds
 #                                interrupts with it); the relaunch-only
 #                                FM_CONTROL_EXPECT_SPAWN_GEN above is separate.
+#   FM_CONTROL_EXPECTED_SPAWN_GEN_SET  1 applies that check even when the
+#                                expected value is empty, so a caller that
+#                                observed no spawn_gen is refused once the
+#                                record has gained one.
+#   FM_CONTROL_REQUIRE_USAGE_LIMIT  1 stops a live agent only when the read
+#                                taken under the lifecycle lock, just before
+#                                the stop, shows a usage-limit screen or the
+#                                usage-limit auto-wait footer; otherwise exit
+#                                1 before any key, command, or close reaches
+#                                it. bin/fm-supervisor-failover.sh
+#                                --at-usage-limit sets it, so a second mate
+#                                whose limit cleared after the caller looked
+#                                is never stopped.
 #   FM_CONTROL_REQUIRE_RECORD, FM_CONTROL_REQUIRE_TOKEN  internal callers may
 #                                require that file to still hold the line
 #                                token=<FM_CONTROL_REQUIRE_TOKEN>, checked under
@@ -505,8 +521,8 @@ if [ "$VERB" = relaunch ] && [ "${FM_CONTROL_EXPECT_SPAWN_GEN+x}" = x ]; then
   fi
 fi
 
-if [ -n "${FM_CONTROL_EXPECTED_SPAWN_GEN:-}" ] \
-  && [ "$(fm_meta_get "$META" spawn_gen)" != "$FM_CONTROL_EXPECTED_SPAWN_GEN" ]; then
+if { [ -n "${FM_CONTROL_EXPECTED_SPAWN_GEN:-}" ] || [ "${FM_CONTROL_EXPECTED_SPAWN_GEN_SET:-}" = 1 ]; } \
+  && [ "$(fm_meta_get "$META" spawn_gen)" != "${FM_CONTROL_EXPECTED_SPAWN_GEN:-}" ]; then
   die "task $ID's spawn_gen no longer matches the caller's expected generation; refusing to act on a relaunched worker"
 fi
 if [ -n "${FM_CONTROL_REQUIRE_RECORD:-}" ] \
@@ -666,7 +682,11 @@ usage_limit_dialog_name() {
       return 0
     fi
   fi
-  dialog=$(fm_wd_pane_dialog "$screen" 2>/dev/null) || return 1
+  dialog=$(fm_wd_pane_dialog "$screen" 2>/dev/null) || dialog=
+  if [ -z "$dialog" ] && [ "$VERB" = relaunch ] && [ "$PROVIDER_FAILOVER" = 1 ] \
+    && fm_wd_usage_limit_autowait "$screen"; then
+    dialog=usage-limit
+  fi
   [ -n "$dialog" ] || return 1
   printf '%s' "$dialog"
 }
@@ -692,8 +712,8 @@ usage_limit_screen() {
 }
 
 # Close the endpoint without typing Enter. Used during relaunch on a Grok
-# weekly-limit composer, or on any usage-limit screen under
-# --provider-failover, so the replacement can rebind.
+# weekly-limit composer, or under --provider-failover on any usage-limit screen
+# or the usage-limit auto-wait footer, so the replacement can rebind.
 usage_limit_relaunch_close() {
   fm_backend_kill "$BACKEND" "$T" \
     || die "task $ID is at a usage-limit screen and its endpoint could not be closed without typing Enter"
@@ -1106,6 +1126,9 @@ do_exit() {
       die "task $ID is at a usage-limit screen; refusing to type Enter into it. Relaunch onto another runtime instead."
     fi
     die "task $ID is at a usage-limit screen; refusing to type Enter into it. Queue until reset."
+  fi
+  if [ "${FM_CONTROL_REQUIRE_USAGE_LIMIT:-}" = 1 ]; then
+    die "task $ID shows no usage-limit screen at the stop, so its limit has cleared or is not on screen; refusing to stop a session that is not at a limit"
   fi
   if [ "$VERB" = relaunch ] && [ "$BACKEND" = orca ] && [ "$HARNESS" != droid ]; then
     orca_relaunch_close

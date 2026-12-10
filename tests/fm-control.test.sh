@@ -1034,6 +1034,26 @@ test_expected_spawn_gen_binds_interrupt() {
   pass "fm-control: FM_CONTROL_EXPECTED_SPAWN_GEN refuses a relaunched worker and admits the recorded generation"
 }
 
+test_expected_empty_spawn_gen_binds_when_marked_set() {
+  local dir out rc
+  dir=$(new_case genbind-empty)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  printf 'spawn_gen=s100.1\n' >> "$dir/home/state/t1.meta"
+  out=$(FM_CONTROL_EXPECTED_SPAWN_GEN='' FM_CONTROL_EXPECTED_SPAWN_GEN_SET=1 run_control "$dir" t1 interrupt); rc=$?
+  expect_code 1 "$rc" "an observation without a generation should refuse a record that now has one"
+  assert_contains "$out" "spawn_gen no longer matches" "the empty-generation refusal should name the binding"
+  [ -z "$(keys_sent "$dir")" ] || fail "an empty-generation mismatch must send no keys"
+  out=$(FM_CONTROL_EXPECTED_SPAWN_GEN='' run_control "$dir" t1 interrupt); rc=$?
+  expect_code 0 "$rc" "an empty generation without the set marker leaves ordinary control unchanged: $out"
+  dir=$(new_case genbind-empty-legacy)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  out=$(FM_CONTROL_EXPECTED_SPAWN_GEN='' FM_CONTROL_EXPECTED_SPAWN_GEN_SET=1 run_control "$dir" t1 interrupt); rc=$?
+  expect_code 0 "$rc" "an empty observed generation still admits a record that has none: $out"
+  pass "fm-control: a set but empty FM_CONTROL_EXPECTED_SPAWN_GEN refuses a record that gained a generation"
+}
+
 test_unremovable_stale_lease_refuses_with_exit_6() {
   local dir out rc
   dir=$(new_case stalelease)
@@ -2053,6 +2073,7 @@ test_window_label_is_refused_with_the_exact_id
 test_explicit_endpoint_is_refused
 test_unknown_task_is_refused
 test_expected_spawn_gen_binds_interrupt
+test_expected_empty_spawn_gen_binds_when_marked_set
 test_required_record_token_binds_interrupt
 test_unremovable_stale_lease_refuses_with_exit_6
 test_record_bound_to_another_task_is_refused

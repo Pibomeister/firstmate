@@ -929,9 +929,50 @@ fm_session_lock_owned_by_self() {
   fm_session_lock_trusted_codex_session_id >/dev/null
 }
 
+# The machine watchdog as a handoff actor, for a primary it found stopped at
+# a usage limit (bin/fm-watchdog.sh "supervisor failover"). It is neither the
+# lock owner nor a watcher descendant, so it proves three things instead:
+#   - FM_CAPTAIN_WATCHDOG_FAILOVER=1 and FM_CAPTAIN_WATCHDOG_LOCK_PID name the
+#     lock holder the watchdog observed, and state/.lock still names exactly
+#     that live owner. A handoff that finished since the observation changed
+#     the holder, so the fresh primary is never replaced.
+#   - this process descends from a live `bash <watchdog-path> run|once`
+#     process, compared on physical paths, so the flag alone grants nothing.
+# A process whose ancestor command line cannot be read, or whose script path
+# is relative or holds whitespace, is not authorized.
+fm_session_lock_watchdog_actor_authorized() {  # <state> <watchdog-path>
+  local state=$1 want=$2 observed lock_pid pid cmd shell script verb dir
+  [ "${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" = 1 ] || return 1
+  observed=${FM_CAPTAIN_WATCHDOG_LOCK_PID:-}
+  case "$observed" in ''|*[!0-9]*) return 1 ;; esac
+  lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
+  [ "$lock_pid" = "$observed" ] || return 1
+  fm_session_lock_recorded_owner_live "$state" || return 1
+  dir=$(cd -P -- "$(dirname -- "$want")" 2>/dev/null && pwd -P) || return 1
+  want="$dir/$(basename -- "$want")"
+  pid=$$
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" -gt 1 ] || return 1
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null) || return 1
+    read -r shell script verb _ <<< "$cmd"
+    case "$shell" in bash|/*/bash) ;; *) continue ;; esac
+    case "$verb" in run|once) ;; *) continue ;; esac
+    case "$script" in /*) ;; *) continue ;; esac
+    dir=$(cd -P -- "$(dirname -- "$script")" 2>/dev/null && pwd -P) || continue
+    [ "$dir/$(basename -- "$script")" = "$want" ] && return 0
+  done
+  return 1
+}
+
+# Who may start a verified handoff of this home's primary: the lock owner
+# itself, the machine watchdog under the proof above, or a descendant of this
+# home's live watcher with FM_CAPTAIN_WATCHER_FAILOVER=1.
 fm_session_lock_handoff_actor_authorized() {
   local state=$1 home=$2 watch_path=$3 watcher_pid
   fm_session_lock_owned_by_self "$state" && return 0
+  fm_session_lock_watchdog_actor_authorized "$state" "$(dirname -- "$watch_path")/fm-watchdog.sh" && return 0
   [ "${FM_CAPTAIN_WATCHER_FAILOVER:-}" = 1 ] || return 1
   watcher_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null) || return 1
   case "$watcher_pid" in ''|*[!0-9]*) return 1 ;; esac
