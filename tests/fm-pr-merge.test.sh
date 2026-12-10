@@ -3681,6 +3681,25 @@ test_covered_repository_needs_an_approved_review_at_the_expected_head() {
   assert_grep "merge-review: approved head=$head" "$case_dir/stderr" \
     "merge-review-approved: the merge did not report the review verdict it relied on"
 
+  # Approved at the exact head, but no exact-head non-author review file was
+  # saved: the two-model approval never stands in for that file.
+  url=https://github.com/example/repo/pull/225
+  case_dir=$(make_case merge-review-approved-no-file)
+  head=$(seed_merge_review "$case_dir" "$url" APPROVE)
+  assert_grep "merge-review: approved head=$head" "$case_dir/review.out" \
+    "merge-review-approved-no-file: the seeded review did not approve: $(cat "$case_dir/review.err")"
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/gh-axi.log"
+  : > "$case_dir/gh.log"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "merge-review-approved-no-file: an approved two-model review without a review file must refuse"
+  assert_grep 'no exact-head non-author review file exists' "$case_dir/stderr" \
+    "merge-review-approved-no-file: the refusal did not name the missing review file: $(cat "$case_dir/stderr")"
+  [ ! -s "$case_dir/gh.log" ] && [ ! -s "$case_dir/gh-axi.log" ] \
+    || fail "merge-review-approved-no-file: the forge was called without a review file"
+
   # No --expected-head: nothing names the reviewed commit, so nothing is read.
   url=https://github.com/example/repo/pull/222
   case_dir=$(make_case merge-review-no-head)

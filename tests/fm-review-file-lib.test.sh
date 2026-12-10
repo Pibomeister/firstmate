@@ -183,25 +183,7 @@ test_unnamed_author_model_needs_another_tool() {
   pass 'with no author model in the task record, only a reviewer on another tool proves the head'
 }
 
-test_two_model_verdict_without_a_file_refuses() {
-  local home rc=0 out
-  home=$(make_home two-model)
-  # An approved two-model review is a separate gate; the check takes no
-  # verdict line, so an extra one changes nothing and the missing file refuses.
-  out=$(FM_HOME="$home" bash -c '
-    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
-    fm_review_file_check "$2" "$3" "$4" "$5" && exit 0
-    printf "%s\n" "$FM_REVIEW_FILE_REFUSAL"
-    exit 1' _ "$ROOT" "$URL" "$HEAD_A" "$home/state/task-r.meta" \
-    "merge-review: approved head=$HEAD_A approvals=google.agy.gemini-test:APPROVE,openai.grok.grok-test:APPROVE blocks=none url=$URL") || rc=$?
-  expect_code 1 "$rc" "two-model: an approved verdict with no review file must refuse ($out)"
-  assert_contains "$out" 'no exact-head non-author review file exists' \
-    'two-model: the refusal should name the missing review file'
-  pass 'an approved two-model verdict with no review file is refused'
-}
-
 fm_test_run test_approving_non_author_file_passes test_missing_file_refuses \
   test_other_head_refuses test_same_model_or_seat_refuses \
   test_author_fields_must_match_the_task_record test_block_and_malformed_files_refuse \
-  test_local_target_uses_its_own_path test_unnamed_author_model_needs_another_tool \
-  test_two_model_verdict_without_a_file_refuses
+  test_local_target_uses_its_own_path test_unnamed_author_model_needs_another_tool
