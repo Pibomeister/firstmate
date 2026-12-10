@@ -260,10 +260,160 @@ fi
 grep -q 'did not discard relaunch input after SIGINT' "$TMP/bash-trapint.out" || fail 'ignored SIGINT refusal lacked expected diagnostic'
 printf 'ok - prepare refuses bash pane that ignores SIGINT\n'
 
+# 7. wait-only accepts clean Unicode prompts ending in ❯, λ, and → (with and without space).
+"$REAL_TMUX" -L "$SOCKET" new-window -d -t bashrepro: -n unicode '/bin/bash --norc --noprofile --posix -i' || fail 'unicode prompt window did not start'
+TARGET=bashrepro:unicode
+wait_for '$' || fail 'unicode prompt initial prompt did not appear'
+for sigil in '❯' 'λ' '→'; do
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='repo/proj ${sigil} '"
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+  wait_for_line "repo/proj ${sigil}" || fail "unicode prompt '${sigil}' did not appear"
+  sleep 0.1
+  BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+  fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail "wait-only refused clean Unicode prompt ending in ${sigil}"
+  AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+  [ "$BEFORE" = "$AFTER" ] || fail "wait-only typed into pane on clean Unicode prompt ${sigil}"
+done
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='❯ '"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+wait_for_line '❯' || fail 'bare ❯ prompt did not appear'
+sleep 0.1
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused bare ❯ prompt'
+printf 'ok - wait-only accepts clean Unicode prompts ending in ❯, λ, and →\n'
+
+# 8. wait-only accepts right-aligned RPROMPT (p10k / oh-my-zsh style, including
+# wide Unicode glyphs in the left prompt) without typing.
+"$REAL_TMUX" -L "$SOCKET" new-window -d -t bashrepro: -n rprompt '/bin/bash --norc --noprofile --posix -i' || fail 'rprompt window did not start'
+TARGET=bashrepro:rprompt
+wait_for '$' || fail 'rprompt initial prompt did not appear'
+# 8a. p10k style (ZLE_RPROMPT_INDENT=0, col 111..120 on 120-col pane).
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='~/proj ❯ \[\e[s\e[111G✔ 12:34:56\e[u\]'"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+wait_for '12:34:56' || fail 'p10k-style RPROMPT did not appear'
+sleep 0.1
+BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean p10k-style RPROMPT line'
+AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+[ "$BEFORE" = "$AFTER" ] || fail 'wait-only typed into pane on p10k-style RPROMPT'
+# 8b. oh-my-zsh style (ZLE_RPROMPT_INDENT=1, col 114..119) with double-width emoji in left prompt.
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='🚀 ~/proj ❯ \[\e[s\e[114G[main]\e[u\]'"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+wait_for '[main]' || fail 'oh-my-zsh emoji RPROMPT did not appear'
+sleep 0.1
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean emoji prompt with oh-my-zsh RPROMPT'
+# 8c. standard zsh % prompt + RPROMPT.
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='user@host % \[\e[s\e[112Ggit:main\e[u\]'"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+wait_for 'git:main' || fail 'zsh-style % RPROMPT did not appear'
+sleep 0.1
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean % prompt with RPROMPT'
+printf 'ok - wait-only accepts right-aligned RPROMPT (p10k and oh-my-zsh styles)\n'
+
+# 9. wait-only waits out the deadline for a shell still loading its rc files
+# (foreground shell alive with no child process, blank/banner pane until rc finishes).
+mkdir -p "$TMP/slowhome" || fail 'could not create slowhome fixture'
+mkfifo "$TMP/slowrc.fifo" || fail 'could not create slowrc fifo'
+exec 9<>"$TMP/slowrc.fifo"
+cat > "$TMP/slowhome/.bashrc" <<SH
+printf 'Loading shell rc files...\n'
+IFS= read -r -t 1.5 < "$TMP/slowrc.fifo" || true
+PS1='~/proj ❯ '
+SH
+"$REAL_TMUX" -L "$SOCKET" new-window -d -t bashrepro: -n slowrc -e "HOME=$TMP/slowhome" '/bin/bash -i' || fail 'slowrc window did not start'
+TARGET=bashrepro:slowrc
+wait_for 'Loading shell rc files...' || fail 'slowrc startup banner did not appear'
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only returned early instead of waiting for slow rc files to render prompt'
+exec 9>&-
+printf 'ok - wait-only waits out the deadline while a shell is still loading rc files\n'
+
+# 10. wait-only closes the '> ' leftover hole and refuses all stale input shapes
+# (redirection tails, sigil tails, PS2 continuation, wrapped input, and stale text
+# on RPROMPT lines) without ever typing into any pane. Run refusal panes in parallel
+# so every case exercises the full 10s deadline without serializing ten waits.
+mkdir -p "$TMP/refuse-results" || fail 'could not create refuse-results dir'
+start_waitonly_refusal_case() {
+  local name=$1 width=$2 ps1=$3 keys=$4 extra_key=${5:-} win="bashrepro:$1"
+  "$REAL_TMUX" -L "$SOCKET" new-window -d -t bashrepro: -n "$name" '/bin/bash --norc --noprofile --posix -i' || fail "$name window did not start"
+  if [ "$width" != 120 ]; then
+    "$REAL_TMUX" -L "$SOCKET" resize-window -t "$win" -x "$width" -y 24 || fail "$name window could not be resized"
+  fi
+  TARGET=$win
+  wait_for '$' || fail "$name initial prompt did not appear"
+  if [ -n "$ps1" ]; then
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "PS1='$ps1'"
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" Enter
+    sleep 0.2
+  fi
+  if [ -n "$keys" ]; then
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "$keys"
+  fi
+  if [ -n "$extra_key" ]; then
+    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" "$extra_key"
+  fi
+  sleep 0.15
+  (
+    before=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$win" -S -0)
+    if fm_backend_tmux_prepare_relaunch "$win" wait-only > "$TMP/refuse-results/$name.out" 2>&1; then
+      printf 'accepted\n' > "$TMP/refuse-results/$name.status"
+      exit 0
+    fi
+    after=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$win" -S -0)
+    if [ "$before" != "$after" ]; then
+      printf 'typed\n' > "$TMP/refuse-results/$name.status"
+      exit 0
+    fi
+    printf 'ok\n' > "$TMP/refuse-results/$name.status"
+  ) &
+  REFUSE_PIDS="$REFUSE_PIDS $!"
+  REFUSE_NAMES="$REFUSE_NAMES $name"
+}
+REFUSE_PIDS=
+REFUSE_NAMES=
+start_waitonly_refusal_case 'chev-gt'     120 '❯ ' 'rm -rf /tmp/oops > '
+start_waitonly_refusal_case 'dollar-gt'   120 '$ ' 'echo hi > '
+start_waitonly_refusal_case 'chev-dollar' 120 '❯ ' 'rm -rf /tmp/oops $ '
+start_waitonly_refusal_case 'chev-chev'   120 '❯ ' 'echo hi ❯ '
+start_waitonly_refusal_case 'lambda-gt'   120 'λ ' 'cat foo > '
+start_waitonly_refusal_case 'arrow-gt'    120 '→ ' 'cat foo > '
+start_waitonly_refusal_case 'unrec-gt'    120 'XYZPROMPT ' 'rm -rf /tmp/oops > '
+start_waitonly_refusal_case 'ps2-gt'      120 '$ ' 'echo "unclosed' 'Enter'
+start_waitonly_refusal_case 'wrap-dollar'  40 '$ ' 'echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa $ '
+start_waitonly_refusal_case 'rp-before'   120 'repo/proj ❯ \[\e[s\e[112Ggit:main\e[u\]' 'stale-input'
+start_waitonly_refusal_case 'rp-at-cur'   120 'repo/proj ❯ \[\e[s\e[112Ggit:main\e[u\]' 'stale' 'C-a'
+start_waitonly_refusal_case 'rp-lead-sp'  120 'repo/proj ❯ \[\e[s\e[112Ggit:main\e[u\]' '   stale' 'C-a'
+for pid in $REFUSE_PIDS; do
+  wait "$pid" || fail 'wait-only refusal worker exited unexpectedly'
+done
+for name in $REFUSE_NAMES; do
+  status=$(cat "$TMP/refuse-results/$name.status" 2>/dev/null || printf 'missing')
+  case "$status" in
+    ok) ;;
+    accepted)
+      TARGET="bashrepro:$name"
+      fail "wait-only falsely accepted stale/unsafe input case: $name"
+      ;;
+    typed)
+      TARGET="bashrepro:$name"
+      fail "wait-only typed into pane while refusing case: $name"
+      ;;
+    *)
+      TARGET="bashrepro:$name"
+      fail "wait-only refusal case $name did not record status ($status)"
+      ;;
+  esac
+done
+printf 'ok - wait-only refuses > leftover hole, sigil tails, PS2, wrapped input, and stale RPROMPT input without typing\n'
+
 command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh unavailable'; exit 0; }
+REAL_ZSH=$(command -v zsh)
 mkdir "$TMP/zdot" || exit 1
 : > "$TMP/zdot/.zshrc"
-ZDOTDIR="$TMP/zdot" SHELL=$(command -v zsh) "$REAL_TMUX" -L "$SOCKET" -f /dev/null new-session -d -s repro -x 180 -y 40 || exit 1
+# The bashrepro session started the tmux server under the host login shell;
+# configure default-shell and ZDOTDIR so repro and its windows run real zsh
+# even on Linux/WSL hosts where the login shell is bash.
+"$REAL_TMUX" -L "$SOCKET" set-option -g default-shell "$REAL_ZSH" || exit 1
+"$REAL_TMUX" -L "$SOCKET" set-environment -g ZDOTDIR "$TMP/zdot" || exit 1
+ZDOTDIR="$TMP/zdot" SHELL="$REAL_ZSH" "$REAL_TMUX" -L "$SOCKET" -f /dev/null new-session -d -s repro -x 180 -y 40 || exit 1
 TARGET=repro:0
 PANE_PID=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$TARGET" '#{pane_pid}')
 
@@ -688,6 +838,60 @@ printf 'ok - ambiguous shell argv refuses instead of selecting a child\n'
   [ "$?" -eq 2 ]
 ) || fail 'flattened shell argv was not treated as ambiguous'
 printf 'ok - ambiguous shell argv[0] and option values refuse child selection\n'
+
+# Real zsh regressions: RPROMPT (p10k and oh-my-zsh styles), Unicode prompt
+# sigils (❯, λ, →), slow .zshrc loading, and the > leftover hole.
+"$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zshrprompt || fail 'zsh rprompt window did not start'
+TARGET=repro:zshrprompt
+sleep 0.2
+for sigil in '❯' 'λ' '→'; do
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "ZLE_RPROMPT_INDENT=1; PROMPT='repo/proj ${sigil} '; RPROMPT='git:(main) ✔'"
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+  wait_for_line "repo/proj ${sigil}" || fail "real zsh prompt '${sigil}' did not appear"
+  sleep 0.1
+  ZSH_RP_BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+  fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail "wait-only refused clean real zsh '${sigil}' prompt with oh-my-zsh RPROMPT"
+  ZSH_RP_AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+  [ "$ZSH_RP_BEFORE" = "$ZSH_RP_AFTER" ] || fail "wait-only typed into real zsh pane on '${sigil}' RPROMPT"
+done
+# p10k style: ZLE_RPROMPT_INDENT=0 + wide emoji in left prompt + RPROMPT.
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "ZLE_RPROMPT_INDENT=0; PROMPT='🚀 repo/proj ❯ '; RPROMPT='✔ 12:34:56'"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+wait_for '12:34:56' || fail 'real zsh p10k-style RPROMPT did not appear'
+sleep 0.1
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean real zsh p10k-style RPROMPT'
+printf 'ok - real zsh wait-only accepts RPROMPT (oh-my-zsh and p10k styles) with ❯, λ, and →\n'
+
+# Real zsh > leftover hole: prompt '❯ ' with stale 'rm -rf /tmp/oops > ' must refuse.
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "RPROMPT=''; PROMPT='❯ '"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
+wait_for_line '❯' || fail 'real zsh bare ❯ prompt did not appear'
+sleep 0.1
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'rm -rf /tmp/oops > '
+sleep 0.1
+ZSH_GT_BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+if fm_backend_tmux_prepare_relaunch "$TARGET" wait-only > "$TMP/zsh-gt-guard.out" 2>&1; then
+  fail 'wait-only accepted stale > input on real zsh ❯ prompt'
+fi
+ZSH_GT_AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
+[ "$ZSH_GT_BEFORE" = "$ZSH_GT_AFTER" ] || fail 'wait-only typed into real zsh pane while refusing > leftover'
+printf 'ok - real zsh wait-only refuses stale > input on ❯ prompt without typing\n'
+
+mkdir -p "$TMP/zdot-slow" || fail 'could not create slow zdotdir'
+mkfifo "$TMP/zsh-slowrc.fifo" || fail 'could not create zsh slowrc fifo'
+exec 8<>"$TMP/zsh-slowrc.fifo"
+cat > "$TMP/zdot-slow/.zshrc" <<SH
+printf 'Loading zsh rc...\n'
+IFS= read -r -t 1.5 < "$TMP/zsh-slowrc.fifo" || true
+PROMPT='repo/proj λ '
+RPROMPT='[ok]'
+SH
+"$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zshslowrc -e "ZDOTDIR=$TMP/zdot-slow" "$REAL_ZSH" -i || fail 'zsh slowrc window did not start'
+TARGET=repro:zshslowrc
+wait_for 'Loading zsh rc...' || fail 'zsh slowrc banner did not appear'
+fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only returned early on slow .zshrc'
+exec 8>&-
+printf 'ok - real zsh wait-only waits out deadline while .zshrc is still loading\n'
 
 bash "$ROOT/tests/fm-control-relaunch.test.sh" test_tmux_guard_refusal_preserves_relaunch_record test_tmux_late_guard_refusal_restores_relaunch_record test_tmux_late_guard_signal_keeps_stop_marker \
   || fail 'guard refusal changed the relaunch record'

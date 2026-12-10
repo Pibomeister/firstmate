@@ -303,11 +303,180 @@ fm_backend_tmux_interactive_shell() {  # <pid> [deadline]
   return 0
 }
 
+# Inspect the active prompt row without typing into the pane.
+# Return 0 when the cursor sits at a clean recognized prompt (allowing an
+# optional right-aligned zsh RPROMPT after whitespace at the right margin),
+# 1 on a tmux/deadline error, and 2 when the pane has not yet settled to a
+# clean prompt (still loading rc files, unrecognized prompt, or leftover input).
+fm_backend_tmux_wait_only_prompt_clean() {  # <target> <deadline>
+  local target=$1 deadline=$2 cursor_y cursor_x pane_width row_line joined joined_line
+  local row_left row_right row_trimmed_width prefix_rows left_of_cursor
+  local has_non_ascii py_out py_rest trimmed rprompt_body
+  local delim prefix best_delim best_prefix leftover
+  local saved_lc_all has_lc_all
+
+  cursor_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
+  case "$cursor_y" in ''|*[!0-9]*) return 1 ;; esac
+
+  row_line=$({ fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$cursor_y" -E "$cursor_y" || exit 1; printf '.'; }) || return 1
+  row_line=${row_line%.}
+  row_line=${row_line%$'\n'}
+  row_line=${row_line//$'\n'/}
+
+  if [ "$cursor_y" -gt 0 ]; then
+    joined=$({ fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S 0 -E "$cursor_y" || exit 1; printf '.'; }) || return 1
+    joined=${joined%.}
+    joined=${joined%$'\n'}
+    joined_line=${joined##*$'\n'}
+  else
+    joined_line=$row_line
+  fi
+
+  case "$joined_line" in
+    *[![:space:]]*) ;;
+    *) return 2 ;;
+  esac
+
+  cursor_x=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_x}') || cursor_x=
+  [ "$SECONDS" -lt "$deadline" ] || return 1
+  case "$cursor_x" in ''|*[!0-9]*) cursor_x= ;; esac
+
+  saved_lc_all=${LC_ALL-}
+  has_lc_all=${LC_ALL+1}
+  LC_ALL=C
+  case "$row_line" in
+    *[!\ -~]*) has_non_ascii=1 ;;
+    *) has_non_ascii=0 ;;
+  esac
+  if [ -n "$has_lc_all" ]; then LC_ALL=$saved_lc_all; else unset LC_ALL; fi
+
+  if [ "$has_non_ascii" -eq 1 ] && command -v python3 >/dev/null 2>&1; then
+    py_out=$({ fm_backend_tmux_run "$deadline" python3 -c '
+import sys, unicodedata
+def cw(ch):
+    if ch == "\t":
+        return 1
+    cat = unicodedata.category(ch)
+    if cat in ("Mn", "Me", "Cf", "Cc"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+line, cx_arg = sys.argv[1], sys.argv[2]
+trimmed = line.rstrip(" \t")
+trimmed_w = sum(cw(c) for c in trimmed)
+if not cx_arg:
+    left, right = line, ""
+else:
+    cx = int(cx_arg)
+    col = 0
+    idx = len(line)
+    for i, ch in enumerate(line):
+        w = cw(ch)
+        if col >= cx and w > 0:
+            idx = i
+            break
+        col += w
+        if col > cx:
+            idx = i
+            break
+    left, right = line[:idx], line[idx:]
+sys.stdout.write("%d\n%s\n%s\n" % (trimmed_w, left, right))
+' "$row_line" "$cursor_x" || exit 1; printf '.'; }) || return 1
+    py_out=${py_out%.}
+    row_trimmed_width=${py_out%%$'\n'*}
+    py_rest=${py_out#*$'\n'}
+    row_left=${py_rest%%$'\n'*}
+    row_right=${py_rest#*$'\n'}
+    row_right=${row_right%$'\n'}
+  else
+    trimmed=${row_line%"${row_line##*[![:space:]]}"}
+    row_trimmed_width=${#trimmed}
+    if [ -z "$cursor_x" ] || [ "$cursor_x" -ge "${#row_line}" ]; then
+      row_left=$row_line
+      row_right=
+    else
+      row_left=${row_line:0:cursor_x}
+      row_right=${row_line:cursor_x}
+    fi
+  fi
+
+  if [ "$joined_line" = "$row_line" ]; then
+    left_of_cursor=$row_left
+  else
+    prefix_rows=${joined_line%"$row_line"}
+    if [ "${prefix_rows}${row_line}" = "$joined_line" ]; then
+      left_of_cursor="${prefix_rows}${row_left}"
+    else
+      left_of_cursor=$joined_line
+      row_right=
+    fi
+  fi
+
+  # Non-whitespace to the right of the cursor is only permitted when it is a
+  # right-aligned RPROMPT (separated from the cursor by whitespace, anchored
+  # at the right margin, and without a wide internal gap hiding stale text).
+  case "$row_right" in
+    *[![:space:]]*)
+      case "$row_right" in
+        [[:space:]]*) ;;
+        *) return 2 ;;
+      esac
+      rprompt_body=${row_right#"${row_right%%[![:space:]]*}"}
+      rprompt_body=${rprompt_body%"${rprompt_body##*[![:space:]]}"}
+      case "$rprompt_body" in
+        *'    '*|*$'\t'*) return 2 ;;
+      esac
+      pane_width=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_width}') || return 1
+      case "$pane_width" in ''|*[!0-9]*|0) return 2 ;; esac
+      case "$row_trimmed_width" in ''|*[!0-9]*) return 2 ;; esac
+      [ "$row_trimmed_width" -ge "$((pane_width - 2))" ] || return 2
+      ;;
+  esac
+
+  # Match the leftmost recognized prompt delimiter in left_of_cursor.
+  # '> ' is intentionally excluded so shell redirections ('cmd > ') and PS2
+  # continuation prompts can never satisfy the clean-prompt guard.
+  best_delim=
+  best_prefix=
+  for delim in '%# ' '% ' '$ ' '# ' '❯ ' 'λ ' '→ '; do
+    case "$left_of_cursor" in
+      *"$delim"*)
+        prefix=${left_of_cursor%%"$delim"*}
+        if [ -z "$best_delim" ] || [ "${#prefix}" -lt "${#best_prefix}" ]; then
+          best_prefix=$prefix
+          best_delim=$delim
+        fi
+        ;;
+    esac
+  done
+  if [ -z "$best_delim" ]; then
+    # Also accept Unicode prompt sigils with no trailing space (or where
+    # capture-pane trimmed an unwritten cell after the sigil), still anchored
+    # to the leftmost sigil so leftover text after it is always refused.
+    for delim in '❯' 'λ' '→'; do
+      case "$left_of_cursor" in
+        *"$delim"*)
+          prefix=${left_of_cursor%%"$delim"*}
+          if [ -z "$best_delim" ] || [ "${#prefix}" -lt "${#best_prefix}" ]; then
+            best_prefix=$prefix
+            best_delim=$delim
+          fi
+          ;;
+      esac
+    done
+  fi
+  [ -n "$best_delim" ] || return 2
+  leftover=${left_of_cursor#*"$best_delim"}
+  case "$leftover" in
+    *[![:space:]]*) return 2 ;;
+  esac
+  return 0
+}
+
 # Wait for the pane's shell process group to regain the foreground before a
 # relaunch types into it. The pane pid can be a shell wrapper, so find its
 # shell descendant and compare process groups rather than executable names.
 fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
-  local target=$1 mode=${2:-prepare} pane_pid shell_pid candidates next child depth deadline probe probe_id visible cursor_y current_line input_start clean_x clean_y current_x shell_state after_y leftover before_y before_snap after_snap delim prefix best_prefix best_delim
+  local target=$1 mode=${2:-prepare} pane_pid shell_pid candidates next child depth deadline probe probe_id visible cursor_y current_line input_start clean_x clean_y current_x shell_state after_y before_y before_snap after_snap prompt_rc wait_only_err=
   case "$mode" in prepare|wait-only|no-wait) ;; *) return 1 ;; esac
   deadline=$((SECONDS + 10))
   pane_pid=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_pid}') || return 1
@@ -357,41 +526,22 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
       if fm_backend_tmux_shell_is_foreground "$pane_pid" "$shell_pid" "$deadline"; then
         [ "$SECONDS" -lt "$deadline" ] || return 1
         if [ "$mode" = wait-only ]; then
-          # wait-only must not type. Leftover editor text or a visible
-          # termination notice is a refusal so a later launch cannot append to
-          # it and a later refusal cannot have sent keys.
-          cursor_y=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{cursor_y}') || return 1
-          case "$cursor_y" in ''|*[!0-9]*) return 1 ;; esac
-          current_line=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target" -S "$cursor_y" -E "$cursor_y") || return 1
-          current_line=${current_line//$'\n'/}
-          best_delim=
-          best_prefix=
-          for delim in '%# ' '% ' '$ ' '# ' '> '; do
-            case "$current_line" in
-              *"$delim"*)
-                prefix=${current_line%%"$delim"*}
-                if [ -z "$best_delim" ] || [ "${#prefix}" -lt "${#best_prefix}" ]; then
-                  best_prefix=$prefix
-                  best_delim=$delim
-                fi
-                ;;
-            esac
-          done
-          if [ -z "$best_delim" ]; then
-            echo "error: tmux pane $target still has typed input" >&2
+          # wait-only must not type. A shell still loading its rc files may
+          # not have rendered a clean prompt yet, so poll until the deadline
+          # instead of refusing on the first blank or startup-banner read.
+          prompt_rc=0
+          fm_backend_tmux_wait_only_prompt_clean "$target" "$deadline" || prompt_rc=$?
+          if [ "$prompt_rc" -eq 1 ]; then
             return 1
+          elif [ "$prompt_rc" -eq 2 ]; then
+            wait_only_err="error: tmux pane $target still has typed input"
+            sleep 0.1
+            continue
           fi
-          leftover=${current_line#*"$best_delim"}
-          case "$leftover" in
-            *[![:space:]]*)
-              echo "error: tmux pane $target still has typed input" >&2
-              return 1
-              ;;
-          esac
           visible=$(fm_backend_tmux_run "$deadline" tmux capture-pane -p -J -t "$target") || return 1
           visible=${visible//$'\n'/}
           case "$visible" in *'zsh: terminated'*|*'Terminated'*) echo "error: tmux pane $target still shows a termination notice" >&2; return 1 ;; esac
-          fm_backend_tmux_shell_is_foreground "$pane_pid" "$shell_pid" "$deadline" || return 1
+          fm_backend_tmux_shell_is_foreground "$pane_pid" "$shell_pid" "$deadline" || continue
           [ "$SECONDS" -lt "$deadline" ] || return 1
           return 0
         fi
@@ -477,7 +627,11 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
     [ "$mode" != no-wait ] || return 1
     sleep 0.1
   done
-  echo "error: tmux pane $target did not return to its shell before relaunch" >&2
+  if [ -n "$wait_only_err" ]; then
+    echo "$wait_only_err" >&2
+  else
+    echo "error: tmux pane $target did not return to its shell before relaunch" >&2
+  fi
   return 1
 }
 
