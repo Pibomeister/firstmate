@@ -26,7 +26,8 @@
 #     for a local-only landing through bin/fm-merge-local.sh
 # The reviewer writes it as key=value lines. Blank lines and lines that start
 # with # are ignored, a key named twice is an error, and unknown keys are
-# ignored. Every key below is required and holds one non-empty value:
+# ignored. Leading and trailing spaces are trimmed from each value. Every
+# key below is required and holds one value that is not empty after trimming:
 #   format=fm-review-file-v1
 #   target=<canonical pull request URL>, or local:<task-id>
 #   head=<the full commit sha that was reviewed>
@@ -146,6 +147,14 @@ _fm_rf_file_ok() {  # <file> <target> <head>
     case "$value" in
       *[[:cntrl:]]*)
         _FM_RF_PROBLEM="the review file $file has a control character in $key"
+        return 1
+        ;;
+    esac
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    case "$key:$value" in
+      format: | target: | head: | tool: | model: | seat: | author_tool: | author_model: | author_seat: | verdict:)
+        _FM_RF_PROBLEM="the review file $file names an empty $key"
         return 1
         ;;
     esac

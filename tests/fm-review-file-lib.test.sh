@@ -186,15 +186,25 @@ test_unnamed_author_model_needs_another_tool() {
 test_malformed_reviewer_seat_refuses() {
   local home seat
   home=$(make_home malformed-seat)
-  for seat in codex 'codex:' ':personal' 'codex: ' ' ' 'co dex:personal'; do
+  for seat in codex 'codex:' ':personal' 'codex: ' 'co dex:personal'; do
     fm_test_review_file "$home" "$URL" "$HEAD_A" "seat=$seat" >/dev/null
     expect_refused "malformed-seat-$seat" 'which is not <harness>:<account>' "$home" "$URL" "$HEAD_A"
   done
   pass 'a reviewer seat outside the <harness>:<account> form refuses the merge'
 }
 
+test_blank_identity_value_refuses() {
+  local home key
+  home=$(make_home blank-value)
+  for key in format target head tool model seat author_tool author_model author_seat verdict; do
+    fm_test_review_file "$home" "$URL" "$HEAD_A" "$key=   " >/dev/null
+    expect_refused "blank-$key" "names an empty $key" "$home" "$URL" "$HEAD_A"
+  done
+  pass 'a review file with a blank or space-only required value refuses the merge'
+}
+
 fm_test_run test_approving_non_author_file_passes test_missing_file_refuses \
   test_other_head_refuses test_same_model_or_seat_refuses \
   test_author_fields_must_match_the_task_record test_block_and_malformed_files_refuse \
   test_local_target_uses_its_own_path test_unnamed_author_model_needs_another_tool \
-  test_malformed_reviewer_seat_refuses
+  test_malformed_reviewer_seat_refuses test_blank_identity_value_refuses
