@@ -2858,6 +2858,140 @@ test_budget_exhaust_pending_persists_across_restart_and_fails_closed() {
   [ ! -f "$home/state/.monitor-watchdog-exhaust-pending" ] \
     || fail "window expiry left corrupt exhaust-pending behind"
 
+  # MEDIUM-1(a): corrupt budget + expired marker + corrupt exhaust-pending expires.
+  home=$(make_case budget-exhaust-pending-corrupt-budget-expire)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$((t0 - 7200))" > "$home/state/.monitor-watchdog-escalated"
+  printf 'not-valid\n' > "$home/state/.monitor-watchdog-exhaust-pending"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_attempts "$home" 1 \
+    || fail "expired marker with corrupt budget did not clear corrupt exhaust-pending: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ ! -f "$home/state/.monitor-watchdog-exhaust-pending" ] \
+    || fail "corrupt-budget expiry left corrupt exhaust-pending behind"
+
+  # MEDIUM-1(c): corrupt budget + no marker + corrupt exhaust-pending pages corrupt.
+  home=$(make_case budget-exhaust-pending-corrupt-budget-no-marker)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  printf 'not-valid\n' > "$home/state/.monitor-watchdog-exhaust-pending"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "corrupt budget with no marker and corrupt exhaust-pending did not page: $(cat "$home/watchdog.out")"
+  for _ in $(seq 1 80); do
+    [ -f "$home/state/.monitor-watchdog-escalated" ] && [ ! -f "$home/state/.monitor-watchdog-exhaust-pending" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  [ ! -f "$home/state/attempts" ] \
+    || fail "corrupt budget with corrupt exhaust-pending armed: $(cat "$home/state/attempts")"
+  grep -q '^reason=corrupt$' "$home/state/.monitor-watchdog-escalated" \
+    || fail "corrupt budget fallback did not write reason=corrupt marker"
+  [ ! -f "$home/state/.monitor-watchdog-exhaust-pending" ] \
+    || fail "corrupt budget fallback left corrupt exhaust-pending behind"
+
+  # LOW-3: symlink pointing at a directory is removed on hand-clear without
+  # touching the target directory.
+  home=$(make_case budget-exhaust-pending-symlink-dir)
+  mkdir -p "$home/config" "$home/state" "$home/real-dir"
+  enable_restart_budget "$home"
+  ln -s "$home/real-dir" "$home/state/.monitor-watchdog-exhaust-pending"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_attempts "$home" 1 \
+    || fail "hand-clear did not remove symlink-to-directory exhaust-pending: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ ! -L "$home/state/.monitor-watchdog-exhaust-pending" ] \
+    || fail "hand-clear left symlink-to-directory exhaust-pending behind"
+  [ -d "$home/real-dir" ] \
+    || fail "hand-clear removed target directory of symlink"
+
+  # LOW-4: max-merge of retry_at between exhaust-pending (t0) and clear-pending
+  # (t0+70) must honor t0+70 and stay throttled at t0+100.
+  home=$(make_case budget-exhaust-pending-retry-max)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'at=%s\nreason=exhausted\n' "$t0" > "$home/state/.monitor-watchdog-escalated"
+  fp=$(marker_fp "$home/state/.monitor-watchdog-escalated")
+  printf 'count=5\nwindow_start=%s\n' "$((t0 + 40))" > "$home/state/.monitor-watchdog-budget"
+  printf 'reason=exhausted\nmarker=%s\nretry_at=%s\n' "$fp" "$t0" > "$home/state/.monitor-watchdog-exhaust-pending"
+  printf 'marker=%s\nretry_at=%s\n' "$fp" "$((t0 + 70))" > "$home/state/.monitor-watchdog-clear-pending"
+  : > "$home/state/.budget-cleared-ok"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$((t0 + 100)) FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'exhaustion deferred until clearance' \
+    || fail "retry max-merge did not stay deferred at t0+100: $(cat "$home/watchdog.out")"
+  sleep 1
+  stop_owner
+  [ ! -f "$home/state/attempts" ] \
+    || fail "retry max-merge re-armed: $(cat "$home/state/attempts")"
+  grep -q 'escalate cleared' "$home/watchdog.out" \
+    && fail "retry max-merge ignored newer clear-pending retry_at: $(cat "$home/watchdog.out")"
+
+  # LOW-4: persisted reason=corrupt survives restart and pages corrupt after closure.
+  home=$(make_case budget-exhaust-pending-corrupt-relaunch)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  marker="$home/state/.monitor-watchdog-escalated"
+  exhaust_pending="$home/state/.monitor-watchdog-exhaust-pending"
+  FM_NOW=$t0 start_budget_owner "$home" "$arm"
+  wait_grep "$home/escalate.log" 'state=budget-exhausted' \
+    || fail "corrupt relaunch first exhaustion did not page"
+  for _ in $(seq 1 80); do
+    [ -f "$marker" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  old_marker=$(cat "$marker")
+  fp=$(marker_fp "$marker")
+  rm -f -- "$home/state/attempts"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  printf 'reason=corrupt\nmarker=%s\nretry_at=%s\n' "$fp" "$((t0 + 10))" > "$exhaust_pending"
+  : > "$home/watchdog.out"
+  FM_NOW=$((t0 + 40)) FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  wait_grep "$home/watchdog.out" 'exhaustion deferred until clearance' \
+    || fail "corrupt exhaust-pending did not stay deferred at t0+40: $(cat "$home/watchdog.out")"
+  sleep 1
+  stop_owner
+  [ ! -f "$home/state/attempts" ] \
+    || fail "corrupt exhaust-pending relaunch armed at t0+40"
+  : > "$home/state/.budget-cleared-ok"
+  : > "$home/watchdog.out"
+  FM_NOW=$((t0 + 70)) FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  for _ in $(seq 1 150); do
+    pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+    [ "${pages:-0}" -ge 2 ] && break
+    sleep 0.1
+  done
+  for _ in $(seq 1 50); do
+    [ -f "$marker" ] && [ "$(cat "$marker")" != "$old_marker" ] && [ ! -f "$exhaust_pending" ] && break
+    sleep 0.1
+  done
+  stop_owner
+  [ ! -f "$home/state/attempts" ] \
+    || fail "corrupt exhaust-pending closure armed"
+  pages=$(grep -c 'state=budget-exhausted' "$home/escalate.log" 2>/dev/null || true)
+  [ "${pages:-0}" -eq 2 ] \
+    || fail "corrupt exhaust-pending relaunch did not page e2: pages=$pages log=$(cat "$home/escalate.log")"
+  grep -q '^reason=corrupt$' "$marker" \
+    || fail "corrupt exhaust-pending relaunch marker missing reason=corrupt: $(cat "$marker")"
+  [ ! -f "$exhaust_pending" ] \
+    || fail "corrupt exhaust-pending relaunch left exhaust-pending behind"
+
   home=$(make_case budget-exhaust-pending-dir-only)
   mkdir -p "$home/config" "$home/state/.monitor-watchdog-exhaust-pending"
   enable_restart_budget "$home"
@@ -2941,8 +3075,8 @@ test_budget_exhaust_pending_persists_across_restart_and_fails_closed() {
   assert_exhaust_pending_fail_closed 'blank-padded exhaust-pending with valid clear-pending'
 
   setup_fail_closed_exhaust_case budget-exhaust-pending-oversized
-  printf 'reason=exhausted\nmarker=%s\nretry_at=%s\n%0600d\n' "$fp" "$t0" 0 > "$home/state/.monitor-watchdog-exhaust-pending"
-  assert_exhaust_pending_fail_closed 'oversized exhaust-pending with valid clear-pending'
+  printf 'reason=exhausted\nmarker=%s%0520d\nretry_at=%s\n' "$fp" 0 "$t0" > "$home/state/.monitor-watchdog-exhaust-pending"
+  assert_exhaust_pending_fail_closed 'oversized 3-line exhaust-pending with valid clear-pending'
 
   setup_fail_closed_exhaust_case budget-exhaust-pending-bad-reason
   printf 'reason=bogus\nmarker=%s\nretry_at=%s\n' "$fp" "$t0" > "$home/state/.monitor-watchdog-exhaust-pending"

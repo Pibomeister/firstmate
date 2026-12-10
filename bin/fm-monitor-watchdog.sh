@@ -553,6 +553,10 @@ budget_sync_clear_pending() {
   budget_load_clear_pending || true
 }
 
+budget_is_dir() {
+  [ -d "$1" ] && [ ! -L "$1" ]
+}
+
 budget_valid_marker_token() {
   local token=$1 a='' b='' c='' d='' e='' f='' extra='' part
   if [ "$token" = none ]; then
@@ -696,7 +700,7 @@ budget_sync_exhaust_pending() {
   fi
   if [ ! -e "$BUDGET" ] && [ ! -L "$BUDGET" ] \
     && [ ! -e "$ESCALATED" ] && [ ! -L "$ESCALATED" ]; then
-    if [ -d "$EXHAUST_PENDING" ]; then
+    if budget_is_dir "$EXHAUST_PENDING"; then
       return 1
     fi
     budget_clear_exhaust_pending
@@ -978,13 +982,25 @@ budget_should_arm() {
       fi
       return 0
     fi
-    if [ ! -d "$EXHAUST_PENDING" ] && [ ! -L "$ESCALATED" ]; then
+    if ! budget_is_dir "$EXHAUST_PENDING"; then
       budget_load || rc=$?
       case "$rc" in
         1)
           budget_clear_corrupt_pending
           budget_hold
           return 1
+          ;;
+        2)
+          if [ -f "$ESCALATED" ] || [ -L "$ESCALATED" ]; then
+            budget_expire_if_needed || return 1
+            if [ ! -e "$EXHAUST_PENDING" ] && [ ! -L "$EXHAUST_PENDING" ]; then
+              return 0
+            fi
+          else
+            budget_clear_exhaust_pending
+            budget_exhaust corrupt || true
+            return 1
+          fi
           ;;
         0)
           budget_expire_if_needed || return 1
@@ -994,7 +1010,7 @@ budget_should_arm() {
           ;;
       esac
     fi
-    if [ -d "$EXHAUST_PENDING" ]; then
+    if budget_is_dir "$EXHAUST_PENDING"; then
       if [ -f "$ESCALATED" ] || [ -L "$ESCALATED" ]; then
         budget_idle_note 'remove state/.monitor-watchdog-escalated, state/.monitor-watchdog-budget, and directory state/.monitor-watchdog-exhaust-pending to clear'
       else
