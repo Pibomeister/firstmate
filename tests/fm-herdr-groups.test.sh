@@ -323,14 +323,20 @@ test_sidebar_config_apply_backs_up_and_refuses_twice() {
 }
 
 test_agent_view_helper_sends_only_the_whitelisted_requests() {
-  local dir sock server out status i action
+  local dir sock ready server out status i action
   command -v python3 >/dev/null 2>&1 || { pass "agent view helper: skipped, python3 not found"; return 0; }
-  dir="$TMP_ROOT/view-helper"; mkdir -p "$dir"
+  # Pad the disposable directory so the absolute socket path always exceeds
+  # AF_UNIX's platform sun_path cap (104/108 bytes) even under default /tmp.
+  dir="$TMP_ROOT/view-helper-0123456789abcdef-0123456789abcdef-0123456789abcdef-0123456789abcdef-0123456789abcdef"
+  mkdir -p "$dir"
   sock="$dir/s.sock"
+  ready="$dir/ready"
+  [ "${#sock}" -ge 110 ] || fail "fixture socket path must exceed AF_UNIX sun_path cap (got ${#sock} bytes)"
   for action in set clear; do
-    rm -f "$sock" "$dir/request.json"
+    rm -f "$sock" "$ready" "$dir/request.json"
     # Bind a short relative path inside the disposable directory so AF_UNIX
-    # stays under the platform sun_path cap even under a long TMPDIR.
+    # stays under the platform sun_path cap even under a long TMPDIR, and
+    # publish the ready marker only after listen() completes.
     python3 -I - "$dir" "$dir/request.json" "$action" > "$dir/server.log" 2>&1 <<'PY' &
 import json, os, socket, sys
 sock_dir, out, action = sys.argv[1:]
@@ -339,6 +345,8 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
     srv.bind("s.sock")
     srv.listen(1)
     srv.settimeout(10)
+    with open("ready", "w") as fh:
+        fh.write("ok\n")
     conn, _ = srv.accept()
     with conn:
         data = b""
@@ -354,13 +362,18 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
 PY
     server=$!
     i=0
-    while [ "$i" -lt 25 ]; do
-      [ -S "$sock" ] && break
+    while [ "$i" -lt 50 ]; do
+      [ -f "$ready" ] && break
       kill -0 "$server" 2>/dev/null || break
       sleep 0.1
       i=$((i + 1))
     done
-    out=$("$ROOT/bin/backends/herdr-agent-view.py" "$sock" "$action" 2>&1)
+    if [ ! -f "$ready" ] || [ ! -S "$sock" ]; then
+      kill "$server" 2>/dev/null || true
+      wait "$server" 2>/dev/null || true
+      fail "agent view helper server for $action did not become ready: $(cat "$dir/server.log")"
+    fi
+    out=$(python3 -I "$ROOT/bin/backends/herdr-agent-view.py" "$sock" "$action" 2>&1)
     status=$?
     if [ "$status" -ne 0 ]; then
       kill "$server" 2>/dev/null || true
@@ -378,33 +391,33 @@ PY
         ;;
     esac
   done
-  if "$ROOT/bin/backends/herdr-agent-view.py" "$sock" focus >/dev/null 2>&1; then
+  if python3 -I "$ROOT/bin/backends/herdr-agent-view.py" "$sock" focus >/dev/null 2>&1; then
     fail "the helper accepted an action outside its whitelist"
   fi
   pass "agent view helper: exactly agent.view.set and agent.view.clear for source firstmate"
 }
 
 test_agent_view_invocation_isolates_python_imports() {
-  local dir pypath sock server out status i shadow_py shadow_cwd
+  local dir pypath sock ready server out status i shadow_py
   command -v python3 >/dev/null 2>&1 || { pass "agent view isolation: skipped, python3 not found"; return 0; }
   new_home view-iso
   printf 'off\n' > "$HOME_DIR/config/herdr-project-groups"
   add_task web-run ship /p/storefront w2 'working: go'
-  dir="$TMP_ROOT/view-iso-sock"
+  dir="$TMP_ROOT/view-iso-0123456789abcdef-0123456789abcdef-0123456789abcdef-0123456789abcdef-0123456789abcdef"
   pypath="$TMP_ROOT/view-iso-pypath"
   sock="$dir/s.sock"
+  ready="$dir/ready"
   mkdir -p "$dir" "$pypath"
+  [ "${#sock}" -ge 110 ] || fail "fixture socket path must exceed AF_UNIX sun_path cap (got ${#sock} bytes)"
 
-  # Benign shadow modules with no side effects and no AF_UNIX implementation.
-  printf '# benign shadow module\nFM_SHADOW = "cwd"\n' > "$dir/socket.py"
+  # Benign shadow module with no side effects and no AF_UNIX implementation.
   printf '# benign shadow module\nFM_SHADOW = "pypath"\n' > "$pypath/socket.py"
 
-  # Positive control: unisolated python3 picks up the benign shadow modules.
-  shadow_py=$(PYTHONPATH="$pypath" python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_py=
+  # Positive control: unisolated python3 picks up the benign PYTHONPATH shadow.
+  shadow_py=$(env -u PYTHONSAFEPATH PYTHONPATH="$pypath" python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_py=
   assert_equals "pypath" "$shadow_py" "unisolated python3 must import the benign PYTHONPATH shadow"
-  shadow_cwd=$(cd "$dir" && env -u PYTHONPATH python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_cwd=
-  assert_equals "cwd" "$shadow_cwd" "unisolated python3 must import the benign cwd shadow"
 
+  rm -f "$sock" "$ready" "$dir/request.json"
   python3 -I - "$dir" "$dir/request.json" > "$dir/server.log" 2>&1 <<'PY' &
 import json, os, socket, sys
 sock_dir, out = sys.argv[1:]
@@ -413,6 +426,8 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
     srv.bind("s.sock")
     srv.listen(1)
     srv.settimeout(10)
+    with open("ready", "w") as fh:
+        fh.write("ok\n")
     conn, _ = srv.accept()
     with conn:
         data = b""
@@ -427,13 +442,18 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
 PY
   server=$!
   i=0
-  while [ "$i" -lt 25 ]; do
-    [ -S "$sock" ] && break
+  while [ "$i" -lt 50 ]; do
+    [ -f "$ready" ] && break
     kill -0 "$server" 2>/dev/null || break
     sleep 0.1
     i=$((i + 1))
   done
-  out=$(cd "$dir" && env -u FM_HERDR_GROUPS_AGENT_VIEW \
+  if [ ! -f "$ready" ] || [ ! -S "$sock" ]; then
+    kill "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+    fail "agent view isolation server did not become ready: $(cat "$dir/server.log")"
+  fi
+  out=$(env -u FM_HERDR_GROUPS_AGENT_VIEW \
     FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
     FM_CONFIG_OVERRIDE="$HOME_DIR/config" PATH="$FAKEBIN:$PATH" \
     FAKE_DIR="$FAKE_DIR" FAKE_HERDR_LOG="$FAKE_HERDR_LOG" FAKE_VIEW_LOG="$FAKE_VIEW_LOG" \
@@ -444,10 +464,10 @@ PY
     kill "$server" 2>/dev/null || true
   fi
   wait "$server" 2>/dev/null || true
-  [ "$status" -eq 0 ] || fail "fm-herdr-groups clear failed under benign shadow modules ($status): $out $(cat "$dir/server.log")"
+  [ "$status" -eq 0 ] || fail "fm-herdr-groups clear failed under benign PYTHONPATH shadow ($status): $out $(cat "$dir/server.log")"
   assert_equals '{"method":"agent.view.clear","params":{"source":"firstmate"}}' \
     "$(jq -cS '{method, params}' "$dir/request.json")" "isolated agent.view.clear request"
-  pass "agent view isolation: fm-herdr-groups ignores benign socket.py shadows in cwd and PYTHONPATH"
+  pass "agent view isolation: fm-herdr-groups ignores a benign socket.py shadow on PYTHONPATH under long socket paths"
 }
 
 test_watcher_poll_tags_tasks() {

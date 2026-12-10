@@ -837,14 +837,20 @@ SH
 # isolation behavior directly with benign shadow modules rather than only
 # checking interpreter flags.
 test_backend_unix_sock_live_isolates_python_imports() {
-  local dir sockdir pypath sock lpid i shadow_cwd shadow_py
+  local dir sockdir pypath sock ready lpid i shadow_cwd shadow_py
   command -v python3 >/dev/null 2>&1 || { pass "skip: python3 absent; the unix socket probe requires python3"; return; }
 
+  # Pad the disposable socket directory so the absolute socket path always
+  # exceeds both macOS (104-byte) and Linux (108-byte) AF_UNIX sun_path caps
+  # even under default TMPDIR=/tmp, guaranteeing CI exercises the long-path
+  # connect branch alongside short relative paths.
   dir="$TMP_ROOT/unix-sock-live-isolation"
-  sockdir="$dir/sock"
+  sockdir="$dir/pad-0123456789abcdef-0123456789abcdef-0123456789abcdef-0123456789abcdef-0123456789abcdef/sock"
   pypath="$dir/pypath"
   sock="$sockdir/s.sock"
+  ready="$sockdir/ready"
   mkdir -p "$sockdir" "$pypath"
+  [ "${#sock}" -ge 110 ] || fail "fixture socket path must exceed AF_UNIX sun_path cap (got ${#sock} bytes)"
 
   # Benign shadow modules with no side effects and no AF_UNIX implementation.
   printf '# benign shadow module\nFM_SHADOW = "cwd"\n' > "$sockdir/socket.py"
@@ -852,34 +858,38 @@ test_backend_unix_sock_live_isolates_python_imports() {
 
   # Positive control: unisolated python3 resolves the benign shadows from both
   # PYTHONPATH and cwd, so the isolation checks below are non-vacuous.
-  shadow_py=$(PYTHONPATH="$pypath" python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_py=
+  shadow_py=$(env -u PYTHONSAFEPATH PYTHONPATH="$pypath" python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_py=
   [ "$shadow_py" = pypath ] || fail "control failed: unisolated python3 did not import benign PYTHONPATH shadow (got '$shadow_py')"
-  shadow_cwd=$(cd "$sockdir" && env -u PYTHONPATH python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_cwd=
+  shadow_cwd=$(cd "$sockdir" && env -u PYTHONPATH -u PYTHONSAFEPATH python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_cwd=
   [ "$shadow_cwd" = cwd ] || fail "control failed: unisolated python3 did not import benign cwd shadow (got '$shadow_cwd')"
 
   # Bind a short relative path inside the disposable directory so the listener
-  # stays well under AF_UNIX's sun_path cap regardless of TMPDIR length.
+  # stays well under AF_UNIX's sun_path cap regardless of TMPDIR length. Write
+  # the ready marker only after listen() to avoid a bind-vs-listen race.
+  rm -f "$sock" "$ready"
   python3 -I - "$sockdir" <<'PY' >/dev/null 2>&1 &
 import os, socket, sys, time
 os.chdir(sys.argv[1])
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
     srv.bind("s.sock")
     srv.listen(5)
+    with open("ready", "w") as fh:
+        fh.write("ok\n")
     time.sleep(30)
 PY
   lpid=$!
 
   i=0
-  while [ "$i" -lt 30 ]; do
-    [ -S "$sock" ] && break
+  while [ "$i" -lt 50 ]; do
+    [ -f "$ready" ] && break
     kill -0 "$lpid" 2>/dev/null || break
     sleep 0.1
     i=$((i + 1))
   done
-  if [ ! -S "$sock" ]; then
+  if [ ! -f "$ready" ] || [ ! -S "$sock" ]; then
     kill "$lpid" 2>/dev/null || true
     wait "$lpid" 2>/dev/null || true
-    fail "unix socket isolation fixture did not bind s.sock inside $sockdir"
+    fail "unix socket isolation fixture did not become ready inside $sockdir"
   fi
 
   if ! ( cd "$sockdir" && PYTHONPATH="$pypath" fm_backend_unix_sock_live "s.sock" ); then
@@ -890,7 +900,7 @@ PY
   if ! ( cd "$sockdir" && PYTHONPATH="$pypath" fm_backend_unix_sock_live "$sock" ); then
     kill "$lpid" 2>/dev/null || true
     wait "$lpid" 2>/dev/null || true
-    fail "fm_backend_unix_sock_live failed with benign socket.py shadows on absolute path"
+    fail "fm_backend_unix_sock_live failed with benign socket.py shadows on long absolute path"
   fi
 
   kill "$lpid" 2>/dev/null || true
