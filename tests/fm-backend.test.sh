@@ -830,6 +830,81 @@ SH
 
   pass "fm_backend_name: a live app window never selects hc for a marker-less process and resolves silently; explicit settings win; a live app-terminal candidate with an unusable toolchain names the missing piece"
 }
+
+# fm_backend_unix_sock_live must isolate Python's import search (-I) from both
+# cwd and PYTHONPATH and stay portable under long temporary directories. Bind a
+# short relative socket name inside a disposable directory and verify the
+# isolation behavior directly with benign shadow modules rather than only
+# checking interpreter flags.
+test_backend_unix_sock_live_isolates_python_imports() {
+  local dir sockdir pypath sock lpid i shadow_cwd shadow_py
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 absent; the unix socket probe requires python3"; return; }
+
+  dir="$TMP_ROOT/unix-sock-live-isolation"
+  sockdir="$dir/sock"
+  pypath="$dir/pypath"
+  sock="$sockdir/s.sock"
+  mkdir -p "$sockdir" "$pypath"
+
+  # Benign shadow modules with no side effects and no AF_UNIX implementation.
+  printf '# benign shadow module\nFM_SHADOW = "cwd"\n' > "$sockdir/socket.py"
+  printf '# benign shadow module\nFM_SHADOW = "pypath"\n' > "$pypath/socket.py"
+
+  # Positive control: unisolated python3 resolves the benign shadows from both
+  # PYTHONPATH and cwd, so the isolation checks below are non-vacuous.
+  shadow_py=$(PYTHONPATH="$pypath" python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_py=
+  [ "$shadow_py" = pypath ] || fail "control failed: unisolated python3 did not import benign PYTHONPATH shadow (got '$shadow_py')"
+  shadow_cwd=$(cd "$sockdir" && env -u PYTHONPATH python3 -B -c 'import socket; print(getattr(socket, "FM_SHADOW", ""))' 2>/dev/null) || shadow_cwd=
+  [ "$shadow_cwd" = cwd ] || fail "control failed: unisolated python3 did not import benign cwd shadow (got '$shadow_cwd')"
+
+  # Bind a short relative path inside the disposable directory so the listener
+  # stays well under AF_UNIX's sun_path cap regardless of TMPDIR length.
+  python3 -I - "$sockdir" <<'PY' >/dev/null 2>&1 &
+import os, socket, sys, time
+os.chdir(sys.argv[1])
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+    srv.bind("s.sock")
+    srv.listen(5)
+    time.sleep(30)
+PY
+  lpid=$!
+
+  i=0
+  while [ "$i" -lt 30 ]; do
+    [ -S "$sock" ] && break
+    kill -0 "$lpid" 2>/dev/null || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -S "$sock" ]; then
+    kill "$lpid" 2>/dev/null || true
+    wait "$lpid" 2>/dev/null || true
+    fail "unix socket isolation fixture did not bind s.sock inside $sockdir"
+  fi
+
+  if ! ( cd "$sockdir" && PYTHONPATH="$pypath" fm_backend_unix_sock_live "s.sock" ); then
+    kill "$lpid" 2>/dev/null || true
+    wait "$lpid" 2>/dev/null || true
+    fail "fm_backend_unix_sock_live failed with benign socket.py shadows on relative path"
+  fi
+  if ! ( cd "$sockdir" && PYTHONPATH="$pypath" fm_backend_unix_sock_live "$sock" ); then
+    kill "$lpid" 2>/dev/null || true
+    wait "$lpid" 2>/dev/null || true
+    fail "fm_backend_unix_sock_live failed with benign socket.py shadows on absolute path"
+  fi
+
+  kill "$lpid" 2>/dev/null || true
+  wait "$lpid" 2>/dev/null || true
+
+  if ( cd "$sockdir" && PYTHONPATH="$pypath" fm_backend_unix_sock_live "s.sock" ); then
+    fail "fm_backend_unix_sock_live succeeded against a stale socket"
+  fi
+  if ( cd "$sockdir" && PYTHONPATH="$pypath" fm_backend_unix_sock_live "missing.sock" ); then
+    fail "fm_backend_unix_sock_live succeeded against a missing socket"
+  fi
+
+  pass "fm_backend_unix_sock_live: isolates Python imports from cwd and PYTHONPATH and handles relative and long socket paths"
+}
 # Tern is explicit-only (docs/tern-backend.md "Selection is explicit"): the
 # TERM_PROGRAM=tern and TERN_PANE markers reach every descendant process of a
 # Tern block, including a tmux server or Herdr client started inside it, so they
@@ -1765,6 +1840,7 @@ test_backend_paseo_is_never_autodetected
 test_backend_rex_autodetect
 test_backend_detect_herdr_app
 test_backend_name_herdr_app
+test_backend_unix_sock_live_isolates_python_imports
 test_backend_tern_is_never_autodetected
 test_backend_dispatch_tables_include_tern
 test_backend_name_explicit_beats_detection

@@ -28,6 +28,7 @@ Exit status:
 """
 
 import json
+import os
 import socket
 import sys
 import time
@@ -86,7 +87,12 @@ def main(argv):
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(CONNECT_TIMEOUT)
-        sock.connect(socket_path)
+        parent, name = os.path.split(socket_path)
+        if parent and name and len(os.fsencode(socket_path)) >= 100:
+            os.chdir(parent)
+            sock.connect(name)
+        else:
+            sock.connect(socket_path)
     except OSError:
         return 2
 
