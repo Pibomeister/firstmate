@@ -500,7 +500,7 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
   # Non-whitespace to the right of the cursor is only permitted when it is a
   # right-aligned RPROMPT: separated from the cursor by at least 4 columns of
   # whitespace, anchored at the right margin, compact (<= half the pane), and
-  # free of wide internal gaps hiding stale text.
+  # free of wide internal gaps or shell command syntax hiding stale text.
   case "$row_right" in
     *[![:space:]]*)
       case "$row_right" in
@@ -509,8 +509,11 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       esac
       rprompt_body=${row_right#"${row_right%%[![:space:]]*}"}
       rprompt_body=${rprompt_body%"${rprompt_body##*[![:space:]]}"}
+      # shellcheck disable=SC2016 # Literal '$(' and backtick match shell substitution syntax.
       case "$rprompt_body" in
-        *'   '*|*$'\t'*) return 2 ;;
+        *'   '*|*$'\t'*|*';'*|*'&&'*|*'||'*|*'> '*|*'< '*|*'`'*|*'$('*|*' -'[a-zA-Z0-9]*|'-'[a-zA-Z0-9]*|*[a-zA-Z0-9]'|'[a-zA-Z0-9]*)
+          return 2
+          ;;
       esac
       pane_width=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_width}') || return 1
       case "$pane_width" in ''|*[!0-9]*) return 2 ;; esac
@@ -555,26 +558,43 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       return 2
       ;;
   esac
-  # For multi-token prefixes before an ASCII sigil, require the leading token
-  # to carry prompt metadata (@, /, ~, :, [, (, or non-ASCII) rather than a
-  # plain unrecognized word like 'XYZPROMPT echo hi $ '.
+  # For multi-token prefixes, require prompt structure rather than bare
+  # unrecognized words or long command lines ending in a sigil:
+  # - ASCII sigils (%#, %, $, #): at most 3 whitespace-separated tokens, and if
+  #   >= 2 tokens, the first must carry prompt metadata (@, /, ~, :, [, (, or
+  #   non-ASCII).
+  # - Unicode sigils (❯, λ, →): if >= 3 tokens, the first must carry prompt
+  #   metadata.
   trimmed_prefix=${best_prefix%"${best_prefix##*[![:space:]]}"}
   trimmed_prefix=${trimmed_prefix#"${trimmed_prefix%%[![:space:]]*}"}
-  case "$best_delim" in
-    '%# '|'% '|'$ '|'# ')
-      case "$trimmed_prefix" in
-        *[[:space:]]*)
-          first_tok=${trimmed_prefix%%[[:space:]]*}
+  if [ -n "$trimmed_prefix" ]; then
+    local -a prefix_toks
+    read -r -a prefix_toks <<< "$trimmed_prefix"
+    first_tok=${prefix_toks[0]}
+    case "$best_delim" in
+      '%# '|'% '|'$ '|'# ')
+        [ "${#prefix_toks[@]}" -le 3 ] || return 2
+        if [ "${#prefix_toks[@]}" -ge 2 ]; then
           case "$first_tok" in
             *[@/~:\[\(]*) ;;
             *)
               fm_backend_tmux_has_non_ascii "$first_tok" || return 2
               ;;
           esac
-          ;;
-      esac
-      ;;
-  esac
+        fi
+        ;;
+      *)
+        if [ "${#prefix_toks[@]}" -ge 3 ]; then
+          case "$first_tok" in
+            *[@/~:\[\(]*) ;;
+            *)
+              fm_backend_tmux_has_non_ascii "$first_tok" || return 2
+              ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
 
   _FM_WAIT_ONLY_SNAP="${cursor_y}:${cursor_x}:${row_line}"
   return 0
@@ -592,13 +612,31 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
   case "$pane_pid" in ''|*[!0-9]*) return 1 ;; esac
   # Prefer the pane pid when it is an interactive shell. A wrapper can keep
   # the actual prompt as a descendant; choose the nearest interactive shell.
+  # Immediately after `tmux new-window -d`, the forked pane child can briefly
+  # still report `tmux` before execve replaces it with the shell; in wait-only
+  # mode, allow that transient pre-execve state to settle within the deadline.
   shell_pid=
-  if fm_backend_tmux_interactive_shell "$pane_pid" "$deadline"; then
-    shell_pid=$pane_pid
-  else
+  local pane_comm
+  while true; do
+    if fm_backend_tmux_interactive_shell "$pane_pid" "$deadline"; then
+      shell_pid=$pane_pid
+      break
+    fi
     shell_state=$?
-    [ "$shell_state" -eq 1 ] || return 1
-  fi
+    [ "$shell_state" -eq 1 ] && break
+    if [ "$mode" = wait-only ] && [ "$shell_state" -eq 3 ] && [ "$SECONDS" -lt "$deadline" ]; then
+      pane_comm=$(fm_backend_tmux_run "$deadline" ps -p "$pane_pid" -o comm= 2>/dev/null || true)
+      pane_comm=${pane_comm##*/}
+      pane_comm=${pane_comm#-}
+      case "$pane_comm" in
+        tmux*)
+          sleep 0.05
+          continue
+          ;;
+      esac
+    fi
+    return 1
+  done
   if [ -z "$shell_pid" ]; then
     [ "$SECONDS" -lt "$deadline" ] || return 1
     candidates=$(fm_backend_tmux_run "$deadline" pgrep -P "$pane_pid" || true)
