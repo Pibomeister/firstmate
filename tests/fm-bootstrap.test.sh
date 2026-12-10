@@ -834,7 +834,7 @@ ROWS
   pass "bootstrap: JSON-emitting backends require jq (their genuine dep), never tmux"
 }
 
-test_worktrunk_check_follows_resolved_backend() {
+test_bootstrap_requires_worktrunk_for_selected_allocator() {
   local case_dir fakebin out backend
   for backend in orca tmux; do
     case_dir="$TMP_ROOT/worktrunk-$backend"
@@ -846,13 +846,9 @@ test_worktrunk_check_follows_resolved_backend() {
     fm_fake_exit0 "$fakebin" orca
     out=$(PATH="$fakebin:$(fm_test_base_path_sans "$BASE_PATH" wt)" FM_HOME="$case_dir/home" \
       FM_ROOT_OVERRIDE="$case_dir/home" "$ROOT/bin/fm-bootstrap.sh")
-    if [ "$backend" = orca ]; then
-      assert_not_contains "$out" "MISSING_MANUAL: worktrunk" "Orca owns its worker checkouts"
-    else
-      assert_contains "$out" "MISSING_MANUAL: worktrunk" "tmux needs the selected worker allocator"
-    fi
+    assert_contains "$out" "MISSING_MANUAL: worktrunk" "$backend can seed a Worktrunk secondmate home"
   done
-  pass "bootstrap requires Worktrunk only for Firstmate-managed worker checkouts"
+  pass "bootstrap requires Worktrunk for secondmate seeding on tmux and Orca"
 }
 
 test_treehouse_lease_check_follows_resolved_backend() {
@@ -1620,7 +1616,7 @@ test_cmux_bundled_cli_satisfies_dependency
 test_unknown_backend_reports_invalid_configuration
 test_json_backends_require_jq_not_tmux
 test_treehouse_lease_check_follows_resolved_backend
-test_worktrunk_check_follows_resolved_backend
+test_bootstrap_requires_worktrunk_for_selected_allocator
 test_fleet_sync_timeout_scales_with_origin_backed_project_count
 test_fleet_sync_timeout_floor_preserves_small_fleets
 test_fleet_sync_timeout_explicit_override_wins

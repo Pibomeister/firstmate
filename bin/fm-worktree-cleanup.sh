@@ -38,8 +38,9 @@
 # is warn, pause, stop, or unreadable. That reading never blocks the pass,
 # because pruning is what frees the space.
 # Removal is `git worktree remove`, or `orca worktree rm` for a worktree Orca
-# lists so that its list stays correct, never with --force, followed by
-# `git worktree prune`. A refusal is reported. Orca removes the directory after
+# lists so that its list stays correct, never with --force. The pass prunes
+# stale Git registrations only when no Worktrunk owner marker is present.
+# A refusal is reported. Orca removes the directory after
 # it answers, so the pass waits up to 60 seconds for the directory to go, and
 # reports the worktree when it stays. This script deletes no branch.
 # `orca worktree rm` can delete a local branch that Orca proves is merged.
@@ -497,6 +498,24 @@ remove_with_owner() {
   fi
 }
 
+prune_unowned_worktrees() {
+  local repo=$1 common admin marker
+  common=$(absolute_git_path "$repo" common) || return 0
+  admin="$common/worktrees"
+  [ -r "$admin" ] && [ -x "$admin" ] || return 0
+  for admin in "$admin"/* "$admin"/.[!.]* "$admin"/..?*; do
+    [ -d "$admin" ] || continue
+    [ -x "$admin" ] || return 0
+    # Git cannot see the moved checkout, but its admin directory still holds
+    # the ownership record, detached HEAD and reflog. Prune cannot exempt it.
+    marker="$admin/firstmate-worktrunk-owner"
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+      return 0
+    fi
+  done
+  git -C "$repo" worktree prune
+}
+
 remove_worktree() {
   local repo=$1 wt=$2 state=$3 url=$4 orca_listed=$5 lane=${6:-} rc=0
   if [ "$DRY" -eq 1 ]; then
@@ -507,7 +526,7 @@ remove_worktree() {
   case "$rc" in
     0)
       emit "worktree-cleanup: remove $wt pull request $state $url"
-      git -C "$repo" worktree prune
+      prune_unowned_worktrees "$repo"
       [ -z "$lane" ] || forget_lane "$lane" "worktree removed"
       ;;
     2) emit "worktree-cleanup: report $wt Orca removal did not finish" ;;

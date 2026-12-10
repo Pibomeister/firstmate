@@ -2538,6 +2538,34 @@ test_treehouse_secondmate_retirement_with_local_project_history() {
   pass "Treehouse-only retirement allows commits landed on local main"
 }
 
+test_secondmate_retirement_refuses_unsafe_shared_worktrunk_root() {
+  local mode case_dir home root target rc
+  local -a options
+  for mode in ordinary forced; do
+    case_dir=$(make_case "unsafe-shared-worktrunk-root-$mode")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
+    printf 'task-x1\n' > "$home/.fm-secondmate-home"
+    printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+    root="$case_dir/.firstmate-worktrunk"
+    target="$case_dir/relocated-allocations"
+    mkdir -p "$target/reservation/checkout"
+    ln -s "$target" "$root"
+    options=()
+    [ "$mode" != forced ] || options+=(--force)
+    rc=0
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" ${options[@]+"${options[@]}"} \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "secondmate retirement must refuse a symlinked shared Worktrunk root ($mode)"
+    assert_grep 'unsafe Worktrunk allocation root' "$case_dir/stderr" "retirement did not report the unsafe root"
+    assert_present "$target/reservation/checkout" "relocated checkout was removed"
+    assert_present "$home/.fm-secondmate-home" "retiring home was removed"
+    assert_present "$case_dir/state/task-x1.meta" "retiring home record was removed"
+  done
+  pass "secondmate retirement refuses symlinked shared Worktrunk roots"
+}
+
 test_forced_secondmate_child_scout_nested_clone_returns_clean() {
   local case_dir home child_wt rc
   case_dir=$(make_case secondmate-child-nested-clean)
@@ -7010,6 +7038,7 @@ test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
 test_forced_secondmate_child_scout_nested_clone_returns_clean
 test_treehouse_secondmate_retirement_with_local_project_history
+test_secondmate_retirement_refuses_unsafe_shared_worktrunk_root
 test_forced_secondmate_dirty_child_return_warns_and_completes
 test_return_that_removes_copy_warns_cannot_verify
 test_scout_ignored_files_survive_scratch_clean
