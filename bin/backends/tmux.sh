@@ -616,21 +616,24 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       esac
       local -a rprompt_toks
       read -r -a rprompt_toks <<< "$rprompt_body"
+      # Require every RPROMPT token to be free of path/unsafe-paren shapes and
+      # to carry RPROMPT metadata (@ : [ ( %) or non-ASCII, rejecting bare ASCII
+      # words or version-like tokens (e.g. 'v2 prod', '[1] prod').
       for tok in "${rprompt_toks[@]}"; do
         case "$tok" in
-          \~*|./*|../*) return 2 ;;
+          /*|./*|../*|\~*|.|\..|\"*|\'*|\\*) return 2 ;;
         esac
         fm_backend_tmux_safe_paren_token "$tok" 0 || return 2
+        if fm_backend_tmux_is_command_token "$tok"; then
+          return 2
+        fi
+        case "$tok" in
+          *[:\[\(@%]*) ;;
+          *)
+            fm_backend_tmux_has_non_ascii "$tok" || return 2
+            ;;
+        esac
       done
-      if fm_backend_tmux_is_command_token "$rprompt_first"; then
-        return 2
-      fi
-      case "$rprompt_first" in
-        *[:\[\(@%0-9]*) ;;
-        *)
-          fm_backend_tmux_has_non_ascii "$rprompt_first" || return 2
-          ;;
-      esac
       pane_width=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_width}') || return 1
       case "$pane_width" in ''|*[!0-9]*) return 2 ;; esac
       [ "$pane_width" -ge 10 ] || return 2
@@ -695,17 +698,14 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
     pane_cwd=''
     pane_cwd_base=''
     # Refuse any prefix token with unsafe parens (allow bare '(venv)' only at
-    # tok_idx 0), and refuse relative/escaped/quoted commands, executable file
-    # paths, or resolvable commands (exempting local username at last_idx and
-    # macOS zsh 'user@host <cwd_base> % ').
+    # tok_idx 0), and refuse relative/escaped/quoted commands or executable
+    # paths at EVERY position (including tok_idx 0 when PS1 is empty). Only
+    # command-name lookup skips tok_idx 0 in multi-token prefixes.
     for ((tok_idx = 0; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
       tok=${prefix_toks[tok_idx]}
       allow_tag=0
       [ "$tok_idx" -eq 0 ] && allow_tag=1
       fm_backend_tmux_safe_paren_token "$tok" "$allow_tag" || return 2
-      if [ "$tok_idx" -eq 0 ] && [ "${#prefix_toks[@]}" -gt 1 ]; then
-        continue
-      fi
       case "$tok" in
         ./*|../*|\\*|\"*|\'*) return 2 ;;
         /*)
@@ -720,6 +720,13 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
           fi
           ;;
       esac
+      if [ "$tok_idx" -eq 0 ] && [ "${#prefix_toks[@]}" -gt 1 ]; then
+        case "$tok" in
+          /*|\~/*|*:*|*@*) ;;
+          */*) return 2 ;;
+        esac
+        continue
+      fi
       if [ "$tok_idx" -eq "$last_idx" ] && [ -n "$user_name" ] && [ "$tok" = "$user_name" ]; then
         continue
       fi
@@ -840,16 +847,21 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
                 ;;
             esac
           done
-          # Once an earlier token carries a path (~ or /), refuse any later
-          # path-shaped token (e.g. '➜  ~ ~/bin/nuke ❯ ', '➜  ~ bin/nuke ❯ ').
-          for ((tok_idx = 0; tok_idx < last_idx; tok_idx++)); do
-            prev_tok=${prefix_toks[tok_idx]}
-            case "$prev_tok" in
+          # Once an earlier token carries a path (~ or /), refuse ANY later
+          # token containing / or ~ (at any position, not only last_idx),
+          # exempting validated VCS badges such as 'git:(feat/x)'.
+          local seen_path=0
+          for ((tok_idx = 0; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
+            tok=${prefix_toks[tok_idx]}
+            case "$tok" in
+              git:'('*')'|hg:'('*')'|svn:'('*')') continue ;;
+            esac
+            case "$tok" in
               *[/~]*)
-                tok=${prefix_toks[last_idx]}
-                case "$tok" in
-                  *[/~]*) return 2 ;;
-                esac
+                if [ "$seen_path" -eq 1 ]; then
+                  return 2
+                fi
+                seen_path=1
                 ;;
             esac
           done
