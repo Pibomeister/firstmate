@@ -471,7 +471,7 @@ budget_corrupt_fingerprint() {
 budget_write_clear_pending() {
   local retry_at=$1 fp tmp
   [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ] || return 1
-  if [ -d "$CLEAR_PENDING" ]; then
+  if budget_is_dir "$CLEAR_PENDING"; then
     return 1
   fi
   retry_at=$(budget_uint "$retry_at") || return 1
@@ -810,7 +810,7 @@ budget_recover() {
   BUDGET_CLIMBED=
   budget_reset || true
   if [ -f "$ESCALATED" ] && [ ! -L "$ESCALATED" ] && [ "$BUDGET_CLEAR_RETRY_AT" -gt 0 ]; then
-    if [ ! -d "$CLEAR_PENDING" ]; then
+    if ! budget_is_dir "$CLEAR_PENDING"; then
       saved_retry=$(budget_read_clear_pending 2>/dev/null || true)
       if [ "$saved_retry" != "$BUDGET_CLEAR_RETRY_AT" ]; then
         budget_write_clear_pending "$BUDGET_CLEAR_RETRY_AT" || true
@@ -1036,6 +1036,14 @@ budget_should_arm() {
         budget_clear_corrupt_pending
         budget_hold
         return 1
+        ;;
+      2)
+        if [ -f "$ESCALATED" ]; then
+          budget_expire_if_needed || return 1
+          if [ -z "$BUDGET_EXHAUST_PENDING" ]; then
+            return 0
+          fi
+        fi
         ;;
       0)
         budget_clear_corrupt_pending

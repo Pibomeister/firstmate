@@ -2593,7 +2593,7 @@ test_budget_relaunch_after_failed_cleared_no_rearm_loop() {
 }
 
 test_budget_exhaust_pending_persists_across_restart_and_fails_closed() {
-  local home arm extra_arm marker pending exhaust_pending old_marker pid pages got before n fp t0 cleared_at page_at
+  local home arm extra_arm marker pending exhaust_pending old_marker pid pages got before n fp t0 cleared_at page_at mode
   t0=1800000000
 
   # Part 1: Pending exhaustion with an existing escalated marker survives
@@ -2955,6 +2955,7 @@ test_budget_exhaust_pending_persists_across_restart_and_fails_closed() {
     [ -f "$marker" ] && break
     sleep 0.1
   done
+  [ -f "$marker" ] || fail "corrupt relaunch first exhaustion left no marker"
   stop_owner
   old_marker=$(cat "$marker")
   fp=$(marker_fp "$marker")
@@ -2991,6 +2992,53 @@ test_budget_exhaust_pending_persists_across_restart_and_fails_closed() {
     || fail "corrupt exhaust-pending relaunch marker missing reason=corrupt: $(cat "$marker")"
   [ ! -f "$exhaust_pending" ] \
     || fail "corrupt exhaust-pending relaunch left exhaust-pending behind"
+
+  # MEDIUM-2: valid persisted reason=corrupt exhaust-pending with a corrupt
+  # budget and an expired marker expires cleanly even while cleared keeps failing.
+  home=$(make_case budget-exhaust-pending-valid-corrupt-expire)
+  mkdir -p "$home/config" "$home/state"
+  enable_restart_budget "$home"
+  printf 'not-a-budget\n' > "$home/state/.monitor-watchdog-budget"
+  printf 'at=%s\nreason=exhausted\n' "$((t0 - 7200))" > "$home/state/.monitor-watchdog-escalated"
+  fp=$(marker_fp "$home/state/.monitor-watchdog-escalated")
+  printf 'reason=corrupt\nmarker=%s\nretry_at=%s\n' "$fp" "$((t0 - 10))" > "$home/state/.monitor-watchdog-exhaust-pending"
+  arm="$home/failing-arm.sh"
+  install_counting_arm "$arm"
+  : > "$home/escalate.log"
+  FM_NOW=$t0 FM_BUDGET_REPORT_FAIL=cleared start_budget_owner "$home" "$arm"
+  wait_attempts "$home" 1 \
+    || fail "valid corrupt exhaust-pending did not expire on elapsed marker: $(cat "$home/watchdog.out")"
+  stop_owner
+  [ ! -f "$home/state/.monitor-watchdog-exhaust-pending" ] \
+    || fail "valid corrupt exhaust-pending expiry left exhaust-pending behind"
+
+  # LOW-5: expired symlinked marker expires safely (unlinks symlink without
+  # touching target) with both valid and corrupt exhaust-pending files.
+  for mode in valid corrupt; do
+    home=$(make_case "budget-exhaust-pending-symlink-marker-expire-$mode")
+    mkdir -p "$home/config" "$home/state"
+    enable_restart_budget "$home"
+    printf 'at=%s\nreason=exhausted\n' "$((t0 - 7200))" > "$home/state/real-escalated"
+    ln -s "$home/state/real-escalated" "$home/state/.monitor-watchdog-escalated"
+    if [ "$mode" = valid ]; then
+      fp=$(marker_fp "$home/state/.monitor-watchdog-escalated")
+      printf 'reason=exhausted\nmarker=%s\nretry_at=%s\n' "$fp" "$((t0 - 10))" > "$home/state/.monitor-watchdog-exhaust-pending"
+    else
+      printf 'not-valid\n' > "$home/state/.monitor-watchdog-exhaust-pending"
+    fi
+    arm="$home/failing-arm.sh"
+    install_counting_arm "$arm"
+    FM_NOW=$t0 start_budget_owner "$home" "$arm"
+    wait_attempts "$home" 1 \
+      || fail "expired symlinked marker ($mode exhaust-pending) did not arm: $(cat "$home/watchdog.out")"
+    stop_owner
+    [ ! -L "$home/state/.monitor-watchdog-escalated" ] \
+      || fail "expired symlinked marker ($mode) kept symlink"
+    [ -f "$home/state/real-escalated" ] \
+      || fail "expired symlinked marker ($mode) removed target file"
+    [ ! -f "$home/state/.monitor-watchdog-exhaust-pending" ] \
+      || fail "expired symlinked marker ($mode) kept exhaust-pending"
+  done
 
   home=$(make_case budget-exhaust-pending-dir-only)
   mkdir -p "$home/config" "$home/state/.monitor-watchdog-exhaust-pending"
