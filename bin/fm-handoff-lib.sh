@@ -3,8 +3,10 @@
 # Pending claim: state/.handoff-pending JSON version=1, nonce, handoff, sha256,
 # predecessor_pid/start, deadline (Unix seconds), successor (the launcher's
 # runtime choice and quota verdict, informational), successor_backend,
-# successor_harness, and predecessor_backend/predecessor_terminal (the
-# predecessor's own endpoint, or null). Only the owning predecessor creates it.
+# successor_harness, predecessor_backend/predecessor_terminal (the
+# predecessor's own endpoint, or null), and require_predecessor_limit (true
+# only for a machine-watchdog takeover; fm_handoff_predecessor_at_limit).
+# Only the owning predecessor creates it.
 # For orca:codex it holds .lock.acquire through launch and binds
 # successor_endpoint={terminal,pty,incarnation,pid,start} before releasing it.
 # The endpoint names the local, connected, writable Codex terminal in this
@@ -190,8 +192,21 @@ fm_handoff_claim_live() { # <nonce>
   [ "$(date +%s)" -lt "$deadline" ]
 }
 
+# A claim with require_predecessor_limit=true is a machine-watchdog takeover of
+# a primary it saw stopped at a usage limit. The launcher before its claim and
+# fm_handoff_can_transfer at the transfer read that primary's recorded screen
+# again through bin/fm-handoff-limit.sh, which owns the read. 0: the limit
+# still shows. 1: the primary resumed. 2: no recorded endpoint, or a screen
+# that cannot be read. Only 0 lets that takeover go on.
+fm_handoff_predecessor_at_limit() { # <backend> <terminal>
+  local rc=0
+  bash "$(dirname "${BASH_SOURCE[0]}")/fm-handoff-limit.sh" "${1:-}" "${2:-}" </dev/null >/dev/null 2>&1 || rc=$?
+  case "$rc" in 0|1) return "$rc" ;; esac
+  return 2
+}
+
 fm_handoff_can_transfer() { # <new-anchor> <recorded-predecessor>
-  local claim="$STATE/.handoff-pending" nonce=${FM_HANDOFF_NONCE:-} doc sha pred_start
+  local claim="$STATE/.handoff-pending" nonce=${FM_HANDOFF_NONCE:-} doc sha pred_start limit endpoint
   fm_handoff_claim_live "$nonce" || return 1
   jq -e --arg old "$2" '.version == 1 and (.predecessor_pid | tostring) == $old' "$claim" >/dev/null || return 1
   [ "$1" != "$2" ] || return 1
@@ -200,6 +215,11 @@ fm_handoff_can_transfer() { # <new-anchor> <recorded-predecessor>
   doc=$(jq -er .handoff "$claim") || return 1
   sha=$(jq -er .sha256 "$claim") || return 1
   fm_handoff_ack_valid "$nonce" "$doc" "$sha" "$1" || return 1
+  limit=$(jq -r '.require_predecessor_limit // false' "$claim") || return 1
+  if [ "$limit" != false ]; then
+    endpoint=$(jq -r '[(.predecessor_backend // ""), (.predecessor_terminal // "")] | join("\t")' "$claim") || return 1
+    fm_handoff_predecessor_at_limit "${endpoint%%$'\t'*}" "${endpoint#*$'\t'}" || return 1
+  fi
   fm_handoff_claim_live "$nonce"
 }
 

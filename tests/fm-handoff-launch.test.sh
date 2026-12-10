@@ -212,6 +212,14 @@ if [ "${FM_HANDOFF_LAB_MODE:-}" = close ] || [ "${FM_HANDOFF_LAB_TERMINAL:-}" = 
       exit 0 ;;
   esac
 fi
+# A machine-watchdog takeover reads the predecessor's screen again; the lab
+# serves the screen its case wrote, and a missing one is unreadable.
+case "${FM_HANDOFF_LAB_MODE:-}:$1 ${2:-}" in
+  limit-*':terminal read')
+    [ -f "$FM_HOME/state/pred-screen" ] || exit 1
+    jq -Rn '{ok:true,result:{terminal:{tail:[inputs]}}}' < "$FM_HOME/state/pred-screen"
+    exit 0 ;;
+esac
 [ "$1 $2" = 'agent launch' ] || exit 91
 shift 2
 prompt=
@@ -383,6 +391,9 @@ case "$FM_HANDOFF_LAB_MODE" in
     printf 'holder=%s\n' "$(cat "$FM_HOME/pred.pid")" > "$FM_HOME/state/.lease-task-a"
     PATH="$FM_HANDOFF_DELAY_BIN:$PATH" ;;
   stale) nonce=00000000000000000000000000000000 ;;
+  limit-resumes-at-commit)
+    # The primary resumes after the launcher's check and before the transfer.
+    printf 'Back at work on the task.\n' > "$FM_HOME/state/pred-screen" ;;
   expired) jq '.deadline=0' "$FM_HOME/state/.handoff-pending" > "$FM_HOME/state/expired"; mv "$FM_HOME/state/expired" "$FM_HOME/state/.handoff-pending" ;;
   wrong-sha) sha=$(printf '%064d' 0) ;;
   bug-a-timeout|bug-a-close-fail)
@@ -439,6 +450,8 @@ if [ "$FM_HANDOFF_LAB_MODE" = slow-claim ]; then
     date +%s > "$STATE/claim-released") &
   while [ ! -e "$FM_HOME/state/claim-busy" ]; do sleep 0.1; done
 fi
+# The machine watchdog's takeover of a primary stopped at its usage limit.
+case "$FM_HANDOFF_LAB_MODE" in limit-*) export FM_CAPTAIN_WATCHDOG_FAILOVER=1 ;; esac
 launch_path=$PATH
 # Interrupt the launcher while it removes the earlier failure record.
 [ "$FM_HANDOFF_LAB_MODE" != interrupt-at-record-clear ] || launch_path="$FM_HOME/record-clear-bin:$PATH"
@@ -464,6 +477,9 @@ run_hook_fixture() {
     | env FM_ROOT_OVERRIDE="$LAB" CLAUDE_PROJECT_DIR="$LAB" bash "$ROOT/bin/fm-handoff-trigger.sh"
 }
 
+LIMIT_AUTOWAIT_SCREEN=$'work output\nUsage limit reached. Continuing automatically at 4:00 AM\n❯ \n  ? for shortcuts'
+LIMIT_PICKER_SCREEN=$'❯ : earlier prompt\n  You have hit your weekly limit · resets Nov 15 at 4pm\n\n   What do you want to do?\n\n ❯ 1. Stop and wait for limit to reset\n   2. Wait here, then continue automatically at Nov 15 at 4pm\n   3. Add funds to continue with usage credits\n\n   Enter to confirm · Esc to cancel'
+LIMIT_RESUMED_SCREEN=$'Back at work on the task.\n\n❯ \n  ? for shortcuts'
 run_case() {
   local mode=$1 limit
   test_cleanup_processes
@@ -474,14 +490,18 @@ run_case() {
     "$LAB/state/tmux-target" "$LAB/state/tmux-setup-nonce" "$LAB/state/polling" "$LAB/state/session.keep" "$LAB/state/lock.keep" "$LAB/state/claim-held" \
     "$LAB/state/claim-wait" "$LAB/state/no-claim-wait" "$LAB/state/premature" "$LAB/state/retire-delayed" "$LAB/state/claim-busy" "$LAB/state/claim-released" "$LAB/state/second-signal-killed" "$LAB/state/pred-terminal-closed" "$LAB/state/signal-after-complete" \
     "$LAB/state/bug-a-mode" "$LAB/state/closed-handles" "$LAB/state/close-attempted" "$LAB/state/pred-alias-closed" "$LAB/state/succ-blocked-ro" "$LAB/state/succ-late-lock.out" "$LAB/state/"closed-* "$LAB/state/"succ-*.pid \
-    "$LAB/launcher.pid" "$LAB/pred.pid" 2>/dev/null || true
+    "$LAB/state/pred-screen" "$LAB/launcher.pid" "$LAB/pred.pid" 2>/dev/null || true
   printf '%s\n' "${2:-orca}" > "$LAB/config/backend"
   printf '# Quoting-hostile handoff\nRead this document.\n' > "$LAB/data/handoff ) '.md"
+  case "$mode" in
+    limit-held|limit-resumes-at-commit) printf '%s\n' "$LIMIT_AUTOWAIT_SCREEN" > "$LAB/state/pred-screen" ;;
+    limit-resumed) printf '%s\n' "$LIMIT_RESUMED_SCREEN" > "$LAB/state/pred-screen" ;;
+  esac
   budget=$LAB_FAIL_BUDGET
   # interrupt-after-ack and precommit also end at a real ack, so they need
   # the success budget's claim deadline rather than the 40 s failure claim.
   case "$mode" in
-    interrupt-after-ack|precommit) budget=$LAB_SUCCESS_BUDGET ;;
+    interrupt-after-ack|precommit|limit-held) budget=$LAB_SUCCESS_BUDGET ;;
     bug-a-*) budget=6; printf '%s\n' "$mode" > "$LAB/state/bug-a-mode" ;;
   esac
   if [ "$mode" = uncovered-order ]; then
@@ -864,7 +884,8 @@ lease_transfer() {  # <case> <stub-name> <stub-body>
     sha=$(fm_handoff_hash "$FM_HOME/handoff.md")
     jq -n --arg nonce "$nonce" --arg doc "$FM_HOME/handoff.md" --arg sha "$sha" \
       --arg start "$(fm_session_process_start "$pred")" --argjson pid "$pred" --argjson deadline "$(( $(date +%s) + 600 ))" \
-      '{version:1,nonce:$nonce,handoff:$doc,sha256:$sha,predecessor_pid:$pid,predecessor_start:$start,deadline:$deadline}' \
+      --argjson extra "${LEASE_CLAIM_EXTRA:-null}" \
+      '{version:1,nonce:$nonce,handoff:$doc,sha256:$sha,predecessor_pid:$pid,predecessor_start:$start,deadline:$deadline} + ($extra // {})' \
       > "$STATE/.handoff-pending"
     # shellcheck disable=SC2016 # The harness child expands its own environment.
     PATH="$bin:$PATH" ORCA_TERMINAL_HANDLE=term_lease_succ claude -c '
@@ -957,6 +978,42 @@ assert_contains "$(cat "$LEASE_HOME/ack.out")" 'reason=lock_refused' 'the interr
 [ ! -e "$LEASE_HOME/state/.lock-session" ] || fail 'an interrupted sidecar-less transfer must keep the sidecar absent'
 [ -f "$LEASE_HOME/state/.lease-task-a" ] || fail 'an interrupted sidecar-less transfer retired the live predecessor lease'
 pass 'a sidecar-less transfer interrupted after its line-1 write restores the predecessor'
+
+# A machine-watchdog takeover moves the lock only while the predecessor's
+# recorded screen still shows its usage limit when the transfer commits.
+LIMIT_SCREEN_FILE="$TMP_ROOT/limit-screen"
+export LIMIT_SCREEN_FILE
+# shellcheck disable=SC2016 # The stub expands its own arguments.
+limit_tmux='case "${1:-}" in capture-pane) exec cat "$LIMIT_SCREEN_FILE" ;; esac
+exit 1'
+LEASE_CLAIM_EXTRA='{"require_predecessor_limit":true,"predecessor_backend":"tmux","predecessor_terminal":"%71"}'
+assert_takeover_refused() {  # <case>
+  [ "$(cat "$LEASE_HOME/ack.rc")" != 0 ] || fail "$1: the takeover must not move the lock: $(cat "$LEASE_HOME/ack.out")"
+  assert_contains "$(cat "$LEASE_HOME/ack.out")" 'reason=lock_refused' "$1: the refused takeover is a nonce-bound reject"
+  [ "$(cat "$LEASE_HOME/state/.lock")" = "$(cat "$LEASE_HOME/pred.pid")" ] || fail "$1: the predecessor must keep the lock"
+  cmp -s "$LEASE_HOME/session.before" "$LEASE_HOME/state/.lock-session" || fail "$1: the predecessor must keep its sidecar"
+  [ -f "$LEASE_HOME/state/.lease-task-a" ] || fail "$1: the predecessor must keep its lease"
+}
+printf '%s\n' "$LIMIT_RESUMED_SCREEN" > "$LIMIT_SCREEN_FILE"
+lease_transfer limit-resumed tmux "$limit_tmux"
+assert_takeover_refused 'resumed predecessor'
+pass 'a watchdog takeover is refused at the transfer when the predecessor has resumed'
+lease_transfer limit-unreadable tmux 'exit 1'
+assert_takeover_refused 'unreadable predecessor screen'
+pass 'a watchdog takeover is refused at the transfer when the predecessor screen cannot be read'
+printf '%s\n' "$LIMIT_AUTOWAIT_SCREEN" > "$LIMIT_SCREEN_FILE"
+LEASE_CLAIM_EXTRA='{"require_predecessor_limit":true}'
+lease_transfer limit-no-endpoint tmux "$limit_tmux"
+assert_takeover_refused 'no recorded predecessor endpoint'
+pass 'a watchdog takeover is refused at the transfer when the predecessor endpoint is unrecorded'
+LEASE_CLAIM_EXTRA='{"require_predecessor_limit":true,"predecessor_backend":"tmux","predecessor_terminal":"%71"}'
+lease_transfer limit-autowait tmux "$limit_tmux"
+assert_committed_transfer 'predecessor still on the auto-wait footer'
+printf '%s\n' "$LIMIT_PICKER_SCREEN" > "$LIMIT_SCREEN_FILE"
+lease_transfer limit-picker tmux "$limit_tmux"
+assert_committed_transfer 'predecessor still on the usage-limit picker'
+unset LEASE_CLAIM_EXTRA
+pass 'a watchdog takeover commits while the predecessor still shows its usage limit'
 
 # Discovery during the uncommitted interval reports unknown; afterwards it
 # reports only the committed owner, for both rollback and commit.
@@ -1341,3 +1398,43 @@ for mode in exit parse reject no-ack unprovable wrong-sha stale expired hung-lau
   if [ "$mode" = parse ]; then cat "$LAB/state/"successor-*.out; fi
   pass "DRILL $mode: failed within lab deadline, retried once, predecessor lock preserved"
 done
+
+# A machine-watchdog takeover reads the primary's screen again before each
+# launch, so a primary that resumed, or whose screen cannot be read, keeps the
+# lock and gets no successor.
+for mode in limit-unverified limit-resumed; do
+  run_case "$mode"
+  expected=predecessor_unverified
+  [ "$mode" != limit-resumed ] || expected=predecessor_resumed
+  [ "$(cat "$LAB/rc")" = 1 ] || fail "$mode must hold the takeover: $(cat "$LAB/launch.out")"
+  grep -q " event=handoff_failed nonce=none attempt=1 .* reason=$expected\$" "$LAB/state/handoff-events.log" \
+    || fail "$mode must record why the takeover was held: $(cat "$LAB/state/handoff-events.log" 2>/dev/null)"
+  assert_contains "$(cat "$LAB/state/.handoff-launch-failed")" "reason=$expected" "$mode records the held takeover for the primary"
+  assert_contains "$(cat "$LAB/launch.out")" 'it keeps the lock and no successor is launched' "$mode explains the hold"
+  [ ! -e "$LAB/state/attempts" ] || fail "$mode must launch no successor"
+  [ ! -e "$LAB/state/.handoff-pending" ] || fail "$mode must leave no claim"
+  [ "$(cat "$LAB/state/.lock")" = "$(cat "$LAB/pred.pid")" ] || fail "$mode moved the predecessor lock"
+  kill -0 "$(cat "$LAB/pred.pid")" || fail "$mode must leave the predecessor running"
+  pass "DRILL $mode: a watchdog takeover is held before any launch"
+done
+
+# The same takeover transfers while the primary still shows its limit.
+run_case limit-held
+[ "$(cat "$LAB/rc")" = 0 ] || fail "a primary still at its limit must be taken over: $(cat "$LAB/launch.out") $(cat "$LAB/ack.out" 2>/dev/null)"
+[ "$(cat "$LAB/state/.lock")" != "$(cat "$LAB/pred.pid")" ] || fail 'a primary still at its limit must hand over the lock'
+[ "$(sed -n 's/^pid=//p' "$LAB/state/.handoff-successor")" = "$(cat "$LAB/state/.lock")" ] || fail 'the completion record must name the new lock holder'
+pass 'DRILL limit-held: a watchdog takeover transfers while the primary still shows its limit'
+
+# A primary that resumes after the launch keeps the lock: the transfer refuses
+# the successor, and the retry is held before a second launch.
+run_case limit-resumes-at-commit
+[ "$(cat "$LAB/rc")" = 1 ] || fail "a primary that resumed after the launch must keep the lock: $(cat "$LAB/launch.out")"
+assert_contains "$(cat "$LAB/ack.out")" 'reason=lock_refused' 'the transfer refuses a successor of a resumed primary'
+grep -q " event=handoff_failed nonce=[^ ]* attempt=2 .* reason=predecessor_resumed\$" "$LAB/state/handoff-events.log" \
+  || fail "the retry must be held for the resumed primary: $(cat "$LAB/state/handoff-events.log")"
+grep -q ' reason=lock_transferred$' "$LAB/state/handoff-events.log" && fail 'a resumed primary must never transfer its lock'
+[ "$(cat "$LAB/state/attempts")" = 1 ] || fail 'a resumed primary must not get a second successor'
+[ "$(cat "$LAB/state/.lock")" = "$(cat "$LAB/pred.pid")" ] || fail 'a resumed primary must keep the lock'
+grep -q ' event=predecessor_close' "$LAB/state/handoff-events.log" && fail 'a resumed primary must not be closed'
+kill -0 "$(cat "$LAB/pred.pid")" || fail 'a resumed primary must keep running'
+pass 'DRILL limit-resumes-at-commit: a primary that resumes after the launch keeps the lock and its terminal'

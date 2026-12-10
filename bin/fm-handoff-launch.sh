@@ -44,6 +44,13 @@
 # The launch prompt names the handoff by path and never includes its text.
 # bin/fm-handoff-lib.sh owns the warning when that document is longer than 60 lines.
 # Each claim records the predecessor's own endpoint from state/.lock-session.
+# A launch with FM_CAPTAIN_WATCHDOG_FAILOVER=1 is the machine watchdog's
+# takeover of a primary it saw stopped at a usage limit. Each attempt, under the
+# claim lock and before any claim, reads that endpoint's screen again
+# (fm_handoff_predecessor_at_limit in bin/fm-handoff-lib.sh), and its claim sets
+# require_predecessor_limit so the transfer reads it once more. A primary that
+# resumed, or whose screen cannot be read, keeps the lock: the launch ends with
+# handoff_failed reason=predecessor_resumed or reason=predecessor_unverified.
 # The predecessor exits itself: once this launcher has recorded a committed
 # verified transfer in state/.handoff-successor and released its locks, it
 # starts bin/fm-handoff-close.sh in its own session, hangup ignored,
@@ -141,6 +148,8 @@ fm_handoff_warn_line_cap "$HANDOFF"
 # shellcheck source=bin/fm-supervisor-failover-lib.sh
 . "$SCRIPT_DIR/fm-supervisor-failover-lib.sh"
 fm_session_lock_handoff_actor_authorized "$STATE" "$FM_HOME" "$SCRIPT_DIR/fm-watch.sh" || die 'only the current session lock owner or its watcher can launch its successor'
+LIMIT_TAKEOVER=0
+[ "${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" != 1 ] || LIMIT_TAKEOVER=1
 # Open-order coverage: a handoff that omits an open captain order would drop it
 # across the session boundary, so refuse before any preflight, claim, or record.
 cover_rc=0
@@ -595,6 +604,21 @@ for attempt in 1 2; do
     die 'predecessor no longer owns the lock'
   fi
   predecessor_endpoint
+  if [ "$LIMIT_TAKEOVER" = 1 ]; then
+    limit_rc=0
+    fm_handoff_predecessor_at_limit "$PRED_BACKEND" "$PRED_TERMINAL" || limit_rc=$?
+    case "$limit_rc" in
+      0) ;;
+      1)
+        printf 'error: the primary no longer shows its usage limit, so it has resumed; it keeps the lock and no successor is launched\n' >&2
+        fail_handoff predecessor_resumed
+        ;;
+      *)
+        printf 'error: the primary'"'"'s screen cannot be read to confirm its usage limit; it keeps the lock and no successor is launched\n' >&2
+        fail_handoff predecessor_unverified
+        ;;
+    esac
+  fi
   NONCE=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   remaining=$((MONO_DEADLINE - SECONDS))
   [ "$remaining" -gt 0 ] || fail_handoff deadline
@@ -607,11 +631,12 @@ for attempt in 1 2; do
   jq -n --arg nonce "$NONCE" --arg doc "$HANDOFF" --arg sha "$SHA256" \
     --arg backend "$BACKEND" --arg harness "$SUCC_HARNESS" \
     --arg start "$PRED_START" --argjson pid "$PRED_PID" --argjson deadline "$CLAIM_DEADLINE" --arg successor "$SUCC_RECORD" \
-    --arg pbackend "$PRED_BACKEND" --arg pterminal "$PRED_TERMINAL" \
+    --arg pbackend "$PRED_BACKEND" --arg pterminal "$PRED_TERMINAL" --arg limit "$LIMIT_TAKEOVER" \
     '{version:1,nonce:$nonce,handoff:$doc,sha256:$sha,predecessor_pid:$pid,predecessor_start:$start,deadline:$deadline,successor:$successor,
       successor_backend:$backend,successor_harness:$harness,
       predecessor_backend:($pbackend | if . == "" then null else . end),
-      predecessor_terminal:($pterminal | if . == "" then null else . end)}' > "$tmp"
+      predecessor_terminal:($pterminal | if . == "" then null else . end),
+      require_predecessor_limit:($limit == "1")}' > "$tmp"
   mv "$tmp" "$STATE/.handoff-pending"
   if [ "$BACKEND:$SUCC_HARNESS" != orca:codex ]; then
     fm_lock_release "$STATE/.lock.acquire"

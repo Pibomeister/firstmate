@@ -67,6 +67,9 @@
 # [--account] --reason, which re-runs the preflight and owns the verified lock
 # transfer, so the home, state/<id>.meta records, backlog, and checks carry
 # over unchanged. Run it in the background like the launcher.
+# From the watchdog (FM_CAPTAIN_WATCHDOG_FAILOVER=1), the launcher moves the
+# lock only while the primary's screen still shows its limit, so a primary
+# that resumed meanwhile keeps running and the delegate exits 1.
 # A secondmate is relaunched in its own home through bin/fm-control.sh <id>
 # relaunch --harness --model --provider-failover --note, which owns the stop,
 # the checkpoint, and every pre-stop refusal, and closes a usage-limit screen

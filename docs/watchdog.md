@@ -338,6 +338,7 @@ A start needs every one of these:
 For a primary the watchdog writes a handoff under `data/watchdog/handoffs/` that lists the open captain orders, and passes the runtime and Claude account it observed.
 The script tries another signed-in Claude account with measured headroom first, then a declared comparable model on another runtime.
 The successor starts through the verified handoff, which transfers the session lock only after the successor acknowledges.
+The handoff reads the primary's screen again before it starts a successor and once more when the lock transfers, so a primary whose limit cleared meanwhile, or whose screen cannot be read, keeps the lock and running, and the start ends `failed`.
 Nothing is typed into the earlier session. After the transfer, the acknowledgement closes its terminal under the [handoff's close proof](configuration.md#early-handoff-trigger-confighandoff-trigger), and a terminal that cannot be proven stays open.
 An account the watchdog cannot name skips the account step, so the primary is never handed to the account it already uses.
 A second mate is relaunched by its parent home on a declared comparable runtime.
