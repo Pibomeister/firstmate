@@ -501,6 +501,11 @@ start_waitonly_refusal_case 'robby-deploy-h'  120 '➜  ~ ' './deploy.sh # '
 start_waitonly_refusal_case 'robby-deploy-ch' 120 '➜  ~ ' './deploy.sh prod now ❯ '
 start_waitonly_refusal_case 'robby-alias-h'   120 '➜  proj ' 'gpf # '
 start_waitonly_refusal_case 'robby-nuke-ch'   120 '➜  proj ' 'nuke ❯ '
+start_waitonly_refusal_case 'unsp-semi'       120 '➜  ~ ' 'x@h;reboot ❯ '
+start_waitonly_refusal_case 'unsp-amp'        120 '➜  ~ ' 'x@h&reboot ❯ '
+start_waitonly_refusal_case 'unsp-and'        120 '➜  ~ ' 'x@h&&reboot ❯ '
+start_waitonly_refusal_case 'unsp-pipe'       120 '➜  ~ ' 'x@h|sh ❯ '
+start_waitonly_refusal_case 'glob-qual'       120 '➜  ~ ' '.(e:reboot:) ❯ '
 start_waitonly_refusal_case 'fish-hash'       120 'me@h ~> ' 'make deploy # '
 start_waitonly_refusal_case 'ps2-gt'          120 '$ ' 'echo "unclosed' 'Enter'
 start_waitonly_refusal_case 'ps2-dlr'         120 '$ ' 'echo "unclosed' 'Enter' 'cost $ '
@@ -550,7 +555,7 @@ for name in $REFUSE_NAMES; do
       ;;
   esac
 done
-printf 'ok - wait-only refuses > leftover hole, sigil tails, PS2, wrapped input, and stale RPROMPT input without typing\n'
+printf 'ok - wait-only refuses > leftover hole, sigil tails, unspaced operators, PS2, wrapped input, and right-of-cursor text on bash without typing\n'
 
 command -v zsh >/dev/null 2>&1 || { echo 'skip: zsh unavailable'; exit 0; }
 REAL_ZSH=$(command -v zsh)
@@ -1084,31 +1089,49 @@ start_zsh_waitonly_refusal_case '2sp'         60 '$ '          '                
 start_zsh_waitonly_refusal_case 'gpf-pad'     60 '$ '          '                                          gpf origin:main' 'C-a'
 start_zsh_waitonly_refusal_case 'stale-pad'   60 '$ '          '                                           stale git:main' 'C-a'
 start_zsh_waitonly_refusal_case 'pathcmd'     60 '$ '          '                                          /usr/bin/reboot' 'C-a'
+start_zsh_waitonly_refusal_case 'dotscript'   60 '$ '          '                                               ./x.sh foo' 'C-a'
+start_zsh_waitonly_refusal_case 'semi-rm'     60 '$ '          '                                 ; rm -rf /tmp/oops' 'C-a'
+start_zsh_waitonly_refusal_case 'dot-glob'    60 '$ '          '                                             .(e:reboot:)' 'C-a'
+start_zsh_waitonly_refusal_case 'tild-glob'   60 '$ '          '                                               ~(+reboot)' 'C-a'
+start_zsh_waitonly_refusal_case 'lead-marg'   40 '$ '          ' git push --force origin main && rm x' 'C-a'
+start_zsh_waitonly_refusal_case 'lead-wrap'   40 '$ '          ' git push --force origin main && rm -rf /tmp/oops' 'C-a'
 start_zsh_waitonly_refusal_case 'robby-gpf'  180 '➜  ~ '       'gpf ❯ '
 # shellcheck disable=SC2088 # Literal ~/ path typed as stale input into the pane.
 start_zsh_waitonly_refusal_case 'robby-tild' 180 '➜  ~ '       '~/bin/nuke ❯ '
 start_zsh_waitonly_refusal_case 'robby-rel'  180 '➜  ~ '       'bin/nuke ❯ '
+start_zsh_waitonly_refusal_case 'unsp-semi'  180 '➜  ~ '       'x@h;reboot ❯ '
+start_zsh_waitonly_refusal_case 'unsp-amp'   180 '➜  ~ '       'x@h&reboot ❯ '
+start_zsh_waitonly_refusal_case 'unsp-and'   180 '➜  ~ '       'x@h&&reboot ❯ '
+start_zsh_waitonly_refusal_case 'unsp-pipe'  180 '➜  ~ '       'x@h|sh ❯ '
+start_zsh_waitonly_refusal_case 'glob-qual'  180 '➜  ~ '       '.(e:reboot:) ❯ '
 start_zsh_waitonly_refusal_case 'src-deploy' 180 'repo/src '   'deploy ❯ '
 start_zsh_waitonly_refusal_case 'empty-cmd'  180 ''            'reboot $ '
-# Stale text typed next to an actual active zsh RPROMPT must refuse.
-"$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zr-actrp || fail 'zsh active-rprompt window did not start'
-sleep 0.3
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-actrp -l "PROMPT='repo/proj ❯ '; RPROMPT='git:main'"
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-actrp Enter
-sleep 0.15
-"$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-actrp -l 'stale-input'
-sleep 0.15
-(
-  b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t repro:zr-actrp -S -0)
-  if fm_backend_tmux_prepare_relaunch repro:zr-actrp wait-only > "$TMP/zsh-actrp-guard.out" 2>&1; then
-    printf 'accepted\n' > "$TMP/zsh-actrp.status"
-  else
-    a=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t repro:zr-actrp -S -0)
-    [ "$b" = "$a" ] && printf 'ok\n' > "$TMP/zsh-actrp.status" || printf 'typed\n' > "$TMP/zsh-actrp.status"
-  fi
-) &
-ZSH_REF_PIDS="$ZSH_REF_PIDS $!"
-ZSH_REF_NAMES="$ZSH_REF_NAMES actrp"
+# Stale text typed next to an actual active zsh RPROMPT (before cursor, at cursor, leading spaces).
+for actcase in 'actrp:stale-input:' 'actat:stale:C-a' 'actsp:   stale:C-a'; do
+  aname=${actcase%%:*}
+  arest=${actcase#*:}
+  akeys=${arest%%:*}
+  aextra=${arest#*:}
+  "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n "zr-$aname" || fail "zsh $aname window did not start"
+  sleep 0.3
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$aname" -l "PROMPT='repo/proj ❯ '; RPROMPT='git:main'"
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$aname" Enter
+  sleep 0.15
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$aname" -l "$akeys"
+  [ -z "$aextra" ] || "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$aname" "$aextra"
+  sleep 0.15
+  (
+    b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "repro:zr-$aname" -S -0)
+    if fm_backend_tmux_prepare_relaunch "repro:zr-$aname" wait-only > "$TMP/zsh-$aname-guard.out" 2>&1; then
+      printf 'accepted\n' > "$TMP/zsh-$aname.status"
+    else
+      a=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "repro:zr-$aname" -S -0)
+      [ "$b" = "$a" ] && printf 'ok\n' > "$TMP/zsh-$aname.status" || printf 'typed\n' > "$TMP/zsh-$aname.status"
+    fi
+  ) &
+  ZSH_REF_PIDS="$ZSH_REF_PIDS $!"
+  ZSH_REF_NAMES="$ZSH_REF_NAMES $aname"
+done
 # Hard-newline multi-line buffer below cursor_y (C-v C-j inserts literal newline in zsh zle).
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zr-below || fail 'zsh below window did not start'
 sleep 0.3

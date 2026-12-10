@@ -325,6 +325,36 @@ fm_backend_tmux_is_command_token() {  # <token>
   PATH="$PATH:/sbin:/usr/sbin" command -v "$tok" >/dev/null 2>&1
 }
 
+# Return 0 when <token> has no parentheses or only safe prompt shapes:
+#   - word:(branch) where word is [A-Za-z0-9_-]+ and branch is [A-Za-z0-9._/-]+
+#   - (tag) when allow_bare_tag=1 (e.g. '(venv)') with tag [A-Za-z0-9._-]+
+# Rejects zsh glob qualifiers ('.(e:reboot:)', '..(e.reboot.)', '~(+reboot)') and subshells.
+fm_backend_tmux_safe_paren_token() {  # <token> <allow_bare_tag:0|1>
+  local tok=$1 allow_tag=${2:-0} head inner
+  case "$tok" in
+    *'('*|*')'*) ;;
+    *) return 0 ;;
+  esac
+  case "$tok" in
+    *':('*')')
+      head=${tok%%':('*}
+      inner=${tok#*':('}
+      inner=${inner%')'}
+      case "$head" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+      case "$inner" in ''|*[!A-Za-z0-9._/-]*) return 1 ;; esac
+      return 0
+      ;;
+    '('*')')
+      [ "$allow_tag" -eq 1 ] || return 1
+      inner=${tok#'('}
+      inner=${inner%')'}
+      case "$inner" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # Pure-Bash fallback to split a single terminal row at display column <cx>.
 # When the caller runs under a non-UTF-8 locale, performs the slice inside a
 # subshell with a UTF-8 LC_CTYPE so Bash 3.2 libc locale state can never leak
@@ -580,10 +610,18 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
       esac
       rprompt_first=${rprompt_body%%[[:space:]]*}
       case "$rprompt_first" in
-        /*|./*|../*|\~/*|\\*|\"*|\'*)
+        /*|./*|../*|\~*|.|\..|\"*|\'*|\\*)
           return 2
           ;;
       esac
+      local -a rprompt_toks
+      read -r -a rprompt_toks <<< "$rprompt_body"
+      for tok in "${rprompt_toks[@]}"; do
+        case "$tok" in
+          \~*|./*|../*) return 2 ;;
+        esac
+        fm_backend_tmux_safe_paren_token "$tok" 0 || return 2
+      done
       if fm_backend_tmux_is_command_token "$rprompt_first"; then
         return 2
       fi
@@ -627,12 +665,12 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
     *[![:space:]]*) return 2 ;;
   esac
 
-  # Refuse prefixes that contain PS2/fish '>' markers, shell operators, or
-  # command-line option flags so stale text ending in a sigil after an
-  # unrecognized or continuation prompt can never pass.
-  # shellcheck disable=SC2016 # Literal '$(' and backtick match shell substitution syntax.
+  # Refuse prefixes that contain shell metacharacters (regardless of spacing)
+  # or option flags so stale text ending in a sigil after an unrecognized or
+  # continuation prompt can never pass.
+  # shellcheck disable=SC2016 # Literal shell metacharacters rejected anywhere in prefix.
   case "$best_prefix" in
-    *'> '*|*'>'|*' && '*|*' || '*|*'; '*|*' | '*|*' < '*|*' <<'*|*'`'*|*'$('*|*' -'[a-zA-Z0-9]*|'-'[a-zA-Z0-9]*)
+    *[\;\&\|\<\>\$\`\*\?\{\}\!=\\\"\']*|*' -'[a-zA-Z0-9]*|'-'[a-zA-Z0-9]*)
       return 2
       ;;
   esac
@@ -654,11 +692,13 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
     read -r -a prefix_toks <<< "$trimmed_prefix"
     first_tok=${prefix_toks[0]}
     last_idx=$((${#prefix_toks[@]} - 1))
-    # Refuse any prefix token (including single-token prefix when PS1 is empty)
-    # that is a relative/escaped/quoted command, an executable file path, or a
-    # resolvable command (exempting the local username as the final token).
+    # Refuse any prefix token with unsafe parens (e.g. zsh glob qualifiers
+    # '.(e:reboot:)', '~(+reboot)'), and refuse relative/escaped/quoted
+    # commands, executable file paths, or resolvable commands (including
+    # single-token prefixes when PS1 is empty, exempting local username).
     for ((tok_idx = 0; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
       tok=${prefix_toks[tok_idx]}
+      fm_backend_tmux_safe_paren_token "$tok" 1 || return 2
       if [ "$tok_idx" -eq 0 ] && [ "${#prefix_toks[@]}" -gt 1 ]; then
         continue
       fi
@@ -793,7 +833,7 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
 # relaunch types into it. The pane pid can be a shell wrapper, so find its
 # shell descendant and compare process groups rather than executable names.
 fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
-  local target=$1 mode=${2:-prepare} pane_pid shell_pid candidates next child depth deadline probe probe_id visible cursor_y current_line input_start clean_x clean_y current_x shell_state after_y before_y before_snap after_snap prompt_rc wait_only_err='' py_bin='' py_path snap1 pre_exec_tries=0 shell_comm allow_rprompt=0 user_name=''
+  local target=$1 mode=${2:-prepare} pane_pid shell_pid candidates next child depth deadline probe probe_id visible cursor_y current_line input_start clean_x clean_y current_x shell_state after_y before_y before_snap after_snap prompt_rc wait_only_err='' py_bin='' py_path snap1 pre_exec_tries=0 shell_comm pane_comm allow_rprompt=0 user_name=''
   local _FM_ROW_TRIMMED_W=0 _FM_ROW_GAP_W=0 _FM_ROW_RPROMPT_W=0 _FM_ROW_LEFT='' _FM_ROW_RIGHT='' _FM_WAIT_ONLY_SNAP=''
   case "$mode" in prepare|wait-only|no-wait) ;; *) return 1 ;; esac
   deadline=$((SECONDS + 10))
@@ -805,7 +845,6 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
   # still report `tmux` before execve replaces it with the shell; in wait-only
   # mode, allow up to ~0.5s for that transient pre-execve state to settle.
   shell_pid=
-  local pane_comm
   while :; do
     shell_state=0
     fm_backend_tmux_interactive_shell "$pane_pid" "$deadline" || shell_state=$?
@@ -862,7 +901,7 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
     shell_comm=${shell_comm##*/}
     shell_comm=${shell_comm#-}
     case "$shell_comm" in
-      zsh|fish) allow_rprompt=1 ;;
+      zsh) allow_rprompt=1 ;;
     esac
     user_name=$(id -un 2>/dev/null || true)
     if py_path=$(command -v python3 2>/dev/null) && [ "${py_path#/}" != "$py_path" ]; then
