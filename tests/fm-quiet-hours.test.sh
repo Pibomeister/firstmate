@@ -41,9 +41,11 @@ MON_075959=1794232799
 MON_0800=1794232800
 MON_2200=1794283200
 
-# at <config-dir> <epoch>: one clock reading under that config directory.
+# at <config-dir> [<epoch>...]: one clock reading under that config directory.
 at() {
-  (unset FM_HOME; FM_CONFIG_OVERRIDE="$1" bash -c '. "$0"; "$@"' "$LIB" fm_quiet_hours_at "$2")
+  local conf=$1
+  shift
+  (unset FM_HOME; FM_CONFIG_OVERRIDE="$conf" bash -c '. "$0"; "$@"' "$LIB" fm_quiet_hours_at "$@")
 }
 
 # cli <config-dir> args...: the command under that config directory.
@@ -53,8 +55,12 @@ cli() {
   env -u FM_HOME FM_CONFIG_OVERRIDE="$conf" bash "$CLI" "$@"
 }
 
+wall_fmt() {  # <epoch> <format>: format a moment in the current TZ (BSD or GNU date)
+  date -d "@$1" "+$2" 2> /dev/null || date -r "$1" "+$2"
+}
+
 wall_hour() {  # <epoch>: the hour of that moment in the current TZ (BSD or GNU date)
-  date -d "@$1" +%H 2> /dev/null || date -r "$1" +%H
+  wall_fmt "$1" %H
 }
 
 new_config() {  # <name> <file content>: a config directory holding config/escalation
@@ -171,6 +177,98 @@ test_command_contract() {
   pass "the at verb and its refusals"
 }
 
+test_extra_arguments_are_refused() {
+  local errfile="$TMP_ROOT/extra-args.err" out err rc
+  out=$(at "$NO_CONFIG" "$TUE_2300" extra 2> "$errfile"); rc=$?
+  err=$(cat "$errfile")
+  assert_equals "2:" "$rc:$out" "extra argument after valid epoch returns 2 and prints nothing on stdout"
+  assert_contains "$err" "fm-quiet-hours: fm_quiet_hours_at takes at most one epoch" \
+    "extra argument after valid epoch emits an arity error on stderr"
+
+  out=$(at "$NO_CONFIG" "" extra 2> "$errfile"); rc=$?
+  err=$(cat "$errfile")
+  assert_equals "2:" "$rc:$out" "extra argument after empty epoch returns 2 and prints nothing on stdout"
+  assert_contains "$err" "fm-quiet-hours: fm_quiet_hours_at takes at most one epoch" \
+    "extra argument after empty epoch emits an arity error on stderr"
+
+  out=$(at "$NO_CONFIG" "$TUE_2300" "" 2> "$errfile"); rc=$?
+  err=$(cat "$errfile")
+  assert_equals "2:" "$rc:$out" "empty extra argument returns 2 and prints nothing on stdout"
+  assert_contains "$err" "fm-quiet-hours: fm_quiet_hours_at takes at most one epoch" \
+    "empty extra argument emits an arity error on stderr"
+
+  out=$(at "$NO_CONFIG" "$TUE_2300" extra third 2> "$errfile"); rc=$?
+  err=$(cat "$errfile")
+  assert_equals "2:" "$rc:$out" "multiple extra arguments return 2 and print nothing on stdout"
+  assert_contains "$err" "fm-quiet-hours: fm_quiet_hours_at takes at most one epoch" \
+    "multiple extra arguments emit an arity error on stderr"
+  pass "fm_quiet_hours_at returns 2 with stderr and no stdout when given more than one argument"
+}
+
+test_dst_transitions_in_configured_zone() {
+  local conf
+  conf=$(new_config ny "quiet-hours-zone = America/New_York")
+
+  # America/New_York 2026 transitions (literal UTC epochs):
+  # Spring forward: Sun 2026-03-08 02:00 EST (-0500) -> 03:00 EDT (-0400)
+  local spr_fri_165959=1772834399  # 2026-03-06 16:59:59 EST (21:59:59 UTC)
+  local spr_fri_1700=1772834400    # 2026-03-06 17:00:00 EST (22:00:00 UTC)
+  local spr_before=1772953199      # 2026-03-08 01:59:59 EST (06:59:59 UTC)
+  local spr_after=1772953200       # 2026-03-08 03:00:00 EDT (07:00:00 UTC)
+  local spr_mon_075959=1773057599  # 2026-03-09 07:59:59 EDT (11:59:59 UTC)
+  local spr_mon_0800=1773057600    # 2026-03-09 08:00:00 EDT (12:00:00 UTC, 62h after Fri 17:00 EST)
+  local spr_mon_2200=1773108000    # 2026-03-09 22:00:00 EDT (2026-03-10 02:00:00 UTC)
+
+  # Fall back: Sun 2026-11-01 02:00 EDT (-0400) -> 01:00 EST (-0500)
+  local fal_fri_165959=1793393999  # 2026-10-30 16:59:59 EDT (20:59:59 UTC)
+  local fal_fri_1700=1793394000    # 2026-10-30 17:00:00 EDT (21:00:00 UTC)
+  local fal_before=1793512799      # 2026-11-01 01:59:59 EDT (05:59:59 UTC)
+  local fal_after=1793512800       # 2026-11-01 01:00:00 EST (06:00:00 UTC)
+  local fal_mon_075959=1793624399  # 2026-11-02 07:59:59 EST (12:59:59 UTC)
+  local fal_mon_0800=1793624400    # 2026-11-02 08:00:00 EST (13:00:00 UTC, 64h after Fri 17:00 EDT)
+  local fal_mon_2200=1793674800    # 2026-11-02 22:00:00 EST (2026-11-03 03:00:00 UTC)
+
+  # Confirm host tzdata observes both DST transitions in America/New_York.
+  assert_equals "-0500 015959" "$(TZ=America/New_York wall_fmt "$spr_before" '%z %H%M%S')" \
+    "America/New_York is EST (-0500) 01:59:59 immediately before spring-forward"
+  assert_equals "-0400 030000" "$(TZ=America/New_York wall_fmt "$spr_after" '%z %H%M%S')" \
+    "America/New_York springs forward to EDT (-0400) 03:00:00"
+  assert_equals "-0400 015959" "$(TZ=America/New_York wall_fmt "$fal_before" '%z %H%M%S')" \
+    "America/New_York is EDT (-0400) 01:59:59 immediately before fall-back"
+  assert_equals "-0500 010000" "$(TZ=America/New_York wall_fmt "$fal_after" '%z %H%M%S')" \
+    "America/New_York falls back to EST (-0500) 01:00:00"
+
+  # Spring-forward weekend: 62h span (223200s) from Fri 17:00 EST to Mon 08:00 EDT.
+  assert_equals "quiet=0 next=$spr_fri_1700" "$(at "$conf" "$spr_fri_165959")" \
+    "spring-forward Friday 16:59:59 EST is active before weekend"
+  assert_equals "quiet=1 ends=$spr_mon_0800 window=weekend" "$(at "$conf" "$spr_fri_1700")" \
+    "spring-forward Friday 17:00:00 EST ends Monday 08:00:00 EDT (62h)"
+  assert_equals "quiet=1 ends=$spr_mon_0800 window=weekend" "$(at "$conf" "$spr_before")" \
+    "1s before spring-forward (Sun 01:59:59 EST) ends Monday 08:00:00 EDT"
+  assert_equals "quiet=1 ends=$spr_mon_0800 window=weekend" "$(at "$conf" "$spr_after")" \
+    "at spring-forward (Sun 03:00:00 EDT) ends Monday 08:00:00 EDT"
+  assert_equals "quiet=1 ends=$spr_mon_0800 window=weekend" "$(at "$conf" "$spr_mon_075959")" \
+    "post-spring-forward Monday 07:59:59 EDT is still inside weekend"
+  assert_equals "quiet=0 next=$spr_mon_2200" "$(at "$conf" "$spr_mon_0800")" \
+    "post-spring-forward Monday 08:00:00 EDT is active (not 07:00 EST)"
+
+  # Fall-back weekend: 64h span (230400s) from Fri 17:00 EDT to Mon 08:00 EST.
+  assert_equals "quiet=0 next=$fal_fri_1700" "$(at "$conf" "$fal_fri_165959")" \
+    "fall-back Friday 16:59:59 EDT is active before weekend"
+  assert_equals "quiet=1 ends=$fal_mon_0800 window=weekend" "$(at "$conf" "$fal_fri_1700")" \
+    "fall-back Friday 17:00:00 EDT ends Monday 08:00:00 EST (64h)"
+  assert_equals "quiet=1 ends=$fal_mon_0800 window=weekend" "$(at "$conf" "$fal_before")" \
+    "1s before fall-back (Sun 01:59:59 EDT) ends Monday 08:00:00 EST"
+  assert_equals "quiet=1 ends=$fal_mon_0800 window=weekend" "$(at "$conf" "$fal_after")" \
+    "at fall-back (Sun 01:00:00 EST repeated hour) ends Monday 08:00:00 EST"
+  assert_equals "quiet=1 ends=$fal_mon_0800 window=weekend" "$(at "$conf" "$fal_mon_075959")" \
+    "post-fall-back Monday 07:59:59 EST is still inside weekend (not 08:59:59 EDT)"
+  assert_equals "quiet=0 next=$fal_mon_2200" "$(at "$conf" "$fal_mon_0800")" \
+    "post-fall-back Monday 08:00:00 EST is active and next window is Monday 22:00:00 EST"
+
+  pass "configured DST zone (America/New_York) handles spring-forward and fall-back transitions"
+}
+
 fm_test_run \
   test_host_zone_differs_from_the_clock_zone \
   test_happy_path_tuesday_night \
@@ -179,4 +277,6 @@ fm_test_run \
   test_longest_hold_is_the_weekend_span \
   test_zone_comes_from_config_escalation \
   test_no_epoch_reads_the_fixed_clock_seam \
+  test_extra_arguments_are_refused \
+  test_dst_transitions_in_configured_zone \
   test_command_contract
