@@ -1046,11 +1046,9 @@ start_zsh_waitonly_refusal_case() {
     "$REAL_TMUX" -L "$SOCKET" resize-window -t "$win" -x "$width" -y 24 || fail "zsh $name resize failed"
   fi
   sleep 0.3
-  if [ -n "$zprompt" ]; then
-    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "RPROMPT=''; PROMPT='${zprompt}'"
-    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" Enter
-    sleep 0.15
-  fi
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "RPROMPT=''; PROMPT='${zprompt}'"
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" Enter
+  sleep 0.15
   if [ -n "$keys" ]; then
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "$keys"
   fi
@@ -1115,6 +1113,35 @@ start_zsh_waitonly_refusal_case 'empty-cmd'  180 ''            'reboot $ '
 start_zsh_waitonly_refusal_case 'empty-al'   180 ''            'deploy ❯ '
 start_zsh_waitonly_refusal_case 'empty-dot'  180 ''            './nuke ✗ ❯ '
 start_zsh_waitonly_refusal_case 'empty-rel'  180 ''            'bin/nuke ✗ ❯ '
+start_zsh_waitonly_refusal_case 'empty-tu'   180 ''            '~me/bin/nuke ❯ '
+# Executable relative-path script under pane cwd on empty and unrecognized prompts.
+mkdir -p "$TMP/relcmd/bin" || fail 'could not create relcmd fixture'
+printf '#!/bin/sh\necho nuke\n' > "$TMP/relcmd/bin/nuke"
+chmod +x "$TMP/relcmd/bin/nuke"
+for relcase in 'rel-empty::bin/nuke ❯ ' 'rel-meh:me@h :bin/nuke # '; do
+  rname=${relcase%%:*}
+  rrest=${relcase#*:}
+  rprompt=${rrest%%:*}
+  rkeys=${rrest#*:}
+  "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n "zr-$rname" -c "$TMP/relcmd" || fail "zsh $rname window did not start"
+  sleep 0.3
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$rname" -l "RPROMPT=''; PROMPT='${rprompt}'"
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$rname" Enter
+  sleep 0.15
+  "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$rname" -l "$rkeys"
+  sleep 0.15
+  (
+    b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "repro:zr-$rname" -S -0)
+    if fm_backend_tmux_prepare_relaunch "repro:zr-$rname" wait-only > "$TMP/zsh-$rname-guard.out" 2>&1; then
+      printf 'accepted\n' > "$TMP/zsh-$rname.status"
+    else
+      a=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "repro:zr-$rname" -S -0)
+      [ "$b" = "$a" ] && printf 'ok\n' > "$TMP/zsh-$rname.status" || printf 'typed\n' > "$TMP/zsh-$rname.status"
+    fi
+  ) &
+  ZSH_REF_PIDS="$ZSH_REF_PIDS $!"
+  ZSH_REF_NAMES="$ZSH_REF_NAMES $rname"
+done
 # Stale text typed next to an actual active zsh RPROMPT (before cursor, at cursor, leading spaces).
 for actcase in 'actrp:stale-input:' 'actat:stale:C-a' 'actsp:   stale:C-a'; do
   aname=${actcase%%:*}

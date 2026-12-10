@@ -341,7 +341,7 @@ fm_backend_tmux_safe_paren_token() {  # <token> <allow_bare_tag:0|1>
       inner=${tok#*':('}
       inner=${inner%')'}
       case "$head" in git|hg|svn) ;; *) return 1 ;; esac
-      case "$inner" in ''|*[!A-Za-z0-9._/-]*|e[./]*|[A-Za-z]*e[./]*) return 1 ;; esac
+      case "$inner" in ''|*[!A-Za-z0-9._/-]*|e[./_-]*) return 1 ;; esac
       return 0
       ;;
     '('*')')
@@ -718,6 +718,18 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
           if [ -f "$exp_path" ] && [ -x "$exp_path" ]; then
             return 2
           fi
+          ;;
+        \~*/*) return 2 ;;
+        */*)
+          case "$tok" in
+            git:'('*')'|hg:'('*')'|svn:'('*')') ;;
+            *)
+              [ -n "$pane_cwd" ] || pane_cwd=$(fm_backend_tmux_run "$deadline" tmux display-message -p -t "$target" '#{pane_current_path}' 2>/dev/null || true)
+              if [ -n "$pane_cwd" ] && [ -f "$pane_cwd/$tok" ] && [ -x "$pane_cwd/$tok" ]; then
+                return 2
+              fi
+              ;;
+          esac
           ;;
       esac
       if [ "$tok_idx" -eq 0 ] && [ "${#prefix_toks[@]}" -gt 1 ]; then
