@@ -17,9 +17,13 @@
 #                    each one just before acting on it; browsers are only
 #                    listed unless --browsers is also given
 #   --browsers       with --apply, also stop every browser whose verdict is
-#                    reap, after re-proving that no client outside its own
-#                    process tree is connected to its sockets (and keeping
-#                    the root if the socket read fails)
+#                    reap, after re-proving that no outside peer is connected
+#                    to its Unix or listening TCP sockets (and keeping the root
+#                    if the socket read fails). Because the probe inspects
+#                    in-flight connections only (not CLI clients that connect
+#                    per command and disconnect between commands, nor stdio or
+#                    pipe clients), --apply stops browsers only when --browsers
+#                    is explicitly given.
 #   --min-age <s>    never reap a terminal session younger than this many
 #                    seconds (default 1800), so a session that is still
 #                    launching its agent is never mistaken for an idle one
@@ -125,19 +129,25 @@
 #   keep owner-live    some other process still works in that directory,
 #                      including a browser whose own parent is still alive
 #   keep client-live   a process outside its own process tree is connected
-#                      to one of its Unix or listening TCP sockets
-#   keep socket-unknown
-#                      its sockets or their peers could not be read or
+#                      to one of its Unix sockets or local TCP sockets
+#   keep socket-unknown  its sockets or their peers could not be read or
 #                      proven internal to its process tree
 #   reap owner-gone    its directory is gone, or nothing but browsers
 #                      reparented to pid 1 (and terminals this run reaps)
-#                      still works there, and lsof proved no client outside
-#                      its own process tree is connected to its sockets
+#                      still works there, and lsof proved no outside peer is
+#                      connected to its Unix sockets or local TCP sockets
+# Note: the lsof socket proof checks in-flight Unix and TCP connections at
+# classification and again immediately before SIGTERM (there is an inherent
+# residual window between the last read and SIGTERM, and CLI clients that
+# connect per command or communicate over stdio/pipes may hold no socket
+# between commands); for that reason --apply stops browsers only with
+# --browsers.
 # --apply --browsers stops a browser with SIGTERM to its root and descendants,
-# only after re-proving its sockets have no outside client and re-reading that
-# every process still has the start time and command recorded when it was
-# classified. A process is recorded only when it provably started before the
-# process-table snapshot it was classified from, so a pid reused after that
+# only after re-verifying recorded process identities, re-proving its sockets
+# have no outside peer against only the verified processes, and re-reading that
+# every signalled process still has the start time and command recorded when it
+# was classified. A process is recorded only when it provably started before
+# the process-table snapshot it was classified from, so a pid reused after that
 # snapshot is never signalled. It never sends SIGKILL.
 #
 # --apply re-proves each terminal immediately before closing it. The records
@@ -442,13 +452,18 @@ function normHexAddr(raw) {
 }
 
 function parseUnixName(name) {
-  const out = { boundPath: "", peerAddrs: [], peerInoClauses: [], peerPids: [], ambiguous: false };
+  const out = { boundPath: "", hasLinuxType: false, peerAddrs: [], peerInoClauses: [], peerPids: [], ambiguous: false };
   if (!name) return out;
   const arrowIdx = name.indexOf("->");
   const head = (arrowIdx >= 0 ? name.slice(0, arrowIdx) : name).trim();
   if (head) {
-    const cleanedHead = head.replace(/(?:^|\s)type=(?:STREAM|DGRAM|SEQPACKET|RAW|RDM|UNKNOWN)\b.*$/i, "").trim();
-    if (cleanedHead.startsWith("/") || cleanedHead.startsWith("@")) out.boundPath = cleanedHead;
+    const typeRe = /(?:^|\s)type=(?:STREAM|DGRAM|SEQPACKET|RAW|RDM|UNKNOWN)\b.*$/i;
+    if (typeRe.test(head)) out.hasLinuxType = true;
+    const cleanedHead = head.replace(typeRe, "").trim();
+    if (cleanedHead) {
+      if (cleanedHead.startsWith("/") || cleanedHead.startsWith("@")) out.boundPath = cleanedHead;
+      else out.ambiguous = true;
+    }
   }
   if (arrowIdx < 0) return out;
   const tail = name.slice(arrowIdx).trim();
@@ -468,7 +483,7 @@ function parseUnixName(name) {
       const pids = [];
       const rest = (mIno[2] || "").trim();
       if (rest) {
-        const parts = rest.split(/\s+(?=\d+,)/);
+        const parts = rest.split(/(?<=,[0-9]+[A-Za-z-]*)\s+(?=\d+,)/);
         for (const part of parts) {
           const mp = /^(\d+),.+,[0-9]+[A-Za-z-]*$/.exec(part);
           if (!mp) { out.ambiguous = true; continue; }
@@ -636,6 +651,8 @@ function buildSocketChecker() {
 
     for (const s of unixSockets) {
       if (!ownTree.has(s.pid)) continue;
+      if (s.fd === "NOFD") { sawUnknown = true; continue; }
+      if (s.type && s.type.toLowerCase() !== "unix") { sawUnknown = true; continue; }
       if (s.addr) {
         for (const q of addrToPids.get(s.addr) || []) if (!ownTree.has(q)) sawLiveClient = true;
         for (const q of incomingByAddr.get(s.addr) || []) if (!ownTree.has(q)) sawLiveClient = true;
@@ -658,8 +675,10 @@ function buildSocketChecker() {
         if (holders.size === 0) sawUnknown = true;
         else for (const q of holders) if (!ownTree.has(q)) sawLiveClient = true;
       }
-      if (s.states.includes("CONNECTED") && s.parsed.peerAddrs.length === 0 && s.parsed.peerInoClauses.length === 0) {
-        sawUnknown = true;
+      const noPeerLinks = s.parsed.peerAddrs.length === 0 && s.parsed.peerInoClauses.length === 0;
+      if (noPeerLinks) {
+        if (s.states.some((st) => st !== "LISTEN" && st !== "UNCONNECTED")) sawUnknown = true;
+        else if ((s.ino || s.parsed.hasLinuxType) && s.states.length === 0) sawUnknown = true;
       }
     }
     for (const p of ownTree) {
@@ -667,26 +686,43 @@ function buildSocketChecker() {
     }
 
     const ownListeners = [];
+    const outsideListeners = [];
     for (const s of tcpSockets) {
-      if (!ownTree.has(s.pid)) continue;
-      if (s.states.includes("LISTEN")) {
+      if (ownTree.has(s.pid)) {
+        if (s.fd === "NOFD") { sawUnknown = true; continue; }
+        if (s.type && s.type !== "IPv4" && s.type !== "IPv6") { sawUnknown = true; continue; }
+        if (s.states.includes("LISTEN")) {
+          const ep = parseHostPort(s.name);
+          if (!ep) { sawUnknown = true; continue; }
+          ownListeners.push(ep);
+          const key = `${normTcpHost(ep.host)}:${ep.port}`;
+          for (const q of tcpListenersByName.get(key) || []) if (!ownTree.has(q)) sawLiveClient = true;
+        } else if (!s.name.includes("->") && s.states.some((st) => st !== "CLOSED" && st !== "BOUND")) {
+          sawUnknown = true;
+        }
+      } else if (s.states.includes("LISTEN")) {
         const ep = parseHostPort(s.name);
-        if (!ep) { sawUnknown = true; continue; }
-        ownListeners.push(ep);
-        const key = `${normTcpHost(ep.host)}:${ep.port}`;
-        for (const q of tcpListenersByName.get(key) || []) if (!ownTree.has(q)) sawLiveClient = true;
+        if (ep) outsideListeners.push(ep);
       }
     }
-    if (ownListeners.length > 0) {
-      for (const c of tcpConns) {
-        if (ownTree.has(c.pid)) {
-          if (!c.local || !c.remote) { sawUnknown = true; continue; }
-          if (ownListeners.some((l) => matchesListener(c.local, l))) {
-            const rev = tcpByPair.get(`${c.nr}->${c.nl}`);
-            if (!rev || rev.size === 0) sawUnknown = true;
-            else for (const q of rev) if (!ownTree.has(q)) sawLiveClient = true;
+    for (const c of tcpConns) {
+      if (ownTree.has(c.pid)) {
+        if (!c.local || !c.remote) { sawUnknown = true; continue; }
+        if (ownListeners.some((l) => matchesListener(c.local, l))) {
+          const rev = tcpByPair.get(`${c.nr}->${c.nl}`);
+          if (!rev || rev.size === 0) sawUnknown = true;
+          else for (const q of rev) if (!ownTree.has(q)) sawLiveClient = true;
+        } else {
+          // Catch accepted local TCP clients whose LISTEN socket was already
+          // closed, while still ignoring outgoing connections to remote hosts
+          // (no local peer) or to an outside local server (outside LISTEN).
+          const rev = tcpByPair.get(`${c.nr}->${c.nl}`);
+          if (rev && rev.size > 0 && !outsideListeners.some((l) => matchesListener(c.remote, l))) {
+            for (const q of rev) if (!ownTree.has(q)) sawLiveClient = true;
           }
-        } else if (!c.remote) {
+        }
+      } else if (ownListeners.length > 0) {
+        if (!c.remote) {
           sawUnknown = true;
         } else if (ownListeners.some((l) => matchesListener(c.remote, l))) {
           sawLiveClient = true;
@@ -1106,10 +1142,19 @@ stop_browser() {  # <root-pid> <identity-file> -> stopped|skipped:<why>|failed:<
   local root=$1 file=$2 pid want have sent=0 first pids="" sock_state
   IFS=$'\t' read -r first _ < "$file" 2>/dev/null || first=
   [ "$first" = "$root" ] || { printf 'skipped\tgone'; return 0; }
-  while IFS=$'\t' read -r pid _; do
+  # Verify process identities before the socket re-proof so an exited
+  # descendant whose pid was reused by an outside client is never treated as
+  # part of this browser's own process tree.
+  while IFS=$'\t' read -r pid want; do
     [ -n "$pid" ] || continue
+    have=$(proc_identity "$pid")
+    if [ "$have" != "$want" ]; then
+      [ "$pid" = "$root" ] && { printf 'skipped\tchanged'; return 0; }
+      continue
+    fi
     pids="${pids:+$pids,}$pid"
   done < "$file"
+  [ -n "$pids" ] || { printf 'skipped\tchanged'; return 0; }
   scan_browser_sockets
   sock_state=$(classify_node browser-sockets "$pids" 2>/dev/null) || sock_state=socket-unknown
   case "$sock_state" in
