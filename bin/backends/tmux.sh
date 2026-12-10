@@ -326,40 +326,71 @@ fm_backend_tmux_is_command_token() {  # <token>
 }
 
 # Pure-Bash fallback to split a single terminal row at display column <cx>.
-# Switches locally to a UTF-8 ctype when the caller runs under C/POSIX so
-# single-width Unicode prompt sigils (❯, λ, →) are counted by character rather
-# than raw UTF-8 byte length.
+# When the caller runs under a non-UTF-8 locale, performs the slice inside a
+# subshell with a UTF-8 LC_CTYPE so Bash 3.2 libc locale state can never leak
+# into the parent shell.
 fm_backend_tmux_split_row_bash() {  # <row_line> <cursor_x>
-  local line=$1 cx=$2 trimmed lead rbody
-  # shellcheck disable=SC2031 # Caller's LC_ALL is unaffected by has_non_ascii's subshell.
-  local LC_ALL=${LC_ALL-} LC_CTYPE=${LC_CTYPE-}
+  local line=$1 cx=$2 trimmed lead rbody sub_out sub_rest
+  # shellcheck disable=SC2031 # Caller's LC_ALL is intentionally isolated from subshells.
   case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-    *[Uu][Tt][Ff]*8*) ;;
-    *)
-      LC_ALL=''
-      if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then
-        LC_CTYPE=UTF-8
+    *[Uu][Tt][Ff]*8*)
+      trimmed=${line%"${line##*[![:space:]]}"}
+      _FM_ROW_TRIMMED_W=${#trimmed}
+      if [ -z "$cx" ] || [ "$cx" -ge "${#line}" ]; then
+        _FM_ROW_LEFT=$line
+        _FM_ROW_RIGHT=''
+        _FM_ROW_GAP_W=0
+        _FM_ROW_RPROMPT_W=0
       else
-        LC_CTYPE=C.UTF-8
+        _FM_ROW_LEFT=${line:0:cx}
+        _FM_ROW_RIGHT=${line:cx}
+        lead=${_FM_ROW_RIGHT%%[![:space:]]*}
+        rbody=${_FM_ROW_RIGHT#"$lead"}
+        rbody=${rbody%"${rbody##*[![:space:]]}"}
+        _FM_ROW_GAP_W=${#lead}
+        _FM_ROW_RPROMPT_W=${#rbody}
       fi
       ;;
+    *)
+      sub_out=$(
+        # shellcheck disable=SC2030 # Subshell-isolated locale switch for UTF-8 char length.
+        LC_ALL=''
+        if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then
+          LC_CTYPE=UTF-8
+        else
+          LC_CTYPE=C.UTF-8
+        fi
+        export LC_ALL LC_CTYPE
+        trimmed=${line%"${line##*[![:space:]]}"}
+        tw=${#trimmed}
+        if [ -z "$cx" ] || [ "$cx" -ge "${#line}" ]; then
+          left=$line
+          right=''
+          gw=0
+          rw=0
+        else
+          left=${line:0:cx}
+          right=${line:cx}
+          lead=${right%%[![:space:]]*}
+          rbody=${right#"$lead"}
+          rbody=${rbody%"${rbody##*[![:space:]]}"}
+          gw=${#lead}
+          rw=${#rbody}
+        fi
+        printf '%d\n%d\n%d\n%s\n%s\n.' "$tw" "$gw" "$rw" "$left" "$right"
+      ) 2>/dev/null
+      sub_out=${sub_out%.}
+      _FM_ROW_TRIMMED_W=${sub_out%%$'\n'*}
+      sub_rest=${sub_out#*$'\n'}
+      _FM_ROW_GAP_W=${sub_rest%%$'\n'*}
+      sub_rest=${sub_rest#*$'\n'}
+      _FM_ROW_RPROMPT_W=${sub_rest%%$'\n'*}
+      sub_rest=${sub_rest#*$'\n'}
+      _FM_ROW_LEFT=${sub_rest%%$'\n'*}
+      _FM_ROW_RIGHT=${sub_rest#*$'\n'}
+      _FM_ROW_RIGHT=${_FM_ROW_RIGHT%$'\n'}
+      ;;
   esac
-  trimmed=${line%"${line##*[![:space:]]}"}
-  _FM_ROW_TRIMMED_W=${#trimmed}
-  if [ -z "$cx" ] || [ "$cx" -ge "${#line}" ]; then
-    _FM_ROW_LEFT=$line
-    _FM_ROW_RIGHT=
-    _FM_ROW_GAP_W=0
-    _FM_ROW_RPROMPT_W=0
-  else
-    _FM_ROW_LEFT=${line:0:cx}
-    _FM_ROW_RIGHT=${line:cx}
-    lead=${_FM_ROW_RIGHT%%[![:space:]]*}
-    rbody=${_FM_ROW_RIGHT#"$lead"}
-    rbody=${rbody%"${rbody##*[![:space:]]}"}
-    _FM_ROW_GAP_W=${#lead}
-    _FM_ROW_RPROMPT_W=${#rbody}
-  fi
 }
 
 # Inspect the active prompt row without typing into the pane.
@@ -530,6 +561,11 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
           ;;
       esac
       rprompt_first=${rprompt_body%%[[:space:]]*}
+      case "$rprompt_first" in
+        /*|./*|../*|~/*|\\*|\"*|\'*)
+          return 2
+          ;;
+      esac
       if fm_backend_tmux_is_command_token "$rprompt_first"; then
         return 2
       fi
@@ -589,10 +625,18 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
     local -a prefix_toks
     read -r -a prefix_toks <<< "$trimmed_prefix"
     first_tok=${prefix_toks[0]}
-    # Refuse any non-first prefix token that resolves as an executable/builtin
-    # command (e.g. 'XYZPROMPT reboot ❯ ', 'XYZPROMPT ls λ ', 'me@h:~ ls # ').
+    # Refuse any non-first prefix token that is a relative/escaped/quoted
+    # command, an executable file path, or a shell builtin/PATH command.
     for ((tok_idx = 1; tok_idx < ${#prefix_toks[@]}; tok_idx++)); do
       tok=${prefix_toks[tok_idx]}
+      case "$tok" in
+        ./*|../*|\\*|\"*|\'*) return 2 ;;
+        /*)
+          if [ -f "$tok" ] && [ -x "$tok" ]; then
+            return 2
+          fi
+          ;;
+      esac
       if fm_backend_tmux_is_command_token "$tok"; then
         return 2
       fi
@@ -603,35 +647,41 @@ sys.stdout.write("%d\n%d\n%d\n%s\n%s\n" % (trimmed_w, gap_w, rprompt_w, left, ri
         if [ "${#prefix_toks[@]}" -ge 2 ]; then
           case "$first_tok" in
             *[@/~:\[\(]*) ;;
-            *)
-              fm_backend_tmux_has_non_ascii "$first_tok" || return 2
-              ;;
+            *) return 2 ;;
           esac
-          # If an earlier token already contains a path (~ or /) or host:path (:),
-          # a trailing bare word before an ASCII sigil (e.g. 'me@h ~ deploy # ')
-          # is stale input rather than a standard prompt.
+          # If an earlier token already carries a path (~ or /) or host:path (:),
+          # a trailing token before an ASCII sigil (e.g. 'me@h ~ deploy # ',
+          # 'me@h ~ /sbin/reboot # ') is stale input rather than a prompt.
           for ((tok_idx = 0; tok_idx < ${#prefix_toks[@]} - 1; tok_idx++)); do
             prev_tok=${prefix_toks[tok_idx]}
             case "$prev_tok" in
               *[/~]*|*@*:*|*:/*|*:\~*)
-                tok=${prefix_toks[${#prefix_toks[@]} - 1]}
-                case "$tok" in
-                  *[/~@:\[\(\]]*) ;;
-                  *) return 2 ;;
-                esac
+                return 2
                 ;;
             esac
           done
         fi
         ;;
       *)
-        if [ "${#prefix_toks[@]}" -ge 3 ]; then
+        [ "${#prefix_toks[@]}" -le 4 ] || return 2
+        if [ "${#prefix_toks[@]}" -ge 2 ]; then
           case "$first_tok" in
             *[@/~:\[\(]*) ;;
             *)
               fm_backend_tmux_has_non_ascii "$first_tok" || return 2
               ;;
           esac
+          for ((tok_idx = 0; tok_idx < ${#prefix_toks[@]} - 1; tok_idx++)); do
+            prev_tok=${prefix_toks[tok_idx]}
+            case "$prev_tok" in
+              *[/~]*)
+                tok=${prefix_toks[${#prefix_toks[@]} - 1]}
+                case "$tok" in
+                  ./*|../*|/*) return 2 ;;
+                esac
+                ;;
+            esac
+          done
         fi
         ;;
     esac
@@ -709,7 +759,7 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
     done
   fi
   [ -n "$shell_pid" ] || return 1
-  if [ "$mode" = wait-only ] && py_path=$(command -v python3 2>/dev/null); then
+  if [ "$mode" = wait-only ] && py_path=$(command -v python3 2>/dev/null) && [ "${py_path#/}" != "$py_path" ]; then
     # On stock macOS without Command Line Tools, /usr/bin/python3 is an xcrun
     # shim that fails and can trigger a GUI dialog; probe only real binaries.
     if [ "$py_path" != /usr/bin/python3 ] || [ "$(uname -s 2>/dev/null || true)" != Darwin ] || xcode-select -p >/dev/null 2>&1; then
@@ -730,7 +780,7 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
           prompt_rc=0
           fm_backend_tmux_wait_only_prompt_clean "$target" "$deadline" "$py_bin" || prompt_rc=$?
           if [ "$prompt_rc" -eq 1 ]; then
-            [ -z "$wait_only_err" ] || echo "$wait_only_err" >&2
+            echo "${wait_only_err:-error: tmux pane $target did not reach a clean shell prompt before relaunch}" >&2
             return 1
           elif [ "$prompt_rc" -eq 2 ]; then
             wait_only_err="error: tmux pane $target still has typed input"
@@ -747,7 +797,7 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
           prompt_rc=0
           fm_backend_tmux_wait_only_prompt_clean "$target" "$deadline" "$py_bin" || prompt_rc=$?
           if [ "$prompt_rc" -eq 1 ]; then
-            [ -z "$wait_only_err" ] || echo "$wait_only_err" >&2
+            echo "${wait_only_err:-error: tmux pane $target did not reach a clean shell prompt before relaunch}" >&2
             return 1
           elif [ "$prompt_rc" -eq 2 ]; then
             wait_only_err="error: tmux pane $target still has typed input"
