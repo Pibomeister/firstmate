@@ -228,10 +228,10 @@
 # without that file, or a repository it does not list, keeps the behavior above.
 #
 # Every merge also needs an exact-head non-author review of the head it lands,
-# saved before the merge: a review file, or for a covered repository an
-# approving two-model seat whose harness and model both differ from the
-# author's. bin/fm-review-file-lib.sh owns that rule, the file's path and
-# format, and how the author is read from the task record. A supplied
+# saved before the merge, proven only by its review file; an approved
+# two-model review does not stand in for it. bin/fm-review-file-lib.sh owns
+# that rule, the file's path and format, and how the author is read from the
+# task record. A supplied
 # --expected-head is checked before any forge read or write, and every merge
 # is checked again at the live head the forge merge is bound to. There is no
 # waiver flag.
@@ -471,7 +471,6 @@ fi
 # No flag skips either check.
 merge_review_rc=0
 MERGE_REVIEW_REQUIRED=false
-MERGE_REVIEW_LINE=
 FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-merge-review.sh" covers "$URL" || merge_review_rc=$?
 case "$merge_review_rc" in
   1) ;;
@@ -486,7 +485,6 @@ case "$merge_review_rc" in
       exit 1
     }
     echo "$merge_review_line" >&2
-    MERGE_REVIEW_LINE=$merge_review_line
     ;;
   *)
     echo "error: cannot tell whether $URL needs a merge review (bin/fm-merge-review.sh covers exited $merge_review_rc); correct config/merge-review before merging" >&2
@@ -653,7 +651,7 @@ MERGE_EXPECTED_SPAWN_GEN=$FM_BACKLOG_META_SPAWN_GEN
 # checked at the head the forge merge is bound to, so a merge without
 # --expected-head is held to the same rule at its live head.
 verify_review_file() {  # <head>
-  if ! fm_review_file_check "$URL" "$1" "$META" "$MERGE_REVIEW_LINE"; then
+  if ! fm_review_file_check "$URL" "$1" "$META"; then
     printf 'error: refusing to merge %s: %s\n' "$URL" "$FM_REVIEW_FILE_REFUSAL" >&2
     return 1
   fi
@@ -762,7 +760,6 @@ verify_merge_review_scope() {  # <live-merge-base> <live-head>
     printf 'error: review merge base does not authorize the current diff for %s (%s)\n' "$URL" "$verdict" >&2
     return 1
   }
-  MERGE_REVIEW_LINE=$verdict
 }
 
 gitlab_verify_mergeable() {

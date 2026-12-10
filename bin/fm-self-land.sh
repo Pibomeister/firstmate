@@ -50,9 +50,8 @@
 #                   --head (bin/fm-merge-review.sh owns that verdict). In front
 #                   of the merge command the review must also name the merge
 #                   base of the diff that was checked. The head also needs
-#                   an exact-head non-author review: a review file, or an
-#                   approving seat whose harness and model both differ from
-#                   the author's (bin/fm-review-file-lib.sh owns the rule).
+#                   an exact-head non-author review file
+#                   (bin/fm-review-file-lib.sh owns the rule).
 #   task            the task has no record in this home, or its away-posture
 #                   record cannot be read.
 #   forge-read      the pull request, its file list, or a branch could not be
@@ -468,7 +467,7 @@ require_review_evidence() {
       refuse evidence "the merge review did not report an approval at head $HEAD$scope"
       ;;
   esac
-  fm_review_file_check "$URL" "$HEAD" "$META" "$verdict" \
+  fm_review_file_check "$URL" "$HEAD" "$META" \
     || refuse evidence "$FM_REVIEW_FILE_REFUSAL"
 }
 

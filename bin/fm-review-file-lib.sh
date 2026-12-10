@@ -17,41 +17,36 @@
 #                 or "default" when the record has none
 # A record with no harness= line refuses, because the author cannot be named.
 #
-# Two kinds of evidence satisfy the rule.
-#
-# 1. A review file, one per merge target and head, in this home:
-#      data/review-file/<provider>/<host>/<path>/<number>/<head>.review
-#        for a pull or merge request; GitHub, GitLab, and Forgejo paths use
-#        lowercase identity, as the merge review receipts do
-#      data/review-file/local/<task-id>/<head>.review
-#        for a local-only landing through bin/fm-merge-local.sh
-#    The reviewer writes it as key=value lines. Blank lines and lines that
-#    start with # are ignored, a key named twice is an error, and unknown keys
-#    are ignored. Every key below is required and holds one non-empty value:
-#      format=fm-review-file-v1
-#      target=<canonical pull request URL>, or local:<task-id>
-#      head=<the full commit sha that was reviewed>
-#      tool=<the reviewer's tool or harness>
-#      model=<the reviewer's model>
-#      seat=<the reviewer's seat: <harness>:<account>, or <harness>:default>
-#      author_tool=<the author's harness>
-#      author_model=<the author's model>
-#      author_seat=<the author's seat, in the same form>
-#      verdict=APPROVE | APPROVE-WITH-NONBLOCKING | BLOCK
-#    The file proves the rule when its target and head are the merge's, its
-#    author fields match the task record (author_model must name a concrete
-#    model when the record does not), its verdict approves, and the reviewer's
-#    model and seat each differ from the author's. Models and seats compare
-#    without regard to letter case, and a reviewer model of "default" proves
-#    nothing. A file that is present but malformed, says BLOCK, or fails any
-#    of these refuses the merge even when other evidence approves.
-#
-# 2. With no review file at that path, an approved two-model merge review
-#    (bin/fm-merge-review.sh, for a repository config/merge-review covers),
-#    whose verdict line the caller passes. It proves the rule when it approves
-#    the exact head and one approving seat's harness and model both differ
-#    from the author's: a different harness is a different seat. That needs a
-#    task record that names the author's model.
+# The review file is the only proof. There is one per merge target and head,
+# in this home:
+#   data/review-file/<provider>/<host>/<path>/<number>/<head>.review
+#     for a pull or merge request; GitHub, GitLab, and Forgejo paths use
+#     lowercase identity, as the merge review receipts do
+#   data/review-file/local/<task-id>/<head>.review
+#     for a local-only landing through bin/fm-merge-local.sh
+# The reviewer writes it as key=value lines. Blank lines and lines that start
+# with # are ignored, a key named twice is an error, and unknown keys are
+# ignored. Every key below is required and holds one non-empty value:
+#   format=fm-review-file-v1
+#   target=<canonical pull request URL>, or local:<task-id>
+#   head=<the full commit sha that was reviewed>
+#   tool=<the reviewer's tool or harness>
+#   model=<the reviewer's model>
+#   seat=<the reviewer's seat: <harness>:<account>, or <harness>:default>
+#   author_tool=<the author's harness>
+#   author_model=<the author's model>
+#   author_seat=<the author's seat, in the same form>
+#   verdict=APPROVE | APPROVE-WITH-NONBLOCKING | BLOCK
+# The file proves the rule when its target and head are the merge's, its
+# author fields match the task record, its verdict approves, and the
+# reviewer's model and seat each differ from the author's. When the task
+# record names no author model, the file's author_model is not trusted: the
+# reviewer's tool must then differ from the author's harness instead. Tools,
+# models, and seats compare without regard to letter case, and a reviewer
+# model of "default" proves nothing. A file that is malformed, says BLOCK, or
+# fails any of these refuses the merge. An approved two-model merge review
+# (bin/fm-merge-review.sh) is a separate requirement and never stands in for
+# this file.
 #
 # Limits. The file is a local record: the check proves it is whole and bound
 # to the head, the target, and the author, not who wrote it. Two names for
@@ -64,7 +59,7 @@
 #     when the record cannot be read or names no harness.
 #   fm_review_file_path <target> <head>
 #     Print the review file path for a pull request URL or local:<task-id>.
-#   fm_review_file_check <target> <head> <meta> [<merge-review verdict line>]
+#   fm_review_file_check <target> <head> <meta>
 #     Return 0 when the rule holds, with FM_REVIEW_FILE_PROOF saying what
 #     proved it. Return 1 otherwise, with FM_REVIEW_FILE_REFUSAL naming the
 #     missing requirement.
@@ -133,7 +128,7 @@ _fm_rf_file_ok() {  # <file> <target> <head>
   local file=$1 target=$2 head=$3 line key value seen=' '
   local f_format='' f_target='' f_head='' f_tool='' f_model='' f_seat=''
   local f_author_tool='' f_author_model='' f_author_seat='' f_verdict=''
-  local author_model want got
+  local want got
   _FM_RF_PROBLEM=
   if [ -L "$file" ] || [ ! -f "$file" ] || [ ! -r "$file" ]; then
     _FM_RF_PROBLEM="the review file $file is not a readable regular file"
@@ -220,15 +215,9 @@ _fm_rf_file_ok() {  # <file> <target> <head>
       _FM_RF_PROBLEM="the review file $file names author model \"$f_author_model\", but the task record names $FM_REVIEW_FILE_AUTHOR_MODEL"
       return 1
     }
-    author_model=$FM_REVIEW_FILE_AUTHOR_MODEL
-  else
-    case "$(_fm_rf_lower "$f_author_model")" in
-      - | default)
-        _FM_RF_PROBLEM="neither the task record nor the review file $file names the author's model"
-        return 1
-        ;;
-    esac
-    author_model=$f_author_model
+  elif [ "$(_fm_rf_lower "$f_tool")" = "$(_fm_rf_lower "$FM_REVIEW_FILE_AUTHOR_TOOL")" ]; then
+    _FM_RF_PROBLEM="the task record names no author model, so a reviewer on another tool than the author's $FM_REVIEW_FILE_AUTHOR_TOOL must review, not $f_tool"
+    return 1
   fi
   case "$(_fm_rf_lower "$f_model")" in
     - | default)
@@ -236,7 +225,7 @@ _fm_rf_file_ok() {  # <file> <target> <head>
       return 1
       ;;
   esac
-  [ "$(_fm_rf_lower "$f_model")" != "$(_fm_rf_lower "$author_model")" ] || {
+  [ -z "$FM_REVIEW_FILE_AUTHOR_MODEL" ] || [ "$(_fm_rf_lower "$f_model")" != "$(_fm_rf_lower "$FM_REVIEW_FILE_AUTHOR_MODEL")" ] || {
     _FM_RF_PROBLEM="the reviewer's model $f_model is the author's model; a non-author model must review"
     return 1
   }
@@ -244,47 +233,11 @@ _fm_rf_file_ok() {  # <file> <target> <head>
     _FM_RF_PROBLEM="the reviewer's seat $f_seat is the author's seat; a non-author seat must review"
     return 1
   }
-  FM_REVIEW_FILE_PROOF="review file $file: $f_verdict at $head by $f_tool/$f_model on seat $f_seat; author $f_author_tool/$author_model on seat $FM_REVIEW_FILE_AUTHOR_SEAT"
+  FM_REVIEW_FILE_PROOF="review file $file: $f_verdict at $head by $f_tool/$f_model on seat $f_seat; author $FM_REVIEW_FILE_AUTHOR_TOOL/${FM_REVIEW_FILE_AUTHOR_MODEL:-unnamed model} on seat $FM_REVIEW_FILE_AUTHOR_SEAT"
 }
 
-# Does an approved two-model verdict line hold an approving seat whose harness
-# and model both differ from the author's? Sets FM_REVIEW_FILE_PROOF on yes.
-_fm_rf_two_model_ok() {  # <verdict line> <head>
-  local line=$1 head=$2 list='' token seat verdict family rest harness model
-  local -a words seats
-  case "$line" in
-    "merge-review: approved head=$head "*) ;;
-    *) return 1 ;;
-  esac
-  [ -n "$FM_REVIEW_FILE_AUTHOR_MODEL" ] || return 1
-  read -r -a words <<< "$line"
-  for token in "${words[@]}"; do
-    case "$token" in
-      approvals=* | seats=*) list=${token#*=} ;;
-    esac
-  done
-  [ -n "$list" ] && [ "$list" != none ] || return 1
-  IFS=, read -r -a seats <<< "$list"
-  for token in "${seats[@]}"; do
-    seat=${token%:*}
-    verdict=${token##*:}
-    case "$verdict" in APPROVE | APPROVE-WITH-NONBLOCKING) ;; *) continue ;; esac
-    family=${seat%%.*}
-    rest=${seat#*.}
-    [ "$family" != "$seat" ] || continue
-    harness=${rest%%.*}
-    model=${rest#*.}
-    [ "$harness" != "$rest" ] && [ -n "$model" ] || continue
-    [ "$(_fm_rf_lower "$harness")" != "$(_fm_rf_lower "$FM_REVIEW_FILE_AUTHOR_TOOL")" ] || continue
-    [ "$(_fm_rf_lower "$model")" != "$(_fm_rf_lower "$FM_REVIEW_FILE_AUTHOR_MODEL")" ] || continue
-    FM_REVIEW_FILE_PROOF="two-model merge review: seat $seat $verdict at $head; author $FM_REVIEW_FILE_AUTHOR_TOOL/$FM_REVIEW_FILE_AUTHOR_MODEL"
-    return 0
-  done
-  return 1
-}
-
-fm_review_file_check() {  # <target> <head> <meta> [<merge-review verdict line>]
-  local target=$1 head=$2 meta=$3 verdict_line=${4:-} file
+fm_review_file_check() {  # <target> <head> <meta>
+  local target=$1 head=$2 meta=$3 file
   FM_REVIEW_FILE_REFUSAL=
   # shellcheck disable=SC2034 # The merge scripts that source this library print it.
   FM_REVIEW_FILE_PROOF=
@@ -307,12 +260,7 @@ fm_review_file_check() {  # <target> <head> <meta> [<merge-review verdict line>]
     FM_REVIEW_FILE_REFUSAL=$_FM_RF_PROBLEM
     return 1
   fi
-  if [ -n "$verdict_line" ] && _fm_rf_two_model_ok "$verdict_line" "$head"; then
-    return 0
-  fi
+  # shellcheck disable=SC2034 # The merge scripts that source this library print it.
   FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists at $file (tool, model, seat, author, head $head, and verdict, saved before the merge)"
-  if [ -n "$verdict_line" ]; then
-    FM_REVIEW_FILE_REFUSAL="$FM_REVIEW_FILE_REFUSAL, and the two-model review holds no approval at that head from a seat whose harness and model both differ from the author's"
-  fi
   return 1
 }

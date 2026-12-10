@@ -540,7 +540,8 @@ hold_task() {  # <case_dir> <task-id>
     || fail "could not hold task $2: $(cat "$1/hold.err")"
 }
 
-# A case that is ready to land: allowlisted, approved at its head, green.
+# A case that is ready to land: allowlisted, approved at its head by the
+# two-model review and by a saved exact-head review file, green.
 # Echoes "<case_dir> <head>". Args: name number
 ready_case() {
   local name=$1 number=$2 case_dir head
@@ -550,6 +551,9 @@ ready_case() {
   assert_grep "merge-review: approved head=$head" "$case_dir/review.out" \
     "$name: the seeded review did not approve: $(cat "$case_dir/review.err")"
   add_forge "$case_dir" "$number" "$head"
+  fm_test_review_file "$case_dir/home" "$REPO_URL/pull/$number" "$head" \
+    --meta="$case_dir/state/task-x1.meta" > /dev/null \
+    || fail "$name: could not save the exact-head review file"
   printf '%s %s\n' "$case_dir" "$head"
 }
 
@@ -616,7 +620,7 @@ test_refuses_a_repository_the_grant_does_not_name() {
 }
 
 test_refuses_without_an_approved_review_at_the_head() {
-  local case_dir head url
+  local case_dir head url file
 
   # The repository is covered, but nothing reviewed this pull request.
   url=$REPO_URL/pull/311
@@ -656,29 +660,23 @@ test_refuses_without_an_approved_review_at_the_head() {
   land "$case_dir" task-x1 "$url" --head "$head"
   assert_refused "$case_dir" evidence "evidence-uncovered"
 
-  # Approved by both models, but each approving seat shares the author's
-  # harness or the author's model, so no one but the author reviewed it.
+  # Approved by both models, but no exact-head non-author review file was
+  # saved, and the two-model approval never stands in for it.
   url=$REPO_URL/pull/316
-  read -r case_dir head <<< "$(ready_case evidence-author-only 316)"
-  fm_write_meta "$case_dir/state/task-x1.meta" \
-    "window=fm-task-x1" \
-    "worktree=$case_dir/wt" \
-    "project=$case_dir/project" \
-    "kind=ship" \
-    "mode=no-mistakes" \
-    "harness=claude" \
-    "model=gemini-test-high"
+  read -r case_dir head <<< "$(ready_case evidence-no-file 316)"
+  file=$(fm_test_review_file "$case_dir/home" "$url" "$head" --meta="$case_dir/state/task-x1.meta")
+  rm -f "$file"
   land "$case_dir" task-x1 "$url" --head "$head"
-  assert_refused "$case_dir" evidence "evidence-author-only"
-  assert_grep 'whose harness and model both differ' "$case_dir/stderr" \
-    "evidence-author-only: the refusal did not name the non-author requirement: $(cat "$case_dir/stderr")"
-  # A review file from another model and seat then proves the head.
-  fm_test_review_file "$case_dir/home" "$url" "$head" model=gpt-test-reviewer \
-    author_model=gemini-test-high >/dev/null
+  assert_refused "$case_dir" evidence "evidence-no-file"
+  assert_grep 'no exact-head non-author review file exists' "$case_dir/stderr" \
+    "evidence-no-file: the refusal did not name the missing review file: $(cat "$case_dir/stderr")"
+  [ "$(merge_calls "$case_dir")" -eq 0 ] || fail "evidence-no-file: a merge command ran without a review file"
+  # The saved review file then proves the head.
+  fm_test_review_file "$case_dir/home" "$url" "$head" --meta="$case_dir/state/task-x1.meta" >/dev/null
   land "$case_dir" task-x1 "$url" --head "$head"
   expect_code 0 "$(cat "$case_dir/rc")" \
-    "evidence-author-only: a non-author review file must prove the head: $(cat "$case_dir/stderr")"
-  pass "refuses a landing with missing or author-only review evidence"
+    "evidence-no-file: a non-author review file must prove the head: $(cat "$case_dir/stderr")"
+  pass "refuses a landing with missing review evidence or no review file"
 }
 
 test_refuses_a_diff_that_touches_a_protected_path() {
@@ -1881,12 +1879,11 @@ test_changes_while_the_merge_gate_waits_stop_the_merge_command() {
   assert_gate_stopped "$case_dir" stop-file "gate-stop-late"
 
   # The review requirement is removed after the wrapper's own review check, so
-  # the merge gate no longer asks for a review. A saved exact-head review file
-  # keeps the merge gate's own review-file check satisfied, so the stop comes
-  # from the wrapper's evidence check in front of the merge command.
+  # the merge gate no longer asks for a review. The saved exact-head review
+  # file keeps the merge gate's own review-file check satisfied, so the stop
+  # comes from the wrapper's evidence check in front of the merge command.
   url=$REPO_URL/pull/438
   read -r case_dir head <<< "$(ready_case gate-review 438)"
-  fm_test_review_file "$case_dir/home" "$url" "$head" --meta="$case_dir/state/task-x1.meta" > /dev/null
   printf '%s\n' 'rm -f "$d/home/config/merge-review"' > "$case_dir/hook-files-read"
   land "$case_dir" task-x1 "$url" --head "$head"
   assert_gate_stopped "$case_dir" evidence "gate-review"

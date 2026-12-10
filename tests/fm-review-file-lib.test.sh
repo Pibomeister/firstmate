@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for bin/fm-review-file-lib.sh: no merge without an exact-head
-# non-author review, read from a review file or an approved two-model review.
+# non-author review, proven only by a review file saved for that head.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -21,18 +21,18 @@ make_home() {  # <name> [extra meta line ...]
 
 # Run the check in a fresh shell, as a merge script would, and print the
 # refusal or the proof on one line after the exit status.
-check() {  # <home> <target> <head> [verdict line]
+check() {  # <home> <target> <head>
   FM_HOME="$1" bash -c '
     . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
-    if fm_review_file_check "$2" "$3" "$4" "$5"; then
+    if fm_review_file_check "$2" "$3" "$4"; then
       printf "ok %s\n" "$FM_REVIEW_FILE_PROOF"
     else
       printf "refused %s\n" "$FM_REVIEW_FILE_REFUSAL"
       exit 1
-    fi' _ "$ROOT" "$2" "$3" "$1/state/task-r.meta" "${4:-}"
+    fi' _ "$ROOT" "$2" "$3" "$1/state/task-r.meta"
 }
 
-expect_refused() {  # <label> <pattern> <home> <target> <head> [verdict line]
+expect_refused() {  # <label> <pattern> <home> <target> <head>
   local label=$1 pattern=$2 out rc=0
   shift 2
   out=$(check "$@") || rc=$?
@@ -40,7 +40,7 @@ expect_refused() {  # <label> <pattern> <home> <target> <head> [verdict line]
   assert_contains "$out" "$pattern" "$label: the refusal should name the missing requirement"
 }
 
-expect_ok() {  # <label> <home> <target> <head> [verdict line]
+expect_ok() {  # <label> <home> <target> <head>
   local label=$1 out rc=0
   shift
   out=$(check "$@") || rc=$?
@@ -108,14 +108,6 @@ test_author_fields_must_match_the_task_record() {
   home=$(make_home author-tool)
   fm_test_review_file "$home" "$URL" "$HEAD_A" author_tool=codex >/dev/null
   expect_refused author-tool 'but the task record names claude' "$home" "$URL" "$HEAD_A"
-  # A record that names no model takes the file's concrete author model.
-  home="$TMP_ROOT/default-model"
-  mkdir -p "$home/state"
-  fm_write_meta "$home/state/task-r.meta" kind=ship harness=claude model=default
-  fm_test_review_file "$home" "$URL" "$HEAD_A" author_model=claude-test-author >/dev/null
-  expect_ok default-model "$home" "$URL" "$HEAD_A"
-  fm_test_review_file "$home" "$URL" "$HEAD_A" author_model=default >/dev/null
-  expect_refused default-both "names the author's model" "$home" "$URL" "$HEAD_A"
   # A record that names no harness cannot name the author at all.
   home="$TMP_ROOT/no-harness"
   mkdir -p "$home/state"
@@ -130,9 +122,6 @@ test_block_and_malformed_files_refuse() {
   home=$(make_home block)
   fm_test_review_file "$home" "$URL" "$HEAD_A" verdict=BLOCK >/dev/null
   expect_refused block 'says BLOCK' "$home" "$URL" "$HEAD_A"
-  # A present BLOCK file refuses even when a two-model review approves.
-  expect_refused block-over-two-model 'says BLOCK' "$home" "$URL" "$HEAD_A" \
-    "merge-review: approved head=$HEAD_A approvals=google.agy.gemini-test:APPROVE,openai.grok.grok-test:APPROVE blocks=none url=$URL"
   home=$(make_home malformed)
   fm_test_review_file "$home" "$URL" "$HEAD_A" -verdict >/dev/null
   expect_refused no-verdict 'names no verdict' "$home" "$URL" "$HEAD_A"
@@ -168,30 +157,51 @@ test_local_target_uses_its_own_path() {
   pass 'a local landing reads its review file from the task path'
 }
 
-test_two_model_review_needs_a_non_author_approval() {
+test_unnamed_author_model_needs_another_tool() {
   local home
+  # The spawn records model=default when no model was chosen, so the record
+  # does not say which model wrote the head.
+  for model in model=default ''; do
+    home="$TMP_ROOT/unnamed-model${model:+-$model}"
+    mkdir -p "$home/state"
+    fm_write_meta "$home/state/task-r.meta" kind=ship harness=claude ${model:+"$model"}
+    # The file's own claim about the author's model is not trusted, so a
+    # reviewer on the author's tool is refused even on another seat.
+    fm_test_review_file "$home" "$URL" "$HEAD_A" tool=claude model=claude-opus seat=claude:other \
+      author_model=claude-sonnet >/dev/null
+    expect_refused "unnamed-model-same-tool${model:+-$model}" 'a reviewer on another tool than the author' \
+      "$home" "$URL" "$HEAD_A"
+    fm_test_review_file "$home" "$URL" "$HEAD_A" tool=CLAUDE model=claude-opus seat=claude:other \
+      author_model=default >/dev/null
+    expect_refused "unnamed-model-same-tool-case${model:+-$model}" 'a reviewer on another tool than the author' \
+      "$home" "$URL" "$HEAD_A"
+    # A reviewer on another tool proves the head.
+    fm_test_review_file "$home" "$URL" "$HEAD_A" tool=codex model=gpt-test-reviewer seat=codex:default \
+      author_model=claude-sonnet >/dev/null
+    expect_ok "unnamed-model-other-tool${model:+-$model}" "$home" "$URL" "$HEAD_A"
+  done
+  pass 'with no author model in the task record, only a reviewer on another tool proves the head'
+}
+
+test_two_model_verdict_without_a_file_refuses() {
+  local home rc=0 out
   home=$(make_home two-model)
-  expect_ok two-model-other-seat "$home" "$URL" "$HEAD_A" \
-    "merge-review: approved head=$HEAD_A approvals=anthropic.claude.claude-test-author:APPROVE,google.agy.gemini-test:APPROVE-WITH-NONBLOCKING blocks=none url=$URL"
-  expect_ok two-model-converging "$home" "$URL" "$HEAD_A" \
-    "merge-review: approved head=$HEAD_A seats=anthropic.claude.claude-test-author:APPROVE,google.agy.gemini-test:APPROVE blocks=none round=1 action=approve url=$URL"
-  # The only approvals come from the author's harness or the author's model.
-  expect_refused two-model-author-only 'no approval at that head from a seat whose harness and model both differ' \
-    "$home" "$URL" "$HEAD_A" \
-    "merge-review: approved head=$HEAD_A approvals=anthropic.claude.claude-other:APPROVE,google.agy.claude-test-author:APPROVE blocks=none url=$URL"
-  expect_refused two-model-other-head 'no exact-head non-author review file exists' "$home" "$URL" "$HEAD_B" \
-    "merge-review: approved head=$HEAD_A approvals=google.agy.gemini-test:APPROVE blocks=none url=$URL"
-  expect_refused two-model-blocked 'no exact-head non-author review file exists' "$home" "$URL" "$HEAD_A" \
-    "merge-review: blocked head=$HEAD_A approvals=google.agy.gemini-test:APPROVE blocks=openai.grok.grok-test url=$URL"
-  home="$TMP_ROOT/two-model-default"
-  mkdir -p "$home/state"
-  fm_write_meta "$home/state/task-r.meta" kind=ship harness=claude model=default
-  expect_refused two-model-unknown-author 'no exact-head non-author review file exists' "$home" "$URL" "$HEAD_A" \
-    "merge-review: approved head=$HEAD_A approvals=google.agy.gemini-test:APPROVE blocks=none url=$URL"
-  pass 'an approved two-model review proves the rule only through a seat whose harness and model differ from the author'
+  # An approved two-model review is a separate gate; the check takes no
+  # verdict line, so an extra one changes nothing and the missing file refuses.
+  out=$(FM_HOME="$home" bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_review_file_check "$2" "$3" "$4" "$5" && exit 0
+    printf "%s\n" "$FM_REVIEW_FILE_REFUSAL"
+    exit 1' _ "$ROOT" "$URL" "$HEAD_A" "$home/state/task-r.meta" \
+    "merge-review: approved head=$HEAD_A approvals=google.agy.gemini-test:APPROVE,openai.grok.grok-test:APPROVE blocks=none url=$URL") || rc=$?
+  expect_code 1 "$rc" "two-model: an approved verdict with no review file must refuse ($out)"
+  assert_contains "$out" 'no exact-head non-author review file exists' \
+    'two-model: the refusal should name the missing review file'
+  pass 'an approved two-model verdict with no review file is refused'
 }
 
 fm_test_run test_approving_non_author_file_passes test_missing_file_refuses \
   test_other_head_refuses test_same_model_or_seat_refuses \
   test_author_fields_must_match_the_task_record test_block_and_malformed_files_refuse \
-  test_local_target_uses_its_own_path test_two_model_review_needs_a_non_author_approval
+  test_local_target_uses_its_own_path test_unnamed_author_model_needs_another_tool \
+  test_two_model_verdict_without_a_file_refuses
