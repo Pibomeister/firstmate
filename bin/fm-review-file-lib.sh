@@ -39,7 +39,8 @@
 #   verdict=APPROVE | APPROVE-WITH-NONBLOCKING | BLOCK
 # The file proves the rule when its target and head are the merge's, its
 # author fields match the task record, its verdict approves, and the
-# reviewer's model and seat each differ from the author's. When the task
+# reviewer's model and seat each differ from the author's, and its seat has
+# the <harness>:<account> form with neither part empty. When the task
 # record names no author model, the file's author_model is not trusted: the
 # reviewer's tool must then differ from the author's harness instead. Tools,
 # models, and seats compare without regard to letter case, and a reviewer
@@ -227,6 +228,10 @@ _fm_rf_file_ok() {  # <file> <target> <head>
   esac
   [ -z "$FM_REVIEW_FILE_AUTHOR_MODEL" ] || [ "$(_fm_rf_lower "$f_model")" != "$(_fm_rf_lower "$FM_REVIEW_FILE_AUTHOR_MODEL")" ] || {
     _FM_RF_PROBLEM="the reviewer's model $f_model is the author's model; a non-author model must review"
+    return 1
+  }
+  [[ "$f_seat" =~ ^[A-Za-z0-9._-]+:[^[:space:]](.*[^[:space:]])?$ ]] || {
+    _FM_RF_PROBLEM="the review file $file names seat \"$f_seat\", which is not <harness>:<account>"
     return 1
   }
   [ "$(_fm_rf_lower "$f_seat")" != "$(_fm_rf_lower "$FM_REVIEW_FILE_AUTHOR_SEAT")" ] || {
