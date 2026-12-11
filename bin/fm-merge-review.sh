@@ -117,14 +117,19 @@
 #         calls; tokens sum what the tools reported, and tokens_unreported
 #         counts receipts with no token report.
 # respond, followup (converging review)
-#         With config/merge-review ak=<path>, a task worker appends the
-#         author's answer to one ledger row, or the https URL of the follow-up
-#         issue it filed for one, and the command prints each recorded line as
-#         {id, kind}. The next run or check reads it. Without ak=, followup
+#         In a converging review, a task worker appends the author's answer
+#         to one ledger row, or the https URL of the follow-up issue it filed
+#         for one, and the command prints each recorded line as {id, kind}.
+#         The next run or check reads it. In the legacy rounds, followup
 #         records a local deferred finding's follow-up ref at --head.
 #
-# Converging review (config/merge-review ak=<path>). Agent-kit's ak review
-# owns the rule; this script feeds it and reads its answer:
+# Converging review: the default. config/merge-review ak=<path> names the
+# agent-kit ak; without the key the ak on PATH is used, as the watcher's gate
+# council finds it, when it has the ak review decide command. ak review decide
+# is the round decision. Only when no such ak resolves, run keeps the legacy
+# rounds below and prints one line that the bounded decision is unavailable.
+# Agent-kit's ak review owns the rule; this script feeds it and reads its
+# answer:
 #   - Each pull request keeps data/merge-review/<...>/<number>/ledger.jsonl.
 #     run calls ak review scope first. full, or new-scope, is a full round;
 #     closure is a fix-only round over delta.patch, the change since the head
@@ -246,7 +251,13 @@
 # security, destructive, or data-loss is never deferred or noted: it stays
 # open until every seat calls it RESOLVED or UNSUPPORTED.
 #
-# Tie-break. A tie is a finding with the class none that every seat ruled on,
+# Pre-dispatch quota check. Before each seat call, each seat's council call,
+# and each ak council run, bin/fm-quota-gate-lib.sh reads quota-axi for the
+# seat; only a seat proven not set up or exhausted is refused, and a read
+# that cannot answer is disclosed and never blocks.
+#
+# Tie-break (legacy rounds only). A tie is a finding with the class none that
+# every seat ruled on,
 # at one merge base, from round three, where the rulings differ and one of
 # them holds it or calls it an EDGE-CASE. With a council-config key, run puts
 # each tie once to the AgentKit council of that roster:
@@ -379,6 +390,8 @@ esac
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-path-lib.sh
 . "$SCRIPT_DIR/fm-path-lib.sh"
+# shellcheck source=bin/fm-quota-gate-lib.sh
+. "$SCRIPT_DIR/fm-quota-gate-lib.sh"
 
 MR_FORMAT=fm-merge-review-receipt-v1
 MR_COUNCIL_FORMAT=fm-merge-review-council-v1
@@ -548,10 +561,27 @@ mr_config_load() {
       *) mr_die "config/merge-review line $n: unknown key \"$key\"" ;;
     esac
   done < "$MR_CONFIG"
+  [ -n "$MR_AK" ] || mr_ak_resolve
   mr_config_ak_seats
 }
 
-# With ak= set, every seat needs its own agent-kit seat id.
+# Without ak=, take the ak on PATH, as the watcher's gate council does, when
+# it has the ak review decide command. Otherwise MR_AK stays empty and run
+# keeps the legacy rounds.
+mr_ak_resolve() {
+  local ak usage
+  ak=$(command -v ak 2>/dev/null) || return 0
+  case "$ak" in /*) ;; *) return 0 ;; esac
+  { [ -f "$ak" ] && [ -x "$ak" ]; } || return 0
+  MR_AK=$ak
+  usage=$(mr_ak 2>&1) || true
+  case "$usage" in
+    *'ak review decide '*) ;;
+    *) MR_AK= ;;
+  esac
+}
+
+# With an ak resolved, every seat needs its own agent-kit seat id.
 mr_config_ak_seats() {
   local i=0 j seat
   [ -n "$MR_AK" ] || return 0
@@ -1655,7 +1685,8 @@ mr_call_record() {  # <format> <seat-index>
 mr_seat_call() {  # <seat-index>
   local i=$1 id review raw verdict reason tokens_in tokens_out
   id=${MR_SEAT_ID[$i]}
-  mr_quota_gate "${MR_SEAT_HARNESS[$i]}" || { printf 'seat %s: refused by pre-dispatch quota check\n' "$id"; return 1; }
+  fm_quota_seat_usable "${MR_SEAT_HARNESS[$i]}" "${MR_SEAT_MODEL[$i]}" \
+    || { printf 'seat %s: refused by pre-dispatch quota check\n' "$id"; return 1; }
   mr_seat_drop_stale_approval "$id" || true
   if [ -e "$MR_STORE/$id.receipt" ] || [ -L "$MR_STORE/$id.receipt" ] ||
     [ -e "$MR_STORE/$id.review.md" ] || [ -L "$MR_STORE/$id.review.md" ]; then
@@ -2290,6 +2321,8 @@ mr_council_call() {  # <seat-index> <ids> <prompt-file>
   local i=$1 ids=$2 prompt=$3 id name n=1
   id=${MR_SEAT_ID[$i]}
   name="$id.council"
+  fm_quota_seat_usable "${MR_SEAT_HARNESS[$i]}" "${MR_SEAT_MODEL[$i]}" \
+    || { printf 'seat %s: council call refused by pre-dispatch quota check\n' "$id"; return 1; }
   mr_model_call "$i" "$prompt" "$name" \
     || { mr_seat_fail "$name" "$MR_CALL_STARTED" "$MR_CALL_RC" "$MR_CALL_REASON"; return 1; }
   mr_council_rows "$MR_CALL_TEXT" "$ids" >/dev/null \
@@ -2320,28 +2353,6 @@ mr_council_call() {  # <seat-index> <ids> <prompt-file>
   printf 'seat %s: ruled on %s\n' "$id" "$ids"
 }
 
-# mr_quota_gate: pre-dispatch quota/roster check (item 94 Phase 1). Returns 1
-# only on a PROVEN exhausted (0% effective remaining) or absent (notSetUp)
-# seat for <provider>; a failed, missing, or unparsable quota read is
-# disclosed on stderr and never blocks (returns 0).
-mr_quota_gate() {  # <provider>
-  local provider=$1 out status
-  command -v quota-axi >/dev/null 2>&1 || { printf 'quota check: quota-axi unavailable for %s; proceeding (disclosed)\n' "$provider" >&2; return 0; }
-  out=$(quota-axi --json --provider "$provider" 2>/dev/null) || { printf 'quota check: quota read failed for %s; proceeding (disclosed)\n' "$provider" >&2; return 0; }
-  status=$(printf '%s' "$out" | jq -r --arg p "$provider" '
-    (.providers // [] | map(select(.provider == $p)) | first) as $r
-    | if $r == null then "unknown"
-      elif ($r.notSetUp // false) then "absent"
-      elif ([($r.quotaSemantics.effectiveAvailability // [])[] | .effectivePercentRemaining] | map(select(. != null)) | min) == 0 then "exhausted"
-      else "ok" end' 2>/dev/null) || status=unknown
-  case "$status" in
-    absent) printf 'quota check: seat %s is not on the roster (not set up); refusing dispatch\n' "$provider" >&2; return 1 ;;
-    exhausted) printf 'quota check: seat %s has proven exhausted quota (0%% remaining); refusing dispatch\n' "$provider" >&2; return 1 ;;
-    unknown) printf 'quota check: quota unknown for %s; proceeding (disclosed)\n' "$provider" >&2; return 0 ;;
-    *) return 0 ;;
-  esac
-}
-
 # From round three, put each tie to the AgentKit council, one call at a time:
 # see "Tie-break" in the header. A receipt that says BLOCK blocks whatever the
 # council answers, so mr_findings_state gives no tie to ask about then.
@@ -2358,12 +2369,10 @@ mr_tiebreak() {
     printf 'tie-break: the council is not asked, because the ak tool is not installed\n'
     return 0
   fi
-  local qi qseen=' '
-  for ((qi = 0; qi < MR_SEAT_N; qi++)); do
-    case "$qseen" in *" ${MR_SEAT_HARNESS[$qi]} "*) continue ;; esac
-    qseen="$qseen${MR_SEAT_HARNESS[$qi]} "
-    mr_quota_gate "${MR_SEAT_HARNESS[$qi]}" || { printf 'tie-break: the council is not asked, because a seat failed the pre-dispatch quota check\n'; return 0; }
-  done
+  if ! fm_quota_council_usable "$MR_COUNCIL_CONFIG"; then
+    printf 'tie-break: the council is not asked, because a council seat failed the pre-dispatch quota check\n'
+    return 0
+  fi
   mkdir -p "$MR_WORK/reviews" || mr_die 'cannot stage the reviews for the tie-break'
   while IFS="$tab" read -r kind id votes; do
     [ "$kind" = K ] || continue
@@ -2616,8 +2625,8 @@ mr_write_council_prompt() {  # <file> <ids>
     "COUNCIL: DONE $MR_HEAD" > "$1"
 }
 
-# ---- Converging review through agent-kit (config/merge-review ak=) --------
-# With ak= set, each run records its round in one ledger per pull request and
+# ---- Converging review through agent-kit (ak= or ak on PATH) --------------
+# With an ak resolved, each run records its round in one ledger per pull request and
 # check reads the verdict from ak review decide. docs/configuration.md owns
 # the key; agent-kit's review-convergence reference owns the rule.
 
@@ -3887,6 +3896,7 @@ mr_run() {  # <repo> <base-ref> <intent-file>
     [ -z "$MR_COVERED" ] || mr_converge_delta "$repo"
     printf 'converging review: %s round at %s%s\n' "$MR_CONVERGE_MODE" "$MR_HEAD" "${MR_COVERED:+ over the delta since $MR_COVERED}"
   else
+    printf 'bounded review decision unavailable: no ak with the review decide command; running the legacy rounds\n'
     mr_round_begin "$repo"
   fi
   mr_write_prompt "$MR_WORK/prompt.md" "$intent"
@@ -4079,7 +4089,7 @@ if [ "$MR_COMMAND" = followup ] || [ "$MR_COMMAND" = respond ]; then
     exit 0
   fi
   [ -z "$MR_HEAD" ] || mr_die 'converging followup does not take --head'
-  [ -n "$MR_AK" ] || mr_die "$MR_COMMAND needs config/merge-review ak=<path>; only a converging review keeps a ledger"
+  [ -n "$MR_AK" ] || mr_die "$MR_COMMAND needs an ak with the review decide command (config/merge-review ak=<path> or ak on PATH); only a converging review keeps a ledger"
   if [ -z "${FM_TASK_ID:-}" ] || ! fm_pr_task_id_valid "$FM_TASK_ID"; then
     mr_die "$MR_COMMAND belongs in a background worker: FM_TASK_ID is not set"
   fi
