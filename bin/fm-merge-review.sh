@@ -128,6 +128,8 @@
 # council finds it, when it has the ak review decide command. ak review decide
 # is the round decision. Only when no such ak resolves, run keeps the legacy
 # rounds below and prints one line that the bounded decision is unavailable.
+# A pull request that already has a ledger is never judged by the legacy
+# rounds: with no such ak, every command on it stops with an error.
 # Agent-kit's ak review owns the rule; this script feeds it and reads its
 # answer:
 #   - Each pull request keeps data/merge-review/<...>/<number>/ledger.jsonl.
@@ -562,6 +564,9 @@ mr_config_load() {
     esac
   done < "$MR_CONFIG"
   [ -n "$MR_AK" ] || mr_ak_resolve
+  if [ -z "$MR_AK" ] && { [ -e "$(mr_pr_dir)/ledger.jsonl" ] || [ -L "$(mr_pr_dir)/ledger.jsonl" ]; }; then
+    mr_die "$FM_PR_URL has a converging review ledger, but no ak with the review decide command resolves (config/merge-review ak=<path> or ak on PATH); refusing to judge it by the legacy rounds"
+  fi
   mr_config_ak_seats
 }
 

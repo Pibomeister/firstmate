@@ -3842,7 +3842,17 @@ test_an_ak_on_path_makes_the_review_converge_without_the_key() {
   assert_no_grep 'bounded review decision unavailable' "$CASE/stdout" "converge-path: the run fell back to the legacy rounds"
   assert_grep "merge-review: approved head=$HEAD_SHA seats=" "$CASE/stdout" "converge-path: the verdict did not come from ak review decide"
   assert_grep '"mode":"full"' "$(ledger_file)" "converge-path: the ledger has no full round"
-  pass "an ak on PATH with the review command makes the review converge without config/merge-review ak="
+  printf '#!/bin/sh\necho "usage: ak council run"\n' > "$FAKEBIN/ak"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 2 "$rc" "converge-path: a check without a review-capable ak on a converged PR ($(cat "$CASE/stdout"))"
+  assert_no_grep 'merge-review: approved' "$CASE/stdout" "converge-path: the check approved a converged PR on the legacy rules"
+  assert_grep 'has a converging review ledger, but no ak with the review decide command resolves' "$CASE/stderr" "converge-path: the check refusal was not explained"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 2 "$rc" "converge-path: a rerun without a review-capable ak on a converged PR"
+  assert_no_grep 'bounded review decision unavailable' "$CASE/stdout" "converge-path: the rerun fell back to the legacy rounds"
+  pass "an ak on PATH with the review command makes the review converge without config/merge-review ak=, and a converged PR is never judged by the legacy rules"
 }
 
 test_a_council_roster_must_be_an_absolute_path() {
