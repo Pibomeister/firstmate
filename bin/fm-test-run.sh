@@ -3287,9 +3287,10 @@ run_script_group() {  # <id> <command...>
 # The scripts whose recorded successful runtime exceeds the --changed default
 # per-script bound of 300s, one "<path> <ms>" per line. These alone get the
 # suite bound as their own under that default (header "--changed is always
-# bounded"). Each runtime is the slowest successful sample recorded in
-# docs/fm-test-portable-shards.md (Ubuntu CI timing artifacts, or the provisional
-# local measurement that doc names). A derived or rounded estimate is not a
+# bounded"). Each runtime is a slowest successful sample taken under the
+# measurement provenance docs/fm-test-portable-shards.md records (Ubuntu CI
+# timing artifacts, or a provisional local measurement that doc names). A
+# derived or rounded estimate is not a
 # recorded runtime and never qualifies a script. The list is independent of the
 # scheduling weight tables: editing a weight never changes a timeout.
 changed_long_script_runtimes() {
