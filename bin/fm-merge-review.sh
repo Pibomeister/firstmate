@@ -1919,9 +1919,9 @@ mr_metrics() {  # <since-epoch-or-empty>
       rounds_list="$rounds_list$rounds
 "
     done < <(find "$find_root" -mindepth 2 -maxdepth 24 -type d -print0 2>/dev/null | while IFS= read -r -d '' head_dir; do
-      case "$head_dir" in *$'\n'*) continue ;; esac
+      case "$head_dir" in (*$'\n'*) continue ;; esac
       if [ "$find_root" != "$root" ]; then head_dir=${head_dir#./}; fi
-      case "$head_dir" in "$root"/*) ;; *) continue ;; esac
+      case "$head_dir" in ("$root"/*) ;; (*) continue ;; esac
       [ ! -L "$head_dir" ] || continue
       fm_pr_head_valid "${head_dir##*/}" || continue
       pr_dir=${head_dir%/*}
