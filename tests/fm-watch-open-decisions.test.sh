@@ -659,7 +659,7 @@ prev=''
 for arg in "$@"; do [ "$prev" = --provider ] && p=$arg; prev=$arg; done
 pct=50
 [ "$p" != "${GATE_QUOTA_EXHAUSTED:-}" ] || pct=0
-printf '{"providers":[{"provider":"%s","quotaSemantics":{"effectiveAvailability":[{"scope":"all_models","effectivePercentRemaining":%s}]}}]}\n' "$p" "$pct"
+printf '{"schemaVersion":5,"providers":[{"provider":"%s","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":%s}]}}]}\n' "$p" "$pct"
 SH
   chmod +x "$TMP_ROOT/bin-stub/quota-axi"
   printf '%s\n' '{"pair":[{"seat":"pa","chain":[{"actor":"claude","lineage":["claude"],"command":["claude","-p"],"requested":"opus"}]},{"seat":"pb","chain":[{"actor":"grok","lineage":["grok"],"command":["grok"],"requested":"grok-4"}]}],"veto":{"seat":"pv","chain":[{"actor":"agy","lineage":["agy"],"command":["agy"],"requested":"gemini"}]}}' \

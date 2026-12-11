@@ -253,9 +253,12 @@ for arg in "$@"; do [ "$prev" = --provider ] && p=$arg; prev=$arg; done
 mode=$(cat "$stub/quota.$p.mode" 2>/dev/null || cat "$stub/quota.mode" 2>/dev/null || echo ok)
 scope_model=$(cat "$stub/quota.scope-model" 2>/dev/null || echo other-model)
 scopes() {  # <all-models-percent> [<model> <percent>]
-  printf '{"providers":[{"provider":"%s","notSetUp":null,"quotaSemantics":{"effectiveAvailability":[{"scope":"all_models","effectivePercentRemaining":%s}' "$p" "$1"
-  [ "$#" -lt 3 ] || printf ',{"scope":"model:%s","effectivePercentRemaining":%s}' "$2" "$3"
+  printf '{"schemaVersion":5,"providers":[{"provider":"%s","notSetUp":null,"quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":%s}' "$p" "$1"
+  [ "$#" -lt 3 ] || printf ',{"scope":"model:%s","status":"known","effectivePercentRemaining":%s}' "$2" "$3"
   printf ']}}]}\n'
+}
+agy_groups() {  # <gemini-percent> <claude_gpt-percent>: all_models holds their minimum
+  printf '{"schemaVersion":5,"providers":[{"provider":"%s","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":0},{"scope":"model:gemini","status":"known","effectivePercentRemaining":%s},{"scope":"model:claude_gpt","status":"known","effectivePercentRemaining":%s}]}}]}\n' "$p" "$1" "$2"
 }
 case "$mode" in
   fail) echo "quota unavailable" >&2; exit 1 ;;
@@ -263,6 +266,10 @@ case "$mode" in
   absent) printf '{"providers":[{"provider":"%s","notSetUp":true}]}\n' "$p" ;;
   exhausted) scopes 0 ;;
   model-exhausted) scopes 50 "$scope_model" 0 ;;
+  agy-gemini-left) agy_groups 60 0 ;;
+  agy-gemini-empty) agy_groups 0 60 ;;
+  other-account-exhausted)
+    printf '{"schemaVersion":6,"providers":[{"provider":"%s","accountKey":"work","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":0}]}},{"provider":"%s","accountKey":"default","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":50}]}}]}\n' "$p" "$p" ;;
   *) scopes 50 ;;
 esac
 SH
@@ -3730,6 +3737,31 @@ test_quota_gate_reads_only_the_all_models_and_seat_model_scopes() {
   pass "the quota check reads only the all_models scope and the seat's own model scope"
 }
 
+# The quota-axi contract (bin/fm-quota-axi-lib.sh, quota-array-dispatch): a
+# grouped AGY model is bounded by its group scope, not the collapsed
+# all_models minimum, and a schema 6 seat binds to its own account lane.
+test_quota_gate_binds_each_seat_through_the_shared_quota_join() {
+  local rc=0
+  make_case quota-agy-group "${TWO_SEATS[@]}"
+  printf 'agy-gemini-left\n' > "$STUB/quota.agy.mode"
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "quota-agy-group: an empty claude_gpt group refused a gemini seat ($(cat "$CASE/stderr"))"
+  assert_equals 1 "$(calls agy)" "quota-agy-group: the gemini seat with quota was not called"
+  make_case quota-agy-group-empty "${THREE_SEATS[@]}"
+  printf 'agy-gemini-empty\n' > "$STUB/quota.agy.mode"
+  rc=0
+  run_at_head || rc=$?
+  assert_equals 0 "$(calls agy)" "quota-agy-group-empty: a seat whose own group is exhausted was called"
+  assert_grep 'seat agy (gemini-test-high) has proven exhausted quota' "$CASE/stderr" "quota-agy-group-empty: the refusal was not explained"
+  make_case quota-lanes "${TWO_SEATS[@]}"
+  printf 'other-account-exhausted\n' > "$STUB/quota.claude.mode"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "quota-lanes: another account's empty lane refused the seat ($(cat "$CASE/stderr"))"
+  assert_equals 1 "$(calls claude)" "quota-lanes: the seat on its own default lane was not called"
+  pass "the quota check binds each seat to its own AGY group and account lane"
+}
+
 test_quota_gate_discloses_a_failed_or_hung_read_and_proceeds() {
   local rc=0 mode
   for mode in fail hang; do
@@ -3805,7 +3837,7 @@ test_the_seat_council_call_is_gated_on_quota() {
   run_at_head || rc=$?
   expect_code 1 "$rc" "council-quota: round 3 with no council answer"
   assert_equals 1 "$(wc -l < "$STUB/agy.council-calls" | tr -d ' ')" "council-quota: the seat with quota was not asked once"
-  printf 'exhausted\n' > "$STUB/quota.agy.mode"
+  printf 'agy-gemini-empty\n' > "$STUB/quota.agy.mode"
   set_council agy \
     'DISPOSITION F1 | EDGE-CASE | none | The merge base uses the same 32-bit counter, so nothing regressed.' \
     'COUNCIL: DONE @HEAD@'
@@ -4889,6 +4921,7 @@ fm_test_run \
   test_a_new_edge_case_the_other_seat_rejects_goes_to_the_agentkit_council \
   test_quota_gate_refuses_only_the_seat_proven_exhausted_or_absent \
   test_quota_gate_reads_only_the_all_models_and_seat_model_scopes \
+  test_quota_gate_binds_each_seat_through_the_shared_quota_join \
   test_quota_gate_discloses_a_failed_or_hung_read_and_proceeds \
   test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches \
   test_the_seat_council_call_is_gated_on_quota \

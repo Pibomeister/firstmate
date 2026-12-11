@@ -6,12 +6,15 @@
 # bin/fm-watch.sh so both council call sites use one check.
 #
 #   fm_quota_seat_usable <harness> [model]
-#       Reads quota-axi for <harness> as the provider. Returns 1 only when the
-#       reading proves the seat absent (notSetUp) or exhausted: 0% effective
-#       remaining in the all_models scope or in the model:<model> scope. Any
-#       other model's scope is ignored. A missing tool, a failed or timed-out
-#       read, or an answer that cannot be parsed is disclosed on stderr and
-#       returns 0. The read is bounded by FM_QUOTA_GATE_TIMEOUT seconds
+#       Maps <harness> to its quota provider and binds the seat to its
+#       provider row and the scopes that bound <model> through
+#       bin/fm-quota-axi-lib.sh (fm_quota_provider_for_harness, quota_row,
+#       quota_applicable), so AGY groups, Cursor pools and account lanes follow
+#       the shared join. Returns 1 only when the reading proves the seat absent
+#       (notSetUp) or exhausted: a known applicable scope at 0% effective
+#       remaining. A harness with no provider mapping, a missing tool, a failed
+#       or timed-out read, or an answer that cannot be parsed is disclosed on
+#       stderr and returns 0. The read is bounded by FM_QUOTA_GATE_TIMEOUT seconds
 #       (default 20) and reuses a reading younger than five minutes, so seats
 #       started together make one vendor read.
 #
@@ -27,30 +30,37 @@
 
 # shellcheck source=bin/fm-timeout-lib.sh
 command -v fm_run_timed >/dev/null 2>&1 || . "$(dirname "${BASH_SOURCE[0]}")/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-quota-axi-lib.sh
+[ -n "${FM_QUOTA_ROW_JQ:-}" ] || . "$(dirname "${BASH_SOURCE[0]}")/fm-quota-axi-lib.sh"
 
 fm_quota_seat_usable() {  # <harness> [model]
-  local provider=$1 model=${2:-} out status
-  case "$provider" in
-    '' | *[!a-z0-9-]*)
-      printf 'quota check: no quota provider for seat harness "%s"; proceeding (disclosed)\n' "$provider" >&2
-      return 0 ;;
-  esac
-  if ! command -v quota-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
-    printf 'quota check: quota-axi or jq unavailable for %s; proceeding (disclosed)\n' "$provider" >&2
+  local harness=$1 model=${2:-} provider lane out status
+  if ! command -v jq >/dev/null 2>&1; then
+    printf 'quota check: jq unavailable for seat harness "%s"; proceeding (disclosed)\n' "$harness" >&2
     return 0
   fi
+  provider=$(fm_quota_provider_for_harness "$harness" "$model" 2>/dev/null) \
+    || provider=$(fm_quota_single_provider_for_harness "$harness" 2>/dev/null) || {
+    printf 'quota check: no quota provider for seat harness "%s"; proceeding (disclosed)\n' "$harness" >&2
+    return 0
+  }
+  if ! command -v quota-axi >/dev/null 2>&1; then
+    printf 'quota check: quota-axi unavailable for %s; proceeding (disclosed)\n' "$provider" >&2
+    return 0
+  fi
+  lane=$(jq -rn --arg h "$harness" --arg m "$model" "$FM_QUOTA_ROW_JQ"'quota_lane($h; $m)' 2>/dev/null) || lane=''
   out=$(fm_run_timed "${FM_QUOTA_GATE_TIMEOUT:-20}" quota-axi --json --max-age 5m --provider "$provider" < /dev/null 2>/dev/null) || {
     printf 'quota check: quota read failed for %s; proceeding (disclosed)\n' "$provider" >&2
     return 0
   }
-  status=$(printf '%s' "$out" | jq -r --arg p "$provider" --arg m "$model" '
-    (.providers // [] | map(select(.provider == $p)) | first) as $r
+  status=$(printf '%s' "$out" | jq -r --arg p "$provider" --arg lane "$lane" --arg m "${model#*/}" "$FM_QUOTA_ROW_JQ"'
+    quota_row(.; $p; $lane) as $r
     | if $r == null then "unknown"
       elif ($r.notSetUp // false) == true then "absent"
-      elif ([($r.quotaSemantics.effectiveAvailability // [])[]
-              | select(.scope == "all_models" or ($m != "" and .scope == ("model:" + $m)))
-              | .effectivePercentRemaining | select(type == "number")]
-            | length > 0 and min <= 0) then "exhausted"
+      elif (quota_applicable($r; $m) | length) == 0 then "unknown"
+      elif any(quota_applicable($r; $m)[];
+             .status == "known" and (.effectivePercentRemaining | type) == "number"
+             and .effectivePercentRemaining <= 0) then "exhausted"
       else "ok" end' 2>/dev/null) || status=unknown
   case "$status" in
     absent)
