@@ -327,14 +327,14 @@
 #                          counts while its card is the one the stored
 #                          evidence gives
 #     scope.json, ledger.bind, evidence/F<n>.<random>/
-#                          converging review (ak=): ak's scope record, the
+#                          converging review only: ak's scope record, the
 #                          head's ledger binding, and reproduction evidence
 # and beside the head directories, for the whole pull request:
 #     rounds               "<head> TAB <epoch>", one line per reviewed head
 #     ids                  "<id> TAB <head> TAB <seat> TAB <review sha256> TAB
 #                          <finding line number>", one line per NEW finding
 #     followups/<id>       where a deferred finding was filed
-#     ledger.jsonl         converging review (ak=): append-only ak review ledger
+#     ledger.jsonl         converging review only: append-only ak review ledger
 # A seat id is <family>.<harness>.<model>, and a model name cannot hold the
 # part ".council". check counts a receipt only while config/merge-review still
 # declares that seat. A seat that is no longer declared settles nothing, but
