@@ -1439,6 +1439,7 @@ Two reviews from one family count as one, so a run needs seats from at least two
 Leave `<effort>` out for a model whose name already carries its effort.
 A `<model>` name that holds the part `.council` is refused, because that part names a seat's stored council files.
 AgentKit owns the roster that `council-config` names and the council that reads it; the review worker needs the `ak` tool on its `PATH`, and a council call sends the seats' reviews, not the diff, to the roster's models.
+Before any seat or council dispatch, `bin/fm-merge-review.sh` runs a pre-dispatch quota check (`mr_quota_gate`): only a proven exhausted (0% remaining) or not-set-up seat refuses dispatch, while a failed or unknown quota read is disclosed and never blocks.
 
 ```text
 seat=anthropic:claude:<model>

@@ -1655,6 +1655,7 @@ mr_call_record() {  # <format> <seat-index>
 mr_seat_call() {  # <seat-index>
   local i=$1 id review raw verdict reason tokens_in tokens_out
   id=${MR_SEAT_ID[$i]}
+  mr_quota_gate "${MR_SEAT_HARNESS[$i]}" || { printf 'seat %s: refused by pre-dispatch quota check\n' "$id"; return 1; }
   mr_seat_drop_stale_approval "$id" || true
   if [ -e "$MR_STORE/$id.receipt" ] || [ -L "$MR_STORE/$id.receipt" ] ||
     [ -e "$MR_STORE/$id.review.md" ] || [ -L "$MR_STORE/$id.review.md" ]; then
@@ -2319,6 +2320,28 @@ mr_council_call() {  # <seat-index> <ids> <prompt-file>
   printf 'seat %s: ruled on %s\n' "$id" "$ids"
 }
 
+# mr_quota_gate: pre-dispatch quota/roster check (item 94 Phase 1). Returns 1
+# only on a PROVEN exhausted (0% effective remaining) or absent (notSetUp)
+# seat for <provider>; a failed, missing, or unparsable quota read is
+# disclosed on stderr and never blocks (returns 0).
+mr_quota_gate() {  # <provider>
+  local provider=$1 out status
+  command -v quota-axi >/dev/null 2>&1 || { printf 'quota check: quota-axi unavailable for %s; proceeding (disclosed)\n' "$provider" >&2; return 0; }
+  out=$(quota-axi --json --provider "$provider" 2>/dev/null) || { printf 'quota check: quota read failed for %s; proceeding (disclosed)\n' "$provider" >&2; return 0; }
+  status=$(printf '%s' "$out" | jq -r --arg p "$provider" '
+    (.providers // [] | map(select(.provider == $p)) | first) as $r
+    | if $r == null then "unknown"
+      elif ($r.notSetUp // false) then "absent"
+      elif ([($r.quotaSemantics.effectiveAvailability // [])[] | .effectivePercentRemaining] | map(select(. != null)) | min) == 0 then "exhausted"
+      else "ok" end' 2>/dev/null) || status=unknown
+  case "$status" in
+    absent) printf 'quota check: seat %s is not on the roster (not set up); refusing dispatch\n' "$provider" >&2; return 1 ;;
+    exhausted) printf 'quota check: seat %s has proven exhausted quota (0%% remaining); refusing dispatch\n' "$provider" >&2; return 1 ;;
+    unknown) printf 'quota check: quota unknown for %s; proceeding (disclosed)\n' "$provider" >&2; return 0 ;;
+    *) return 0 ;;
+  esac
+}
+
 # From round three, put each tie to the AgentKit council, one call at a time:
 # see "Tie-break" in the header. A receipt that says BLOCK blocks whatever the
 # council answers, so mr_findings_state gives no tie to ask about then.
@@ -2335,6 +2358,12 @@ mr_tiebreak() {
     printf 'tie-break: the council is not asked, because the ak tool is not installed\n'
     return 0
   fi
+  local qi qseen=' '
+  for ((qi = 0; qi < MR_SEAT_N; qi++)); do
+    case "$qseen" in *" ${MR_SEAT_HARNESS[$qi]} "*) continue ;; esac
+    qseen="$qseen${MR_SEAT_HARNESS[$qi]} "
+    mr_quota_gate "${MR_SEAT_HARNESS[$qi]}" || { printf 'tie-break: the council is not asked, because a seat failed the pre-dispatch quota check\n'; return 0; }
+  done
   mkdir -p "$MR_WORK/reviews" || mr_die 'cannot stage the reviews for the tie-break'
   while IFS="$tab" read -r kind id votes; do
     [ "$kind" = K ] || continue

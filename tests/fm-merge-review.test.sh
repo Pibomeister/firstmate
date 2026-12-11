@@ -237,6 +237,25 @@ SH
   chmod +x "$1/ak"
 }
 
+# quota-axi stand-in: mode from $FM_TEST_REVIEW_STUB/quota.mode (ok default).
+write_quota_stub() {  # <fakebin>
+  cat > "$1/quota-axi" <<'SH'
+#!/usr/bin/env bash
+stub=$FM_TEST_REVIEW_STUB
+mode=$(cat "$stub/quota.mode" 2>/dev/null || echo ok)
+p=''
+prev=''
+for arg in "$@"; do [ "$prev" = --provider ] && p=$arg; prev=$arg; done
+case "$mode" in
+  fail) echo "quota unavailable" >&2; exit 1 ;;
+  absent) printf '{"providers":[{"provider":"%s","notSetUp":true}]}\n' "$p" ;;
+  exhausted) printf '{"providers":[{"provider":"%s","quotaSemantics":{"effectiveAvailability":[{"effectivePercentRemaining":0}]}}]}\n' "$p" ;;
+  *) printf '{"providers":[{"provider":"%s","quotaSemantics":{"effectiveAvailability":[{"effectivePercentRemaining":50}]}}]}\n' "$p" ;;
+esac
+SH
+  chmod +x "$1/quota-axi"
+}
+
 # Build one case: a home, a repository with a base commit on origin/main and a
 # head commit that adds feature.txt, and the stand-in tools.
 # Sets CASE, HOME_DIR, REPO, HEAD_SHA, STUB, FAKEBIN.
@@ -262,6 +281,7 @@ make_case() {  # <name> [config-line]...
   write_gh_stub "$FAKEBIN"
   # Every case has the stand-in, so no test can reach an installed ak.
   write_ak_stub "$FAKEBIN"
+  write_quota_stub "$FAKEBIN"
   if [ "$#" -gt 0 ]; then
     printf '%s\n' "$@" > "$HOME_DIR/config/merge-review"
   fi
@@ -3664,6 +3684,23 @@ test_a_new_edge_case_the_other_seat_rejects_goes_to_the_agentkit_council() {
   pass "a new edge case the other seat calls unsupported goes to the AgentKit council with that answer"
 }
 
+test_quota_gate_refuses_exhausted_seat_and_discloses_unknown() {
+  local rc=0
+  make_case quota-exhausted "${TWO_SEATS[@]}"
+  printf 'exhausted\n' > "$STUB/quota.mode"
+  set_review claude 'VERDICT: APPROVE @HEAD@'
+  run_at_head || rc=$?
+  assert_grep 'refused by pre-dispatch quota check' "$CASE/stdout" "quota-exhausted: seat was dispatched despite proven exhausted quota"
+  make_case quota-unknown "${TWO_SEATS[@]}"
+  printf 'fail\n' > "$STUB/quota.mode"
+  set_review claude 'VERDICT: APPROVE @HEAD@'
+  set_review agy 'VERDICT: APPROVE @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  assert_grep 'proceeding (disclosed)' "$CASE/stderr" "quota-unknown: failed quota read was not disclosed"
+  pass "pre-dispatch quota check refuses a proven exhausted seat and only discloses an unknown read"
+}
+
 test_a_council_roster_must_be_an_absolute_path() {
   local rc=0
   make_case tie-config "${TWO_SEATS[@]}" 'council-config=roster.json'
@@ -4696,6 +4733,7 @@ fm_test_run \
   test_a_council_call_with_no_answer_leaves_the_tie_waiting_and_a_rerun_asks_again \
   test_the_council_is_not_asked_past_a_class_a_block_verdict_or_a_single_ruling \
   test_a_new_edge_case_the_other_seat_rejects_goes_to_the_agentkit_council \
+  test_quota_gate_refuses_exhausted_seat_and_discloses_unknown \
   test_a_council_roster_must_be_an_absolute_path \
   test_a_classed_note_on_an_open_finding_is_a_dissent_that_leaves_a_receipt \
   test_a_review_with_a_form_defect_settles_no_earlier_finding \
