@@ -506,7 +506,12 @@ mr_config_load() {
     { [ -d "$FM_HOME/config" ] && [ -x "$FM_HOME/config" ]; } \
       || mr_die 'config is not a searchable directory'
   fi
-  { [ -e "$MR_CONFIG" ] || [ -L "$MR_CONFIG" ]; } || return 0
+  if ! { [ -e "$MR_CONFIG" ] || [ -L "$MR_CONFIG" ]; }; then
+    # No config still owes the ledger stop: resolve ak and select the rule.
+    mr_ak_resolve
+    mr_rule_select
+    return 0
+  fi
   { [ -f "$MR_CONFIG" ] && [ -r "$MR_CONFIG" ]; } || mr_die "config/merge-review is not a readable file"
   MR_CONFIGURED=1
   while IFS= read -r line || [ -n "$line" ]; do

@@ -3796,9 +3796,7 @@ test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches() {
   write_roster "$CASE/roster.json" 'pa:claude:opus' 'pb:grok:grok-4' 'pv:codex:gpt-5'
   printf 'exhausted\n' > "$STUB/quota.codex.mode"
   run_at_head || rc=$?
-  assert_equals 0 "$(council_calls)" "tie-quota-seat: a council with an exhausted veto seat was asked"
-  assert_grep 'a council seat failed the pre-dispatch quota check' "$CASE/stdout" "tie-quota-seat: the skip was not reported"
-  assert_grep 'council seat pv has no usable launcher' "$CASE/stderr" "tie-quota-seat: the refused seat was not named"
+  assert_equals 1 "$(council_calls)" "tie-quota-seat: an exhausted veto seat blocked a council that can decide without it"
 
   tie_rounds tie-quota-spare
   split_reviews
@@ -3815,7 +3813,8 @@ test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches() {
   printf 'absent\n' > "$STUB/quota.kimi.mode"
   rc=0
   run_at_head || rc=$?
-  assert_equals 1 "$(council_calls)" "tie-quota-fallback: a seat with a usable fallback launcher blocked the council"
+  assert_equals 0 "$(council_calls)" "tie-quota-fallback: an exhausted first launcher was passed to the council attempt despite a healthy fallback"
+  assert_grep 'first launcher is unusable' "$CASE/stderr" "tie-quota-fallback: the first-launcher refusal was not named"
 
   tie_rounds tie-quota-unreadable
   split_reviews
@@ -3825,6 +3824,33 @@ test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches() {
   assert_equals 1 "$(council_calls)" "tie-quota-unreadable: an unreadable roster blocked the council"
   assert_grep 'the council roster cannot be read; proceeding (disclosed)' "$CASE/stderr" "tie-quota-unreadable: the roster read was not disclosed"
   pass "the tie-break council is refused only when a seat it dispatches has no usable launcher"
+}
+
+test_pr489_fix_opencode_and_ledger_without_config() {
+  local rc=0
+  tie_rounds tie-quota-opencode
+  split_reviews
+  write_roster "$CASE/roster.json" 'pa:opencode:anthropic/claude-sonnet-4-6' 'pb:grok:grok-4' 'pv:agy:gemini'
+  printf 'exhausted\n' > "$STUB/quota.codex.mode"
+  run_at_head || rc=$?
+  assert_equals 1 "$(council_calls)" "tie-quota-opencode: a Codex reading refused a non-Codex OpenCode seat"
+  assert_grep 'not inferred from the tool name' "$CASE/stderr" "tie-quota-opencode: the unknown quota was not disclosed"
+  converge_skip 'pr489-fix: ledger without config' && return 0
+  converge_case pr489-ledger-noconfig
+  printf '%s\n' "${TWO_SEATS[@]}" > "$HOME_DIR/config/merge-review"
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$CONVERGE_AK" > "$FAKEBIN/ak"
+  chmod +x "$FAKEBIN/ak"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "pr489-ledger-noconfig: converging run"
+  rm -f "$HOME_DIR/config/merge-review"
+  printf '#!/bin/sh\necho "usage: ak council run"\n' > "$FAKEBIN/ak"
+  chmod +x "$FAKEBIN/ak"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 2 "$rc" "pr489-ledger-noconfig: check with a ledger, no config and no ak must stop, got $rc"
+  assert_grep 'has a converging review ledger' "$CASE/stderr" "pr489-ledger-noconfig: the ledger stop was not restored without a config"
+  pass "an OpenCode seat is never refused on a Codex reading, and a ledger with no config and no ak still stops"
 }
 
 test_the_seat_council_call_is_gated_on_quota() {
@@ -4956,6 +4982,7 @@ fm_test_run \
   test_quota_gate_binds_each_seat_through_the_shared_quota_join \
   test_quota_gate_discloses_a_failed_or_hung_read_and_proceeds \
   test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches \
+  test_pr489_fix_opencode_and_ledger_without_config \
   test_the_seat_council_call_is_gated_on_quota \
   test_without_a_review_capable_ak_the_legacy_rounds_say_the_decision_is_unavailable \
   test_an_ak_on_path_makes_the_review_converge_without_the_key \

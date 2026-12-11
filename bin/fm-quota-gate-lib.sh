@@ -35,6 +35,11 @@ command -v fm_run_timed >/dev/null 2>&1 || . "$(dirname "${BASH_SOURCE[0]}")/fm-
 
 fm_quota_seat_usable() {  # <harness> [model]
   local harness=$1 model=${2:-} provider lane out status
+  case "$harness" in
+    opencode)
+      printf 'quota check: OpenCode seat quota is not inferred from the tool name; proceeding (disclosed)\n' >&2
+      return 0 ;;
+  esac
   if ! command -v jq >/dev/null 2>&1; then
     printf 'quota check: jq unavailable for seat harness "%s"; proceeding (disclosed)\n' "$harness" >&2
     return 0
@@ -58,6 +63,7 @@ fm_quota_seat_usable() {  # <harness> [model]
     | if $r == null then "unknown"
       elif ($r.notSetUp // false) == true then "absent"
       elif (quota_applicable($r; $m) | length) == 0 then "unknown"
+      elif (quota_applicable($r; $m) | map(select(.status == "known")) | length) == 0 then "unknown"
       elif any(quota_applicable($r; $m)[];
              .status == "known" and (.effectivePercentRemaining | type) == "number"
              and .effectivePercentRemaining <= 0) then "exhausted"
@@ -77,12 +83,13 @@ fm_quota_seat_usable() {  # <harness> [model]
 }
 
 fm_quota_council_usable() {  # <roster>
-  local roster=$1 rows tab seat harness model cur='' cur_ok=1 refused=0
+  local roster=$1 rows tab seat kind harness model seen='' refused=0
   tab=$(printf '\t')
   if ! command -v jq >/dev/null 2>&1 || ! rows=$(jq -r '
-      [(.pair // [])[], .veto] | map(select(. != null))[]
-      | .seat as $s | .chain[]
-      | [$s, ((.command // [""])[0] | split("/") | last), (.requested // "")] | @tsv' "$roster" 2>/dev/null); then
+      ([(.pair // [])[] | . + {kind: "pair"}] + (if .veto then [.veto + {kind: "veto"}] else [] end))
+      | map(select(. != null))[]
+      | .seat as $s | .kind as $k | .chain[0]
+      | [$s, $k, ((.command // [""])[0] | split("/") | last), (.requested // "")] | @tsv' "$roster" 2>/dev/null); then
     printf 'quota check: the council roster cannot be read; proceeding (disclosed)\n' >&2
     return 0
   fi
@@ -90,23 +97,20 @@ fm_quota_council_usable() {  # <roster>
     printf 'quota check: the council roster names no seat; proceeding (disclosed)\n' >&2
     return 0
   fi
-  while IFS="$tab" read -r seat harness model; do
-    if [ "$seat" != "$cur" ]; then
-      if [ -n "$cur" ] && [ "$cur_ok" = 0 ]; then
-        printf 'quota check: council seat %s has no usable launcher; refusing the council\n' "$cur" >&2
-        refused=1
-      fi
-      cur=$seat
-      cur_ok=0
-    fi
-    [ "$cur_ok" = 0 ] || continue
-    fm_quota_seat_usable "$harness" "$model" && cur_ok=1
+  # Only the first launcher of each pair seat is ever attempted first, so a
+  # proven-unusable first launcher refuses that seat; a healthy fallback does
+  # not rescue it. The veto is called only on a matching pair, so its quota
+  # never blocks the pair's decision.
+  while IFS="$tab" read -r seat kind harness model; do
+    case "$seen" in *" $seat "*) continue ;; esac
+    seen="$seen$seat "
+    [ "$kind" = veto ] && continue
+    fm_quota_seat_usable "$harness" "$model" || {
+      printf 'quota check: council seat %s first launcher is unusable; refusing the council\n' "$seat" >&2
+      refused=1
+    }
   done <<EOF
 $rows
 EOF
-  if [ "$cur_ok" = 0 ]; then
-    printf 'quota check: council seat %s has no usable launcher; refusing the council\n' "$cur" >&2
-    refused=1
-  fi
   [ "$refused" = 0 ]
 }
