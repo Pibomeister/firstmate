@@ -3814,7 +3814,7 @@ test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches() {
   rc=0
   run_at_head || rc=$?
   assert_equals 0 "$(council_calls)" "tie-quota-fallback: an exhausted first launcher was passed to the council attempt despite a healthy fallback"
-  assert_grep 'first launcher is unusable' "$CASE/stderr" "tie-quota-fallback: the first-launcher refusal was not named"
+  assert_grep 'has no usable launcher' "$CASE/stderr" "tie-quota-fallback: the first-launcher refusal was not named"
 
   tie_rounds tie-quota-unreadable
   split_reviews

@@ -106,7 +106,7 @@ fm_quota_council_usable() {  # <roster>
     seen="$seen$seat "
     [ "$kind" = veto ] && continue
     fm_quota_seat_usable "$harness" "$model" || {
-      printf 'quota check: council seat %s first launcher is unusable; refusing the council\n' "$seat" >&2
+      printf 'quota check: council seat %s has no usable launcher; refusing the council\n' "$seat" >&2
       refused=1
     }
   done <<EOF
