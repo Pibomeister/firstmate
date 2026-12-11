@@ -82,7 +82,10 @@
 #                   recorded as exit 124, and a script not yet started is not
 #                   started and is recorded as exit 124 too (0 disables, the
 #                   default outside --changed). Counted from this runner's own
-#                   start, after any test-queue admission.
+#                   start, after any test-queue admission. A --changed run
+#                   selects its files under the same bound: a selection still
+#                   running at the bound is stopped, nothing starts, and the
+#                   run fails as one that executed no test.
 #   --max-wall-ms N fail the run when its measured invocation wall clock exceeds
 #                   N milliseconds, including an empty selection. It is
 #                   evaluated after selection and suite execution and cannot
@@ -157,7 +160,10 @@
 # skipped_gate; each one is logged with its reason and recorded in the timing
 # artifact. A run executed no test when every selected script gate-skipped or
 # was not started under --suite-timeout-secs, or when the selection is empty:
-# a run that executed no test cannot pass, so it exits 1.
+# a run that executed no test cannot pass, so it exits 1. The one exception is
+# a documentation-only --changed run: when every changed file is README.md,
+# LICENSE, assets/*, docs/* or .gitignore that maps to no test, the run prints
+# one line saying so and exits 0, unless it exceeded --max-wall-ms.
 #
 # expected_gate_skip classes name why a family is allowed to skip: herdr (the
 # pinned real-Herdr lane), optional-binary (a backend whose binary is optional),
@@ -300,6 +306,22 @@ CHANGED_DEFAULT_SUITE_TIMEOUT_SECS=900
 # 1 when --changed applied its default per-script bound, which is when the
 # changed_long_script_runtimes allowlist applies.
 CHANGED_LONG_SCRIPT_EXCEPTION=0
+# 1 when the --changed file selection reached the suite bound before it
+# finished, and 1 when every changed file is documentation the selection maps
+# to no test (header "Exit status").
+SELECTION_TIMED_OUT=0
+DOCS_ONLY_SELECTION=0
+TIMEOUT_LIB_LOADED=0
+
+# Source bin/fm-timeout-lib.sh once, for the selection bound and the script
+# bounds alike.
+load_timeout_lib() {
+  [ "$TIMEOUT_LIB_LOADED" -eq 0 ] || return 0
+  [ -r "$ROOT/bin/fm-timeout-lib.sh" ] || die "per-script timeout helper not found: bin/fm-timeout-lib.sh"
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  TIMEOUT_LIB_LOADED=1
+}
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
@@ -1808,7 +1830,7 @@ families_for_unmapped_bin() {
     BIN_FALLBACK_DEPTH=$((BIN_FALLBACK_DEPTH + 1))
     while IFS= read -r consumer; do
       [ -n "$consumer" ] || continue
-      out=$(families_for_changed_path "$consumer" | grep -v '^__unmapped__:' || true)
+      out=$(families_for_changed_path "$consumer" | grep -v -e '^__unmapped__:' -e '^__docs__:' || true)
       if [ -n "$out" ]; then
         printf '%s\n' "$out"
         found=1
@@ -2382,6 +2404,7 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-state-verify.test.sh"
       ;;
     README.md|LICENSE|assets/*|docs/*|.gitignore)
+      printf '%s\n' "__docs__:$path"
       ;;
     *)
       if [ -e "$path" ]; then
@@ -2398,7 +2421,7 @@ families_for_changed_path() {
 }
 
 select_changed() {
-  local base=$1 path entry fam script_name s
+  local base=$1 path entry fam script_name s path_is_docs changed_paths=0 docs_paths=0
   local -a wanted_families=()
   local -a wanted_scripts=()
 
@@ -2408,9 +2431,14 @@ select_changed() {
 
   while IFS= read -r path; do
     [ -n "$path" ] || continue
+    changed_paths=$((changed_paths + 1))
+    path_is_docs=0
     while IFS= read -r entry; do
       [ -n "$entry" ] || continue
       case "$entry" in
+        __docs__:*)
+          path_is_docs=1
+          ;;
         __script__:*)
           script_name=${entry#__script__:}
           wanted_scripts+=("$script_name")
@@ -2423,6 +2451,7 @@ select_changed() {
           ;;
       esac
     done < <(families_for_changed_path "$path")
+    [ "$path_is_docs" -eq 0 ] || docs_paths=$((docs_paths + 1))
   done < <(git -C "$ROOT" diff --name-only "${base}...HEAD" 2>/dev/null; \
            git -C "$ROOT" diff --name-only HEAD 2>/dev/null; \
            git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null)
@@ -2454,8 +2483,58 @@ select_changed() {
   done
 
   if [ "${#SCRIPTS[@]}" -eq 0 ]; then
-    log "no tests selected for changes vs $base (map is conservative; use --all for the complete suite)"
+    if [ "$changed_paths" -gt 0 ] && [ "$docs_paths" -eq "$changed_paths" ]; then
+      DOCS_ONLY_SELECTION=1
+    else
+      log "no tests selected for changes vs $base (map is conservative; use --all for the complete suite)"
+    fi
   fi
+}
+
+# Run select_changed under the time left in --suite-timeout-secs (header
+# "--changed is always bounded"): a stalled git read or mapping scan ends the
+# selection at the bound, and SELECTION_TIMED_OUT=1 leaves SCRIPTS empty so the
+# run fails as one that executed no test. The selection runs in a bounded
+# subshell, which hands back its scripts and documentation-only result in a
+# file; a refusal inside it (exit 2) ends this run with the same status.
+select_changed_within_suite_bound() {  # <base>
+  local base=$1 left out rc=0 s
+  left=$(( (SUITE_TIMEOUT_SECS * 1000 - ($(now_ms) - RUN_STARTED_MS)) / 1000 ))
+  if [ "$left" -lt 1 ]; then
+    SELECTION_TIMED_OUT=1
+    return 0
+  fi
+  load_timeout_lib
+  out=$(mktemp "${TMPDIR:-/tmp}/fm-test-run-selection.XXXXXX") \
+    || die "cannot create a temporary file for the changed-file selection"
+  fm_run_timed_fn "$left" select_changed_into "$base" "$out" || rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    rm -f "$out"
+    SELECTION_TIMED_OUT=1
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$out"
+    exit "$rc"
+  fi
+  while IFS= read -r s; do
+    case "$s" in
+      __docs_only__) DOCS_ONLY_SELECTION=1 ;;
+      ?*) add_script "$s" ;;
+    esac
+  done <"$out"
+  rm -f "$out"
+}
+
+# shellcheck disable=SC2329 # Invoked indirectly through fm_run_timed_fn.
+select_changed_into() {  # <base> <file>
+  local s
+  select_changed "$1"
+  : >"$2"
+  for s in "${SCRIPTS[@]+"${SCRIPTS[@]}"}"; do
+    printf '%s\n' "$s" >>"$2"
+  done
+  [ "$DOCS_ONLY_SELECTION" -eq 0 ] || printf '__docs_only__\n' >>"$2"
 }
 
 detect_gate_skip() {
@@ -2829,6 +2908,16 @@ if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; 
   refuse_primary_checkout_for_task
 fi
 
+# --changed is always bounded (header "--changed is always bounded"), whatever
+# its --jobs, and its file selection already counts against the suite bound.
+if [ "${MODE:-}" = changed ]; then
+  if [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
+    PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
+    CHANGED_LONG_SCRIPT_EXCEPTION=1
+  fi
+  [ "$SUITE_TIMEOUT_SECS" -gt 0 ] || SUITE_TIMEOUT_SECS=$CHANGED_DEFAULT_SUITE_TIMEOUT_SECS
+fi
+
 case "${MODE:-}" in
   all)
     select_all
@@ -2847,7 +2936,13 @@ case "${MODE:-}" in
     SELECTION_DESC="proven-isolated"
     ;;
   changed)
-    select_changed "$BASE_REF"
+    # --list and --list-scheduled print a selection and run nothing, so only a
+    # run spends its suite bound on selecting.
+    if [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; then
+      select_changed_within_suite_bound "$BASE_REF"
+    else
+      select_changed "$BASE_REF"
+    fi
     SELECTION_DESC="changed:base=$BASE_REF"
     ;;
   scripts)
@@ -2899,11 +2994,18 @@ fi
 # total=0 and the summary rather than a crash, and exit 1, because a run that
 # executed no test cannot pass (header "Exit status").
 if [ "${#SCRIPTS[@]}" -eq 0 ]; then
-  log "nothing to run: the selection is empty, and a run that executed no test cannot pass"
+  empty_rc=1
+  if [ "$SELECTION_TIMED_OUT" -eq 1 ]; then
+    log "nothing to run: the changed-file selection did not finish within the suite bound of ${SUITE_TIMEOUT_SECS}s, and a run that executed no test cannot pass"
+  elif [ "$DOCS_ONLY_SELECTION" -eq 1 ]; then
+    log "nothing to run: this is a documentation-only change (every changed file is README.md, LICENSE, assets/*, docs/* or .gitignore, which map to no test), so it passes"
+    empty_rc=0
+  else
+    log "nothing to run: the selection is empty, and a run that executed no test cannot pass"
+  fi
   empty_finished_ms=$(now_ms)
   empty_duration=$((empty_finished_ms - RUN_STARTED_MS))
   [ "$empty_duration" -ge 0 ] || empty_duration=0
-  empty_rc=1
   printf 'FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=%s\n' "$empty_duration"
   # The budget covers the whole invocation, so a selection phase that outran it
   # still fails - reporting zero work is not the same as reporting no time.
@@ -2911,6 +3013,7 @@ if [ "${#SCRIPTS[@]}" -eq 0 ]; then
     printf 'FM_TEST_BUDGET max_wall_ms=%s duration_ms=%s\n' "$MAX_WALL_MS" "$empty_duration"
     if [ "$empty_duration" -gt "$MAX_WALL_MS" ]; then
       log "wall-clock budget exceeded: ${empty_duration}ms > ${MAX_WALL_MS}ms for $SELECTION_DESC"
+      empty_rc=1
     fi
   fi
   if [ -n "$JSON_PATH" ]; then
@@ -2942,15 +3045,6 @@ done
 # The curated selections stay untouched: --lane composes CI shards whose serial
 # lane must stay strictly serial, --family is what the required Herdr lane runs,
 # and --all is a deliberate complete regression.
-# --changed is always bounded (header "--changed is always bounded"), whatever
-# its --jobs.
-if [ "$MODE" = changed ]; then
-  if [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
-    PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
-    CHANGED_LONG_SCRIPT_EXCEPTION=1
-  fi
-  [ "$SUITE_TIMEOUT_SECS" -gt 0 ] || SUITE_TIMEOUT_SECS=$CHANGED_DEFAULT_SUITE_TIMEOUT_SECS
-fi
 AUTO_CONCURRENCY=0
 if { [ "$MODE" = changed ] || [ "$MODE" = scripts ]; } && [ "$JOBS_EXPLICIT" -eq 0 ]; then
   auto_admissible=0
@@ -3064,9 +3158,7 @@ if [ "$JOBS" -gt 1 ]; then
 fi
 
 if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] || [ "$SUITE_TIMEOUT_SECS" -gt 0 ]; then
-  [ -r "$ROOT/bin/fm-timeout-lib.sh" ] || die "per-script timeout helper not found: bin/fm-timeout-lib.sh"
-  # shellcheck source=bin/fm-timeout-lib.sh
-  . "$ROOT/bin/fm-timeout-lib.sh"
+  load_timeout_lib
 fi
 
 RUN_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run.XXXXXX")

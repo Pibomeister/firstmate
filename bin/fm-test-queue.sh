@@ -899,13 +899,20 @@ cmd_run() {
 
   take_ticket "$label"
   n=$MY_NUMBER
-  wait_started=$(date +%s)
+  # The wait is timed with the shell's own clock: a failed fork cannot empty it.
+  wait_started=$SECONDS
 
   while :; do
     lock_acquire
     reclaim_dead
     [ -f "$MY_TICKET" ] || { lock_release; die "ticket $n vanished from $TICKETS"; }
     admission_check
+    # An expired wait leaves before any admission, even when a slot just freed.
+    if [ $(( SECONDS - wait_started )) -ge "$max_wait" ]; then
+      lock_release
+      echo "fm-test-queue: ticket $n waited ${max_wait}s (--max-wait-secs) without being served (position $POSITION: ${WAIT_REASON:-a slot had just freed}); leaving the line without running the command" >&2
+      finish 125
+    fi
     now=$(date +%s)
     if [ "$WANT_REMOTE" = 1 ] && [ "$now" -ge "$remote_retry" ]; then
       lock_release
@@ -930,10 +937,6 @@ cmd_run() {
     if [ "position $POSITION: $WAIT_REASON" != "$last" ]; then
       last="position $POSITION: $WAIT_REASON"
       echo "fm-test-queue: ticket $n, $last" >&2
-    fi
-    if [ $(( $(date +%s) - wait_started )) -ge "$max_wait" ]; then
-      echo "fm-test-queue: ticket $n waited ${max_wait}s (--max-wait-secs) without being served ($last); leaving the line without running the command" >&2
-      finish 125
     fi
     sleep "$POLL"
   done

@@ -1606,6 +1606,57 @@ test_max_wait_leaves_an_unserved_ticket() {
   pass "fm-test-queue.sh: --max-wait-secs ends an unserved wait with 125 and never bounds a served command"
 }
 
+test_max_wait_is_checked_before_admission() {
+  local holder p rc
+  new_case max-wait-before-admit
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held holder; holder=$HELD_PID
+  wait_until "holder served" status_has '^serving .*label=holder$'
+  # A 5-second poll: the slot frees after the limit passed but before the next poll.
+  FM_TEST_QUEUE_POLL=5 qbg run --label late --max-wait-secs 1 -- touch "$CASE/late-ran" 2>"$CASE/late.err" & p=$!
+  track_pids "$p"
+  wait_until "late waiting for a slot" grep -Fq "position 1: all 1 slot(s) busy" "$CASE/late.err"
+  sleep 2
+  release holder
+  wait "$p"; rc=$?
+  expect_code 125 "$rc" "a ticket whose wait limit passed before a slot freed"
+  assert_absent "$CASE/late-ran" "a ticket whose wait limit had passed still ran its command"
+  wait "$holder"
+  line_is_empty || fail "the line is not empty after the late ticket left"
+  pass "fm-test-queue.sh: an expired wait leaves before admission even when a slot has just freed"
+}
+
+test_hup_ends_a_wait_whose_clock_reads_failed() {
+  local holder p rc real_date
+  new_case hup-clock
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  start_held holder; holder=$HELD_PID
+  wait_until "holder served" status_has '^serving .*label=holder$'
+  real_date=$(command -v date)
+  mkdir -p "$CASE/fakebin"
+  # The waiter's first two clock reads fail, as a fork does under heavy load.
+  cat > "$CASE/fakebin/date" <<'SH'
+#!/bin/sh
+n=$(( $(cat "$DATE_CASE/date-calls" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$DATE_CASE/date-calls"
+[ "$n" -gt 2 ] || exit 1
+exec "$REAL_DATE" "$@"
+SH
+  chmod +x "$CASE/fakebin/date"
+  DATE_CASE=$CASE REAL_DATE=$real_date PATH="$CASE/fakebin:$PATH" \
+    qbg run --label waiter -- touch "$CASE/waiter-ran" 2>"$CASE/waiter.err" & p=$!
+  track_pids "$p"
+  wait_until "waiter waiting for a slot" grep -Fq "position 1: all 1 slot(s) busy" "$CASE/waiter.err"
+  kill -HUP "$p"
+  # Freeing the slot bounds the wait even if the signal were lost.
+  release holder
+  wait "$p"; rc=$?
+  expect_code 129 "$rc" "a waiting run ended by HUP after failed clock reads ($(cat "$CASE/waiter.err"))"
+  assert_absent "$CASE/waiter-ran" "a waiting run ended by HUP still ran its command"
+  wait "$holder"
+  pass "fm-test-queue.sh: a HUP-ended wait exits 129 even when its clock reads failed"
+}
+
 test_record_never_invents_a_status() {
   local p p2 rc out i
   new_case record-killed
@@ -1720,6 +1771,8 @@ test_terminal_execution_modes
 test_record_pairs_admit_with_done
 test_record_signals_and_leaves
 test_max_wait_leaves_an_unserved_ticket
+test_max_wait_is_checked_before_admission
+test_hup_ends_a_wait_whose_clock_reads_failed
 test_record_never_invents_a_status
 test_record_fields_cannot_break_rows
 test_lost_counter_leaves_a_visible_gap

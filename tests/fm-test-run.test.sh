@@ -93,8 +93,11 @@ test_changed_file_selection_is_conservative() {
   pass "changed-file selection stays conservative (never silent full suite)"
 }
 
+# A second argument of "real" installs the real bounded-execution libraries, for
+# fixtures whose --changed run selects under the suite bound; the default keeps
+# bin/fm-timeout-lib.sh an empty mapping subject.
 init_changed_fixture_repo() {
-  local repo=$1 script
+  local repo=$1 timeout_lib=${2:-empty} script
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
@@ -134,7 +137,11 @@ init_changed_fixture_repo() {
   : >"$repo/tests/fm-backend-herdr-eventwait.test.py"
   : >"$repo/bin/fm-supervisor-target-lib.sh"
   : >"$repo/bin/fm-control-lib.sh"
-  : >"$repo/bin/fm-timeout-lib.sh"
+  if [ "$timeout_lib" = real ]; then
+    cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
+  else
+    : >"$repo/bin/fm-timeout-lib.sh"
+  fi
   : >"$repo/bin/fm-procevent-quota.sh"
   : >"$repo/bin/fm-quota-axi-lib.sh"
   : >"$repo/bin/fm-quota-choose.sh"
@@ -623,10 +630,16 @@ PY
   mkdir -p "$timeout_repo/bin" "$timeout_repo/tests"
   cp "$RUNNER" "$timeout_repo/bin/fm-test-run.sh"
   cp "$ROOT/tests/git-config-helpers.sh" "$timeout_repo/tests/"
+  # The changed-file selection runs through fm_run_timed_fn; only the script
+  # bound is under test here, so the selection passes straight through.
   cat >"$timeout_repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
   [ "$1" -eq 300 ] || return 99
   return 124
+}
+fm_run_timed_fn() {
+  shift
+  "$@"
 }
 SH
   cat >"$timeout_repo/$timeout_script" <<'SH'
@@ -825,8 +838,9 @@ test_empty_selection_emits_summary() {
   local tmp repo out json rc fake_bin real_git
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-empty.XXXXXX")
   repo="$tmp/repo"
-  init_changed_fixture_repo "$repo"
-  printf 'documentation only\n' >"$repo/README.md"
+  init_changed_fixture_repo "$repo" real
+  # A clean tree changes nothing, so its selection is empty without being a
+  # documentation-only change.
   set +e
   out=$(cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --json "$tmp/artifacts/timing.json" 2>"$tmp/err")
   rc=$?
@@ -860,6 +874,8 @@ fi
 exec "$REAL_GIT" "$@"
 SH
   chmod +x "$fake_bin/git"
+  # A documentation-only change that outran its budget still fails.
+  printf 'documentation only\n' >"$repo/README.md"
   set +e
   (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" SLOW_GIT_MARKER="$tmp/slow-git" \
     bin/fm-test-run.sh --changed --base HEAD --max-wall-ms 100) \
@@ -886,6 +902,89 @@ SH
   [ "$rc" -eq 2 ] || fail "malformed timeout on an empty selection must be refused, got $rc"
   rm -rf "$tmp"
   pass "empty changed selection emits deterministic text and JSON summaries and cannot pass"
+}
+
+# A change made only of files the documentation rule maps to no test passes
+# with one line saying so; any other empty selection still fails.
+test_docs_only_change_passes_with_one_line() {
+  local tmp repo out rc
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-docs-only.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo" real
+  mkdir -p "$repo/assets"
+  printf 'documentation only\n' >"$repo/README.md"
+  printf 'license\n' >"$repo/LICENSE"
+  printf 'guide\n' >"$repo/docs/guide.md"
+  printf '<svg/>\n' >"$repo/assets/logo.svg"
+  printf '*.tmp\n' >"$repo/.gitignore"
+  set +e
+  out=$(cd "$repo" && FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD 2>"$tmp/err")
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "a documentation-only change must pass, got $rc: $(cat "$tmp/err")"
+  [ "$(grep -c 'documentation-only change' "$tmp/err")" -eq 1 ] \
+    || fail "a documentation-only change must say so in one line: $(cat "$tmp/err")"
+  ! grep -q 'cannot pass' "$tmp/err" \
+    || fail "a documentation-only change must not report that it cannot pass: $(cat "$tmp/err")"
+  printf '%s\n' "$out" | grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' \
+    || fail "a documentation-only change omitted its summary: $out"
+  # A removed source file with no test consumer also selects nothing, but it is
+  # not documentation, so the same empty selection fails.
+  git -C "$repo" rm -q src/unmapped.ts
+  set +e
+  (cd "$repo" && FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD) >"$tmp/mixed.out" 2>"$tmp/mixed.err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "an empty selection that is not documentation-only must fail, got $rc: $(cat "$tmp/mixed.err")"
+  grep -q 'executed no test cannot pass' "$tmp/mixed.err" \
+    || fail "a mixed empty selection must say it executed no test: $(cat "$tmp/mixed.err")"
+  ! grep -q 'documentation-only change' "$tmp/mixed.err" \
+    || fail "a mixed empty selection must not claim to be documentation-only: $(cat "$tmp/mixed.err")"
+  rm -rf "$tmp"
+  pass "a documentation-only change passes with one line, and any other empty selection still fails"
+}
+
+# The --changed file selection runs under --suite-timeout-secs, so a stalled
+# git read ends the run near the bound instead of after every read finishes.
+test_changed_selection_runs_under_the_suite_bound() {
+  local tmp repo fake_bin real_git rc started elapsed duration
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-selection-bound.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo" real
+  printf 'documentation only\n' >"$repo/README.md"
+  fake_bin="$tmp/fake-bin"
+  real_git=$(command -v git)
+  mkdir -p "$fake_bin"
+  cat >"$fake_bin/git" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = diff ]; then
+    sleep 10
+    break
+  fi
+done
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$fake_bin/git"
+  started=$SECONDS
+  set +e
+  (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FM_TEST_RUN_QUEUE=off \
+    bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 1) >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  elapsed=$((SECONDS - started))
+  [ "$rc" -eq 1 ] || fail "a selection that outran the suite bound must fail the run, got $rc: $(cat "$tmp/err")"
+  grep -q 'selection did not finish within the suite bound of 1s' "$tmp/err" \
+    || fail "a selection that outran the suite bound must say so: $(cat "$tmp/err")"
+  ! grep -q 'documentation-only change' "$tmp/err" \
+    || fail "an unfinished selection must never pass as documentation-only: $(cat "$tmp/err")"
+  duration=$(sed -n 's/^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=\([0-9][0-9]*\)$/\1/p' "$tmp/out")
+  [ -n "$duration" ] || fail "a selection that outran the suite bound omitted its summary: $(cat "$tmp/out")"
+  # Two stalled diff reads take 20s unbounded; the bound ends the run near 1s.
+  [ "$duration" -lt 8000 ] && [ "$elapsed" -lt 9 ] \
+    || fail "the selection was not bounded by the suite bound: duration_ms=$duration, ${elapsed}s elapsed"
+  rm -rf "$tmp"
+  pass "--changed selects files under the suite bound and fails a selection that outruns it"
 }
 
 test_timing_markers_and_json() {
@@ -2205,9 +2304,15 @@ changed_bound_fixture() {  # <repo> <script>...
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  # The changed-file selection runs through fm_run_timed_fn; it passes through
+  # unrecorded, so the log holds only the bounds the scripts received.
   cat >"$repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
   printf '%s\n' "$*" >>"$BOUND_LOG"
+  shift
+  "$@"
+}
+fm_run_timed_fn() {
   shift
   "$@"
 }
@@ -3021,6 +3126,8 @@ test_windows_posix_mode_emulation_does_not_fail_parallel_runs
 test_script_list_uses_bounded_automatic_concurrency
 test_family_proofs_run_in_separate_concurrent_phases
 test_empty_selection_emits_summary
+test_docs_only_change_passes_with_one_line
+test_changed_selection_runs_under_the_suite_bound
 test_timing_markers_and_json
 test_aggregate_exit_behavior
 test_gate_skip_accounting
