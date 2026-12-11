@@ -3798,6 +3798,16 @@ test_the_tie_break_council_is_gated_on_the_roster_seats_it_dispatches() {
   run_at_head || rc=$?
   assert_equals 1 "$(council_calls)" "tie-quota-seat: an exhausted veto seat blocked a council that can decide without it"
 
+  tie_rounds tie-quota-veto-approve
+  split_reviews
+  write_roster "$CASE/roster.json" 'pa:claude:opus' 'pb:grok:grok-4' 'pv:codex:gpt-5'
+  printf 'exhausted\n' > "$STUB/quota.codex.mode"
+  printf 'approve\n' > "$STUB/ak.outcome"
+  rc=0
+  run_at_head || rc=$?
+  assert_equals 1 "$(council_calls)" "tie-quota-veto-approve: both primaries approve with an exhausted veto, and the veto was launched or the council never ran"
+  assert_grep 'provider codex' "$STUB/quota.calls" "tie-quota-veto-approve: the veto quota was never checked at launch time"
+
   tie_rounds tie-quota-spare
   split_reviews
   write_roster "$CASE/roster.json" 'pa:claude:opus,pa:kimi:k2' 'pb:grok:grok-4' 'pv:agy:gemini'

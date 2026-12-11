@@ -2429,7 +2429,15 @@ mr_tie_call() {  # <finding-id> <votes> <finding rows> <seats>
   case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
   at=$(date +%s)
   mr_tie_card "$MR_STORE" "$id" "$2" "$3" > "$card" || { printf 'finding %s: cannot write the council card\n' "$id"; return 1; }
-  cmd=(ak council run --card "$card" --council-config "$MR_COUNCIL_CONFIG" --out "$out")
+  local council_config=$MR_COUNCIL_CONFIG
+  if ! fm_quota_veto_launchable "$MR_COUNCIL_CONFIG"; then
+    # The veto is checked at launch: a proven-unusable veto is never passed
+    # to AgentKit, so the pair decides without launching it.
+    council_config="$MR_WORK/$name.roster.json"
+    jq 'del(.veto)' "$MR_COUNCIL_CONFIG" > "$council_config" 2>/dev/null || council_config=$MR_COUNCIL_CONFIG
+    printf 'quota check: veto seat is proven unusable; the council runs without launching it\n' >&2
+  fi
+  cmd=(ak council run --card "$card" --council-config "$council_config" --out "$out")
   # The council reads the seats' words on the finding: their reviews, and
   # their answers on a new edge case.
   for seat in $4; do

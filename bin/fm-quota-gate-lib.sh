@@ -82,6 +82,18 @@ fm_quota_seat_usable() {  # <harness> [model]
   esac
 }
 
+# fm_quota_veto_launchable: 0 when the roster's veto seat may be launched at
+# the moment AgentKit is about to call it (quota usable or unknown), 1 only
+# when its first launcher is proven unusable (absent or exhausted).
+fm_quota_veto_launchable() {  # <roster>
+  local roster=$1 harness model
+  command -v jq >/dev/null 2>&1 || return 0
+  harness=$(jq -r '(.veto.chain[0] | ((.command // [""])[0] | split("/") | last)) // ""' "$roster" 2>/dev/null) || harness=''
+  model=$(jq -r '.veto.chain[0].requested // ""' "$roster" 2>/dev/null) || model=''
+  [ -n "$harness" ] || return 0
+  fm_quota_seat_usable "$harness" "$model"
+}
+
 fm_quota_council_usable() {  # <roster>
   local roster=$1 rows tab seat kind harness model seen='' refused=0
   tab=$(printf '\t')
