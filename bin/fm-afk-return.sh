@@ -29,8 +29,10 @@
 # (bin/fm-afk-contract.sh), or the live record when stop did not archive it,
 # the supervision outcome store
 # (bin/fm-branch-outcome.sh), the held set in the backlog (tasks-axi), the
-# status logs, and the watchdog's human-only-step record
-# (state/watchdog/human-steps.tsv, written by bin/fm-watchdog.sh). An open
+# status logs, the watchdog's human-only-step record
+# (state/watchdog/human-steps.tsv, written by bin/fm-watchdog.sh), and the
+# overnight postmortem checklist (bin/fm-postmortem-checklist.sh owns
+# collection and its receipt contract). An open
 # `human-step-<slug>` keyed blocker is a worker's human-only step: it is listed
 # under what is waiting on the captain and never holds the catch-up. Its order
 # is fixed: supervisor health across the away window
@@ -170,11 +172,19 @@ retained_sidecar_ok() {  # <file>
   ' "$file"
 }
 
+valid_live_contract_epoch() {
+  local epoch=""
+  if fm_afk_contract_present "$STATE" \
+     && fm_afk_contract_validate "$(fm_afk_contract_path "$STATE")" 2>/dev/null; then
+    epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
+  fi
+  case "$epoch" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$epoch" ;; esac
+}
+
 preserve_evidence() {  # <destination>
   local destination=$1 source historical live_epoch gate_epoch sidecar
   sidecar="$STATE/.afk-carried-retained"
-  live_epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
-  case "$live_epoch" in ''|*[!0-9]*) live_epoch= ;; esac
+  live_epoch=$(valid_live_contract_epoch)
   gate_epoch=$(gate_contract_epoch)
   for source in "$GATE" "$sidecar"; do
     if [ "$source" = "$sidecar" ]; then
@@ -226,8 +236,7 @@ gate_window_epoch() {
 
 window_start_epoch() {
   local epoch flag
-  epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
-  case "$epoch" in ''|*[!0-9]*) epoch= ;; esac
+  epoch=$(valid_live_contract_epoch)
   [ -n "$epoch" ] || epoch=$(gate_window_epoch)
   if [ -z "$epoch" ] && [ -f "$STATE/.afk" ]; then
     flag=$(head -1 "$STATE/.afk" 2>/dev/null || true)
@@ -737,6 +746,11 @@ open_human_steps() {  # <human-steps.tsv>
     done
 }
 
+postmortem_open_rows() {
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-postmortem-checklist.sh" collect --since "$1"
+}
+
 render_return_brief() {  # <evidence-file> <blockers-file> <since-epoch> <drain-ok>
   local evidence=$1 blockers=$2 since=$3 drain_ok=$4 now record superseded superseded_at archive_dir stamp live_record live_epoch
   local tag task key summary count routine routine_visible captain visible_outcomes live held_err last verb rows status url drained=0 pointer
@@ -860,6 +874,23 @@ EOF
     count=$((count + 1))
     printf '  - %s [key=%s] human-only step, other work continues: %s\n' "$task" "$key" "$summary"
   done < "$blockers"
+  # Unclosed overnight postmortems: each machine is named, never silently absent.
+  if ! rows=$(postmortem_open_rows "$since"); then
+    if [ -n "$rows" ]; then
+      rows=$(printf '%s\ncollector\topen\tpostmortem collection failed; machine receipts remain unverified' "$rows")
+    else
+      rows=$(printf 'collector\topen\tpostmortem collection failed; machine receipts remain unverified')
+    fi
+  fi
+  if [ -n "$rows" ]; then
+    count=$((count + 1))
+    printf '  overnight postmortems not received:\n'
+    printf '%s\n' "$rows" | while IFS= read -r row; do
+      printf '    - %s: %s\n' \
+        "$(printf '%s' "$row" | cut -f1 | LC_ALL=C tr -d '\000-\037\177')" \
+        "$(printf '%s' "$row" | cut -f3- | LC_ALL=C tr -d '\000-\037\177')"
+    done
+  fi
   [ "$count" -gt 0 ] || printf '  (nothing)\n'
 
   # 4. tried and failed, or could not be fixed.
@@ -1184,8 +1215,8 @@ main() {
     return "$rc"
   fi
   window_epoch=$(window_start_epoch)
-  contract_epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
-  case "$contract_epoch" in ''|*[!0-9]*) contract_epoch=$(gate_contract_epoch) ;; esac
+  contract_epoch=$(valid_live_contract_epoch)
+  [ -n "$contract_epoch" ] || contract_epoch=$(gate_contract_epoch)
   write_pending_seed "$window_epoch" "$contract_epoch" || { fm_lock_release "$LOCK"; trap - EXIT; return 1; }
   return_reconcile
   rc=$?
