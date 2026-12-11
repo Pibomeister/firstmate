@@ -129,7 +129,8 @@
 # is the round decision. Only when no such ak resolves, run keeps the legacy
 # rounds below and prints one line that the bounded decision is unavailable.
 # A pull request that already has a ledger is never judged by the legacy
-# rounds: with no such ak, every command on it stops with an error.
+# rounds: with no such ak, every command on it stops with an error. A pull
+# request with legacy receipts and no ledger finishes under the legacy rounds.
 # Agent-kit's ak review owns the rule; this script feeds it and reads its
 # answer:
 #   - Each pull request keeps data/merge-review/<...>/<number>/ledger.jsonl.
@@ -564,10 +565,27 @@ mr_config_load() {
     esac
   done < "$MR_CONFIG"
   [ -n "$MR_AK" ] || mr_ak_resolve
-  if [ -z "$MR_AK" ] && { [ -e "$(mr_pr_dir)/ledger.jsonl" ] || [ -L "$(mr_pr_dir)/ledger.jsonl" ]; }; then
-    mr_die "$FM_PR_URL has a converging review ledger, but no ak with the review decide command resolves (config/merge-review ak=<path> or ak on PATH); refusing to judge it by the legacy rounds"
-  fi
+  mr_rule_select
   mr_config_ak_seats
+}
+
+# The rule for this pull request comes from its own records: a ledger keeps
+# the converging rule; legacy receipts with no ledger keep the legacy rounds
+# at every head; with neither, an ak means converging.
+mr_rule_select() {
+  local pr head
+  pr=$(mr_pr_dir)
+  if [ -e "$pr/ledger.jsonl" ] || [ -L "$pr/ledger.jsonl" ]; then
+    [ -n "$MR_AK" ] || mr_die "$FM_PR_URL has a converging review ledger, but no ak with the review decide command resolves (config/merge-review ak=<path> or ak on PATH); refusing to judge it by the legacy rounds"
+    return 0
+  fi
+  [ -n "$MR_AK" ] || return 0
+  for head in "$pr"/*; do
+    mr_dir_has_receipt "$head" || continue
+    MR_AK=
+    printf 'merge review: legacy rounds for this pull request: it has legacy receipts and no review ledger\n' >&2
+    return 0
+  done
 }
 
 # Without ak=, take the ak on PATH, as the watcher's gate council does, when

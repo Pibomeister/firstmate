@@ -3887,6 +3887,32 @@ test_an_ak_on_path_makes_the_review_converge_without_the_key() {
   pass "an ak on PATH with the review command makes the review converge without config/merge-review ak=, and a converged PR is never judged by the legacy rules"
 }
 
+test_a_legacy_reviewed_pull_request_keeps_the_legacy_rounds_when_an_ak_appears() {
+  local rc=0
+  converge_skip 'converge: legacy receipts with an ak on PATH' && return 0
+  make_case legacy-then-ak "${TWO_SEATS[@]}"
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "legacy-then-ak: the legacy review ($(cat "$CASE/stderr"))"
+  assert_grep 'bounded review decision unavailable' "$CASE/stdout" "legacy-then-ak: the first review was not a legacy round"
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$CONVERGE_AK" > "$FAKEBIN/ak"
+  chmod +x "$FAKEBIN/ak"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 0 "$rc" "legacy-then-ak: check on a legacy-approved head ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$HEAD_SHA" "$CASE/stdout" "legacy-then-ak: the legacy approval did not stand"
+  assert_grep 'legacy rounds for this pull request: it has legacy receipts and no review ledger' "$CASE/stderr" "legacy-then-ak: the rule in use was not named"
+  rc=0
+  run_supervisor followup "$PR_URL" --head "$HEAD_SHA" --finding F1 --ref 'backlog item 12' || rc=$?
+  expect_code 2 "$rc" "legacy-then-ak: a legacy follow-up for a finding that does not exist"
+  assert_no_grep 'converging followup does not take --head' "$CASE/stderr" "legacy-then-ak: followup --head was refused as a converging followup"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "legacy-then-ak: a rerun ($(cat "$CASE/stderr"))"
+  assert_no_grep 'converging review:' "$CASE/stdout" "legacy-then-ak: the rerun started a converging round"
+  assert_absent "$(ledger_file)" "legacy-then-ak: the rerun started a review ledger"
+  pass "a pull request with legacy receipts and no ledger keeps the legacy rounds when an ak with the review command appears"
+}
+
 test_a_council_roster_must_be_an_absolute_path() {
   local rc=0
   make_case tie-config "${TWO_SEATS[@]}" 'council-config=roster.json'
@@ -4927,6 +4953,7 @@ fm_test_run \
   test_the_seat_council_call_is_gated_on_quota \
   test_without_a_review_capable_ak_the_legacy_rounds_say_the_decision_is_unavailable \
   test_an_ak_on_path_makes_the_review_converge_without_the_key \
+  test_a_legacy_reviewed_pull_request_keeps_the_legacy_rounds_when_an_ak_appears \
   test_a_council_roster_must_be_an_absolute_path \
   test_a_classed_note_on_an_open_finding_is_a_dissent_that_leaves_a_receipt \
   test_a_review_with_a_form_defect_settles_no_earlier_finding \
