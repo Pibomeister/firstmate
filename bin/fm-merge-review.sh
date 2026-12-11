@@ -417,6 +417,7 @@ MR_SEAT_EFFORT=()
 MR_ROUND=
 MR_EXPECTED_BASE=
 MR_AK=
+MR_RULE_LEGACY=
 MR_REPRO=off
 MR_CONVERGE_MODE=
 MR_SCOPE_OUTCOME=
@@ -583,6 +584,7 @@ mr_rule_select() {
   for head in "$pr"/*; do
     mr_dir_has_receipt "$head" || continue
     MR_AK=
+    MR_RULE_LEGACY=1
     printf 'merge review: legacy rounds for this pull request: it has legacy receipts and no review ledger\n' >&2
     return 0
   done
@@ -3919,7 +3921,7 @@ mr_run() {  # <repo> <base-ref> <intent-file>
     [ -z "$MR_COVERED" ] || mr_converge_delta "$repo"
     printf 'converging review: %s round at %s%s\n' "$MR_CONVERGE_MODE" "$MR_HEAD" "${MR_COVERED:+ over the delta since $MR_COVERED}"
   else
-    printf 'bounded review decision unavailable: no ak with the review decide command; running the legacy rounds\n'
+    [ -n "$MR_RULE_LEGACY" ] || printf 'bounded review decision unavailable: no ak with the review decide command; running the legacy rounds\n'
     mr_round_begin "$repo"
   fi
   mr_write_prompt "$MR_WORK/prompt.md" "$intent"
@@ -4112,6 +4114,7 @@ if [ "$MR_COMMAND" = followup ] || [ "$MR_COMMAND" = respond ]; then
     exit 0
   fi
   [ -z "$MR_HEAD" ] || mr_die 'converging followup does not take --head'
+  [ -z "$MR_RULE_LEGACY" ] || mr_die "$MR_COMMAND needs a converging review, but this pull request has legacy receipts and no review ledger, so it keeps the legacy rounds"
   [ -n "$MR_AK" ] || mr_die "$MR_COMMAND needs an ak with the review decide command (config/merge-review ak=<path> or ak on PATH); only a converging review keeps a ledger"
   if [ -z "${FM_TASK_ID:-}" ] || ! fm_pr_task_id_valid "$FM_TASK_ID"; then
     mr_die "$MR_COMMAND belongs in a background worker: FM_TASK_ID is not set"

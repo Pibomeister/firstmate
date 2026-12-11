@@ -3909,6 +3909,12 @@ test_a_legacy_reviewed_pull_request_keeps_the_legacy_rounds_when_an_ak_appears()
   run_at_head || rc=$?
   expect_code 0 "$rc" "legacy-then-ak: a rerun ($(cat "$CASE/stderr"))"
   assert_no_grep 'converging review:' "$CASE/stdout" "legacy-then-ak: the rerun started a converging round"
+  assert_no_grep 'bounded review decision unavailable' "$CASE/stdout" "legacy-then-ak: the rerun claimed no ak resolved although one did"
+  rc=0
+  run_supervisor respond "$PR_URL" --finding F1 --response fixed || rc=$?
+  expect_code 2 "$rc" "legacy-then-ak: respond on a pull request that keeps the legacy rounds"
+  assert_grep 'has legacy receipts and no review ledger' "$CASE/stderr" "legacy-then-ak: the respond refusal did not name the rule in use"
+  assert_no_grep 'needs an ak with the review decide command' "$CASE/stderr" "legacy-then-ak: respond claimed no ak resolved although one did"
   assert_absent "$(ledger_file)" "legacy-then-ak: the rerun started a review ledger"
   pass "a pull request with legacy receipts and no ledger keeps the legacy rounds when an ak with the review command appears"
 }
