@@ -3452,6 +3452,22 @@ record_not_started() {  # <script>
   record_script_result "$script" 124 0 "$out" "$(now_iso)"
 }
 
+# fm_run_timed with job control on for the call, so a bounded script receives
+# INT and QUIT with their default disposition, as an unbounded one does under
+# run_script_group. A non-interactive shell without job control starts an
+# asynchronous command with both ignored, and a signal ignored at entry cannot
+# be restored inside the script; the external timeout mechanism starts the
+# script that way.
+run_timed_script() {  # <bound> <command...>
+  local monitor_was_on=0 rc
+  case $- in *m*) monitor_was_on=1 ;; esac
+  set -m
+  fm_run_timed "$@"
+  rc=$?
+  [ "$monitor_was_on" -eq 1 ] || set +m
+  return "$rc"
+}
+
 # Run <script>, capturing output to <out>. <stream> 1 also echoes it live.
 # <id> only has to be unique within this run. When <bound> is positive, a
 # script that outruns it is terminated and reported as exit 124: a hung script
@@ -3474,7 +3490,7 @@ run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
     if [ "$bound" -gt 0 ]; then
       # Expansion is intentionally deferred to the child bash passed to -c.
       # shellcheck disable=SC2016
-      fm_run_timed "$bound" bash -c \
+      run_timed_script "$bound" bash -c \
         'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$out"
       rc=$?
     elif [ "$SCRIPT_GROUPS" -eq 1 ]; then
@@ -3498,7 +3514,13 @@ run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
       rc=${PIPESTATUS[0]}
     fi
   elif [ "$bound" -gt 0 ]; then
-    fm_run_timed "$bound" bash "$script" >"$out" 2>&1
+    # The bounded command opens the capture itself, so a line bash prints
+    # while job control forks it reaches the runner's stderr, never the
+    # script's output, where it would hide a first-line gate skip.
+    : >"$out"
+    # Expansion is intentionally deferred to the child bash passed to -c.
+    # shellcheck disable=SC2016
+    run_timed_script "$bound" bash -c 'exec bash "$1" >"$2" 2>&1' _ "$script" "$out"
     rc=$?
   elif [ "$SCRIPT_GROUPS" -eq 1 ]; then
     run_script_group "$id" bash "$script" >"$out" 2>&1

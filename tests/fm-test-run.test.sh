@@ -946,6 +946,41 @@ test_docs_only_change_passes_with_one_line() {
 
 # The --changed file selection runs under --suite-timeout-secs, so a stalled
 # git read ends the run near the bound instead of after every read finishes.
+# A script the external timeout mechanism bounds must receive INT with its
+# default disposition, as an unbounded script does: a test that ends itself by
+# INT exits 130. Without job control, the async launch leaves INT ignored.
+test_bounded_script_receives_int_by_default() {
+  local tmp repo rc
+  if ! type -P timeout >/dev/null 2>&1 && ! type -P gtimeout >/dev/null 2>&1; then
+    echo "skip: fm-test-run.sh bounded-script INT check: no timeout or gtimeout on PATH, so the external timeout mechanism cannot run"
+    return 0
+  fi
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-int.XXXXXX")
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  cat >"$repo/tests/fm-self-int.test.sh" <<'SH'
+#!/usr/bin/env bash
+sh -c 'kill -INT $$'
+rc=$?
+[ "$rc" -eq 130 ] || { echo "not ok - a self-INT exited $rc, not 130"; exit 1; }
+echo "ok - a self-INT exited 130"
+SH
+  chmod +x "$repo/bin/fm-test-run.sh" "$repo/tests/fm-self-int.test.sh"
+  set +e
+  (cd "$repo" && env -u FM_TIMEOUT_MECHANISM_OVERRIDE FM_TEST_RUN_QUEUE=off \
+    bin/fm-test-run.sh --per-script-timeout-secs 60 tests/fm-self-int.test.sh) >"$tmp/out" 2>&1
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "a bounded script that ends itself by INT must exit 130 under the external timeout mechanism, run exit $rc: $(grep -e '^not ok' -e 'fm-test-run' "$tmp/out" | head -5)"
+  grep -q '^ok - a self-INT exited 130$' "$tmp/out" \
+    || fail "the bounded self-INT script did not report its 130: $(cat "$tmp/out")"
+  rm -rf "$tmp"
+  pass "fm-test-run.sh: a script bounded by the external timeout mechanism receives INT by default"
+}
+
 test_changed_selection_runs_under_the_suite_bound() {
   local tmp repo fake_bin real_git rc started elapsed duration
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-selection-bound.XXXXXX")
@@ -3128,6 +3163,7 @@ test_family_proofs_run_in_separate_concurrent_phases
 test_empty_selection_emits_summary
 test_docs_only_change_passes_with_one_line
 test_changed_selection_runs_under_the_suite_bound
+test_bounded_script_receives_int_by_default
 test_timing_markers_and_json
 test_aggregate_exit_behavior
 test_gate_skip_accounting
