@@ -124,7 +124,7 @@ test_help_and_usage() {
   new_case usage
   out=$(q --help); rc=$?
   expect_code 0 "$rc" "--help"
-  assert_contains "$out" "fm-test-queue.sh run [--label <text>] -- <command>" "help omitted the run usage"
+  assert_contains "$out" "fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command>" "help omitted the run usage"
   assert_contains "$out" "Exit status:" "help omitted the exit-status contract"
   for args in "" "bogus" "run" "run --" "run sleep 1" "status extra"; do
     # shellcheck disable=SC2086 # Word splitting builds the argument vector.
@@ -1566,6 +1566,46 @@ test_record_signals_and_leaves() {
   pass "fm-test-queue.sh: signals and queue errors are recorded with the status the caller received"
 }
 
+test_max_wait_leaves_an_unserved_ticket() {
+  local holder p rc out began
+  new_case max-wait
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  for bad in 0 -1 nope 1.5 ""; do
+    q run --max-wait-secs "$bad" -- touch "$CASE/bad-ran" >/dev/null 2>&1; rc=$?
+    expect_code 2 "$rc" "--max-wait-secs '$bad'"
+  done
+  q run -- true --max-wait-secs >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "--max-wait-secs after -- belongs to the command"
+  q run --max-wait-secs >/dev/null 2>&1; rc=$?
+  expect_code 2 "$rc" "--max-wait-secs with no value"
+  assert_absent "$CASE/bad-ran" "a malformed --max-wait-secs still ran its command"
+  [ ! -d "$FM_TEST_QUEUE_DIR/tickets" ] || [ -z "$(ls -A "$FM_TEST_QUEUE_DIR/tickets")" ] \
+    || fail "a malformed --max-wait-secs left a ticket behind"
+  # A served command is not bounded by the wait limit: it runs past it.
+  out=$(q run --max-wait-secs 1 -- sh -c 'sleep 2; echo served-past-the-wait-limit'); rc=$?
+  expect_code 0 "$rc" "a served run longer than --max-wait-secs"
+  assert_contains "$out" served-past-the-wait-limit "a served run was cut off by the wait limit"
+  start_held holder; holder=$HELD_PID
+  wait_until "holder served" status_has '^serving .*label=holder$'
+  began=$(date +%s)
+  qbg run --label starved --max-wait-secs 1 -- touch "$CASE/starved-ran" 2>"$CASE/starved.err" & p=$!
+  track_pids "$p"
+  wait "$p"; rc=$?
+  expect_code 125 "$rc" "a run that waited past --max-wait-secs"
+  [ $(( $(date +%s) - began )) -lt 10 ] || fail "the wait limit of 1s took more than 10s to act"
+  assert_absent "$CASE/starved-ran" "a run that waited past --max-wait-secs still ran its command"
+  grep -Fq "waited 1s (--max-wait-secs) without being served" "$CASE/starved.err" \
+    || fail "a run that left at --max-wait-secs did not say so: $(cat "$CASE/starved.err")"
+  status_has ' serving=1 waiting=0 ' || fail "the starved ticket stayed in the line after leaving"
+  assert_equals "-|125|slots|starved" \
+    "$(field "$(rows leave)" 4)|$(field "$(rows leave)" 6)|$(field "$(rows leave)" 7)|$(field "$(rows leave)" 9)" \
+    "a run that left at --max-wait-secs was not recorded as a leave"
+  release holder
+  wait "$holder"
+  line_is_empty || fail "the line is not empty after the holder left"
+  pass "fm-test-queue.sh: --max-wait-secs ends an unserved wait with 125 and never bounds a served command"
+}
+
 test_record_never_invents_a_status() {
   local p p2 rc out i
   new_case record-killed
@@ -1679,6 +1719,7 @@ test_private_metadata_and_failed_probe_warning
 test_terminal_execution_modes
 test_record_pairs_admit_with_done
 test_record_signals_and_leaves
+test_max_wait_leaves_an_unserved_ticket
 test_record_never_invents_a_status
 test_record_fields_cannot_break_rows
 test_lost_counter_leaves_a_visible_gap

@@ -70,14 +70,19 @@
 #                   script paths, which use the bounded automatic scheduler.
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
-#                   record it as exit 124 (0 disables, the default). The
-#                   --changed applies 1500s automatically, above the current
-#                   slowest CI hint with margin; exceeding it becomes a bounded
-#                   failure, not proof of a hang. --max-wall-ms is checked
-#                   after the run and so cannot catch a hang on its own.
-#                   With a bound set, external interruption cleanup is outside
-#                   this runner's guarantee; the configured bound remains
-#                   authoritative.
+#                   record it as exit 124 (0 disables, the default outside
+#                   --changed). --max-wall-ms is checked after the run and so
+#                   cannot catch a hang on its own. With a bound set, external
+#                   interruption cleanup is outside this runner's guarantee;
+#                   the configured bound remains authoritative.
+#   --suite-timeout-secs N
+#                   bound the whole run by wall clock: every script gets at
+#                   most the time left until N seconds after the runner
+#                   started, a script still running then is terminated and
+#                   recorded as exit 124, and a script not yet started is not
+#                   started and is recorded as exit 124 too (0 disables, the
+#                   default outside --changed). Counted from this runner's own
+#                   start, after any test-queue admission.
 #   --max-wall-ms N fail the run when its measured invocation wall clock exceeds
 #                   N milliseconds, including an empty selection. It is
 #                   evaluated after selection and suite execution and cannot
@@ -85,6 +90,15 @@
 #                   bounded by --per-script-timeout-secs. Pathological output
 #                   sinks that block finalization are explicitly out of scope.
 #   -h, --help      print this header
+#
+# --changed is always bounded: a --changed run given no
+# --per-script-timeout-secs (or 0) uses 300s per script, and one given no
+# --suite-timeout-secs (or 0) uses 900s for the whole run. With the default
+# per-script bound, a script whose measured hint exceeds 300s (the larger of its
+# entries in portable_parallel_weight_hints and portable_serial_weight_hints)
+# gets the suite bound as its own; an explicit --per-script-timeout-secs
+# applies to every script alike. Reaching either bound is a bounded failure,
+# not proof of a hang.
 #
 # Per-script machine-parseable markers (stdout):
 #   FM_TEST_BEGIN <iso8601> <script> family=<family> expected_gate_skip=<class>
@@ -137,10 +151,13 @@
 #
 # Exit status is non-zero if any selected script exits non-zero, a configured
 # --fail-on-gate-skip token appears, the measured duration exceeds
-# --max-wall-ms, timing-artifact finalization fails, or a concurrent worker
-# violates its isolation check. Other gate skips (first meaningful line
-# matching ^skip:) remain successful and are counted as skipped_gate; each one
-# is logged with its reason and recorded in the timing artifact.
+# --max-wall-ms, timing-artifact finalization fails, a concurrent worker
+# violates its isolation check, or the run executed no test. Other gate skips
+# (first meaningful line matching ^skip:) remain successful and are counted as
+# skipped_gate; each one is logged with its reason and recorded in the timing
+# artifact. A run executed no test when every selected script gate-skipped or
+# was not started under --suite-timeout-secs, or when the selection is empty:
+# a run that executed no test cannot pass, so it exits 1.
 #
 # expected_gate_skip classes name why a family is allowed to skip: herdr (the
 # pinned real-Herdr lane), optional-binary (a backend whose binary is optional),
@@ -269,17 +286,19 @@ JOBS_MAX=8
 SLOT_JOBS_MAX=2
 MAX_WALL_MS=
 PER_SCRIPT_TIMEOUT_SECS=0
-# Bound applied automatically on the automatic --changed path, derived from
-# measured healthy runtimes with margin rather than picked: the slowest measured
-# script is tests/fm-watch-triage.test.sh at about 593s under CI load (the hint
-# table below records that loaded figure). 1500s keeps every measured script
-# under the bound with roughly 2.5x headroom over the slowest loaded measurement,
-# and it stays under the 30-minute normal CI tier so a wedged script fails here,
-# with its output, before the job cap
-# cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
-# bounded failure instead of an unbounded suite, which is the shape that
-# silently outruns a caller's invocation budget.
-CHANGED_DEFAULT_TIMEOUT_SECS=1500
+SUITE_TIMEOUT_SECS=0
+# The bounds --changed applies when its caller gives none (header "--changed is
+# always bounded"). Without them a wedged selection waited on one script after
+# another, each under its own long bound, for hours. They are guards, not speed
+# controls: a HUNG script becomes a bounded failure, and the whole selection
+# ends within the suite bound plus a few seconds of termination grace. A script
+# whose measured hint exceeds the per-script default gets the suite bound as
+# its own instead, so a measured long suite is not failed for its usual length.
+CHANGED_DEFAULT_TIMEOUT_SECS=300
+CHANGED_DEFAULT_SUITE_TIMEOUT_SECS=900
+# 1 when --changed applied its default per-script bound, which is when the
+# measured-long exception applies.
+CHANGED_MEASURED_EXCEPTION=0
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
@@ -2647,6 +2666,15 @@ while [ "$#" -gt 0 ]; do
       PER_SCRIPT_TIMEOUT_SECS=${1#--per-script-timeout-secs=}
       shift
       ;;
+    --suite-timeout-secs)
+      [ "$#" -gt 1 ] || die "--suite-timeout-secs requires a whole number of seconds"
+      SUITE_TIMEOUT_SECS=$2
+      shift 2
+      ;;
+    --suite-timeout-secs=*)
+      SUITE_TIMEOUT_SECS=${1#--suite-timeout-secs=}
+      shift
+      ;;
     --list)
       LIST_ONLY=1
       shift
@@ -2780,6 +2808,9 @@ fi
 case "$PER_SCRIPT_TIMEOUT_SECS" in
   ''|*[!0-9]*) die "--per-script-timeout-secs requires a whole number of seconds (0 disables)" ;;
 esac
+case "$SUITE_TIMEOUT_SECS" in
+  ''|*[!0-9]*) die "--suite-timeout-secs requires a whole number of seconds (0 disables)" ;;
+esac
 
 case "${FM_TEST_RUN_QUEUE:-auto}" in
   auto) if [ "${GITHUB_ACTIONS:-}" = true ]; then QUEUE_ADMISSION=0; else QUEUE_ADMISSION=1; fi ;;
@@ -2859,18 +2890,19 @@ if [ "$LIST_ONLY" -eq 1 ] || [ "$LIST_SCHEDULED" -eq 1 ]; then
   exit 0
 fi
 
-# An empty selection is a clean result, not a no-op that falls through. Exiting
-# here also keeps every array expansion below off the empty-array path: under
-# `set -u`, bash 3.2 (the stock macOS shell) treats "${arr[@]}" on an empty
-# array as an unbound-variable error, while bash 4.4+ makes it a harmless no-op.
-# A contributor on stock macOS who changes only documentation must still get
-# total=0 and exit 0 rather than a crash.
+# An empty selection reports its summary here rather than falling through.
+# Exiting here also keeps every array expansion below off the empty-array path:
+# under `set -u`, bash 3.2 (the stock macOS shell) treats "${arr[@]}" on an
+# empty array as an unbound-variable error, while bash 4.4+ makes it a harmless
+# no-op. A contributor on stock macOS who changes only documentation still gets
+# total=0 and the summary rather than a crash, and exit 1, because a run that
+# executed no test cannot pass (header "Exit status").
 if [ "${#SCRIPTS[@]}" -eq 0 ]; then
-  log "nothing to run"
+  log "nothing to run: the selection is empty, and a run that executed no test cannot pass"
   empty_finished_ms=$(now_ms)
   empty_duration=$((empty_finished_ms - RUN_STARTED_MS))
   [ "$empty_duration" -ge 0 ] || empty_duration=0
-  empty_rc=0
+  empty_rc=1
   printf 'FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=%s\n' "$empty_duration"
   # The budget covers the whole invocation, so a selection phase that outran it
   # still fails - reporting zero work is not the same as reporting no time.
@@ -2878,7 +2910,6 @@ if [ "${#SCRIPTS[@]}" -eq 0 ]; then
     printf 'FM_TEST_BUDGET max_wall_ms=%s duration_ms=%s\n' "$MAX_WALL_MS" "$empty_duration"
     if [ "$empty_duration" -gt "$MAX_WALL_MS" ]; then
       log "wall-clock budget exceeded: ${empty_duration}ms > ${MAX_WALL_MS}ms for $SELECTION_DESC"
-      empty_rc=1
     fi
   fi
   if [ -n "$JSON_PATH" ]; then
@@ -2910,11 +2941,17 @@ done
 # The curated selections stay untouched: --lane composes CI shards whose serial
 # lane must stay strictly serial, --family is what the required Herdr lane runs,
 # and --all is a deliberate complete regression.
+# --changed is always bounded (header "--changed is always bounded"), whatever
+# its --jobs.
+if [ "$MODE" = changed ]; then
+  if [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
+    PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
+    CHANGED_MEASURED_EXCEPTION=1
+  fi
+  [ "$SUITE_TIMEOUT_SECS" -gt 0 ] || SUITE_TIMEOUT_SECS=$CHANGED_DEFAULT_SUITE_TIMEOUT_SECS
+fi
 AUTO_CONCURRENCY=0
 if { [ "$MODE" = changed ] || [ "$MODE" = scripts ]; } && [ "$JOBS_EXPLICIT" -eq 0 ]; then
-  if [ "$MODE" = changed ] && [ "${#SCRIPTS[@]}" -gt 0 ] && [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
-    PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
-  fi
   auto_admissible=0
   for s in "${SCRIPTS[@]}"; do
     script_allows_concurrency "$s" && auto_admissible=$((auto_admissible + 1))
@@ -3025,7 +3062,7 @@ if [ "$JOBS" -gt 1 ]; then
   rm -f "$SCHEDULE_TMP"
 fi
 
-if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
+if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] || [ "$SUITE_TIMEOUT_SECS" -gt 0 ]; then
   [ -r "$ROOT/bin/fm-timeout-lib.sh" ] || die "per-script timeout helper not found: bin/fm-timeout-lib.sh"
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$ROOT/bin/fm-timeout-lib.sh"
@@ -3062,6 +3099,7 @@ RUN_ID="fm-test-run-${RUN_STARTED_MS}-$$"
 TOTAL=0
 FAILED=0
 SKIPPED_GATE=0
+NOT_STARTED=0
 AGG_RC=0
 
 # Family accumulators as TSV lines updated in-memory via temp files.
@@ -3245,15 +3283,66 @@ run_script_group() {  # <id> <command...>
   return "$rc"
 }
 
+# Print a script's measured hint in ms: the larger of its entries in the two
+# hint tables, or nothing when neither table measures it.
+measured_hint_ms() {  # <script>
+  { portable_parallel_weight_hints; portable_serial_weight_hints; } \
+    | awk -v want="$1" '$1 == want && $2 + 0 > max { max = $2 + 0 } END { if (max > 0) print max }'
+}
+
+# Set SCRIPT_BOUND (seconds, 0 for none) and SCRIPT_BOUND_KIND (per-script or
+# suite) for a script about to start, from the per-script bound, the measured
+# exception, and the time left under --suite-timeout-secs. Return 1, setting
+# nothing, when the suite bound has already been reached, so the script must
+# not start.
+SCRIPT_BOUND=0
+SCRIPT_BOUND_KIND=per-script
+script_bound() {  # <script>
+  local bound=$PER_SCRIPT_TIMEOUT_SECS kind=per-script hint left
+  if [ "$CHANGED_MEASURED_EXCEPTION" -eq 1 ] && [ "$SUITE_TIMEOUT_SECS" -gt 0 ]; then
+    hint=$(measured_hint_ms "$1")
+    if [ -n "$hint" ] && [ "$hint" -gt $((PER_SCRIPT_TIMEOUT_SECS * 1000)) ]; then
+      bound=$SUITE_TIMEOUT_SECS
+    fi
+  fi
+  if [ "$SUITE_TIMEOUT_SECS" -gt 0 ]; then
+    left=$(( (SUITE_TIMEOUT_SECS * 1000 - ($(now_ms) - RUN_STARTED_MS)) / 1000 ))
+    [ "$left" -ge 1 ] || return 1
+    if [ "$bound" -eq 0 ] || [ "$left" -lt "$bound" ]; then
+      bound=$left
+      kind=suite
+    fi
+  fi
+  SCRIPT_BOUND=$bound
+  SCRIPT_BOUND_KIND=$kind
+}
+
+# Record a script the suite bound kept from starting: markers, a not ok line,
+# and an exit-124 result that counts as failed and never as executed.
+record_not_started() {  # <script>
+  local script=$1 base family expected out
+  base=$(basename "$script")
+  family=$(family_for_basename "$base")
+  expected=$(expected_gate_skip_for_family "$family")
+  NOT_STARTED=$((NOT_STARTED + 1))
+  out="$RUN_TMP/not-started.$NOT_STARTED"
+  printf 'FM_TEST_BEGIN %s %s family=%s expected_gate_skip=%s\n' \
+    "$(now_iso)" "$script" "$family" "$expected"
+  printf 'not ok - %s was not started: the suite bound of %ss was reached\n' \
+    "$script" "$SUITE_TIMEOUT_SECS" | tee "$out"
+  record_script_result "$script" 124 0 "$out" "$(now_iso)"
+}
+
 # Run <script>, capturing output to <out>. <stream> 1 also echoes it live.
-# <id> only has to be unique within this run. When PER_SCRIPT_TIMEOUT_SECS is
-# positive, a script that outruns it is terminated and reported as exit 124: a
-# hung script must become a bounded failure rather than an unbounded suite,
-# because an unbounded suite is what silently outruns its caller's budget.
+# <id> only has to be unique within this run. When <bound> is positive, a
+# script that outruns it is terminated and reported as exit 124: a hung script
+# must become a bounded failure rather than an unbounded suite, because an
+# unbounded suite is what silently outruns its caller's budget. <kind> names
+# which bound it was (per-script or suite) for the not ok line.
 # Without a bound the script still runs in a process group of its own
 # (run_script_group), so no script shares the runner's group in either mode.
-run_script_bounded() {  # <script> <out> <stream> <id>
-  local script=$1 out=$2 stream=$3 id=$4
+run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
+  local script=$1 out=$2 stream=$3 id=$4 bound=$5 kind=$6
   # Declaring the variables local first keeps the helper's export scoped to this
   # call and its child script, so the runner's own environment is left as the
   # caller had it.
@@ -3263,10 +3352,10 @@ run_script_bounded() {  # <script> <out> <stream> <id>
   local rc stream_pipe tee_pid
   set +e
   if [ "$stream" -eq 1 ]; then
-    if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
+    if [ "$bound" -gt 0 ]; then
       # Expansion is intentionally deferred to the child bash passed to -c.
       # shellcheck disable=SC2016
-      fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash -c \
+      fm_run_timed "$bound" bash -c \
         'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$out"
       rc=$?
     elif [ "$SCRIPT_GROUPS" -eq 1 ]; then
@@ -3289,8 +3378,8 @@ run_script_bounded() {  # <script> <out> <stream> <id>
       bash "$script" 2>&1 | tee "$out"
       rc=${PIPESTATUS[0]}
     fi
-  elif [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-    fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash "$script" >"$out" 2>&1
+  elif [ "$bound" -gt 0 ]; then
+    fm_run_timed "$bound" bash "$script" >"$out" 2>&1
     rc=$?
   elif [ "$SCRIPT_GROUPS" -eq 1 ]; then
     run_script_group "$id" bash "$script" >"$out" 2>&1
@@ -3299,9 +3388,14 @@ run_script_bounded() {  # <script> <out> <stream> <id>
     bash "$script" >"$out" 2>&1
     rc=$?
   fi
-  if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] && [ "$rc" -eq 124 ]; then
-    printf 'not ok - %s exceeded the per-script bound of %ss and was terminated\n' \
-      "$script" "$PER_SCRIPT_TIMEOUT_SECS" >>"$out"
+  if [ "$bound" -gt 0 ] && [ "$rc" -eq 124 ]; then
+    if [ "$kind" = suite ]; then
+      printf 'not ok - %s reached the suite bound of %ss and was terminated\n' \
+        "$script" "$SUITE_TIMEOUT_SECS" >>"$out"
+    else
+      printf 'not ok - %s exceeded the per-script bound of %ss and was terminated\n' \
+        "$script" "$bound" >>"$out"
+    fi
     [ "$stream" -eq 1 ] && tail -1 "$out"
   fi
   return "$rc"
@@ -3310,6 +3404,10 @@ run_script_bounded() {  # <script> <out> <stream> <id>
 run_one_serial() {
   local script=$1
   local base family expected out begin_iso begin_ms end_ms end_iso duration rc
+  if ! script_bound "$script"; then
+    record_not_started "$script"
+    return 0
+  fi
   base=$(basename "$script")
   family=$(family_for_basename "$base")
   expected=$(expected_gate_skip_for_family "$family")
@@ -3322,7 +3420,7 @@ run_one_serial() {
 
   set +e
   # Stream live output while retaining a copy for gate-skip detection.
-  run_script_bounded "$script" "$out" 1 "s$TOTAL"
+  run_script_bounded "$script" "$out" 1 "s$TOTAL" "$SCRIPT_BOUND" "$SCRIPT_BOUND_KIND"
   rc=$?
   set -e
   : "${rc:=1}"
@@ -3426,6 +3524,10 @@ else
     while [ "$active_workers" -ge "$JOBS" ]; do
       wait_one_completed_job_worker
     done
+    if ! script_bound "$script"; then
+      record_not_started "$script"
+      continue
+    fi
     worker_n=$((worker_n + 1))
     work="$RUN_TMP/w$worker_n"
     mkdir -p "$work/tmp"
@@ -3445,7 +3547,7 @@ else
       cd "$ROOT" || exit 1
       begin_ms=$(now_ms)
       set +e
-      run_script_bounded "$script" "$work/output" 0 "w$worker_n"
+      run_script_bounded "$script" "$work/output" 0 "w$worker_n" "$SCRIPT_BOUND" "$SCRIPT_BOUND_KIND"
       rc=$?
       set -e
       end_ms=$(now_ms)
@@ -3481,6 +3583,15 @@ fi
 
 printf 'FM_TEST_SUMMARY total=%s failed=%s skipped_gate=%s duration_ms=%s\n' \
   "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$RUN_DURATION"
+
+if [ "$NOT_STARTED" -gt 0 ]; then
+  log "suite bound of ${SUITE_TIMEOUT_SECS}s reached: $NOT_STARTED script(s) not started for $SELECTION_DESC"
+fi
+# A run that executed no test cannot pass (header "Exit status").
+if [ $((TOTAL - SKIPPED_GATE - NOT_STARTED)) -le 0 ]; then
+  log "executed no test: $TOTAL selected, $SKIPPED_GATE gate-skipped, $NOT_STARTED not started; a run that executed no test cannot pass"
+  AGG_RC=1
+fi
 
 if [ -s "$FAMILIES_TSV" ]; then
   # Stable family summary order by name.

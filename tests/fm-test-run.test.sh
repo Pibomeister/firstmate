@@ -625,7 +625,7 @@ PY
   cp "$ROOT/tests/git-config-helpers.sh" "$timeout_repo/tests/"
   cat >"$timeout_repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
-  [ "$1" -eq 1500 ] || return 99
+  [ "$1" -eq 300 ] || return 99
   return 124
 }
 SH
@@ -827,8 +827,13 @@ test_empty_selection_emits_summary() {
   repo="$tmp/repo"
   init_changed_fixture_repo "$repo"
   printf 'documentation only\n' >"$repo/README.md"
-  out=$(cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --json "$tmp/artifacts/timing.json" 2>"$tmp/err") \
-    || fail "empty valid changed selection must pass"
+  set +e
+  out=$(cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --json "$tmp/artifacts/timing.json" 2>"$tmp/err")
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "an empty changed selection executed no test and must exit 1, got $rc"
+  grep -q 'executed no test cannot pass' "$tmp/err" \
+    || fail "an empty selection must say it executed no test: $(cat "$tmp/err")"
   printf '%s\n' "$out" | grep -Eq \
     '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' \
     || fail "empty selection summary is missing or malformed: $out"
@@ -880,7 +885,7 @@ SH
   set -e
   [ "$rc" -eq 2 ] || fail "malformed timeout on an empty selection must be refused, got $rc"
   rm -rf "$tmp"
-  pass "empty changed selection emits deterministic text and JSON summaries"
+  pass "empty changed selection emits deterministic text and JSON summaries and cannot pass"
 }
 
 test_timing_markers_and_json() {
@@ -963,9 +968,10 @@ SH
 }
 
 test_gate_skip_accounting() {
-  local tmp skip_f out json
+  local tmp skip_f ran_f out json rc
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-skip.XXXXXX")
   skip_f="$tmp/skip.test.sh"
+  ran_f="$tmp/ran.test.sh"
   out="$tmp/out.txt"
   json="$tmp/timing.json"
   cat >"$skip_f" <<'SH'
@@ -973,22 +979,38 @@ test_gate_skip_accounting() {
 echo "skip: herdr not found"
 exit 0
 SH
-  chmod +x "$skip_f"
-  "$RUNNER" --json "$json" "$skip_f" >"$out" 2>"$tmp/err.txt" \
-    || fail "gate-skip fixture must exit 0 from the runner"
-  grep -Eq '^FM_TEST_END .+ exit=0 duration_ms=[0-9]+ gate_skip=true$' "$out" \
+  cat >"$ran_f" <<'SH'
+#!/usr/bin/env bash
+echo "ok - ran beside a gate skip"
+SH
+  chmod +x "$skip_f" "$ran_f"
+  "$RUNNER" --json "$json" "$skip_f" "$ran_f" >"$out" 2>"$tmp/err.txt" \
+    || fail "a gate skip beside an executed script must exit 0 from the runner: $(cat "$tmp/err.txt")"
+  grep -Eq "^FM_TEST_END .+ $skip_f exit=0 duration_ms=[0-9]+ gate_skip=true\$" "$out" \
     || fail "END must mark gate_skip=true: $(grep '^FM_TEST_END' "$out")"
-  grep -q 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=1' "$out" \
+  grep -q 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=1' "$out" \
     || fail "summary must count skipped_gate=1: $(grep FM_TEST_SUMMARY "$out")"
   python3 -c '
 import json, sys
 doc = json.load(open(sys.argv[1]))
-assert doc["scripts"][0]["gate_skip"] is True
+skip = [r for r in doc["scripts"] if r["path"] == sys.argv[2]]
+assert skip and skip[0]["gate_skip"] is True, doc["scripts"]
 assert doc["summary"]["skipped_gate"] == 1
 assert doc["summary"]["failed"] == 0
-' "$json" || { rm -rf "$tmp"; fail "JSON gate_skip accounting is wrong"; }
+' "$json" "$skip_f" || { rm -rf "$tmp"; fail "JSON gate_skip accounting is wrong"; }
+  # A run whose every script gate-skipped executed no test, so it cannot pass,
+  # while the skip itself is still accounted as a skip rather than a failure.
+  set +e
+  "$RUNNER" --json "$json" "$skip_f" >"$out" 2>"$tmp/err.txt"
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "a run that only gate-skipped must exit 1, got $rc"
+  grep -q 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=1' "$out" \
+    || fail "an all-skip run must still count the skip: $(grep FM_TEST_SUMMARY "$out")"
+  grep -q 'executed no test' "$tmp/err.txt" \
+    || fail "an all-skip run must say it executed no test: $(cat "$tmp/err.txt")"
   rm -rf "$tmp"
-  pass "gate-skip accounting is honest and non-failing"
+  pass "gate-skip accounting is honest, and a run of only gate skips cannot pass"
 }
 
 test_gate_skip_reason_is_recorded() {
@@ -1002,18 +1024,19 @@ test_gate_skip_reason_is_recorded() {
 echo "skip: live: fmnosuchharness absent"
 exit 0
 SH
-  chmod +x "$skip_f"
-  "$RUNNER" --json "$json" "$skip_f" >"$out" 2>"$tmp/err.txt" \
-    || fail "a capability skip must still exit 0 from the runner"
+  printf '#!/usr/bin/env bash\necho "ok - ran"\n' >"$tmp/ran.test.sh"
+  chmod +x "$skip_f" "$tmp/ran.test.sh"
+  "$RUNNER" --json "$json" "$skip_f" "$tmp/ran.test.sh" >"$out" 2>"$tmp/err.txt" \
+    || fail "a capability skip beside an executed script must still exit 0 from the runner"
   grep -q 'live: fmnosuchharness absent' "$tmp/err.txt" \
     || fail "the runner log must name what this host could not exercise: $(cat "$tmp/err.txt")"
   python3 -c '
 import json, sys
 doc = json.load(open(sys.argv[1]))
-record = doc["scripts"][0]
+record = [r for r in doc["scripts"] if r["path"] == sys.argv[2]][0]
 assert record["gate_skip"] is True, record
 assert record["gate_skip_reason"] == "live: fmnosuchharness absent", record
-' "$json" || { rm -rf "$tmp"; fail "the timing artifact must carry the skip reason"; }
+' "$json" "$skip_f" || { rm -rf "$tmp"; fail "the timing artifact must carry the skip reason"; }
   rm -rf "$tmp"
   pass "a gate skip records why it skipped"
 }
@@ -1048,15 +1071,17 @@ test_live_guards_expect_a_capability_skip_class() {
   out="$tmp/out.txt"
   # FM_LIVE=0 makes every live guard refuse without touching a harness, so this
   # exercises the real family through the real runner in bounded time.
+  printf '#!/usr/bin/env bash\necho "ok - ran"\n' >"$tmp/ran.test.sh"
+  chmod +x "$tmp/ran.test.sh"
   FM_LIVE=0 "$RUNNER" --json "$tmp/timing.json" \
-    tests/fm-composer-matrix-live-e2e.test.sh >"$out" 2>"$tmp/err.txt" \
+    tests/fm-composer-matrix-live-e2e.test.sh "$tmp/ran.test.sh" >"$out" 2>"$tmp/err.txt" \
     || fail "a disabled live guard must not fail the runner: $(cat "$tmp/err.txt")"
   grep -q 'expected_gate_skip=live-capability' "$out" \
     || fail "the live-harness family must expect a capability skip: $(grep FM_TEST_BEGIN "$out")"
   python3 -c '
 import json, sys
 doc = json.load(open(sys.argv[1]))
-record = doc["scripts"][0]
+record = [r for r in doc["scripts"] if r["path"] == "tests/fm-composer-matrix-live-e2e.test.sh"][0]
 assert record["expected_gate_skip"] == "live-capability", record
 assert record["gate_skip"] is True, record
 assert record["gate_skip_reason"].startswith("live: "), record
@@ -2170,41 +2195,138 @@ SH
 # automatic --changed bound must leave a slow but healthy watcher-wake-lock
 # script room while still bounding a genuinely hung one
 # (upstream issue #3869). The stub records the bound the runner hands it.
-test_changed_bound_gives_slow_watcher_suites_headroom() {
-  local tmp repo script bound rc
-  tmp=$(mktemp -d)
-  repo="$tmp/repo"
-  script=tests/fm-watch-triage.test.sh
+# Build a git fixture repo holding the runner, a recording fm_run_timed stand-in,
+# and the given test scripts, commit it, then touch each script so --changed
+# selects them. The stand-in appends "<bound> <args...>" to $BOUND_LOG and runs
+# the command, so a case reads which bound each script received.
+changed_bound_fixture() {  # <repo> <script>...
+  local repo=$1 script
+  shift
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   cat >"$repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
-  printf '%s\n' "$1" >bound-secs
+  printf '%s\n' "$*" >>"$BOUND_LOG"
   shift
   "$@"
 }
 SH
-  cat >"$repo/$script" <<'SH'
-#!/usr/bin/env bash
-echo "ok - healthy but slow watcher suite"
-SH
-  chmod +x "$repo/bin/fm-test-run.sh" "$repo/$script"
+  for script in "$@"; do
+    printf '#!/usr/bin/env bash\necho "ok - %s"\n' "$script" >"$repo/$script"
+    chmod +x "$repo/$script"
+  done
+  chmod +x "$repo/bin/fm-test-run.sh"
   git -C "$repo" init -q
   git -C "$repo" add .
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm baseline
-  printf '\n' >>"$repo/$script"
+  for script in "$@"; do
+    printf '\n' >>"$repo/$script"
+  done
+}
+
+# Print the bound the recording stand-in received for <script>.
+recorded_bound() {  # <log> <script>
+  awk -v want="$2" '{ for (i = 2; i <= NF; i++) if ($i == want) { print $1; exit } }' "$1"
+}
+
+test_changed_bounds_and_measured_exception() {
+  local tmp repo short long jobs bound rc
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed-bounds.XXXXXX")
+  repo="$tmp/repo"
+  # fm-calm-pi-extension is measured well under 300s; fm-watch-triage is
+  # measured above 300s, so only it takes the measured exception.
+  short=tests/fm-calm-pi-extension.test.sh
+  long=tests/fm-watch-triage.test.sh
+  changed_bound_fixture "$repo" "$short" "$long"
+  for jobs in auto 1; do
+    : >"$tmp/bounds"
+    set +e
+    if [ "$jobs" = auto ]; then
+      (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD) >"$tmp/out" 2>"$tmp/err"
+    else
+      (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD --jobs 1) >"$tmp/out" 2>"$tmp/err"
+    fi
+    rc=$?
+    set -e
+    [ "$rc" -eq 0 ] || fail "a healthy changed run (jobs=$jobs) must pass, got $rc: $(cat "$tmp/out" "$tmp/err")"
+    bound=$(recorded_bound "$tmp/bounds" "$short")
+    [ "$bound" = 300 ] \
+      || fail "a --changed script measured under 300s must get the 300s default (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
+    bound=$(recorded_bound "$tmp/bounds" "$long")
+    [ -n "$bound" ] && [ "$bound" -gt 300 ] && [ "$bound" -le 900 ] \
+      || fail "a --changed script measured over 300s must get the 900s suite bound as its own (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
+  done
+  # An explicit per-script bound applies to every script alike.
+  : >"$tmp/bounds"
+  (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD --per-script-timeout-secs 7) \
+    >"$tmp/out" 2>"$tmp/err" || fail "an explicit per-script bound run failed: $(cat "$tmp/err")"
+  [ "$(recorded_bound "$tmp/bounds" "$short")|$(recorded_bound "$tmp/bounds" "$long")" = "7|7" ] \
+    || fail "an explicit --per-script-timeout-secs must bound every script alike: $(cat "$tmp/bounds")"
+  # A suite bound below a script's own bound gives it only the time left.
+  : >"$tmp/bounds"
+  (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 60) \
+    >"$tmp/out" 2>"$tmp/err" || fail "an explicit suite bound run failed: $(cat "$tmp/err")"
+  bound=$(recorded_bound "$tmp/bounds" "$short")
+  [ -n "$bound" ] && [ "$bound" -le 60 ] && [ "$bound" -ge 1 ] \
+    || fail "a script must get no more than the suite time left, got '${bound}': $(cat "$tmp/bounds")"
   set +e
-  (cd "$repo" && bin/fm-test-run.sh --changed --base HEAD) >"$tmp/out" 2>"$tmp/err"
+  (cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs nope) >"$tmp/out" 2>"$tmp/err"
   rc=$?
   set -e
-  [ "$rc" -eq 0 ] || fail "healthy changed watcher script must pass, got $rc: $(cat "$tmp/out" "$tmp/err")"
-  [ -s "$repo/bound-secs" ] || fail "changed watcher script did not run under the automatic bound: $(cat "$tmp/out")"
-  bound=$(cat "$repo/bound-secs")
-  [ "$bound" -ge 1500 ] \
-    || fail "automatic --changed bound for $script must be at least 1500s, got ${bound}s"
+  [ "$rc" -eq 2 ] || fail "--suite-timeout-secs with a non-number must be refused, got $rc"
   rm -rf "$tmp"
-  pass "the automatic --changed bound gives the slow watcher suite at least 1500s"
+  pass "--changed bounds every script at 300s, a measured long script at the 900s suite bound, and never beyond the time left"
+}
+
+test_suite_bound_interrupts_a_hang_and_starts_nothing_after() {
+  local tmp repo runner first second rc began ended
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-suite-bound.XXXXXX")
+  repo="$tmp/repo"
+  runner="$repo/bin/fm-test-run.sh"
+  first=tests/fm-suite-bound-first.test.sh
+  second=tests/fm-suite-bound-second.test.sh
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$runner"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
+  # Each fixture records that it started, then hangs well past the suite bound.
+  for script in "$first" "$second"; do
+    cat >"$repo/$script" <<'SH'
+#!/usr/bin/env bash
+echo "$0" >>"$STARTED_LOG"
+echo "ok - suite bound fixture started"
+sleep 600
+SH
+    chmod +x "$repo/$script"
+  done
+  chmod +x "$runner"
+  began=$(date +%s)
+  set +e
+  STARTED_LOG="$tmp/started" "$runner" --jobs 1 --suite-timeout-secs 5 "$first" "$second" \
+    >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  ended=$(date +%s)
+  [ "$rc" -eq 1 ] || fail "a run stopped by its suite bound must exit 1, got $rc: $(cat "$tmp/out")"
+  [ "$((ended - began))" -lt 60 ] \
+    || fail "the suite bound did not stop a 600s hang (took $((ended - began))s)"
+  [ "$(wc -l <"$tmp/started" | tr -d ' ')" = 1 ] \
+    || fail "exactly one fixture must start before the suite bound: $(cat "$tmp/started")"
+  grep -Fq "$first reached the suite bound of 5s and was terminated" "$tmp/out" \
+    || fail "the interrupted script was not named: $(cat "$tmp/out")"
+  grep -Fq "$second was not started: the suite bound of 5s was reached" "$tmp/out" \
+    || fail "the script kept from starting was not named: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $first exit=124 " "$tmp/out" \
+    || fail "the interrupted script must be recorded as exit 124: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $second exit=124 " "$tmp/out" \
+    || fail "the script kept from starting must be recorded as exit 124: $(cat "$tmp/out")"
+  grep -Fq 'FM_TEST_SUMMARY total=2 failed=2 skipped_gate=0' "$tmp/out" \
+    || fail "the bounded run did not report a complete summary: $(cat "$tmp/out")"
+  grep -Fq 'suite bound of 5s reached: 1 script(s) not started' "$tmp/err" \
+    || fail "the runner did not report the scripts the suite bound kept from starting: $(cat "$tmp/err")"
+  rm -rf "$tmp"
+  pass "--suite-timeout-secs interrupts a hung script and starts nothing after the bound"
 }
 
 test_max_wall_ms_is_a_result_not_advice() {
@@ -2390,11 +2512,14 @@ SH
   grep -q 'FM_TEST_SUMMARY total=1 failed=1' "$tmp/out5" \
     || { rm -rf "$tmp"; fail "parallel stderr hard-fail summary wrong: $(grep FM_TEST_SUMMARY "$tmp/out5")"; }
 
-  "$runner" --jobs 2 "$d" >"$tmp/out6" 2>"$tmp/err6" \
+  # A run of only gate skips executed no test and cannot pass, so the skip runs
+  # beside a proven script that executes.
+  printf '#!/usr/bin/env bash\necho "ok - executed beside the gate skip"\n' >"$repo/$b"
+  "$runner" --jobs 2 "$d" "$b" >"$tmp/out6" 2>"$tmp/err6" \
     || { rm -rf "$tmp"; fail "ordinary parallel stderr gate skip must remain successful"; }
-  grep -Eq '^FM_TEST_END .+ exit=0 duration_ms=[0-9]+ gate_skip=true$' "$tmp/out6" \
+  grep -Eq "^FM_TEST_END .+ $d exit=0 duration_ms=[0-9]+ gate_skip=true\$" "$tmp/out6" \
     || { rm -rf "$tmp"; fail "parallel stderr gate skip was not recorded"; }
-  grep -q 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=1' "$tmp/out6" \
+  grep -q 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=1' "$tmp/out6" \
     || { rm -rf "$tmp"; fail "parallel stderr skip summary wrong: $(grep FM_TEST_SUMMARY "$tmp/out6")"; }
 
   rm -rf "$tmp"
@@ -2505,8 +2630,12 @@ test_real_repo_coverage_guard_and_live_e2e_family() {
     assert_contains "$listed" "$s" "family live-harness-optin must include $s"
   done
 
+  # The disabled guard runs beside a script that executes, because a run of only
+  # gate skips executed no test and cannot pass.
+  printf '#!/usr/bin/env bash\necho "ok - ran"\n' >"$tmp/ran.test.sh"
+  chmod +x "$tmp/ran.test.sh"
   FM_LIVE=0 FM_STOP_POLICY_LIVE_E2E=0 "$RUNNER" --json "$tmp/timing.json" \
-    tests/fm-stop-policy-live-e2e.test.sh >"$tmp/out.txt" 2>"$tmp/err.txt" \
+    tests/fm-stop-policy-live-e2e.test.sh "$tmp/ran.test.sh" >"$tmp/out.txt" 2>"$tmp/err.txt" \
     || { local err; err=$(cat "$tmp/err.txt"); rm -rf "$tmp"; fail "disabled stop-policy live guard must exit 0: $err"; }
   grep -q 'family=live-harness-optin' "$tmp/out.txt" \
     || { local out_txt; out_txt=$(cat "$tmp/out.txt"); rm -rf "$tmp"; fail "stop-policy live guard must report family=live-harness-optin: $out_txt"; }
@@ -2922,7 +3051,8 @@ case "$(uname -s)" in
     test_a_killed_runner_does_not_orphan_its_script
     ;;
 esac
-test_changed_bound_gives_slow_watcher_suites_headroom
+test_changed_bounds_and_measured_exception
+test_suite_bound_interrupts_a_hang_and_starts_nothing_after
 test_max_wall_ms_is_a_result_not_advice
 test_jobs_parallel_scheduler_and_failure_propagation
 test_herdr_ci_family_run_has_a_step_timeout
