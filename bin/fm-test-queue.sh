@@ -31,8 +31,9 @@
 # --label names the run in status output; it defaults to the command line.
 # --max-wait-secs bounds the wait for admission (default 1200, 20 minutes; a
 # positive whole number of seconds). A ticket still unserved once that much
-# time has passed since it was taken leaves the line without running its
-# command, says so on stderr, and run exits 125, so a stalled line fails
+# time has passed since it was taken leaves the line, within a second after
+# the limit and never before it, without running its command, says so on
+# stderr, and run exits 125, so a stalled line fails
 # loudly instead of holding its caller indefinitely. The bound covers only the
 # wait: a served command runs for as long as it runs. A nested run is never
 # bounded by it, because it never waits.
@@ -857,6 +858,14 @@ command_exec() {
   exec "$@"
 }
 
+# Leave the line from the admission loop, lock held, once the wait limit has
+# passed: the command never runs and run exits 125.
+leave_unserved() {  # <ticket number> <max wait>
+  lock_release
+  echo "fm-test-queue: ticket $1 waited ${2}s (--max-wait-secs) without being served (position $POSITION: ${WAIT_REASON:-a slot had just freed}); leaving the line without running the command" >&2
+  finish 125
+}
+
 cmd_run() {
   local label="" n last="" remote_retry=0 now max_wait=1200 wait_started
   while [ $# -gt 0 ]; do
@@ -900,6 +909,9 @@ cmd_run() {
   take_ticket "$label"
   n=$MY_NUMBER
   # The wait is timed with the shell's own clock: a failed fork cannot empty it.
+  # SECONDS counts whole seconds, so a difference of max_wait can come from
+  # well under max_wait seconds across a second boundary; only a larger one
+  # proves the limit has passed.
   wait_started=$SECONDS
 
   while :; do
@@ -908,10 +920,8 @@ cmd_run() {
     [ -f "$MY_TICKET" ] || { lock_release; die "ticket $n vanished from $TICKETS"; }
     admission_check
     # An expired wait leaves before any admission, even when a slot just freed.
-    if [ $(( SECONDS - wait_started )) -ge "$max_wait" ]; then
-      lock_release
-      echo "fm-test-queue: ticket $n waited ${max_wait}s (--max-wait-secs) without being served (position $POSITION: ${WAIT_REASON:-a slot had just freed}); leaving the line without running the command" >&2
-      finish 125
+    if [ $(( SECONDS - wait_started )) -gt "$max_wait" ]; then
+      leave_unserved "$n" "$max_wait"
     fi
     now=$(date +%s)
     if [ "$WANT_REMOTE" = 1 ] && [ "$now" -ge "$remote_retry" ]; then
@@ -925,6 +935,11 @@ cmd_run() {
     if [ -z "$WAIT_REASON" ]; then
       ticket_read "$MY_TICKET"
       T_SERVED=$(date +%s)
+      # The work since the check above can outlast the limit too, so it is
+      # checked again just before the ticket is marked served.
+      if [ $(( SECONDS - wait_started )) -gt "$max_wait" ]; then
+        leave_unserved "$n" "$max_wait"
+      fi
       ticket_write "$MY_TICKET" || { lock_release; die "cannot update ticket $n"; }
       REC_HOST=local
       [ -z "$REMOTE_HOST" ] || REC_HOST="remote:$REMOTE_HOST"

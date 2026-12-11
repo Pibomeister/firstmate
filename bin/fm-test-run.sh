@@ -83,9 +83,11 @@
 #                   started and is recorded as exit 124 too (0 disables, the
 #                   default outside --changed). Counted from this runner's own
 #                   start, after any test-queue admission. A --changed run
-#                   selects its files under the same bound: a selection still
-#                   running at the bound is stopped, nothing starts, and the
-#                   run fails as one that executed no test.
+#                   selects its files, primary-checkout check included, under
+#                   the same bound, its time left rounded up to whole seconds:
+#                   a selection still running at the bound is stopped,
+#                   nothing starts, and the run fails as one that executed no
+#                   test. A failed git listing stops the selection with exit 2.
 #   --max-wall-ms N fail the run when its measured invocation wall clock exceeds
 #                   N milliseconds, including an empty selection. It is
 #                   evaluated after selection and suite execution and cannot
@@ -2422,12 +2424,23 @@ families_for_changed_path() {
 
 select_changed() {
   local base=$1 path entry fam script_name s path_is_docs changed_paths=0 docs_paths=0
+  local committed uncommitted untracked
   local -a wanted_families=()
   local -a wanted_scripts=()
 
   if ! git -C "$ROOT" rev-parse --verify "$base" >/dev/null 2>&1; then
     die "changed-file base ref not found: $base (pass --base <ref>)"
   fi
+
+  # A listing that fails leaves its changes unclassified, so it stops the run
+  # rather than letting the other listings decide it, for example as a
+  # documentation-only change.
+  committed=$(git -C "$ROOT" diff --name-only "${base}...HEAD" 2>/dev/null) \
+    || die "cannot list the files changed since $base: git diff --name-only ${base}...HEAD failed"
+  uncommitted=$(git -C "$ROOT" diff --name-only HEAD 2>/dev/null) \
+    || die "cannot list the uncommitted changes: git diff --name-only HEAD failed"
+  untracked=$(git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null) \
+    || die "cannot list the untracked files: git ls-files --others --exclude-standard failed"
 
   while IFS= read -r path; do
     [ -n "$path" ] || continue
@@ -2452,9 +2465,7 @@ select_changed() {
       esac
     done < <(families_for_changed_path "$path")
     [ "$path_is_docs" -eq 0 ] || docs_paths=$((docs_paths + 1))
-  done < <(git -C "$ROOT" diff --name-only "${base}...HEAD" 2>/dev/null; \
-           git -C "$ROOT" diff --name-only HEAD 2>/dev/null; \
-           git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null)
+  done < <(printf '%s\n' "$committed" "$uncommitted" "$untracked")
 
   # Dedup families
   local f seen_f
@@ -2498,12 +2509,16 @@ select_changed() {
 # subshell, which hands back its scripts and documentation-only result in a
 # file; a refusal inside it (exit 2) ends this run with the same status.
 select_changed_within_suite_bound() {  # <base>
-  local base=$1 left out rc=0 s
-  left=$(( (SUITE_TIMEOUT_SECS * 1000 - ($(now_ms) - RUN_STARTED_MS)) / 1000 ))
-  if [ "$left" -lt 1 ]; then
+  local base=$1 left_ms left out rc=0 s
+  left_ms=$(( SUITE_TIMEOUT_SECS * 1000 - ($(now_ms) - RUN_STARTED_MS) ))
+  if [ "$left_ms" -le 0 ]; then
     SELECTION_TIMED_OUT=1
     return 0
   fi
+  # The bound takes whole seconds. Rounding the time left up, not down, keeps
+  # the startup's few milliseconds from refusing the selection outright under
+  # a one-second suite bound; the selection can end under a second past it.
+  left=$(( (left_ms + 999) / 1000 ))
   load_timeout_lib
   out=$(mktemp "${TMPDIR:-/tmp}/fm-test-run-selection.XXXXXX") \
     || die "cannot create a temporary file for the changed-file selection"
@@ -2529,6 +2544,7 @@ select_changed_within_suite_bound() {  # <base>
 # shellcheck disable=SC2329 # Invoked indirectly through fm_run_timed_fn.
 select_changed_into() {  # <base> <file>
   local s
+  refuse_primary_checkout_for_task
   select_changed "$1"
   : >"$2"
   for s in "${SCRIPTS[@]+"${SCRIPTS[@]}"}"; do
@@ -2904,7 +2920,10 @@ esac
 # already exited above, and --list/--list-scheduled print their selection and
 # exit below. An unset MODE still falls through to the usage error, so a caller
 # who named no selection mode is told that rather than this.
-if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; then
+# A --changed run makes this check first inside its bounded selection
+# (select_changed_into), so its git reads count against the suite bound too.
+if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ] \
+  && [ "$MODE" != changed ]; then
   refuse_primary_checkout_for_task
 fi
 

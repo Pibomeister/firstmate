@@ -944,8 +944,6 @@ test_docs_only_change_passes_with_one_line() {
   pass "a documentation-only change passes with one line, and any other empty selection still fails"
 }
 
-# The --changed file selection runs under --suite-timeout-secs, so a stalled
-# git read ends the run near the bound instead of after every read finishes.
 # A script the external timeout mechanism bounds must receive INT with its
 # default disposition, as an unbounded script does: a test that ends itself by
 # INT exits 130. Without job control, the async launch leaves INT ignored.
@@ -981,6 +979,88 @@ SH
   pass "fm-test-run.sh: a script bounded by the external timeout mechanism receives INT by default"
 }
 
+# A --changed run in a task makes its primary-checkout check inside the
+# bounded selection, so a stalled git read there ends near the suite bound.
+test_changed_primary_check_runs_under_the_suite_bound() {
+  local tmp repo fake_bin real_git rc started elapsed
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-primary-bound.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo" real
+  printf 'documentation only\n' >"$repo/README.md"
+  fake_bin="$tmp/fake-bin"
+  real_git=$(command -v git)
+  mkdir -p "$fake_bin"
+  cat >"$fake_bin/git" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = --absolute-git-dir ]; then
+    sleep 10
+    break
+  fi
+done
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$fake_bin/git"
+  started=$SECONDS
+  set +e
+  (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FM_TASK_ID=fm-fixture-task \
+    FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 2) >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  elapsed=$((SECONDS - started))
+  [ "$elapsed" -lt 8 ] \
+    || fail "a stalled primary-checkout check was not bounded by the suite bound: ${elapsed}s elapsed, exit $rc: $(cat "$tmp/err")"
+  [ "$rc" -eq 1 ] || fail "a primary-checkout check that outran the suite bound must fail the run with 1, got $rc: $(cat "$tmp/err")"
+  grep -q 'selection did not finish within the suite bound of 2s' "$tmp/err" \
+    || fail "a primary-checkout check that outran the suite bound must say the selection did not finish: $(cat "$tmp/err")"
+  rm -rf "$tmp"
+  pass "--changed makes its primary-checkout check under the suite bound"
+}
+
+# A git listing that fails leaves its changes unclassified, so the run stops
+# with exit 2 rather than passing on what the other listings saw: here a
+# committed README.md change beside an untracked source file must never pass
+# as documentation-only because the listing after it failed.
+test_changed_failed_git_listing_stops_the_run() {
+  local tmp repo fake_bin real_git rc listing
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-listing.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo" real
+  printf 'documentation only\n' >"$repo/README.md"
+  git -C "$repo" add README.md
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm docs
+  printf 'source\n' >"$repo/src/new-unmapped.ts"
+  fake_bin="$tmp/fake-bin"
+  real_git=$(command -v git)
+  mkdir -p "$fake_bin"
+  cat >"$fake_bin/git" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"$FAIL_GIT_LISTING") echo "fatal: simulated failure" >&2; exit 128 ;;
+esac
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$fake_bin/git"
+  for listing in 'diff --name-only HEAD~1...HEAD' 'diff --name-only HEAD' 'ls-files --others --exclude-standard'; do
+    set +e
+    (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FAIL_GIT_LISTING="$listing" \
+      FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD~1) >"$tmp/out" 2>"$tmp/err"
+    rc=$?
+    set -e
+    [ "$rc" -eq 2 ] || fail "a failed 'git $listing' must stop the run with 2, got $rc: $(cat "$tmp/err")"
+    grep -q '^fm-test-run: cannot list ' "$tmp/err" \
+      || fail "a failed 'git $listing' must say which listing failed: $(cat "$tmp/err")"
+    ! grep -q 'documentation-only change' "$tmp/err" \
+      || fail "a failed 'git $listing' must never pass as documentation-only: $(cat "$tmp/err")"
+  done
+  rm -rf "$tmp"
+  pass "--changed stops on a failed git listing instead of classifying only the rest"
+}
+
+# The --changed file selection runs under --suite-timeout-secs, so a stalled
+# git read ends the run near the bound instead of after every read finishes.
+# Under a one-second bound the selection still starts: the stalled read runs
+# and leaves its mark before the bound stops it.
 test_changed_selection_runs_under_the_suite_bound() {
   local tmp repo fake_bin real_git rc started elapsed duration
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-selection-bound.XXXXXX")
@@ -994,6 +1074,7 @@ test_changed_selection_runs_under_the_suite_bound() {
 #!/usr/bin/env bash
 for arg in "$@"; do
   if [ "$arg" = diff ]; then
+    : >"$GIT_DIFF_MARK"
     sleep 10
     break
   fi
@@ -1003,11 +1084,13 @@ SH
   chmod +x "$fake_bin/git"
   started=$SECONDS
   set +e
-  (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FM_TEST_RUN_QUEUE=off \
-    bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 1) >"$tmp/out" 2>"$tmp/err"
+  (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" GIT_DIFF_MARK="$tmp/diff-ran" \
+    FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 1) >"$tmp/out" 2>"$tmp/err"
   rc=$?
   set -e
   elapsed=$((SECONDS - started))
+  [ -e "$tmp/diff-ran" ] \
+    || fail "a one-second suite bound must still start the selection, but its git diff never ran: $(cat "$tmp/err")"
   [ "$rc" -eq 1 ] || fail "a selection that outran the suite bound must fail the run, got $rc: $(cat "$tmp/err")"
   grep -q 'selection did not finish within the suite bound of 1s' "$tmp/err" \
     || fail "a selection that outran the suite bound must say so: $(cat "$tmp/err")"
@@ -3164,6 +3247,8 @@ test_empty_selection_emits_summary
 test_docs_only_change_passes_with_one_line
 test_changed_selection_runs_under_the_suite_bound
 test_bounded_script_receives_int_by_default
+test_changed_primary_check_runs_under_the_suite_bound
+test_changed_failed_git_listing_stops_the_run
 test_timing_markers_and_json
 test_aggregate_exit_behavior
 test_gate_skip_accounting

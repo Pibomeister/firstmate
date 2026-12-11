@@ -1626,6 +1626,33 @@ test_max_wait_is_checked_before_admission() {
   pass "fm-test-queue.sh: an expired wait leaves before admission even when a slot has just freed"
 }
 
+# The deadline can pass during admission itself, after the check at the top of
+# the poll: a slow clock read there must not admit the expired ticket.
+test_max_wait_is_rechecked_when_admitted() {
+  local rc real_date
+  new_case max-wait-at-admission
+  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
+  real_date=$(command -v date)
+  mkdir -p "$CASE/fakebin"
+  # The waiter's second clock read, the one inside its admission, takes 3s.
+  cat > "$CASE/fakebin/date" <<'SH'
+#!/bin/sh
+n=$(( $(cat "$DATE_CASE/date-calls" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$DATE_CASE/date-calls"
+[ "$n" -ne 2 ] || sleep 3
+exec "$REAL_DATE" "$@"
+SH
+  chmod +x "$CASE/fakebin/date"
+  DATE_CASE=$CASE REAL_DATE=$real_date PATH="$CASE/fakebin:$PATH" \
+    q run --label slow-admit --max-wait-secs 1 -- touch "$CASE/slow-admit-ran" 2>"$CASE/slow-admit.err"; rc=$?
+  expect_code 125 "$rc" "a ticket whose wait limit passed during its admission ($(cat "$CASE/slow-admit.err"))"
+  assert_absent "$CASE/slow-admit-ran" "a ticket whose wait limit passed during its admission still ran its command"
+  grep -Fq "waited 1s (--max-wait-secs) without being served" "$CASE/slow-admit.err" \
+    || fail "a ticket that left during its admission did not say so: $(cat "$CASE/slow-admit.err")"
+  line_is_empty || fail "the line is not empty after the expired ticket left"
+  pass "fm-test-queue.sh: a wait limit that passes during admission is checked again before the ticket is served"
+}
+
 test_hup_ends_a_wait_whose_clock_reads_failed() {
   local holder p rc real_date
   new_case hup-clock
@@ -1772,6 +1799,7 @@ test_record_pairs_admit_with_done
 test_record_signals_and_leaves
 test_max_wait_leaves_an_unserved_ticket
 test_max_wait_is_checked_before_admission
+test_max_wait_is_rechecked_when_admitted
 test_hup_ends_a_wait_whose_clock_reads_failed
 test_record_never_invents_a_status
 test_record_fields_cannot_break_rows
