@@ -94,11 +94,11 @@
 # --changed is always bounded: a --changed run given no
 # --per-script-timeout-secs (or 0) uses 300s per script, and one given no
 # --suite-timeout-secs (or 0) uses 900s for the whole run. With the default
-# per-script bound, a script whose measured hint exceeds 300s (the larger of its
-# entries in portable_parallel_weight_hints and portable_serial_weight_hints)
-# gets the suite bound as its own; an explicit --per-script-timeout-secs
-# applies to every script alike. Reaching either bound is a bounded failure,
-# not proof of a hang.
+# per-script bound, only a script on the explicit changed_long_script_runtimes
+# allowlist, each entry a recorded successful runtime above 300s, gets the
+# suite bound as its own; the scheduling weight tables never set a bound, and
+# an explicit --per-script-timeout-secs applies to every script alike.
+# Reaching either bound is a bounded failure, not proof of a hang.
 #
 # Per-script machine-parseable markers (stdout):
 #   FM_TEST_BEGIN <iso8601> <script> family=<family> expected_gate_skip=<class>
@@ -292,13 +292,14 @@ SUITE_TIMEOUT_SECS=0
 # another, each under its own long bound, for hours. They are guards, not speed
 # controls: a HUNG script becomes a bounded failure, and the whole selection
 # ends within the suite bound plus a few seconds of termination grace. A script
-# whose measured hint exceeds the per-script default gets the suite bound as
-# its own instead, so a measured long suite is not failed for its usual length.
+# on the changed_long_script_runtimes allowlist gets the suite bound as its own
+# instead, so a suite recorded above the default is not failed for its usual
+# length.
 CHANGED_DEFAULT_TIMEOUT_SECS=300
 CHANGED_DEFAULT_SUITE_TIMEOUT_SECS=900
 # 1 when --changed applied its default per-script bound, which is when the
-# measured-long exception applies.
-CHANGED_MEASURED_EXCEPTION=0
+# changed_long_script_runtimes allowlist applies.
+CHANGED_LONG_SCRIPT_EXCEPTION=0
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
@@ -2946,7 +2947,7 @@ done
 if [ "$MODE" = changed ]; then
   if [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
     PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
-    CHANGED_MEASURED_EXCEPTION=1
+    CHANGED_LONG_SCRIPT_EXCEPTION=1
   fi
   [ "$SUITE_TIMEOUT_SECS" -gt 0 ] || SUITE_TIMEOUT_SECS=$CHANGED_DEFAULT_SUITE_TIMEOUT_SECS
 fi
@@ -3283,27 +3284,52 @@ run_script_group() {  # <id> <command...>
   return "$rc"
 }
 
-# Print a script's measured hint in ms: the larger of its entries in the two
-# hint tables, or nothing when neither table measures it.
-measured_hint_ms() {  # <script>
-  { portable_parallel_weight_hints; portable_serial_weight_hints; } \
-    | awk -v want="$1" '$1 == want && $2 + 0 > max { max = $2 + 0 } END { if (max > 0) print max }'
+# The scripts whose recorded successful runtime exceeds the --changed default
+# per-script bound of 300s, one "<path> <ms>" per line. These alone get the
+# suite bound as their own under that default (header "--changed is always
+# bounded"). Each runtime is the slowest successful sample recorded in
+# docs/fm-test-portable-shards.md (Ubuntu CI timing artifacts, or the provisional
+# local measurement that doc names). A derived or rounded estimate is not a
+# recorded runtime and never qualifies a script. The list is independent of the
+# scheduling weight tables: editing a weight never changes a timeout.
+changed_long_script_runtimes() {
+  cat <<'EOF'
+tests/fm-captain-hold-lifecycle.test.sh 659650
+tests/fm-lint.test.sh 433053
+tests/fm-monitor-watchdog.test.sh 302047
+tests/fm-pr-check-security.test.sh 382322
+tests/fm-pr-merge.test.sh 442015
+tests/fm-procevent.test.sh 339254
+tests/fm-public-followup.test.sh 465889
+tests/fm-remote-secondmate-lifecycle-e2e.test.sh 575847
+tests/fm-session-start.test.sh 391855
+tests/fm-spawn-dispatch-profile.test.sh 518005
+tests/fm-supervision-host-park.test.sh 351454
+tests/fm-teardown.test.sh 374320
+tests/fm-test-run.test.sh 521211
+tests/fm-watch-arm.test.sh 389394
+tests/fm-watch-checkpoint.test.sh 525605
+tests/fm-watch-triage-pause.test.sh 568429
+tests/fm-watch-triage-wedge-defer.test.sh 661765
+tests/fm-watch-triage.test.sh 736368
+tests/fm-watch-wedge-cap.test.sh 424173
+tests/fm-watchdog.test.sh 527813
+EOF
 }
 
 # Set SCRIPT_BOUND (seconds, 0 for none) and SCRIPT_BOUND_KIND (per-script or
-# suite) for a script about to start, from the per-script bound, the measured
-# exception, and the time left under --suite-timeout-secs. Return 1, setting
+# suite) for a script about to start, from the per-script bound, the
+# changed_long_script_runtimes allowlist, and the time left under
+# --suite-timeout-secs. Return 1, setting
 # nothing, when the suite bound has already been reached, so the script must
 # not start.
 SCRIPT_BOUND=0
 SCRIPT_BOUND_KIND=per-script
 script_bound() {  # <script>
-  local bound=$PER_SCRIPT_TIMEOUT_SECS kind=per-script hint left
-  if [ "$CHANGED_MEASURED_EXCEPTION" -eq 1 ] && [ "$SUITE_TIMEOUT_SECS" -gt 0 ]; then
-    hint=$(measured_hint_ms "$1")
-    if [ -n "$hint" ] && [ "$hint" -gt $((PER_SCRIPT_TIMEOUT_SECS * 1000)) ]; then
-      bound=$SUITE_TIMEOUT_SECS
-    fi
+  local bound=$PER_SCRIPT_TIMEOUT_SECS kind=per-script left
+  if [ "$CHANGED_LONG_SCRIPT_EXCEPTION" -eq 1 ] && [ "$SUITE_TIMEOUT_SECS" -gt 0 ] \
+    && changed_long_script_runtimes | awk -v want="$1" '$1 == want { found = 1 } END { exit !found }'; then
+    bound=$SUITE_TIMEOUT_SECS
   fi
   if [ "$SUITE_TIMEOUT_SECS" -gt 0 ]; then
     left=$(( (SUITE_TIMEOUT_SECS * 1000 - ($(now_ms) - RUN_STARTED_MS)) / 1000 ))

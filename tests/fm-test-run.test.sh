@@ -2192,7 +2192,7 @@ SH
 # failure, not a note in the log.
 # tests/fm-watch-triage.test.sh is the slowest watcher-wake-lock member at about
 # 593s under CI load (pause and wedge-defer siblings are 467s and 527s), so the
-# automatic --changed bound must leave a slow but healthy watcher-wake-lock
+# --changed bounds must leave an allowlisted slow but healthy watcher-wake-lock
 # script room while still bounding a genuinely hung one
 # (upstream issue #3869). The stub records the bound the runner hands it.
 # Build a git fixture repo holding the runner, a recording fm_run_timed stand-in,
@@ -2230,15 +2230,19 @@ recorded_bound() {  # <log> <script>
   awk -v want="$2" '{ for (i = 2; i <= NF; i++) if ($i == want) { print $1; exit } }' "$1"
 }
 
-test_changed_bounds_and_measured_exception() {
-  local tmp repo short long jobs bound rc
+test_changed_bounds_and_long_script_allowlist() {
+  local tmp repo short long weighted jobs bound rc
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed-bounds.XXXXXX")
   repo="$tmp/repo"
-  # fm-calm-pi-extension is measured well under 300s; fm-watch-triage is
-  # measured above 300s, so only it takes the measured exception.
+  # fm-calm-pi-extension runs well under 300s. fm-watch-triage has a recorded
+  # runtime above 300s, so it is on the long-script allowlist. fm-supervision-host
+  # carries a 550000 ms scheduling weight that docs/fm-test-portable-shards.md
+  # records as a derived split estimate, not a runtime, so it stays off the
+  # allowlist: a scheduling weight alone must never lift its bound.
   short=tests/fm-calm-pi-extension.test.sh
   long=tests/fm-watch-triage.test.sh
-  changed_bound_fixture "$repo" "$short" "$long"
+  weighted=tests/fm-supervision-host.test.sh
+  changed_bound_fixture "$repo" "$short" "$long" "$weighted"
   for jobs in auto 1; do
     : >"$tmp/bounds"
     set +e
@@ -2253,15 +2257,18 @@ test_changed_bounds_and_measured_exception() {
     bound=$(recorded_bound "$tmp/bounds" "$short")
     [ "$bound" = 300 ] \
       || fail "a --changed script measured under 300s must get the 300s default (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
+    bound=$(recorded_bound "$tmp/bounds" "$weighted")
+    [ "$bound" = 300 ] \
+      || fail "an unlisted script with a high scheduling weight must get the 300s default (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
     bound=$(recorded_bound "$tmp/bounds" "$long")
     [ -n "$bound" ] && [ "$bound" -gt 300 ] && [ "$bound" -le 900 ] \
-      || fail "a --changed script measured over 300s must get the 900s suite bound as its own (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
+      || fail "an allowlisted long script must get the 900s suite bound as its own (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
   done
   # An explicit per-script bound applies to every script alike.
   : >"$tmp/bounds"
   (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD --per-script-timeout-secs 7) \
     >"$tmp/out" 2>"$tmp/err" || fail "an explicit per-script bound run failed: $(cat "$tmp/err")"
-  [ "$(recorded_bound "$tmp/bounds" "$short")|$(recorded_bound "$tmp/bounds" "$long")" = "7|7" ] \
+  [ "$(recorded_bound "$tmp/bounds" "$short")|$(recorded_bound "$tmp/bounds" "$long")|$(recorded_bound "$tmp/bounds" "$weighted")" = "7|7|7" ] \
     || fail "an explicit --per-script-timeout-secs must bound every script alike: $(cat "$tmp/bounds")"
   # A suite bound below a script's own bound gives it only the time left.
   : >"$tmp/bounds"
@@ -2276,7 +2283,7 @@ test_changed_bounds_and_measured_exception() {
   set -e
   [ "$rc" -eq 2 ] || fail "--suite-timeout-secs with a non-number must be refused, got $rc"
   rm -rf "$tmp"
-  pass "--changed bounds every script at 300s, a measured long script at the 900s suite bound, and never beyond the time left"
+  pass "--changed bounds every script at 300s, only an allowlisted long script at the 900s suite bound, and never beyond the time left"
 }
 
 test_suite_bound_interrupts_a_hang_and_starts_nothing_after() {
@@ -3051,7 +3058,7 @@ case "$(uname -s)" in
     test_a_killed_runner_does_not_orphan_its_script
     ;;
 esac
-test_changed_bounds_and_measured_exception
+test_changed_bounds_and_long_script_allowlist
 test_suite_bound_interrupts_a_hang_and_starts_nothing_after
 test_max_wall_ms_is_a_result_not_advice
 test_jobs_parallel_scheduler_and_failure_propagation
