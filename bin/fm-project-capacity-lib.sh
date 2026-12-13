@@ -49,10 +49,11 @@
 #   - is not finished: fm_task_record_is_finished in bin/fm-classify-lib.sh
 #     owns that predicate (a done or failed status outcome, a recorded PR
 #     handoff, or a written scout report releases the place).
-# A place therefore frees when a PR-based ship records its ready PR, or when any
-# task is cleaned up and its record removed. A local-only ship and a scout have
-# no recorded handoff and hold their place until cleanup. A worker that is
-# steered back into work after its PR handoff is not counted again.
+# A place therefore frees when a PR-based ship records its ready PR, when a
+# task's status log records a done or failed outcome, when a scout writes its
+# report, or when any task is cleaned up and its record removed. A worker that
+# is steered back into work after its PR handoff or finished outcome is not
+# counted again until its status log records a live event.
 # The declaration is matched by the spawning clone's directory name, so clones
 # of one origin share the cap only when they use that same directory name. A
 # clone of that origin under a different directory name finds no declaration

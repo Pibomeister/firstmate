@@ -1173,14 +1173,29 @@ EOF
 # durable finished outcome at all - still holds its slot. This is the one
 # finished predicate the slot counters (bin/fm-afk-contract.sh,
 # bin/fm-capacity.sh, bin/fm-project-capacity-lib.sh) share, so they can
-# never disagree about whether a finished record counts.
+# never disagree about whether a finished record counts. A scout promoted in
+# place to a ship (meta promoted_status_lines=<N>, bin/fm-promote.sh) is judged
+# only by its status lines after line N, and its scout report never finishes
+# it, because those were written while it was a scout (as bin/fm-claims.sh).
 fm_task_record_is_finished() {  # <meta-file>
-  local meta=$1 state id status line verb
+  local meta=$1 state id status line verb promoted rest rc
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
   grep -q '^pr=..*' "$meta" 2>/dev/null && return 0
   state=$(dirname "$meta")
   id=$(basename "$meta" .meta)
   status="$state/$id.status"
+  promoted=$(grep '^promoted_status_lines=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)
+  if [ -n "$promoted" ]; then
+    case "$promoted" in *[!0-9]*) promoted=0 ;; esac
+    [ -f "$status" ] && [ ! -L "$status" ] || return 1
+    rest=$(mktemp "${TMPDIR:-/tmp}/fm-finished.XXXXXX") || return 1
+    tail -n +"$((10#$promoted + 1))" "$status" > "$rest" 2>/dev/null
+    line=$(status_current_line "$rest" ship)
+    rm -f "$rest"
+    verb=$(status_line_verb "$line")
+    case "$verb" in done|failed) rc=0 ;; *) rc=1 ;; esac
+    return "$rc"
+  fi
   if [ -f "$status" ] && [ ! -L "$status" ]; then
     line=$(status_current_line "$status" "")
     verb=$(status_line_verb "$line")

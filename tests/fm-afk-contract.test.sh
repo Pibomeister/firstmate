@@ -685,6 +685,30 @@ test_finished_records_release_their_worker_slot() {
   pass "finished (done, failed, PR-handed-off) records release their slot; live, paused, blocked and status-less records still count"
 }
 
+test_scout_report_and_promotion_decide_the_worker_slot() {
+  local home
+  home=$(make_home spend-scout-report)
+  fm_write_meta "$home/state/scout-1.meta" "window=fm-scout-1" "kind=scout"
+  mkdir -p "$home/data/scout-1"
+  printf '# report\n' > "$home/data/scout-1/report.md"
+  fm_write_meta "$home/state/scout-2.meta" "window=fm-scout-2" "kind=scout"
+  mkdir -p "$home/state/data/scout-2"
+  printf '# report\n' > "$home/state/data/scout-2/report.md"
+  [ "$(contract "$home" live-workers)" = 1 ] \
+    || fail "a scout with a home-level data/<id>/report.md must release its slot, and a report outside the home's data dir must not: got $(contract "$home" live-workers)"
+
+  home=$(make_home spend-promoted)
+  fm_write_meta "$home/state/promoted-1.meta" "window=fm-promoted-1" "kind=ship" "promoted_status_lines=1"
+  printf 'done [at=1]: scout report written\n' > "$home/state/promoted-1.status"
+  mkdir -p "$home/data/promoted-1"
+  printf '# report\n' > "$home/data/promoted-1/report.md"
+  fm_write_meta "$home/state/promoted-2.meta" "window=fm-promoted-2" "kind=ship" "promoted_status_lines=1"
+  printf 'done [at=1]: scout report written\ndone [at=2]: PR https://github.com/o/r/pull/3 checks green\n' > "$home/state/promoted-2.status"
+  [ "$(contract "$home" live-workers)" = 1 ] \
+    || fail "a promoted ship must hold its slot despite its scout-era done line and report, and release it on a post-promotion done line: got $(contract "$home" live-workers)"
+  pass "a scout report releases a scout's slot; a promoted ship ignores its scout-era done line and report"
+}
+
 test_enter_records_carried_items_and_plain_entry_has_none() {
   local home out carried
   home=$(make_home carried)
@@ -766,6 +790,7 @@ test_words_preserve_final_newline_shape
 test_enter_writes_a_v2_record_in_one_step_and_announces_hold_for_return
 test_entry_without_spend_records_the_live_worker_count_never_below_the_floor
 test_finished_records_release_their_worker_slot
+test_scout_report_and_promotion_decide_the_worker_slot
 test_retired_two_step_entry_is_refused_by_name
 test_enter_removes_a_legacy_proposal_without_promoting_it
 test_same_turn_entry_pre_authorizes_nothing_on_the_never_set
