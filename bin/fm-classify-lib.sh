@@ -1204,7 +1204,8 @@ fm_task_record_is_finished() {  # <meta-file>
       working|paused|blocked|needs-decision) return 1 ;;
     esac
   fi
-  [ -f "$(dirname "$state")/data/$id/report.md" ] && return 0
+  [ "$(grep '^kind=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)" = scout ] \
+    && [ -f "$(dirname "$state")/data/$id/report.md" ] && return 0
   return 1
 }
 

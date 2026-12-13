@@ -72,8 +72,8 @@
 # place needs no lock, because removing a record or adding pr= only ever lowers
 # the count.
 #
-# Requires bin/fm-wake-lib.sh (root home, local homes, project lock path,
-# and bin/fm-classify-lib.sh's fm_task_record_is_finished via it),
+# Requires bin/fm-wake-lib.sh (root home, local homes, project lock path),
+# bin/fm-classify-lib.sh (fm_task_record_is_finished),
 # bin/fm-secondmate-registry-lib.sh (which the local-homes walk reads), and
 # bin/fm-backend.sh (fm_meta_get) to be sourced first. No side effects on source.
 

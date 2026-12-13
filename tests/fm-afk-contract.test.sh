@@ -694,8 +694,11 @@ test_scout_report_and_promotion_decide_the_worker_slot() {
   fm_write_meta "$home/state/scout-2.meta" "window=fm-scout-2" "kind=scout"
   mkdir -p "$home/state/data/scout-2"
   printf '# report\n' > "$home/state/data/scout-2/report.md"
-  [ "$(contract "$home" live-workers)" = 1 ] \
-    || fail "a scout with a home-level data/<id>/report.md must release its slot, and a report outside the home's data dir must not: got $(contract "$home" live-workers)"
+  fm_write_meta "$home/state/ship-1.meta" "window=fm-ship-1" "kind=ship"
+  mkdir -p "$home/data/ship-1"
+  printf '# report\n' > "$home/data/ship-1/report.md"
+  [ "$(contract "$home" live-workers)" = 2 ] \
+    || fail "a ship with only its delegated report must still count, a scout with a home-level data/<id>/report.md must release its slot, and a report outside the home's data dir must not: got $(contract "$home" live-workers)"
 
   home=$(make_home spend-promoted)
   fm_write_meta "$home/state/promoted-1.meta" "window=fm-promoted-1" "kind=ship" "promoted_status_lines=1"
