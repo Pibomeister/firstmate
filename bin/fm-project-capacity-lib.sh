@@ -45,7 +45,10 @@
 #     are counted, and
 #   - has no recorded PR handoff: the pr= line bin/fm-pr-check.sh records when a
 #     worker's PR is ready, after which the worker waits on review or merge and
-#     no longer uses local resources.
+#     no longer uses local resources, and
+#   - is not finished: fm_task_record_is_finished in bin/fm-classify-lib.sh
+#     owns that predicate (a done or failed status outcome, a recorded PR
+#     handoff, or a written scout report releases the place).
 # A place therefore frees when a PR-based ship records its ready PR, or when any
 # task is cleaned up and its record removed. A local-only ship and a scout have
 # no recorded handoff and hold their place until cleanup. A worker that is
@@ -68,7 +71,8 @@
 # place needs no lock, because removing a record or adding pr= only ever lowers
 # the count.
 #
-# Requires bin/fm-wake-lib.sh (root home, local homes, project lock path),
+# Requires bin/fm-wake-lib.sh (root home, local homes, project lock path,
+# and bin/fm-classify-lib.sh's fm_task_record_is_finished via it),
 # bin/fm-secondmate-registry-lib.sh (which the local-homes walk reads), and
 # bin/fm-backend.sh (fm_meta_get) to be sourced first. No side effects on source.
 
@@ -202,6 +206,7 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
       kind=$(fm_meta_get "$meta" kind)
       [ "$kind" != secondmate ] || continue
       [ -z "$(fm_meta_get "$meta" pr)" ] || continue
+      fm_task_record_is_finished "$meta" && continue
       project=$(fm_meta_get "$meta" project)
       [ -n "$project" ] || continue
       lock=
