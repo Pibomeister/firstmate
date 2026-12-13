@@ -335,5 +335,3 @@ RESUME_TRANSCRIPT="$LAB/codex-resume.jsonl"
 grep -F 'checkpoint: no actionable wake within 1s' "$RESUME_TRANSCRIPT" >/dev/null \
   || fail "the resumed Codex session omitted its foreground checkpoint result"
 printf 'ok - %s live E2E resumed the held session and ended after a quiet checkpoint\n' "$CODEX_VERSION"
-
-secondmate_after_turn
