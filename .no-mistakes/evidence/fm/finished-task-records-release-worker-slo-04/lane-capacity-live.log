@@ -1,0 +1,11 @@
+=== S3 lane capacity 3 on the M4Pro shape (4 finished + 2 live), fake host probes (load 0.5 / 8 cores)
+--- base: capacity: free_lanes=0 reason=full lanes=6 target=3 secondmates=0 load1=0.50 cores=8 mem_free_pct=60 disk_free_mb=20480
+Lanes: 6 running of 3 target, 0 open.
+  base --admit exit=75
+--- head: capacity: free_lanes=1 reason=ok lanes=6 target=3 secondmates=0 load1=0.50 cores=8 mem_free_pct=60 disk_free_mb=20480
+Lanes: 6 running of 3 target, 1 open.
+  head --admit exit=0
+--- head after adding a third live lane (working) -> must be full at 3 of 3:
+capacity: free_lanes=0 reason=full lanes=7 target=3 secondmates=0 load1=0.50 cores=8 mem_free_pct=60 disk_free_mb=20480
+Lanes: 7 running of 3 target, 0 open.
+  head --admit exit=75

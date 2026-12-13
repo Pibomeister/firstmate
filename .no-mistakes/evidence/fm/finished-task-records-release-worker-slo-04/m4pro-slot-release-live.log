@@ -1,0 +1,36 @@
+=== S1 M4Pro shape: away spend cap 6; 6 ordinary records (done PR, done local, failed, scout with report, working, paused)
+  head live-workers=2  base live-workers=6
+--- base (0793aacd) fm-spawn of queued l2-remaining-code-tests:
+error: spawn refused - the away-posture record caps concurrent workers at 6 and 6 ordinary task(s) are live in this home; task l2-remaining-code-tests stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)
+  exit=1
+--- head fm-spawn of queued l2-remaining-code-tests (expected: passes cap, stops at missing brief, nothing launched):
+error: task l2-remaining-code-tests has no brief at inaccessible data path /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-slot.dgzb26/lab/data/l2-remaining-code-tests/brief.md
+  exit=1
+=== S2 project capacity: config/project-capacity 'demo 3' (away record removed so only project cap applies)
+--- base:
+deferred: project demo admits 3 worker(s) at once on this machine (/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-slot.dgzb26/lab/config/project-capacity) and 6 already hold a place (l2-done-a, l2-done-b, l2-failed-c, l2-live-e, l2-paused-f, l2-scout-d); task l2-whitepaper-ac-dod was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up
+  exit=75
+--- head:
+error: task l2-whitepaper-ac-dod has no brief at inaccessible data path /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-slot.dgzb26/lab/data/l2-whitepaper-ac-dod/brief.md
+  exit=1
+=== S3 lane capacity: config/lane-capacity 3, fm-capacity.sh
+--- base: capacity: free_lanes=0 reason=cpu lanes=6 target=3 secondmates=0 load1=22.37 cores=16 mem_free_pct=96 disk_free_mb=30630
+  base --admit exit=75
+--- head: capacity: free_lanes=0 reason=cpu lanes=6 target=3 secondmates=0 load1=22.37 cores=16 mem_free_pct=96 disk_free_mb=30630
+  head --admit exit=75
+=== S4 adversarial: records that must still hold slots (head)
+  after a done record logs a new working event:
+  head live-workers=3  base live-workers=6
+  + a ship with only its delegated report.md (no status):
+  head live-workers=4  base live-workers=7
+  + a scout promoted to ship (scout-era done line + report):
+  head live-workers=5  base live-workers=8
+  + a record whose current line is blocked after an earlier done:
+  head live-workers=6  base live-workers=9
+--- head fm-spawn now (6 live at cap 6, expected refusal):
+error: spawn refused - the away-posture record caps concurrent workers at 6 and 6 ordinary task(s) are live in this home; task l2-remaining-code-tests stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)
+  exit=1
+=== S5 promoted ship finishes: append post-promotion done line
+  head live-workers=5  base live-workers=9
+=== records left in state (no new task record from any spawn attempt):
+  none
