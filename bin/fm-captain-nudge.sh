@@ -371,14 +371,20 @@ send_enter_only() {  # <backend> <target> [session]
 # True when the composer's pending line is exactly the fixed prompt (ours,
 # left unsent), so pressing Enter cannot submit anybody else's text.
 pending_is_fixed_prompt() {  # <screen> <draft-json>
-  local text line
+  local text line row=0 matched=0 footer=''
   text=$(fm_nudge_text)
   [ -z "$2" ] || [ "$2" = "$(jq -nc --arg text "$text" '$text')" ] || return 1
-  line=$(printf '%s\n' "$1" | awk 'NF {line=$0} END {print line}')
-  case "$line" in
-    "› $text"|"❯ $text"|"> $text"|"›  $text") return 0 ;;
-    *) return 1 ;;
-  esac
+  while IFS= read -r line; do
+    case "$line" in
+      "› $text"|"❯ $text"|"> $text"|"›  $text") matched=1; footer='' ;;
+      *[![:space:]]*) [ -n "$footer" ] || footer=$row ;;
+    esac
+    row=$((row + 1))
+  done <<< "$1"
+  [ "$matched" = 1 ] || return 1
+  [ -n "$footer" ] || return 0
+  ensure_classifiers
+  _fm_composer_codex_footer_run "$1" "$footer"
 }
 
 # --- one captain ------------------------------------------------------------
