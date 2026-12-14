@@ -576,18 +576,21 @@ test_a_forced_pane_read_failure_never_follows_the_live_handle() {
 }
 
 test_orca_enter_only_survives_orca_14310_empty_text_refusal() {
-  local bin log lib out rc=0
+  local bin log home scenario screen draft
   bin="$TMP_ROOT/orca14310-bin"
   log="$TMP_ROOT/orca14310.log"
-  lib="$TMP_ROOT/orca14310-nudge/fm-captain-nudge.sh"
-  mkdir -p "$bin" "$TMP_ROOT/orca14310-nudge"
-  : > "$log"
-  # The extracted script sources its libs beside itself, so link them in.
-  local f
-  for f in "$ROOT"/bin/*.sh; do ln -sf "$f" "$TMP_ROOT/orca14310-nudge/"; done
-  rm -f "$lib"
+  mkdir -p "$bin"
   cat > "$bin/orca" <<'SH'
 #!/usr/bin/env bash
+case "$1 $2" in
+  "terminal list") echo '{"result":{"terminals":[{"id":"term-123"}]}}'; exit 0 ;;
+  "terminal read")
+    jq -nc --arg screen "$FAKE_SCREEN" --arg draft "$FAKE_DRAFT" \
+      '{result:{terminal:{tail:($screen | split("\n")),draft:$draft}}}'
+    exit 0 ;;
+  "terminal send") ;;
+  *) exit 1 ;;
+esac
 printf '%s\n' "$*" >> "$FAKE_ORCA_LOG"
 prev=
 for a in "$@"; do
@@ -600,12 +603,31 @@ done
 printf '{"ok":true,"result":{}}\n'
 SH
   chmod +x "$bin/orca"
-  sed '/^# --- argv/,$d' "$NUDGE" > "$lib"
-  out=$(FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
-    bash -c '. "$1"; FM_TEST_SEAM= FM_NUDGE_SEND_LOG= send_enter_only orca term-123' _ "$lib" 2>&1) || rc=$?
-  [ "$rc" -eq 0 ] || fail "orca Enter-only should succeed when Orca 1.4.310 refuses an empty --text: $out"
-  assert_equals 'terminal send --terminal term-123 --enter --json' "$(cat "$log")" \
-    "orca Enter-only must send --enter without --text"
+  for scenario in edited history matching; do
+    home=$(write_home "orca-$scenario" '[{"id":"alpha","backend":"orca","handle":"term-123","open_work":{"repos":[]}}]')
+    printf '{"last_nudge_epoch":1999999700}\n' > "$home/state/captains/alpha.json"
+    : > "$log"
+    screen="› $FIXED"
+    case "$scenario" in
+      edited) draft="my unfinished edit" ;;
+      history) screen+=$'\n❯ my unfinished edit'; draft='' ;;
+      matching) draft=$FIXED ;;
+    esac
+    FAKE_SCREEN="$screen" FAKE_DRAFT="$draft" FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
+      FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG= \
+      "$NUDGE" once --config "$home/config/captain-nudge.json" || fail "orca observation failed: $scenario"
+    if [ "$scenario" = matching ]; then
+      assert_equals nudge "$(last_event "$home")" "matching prompt should submit"
+      assert_equals 'terminal send --terminal term-123 --enter --json' "$(cat "$log")" \
+        "orca Enter-only must send --enter without --text"
+    else
+      case "$(last_event "$home")" in
+        skipped_input_not_empty|blocker) ;;
+        *) fail "orca must skip conflicting input: $scenario" ;;
+      esac
+      [ ! -s "$log" ] || fail "orca submitted edited input: $scenario"
+    fi
+  done
   pass "fm-captain-nudge: orca Enter-only survives Orca 1.4.310 empty --text refusal"
 }
 

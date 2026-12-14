@@ -185,19 +185,14 @@ orca_pick_terminal() {  # <captain-json> -> handle\\tlastOutputAt\\tdraft; 2 = e
   '
 }
 
-orca_read_screen() {  # <handle>
+orca_observe_terminal() {  # <handle>
   local out
   out=$(fm_run_timed 20 orca terminal read --terminal "$1" --limit 80 --json 2>/dev/null) || return 1
-  printf '%s' "$out" | jq -r '
+  OBS_SCREEN=$(printf '%s' "$out" | jq -r '
     .result.terminal.tail // .result.tail // .result.text // .result.output // empty
     | if type=="array" then join("\n") else . end
-  ' 2>/dev/null
-}
-
-orca_draft() {  # <handle>
-  local out
-  out=$(fm_run_timed 20 orca terminal read --terminal "$1" --limit 5 --json 2>/dev/null) || { printf '\n'; return 0; }
-  printf '%s' "$out" | jq -r '(.result.terminal.draft // .result.draft // "") | tostring' 2>/dev/null
+  ' 2>/dev/null) || return 1
+  OBS_DRAFT=$(printf '%s' "$out" | jq -c '(.result.terminal.draft // .result.draft // "") | select(. != "")')
 }
 
 herdr_read_screen() {  # <pane> [session]
@@ -375,11 +370,15 @@ send_enter_only() {  # <backend> <target> [session]
 
 # True when the composer's pending line is exactly the fixed prompt (ours,
 # left unsent), so pressing Enter cannot submit anybody else's text.
-pending_is_fixed_prompt() {  # <screen>
-  local text
+pending_is_fixed_prompt() {  # <screen> <draft-json>
+  local text line
   text=$(fm_nudge_text)
-  text=${text%$'\n'}
-  printf '%s\n' "$1" | awk 'NF' | tail -n 8 | LC_ALL=C grep -Fxq -e "› $text" -e "❯ $text" -e "> $text" -e "›  $text"
+  [ -z "$2" ] || [ "$2" = "$(jq -nc --arg text "$text" '$text')" ] || return 1
+  line=$(printf '%s\n' "$1" | awk 'NF {line=$0} END {print line}')
+  case "$line" in
+    "› $text"|"❯ $text"|"> $text"|"›  $text") return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # --- one captain ------------------------------------------------------------
@@ -414,7 +413,7 @@ observe_fixture() {  # <captain-json> -> observation fields via globals
   OBS_SCREEN=$(fm_nudge_json_get "$cap" '.fixture.screen // ""' '') || true
   OBS_LAST_AT=$(fm_nudge_json_get "$cap" '.fixture.last_activity_epoch // ""' '') || true
   OBS_TARGET=$(fm_nudge_json_get "$cap" '.id' 'fixture') || true
-  OBS_DRAFT=$(fm_nudge_json_get "$cap" '.fixture.draft // ""' '') || true
+  OBS_DRAFT=$(fm_nudge_json_get "$cap" '(.fixture.draft // "") | select(. != "") | @json' '') || true
   OBS_DIALOG=$(fm_nudge_json_get "$cap" '.fixture.dialog // empty' '') || true
   OBS_COMPOSER=$(fm_nudge_json_get "$cap" '.fixture.composer // empty' '') || true
   OBS_HB=$(fm_nudge_json_get "$cap" '.fixture.heartbeat_epoch // ""' '') || true
@@ -447,8 +446,7 @@ observe_live() {  # <captain-json> [force]; 2 = enumeration incomplete (OBS_INCO
       OBS_TARGET=$handle
       last=$(printf '%s' "$row" | awk -F'\t' '{print $3}')
       OBS_LAST_AT=$(iso_to_epoch "$last" 2>/dev/null || true)
-      OBS_SCREEN=$(orca_read_screen "$handle") || OBS_SCREEN=''
-      OBS_DRAFT=$(orca_draft "$handle") || OBS_DRAFT=''
+      orca_observe_terminal "$handle" || OBS_SCREEN=''
       ;;
     herdr)
       pane=$(herdr_resolve_pane "$cap") || pane=''
@@ -568,7 +566,7 @@ process_captain() {  # <captain-json> [force]
     dialog=${row%%$'\t'*}
     composer=${row#*$'\t'}
   fi
-  if [ -n "${OBS_DRAFT:-}" ] && [ "$OBS_DRAFT" != null ]; then
+  if [ -n "${OBS_DRAFT:-}" ]; then
     composer=pending
   fi
   [ -n "$composer" ] || composer=unknown
@@ -576,7 +574,7 @@ process_captain() {  # <captain-json> [force]
   # Our own fixed prompt left unsent by an earlier pass: submit it (Enter only)
   # instead of reporting the composer as someone else's text.
   if [ "$composer" != empty ] && [ -z "$dialog" ] && [ "$last_nudge" -gt 0 ] \
-     && pending_is_fixed_prompt "${OBS_SCREEN:-}"; then
+     && pending_is_fixed_prompt "$OBS_SCREEN" "$OBS_DRAFT"; then
     extra=$(jq -nc --arg t "${OBS_TARGET:-}" --arg b "$backend" '{target:$t, backend:$b}')
     decision=$(jq -nc '{event:"nudge",severity:"info",reason:"submitted own fixed prompt left unsent in composer (Enter only)",should_send:true}')
     if cfg_mode_is_act; then
