@@ -123,6 +123,10 @@ run_publish() {  # <world> <incarnation> <worktree> [timeout]
     fm_droid_supervision_libs
     fm_backend_orca_terminal_facts() { printf "ok\037true\037\037local\037pty-1\037%s\037true\037%s" "$OWT" "$INC"; }
     fm_droid_process_identity() { [ "$1" = pty-1 ] && printf "proc-identity-1"; }
+    if [ -n "${LOCK_FAIL:-}" ]; then
+      fm_lock_acquire_wait() { return 1; }
+      fm_lock_release() { printf "released %s\n" "$1" >> "$W/lock-releases"; }
+    fi
     fm_droid_supervision_publish "$W/parent/state" mate "$TIMEOUT"
   ' 2>&1
 }
@@ -147,6 +151,13 @@ test_publish_requires_the_current_generation_stop() {
   out=$(run_publish "$w" inc-1 "$w/home") || fail "current generation Stop should publish: $out"
   [ "$(sed -n "s/^orca_wake_incarnation=//p" "$w/parent/state/mate.meta")" = inc-1 ] || fail "incarnation was not bound"
   [ "$(sed -n "s/^orca_wake_process=//p" "$w/parent/state/mate.meta")" = proc-identity-1 ] || fail "process was not bound"
+
+  # Without the record lock, publication must neither rewrite nor release.
+  cp "$w/parent/state/mate.meta" "$w/meta-before-lock"
+  rc=0; out=$(LOCK_FAIL=1 run_publish "$w" inc-9 "$w/home") || rc=$?
+  expect_code 1 "$rc" "an unheld record lock must refuse publication"
+  cmp -s "$w/meta-before-lock" "$w/parent/state/mate.meta" || fail "publication rewrote the record without its lock"
+  [ ! -e "$w/lock-releases" ] || fail "publication released a lock it did not hold: $(cat "$w/lock-releases")"
 
   # A replacement generation's old acknowledgement cannot be reused.
   gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$w/parent/state" mate --state busy --source droid-hook --event user-prompt-submit)

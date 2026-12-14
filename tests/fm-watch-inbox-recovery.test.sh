@@ -548,6 +548,7 @@ test_droid_wake_reconciles_parent_mail() (
   mkdir -p "$state" "$child/state" "$child/data"
   printf '%s\n' mate > "$child/.fm-secondmate-home"
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" > "$child/.fm-secondmate-parent"
+  # shellcheck disable=SC2030,SC2031 # Each subshell test owns its home.
   export FM_HOME="$home" FM_STATE_OVERRIDE="$state"
   unset FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
   # shellcheck source=/dev/null
@@ -706,3 +707,52 @@ SH
   pass "Droid watcher binds parent ingress, leaves a busy or stale target alone and reconciles the same wake through replacement acknowledgement"
 )
 test_droid_wake_reconciles_parent_mail
+
+# A Droid mate keeps the parent's bounded stall notification: a frozen child
+# queue alarms the parent once past the stall interval without the generic
+# idle ring, and a failing Droid tick for one mate neither stops the loop nor
+# hides that alarm.
+test_droid_frozen_queue_still_alarms_the_parent() (
+  local home="$TMP_ROOT/droid-stall-parent" child="$TMP_ROOT/droid-stall-child" state out
+  state="$home/state"
+  mkdir -p "$state" "$child/state"
+  printf '%s\n' mate > "$child/.fm-secondmate-home"
+  printf '100\t7\tcheck\trouted\tcheck: routed row\n' > "$child/state/.wake-queue"
+  # shellcheck disable=SC2030,SC2031 # Each subshell test owns its home.
+  export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_SECONDMATE_WAKE_STALL_SECS=5
+  unset FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
+  # shellcheck source=/dev/null
+  . "$WATCH"
+  fm_write_meta "$state/mate.meta" 'kind=secondmate' 'harness=droid' 'backend=orca' \
+    "home=$child" "worktree=$child" 'window=fm-mate' 'terminal=term-1'
+  RING_LOG="$home/rings"; WAKE_LOG="$home/wakes"; TICK_LOG="$home/ticks"
+  : > "$RING_LOG"; : > "$WAKE_LOG"; : > "$TICK_LOG"
+  # shellcheck disable=SC2329 # Fixture overrides called by the sourced watcher.
+  secondmate_in_active_turn() { return 1; }
+  # shellcheck disable=SC2329
+  secondmate_idle_ring_safe() { return 0; }
+  # shellcheck disable=SC2329
+  secondmate_ring_to_drain() { printf '%s\n' "$1" >> "$RING_LOG"; }
+  # shellcheck disable=SC2329
+  wake() { printf '%s\n' "$1" >> "$WAKE_LOG"; }
+  # shellcheck disable=SC2329
+  droid_secondmate_wake_tick() { printf '%s\n' "$1" >> "$TICK_LOG"; return 1; }
+  FM_WATCH_NOW=1000
+  out=$(secondmate_wake_stall_tick 2>&1) || fail "a failing Droid tick stopped the watcher loop: $out"
+  assert_contains "$out" "Droid secondmate mate wake tick failed" "a failing Droid tick should be logged"
+  [ ! -s "$WAKE_LOG" ] || fail "a fresh row alarmed before the stall interval"
+  FM_WATCH_NOW=1005
+  secondmate_wake_stall_tick 2>/dev/null || fail "the second poll stopped the watcher loop"
+  [ "$(grep -c '^mate$' "$TICK_LOG")" = 2 ] || fail "the Droid tick did not run on every poll"
+  [ ! -s "$RING_LOG" ] || fail "a Droid mate received the generic idle ring"
+  grep -Fq 'check: secondmate wake-loop stalled: mate=mate row=7 idle=5s' "$WAKE_LOG" ||
+    fail "a frozen Droid queue did not alarm the parent: $(cat "$WAKE_LOG")"
+  grep -Fq 'secondmate-wake-loop-mate-100-7' "$state/.wake-queue" ||
+    fail "the Droid stall alarm was not queued durably"
+  # shellcheck disable=SC2034 # Read by the sourced watcher's clock.
+  FM_WATCH_NOW=1010
+  secondmate_wake_stall_tick 2>/dev/null || fail "the third poll stopped the watcher loop"
+  [ "$(wc -l < "$WAKE_LOG")" -eq 1 ] || fail "the same frozen Droid row alarmed twice"
+  pass "a frozen Droid queue alarms the parent once and a failing Droid tick does not stop the loop"
+)
+test_droid_frozen_queue_still_alarms_the_parent

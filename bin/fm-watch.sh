@@ -1705,7 +1705,7 @@ droid_secondmate_wake_tick() ( # <task> <watcher-pid>
 secondmate_wake_stall_tick() {
   local now=$(( $(fm_watch_now) )) threshold=$SECONDMATE_WAKE_STALL_SECS
   local meta task kind remote_host home queue row epoch seq row_key marker progress_marker ring_marker progress observed_at observed_key
-  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w watcher_pid
+  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w watcher_pid droid
   fm_current_pid watcher_pid || return 1
   # Endpoint metadata admits this queue-loop check; secondmate-liveness owns registered mates whose endpoint is missing or dead.
   for meta in "$STATE"/*.meta; do
@@ -1717,9 +1717,11 @@ secondmate_wake_stall_tick() {
     task=${meta##*/}
     task=${task%.meta}
     case "$task" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    droid=0
     if [ "$(fm_meta_get "$meta" harness)" = droid ]; then
-      droid_secondmate_wake_tick "$task" "$watcher_pid" || return 1
-      continue
+      droid=1
+      droid_secondmate_wake_tick "$task" "$watcher_pid" ||
+        echo "watcher: Droid secondmate $task wake tick failed" >&2
     fi
     home=$(fm_meta_get "$meta" home)
     [ -n "$home" ] || continue
@@ -1777,7 +1779,7 @@ EOF
       [ -f "$ring_marker" ] && [ ! -L "$ring_marker" ] || return 1
       [ "$(cat "$ring_marker" 2>/dev/null || true)" = "$row_key" ] && already_rung=1
     fi
-    if [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
+    if [ "$droid" -eq 0 ] && [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
       if secondmate_ring_to_drain "$task" "$w"; then
         fm_wake_secondmate_ring_marker_write "$task" "$row_key" || return 1
         fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1

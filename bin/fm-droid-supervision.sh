@@ -125,7 +125,7 @@ fm_droid_supervision_publish() {  # <state-dir> <id> [timeout-seconds]
   fi
   process=$(fm_droid_process_identity "$pty") || { echo "error: no single Droid process runs in $id's Orca terminal" >&2; return 1; }
   lock=$(fm_meta_lock_path "$meta") || return 1
-  fm_lock_acquire_wait "$lock"
+  fm_lock_acquire_wait "$lock" || { echo "error: could not lock the task record for $id" >&2; return 1; }
   tmp="$state/.$id.meta.droid-wake.${BASHPID:-$$}"
   # Publish only for the generation that acknowledged, under the record lock.
   if [ "$(fm_backend_meta_exact_value "$meta" busy_gen)" != "$busy_gen" ] ||

@@ -1249,6 +1249,22 @@ test_spawn_refuses_orca_secondmate_before_home_mutation() {
   assert_contains "$out" "error:" "Droid refusal should name what is missing"
   assert_absent "$state/$id.meta" "refused Droid launch must not publish an endpoint"
   assert_absent "$subhome/config/crew-harness" "refused Droid launch must not change the seeded home"
+  # A recovery respawn keeps the recorded Orca backend, but the harness it
+  # launches is resolved from configuration; a recorded Droid mate whose
+  # configured secondmate harness is now claude must not start on Orca.
+  printf 'claude\n' > "$config/secondmate-harness"
+  fm_write_meta "$state/$id.meta" 'kind=secondmate' 'harness=droid' 'backend=orca' \
+    "home=$subhome" "worktree=$subhome" "project=$subhome" "window=fm-$id" 'terminal=term-1'
+  cp "$state/$id.meta" "$TMP_ROOT/secondmate-refusal-meta"
+  status=0
+  out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$home/projects" FM_SPAWN_NO_GUARD=1 \
+    "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" --secondmate 2>&1 ) || status=$?
+  [ "$status" -ne 0 ] || fail "a recorded Droid mate resolving to claude must not respawn on Orca: $out"
+  assert_contains "$out" "backend=orca supports --secondmate spawns only for the droid harness; the resolved secondmate harness is claude" \
+    "the resolved harness, not the recorded one, should decide Orca secondmate admission"
+  cmp -s "$TMP_ROOT/secondmate-refusal-meta" "$state/$id.meta" || fail "refused respawn changed the recorded mate"
+  assert_absent "$subhome/config/crew-harness" "refused respawn must not change the seeded home"
   pass "fm-spawn.sh --backend orca --secondmate: refuses before secondmate-home mutation"
 }
 

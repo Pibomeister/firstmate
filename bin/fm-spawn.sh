@@ -3993,6 +3993,10 @@ fi
 # Non-Orca Droid secondmates refuse here; the Orca preflight needs the resolved
 # home and runs where the home is validated, before any home or endpoint change.
 [ "$BACKEND" = orca ] || fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$HARNESS" || exit 1
+if [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] && [ "$HARNESS" != droid ]; then
+  echo "error: backend=orca supports --secondmate spawns only for the droid harness; the resolved secondmate harness is $HARNESS" >&2
+  exit 1
+fi
 if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
   if [ "$HARNESS" = muse ]; then
     echo "error: $HARNESS cannot run a secondmate; its secondmate integration remains unverified. Select a harness verified for secondmates." >&2
