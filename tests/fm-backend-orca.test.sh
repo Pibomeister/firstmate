@@ -44,6 +44,16 @@ next=$(( $(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
   for a in "$@"; do printf '\x1f%s' "$a"; done
   printf '\n'
 } >> "$LOG"
+# Orca 1.4.310 rejects an empty --text value; mirror that refusal so an
+# Enter-only send cannot regress to --text "".
+_prev=
+for _a in "$@"; do
+  if [ "$_prev" = --text ] && [ -z "$_a" ]; then
+    printf 'invalid_argument: Missing value for --text\n' >&2
+    exit 1
+  fi
+  _prev=$_a
+done
 if [ -n "${FM_ORCA_DROID_EVENT_STATE:-}" ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
   for arg in "$@"; do
     if [ "$arg" = --enter ]; then
@@ -634,11 +644,26 @@ test_send_key_enter_and_interrupt() {
   PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_key term-123 Enter; fm_backend_orca_send_key term-123 C-c' "$ROOT"
   expect_code 0 $? "send_key Enter and C-c should succeed"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f\x1f''--enter'$'\x1f''--json' \
-    "send_key Enter did not send empty text with --enter"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--enter'$'\x1f''--json' \
+    "send_key Enter did not send --enter without --text"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--interrupt'$'\x1f''--json' \
     "send_key C-c did not send --interrupt"
-  pass "fm_backend_orca_send_key: Enter maps to empty enter, C-c maps to interrupt"
+  pass "fm_backend_orca_send_key: Enter maps to enter without text, C-c maps to interrupt"
+}
+
+test_send_key_enter_survives_orca_14310_empty_text_refusal() {
+  # The fake above refuses an empty --text like Orca 1.4.310, so this fails
+  # on the old --text "" form and passes on --enter alone.
+  orca_case send-key-enter-14310
+  PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_key term-123 Enter' "$ROOT"
+  expect_code 0 $? "send_key Enter should succeed when Orca refuses an empty --text"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--enter'$'\x1f''--json' \
+    "send_key Enter did not send --enter without --text on Orca 1.4.310 semantics"
+  case "$(cat "$LOG")" in
+    *--text*) fail "send_key Enter must not pass --text at all: $(cat "$LOG")" ;;
+  esac
+  pass "fm_backend_orca_send_key: Enter survives Orca 1.4.310 empty --text refusal"
 }
 
 test_send_key_refuses_unknown_key() {
@@ -3280,6 +3305,7 @@ test_send_literal_constructs_non_enter_send
 test_send_text_submit_reports_send_failed
 test_send_helpers_reject_orca_error_json
 test_send_key_enter_and_interrupt
+test_send_key_enter_survives_orca_14310_empty_text_refusal
 test_send_key_refuses_unknown_key
 test_kill_is_best_effort_close
 test_close_worktree_terminals_counts_across_environments

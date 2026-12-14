@@ -575,6 +575,40 @@ test_a_forced_pane_read_failure_never_follows_the_live_handle() {
   pass "fm-captain-nudge: an explicitly forced pane fails its own read and never follows the live captain handle"
 }
 
+test_orca_enter_only_survives_orca_14310_empty_text_refusal() {
+  local bin log lib out rc=0
+  bin="$TMP_ROOT/orca14310-bin"
+  log="$TMP_ROOT/orca14310.log"
+  lib="$TMP_ROOT/orca14310-nudge/fm-captain-nudge.sh"
+  mkdir -p "$bin" "$TMP_ROOT/orca14310-nudge"
+  : > "$log"
+  # The extracted script sources its libs beside itself, so link them in.
+  local f
+  for f in "$ROOT"/bin/*.sh; do ln -sf "$f" "$TMP_ROOT/orca14310-nudge/"; done
+  rm -f "$lib"
+  cat > "$bin/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ORCA_LOG"
+prev=
+for a in "$@"; do
+  if [ "$prev" = --text ] && [ -z "$a" ]; then
+    printf 'invalid_argument: Missing value for --text\n' >&2
+    exit 1
+  fi
+  prev=$a
+done
+printf '{"ok":true,"result":{}}\n'
+SH
+  chmod +x "$bin/orca"
+  sed '/^# --- argv/,$d' "$NUDGE" > "$lib"
+  out=$(FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
+    bash -c '. "$1"; FM_TEST_SEAM= FM_NUDGE_SEND_LOG= send_enter_only orca term-123' _ "$lib" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "orca Enter-only should succeed when Orca 1.4.310 refuses an empty --text: $out"
+  assert_equals 'terminal send --terminal term-123 --enter --json' "$(cat "$log")" \
+    "orca Enter-only must send --enter without --text"
+  pass "fm-captain-nudge: orca Enter-only survives Orca 1.4.310 empty --text refusal"
+}
+
 fm_test_run \
   test_help_and_usage \
   test_decide_nudge_happy_path \
@@ -603,4 +637,5 @@ fm_test_run \
   test_herdr_idle_tracks_screen_change_not_heartbeat \
   test_once_submits_own_unsent_prompt_only \
   test_herdr_dead_pin_follows_the_homes_live_captain_handle \
-  test_a_forced_pane_read_failure_never_follows_the_live_handle
+  test_a_forced_pane_read_failure_never_follows_the_live_handle \
+  test_orca_enter_only_survives_orca_14310_empty_text_refusal

@@ -363,7 +363,7 @@ send_enter_only() {  # <backend> <target> [session]
       fi
       ;;
     orca)
-      fm_orca_cli_mutation fm_run_timed 20 orca terminal send --terminal "$target" --text "" --enter --json >/dev/null
+      fm_orca_cli_mutation fm_run_timed 20 orca terminal send --terminal "$target" --enter --json >/dev/null
       ;;
     fixture)
       [ -n "${FM_NUDGE_SEND_LOG:-}" ] || die "fixture send needs FM_NUDGE_SEND_LOG"
