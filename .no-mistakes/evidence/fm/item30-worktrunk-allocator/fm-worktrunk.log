@@ -1,0 +1,2 @@
+skip: live: wt absent
+exit=0

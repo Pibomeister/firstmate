@@ -1,0 +1,9 @@
+ok - Worktrunk allocation bypasses project ref hooks without changing ordinary Git behavior
+ok - Worktrunk spawn, relaunch, teardown, and ambiguous delivery preserve task custody
+ok - Worktrunk secondmate seed refuses to adopt a worker's checkout
+ok - release replay preserves the journal of a moved checkout
+ok - retirement preserves only-copy tags and stash history
+ok - retirement preserves history missing from a shallow origin
+ok - Worktrunk retirement preserves unresolved allocations, drafts, and seeded homes
+ok - retirement succeeds when the surviving origin contains all enrolled clone history
+ok - Worktrunk home retirement retains handed-off evidence until receipt

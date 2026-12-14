@@ -1,0 +1,158 @@
+error: Worktrunk allocation requires git and jq
+✓ Created branch firstmate/worktrunk/first.DkPC8ji0 from 4620f3565586e40658619d897e55a31f2ab45a6a and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/first.DkPC8ji0/checkout
+↳ To customize worktree locations, run wt config create
+✓ Created branch firstmate/worktrunk/second.J2w9ajcN from 4620f3565586e40658619d897e55a31f2ab45a6a and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/second.J2w9ajcN/checkout
+✓ Copied 1 file · 14 B (full copy)
+0000000000000000000000000000000000000000 4620f3565586e40658619d897e55a31f2ab45a6a refs/heads/ordinary-git-operation
+0000000000000000000000000000000000000000 4620f3565586e40658619d897e55a31f2ab45a6a refs/heads/ordinary-git-operation
+ok - Worktrunk allocation bypasses project ref hooks without changing ordinary Git behavior
+✓ Created branch firstmate/worktrunk/nested.DUWNcQSA from 4620f3565586e40658619d897e55a31f2ab45a6a and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/nested.DUWNcQSA/checkout
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/nested.DUWNcQSA/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/nested.DUWNcQSA/checkout (detached HEAD, no branch to delete) (3 files · 102 B)
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/first.DkPC8ji0/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/first.DkPC8ji0/checkout (detached HEAD, no branch to delete) (3 files · 101 B)
+✓ Created branch firstmate/worktrunk/detached.kXSddSBm from 4620f3565586e40658619d897e55a31f2ab45a6a and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/detached.kXSddSBm/checkout
+REFUSED: detached HEAD at /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/detached.kXSddSBm/checkout has no durable ref
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/detached.kXSddSBm/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/detached.kXSddSBm/checkout (detached HEAD, no branch to delete) (3 files · 101 B)
+✓ Created branch firstmate/worktrunk/submodule-draft.ZnkIq1I9 from e71ac892747ff2e898d971a8064534e9689b25a6 and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/submodule-draft.ZnkIq1I9/checkout
+↳ To customize worktree locations, run wt config create
+REFUSED: Worktrunk removal cannot preserve submodule changes at /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/submodule-draft.ZnkIq1I9/checkout
+Worktrunk allocation, branch parity, removal and replacement tests passed
+warning: /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/wt-test-3344831/launch-brief.md records no ship branch; defaulting to legacy branch fm/wt-test-3344831
+warning: /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/wt-test-3344831/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+✓ Created branch firstmate/worktrunk/wt-test-3344831.7XfyuQ7M from df6cd63df8e2e7404e85701fd1280bcd70ca0f6f and worktree @ /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-test-3344831.7XfyuQ7M/checkout
+↳ To customize worktree locations, run wt config create
+spawned wt-test-3344831 harness=codex kind=ship mode=local-only yolo=off window=firstmate:fm-wt-test-3344831 worktree=/tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-test-3344831.7XfyuQ7M/checkout
+worktree_allocator=worktrunk
+warning: /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/wt-test-3344831/launch-brief.md records no ship branch; defaulting to legacy branch fm/wt-test-3344831
+warning: /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/wt-test-3344831/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+spawned wt-test-3344831 harness=codex kind=ship mode=local-only yolo=off window=firstmate:fm-wt-test-3344831 worktree=/tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-test-3344831.7XfyuQ7M/checkout
+REFUSED: cannot verify Worktrunk ownership for wt-test-3344831 at /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-test-3344831.7XfyuQ7M/checkout; nothing was changed
+REFUSED: cannot verify Worktrunk ownership for wt-test-3344831 at /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-test-3344831.7XfyuQ7M/checkout; nothing was changed
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 16s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: reaping leaked worktree process(es) for wt-test-3344831: 3350016 3360297
+teardown: force-killing leaked worktree process(es) for wt-test-3344831: 3350016
+◎ Removing fm/wt-test-3344831 worktree...
+✓ Removed fm/wt-test-3344831 worktree (2 files · 93 B)
+↳ Branch integrated (same commit as main, _); retained with --no-delete-branch
+teardown wt-test-3344831 complete (window firstmate:fm-wt-test-3344831, worktree /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-test-3344831.7XfyuQ7M/checkout)
+Backlog: wt-test-3344831 just finished (this home keeps no markdown backlog at /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/backlog.md). Update /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/backlog.md - move wt-test-3344831 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+warning: /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/wt-send-fail-3344831/launch-brief.md records no ship branch; defaulting to legacy branch fm/wt-send-fail-3344831
+warning: /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/wt-send-fail-3344831/launch-brief.md records no delivery contract line (scaffolded before ship briefs recorded one); launching on the explicit --mode local-only - confirm its definition of done matches
+✓ Created branch firstmate/worktrunk/wt-send-fail-3344831.MFfei2HT from df6cd63df8e2e7404e85701fd1280bcd70ca0f6f and worktree @ /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-send-fail-3344831.MFfei2HT/checkout
+WARNING: watcher still down (same stale episode; last beat: 30s ago, grace 300s; down 14s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for wt-send-fail-3344831: 3365592 3368717
+teardown: force-killing leaked worktree process(es) for wt-send-fail-3344831: 3365592
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-send-fail-3344831.MFfei2HT/checkout... (detached HEAD, no branch to delete)
+▲ Discarding uncommitted changes (--force):
+   M README.md
+  ?? draft
+↳ Backup created @ refs/wt-backup/HEAD (1bf2bd6)
+↳ To recover in a new worktree, run wt switch --create --base 1bf2bd656c71171b72d010baaad28f0f8e069be8 --no-hooks recovery/1bf2bd6
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-send-fail-3344831.MFfei2HT/checkout (detached HEAD, no branch to delete) (3 files · 120 B)
+teardown wt-send-fail-3344831 complete (window firstmate:fm-wt-send-fail-3344831, worktree /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-send-fail-3344831.MFfei2HT/checkout)
+Backlog: wt-send-fail-3344831 just finished (this home keeps no markdown backlog at /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/backlog.md). Update /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/backlog.md - move wt-send-fail-3344831 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+REFUSED: Worktrunk removal would replace recovery ref refs/wt-backup/HEAD in /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/demo
+Inspect it with git -C /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/demo show --stat refs/wt-backup/HEAD, preserve or recover its contents, then clear it with git -C /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/demo update-ref -d refs/wt-backup/HEAD <verified-oid> (see docs/configuration.md "Worktrunk recovery refs").
+WARNING: watcher still down (same stale episode; last beat: 46s ago, grace 300s; down 31s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for wt-collision-3344831: 3380301
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-collision-3344831.VWy6nIHh/checkout... (detached HEAD, no branch to delete)
+▲ Discarding uncommitted changes (--force):
+  ?? draft
+↳ Backup created @ refs/wt-backup/HEAD (98eb5b5)
+↳ To recover in a new worktree, run wt switch --create --base 98eb5b57a7f2c6c239406a2fcf3dedf9b6264e54 --no-hooks recovery/98eb5b5
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-collision-3344831.VWy6nIHh/checkout (detached HEAD, no branch to delete) (3 files · 106 B)
+teardown wt-collision-3344831 complete (window firstmate:fm-wt-collision-3344831, worktree /tmp/fm-worktrunk-test.p2F8fD/firstmate/projects/.firstmate-worktrunk/wt-collision-3344831.VWy6nIHh/checkout)
+Backlog: wt-collision-3344831 just finished (this home keeps no markdown backlog at /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/backlog.md). Update /tmp/fm-worktrunk-test.p2F8fD/firstmate/data/backlog.md - move wt-collision-3344831 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+ok - Worktrunk spawn, relaunch, teardown, and ambiguous delivery preserve task custody
+Note: switching to '11210ec5e255502c34e0752e6f3bac4353e4d175'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+◎ Creating worktree for firstmate/worktrunk/worker.xNlgcoqR...
+Preparing worktree (new branch 'firstmate/worktrunk/worker.xNlgcoqR')
+HEAD is now at 11210ec5e no-mistakes(review): Document safe recovery for existing Worktrunk backup refs
+✓ Created branch firstmate/worktrunk/worker.xNlgcoqR from 11210ec5e255502c34e0752e6f3bac4353e4d175 and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/worker.xNlgcoqR/checkout
+↳ To customize worktree locations, run wt config create
+error: cannot verify Worktrunk home ownership for fixture-mate at /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/worker.xNlgcoqR/checkout; refusing to seed
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/worker.xNlgcoqR/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/worker.xNlgcoqR/checkout (detached HEAD, no branch to delete) (1,563 files · 46.2 MiB)
+ok - Worktrunk secondmate seed refuses to adopt a worker's checkout
+◎ Creating worktree for firstmate/worktrunk/retiring-mate.fHN1ahPj...
+Preparing worktree (new branch 'firstmate/worktrunk/retiring-mate.fHN1ahPj')
+HEAD is now at 11210ec5e no-mistakes(review): Document safe recovery for existing Worktrunk backup refs
+✓ Created branch firstmate/worktrunk/retiring-mate.fHN1ahPj from 11210ec5e255502c34e0752e6f3bac4353e4d175 and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout
+✓ Created branch firstmate/worktrunk/retained-worker.HWhaNUNv from df6cd63df8e2e7404e85701fd1280bcd70ca0f6f and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/retained-worker.HWhaNUNv/checkout
+↳ To customize worktree locations, run wt config create
+REFUSED: allocation journal and Git worktree marker do not verify this project and owner
+enrolled Worktrunk clone /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+enrolled Worktrunk clone /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+REFUSED: unresolved Worktrunk allocation at /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/retained-worker.HWhaNUNv while retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout
+REFUSED: unresolved Worktrunk allocation at /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/retained-worker.HWhaNUNv while retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout
+REFUSED: retiring project /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo would delete recovery data for retained-worker
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would delete unpublished Git history or changes in /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/retained-worker.HWhaNUNv/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/retained-worker.HWhaNUNv/checkout (detached HEAD, no branch to delete) (2 files · 136 B)
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would delete unpublished Git history or changes in /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would delete unpublished Git history or changes in /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+✓ Created branch firstmate/worktrunk/moving-worker.qfvmr2ip from df6cd63df8e2e7404e85701fd1280bcd70ca0f6f and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/moving-worker.qfvmr2ip/checkout
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/moving-worker.qfvmr2ip/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/moving-worker.qfvmr2ip/checkout (detached HEAD, no branch to delete) (2 files · 136 B)
+ok - release replay preserves the journal of a moved checkout
+✓ Created branch firstmate/worktrunk/tagged-worker.mSHeM77S from df6cd63df8e2e7404e85701fd1280bcd70ca0f6f and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/tagged-worker.mSHeM77S/checkout
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/tagged-worker.mSHeM77S/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/.firstmate-worktrunk/tagged-worker.mSHeM77S/checkout (detached HEAD, no branch to delete) (2 files · 136 B)
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would delete unpublished Git history or changes in /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+Deleted tag 'draft-only' (was 5c6d1ac)
+Deleted branch fixture-newest-stash (was bc46343).
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would delete unpublished Git history or changes in /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+ok - retirement preserves only-copy tags and stash history
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would delete unpublished Git history or changes in /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would delete unpublished Git history or changes in /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/projects/demo
+ok - retirement preserves history missing from a shallow origin
+◎ Creating worktree for firstmate/worktrunk/seeded-mate.lwokBRcG...
+Preparing worktree (new branch 'firstmate/worktrunk/seeded-mate.lwokBRcG')
+HEAD is now at 11210ec5e no-mistakes(review): Document safe recovery for existing Worktrunk backup refs
+✓ Created branch firstmate/worktrunk/seeded-mate.lwokBRcG from 11210ec5e255502c34e0752e6f3bac4353e4d175 and worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/seeded-mate.lwokBRcG/checkout
+scaffolded: /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/data/seeded-mate/brief.md (secondmate charter)
+home=/tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/seeded-mate.lwokBRcG/checkout
+REFUSED: unsafe secondmate home removal target /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout contains registered secondmate home /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/seeded-mate.lwokBRcG/checkout for seeded-mate
+REFUSED: unsafe secondmate home removal target /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout contains registered secondmate home /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/seeded-mate.lwokBRcG/checkout for seeded-mate
+ok - Worktrunk retirement preserves unresolved allocations, drafts, and seeded homes
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/seeded-mate.lwokBRcG/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/seeded-mate.lwokBRcG/checkout (detached HEAD, no branch to delete) (1,568 files · 46.2 MiB)
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would remove the Git store for unresolved checkout /tmp/fm-worktrunk-test.p2F8fD/unrecorded-copy
+REFUSED: retiring /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout would remove the Git store for unresolved checkout /tmp/fm-worktrunk-test.p2F8fD/unrecorded-copy
+registered task=retiring-mate deliverable=report heartbeat_secs=60 silence_secs=300
+handoff=retirement-evidence state=mirrored receiver=receiver
+fm-delegated: cleanup deferred: handoff retirement-evidence awaits a read receipt for /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/state/retirement-evidence.txt
+fm-delegated: cleanup deferred: handoff retirement-evidence awaits a read receipt for /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/state/retirement-evidence.txt
+WARNING: watcher still down (same stale episode; last beat: 87s ago, grace 300s; down 71s) - full banner already printed this episode.
+◎ Removing worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout (detached HEAD, no branch to delete) (1,640 files · 46.2 MiB)
+teardown retiring-mate complete (window custody-fixture:fm-retiring-mate, worktree /tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout)
+ok - retirement succeeds when the surviving origin contains all enrolled clone history
+handoff=retirement-evidence state=read receiver=receiver artifact=/tmp/fm-worktrunk-test.p2F8fD/.firstmate-worktrunk/retiring-mate.fHN1ahPj/checkout/state/retirement-evidence.txt hash=97074b70c98890a215dfb019808858b6541fbfd9ac356361533dca79bf7f52e2
+ok - Worktrunk home retirement retains handed-off evidence until receipt
+exit=0
