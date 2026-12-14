@@ -607,7 +607,7 @@ test_stop_background_jobs_never_signals_a_group_it_did_not_lead() {
     [ -x "$shell" ] || continue
     out=$("$shell" -c '
       . "$1/bin/fm-timeout-lib.sh"
-      sleep 0.3 &
+      sleep 30 &
       job=$!
       kill() {
         if [ "${2:-}" = -- ] && [ "${3:-}" = "-$job" ]; then
@@ -617,12 +617,18 @@ test_stop_background_jobs_never_signals_a_group_it_did_not_lead() {
         builtin kill "$@"
       }
       fm_stop_background_jobs
-      echo "joined=$(jobs -p | wc -l | tr -d " ")"
+      # Bash can keep a terminated job in its table after it has been reaped.
+      if builtin kill -0 "$job" 2>/dev/null; then
+        builtin kill -TERM %1 2>/dev/null || true
+        builtin wait "$job" 2>/dev/null || true
+      else
+        echo joined
+      fi
     ' _ "$ROOT")
     case "$out" in
       *"group -KILL"*) fail "a reused group ID equal to a non-leader job's PID got KILL under $shell: $out" ;;
     esac
-    printf '%s\n' "$out" | grep -qx 'joined=0' || fail "the non-leader job was not joined under $shell: $out"
+    printf '%s\n' "$out" | grep -qx joined || fail "the non-leader job was not joined under $shell: $out"
   done
   pass "fm_stop_background_jobs never escalates against a group the job did not lead"
 }
