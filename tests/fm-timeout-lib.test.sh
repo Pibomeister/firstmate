@@ -575,8 +575,9 @@ test_stop_background_jobs_ends_an_external_runner_before_the_caller_exits() {
   chmod +x "$fb/timeout"
   for shell in "$(command -v bash)" /bin/bash; do
     [ -x "$shell" ] || continue
-    rm -f "$dir/pid"
-    "$shell" -c '
+    rm -rf "$dir/pid" "$dir/tmp"
+    mkdir "$dir/tmp"
+    TMPDIR="$dir/tmp" "$shell" -c '
       . "$1/bin/fm-timeout-lib.sh"
       trap "fm_stop_background_jobs; exit 143" TERM
       PATH=$2 fm_run_timed 60 bash -c "trap \"\" TERM; echo \$\$ > \"\$1\"; exec sleep 300" _ "$3"
@@ -592,8 +593,38 @@ test_stop_background_jobs_ends_an_external_runner_before_the_caller_exits() {
       kill -KILL "$pid" 2>/dev/null || true
       fail "the external runner's TERM-ignoring command outlived its exiting caller under $shell"
     fi
+    [ -z "$(ls -A "$dir/tmp")" ] || fail "the interrupted runner left its status file under $shell: $(ls -A "$dir/tmp")"
   done
-  pass "fm_stop_background_jobs ends an external runner's group before an exiting caller trap returns"
+  pass "fm_stop_background_jobs ends an external runner's group and its status file before an exiting caller trap returns"
+}
+
+# A job that leads no process group shares the caller's group, so a group ID
+# equal to its PID can only ever belong to some other process. Model that
+# foreign group as live for the whole grace: it must never receive a signal.
+test_stop_background_jobs_never_signals_a_group_it_did_not_lead() {
+  local shell out
+  for shell in "$(command -v bash)" /bin/bash; do
+    [ -x "$shell" ] || continue
+    out=$("$shell" -c '
+      . "$1/bin/fm-timeout-lib.sh"
+      sleep 0.3 &
+      job=$!
+      kill() {
+        if [ "${2:-}" = -- ] && [ "${3:-}" = "-$job" ]; then
+          echo "group $1"
+          [ "$1" != -0 ] || return 0
+        fi
+        builtin kill "$@"
+      }
+      fm_stop_background_jobs
+      echo "joined=$(jobs -p | wc -l | tr -d " ")"
+    ' _ "$ROOT")
+    case "$out" in
+      *"group -KILL"*) fail "a reused group ID equal to a non-leader job's PID got KILL under $shell: $out" ;;
+    esac
+    printf '%s\n' "$out" | grep -qx 'joined=0' || fail "the non-leader job was not joined under $shell: $out"
+  done
+  pass "fm_stop_background_jobs never escalates against a group the job did not lead"
 }
 
 test_bash_runner_returns_when_term_is_ignored_on_entry() {
@@ -1675,6 +1706,7 @@ test_run_timed_external_forwards_a_caller_term
 test_run_timed_external_forwards_a_caller_term_under_a_trapping_parent
 test_run_timed_external_keeps_a_caller_trap_that_defers_term
 test_stop_background_jobs_ends_an_external_runner_before_the_caller_exits
+test_stop_background_jobs_never_signals_a_group_it_did_not_lead
 test_bash_runner_returns_when_term_is_ignored_on_entry
 test_cancellable_command_stops_when_its_killed_caller_is_unreaped
 test_watchdog_does_not_probe_for_a_zombie_before_its_first_sleep

@@ -394,34 +394,43 @@ fm_wait_for_background_job() {  # <pid>
 
 # Stop and join this shell's own background jobs, for a caller trap that is
 # about to exit while a bounded command or helper is still running. Each job
-# gets TERM (to its process group when it leads one, as timeout runners and
-# set -m jobs do) so its own forwarding can end what it started. A group can
-# outlive its leader when a descendant ignores TERM, so the grace lasts while
-# a job or one of those groups remains, and whatever is left then gets KILL.
-# Only jobs Bash still owns when the trap runs are signalled.
+# Bash still owns gets TERM, to its process group when it leads one (as timeout
+# runners and set -m jobs do), so its own forwarding can end what it started.
+# A group can outlive its leader when a descendant ignores TERM, so the grace
+# lasts while a job or one of those groups remains. A group is dropped the
+# first time it is seen empty and never signalled again, and a job that leads
+# no group is only ever signalled by its own PID while Bash still owns it, so
+# a recycled PID or group ID is never touched. Whatever is left then gets
+# KILL, and the active bounded call's status files are removed once joined.
 fm_stop_background_jobs() {
-  local pid pids live i=0
+  local pid pids groups='' live i=0
   pids=$(jobs -p)
-  [ -n "$pids" ] || return 0
   for pid in $pids; do
-    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    if kill -TERM -- "-$pid" 2>/dev/null; then
+      groups="$groups $pid"
+    else
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
   done
-  while [ "$i" -lt 30 ]; do
-    live=$(jobs -p)
-    for pid in $pids; do
-      ! kill -0 -- "-$pid" 2>/dev/null || live=1
-    done
-    [ -n "$live" ] || break
+  while [ -n "$groups$(jobs -p)" ] && [ "$i" -lt 30 ]; do
     command -p sleep 0.1
     i=$((i + 1))
+    live=
+    for pid in $groups; do
+      ! kill -0 -- "-$pid" 2>/dev/null || live="$live $pid"
+    done
+    groups=$live
   done
-  for pid in $pids; do
+  for pid in $groups; do
     kill -KILL -- "-$pid" 2>/dev/null || true
   done
   for pid in $(jobs -p); do
     kill -KILL "$pid" 2>/dev/null || true
   done
   wait 2>/dev/null || true
+  rm -f ${_FM_EXTERNAL_TIMEOUT_STATUS:+"$_FM_EXTERNAL_TIMEOUT_STATUS"} \
+    ${_FM_BASH_TIMEOUT_STATUS_FILE:+"$_FM_BASH_TIMEOUT_STATUS_FILE"} \
+    ${_FM_BASH_TIMEOUT_DEADLINE_FILE:+"$_FM_BASH_TIMEOUT_DEADLINE_FILE"} 2>/dev/null || true
 }
 
 fm_run_external_timeout() {
