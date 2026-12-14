@@ -1285,10 +1285,28 @@ assert_bounded_deadline_result() {
       esac
       return 124
     }
+    if [ "$mode" = reused-helper-pid ]; then
+      # Model a recycled PID after the timed helper has exited. The kernel
+      # can report the new process live even though Bash has no job to wait for.
+      helper_waits=0
+      wait() {
+        if [ "${!#}" = "$!" ]; then
+          helper_waits=$((helper_waits + 1))
+          [ "$helper_waits" -le 2 ] || exit 24
+        fi
+        builtin wait "$@"
+      }
+      kill() {
+        if [ "${1:-}" = -0 ] && [ "${2:-}" = "$!" ] && [ "$helper_waits" -gt 0 ]; then
+          return 0
+        fi
+        builtin kill "$@"
+      }
+    fi
     rc=0
     fm_lock_acquire_wait_bounded "$lock" 1 || rc=$?
     case "$mode" in
-      live) [ "${FM_LOCK_HELD_PID:-}" = "$holder" ] || exit 22 ;;
+      live|reused-helper-pid) [ "${FM_LOCK_HELD_PID:-}" = "$holder" ] || exit 22 ;;
       *) [ -z "${FM_LOCK_HELD_PID:-}" ] || exit 23 ;;
     esac
     printf "%s\n" "$rc"
@@ -1299,6 +1317,11 @@ assert_bounded_deadline_result() {
 test_bounded_deadline_unpublished_holder() {
   assert_bounded_deadline_result unpublished 124
   pass "bounded deadline with an unpublished holder is retriable"
+}
+
+test_bounded_deadline_reused_helper_pid() {
+  assert_bounded_deadline_result reused-helper-pid 124
+  pass "bounded lock wait returns after its helper exits despite a reused PID"
 }
 
 test_bounded_deadline_exited_holder() {
@@ -2653,6 +2676,7 @@ test_bounded_deadline_unpublished_holder
 test_bounded_deadline_exited_holder
 test_bounded_deadline_released_lock
 test_bounded_deadline_live_holder
+test_bounded_deadline_reused_helper_pid
 test_bounded_deadline_malformed_lock
 test_lock_paused_mid_acquire_claim_fails_during_steal
 test_watch_restart_rejects_reused_pid

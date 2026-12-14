@@ -376,6 +376,22 @@ _fm_external_timeout_forward() {  # <signal>
   kill "-$signal" "$self"
 }
 
+# wait can return early when a trap runs or a job stops. Retry only if Bash
+# still owns the job: a reaped child's PID can already name another process.
+# A stopped job can make even Bash 5.3's wait -f busy-loop inside the builtin,
+# so yield between attempts until the job continues or exits.
+fm_wait_for_background_job() {  # <pid>
+  local pid=$1 rc
+  while :; do
+    if wait "$pid"; then return 0; else rc=$?; fi
+    [ "$rc" -gt 128 ] || return "$rc"
+    case $'\n'$(jobs -p)$'\n' in
+      *$'\n'"$pid"$'\n'*) command -p sleep 0.1 ;;
+      *) return "$rc" ;;
+    esac
+  done
+}
+
 fm_run_external_timeout() {
   local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal recorded_rc caller_trap
   shift 2
@@ -436,16 +452,8 @@ fm_run_external_timeout() {
   if [ -n "$_FM_EXTERNAL_TIMEOUT_PENDING_SIG" ]; then
     _fm_external_timeout_forward "$_FM_EXTERNAL_TIMEOUT_PENDING_SIG"
   fi
-  while :; do
-    if wait "$runner_pid"; then
-      runner_rc=0
-    else
-      runner_rc=$?
-    fi
-    if [ "$runner_rc" -le 128 ] || ! kill -0 "$runner_pid" 2>/dev/null; then
-      break
-    fi
-  done
+  runner_rc=0
+  fm_wait_for_background_job "$runner_pid" || runner_rc=$?
   # End what the bound left in the runner's group before anything else, while
   # the forwarding traps still cover a late outer stop. The short grace lets a
   # nested bound in that group finish ending its own command first; it ignores
@@ -550,11 +558,8 @@ $caller_trap"
       runner_pid=$!
       [ "$monitor_was_on" -eq 1 ] || set +m
       [ -z "$interrupted" ] || kill -"$interrupted" "$runner_pid" 2>/dev/null || true
-      while :; do
-        if wait "$runner_pid"; then runner_rc=0; else runner_rc=$?; fi
-        # A trap interrupts wait before the runner has finished its cleanup.
-        kill -0 "$runner_pid" 2>/dev/null || break
-      done
+      runner_rc=0
+      fm_wait_for_background_job "$runner_pid" || runner_rc=$?
       trap - INT HUP TERM
       eval "$saved_traps"
       [ -z "$interrupted" ] || kill -s "$interrupted" "$(exec perl -e 'print getppid()')"
