@@ -1324,6 +1324,41 @@ test_bounded_deadline_reused_helper_pid() {
   pass "bounded lock wait returns after its helper exits despite a reused PID"
 }
 
+test_bounded_lock_helper_stops_before_an_exiting_term_trap() {
+  local dir lock shell caller holder rc found i
+  dir=$(make_case bounded-helper-term)
+  lock="$dir/state/.helper-term.lock"
+  for shell in "$(command -v bash)" /bin/bash; do
+    [ -x "$shell" ] || continue
+    rm -rf "$lock"
+    sleep 300 &
+    holder=$!
+    mkdir "$lock" || fail "could not seed the held lock"
+    printf '%s\n' "$holder" > "$lock/pid"
+    FM_LOCK_STALE_AFTER=3600 FM_STATE_OVERRIDE="$dir/state" "$shell" -c '
+      . "$1"
+      trap "fm_stop_background_jobs; exit 143" TERM
+      fm_lock_acquire_wait_bounded "$2" 60
+    ' _ "$LIB" "$lock" &
+    caller=$!
+    i=0
+    until pgrep -f -- "_fm_lock_acquire_wait_handoff.*$lock" >/dev/null; do
+      i=$((i + 1))
+      [ "$i" -lt 100 ] || fail "the bounded lock helper never started under $shell"
+      sleep 0.05
+    done
+    kill -TERM "$caller"
+    rc=0
+    wait "$caller" 2>/dev/null || rc=$?
+    found=$(pgrep -fl -- "$lock" || true)
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    [ "$rc" -eq 143 ] || fail "a bounded lock wait under an exiting TERM trap returned $rc under $shell"
+    [ -z "$found" ] || fail "the bounded lock helper outlived its exiting caller under $shell: $found"
+  done
+  pass "a bounded lock wait stops its handoff helper before an exiting TERM trap returns"
+}
+
 test_bounded_deadline_exited_holder() {
   assert_bounded_deadline_result exited 124
   pass "bounded deadline with an exited holder is retriable"
@@ -2677,6 +2712,7 @@ test_bounded_deadline_exited_holder
 test_bounded_deadline_released_lock
 test_bounded_deadline_live_holder
 test_bounded_deadline_reused_helper_pid
+test_bounded_lock_helper_stops_before_an_exiting_term_trap
 test_bounded_deadline_malformed_lock
 test_lock_paused_mid_acquire_claim_fails_during_steal
 test_watch_restart_rejects_reused_pid

@@ -557,6 +557,45 @@ test_run_timed_external_keeps_a_caller_trap_that_defers_term() {
 # A shell started with TERM ignored cannot restore it, so the watchdog and its
 # sleep ignore TERM too. A finished call must still return at once rather than
 # wait on that watchdog forever (no deadline) or until its bound (a deadline).
+# A caller whose TERM trap exits (as teardown's does, to release its locks)
+# keeps that trap, so the external runner installs no forwarding of its own.
+# fm_stop_background_jobs in that trap must end the runner's group before the
+# caller exits, including a command that ignores TERM.
+test_stop_background_jobs_ends_an_external_runner_before_the_caller_exits() {
+  local dir fb tool shell caller pid rc
+  dir="$TMP_ROOT/external-exiting-trap"
+  fb="$dir/bin"
+  mkdir -p "$fb"
+  for tool in bash sleep cat rm mktemp; do
+    ln -s "$(command -v "$tool")" "$fb/$tool"
+  done
+  # Like GNU timeout without --foreground, the runner leads its own group.
+  printf '#!%s\nsetpgrp(0, 0); splice(@ARGV, 0, 3); exec @ARGV or exit 127;\n' \
+    "$(command -v perl)" > "$fb/timeout"
+  chmod +x "$fb/timeout"
+  for shell in "$(command -v bash)" /bin/bash; do
+    [ -x "$shell" ] || continue
+    rm -f "$dir/pid"
+    "$shell" -c '
+      . "$1/bin/fm-timeout-lib.sh"
+      trap "fm_stop_background_jobs; exit 143" TERM
+      PATH=$2 fm_run_timed 60 bash -c "trap \"\" TERM; echo \$\$ > \"\$1\"; exec sleep 300" _ "$3"
+    ' _ "$ROOT" "$fb" "$dir/pid" &
+    caller=$!
+    wait_for_file "$dir/pid"
+    pid=$(cat "$dir/pid")
+    kill -TERM "$caller"
+    rc=0
+    wait "$caller" 2>/dev/null || rc=$?
+    [ "$rc" -eq 143 ] || fail "a caller with an exiting TERM trap returned $rc under $shell"
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+      fail "the external runner's TERM-ignoring command outlived its exiting caller under $shell"
+    fi
+  done
+  pass "fm_stop_background_jobs ends an external runner's group before an exiting caller trap returns"
+}
+
 test_bash_runner_returns_when_term_is_ignored_on_entry() {
   local dir bound caller i
   dir="$TMP_ROOT/term-ignored-on-entry"
@@ -1635,6 +1674,7 @@ test_gnu_timeout_kills_a_term_ignoring_command_after_the_grace
 test_run_timed_external_forwards_a_caller_term
 test_run_timed_external_forwards_a_caller_term_under_a_trapping_parent
 test_run_timed_external_keeps_a_caller_trap_that_defers_term
+test_stop_background_jobs_ends_an_external_runner_before_the_caller_exits
 test_bash_runner_returns_when_term_is_ignored_on_entry
 test_cancellable_command_stops_when_its_killed_caller_is_unreaped
 test_watchdog_does_not_probe_for_a_zombie_before_its_first_sleep

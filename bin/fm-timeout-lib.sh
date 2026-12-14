@@ -392,6 +392,38 @@ fm_wait_for_background_job() {  # <pid>
   done
 }
 
+# Stop and join this shell's own background jobs, for a caller trap that is
+# about to exit while a bounded command or helper is still running. Each job
+# gets TERM (to its process group when it leads one, as timeout runners and
+# set -m jobs do) so its own forwarding can end what it started. A group can
+# outlive its leader when a descendant ignores TERM, so the grace lasts while
+# a job or one of those groups remains, and whatever is left then gets KILL.
+# Only jobs Bash still owns when the trap runs are signalled.
+fm_stop_background_jobs() {
+  local pid pids live i=0
+  pids=$(jobs -p)
+  [ -n "$pids" ] || return 0
+  for pid in $pids; do
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  done
+  while [ "$i" -lt 30 ]; do
+    live=$(jobs -p)
+    for pid in $pids; do
+      ! kill -0 -- "-$pid" 2>/dev/null || live=1
+    done
+    [ -n "$live" ] || break
+    command -p sleep 0.1
+    i=$((i + 1))
+  done
+  for pid in $pids; do
+    kill -KILL -- "-$pid" 2>/dev/null || true
+  done
+  for pid in $(jobs -p); do
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  wait 2>/dev/null || true
+}
+
 fm_run_external_timeout() {
   local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc signal recorded_rc caller_trap
   shift 2

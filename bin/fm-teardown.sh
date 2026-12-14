@@ -813,7 +813,7 @@ teardown_release_slot_locks_and_settle() {
   fi
 }
 trap teardown_release_locks EXIT
-trap 'exit 143' TERM
+trap 'fm_stop_background_jobs; exit 143' TERM
 fm_lease_guard "$ID" "teardown (fm-teardown)"
 if [ -f "$META" ] && [ ! -L "$META" ]; then
   TEARDOWN_LOCK_KIND=$(fm_meta_get "$META" kind)
