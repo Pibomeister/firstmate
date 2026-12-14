@@ -8,7 +8,7 @@
 # the scan sees. A main checkout is never removed. A worktree that a task record
 # (worktree= or home= in any local home's state/*.meta) or a Treehouse pool owns,
 # or that has a live Orca terminal, is reported and left in place. A worktree
-# holding an active Lavish session or an unretired Lavish process-event poll
+# holding an active Lavish session
 # (bin/fm-lavish-lib.sh), or whose Lavish session state cannot be read, is also
 # reported and left in place. So is a
 # worktree whose path contains another registered worktree, because removing it
@@ -300,6 +300,7 @@ prune_landed_caches() {
     return 0
   fi
   for root in "${roots[@]}"; do
+    lavish_allows_cleanup "$wt" || return 3
     rm -rf -- "${wt:?}/${root:?}" || return 2
   done
   emit "worktree-cleanup: prune caches $wt: ${roots[*]}"
@@ -395,24 +396,10 @@ load_task_paths() {
   mv -f -- "$out.new" "$out"
 }
 
-load_lavish_sessions() {
-  local out=$1
-  fm_local_firstmate_state_dirs "$STATE" || return 1
-  fm_lavish_collect_active_sessions "$out.new" \
-    "${FM_LOCAL_FIRSTMATE_STATES[@]+"${FM_LOCAL_FIRSTMATE_STATES[@]}"}" || return 1
-  mv -f -- "$out.new" "$out"
-}
-
-# 0 when the worktree holds an active Lavish session (FM_LAVISH_MATCHES set),
-# 1 when none is active, 2 when Lavish state cannot be read. Loaded at most
-# once per pass.
-worktree_has_active_lavish_session() {  # <phys-worktree>
-  local list=$SCRATCH/lavish-sessions
-  if [ ! -e "$list" ] && [ ! -e "$list.failed" ]; then
-    load_lavish_sessions "$list" || : > "$list.failed"
-  fi
-  [ -e "$list" ] || return 2
-  fm_lavish_worktree_active_sessions "$list" "$1"
+lavish_allows_cleanup() {
+  fm_lavish_check_worktree "$1" && return 0
+  emit "worktree-cleanup: report $1 $FM_LAVISH_ERROR"
+  return 1
 }
 
 orca_path_list() {
@@ -547,6 +534,7 @@ remove_worktree() {
     emit "worktree-cleanup: dry-run $wt pull request $state $url"
     return 0
   fi
+  lavish_allows_cleanup "$wt" || return 0
   remove_with_owner "$repo" "$wt" "$orca_listed" || rc=$?
   case "$rc" in
     0)
@@ -564,7 +552,7 @@ consider_worktree() {
   local repo=$1 path=$2 branch=$3 detached=$4 locked=$5 lane=${6:-}
   local phys pids kind rows row number state head url head_owner git_dir common_dir marker owner_rc orca_listed=0
   local open_count=0 terminal_count=0 chosen_number=0 chosen_state='' chosen_head='' chosen_url=''
-  local current lane_handle lavish_summary
+  local current lane_handle
   if [ ! -d "$path" ]; then
     emit "worktree-cleanup: report $path worktree directory is missing"
     return 0
@@ -608,20 +596,7 @@ consider_worktree() {
     emit "worktree-cleanup: report $phys contains another worktree"
     return 0
   fi
-  owner_rc=0
-  worktree_has_active_lavish_session "$phys" || owner_rc=$?
-  case "$owner_rc" in
-    0)
-      lavish_summary=$(printf '%s\n' "$FM_LAVISH_MATCHES" | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')
-      emit "worktree-cleanup: report $phys active Lavish session ($lavish_summary)"
-      return 0
-      ;;
-    1) ;;
-    *)
-      emit "worktree-cleanup: report $phys cannot read Lavish sessions"
-      return 0
-      ;;
-  esac
+  lavish_allows_cleanup "$phys" || return 0
   if [ -n "$lane" ]; then
     lane_handle=$(lane_terminal "$lane")
     if [ -n "$lane_handle" ]; then
@@ -773,6 +748,7 @@ EOF
   else
     prune_landed_caches "$phys" || {
       case $? in
+        3) return 0 ;;
         1) emit "worktree-cleanup: report $phys untracked files" ;;
         *) emit "worktree-cleanup: report $phys cannot read worktree status" ;;
       esac

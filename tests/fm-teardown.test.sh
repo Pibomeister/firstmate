@@ -664,7 +664,7 @@ run_teardown() {
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
   FM_CONFIG_OVERRIDE="$case_dir/config" \
-  LAVISH_AXI_STATE_DIR="${LAVISH_AXI_STATE_DIR:-$case_dir/lavish-state}" \
+  LAVISH_AXI_STATE_DIR="$case_dir/lavish-state" \
   PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
     "$TEARDOWN" task-x1 "$@"
 }
@@ -6934,7 +6934,7 @@ write_teardown_lavish_store() {  # <case-dir> <key> <file> <status> [pending-pro
   local case_dir=$1 key=$2 file=$3 status=$4 pending=${5:-0} prompt_text=${6:-}
   mkdir -p "$case_dir/lavish-state"
   jq -n --arg key "$key" --arg file "$file" --arg status "$status" \
-    --arg url "http://127.0.0.1:4387/session/$key" \
+    --arg url "http://127.0.0.1:4387/session/$key?token=SECRET_CAPTAIN_FEEDBACK" \
     --argjson pending "$pending" --arg prompt_text "$prompt_text" '
     {
       sessions: {
@@ -6973,7 +6973,7 @@ test_lavish_open_session_refuses_ship_teardown() {
   err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
   [ "$rc" -ne 0 ] || fail "ship teardown allowed removal with an open lavish session"
   case "$err" in
-    *"REFUSED:"*"active Lavish session"*"aaaa1111bbbb2222"*"$artifact"*) ;;
+    *"REFUSED:"*"active Lavish session"*"$artifact"*) ;;
     *) fail "ship open-lavish refusal did not name session/artifact: $err" ;;
   esac
   assert_refusal_retained_task_state "$case_dir" "lavish-ship-open" "$head"
@@ -6994,7 +6994,7 @@ test_lavish_feedback_session_refuses_ship_teardown() {
   err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
   [ "$rc" -ne 0 ] || fail "ship teardown allowed removal with a feedback-state lavish session"
   case "$err" in
-    *"REFUSED:"*"feedback"*"bbbb2222cccc3333"*"$artifact"*) ;;
+    *"REFUSED:"*"feedback"*"$artifact"*) ;;
     *) fail "feedback-state lavish refusal did not name session/artifact: $err" ;;
   esac
   case "$err" in
@@ -7017,7 +7017,7 @@ test_lavish_ended_pending_feedback_refuses_teardown() {
   err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
   [ "$rc" -ne 0 ] || fail "teardown allowed removal while ended lavish session still had pending feedback"
   case "$err" in
-    *"REFUSED:"*"feedback-pending"*"cccc3333dddd4444"*) ;;
+    *"REFUSED:"*"feedback-pending"*"$artifact"*) ;;
     *) fail "ended-pending lavish refusal did not explain pending feedback: $err" ;;
   esac
   assert_refusal_retained_task_state "$case_dir" "lavish-ended-pending" "$head"
@@ -7037,7 +7037,7 @@ test_lavish_open_session_refuses_scout_teardown() {
   err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
   [ "$rc" -ne 0 ] || fail "scout teardown allowed removal with an open lavish review page"
   case "$err" in
-    *"REFUSED:"*"active Lavish session"*"dddd4444eeee5555"*"$artifact"*) ;;
+    *"REFUSED:"*"active Lavish session"*"$artifact"*) ;;
     *) fail "scout open-lavish refusal did not name session/artifact: $err" ;;
   esac
   assert_refusal_retained_task_state "$case_dir" "lavish-scout-open" "$head"
@@ -7058,16 +7058,46 @@ test_lavish_open_session_refuses_even_with_force() {
   err=$(run_teardown "$case_dir" --force 2>&1 >/dev/null) || rc=$?
   [ "$rc" -ne 0 ] || fail "forced teardown removed worktree with an open lavish session"
   case "$err" in
-    *"REFUSED:"*"active Lavish session"*"eeee5555ffff6666"*) ;;
+    *"REFUSED:"*"active Lavish session"*"$artifact"*) ;;
     *) fail "forced open-lavish refusal did not name session: $err" ;;
   esac
   assert_refusal_retained_task_state "$case_dir" "lavish-force-refuse" "$head"
   pass "forced teardown still refuses when worktree holds an active lavish session"
 }
 
-test_lavish_armed_procevent_source_refuses_teardown_until_retired() {
-  local case_dir head artifact err rc=0
-  case_dir=$(make_case lavish-procevent-refuse)
+test_lavish_open_during_treehouse_retry() {
+  local case_dir err rc=0
+  case_dir=$(make_case lavish-retry)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt/.lavish"
+  touch "$case_dir/wt/.lavish/review.html"
+  write_teardown_lavish_store "$case_dir" retry "$case_dir/wt/.lavish/review.html" open
+  mv "$case_dir/lavish-state/state.json" "$case_dir/lavish-state/ready"
+  cat > "$case_dir/fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = return ] || exit 0
+if [ -f "$LAVISH_AXI_STATE_DIR/ready" ]; then
+  mv "$LAVISH_AXI_STATE_DIR/ready" "$LAVISH_AXI_STATE_DIR/state.json"
+  echo "fatal: Unable to create 'index.lock': File exists." >&2
+  exit 128
+fi
+touch "$LAVISH_AXI_STATE_DIR/retried"
+SH
+  err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "retry bypassed the newly opened review"
+  case "$err" in
+    *"active Lavish session"*"review.html"*) ;;
+    *) fail "missing retry refusal: $err" ;;
+  esac
+  [ ! -e "$case_dir/lavish-state/retried" ] || fail "Treehouse retried after the review opened"
+  [ -e "$case_dir/state/task-x1.meta" ] || fail "retry lost the task record"
+  pass "a new Lavish session stops Treehouse before it retries"
+}
+
+test_lavish_registration_alone_allows_teardown() {
+  local case_dir artifact
+  case_dir=$(make_case lavish-procevent-allow)
   commit_teardown_lavish_ignore "$case_dir"
   write_meta "$case_dir" no-mistakes ship
   mkdir -p "$case_dir/wt/.lavish" "$case_dir/state/procevent"
@@ -7076,19 +7106,9 @@ test_lavish_armed_procevent_source_refuses_teardown_until_retired() {
   write_teardown_lavish_store "$case_dir" "ffff666600001111" "$artifact" "ended" 0
   printf 'adapter=lavish\nargc=3\nargv:\n%s/bin/fm-procevent-lavish.sh\npoll\n%s\n' \
     "$ROOT" "$artifact" > "$case_dir/state/procevent/lavish-ffff666600001111.source"
-  head=$(git -C "$case_dir/wt" rev-parse HEAD)
-  err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
-  [ "$rc" -ne 0 ] || fail "teardown allowed removal while lavish procevent source remained armed"
-  case "$err" in
-    *"REFUSED:"*"lavish-ffff666600001111"*"$artifact"*) ;;
-    *) fail "procevent lavish refusal did not name source/artifact: $err" ;;
-  esac
-  assert_refusal_retained_task_state "$case_dir" "lavish-procevent-refuse" "$head"
-  rm -f "$case_dir/state/procevent/lavish-ffff666600001111.source"
-  run_teardown "$case_dir" >/dev/null 2>&1 \
-    || fail "teardown still failed after lavish session ended and procevent source retired"
-  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "task meta remained after retired lavish teardown"
-  pass "armed lavish procevent source refuses teardown and retiring it allows teardown"
+  run_teardown "$case_dir" >/dev/null 2>&1 || fail "registration blocked an ended review"
+  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "task meta remained after teardown"
+  pass "a poll registration alone allows teardown"
 }
 
 test_lavish_corrupt_store_refuses_teardown() {
@@ -7175,7 +7195,7 @@ test_lavish_forced_secondmate_child_worktree_open_session_refuses() {
     "$TEARDOWN" sm-lavish --force 2>&1 >/dev/null) || rc=$?
   [ "$rc" -ne 0 ] || fail "forced secondmate teardown removed child worktree holding an open lavish session"
   case "$err" in
-    *"REFUSED:"*"active Lavish session"*"5656565656565656"*) ;;
+    *"REFUSED:"*"active Lavish session"*"$artifact"*) ;;
     *) fail "forced secondmate child lavish refusal did not name session: $err" ;;
   esac
   [ -d "$sm_home" ] || fail "refused secondmate home was deleted"
@@ -7362,7 +7382,8 @@ test_lavish_feedback_session_refuses_ship_teardown
 test_lavish_ended_pending_feedback_refuses_teardown
 test_lavish_open_session_refuses_scout_teardown
 test_lavish_open_session_refuses_even_with_force
-test_lavish_armed_procevent_source_refuses_teardown_until_retired
+test_lavish_open_during_treehouse_retry
+test_lavish_registration_alone_allows_teardown
 test_lavish_corrupt_store_refuses_teardown
 test_lavish_ended_and_retired_session_allows_teardown
 test_lavish_sibling_prefix_open_session_allows_teardown

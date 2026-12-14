@@ -143,7 +143,7 @@ run_clean() {
     FM_HOME="$dir" \
     FM_STATE_OVERRIDE="$dir/state" \
     FM_PROJECTS_OVERRIDE="$dir/projects" \
-    LAVISH_AXI_STATE_DIR="${LAVISH_AXI_STATE_DIR:-$dir/lavish-state}" \
+    LAVISH_AXI_STATE_DIR="$dir/lavish-state" \
     "$CLEAN" "$@" "$repo"
 }
 
@@ -853,7 +853,7 @@ scan_pass() {
     FM_HOME="$CASE_DIR" \
     FM_STATE_OVERRIDE="$CASE_DIR/state" \
     FM_PROJECTS_OVERRIDE="$CASE_DIR/projects" \
-    LAVISH_AXI_STATE_DIR="${LAVISH_AXI_STATE_DIR:-$CASE_DIR/lavish-state}" \
+    LAVISH_AXI_STATE_DIR="$CASE_DIR/lavish-state" \
     "$CLEAN" "$@" || fail "cleanup pass exited nonzero"
 }
 
@@ -991,7 +991,7 @@ capture_pass() {
     FM_HOME="$dir" \
     FM_STATE_OVERRIDE="$dir/state" \
     FM_PROJECTS_OVERRIDE="$dir/projects" \
-    LAVISH_AXI_STATE_DIR="${LAVISH_AXI_STATE_DIR:-$dir/lavish-state}" \
+    LAVISH_AXI_STATE_DIR="$dir/lavish-state" \
     "$CLEAN" "$@" 2>"$dir/stderr") || fail "cleanup exited nonzero: $(cat "$dir/stderr")"
   [ ! -s "$dir/stderr" ] || fail "cleanup wrote to stderr: $(cat "$dir/stderr")"
 }
@@ -1291,7 +1291,7 @@ write_lavish_store() {  # <case-dir> <key> <file> <status> [pending-prompts] [pr
   local dir=$1 key=$2 file=$3 status=$4 pending=${5:-0} prompt_text=${6:-}
   mkdir -p "$dir/lavish-state"
   jq -n --arg key "$key" --arg file "$file" --arg status "$status" \
-    --arg url "http://127.0.0.1:4387/session/$key" \
+    --arg url "http://127.0.0.1:4387/session/$key?token=$SECRET" \
     --argjson pending "$pending" --arg prompt_text "$prompt_text" '
     {
       sessions: {
@@ -1330,7 +1330,6 @@ test_open_lavish_session_keeps_worktree() {
   [ -f "$CASE_WT/.lavish/review.html" ] || fail "open lavish artifact was deleted"
   [ -f "$CASE_WT/.cache/keep" ] || fail "caches were pruned despite active lavish session"
   assert_out "active Lavish session"
-  assert_out "1111111111111111"
   assert_out "$artifact"
   assert_no_secret "$CASE_DIR" "$CAP_OUT"
   pass "open lavish session keeps the worktree and names the session without leaking content"
@@ -1349,7 +1348,6 @@ test_feedback_lavish_session_keeps_worktree() {
   assert_kept
   assert_out "active Lavish session"
   assert_out "feedback"
-  assert_out "2222222222222222"
   assert_out "$artifact"
   assert_no_secret "$CASE_DIR" "$CAP_OUT"
   pass "feedback-state lavish session keeps the worktree"
@@ -1368,12 +1366,11 @@ test_ended_lavish_session_with_pending_feedback_keeps_worktree() {
   assert_kept
   assert_out "active Lavish session"
   assert_out "feedback-pending"
-  assert_out "3333333333333333"
   assert_no_secret "$CASE_DIR" "$CAP_OUT"
   pass "ended lavish session with undelivered pending feedback keeps the worktree"
 }
 
-test_armed_lavish_procevent_source_keeps_worktree() {
+test_lavish_registration_alone_allows_removal() {
   begin_case lavish-procevent
   commit_lavish_ignore "$CASE_REPO" "$CASE_WT"
   publish_pr MERGED
@@ -1384,11 +1381,38 @@ test_armed_lavish_procevent_source_keeps_worktree() {
   write_lavish_store "$CASE_DIR" "4444444444444444" "$artifact" "ended" 0
   write_lavish_procevent_source "$CASE_DIR/state" "lavish-4444444444444444" "$artifact"
   capture_clean "$CASE_DIR"
-  assert_kept
-  assert_out "active Lavish session"
-  assert_out "lavish-4444444444444444"
-  assert_out "$artifact"
-  pass "unretired lavish procevent source keeps the worktree"
+  assert_removed
+  pass "a poll registration alone allows worktree removal"
+}
+
+test_lavish_open_during_pr_lookup() {
+  local mode
+  for mode in clean cache; do
+    begin_case "lavish-late-$mode"
+    commit_lavish_ignore "$CASE_REPO" "$CASE_WT"
+    publish_pr MERGED
+    mkdir -p "$CASE_WT/.lavish"
+    touch "$CASE_WT/.lavish/review.html"
+    if [ "$mode" = cache ]; then
+      mkdir -p "$CASE_WT/.cache"
+      touch "$CASE_WT/.cache/keep"
+    fi
+    write_lavish_store "$CASE_DIR" late "$CASE_WT/.lavish/review.html" open
+    mv "$CASE_DIR/lavish-state/state.json" "$CASE_DIR/lavish-state/ready"
+    cat > "$CASE_DIR/bin/gh" <<'SH'
+#!/usr/bin/env bash
+if [ -f "$LAVISH_AXI_STATE_DIR/ready" ]; then
+  mv "$LAVISH_AXI_STATE_DIR/ready" "$LAVISH_AXI_STATE_DIR/state.json"
+fi
+cat "$FM_TEST_GH_JSON_FILE"
+SH
+    capture_clean "$CASE_DIR"
+    assert_kept
+    assert_out "active Lavish session"
+    [ -f "$CASE_WT/.lavish/review.html" ] || fail "late review was removed"
+    [ "$mode" = clean ] || [ -f "$CASE_WT/.cache/keep" ] || fail "late review lost its cache"
+  done
+  pass "reviews opened during PR lookup stop pruning and removal"
 }
 
 test_unreadable_lavish_store_keeps_worktree() {
@@ -1399,7 +1423,7 @@ test_unreadable_lavish_store_keeps_worktree() {
   printf '{not valid json\n' > "$CASE_DIR/lavish-state/state.json"
   capture_clean "$CASE_DIR"
   assert_kept
-  assert_out "cannot read Lavish sessions"
+  assert_out "cannot inspect Lavish sessions"
   pass "corrupt lavish session store fails closed and keeps the worktree"
 }
 
@@ -1498,7 +1522,8 @@ fm_test_run \
   test_open_lavish_session_keeps_worktree \
   test_feedback_lavish_session_keeps_worktree \
   test_ended_lavish_session_with_pending_feedback_keeps_worktree \
-  test_armed_lavish_procevent_source_keeps_worktree \
+  test_lavish_open_during_pr_lookup \
+  test_lavish_registration_alone_allows_removal \
   test_unreadable_lavish_store_keeps_worktree \
   test_ended_and_retired_lavish_session_allows_removal \
   test_sibling_prefix_lavish_session_does_not_block_removal
