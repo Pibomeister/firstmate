@@ -882,6 +882,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "tests/fixtures/droid/idle-orca-1.28.0.txt",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "tests/fixtures/claude-herdr-primary-empty-composer.screen.txt",
       "audience": "maintainer-verification"
     },
