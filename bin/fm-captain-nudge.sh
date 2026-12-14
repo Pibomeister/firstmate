@@ -190,8 +190,9 @@ orca_observe_terminal() {  # <handle>
   out=$(fm_run_timed 20 orca terminal read --terminal "$1" --limit 80 --json 2>/dev/null) || return 1
   OBS_SCREEN=$(printf '%s' "$out" | jq -r '
     .result.terminal.tail // .result.tail // .result.text // .result.output // empty
-    | if type=="array" then join("\n") else . end
+    | (if type=="array" then join("\n") else . end) + "."
   ' 2>/dev/null) || return 1
+  OBS_SCREEN=${OBS_SCREEN%.}
   OBS_DRAFT=$(printf '%s' "$out" | jq -c '(.result.terminal.draft // .result.draft // "") | select(. != "")')
 }
 
@@ -371,34 +372,30 @@ send_enter_only() {  # <backend> <target> [session]
 # True when the composer's pending line is exactly the fixed prompt (ours,
 # left unsent), so pressing Enter cannot submit anybody else's text.
 pending_is_fixed_prompt() {  # <screen> <draft-json>
-  local plain line glyph remaining row=-1 draft=${2:-'""'}
+  local plain line glyph prefix='' row=-1 draft=${2:-'""'}
   ensure_classifiers
-  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi) || return 1
+  plain=$(printf '%s.' "$1" | fm_composer_strip_ansi) || return 1
+  plain=${plain%.}
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$plain" 0 || return 1
   [ "$FM_COMPOSER_SELECTED_KIND" = bare ] || return 1
-  remaining=$(fm_nudge_text)
+  [ "$FM_COMPOSER_SELECTED_FIRST" -eq "$FM_COMPOSER_SELECTED_LAST" ] || return 1
   while IFS= read -r line; do
     row=$((row + 1))
     [ "$row" -ge "$FM_COMPOSER_SELECTED_FIRST" ] || continue
-    if [ "$row" -gt "$FM_COMPOSER_SELECTED_LAST" ]; then
-      [[ $line = *[![:space:]]* ]] || continue
-      _fm_composer_codex_footer_run "$plain" "$row" || return 1
-      break
-    fi
     if [ "$row" -eq "$FM_COMPOSER_SELECTED_FIRST" ]; then
       fm_composer_leading_agent_glyph_var glyph "$line" || return 1
-      line=${line#*"$glyph"}
-      line=${line# }
-    elif [[ $line != ' '* ]]; then
-      remaining=${remaining# }
+      prefix=${line#*"$glyph"}
+      prefix=${prefix# }
+    elif [[ $line = *[![:space:]]* ]]; then
+      _fm_composer_codex_footer_run "$plain" "$row" || return 1
+      break
+    else
+      [ -z "$2" ] || return 1
     fi
-    [[ $remaining = "$line"* ]] || return 1
-    remaining=${remaining#"$line"}
   done <<< "$plain"
-  jq -en --argjson draft "$draft" --arg rest "$remaining" '
-    ($draft | type == "string") and
-    ($draft == $rest or ($draft != "" and (" " + $draft) == $rest))
+  jq -en --argjson draft "$draft" --arg prefix "$prefix" --arg text "$(fm_nudge_text)" '
+    ($draft | type == "string") and ($prefix + $draft == $text)
   ' >/dev/null
 }
 
@@ -431,7 +428,8 @@ emit_event() {  # <captain-id> <owner> <decision-json> <idle> <open-summary> [ex
 
 observe_fixture() {  # <captain-json> -> observation fields via globals
   local cap=$1
-  OBS_SCREEN=$(fm_nudge_json_get "$cap" '.fixture.screen // ""' '') || true
+  OBS_SCREEN=$(fm_nudge_json_get "$cap" '(.fixture.screen // "") + "."' '') || true
+  OBS_SCREEN=${OBS_SCREEN%.}
   OBS_LAST_AT=$(fm_nudge_json_get "$cap" '.fixture.last_activity_epoch // ""' '') || true
   OBS_TARGET=$(fm_nudge_json_get "$cap" '.id' 'fixture') || true
   OBS_DRAFT=$(fm_nudge_json_get "$cap" '(.fixture.draft // "") | select(. != "") | @json' '') || true

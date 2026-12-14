@@ -603,7 +603,8 @@ done
 printf '{"ok":true,"result":{}}\n'
 SH
   chmod +x "$bin/orca"
-  for scenario in edited history continuation after-footer duplicate missing-space extra-space blank-edit split-edit bare wrapped multiline matching footer; do
+  for scenario in edited history continuation after-footer duplicate missing-space extra-space blank-edit split-edit \
+    missing-separator multiline screen-break blank-split blank-footer bare wrapped leading-space trailing-space matching footer; do
     home=$(write_home "orca-$scenario" '[{"id":"alpha","backend":"orca","handle":"term-123","open_work":{"repos":[]}}]')
     printf '{"last_nudge_epoch":1999999700}\n' > "$home/state/captains/alpha.json"
     : > "$log"
@@ -618,17 +619,23 @@ SH
       extra-space) screen="› ${FIXED/Continue open/Continue  open}"; draft='' ;;
       blank-edit) screen+=$'\n\nmy unfinished edit'; draft='' ;;
       split-edit) screen='› Continueopen'; draft=${FIXED#Continue open} ;;
+      missing-separator) screen='› Continue'; draft=${FIXED#Continue } ;;
+      multiline) screen=$'› Continue\nopen work:'; draft=${FIXED#Continue open work: } ;;
+      screen-break) screen=$'› Continue\n'"${FIXED#Continue}"; draft='' ;;
+      blank-split) screen=$'› Continue\n'; draft=${FIXED#Continue} ;;
+      blank-footer) screen=$'› Continue\n\ngpt-5.5 xhigh · Context 100% left'; draft=${FIXED#Continue} ;;
       bare) screen='›'; draft=$FIXED ;;
       wrapped) screen="› ${FIXED:0:37}"; draft=${FIXED:37} ;;
-      multiline) screen=$'› Continue\nopen work:'; draft=${FIXED#Continue open work: } ;;
+      leading-space) screen='› Continue'; draft=${FIXED#Continue} ;;
+      trailing-space) screen='› Continue '; draft=${FIXED#Continue } ;;
       matching) draft='' ;;
       footer) screen=$'›\ngpt-5.5 xhigh · Context 100% left'; draft=$FIXED ;;
     esac
     FAKE_SCREEN="$screen" FAKE_DRAFT="$draft" FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
       FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG= \
       "$NUDGE" once --config "$home/config/captain-nudge.json" || fail "orca observation failed: $scenario"
-    if [[ $scenario = bare || $scenario = wrapped || $scenario = multiline || $scenario = matching || $scenario = footer ]]; then
-      assert_equals nudge "$(last_event "$home")" "matching prompt should submit"
+    if [[ $scenario = bare || $scenario = wrapped || $scenario = leading-space || $scenario = trailing-space || $scenario = matching || $scenario = footer ]]; then
+      assert_equals nudge "$(last_event "$home")" "matching prompt should submit: $scenario"
       assert_equals 'terminal send --terminal term-123 --enter --json' "$(cat "$log")" \
         "orca Enter-only must send --enter without --text"
     else
