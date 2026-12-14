@@ -1,0 +1,10 @@
+ok - Droid is a crewmate/scout agent with verified control mechanics
+ok - Droid composer is readable only under a complete live TUI envelope
+ok - Droid composer proof is gated on the foreground process identity
+ok - captured Orca Droid screen has strict idle, pending, and stale-frame verdicts
+ok - the current Droid footer without an ASCII pipe reads empty or pending, never a shell
+ok - the Droid 1.28.0 borderless composer reads empty or pending only in its complete idle frame
+ok - connected owned-shell absence proof accepts only the full proof and refuses every missing or wrong element
+ok - Droid task settings enable hooks despite global hooks off without changing user settings
+droid: '60': no such user
+not ok - a session-close marker counted as a stop while Droid still ran in the worktree

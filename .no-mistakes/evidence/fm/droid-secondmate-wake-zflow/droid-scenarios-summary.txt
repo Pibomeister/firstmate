@@ -1,0 +1,43 @@
+ok - watcher: a stuck-busy local secondmate is interrupted and redirected before any alarm
+ok - watcher: a local secondmate's unacked record is interrupted and redirected twice, then alarms exactly once
+ok - watcher: crewmates and remote secondmates keep one alarm, a relaunch resets the budget, and unwritable bookkeeping alarms without interrupting
+ok - watcher: automatic recovery of a stuck-busy Claude, Pi or Grok secondmate waits until the record is 300 s old
+ok - due action escalates only an aged secondmate record and still rings a younger one
+ok - watcher: an unread secondmate instruction past 300s is reported once, then still recovered automatically
+ok - Droid watcher binds parent ingress, leaves a busy or stale target alone and reconciles the same wake through replacement acknowledgement
+ok - a frozen Droid queue alarms the parent once and a failing Droid tick does not stop the loop
+ok - Orca viewport reads only the exact recorded Droid terminal
+ok - Orca sends a recorded Droid task Escape and Ctrl+U as exact PTY bytes
+ok - Orca Escape and Ctrl+U stay unavailable to non-Droid or mismatched tasks
+ok - Orca Droid composer proof requires an exact task and terminal binding
+ok - Orca Droid typed send is never confirmed by a concurrent doorbell's UserPromptSubmit
+ok - Orca Droid confirms a typed send only when its own prompt hook matches
+ok - Orca Droid typed send ignores an unrelated late Stop event
+ok - fm-spawn.sh --backend orca --secondmate: refuses before secondmate-home mutation
+ok - fm-teardown.sh --force: removes Orca secondmate children through Orca
+ok - fm-teardown.sh --force: refuses partial Orca secondmate children before runtime dispatch
+ok - renderer binds the Droid protocol to a local secondmate home
+ok - every rendered supervision protocol keeps secondmate inbox and finishes ahead of waits
+ok - fm-control interrupt: Orca Droid capture failure refuses without sending keys
+ok - fm-control relaunch: an unsupported Droid route leaves the prior mate running and registered
+ok - fm-control relaunch: a failed Droid secondmate preflight leaves the prior mate registered and untouched
+ok - fm-control relaunch: Orca Droid refuses a non-Droid replacement before stopping the worker
+ok - fm-control exit: a second exit on a stopped Orca Droid is idempotent success
+ok - fm-control relaunch: an exited Orca Droid is admitted for a Droid replacement
+ok - fm-control relaunch: live marker-free Droid exits retain proof for separate and combined replacement admission
+ok - fm-control: a remotely placed secondmate is refused by placement, not by a metadata complaint
+ok - fm-control exit: a ship or scout records its intentional stop for the watcher, a secondmate does not
+ok - fm-control exit: closed Droid terminals retain their SessionEnd requirement
+ok - fm-control exit: a connected owned Droid shell proves the agent stopped without a SessionEnd marker
+ok - fm-control exit: a connected Orca terminal whose session root exited reports endpoint-gone without a Droid idle record, refuses a live Droid in the worktree, and sends nothing
+ok - fm-control: a lifecycle command to a secondmate is unmarked and opens no reply expectation
+ok - Droid is a crewmate/scout agent with verified control mechanics
+ok - Droid composer is readable only under a complete live TUI envelope
+ok - Droid composer proof is gated on the foreground process identity
+ok - captured Orca Droid screen has strict idle, pending, and stale-frame verdicts
+ok - the current Droid footer without an ASCII pipe reads empty or pending, never a shell
+ok - the Droid 1.28.0 borderless composer reads empty or pending only in its complete idle frame
+ok - Droid task settings enable hooks despite global hooks off without changing user settings
+not ok - a session-close marker counted as a stop while Droid still ran in the worktree
+ok - Droid wake preflight admits a complete candidate and refuses each missing input
+ok - Droid wake preflight refuses an absent or unreadable protocol
