@@ -1335,6 +1335,7 @@ test_bounded_lock_helper_stops_before_an_exiting_term_trap() {
     holder=$!
     mkdir "$lock" || fail "could not seed the held lock"
     printf '%s\n' "$holder" > "$lock/pid"
+    # shellcheck disable=SC2016 # expands in the child shell
     FM_LOCK_STALE_AFTER=3600 FM_STATE_OVERRIDE="$dir/state" "$shell" -c '
       . "$1"
       trap "fm_stop_background_jobs; exit 143" TERM
