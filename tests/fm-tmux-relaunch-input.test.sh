@@ -273,6 +273,33 @@ wait_child() {
   done
   return 1
 }
+# Fixed sleeps race shell startup and redraws under load: keys sent before the
+# shell's line editor is ready are echoed raw and redrawn later, so a "before"
+# snapshot taken too early differs from one taken after the guard even though
+# the guard typed nothing. Wait until the pane is non-blank and its text and
+# cursor hold still across three consecutive reads.
+wait_settled() {
+  local target=${1:-$TARGET} i prev='' cur text stable=0
+  for ((i = 0; i < 150; i++)); do
+    text=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$target" -S -0) || return 1
+    cur=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$target" '#{cursor_x},#{cursor_y}') || return 1
+    cur="$cur"$'\n'"$text"
+    case "$text" in
+      *[![:space:]]*)
+        if [ "$cur" = "$prev" ]; then
+          stable=$((stable + 1))
+          [ "$stable" -lt 2 ] || return 0
+        else
+          stable=0
+        fi
+        ;;
+      *) stable=0 ;;
+    esac
+    prev=$cur
+    sleep 0.1
+  done
+  return 1
+}
 
 # Real-tmux Bash regressions: run even when zsh is unavailable.
 "$REAL_TMUX" -L "$SOCKET" -f /dev/null new-session -d -s bashrepro -x 120 -y 24 '/bin/bash --norc --noprofile --posix -i' || exit 1
@@ -291,14 +318,14 @@ printf 'ok - real-tmux bash prepare clears stale input and passes post-SIGINT ch
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'echo "progress 50% done"'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for 'progress 50% done' || fail 'bash echo output did not appear'
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only falsely refused clean bash prompt after prior % output'
 printf 'ok - wait-only accepts clean bash prompt after prior percent output\n'
 
 # 3. wait-only refuses stale input ending with a prompt delimiter without typing.
 for stale_delim in 'rm -rf /tmp/oops $ ' 'rm -rf /tmp/oops % ' 'echo hi # '; do
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "$stale_delim"
-  sleep 0.1
+  wait_settled || fail 'pane did not settle'
   BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
   if fm_backend_tmux_prepare_relaunch "$TARGET" wait-only > "$TMP/bash-waitonly.out" 2>&1; then
     fail "wait-only accepted stale input ending in delimiter: $stale_delim"
@@ -306,7 +333,7 @@ for stale_delim in 'rm -rf /tmp/oops $ ' 'rm -rf /tmp/oops % ' 'echo hi # '; do
   AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
   [ "$BEFORE" = "$AFTER" ] || fail "wait-only typed into pane while refusing: $stale_delim"
   kill -INT "$BASH_REPRO_PID" || fail 'could not interrupt bash fixture'
-  sleep 0.2
+  wait_settled || fail 'pane did not settle'
 done
 printf 'ok - wait-only refuses stale input ending in prompt delimiters without typing\n'
 
@@ -316,7 +343,7 @@ printf 'ok - wait-only refuses stale input ending in prompt delimiters without t
 BASH_TERM_CHILD=$(wait_child "$BASH_REPRO_PID") || fail 'bash terminated-notice child did not start'
 kill -TERM "$BASH_TERM_CHILD" 2>/dev/null || fail 'could not stop bash terminated-notice child'
 wait_for 'Terminated' || fail 'bash fixture did not show Terminated notice'
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
 if fm_backend_tmux_prepare_relaunch "$TARGET" wait-only > "$TMP/bash-waitonly-term.out" 2>&1; then
   fail 'wait-only accepted pane with visible Terminated notice'
@@ -329,7 +356,7 @@ printf 'ok - wait-only refuses visible Terminated notice without typing\n'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'seq -f "line-%g" 1 30'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for 'line-30' || fail 'scroll lines did not appear'
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 fm_backend_tmux_prepare_relaunch "$TARGET" || fail 'prepare failed at bottom row of scrolled bash pane'
 printf 'ok - prepare succeeds at bottom row of scrolled bash pane\n'
 
@@ -339,7 +366,7 @@ TARGET=bashrepro:trapint
 wait_for '$' || fail 'trapint prompt did not appear'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "trap '' INT"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 if fm_backend_tmux_prepare_relaunch "$TARGET" > "$TMP/bash-trapint.out" 2>&1; then
   fail 'prepare accepted bash pane ignoring SIGINT'
 fi
@@ -354,7 +381,7 @@ for sigil in '❯' 'λ' '→'; do
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='repo/proj ${sigil} '"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
   wait_for_line "repo/proj ${sigil}" || fail "unicode prompt '${sigil}' did not appear"
-  sleep 0.1
+  wait_settled || fail 'pane did not settle'
   BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
   fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail "wait-only refused clean Unicode prompt ending in ${sigil}"
   AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
@@ -363,7 +390,7 @@ done
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='❯ '"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for_line '❯' || fail 'bare ❯ prompt did not appear'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused bare ❯ prompt'
 printf 'ok - wait-only accepts clean Unicode prompts ending in ❯, λ, and →\n'
 
@@ -377,7 +404,7 @@ for mac_ps1 in "Mac:~ ${CUR_USER}\$ " "Mac:/ ${CUR_USER}\$ "; do
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='${mac_ps1}'"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
   wait_for_line "${mac_ps1% }" || fail "macOS bash prompt '${mac_ps1}' did not appear"
-  sleep 0.1
+  wait_settled || fail 'pane did not settle'
   fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail "wait-only refused stock macOS bash prompt '${mac_ps1}'"
 done
 mkdir -p "$TMP/py-trap" || fail 'could not create py-trap dir'
@@ -389,7 +416,7 @@ PY
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='🥲 repo/proj ❯ '"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for_line '🥲 repo/proj ❯' || fail 'recent-emoji bash prompt did not appear'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 (cd "$TMP/py-trap" && fm_backend_tmux_prepare_relaunch "$TARGET" wait-only) || fail 'wait-only refused recent-emoji prompt or failed with planted unicodedata.py'
 [ ! -e "$TMP/py-trap/pwned" ] || fail 'python3 -I failed to block ./unicodedata.py execution'
 mkdir -p "$TMP/badpy" || fail 'could not create badpy dir'
@@ -401,7 +428,7 @@ chmod +x "$TMP/badpy/python3"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PS1='repo/proj ❯ '"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for_line 'repo/proj ❯' || fail 'fallback bash prompt did not appear'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 (PATH="$TMP/badpy:$PATH" LC_ALL=C fm_backend_tmux_prepare_relaunch "$TARGET" wait-only) || fail 'wait-only failed when python3 stub exited 1 under LC_ALL=C'
 printf 'ok - wait-only accepts stock macOS bash prompts, isolated python3, and LC_ALL=C non-python fallback\n'
 
@@ -445,7 +472,7 @@ start_waitonly_refusal_case() {
   if [ -n "$ps1" ]; then
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "PS1='$ps1'"
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" Enter
-    sleep 0.2
+    wait_settled "$win" || fail "$name pane did not settle"
   fi
   if [ -n "$keys" ]; then
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "$keys"
@@ -454,10 +481,10 @@ start_waitonly_refusal_case() {
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" "$extra_key"
   fi
   if [ -n "$after_keys" ]; then
-    sleep 0.1
+    wait_settled "$win" || fail "$name pane did not settle"
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "$after_keys"
   fi
-  sleep 0.15
+  wait_settled "$win" || fail "$name pane did not settle"
   (
     before=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$win" -S -0)
     if fm_backend_tmux_prepare_relaunch "$win" wait-only > "$TMP/refuse-results/$name.out" 2>&1; then
@@ -666,7 +693,7 @@ TARGET=repro:nojob
 NOJOB_PID=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$TARGET" '#{pane_pid}')
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'unsetopt monitor'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'sleep 60'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 NOJOB_CHILD=$(wait_child "$NOJOB_PID") || fail 'no-job-control child did not start'
@@ -685,7 +712,7 @@ printf 'ok - same-group child without job control is refused\n'
 TARGET=repro:rebound
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "bindkey '^U' self-insert"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'stale-input'
 if fm_backend_tmux_prepare_relaunch "$TARGET" > "$TMP/rebound-guard.out" 2>&1; then
   fail 'guard accepted a custom ^U binding that did not clear input'
@@ -700,7 +727,7 @@ printf 'ok - custom ^U binding refuses replacement input\n'
 TARGET=repro:submit
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "bindkey '^U' accept-line"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l ": > '$TMP/stale-executed'"
 if fm_backend_tmux_prepare_relaunch "$TARGET" > "$TMP/submit-guard.out" 2>&1; then
   fail 'guard accepted a ^U accept-line binding that submits instead of clearing'
@@ -711,9 +738,9 @@ printf 'ok - custom ^U accept-line binding cannot submit stale input\n'
 # wait-only must not type, so leftover editor text is a refusal.
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n waitonly || fail 'wait-only window did not start'
 TARGET=repro:waitonly
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'leftover-wait-only'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 WAITONLY_BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
 if fm_backend_tmux_prepare_relaunch "$TARGET" wait-only > "$TMP/waitonly-guard.out" 2>&1; then
   fail 'wait-only accepted leftover typed input'
@@ -729,12 +756,12 @@ printf 'ok - wait-only accepts a clean prompt without typing\n'
 
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n customleft || fail 'custom-prompt leftover window did not start'
 TARGET=repro:customleft
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PROMPT='XYZPROMPT '"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for_line 'XYZPROMPT' || fail 'custom leftover prompt did not appear'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'stale-custom-prompt'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 CUSTOM_LEFT_BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
 if fm_backend_tmux_prepare_relaunch "$TARGET" wait-only > "$TMP/customleft-guard.out" 2>&1; then
   fail 'wait-only accepted leftover input on an unrecognized prompt'
@@ -745,7 +772,7 @@ printf 'ok - wait-only refuses leftover input on an unrecognized prompt\n'
 
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n customempty || fail 'custom-prompt empty window did not start'
 TARGET=repro:customempty
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PROMPT='XYZPROMPT '"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for_line 'XYZPROMPT' || fail 'custom empty prompt did not appear'
@@ -767,7 +794,7 @@ WRAP_WIDTH=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$TARGET" '#{pane_w
 [ "$WRAP_WIDTH" = 80 ] || fail "wrap pane width is ${WRAP_WIDTH}, not 80"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PROMPT='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 %# '"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-sleep 0.3
+wait_settled || fail 'pane did not settle'
 fm_backend_tmux_prepare_relaunch "$TARGET" || fail 'wrapped SIGINT probe was treated as missing'
 fm_backend_tmux_send_text_line "$TARGET" "printf 'result:%s\\n' wrap-ok"
 wait_for 'result:wrap-ok' || fail 'wrapped-prompt pane did not accept replacement input'
@@ -815,7 +842,7 @@ TARGET=repro:bashterm
 BASH_TERM_PID=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$TARGET" '#{pane_pid}')
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "bind '\"\\C-l\":'"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "env -u CURSOR_AGENT /bin/sh -c 'sleep 60'"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 BASH_CHILD=$(wait_child "$BASH_TERM_PID")
@@ -887,7 +914,7 @@ printf 'ok - foreground wait uses monotonic elapsed time\n'
 # Input to the right of the cursor must also be removed before launch text.
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n cursorleft || fail 'cursor-left window did not start'
 TARGET=repro:cursorleft
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l 'stale-input'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" C-b C-b C-b
 fm_backend_tmux_prepare_relaunch "$TARGET" || fail 'cursor-left input could not be cleaned'
@@ -938,7 +965,7 @@ printf 'ok - prompt hook settles before final relaunch delivery\n'
 TARGET=repro:clockprompt
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PROMPT='[%*] %# '"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 fm_backend_tmux_prepare_relaunch "$TARGET" no-wait || fail 'changing clock prompt was refused'
 printf 'ok - clock prompt redraw keeps the input check valid\n'
 
@@ -950,7 +977,7 @@ mkdir "$TMP/rc dir" || fail 'rcfile fixture directory could not be created'
 TARGET=repro:ambiguous
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l '/bin/bash -i'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 if fm_backend_tmux_prepare_relaunch "$TARGET" no-wait > "$TMP/ambiguous-guard.out" 2>&1; then
   fail 'flattened rcfile argv selected a nested shell'
 fi
@@ -996,12 +1023,12 @@ printf 'ok - ambiguous shell argv[0] and option values refuse child selection\n'
 # sigils (❯, λ, →), slow .zshrc loading, and the > leftover hole.
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zshrprompt || fail 'zsh rprompt window did not start'
 TARGET=repro:zshrprompt
-sleep 0.2
+wait_settled || fail 'pane did not settle'
 for sigil in '❯' 'λ' '→'; do
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "ZLE_RPROMPT_INDENT=1; PROMPT='repo/proj ${sigil} '; RPROMPT='git:(main) ✔'"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
   wait_for_line "repo/proj ${sigil}" || fail "real zsh prompt '${sigil}' did not appear"
-  sleep 0.1
+  wait_settled || fail 'pane did not settle'
   ZSH_RP_BEFORE=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
   fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail "wait-only refused clean real zsh '${sigil}' prompt with oh-my-zsh RPROMPT"
   ZSH_RP_AFTER=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$TARGET" -S -0)
@@ -1011,20 +1038,20 @@ done
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "ZLE_RPROMPT_INDENT=0; PROMPT='🚀 repo/proj ❯ '; RPROMPT='✔ 12:34:56'"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for '12:34:56' || fail 'real zsh p10k-style RPROMPT did not appear'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean real zsh p10k-style RPROMPT'
 # Recent emoji + isolated python3 (-I) + RPROMPT.
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "ZLE_RPROMPT_INDENT=1; PROMPT='🥲 repo/proj ❯ '; RPROMPT='[main]'"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for '[main]' || fail 'real zsh recent-emoji RPROMPT did not appear'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 (cd "$TMP/py-trap" && fm_backend_tmux_prepare_relaunch "$TARGET" wait-only) || fail 'wait-only refused real zsh recent-emoji RPROMPT with planted unicodedata.py'
 [ ! -e "$TMP/py-trap/pwned" ] || fail 'python3 -I executed ./unicodedata.py on real zsh RPROMPT'
 # Failing python3 shim under LC_ALL=C still accepts clean real zsh RPROMPT via Bash UTF-8 subshell.
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "PROMPT='repo/proj ❯ '; RPROMPT='git:main'"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for 'git:main' || fail 'real zsh fallback RPROMPT did not appear'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 (PATH="$TMP/badpy:$PATH" LC_ALL=C fm_backend_tmux_prepare_relaunch "$TARGET" wait-only) || fail 'wait-only refused real zsh RPROMPT under failing python3 + LC_ALL=C'
 # Default macOS zsh '% ' prompt ('user@host dir % ') + RPROMPT, including when
 # the directory basename matches a command name ('git').
@@ -1032,7 +1059,7 @@ mkdir -p "$TMP/git" || fail 'could not create git dir fixture'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "cd '$TMP/git'; PROMPT='admin@macbook git %% '; RPROMPT='[ok]'"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter
 wait_for_line 'admin@macbook git %' || fail 'real zsh macOS default prompt + RPROMPT did not appear'
-sleep 0.1
+wait_settled || fail 'pane did not settle'
 fm_backend_tmux_prepare_relaunch "$TARGET" wait-only || fail 'wait-only refused clean macOS default zsh prompt in dir named git + RPROMPT'
 printf 'ok - real zsh wait-only accepts RPROMPT (oh-my-zsh, p10k, isolated python3, LC_ALL=C fallback, and macOS zsh) with ❯, λ, →, and %%\n'
 
@@ -1045,10 +1072,10 @@ start_zsh_waitonly_refusal_case() {
   if [ "$width" != 180 ]; then
     "$REAL_TMUX" -L "$SOCKET" resize-window -t "$win" -x "$width" -y 24 || fail "zsh $name resize failed"
   fi
-  sleep 0.3
+  wait_settled "$win" || fail "$name pane did not settle"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "RPROMPT=''; PROMPT='${zprompt}'"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" Enter
-  sleep 0.15
+  wait_settled "$win" || fail "$name pane did not settle"
   if [ -n "$keys" ]; then
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "$keys"
   fi
@@ -1056,10 +1083,10 @@ start_zsh_waitonly_refusal_case() {
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" "$extra_key"
   fi
   if [ -n "$after_keys" ]; then
-    sleep 0.1
+    wait_settled "$win" || fail "$name pane did not settle"
     "$REAL_TMUX" -L "$SOCKET" send-keys -t "$win" -l "$after_keys"
   fi
-  sleep 0.15
+  wait_settled "$win" || fail "$name pane did not settle"
   (
     b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$win" -S -0)
     if fm_backend_tmux_prepare_relaunch "$win" wait-only > "$TMP/zsh-$name-guard.out" 2>&1; then
@@ -1124,12 +1151,12 @@ for relcase in 'rel-empty::bin/nuke ❯ ' 'rel-meh:me@h :bin/nuke # '; do
   rprompt=${rrest%%:*}
   rkeys=${rrest#*:}
   "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n "zr-$rname" -c "$TMP/relcmd" || fail "zsh $rname window did not start"
-  sleep 0.3
+  wait_settled "repro:zr-$rname" || fail "zsh $rname pane did not settle"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$rname" -l "RPROMPT=''; PROMPT='${rprompt}'"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$rname" Enter
-  sleep 0.15
+  wait_settled "repro:zr-$rname" || fail "zsh $rname pane did not settle"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$rname" -l "$rkeys"
-  sleep 0.15
+  wait_settled "repro:zr-$rname" || fail "zsh $rname pane did not settle"
   (
     b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "repro:zr-$rname" -S -0)
     if fm_backend_tmux_prepare_relaunch "repro:zr-$rname" wait-only > "$TMP/zsh-$rname-guard.out" 2>&1; then
@@ -1149,13 +1176,13 @@ for actcase in 'actrp:stale-input:' 'actat:stale:C-a' 'actsp:   stale:C-a'; do
   akeys=${arest%%:*}
   aextra=${arest#*:}
   "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n "zr-$aname" || fail "zsh $aname window did not start"
-  sleep 0.3
+  wait_settled "repro:zr-$aname" || fail "zsh $aname pane did not settle"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$aname" -l "PROMPT='repo/proj ❯ '; RPROMPT='git:main'"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$aname" Enter
-  sleep 0.15
+  wait_settled "repro:zr-$aname" || fail "zsh $aname pane did not settle"
   "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$aname" -l "$akeys"
   [ -z "$aextra" ] || "$REAL_TMUX" -L "$SOCKET" send-keys -t "repro:zr-$aname" "$aextra"
-  sleep 0.15
+  wait_settled "repro:zr-$aname" || fail "zsh $aname pane did not settle"
   (
     b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "repro:zr-$aname" -S -0)
     if fm_backend_tmux_prepare_relaunch "repro:zr-$aname" wait-only > "$TMP/zsh-$aname-guard.out" 2>&1; then
@@ -1170,14 +1197,14 @@ for actcase in 'actrp:stale-input:' 'actat:stale:C-a' 'actsp:   stale:C-a'; do
 done
 # Hard-newline multi-line buffer below cursor_y (C-v C-j inserts literal newline in zsh zle).
 "$REAL_TMUX" -L "$SOCKET" new-window -d -t repro: -n zr-below || fail 'zsh below window did not start'
-sleep 0.3
+wait_settled repro:zr-below || fail 'zsh below pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below -l "RPROMPT=''; PROMPT='❯ '"
 "$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below Enter
-sleep 0.15
+wait_settled repro:zr-below || fail 'zsh below pane did not settle'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below C-v C-j
 "$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below -l 'rm -rf /tmp/oops'
 "$REAL_TMUX" -L "$SOCKET" send-keys -t repro:zr-below Up
-sleep 0.15
+wait_settled repro:zr-below || fail 'zsh below pane did not settle'
 (
   b=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t repro:zr-below -S -0)
   if fm_backend_tmux_prepare_relaunch repro:zr-below wait-only > "$TMP/zsh-below-guard.out" 2>&1; then
