@@ -371,13 +371,34 @@ send_enter_only() {  # <backend> <target> [session]
 # True when the composer's pending line is exactly the fixed prompt (ours,
 # left unsent), so pressing Enter cannot submit anybody else's text.
 pending_is_fixed_prompt() {  # <screen> <draft-json>
-  local held draft=${2:-'""'}
+  local plain line glyph remaining row=-1 draft=${2:-'""'}
   ensure_classifiers
-  held=$(fm_composer_extract_selected_content styled=0 "$1") || return 1
-  jq -en --arg held "$held" --argjson draft "$draft" --arg text "$(fm_nudge_text)" '
-    def unwrapped: gsub(" "; "");
-    ($draft | type == "string") and ($text | endswith($draft)) and
-    (($held + $draft | unwrapped) == ($text | unwrapped))
+  plain=$(printf '%s\n' "$1" | fm_composer_strip_ansi) || return 1
+  _fm_composer_scan_screen "$plain" '' 1
+  _fm_composer_select_cursorless "$plain" "$plain" 0 || return 1
+  [ "$FM_COMPOSER_SELECTED_KIND" = bare ] || return 1
+  remaining=$(fm_nudge_text)
+  while IFS= read -r line; do
+    row=$((row + 1))
+    [ "$row" -ge "$FM_COMPOSER_SELECTED_FIRST" ] || continue
+    if [ "$row" -gt "$FM_COMPOSER_SELECTED_LAST" ]; then
+      [[ $line = *[![:space:]]* ]] || continue
+      _fm_composer_codex_footer_run "$plain" "$row" || return 1
+      break
+    fi
+    if [ "$row" -eq "$FM_COMPOSER_SELECTED_FIRST" ]; then
+      fm_composer_leading_agent_glyph_var glyph "$line" || return 1
+      line=${line#*"$glyph"}
+      line=${line# }
+    elif [[ $line != ' '* ]]; then
+      remaining=${remaining# }
+    fi
+    [[ $remaining = "$line"* ]] || return 1
+    remaining=${remaining#"$line"}
+  done <<< "$plain"
+  jq -en --argjson draft "$draft" --arg rest "$remaining" '
+    ($draft | type == "string") and
+    ($draft == $rest or ($draft != "" and (" " + $draft) == $rest))
   ' >/dev/null
 }
 
