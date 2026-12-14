@@ -297,6 +297,9 @@ fm_worktrunk_remove() ( # <project> <worktree> <task id> <owning home> [--force]
     rm -f -- "$stage"
     return 1
   fi
+  if [ -n "${6:-}" ]; then
+    "$6" "$path" "Worktrunk checkout" || return 1
+  fi
   reply=$("$binary" -C "$project" remove --foreground --no-delete-branch \
     --no-hooks --format json ${options[@]+"${options[@]}"} "$path") || return 1
   jq -e --arg path "$path" \

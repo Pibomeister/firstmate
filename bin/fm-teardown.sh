@@ -541,6 +541,11 @@ teardown_remove_artifacts() {
   done
   [ "${#rm_paths[@]}" -gt 0 ] || return 0
   teardown_receipt_handoffs "$FM_HOME" "$state" "${abs_paths[@]}" || return 1
+  if [ "$mode" = worktree ]; then
+    [ "${#abs_paths[@]}" -eq 1 ] || return 1
+    require_no_active_lavish_sessions "${abs_paths[0]}" "worktree" || return 1
+    mode=-rf
+  fi
   rm "$mode" -- "${rm_paths[@]}"
 }
 
@@ -3072,6 +3077,12 @@ teardown_owns_worktree() {
   [ "$TEARDOWN_SLOT_REASSIGNED" != 1 ]
 }
 
+teardown_orca_remove() {
+  require_no_active_lavish_sessions "$1" "Orca worktree" || return 1
+  shift
+  fm_orca_cli_exec "$@"
+}
+
 require_no_active_lavish_sessions() {
   local target=$1 label=$2
   [ -n "$target" ] && [ -d "$target" ] || return 0
@@ -3226,15 +3237,13 @@ validate_child_worktree_for_removal() {
 safe_rm_rf() {
   local target=$1 label=$2
   validate_removal_target "$target" "$label" >/dev/null || return 1
-  require_no_active_lavish_sessions "$target" "$label" || return 1
-  teardown_remove_artifacts "$STATE" -rf -- "$target"
+  teardown_remove_artifacts "$STATE" worktree -- "$target"
 }
 
 safe_rm_rf_child_worktree() {
   local target=$1 project=$2
   validate_child_worktree_for_removal "$target" "$project" >/dev/null || return 1
-  require_no_active_lavish_sessions "$target" "child worktree" || return 1
-  teardown_remove_artifacts "$STATE" -rf -- "$target"
+  teardown_remove_artifacts "$STATE" worktree -- "$target"
 }
 
 validate_firstmate_home_for_removal() {
@@ -3494,8 +3503,7 @@ remove_firstmate_home() {  # <home> <label> <task-id> <backend> [owning home]
   # own one under state/parent-route/, so search the whole state tree.
   find "$abs_home_path/state" -type d -name '*.git-hooks' -exec chmod u+w {} + 2>/dev/null || true
   if fm_worktrunk_managed_path "$abs_home_path"; then
-    if ! require_no_active_lavish_sessions "$abs_home_path" "$label" ||
-       ! fm_worktrunk_remove "$allocator_project" "$abs_home_path" "$expected_id" "$owner" "$FORCE"; then
+    if ! fm_worktrunk_remove "$allocator_project" "$abs_home_path" "$expected_id" "$owner" "$FORCE" require_no_active_lavish_sessions; then
       restore_firstmate_home_process_events "$abs_home_path" "$label" "$process_event_backup" || return $?
       return 1
     fi
@@ -4149,8 +4157,7 @@ cleanup_firstmate_home_children() {
           "$child_wt/.fm-grok-turnend" "$child_wt/.fm-kimi-turnend" || return 1
       fi
       child_remove_error=
-      require_no_active_lavish_sessions "$child_wt" "child worktree ($child_id)" || return 1
-      if child_remove_error=$(fm_backend_remove_worktree "$child_backend" "$child_orca_worktree_id" "$child_wt" 2>&1); then
+      if child_remove_error=$(fm_backend_remove_worktree "$child_backend" "$child_orca_worktree_id" "$child_wt" "" teardown_orca_remove 2>&1); then
         [ -z "$child_remove_error" ] || printf '%s\n' "$child_remove_error" >&2
       else
         child_remove_error=${child_remove_error//$'\n'/; }
@@ -4183,8 +4190,7 @@ cleanup_firstmate_home_children() {
         if fm_worktrunk_managed_path "$child_wt"; then
           reap_task_worktree_processes "child worktree" "$child_wt" || return 1
           validate_retiring_worktrunk_project "$home" "$child_proj" "$child_wt" "$child_id" || return 1
-          require_no_active_lavish_sessions "$child_wt" "child worktree ($child_id)" || return 1
-          fm_worktrunk_remove "$child_proj" "$child_wt" "$child_id" "$home" --force || return 1
+          fm_worktrunk_remove "$child_proj" "$child_wt" "$child_id" "$home" --force require_no_active_lavish_sessions || return 1
         elif [ -n "$child_proj" ] && [ -d "$child_proj" ] && command -v treehouse >/dev/null 2>&1; then
           teardown_scrub_scratch_copy "$child_wt" || return 1
           child_pool_slot=0
@@ -4862,11 +4868,10 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
     esac
   fi
   orca_remove_error=
-  orca_remove_args=()
-  [ "$RELEASE" != 1 ] || orca_remove_args=(--no-force)
-  require_no_active_lavish_sessions "$WT" "worktree" || exit 1
+  orca_remove_option=
+  [ "$RELEASE" != 1 ] || orca_remove_option=--no-force
   if orca_remove_error=$(fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID" "$WT" \
-      ${orca_remove_args[@]+"${orca_remove_args[@]}"} 2>&1); then
+      "$orca_remove_option" teardown_orca_remove 2>&1); then
     [ -z "$orca_remove_error" ] || printf '%s\n' "$orca_remove_error" >&2
   else
     orca_remove_error=${orca_remove_error//$'\n'/; }
@@ -4907,8 +4912,7 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   if [ "$TEARDOWN_WORKTRUNK" = 1 ]; then
     worktrunk_force=$FORCE
     [ "$KIND" != scout ] || worktrunk_force=--force
-    require_no_active_lavish_sessions "$WT" "worktree" || exit 1
-    fm_worktrunk_remove "$PROJ" "$WT" "$ID" "$FM_HOME" "$worktrunk_force" || exit 1
+    fm_worktrunk_remove "$PROJ" "$WT" "$ID" "$FM_HOME" "$worktrunk_force" require_no_active_lavish_sessions || exit 1
   else
     if [ "$KIND" = scout ] || [ "$FORCE" = "--force" ]; then
       teardown_scrub_scratch_copy "$WT" || exit 1

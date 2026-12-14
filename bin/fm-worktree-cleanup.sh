@@ -493,20 +493,26 @@ owner_lists_path() {
   return 1
 }
 
+remove_orca_worktree() {
+  lavish_allows_cleanup "$1" || return 3
+  orca worktree rm --worktree "path:$1" --json >/dev/null 2>&1 || return 1
+}
+
 # 0 when the directory is gone, 1 when removal is refused, 2 when Orca accepted
 # the removal and the directory is still there at the end of the wait. Orca
 # answers success at once and removes the directory afterward.
 remove_with_owner() {
   local repo=$1 wt=$2 orca_listed=$3 waited=0
   if [ "$orca_listed" -eq 1 ]; then
-    fm_orca_cli_mutation orca worktree rm --worktree "path:$wt" --json >/dev/null 2>&1 || return 1
+    fm_orca_cli_mutation remove_orca_worktree "$wt" || return $?
     while [ -e "$wt" ]; do
       [ "$waited" -lt "$ORCA_REMOVE_WAIT" ] || return 2
       sleep 1
       waited=$((waited + 1))
     done
   else
-    git -C "$repo" worktree remove -- "$wt" >/dev/null 2>&1
+    lavish_allows_cleanup "$wt" || return 3
+    git -C "$repo" worktree remove -- "$wt" >/dev/null 2>&1 || return 1
   fi
 }
 
@@ -534,7 +540,6 @@ remove_worktree() {
     emit "worktree-cleanup: dry-run $wt pull request $state $url"
     return 0
   fi
-  lavish_allows_cleanup "$wt" || return 0
   remove_with_owner "$repo" "$wt" "$orca_listed" || rc=$?
   case "$rc" in
     0)
@@ -543,6 +548,7 @@ remove_worktree() {
       [ -z "$lane" ] || forget_lane "$lane" "worktree removed"
       ;;
     2) emit "worktree-cleanup: report $wt Orca removal did not finish" ;;
+    3) return 0 ;;
     *) emit "worktree-cleanup: report $wt removal refused" ;;
   esac
   return 0

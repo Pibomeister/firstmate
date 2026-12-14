@@ -1415,6 +1415,50 @@ SH
   pass "reviews opened during PR lookup stop pruning and removal"
 }
 
+test_lavish_open_during_orca_invalidation() {
+  begin_case lavish-orca-late
+  commit_lavish_ignore "$CASE_REPO" "$CASE_WT"
+  publish_pr MERGED
+  orca_json "$CASE_DIR/orca.json" false "$CASE_WT"
+  mkdir -p "$CASE_WT/.lavish"
+  touch "$CASE_WT/.lavish/review.html"
+  write_lavish_store "$CASE_DIR" late "$CASE_WT/.lavish/review.html" feedback
+  mv "$CASE_DIR/lavish-state/state.json" "$CASE_DIR/lavish-state/ready"
+  cat > "$CASE_DIR/bin/mv" <<'SH'
+#!/usr/bin/env bash
+if [ "${!#}" = "$FM_ORCA_CLI_CACHE_DIR/gen" ] && [ -f "$LAVISH_AXI_STATE_DIR/ready" ]; then
+  /bin/mv "$LAVISH_AXI_STATE_DIR/ready" "$LAVISH_AXI_STATE_DIR/state.json"
+fi
+exec /bin/mv "$@"
+SH
+  chmod +x "$CASE_DIR/bin/mv"
+  FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$CASE_DIR/orca-cache" capture_clean "$CASE_DIR"
+  assert_kept
+  assert_out "active Lavish session"
+  [ ! -e "$CASE_DIR/orca.json.rm" ] || fail "Orca received removal after feedback arrived"
+  pass "feedback arriving during cache invalidation prevents Orca removal"
+}
+
+test_lavish_store_lookup_errors_refuse_cleanup() {
+  begin_case lavish-lookup
+  publish_pr MERGED
+  mkdir -p "$CASE_DIR/lavish-state"
+  ln -s state.json "$CASE_DIR/lavish-state/state.json"
+  capture_clean "$CASE_DIR"
+  assert_kept
+  assert_out "cannot inspect Lavish sessions"
+  (
+    . "$ROOT/bin/fm-lavish-lib.sh"
+    LAVISH_AXI_STATE_DIR="$CASE_DIR/lavish-state/state.json/nested"
+    if fm_lavish_check_worktree "$CASE_WT"; then
+      fail "a looping ancestor was treated as a missing session store"
+    fi
+    LAVISH_AXI_STATE_DIR="$CASE_DIR/missing"
+    fm_lavish_check_worktree "$CASE_WT" || fail "a missing session store blocked cleanup"
+  ) || fail "Lavish store lookup failed"
+  pass "store and ancestor lookup errors refuse cleanup while absence allows it"
+}
+
 test_unreadable_lavish_store_keeps_worktree() {
   begin_case lavish-corrupt
   commit_lavish_ignore "$CASE_REPO" "$CASE_WT"
@@ -1523,6 +1567,8 @@ fm_test_run \
   test_feedback_lavish_session_keeps_worktree \
   test_ended_lavish_session_with_pending_feedback_keeps_worktree \
   test_lavish_open_during_pr_lookup \
+  test_lavish_open_during_orca_invalidation \
+  test_lavish_store_lookup_errors_refuse_cleanup \
   test_lavish_registration_alone_allows_removal \
   test_unreadable_lavish_store_keeps_worktree \
   test_ended_and_retired_lavish_session_allows_removal \

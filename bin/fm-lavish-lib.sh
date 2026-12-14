@@ -5,23 +5,20 @@
 # Usage: . bin/fm-lavish-lib.sh
 #
 fm_lavish_check_worktree() {
-  local target=$1 dir=${LAVISH_AXI_STATE_DIR:-$HOME/.lavish-axi} store match
-  store=$dir/state.json
+  local target=$1 dir=${LAVISH_AXI_STATE_DIR:-$HOME/.lavish-axi} match
   FM_LAVISH_ERROR=
-  if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
-    return 0
-  fi
-  if [ ! -d "$dir" ] || [ ! -r "$dir" ] || [ ! -x "$dir" ]; then
-    FM_LAVISH_ERROR="cannot inspect Lavish sessions"
-    return 1
-  fi
-  if [ ! -e "$store" ] && [ ! -L "$store" ]; then
-    return 0
-  fi
-  if [ ! -f "$store" ] || ! match=$(perl -MJSON::PP -MCwd=realpath -MEncode=encode_utf8 -e '
+  if ! match=$(perl -MJSON::PP -MCwd=realpath -MEncode=encode_utf8 -e '
     use strict;
     use warnings;
-    my ($store, $target) = @ARGV;
+    my ($dir, $target) = @ARGV;
+    my $store = "$dir/state.json";
+    for my $path ($dir, $store) {
+      unless (lstat($path)) {
+        exit 0 if $!{ENOENT};
+        die;
+      }
+      die unless $path eq $dir ? (-d $dir && -r $dir && -x $dir) : -f $store;
+    }
     my $root = realpath($target) // die;
     open my $fh, "<:raw", $store or die;
     local $/;
@@ -59,7 +56,7 @@ fm_lavish_check_worktree() {
         last;
       }
     }
-  ' "$store" "$target" 2>/dev/null); then
+  ' "$dir" "$target" 2>/dev/null); then
     FM_LAVISH_ERROR="cannot inspect Lavish sessions"
     return 1
   fi

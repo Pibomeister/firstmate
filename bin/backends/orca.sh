@@ -368,7 +368,10 @@ try {
 # passes `--delete-branch`.
 fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [--no-force]
   local worktree_id=${1:-} worktree_path=${2:-} out orca_rc=0 json_error='' json_rc=0 error_code='' path_inspection path_state path_error err_file
-  local -a force_args=(--force)
+  local -a force_args=(--force) remove_command=(fm_orca_cli)
+  if [ -n "${4:-}" ]; then
+    remove_command=(fm_orca_cli_mutation "$4" "$worktree_path")
+  fi
   [ -n "$worktree_id" ] || { echo "error: missing Orca worktree id; cannot remove worktree" >&2; return 1; }
   case "${3:-}" in
     '') ;;
@@ -377,7 +380,7 @@ fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [-
   esac
   fm_backend_orca_tool_check || return 1
   err_file=$(mktemp "${TMPDIR:-/tmp}/fm-orca-rm.XXXXXX") || return 1
-  out=$(fm_backend_orca_blip_mutation fm_orca_cli worktree rm --worktree "id:$worktree_id" \
+  out=$(fm_backend_orca_blip_mutation "${remove_command[@]}" worktree rm --worktree "id:$worktree_id" \
     ${force_args[@]+"${force_args[@]}"} --json 2>"$err_file") || orca_rc=$?
   json_error=$(printf '%s' "$out" | fm_backend_orca_json_ok 2>&1) || json_rc=$?
   if [ "$orca_rc" -eq 0 ] && [ "$json_rc" -eq 0 ]; then
