@@ -244,7 +244,8 @@ cmp -s "$R/meta-before-refusal.meta" "$FM/state/mate.meta" || die "the refused r
 ok "pre-stop refusal (exit $rrc) left the mate record and Droid process unchanged"
 
 STEP=failed-cutover
-env PATH="$LAB/standin:$PATH" FAKE_DROID_NO_STOP=1 FAKE_DROID_LAUNCH_SLEEP=0 FM_DROID_WAKE_PUBLISH_TIMEOUT=25 \
+touch "$LAB/standin/no-stop"  # read by the replacement inside the Orca terminal
+env PATH="$LAB/standin:$PATH" FM_DROID_WAKE_PUBLISH_TIMEOUT=25 \
   "$FM/bin/fm-control.sh" mate relaunch --harness droid --model "$MODEL" > "$R/cutover.out" 2>&1; crc=$?
 cp "$FM/state/mate.meta" "$R/meta-after-cutover.meta" 2>/dev/null
 [ "$crc" -ne 0 ] || die "a replacement without its own Stop acknowledgement was reported ready"

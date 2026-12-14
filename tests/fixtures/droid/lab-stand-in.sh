@@ -2,11 +2,14 @@
 # Stand-in Droid for tests/fm-droid-secondmate-orca-live-e2e.test.sh: draws
 # Droid 1.28.0's borderless idle composer and fires the task-local hooks from
 # --settings. The zero-spend rehearsal also drains and acknowledges wakes the way the protocol
-# asks a model to. FAKE_DROID_NO_STOP=1 never fires Stop, which is the failed
-# readiness handshake case; FAKE_DROID_LAUNCH_SLEEP holds the launch turn busy.
+# asks a model to. A file named no-stop beside this script makes it never fire
+# Stop, which is the failed readiness handshake case; it is a file rather than
+# an environment variable because a relaunch runs in the Orca terminal, whose
+# environment the caller of fm-control does not reach. FAKE_DROID_LAUNCH_SLEEP
+# holds the launch turn busy.
 [ "${1:-}" = --version ] && { echo 1.28.0-stand-in; exit 0; }
 [ "${1:-}" = exec ] && { echo "Available tools for Lab Stand-in"; exit 0; }
-settings='' prompt=''
+settings='' prompt='' NO_STOP="$(dirname "$0")/no-stop"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --settings) settings=$2; shift 2 ;;
@@ -34,7 +37,7 @@ turn() {  # <prompt>
   sleep 1
   [ "${FIRST:-0}" != 1 ] || sleep "${FAKE_DROID_LAUNCH_SLEEP:-0}"
   TURNS=$(( ${TURNS:-0} + 1 ))
-  [ "${FAKE_DROID_NO_STOP:-0}" = 1 ] || hook Stop '{"hook_event_name":"Stop"}'
+  [ -e "$NO_STOP" ] || hook Stop '{"hook_event_name":"Stop"}'
   screen
 }
 handle_wake() {
