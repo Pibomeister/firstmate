@@ -2906,11 +2906,17 @@ EOF
 }
 
 require_orca_worktree_path_match() {
-  local worktree_id=$1 inspected=$2 resolved inspected_abs resolved_abs
-  resolved=$(fm_backend_worktree_path orca "$worktree_id") || {
+  local worktree_id=$1 inspected=$2 resolved inspected_abs resolved_abs absent_path=
+  if [ "${3:-}" = allow-absent ]; then
+    absent_path=$inspected
+  fi
+  resolved=$(fm_backend_worktree_path orca "$worktree_id" "$absent_path") || {
     echo "REFUSED: cannot resolve Orca worktree id $worktree_id to a path; preserving metadata." >&2
     return 1
   }
+  if [ -z "$resolved" ] && [ -n "$absent_path" ]; then
+    return 0
+  fi
   inspected_abs=$(canonical_existing_dir "$inspected") || {
     echo "REFUSED: cannot canonicalize inspected worktree ${inspected:-<missing>}; preserving metadata." >&2
     return 1
@@ -2924,12 +2930,7 @@ require_orca_worktree_path_match() {
     echo "Cannot verify dirty or unlanded work for the worktree Orca would remove; preserving metadata." >&2
     return 1
   fi
-}
-
-require_orca_worktree_path_match_if_present() {
-  local worktree_id=$1 inspected=$2
-  [ -n "$inspected" ] && [ -e "$inspected" ] || return 0
-  require_orca_worktree_path_match "$worktree_id" "$inspected"
+  printf '%s\n' "$resolved_abs"
 }
 
 # The task's own live slot, canonicalized, or empty when this record has no slot
@@ -3078,14 +3079,20 @@ teardown_owns_worktree() {
 }
 
 teardown_orca_remove() {
-  require_no_active_lavish_sessions "$1" "Orca worktree" || return 1
-  shift
+  local target
+  target=$(require_orca_worktree_path_match "$1" "$2" allow-absent) || return 1
+  [ -n "$target" ] || return 0
+  shift 2
+  require_no_active_lavish_sessions "$target" "Orca worktree" || return 1
   fm_orca_cli_exec "$@"
 }
 
 require_no_active_lavish_sessions() {
   local target=$1 label=$2
-  [ -n "$target" ] && [ -d "$target" ] || return 0
+  if [ -z "$target" ] || [ ! -d "$target" ]; then
+    echo "REFUSED: cannot inspect $label ${target:-<missing>}, retaining task records" >&2
+    return 1
+  fi
   fm_lavish_check_worktree "$target" && return 0
   echo "REFUSED: retained $label $target ($FM_LAVISH_ERROR)" >&2
   return 1
@@ -3870,7 +3877,9 @@ validate_firstmate_home_children_removal() {
       [ -n "$child_home" ] || child_home=$child_wt
       [ "$child_backend" != t3code ] || t3code_secondmate_lsof_check "$child_id" "$child_home" || return 1
       validate_firstmate_home_for_removal "$child_home" "child firstmate home" "$child_id" >/dev/null || return 1
-      require_no_active_lavish_sessions "$child_home" "child firstmate home ($child_id)" || return 1
+      if [ -d "$child_home" ]; then
+        require_no_active_lavish_sessions "$child_home" "child firstmate home ($child_id)" || return 1
+      fi
       if [ "$(meta_value "$child_meta" worktree_allocator)" = worktrunk ] ||
         fm_worktrunk_managed_path "$child_home"; then
         teardown_worktrunk_preflight "$home" "$child_home" "$child_id" "$home" || return 1
@@ -3878,10 +3887,10 @@ validate_firstmate_home_children_removal() {
       validate_firstmate_home_children_removal "$child_home" || return 1
     elif [ "$child_backend" = orca ]; then
       child_orca_worktree_id=$(require_orca_worktree_id "$child_meta") || return 1
-      if [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
+      child_wt=$(require_orca_worktree_path_match "$child_orca_worktree_id" "$child_wt" allow-absent) || return 1
+      if [ -n "$child_wt" ]; then
         child_proj=$(meta_value "$child_meta" project)
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
-        require_orca_worktree_path_match "$child_orca_worktree_id" "$child_wt" || return 1
         require_no_active_lavish_sessions "$child_wt" "child worktree ($child_id)" || return 1
       fi
     elif [ "$(meta_value "$child_meta" worktree_allocator)" = worktrunk ] ||
@@ -4277,7 +4286,9 @@ if [ "$KIND" = secondmate ]; then
   handoff_wake_retire_validate || exit 1
   pending_replies_recovery_validate initial || exit 1
   validate_firstmate_home_for_removal "$HOME_PATH" "secondmate home" "$ID" >/dev/null || exit 1
-  require_no_active_lavish_sessions "$HOME_PATH" "secondmate home" || exit 1
+  if [ -d "$HOME_PATH" ]; then
+    require_no_active_lavish_sessions "$HOME_PATH" "secondmate home" || exit 1
+  fi
   if [ "$FORCE" = "--force" ]; then
     validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
     preflight_descendant_task_locks "$HOME_PATH" || exit 1
@@ -4529,7 +4540,7 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] 
     echo "Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force." >&2
     exit 1
   fi
-  require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" || exit 1
+  require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" >/dev/null || exit 1
   ORCA_PATH_MATCH_VERIFIED=1
 fi
 
@@ -4816,7 +4827,7 @@ fi
 # Best-effort: drop the local task branch so the shared repo does not accumulate refs.
 if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   if [ "$ORCA_PATH_MATCH_VERIFIED" != 1 ]; then
-    require_orca_worktree_path_match_if_present "$ORCA_WORKTREE_ID" "$WT" || exit 1
+    require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" allow-absent >/dev/null || exit 1
     ORCA_PATH_MATCH_VERIFIED=1
   fi
   orca_created_branch=$(meta_value "$META" orca_created_branch)

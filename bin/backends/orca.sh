@@ -147,12 +147,16 @@ function handle(obj) {
 let v = "";
 if (field === "worktree-id") v = wt.id || wt.worktreeId || r.worktreeId || "";
 if (field === "worktree-path") v = wt.path || (wt.git && wt.git.path) || r.path || "";
+if (field === "worktree-path" && process.argv[2]) {
+  if ((wt.id || wt.worktreeId || r.worktreeId) !== process.argv[2] ||
+      typeof v !== "string" || !v.startsWith("/") || /[\0\r\n]/.test(v)) process.exit(1);
+}
 if (field === "terminal-handle") v = handle(explicitTerm || r) || "";
 if (field === "worktree-terminal-handle") v = handle(explicitTerm) || "";
 if (field === "repo-id") v = repo.id || repo.repoId || r.repoId || "";
 if (!v) process.exit(1);
 process.stdout.write(String(v));
-' "$field"
+' "$field" "${2:-}"
 }
 
 fm_backend_orca_json_ok() {
@@ -340,6 +344,13 @@ fm_backend_orca_send_literal() {  # <terminal-id> <text>
   fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --text "$text" --json
 }
 
+fm_backend_orca_selector_missing() {
+  node -e '
+const data = JSON.parse(require("fs").readFileSync(0, "utf8"));
+process.exit(data.ok === false && data.error && data.error.code === "selector_not_found" ? 0 : 1);
+' 2>/dev/null
+}
+
 fm_backend_orca_recorded_path_state() {  # <recorded-worktree-path> -> present|absent
   # shellcheck disable=SC2016  # Single quotes are deliberate: ${...} belongs to the Node snippet.
   node -e '
@@ -367,10 +378,10 @@ try {
 # tree, then fails the removal instead of being overridden. Neither form
 # passes `--delete-branch`.
 fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [--no-force]
-  local worktree_id=${1:-} worktree_path=${2:-} out orca_rc=0 json_error='' json_rc=0 error_code='' path_inspection path_state path_error err_file
+  local worktree_id=${1:-} worktree_path=${2:-} out orca_rc=0 json_error='' json_rc=0 path_inspection path_state path_error err_file
   local -a force_args=(--force) remove_command=(fm_orca_cli)
   if [ -n "${4:-}" ]; then
-    remove_command=(fm_orca_cli_mutation "$4" "$worktree_path")
+    remove_command=(fm_orca_cli_mutation "$4" "$worktree_id" "$worktree_path")
   fi
   [ -n "$worktree_id" ] || { echo "error: missing Orca worktree id; cannot remove worktree" >&2; return 1; }
   case "${3:-}" in
@@ -387,19 +398,7 @@ fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [-
     rm -f -- "$err_file"
     return 0
   fi
-  error_code=$(printf '%s' "$out" | node -e '
-const fs = require("fs");
-let data;
-try {
-  data = JSON.parse(fs.readFileSync(0, "utf8"));
-} catch (_) {
-  process.exit(1);
-}
-const code = data.error && data.error.code;
-if (!code) process.exit(1);
-process.stdout.write(String(code));
-' 2>/dev/null || true)
-  if [ "$error_code" = selector_not_found ]; then
+  if printf '%s' "$out" | fm_backend_orca_selector_missing; then
     if [ -z "$worktree_path" ]; then
       echo "error: Orca no longer lists worktree $worktree_id, but no recorded path was provided to prove it is absent; refusing removal" >&2
       rm -f -- "$err_file"
@@ -425,7 +424,7 @@ process.stdout.write(String(code));
     rm -f -- "$err_file"
     return 1
   fi
-  if [ -n "$error_code" ] && [ -n "$json_error" ]; then
+  if [ -n "$json_error" ]; then
     printf '%s\n' "$json_error" >&2
   elif [ -n "$out" ]; then
     printf '%s\n' "$out" >&2
@@ -487,8 +486,15 @@ fm_backend_orca_worktree_path() {
   local worktree_id=${1:-} out path
   [ -n "$worktree_id" ] || { echo "error: missing Orca worktree id; cannot resolve worktree path" >&2; return 1; }
   fm_backend_orca_tool_check || return 1
-  out=$(fm_backend_orca_blip fm_orca_cli worktree show --worktree "id:$worktree_id" --json) || return 1
-  path=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-path) || {
+  out=$(FM_ORCA_CLI_CACHE=0 fm_backend_orca_blip fm_orca_cli worktree show --worktree "id:$worktree_id" --json) || {
+    if [ -n "${2:-}" ] && printf '%s' "$out" | fm_backend_orca_selector_missing &&
+       [ "$(fm_backend_orca_recorded_path_state "$2")" = absent ]; then
+      echo "warning: Orca selector and recorded path $2 are absent, treating it as already removed" >&2
+      return 0
+    fi
+    return 1
+  }
+  path=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-path "$worktree_id") || {
     echo "error: orca worktree show did not return a path for $worktree_id" >&2
     return 1
   }

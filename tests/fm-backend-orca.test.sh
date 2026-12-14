@@ -44,6 +44,13 @@ next=$(( $(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
   for a in "$@"; do printf '\x1f%s' "$a"; done
   printf '\n'
 } >> "$LOG"
+case "${1:-} ${2:-}" in
+  'worktree show'|'worktree rm')
+    if [ -f "$RESP/worktree-$2.json" ]; then
+      cat "$RESP/worktree-$2.json"
+      exit 0
+    fi ;;
+esac
 if [ -n "${FM_ORCA_DROID_EVENT_STATE:-}" ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
   for arg in "$@"; do
     if [ "$arg" = --enter ]; then
@@ -1541,7 +1548,7 @@ test_scout_teardown_removes_orca_worktree_via_helper() {
     "backend=orca" "orca_worktree_id=wt-teardown::/orca/wt-teardown" \
     "decisions_reviewed=1" "decision_keys="
   orca_case teardown
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-teardown::/orca/wt-teardown","path":"%s"}}}\n' "$wt" > "$RESP/1.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-teardown::/orca/wt-teardown","path":"%s"}}}\n' "$wt" > "$RESP/worktree-show.json"
   neutral=$(neutral_fm_root "$CASE_DIR/neutral")
   set +e
   out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
@@ -1597,7 +1604,7 @@ test_scout_teardown_refuses_orca_id_path_mismatch() {
   pass "fm-teardown.sh backend=orca: scout teardown refuses id/path mismatches"
 }
 
-test_teardown_removes_orca_worktree_when_path_missing() {
+test_teardown_refuses_unverified_orca_target_when_path_missing() {
   local proj wt data state config id out rc neutral
   id="orcamissingpathz7"
   proj="$TMP_ROOT/missing-path-project"
@@ -1621,13 +1628,10 @@ test_teardown_removes_orca_worktree_when_path_missing() {
     "$ROOT/bin/fm-teardown.sh" "$id" 2>&1 )
   rc=$?
   set -e
-  expect_code 0 "$rc" "Orca teardown should release helpers even when the path is absent"$'\n'"$out"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-missing-path'$'\x1f''--json' \
-    "teardown did not close the recorded Orca terminal when the path was absent"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-missing-path::/orca/wt-missing-path'$'\x1f''--force'$'\x1f''--json' \
-    "teardown did not remove the recorded Orca worktree when the path was absent"
-  assert_absent "$state/$id.meta" "successful helper cleanup should remove task metadata"
-  pass "fm-teardown.sh backend=orca: releases terminal/worktree when path is absent"
+  [ "$rc" -ne 0 ] || fail "unverified Orca target accepted: $out"
+  assert_not_contains "$(cat "$LOG")" $'orca\x1fworktree\x1frm' "unverified target received removal"
+  assert_present "$state/$id.meta" "unverified target lost metadata"
+  pass "Orca scout teardown retains records when lookup cannot prove absence"
 }
 
 test_teardown_preserves_metadata_when_orca_remove_error_json() {
@@ -1647,8 +1651,9 @@ test_teardown_preserves_metadata_when_orca_remove_error_json() {
     "backend=orca" "orca_worktree_id=wt-remove-error::/orca/wt-remove-error" \
     "decisions_reviewed=1" "decision_keys="
   orca_case remove-error-teardown
-  printf '{"ok":true,"result":{}}\n' > "$RESP/1.out"
-  printf '{"ok":false,"error":{"code":"worktree_not_removed","message":"worktree not removed"}}\n' > "$RESP/2.out"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-remove-error::/orca/wt-remove-error","path":"%s"}}}\n' "$wt" > "$RESP/worktree-show.json"
+  printf '{"ok":false,"error":{"code":"worktree_not_removed","message":"worktree not removed"}}\n' > "$RESP/worktree-rm.json"
   neutral=$(neutral_fm_root "$CASE_DIR/neutral")
   set +e
   out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
@@ -1738,7 +1743,7 @@ test_ship_teardown_removes_orca_worktree_when_id_path_matches() {
     "harness=claude" "kind=ship" "mode=local-only" "yolo=off" \
     "backend=orca" "orca_worktree_id=wt-ship-match::/orca/wt-ship-match"
   orca_case ship-match
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-ship-match::/orca/wt-ship-match","path":"%s"}}}\n' "$wt" > "$RESP/1.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-ship-match::/orca/wt-ship-match","path":"%s"}}}\n' "$wt" > "$RESP/worktree-show.json"
   neutral=$(neutral_fm_root "$CASE_DIR/neutral")
   set +e
   out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
@@ -1918,10 +1923,7 @@ test_secondmate_force_teardown_removes_orca_child_via_orca() {
     "harness=claude" "kind=ship" "mode=no-mistakes" "yolo=off" \
     "backend=orca" "orca_worktree_id=wt-child-cleanup::/orca/wt-child-cleanup"
   orca_case secondmate-child-cleanup
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-child-cleanup::/orca/wt-child-cleanup","path":"%s"}}}\n' "$childwt" > "$RESP/1.out"
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-child-cleanup::/orca/wt-child-cleanup","path":"%s"}}}\n' "$childwt" > "$RESP/2.out"
-  printf '{"ok":true,"result":{}}\n' > "$RESP/3.out"
-  printf '{"ok":true,"result":{}}\n' > "$RESP/4.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-child-cleanup::/orca/wt-child-cleanup","path":"%s"}}}\n' "$childwt" > "$RESP/worktree-show.json"
   add_tmux_fake "$FB"
   neutral=$(neutral_fm_root "$CASE_DIR/neutral")
   set +e
@@ -1962,10 +1964,8 @@ test_secondmate_force_teardown_surfaces_orca_child_remove_failure() {
     "harness=claude" "kind=ship" "mode=no-mistakes" "yolo=off" \
     "backend=orca" "orca_worktree_id=wt-child-remove-error::/orca/wt-child-remove-error"
   orca_case secondmate-child-remove-error
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-child-remove-error::/orca/wt-child-remove-error","path":"%s"}}}\n' "$childwt" > "$RESP/1.out"
-  printf '{"ok":true,"result":{"worktree":{"id":"wt-child-remove-error::/orca/wt-child-remove-error","path":"%s"}}}\n' "$childwt" > "$RESP/2.out"
-  printf '{"ok":true,"result":{}}\n' > "$RESP/3.out"
-  printf '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca child removal unavailable"}}\n' > "$RESP/4.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-child-remove-error::/orca/wt-child-remove-error","path":"%s"}}}\n' "$childwt" > "$RESP/worktree-show.json"
+  printf '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca child removal unavailable"}}\n' > "$RESP/worktree-rm.json"
   add_tmux_fake "$FB"
   neutral=$(neutral_fm_root "$CASE_DIR/neutral")
   set +e
@@ -2269,7 +2269,9 @@ test_teardown_deletes_only_safe_recorded_orca_branch() {
     esac
     [ -z "$branch" ] || printf 'orca_created_branch=%s\n' "$branch" >> "$CARD_STATE/$CARD_ID.meta"
     if [ -d "$CARD_WT" ]; then
-      printf '{"ok":true,"result":{"worktree":{"path":"%s"}}}\n' "$CARD_WT" > "$RESP/1.out"
+      printf '{"ok":true,"result":{"worktree":{"id":"card-repo::%s","path":"%s"}}}\n' "$CARD_WT" "$CARD_WT" > "$RESP/worktree-show.json"
+    else
+      printf '{"ok":false,"error":{"code":"selector_not_found"}}\n' > "$RESP/worktree-show.json"
     fi
     out=$(card_env "$ROOT/bin/fm-teardown.sh" "$CARD_ID" 2>&1)
     rc=$?
@@ -3311,7 +3313,7 @@ test_peek_and_crew_state_fail_closed_on_orca_error_json
 test_target_exists_rejects_orca_error_json
 test_scout_teardown_removes_orca_worktree_via_helper
 test_scout_teardown_refuses_orca_id_path_mismatch
-test_teardown_removes_orca_worktree_when_path_missing
+test_teardown_refuses_unverified_orca_target_when_path_missing
 test_teardown_preserves_metadata_when_orca_remove_error_json
 test_scout_teardown_refuses_orca_missing_report_when_path_missing
 test_ship_teardown_refuses_orca_missing_worktree_path

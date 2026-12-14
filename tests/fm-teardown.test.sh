@@ -689,12 +689,17 @@ configure_orca_teardown_case() {  # <case-dir>
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
   "worktree show")
+    if [ "${FM_ORCA_SHOW_MISSING:-0}" = 1 ]; then
+      printf '{"ok":false,"error":{"code":"selector_not_found"}}\n'
+      exit 1
+    fi
     printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}"
     ;;
   "terminal close")
     printf '{"ok":true,"result":{}}\n'
     ;;
   "worktree rm")
+    touch "${0%/*}/../state/removal-attempted"
     case "${FM_ORCA_REMOVE_RESULT:?}" in
       selector-not-found)
         printf '{"ok":false,"error":{"code":"selector_not_found","message":"selector not found"}}\n'
@@ -724,9 +729,10 @@ test_orca_selector_not_found_with_absent_path_completes_cleanup() {
   configure_orca_teardown_case "$case_dir"
   rm -rf "$case_dir/wt"
 
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_REMOVE_RESULT=selector-not-found \
+  FM_ORCA_SHOW_MISSING=1 FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_REMOVE_RESULT=selector-not-found \
     run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
+  assert_absent "$case_dir/state/removal-attempted" "already-removed recovery sent a removal command"
   expect_code 0 "$rc" "orca-selector-absent: teardown should accept an already-removed Orca worktree"$'\n'"$(cat "$case_dir/stderr")"
   assert_grep "treating it as already removed" "$case_dir/stderr" \
     "orca-selector-absent: teardown did not report the already-removed worktree"
@@ -735,6 +741,24 @@ test_orca_selector_not_found_with_absent_path_completes_cleanup() {
   assert_absent "$case_dir/state/task-x1.status" \
     "orca-selector-absent: successful teardown retained task status"
   pass "Orca selector_not_found with an absent recorded path completes teardown record cleanup"
+}
+
+test_orca_stale_record_refuses_live_review() {
+  local case_dir
+  case_dir=$(make_case orca-stale-review)
+  write_meta "$case_dir" local-only ship
+  configure_orca_teardown_case "$case_dir"
+  mv "$case_dir/wt" "$case_dir/live"
+  touch "$case_dir/live/review.html"
+  write_teardown_lavish_store "$case_dir" live "$case_dir/live/review.html" open
+  if FM_ORCA_RECORDED_PATH="$case_dir/live" FM_ORCA_REMOVE_RESULT=selector-not-found \
+    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+    fail "a missing recorded path authorized removal of a live Orca checkout"
+  fi
+  assert_absent "$case_dir/state/removal-attempted" "removal was sent to the live checkout"
+  assert_present "$case_dir/state/task-x1.meta" "stale path lost the task record"
+  assert_present "$case_dir/live/review.html" "stale path lost the review"
+  pass "Orca refuses a live ID when its recorded path is missing"
 }
 
 test_orca_selector_not_found_with_present_path_refuses_and_retains_records() {
@@ -798,6 +822,9 @@ configure_orca_sweep_case() {  # <case-dir>
 printf '%s\n' "$*" >> "${FM_ORCA_SWEEP_LOG:?}"
 case "${1:-} ${2:-}" in
   "worktree show")
+    if [ -n "${FM_ORCA_MOVED_TO:-}" ] && [ -f "$FM_ORCA_SWEEP_LOG.closed" ]; then
+      FM_ORCA_RECORDED_PATH=$FM_ORCA_MOVED_TO
+    fi
     printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}" ;;
   "environment list")
     printf '{"ok":true,"result":{"environments":[{"id":"env-remote"}]}}\n' ;;
@@ -838,6 +865,24 @@ case "${1:-} ${2:-}" in
 esac
 SH
   chmod +x "$case_dir/fakebin/orca"
+}
+
+test_orca_target_changes_during_teardown() {
+  local case_dir
+  case_dir=$(make_case orca-target-changed)
+  write_meta "$case_dir" local-only ship
+  configure_orca_sweep_case "$case_dir"
+  mkdir "$case_dir/other"
+  touch "$case_dir/other/review.html"
+  write_teardown_lavish_store "$case_dir" other "$case_dir/other/review.html" feedback
+  if FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_ORCA_MOVED_TO="$case_dir/other" run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+    fail "teardown accepted a different Orca checkout after closing terminals"
+  fi
+  assert_grep "resolves to" "$case_dir/stderr" "teardown missed the changed Orca target"
+  if grep -q 'worktree rm' "$case_dir/orca.log"; then fail "sent removal after the ID changed paths"; fi
+  assert_present "$case_dir/state/task-x1.meta" "changed target lost the task record"
+  pass "Orca rechecks the live target after terminal cleanup"
 }
 
 test_orca_teardown_sweeps_task_terminals_on_every_environment() {
@@ -7231,6 +7276,8 @@ test_forced_child_missing_adapter_sibling_refuses_before_cleanup
 test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_orca_selector_not_found_with_absent_path_completes_cleanup
+test_orca_stale_record_refuses_live_review
+test_orca_target_changes_during_teardown
 test_orca_selector_not_found_with_present_path_refuses_and_retains_records
 test_orca_other_remove_error_is_visible_and_retains_records
 test_orca_teardown_sweeps_task_terminals_on_every_environment
