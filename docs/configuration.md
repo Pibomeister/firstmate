@@ -2981,6 +2981,20 @@ Firstmate checks live origin heads before removing an enrolled clone and preserv
 A managed clone with a legacy allocation can be explicitly enrolled with `FM_HOME=<owning home> bin/fm-worktrunk-adopt.sh <project> <checkout> <task-id>` while its journal and checkout ownership marker can still be verified.
 Older clones without surviving ownership evidence require operator inventory before retirement.
 
+### Worktrunk recovery refs
+
+A forced removal of a checkout with working changes stores them in the project clone as `refs/wt-backup/<branch>`, or `refs/wt-backup/HEAD` for a detached checkout.
+Firstmate never replaces an existing recovery ref, so a later forced removal that needs the same ref refuses, and secondmate retirement refuses while any recovery ref exists.
+To clear the way, work in the project clone and on the ref named by the refusal:
+
+1. Record the ref's object id with `git -C <project> rev-parse <ref>`.
+2. Inspect it with `git -C <project> show --stat <oid>` and `git -C <project> show <oid>:<path>`.
+3. Preserve anything still needed, for example with `git -C <project> branch <recovery-branch> <oid>` or by restoring files from it.
+4. Delete the ref only if it still points at the inspected object: `git -C <project> update-ref -d <ref> <oid>`.
+   Git refuses the deletion if the ref changed since you inspected it.
+
+Then rerun the refused teardown or retirement.
+
 ## Toolchain
 
 On session start the first mate detects what its required toolchain is missing or too old and lists each problem with its exact install or upgrade command, or with manual instructions.

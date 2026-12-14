@@ -3373,7 +3373,7 @@ validate_firstmate_home_worktrunk_custody() {
     path_is_ancestor_of "$home" "$common" || continue
     refs=$(git -C "$project" for-each-ref --count=1 --format='%(refname)' refs/wt-backup) || return 1
     if [ -n "$refs" ]; then
-      echo "REFUSED: retiring $home would delete Worktrunk recovery refs in $project" >&2
+      echo "REFUSED: retiring $home would delete Worktrunk recovery refs in $project; inspect, preserve, and clear them as described in docs/configuration.md \"Worktrunk recovery refs\"" >&2
       return 1
     fi
     marker="$common/firstmate-worktrunk-project.json"

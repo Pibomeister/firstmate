@@ -283,6 +283,8 @@ fm_worktrunk_remove() ( # <project> <worktree> <task id> <owning home> [--force]
       refs=$(git -C "$project" for-each-ref --format='%(refname)' refs/wt-backup) || return 1
       if grep -Fxq "refs/wt-backup/${branch:-HEAD}" <<< "$refs"; then
         printf 'REFUSED: Worktrunk removal would replace recovery ref refs/wt-backup/%s in %s\n' "${branch:-HEAD}" "$project" >&2
+        printf 'Inspect it with git -C %q show --stat refs/wt-backup/%s, preserve or recover its contents, then clear it with git -C %q update-ref -d refs/wt-backup/%s <verified-oid> (see docs/configuration.md "Worktrunk recovery refs").\n' \
+          "$project" "${branch:-HEAD}" "$project" "${branch:-HEAD}" >&2
         return 1
       fi
     else

@@ -271,6 +271,14 @@ test "$(git -C "$project" rev-parse refs/wt-backup/HEAD)" = "$backup"
 test "$(cat "$collision_copy/draft")" = 'second draft'
 test -f "$collision_meta"
 test -f "${collision_copy%/*}/owner.json"
+grep -F "update-ref -d refs/wt-backup/HEAD" "$LAB/collision-refusal"
+git -C "$project" branch recovered-detached-draft "$backup"
+git -C "$project" update-ref -d refs/wt-backup/HEAD "$backup"
+"$ROOT/bin/fm-teardown.sh" "$collision" --force
+test ! -e "$collision_meta"
+test ! -e "$collision_copy"
+test "$(git -C "$project" show recovered-detached-draft:draft)" = 'worker draft'
+test "$(git -C "$project" show refs/wt-backup/HEAD:draft)" = 'second draft'
 test ! -e "$FM_HOME/state/unexpected-treehouse"
 pass "Worktrunk spawn, relaunch, teardown, and ambiguous delivery preserve task custody"
 
