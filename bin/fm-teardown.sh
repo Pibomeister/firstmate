@@ -90,6 +90,10 @@
 # for the common case where there is no remote at all.
 # Safety is proved again after task processes are reaped, before backlog-close
 # publication, branch deletion, or worktree return.
+# Teardown also refuses (even with --force) while a worktree or retired
+# secondmate home (or any forced-child worktree) holds an active Lavish session
+# or an unretired Lavish process-event poll, or when Lavish session state cannot
+# be inspected (bin/fm-lavish-lib.sh owns the detection contract).
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
@@ -465,6 +469,7 @@ for _teardown_source in \
   fm-composer-lib.sh \
   fm-cursor-lib.sh \
   fm-nm-run-lib.sh \
+  fm-lavish-lib.sh \
   fm-wake-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh \
@@ -500,6 +505,8 @@ unset _teardown_source
 . "$SCRIPT_DIR/fm-secondmate-parent-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
+# shellcheck source=bin/fm-lavish-lib.sh
+. "$SCRIPT_DIR/fm-lavish-lib.sh"
 teardown_receipt_handoffs() {
   local home=$1 state=$2 root owner_state seen=' '
   local -a args=(receipt)
@@ -3061,6 +3068,46 @@ teardown_owns_worktree() {
   [ "$TEARDOWN_SLOT_REASSIGNED" != 1 ]
 }
 
+# Refuse removing or returning a directory that holds an active Lavish review
+# session or an unretired Lavish process-event poll (bin/fm-lavish-lib.sh).
+# --force does not relax this guard: active Lavish review pages belong to an
+# ongoing review and must be ended/retired (or relocated) first.
+require_no_active_lavish_sessions() {  # <target-dir> <label> <state-dir> [<extra-state-dir>]
+  local target=$1 label=$2 state_dir=$3 extra_state=${4:-} rc=0 extra s known
+  local -a state_dirs=()
+  [ -n "$target" ] && [ -d "$target" ] || return 0
+  if ! fm_local_firstmate_state_dirs "$state_dir"; then
+    echo "REFUSED: cannot inspect Lavish sessions for $label $target ($FM_LOCAL_FIRSTMATE_ERROR); nothing was changed - not even with --force." >&2
+    return 1
+  fi
+  state_dirs=("${FM_LOCAL_FIRSTMATE_STATES[@]+"${FM_LOCAL_FIRSTMATE_STATES[@]}"}")
+  for extra in "$STATE" "$extra_state"; do
+    [ -n "$extra" ] || continue
+    known=0
+    for s in "${state_dirs[@]+"${state_dirs[@]}"}"; do
+      if [ "$s" = "$extra" ] || [ "$s" -ef "$extra" ]; then
+        known=1
+        break
+      fi
+    done
+    [ "$known" = 1 ] || state_dirs+=("$extra")
+  done
+  fm_lavish_check_worktree "$target" "${state_dirs[@]+"${state_dirs[@]}"}" || rc=$?
+  case "$rc" in
+    0)
+      echo "REFUSED: $label $target holds an active Lavish session; removing or returning it would destroy the served artifact - nothing was changed (not even with --force)." >&2
+      printf '%s\n' "$FM_LAVISH_MATCHES" | sed 's/^/  /' >&2
+      echo "End the Lavish session (and retire any armed procevent source) or relocate the artifact before retrying teardown." >&2
+      return 1
+      ;;
+    1) return 0 ;;
+    *)
+      echo "REFUSED: cannot inspect Lavish sessions for $label $target (${FM_LAVISH_ERROR:-unknown error}); nothing was changed - not even with --force." >&2
+      return 1
+      ;;
+  esac
+}
+
 firstmate_home_has_treehouse_slot() {
   local home=$1
   worktree_registered_for_project "$FM_ROOT" "$home"
@@ -3840,6 +3887,7 @@ validate_firstmate_home_children_removal() {
       [ -n "$child_home" ] || child_home=$child_wt
       [ "$child_backend" != t3code ] || t3code_secondmate_lsof_check "$child_id" "$child_home" || return 1
       validate_firstmate_home_for_removal "$child_home" "child firstmate home" "$child_id" >/dev/null || return 1
+      require_no_active_lavish_sessions "$child_home" "child firstmate home ($child_id)" "$sub_state" "$child_home/state" || return 1
       if [ "$(meta_value "$child_meta" worktree_allocator)" = worktrunk ] ||
         fm_worktrunk_managed_path "$child_home"; then
         teardown_worktrunk_preflight "$home" "$child_home" "$child_id" "$home" || return 1
@@ -3851,6 +3899,7 @@ validate_firstmate_home_children_removal() {
         child_proj=$(meta_value "$child_meta" project)
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
         require_orca_worktree_path_match "$child_orca_worktree_id" "$child_wt" || return 1
+        require_no_active_lavish_sessions "$child_wt" "child worktree ($child_id)" "$sub_state" || return 1
       fi
     elif [ "$(meta_value "$child_meta" worktree_allocator)" = worktrunk ] ||
       fm_worktrunk_managed_path "$child_wt"; then
@@ -3859,10 +3908,15 @@ validate_firstmate_home_children_removal() {
       if [ -e "$child_wt" ]; then
         validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
         validate_retiring_worktrunk_project "$home" "$child_proj" "$child_wt" "$child_id" || return 1
+        require_no_active_lavish_sessions "$child_wt" "child worktree ($child_id)" "$sub_state" || return 1
       fi
     elif [ -n "$child_wt" ] && [ -e "$child_wt" ]; then
       child_proj=$(meta_value "$child_meta" project)
       validate_child_worktree_for_removal "$child_wt" "$child_proj" >/dev/null || return 1
+      fm_treehouse_slot_owner_state "$child_wt" "$child_id"
+      if [ "$FM_TREEHOUSE_SLOT_OWNER" != other ]; then
+        require_no_active_lavish_sessions "$child_wt" "child worktree ($child_id)" "$sub_state" || return 1
+      fi
     fi
   done
 }
@@ -4240,6 +4294,7 @@ if [ "$KIND" = secondmate ]; then
   handoff_wake_retire_validate || exit 1
   pending_replies_recovery_validate initial || exit 1
   validate_firstmate_home_for_removal "$HOME_PATH" "secondmate home" "$ID" >/dev/null || exit 1
+  require_no_active_lavish_sessions "$HOME_PATH" "secondmate home" "$STATE" "$HOME_PATH/state" || exit 1
   if [ "$FORCE" = "--force" ]; then
     validate_firstmate_home_children_removal "$HOME_PATH" || exit 1
     preflight_descendant_task_locks "$HOME_PATH" || exit 1
@@ -4511,6 +4566,10 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   fi
 fi
 
+if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ -d "$WT" ]; then
+  require_no_active_lavish_sessions "$WT" "worktree" "$STATE" || exit 1
+fi
+
 # A Herdr close may reposition shared workspace order, so the whole
 # destructive sequence below (pane close, worktree return, record removal)
 # runs under the named-session presentation lock, acquired BEFORE anything is
@@ -4669,6 +4728,10 @@ fi
 if [ "$RELEASE" = 1 ]; then
   release_require_clean_worktree
   release_create_backup_tag
+fi
+
+if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ -d "$WT" ]; then
+  require_no_active_lavish_sessions "$WT" "worktree" "$STATE" || exit 1
 fi
 
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then

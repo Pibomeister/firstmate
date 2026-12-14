@@ -664,6 +664,7 @@ run_teardown() {
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
   FM_CONFIG_OVERRIDE="$case_dir/config" \
+  LAVISH_AXI_STATE_DIR="${LAVISH_AXI_STATE_DIR:-$case_dir/lavish-state}" \
   PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
     "$TEARDOWN" task-x1 "$@"
 }
@@ -6929,6 +6930,261 @@ SH
   pass "post-reap proof retains late work and retry records on ordinary and Orca paths, preserving clean/force/scout behavior"
 }
 
+write_teardown_lavish_store() {  # <case-dir> <key> <file> <status> [pending-prompts] [prompt-text]
+  local case_dir=$1 key=$2 file=$3 status=$4 pending=${5:-0} prompt_text=${6:-}
+  mkdir -p "$case_dir/lavish-state"
+  jq -n --arg key "$key" --arg file "$file" --arg status "$status" \
+    --arg url "http://127.0.0.1:4387/session/$key" \
+    --argjson pending "$pending" --arg prompt_text "$prompt_text" '
+    {
+      sessions: {
+        ($key): {
+          key: $key,
+          file: $file,
+          status: $status,
+          url: $url,
+          pending_prompts: $pending,
+          prompts: (if $prompt_text == "" then [] else [{uid: "1", prompt: $prompt_text}] end),
+          artifact_failures: []
+        }
+      }
+    }' > "$case_dir/lavish-state/state.json"
+}
+
+commit_teardown_lavish_ignore() {  # <case-dir>
+  local case_dir=$1
+  printf '.lavish/\n' > "$case_dir/wt/.gitignore"
+  git -C "$case_dir/wt" add .gitignore
+  git -C "$case_dir/wt" -c user.email=t@t -c user.name=t commit -q -m "ignore lavish"
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  git -C "$case_dir/project" fetch -q origin
+}
+
+test_lavish_open_session_refuses_ship_teardown() {
+  local case_dir head artifact err rc=0
+  case_dir=$(make_case lavish-ship-open)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt/.lavish"
+  printf '<h1>review</h1>\n' > "$case_dir/wt/.lavish/review.html"
+  artifact=$(cd "$case_dir/wt/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "aaaa1111bbbb2222" "$artifact" "open" 0
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "ship teardown allowed removal with an open lavish session"
+  case "$err" in
+    *"REFUSED:"*"active Lavish session"*"aaaa1111bbbb2222"*"$artifact"*) ;;
+    *) fail "ship open-lavish refusal did not name session/artifact: $err" ;;
+  esac
+  assert_refusal_retained_task_state "$case_dir" "lavish-ship-open" "$head"
+  [ -f "$case_dir/wt/.lavish/review.html" ] || fail "open lavish artifact was deleted"
+  pass "ship teardown refuses when worktree holds an open lavish session"
+}
+
+test_lavish_feedback_session_refuses_ship_teardown() {
+  local case_dir head artifact err rc=0
+  case_dir=$(make_case lavish-ship-feedback)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt/.lavish"
+  printf '<h1>review</h1>\n' > "$case_dir/wt/.lavish/review.html"
+  artifact=$(cd "$case_dir/wt/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "bbbb2222cccc3333" "$artifact" "feedback" 2 "SECRET_CAPTAIN_FEEDBACK"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "ship teardown allowed removal with a feedback-state lavish session"
+  case "$err" in
+    *"REFUSED:"*"feedback"*"bbbb2222cccc3333"*"$artifact"*) ;;
+    *) fail "feedback-state lavish refusal did not name session/artifact: $err" ;;
+  esac
+  case "$err" in
+    *"SECRET_CAPTAIN_FEEDBACK"*) fail "lavish refusal leaked prompt text: $err" ;;
+  esac
+  assert_refusal_retained_task_state "$case_dir" "lavish-ship-feedback" "$head"
+  pass "ship teardown refuses when worktree holds a feedback-state lavish session"
+}
+
+test_lavish_ended_pending_feedback_refuses_teardown() {
+  local case_dir head artifact err rc=0
+  case_dir=$(make_case lavish-ended-pending)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt/.lavish"
+  printf '<h1>review</h1>\n' > "$case_dir/wt/.lavish/review.html"
+  artifact=$(cd "$case_dir/wt/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "cccc3333dddd4444" "$artifact" "ended" 1 "SECRET_SEND_AND_END"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "teardown allowed removal while ended lavish session still had pending feedback"
+  case "$err" in
+    *"REFUSED:"*"feedback-pending"*"cccc3333dddd4444"*) ;;
+    *) fail "ended-pending lavish refusal did not explain pending feedback: $err" ;;
+  esac
+  assert_refusal_retained_task_state "$case_dir" "lavish-ended-pending" "$head"
+  pass "teardown refuses when ended lavish session still has undelivered pending feedback"
+}
+
+test_lavish_open_session_refuses_scout_teardown() {
+  local case_dir head artifact err rc=0
+  case_dir=$(make_case lavish-scout-open)
+  write_meta "$case_dir" no-mistakes scout
+  prepare_scout_teardown "$case_dir"
+  mkdir -p "$case_dir/wt/.lavish"
+  printf '<h1>PaperMorph V5 review</h1>\n' > "$case_dir/wt/.lavish/review.html"
+  artifact=$(cd "$case_dir/wt/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "dddd4444eeee5555" "$artifact" "open" 0
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "scout teardown allowed removal with an open lavish review page"
+  case "$err" in
+    *"REFUSED:"*"active Lavish session"*"dddd4444eeee5555"*"$artifact"*) ;;
+    *) fail "scout open-lavish refusal did not name session/artifact: $err" ;;
+  esac
+  assert_refusal_retained_task_state "$case_dir" "lavish-scout-open" "$head"
+  [ -f "$case_dir/wt/.lavish/review.html" ] || fail "scout open lavish review artifact was deleted"
+  pass "scout teardown refuses when scratch worktree holds an open lavish session"
+}
+
+test_lavish_open_session_refuses_even_with_force() {
+  local case_dir head artifact err rc=0
+  case_dir=$(make_case lavish-force-refuse)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt/.lavish"
+  printf '<h1>review</h1>\n' > "$case_dir/wt/.lavish/review.html"
+  artifact=$(cd "$case_dir/wt/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "eeee5555ffff6666" "$artifact" "open" 0
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  err=$(run_teardown "$case_dir" --force 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "forced teardown removed worktree with an open lavish session"
+  case "$err" in
+    *"REFUSED:"*"active Lavish session"*"eeee5555ffff6666"*) ;;
+    *) fail "forced open-lavish refusal did not name session: $err" ;;
+  esac
+  assert_refusal_retained_task_state "$case_dir" "lavish-force-refuse" "$head"
+  pass "forced teardown still refuses when worktree holds an active lavish session"
+}
+
+test_lavish_armed_procevent_source_refuses_teardown_until_retired() {
+  local case_dir head artifact err rc=0
+  case_dir=$(make_case lavish-procevent-refuse)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt/.lavish" "$case_dir/state/procevent"
+  printf '<h1>review</h1>\n' > "$case_dir/wt/.lavish/review.html"
+  artifact=$(cd "$case_dir/wt/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "ffff666600001111" "$artifact" "ended" 0
+  printf 'adapter=lavish\nargc=3\nargv:\n%s/bin/fm-procevent-lavish.sh\npoll\n%s\n' \
+    "$ROOT" "$artifact" > "$case_dir/state/procevent/lavish-ffff666600001111.source"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "teardown allowed removal while lavish procevent source remained armed"
+  case "$err" in
+    *"REFUSED:"*"lavish-ffff666600001111"*"$artifact"*) ;;
+    *) fail "procevent lavish refusal did not name source/artifact: $err" ;;
+  esac
+  assert_refusal_retained_task_state "$case_dir" "lavish-procevent-refuse" "$head"
+  rm -f "$case_dir/state/procevent/lavish-ffff666600001111.source"
+  run_teardown "$case_dir" >/dev/null 2>&1 \
+    || fail "teardown still failed after lavish session ended and procevent source retired"
+  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "task meta remained after retired lavish teardown"
+  pass "armed lavish procevent source refuses teardown and retiring it allows teardown"
+}
+
+test_lavish_corrupt_store_refuses_teardown() {
+  local case_dir head err rc=0
+  case_dir=$(make_case lavish-corrupt-store)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/lavish-state"
+  printf '{broken json\n' > "$case_dir/lavish-state/state.json"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  err=$(run_teardown "$case_dir" 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "teardown proceeded with a corrupt lavish session store"
+  case "$err" in
+    *"REFUSED:"*"cannot inspect Lavish sessions"*) ;;
+    *) fail "corrupt lavish store refusal was not clear: $err" ;;
+  esac
+  assert_refusal_retained_task_state "$case_dir" "lavish-corrupt-store" "$head"
+  pass "corrupt lavish session store fails closed and refuses teardown"
+}
+
+test_lavish_ended_and_retired_session_allows_teardown() {
+  local case_dir artifact
+  case_dir=$(make_case lavish-ended-allow)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt/.lavish"
+  printf '<h1>review</h1>\n' > "$case_dir/wt/.lavish/review.html"
+  artifact=$(cd "$case_dir/wt/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "1212121212121212" "$artifact" "ended" 0
+  run_teardown "$case_dir" >/dev/null 2>&1 \
+    || fail "teardown refused despite ended and retired lavish session"
+  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "task meta remained after ended lavish teardown"
+  pass "ended and retired lavish session allows teardown"
+}
+
+test_lavish_sibling_prefix_open_session_allows_teardown() {
+  local case_dir sibling_artifact
+  case_dir=$(make_case lavish-sibling-allow)
+  commit_teardown_lavish_ignore "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/wt-sibling/.lavish"
+  printf '<h1>other</h1>\n' > "$case_dir/wt-sibling/.lavish/review.html"
+  sibling_artifact=$(cd "$case_dir/wt-sibling/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "3434343434343434" "$sibling_artifact" "open" 0
+  run_teardown "$case_dir" >/dev/null 2>&1 \
+    || fail "teardown was falsely blocked by an open lavish session in a sibling path prefix"
+  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "task meta remained after sibling-prefix teardown"
+  pass "open lavish session in a sibling path prefix does not block teardown"
+}
+
+test_lavish_forced_secondmate_child_worktree_open_session_refuses() {
+  local case_dir parent_home sm_home child_wt artifact err rc=0
+  case_dir=$(make_case lavish-secondmate-child)
+  parent_home="$case_dir/parent-home"
+  sm_home="$case_dir/sm-home"
+  child_wt="$case_dir/wt"
+  mkdir -p "$parent_home" "$sm_home/state" "$sm_home/data" "$sm_home/config" "$sm_home/projects" "$child_wt/.lavish"
+  printf 'sm-lavish\n' > "$sm_home/.fm-secondmate-home"
+  printf '<h1>child review</h1>\n' > "$child_wt/.lavish/review.html"
+  artifact=$(cd "$child_wt/.lavish" && printf '%s/review.html' "$(pwd -P)")
+  write_teardown_lavish_store "$case_dir" "5656565656565656" "$artifact" "open" 0
+  fm_write_meta "$case_dir/state/sm-lavish.meta" \
+    "window=firstmate:fm-sm-lavish" \
+    "endpoint_task_id=sm-lavish" \
+    "worktree=$sm_home" \
+    "home=$sm_home" \
+    "project=$sm_home" \
+    "kind=secondmate" \
+    "mode=secondmate" \
+    "spawn_gen=sm-lavish-gen"
+  fm_write_meta "$sm_home/state/child-1.meta" \
+    "window=firstmate:fm-child-1" \
+    "endpoint_task_id=child-1" \
+    "worktree=$child_wt" \
+    "project=$case_dir/project" \
+    "kind=scout" \
+    "mode=no-mistakes" \
+    "spawn_gen=child-1-gen"
+  err=$(FM_HOME="$parent_home" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
+    FM_CONFIG_OVERRIDE="$case_dir/config" \
+    LAVISH_AXI_STATE_DIR="$case_dir/lavish-state" \
+    PATH="$case_dir/fakebin:$PATH" \
+    "$TEARDOWN" sm-lavish --force 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || fail "forced secondmate teardown removed child worktree holding an open lavish session"
+  case "$err" in
+    *"REFUSED:"*"active Lavish session"*"5656565656565656"*) ;;
+    *) fail "forced secondmate child lavish refusal did not name session: $err" ;;
+  esac
+  [ -d "$sm_home" ] || fail "refused secondmate home was deleted"
+  [ -f "$child_wt/.lavish/review.html" ] || fail "child open lavish artifact was deleted"
+  [ -e "$case_dir/state/sm-lavish.meta" ] || fail "secondmate meta was removed on refusal"
+  [ -e "$sm_home/state/child-1.meta" ] || fail "child meta was removed on refusal"
+  pass "forced secondmate teardown refuses when a child worktree holds an active lavish session"
+}
+
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved
@@ -7101,3 +7357,13 @@ test_process_spawned_during_grace_is_reaped_on_later_pass
 test_persistent_scan_refuses_after_bounded_retries
 test_process_exit_during_identity_lookup_does_not_refuse
 test_run_abort_precedes_process_reap_precedes_worktree_removal
+test_lavish_open_session_refuses_ship_teardown
+test_lavish_feedback_session_refuses_ship_teardown
+test_lavish_ended_pending_feedback_refuses_teardown
+test_lavish_open_session_refuses_scout_teardown
+test_lavish_open_session_refuses_even_with_force
+test_lavish_armed_procevent_source_refuses_teardown_until_retired
+test_lavish_corrupt_store_refuses_teardown
+test_lavish_ended_and_retired_session_allows_teardown
+test_lavish_sibling_prefix_open_session_allows_teardown
+test_lavish_forced_secondmate_child_worktree_open_session_refuses

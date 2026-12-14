@@ -2208,6 +2208,12 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-heartbeat.test.sh"
       printf '%s\n' "__script__:fm-ready-pr-discovery.test.sh"
       ;;
+    bin/fm-lavish-lib.sh)
+      # Shared active Lavish session guard, sourced by bin/fm-teardown.sh
+      # (pr-forge) and bin/fm-worktree-cleanup.sh.
+      printf '%s\n' pr-forge
+      printf '%s\n' "__script__:fm-worktree-cleanup.test.sh"
+      ;;
     bin/fm-control-lib.sh)
       printf '%s\n' backend-dispatch
       printf '%s\n' session-bootstrap
