@@ -644,7 +644,7 @@ fm_pending_reply_line_resolves() {  # <line> <corr_id>
   local line=$1 corr=$2
   [ -n "$line" ] && [ -n "$corr" ] || return 1
   case "$line" in
-    *pending-reply-missed*) return 1 ;;
+    'blocked [key=unread-steer-'*|*pending-reply-missed*) return 1 ;;
   esac
   fm_pending_reply_text_has_corr "$line" "$corr"
 }

@@ -417,7 +417,10 @@ status_declared_wait_line() {  # <status-file>
   fi
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   status_line_verb "$last" verb
-  [ "$verb" = "$resolve" ] || return 0
+  case "$last" in
+    'blocked [key=unread-steer-'*|'resolved [key=unread-steer-'*) ;;
+    *) [ "$verb" = "$resolve" ] || return 0 ;;
+  esac
   legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
   tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null \
     | _fm_status_declared_wait_scan "$resolve" "$legacy_re" \
@@ -440,7 +443,12 @@ _fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re>
     line=${lines[i]}
     case "$line" in *[![:space:]]*) ;; *) continue ;; esac
     _fm_status_line_is_event "$line" "$legacy_re" || continue
+    case "$line" in 'blocked [key=unread-steer-'*|'resolved [key=unread-steer-'*) continue ;; esac
     status_line_verb "$line" verb
+    if [ "$verb" = "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" ]; then
+      [ "$keys" != $'\n' ] || printf '%s\n' "$line"
+      return 0
+    fi
     case "$verb" in
       "$resolve") ;;
       "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}") ;;

@@ -111,7 +111,7 @@
 # worker generation, and never before that record is
 # FM_TASK_INBOX_RECOVER_AFTER seconds old (the charter's 5-minute
 # acknowledgement allowance, bin/fm-brief.sh). Each recovery is persisted
-# before it runs and restarts the ladder, so the acknowledgement stays the
+# before it runs and renews grace, so the acknowledgement stays the
 # only progress proof and a crash can never repeat a slot. The first slot
 # rings without interrupting when the parent channel already proves an answer
 # to that exact record (fm_task_inbox_record_answered). With both slots spent,
@@ -150,7 +150,6 @@
 #   FM_TASK_INBOX_BUSY_MAX     default 2; consecutive busy-deferred due polls before escalation
 #   FM_TASK_INBOX_RECOVER_AFTER  default 300; record age before automatic recovery
 #   FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS  default 300; unread secondmate instruction age before a stale wake with no further interrupt
-#   FM_TASK_INBOX_BLOCKER_TEXT_MAX  default 1000; maximum characters of unread steer text carried in a filed blocker line
 
 _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Both dependencies are canonical lint roots in their own right. Keep them as
@@ -168,7 +167,6 @@ FM_TASK_INBOX_BUSY_MAX_DEFAULT=2
 FM_TASK_INBOX_LOCK_WAIT_DEFAULT=5
 FM_TASK_INBOX_RECOVER_AFTER_DEFAULT=300
 FM_TASK_INBOX_SECONDMATE_ESCALATE_DEFAULT=300
-FM_TASK_INBOX_BLOCKER_TEXT_MAX_DEFAULT=1000
 
 fm_task_inbox_grace_secs() {
   local g=${FM_TASK_INBOX_GRACE_SECS:-$FM_TASK_INBOX_GRACE_DEFAULT}
@@ -1103,7 +1101,7 @@ EOF
 # the caller must surface the unwritable ladder while the record remains
 # unhandled.
 fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path>
-  local dir base ladder rec_base count last
+  local dir base ladder rec_base count last increment=${4:-1}
   dir=$(fm_task_inbox_dir "$1" "$2")
   base=${3##*/}
   count=0
@@ -1114,7 +1112,7 @@ EOF
   [ "$rec_base" = "$base" ] || count=0
   case "$count" in ''|*[!0-9]*) count=0 ;; esac
   [ -d "$dir" ] || return 0
-  if ! { printf '%s\t%s\t%s\n' "$base" "$((count + 1))" "$(date +%s)" > "$dir/.ring-state"; } 2>/dev/null; then
+  if ! { printf '%s\t%s\t%s\n' "$base" "$((count + increment))" "$(date +%s)" > "$dir/.ring-state"; } 2>/dev/null; then
     [ -d "$dir" ] || return 0
     return 1
   fi
@@ -1142,7 +1140,7 @@ fm_task_inbox_recover_spent() {  # <state-dir> <task-id> <record-path> <spawn-ge
 }
 
 # Claim the next automatic recovery slot for <record-path>, the ladder's record:
-# persist it, restart that record's ladder and busy budget, and print the slot
+# persist it, renew grace and the busy budget, and print the slot
 # number (1 or 2). A different record or a different worker generation starts
 # a fresh budget. Returns 1 when both slots are spent and 2 when the budget or
 # ladder cannot be written; neither claims a slot.
@@ -1155,7 +1153,7 @@ fm_task_inbox_recover_next() {  # <state-dir> <task-id> <record-path> <spawn-gen
   [ "$count" -lt "$FM_TASK_INBOX_RECOVER_MAX" ] || return 1
   now=$(date +%s)
   # The slot is written last, so a failed restart never leaves it claimed.
-  { printf '%s\t0\t%s\n' "$base" "$now" > "$dir/.ring-state"; } 2>/dev/null || return 2
+  fm_task_inbox_record_ring "$1" "$2" "$3" 0 || return 2
   rm -f "$dir/.busy-state" 2>/dev/null || return 2
   { printf '%s\t%s\t%s\t%s\n' "$base" "$((count + 1))" "$now" "$gen" > "$dir/.recover-state"; } 2>/dev/null || return 2
   printf '%s' "$((count + 1))"
@@ -1171,6 +1169,7 @@ fm_task_inbox_record_answered() {  # <state-dir> <task-id> <record-path>
   [ -n "$corr" ] || return 1
   enq=$(( $(date +%s) - $(fm_path_age "$3") ))
   awk -v c="corr=$corr" -v e="$enq" '
+    /^blocked \[key=unread-steer-/ { next }
     $0 ~ (c "([^A-Za-z0-9]|$)") && match($0, /\[at=[0-9]+\]/) {
       if (substr($0, RSTART + 4, RLENGTH - 5) + 0 >= e) found = 1
     }
@@ -1212,12 +1211,9 @@ fm_task_inbox_blocker_key() {  # <record-path-or-basename>
 }
 
 # Single-line printable unread steer text for a blocker, stripped of any
-# trailing standing-holds block when steer text precedes it and bounded by
-# FM_TASK_INBOX_BLOCKER_TEXT_MAX.
+# trailing standing-holds block when steer text precedes it.
 fm_task_inbox_blocker_text() {  # <record-path>
-  local body stripped text max
-  max=${FM_TASK_INBOX_BLOCKER_TEXT_MAX:-$FM_TASK_INBOX_BLOCKER_TEXT_MAX_DEFAULT}
-  case "$max" in ''|*[!0-9]*|0) max=$FM_TASK_INBOX_BLOCKER_TEXT_MAX_DEFAULT ;; esac
+  local body stripped text
   if ! body=$(fm_task_inbox_body "$1" 2>/dev/null && printf .); then
     printf '%s' '(unread steer text unavailable)'
     return 0
@@ -1234,11 +1230,7 @@ fm_task_inbox_blocker_text() {  # <record-path>
     | LC_ALL=C tr -d '\000-\037\177' \
     | LC_ALL=C sed 's/  */ /g; s/^ //; s/ $//')
   [ -n "$text" ] || text='(empty steer)'
-  # shellcheck source=bin/fm-line-cap-lib.sh
-  command -v fm_cap_line_var >/dev/null 2>&1 \
-    || . "$_FM_TASK_INBOX_LIB_DIR/fm-line-cap-lib.sh"
-  fm_cap_line_var "$text" "$max"
-  printf '%s' "$FM_LINE_CAP_LINE"
+  printf '%s' "$text"
 }
 
 # File one keyed blocker in <state-dir>/<task-id>.status carrying the unread
@@ -1293,8 +1285,7 @@ fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
 }
 
 # Close every open unread-steer blocker whose record the worker has moved into
-# handled/. Records still pending stay open; records gone from both places are
-# dropped from tracking without falsely claiming acknowledgement.
+# handled/.
 fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
   local state=$1 task=$2 dir open_file lock statusf open_set base key remaining='' seen='' append_rc rc=0
   dir=$(fm_task_inbox_dir "$state" "$task")
@@ -1316,7 +1307,9 @@ fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
     case "$base" in *.msg) ;; *) continue ;; esac
     case $'\n'"$seen"$'\n' in *$'\n'"$base"$'\n'*) continue ;; esac
     seen+="$base"$'\n'
-    if [ -f "$dir/handled/$base" ]; then
+    if [ -f "$dir/$base" ] || [ ! -f "$dir/handled/$base" ]; then
+      remaining+="$base"$'\n'
+    else
       key=$(fm_task_inbox_blocker_key "$base") || continue
       if _fm_open_set_has "$open_set" "$key"; then
         if [ -L "$statusf" ]; then
@@ -1333,8 +1326,6 @@ fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
           continue
         fi
       fi
-    elif [ -f "$dir/$base" ]; then
-      remaining+="$base"$'\n'
     fi
   done < "$open_file"
   if [ -n "$remaining" ]; then

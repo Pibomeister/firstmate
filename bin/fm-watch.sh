@@ -909,17 +909,24 @@ window_label() {
 # shellcheck source=bin/fm-watch-key-lib.sh
 . "$SCRIPT_DIR/fm-watch-key-lib.sh"
 
-inbox_steer_escalate_unavailable() {  # <window> <task> <record>
-  local w=$1 task=$2 rec=$3 reason
+inbox_steer_file_blocker() {
+  fm_task_inbox_file_blocker "$STATE" "$1" "$2" && return 0
+  triage_log "steer-inbox blocker could not be filed: $1 ${2##*/}"
+  return 1
+}
+
+inbox_steer_escalate_unavailable() {
+  local w=$1 task=$2 rec=$3 filed=$4 reason
   reason="stale: $w (unread firstmate instruction: $rec is unhandled and the worker's agent has exited or its endpoint is missing, so the doorbell was not typed; recover the worker)"
   if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
     fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
     return 0
   fi
-  fm_task_inbox_file_blocker "$STATE" "$task" "$rec" \
-    || triage_log "steer-inbox blocker could not be filed: $task ${rec##*/}"
+  if [ -z "$filed" ]; then
+    inbox_steer_file_blocker "$task" "$rec" && filed=yes
+  fi
   stale_wake_append "$w" "$reason" || exit 1
-  if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
+  if [ "$filed" = yes ] && ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
     echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
     exit 1
   fi
@@ -1067,6 +1074,7 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
 # Runs for secondmates too: their pane-staleness exemption is about quiet panes
 # being healthy, while an unacknowledged instruction can still be a stuck steer.
 inbox_steer_check() {  # <window> <task>
+  local filed=''
   local w=$1 task=$2 action verb rec count tail40 reason='' ring_rc backend agent_state recover_rc=1 stuck_busy=0 age dismiss_rc=0
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
@@ -1093,6 +1101,7 @@ inbox_steer_check() {  # <window> <task>
     escalate)
       count=${rec##* }
       rec=${rec% *}
+      if inbox_steer_file_blocker "$task" "$rec"; then filed=yes; else filed=no; fi
       ;;
     escalate-age)
       age=${rec##* }
@@ -1102,8 +1111,9 @@ inbox_steer_check() {  # <window> <task>
         return 0
       fi
       reason="stale: $w (unread firstmate instruction: $rec is unhandled after ${age}s; reported without another interrupt)"
+      inbox_steer_file_blocker "$task" "$rec" && filed=yes
       stale_wake_append "$w" "$reason" || exit 1
-      if ! fm_task_inbox_record_age_escalated "$STATE" "$task" "$rec"; then
+      if [ "$filed" = yes ] && ! fm_task_inbox_record_age_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox age-escalation marker could not be written" >&2
         exit 1
       fi
@@ -1118,7 +1128,7 @@ inbox_steer_check() {  # <window> <task>
       if [ "$verb" = retry ]; then
         fm_task_inbox_clear_retry "$STATE" "$task" "$rec" || true
       else
-        inbox_steer_escalate_unavailable "$w" "$task" "$rec"
+        inbox_steer_escalate_unavailable "$w" "$task" "$rec" "$filed"
       fi
       return 0
       ;;
@@ -1153,7 +1163,7 @@ inbox_steer_check() {  # <window> <task>
       FM_COMPOSER_HARNESS=$(window_harness "$w") \
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
       if [ "$ring_rc" -eq 3 ]; then
-        inbox_steer_escalate_unavailable "$w" "$task" "$rec"
+        inbox_steer_escalate_unavailable "$w" "$task" "$rec" "$filed"
         return 0
       fi
       if ! fm_task_inbox_record_ring "$STATE" "$task" "$rec"; then
@@ -1181,6 +1191,9 @@ inbox_steer_check() {  # <window> <task>
       triage_log "steer-inbox retry ring: $task ${rec##*/} result=$ring_rc"
       ;;
     escalate)
+      if [ -z "$filed" ]; then
+        inbox_steer_file_blocker "$task" "$rec" && filed=yes
+      fi
       if [ -z "$reason" ]; then
         recover_rc=0
         inbox_steer_recover "$w" "$task" "$rec" || recover_rc=$?
@@ -1205,10 +1218,8 @@ inbox_steer_check() {  # <window> <task>
         fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
         return 0
       fi
-      fm_task_inbox_file_blocker "$STATE" "$task" "$rec" \
-        || triage_log "steer-inbox blocker could not be filed: $task ${rec##*/}"
       stale_wake_append "$w" "$reason" || exit 1
-      if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
+      if [ "$filed" = yes ] && ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
         exit 1
       fi

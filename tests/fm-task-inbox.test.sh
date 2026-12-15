@@ -2335,6 +2335,19 @@ test_unread_steer_blocker_refuses_symlink_status_without_dropping_wake() {
       bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
   [ "$(cat "$dir/outside.status")" = "outside" ] || fail "blocker followed symlinked status file"
   grep -qF 'unread firstmate instruction' "$state/.wake-queue" || fail "symlink refusal dropped stale wake"
+  rm "$state/t1.status"
+  printf 'paused: waiting on release\n' > "$state/t1.status"
+  PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+    FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 FM_TASK_INBOX_RING_MAX=1 \
+    bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1
+  grep -qF 'blocked [key=unread-steer-001]' "$state/t1.status" || fail "failed filing was never retried"
+  [ "$(inbox_open_decisions status_declared_wait_line "$state/t1.status")" = 'paused: waiting on release' ] || fail "filing cancelled a pause"
+  mv "$rec" "$dir/in-transit"
+  inbox_lib "$state" fm_task_inbox_close_acked_blockers "$state" t1 || fail "tracking failed during rename"
+  mv "$dir/in-transit" "$state/t1.inbox/handled/001.msg"
+  inbox_lib "$state" fm_task_inbox_close_acked_blockers "$state" t1 || fail "acknowledgement failed"
+  grep -qF 'resolved [key=unread-steer-001]' "$state/t1.status" || fail "tracking was lost before acknowledgement"
+  [ "$(inbox_open_decisions status_declared_wait_line "$state/t1.status")" = 'paused: waiting on release' ] || fail "acknowledgement cancelled a pause"
   pass "watcher: unread-steer blocker refuses a symlinked status file without dropping the stale wake"
 }
 

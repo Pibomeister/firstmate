@@ -220,22 +220,30 @@ test_watcher_recovery_rings_first_only_for_a_proven_answer() {
   pass "watcher: only a proven post-enqueue answer makes the first recovery ring-only, and it consumes a slot"
 }
 
-# Each recovery restarts the record's ladder, so the redirect is followed by
-# ordinary doorbells before the next recovery rather than an immediate repeat.
-test_watcher_recovery_restarts_the_ladder() {
-  local dir rec
+test_watcher_recovery_preserves_the_spent_ring_budget() {
+  local dir rec status corr=ab12cd34ab12cd34 reply
   dir=$(recover_case recover-ladder "kind=secondmate" "harness=codex")
-  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "routed ask")
-  age_path "$rec"
-  printf '001.msg\t1\t0\n' > "$dir/state/t1.inbox/.ring-state"
+  status="$dir/state/t1.status"
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "[from-firstmate] corr=$corr $(printf '%01200d' 1) keep this ending")
+  age_by "$rec" 60
+  RECOVER_RING_MAX=1 recover_check "$dir"
+  [ "$(recover_rings "$dir")" = 1 ] && [ ! -s "$status" ] || fail "expected one re-ring before filing"
+  RECOVER_RING_MAX=1 recover_check "$dir"
+  grep -qF 'keep this ending' "$status" || fail "the full steer must be filed before recovery is due"
+  reply=$(bash -c '. "$1/bin/fm-pending-reply-lib.sh" && fm_pending_reply_find_resolve_line "$2" "$3"' _ "$ROOT" "$status" "$corr") || fail "reply scan failed"
+  [ -z "$reply" ] || fail "the unread blocker answered its own request"
+  age_by "$rec" 310
   RECOVER_RING_MAX=1 recover_check "$dir"
   [ "$(recover_interrupts "$dir")" = 1 ] || fail "a spent ladder was not recovered"
   RECOVER_RING_MAX=1 recover_check "$dir"
-  [ "$(recover_interrupts "$dir")" = 1 ] || fail "the restarted ladder was skipped: a second interrupt followed at once"
-  [ "$(recover_rings "$dir")" = 2 ] || fail "the restarted ladder did not ring after the redirect:"$'\n'"$(cat "$dir/send.log")"
+  [ "$(recover_interrupts "$dir")" = 2 ] || fail "a budget re-ring displaced the second recovery"
   RECOVER_RING_MAX=1 recover_check "$dir"
-  [ "$(recover_interrupts "$dir")" = 2 ] || fail "the restarted ladder did not lead to the second recovery"
-  pass "watcher: each recovery restarts the ladder before the next recovery"
+  [ "$(recover_rings "$dir")" = 3 ] || fail "expected one re-ring and two recovery redirects"
+  [ "$(grep -cF '[key=unread-steer-001]' "$status")" = 1 ] || fail "recovery duplicated or closed the blocker"
+  mv "$rec" "$dir/state/t1.inbox/handled/"
+  recover_check "$dir"
+  grep -qF 'resolved [key=unread-steer-001]' "$status" || fail "acknowledgement left the blocker open"
+  pass "watcher: local recovery preserves the spent ring budget and the unanswered blocker until acknowledgement"
 }
 
 test_watcher_recovery_scope_and_generation() {
@@ -507,6 +515,7 @@ test_secondmate_unread_age_ceiling_reports_once_then_recovers() {
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "unread steer")
   age_by "$rec" 310
   RECOVER_AGE_SECS='' recover_check "$dir"
+  grep -qF 'blocked [key=unread-steer-001]' "$dir/state/t1.status" || fail "age report omitted the blocker"
   grep -q 'reported without another interrupt' "$dir/state/.wake-queue" \
     || fail "an aged unread instruction was not reported without another interrupt:"$'\n'"$(cat "$dir/state/.wake-queue" 2>/dev/null)"
   [ "$(recover_wakes "$dir")" = 1 ] || fail "the age ceiling did not report exactly once:"$'\n'"$(cat "$dir/state/.wake-queue" 2>/dev/null)"
@@ -528,7 +537,7 @@ test_watcher_usage_limit_recover_does_not_interrupt
 test_watcher_grok_usage_limit_recover_names_relaunch
 test_watcher_recovers_a_record_behind_an_escalated_one
 test_watcher_recovery_rings_first_only_for_a_proven_answer
-test_watcher_recovery_restarts_the_ladder
+test_watcher_recovery_preserves_the_spent_ring_budget
 test_watcher_recovery_scope_and_generation
 test_watcher_recovery_waits_for_the_charter_bound
 test_watcher_busy_recovery_waits_for_the_charter_bound
