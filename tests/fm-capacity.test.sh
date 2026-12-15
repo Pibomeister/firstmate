@@ -636,6 +636,161 @@ test_watcher_publishes_only_when_opted_in() {
   pass "the watcher publishes lane facts only for an opted-in home"
 }
 
+# make_tmux <fakebin> [pane...]: a tmux that lists exactly those panes; with
+# FAKE_TMUX_HANG set it hangs instead, as a stuck server would.
+make_tmux() {
+  local fakebin=$1
+  shift
+  cat > "$fakebin/tmux" <<SH
+#!/usr/bin/env bash
+[ -z "\${FAKE_TMUX_HANG:-}" ] || sleep 60
+case "\$1" in
+  list-panes) printf '%s\n' $* ;;
+esac
+SH
+  chmod +x "$fakebin/tmux"
+}
+
+# write_lane <home> <id> <meta-age-secs> <status-age-secs> [meta lines...]
+write_lane() {
+  local home=$1 id=$2 meta_age=$3 status_age=$4 now
+  shift 4
+  now=$(date +%s)
+  fm_write_meta "$home/state/$id.meta" "kind=ship" "mode=no-mistakes" "$@"
+  printf 'working [at=%s]: started\n' "$((now - status_age))" > "$home/state/$id.status"
+  fm_touch_epoch "$((now - meta_age))" "$home/state/$id.meta"
+  fm_touch_epoch "$((now - status_age))" "$home/state/$id.status"
+}
+
+# A cap counts live lanes, not task records: only a record idle for two hours
+# whose terminal is gone holds no place, so stale records never freeze
+# spawning while a live worker idle on a decision keeps its place.
+test_idle_and_gone_lanes_hold_no_place() {
+  local home fakebin out rc
+  home=$(make_home livelanes 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-livelanes" 0.50 60 8 20971520)
+  make_tmux "$fakebin" %1
+  write_lane "$home" ship-stale 10800 10800 'window=%2'
+  write_lane "$home" ship-idle-live 10800 10800 'window=%1'
+  write_lane "$home" ship-active-gone 1800 60 'window=%4'
+  printf '2\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a lane idle 2h with a live terminal and a recently active lane must fill a cap of 2: $out"
+  assert_contains "$out" 'full: 2 of 2 lanes hold a place' "the deferral must count the idle live lane and the active lane"
+  printf '3\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "the stale record with a gone terminal must free its place under a cap of 3: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" 'capacity: free_lanes=1 reason=ok lanes=3 target=3 ' "every record still counts as a lane, but the stale one holds no place"
+  assert_contains "$out" ' not_live=1' "the report line must count the lane that holds no place"
+  assert_contains "$out" 'holding no place: ship-stale gone.' "the summary must name the lane that holds no place and why"
+  assert_equals '1|ship-stale:gone|1' \
+    "$(run_capacity_jq "$home" "$fakebin" --json 2>/dev/null | jq -r '[.lanes.not_live, ([.lanes.not_live_ids[] | "\(.id):\(.why)"] | sort | join(",")), .verdict.free_lanes] | map(tostring) | join("|")')" \
+    "the document must carry the lane that holds no place"
+  make_tmux "$fakebin"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=2' "once its terminal is gone the idle lane frees its place too"
+  fm_touch_epoch "$(($(date +%s) - 60))" "$home/state/.hash-%1"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=1' "terminal output the watcher saw within two hours must keep a lane's place"
+  pass "only a lane idle for two hours with a gone terminal holds no place under the cap"
+}
+
+# A lane is freed only on evidence: a just-written record, a remote endpoint,
+# or a terminal probe that never answers all keep their place.
+test_new_remote_or_unanswered_lanes_keep_their_place() {
+  local home fakebin out rc start elapsed
+  home=$(make_home keeplanes 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-keeplanes" 0.50 60 8 20971520)
+  make_tmux "$fakebin"
+  printf '1\n' > "$home/config/lane-capacity"
+  write_lane "$home" ship-new 60 60 'window=%5'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a record written minutes ago must hold its place before its terminal is recorded"
+  rm "$home/state/ship-new.meta" "$home/state/ship-new.status"
+  write_lane "$home" ship-remote 10800 10800 'window=%6' 'remote_host=builder'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a remote lane must keep its place, since its terminal is not probed here"
+  rm "$home/state/ship-remote.meta" "$home/state/ship-remote.status"
+  write_lane "$home" ship-hung 10800 10800 'window=%7'
+  start=$(date +%s)
+  out=$(FAKE_TMUX_HANG=1 run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  elapsed=$(($(date +%s) - start))
+  expect_code 75 "$rc" "a lane whose probe never answers must keep its place"
+  [ "$elapsed" -lt 50 ] || fail "a hung terminal probe was not bounded: ${elapsed}s"
+  pass "a new, remote, or unanswered lane keeps its place"
+}
+
+# A probe that fails is not a death: only proven absence (the tmux server
+# answers and the target is missing from its answer, or the Orca trusted list
+# names the terminal absent) frees a lane. A tmux that cannot answer, or a
+# herdr session that never answers, keeps the lane's place.
+test_probe_failure_is_unknown_never_gone() {
+  local home fakebin out rc
+  home=$(make_home prodefail 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-prodefail" 0.50 60 8 20971520)
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/tmux"
+  chmod +x "$fakebin/tmux"
+  printf '1\n' > "$home/config/lane-capacity"
+  write_lane "$home" ship-unreachable 10800 10800 'window=%2'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a lane whose tmux server cannot answer must keep its place: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=0' "a failed tmux probe must never read as gone"
+  rm "$home/state/ship-unreachable.meta" "$home/state/ship-unreachable.status"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/herdr"
+  chmod +x "$fakebin/herdr"
+  write_lane "$home" ship-herdr-down 10800 10800 'backend=herdr' 'window=sess:pane1'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a herdr lane whose server never answers must keep its place: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=0' "a failed herdr probe must never read as gone"
+  pass "a failed endpoint probe is unknown, never gone"
+}
+# Definite absence frees a lane; unreadability and a wrong identity do not.
+# Oracles: the herdr adapter's recovery contract (a positively stopped session
+# server is absence of every pane in it) and tmux's own "no server running on
+# <socket>" answer, trusted only for the exact socket the record names.
+test_definite_absence_frees_but_identity_mismatch_keeps() {
+  local home fakebin out rc sockdir sock
+  home=$(make_home absence 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-absence" 0.50 60 8 20971520)
+  printf '1\n' > "$home/config/lane-capacity"
+
+  cat > "$fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *" status "*) printf '{"server":{"running":false}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/herdr"
+  write_lane "$home" ship-herdr-stopped 10800 10800 'backend=herdr' 'window=sess:pane1'
+  out=$(run_capacity_jq "$home" "$fakebin"); rc=$?
+  assert_contains "$out" ' not_live=1' "a lane whose herdr session server is positively stopped must free its place: $out"
+  rm "$home/state/ship-herdr-stopped.meta" "$home/state/ship-herdr-stopped.status"
+
+  sockdir="$TMP_ROOT/tmux-absence"
+  mkdir -p "$sockdir/tmux-$(id -u)"
+  sock="$(cd "$sockdir/tmux-$(id -u)" && pwd -P)/default"
+  cat > "$fakebin/tmux" <<SH
+#!/usr/bin/env bash
+printf 'no server running on %s\n' "$sock" >&2
+exit 1
+SH
+  chmod +x "$fakebin/tmux"
+  write_lane "$home" ship-tmux-noserver 10800 10800 'window=fm:fm-ship-tmux-noserver' "tmux_socket=$sock"
+  out=$(TMUX='' TMUX_TMPDIR="$sockdir" run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "a tmux lane whose recorded socket has no server must free its place: $out"
+  out=$(TMUX='' TMUX_TMPDIR="$TMP_ROOT/elsewhere" run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a no-server answer from a different socket must keep the lane's place: $out"
+  rm "$home/state/ship-tmux-noserver.meta" "$home/state/ship-tmux-noserver.status"
+  write_lane "$home" ship-tmux-nosocket 10800 10800 'window=fm:fm-ship-tmux-nosocket'
+  out=$(TMUX='' TMUX_TMPDIR="$sockdir" run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a no-server answer for a record with no socket identity must keep its place: $out"
+  pass "definite absence frees a lane; an unreadable or mismatched endpoint keeps it"
+}
+
 test_no_target_prints_counts_only
 test_no_target_never_prints_constrained_line
 test_target_yields_open_lanes_and_full
@@ -650,6 +805,10 @@ test_beat_with_missing_fields
 test_cap_only_memory_rule_unchanged
 test_limits_and_admit
 test_pr_ready_lanes_free_their_place
+test_idle_and_gone_lanes_hold_no_place
+test_new_remote_or_unanswered_lanes_keep_their_place
+test_probe_failure_is_unknown_never_gone
+test_definite_absence_frees_but_identity_mismatch_keeps
 test_finished_lanes_release_their_place
 test_spawn_gate_uses_one_load_ceiling
 test_spawn_gate_follows_load_relief_levels
