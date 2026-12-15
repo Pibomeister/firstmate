@@ -726,7 +726,7 @@ case "$1 $2" in
       fail) exit 1 ;;
       short) echo '{"result":{"truncated":true,"terminals":[]}}'; exit ;;
     esac
-    echo '{"result":{"truncated":false,"totalCount":5,"terminals":[{"handle":"shell","connected":true,"executionHostId":"local","ptyId":"shell"},{"handle":"busy","connected":true,"executionHostId":"local","ptyId":"busy"},{"handle":"remote","connected":true,"executionHostId":"remote","ptyId":"gone"},{"handle":"closed","connected":false,"writable":false},{"handle":"ghost","connected":true,"executionHostId":"local","ptyId":"gone"}]}}'
+    echo '{"result":{"truncated":false,"totalCount":7,"terminals":[{"handle":"away","executionHostId":"remote","connected":false,"writable":false,"exitCause":{"kind":"exit"}},{"handle":"exited","executionHostId":"local","connected":false,"writable":false,"exitCause":{"kind":"exit"}},{"handle":"shell","connected":true,"executionHostId":"local","ptyId":"shell"},{"handle":"busy","connected":true,"executionHostId":"local","ptyId":"busy"},{"handle":"remote","connected":true,"executionHostId":"remote","ptyId":"gone"},{"handle":"closed","executionHostId":"local","connected":false,"writable":false},{"handle":"ghost","connected":true,"executionHostId":"local","ptyId":"gone"}]}}'
     ;;
   'diagnostics memory')
     echo '{"result":{"worktrees":[{"sessions":[{"sessionId":"shell","pid":180000001},{"sessionId":"busy","pid":180000002},{"sessionId":"gone","pid":2147483647}]}]}}'
@@ -736,7 +736,11 @@ case "$1 $2" in
       shell|busy) printf '{"result":{"terminal":{"handle":"%s","connected":true,"executionHostId":"local","ptyId":"%s"}}}\n' "$4" "$4" ;;
       remote) echo '{"result":{"terminal":{"handle":"remote","connected":true,"executionHostId":"remote","ptyId":"gone"}}}' ;;
       ghost) echo '{"result":{"terminal":{"handle":"ghost","connected":true,"executionHostId":"local","ptyId":"gone"}}}' ;;
-      closed) echo '{"result":{"terminal":{"handle":"closed","connected":false,"writable":false}}}' ;;
+      away|exited)
+        host=local
+        [ "$4" != away ] || host=remote
+        printf '{"result":{"terminal":{"handle":"%s","executionHostId":"%s","connected":false,"writable":false,"exitCause":{"kind":"exit"}}}}\n' "$4" "$host" ;;
+      closed) echo '{"result":{"terminal":{"handle":"closed","executionHostId":"local","connected":false,"writable":false}}}' ;;
       stale) echo '{"ok":false,"error":{"code":"terminal_handle_stale"}}' ;;
     esac
     ;;
@@ -753,16 +757,16 @@ case "$*" in
 esac
 SH
   chmod +x "$fb/orca" "$fb/ps"
-  for term in remote ghost closed stale shell busy; do
+  for term in remote ghost closed stale shell busy away exited; do
     fm_write_meta "$home/state/$term.meta" "kind=ship" "backend=orca" "terminal=$term"
   done
   out=$(FM_TEST_LIST=short FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers)
-  [ "$out" = 2 ] || fail "incomplete list should retain remote and ambiguous sessions only, got $out"
+  [ "$out" = 5 ] || fail "incomplete list must retain stale handles, unproven disconnects, remote and ambiguous sessions, got $out"
   out=$(FM_TEST_LIST=full FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/orca-cache" PATH="$fb:$PATH" contract "$home" live-workers)
-  [ "$out" = 2 ] || fail "complete list should retain remote and ambiguous sessions only, got $out"
+  [ "$out" = 4 ] || fail "complete list proves absence of the stale handle but must retain unproven disconnects, remote and ambiguous sessions, got $out"
   : > "$home/reads"
   out=$(FM_TEST_LIST=fail FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers)
-  [ "$out" = 6 ] || fail "unavailable inventory must retain all six slots, got $out"
+  [ "$out" = 8 ] || fail "unavailable inventory must retain all eight slots, got $out"
   [ "$(cat "$home/reads")" = list ] || fail "failed inventory was queried repeatedly"
   if contract "$home" live-workers --detail >/dev/null 2>&1; then fail "unexpected detail mode"; fi
 
@@ -806,6 +810,9 @@ SH
   # Tmux: live agent counts, shell-only (dead) and absent (missing) excluded,
   # unreadable backend error counts fail-safe.
   home=$(make_home spend-endpoint-tmux)
+  local TMUX FM_TEST_SERVER_PID=$$
+  TMUX="$(cd "$home" && pwd -P)/socket,1,1"
+  export TMUX FM_TEST_SERVER_PID
   fb="$home/fakebin"
   mkdir -p "$fb"
   cat > "$fb/tmux" <<'SH'
@@ -818,6 +825,9 @@ for a in "$@"; do
   prev=$a
 done
 case "$cmd:$target" in
+  display-message:) printf '%s\t%s\n' "${TMUX%%,*}" "$FM_TEST_SERVER_PID"; exit 0 ;;
+  list-windows:) printf '@1\n@2\n'; exit 0 ;;
+  list-windows:=fm-s) printf '@1|1|fm-live\n@2|2|fm-shell\n'; exit 0 ;;
   list-windows:fm-s)
     printf 'fm-live\nfm-shell\n'
     exit 0
@@ -852,6 +862,17 @@ SH
   fm_write_meta "$home/state/gone.meta" "window=fm-s:fm-gone" "kind=ship"
   fm_write_meta "$home/state/err.meta" "window=fm-err:fm-err" "kind=ship"
 
+  for term in shell gone; do
+    printf 'tmux_socket=%s\ntmux_server_pid=%s\ntmux_server_identity=%s\n' "${TMUX%%,*}" "$$" "$FM_TEST_OWNER_IDENTITY" >> "$home/state/$term.meta"
+  done
+  echo tmux_window_id=@2 >> "$home/state/shell.meta"
+  echo tmux_window_id=@3 >> "$home/state/gone.meta"
+  out=$(TMUX="$home/other,2,2" PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 4 ] || fail "a different socket cannot prove shell or window absence, got $out"
+  sed 's/^tmux_window_id=@3$/tmux_window_id=@1/' "$home/state/gone.meta" > "$home/state/renamed.meta"
+  out=$(PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 3 ] || fail "a window surviving under another name must retain its slot, got $out"
+  rm "$home/state/renamed.meta"
   fm_write_meta "$home/state/leftover.meta" "kind=ship" "project=$home" "worktree=$home/wt"
   fm_write_meta "$home/state/empty.meta" "kind=ship" "backend=tmux" "window=" "project=$home" "worktree=$home/wt"
   fm_write_meta "$home/state/ambiguous.meta" "kind=ship" "terminal=foreign" "project=$home" "worktree=$home/wt"
@@ -864,6 +885,21 @@ SH
   echo 2147483647 > "$home/state/.spawn-shell.lock/pid"
   out=$(PATH="$fb:$PATH" contract "$home" live-workers)
   [ "$out" = 3 ] || fail "abandoned launch held a slot, got $out"
+  home=$(make_home spend-endpoint-rex)
+  cat > "$fb/rex" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = --autostart=false ] || exit 1
+case "$2" in
+  whoami) printf '{"endpoint":"%s"}\n' "$FM_TEST_REX" ;;
+  block) echo 'block not found' >&2; exit 3 ;;
+esac
+SH
+  chmod +x "$fb/rex"
+  fm_write_meta "$home/state/rex.meta" "kind=ship" "backend=rex" "window=aaaa:bbbb" "rex_server=one"
+  out=$(REX_BIN_DIR="$fb" FM_TEST_REX=two contract "$home" live-workers)
+  [ "$out" = 1 ] || fail "another Rex server released an occupied slot"
+  out=$(REX_BIN_DIR="$fb" FM_TEST_REX=one contract "$home" live-workers)
+  [ "$out" = 0 ] || fail "the recorded Rex server proved the block absent"
   pass "live-workers counts proven live endpoints, excludes proven dead/missing endpoints, and counts unreadable backends fail-safe across Orca and tmux"
 }
 

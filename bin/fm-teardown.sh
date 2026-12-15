@@ -4551,7 +4551,7 @@ if [ "$RETIRE" = 1 ]; then
     *) teardown_retire_refused "PR $RETIRE_PR_URL returned unrecognized state '$RETIRE_PR_STATE'" ;;
   esac
   if [ "$TEARDOWN_WINDOWLESS_SHAPE" != 1 ]; then
-    case "$(fm_backend_endpoint_liveness "$BACKEND" "$T" "fm-$ID")" in
+    case "$(fm_backend_endpoint_liveness "$BACKEND" "$T" "fm-$ID" "$META")" in
       dead) ;;
       live) teardown_retire_refused "the recorded $BACKEND endpoint $T is live" ;;
       *) teardown_retire_refused "cannot determine liveness of the recorded $BACKEND endpoint $T" ;;

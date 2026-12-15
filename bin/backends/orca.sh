@@ -61,7 +61,8 @@ for (const t of terms) {
 }
 for (const key of process.argv.slice(1)) {
   const t = byId.get(key);
-  if (!t || (t.connected === false && t.writable === false)) console.log("dead");
+  if (!t || (t.executionHostId === "local" && t.connected === false && t.writable === false &&
+             typeof t.exitCause?.kind === "string" && t.exitCause.kind)) console.log("dead");
   else if (t.connected === true && t.executionHostId === "local" &&
            typeof t.ptyId === "string" && t.ptyId && !/[\r\n]/.test(t.ptyId))
     console.log("pty:" + t.ptyId);
@@ -81,7 +82,7 @@ for (const key of process.argv.slice(1)) {
         facts=$(fm_backend_orca_terminal_facts "$target") || continue
         IFS=$'\x1f' read -r read connected kind host pty _ <<< "$facts"
         case "$read:$connected:$host" in
-          stale:*|ok:false:*) dead=$((dead + 1)) ;;
+          ok:false:local) [ -z "$kind" ] || dead=$((dead + 1)) ;;
           ok:true:local) [ -z "$pty" ] || sessions+=("$pty") ;;
         esac
       done
@@ -1212,11 +1213,6 @@ fm_backend_orca_agent_probe() {  # <terminal-id>
   [ -n "$terminal" ] || { printf 'unreadable -'; return 0; }
   facts=$(fm_backend_orca_terminal_facts "$terminal") || { printf 'unreadable -'; return 0; }
   IFS=$'\x1f' read -r read connected kind host pty _ <<< "$facts"
-  if [ "${2:-}" = endpoint ]; then
-    case "$read:$connected" in
-      stale:*|ok:false) printf 'missing -'; return 0 ;;
-    esac
-  fi
   [ "$read" = ok ] && [ "$host" = local ] || { printf 'unreadable -'; return 0; }
   case "$connected" in
     false)

@@ -258,7 +258,9 @@ fm_afk_contract_live_ordinary_workers() {
     fm_backend_target_of_meta_into target "$meta" "$backend"
     if [ -z "$target" ]; then
       if fm_backend_windowless_tmux_record "$meta" "$id"; then counted=$((counted - 1)); fi
-    elif [ "$(fm_backend_endpoint_liveness "$backend" "$target" "fm-$id")" = dead ]; then
+    elif [ "$backend" = tmux ] && ! fm_afk_contract_lock_helpers; then
+      continue
+    elif [ "$(fm_backend_endpoint_liveness "$backend" "$target" "fm-$id" "$meta")" = dead ]; then
       counted=$((counted - 1))
     fi
   done

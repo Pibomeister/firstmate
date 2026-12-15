@@ -157,6 +157,25 @@ fm_backend_tmux_server_identity() {
   printf '%s\t%s\t%s\n' "$(fm_backend_tmux_canonical_socket "$sock")" "$pid" "$(printf '%s' "$identity" | tr '\t\n' '  ')"
 }
 
+fm_backend_tmux_confirm_record() {
+  local meta=$1 target=$2 verdict=$3 socket pid identity wid windows id
+  socket=$(fm_backend_meta_exact_value "$meta" tmux_socket) || return 1
+  [ "$socket" = "$(fm_backend_tmux_addressed_socket)" ] || return 1
+  pid=$(fm_backend_meta_exact_value "$meta" tmux_server_pid) || return 1
+  identity=$(fm_backend_meta_exact_value "$meta" tmux_server_identity) || return 1
+  wid=$(fm_backend_meta_exact_value "$meta" tmux_window_id) || return 1
+  [[ "$wid" =~ ^@[0-9]+$ ]] || return 1
+  [ "$(fm_backend_tmux_server_identity)" = "$socket"$'\t'"$pid"$'\t'"$identity" ] || return 1
+  if [ "$verdict" != missing ]; then
+    [ "$(fm_backend_tmux_window_id "${target%%:*}" "${target#*:}")" = "$wid" ]
+  else
+    windows=$(tmux list-windows -a -F '#{window_id}') || return 1
+    while IFS= read -r id; do
+      [[ "$id" =~ ^@[0-9]+$ ]] && [ "$id" != "$wid" ] || return 1
+    done <<< "$windows"
+  fi
+}
+
 # fm_backend_tmux_create_task: create the task's window in <proj-abs>,
 # refusing an existing <window-name> in <session>. Mirrors fm-spawn.sh's
 # duplicate-check-then-new-window sequence, including the exact error text

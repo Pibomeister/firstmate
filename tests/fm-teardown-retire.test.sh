@@ -36,12 +36,16 @@ make_retire_case() {  # <name> <task-id> <pr-url>
 #!/usr/bin/env bash
 case "$1" in
   list-windows)
+    if [ "$2" = -a ]; then echo @9; exit 0; fi
+    if [ "$3" = =fm-sess ]; then echo '@3|1|fm-task-merged'; exit 0; fi
     case "${FM_TEST_ENDPOINT:-missing}" in
       live) echo fm-task-merged ;;
       unknown) exit 1 ;;
     esac
     exit 0 ;;
-  display-message) echo claude; exit 0 ;;
+  display-message)
+    if [ "$3" = -t ]; then echo claude; else printf '%s\t%s\n' "${TMUX%%,*}" "$FM_TEST_SERVER_PID"; fi
+    exit 0 ;;
   list-panes) exit 0 ;;
 esac
 printf 'tmux %s\n' "$*" >> "${FM_RETIRE_CALL_LOG:?}"
@@ -57,6 +61,8 @@ SH
 
   fm_write_meta "$case_dir/state/$id.meta" \
     "window=fm-sess:fm-$id" \
+    "tmux_socket=$(cd "$case_dir" && pwd -P)/socket" "tmux_server_pid=$$" \
+    "tmux_server_identity=$FM_TEST_OWNER_IDENTITY" "tmux_window_id=@3" \
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
     "kind=ship" \
@@ -104,6 +110,7 @@ run_retire() {  # <case-dir> <args...>
   shift
   FM_HOME="$case_dir" FM_ROOT_OVERRIDE="$case_dir/root" \
     FM_RETIRE_CALL_LOG="$case_dir/calls.log" \
+    TMUX="$(cd "$case_dir" && pwd -P)/${FM_TEST_SOCKET:-socket},1,1" FM_TEST_SERVER_PID=$$ \
     PATH="$case_dir/fakebin:$PATH" \
     bash "$TEARDOWN" "$@"
 }
@@ -134,6 +141,8 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
   mv "$case_dir/state/$id.inbox/001.msg" "$case_dir/state/$id.inbox/handled/"
   if out=$(FM_TEST_ENDPOINT=live run_retire "$case_dir" "$id" --retire 2>&1); then fail "retired a live worker"; fi
   assert_contains "$out" "endpoint fm-sess:fm-$id is live" "live endpoint refusal: $out"
+  if out=$(FM_TEST_SOCKET=foreign run_retire "$case_dir" "$id" --retire 2>&1); then fail "retired from another socket"; fi
+  assert_contains "$out" "cannot determine liveness" "wrong server refusal: $out"
   if out=$(FM_TEST_ENDPOINT=unknown run_retire "$case_dir" "$id" --retire 2>&1); then fail "retired an unreadable endpoint"; fi
   assert_contains "$out" "cannot determine liveness" "unreadable endpoint refusal: $out"
   assert_absent "$case_dir/state/task-records" "refused retirement created an archive"

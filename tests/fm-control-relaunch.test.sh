@@ -607,6 +607,19 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   add_ship_task "$dir" rl1 claude
   gen_before=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" rl1)
   printf 'busy_gen=%s\n' "$gen_before" >> "$dir/home/state/rl1.meta"
+  FM_HOME="$dir/home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null || fail "away entry failed"
+  fm_write_meta "$dir/home/state/priority.meta" "kind=ship" "priority=P0" "window=fmses:fm-priority"
+  if out=$(run_control "$dir" rl1 relaunch --note "at capacity"); then fail "replaced worker over cap"; fi
+  assert_contains "$out" "caps concurrent workers at 1" "missing preflight refusal: $out"
+  [ ! -s "$dir/fake/literal" ] || fail "cap refusal stopped the running agent"
+  rm "$dir/home/state/priority.meta"
+  mkdir "$dir/home/state/.task-set.lock" || fail "refused relaunch leaked its lock"
+  echo "$$" > "$dir/home/state/.task-set.lock/pid"
+  if out=$(run_control "$dir" rl1 relaunch --note "lock held"); then fail "replaced worker during contention"; fi
+  assert_contains "$out" "task set is locked" "missing lock refusal: $out"
+  [ ! -s "$dir/fake/literal" ] || fail "lock refusal stopped the running agent"
+  rm "$dir/home/state/.task-set.lock/pid"
+  rmdir "$dir/home/state/.task-set.lock"
   out=$(run_control "$dir" rl1 relaunch --note "stopped mid-refactor"); rc=$?
   expect_code 0 "$rc" "a same-harness relaunch should succeed"$'\n'"$out"
   assert_contains "$out" "relaunched rl1 harness=claude from=claude" "the outcome should name the transition"

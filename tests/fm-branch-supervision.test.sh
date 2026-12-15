@@ -1767,6 +1767,9 @@ case "$term" in
     printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":true,"writable":true,"executionHostId":"local","ptyId":"p1","worktreePath":"/tmp/wt"}}}\n' "$term"
     ;;
   term-dead-*)
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","exitCause":{"kind":"exit"}}}}\n' "$term"
+    ;;
+  term-stale-*)
     printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"stale"}}\n'
     ;;
   term-err-*)
@@ -1814,6 +1817,11 @@ SH
     "relaunch must compete for a free slot without counting itself: $out"
   rm -f "$home/state/restart.meta"
   rm -f "$home/state/live-2.meta"
+  fm_write_meta "$home/state/stale.meta" "kind=ship" "backend=orca" "terminal=term-stale-1"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || true
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live" "stale handle released a slot: $out"
+  rm "$home/state/stale.meta"
   fm_write_meta "$home/state/err-1.meta" "window=fm-err-1" "kind=ship" "backend=orca" "terminal=term-err-1"
   status=0
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \

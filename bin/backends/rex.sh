@@ -215,7 +215,7 @@ fm_backend_rex_container_ensure() {
 # control plane can refuse an absence claim read from a different server.
 fm_backend_rex_server_endpoint() {
   local out endpoint
-  out=$(fm_backend_rex_cli whoami --json 2>/dev/null) || return 1
+  out=$(fm_backend_rex_cli "$@" whoami --json 2>/dev/null) || return 1
   endpoint=$(printf '%s' "$out" | jq -r '.endpoint // empty' 2>/dev/null)
   case "$endpoint" in
     ''|*[[:space:]]*) return 1 ;;

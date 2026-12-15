@@ -336,6 +336,8 @@ relaunch_meta_lock() {
   RELAUNCH_META_LOCK_HELD=1
 }
 
+SPAWN_TASK_SET_LOCK_HELD=0
+SPAWN_TASK_SET_LOCK=
 control_cleanup() {
   local status=$?
   # The metadata lock is not re-entrant. Drop a leftover hold before rollback
@@ -344,6 +346,9 @@ control_cleanup() {
   if [ "$RELAUNCH_ACTIVE" = 1 ] \
      && declare -F relaunch_rollback >/dev/null 2>&1; then
     relaunch_rollback || true
+  fi
+  if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$SPAWN_TASK_SET_LOCK" || true
   fi
   # Remove the dialog file while the lock is still held: once it is released,
   # the next lifecycle command for this task writes the same path.
@@ -1875,6 +1880,7 @@ do_relaunch() {
     fi
   fi
   relaunch_branch_check
+  fm_spawn_check_away_cap 1 0
   safe_checkpoint
   [ -z "$RELAUNCH_BRANCH_TO" ] || CHECKPOINT_LINES+=("branch_correction=$RELAUNCH_BRANCH_FROM->$RELAUNCH_BRANCH_TO")
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
